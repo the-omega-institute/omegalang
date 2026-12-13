@@ -92,7 +92,7 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 7c13b7bceffa3fa67afd35d47627f117e280c6c13ce8a1b2dd1068875de354da Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary 2787b2ae3b90a061c554784df00446fea1bb4d4a4a8e0ab3a0b7a0a4a837c819 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
     n: usize,
@@ -120,6 +120,7 @@ fn differential(
     let mut stats = vec![];
     let mut seed = 0x6a09e667f3bcc909;
     let dest = out.join("finite");
+    let mut rule_written = false;
     if finite {
         fs::create_dir(&dest).map_err(io)?;
     }
@@ -128,6 +129,16 @@ fn differential(
             let b = finite::encode(f).map_err(|e| format!("{e} ({})", f.name))?;
             omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat)
                 .map_err(|e| format!("L0_REJECTED: {} finite {e:?}", f.name))?;
+            if let Some(s) = &b.substitution {
+                fs::write(dest.join(format!("{}.before.ocirc", f.name)), &s.before).map_err(io)?;
+                fs::write(dest.join(format!("{}.os01", f.name)), &s.plan).map_err(io)?;
+                if !rule_written {
+                    fs::write(dest.join("xor-self.ocirc"), &s.lemma).map_err(io)?;
+                    fs::write(dest.join("xor-self.witness"), finite::LEMMA_WITNESS).map_err(io)?;
+                    fs::write(dest.join("xor-self.lrat"), &s.lrat).map_err(io)?;
+                    rule_written = true;
+                }
+            }
             for (ext, data) in [
                 ("ocirc", &b.ocirc),
                 ("lrat", &b.lrat),
@@ -176,6 +187,12 @@ fn differential(
             });
             if let Some(bound) = b.countdown_bound {
                 stats[id]["finite"]["countdown_bound"] = json!(bound);
+            }
+            if let Some(s) = b.substitution {
+                stats[id]["finite"]["substitution"] = json!({
+                    "format":"OS01","lemma":"finite/xor-self","sites":s.sites,
+                    "before":{"active":s.active,"result":s.result,"fallback":s.fallback}
+                });
             }
         }
     }

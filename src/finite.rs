@@ -16,6 +16,7 @@ const T: Wire = 2;
 const GAP: &str = "PROOF_GAP: OC01 wire capacity";
 
 pub struct Bundle {
+    pub substitution: Option<Substitution>,
     pub ocirc: Vec<u8>,
     pub witness: Vec<u8>,
     pub lrat: Vec<u8>,
@@ -25,6 +26,19 @@ pub struct Bundle {
     pub fallback: Vec<Vec<Wire>>,
 }
 
+pub struct Substitution {
+    pub before: Vec<u8>,
+    pub plan: Vec<u8>,
+    pub lemma: Vec<u8>,
+    pub lrat: Vec<u8>,
+    pub sites: usize,
+    pub active: Wire,
+    pub result: Vec<Vec<Wire>>,
+    pub fallback: Vec<Vec<Wire>>,
+}
+
+pub const LEMMA_WITNESS: &[u8] = &[0];
+
 #[derive(Default)]
 struct Circuit {
     inputs: Wire,
@@ -32,6 +46,7 @@ struct Circuit {
     intern: BTreeMap<(Wire, Wire), Wire>,
     inverses: BTreeMap<Wire, Wire>,
     faults: BTreeSet<Wire>,
+    sites: BTreeMap<Wire, [Wire; 5]>,
 }
 impl Circuit {
     // verus-boundary 0cd1e23fe5e744e62994e97c9c60f1873ade9a0b0c09e1664adcd8b66155c620 Translate a pair of SSA wire handles to a shared OC01 NAND record.
@@ -88,7 +103,7 @@ impl Circuit {
         let (x, y) = (self.not(a)?, self.not(b)?);
         self.nand(x, y)
     }
-    // verus-boundary f27e7e8a0bfb7a24ab12032e6a4086eba89efa19a29172594192b9dbb39766bb Encode a sum or difference bit as a NAND subcircuit.
+    // verus-boundary bbe05f5cb742b9c039eb4062eaae1fe2442423a389974437f59fde4a455041fb Encode a sum or difference bit as a NAND subcircuit.
     fn xor(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         if a == F {
             return Ok(b);
@@ -104,7 +119,11 @@ impl Circuit {
         }
         let xy = self.nand(a, b)?;
         let (x, y) = (self.nand(a, xy)?, self.nand(b, xy)?);
-        self.nand(x, y)
+        let z = self.nand(x, y)?;
+        if let Some(site) = crate::limits::xor_site(a, b, xy, x, z) {
+            self.sites.insert(z, site);
+        }
+        Ok(z)
     }
     // Full binary adder or subtractor. Only the majority function's
     // first operand changes polarity for borrow propagation.
@@ -266,6 +285,54 @@ impl Circuit {
             out.extend(b.to_le_bytes());
         }
         out
+    }
+
+    // Drop internal NANDs only when no retained consumer or public output
+    // still uses them. Other gates keep their original operation.
+    // verus-boundary 5fecc9b39f32f41d921396b00620a58dad8ff99083276461f697928f3775ecce Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
+    fn replace(&self, roots: &[Wire]) -> Result<(Self, Vec<Wire>, Vec<u8>)> {
+        let first = self.inputs as usize + 3;
+        let mut live = vec![true; first + self.gates.len()];
+        for &[_, _, neg, taut, _] in self.sites.values() {
+            live[neg as usize] = false;
+            live[taut as usize] = false;
+        }
+        for &root in roots.iter().chain(&self.faults) {
+            live[root as usize] = true;
+        }
+        for (i, &(a, b)) in self.gates.iter().enumerate().rev() {
+            let z = first + i;
+            if let Some(&[_, x, _, _, _]) = self.sites.get(&(z as Wire)) {
+                live[x as usize] = true;
+            } else if live[z] {
+                live[a as usize] = true;
+                live[b as usize] = true;
+            }
+        }
+        let mut dest = Self {
+            inputs: self.inputs,
+            ..Self::default()
+        };
+        let mut images = (0..=self.inputs + 2).collect::<Vec<_>>();
+        let mut plan = b"OS01".to_vec();
+        for &(a, b) in &self.gates {
+            let z = images.len();
+            let image = if self.sites.contains_key(&(z as Wire)) {
+                F
+            } else if live[z] {
+                dest.nand(images[a as usize], images[b as usize])?
+            } else {
+                0
+            };
+            images.push(image);
+            plan.extend(image.to_le_bytes());
+        }
+        for site in self.sites.values() {
+            for word in site {
+                plan.extend(word.to_le_bytes());
+            }
+        }
+        Ok((dest, images, plan))
     }
 }
 #[derive(Default)]
@@ -443,13 +510,41 @@ impl Lrat {
         Ok(self.last)
     }
 }
-// verus-boundary c446aa36148045ea5dd130a6c1ce9359316c97869c8d89760850b3dc62dea93c Package the circuit, witness, LRAT proof and output wire map for L0.
+// The first three gates are XOR(x,x). The final four compare that output
+// to wire 1 (false) on all inputs. L0 requires this exact comparator order.
+// verus-boundary ce3574c1f2033390800229f64e432b3c25bcc3c56bb609f14a2b72a623c0354f Assemble the fixed comparator and serialize RUP hints for L0.
+fn xor_lemma() -> Result<(Vec<u8>, Vec<u8>)> {
+    let rule = Circuit {
+        inputs: 1,
+        gates: vec![(3, 3), (3, 4), (5, 5), (6, 1), (6, 7), (1, 7), (8, 9)],
+        ..Circuit::default()
+    };
+    let proof = Cnf::from(&rule, T, 10).proof(&rule, &[3])?;
+    Ok((rule.bytes(T, 10), proof))
+}
+
+impl Substitution {
+    // verus-boundary 9f7dbd122474f7f3b5f3cd04c68b8eff4a3576e14c157ea32a970e2c304ccf2d Forward serialized proof files to the pinned external kernel.
+    pub fn checked<'a>(&'a self, after: &[u8]) -> Result<omegamm0_core::WireMap<'a>> {
+        omegamm0_core::verify_substitution(
+            &self.before,
+            after,
+            &self.lemma,
+            LEMMA_WITNESS,
+            &self.lrat,
+            &self.plan,
+        )
+        .map_err(|e| format!("L0_REJECTED: OS01 substitution {e:?}"))
+    }
+}
+
+// verus-boundary b64b16ecc7e0cf65096b16b3a5fb7b385200e3231dcc492978eddec9ab10ab5c Serialize OC01 and LRAT, using only checked images for externally observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
     let mut countdown_bound = None;
     let mut split = Vec::new();
-    let (filter, active, result, fallback) = if let Some(loop_spec) = f.countdown {
+    let (mut filter, mut active, mut result, mut fallback) = if let Some(loop_spec) = f.countdown {
         crate::proof::validate(f)?;
         let bound = crate::proof::high(Atom::Param(0), f, &[]);
         let (filter, active, next, state) = c.countdown(f, loop_spec, bound)?;
@@ -464,10 +559,48 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         let lanes = |args: &[Atom]| args.iter().map(|&a| values.word(a).to_vec()).collect();
         (filter, active, lanes(&f.result), lanes(&f.fallback))
     };
-    let bad = c.violation()?;
+    let mut bad = c.violation()?;
+    let mut substitution = None;
+    if !c.sites.is_empty() {
+        let mut roots = vec![filter, bad, active];
+        roots.extend(result.iter().chain(&fallback).flatten().copied());
+        let (mut dest, images, plan) = c.replace(&roots)?;
+        let (lemma, lrat) = xor_lemma()?;
+        let sub = Substitution {
+            before: c.bytes(filter, bad),
+            plan,
+            lemma,
+            lrat,
+            sites: c.sites.len(),
+            active,
+            result: result.clone(),
+            fallback: fallback.clone(),
+        };
+        // Proposed wire numbers supply the new header only. Accept every
+        // observable wire, including auxiliary LRAT goals, via L0.
+        let after = dest.bytes(images[filter as usize], images[bad as usize]);
+        let map = sub.checked(&after)?;
+        let image = |wire| {
+            map.image(wire)
+                .ok_or_else(|| format!("L0_REJECTED: missing OS01 image for {wire}"))
+        };
+        for wire in [&mut filter, &mut bad, &mut active]
+            .into_iter()
+            .chain(result.iter_mut().chain(&mut fallback).flatten())
+            .chain(&mut split)
+        {
+            *wire = image(*wire)?;
+        }
+        for &fault in &c.faults {
+            dest.faults.insert(image(fault)?);
+        }
+        c = dest;
+        substitution = Some(sub);
+    }
     let mut cnf = Cnf::from(&c, filter, bad);
     let lrat = cnf.proof(&c, &split)?;
     Ok(Bundle {
+        substitution,
         ocirc: c.bytes(filter, bad),
         witness,
         lrat,

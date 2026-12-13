@@ -889,3 +889,95 @@ fn decimal_carry_proof_checks_the_whole_input_range() {
     assert!(b.observe(&[u64::MAX / 10, 0]).is_err());
     assert!(check(&b.ocirc, &b.witness, &b.lrat[..b.lrat.len() / 2]).is_err());
 }
+
+fn assert_public_images(b: &finite::Bundle) {
+    let s = b.substitution.as_ref().unwrap();
+    let map = s.checked(&b.ocirc).unwrap();
+    assert_eq!(map.image(s.active), Some(b.active));
+    for (old, new) in [(&s.result, &b.result), (&s.fallback, &b.fallback)] {
+        assert_eq!(old.len(), new.len());
+        for (src, dst) in old.iter().zip(new) {
+            assert_eq!(
+                src.iter()
+                    .map(|&id| map.image(id).unwrap())
+                    .collect::<Vec<_>>(),
+                *dst
+            );
+        }
+    }
+}
+
+#[test]
+fn decimal_append_reuses_one_checked_rule_and_preserves_shared_gates() {
+    let f = front::parse(include_str!("../bootstrap/tokens.omega"))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name == "decimal_append")
+        .unwrap();
+    let b = finite::encode(&f).unwrap();
+    assert_public_images(&b);
+    let mut s = b.substitution.unwrap();
+    let map = s.checked(&b.ocirc).unwrap();
+    let old = u16::from_le_bytes([s.before[6], s.before[7]]) as usize;
+    let start = 4 + 2 * old;
+    assert_eq!(s.sites, 3 * 64);
+    assert!(b.ocirc.len() < s.before.len());
+    assert_eq!(s.plan.len(), start + 10 * s.sites);
+    let mut shared = false;
+    let mut dropped = false;
+    for row in s.plan[start..].chunks_exact(10) {
+        let field = |i: usize| u16::from_le_bytes([row[i], row[i + 1]]);
+        assert_eq!(map.image(field(0)), Some(1));
+        shared |= map.image(field(4)).is_some();
+        dropped |= map.image(field(6)).is_none();
+    }
+    assert!(shared && dropped);
+    assert_ne!(s.result, b.result);
+
+    let mut damaged = b.ocirc.clone();
+    damaged[10..12].copy_from_slice(&1u16.to_le_bytes());
+    assert!(s.checked(&damaged).is_err());
+    s.plan[start + 2] ^= 1;
+    assert!(s.checked(&b.ocirc).is_err());
+    s.plan[start + 2] ^= 1;
+    s.lemma[8] = 3;
+    assert!(s.checked(&b.ocirc).is_err());
+    s.lemma[8] = 2;
+    s.lrat.clear();
+    assert!(s.checked(&b.ocirc).is_err());
+}
+
+#[test]
+fn xor_rewrite_checks_both_exits_and_skips_distinct_inputs() {
+    let add = front::parse(ADD).unwrap().remove(0);
+    let ordinary = finite::encode(&add).unwrap();
+    assert!(ordinary.substitution.is_none());
+    assert_eq!(ordinary.observe(&[0, 1]).unwrap(), (true, vec![1]));
+    let src = FIRE
+        .replace(
+            "(s[i] - den[i]) + num[i]",
+            "(s[i] - den[i]) + (s[i] - den[i])",
+        )
+        .replace("(s - den) + num", "(s - den) + (s - den)");
+    let guarded = front::parse(&src).unwrap().remove(0);
+    let b = finite::encode(&guarded).unwrap();
+    assert_public_images(&b);
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    let mut args = [0; 24];
+    args[0] = 3;
+    args[8] = 2;
+    assert_eq!(
+        b.observe(&args).unwrap(),
+        (true, vec![2, 0, 0, 0, 0, 0, 0, 0])
+    );
+    args[8] = 4;
+    assert_eq!(
+        b.observe(&args).unwrap(),
+        (false, vec![3, 0, 0, 0, 0, 0, 0, 0])
+    );
+    let mut s = b.substitution.unwrap();
+    let first = 3 + u16::from_le_bytes([s.before[4], s.before[5]]);
+    let pos = 4 + 2 * usize::from(s.result[0][0] - first);
+    s.plan[pos..pos + 2].fill(0);
+    assert!(s.checked(&b.ocirc).is_err());
+}
