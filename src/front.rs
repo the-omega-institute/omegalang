@@ -22,15 +22,18 @@ pub struct Value {
     pub lanes: Vec<Atom>,
 }
 impl Value {
+    // verus-boundary ff53c3969d564b46387c8125bb2d93c70a58c554b4e1cafb696738bd165a37a7 Lower an external scalar token to a one-lane SSA operand.
     fn scalar(a: Atom) -> Self {
         Self {
             reg: false,
             lanes: vec![a],
         }
     }
+    // verus-boundary 24f81bdf1d99ff8979acd566b33912ae35dc0e36cc95d3994d4a8e8c5cbbd156 Decode the scalar flag and lane count for signature matching.
     fn width(&self) -> (bool, usize) {
         (self.reg, self.lanes.len())
     }
+    // verus-boundary 9fb059aa21db8efc3d728d086a8a784405fd47d39e5d180b84fcec3344a4657a Translate two operand lists to lane pairs or a shape diagnostic.
     fn zip(&self, b: &Self) -> Result<Vec<Bound>> {
         if self.width() != b.width() {
             return Err("TYPE_ERROR: incompatible lane types".into());
@@ -60,6 +63,7 @@ type Env = BTreeMap<String, Value>;
 type Type = (bool, usize);
 type Types = BTreeMap<String, Type>;
 
+// verus-boundary 72f7fe622c38a74a923b6c16f3df43912d28810b90631e06976ab6ffa0c2e1d1 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
     let mut rest = s;
     let mut tokens = Vec::new();
@@ -100,9 +104,11 @@ struct Parser<'a> {
     tokens: &'a [String],
 }
 impl Parser<'_> {
+    // verus-boundary 2c1ae68993dc3afb163f9fac4bec898b0858ab1c45e987b20accd3d804cee3f7 Read the next .omega token without consuming it.
     fn peek(&self) -> &str {
         self.tokens.first().map_or("", String::as_str)
     }
+    // verus-boundary df5e61042e4b254ff9ca54ac744420fa31aaf2f83a2692c1dcc8ae66d351abfe Consume the matching .omega token.
     fn eat(&mut self, s: &str) -> bool {
         if self.peek() == s {
             self.tokens = &self.tokens[1..];
@@ -111,6 +117,7 @@ impl Parser<'_> {
             false
         }
     }
+    // verus-boundary 39625b454e36d301d61dc4ff8e45823339762f7ae08b3613a54972193ccf857d Translate a token mismatch into a parser diagnostic.
     fn expect(&mut self, s: &str) -> Result<()> {
         if self.eat(s) {
             Ok(())
@@ -118,6 +125,7 @@ impl Parser<'_> {
             Err(format!("PARSE_ERROR: expected {s}, got {:?}", self.peek()))
         }
     }
+    // verus-boundary 0c213ab3dd88aeb3cebb04b40da0c93d6db2d9f6a4cbec16d9eb000f5082ad8e Read one source token, rejecting premature EOF.
     fn word(&mut self) -> Result<String> {
         let w = self.peek().to_string();
         if w.is_empty() {
@@ -126,6 +134,7 @@ impl Parser<'_> {
         self.tokens = &self.tokens[1..];
         Ok(w)
     }
+    // verus-boundary aa31fe9afbc177b402df1e056fafdb4af6500a3435419e483e1dbe23e30e56e7 Decode the source identifier spelling.
     fn ident(&mut self) -> Result<String> {
         let name = self.word()?;
         if !name.as_bytes()[0].is_ascii_alphabetic() || name == "result" {
@@ -133,11 +142,13 @@ impl Parser<'_> {
         }
         Ok(name)
     }
+    // verus-boundary 92b8866e8841e53c0a40fd29c9bd4d7a965bf5b82f678e17cc8bc34cc6f580ae Decode a decimal source literal to a U64.
     fn number(&mut self) -> Result<u64> {
         self.word()?
             .parse()
             .map_err(|_| "TYPE_ERROR: expected U64 literal".into())
     }
+    // verus-boundary 51956cc9dd241b19b99d6b1bdb86c403fbf6204fd559c1f949889a167343165d Decode U64, registers and type aliases in the external grammar.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         if self.eat("U64") {
             return Ok((false, 1));
@@ -156,6 +167,7 @@ impl Parser<'_> {
             .copied()
             .ok_or_else(|| "TYPE_ERROR: unknown type".into())
     }
+    // verus-boundary cad7b491749eb6678aeff9361742a07b72436cfa3ae4b76d494c57ce9dec1aa1 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -203,6 +215,7 @@ impl Parser<'_> {
         }
         Ok(value.clone())
     }
+    // verus-boundary 496ae56cc30fcd364529ba799ba33cedecb13d42fb6d69fcc92fd859b1a642d0 Translate left-associated source expressions to a typed SSA graph.
     fn expr(
         &mut self,
         vars: &Env,
@@ -234,6 +247,7 @@ impl Parser<'_> {
         }
         Ok(x)
     }
+    // verus-boundary 4d69cd513513809cb2372fac3c94827ea93ae916c107a373ad940a8b026bd27b Decode finite source ranges for lane expansion.
     fn range(&mut self) -> Result<Option<(String, usize)>> {
         if !self.eat("forall") {
             return Ok(None);
@@ -249,6 +263,7 @@ impl Parser<'_> {
         }
         Ok(Some((index, n as usize)))
     }
+    // verus-boundary af5ee9f001241fff7efae6e6f12c5fffcacda026148e39bee731d2367b90ffa0 Translate comparisons to lane-indexed pairs.
     fn conditions(&mut self, vars: &Env, nodes: &mut Vec<Node>, eq: bool) -> Result<Vec<Bound>> {
         let range = self.range()?;
         let start = *self;
@@ -276,6 +291,7 @@ impl Parser<'_> {
         }
         Ok(out)
     }
+    // verus-boundary 8338cfcfb265e1a429c2c46c68048ad80e11b387f364848f10ff200483748860 Translate a source block and its return shape.
     fn block(
         &mut self,
         mut env: Env,
@@ -308,6 +324,7 @@ impl Parser<'_> {
         self.expect("}")?;
         Ok(v)
     }
+    // verus-boundary 100d4f1637f8bbc0be3e0e41b795861791a3d33fc955240570fa9e09798fde82 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -484,6 +501,7 @@ impl Parser<'_> {
         Ok(f)
     }
 }
+// verus-boundary eced8d68fd0189fc20ddcd31c3c8a1cfad0c0888e883f92b55f4a3908a86c481 Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser { tokens: &tokens };

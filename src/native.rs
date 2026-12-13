@@ -5,19 +5,22 @@ use crate::{
 };
 use std::fmt::Write;
 
-fn read(a: Atom, args: &[u64], vals: &[u128]) -> u128 {
+// verus-boundary 126ccc738816d4c009c8433f9316410d10aa1e27a0a22cf789f930318c15a42b Decode a lane operand in a differential case.
+fn read(a: Atom, args: &[u64], vals: &[u64]) -> u64 {
     match a {
-        Atom::Param(i) => args[i].into(),
-        Atom::Const(n) => n.into(),
+        Atom::Param(i) => args[i],
+        Atom::Const(n) => n,
         Atom::Temp(i) => vals[i],
     }
 }
+// verus-boundary 416d51bbb7cd686468c8e8c86292fdeaad38a5bf9fa9724241b6cc0e30a092e3 Decode a conjunction of SSA comparisons in an input record.
 fn holds(bounds: &[Bound], args: &[u64]) -> bool {
     bounds
         .iter()
         .all(|&(a, b)| read(a, args, &[]) <= read(b, args, &[]))
 }
-pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u128>)> {
+// verus-boundary 7dbfa62a1585c5d22040ffe6c69c3cf995bcd3160cabde879fa86c564e79d9e3 Translate the SSA record into the reference row using the verified arithmetic evaluator.
+pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
     if args.len() != f.inputs || !holds(&f.requires, args) {
         return Err("INVALID_INPUT: requires".into());
     }
@@ -26,14 +29,8 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u128>)> {
     if active {
         for &(op, a, b) in &f.nodes {
             let (x, y) = (read(a, args, &vals), read(b, args, &vals));
-            let z = match op {
-                Op::Add => x + y,
-                Op::Sub if y <= x => x - y,
-                Op::Sub => return Err("PROOF_GAP: OBL_SUB_EXACT".into()),
-            };
-            if z > u128::from(u64::MAX) {
-                return Err("PROOF_GAP: OBL_HORIZON_U64".into());
-            }
+            let z = crate::limits::reference(op == Op::Add, x, y)
+                .ok_or("PROOF_GAP: invalid arithmetic in reference evaluator")?;
             vals.push(z);
         }
     }
@@ -43,6 +40,7 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u128>)> {
         output.iter().map(|&v| read(v, args, &vals)).collect(),
     ))
 }
+// verus-boundary 494e59f454230341cda1d9b7cfa4026c2b13c604c39248b68a641f2b294edbcc Render an SSA atom in Rust syntax.
 fn rust(a: Atom) -> String {
     match a {
         Atom::Param(i) => format!("x[{i}]"),
@@ -50,6 +48,7 @@ fn rust(a: Atom) -> String {
         Atom::Temp(i) => format!("t{i}"),
     }
 }
+// verus-boundary 506183eb4ec2787771228072da29de96b48cbc694b90693e0fd393c7850e2b95 Render a fixed register result as a Rust array.
 fn array(atoms: &[Atom]) -> String {
     format!(
         "[{}]",
@@ -61,6 +60,7 @@ fn array(atoms: &[Atom]) -> String {
             .join(", ")
     )
 }
+// verus-boundary fde26d85a0640b29529542572949fbdb05322bf8709750448b02f0dbd71cb263 Render guard clauses as Rust comparisons.
 fn check(bounds: &[Bound]) -> String {
     bounds
         .iter()
@@ -68,6 +68,7 @@ fn check(bounds: &[Bound]) -> String {
         .collect::<Vec<_>>()
         .join(" && ")
 }
+// verus-boundary 06d175501cba7ecc449cf6fc9dc2a92f39ce0e580d749587e413eb57cd4f9993 Emit the native Rust library functions and stdin driver.
 pub fn source(functions: &[Function]) -> String {
     let mut code = "#![forbid(unsafe_code)]\n".to_string();
     let mut dispatch = String::new();
@@ -114,6 +115,7 @@ pub fn source(functions: &[Function]) -> String {
 
 // Propagate order constraints before sampling. Reject, never silently keep,
 // any case that still violates the precondition.
+// verus-boundary f7da6399dedc8dad0c4a637b5ed36c4d53f2e3fa5a5644a800b70131dccdc681 Translate interval and guard constraints to a native input row using the verified range selector.
 pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     if k == 0 {
         return Ok(f.witness.clone());
@@ -123,10 +125,10 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     for _ in 0..f.inputs {
         for &(a, b) in &f.requires {
             if let Atom::Param(i) = a {
-                hi[i] = hi[i].min(read(b, &hi, &[]) as u64)
+                hi[i] = hi[i].min(read(b, &hi, &[]))
             }
             if let Atom::Param(i) = b {
-                lo[i] = lo[i].max(read(a, &lo, &[]) as u64)
+                lo[i] = lo[i].max(read(a, &lo, &[]))
             }
         }
     }
@@ -138,13 +140,12 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
         *seed ^= *seed << 13;
         *seed ^= *seed >> 7;
         *seed ^= *seed << 17;
-        let random = (u128::from(*seed) % (u128::from(h - l) + 1)) as u64;
         args.push(match k {
             1 => l,
             2 => h,
             3 => l.saturating_add(1).min(h),
             4 => h.saturating_sub(1).max(l),
-            _ => l + random,
+            _ => crate::limits::choose(l, h, *seed),
         });
     }
     // Vary both outcomes of vector guards, including high-dimensional ones.
@@ -156,7 +157,7 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     for _ in 0..f.inputs {
         for &(a, b) in f.requires.iter().chain(guards) {
             if let Atom::Param(i) = a {
-                args[i] = args[i].min(read(b, &args, &[]) as u64).max(lo[i]);
+                args[i] = args[i].min(read(b, &args, &[])).max(lo[i]);
             }
         }
     }

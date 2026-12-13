@@ -6,6 +6,7 @@ use crate::{
 };
 use std::fmt::Write;
 
+// verus-boundary 94c8012b78859a0aba5d39d53fe3c94822cc4c74dc1c230f81ad4fe191f059f5 Resolve a lane operand in a witness trace.
 fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
     match a {
         Atom::Const(c) => c,
@@ -13,6 +14,7 @@ fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
         Atom::Temp(i) => temps[i],
     }
 }
+// verus-boundary 8ef0c37cf7babec62639ce8987fea4a86fc0136a763c672f4e35fcef0e5a576c Decode the tightest literal limit for a lane from the SSA precondition.
 fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     match x {
         Atom::Const(n) => n,
@@ -29,6 +31,7 @@ fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     }
 }
 
+// verus-boundary 136b81a3bace0eda0600ce96e1d0c2c96f32796de029246cc3bbbc9ab01d00d1 Translate per-node obligations to arithmetic checks and compiler diagnostics.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -68,9 +71,11 @@ struct Cell {
     y: u64,
 }
 impl Cell {
+    // verus-boundary dab8bac7192cc912519e79c0b8155817dfb2fe6dc3da8f651fc9806c0f052a64 Map a circuit opcode to signed reference arithmetic.
     fn result(self) -> i128 {
         crate::limits::signed(self.op == Op::Add, self.x, self.y)
     }
+    // verus-boundary fd008ab5c150876a5ad6082993ba0f2a58e920c0a18266c8b364ea18b8e1b7e3 Encode the MM1 cell family.
     fn tag(self) -> char {
         match self.op {
             Op::Add => 'a',
@@ -78,6 +83,7 @@ impl Cell {
         }
     }
     // Independent rendering of the two expected sides of the MM1 macro.
+    // verus-boundary 92bcd37584ab73a9b3fad66edec20f972d5f1bbfc63bdd94ee9401e17324b912 Serialize independent expected and computed MM0 bit-cell terms.
     fn expressions(self) -> (String, String) {
         let mut carry = 0i8;
         let mut cells = vec![];
@@ -120,6 +126,7 @@ impl Cell {
     }
 }
 
+// verus-boundary 09baa389bbd9e6f49938d881df1354eb3f6fa12e22192f6fa9db12cb9b715e8d Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(

@@ -41,7 +41,7 @@ fn all_lanes_and_both_branches() {
             } else {
                 args[i]
             };
-            assert_eq!(v[i], u128::from(expected));
+            assert_eq!(v[i], expected);
         }
     }
     assert_eq!(covered, [true, true]);

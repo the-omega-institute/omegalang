@@ -21,6 +21,7 @@ struct Options {
     genesis: Option<PathBuf>,
     count: usize,
 }
+// verus-boundary 3e28a0ced38735df14f118721cd9a998d3819bb1a7ade1af186691773a913168 Parse command line flags and paths.
 fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut args = args.into_iter();
     if args.next().as_deref() != Some("build") {
@@ -57,9 +58,11 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
         count,
     })
 }
+// verus-boundary 7468a2c58e995886e1f1bbe4a48c106ebc0b9a734ba478a2d320e9833affc763 Format OS errors in the CLI protocol.
 fn io(e: std::io::Error) -> String {
     format!("IO_ERROR: {e}")
 }
+// verus-boundary d578e5a8ecb9611715af78f98d06bf0a3c44853ef19667216559fd6547b84bc7 Execute an external compiler or native executable, reading its status and streams.
 fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     let child = cmd.output().map_err(io)?;
     if child.status.success() {
@@ -74,6 +77,7 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
+// verus-boundary f90f226e92dce514c653ef3dddaf7885eecb658f2ec8b793b21829b462f0d9a8 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<Value> {
     let src = out.join("impl.rs");
     let bin = out.join("native");
@@ -138,6 +142,7 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
     Ok(json!({"functions":stats,"diff_test":n}))
 }
 
+// verus-boundary f5845df4a0cf748910abc9d317a90c4bb5cb05c83627c886a2dac0784810e299 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     let genesis = omegamm0_core::GENESIS;
     if let Some(path) = o.genesis
@@ -193,6 +198,7 @@ fn build(o: Options) -> Result<Value> {
     }
     Ok(report)
 }
+// verus-boundary 49279f6cf1a038cde633934dacc499eddcbc64389a048ac579d7c6f442ec6a9d CLI process entry and JSON output.
 fn main() {
     match options(env::args().skip(1)).and_then(build) {
         Ok(r) => println!("{r}"),

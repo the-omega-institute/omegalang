@@ -736,6 +736,211 @@
         "role": "data",
         "roots": []
       }
+    },
+    {
+      "path": ".gitignore",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "Cargo.toml",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "Cargo.lock",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/main.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ]
+    },
+    {
+      "path": "src/limits.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "src/limits.rs",
+            "operation": "verify.arithmetic"
+          }
+        ]
+      }
+    },
+    {
+      "path": "src/front.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ]
+    },
+    {
+      "path": "src/native.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ]
+    },
+    {
+      "path": "src/proof.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ]
+    },
+    {
+      "path": "tactics/omega_norm.mm1",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "tests/behavior.rs",
+      "owner": "compiler-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "examples/fire.omega",
+      "owner": "compiler-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "examples/workspace.omega",
+      "owner": "compiler-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "verify.sh",
+      "owner": "compiler-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
     }
   ],
   "project_edges": [
@@ -1017,6 +1222,14 @@
       ],
       "timeout_seconds": 30,
       "output_limit_bytes": 65536
+    },
+    "test:compiler-tests": {
+      "operations": [
+        "verify.arithmetic",
+        "validate.compiler"
+      ],
+      "timeout_seconds": 600,
+      "output_limit_bytes": 2097152
     }
   },
   "cost_models": {

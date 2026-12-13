@@ -1,7 +1,21 @@
 {
   "schema": 2,
-  "repository": "chrono-harness/chrono-harness-template",
+  "repository": "the-omega-institute/omegalang",
   "requirements": [
+    {
+      "id": "compiler/checked-ssa",
+      "title": "Compile checked discrete SSA",
+      "behavior": "Elaborate finite U64 and register programs once and derive concrete conditional MM0 traces, checked native execution and a differential report.",
+      "acceptance": [
+        "Reject unproved intermediate add and subtract bounds and bad witnesses.",
+        "Check both transfer branches and compare at least 1000 valid inputs per function.",
+        "Verify concrete zero-axiom conversions independently in L0 and mm0-c."
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/the-omega-institute/omegalang/issues/1"
+      ]
+    },
     {
       "id": "template/install-new-template-host",
       "title": "从绿色模板首次安装",

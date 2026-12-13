@@ -1,3 +1,34 @@
+# OmegaLang
+
+[中文说明](README.zh-CN.md) · [Roadmap](https://github.com/the-omega-institute/omegamm0/issues/8)
+
+The M1 compiler accepts a loop-free subset of `.omega`. It elaborates the source once into ordered scalar SSA nodes. A `Reg[K]` expands to K lanes (1 through 64). The same nodes drive the mathematical reference evaluator, checked Rust output, and a concrete MM1 trace. See [two functions](examples/workspace.omega) and [guarded transfer](examples/fire.omega).
+
+## Build and check
+
+From this checkout, run `./verify.sh` with Rust 2024, Cargo, GCC, curl, tar and sha256sum available. It builds the pinned MM0 tools, tests the compiler, compiles both examples, checks 5,000 inputs per function, and verifies the stripped certificates using both the in-process L0 candidate and mm0-c. The script removes its temporary build afterwards.
+
+For your own source, put `mm0-rs` from [this revision](https://github.com/the-omega-institute/mm0/tree/f5e4a27485eb932f4321b7d71fed8462958ebe7c) and `rustc` on PATH, then run
+
+```sh
+cargo build --release --locked
+target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=target/fire
+```
+
+`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/4d9f7ae525cf275a6d1303f40db54ef3451c0270), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
+
+## Scope
+
+Each function provides a complete witness in parameter order. Preconditions are finite conjunctions of non-strict inequalities over inputs and literals. Postconditions compare the returned expression to the same normalized SSA terms. The guarded form checks the conjunction on success and its existential failure on the original state. Numeric shifts are constant. Branches and quantifiers use the forms shown in the examples. Unsupported forms, including loops, fail. A failed supplied witness reports `VACUOUS_PRECONDITION`, which alone cannot establish unsatisfiability.
+
+Every addition requires an upper bound that fits U64. Every subtraction requires a matching input or branch comparison, equal operands, zero subtrahend, or ordered literals. Even unused operations are checked. Unresolved conditions return `PROOF_GAP`. Generated Rust checks preconditions, then uses checked arithmetic. Differential execution includes the witness, boundary values and deterministic pseudorandom valid inputs, with a minimum of 1,000 cases per function.
+
+The MM0 profile has **zero axioms**. Each exported theorem converts an expected bit-string observation into the corresponding cell expression on one witness. The first and last steps carry the required `_witness` and `_sound` names. Intermediate observations use `_traceN`. MM0 checks each conversion independently. The names give no unconditional truth, universal contract proof, or proof of the compiler's translation. Auditors must compare the operand bits and trace ordering to the SSA and witness. The compiler checks these separately from L0.
+
+The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arithmetic checks, reference operations and range selection. The language and trace translators, differential case encoding and process I/O remain outside that proof. [Behavior tests](tests/behavior.rs) and the native differential runs exercise these boundaries.
+
+## Repository harness
+
 # Start a Chrono Harness repository
 
 [简体中文](README.zh-CN.md)

@@ -1,3 +1,13 @@
+# OmegaLang
+
+[完整命令、输入语法与核验范围](README.md) · [八槽转移](examples/fire.omega)
+
+在仓库根运行 `./verify.sh`。需要 Rust 2024、Cargo、GCC、curl、tar 和 sha256sum。程序构建固定版本的 MM0 工具，在三个函数上各执行 5,000 次差分，再用 L0 候选与 mm0-c 交叉核验。使用 `--workspace` 时从当前目录读取 `workspace.omega`。
+
+编译器按标量槽位建立 SSA，检查每个加法的上溢边界和每个减法的精确性。无公理模式下，证书只记录给定见证的条件转换。`_witness` 和 `_sound` 是轨迹首末两步的标签，无法据此推导对所有输入成立的契约。Verus 覆盖 `src/limits.rs` 中的六个算术和区间函数。其余翻译与外部调用按行为测试和实际差分核验。
+
+## 仓库工具
+
 # Chrono Harness 仓库起点
 
 [English](README.md)
