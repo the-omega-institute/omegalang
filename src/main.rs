@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[rustfmt::skip]
+mod column;
 mod front;
 mod limits;
 mod native;

@@ -27,6 +27,12 @@ The MM0 profile has **zero axioms**. Each exported theorem converts an expected 
 
 The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arithmetic checks, reference operations and range selection. The language and trace translators, differential case encoding and process I/O remain outside that proof. [Behavior tests](tests/behavior.rs) and the native differential runs exercise these boundaries.
 
+## Bootstrap
+
+[Column arithmetic](bootstrap/column.omega) generates the two Rust functions linked into [the trace encoder](src/column.rs). Each bit in a nonempty witness trace calls both functions. Subtraction complements the second input and borrow before summing. The result crosses two exactly when no borrow is needed. Strict Verus verifies the two emitted functions with hand-written contracts and their composition. All 16 single-bit cases have an independent truth-table check.
+
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/48739dc7365b8812ba612d927c5ad4293aa7e25e) and the current compiler in different Cargo target directories. Each compiles the same source. The check compares emitted Rust, MM0 targets and stripped MMB bytes, then independently verifies the certificate. A separate Rust test compares the linked functions against the generated source. The checked-in projection lets an ordinary Cargo build start without fetching another compiler. The front end, general safety checks, emitter, driver and Verus contracts remain hand-written.
+
 ## Repository harness
 
 # Start a Chrono Harness repository

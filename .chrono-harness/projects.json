@@ -71,6 +71,28 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
+        },
+        "columns": {
+          "operation": "verify.columns",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.columns.rlib,dep-info={operation_state}/verify.columns.rlib.d",
+            "src/column.rs",
+            "-o",
+            "{operation_state}/verify.columns.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
         }
       }
     },

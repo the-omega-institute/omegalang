@@ -25,3 +25,18 @@ for program in workspace fire; do
     "$work/target/release/omegalang" build "examples/$program.omega" --diff-test=5000 --out-dir="$work/$program"
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
+
+# Build the seed from the immutable M1 release candidate without sharing
+# Cargo fingerprints with the compiler under test.
+seed=48739dc7365b8812ba612d927c5ad4293aa7e25e
+sha=a747a3996a8108dde77ec4a66df834e5c5e82eccf22b301de3f36e01cd7b9aac
+curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$seed" -o "$work/seed.tar.gz"
+printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
+tar -xzf "$work/seed.tar.gz" -C "$work"
+cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
+"$work/seed/release/omegalang" build bootstrap/column.omega --out-dir="$work/stage1"
+"$work/target/release/omegalang" build bootstrap/column.omega --out-dir="$work/stage2"
+for name in impl.rs target.mm0 proof.mmb; do
+    cmp "$work/stage1/$name" "$work/stage2/$name"
+done
+"$work/mm0-c" "$work/stage2/proof.mmb" < "$work/stage2/target.mm0"

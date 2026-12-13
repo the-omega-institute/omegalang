@@ -1,3 +1,6 @@
+#[rustfmt::skip]
+#[path="../src/column.rs"]
+mod column;
 #[path = "../src/front.rs"]
 mod front;
 #[path = "../src/limits.rs"]
@@ -104,4 +107,41 @@ fn rejected_horizon_and_exact_limits() {
     assert_eq!(limits::reference(false, 0, 1), None);
     assert_eq!(limits::reference(true, u64::MAX, 0), Some(u64::MAX));
     assert_eq!(limits::choose(0, u64::MAX, u64::MAX), u64::MAX);
+}
+
+#[test]
+fn bootstrap_cells() {
+    for a in 0..=1 {
+        for b in 0..=1 {
+            for c in 0..=1 {
+                for op in [front::Op::Add, front::Op::Sub] {
+                    let (carry, digit) = column::column(op == front::Op::Sub, a, b, c);
+                    let n = match op {
+                        front::Op::Add => (a + b + c) as i64,
+                        front::Op::Sub => a as i64 - b as i64 - c as i64,
+                    };
+                    assert_eq!((carry, digit), (!(0..2).contains(&n), (n & 1) as u64));
+                }
+            }
+        }
+    }
+}
+
+// Verify the source used in the executable against the compiler's projection.
+// Proof attributes and the standalone stdin driver are outside the generated functions.
+#[test]
+fn compiler_links_the_generated_functions() {
+    let src = include_str!("../bootstrap/column.omega");
+    let generated = native::source(&front::parse(src).unwrap());
+    let linked = include_str!("../src/column.rs");
+    let mut count = 0;
+    for function in generated
+        .split("\n\n")
+        .take_while(|part| !part.starts_with("fn main()"))
+    {
+        let (_, body) = function.split_once("pub fn ").expect("generated function");
+        assert!(linked.contains(&format!("pub fn {body}")));
+        count += 1;
+    }
+    assert_eq!(count, 2);
 }

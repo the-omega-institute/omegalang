@@ -1,0 +1,19 @@
+module compiler::column;
+
+fn total(a: U64, b: U64, c: U64) -> U64
+    witness(a=1,b=1,c=1)
+    requires a <= 1 && b <= 1 && c <= 1
+    ensures result == a + b + c
+{
+    return a + b + c;
+}
+
+fn reduce(s: Reg[1], threshold: Reg[1]) -> (bool, Reg[1])
+    witness(s=[3],threshold=[2])
+    requires s[0] <= 3 && threshold[0] <= 2
+    ensures result.0 == true ==> (forall i in 0..1 => s[i] >= threshold[i] && result.1[i] == s[i] - threshold[i])
+    ensures result.0 == false ==> (exists i in 0..1 => s[i] < threshold[i]) && result.1 == s
+{
+    if s >= threshold { return (true, s - threshold); }
+    else { return (false, s); }
+}
