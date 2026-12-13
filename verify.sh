@@ -43,29 +43,39 @@ for program in workspace fire countdown; do
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
 
-"$work/target/release/omegalang" build bootstrap/tokens.omega --emit-module --diff-test=5000 --out-dir="$work/tokens"
-"$work/mm0-c" "$work/tokens/proof.mmb" < "$work/tokens/target.mm0"
-
-# Build the seed from the immutable M1 release candidate without sharing
-# Cargo fingerprints with the compiler under test.
-seed=48739dc7365b8812ba612d927c5ad4293aa7e25e
-sha=a747a3996a8108dde77ec4a66df834e5c5e82eccf22b301de3f36e01cd7b9aac
+# This seed implements select but still uses the handwritten token rules.
+seed=1e36ff2247e981d9b84a8b660c38ac435db8861e
+sha=d7f0101511ec3bfb9c24b90a00881a37f4ec0660b57435ac341ef561fede853a
 curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$seed" -o "$work/seed.tar.gz"
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"
 cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
-"$work/seed/release/omegalang" build bootstrap/column.omega --out-dir="$work/stage1"
-"$work/target/release/omegalang" build bootstrap/column.omega --emit-module --out-dir="$work/stage2"
-cmp src/generated.rs "$work/stage2/module.rs"
+# Reconstruct the compiler in a separate Cargo workspace. Copy only hand-written
+# sources. Both generated modules must be supplied by the previous compiler.
+mkdir -p "$work/rebuild/src" "$work/rebuild/tactics"
+cp Cargo.toml Cargo.lock "$work/rebuild/"
+cp src/main.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$work/rebuild/src/"
+cp tactics/omega_norm.mm1 "$work/rebuild/tactics/"
+for program in column tokens; do
+    "$work/seed/release/omegalang" build "bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
+done
+cp "$work/seed-column/module.rs" "$work/rebuild/src/generated.rs"
+cp "$work/seed-tokens/module.rs" "$work/rebuild/src/generated_tokens.rs"
+cargo build --locked --release --offline --manifest-path "$work/rebuild/Cargo.toml" --target-dir "$work/rebuilt"
+for program in column tokens; do
+    "$work/rebuilt/release/omegalang" build "bootstrap/$program.omega" --emit-module --diff-test=5000 --out-dir="$work/rebuilt-$program"
+    for name in impl.rs module.rs driver.rs target.mm0 proof.mm1 proof.mmb; do
+        cmp "$work/seed-$program/$name" "$work/rebuilt-$program/$name"
+    done
+    "$work/mm0-c" "$work/rebuilt-$program/proof.mmb" < "$work/rebuilt-$program/target.mm0"
+done
+cmp src/generated.rs "$work/rebuilt-column/module.rs"
+cmp src/generated_tokens.rs "$work/rebuilt-tokens/module.rs"
 # Compile the same two pieces as an external library and consumer.
-rustc --edition 2024 --crate-type lib --crate-name omega_science "$work/stage2/module.rs" -o "$work/libomega_science.rlib"
-printf '%s\n' 'use omega_science::*;' 'include!("stage2/driver.rs");' > "$work/consumer.rs"
+rustc --edition 2024 --crate-type lib --crate-name omega_science "$work/rebuilt-column/module.rs" -o "$work/libomega_science.rlib"
+printf '%s\n' 'use omega_science::*;' 'include!("rebuilt-column/driver.rs");' > "$work/consumer.rs"
 rustc --edition 2024 "$work/consumer.rs" --extern "omega_science=$work/libomega_science.rlib" -o "$work/consumer"
 printf '%s\n' '0 1 1 1' '1 3 2' '1 1 2' > "$work/inputs"
 "$work/consumer" < "$work/inputs" > "$work/linked"
-"$work/stage2/native" < "$work/inputs" > "$work/inlined"
+"$work/rebuilt-column/native" < "$work/inputs" > "$work/inlined"
 cmp "$work/linked" "$work/inlined"
-for name in impl.rs target.mm0 proof.mmb; do
-    cmp "$work/stage1/$name" "$work/stage2/$name"
-done
-"$work/mm0-c" "$work/stage2/proof.mmb" < "$work/stage2/target.mm0"

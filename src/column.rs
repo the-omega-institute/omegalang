@@ -3,6 +3,9 @@
 use vstd::prelude::*;
 #[path = "generated.rs"]
 mod generated;
+#[path = "generated_tokens.rs"]
+mod generated_tokens;
+pub use self::generated_tokens::{omega_compound, omega_kind};
 use self::generated::{omega_reduce, omega_total};
 pub use self::generated::omega_take;
 

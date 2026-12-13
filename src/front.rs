@@ -1,5 +1,8 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
-use crate::Result;
+use crate::{
+    Result,
+    column::{omega_compound, omega_kind},
+};
 use std::collections::BTreeMap;
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
@@ -85,7 +88,7 @@ type Env = BTreeMap<String, Value>;
 type Type = (bool, usize);
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary 767c91e1a1a08189c2e432c40ab8b4ca65eae7d1eba1e196572658f1fbe38c7b Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary 3c3f6018baf6bbf2f251b7f00e8cebc4ebf98b9f4e68611b6985a5bf6552f634 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
@@ -94,11 +97,23 @@ fn lex(s: &str) -> Result<Vec<String>> {
     let mut rest = s;
     let mut tokens = Vec::new();
     while !rest.is_empty() {
-        rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
+        let bytes = rest.as_bytes();
+        let first = u64::from(bytes[0]);
+        let (_, [kind]) = omega_kind([first]);
+        if kind == 5 {
+            rest = &rest[1..];
+            continue;
         }
-        if rest.starts_with("//") {
+        if !bytes[0].is_ascii() {
+            let trimmed = rest.trim_start();
+            if trimmed.len() < rest.len() {
+                rest = trimmed;
+                continue;
+            }
+        }
+        let next_byte = |i: usize| u64::from(bytes.get(i).copied().unwrap_or(0));
+        let (_, [compound]) = omega_compound([first, next_byte(1), next_byte(2)]);
+        if compound == 4 {
             rest = rest.split_once('\n').map_or("", |(_, r)| r);
             continue;
         }
@@ -106,17 +121,14 @@ fn lex(s: &str) -> Result<Vec<String>> {
         if tokens.len() == TOKENS {
             return Err(format!("CAPACITY: token {TOKENS} at byte {byte}"));
         }
-        let count = if let Some(op) = ["==>", "::", "->", "..", "=>", "<=", ">=", "==", "&&", "<<"]
-            .iter()
-            .find(|&&op| rest.starts_with(op))
-        {
-            op.len()
-        } else if "(){}[],.:;=+-<".contains(rest.as_bytes()[0] as char) {
-            1
-        } else {
-            rest.bytes()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
-                .count()
+        let count = match (compound, kind) {
+            (2 | 3, _) => compound as usize,
+            (0, 4) => 1,
+            (0, 1..=3) => rest
+                .bytes()
+                .take_while(|&b| matches!(omega_kind([u64::from(b)]).1[0], 1..=3))
+                .count(),
+            _ => 0,
         };
         if count == 0 {
             return Err(format!(
@@ -184,10 +196,10 @@ impl Parser<'_> {
         self.position += 1;
         Ok(w)
     }
-    // verus-boundary aa31fe9afbc177b402df1e056fafdb4af6500a3435419e483e1dbe23e30e56e7 Decode the source identifier spelling.
+    // verus-boundary bc61da6aed1242622f53f0509e96fa96e57114e14e3795ab3bc6a474f5a7eb36 Decode the source identifier spelling.
     fn ident(&mut self) -> Result<String> {
         let name = self.word()?;
-        if !name.as_bytes()[0].is_ascii_alphabetic() || name == "result" {
+        if omega_kind([u64::from(name.as_bytes()[0])]).1[0] != 1 || name == "result" {
             return Err(format!("PARSE_ERROR: invalid identifier {name}"));
         }
         Ok(name)
@@ -229,7 +241,7 @@ impl Parser<'_> {
         Ok(Atom::Temp(nodes.len() - 1))
     }
 
-    // verus-boundary 59033d2204110b22775734be5562d6183b390b0011a70062cf9e9e659b03ff39 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary 89c55a09a28496490f56d7a5bcc35b4dc1aa0d098b4968da9a86ea30619c0e9f Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -241,7 +253,12 @@ impl Parser<'_> {
             self.expect(")")?;
             return Ok(x);
         }
-        if self.peek().starts_with(|c: char| c.is_ascii_digit()) {
+        if self
+            .peek()
+            .as_bytes()
+            .first()
+            .is_some_and(|&c| omega_kind([u64::from(c)]).1[0] == 2)
+        {
             let mut n = self.number()?;
             if self.eat("<<") {
                 let b = self.number()?;

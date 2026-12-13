@@ -135,6 +135,11 @@ fn compiler_links_the_generated_module() {
     let src = include_str!("../bootstrap/column.omega");
     let generated = native::render(&front::parse(src).unwrap(), true);
     assert_eq!(generated, include_str!("../src/generated.rs"));
+    let tokens = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
+    assert_eq!(
+        native::render(&tokens, true),
+        include_str!("../src/generated_tokens.rs")
+    );
 }
 
 const COUNTDOWN: &str = include_str!("../examples/countdown.omega");
@@ -443,4 +448,37 @@ fn select_depth_and_equality_at_machine_limits() {
             .unwrap_err()
             .starts_with("CAPACITY: nesting")
     );
+}
+
+#[test]
+fn linked_token_rules_cover_the_full_lookahead() {
+    for a in 0..=u8::MAX {
+        assert_eq!(column::omega_kind([a.into()]), (true, [expected_kind(a)]));
+        for b in 0..=u8::MAX {
+            for c in 0..=u8::MAX {
+                assert_eq!(
+                    column::omega_compound([a.into(), b.into(), c.into()]),
+                    (true, [expected_compound(a, b, c)]),
+                    "lookahead {a} {b} {c}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn word_boundaries_comments_and_utf8_positions() {
+    let src = format!("\u{2003}\t// ignored \u{03c0}\n{CLASS}// no newline");
+    assert_eq!(front::parse(&src).unwrap()[0].name, "digit");
+    for (tail, offset) in [("/", 0), ("&", 0), ("\u{2003}\u{03c0}", 3), ("=@", 1)] {
+        let err = front::parse(&format!("{CLASS}{tail}")).unwrap_err();
+        assert!(
+            err.ends_with(&format!("at byte {}", CLASS.len() + offset)),
+            "{err}"
+        );
+    }
+    for name in ["_f", "3foo"] {
+        assert!(front::parse(&CLASS.replace("digit", name)).is_err());
+    }
+    assert!(front::parse(&CLASS.replace("digit", "digit_3")).is_ok());
 }
