@@ -1,8 +1,8 @@
-//! OC01 emission from the checked straight-line SSA. The proof producer is
+//! OC01 emission from the checked SSA. The proof producer is
 //! untrusted. L0 rebuilds every input clause independently from the circuit.
 use crate::{
     Result,
-    front::{Atom, Bound, Function, Node, Op},
+    front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,6 +19,7 @@ pub struct Bundle {
     pub ocirc: Vec<u8>,
     pub witness: Vec<u8>,
     pub lrat: Vec<u8>,
+    pub countdown_bound: Option<u64>,
     pub active: Wire,
     pub result: Vec<Vec<Wire>>,
     pub fallback: Vec<Vec<Wire>>,
@@ -160,11 +161,8 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 72d29226590ead56cbbfbfcdcafac93d2a80eada1af0f8e36c993ea7ad208032 Translate typed straight-line SSA to OC01 records and output wire maps.
-    fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Wire, Values)> {
-        if f.countdown.is_some() {
-            return Err("PROOF_GAP: --finite requires loop-free SSA".into());
-        }
+    // verus-boundary 8f8ac4d1d2db822257ff04e627793d7f84f73149090bcb870a67816d2ef4643b Translate typed straight-line SSA to OC01 records and output wire maps.
+    fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         if f.inputs == 0 || f.inputs > 1023 {
             return Err(GAP.into());
         }
@@ -211,11 +209,51 @@ impl Circuit {
         }
         self.post(active, &f.post, &values)?;
         self.post(inactive, &f.otherwise, &values)?;
+        Ok((filter, active, values))
+    }
+
+    // A second, independent lane ranges over all states in the strengthened
+    // invariant. The initial precondition need not hold after a subtraction.
+    // verus-boundary c62044ddec57d453d660ee2c8350a191dd0b775f7bb9ef1a15a656456898eea8 Encode initialization, strict descent, closure and exit as OC01 obligations.
+    fn countdown(
+        &mut self,
+        f: &Function,
+        c: Countdown,
+        bound: u64,
+    ) -> Result<(Wire, Wire, Word, Word)> {
+        self.inputs = 128;
+        let values = Values::default();
+        let (x, state) = (values.word(Atom::Param(0)), values.word(Atom::Param(1)));
+        let constant = |n| values.word(Atom::Const(n));
+        let limit = constant(bound.min(c.invariant));
+        let requires = self.guard(&f.requires, &values)?;
+        let in_range = self.cmp(state, limit)?;
+        let filter = self.and(requires, in_range)?;
+        let init = self.cmp(x, limit)?;
+        let outside = self.not(init)?;
+        self.fault(T, outside)?;
+
+        let active = self.cmp(constant(c.guard), state)?;
+        let (next, borrow) = self.arithmetic(state, constant(c.step), true, false)?;
+        self.fault(active, borrow)?;
+        let no_decrease = self.cmp(state, next)?;
+        self.fault(active, no_decrease)?;
+        let preserved = self.cmp(next, limit)?;
+        let escaped = self.not(preserved)?;
+        self.fault(active, escaped)?;
+        let stopped = self.not(active)?;
+        let bad_exit = self.cmp(constant(c.exit), state)?;
+        self.fault(stopped, bad_exit)?;
+        Ok((filter, active, next, state))
+    }
+
+    // verus-boundary 6da73f8f80b1b7b9ae988c5f6cbcd4dae025bb05b48c68853d7dea3642fc359a Combine the violation wires into the OC01 output.
+    fn violation(&mut self) -> Result<Wire> {
         let mut bad = F;
         for v in self.faults.clone() {
             bad = self.or(bad, v)?;
         }
-        Ok((filter, bad, active, values))
+        Ok(bad)
     }
     // verus-boundary 7584af52f1af301abd84baef934f1b4d30d31a7205d441f6d1757ded1449dbce Serialize header and NAND records as little-endian OC01.
     fn bytes(&self, filter: Wire, bad: Wire) -> Vec<u8> {
@@ -280,13 +318,14 @@ impl Cnf {
         cnf.push([bad as i32, 0, 0]);
         cnf
     }
-    // verus-boundary b723af101c6b18d0864a4dbc873992c206129cc3f9e44d410f5fce4b755f4e6d Translate the clause database to an untrusted LRAT reason sequence, rechecked in L0.
-    fn propagate(&self, assumed: Wire) -> Result<Vec<usize>> {
+    // verus-boundary 9225e24fca4b49fe6b82541d17c6f626e504f7a51a28500f11996ef981b4d68f Translate the clause database to an untrusted LRAT reason sequence, rechecked in L0.
+    fn propagate(&self, assumed: &[i32]) -> Option<Vec<usize>> {
         let mut values = vec![0i32; self.incident.len()];
         let mut queue = self.units.clone();
-        if assumed != 0 {
-            values[assumed as usize] = 1;
-            queue.extend_from_slice(&self.incident[assumed as usize]);
+        for &lit in assumed {
+            let i = lit.unsigned_abs() as usize;
+            values[i] = lit.signum();
+            queue.extend_from_slice(&self.incident[i]);
         }
         let mut trail = Vec::new();
         let mut cursor = 0;
@@ -322,65 +361,131 @@ impl Cnf {
                     }
                 }
                 hints.reverse();
-                return Ok(hints);
+                return Some(hints);
             }
             values[v] = unit.signum();
             queue.extend_from_slice(&self.incident[v]);
         }
-        Err(format!("PROOF_GAP: no RUP conflict at wire {assumed}"))
+        None
     }
-    // verus-boundary 711a77ad8c4cb72e07d386aeee10a5b7a88c5622483515d07060466200d80833 Serialize derived unit clauses and the terminal conflict as ASCII LRAT.
-    fn proof(&mut self, c: &Circuit) -> Result<Vec<u8>> {
-        if c.faults.len() >= 16384 {
-            return Err("PROOF_GAP: RUP clause limit".into());
+
+    // Each leaf excludes one partial assignment. For a split on bit b,
+    // the two child clauses force b and !b under the parent assumptions.
+    // verus-boundary 3d6e9066c23eebc8b06f6c18f58045e334c40dff5b72ed71ff96b3e5dbc795fc Derive LRAT clauses by bounded case splitting on primary input wires.
+    fn derive(
+        &self,
+        assumed: &mut Vec<i32>,
+        bits: &[Wire],
+        out: &mut String,
+        last: &mut usize,
+    ) -> Result<usize> {
+        let hints = if let Some(hints) = self.propagate(assumed) {
+            hints
+        } else {
+            let (&bit, rest) = bits.split_last().ok_or("PROOF_GAP: no RUP conflict")?;
+            let mut children = Vec::with_capacity(2);
+            for lit in [bit as i32, -(bit as i32)] {
+                assumed.push(lit);
+                children.push(self.derive(assumed, rest, out, last)?);
+                assumed.pop();
+            }
+            children
+        };
+        *last += 1;
+        write!(out, "{} ", *last).unwrap();
+        for &lit in assumed.iter() {
+            write!(out, "{} ", -lit).unwrap();
         }
+        out.push('0');
+        for h in hints {
+            write!(out, " {h}").unwrap();
+        }
+        out.push_str(" 0\n");
+        if out.len() > 16 * 1024 * 1024 {
+            return Err("PROOF_GAP: LRAT byte limit".into());
+        }
+        Ok(*last)
+    }
+
+    // verus-boundary fa1b4ab6cc64a110e4d58ecbb0e5936af71afa0a3f69c98142ae748ea567767c Use unit lemmas for straight-line faults or split the bounded loop state.
+    fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
         let mut out = String::new();
-        for goal in c.faults.iter().copied().chain(std::iter::once(0)) {
-            let hints = self.propagate(goal)?;
-            write!(out, "{} ", self.clauses.len() + 1).unwrap();
-            if goal != 0 {
-                write!(out, "-{goal} ").unwrap();
+        let mut last = self.clauses.len();
+        if bits.is_empty() {
+            if c.faults.len() >= 16384 {
+                return Err("PROOF_GAP: RUP clause limit".into());
             }
-            out.push('0');
-            for h in hints {
-                write!(out, " {h}").unwrap();
-            }
-            out.push_str(" 0\n");
-            if out.len() > 16 * 1024 * 1024 {
-                return Err("PROOF_GAP: LRAT byte limit".into());
-            }
-            if goal != 0 {
+            for &goal in &c.faults {
+                self.derive(&mut vec![goal as i32], &[], &mut out, &mut last)?;
                 self.push([-(goal as i32), 0, 0]);
             }
         }
+        self.derive(&mut Vec::new(), bits, &mut out, &mut last)?;
         Ok(out.into_bytes())
     }
 }
-// verus-boundary f1e4d6403e74a545bbf99310e75a1ad2ae48233c86b04a1338ae6f80cac3a4dc Package the circuit, witness, LRAT proof and output wire map for L0.
+// verus-boundary c446aa36148045ea5dd130a6c1ce9359316c97869c8d89760850b3dc62dea93c Package the circuit, witness, LRAT proof and output wire map for L0.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
-    let (filter, bad, active, values) = c.lower(f)?;
+    let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut countdown_bound = None;
+    let mut split = Vec::new();
+    let (filter, active, result, fallback) = if let Some(loop_spec) = f.countdown {
+        crate::proof::validate(f)?;
+        let bound = crate::proof::high(Atom::Param(0), f, &[]);
+        let (filter, active, next, state) = c.countdown(f, loop_spec, bound)?;
+        countdown_bound = Some(bound);
+        witness.extend_from_within(..);
+        // At most 11 state bits for the accepted bound of 1024. The
+        // comparator forces all remaining bits to zero during propagation.
+        split.extend_from_slice(&state[..(64 - bound.leading_zeros()) as usize]);
+        (filter, active, vec![next.to_vec()], vec![state.to_vec()])
+    } else {
+        let (filter, active, values) = c.lower(f)?;
+        let lanes = |args: &[Atom]| args.iter().map(|&a| values.word(a).to_vec()).collect();
+        (filter, active, lanes(&f.result), lanes(&f.fallback))
+    };
+    let bad = c.violation()?;
     let mut cnf = Cnf::from(&c, filter, bad);
-    let lrat = cnf.proof(&c)?;
+    let lrat = cnf.proof(&c, &split)?;
     Ok(Bundle {
         ocirc: c.bytes(filter, bad),
-        witness: f.witness.iter().flat_map(|x| x.to_le_bytes()).collect(),
+        witness,
         lrat,
+        countdown_bound,
         active,
-        result: f.result.iter().map(|&a| values.word(a).to_vec()).collect(),
-        fallback: f
-            .fallback
-            .iter()
-            .map(|&a| values.word(a).to_vec())
-            .collect(),
+        result,
+        fallback,
     })
 }
 
 impl Bundle {
+    // verus-boundary 0f98f77a4754197abaa92b4f313681d5836a2f9a5a88272c0a02b3ae60f9b62a Replay each OC01 transition to compare the entire call with native output.
+    pub fn observe(&self, args: &[u64]) -> Result<(bool, Vec<u64>)> {
+        let Some(bound) = self.countdown_bound else {
+            return self.evaluate(args);
+        };
+        let &[x] = args else {
+            return Err("INVALID_INPUT: countdown width".into());
+        };
+        let mut state = x;
+        for _ in 0..=bound {
+            let (enabled, values) = self.evaluate(&[x, state])?;
+            if !enabled {
+                return Ok((true, values));
+            }
+            if values[0] >= state {
+                return Err("DIFF_MISMATCH: countdown failed to decrease".into());
+            }
+            state = values[0];
+        }
+        Err("DIFF_MISMATCH: countdown exceeded bound".into())
+    }
+
     // Replay the serialized gates. This reader only consumes bundles that
     // already passed the independent L0 structural and proof checks.
-    // verus-boundary 83ee64d04b89fb07b9565953fa60d83f882ed994b534f3ef7a9bc09e890b751d Decode OC01 wire values into a row for differential testing.
-    pub fn observe(&self, args: &[u64]) -> Result<(bool, Vec<u64>)> {
+    // verus-boundary b62d08c536f0ee55c40c04b7a4e2180fa4360d7fe5e9e7f5a5efbeff7a612cc9 Decode OC01 wire values into a row for differential testing.
+    fn evaluate(&self, args: &[u64]) -> Result<(bool, Vec<u64>)> {
         let bytes = &self.ocirc;
         let word = |a: &[u8]| u16::from_le_bytes([a[0], a[1]]) as usize;
         if args.len() * 64 != word(&bytes[4..]) {
