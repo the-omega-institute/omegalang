@@ -1,0 +1,46 @@
+module compiler::tokens;
+
+// 0 invalid, 1 letter, 2 digit, 3 underscore, 4 punctuation, 5 ASCII space.
+fn kind(c: U64) -> U64
+    witness(c=95)
+    requires c <= 255
+    ensures result ==
+        select(c <= 8, 0, select(c <= 13, 5, select(c <= 31, 0, select(c == 32, 5,
+        select(c <= 39, 0, select(c <= 41, 4, select(c <= 42, 0, select(c <= 46, 4,
+        select(c <= 47, 0, select(c <= 57, 2, select(c <= 61, 4, select(c <= 64, 0,
+        select(c <= 90, 1, select(c == 91, 4, select(c == 93, 4, select(c == 95, 3,
+        select(c <= 96, 0, select(c <= 122, 1, select(c == 123, 4, select(c == 125, 4, 0))))))))))))))))))))
+{
+    let braces = select(c == 123, 4, select(c == 125, 4, 0));
+    let lower = select(c <= 96, 0, select(c <= 122, 1, braces));
+    let brackets = select(c == 91, 4, select(c == 93, 4, select(c == 95, 3, lower)));
+    let upper = select(c <= 64, 0, select(c <= 90, 1, brackets));
+    let digits = select(c <= 47, 0, select(c <= 57, 2, select(c <= 61, 4, upper)));
+    let marks = select(c <= 39, 0, select(c <= 41, 4, select(c <= 42, 0, select(c <= 46, 4, digits))));
+    return select(c <= 8, 0, select(c <= 13, 5, select(c <= 31, 0, select(c == 32, 5, marks))));
+}
+
+// Return 2 or 3 for a compound token, 4 for a line comment, 0 otherwise.
+fn compound(a: U64, b: U64, c: U64) -> U64
+    witness(a=61,b=61,c=62)
+    requires a <= 255 && b <= 255 && c <= 255
+    ensures result ==
+        select(a == 61, select(b == 61, select(c == 62, 3, 2), select(b == 62, 2, 0)),
+        select(a == 60, select(b == 60, 2, select(b == 61, 2, 0)),
+        select(a == 62, select(b == 61, 2, 0),
+        select(a == 45, select(b == 62, 2, 0),
+        select(a == 58, select(b == 58, 2, 0),
+        select(a == 46, select(b == 46, 2, 0),
+        select(a == 38, select(b == 38, 2, 0),
+        select(a == 47, select(b == 47, 4, 0), 0))))))))
+{
+    let comment = select(a == 47, select(b == 47, 4, 0), 0);
+    let both = select(a == 38, select(b == 38, 2, 0), comment);
+    let range = select(a == 46, select(b == 46, 2, 0), both);
+    let path = select(a == 58, select(b == 58, 2, 0), range);
+    let arrow = select(a == 45, select(b == 62, 2, 0), path);
+    let greater = select(a == 62, select(b == 61, 2, 0), arrow);
+    let less = select(a == 60, select(b == 60, 2, select(b == 61, 2, 0)), greater);
+    let equal = select(b == 61, select(c == 62, 3, 2), select(b == 62, 2, 0));
+    return select(a == 61, equal, less);
+}

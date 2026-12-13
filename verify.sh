@@ -43,6 +43,9 @@ for program in workspace fire countdown; do
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
 
+"$work/target/release/omegalang" build bootstrap/tokens.omega --emit-module --diff-test=5000 --out-dir="$work/tokens"
+"$work/mm0-c" "$work/tokens/proof.mmb" < "$work/tokens/target.mm0"
+
 # Build the seed from the immutable M1 release candidate without sharing
 # Cargo fingerprints with the compiler under test.
 seed=48739dc7365b8812ba612d927c5ad4293aa7e25e

@@ -2,7 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    front::{Atom, Function, Op},
+    front::{Atom, Function, Node, Op},
 };
 // The L0 name table already contains eight primitive terms and sixteen definitions.
 pub const TRACE_CELLS: usize = 4096 - 24;
@@ -33,7 +33,7 @@ fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     }
 }
 
-// verus-boundary 6594027591563967974ec0d76b1d5a4bf9545b8f7925fe708ca847c991f62cd4 Translate per-node obligations to arithmetic checks and compiler diagnostics.
+// verus-boundary 2b66fa34c5fc4f39055b34bf255e46c42b69b6a228b28e8fa9a9b0f915aa8461 Translate per-node obligations to arithmetic checks and compiler diagnostics.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -48,7 +48,14 @@ pub fn validate(f: &Function) -> Result<()> {
         return Err("PROOF_GAP: SSA expression differs from postcondition".into());
     }
     let mut limits = vec![];
-    for (i, &(op, x, y)) in f.nodes.iter().enumerate() {
+    for (i, &node) in f.nodes.iter().enumerate() {
+        let (op, x, y) = match node {
+            Node::Select { yes, no, .. } => {
+                limits.push(high(yes, f, &limits).max(high(no, f, &limits)));
+                continue;
+            }
+            Node::Binary(op, x, y) => (op, x, y),
+        };
         let a = high(x, f, &limits);
         let b = high(y, f, &limits);
         let bound = match op {
@@ -134,7 +141,7 @@ impl Cell {
     }
 }
 
-// verus-boundary c4bbf51106d8b01af9c0af6df6829db7041e9c6153fe39861887e055a8910ff9 Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary ede5a39db2ce4150fc43a64157902d593c99f284c861a0e99dd78314e0270871 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(
@@ -197,11 +204,33 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
         }
         if active {
             let mut temps = vec![];
-            for &(op, x, y) in &f.nodes {
-                let cell = Cell {
-                    op,
-                    x: concrete(x, &f.witness, &temps),
-                    y: concrete(y, &f.witness, &temps),
+            for &node in &f.nodes {
+                let value = |a| concrete(a, &f.witness, &temps);
+                let cell = match node {
+                    Node::Binary(op, x, y) => Cell {
+                        op,
+                        x: value(x),
+                        y: value(y),
+                    },
+                    Node::Select {
+                        left,
+                        right,
+                        yes,
+                        no,
+                    } => {
+                        let test = Cell {
+                            op: Op::Sub,
+                            x: value(right),
+                            y: value(left),
+                        };
+                        cells.push(test);
+                        let pick = if test.result() >= 0 { yes } else { no };
+                        Cell {
+                            op: Op::Add,
+                            x: value(pick),
+                            y: 0,
+                        }
+                    }
                 };
                 temps
                     .push(u64::try_from(cell.result()).map_err(|_| "PROOF_GAP: witness overflow")?);

@@ -18,7 +18,16 @@ pub enum Op {
     Add,
     Sub,
 }
-pub type Node = (Op, Atom, Atom);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Node {
+    Binary(Op, Atom, Atom),
+    Select {
+        left: Atom,
+        right: Atom,
+        yes: Atom,
+        no: Atom,
+    },
+}
 pub type Bound = (Atom, Atom);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,7 +217,19 @@ impl Parser<'_> {
             .copied()
             .ok_or_else(|| "TYPE_ERROR: unknown type".into())
     }
-    // verus-boundary cad7b491749eb6678aeff9361742a07b72436cfa3ae4b76d494c57ce9dec1aa1 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary 47a65da1cba7f37f4dfb8aad44f6d075705a05182766b228eae1f6424522a352 Intern a typed operation or report the source token at the bounded table limit.
+    fn intern(&self, nodes: &mut Vec<Node>, node: Node, token: usize) -> Result<Atom> {
+        if let Some(i) = nodes.iter().position(|n| *n == node) {
+            return Ok(Atom::Temp(i));
+        }
+        if self.node_base + nodes.len() >= SSA_NODES {
+            return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}"));
+        }
+        nodes.push(node);
+        Ok(Atom::Temp(nodes.len() - 1))
+    }
+
+    // verus-boundary 59033d2204110b22775734be5562d6183b390b0011a70062cf9e9e659b03ff39 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -231,7 +252,55 @@ impl Parser<'_> {
             }
             return Ok(Value::scalar(Atom::Const(n)));
         }
+        let token = self.position;
         let name = self.word()?;
+        if name == "select" && self.eat("(") {
+            let operand = |p: &mut Self, nodes: &mut Vec<Node>| -> Result<Atom> {
+                let v = p.expr(vars, nodes, lane)?;
+                if v.reg {
+                    return Err("TYPE_ERROR: select requires scalar operands".into());
+                }
+                Ok(v.lanes[0])
+            };
+            let left = operand(self, nodes)?;
+            let equal = self.eat("==");
+            if !equal {
+                self.expect("<=")?;
+            }
+            let right = operand(self, nodes)?;
+            self.expect(",")?;
+            let yes = operand(self, nodes)?;
+            self.expect(",")?;
+            let no = operand(self, nodes)?;
+            self.expect(")")?;
+            // Equality is the conjunction of both unsigned comparisons.
+            let yes = if equal {
+                self.intern(
+                    nodes,
+                    Node::Select {
+                        left: right,
+                        right: left,
+                        yes,
+                        no,
+                    },
+                    token,
+                )?
+            } else {
+                yes
+            };
+            return self
+                .intern(
+                    nodes,
+                    Node::Select {
+                        left,
+                        right,
+                        yes,
+                        no,
+                    },
+                    token,
+                )
+                .map(Value::scalar);
+        }
         if name == "result" && self.eat(".") {
             self.expect("1")?
         }
@@ -256,7 +325,7 @@ impl Parser<'_> {
         }
         Ok(value.clone())
     }
-    // verus-boundary e2aa37e16468e6c940c5152c3c84370bb0dd65d5189563091dec592c409e5982 Translate left-associated source expressions to a typed SSA graph.
+    // verus-boundary ab3ed41ccdd71aafb943f869eb79e1436f63a78eb6a685b47c87b0a41a349b53 Translate left-associated source expressions to a typed SSA graph.
     fn expr(
         &mut self,
         vars: &Env,
@@ -277,17 +346,7 @@ impl Parser<'_> {
             x.lanes = x
                 .zip(&y)?
                 .into_iter()
-                .map(|(a, b)| {
-                    let node = (op, a, b);
-                    if let Some(i) = nodes.iter().position(|n| *n == node) {
-                        return Ok(Atom::Temp(i));
-                    }
-                    if self.node_base + nodes.len() >= SSA_NODES {
-                        return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}"));
-                    }
-                    nodes.push(node);
-                    Ok(Atom::Temp(nodes.len() - 1))
-                })
+                .map(|(a, b)| self.intern(nodes, Node::Binary(op, a, b), token))
                 .collect::<Result<Vec<_>>>()?;
         }
         Ok(x)

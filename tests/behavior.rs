@@ -325,3 +325,122 @@ fn trace_limits_are_reported_before_publication() {
     assert!(limits::fits(0, usize::MAX, usize::MAX));
     assert!(!limits::fits(1, usize::MAX, usize::MAX));
 }
+
+const CLASS: &str = "fn digit(c:U64)->U64 witness(c=48) requires c <= 255
+    ensures result == select(c <= 47, 0, select(c <= 57, 1, 0))
+    { let end = select(c <= 57, 1, 0); return select(c <= 47, 0, end); }";
+
+#[test]
+fn selects_are_scalar_and_trace_both_guard_and_value() {
+    let mut f = front::parse(CLASS).unwrap();
+    assert_eq!(f[0].nodes.len(), 2);
+    for c in 0..=255u64 {
+        let (_, out) = native::interpret(&f[0], &[c]).unwrap();
+        assert_eq!(out, [u64::from((48..=57).contains(&c))]);
+    }
+    let (_, proof) = proof::emit("", &f).unwrap();
+    assert!(proof.contains("(arithmetic 'digit_trace1 's 57 48 9)"));
+    assert!(proof.contains("(arithmetic 'digit_trace3 's 47 48 {0 - 1})"));
+    assert!(proof.contains("(arithmetic 'digit_sound 'a 1 0 1)"));
+    f[0].witness = vec![47];
+    assert!(
+        proof::emit("", &f)
+            .unwrap()
+            .1
+            .contains("(arithmetic 'digit_sound 'a 0 0 0)")
+    );
+    assert!(
+        front::parse(
+            &CLASS
+                .replace("c:U64", "c:Reg[1]")
+                .replace("c=48", "c=[48]")
+                .replace("requires c", "requires c[0]")
+        )
+        .is_err()
+    );
+    assert!(front::parse(&CLASS.replace("c <= 47, 0, end", "c <= 47, 1, end")).is_err());
+}
+
+#[test]
+fn selected_and_unselected_values_must_fit() {
+    let src = "fn f(x:U64)->U64 witness(x=1) requires x <= 18446744073709551615
+        ensures result == x {let y=select(x <= 1, x, x+1); return x;}";
+    let f = front::parse(src).unwrap();
+    assert!(
+        proof::validate(&f[0])
+            .unwrap_err()
+            .contains("OBL_HORIZON_U64")
+    );
+    let src = src.replace("x+1);", "0)+1;");
+    let mut f = front::parse(&src).unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("OBL_HORIZON_U64"));
+    let err = scout::prepare(&mut f, |_, _, text, _| {
+        assert!(text.contains("(ite (bvule x0 (_ bv1 64)) x0 (_ bv0 64))"));
+        Ok(model(u64::MAX))
+    })
+    .unwrap_err();
+    assert!(err.starts_with("SOLVER_MODEL"), "{err}");
+    let mut f = front::parse(&src.replace("1, x, 0", "1, 0, x"))
+        .unwrap()
+        .remove(0);
+    let err = scout::prepare(&mut f, |_, _, _, _| Ok(model(u64::MAX))).unwrap_err();
+    assert!(err.starts_with("COUNTEREXAMPLE"), "{err}");
+}
+
+fn expected_kind(byte: u8) -> u64 {
+    match byte {
+        b'A'..=b'Z' | b'a'..=b'z' => 1,
+        b'0'..=b'9' => 2,
+        b'_' => 3,
+        c if b"(){}[],.:;=+-<".contains(&c) => 4,
+        c if c.is_ascii() && char::from(c).is_whitespace() => 5,
+        _ => 0,
+    }
+}
+
+fn expected_compound(first: u8, second: u8, third: u8) -> u64 {
+    match &[first, second] {
+        b"//" => 4,
+        b"==" if third == b'>' => 3,
+        b"::" | b"->" | b".." | b"=>" | b"<=" | b">=" | b"==" | b"&&" | b"<<" => 2,
+        _ => 0,
+    }
+}
+
+#[test]
+fn bootstrap_lexer_agrees_with_the_byte_grammar() {
+    let functions = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
+    proof::emit("", &functions).unwrap();
+    for a in 0..=u8::MAX {
+        let (_, v) = native::interpret(&functions[0], &[a.into()]).unwrap();
+        assert_eq!(v, [expected_kind(a)], "byte {a}");
+        for b in 0..=u8::MAX {
+            for c in [0, b'>'] {
+                let (_, v) =
+                    native::interpret(&functions[1], &[a.into(), b.into(), c.into()]).unwrap();
+                assert_eq!(v, [expected_compound(a, b, c)], "{a} {b} {c}");
+            }
+        }
+    }
+}
+
+#[test]
+fn select_depth_and_equality_at_machine_limits() {
+    let src = "fn pick(c:U64)->U64 witness(c=0) requires c<=18446744073709551615
+        ensures result==E {return E;}";
+    let expr = "select(c == 18446744073709551615, 7, 6)";
+    let f = front::parse(&src.replace('E', expr)).unwrap();
+    for (x, expected) in [(0, 6), (u64::MAX - 1, 6), (u64::MAX, 7)] {
+        assert_eq!(native::interpret(&f[0], &[x]).unwrap().1, [expected]);
+    }
+    let nested = format!(
+        "{}0{}",
+        "select(c<=1,1,".repeat(front::DEPTH + 1),
+        ")".repeat(front::DEPTH + 1)
+    );
+    assert!(
+        front::parse(&src.replace('E', &nested))
+            .unwrap_err()
+            .starts_with("CAPACITY: nesting")
+    );
+}

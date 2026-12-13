@@ -1,7 +1,7 @@
 //! Bitwuzla is a source of candidate inputs. Only a replay can report a bug.
 use crate::{
     Result,
-    front::{Atom, Function, Op},
+    front::{Atom, Function, Node, Op},
     limits, proof,
 };
 use std::{fmt::Write as _, time::Duration};
@@ -67,7 +67,7 @@ fn term(a: Atom) -> String {
     }
 }
 
-// verus-boundary f48daf35df02f6c0b5f1a0f574de8766f9526139a9fccf1aec5f88a90126c0f1 Render the precondition or violation query in SMT-LIB.
+// verus-boundary 0ee500ef5324f4c763b56caea025851efb0fdc2fdc8b4788d3599d0a73df65c9 Render the precondition or violation query in SMT-LIB.
 fn query(f: &Function, bug: bool) -> String {
     let mut s = "(set-logic QF_BV)\n".to_string();
     for i in 0..f.inputs {
@@ -83,7 +83,27 @@ fn query(f: &Function, bug: bool) -> String {
         }
         writeln!(s, "(define-fun active () Bool {guard})").unwrap();
         let mut failures = vec![];
-        for (i, &(op, x, y)) in f.nodes.iter().enumerate() {
+        for (i, &node) in f.nodes.iter().enumerate() {
+            let (op, x, y) = match node {
+                Node::Select {
+                    left,
+                    right,
+                    yes,
+                    no,
+                } => {
+                    writeln!(
+                        s,
+                        "(define-fun t{i} () (_ BitVec 64) (ite (bvule {} {}) {} {}))",
+                        term(left),
+                        term(right),
+                        term(yes),
+                        term(no)
+                    )
+                    .unwrap();
+                    continue;
+                }
+                Node::Binary(op, x, y) => (op, x, y),
+            };
             let (x, y) = (term(x), term(y));
             let operator = if op == Op::Add { "bvadd" } else { "bvsub" };
             writeln!(s, "(define-fun t{i} () (_ BitVec 64) ({operator} {x} {y}))").unwrap();
@@ -152,7 +172,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
-// verus-boundary 475714a649930fb98d0c6785b526e124358ad7944510be7e9fb91479bd3da910 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
+// verus-boundary d0d72dcd19f4cace73e789655513fce012c168c700854c3b3648950874adb184 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
 fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let read = |a: Atom, t: &[u64]| match a {
         Atom::Param(i) => args[i],
@@ -166,8 +186,21 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let active = f.guard.iter().all(holds);
     let mut values = vec![];
     if active {
-        for (i, &(op, a, b)) in f.nodes.iter().enumerate() {
-            match limits::reference(op == Op::Add, read(a, &values), read(b, &values)) {
+        for (i, &node) in f.nodes.iter().enumerate() {
+            let v = |a| read(a, &values);
+            let (op, a, b) = match node {
+                Node::Select {
+                    left,
+                    right,
+                    yes,
+                    no,
+                } => {
+                    values.push(limits::select(v(left), v(right), v(yes), v(no)));
+                    continue;
+                }
+                Node::Binary(op, a, b) => (op, a, b),
+            };
+            match limits::reference(op == Op::Add, v(a), v(b)) {
                 Some(v) => values.push(v),
                 None => return Ok(Some(format!("{op:?} node {i}"))),
             }
