@@ -102,3 +102,14 @@ fn decimal_last(d: U64) -> U64
 {
     return 18446744073709551610 + d;
 }
+
+// One step from raw lookahead bytes. The host supplies Unicode whitespace.
+fn action(mode: U64, a: U64, b: U64, c: U64, space: U64) -> U64
+    witness(mode=0,a=61,b=61,c=62,space=0)
+    requires mode <= 2 && a <= 255 && b <= 255 && c <= 255 && space <= 1
+    ensures result == scan(mode, select(space == 1, 5, kind(a)), compound(a,b,c), select(a == 10, 1, 0))
+{
+    let class = select(space == 1, 5, kind(a));
+    let span = compound(a,b,c);
+    return scan(mode,class,span,select(a == 10, 1, 0));
+}

@@ -1095,3 +1095,38 @@ fn call_proofs_split_on_the_argument_instead_of_the_first_parameter() {
     assert!(proof::validate(&rejected).is_err());
     assert!(finite::encode(&rejected).is_err());
 }
+
+#[test]
+fn composed_lexer_handles_words_operators_comments_and_unicode() {
+    for a in 0..=u8::MAX {
+        for b in 0..=u8::MAX {
+            for c in [0, b'>'] {
+                let class = expected_kind(a);
+                let span = expected_compound(a, b, c);
+                let symbol = match class {
+                    1..=3 => 4,
+                    4 => 1,
+                    5 => 6,
+                    _ => 0,
+                };
+                let start = match span {
+                    4 => 7,
+                    0 => symbol,
+                    _ => span,
+                };
+                let word = if symbol == 4 { 4 } else { 5 };
+                let comment = if a == b'\n' { 6 } else { 7 };
+                for (mode, expected) in [(0, start), (1, word), (2, comment)] {
+                    let actual = column::omega_action([mode, a.into(), b.into(), c.into(), 0]);
+                    assert_eq!(actual, (true, [expected]), "{mode} {a} {b} {c}");
+                }
+            }
+        }
+    }
+    for (mode, expected) in [(0, 6), (1, 5), (2, 7)] {
+        assert_eq!(
+            column::omega_action([mode, 0xe2, 0x80, 0x83, 1]),
+            (true, [expected])
+        );
+    }
+}

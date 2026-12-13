@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{omega_compound, omega_intern, omega_kind, omega_lanes, omega_parse, omega_scan},
+    column::{omega_action, omega_intern, omega_kind, omega_lanes, omega_parse},
 };
 use std::{
     cell::RefCell,
@@ -102,7 +102,7 @@ struct Env<'a> {
 type Type = (bool, usize);
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary c080a85cb9c00f11d31bddfa655da8d82ba6f36fdf009a6a96690d510dee9fd0 Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary c0b67b1be7c162beef94d4126039eb97dc34500d94ca468ed2e427cc579ee5d6 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
@@ -116,13 +116,9 @@ fn lex(s: &str) -> Result<Vec<String>> {
         let rest = &s[pos..];
         let ch = rest.chars().next().unwrap_or('\0');
         let byte = |i: usize| u64::from(rest.as_bytes().get(i).copied().unwrap_or(0));
-        let class = if !ch.is_ascii() && ch.is_whitespace() {
-            5
-        } else {
-            omega_kind([byte(0)]).1[0]
-        };
-        let span = omega_compound([byte(0), byte(1), byte(2)]).1[0];
-        let (_, [action]) = omega_scan([mode, class, span, u64::from(ch == '\n')]);
+        let unicode_space = !ch.is_ascii() && ch.is_whitespace();
+        let (_, [action]) =
+            omega_action([mode, byte(0), byte(1), byte(2), u64::from(unicode_space)]);
         if mode == 0 {
             start = pos;
             if tokens.len() == TOKENS && action < 6 {
