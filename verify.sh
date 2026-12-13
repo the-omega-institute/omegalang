@@ -52,27 +52,40 @@ curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$se
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"
 cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
-# Reconstruct the compiler in a separate Cargo workspace. Copy only hand-written
-# sources. Both generated modules must be supplied by the previous compiler.
-mkdir -p "$work/rebuild/src" "$work/rebuild/tactics"
-cp Cargo.toml Cargo.lock "$work/rebuild/"
-cp src/main.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$work/rebuild/src/"
-cp tactics/omega_norm.mm1 "$work/rebuild/tactics/"
-for program in column tokens; do
+# Build each generation from the same hand-written sources and only the
+# previous generation's emitted modules. No checkout module enters a rebuild.
+for program in column tokens expr; do
     "$work/seed/release/omegalang" build "bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
 done
-cp "$work/seed-column/module.rs" "$work/rebuild/src/generated.rs"
-cp "$work/seed-tokens/module.rs" "$work/rebuild/src/generated_tokens.rs"
-cargo build --locked --release --offline --manifest-path "$work/rebuild/Cargo.toml" --target-dir "$work/rebuilt"
-for program in column tokens; do
-    "$work/rebuilt/release/omegalang" build "bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$work/rebuilt-$program"
-    for name in impl.rs module.rs driver.rs target.mm0 proof.mm1 proof.mmb; do
-        cmp "$work/seed-$program/$name" "$work/rebuilt-$program/$name"
+previous=seed
+for stage in rebuilt next; do
+    root="$work/$stage-src"
+    mkdir -p "$root/src" "$root/tactics"
+    cp Cargo.toml Cargo.lock "$root/"
+    cp src/main.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$root/src/"
+    cp tactics/omega_norm.mm1 "$root/tactics/"
+    cp "$work/$previous-column/module.rs" "$root/src/generated.rs"
+    cp "$work/$previous-tokens/module.rs" "$root/src/generated_tokens.rs"
+    cp "$work/$previous-expr/module.rs" "$root/src/generated_expr.rs"
+    cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
+    for program in column tokens expr; do
+        out="$work/$stage-$program"
+        prior="$work/$previous-$program"
+        "$work/$stage/release/omegalang" build "bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
+        for name in impl.rs module.rs driver.rs target.mm0 proof.mm1 proof.mmb; do
+            cmp "$prior/$name" "$out/$name"
+        done
+        if [ "$previous" = rebuilt ]; then
+            cmp "$prior/report.json" "$out/report.json"
+            diff -qr "$prior/finite" "$out/finite"
+        fi
+        "$work/mm0-c" "$out/proof.mmb" < "$out/target.mm0"
     done
-    "$work/mm0-c" "$work/rebuilt-$program/proof.mmb" < "$work/rebuilt-$program/target.mm0"
+    previous=$stage
 done
-cmp src/generated.rs "$work/rebuilt-column/module.rs"
-cmp src/generated_tokens.rs "$work/rebuilt-tokens/module.rs"
+cmp src/generated.rs "$work/next-column/module.rs"
+cmp src/generated_tokens.rs "$work/next-tokens/module.rs"
+cmp src/generated_expr.rs "$work/next-expr/module.rs"
 # Compile the same two pieces as an external library and consumer.
 rustc --edition 2024 --crate-type lib --crate-name omega_science "$work/rebuilt-column/module.rs" -o "$work/libomega_science.rlib"
 printf '%s\n' 'use omega_science::*;' 'include!("rebuilt-column/driver.rs");' > "$work/consumer.rs"

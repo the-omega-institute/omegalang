@@ -571,3 +571,112 @@ fn wire_capacity_cannot_wrap() {
     assert_eq!(limits::next_wire(64, usize::MAX), None);
     assert_eq!(limits::next_wire(u16::MAX, 0), None);
 }
+
+#[test]
+fn generated_scanner_actions() {
+    for mode in 0..=2 {
+        for class in 0..=5 {
+            for compound in [0, 2, 3, 4] {
+                for lf in [0, 1] {
+                    let word = matches!(class, 1..=3);
+                    let expected = match mode {
+                        1 if word => 4,
+                        1 => 5,
+                        2 if lf == 1 => 6,
+                        2 => 7,
+                        _ if compound == 4 => 7,
+                        _ if compound != 0 => compound,
+                        _ if word => 4,
+                        _ if class == 4 => 1,
+                        _ if class == 5 => 6,
+                        _ => 0,
+                    };
+                    assert_eq!(
+                        column::omega_scan([mode, class, compound, lf]),
+                        (true, [expected])
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_expression_parsing() {
+    let program = "fn calc(a:U64,b:U64)->U64 witness(a=3,b=2) requires a<=9 && b<=4
+        ensures result==E { return E; }";
+    let expr = "select((a+b)==(1<<2), select(a<=b,b,a), a+b-b)";
+    let f = front::parse(&program.replace('E', expr)).unwrap().remove(0);
+    for a in 0..=9 {
+        for b in 0..=4 {
+            let expected = if a + b == 4 { a.max(b) } else { a };
+            assert_eq!(native::interpret(&f, &[a, b]).unwrap().1, [expected]);
+        }
+    }
+    for bad in [
+        "(a+)",
+        "(a+b",
+        "select(a,b,a)",
+        "select(a==b,b)",
+        "select(a==b,b,a,a)",
+        "a++b",
+        "a<<2",
+    ] {
+        assert!(front::parse(&program.replace('E', bad)).is_err(), "{bad}");
+    }
+    for expr in ["a+b", "b+a", "select(a<=b,a,a)", "select(a<=a,b,b)"] {
+        let src =
+            "fn mix(a:U64,b:Reg[1])->U64 requires a<=1 && b[0]<=1 ensures result==a {return E;}";
+        assert!(
+            front::parse(&src.replace('E', expr))
+                .unwrap_err()
+                .contains("TYPE_ERROR"),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn expression_table_and_type_boundaries() {
+    let expr = front::parse(include_str!("../bootstrap/expr.omega")).unwrap();
+    assert_eq!(
+        native::render(&expr, true),
+        include_str!("../src/generated_expr.rs")
+    );
+    for state in 0..=6 {
+        for symbol in 0..=10 {
+            let expected = match (state, symbol) {
+                (0, 1..=4) => symbol,
+                (0, _) => 0,
+                (_, 5 | 6) => symbol,
+                (1, _) => 11,
+                (2 | 6, 7) | (3, 8 | 9) | (4 | 5, 10) => symbol,
+                _ => 0,
+            };
+            assert_eq!(column::omega_parse([state, symbol]), (true, [expected]));
+        }
+    }
+    for left in 0..=64 {
+        for right in 0..=64 {
+            for scalar in [0, 1] {
+                let n = if left != right || (scalar == 1 && left > 0) {
+                    0
+                } else {
+                    left.max(1)
+                };
+                assert_eq!(column::omega_lanes([left, right, scalar]), (true, [n]));
+            }
+        }
+    }
+    for base in 0..=4096 {
+        let used = 4096 - base;
+        assert_eq!(column::omega_intern([base, used, used]), (true, [0]));
+        if used != 0 {
+            assert_eq!(column::omega_intern([base, used, used - 1]), (true, [1]));
+            assert_eq!(
+                column::omega_intern([base, used - 1, used - 1]),
+                (true, [2])
+            );
+        }
+    }
+}

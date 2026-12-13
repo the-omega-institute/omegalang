@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{omega_compound, omega_kind},
+    column::{omega_compound, omega_intern, omega_kind, omega_lanes, omega_parse, omega_scan},
 };
 use std::collections::BTreeMap;
 
@@ -50,9 +50,11 @@ impl Value {
     fn width(&self) -> (bool, usize) {
         (self.reg, self.lanes.len())
     }
-    // verus-boundary 9fb059aa21db8efc3d728d086a8a784405fd47d39e5d180b84fcec3344a4657a Translate two operand lists to lane pairs or a shape diagnostic.
+    // verus-boundary d8c0c9896fbe3cb283ea6c250d438dae7c09ca49df603e322da694cc09d905e0 Translate two operand lists to lane pairs or a shape diagnostic.
     fn zip(&self, b: &Self) -> Result<Vec<Bound>> {
-        if self.width() != b.width() {
+        let width = |v: &Self| if v.reg { v.lanes.len() as u64 } else { 0 };
+        let (_, [count]) = omega_lanes([width(self), width(b), 0]);
+        if count == 0 {
             return Err("TYPE_ERROR: incompatible lane types".into());
         }
         Ok(self
@@ -60,6 +62,7 @@ impl Value {
             .iter()
             .copied()
             .zip(b.lanes.iter().copied())
+            .take(count as usize)
             .collect())
     }
 }
@@ -88,72 +91,73 @@ type Env = BTreeMap<String, Value>;
 type Type = (bool, usize);
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary 3c3f6018baf6bbf2f251b7f00e8cebc4ebf98b9f4e68611b6985a5bf6552f634 Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary a899fcfcd1a328275b15ca4756c05609f3c26f41b5f585c0d66d6c54473bf052 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
     }
     let mut depth = 0usize;
-    let mut rest = s;
     let mut tokens = Vec::new();
-    while !rest.is_empty() {
-        let bytes = rest.as_bytes();
-        let first = u64::from(bytes[0]);
-        let (_, [kind]) = omega_kind([first]);
-        if kind == 5 {
-            rest = &rest[1..];
-            continue;
-        }
-        if !bytes[0].is_ascii() {
-            let trimmed = rest.trim_start();
-            if trimmed.len() < rest.len() {
-                rest = trimmed;
-                continue;
+    let mut pos = 0;
+    let mut start = 0;
+    let mut mode = 0;
+    while pos < s.len() || mode == 1 {
+        let rest = &s[pos..];
+        let ch = rest.chars().next().unwrap_or('\0');
+        let byte = |i: usize| u64::from(rest.as_bytes().get(i).copied().unwrap_or(0));
+        let class = if !ch.is_ascii() && ch.is_whitespace() {
+            5
+        } else {
+            omega_kind([byte(0)]).1[0]
+        };
+        let span = omega_compound([byte(0), byte(1), byte(2)]).1[0];
+        let (_, [action]) = omega_scan([mode, class, span, u64::from(ch == '\n')]);
+        if mode == 0 {
+            start = pos;
+            if tokens.len() == TOKENS && action < 6 {
+                return Err(format!("CAPACITY: token {TOKENS} at byte {start}"));
             }
         }
-        let next_byte = |i: usize| u64::from(bytes.get(i).copied().unwrap_or(0));
-        let (_, [compound]) = omega_compound([first, next_byte(1), next_byte(2)]);
-        if compound == 4 {
-            rest = rest.split_once('\n').map_or("", |(_, r)| r);
-            continue;
-        }
-        let byte = s.len() - rest.len();
-        if tokens.len() == TOKENS {
-            return Err(format!("CAPACITY: token {TOKENS} at byte {byte}"));
-        }
-        let count = match (compound, kind) {
-            (2 | 3, _) => compound as usize,
-            (0, 4) => 1,
-            (0, 1..=3) => rest
-                .bytes()
-                .take_while(|&b| matches!(omega_kind([u64::from(b)]).1[0], 1..=3))
-                .count(),
-            _ => 0,
+        let width = match action {
+            1..=3 => action as usize,
+            4 => {
+                mode = 1;
+                pos += 1;
+                continue;
+            }
+            5 => 0,
+            6 | 7 => {
+                mode = if action == 7 { 2 } else { 0 };
+                pos += ch.len_utf8();
+                continue;
+            }
+            _ => {
+                return Err(format!(
+                    "PARSE_ERROR: invalid symbol {:?} at byte {pos}",
+                    rest.chars().next()
+                ));
+            }
         };
-        if count == 0 {
-            return Err(format!(
-                "PARSE_ERROR: invalid symbol {:?} at byte {byte}",
-                rest.chars().next()
-            ));
-        }
-        let (fits, [remaining]) = crate::column::omega_take([rest.len() as u64, count as u64]);
+        let span = pos - start + width;
+        let (fits, [remaining]) =
+            crate::column::omega_take([(s.len() - start) as u64, span as u64]);
         if !fits {
-            return Err(format!("CAPACITY: token span at byte {byte}"));
+            return Err(format!("CAPACITY: token span at byte {start}"));
         }
-        let next = s.len() - remaining as usize;
-        let token = &s[byte..next];
+        pos = s.len() - remaining as usize;
+        mode = 0;
+        let token = &s[start..pos];
         match token {
             "(" => {
                 if depth == DEPTH {
-                    return Err(format!("CAPACITY: nesting {DEPTH} at byte {byte}"));
+                    return Err(format!("CAPACITY: nesting {DEPTH} at byte {start}"));
                 }
                 depth += 1;
             }
             ")" => depth = depth.saturating_sub(1),
             _ => {}
         }
-        tokens.push(token.to_string());
-        rest = &s[next..];
+        tokens.push(token.to_owned());
     }
     Ok(tokens)
 }
@@ -229,36 +233,61 @@ impl Parser<'_> {
             .copied()
             .ok_or_else(|| "TYPE_ERROR: unknown type".into())
     }
-    // verus-boundary 47a65da1cba7f37f4dfb8aad44f6d075705a05182766b228eae1f6424522a352 Intern a typed operation or report the source token at the bounded table limit.
+    // verus-boundary 086b3f5c51ab22b82047e0d18868f7bae56e3539725713474ada53357584a3cb Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Vec<Node>, node: Node, token: usize) -> Result<Atom> {
-        if let Some(i) = nodes.iter().position(|n| *n == node) {
-            return Ok(Atom::Temp(i));
+        let used = nodes.len();
+        let index = nodes.iter().position(|n| *n == node).unwrap_or(used);
+        match omega_intern([self.node_base as u64, used as u64, index as u64]).1[0] {
+            1 => Ok(Atom::Temp(index)),
+            2 => {
+                nodes.push(node);
+                Ok(Atom::Temp(used))
+            }
+            _ => Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
         }
-        if self.node_base + nodes.len() >= SSA_NODES {
-            return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}"));
-        }
-        nodes.push(node);
-        Ok(Atom::Temp(nodes.len() - 1))
     }
 
-    // verus-boundary 89c55a09a28496490f56d7a5bcc35b4dc1aa0d098b4968da9a86ea30619c0e9f Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary f27d4298d3c8b2b8d29af13b3eaefc875492cc5314580e94df8cd1d4ccecbbc7 Map token spelling to the terminal alphabet of bootstrap/expr.omega.
+    fn symbol(&self) -> u64 {
+        match self.peek() {
+            "(" => 3,
+            "select" if self.tokens.get(1).is_some_and(|t| t == "(") => 4,
+            "+" => 5,
+            "-" => 6,
+            ")" => 7,
+            "<=" => 8,
+            "==" => 9,
+            "," => 10,
+            other => match other
+                .as_bytes()
+                .first()
+                .map(|&c| omega_kind([u64::from(c)]).1[0])
+            {
+                Some(1) => 1,
+                Some(2) => 2,
+                _ => 0,
+            },
+        }
+    }
+    // verus-boundary 905ba4e8a70d229b5dd78d6d45ff069d3fb505cce61b4a115c39c05055fd3331 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
         nodes: &mut Vec<Node>,
         lane: Option<(&str, usize)>,
     ) -> Result<Value> {
-        if self.eat("(") {
-            let x = self.expr(vars, nodes, lane)?;
-            self.expect(")")?;
-            return Ok(x);
+        let action = omega_parse([0, self.symbol()]).1[0];
+        if action == 0 {
+            return Err(format!(
+                "PARSE_ERROR: expected operand, got {:?}",
+                self.peek()
+            ));
         }
-        if self
-            .peek()
-            .as_bytes()
-            .first()
-            .is_some_and(|&c| omega_kind([u64::from(c)]).1[0] == 2)
-        {
+        if action == 3 {
+            self.word()?;
+            return Ok(self.part(vars, nodes, lane, 2)?.0);
+        }
+        if action == 2 {
             let mut n = self.number()?;
             if self.eat("<<") {
                 let b = self.number()?;
@@ -271,25 +300,21 @@ impl Parser<'_> {
         }
         let token = self.position;
         let name = self.word()?;
-        if name == "select" && self.eat("(") {
-            let operand = |p: &mut Self, nodes: &mut Vec<Node>| -> Result<Atom> {
-                let v = p.expr(vars, nodes, lane)?;
-                if v.reg {
+        if action == 4 {
+            self.word()?;
+            let mut operand = |state| -> Result<(Atom, u64)> {
+                let (v, end) = self.part(vars, nodes, lane, state)?;
+                let width = if v.reg { v.lanes.len() as u64 } else { 0 };
+                if omega_lanes([width, width, 1]).1[0] == 0 {
                     return Err("TYPE_ERROR: select requires scalar operands".into());
                 }
-                Ok(v.lanes[0])
+                Ok((v.lanes[0], end))
             };
-            let left = operand(self, nodes)?;
-            let equal = self.eat("==");
-            if !equal {
-                self.expect("<=")?;
-            }
-            let right = operand(self, nodes)?;
-            self.expect(",")?;
-            let yes = operand(self, nodes)?;
-            self.expect(",")?;
-            let no = operand(self, nodes)?;
-            self.expect(")")?;
+            let (left, cmp) = operand(3)?;
+            let equal = cmp == 9;
+            let right = operand(4)?.0;
+            let yes = operand(5)?.0;
+            let no = operand(6)?.0;
             // Equality is the conjunction of both unsigned comparisons.
             let yes = if equal {
                 self.intern(
@@ -342,22 +367,41 @@ impl Parser<'_> {
         }
         Ok(value.clone())
     }
-    // verus-boundary ab3ed41ccdd71aafb943f869eb79e1436f63a78eb6a685b47c87b0a41a349b53 Translate left-associated source expressions to a typed SSA graph.
+    // verus-boundary 906239b704e41e49dce920baa2b2db590dba13605ea4c69b4cbb19b9cf1d3ee3 Translate left-associated source expressions to a typed SSA graph.
     fn expr(
         &mut self,
         vars: &Env,
         nodes: &mut Vec<Node>,
         lane: Option<(&str, usize)>,
     ) -> Result<Value> {
+        Ok(self.part(vars, nodes, lane, 1)?.0)
+    }
+    // verus-boundary a8bb1c452966388a90a24d26d15b7601ac1d3251e64dbb93d32945fffc86a286 Execute the generated expression actions and apply reductions to SSA operands.
+    fn part(
+        &mut self,
+        vars: &Env,
+        nodes: &mut Vec<Node>,
+        lane: Option<(&str, usize)>,
+        state: u64,
+    ) -> Result<(Value, u64)> {
         let mut x = self.primary(vars, nodes, lane)?;
         loop {
             let token = self.position;
-            let op = if self.eat("+") {
-                Op::Add
-            } else if self.eat("-") {
-                Op::Sub
-            } else {
-                break;
+            let action = omega_parse([state, self.symbol()]).1[0];
+            if action == 11 {
+                return Ok((x, action));
+            }
+            if action == 0 {
+                return Err(format!(
+                    "PARSE_ERROR: unexpected {:?} in expression",
+                    self.peek()
+                ));
+            }
+            self.word()?;
+            let op = match action {
+                5 => Op::Add,
+                6 => Op::Sub,
+                _ => return Ok((x, action)),
             };
             let y = self.primary(vars, nodes, lane)?;
             x.lanes = x
@@ -366,7 +410,6 @@ impl Parser<'_> {
                 .map(|(a, b)| self.intern(nodes, Node::Binary(op, a, b), token))
                 .collect::<Result<Vec<_>>>()?;
         }
-        Ok(x)
     }
     // verus-boundary 4d69cd513513809cb2372fac3c94827ea93ae916c107a373ad940a8b026bd27b Decode finite source ranges for lane expansion.
     fn range(&mut self) -> Result<Option<(String, usize)>> {

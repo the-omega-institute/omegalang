@@ -3,9 +3,12 @@
 use vstd::prelude::*;
 #[path = "generated.rs"]
 mod generated;
+#[path = "generated_expr.rs"]
+mod generated_expr;
+pub use self::generated_expr::{omega_intern, omega_lanes, omega_parse};
 #[path = "generated_tokens.rs"]
 mod generated_tokens;
-pub use self::generated_tokens::{omega_compound, omega_kind};
+pub use self::generated_tokens::{omega_compound, omega_kind, omega_scan};
 use self::generated::{omega_reduce, omega_total};
 pub use self::generated::omega_take;
 
