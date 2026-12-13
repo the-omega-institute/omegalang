@@ -92,7 +92,7 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary d36cbda28a0afebf9e9ba55d6521ff1226bd304207181d377be970024d41ae75 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary dee27cab1f43ba851775a2dc59956b5f1c373689b06efab44aa53fdebc384750 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
     n: usize,
@@ -179,7 +179,7 @@ fn differential(
             ));
         }
         let nodes = f.nodes.len() + usize::from(f.countdown.is_some());
-        stats.push(json!({"name":f.name,"witness":f.witness,"nodes":nodes,"obligations":nodes+f.call_bounds.len(),"cases":n,"active":active,"fallback":n-active}));
+        stats.push(json!({"name":f.name,"witness":f.witness,"nodes":nodes,"obligations":nodes+f.checks.len(),"cases":n,"active":active,"fallback":n-active}));
         if let Some(b) = bundle {
             stats[id]["finite"] = json!({
                 "format":"OC01","prefix":format!("finite/{}",f.name),

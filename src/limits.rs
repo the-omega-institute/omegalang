@@ -170,3 +170,17 @@ pub fn xor_site(a: u16, b: u16, neg: u16, taut: u16, out: u16) -> Option<[u16; 5
         None
     }
 }
+
+/// Maximum legal value in a lane. Zero marks an invalid bit count.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (bits == 0 || bits > 64) ==> r == 0,
+        1 <= bits <= 64 ==> r == u64::MAX >> (64u8 - bits),
+))]
+pub fn limit(bits: u8) -> u64 {
+    if bits == 0 || bits > 64 {
+        0
+    } else {
+        u64::MAX >> (64 - bits)
+    }
+}

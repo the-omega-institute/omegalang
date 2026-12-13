@@ -67,7 +67,7 @@ fn term(a: Atom) -> String {
     }
 }
 
-// verus-boundary e8f76689976b9f99fed5ccd5d3f1d78084f8bcbb4fa4f5247b69674b24844456 Render the precondition or violation query in SMT-LIB.
+// verus-boundary 6d2f4be97c7c32b25f7e20e5e144ec3f4154b8f76f455eb0fcebf5ad4c50d856 Render the precondition or violation query in SMT-LIB.
 fn query(f: &Function, bug: bool) -> String {
     let mut s = "(set-logic QF_BV)\n".to_string();
     for i in 0..f.inputs {
@@ -113,7 +113,7 @@ fn query(f: &Function, bug: bool) -> String {
             };
             failures.push(format!("(and active {bad})"));
         }
-        for &(a, b) in &f.call_bounds {
+        for &(a, b) in f.checks.keys() {
             failures.push(format!("(and active (bvugt {} {}))", term(a), term(b)));
         }
         for (condition, bounds) in [("active", &f.post), ("(not active)", &f.otherwise)] {
@@ -175,7 +175,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
-// verus-boundary 89de06ff3a27ef84075303f4073d4efe3c1891e558d941668897d459c5de2f61 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
+// verus-boundary f6f9062845ab868441aa7f8d21bcff4f0f73505cff848122d8e6c2511330700e Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
 fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let read = |a: Atom, t: &[u64]| match a {
         Atom::Param(i) => args[i],
@@ -209,12 +209,12 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
             }
         }
     }
-    if active
-        && f.call_bounds
-            .iter()
-            .any(|&(a, b)| read(a, &values) > read(b, &values))
-    {
-        return Ok(Some("call precondition".into()));
+    if active {
+        for (&(a, b), &reason) in &f.checks {
+            if read(a, &values) > read(b, &values) {
+                return Ok(Some(reason.into()));
+            }
+        }
     }
     let post = if active { &f.post } else { &f.otherwise };
     if post

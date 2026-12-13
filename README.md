@@ -9,6 +9,27 @@ It combines `kind`, `compound` and `scan` on three lookahead bytes.
 Rust supplies the cursor, Unicode whitespace flag, string decoding,
 token storage and diagnostics.
 
+## Bit widths
+
+`Nat[B]` holds a nonnegative integer and `Reg[K,B]` holds K lanes of
+that type. Both sizes must be concrete integers from 1 through 64.
+`U64` and `Reg[K]` use 64 bits per lane. Storage and witnesses retain
+one little endian 64-bit word per lane. A nonzero bit above B makes an
+input invalid. The compiler adds these limits to the input filter.
+
+Arithmetic on typed operands requires matching bit widths. Literals use
+the other operand's width, or the declared return width for literal-only
+arithmetic. Each active operation must fit, including unused temporary
+values. A type limit on a computed value is an obligation, never an
+extra assumption on the caller. For example, changing 254 to 255 below
+admits an overflowing input.
+
+```text
+fn inc(x: Nat[8]) -> Nat[8]
+    witness(x=1) requires x <= 254 ensures result == x + 1
+{ return x + 1; }
+```
+
 ## Calls
 
 A straight-line function may call earlier straight-line functions in the
