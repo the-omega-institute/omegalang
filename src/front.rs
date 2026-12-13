@@ -3,14 +3,17 @@ use crate::{
     Result,
     column::{omega_compound, omega_intern, omega_kind, omega_lanes, omega_parse, omega_scan},
 };
-use std::collections::BTreeMap;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
 pub const SSA_NODES: usize = 4096;
 pub const DEPTH: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Atom {
     Param(usize),
     Const(u64),
@@ -70,6 +73,9 @@ impl Value {
 pub struct Function {
     pub name: String,
     pub inputs: usize,
+    pub params: Vec<Type>,
+    pub output: Type,
+    pub call_bounds: BTreeSet<Bound>,
     pub witness: Vec<u64>,
     pub requires: Vec<Bound>,
     pub guard: Vec<Bound>,
@@ -87,7 +93,12 @@ pub struct Countdown {
     pub step: u64,
     pub exit: u64,
 }
-type Env = BTreeMap<String, Value>;
+#[derive(Clone)]
+struct Env<'a> {
+    names: BTreeMap<String, Value>,
+    prior: &'a [Function],
+    checks: &'a RefCell<BTreeSet<Bound>>,
+}
 type Type = (bool, usize);
 type Types = BTreeMap<String, Type>;
 
@@ -286,7 +297,7 @@ impl Parser<'_> {
             },
         }
     }
-    // verus-boundary f6a48520fa656b4ef1346067cd6016b4d383479853777ea643f3b8c8829a0fab Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary e630383ffc57b62b1e20380bae72063a44624d3bea20c83e3589280a6133b506 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -387,7 +398,11 @@ impl Parser<'_> {
         if name == "result" && self.eat(".") {
             self.expect("1")?
         }
+        if self.eat("(") {
+            return self.call(&name, vars, nodes, lane, token);
+        }
         let value = vars
+            .names
             .get(&name)
             .ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?;
         if self.eat("[") {
@@ -407,6 +422,75 @@ impl Parser<'_> {
                 .ok_or_else(|| "TYPE_ERROR: index out of range".into());
         }
         Ok(value.clone())
+    }
+    // verus-boundary f11c72e38e43714eaada05b3ca7f46f1a21c5667a5a906dc37cf34e44a9658af Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    fn call(
+        &mut self,
+        name: &str,
+        vars: &Env,
+        nodes: &mut Vec<Node>,
+        lane: Option<(&str, usize)>,
+        token: usize,
+    ) -> Result<Value> {
+        let callee = vars.prior.iter().find(|f| f.name == name).ok_or_else(|| {
+            format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
+        })?;
+        if callee.countdown.is_some() || !callee.fallback.is_empty() {
+            return Err(format!(
+                "TYPE_ERROR: {name} is not a straight-line function"
+            ));
+        }
+        let mut args = Vec::with_capacity(callee.inputs);
+        for (i, &shape) in callee.params.iter().enumerate() {
+            if i != 0 {
+                self.expect(",")?;
+            }
+            let actual = self.expr(vars, nodes, lane)?;
+            if actual.width() != shape {
+                return Err(format!(
+                    "TYPE_ERROR: argument {} of {name} at token {token}",
+                    i + 1
+                ));
+            }
+            args.extend(actual.lanes);
+        }
+        self.expect(")")?;
+        let mut temps = Vec::with_capacity(callee.nodes.len());
+        let bind = |a: Atom, t: &[Atom]| match a {
+            Atom::Param(i) => args[i],
+            Atom::Temp(i) => t[i],
+            Atom::Const(_) => a,
+        };
+        // Eager arguments and unused computations still have safety obligations.
+        for &node in &callee.nodes {
+            let get = |a| bind(a, &temps);
+            let mapped = match node {
+                Node::Binary(op, a, b) => Node::Binary(op, get(a), get(b)),
+                Node::Select {
+                    left,
+                    right,
+                    yes,
+                    no,
+                } => Node::Select {
+                    left: get(left),
+                    right: get(right),
+                    yes: get(yes),
+                    no: get(no),
+                },
+            };
+            temps.push(self.intern(nodes, mapped, token)?);
+        }
+        let mut checks = vars.checks.borrow_mut();
+        for &(a, b) in callee.requires.iter().chain(&callee.call_bounds) {
+            checks.insert((bind(a, &temps), bind(b, &temps)));
+            if checks.len() > SSA_NODES {
+                return Err(format!("CAPACITY: call bounds at token {token}"));
+            }
+        }
+        Ok(Value {
+            reg: callee.output.0,
+            lanes: callee.result.iter().map(|&a| bind(a, &temps)).collect(),
+        })
     }
     // verus-boundary 906239b704e41e49dce920baa2b2db590dba13605ea4c69b4cbb19b9cf1d3ee3 Translate left-associated source expressions to a typed SSA graph.
     fn expr(
@@ -496,7 +580,7 @@ impl Parser<'_> {
         }
         Ok(out)
     }
-    // verus-boundary 155cba1f260eed7249673f145883097580b4a885aafda33fd9939bc9b09d8312 Translate a source block and its return shape.
+    // verus-boundary 9abd49719a4e22bb7be12b71218142c966aa2498e6a36e2a326a311f7a556446 Translate a source block and its return shape.
     fn block(
         &mut self,
         mut env: Env,
@@ -507,7 +591,7 @@ impl Parser<'_> {
             let name = self.ident()?;
             self.expect("=")?;
             let x = self.expr(&env, nodes, None)?;
-            if env.insert(name, x).is_some() {
+            if env.names.insert(name, x).is_some() {
                 return Err("TYPE_ERROR: reassignment".into());
             }
             self.expect(";")?;
@@ -529,24 +613,30 @@ impl Parser<'_> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 88747a88de006abec79a92eeca48a61e26f22ec742dd9f0bcc041ab4b195d413 Translate function contracts, witness and body to the lane IR.
-    fn function(&mut self, types: &Types) -> Result<Function> {
+    // verus-boundary 1747b711c35094315fca60de740c51779a3608b3a6335c81b4678d2720bc2934 Translate function contracts, witness and body to the lane IR.
+    fn function(&mut self, types: &Types, prior: &[Function]) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
             ..Function::default()
         };
-        let mut env = Env::new();
+        let checks = RefCell::new(BTreeSet::new());
+        let mut env = Env {
+            names: BTreeMap::new(),
+            prior: &[],
+            checks: &checks,
+        };
         let mut names = vec![];
         self.expect("(")?;
         loop {
             let name = self.ident()?;
             self.expect(":")?;
             let (reg, n) = self.ty(types)?;
+            f.params.push((reg, n));
             let v = Value {
                 reg,
                 lanes: (f.inputs..f.inputs + n).map(Atom::Param).collect(),
             };
-            if env.insert(name.clone(), v).is_some() {
+            if env.names.insert(name.clone(), v).is_some() {
                 return Err("TYPE_ERROR: duplicate parameter".into());
             }
             names.push(name);
@@ -563,6 +653,7 @@ impl Parser<'_> {
             self.expect(",")?
         }
         let ret = self.ty(types)?;
+        f.output = ret;
         if pair {
             self.expect(")")?
         }
@@ -574,7 +665,7 @@ impl Parser<'_> {
                 }
                 self.expect(name)?;
                 self.expect("=")?;
-                let val = &env[name];
+                let val = &env.names[name];
                 if val.reg {
                     self.expect("[")?
                 }
@@ -605,7 +696,7 @@ impl Parser<'_> {
         self.tokens = &self.tokens[body + 1..];
         self.position += body + 1;
         if self.eat("while") {
-            if f.inputs != 1 || pair || ret != (false, 1) || env[&names[0]].reg {
+            if f.inputs != 1 || pair || ret != (false, 1) || env.names[&names[0]].reg {
                 return Err("PROOF_GAP: countdown needs one scalar input and output".into());
             }
             let x = &names[0];
@@ -658,7 +749,14 @@ impl Parser<'_> {
                 return Err("PROOF_GAP: guard arithmetic".into());
             }
             self.expect("{")?;
-            let success = self.block(env.clone(), &mut f.nodes, Some(true))?;
+            let success = self.block(
+                Env {
+                    prior,
+                    ..env.clone()
+                },
+                &mut f.nodes,
+                Some(true),
+            )?;
             self.expect("else")?;
             self.expect("{")?;
             let mut fallback_nodes = Vec::new();
@@ -674,13 +772,23 @@ impl Parser<'_> {
             f.fallback = fallback.lanes;
             success
         } else {
-            self.block(env.clone(), &mut f.nodes, None)?
+            self.block(
+                Env {
+                    prior,
+                    ..env.clone()
+                },
+                &mut f.nodes,
+                None,
+            )?
         };
         if v.width() != ret {
             return Err("TYPE_ERROR: return shape".into());
         }
         f.result = v.lanes.clone();
-        env.insert("result".into(), v);
+        env.names.insert("result".into(), v);
+        if !pair {
+            env.prior = prior;
+        }
         let body_nodes = f.nodes.len();
         post.expect("ensures")?;
         if pair {
@@ -743,7 +851,7 @@ impl Parser<'_> {
             }
             post.expect(")")?;
             post.expect("&&")?;
-            env.insert(
+            env.names.insert(
                 "result".into(),
                 Value {
                     reg: ret.0,
@@ -760,10 +868,11 @@ impl Parser<'_> {
         if !post.tokens.is_empty() || body_nodes != f.nodes.len() {
             return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
         }
+        f.call_bounds = checks.into_inner();
         Ok(f)
     }
 }
-// verus-boundary 0b93c27ce03a02e214b2922ba090fcec479c1b2a8fcaf4b06b1cb24d130ff0e2 Read the module stream, resolving aliases and function names.
+// verus-boundary 5ca6cf1e65dc23ff8d84e3e5b2450ef669ca603340769bd1b6eb7671a862495a Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -773,6 +882,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
     };
     let mut types = Types::new();
     let mut funcs = vec![];
+    let mut module_start = 0;
     while !p.tokens.is_empty() {
         if p.eat("module") {
             p.ident()?;
@@ -781,6 +891,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             }
             p.expect(";")?;
             types.clear();
+            module_start = funcs.len();
         } else if p.eat("type") {
             let name = p.ident()?;
             p.expect("=")?;
@@ -791,7 +902,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             }
         } else {
             p.expect("fn")?;
-            let f = p.function(&types)?;
+            let f = p.function(&types, &funcs[module_start..])?;
             if funcs.iter().any(|x: &Function| x.name == f.name) {
                 return Err("TYPE_ERROR: duplicate function".into());
             }

@@ -981,3 +981,117 @@ fn xor_rewrite_checks_both_exits_and_skips_distinct_inputs() {
     s.plan[pos..pos + 2].fill(0);
     assert!(s.checked(&b.ocirc).is_err());
 }
+
+#[test]
+fn nested_calls_share_checked_operations() {
+    let src = "module m;
+        fn inc(a:U64)->U64 witness(a=1) requires a<=10 ensures result==a+1 { return a+1; }
+        fn pair(x:U64)->U64 witness(x=0) requires x<=9 ensures result==inc(inc(x)) {
+            let other=inc(x);
+            return inc(inc(x));
+        }";
+    let fs = front::parse(src).unwrap();
+    let f = &fs[1];
+    assert_eq!(f.nodes.len(), 2);
+    proof::validate(f).unwrap();
+    let b = finite::encode(f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for i in 0..=9 {
+        let expected = (true, vec![i + 2]);
+        assert_eq!(native::interpret(f, &[i]).unwrap(), expected);
+        assert_eq!(b.observe(&[i]).unwrap(), expected);
+    }
+    assert!(b.observe(&[10]).is_err());
+}
+
+#[test]
+fn call_bounds_are_checked_even_when_the_result_is_dead() {
+    let src="fn entry(x:U64)->U64 witness(x=1) requires x<=255 ensures result==0 { return 0; }
+             fn via(y:U64)->U64 witness(y=1) requires y<=255 ensures result==0 { let z=entry(y); return 0; }
+             fn use_it(z:U64)->U64 witness(z=1) requires z<=256 ensures result==0 { return via(z); }";
+    let mut f = front::parse(src).unwrap().pop().unwrap();
+    assert_eq!(f.requires.len(), 1);
+    assert_eq!(f.call_bounds.len(), 1);
+    assert_eq!(native::interpret(&f, &[255]).unwrap().1, [0]);
+    assert!(
+        native::interpret(&f, &[256])
+            .unwrap_err()
+            .contains("call precondition")
+    );
+    assert!(
+        proof::validate(&f)
+            .unwrap_err()
+            .contains("call precondition")
+    );
+    assert!(finite::encode(&f).is_err());
+    let err = scout::prepare(&mut f, |_, _, query, _| {
+        assert!(query.contains("(and active (bvugt x0 (_ bv255 64)))"));
+        Ok(model(256))
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("COUNTEREXAMPLE") && err.contains("call precondition") && err.contains("256"),
+        "{err}"
+    );
+}
+
+#[test]
+fn calls_respect_scope_arity_and_shape() {
+    let register =
+        "fn id(x:Reg[1])->Reg[1] witness(x=[2]) requires x<=x ensures result==x { return x; }";
+    let call = "fn next(x:Reg[1])->Reg[1] witness(x=[1]) requires x<=x ensures result==x { return id(x); }";
+    let f = front::parse(&format!("{register}{call}"))
+        .unwrap()
+        .pop()
+        .unwrap();
+    proof::validate(&f).unwrap();
+    assert_eq!(native::interpret(&f, &[9]).unwrap().1, [9]);
+    for invalid in [
+        format!("{call}{register}"),
+        format!("{register} module other; {call}"),
+        format!("{register}{}", call.replace("id(x)", "next(x)")),
+        format!("{register}{}", call.replace("id(x)", "id(x[0])")),
+        format!("{register}{}", call.replace("id(x)", "id(x,x)")),
+        format!("{register}{}", call.replace("id(x)", "id()")),
+    ] {
+        assert!(front::parse(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn unused_inlined_arithmetic_still_consumes_capacity() {
+    let decl = "fn big(x:Reg[64])->Reg[64] requires x<=x ensures result==x { let y=x";
+    let caller =
+        "fn outer(x:Reg[64])->Reg[64] requires x<=x ensures result==x { let z=big(x); return x; }";
+    for (n, ok) in [(32, true), (33, false)] {
+        let src = format!("{decl}{}; return x; }} {caller}", "+x".repeat(n));
+        let parsed = front::parse(&src);
+        if ok {
+            assert_eq!(parsed.unwrap()[1].nodes.len(), 2048);
+        } else {
+            assert!(parsed.unwrap_err().starts_with("CAPACITY: SSA node"));
+        }
+    }
+}
+
+#[test]
+fn call_proofs_split_on_the_argument_instead_of_the_first_parameter() {
+    let src = "fn digit(a:U64)->U64 witness(a=1) requires a<=5 ensures result==a { return a; }
+        fn pick(unused:U64, b:U64)->U64 witness(unused=0,b=7)
+        requires unused<=1 && b<=255
+        ensures result==select(b<=127,3,5) { return digit(select(b<=127,3,5)); }";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for i in 0..=255 {
+        assert_eq!(
+            b.observe(&[0, i]).unwrap().1,
+            [if i <= 127 { 3 } else { 5 }]
+        );
+    }
+    let bad = src.replace("3,5", "3,6");
+    let rejected = front::parse(&bad).unwrap().pop().unwrap();
+    assert!(proof::validate(&rejected).is_err());
+    assert!(finite::encode(&rejected).is_err());
+}

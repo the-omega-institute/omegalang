@@ -4,6 +4,23 @@
 
 The compiler accepts a finite subset of `.omega`. It elaborates the source once into ordered scalar SSA nodes. A `Reg[K]` expands to K lanes (1 through 64). The same nodes drive the mathematical reference evaluator, checked Rust output, and a concrete MM1 trace. See [two functions](examples/workspace.omega) and [guarded transfer](examples/fire.omega).
 
+## Calls
+
+A straight-line function may call earlier straight-line functions in the
+same module. For example, if `inc(x)` accepts x up to 10 and returns x+1,
+then `inc(inc(x))` needs x at most 9. Arguments are eager and must match
+the declared scalar or register shape. The compiler expands all nodes,
+even for unused results, and interns identical operations. A function may
+accumulate at most 4,096 distinct call bounds.
+
+Calls work in expressions in a plain body and its result contract, and
+in the success body of a guarded function. Preconditions, guards, fallback
+bodies and loop bodies cannot call functions. Forward, recursive and
+cross-module calls fail. The caller must establish each bound from literal
+limits, a comparison already in scope, or a computed upper bound. Unsupported
+proofs fail closed. An active violation sets a circuit fault. The LRAT
+generator can split on the actual selection conditions in the argument.
+
 ## Build and check
 
 From this checkout, run `./verify.sh` with Rust 2024, Cargo, GCC, curl, tar and sha256sum available. It builds the pinned MM0 tools, tests the compiler, compiles the examples, checks 5,000 inputs per function, and verifies the stripped certificates using both the in-process L0 candidate and mm0-c. The script removes its temporary build afterwards.
