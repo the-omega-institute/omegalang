@@ -97,3 +97,11 @@ fn compile_register_return() {
     );
     assert!(!native::source(&f).is_empty());
 }
+
+#[test]
+fn rejected_horizon_and_exact_limits() {
+    assert_eq!(limits::reference(true, u64::MAX, 1), None);
+    assert_eq!(limits::reference(false, 0, 1), None);
+    assert_eq!(limits::reference(true, u64::MAX, 0), Some(u64::MAX));
+    assert_eq!(limits::choose(0, u64::MAX, u64::MAX), u64::MAX);
+}
