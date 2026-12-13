@@ -39,9 +39,7 @@ if ! command -v bitwuzla >/dev/null; then
 fi
 bitwuzla --version
 for program in workspace fire countdown; do
-    set -- --finite
-    if [ "$program" = countdown ]; then set --; fi
-    "$work/target/release/omegalang" build "examples/$program.omega" "$@" --diff-test=5000 --out-dir="$work/$program"
+    "$work/target/release/omegalang" build "examples/$program.omega" --finite --diff-test=5000 --out-dir="$work/$program"
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
 

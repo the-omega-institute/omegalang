@@ -196,6 +196,7 @@ fn invalid_countdowns_never_certify() {
         let src = COUNTDOWN.replace(from, to);
         assert_ne!(src, COUNTDOWN);
         let f = front::parse(&src).unwrap().remove(1);
+        assert!(finite::encode(&f).is_err(), "{to}");
         assert!(
             proof::validate(&f).unwrap_err().contains("PROOF_GAP: loop"),
             "{to}"
@@ -524,7 +525,62 @@ fn carry_and_guarded_subtraction_on_packed_lanes() {
 }
 
 #[test]
-fn unsigned_overflow_invalid_postcondition_and_loop_have_no_proof() {
+fn countdown_certificates_cover_initial_state_step_and_exit() {
+    let check = omegamm0_core::verify_finite;
+    let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
+    f.witness = vec![11];
+    let b = finite::encode(&f).unwrap();
+    assert_eq!(b.witness, [11u64.to_le_bytes(); 2].concat());
+    check(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(b.observe(&[11]).unwrap(), (true, vec![2]));
+    assert!(b.observe(&[10]).is_err());
+    for s in 0..=11u64 {
+        let w = [11u64.to_le_bytes(), s.to_le_bytes()].concat();
+        check(&b.ocirc, &w, &b.lrat).unwrap();
+    }
+    for (x, s) in [(10u64, 11u64), (11, 12)] {
+        let w = [x.to_le_bytes(), s.to_le_bytes()].concat();
+        assert!(check(&b.ocirc, &w, &b.lrat).is_err());
+    }
+    let mut damaged = b.lrat.clone();
+    damaged.truncate(damaged.len() / 2);
+    assert!(check(&b.ocirc, &b.witness, &damaged).is_err());
+
+    let src = COUNTDOWN.replace("x <= 64", "x <= 1024");
+    let f = front::parse(&src).unwrap().remove(1);
+    let b = finite::encode(&f).unwrap();
+    check(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for x in [0, 1, 63, 1023, 1024] {
+        assert_eq!(b.observe(&[x]).unwrap(), (true, vec![0]));
+    }
+    assert!(b.observe(&[1025]).is_err());
+}
+
+#[test]
+fn loop_bound_can_be_tighter_than_the_declared_invariant() {
+    for bound in [0, 31] {
+        let src = format!(
+            "fn rem(x:U64)->U64 witness(x=0) requires x<={bound}
+            ensures result < 5 {{
+                while x >= 5 invariant x <= 100 decreases x {{ x = x - 3; }}
+                return x;
+            }}"
+        );
+        let f = front::parse(&src).unwrap().remove(0);
+        let b = finite::encode(&f).unwrap();
+        let check = omegamm0_core::verify_finite;
+        check(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in 0..=bound {
+            let expected = if x < 5 { x } else { 2 + (x - 2) % 3 };
+            assert_eq!(b.observe(&[x]).unwrap(), (true, vec![expected]));
+        }
+        let w = [0u64.to_le_bytes(), (bound + 1).to_le_bytes()].concat();
+        assert!(check(&b.ocirc, &w, &b.lrat).is_err());
+    }
+}
+
+#[test]
+fn unsigned_overflow_and_invalid_postcondition_have_no_proof() {
     let src = "fn f(x:U64)->U64 witness(x=2) requires x<=18446744073709551615
         ensures result == x { let y=x+1; return x; }";
     for bad in [
@@ -532,7 +588,6 @@ fn unsigned_overflow_invalid_postcondition_and_loop_have_no_proof() {
         src.replace("x+1", "x-1"),
         ADD.replace("result == x + y", "result == x"),
         FIRE.replace("result.1 == s", "result.1 == den"),
-        COUNTDOWN.to_owned(),
     ] {
         let f = front::parse(&bad).unwrap().remove(0);
         let Err(reason) = finite::encode(&f) else {

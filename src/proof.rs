@@ -17,8 +17,8 @@ fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
         Atom::Temp(i) => temps[i],
     }
 }
-// verus-boundary 8ef0c37cf7babec62639ce8987fea4a86fc0136a763c672f4e35fcef0e5a576c Decode the tightest literal limit for a lane from the SSA precondition.
-fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
+// verus-boundary 4f282115e6c14ad0a4e99817bef110bee0738193c91f31f2f223a9473ddd3c3b Decode the tightest literal limit for a lane from the SSA precondition.
+pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     match x {
         Atom::Const(n) => n,
         Atom::Temp(i) => limits[i],
