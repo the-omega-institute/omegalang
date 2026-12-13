@@ -130,23 +130,11 @@ fn bootstrap_cells() {
     }
 }
 
-// Verify the source used in the executable against the compiler's projection.
-// Proof attributes and the standalone stdin driver are outside the generated functions.
 #[test]
-fn compiler_links_the_generated_functions() {
+fn compiler_links_the_generated_module() {
     let src = include_str!("../bootstrap/column.omega");
-    let generated = native::source(&front::parse(src).unwrap());
-    let linked = include_str!("../src/column.rs");
-    let mut count = 0;
-    for function in generated
-        .split("\n\n")
-        .take_while(|part| !part.starts_with("fn main()"))
-    {
-        let (_, body) = function.split_once("pub fn ").expect("generated function");
-        assert!(linked.contains(&format!("pub fn {body}")));
-        count += 1;
-    }
-    assert_eq!(count, 2);
+    let generated = native::render(&front::parse(src).unwrap(), true);
+    assert_eq!(generated, include_str!("../src/generated.rs"));
 }
 
 const COUNTDOWN: &str = include_str!("../examples/countdown.omega");

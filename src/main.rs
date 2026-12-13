@@ -23,19 +23,23 @@ struct Options {
     out: PathBuf,
     genesis: Option<PathBuf>,
     count: usize,
+    module: bool,
 }
-// verus-boundary 3e28a0ced38735df14f118721cd9a998d3819bb1a7ade1af186691773a913168 Parse command line flags and paths.
+// verus-boundary d09bcf4f07d0a6190ab658c7e857d1d4d9a9a2834f437a6fe7426d693c7ce8ce Parse command line flags and paths.
 fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut args = args.into_iter();
     if args.next().as_deref() != Some("build") {
-        return Err("USAGE: omegalang build FILE|--workspace [--diff-test=N] [--genesis=PATH] [--out-dir=DIR]".into());
+        return Err("USAGE: omegalang build FILE|--workspace [--diff-test=N] [--genesis=PATH] [--out-dir=DIR] [--emit-module]".into());
     }
     let mut source = None;
     let mut out = PathBuf::from("target_universe");
     let mut count = 1000;
+    let mut module = false;
     let mut genesis = None;
     for arg in args {
-        if let Some(v) = arg.strip_prefix("--diff-test=") {
+        if arg == "--emit-module" && !module {
+            module = true;
+        } else if let Some(v) = arg.strip_prefix("--diff-test=") {
             count = v.parse().map_err(|_| "USAGE: invalid diff count")?;
             if count < 1000 {
                 return Err("USAGE: minimum 1000 tests".into());
@@ -59,6 +63,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
         out,
         genesis,
         count,
+        module,
     })
 }
 // verus-boundary 7468a2c58e995886e1f1bbe4a48c106ebc0b9a734ba478a2d320e9833affc763 Format OS errors in the CLI protocol.
@@ -146,7 +151,7 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
     Ok(json!({"functions":stats,"diff_test":n}))
 }
 
-// verus-boundary b2f5b1a4174207a9254264c820095b5457f2bedbfa8b47dd226e3a4d47ef8154 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 40a391d98890b5f9828c43bf09bb3a27526aaf0cec1b95b1b7985407b123cd79 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     let genesis = omegamm0_core::GENESIS;
     if let Some(path) = o.genesis
@@ -187,7 +192,13 @@ fn build(o: Options) -> Result<Value> {
         .map_err(|e| format!("L0_REJECTED: {e:?}"))?;
     let report = differential(&funcs, o.count, dir)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
+    if o.module {
+        fs::write(dir.join("module.rs"), native::render(&funcs, true)).map_err(io)?;
+    }
     fs::create_dir_all(&o.out).map_err(io)?;
+    if o.module {
+        fs::rename(dir.join("module.rs"), o.out.join("module.rs")).map_err(io)?;
+    }
     for name in [
         "target.mm0",
         "proof.mm1",
