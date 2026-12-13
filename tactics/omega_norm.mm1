@@ -1,0 +1,32 @@
+-- Binary cells and conversion tactic from omegamm0, specialized to claim.
+do {
+  (def (atom-app . parts) (string->atom (apply string-append (map ->string parts))))
+  -- Keep exactly one live suffix. A bad carry makes the cell select dead.
+  (def (wire op x y c width)
+    (def a {x band 1})
+    (def b {y band 1})
+    (def total (if {op == 'a} {a + b + c} {{a - b} - c}))
+    (def carry (if {op == 'a} {total > 1} {total < 0}))
+    (if {width = 0}
+      (if {c = 0} '(n0) (if {op == 'a} '(b1 (n0)) '(deficit)))
+      (begin
+        (def high (wire op {x shr 1} {y shr 1} (if carry 1 0) {width shr 1}))
+        (def cell (atom-app op a b c))
+        (if carry (list cell '(dead) high) (list cell high '(dead))))))
+  (def (digits z width)
+    (if {width = 0}
+      (if {z = {0 - 1}} '(deficit)
+        (if {z = 0} '(n0) (if {z = 1} '(b1 (n0)) (error "out of range"))))
+      (list (atom-app 'b {z band 1}) (digits {z shr 1} {width shr 1}))))
+  (def (conversion name expected actual)
+    (add-thm! name () (list (list 'h expected)) actual 'pub @ fn ()
+      (def g (hd (get-goals)))
+      (refine 'h)
+      (list () g)))
+  (def (arithmetic name op x y z)
+    (if {x < 0} (error "negative operand"))
+    (if {y < 0} (error "negative operand"))
+    (conversion name
+      (list 'claim (digits z {x bor y}))
+      (list 'claim (wire op x y 0 {x bor y}))))
+};

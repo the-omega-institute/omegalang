@@ -1,0 +1,12 @@
+[package]
+name = "omegalang"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde_json = "1"
+omegamm0-core = { git = "https://github.com/the-omega-institute/omegamm0.git", rev = "4d9f7ae525cf275a6d1303f40db54ef3451c0270" }
+tempfile = "3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }

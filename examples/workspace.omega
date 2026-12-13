@@ -1,0 +1,17 @@
+module mm1::arith;
+fn add(x: U64, y: U64) -> U64
+    witness(x=1, y=2)
+    requires x <= 100 && y <= 100
+    ensures result == x + y
+{
+    return x + y;
+}
+
+module mm2::fractran;
+fn transfer(s: Reg[2], den: Reg[2], num: Reg[2]) -> Reg[2]
+    witness(s=[1,0], den=[1,0], num=[0,1])
+    requires forall i in 0..2 => s[i] >= den[i] && s[i] <= 100 && num[i] <= 100
+    ensures forall i in 0..2 => result[i] == (s[i] - den[i]) + num[i]
+{
+    return (s - den) + num;
+}
