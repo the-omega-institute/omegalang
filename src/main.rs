@@ -11,7 +11,7 @@ mod scout;
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -85,11 +85,15 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary cfed5b5ab18888ff451ee03d7ac5b755d403598ab6a006a3ad57f6eae375b8cf Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary 14c41184a2b0e70cd1939d75598aeb68a3e82f986f2494e6a423ce070101167e Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<Value> {
     let src = out.join("impl.rs");
     let bin = out.join("native");
-    fs::write(&src, native::source(functions)).map_err(io)?;
+    let rust = native::source(functions);
+    if rust.len() > proof::OUTPUT_BYTES {
+        return Err(format!("CAPACITY: impl.rs byte {}", proof::OUTPUT_BYTES));
+    }
+    fs::write(&src, rust).map_err(io)?;
     run(
         Command::new("rustc")
             .args(["--edition", "2024", "--crate-name", "omega_native", "-O"])
@@ -151,7 +155,7 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
     Ok(json!({"functions":stats,"diff_test":n}))
 }
 
-// verus-boundary 38eefebdb48fde0cfd68b1f6afb6bc45bdf303860092c8b5fdedd90c9cf27fd1 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 40b661bf238e5e2e0329ceae9a672386e60d3c425e8536c2eaf8862b67cc254d Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     let genesis = omegamm0_core::GENESIS;
     if let Some(path) = o.genesis
@@ -159,7 +163,18 @@ fn build(o: Options) -> Result<Value> {
     {
         return Err("GENESIS_MISMATCH: expected pinned L0".into());
     }
-    let mut funcs = front::parse(&fs::read_to_string(o.source).map_err(io)?)?;
+    let mut source = Vec::new();
+    fs::File::open(o.source)
+        .map_err(io)?
+        .take(front::SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut source)
+        .map_err(io)?;
+    if source.len() > front::SOURCE_BYTES {
+        return Err(format!("CAPACITY: source byte {}", front::SOURCE_BYTES));
+    }
+    let text = std::str::from_utf8(&source)
+        .map_err(|e| format!("PARSE_ERROR: UTF-8 at byte {}", e.valid_up_to()))?;
+    let mut funcs = front::parse(text)?;
     for f in &mut funcs {
         scout::prepare(f, scout::run)?;
     }
@@ -187,14 +202,29 @@ fn build(o: Options) -> Result<Value> {
             .arg(dir.join("proof.mmb")),
         "PROOF_GAP",
     )?;
-    let certificate = fs::read(dir.join("proof.mmb")).map_err(io)?;
+    let mut certificate = Vec::new();
+    fs::File::open(dir.join("proof.mmb"))
+        .map_err(io)?
+        .take(proof::OUTPUT_BYTES as u64 + 1)
+        .read_to_end(&mut certificate)
+        .map_err(io)?;
+    if certificate.len() > proof::OUTPUT_BYTES {
+        return Err(format!("CAPACITY: proof.mmb byte {}", proof::OUTPUT_BYTES));
+    }
     omegamm0_core::verify_strict(genesis, target.as_bytes(), &certificate)
         .map_err(|e| format!("L0_REJECTED: {e:?}"))?;
     let report = differential(&funcs, o.count, dir)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     if o.module {
-        fs::write(dir.join("module.rs"), native::render(&funcs, true)).map_err(io)?;
-        fs::write(dir.join("driver.rs"), native::driver(&funcs)).map_err(io)?;
+        for (name, body) in [
+            ("module.rs", native::render(&funcs, true)),
+            ("driver.rs", native::driver(&funcs)),
+        ] {
+            if body.len() > proof::OUTPUT_BYTES {
+                return Err(format!("CAPACITY: {name} byte {}", proof::OUTPUT_BYTES));
+            }
+            fs::write(dir.join(name), body).map_err(io)?;
+        }
     }
     fs::create_dir_all(&o.out).map_err(io)?;
     if o.module {

@@ -15,7 +15,7 @@ cargo build --release --locked
 target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=target/fire
 ```
 
-`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/69556e6d246c28418404f224c49a69063f97428b), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
+`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/aef5c5b0df8715e65a7efb58c7575f2c0154691e), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
 
 ## Witnesses and bounded loops
 
@@ -35,7 +35,7 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 ## Bootstrap
 
-[Column arithmetic](bootstrap/column.omega) generates the two Rust functions linked into [the trace encoder](src/column.rs). Each bit in a nonempty witness trace calls both functions. Subtraction complements the second input and borrow before summing. The result crosses two exactly when no borrow is needed. The compiler emits [the entire Rust module](src/generated.rs), including its Verus contracts, from the same SSA nodes. Strict Verus checks the two functions and an independently specified composition. All 16 single-bit cases have an independent truth-table check.
+[Column arithmetic](bootstrap/column.omega) generates the Rust functions linked into [the trace encoder](src/column.rs). Each bit in a nonempty witness trace calls both functions. Subtraction complements the second input and borrow before summing. The result crosses two exactly when no borrow is needed. The compiler emits [the entire Rust module](src/generated.rs), including its Verus contracts, from the same SSA nodes. Strict Verus checks the three functions and an independently specified composition. All 16 single-bit cases have an independent truth-table check.
 
 `./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/48739dc7365b8812ba612d927c5ad4293aa7e25e) and the current compiler in different Cargo target directories. Each compiles the same source. The check compares emitted Rust, MM0 targets and stripped MMB bytes, then independently verifies the certificate. The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`. The build and a separate Rust test compare the complete module against the one linked into the compiler. The checked-in projection lets an ordinary Cargo build start without fetching another compiler. The front end, general safety checks, emitter, driver and composition contract remain hand-written.
 
@@ -67,3 +67,7 @@ GitHub Actions dependencies receive daily update checks. [Configure Dependabot](
 All components are selected by default. See the [template guide](.chrono-harness/TEMPLATE.md) for installation, local rules and the issue roadmap. Existing projects can use the [Copier template](https://github.com/chrono-harness/chrono-harness-copier). [Component index](https://github.com/chrono-harness/chrono-harness-main)
 
 Template maintainers update affected requirements in feature PRs. Find dependencies and release records by stable ID in the [product specification](spec/catalog.json) and [version policy](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md).
+
+## Compilation limits
+
+A 16-bit source cursor admits up to 65,535 bytes. At each token the lexer uses the generated `take` function to check and consume the span. The token and scalar arithmetic node tables each hold 4,096 entries per compilation. Parentheses may nest 64 levels. A register operation emits one node per unique lane operation. The trace can use 4,072 names after the 24 genesis declarations. Each emitted Rust, MM0, MM1 and MMB file is limited to 8 MiB (4,096 entries at an average 2 KiB each). The diagnostic JSON and native executable are outside that file budget. `CAPACITY` locations are zero based. Token recognition, parsing, SSA construction and emission are still hand-written.

@@ -4,7 +4,9 @@ use crate::{
     Result,
     front::{Atom, Function, Op},
 };
-use std::fmt::Write;
+// The L0 name table already contains eight primitive terms and sixteen definitions.
+pub const TRACE_CELLS: usize = 4096 - 24;
+pub const OUTPUT_BYTES: usize = 4096 * 2048;
 
 // verus-boundary 94c8012b78859a0aba5d39d53fe3c94822cc4c74dc1c230f81ad4fe191f059f5 Resolve a lane operand in a witness trace.
 fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
@@ -132,13 +134,14 @@ impl Cell {
     }
 }
 
-// verus-boundary cff1f8f3b3b60bfe7c02f829d738814e9b28f7584fe2da813aea90aaf431c811 Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary c4bbf51106d8b01af9c0af6df6829db7041e9c6153fe39861887e055a8910ff9 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(
         "{genesis}\n{}\ndo {{\n",
         include_str!("../tactics/omega_norm.mm1")
     );
+    let mut emitted = 0usize;
     for f in funcs {
         validate(f)?;
         let input = |x| concrete(x, &f.witness, &[]);
@@ -208,6 +211,15 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
         if cells.len() < 2 {
             return Err("PROOF_GAP: missing arithmetic witness trace".into());
         }
+        if !crate::limits::fits(emitted, cells.len(), TRACE_CELLS) {
+            return Err(format!(
+                "CAPACITY: trace {} cell {} (global {})",
+                f.name,
+                TRACE_CELLS - emitted,
+                TRACE_CELLS
+            ));
+        }
+        emitted += cells.len();
         for (i, c) in cells.iter().enumerate() {
             let suffix = if i == 0 {
                 "witness".into()
@@ -218,25 +230,24 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
             };
             let name = format!("{}_{suffix}", f.name);
             let (expected, actual) = c.expressions();
-            writeln!(
-                target,
-                "theorem {name}: $ claim {expected} $ > $ claim {actual} $;"
-            )
-            .unwrap();
+            let statement = format!("theorem {name}: $ claim {expected} $ > $ claim {actual} $;\n");
+            if !crate::limits::fits(target.len(), statement.len(), OUTPUT_BYTES) {
+                return Err(format!(
+                    "CAPACITY: target.mm0 byte {OUTPUT_BYTES} at {name}"
+                ));
+            }
+            target.push_str(&statement);
             let n = c.result();
             let z = if n < 0 {
                 format!("{{0 - {}}}", -n)
             } else {
                 n.to_string()
             };
-            writeln!(
-                proof,
-                "  (arithmetic '{name} '{} {} {} {z})",
-                c.tag(),
-                c.x,
-                c.y
-            )
-            .unwrap();
+            let instruction = format!("  (arithmetic '{name} '{} {} {} {z})\n", c.tag(), c.x, c.y);
+            if !crate::limits::fits(proof.len(), instruction.len() + "};\n".len(), OUTPUT_BYTES) {
+                return Err(format!("CAPACITY: proof.mm1 byte {OUTPUT_BYTES} at {name}"));
+            }
+            proof.push_str(&instruction);
         }
     }
     proof.push_str("};\n");

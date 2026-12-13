@@ -4,6 +4,7 @@ use vstd::prelude::*;
 #[path = "generated.rs"]
 mod generated;
 use self::generated::{omega_reduce, omega_total};
+pub use self::generated::omega_take;
 
 /// Complement both subtrahend bits. Crossing two means no borrow.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

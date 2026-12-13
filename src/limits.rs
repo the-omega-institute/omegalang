@@ -103,3 +103,12 @@ pub fn countdown_step(x: u64, invariant: u64, guard: u64, step: u64) -> Option<u
 pub fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
     x <= invariant && x < guard && x < exit
 }
+
+/// Both offsets and lengths are measured in bytes; the same predicate
+/// handles table slots by using a count instead.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == (used + extra <= limit),
+))]
+pub fn fits(used: usize, extra: usize, limit: usize) -> bool {
+    used <= limit && extra <= limit - used
+}
