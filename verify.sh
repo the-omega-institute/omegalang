@@ -54,6 +54,14 @@ cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml
 "$work/seed/release/omegalang" build bootstrap/column.omega --out-dir="$work/stage1"
 "$work/target/release/omegalang" build bootstrap/column.omega --emit-module --out-dir="$work/stage2"
 cmp src/generated.rs "$work/stage2/module.rs"
+# Compile the same two pieces as an external library and consumer.
+rustc --edition 2024 --crate-type lib --crate-name omega_science "$work/stage2/module.rs" -o "$work/libomega_science.rlib"
+printf '%s\n' 'use omega_science::*;' 'include!("stage2/driver.rs");' > "$work/consumer.rs"
+rustc --edition 2024 "$work/consumer.rs" --extern "omega_science=$work/libomega_science.rlib" -o "$work/consumer"
+printf '%s\n' '0 1 1 1' '1 3 2' '1 1 2' > "$work/inputs"
+"$work/consumer" < "$work/inputs" > "$work/linked"
+"$work/stage2/native" < "$work/inputs" > "$work/inlined"
+cmp "$work/linked" "$work/inlined"
 for name in impl.rs target.mm0 proof.mmb; do
     cmp "$work/stage1/$name" "$work/stage2/$name"
 done
