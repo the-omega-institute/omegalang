@@ -67,7 +67,7 @@ fn term(a: Atom) -> String {
     }
 }
 
-// verus-boundary 0ee500ef5324f4c763b56caea025851efb0fdc2fdc8b4788d3599d0a73df65c9 Render the precondition or violation query in SMT-LIB.
+// verus-boundary e8f76689976b9f99fed5ccd5d3f1d78084f8bcbb4fa4f5247b69674b24844456 Render the precondition or violation query in SMT-LIB.
 fn query(f: &Function, bug: bool) -> String {
     let mut s = "(set-logic QF_BV)\n".to_string();
     for i in 0..f.inputs {
@@ -112,6 +112,9 @@ fn query(f: &Function, bug: bool) -> String {
                 Op::Sub => format!("(bvult {x} {y})"),
             };
             failures.push(format!("(and active {bad})"));
+        }
+        for &(a, b) in &f.call_bounds {
+            failures.push(format!("(and active (bvugt {} {}))", term(a), term(b)));
         }
         for (condition, bounds) in [("active", &f.post), ("(not active)", &f.otherwise)] {
             for &(a, b) in bounds {
@@ -172,7 +175,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
-// verus-boundary d0d72dcd19f4cace73e789655513fce012c168c700854c3b3648950874adb184 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
+// verus-boundary 89de06ff3a27ef84075303f4073d4efe3c1891e558d941668897d459c5de2f61 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
 fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let read = |a: Atom, t: &[u64]| match a {
         Atom::Param(i) => args[i],
@@ -205,6 +208,13 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
                 None => return Ok(Some(format!("{op:?} node {i}"))),
             }
         }
+    }
+    if active
+        && f.call_bounds
+            .iter()
+            .any(|&(a, b)| read(a, &values) > read(b, &values))
+    {
+        return Ok(Some("call precondition".into()));
     }
     let post = if active { &f.post } else { &f.otherwise };
     if post

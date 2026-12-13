@@ -34,7 +34,7 @@ pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     }
 }
 
-// verus-boundary 2b66fa34c5fc4f39055b34bf255e46c42b69b6a228b28e8fa9a9b0f915aa8461 Translate per-node obligations to arithmetic checks and compiler diagnostics.
+// verus-boundary ea69048f5b6d88e1870144c0cb8b60ba1b25c5a619eeaa902d974ece14fb87a8 Translate per-node obligations to arithmetic checks and compiler diagnostics.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -76,6 +76,19 @@ pub fn validate(f: &Function) -> Result<()> {
             }
         };
         limits.push(bound);
+    }
+    for &(a, b) in &f.call_bounds {
+        let lower = match b {
+            Atom::Const(n) => n,
+            _ => 0,
+        };
+        if a != b
+            && !f.requires.contains(&(a, b))
+            && !f.guard.contains(&(a, b))
+            && high(a, f, &limits) > lower
+        {
+            return Err(format!("PROOF_GAP: call precondition {a:?} <= {b:?}"));
+        }
     }
     Ok(())
 }
@@ -137,7 +150,7 @@ impl Cell {
     }
 }
 
-// verus-boundary 1f11b255e3edb9c6c9e88cc3739865d2ca006b08a6b901bbf82282dbc08fdd1b Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary b836b6cba92c2c9ebefbd4389f5594b349d3303cc7e8454a3bbaf2df6c0fbce4 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(
@@ -231,6 +244,17 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
                 temps
                     .push(u64::try_from(cell.result()).map_err(|_| "PROOF_GAP: witness overflow")?);
                 cells.push(cell);
+            }
+            for &(a, b) in &f.call_bounds {
+                let test = Cell {
+                    op: Op::Sub,
+                    x: concrete(b, &f.witness, &temps),
+                    y: concrete(a, &f.witness, &temps),
+                };
+                if test.result() < 0 {
+                    return Err("PROOF_GAP: witness violates call precondition".into());
+                }
+                cells.push(test);
             }
         }
         if cells.len() < 2 {

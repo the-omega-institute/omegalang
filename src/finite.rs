@@ -46,6 +46,8 @@ struct Circuit {
     intern: BTreeMap<(Wire, Wire), Wire>,
     inverses: BTreeMap<Wire, Wire>,
     faults: BTreeSet<Wire>,
+    choices: BTreeMap<Atom, (Wire, Atom, Atom)>,
+    call_goals: BTreeMap<Wire, Atom>,
     sites: BTreeMap<Wire, [Wire; 5]>,
 }
 impl Circuit {
@@ -158,13 +160,13 @@ impl Circuit {
         }
         Ok(enabled)
     }
-    // verus-boundary a89ac60533e07117b30aa8b7b01ade0b60d33497f25ab80ca06a20f83aa6981e Encode a branch-specific violation as a wire in the certificate.
-    fn fault(&mut self, branch: Wire, violation: Wire) -> Result<()> {
+    // verus-boundary 314f60ed20d00075488477c83ccec400012e8a1851741fd5e2601abde10906bc Encode a branch-specific violation as a wire in the certificate.
+    fn fault(&mut self, branch: Wire, violation: Wire) -> Result<Wire> {
         let fault = self.and(branch, violation)?;
         if fault != F {
             self.faults.insert(fault);
         }
-        Ok(())
+        Ok(fault)
     }
     // Retain both mismatch directions, even when the front end interned
     // the postcondition and the returned value into one SSA node.
@@ -180,7 +182,7 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 8f8ac4d1d2db822257ff04e627793d7f84f73149090bcb870a67816d2ef4643b Translate typed straight-line SSA to OC01 records and output wire maps.
+    // verus-boundary f4e8fff74cc289d06f9cd666c7e6ecf6ffca6776a58a3733583e866799c7c2d7 Translate typed straight-line SSA to OC01 records and output wire maps.
     fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         if f.inputs == 0 || f.inputs > 1023 {
             return Err(GAP.into());
@@ -213,6 +215,10 @@ impl Circuit {
                     no,
                 } => {
                     let cond = self.cmp(values.word(left), values.word(right))?;
+                    if !f.call_bounds.is_empty() {
+                        self.choices
+                            .insert(Atom::Temp(values.0.len()), (cond, yes, no));
+                    }
                     let off = self.not(cond)?;
                     let (a, b) = (values.word(yes), values.word(no));
                     let mut out = [F; 64];
@@ -225,6 +231,13 @@ impl Circuit {
                 }
             };
             values.0.push(word);
+        }
+        for &(a, b) in &f.call_bounds {
+            let (_, violation) = self.arithmetic(values.word(b), values.word(a), true, true)?;
+            let goal = self.fault(active, violation)?;
+            if self.choices.contains_key(&a) && goal != F {
+                self.call_goals.insert(goal, a);
+            }
         }
         self.post(active, &f.post, &values)?;
         self.post(inactive, &f.otherwise, &values)?;
@@ -353,6 +366,7 @@ struct Cnf {
     clauses: Vec<[i32; 3]>,
     incident: Vec<Vec<usize>>,
     units: Vec<usize>,
+    learned: BTreeMap<usize, usize>,
 }
 impl Cnf {
     // verus-boundary 7428cec39bae7ad34ce6ecf33f830e60a0ccd52dddc759d9ca9bfce842b341a0 Index outgoing proof clauses by occurrence and clause number.
@@ -366,12 +380,13 @@ impl Cnf {
         }
         self.clauses.push(clause);
     }
-    // verus-boundary 793a68f7d1ba03e74a6dbd488d1d0a4b253573d98dd33535df091ce36a889e28 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
+    // verus-boundary 0cb3afd95e42000ff3bf55dff9e28372137334cd992bc0f583bf070555d37745 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
     fn from(c: &Circuit, filter: Wire, bad: Wire) -> Self {
         let mut cnf = Self {
             clauses: vec![],
             incident: vec![vec![]; 3 + c.inputs as usize + c.gates.len()],
             units: vec![],
+            learned: BTreeMap::new(),
         };
         cnf.push([-1, 0, 0]);
         cnf.push([2, 0, 0]);
@@ -385,7 +400,7 @@ impl Cnf {
         cnf.push([bad as i32, 0, 0]);
         cnf
     }
-    // verus-boundary 9225e24fca4b49fe6b82541d17c6f626e504f7a51a28500f11996ef981b4d68f Translate the clause database to an untrusted LRAT reason sequence, rechecked in L0.
+    // verus-boundary 4b656a8003714d392b748c742ce423f8b173759666c01fdf994c1ee0d8360671 Translate the clause database to an untrusted LRAT reason sequence, rechecked in L0.
     fn propagate(&self, assumed: &[i32]) -> Option<Vec<usize>> {
         let mut values = vec![0i32; self.incident.len()];
         let mut queue = self.units.clone();
@@ -421,7 +436,7 @@ impl Cnf {
                 let mut hints = vec![];
                 for (variable, reason) in trail.into_iter().rev() {
                     if needed[variable] {
-                        hints.push(reason + 1);
+                        hints.push(self.learned.get(&reason).copied().unwrap_or(reason + 1));
                         for lit in self.clauses[reason] {
                             needed[lit.unsigned_abs() as usize] = true;
                         }
@@ -455,7 +470,49 @@ impl Cnf {
         proof.append(assumed, hints)
     }
 
-    // verus-boundary 315eb975ca88bbdde4e9cf7bdc4aea53a87c918419bbd23d65fbf5e2e2cc02c4 Retain direct unit lemmas and split remaining cases on the first input or loop state.
+    // Split a selected argument on its actual condition. Only the final
+    // unit is indexed for later propagation. Its LRAT ID includes both
+    // child proofs, which need no entries in the occurrence lists.
+    // verus-boundary 0b2e8646d9e68580055662022164e171c8e0d019750a1aaf83d65d053dde8f4d Serialize the finite branch proof for each argument bound.
+    fn choice(
+        &self,
+        c: &Circuit,
+        a: Atom,
+        assumed: &mut Vec<i32>,
+        proof: &mut Lrat,
+    ) -> Result<usize> {
+        let mut next = a;
+        loop {
+            if let Some(hints) = self.propagate(assumed) {
+                return proof.append(assumed, hints);
+            }
+            let &(wire, yes, no) = c
+                .choices
+                .get(&next)
+                .ok_or("PROOF_GAP: call argument is not bounded by propagation")?;
+            let bit = wire as i32;
+            if assumed.contains(&bit) {
+                next = yes;
+                continue;
+            }
+            if assumed.contains(&-bit) {
+                next = no;
+                continue;
+            }
+            if assumed.len() >= 128 {
+                return Err("PROOF_GAP: RUP clause width".into());
+            }
+            assumed.push(bit);
+            let one = self.choice(c, yes, assumed, proof)?;
+            assumed.pop();
+            assumed.push(-bit);
+            let zero = self.choice(c, no, assumed, proof)?;
+            assumed.pop();
+            return proof.append(assumed, vec![one, zero]);
+        }
+    }
+
+    // verus-boundary e8db9a8f75d91581391b4e1941a486fb3d26e934969a13778f51328f01b9917f Retain direct unit lemmas and split remaining cases on the first input or loop state.
     fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
         let mut proof = Lrat {
             text: String::new(),
@@ -467,10 +524,17 @@ impl Cnf {
             // A fault without an immediate conflict stays in the violation
             // circuit. Never assume it false without a checked derivation.
             for &goal in &c.faults {
-                if let Some(hints) = self.propagate(&[goal as i32]) {
-                    proof.append(&[goal as i32], hints)?;
-                    self.push([-(goal as i32), 0, 0]);
+                let id = if let Some(hints) = self.propagate(&[goal as i32]) {
+                    proof.append(&[goal as i32], hints)?
+                } else if let Some(&value) = c.call_goals.get(&goal) {
+                    self.choice(c, value, &mut vec![goal as i32], &mut proof)?
+                } else {
+                    continue;
+                };
+                if id != self.clauses.len() + 1 {
+                    self.learned.insert(self.clauses.len(), id);
                 }
+                self.push([-(goal as i32), 0, 0]);
             }
             &first[..]
         } else {
@@ -538,7 +602,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary b64b16ecc7e0cf65096b16b3a5fb7b385200e3231dcc492978eddec9ab10ab5c Serialize OC01 and LRAT, using only checked images for externally observable wires.
+// verus-boundary 97cd4a9614f8ede6778b546722a7db9189c6dec8eba63ad4899c5373f1c0e578 Serialize OC01 and LRAT, using only checked images for externally observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -564,6 +628,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
     if !c.sites.is_empty() {
         let mut roots = vec![filter, bad, active];
         roots.extend(result.iter().chain(&fallback).flatten().copied());
+        roots.extend(c.choices.values().map(|&(w, _, _)| w));
         let (mut dest, images, plan) = c.replace(&roots)?;
         let (lemma, lrat) = xor_lemma()?;
         let sub = Substitution {
@@ -593,6 +658,12 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         }
         for &fault in &c.faults {
             dest.faults.insert(image(fault)?);
+        }
+        for (a, (w, yes, no)) in c.choices {
+            dest.choices.insert(a, (image(w)?, yes, no));
+        }
+        for (w, a) in c.call_goals {
+            dest.call_goals.insert(image(w)?, a);
         }
         c = dest;
         substitution = Some(sub);
