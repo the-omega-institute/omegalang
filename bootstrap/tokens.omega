@@ -7,15 +7,15 @@ fn kind(c: U64) -> U64
     ensures result ==
         select(c <= 8, 0, select(c <= 13, 5, select(c <= 31, 0, select(c == 32, 5,
         select(c <= 39, 0, select(c <= 41, 4, select(c <= 42, 0, select(c <= 46, 4,
-        select(c <= 47, 0, select(c <= 57, 2, select(c <= 61, 4, select(c <= 64, 0,
+        select(c <= 47, 0, select(c <= 57, 2, select(c <= 62, 4, select(c <= 63, 0, select(c <= 64, 4,
         select(c <= 90, 1, select(c == 91, 4, select(c == 93, 4, select(c == 95, 3,
-        select(c <= 96, 0, select(c <= 122, 1, select(c == 123, 4, select(c == 125, 4, 0))))))))))))))))))))
+        select(c <= 96, 0, select(c <= 122, 1, select(c == 123, 4, select(c == 125, 4, 0)))))))))))))))))))))
 {
     let braces = select(c == 123, 4, select(c == 125, 4, 0));
     let lower = select(c <= 96, 0, select(c <= 122, 1, braces));
     let brackets = select(c == 91, 4, select(c == 93, 4, select(c == 95, 3, lower)));
-    let upper = select(c <= 64, 0, select(c <= 90, 1, brackets));
-    let digits = select(c <= 47, 0, select(c <= 57, 2, select(c <= 61, 4, upper)));
+    let upper = select(c <= 64, 4, select(c <= 90, 1, brackets));
+    let digits = select(c <= 47, 0, select(c <= 57, 2, select(c <= 62, 4, select(c <= 63, 0, upper))));
     let marks = select(c <= 39, 0, select(c <= 41, 4, select(c <= 42, 0, select(c <= 46, 4, digits))));
     return select(c <= 8, 0, select(c <= 13, 5, select(c <= 31, 0, select(c == 32, 5, marks))));
 }
