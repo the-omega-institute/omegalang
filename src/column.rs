@@ -7,7 +7,7 @@ mod generated;
 pub mod generated_emit;
 #[path = "generated_expr.rs"]
 mod generated_expr;
-pub use self::generated_expr::{omega_intern, omega_lanes, omega_parse};
+pub use self::generated_expr::{omega_extent, omega_intern, omega_lanes, omega_parse};
 #[path = "generated_tokens.rs"]
 mod generated_tokens;
 pub use self::generated_tokens::{omega_action, omega_kind};

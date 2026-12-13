@@ -45,3 +45,14 @@ fn intern(base: U64, used: U64, earlier: U64) -> U64
     let append = select(base + used <= 4095, 2, 0);
     return select(used <= earlier, append, 1);
 }
+
+// The machine backend stores one word per lane. Reject before narrowing.
+fn extent(slots: U64, bits: U64) -> U64
+    witness(slots=2,bits=8)
+    requires slots <= slots && bits <= bits
+    ensures result == select(slots <= 0, 0, select(slots <= 64,
+        select(bits <= 64, bits, 0), 0))
+{
+    let width = select(bits <= 64, bits, 0);
+    return select(slots <= 0, 0, select(slots <= 64, width, 0));
+}

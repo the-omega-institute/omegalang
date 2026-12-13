@@ -182,7 +182,7 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary f4e8fff74cc289d06f9cd666c7e6ecf6ffca6776a58a3733583e866799c7c2d7 Translate typed straight-line SSA to OC01 records and output wire maps.
+    // verus-boundary 731edf658c666aa2de8bf2480210269a21487295ea2a18251ec34aa2c14fb042 Translate typed straight-line SSA to OC01 records and output wire maps.
     fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         if f.inputs == 0 || f.inputs > 1023 {
             return Err(GAP.into());
@@ -215,7 +215,7 @@ impl Circuit {
                     no,
                 } => {
                     let cond = self.cmp(values.word(left), values.word(right))?;
-                    if !f.call_bounds.is_empty() {
+                    if !f.checks.is_empty() {
                         self.choices
                             .insert(Atom::Temp(values.0.len()), (cond, yes, no));
                     }
@@ -232,7 +232,7 @@ impl Circuit {
             };
             values.0.push(word);
         }
-        for &(a, b) in &f.call_bounds {
+        for &(a, b) in f.checks.keys() {
             let (_, violation) = self.arithmetic(values.word(b), values.word(a), true, true)?;
             let goal = self.fault(active, violation)?;
             if self.choices.contains_key(&a) && goal != F {

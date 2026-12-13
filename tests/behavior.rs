@@ -1011,7 +1011,7 @@ fn call_bounds_are_checked_even_when_the_result_is_dead() {
              fn use_it(z:U64)->U64 witness(z=1) requires z<=256 ensures result==0 { return via(z); }";
     let mut f = front::parse(src).unwrap().pop().unwrap();
     assert_eq!(f.requires.len(), 1);
-    assert_eq!(f.call_bounds.len(), 1);
+    assert_eq!(f.checks.len(), 1);
     assert_eq!(native::interpret(&f, &[255]).unwrap().1, [0]);
     assert!(
         native::interpret(&f, &[256])
@@ -1128,5 +1128,124 @@ fn composed_lexer_handles_words_operators_comments_and_unicode() {
             column::omega_action([mode, 0xe2, 0x80, 0x83, 1]),
             (true, [expected])
         );
+    }
+}
+
+#[test]
+fn register_bit_horizon_preserves_the_two_lanes() {
+    let src = "fn mediant(a: Reg[2,8], b: Reg[2,8]) -> Reg[2,8]
+    witness(a=[1,3], b=[1,2])
+    requires forall i in 0..2 => a[i] <= 127 && b[i] <= 127 && 1 <= a[1] && 1 <= b[1]
+    ensures forall i in 0..2 => result[i] == a[i] + b[i]
+{
+    return a + b;
+}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (input, want) in [([1, 3, 1, 2], [2, 5]), ([127; 4], [254; 2])] {
+        assert_eq!(native::interpret(&f, &input).unwrap().1, want);
+        assert_eq!(b.observe(&input).unwrap().1, want);
+    }
+    assert!(b.observe(&[0, 0, 0, 1]).is_err());
+}
+
+#[test]
+fn bit_width_boundaries_and_explicit_input_domain() {
+    for n in 1..=64u8 {
+        assert_eq!(limits::limit(n), ((1u128 << n) - 1) as u64);
+        assert_eq!(column::omega_extent([64, n.into()]).1, [n as u64]);
+    }
+    for x in [0, 65, u64::MAX] {
+        assert_eq!(column::omega_extent([x, 8]).1, [0]);
+        assert_eq!(column::omega_extent([1, x]).1, [0]);
+    }
+    let src = "type Byte=Nat[8]; fn id(x:Byte)->Byte witness(x=255) requires x<=x ensures result==x { return x; }";
+    for typo in [
+        "Nat[0]",
+        "Nat[65]",
+        "Nat[18446744073709551615]",
+        "Reg[0,8]",
+        "Reg[1,65]",
+    ] {
+        assert!(front::parse(&src.replace("Nat[8]", typo)).is_err());
+    }
+    let f = front::parse(src).unwrap().remove(0);
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(native::interpret(&f, &[255]).unwrap().1, [255]);
+    assert!(native::interpret(&f, &[256]).is_err());
+    assert!(b.observe(&[256]).is_err());
+    let over = front::parse(&src.replace("x=255", "x=256")).unwrap();
+    assert!(proof::emit("", &over).is_err());
+    assert!(front::parse(&src.replace("return x", "return 256")).is_err());
+    for n in [1, 64] {
+        let text = src
+            .replace("Nat[8]", &format!("Nat[{n}]"))
+            .replace("255", &limits::limit(n).to_string());
+        let fs = front::parse(&text).unwrap();
+        proof::emit("", &fs).unwrap();
+    }
+}
+
+#[test]
+fn bit_width_cannot_be_recovered_after_a_bad_step() {
+    let src = "fn f(x:Nat[8])->Nat[8] witness(x=1) requires x<=255
+        ensures result==x { let dead=(x+1)-1; return x; }";
+    let mut f = front::parse(src).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[254]).unwrap().1, [254]);
+    assert!(
+        native::interpret(&f, &[255])
+            .unwrap_err()
+            .contains("bit width")
+    );
+    assert!(proof::validate(&f).is_err());
+    let error = scout::prepare(&mut f, |_, _, query, _| {
+        assert!(query.contains("(bvugt t0 (_ bv255 64))"));
+        Ok(model(255))
+    })
+    .unwrap_err();
+    assert!(
+        error.contains("bit width") && error.contains("255"),
+        "{error}"
+    );
+    assert!(finite::encode(&f).is_err());
+    let bad = src.replace("let dead=(x+1)-1;", "let dead=x+1;");
+    let g = front::parse(&bad).unwrap().remove(0);
+    assert!(proof::validate(&g).unwrap_err().contains("bit width"));
+}
+
+#[test]
+fn bit_width_survives_inlining_selection_and_projection() {
+    let src =
+        "fn inc(x:Nat[8])->Nat[8] witness(x=1) requires x<=254 ensures result==x+1 { return x+1; }
+        fn pick(v:Reg[1,8])->Nat[8] witness(v=[1]) requires v[0]<=254
+        ensures result==select(v[0]<=10,inc(v[0]),0) { return select(v[0]<=10,inc(v[0]),0); }";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(b.observe(&[10]).unwrap().1, [11]);
+    assert_eq!(b.observe(&[11]).unwrap().1, [0]);
+    assert!(front::parse(&src.replace("Reg[1,8]", "Reg[1,16]")).is_err());
+    assert!(front::parse(&src.replace("inc(v[0]),0", "inc(v[0]),256")).is_err());
+    let mixed = "fn f(a:Nat[8],b:Nat[16])->Nat[8] requires a<=b ensures result==a { return a+b; }";
+    assert!(front::parse(mixed).is_err());
+}
+
+#[test]
+fn bit_width_guard_skips_disabled_subtraction() {
+    let src = "fn sub(a:Reg[1,8],b:Reg[1,8])->(bool,Reg[1,8]) witness(a=[2],b=[1]) requires a<=a
+      ensures result.0==true ==> (forall i in 0..1 => a[i]>=b[i] && result.1[i]==a[i]-b[i])
+      ensures result.0==false ==> (exists i in 0..1 => a[i]<b[i]) && result.1==a
+      { if a>=b {return (true,a-b);} else {return (false,a);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (args, answer) in [([1, 255], (false, vec![1])), ([255, 1], (true, vec![254]))] {
+        assert_eq!(b.observe(&args).unwrap(), answer);
+        assert_eq!(native::interpret(&f, &args).unwrap(), answer);
     }
 }
