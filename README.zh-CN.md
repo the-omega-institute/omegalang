@@ -24,11 +24,13 @@
 
 标量表达式 `select(a <= b, yes, no)` 按无符号比较选值，也支持 `==`。四个操作数均先求值，任何中间运算溢出都会被拒绝。静态上界取两个候选值上界的较大者。编译器判断分支，MM0 对见证输入核验 `b - a` 和选中值加零这两次算术转换。[词法规则](bootstrap/tokens.omega) 用它识别字节类别和最长复合运算符。
 
-[位列程序](bootstrap/column.omega) 生成算术和词元跨度函数。[词法程序](bootstrap/tokens.omega) 生成分类器，实际用于标识符和数字起始判断、单字节分类、复合运算符和注释识别。测试用独立语法表穷举 256 个单字节和 16,777,216 种三字节组合。扫描循环、Unicode 处理、解析、类型检查、SSA 构建、后端和外部接口仍有手写代码。
+[位列程序](bootstrap/column.omega) 处理算术和词元长度。[词法程序](bootstrap/tokens.omega) 控制分词、注释和复合运算符。[表达式程序](bootstrap/expr.omega) 选择解析动作，判断类型宽度，以及何时复用计算结果。
 
-`./verify.sh` 先构建[固定种子](https://github.com/the-omega-institute/omegalang/commit/1e36ff2247e981d9b84a8b660c38ac435db8861e)。它支持条件选择，使用上一版手写词法规则。种子生成两个模块。独立 Cargo 目录只从这次生成中取得两个模块，再结合手写源文件重建编译器。重建出的编译器再次编译两份源码，逐字节核对 Rust、MM0、MM1 和 MMB，并交给 mm0-c 复核证书。普通构建使用的 [算术模块](src/generated.rs) 和 [词法模块](src/generated_tokens.rs) 也须与重建结果一致。
+[输出程序](bootstrap/emit.omega) 生成 Rust 和 Verus 运算语句、操作数、MM0 位表达式和定理声明、定理名后缀以及 MM1 算术调用。比如 `byte(i,"AB")` 在位置 0 和 1 分别返回 65 和 66，越界返回 0。文本使用 JSON 引号和转义，解码后最多 128 个 UTF-8 字节，不能含零字节。每个 `@` 填入下一个参数，参数里的字符按原样保留。
 
-`--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证五个生成函数及位列组合。
+`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/a2b3478b58747d9778b79ab5254c49016a8c41b9) 生成四个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再比较两代的报告、电路、见证和 LRAT。每份 MMB 都由 mm0-c 独立复核。扫描循环、部分解析和类型检查、函数外层结构、模板展开、证明步骤安排、电路生成和工具调用仍有手写 Rust 代码。
+
+`--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证十五个生成函数及位列组合。
 
 ## 仓库工具
 

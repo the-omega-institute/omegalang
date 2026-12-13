@@ -45,16 +45,16 @@ for program in workspace fire countdown; do
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
 
-# This seed implements select but still uses the handwritten token rules.
-seed=1e36ff2247e981d9b84a8b660c38ac435db8861e
-sha=d7f0101511ec3bfb9c24b90a00881a37f4ec0660b57435ac341ef561fede853a
+# The seed implements byte with handwritten statement rendering.
+seed=a2b3478b58747d9778b79ab5254c49016a8c41b9
+sha=f1fbb03c2b24e75d09766ede1122991a791d421ac13b8ecb4b30b1eeeb340795
 curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$seed" -o "$work/seed.tar.gz"
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"
 cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
 # Build each generation from the same hand-written sources and only the
 # previous generation's emitted modules. No checkout module enters a rebuild.
-for program in column tokens expr; do
+for program in column tokens expr emit; do
     "$work/seed/release/omegalang" build "bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
 done
 previous=seed
@@ -62,13 +62,14 @@ for stage in rebuilt next; do
     root="$work/$stage-src"
     mkdir -p "$root/src" "$root/tactics"
     cp Cargo.toml Cargo.lock "$root/"
-    cp src/main.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$root/src/"
+    cp src/main.rs src/emit.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$root/src/"
     cp tactics/omega_norm.mm1 "$root/tactics/"
     cp "$work/$previous-column/module.rs" "$root/src/generated.rs"
     cp "$work/$previous-tokens/module.rs" "$root/src/generated_tokens.rs"
+    cp "$work/$previous-emit/module.rs" "$root/src/generated_emit.rs"
     cp "$work/$previous-expr/module.rs" "$root/src/generated_expr.rs"
     cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
-    for program in column tokens expr; do
+    for program in column tokens expr emit; do
         out="$work/$stage-$program"
         prior="$work/$previous-$program"
         "$work/$stage/release/omegalang" build "bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
@@ -86,6 +87,7 @@ done
 cmp src/generated.rs "$work/next-column/module.rs"
 cmp src/generated_tokens.rs "$work/next-tokens/module.rs"
 cmp src/generated_expr.rs "$work/next-expr/module.rs"
+cmp src/generated_emit.rs "$work/next-emit/module.rs"
 # Compile the same two pieces as an external library and consumer.
 rustc --edition 2024 --crate-type lib --crate-name omega_science "$work/rebuilt-column/module.rs" -o "$work/libomega_science.rlib"
 printf '%s\n' 'use omega_science::*;' 'include!("rebuilt-column/driver.rs");' > "$work/consumer.rs"

@@ -2,6 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
+    emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt},
     front::{Atom, Function, Node, Op},
 };
 // The L0 name table already contains eight primitive terms and sixteen definitions.
@@ -98,7 +99,7 @@ impl Cell {
         }
     }
     // Independent rendering of the two expected sides of the MM1 macro.
-    // verus-boundary 1b699c8233cbf9865311c13c634fcab78a21d78281c0115d0e43a5c8a86686ec Serialize independent expected and computed MM0 bit-cell terms.
+    // verus-boundary d36a344f9ad5363bd9f9c5ed173867288640b82ac2d182428cc9674a6da0a2c1 Serialize independent expected and computed MM0 bit-cell terms.
     fn expressions(self) -> (String, String) {
         let mut carry = 0u64;
         let mut cells = vec![];
@@ -129,19 +130,14 @@ impl Cell {
         }
         .to_owned();
         for (cell, high, digit) in cells.into_iter().rev() {
-            expected = format!("( b{digit} {expected} )");
-            let tail = if high {
-                format!("dead {actual}")
-            } else {
-                format!("{actual} dead")
-            };
-            actual = format!("( {cell} {tail} )");
+            expected = expand(omega_bit_term, 0, &[&digit.to_string(), &expected]);
+            actual = expand(omega_bit_term, if high { 2 } else { 1 }, &[&cell, &actual]);
         }
         (expected, actual)
     }
 }
 
-// verus-boundary ede5a39db2ce4150fc43a64157902d593c99f284c861a0e99dd78314e0270871 Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary 1f11b255e3edb9c6c9e88cc3739865d2ca006b08a6b901bbf82282dbc08fdd1b Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(
@@ -251,15 +247,15 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
         emitted += cells.len();
         for (i, c) in cells.iter().enumerate() {
             let suffix = if i == 0 {
-                "witness".into()
+                expand(omega_name_suffix, 0, &[])
             } else if i + 1 == cells.len() {
-                "sound".into()
+                expand(omega_name_suffix, 2, &[])
             } else {
-                format!("trace{i}")
+                expand(omega_name_suffix, 1, &[&i.to_string()])
             };
             let name = format!("{}_{suffix}", f.name);
             let (expected, actual) = c.expressions();
-            let statement = format!("theorem {name}: $ claim {expected} $ > $ claim {actual} $;\n");
+            let statement = expand(omega_proof_stmt, 0, &[&name, &expected, &actual]);
             if !crate::limits::fits(target.len(), statement.len(), OUTPUT_BYTES) {
                 return Err(format!(
                     "CAPACITY: target.mm0 byte {OUTPUT_BYTES} at {name}"
@@ -272,7 +268,17 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
             } else {
                 n.to_string()
             };
-            let instruction = format!("  (arithmetic '{name} '{} {} {} {z})\n", c.tag(), c.x, c.y);
+            let instruction = expand(
+                omega_proof_stmt,
+                1,
+                &[
+                    &name,
+                    &c.tag().to_string(),
+                    &c.x.to_string(),
+                    &c.y.to_string(),
+                    &z,
+                ],
+            );
             if !crate::limits::fits(proof.len(), instruction.len() + "};\n".len(), OUTPUT_BYTES) {
                 return Err(format!("CAPACITY: proof.mm1 byte {OUTPUT_BYTES} at {name}"));
             }

@@ -1,6 +1,8 @@
 #[rustfmt::skip]
 #[path="../src/column.rs"]
 mod column;
+#[path = "../src/emit.rs"]
+mod emit;
 #[path = "../src/finite.rs"]
 mod finite;
 #[path = "../src/front.rs"]
@@ -743,4 +745,31 @@ fn finite_byte_lookup_and_literal_scanning() {
         .replace("i=2", "i=[2]")
         .replace("i<=", "i[0]<=");
     assert!(front::parse(&bad).unwrap_err().contains("TYPE_ERROR"));
+}
+
+#[test]
+fn emitted_templates_regenerate_and_keep_operand_order() {
+    let functions = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    assert_eq!(
+        native::render(&functions, true),
+        include_str!("../src/generated_emit.rs")
+    );
+    let src = "fn order(x:U64,y:U64)->U64 witness(x=3,y=5)
+        requires x<=10 && y<=10
+        ensures result==select(y<=x,x+y,x)-x
+        { return select(y<=x,x+y,x)-x; }";
+    let fs = front::parse(src).unwrap();
+    let out = native::render(&fs, true);
+    assert!(out.contains("    let t0 = x[0].checked_add(x[1]).unwrap();\n    let t1 = if x[1] <= x[0] { t0 } else { x[0] };\n    let t2 = t1.checked_sub(x[0]).unwrap();"));
+    assert!(out.contains("let t2 = (t1 as int) - (x[0] as int);"));
+    let src = src.replace("select(y<=x,x+y,x)-x", "select(y<=x,x+y,x)");
+    let (target, proof) = proof::emit("", &front::parse(&src).unwrap()).unwrap();
+    assert!(target.contains("theorem order_trace3: $ claim "));
+    assert!(target.contains("theorem order_sound: $ claim "));
+    assert!(proof.contains("(arithmetic 'order_trace3 's 3 5 {0 - 2})"));
+    assert!(proof.contains("(arithmetic 'order_sound 'a 3 0 3)"));
+    assert_eq!(
+        emit::expand(emit::omega_bit_term, 2, &["s001", "@"]),
+        "( s001 dead @ )"
+    );
 }
