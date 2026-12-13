@@ -14,7 +14,7 @@
 
 ## 首次自举
 
-[位列程序](bootstrap/column.omega) 生成的两个 Rust 函数已接入编译器的 MM0 轨迹生成。检查会比较固定种子和新编译器生成的 Rust、MM0 与 MMB，并复核 16 种输入位组合。`--emit-module` 会从同一份 SSA 生成整份 Rust 模块和函数契约。构建与 Rust 测试均逐字节比较此模块和实际链接的 [src/generated.rs](src/generated.rs)。Verus 验证两个生成函数及其组合。前端、通用安全检查、代码生成器、驱动程序和组合契约仍由手写代码实现。
+[位列程序](bootstrap/column.omega) 生成的两个 Rust 函数已接入编译器的 MM0 轨迹生成。检查会比较固定种子和新编译器生成的 Rust、MM0 与 MMB，并复核 16 种输入位组合。`--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。构建与 Rust 测试均逐字节比较此模块和实际链接的 [src/generated.rs](src/generated.rs)。Verus 验证两个生成函数及其组合。前端、通用安全检查、代码生成器、驱动程序和组合契约仍由手写代码实现。
 
 ## 仓库工具
 

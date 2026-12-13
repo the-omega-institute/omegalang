@@ -151,7 +151,7 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
     Ok(json!({"functions":stats,"diff_test":n}))
 }
 
-// verus-boundary 40a391d98890b5f9828c43bf09bb3a27526aaf0cec1b95b1b7985407b123cd79 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 38eefebdb48fde0cfd68b1f6afb6bc45bdf303860092c8b5fdedd90c9cf27fd1 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     let genesis = omegamm0_core::GENESIS;
     if let Some(path) = o.genesis
@@ -194,10 +194,13 @@ fn build(o: Options) -> Result<Value> {
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     if o.module {
         fs::write(dir.join("module.rs"), native::render(&funcs, true)).map_err(io)?;
+        fs::write(dir.join("driver.rs"), native::driver(&funcs)).map_err(io)?;
     }
     fs::create_dir_all(&o.out).map_err(io)?;
     if o.module {
-        fs::rename(dir.join("module.rs"), o.out.join("module.rs")).map_err(io)?;
+        for name in ["module.rs", "driver.rs"] {
+            fs::rename(dir.join(name), o.out.join(name)).map_err(io)?;
+        }
     }
     for name in [
         "target.mm0",
