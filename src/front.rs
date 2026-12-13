@@ -24,6 +24,14 @@ pub enum Op {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Node {
     Binary(Op, Atom, Atom),
+    // low word and outgoing carry/borrow of the same exact operation
+    Limb {
+        op: Op,
+        x: Atom,
+        y: Atom,
+        carry: Atom,
+        high: bool,
+    },
     Select {
         left: Atom,
         right: Atom,
@@ -36,19 +44,19 @@ pub type Bound = (Atom, Atom);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Value {
     pub reg: bool,
-    bits: u8,
+    bits: u16,
     pub lanes: Vec<Atom>,
 }
 impl Value {
-    // verus-boundary 2d5dc9ee4a80e08cd7f26765b993c4a00ab5cd32705258ee554d12f79be48a0c Lower an external scalar token to a one-lane SSA operand.
-    fn scalar(a: Atom, bits: u8) -> Self {
+    // verus-boundary 38fb5d0a32e423060858c2f2c93c9835b18d0f0eba4e040e077c80a07f09f0dd Lower an external scalar token to a one-lane SSA operand.
+    fn scalar(a: Atom, bits: u16) -> Self {
         Self {
             reg: false,
             bits,
             lanes: vec![a],
         }
     }
-    // verus-boundary 67617321179251a59829588190ef6c6a60d92dfa0883c1099c58709e98c928ee Decode the scalar flag and lane count for signature matching.
+    // verus-boundary 391f43cb7ea24fbda75335950ebf539109c0a1ddb1c41ec7bc76c06fad3e38ed Decode the scalar flag and lane count for signature matching.
     fn fits(&self, ty: Type) -> bool {
         self.reg == ty.reg
             && self.lanes.len() == ty.slots
@@ -57,10 +65,10 @@ impl Value {
                     && self
                         .lanes
                         .iter()
-                        .all(|&a| matches!(a,Atom::Const(n) if n<=limit(ty.bits))))
+                        .all(|&a| matches!(a,Atom::Const(n) if n<=limit(ty.bits.min(64) as u8))))
     }
-    // verus-boundary 974a1663ca0ea74f6a52fd15e325a6a2c353cf24c11bd58fba06de4bc5d04c97 Resolve unsized literals against a typed operand.
-    fn common(&self, rhs: &Self, default: u8) -> Result<u8> {
+    // verus-boundary fb6a2456b1fba49729cdeb4438ecdd51aecd223ee425f84bf6ee34ae2da73987 Resolve unsized literals against a typed operand.
+    fn common(&self, rhs: &Self, default: u16) -> Result<u16> {
         let bits = match (self.bits, rhs.bits) {
             (0, 0) => default,
             (0, b) | (b, 0) => b,
@@ -71,17 +79,28 @@ impl Value {
             if v.bits == 0
                 && v.lanes
                     .iter()
-                    .any(|&a| matches!(a,Atom::Const(n) if n>limit(bits)))
+                    .any(|&a| matches!(a,Atom::Const(n) if n>limit(bits.min(64) as u8)))
             {
                 return Err("TYPE_ERROR: literal exceeds bit width".into());
             }
         }
         Ok(bits)
     }
-    // verus-boundary b2a8d8a5eb94f2157740a80bccc12df6006353d696a8db1b0e48c628cc064ae5 Translate two operand lists to lane pairs or a shape diagnostic.
+    // verus-boundary 780f887568d6af97c968f75cd2be40c4f34d375a1fefec071afc7e0fd154784a Translate two operand lists to lane pairs or a shape diagnostic.
     fn zip(&self, b: &Self) -> Result<Vec<Bound>> {
         if self.bits != 0 && b.bits != 0 && self.bits != b.bits {
             return Err("TYPE_ERROR: incompatible bit widths".into());
+        }
+        if self.bits > 64 || b.bits > 64 {
+            if self.reg || b.reg || self.lanes.len() != b.lanes.len() {
+                return Err("TYPE_ERROR: different multiword shapes".into());
+            }
+            return Ok(self
+                .lanes
+                .iter()
+                .copied()
+                .zip(b.lanes.iter().copied())
+                .collect());
         }
         let width = |v: &Self| if v.reg { v.lanes.len() as u64 } else { 0 };
         let (_, [count]) = omega_lanes([width(self), width(b), 0]);
@@ -125,25 +144,25 @@ pub struct Countdown {
 struct Env<'a> {
     names: BTreeMap<String, Value>,
     prior: &'a [Function],
-    default_bits: u8,
+    default_bits: u16,
     checks: &'a RefCell<BTreeMap<Bound, &'static str>>,
 }
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Type {
     reg: bool,
     slots: usize,
-    bits: u8,
+    bits: u16,
 }
 
 use crate::limits::limit;
 
 impl Env<'_> {
-    // verus-boundary 0f747d43986e5cf3e74c8de8e5bf33114082f39b1cd7a3e18d5d1c7ecb0fce5a Record a horizon check even for an unused temporary.
-    fn bounded(&self, a: Atom, bits: u8) -> Atom {
+    // verus-boundary b1a523683b4d59f39fcc04af478612a4b6be591f89e47b59b0022213d6c5f9f9 Record a horizon check even for an unused temporary.
+    fn bounded(&self, a: Atom, bits: u16) -> Atom {
         if bits < 64 {
             self.checks
                 .borrow_mut()
-                .insert((a, Atom::Const(limit(bits))), "bit width");
+                .insert((a, Atom::Const(limit(bits.min(64) as u8))), "bit width");
         }
         a
     }
@@ -296,7 +315,7 @@ impl<'a> Parser<'a> {
             .try_fold(0, crate::column::decimal_step)
             .ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
-    // verus-boundary cfb43bb724d78ba618d0efe13a561c808907eba10d9919faa6eda00b8f1fb2e3 Parse explicit finite instantiations and match the declaration's width binder.
+    // verus-boundary e901440282da285f46e5953f625ee3284ad9a1e36bd95f0c02f39cee05754348 Parse explicit finite instantiations and match the declaration's width binder.
     fn instances(&mut self) -> Result<Vec<Option<(&'a str, u64)>>> {
         if !self.eat("@") {
             self.expect("fn")?;
@@ -315,8 +334,10 @@ impl<'a> Parser<'a> {
         let mut widths = Vec::new();
         loop {
             let width = self.number()?;
-            if crate::column::omega_extent([1, width]).1[0] == 0 {
-                return Err(format!("TYPE_ERROR: instance width {width} outside 1..64"));
+            if !(1..=4096).contains(&width) {
+                return Err(format!(
+                    "TYPE_ERROR: instance width {width} outside 1..4096"
+                ));
             }
             if widths.contains(&Some((key, width))) {
                 return Err(format!("TYPE_ERROR: duplicate instance width {width}"));
@@ -332,7 +353,7 @@ impl<'a> Parser<'a> {
         Ok(widths)
     }
 
-    // verus-boundary 61d68fc3c8f840d7e7c7e01e1c40cd26de5ec712f58e044a47c6586d557cd187 Decode U64, registers and type aliases in the external grammar.
+    // verus-boundary 8909195caab93020bfce29a614dfe35c3a4ffc040813b6c43659183610eb7e71 Decode U64, registers and type aliases in the external grammar.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         if self.eat("U64") {
             return Ok(Type {
@@ -354,14 +375,23 @@ impl<'a> Parser<'a> {
                 64
             };
             self.expect("]")?;
-            let (_, [width]) = crate::column::omega_extent([slots, bits]);
+            let slots = if reg { slots } else { bits.div_ceil(64) };
+            let top = if reg || bits == 0 {
+                bits
+            } else {
+                (bits - 1) % 64 + 1
+            };
+            let (_, [width]) = crate::column::omega_extent([slots, top]);
             if width == 0 {
-                return Err("TYPE_ERROR: slots and bit width must be 1..64".into());
+                return Err(
+                    "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits"
+                        .into(),
+                );
             }
             return Ok(Type {
                 reg,
                 slots: slots as usize,
-                bits: width as u8,
+                bits: bits as u16,
             });
         }
         types
@@ -408,7 +438,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 7876ade02e4f62431b09e53d3c752df97deb9ae8116b44cc402387f007f50fc7 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary b208b46b17ab3d5248b553afccc1f48379a6374eced37f8b3169d26686e69b94 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -441,7 +471,7 @@ impl<'a> Parser<'a> {
         let name = self.word()?;
         if name == "byte" && self.eat("(") {
             let index = self.expr(vars, nodes, lane)?;
-            if index.reg {
+            if index.reg || index.bits > 64 {
                 return Err("TYPE_ERROR: byte index must be scalar".into());
             }
             self.expect(",")?;
@@ -468,7 +498,7 @@ impl<'a> Parser<'a> {
             let mut operand = |state| -> Result<(Value, u64)> {
                 let (v, end) = self.part(vars, nodes, lane, state)?;
                 let width = if v.reg { v.lanes.len() as u64 } else { 0 };
-                if omega_lanes([width, width, 1]).1[0] == 0 {
+                if v.bits > 64 || omega_lanes([width, width, 1]).1[0] == 0 {
                     return Err("TYPE_ERROR: select requires scalar operands".into());
                 }
                 Ok((v, end))
@@ -480,6 +510,9 @@ impl<'a> Parser<'a> {
             let no = operand(6)?.0;
             left.common(&right, 64)?;
             let bits = yes.common(&no, vars.default_bits)?;
+            if bits > 64 {
+                return Err("TYPE_ERROR: select only supports one word".into());
+            }
             let (left, right, yes, no) = (left.lanes[0], right.lanes[0], yes.lanes[0], no.lanes[0]);
             // Equality is the conjunction of both unsigned comparisons.
             let yes = if equal {
@@ -521,7 +554,7 @@ impl<'a> Parser<'a> {
             .get(&name)
             .ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?;
         if self.eat("[") {
-            if !value.reg {
+            if !value.reg && value.bits <= 64 {
                 return Err("TYPE_ERROR: indexing a scalar".into());
             }
             let i = match lane {
@@ -533,12 +566,12 @@ impl<'a> Parser<'a> {
                 .lanes
                 .get(i)
                 .copied()
-                .map(|a| Value::scalar(a, value.bits))
+                .map(|a| Value::scalar(a, value.bits.min(64)))
                 .ok_or_else(|| "TYPE_ERROR: index out of range".into());
         }
         Ok(value.clone())
     }
-    // verus-boundary 1245623dd1e4396bbdd25a37ec9d18785fecf045ef647c2d6d4493613dbd1abb Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary f98508e021ed2663a9782dd92badbf7eb57de88ea4800c15cb9a0ab23dbe9179 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -581,6 +614,19 @@ impl<'a> Parser<'a> {
             let get = |a| bind(a, &temps);
             let mapped = match node {
                 Node::Binary(op, a, b) => Node::Binary(op, get(a), get(b)),
+                Node::Limb {
+                    op,
+                    x,
+                    y,
+                    carry,
+                    high,
+                } => Node::Limb {
+                    op,
+                    x: get(x),
+                    y: get(y),
+                    carry: get(carry),
+                    high,
+                },
                 Node::Select {
                     left,
                     right,
@@ -624,7 +670,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 71a38db557ead4d17b08fc62a5100e44f4a15b60e768d34f5903ab52f5a704e8 Execute the generated expression actions and apply reductions to SSA operands.
+    // verus-boundary 5fa2c0199bf7b09bf8eaacfc9928681f835abe3f9e63a3709b5f100d0e88d483 Execute the generated expression actions and apply reductions to SSA operands.
     fn part(
         &mut self,
         vars: &Env,
@@ -651,8 +697,46 @@ impl<'a> Parser<'a> {
                 6 => Op::Sub,
                 _ => return Ok((x, action)),
             };
-            let y = self.primary(vars, nodes, lane)?;
-            x.bits = x.common(&y, vars.default_bits)?;
+            let mut y = self.primary(vars, nodes, lane)?;
+            let bits = x.common(&y, vars.default_bits)?;
+            if bits > 64 {
+                let count = usize::from(bits.div_ceil(64));
+                // Unsized literals occupy the low word, with zero extension.
+                for operand in [&mut x, &mut y] {
+                    if operand.bits == 0 {
+                        operand.lanes.resize(count, Atom::Const(0));
+                        operand.bits = bits;
+                    }
+                }
+                let mut carry = Atom::Const(0);
+                let mut words = Vec::with_capacity(count);
+                for (a, b) in x.zip(&y)? {
+                    let limb = |high| Node::Limb {
+                        op,
+                        x: a,
+                        y: b,
+                        carry,
+                        high,
+                    };
+                    words.push(self.intern(nodes, limb(false), token)?);
+                    carry = self.intern(nodes, limb(true), token)?;
+                }
+                vars.checks.borrow_mut().insert(
+                    (carry, Atom::Const(0)),
+                    if op == Op::Add {
+                        "multiword overflow"
+                    } else {
+                        "multiword underflow"
+                    },
+                );
+                if bits % 64 != 0 {
+                    vars.bounded(words[count - 1], bits % 64);
+                }
+                x.bits = bits;
+                x.lanes = words;
+                continue;
+            }
+            x.bits = bits;
             x.lanes = x
                 .zip(&y)?
                 .into_iter()
@@ -679,7 +763,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Some((index, n as usize)))
     }
-    // verus-boundary af5ee9f001241fff7efae6e6f12c5fffcacda026148e39bee731d2367b90ffa0 Translate comparisons to lane-indexed pairs.
+    // verus-boundary eeee20a36be1d6922893fc9aa6889d2ce2d9cb173a0ad1d04d4e6e0bc991bc20 Translate comparisons to lane-indexed pairs.
     fn conditions(&mut self, vars: &Env, nodes: &mut Vec<Node>, eq: bool) -> Result<Vec<Bound>> {
         let range = self.range()?;
         let start = *self;
@@ -699,6 +783,11 @@ impl<'a> Parser<'a> {
                     false
                 };
                 let b = self.expr(vars, nodes, lane)?;
+                if !eq && (a.bits > 64 || b.bits > 64) {
+                    return Err(
+                        "PROOF_GAP: use indexed word bounds for multiword comparisons".into(),
+                    );
+                }
                 out.extend(if rev { b.zip(&a)? } else { a.zip(&b)? });
                 if !self.eat("&&") {
                     break;
@@ -740,7 +829,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 221aee05e46abe2385e8487f5b16de96538262947ddbe14850db022dd45bb0e1 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 1da9d1b31f7ff65a104a1f53983d7116f434be13501ef3dd5d4feb0ab1f08404 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, prior: &[Function]) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -801,7 +890,7 @@ impl<'a> Parser<'a> {
                 self.expect(name)?;
                 self.expect("=")?;
                 let val = &env.names[name];
-                if val.reg {
+                if val.reg || val.bits > 64 {
                     self.expect("[")?
                 }
                 for j in 0..val.lanes.len() {
@@ -810,7 +899,7 @@ impl<'a> Parser<'a> {
                     }
                     f.witness.push(self.number()?);
                 }
-                if val.reg {
+                if val.reg || val.bits > 64 {
                     self.expect("]")?
                 }
             }
@@ -820,9 +909,11 @@ impl<'a> Parser<'a> {
         f.requires = self.conditions(&env, &mut f.nodes, false)?;
         let mut first = 0;
         for ty in &f.params {
-            if ty.bits < 64 {
-                for i in first..first + ty.slots {
-                    let bound = (Atom::Param(i), Atom::Const(limit(ty.bits)));
+            let used = (ty.bits % 64) as u8;
+            if used != 0 {
+                let start = if ty.reg { first } else { first + ty.slots - 1 };
+                for i in start..first + ty.slots {
+                    let bound = (Atom::Param(i), Atom::Const(limit(used)));
                     if !f.requires.contains(&bound) {
                         f.requires.push(bound);
                     }
@@ -955,7 +1046,7 @@ impl<'a> Parser<'a> {
                 let b = post.expr(&env, &mut f.nodes, lane)?;
                 match cmp.as_str() {
                     "==" => f.post.extend(a.zip(&b)?),
-                    ">=" if pair => enabled.extend(b.zip(&a)?),
+                    ">=" if pair && a.bits <= 64 && b.bits <= 64 => enabled.extend(b.zip(&a)?),
                     _ => return Err("PROOF_GAP: unsupported postcondition".into()),
                 }
                 if !post.eat("&&") {

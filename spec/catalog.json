@@ -24,13 +24,13 @@
     {
       "id": "compiler/checked-ssa",
       "title": "Compile checked discrete SSA",
-      "behavior": "Elaborate finite U64 and register programs once and derive concrete conditional MM0 traces, checked native execution and a differential report.",
+      "behavior": "Elaborate finite scalar and register programs once and derive concrete conditional MM0 traces, checked native execution and a differential report.",
       "acceptance": [
         "Reject unproved intermediate add and subtract bounds and bad witnesses.",
         "Check both transfer branches and compare at least 1000 valid inputs per function.",
         "Verify concrete zero-axiom conversions independently in L0 and mm0-c.",
         "Instantiate each requested width in source order and reject the whole build if any concrete instance fails.",
-        "Check input and intermediate bit widths for Nat[B] and Reg[K,B] at concrete widths from 1 through 64.",
+        "Check Nat[B] inputs and every intermediate for 1 through 4096 bits within resource limits. Propagate carry and borrow between scalar words and reject nonzero padding. Keep Reg[K,B] lanes independent with K and B each in 1 through 64.",
         "Inline earlier straight-line functions in module order and check call bounds on the active branch without restricting caller inputs."
       ],
       "requires": [],
@@ -38,7 +38,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/1",
         "https://github.com/the-omega-institute/omegalang/issues/29",
         "https://github.com/the-omega-institute/omegalang/issues/33",
-        "https://github.com/the-omega-institute/omegalang/issues/35"
+        "https://github.com/the-omega-institute/omegalang/issues/35",
+        "https://github.com/the-omega-institute/omegalang/issues/37"
       ]
     },
     {

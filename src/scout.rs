@@ -67,7 +67,7 @@ fn term(a: Atom) -> String {
     }
 }
 
-// verus-boundary 6d2f4be97c7c32b25f7e20e5e144ec3f4154b8f76f455eb0fcebf5ad4c50d856 Render the precondition or violation query in SMT-LIB.
+// verus-boundary 93cea30d58287e9794230bea8cbec8ed7f209f8fa280ad021564f2e4ebf25ba2 Render the precondition or violation query in SMT-LIB.
 fn query(f: &Function, bug: bool) -> String {
     let mut s = "(set-logic QF_BV)\n".to_string();
     for i in 0..f.inputs {
@@ -85,6 +85,26 @@ fn query(f: &Function, bug: bool) -> String {
         let mut failures = vec![];
         for (i, &node) in f.nodes.iter().enumerate() {
             let (op, x, y) = match node {
+                Node::Limb {
+                    op,
+                    x,
+                    y,
+                    carry,
+                    high,
+                } => {
+                    // The 65th bit holds the carry (sum) or borrow (difference).
+                    // Only f.checks decides whether it escapes the declared width.
+                    let wide = |a| format!("((_ zero_extend 1) {})", term(a));
+                    let op = if op == Op::Add { "bvadd" } else { "bvsub" };
+                    let raw = format!("({op} ({op} {} {}) {})", wide(x), wide(y), wide(carry));
+                    let result = if high {
+                        format!("((_ zero_extend 63) ((_ extract 64 64) {raw}))")
+                    } else {
+                        format!("((_ extract 63 0) {raw})")
+                    };
+                    writeln!(s, "(define-fun t{i} () (_ BitVec 64) {result})").unwrap();
+                    continue;
+                }
                 Node::Select {
                     left,
                     right,
@@ -175,7 +195,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
-// verus-boundary f6f9062845ab868441aa7f8d21bcff4f0f73505cff848122d8e6c2511330700e Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
+// verus-boundary 76b2e275a99c02edf9081ae0f088f41e21e8cdc632f143cd19ab28cd7fde090e Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
 fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let read = |a: Atom, t: &[u64]| match a {
         Atom::Param(i) => args[i],
@@ -192,6 +212,16 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
         for (i, &node) in f.nodes.iter().enumerate() {
             let v = |a| read(a, &values);
             let (op, a, b) = match node {
+                Node::Limb {
+                    op,
+                    x,
+                    y,
+                    carry,
+                    high,
+                } => {
+                    values.push(limits::limb(op == Op::Add, v(x), v(y), v(carry), high));
+                    continue;
+                }
                 Node::Select {
                     left,
                     right,

@@ -64,6 +64,33 @@ pub fn reference(add: bool, a: u64, b: u64) -> Option<u64> {
     }
 }
 
+/// One word of a little-endian sum or difference. Use signed arithmetic
+/// here so borrow handling is independent of the generated unsigned code.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires carry <= 1,
+    ensures
+        high ==> r <= 1,
+        high && add ==> (r == 1) == (x + y + carry > u64::MAX),
+        high && !add ==> (r == 1) == (x < y + carry),
+        !high && add ==> r == x + y + carry
+            - (if x + y + carry > u64::MAX { 18446744073709551616int } else { 0int }),
+        !high && !add ==> r == x - y - carry
+            + (if x < y + carry { 18446744073709551616int } else { 0int }),
+))]
+pub fn limb(add: bool, x: u64, y: u64, carry: u64, high: bool) -> u64 {
+    let radix = u64::MAX as i128 + 1;
+    let raw = signed(add, x, y) + if add { carry as i128 } else { -(carry as i128) };
+    if high {
+        (raw < 0 || raw >= radix) as u64
+    } else if raw < 0 {
+        (raw + radix) as u64
+    } else if raw >= radix {
+        (raw - radix) as u64
+    } else {
+        raw as u64
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires l<=h,
     ensures l<=r && r<=h,
