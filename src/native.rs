@@ -19,10 +19,28 @@ fn holds(bounds: &[Bound], args: &[u64]) -> bool {
         .iter()
         .all(|&(a, b)| read(a, args, &[]) <= read(b, args, &[]))
 }
-// verus-boundary 7dbfa62a1585c5d22040ffe6c69c3cf995bcd3160cabde879fa86c564e79d9e3 Translate the SSA record into the reference row using the verified arithmetic evaluator.
+// verus-boundary 012e125542f9deadd4b6c08c38e1c23761984f9d13c8f231489a9579d3f4c082 Translate the SSA record into the reference row using the verified arithmetic evaluator.
 pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
     if args.len() != f.inputs || !holds(&f.requires, args) {
         return Err("INVALID_INPUT: requires".into());
+    }
+    if let Some(c) = f.countdown {
+        let mut x = args[0];
+        if x > 1024 || x > c.invariant {
+            return Err("INVALID_INPUT: loop bound".into());
+        }
+        while x >= c.guard {
+            let y =
+                crate::limits::reference(false, x, c.step).ok_or("PROOF_GAP: loop underflow")?;
+            if y >= x || y > c.invariant {
+                return Err("PROOF_GAP: loop invariant or decreases".into());
+            }
+            x = y;
+        }
+        if x >= c.exit {
+            return Err("PROOF_GAP: loop exit".into());
+        }
+        return Ok((true, vec![x]));
     }
     let mut vals = vec![];
     let active = holds(&f.guard, args);
@@ -68,7 +86,7 @@ fn check(bounds: &[Bound]) -> String {
         .collect::<Vec<_>>()
         .join(" && ")
 }
-// verus-boundary 06d175501cba7ecc449cf6fc9dc2a92f39ce0e580d749587e413eb57cd4f9993 Emit the native Rust library functions and stdin driver.
+// verus-boundary c59eae77fdc365a293c297ef6e5a1c703db0520eeaef74eb67b3163c96e0630f Emit the native Rust library functions and stdin driver.
 pub fn source(functions: &[Function]) -> String {
     let mut code = "#![forbid(unsafe_code)]\n".to_string();
     let mut dispatch = String::new();
@@ -82,6 +100,9 @@ pub fn source(functions: &[Function]) -> String {
         )
         .unwrap();
         writeln!(code, "    assert!({});", check(&f.requires)).unwrap();
+        if let Some(c) = f.countdown {
+            writeln!(code,"    let mut x = x;\n    while x[0] >= {}u64 {{ x[0] = x[0].checked_sub({}u64).unwrap(); }}",c.guard,c.step).unwrap();
+        }
         if !f.guard.is_empty() {
             writeln!(
                 code,

@@ -2,11 +2,11 @@
 
 [中文说明](README.zh-CN.md) · [Roadmap](https://github.com/the-omega-institute/omegamm0/issues/8)
 
-The M1 compiler accepts a loop-free subset of `.omega`. It elaborates the source once into ordered scalar SSA nodes. A `Reg[K]` expands to K lanes (1 through 64). The same nodes drive the mathematical reference evaluator, checked Rust output, and a concrete MM1 trace. See [two functions](examples/workspace.omega) and [guarded transfer](examples/fire.omega).
+The compiler accepts a finite subset of `.omega`. It elaborates the source once into ordered scalar SSA nodes. A `Reg[K]` expands to K lanes (1 through 64). The same nodes drive the mathematical reference evaluator, checked Rust output, and a concrete MM1 trace. See [two functions](examples/workspace.omega) and [guarded transfer](examples/fire.omega).
 
 ## Build and check
 
-From this checkout, run `./verify.sh` with Rust 2024, Cargo, GCC, curl, tar and sha256sum available. It builds the pinned MM0 tools, tests the compiler, compiles both examples, checks 5,000 inputs per function, and verifies the stripped certificates using both the in-process L0 candidate and mm0-c. The script removes its temporary build afterwards.
+From this checkout, run `./verify.sh` with Rust 2024, Cargo, GCC, curl, tar and sha256sum available. It builds the pinned MM0 tools, tests the compiler, compiles the examples, checks 5,000 inputs per function, and verifies the stripped certificates using both the in-process L0 candidate and mm0-c. The script removes its temporary build afterwards.
 
 For your own source, put `mm0-rs` from [this revision](https://github.com/the-omega-institute/mm0/tree/f5e4a27485eb932f4321b7d71fed8462958ebe7c) and `rustc` on PATH, then run
 
@@ -15,11 +15,17 @@ cargo build --release --locked
 target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=target/fire
 ```
 
-`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/4d9f7ae525cf275a6d1303f40db54ef3451c0270), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
+`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/69556e6d246c28418404f224c49a69063f97428b), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
+
+## Witnesses and bounded loops
+
+[The countdown example](examples/countdown.omega) uses Bitwuzla for a missing witness. Put `bitwuzla` on PATH. For builds on Linux x86_64 or arm64 and macOS arm64, `verify.sh` can also download and check the static 0.11.1 archive using curl, sha256sum and unzip. Each SMT query gets 200 ms. The compiler checks the returned input and records it in `report.json`. An unsuccessful witness search returns `VACUOUS_PRECONDITION`, `SOLVER_UNKNOWN` or `SOLVER_TIMEOUT`. A local arithmetic or postcondition check that cannot establish its result asks for a counterexample. Only a replayed failure yields `COUNTEREXAMPLE` with input values. An unsatisfiable violation query leaves the original `PROOF_GAP` in place.
+
+A loop function has a single U64 parameter x and a literal upper bound of at most 1024 in its precondition. The body is `while x >= G invariant x <= I decreases x { x = x - D; } return x;` with literal G, I, D. The input bound must fit I. Each iteration requires 0 < D <= G and strictly decreases x. The postcondition is `result < E` for G <= E, or `result == 0` when G is 1. The compiler uses these checks before code generation. MM1 records each guard, subtraction and exit on the witness. The L0 check concerns the resulting concrete conversions. It gives no general induction principle.
 
 ## Scope
 
-Each function provides a complete witness in parameter order. Preconditions are finite conjunctions of non-strict inequalities over inputs and literals. Postconditions compare the returned expression to the same normalized SSA terms. The guarded form checks the conjunction on success and its existential failure on the original state. Numeric shifts are constant. Branches and quantifiers use the forms shown in the examples. Unsupported forms, including loops, fail. A failed supplied witness reports `VACUOUS_PRECONDITION`, which alone cannot establish unsatisfiability.
+An explicit witness must supply every argument in parameter order. Preconditions are finite conjunctions of non-strict inequalities over inputs and literals. Postconditions compare the returned expression to the same normalized SSA terms. The guarded form checks the conjunction on success and its existential failure on the original state. Numeric shifts are constant. Branches and quantifiers use the forms shown in the examples. Unsupported forms fail. A failed supplied witness reports `VACUOUS_PRECONDITION`, which alone cannot establish unsatisfiability.
 
 Every addition requires an upper bound that fits U64. Every subtraction requires a matching input or branch comparison, equal operands, zero subtrahend, or ordered literals. Even unused operations are checked. Unresolved conditions return `PROOF_GAP`. Generated Rust checks preconditions, then uses checked arithmetic. Differential execution includes the witness, boundary values and deterministic pseudorandom valid inputs, with a minimum of 1,000 cases per function.
 

@@ -6,6 +6,7 @@ mod front;
 mod limits;
 mod native;
 mod proof;
+mod scout;
 
 use serde_json::{Value, json};
 use std::{
@@ -79,7 +80,7 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary f90f226e92dce514c653ef3dddaf7885eecb658f2ec8b793b21829b462f0d9a8 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary cfed5b5ab18888ff451ee03d7ac5b755d403598ab6a006a3ad57f6eae375b8cf Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<Value> {
     let src = out.join("impl.rs");
     let bin = out.join("native");
@@ -120,7 +121,8 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
                 f.name
             ));
         }
-        stats.push(json!({"name":f.name,"nodes":f.nodes.len(),"obligations":f.nodes.len(),"cases":n,"active":active,"fallback":n-active}));
+        let nodes = f.nodes.len() + usize::from(f.countdown.is_some());
+        stats.push(json!({"name":f.name,"witness":f.witness,"nodes":nodes,"obligations":nodes,"cases":n,"active":active,"fallback":n-active}));
     }
     cases.flush().map_err(io)?;
     drop(cases);
@@ -144,7 +146,7 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
     Ok(json!({"functions":stats,"diff_test":n}))
 }
 
-// verus-boundary f5845df4a0cf748910abc9d317a90c4bb5cb05c83627c886a2dac0784810e299 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary b2f5b1a4174207a9254264c820095b5457f2bedbfa8b47dd226e3a4d47ef8154 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     let genesis = omegamm0_core::GENESIS;
     if let Some(path) = o.genesis
@@ -154,9 +156,7 @@ fn build(o: Options) -> Result<Value> {
     }
     let mut funcs = front::parse(&fs::read_to_string(o.source).map_err(io)?)?;
     for f in &mut funcs {
-        if f.witness.is_empty() {
-            return Err(format!("PROOF_GAP: {} requires a witness", f.name));
-        }
+        scout::prepare(f, scout::run)?;
     }
     let (target, mm1) = proof::emit(
         std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?,
@@ -200,13 +200,19 @@ fn build(o: Options) -> Result<Value> {
     }
     Ok(report)
 }
-// verus-boundary 49279f6cf1a038cde633934dacc499eddcbc64389a048ac579d7c6f442ec6a9d CLI process entry and JSON output.
+// verus-boundary e8160f111612389079c4f8a6c6a7f04ce03c344b52fbca0566fcb023ff0e9d49 CLI process entry and JSON output.
 fn main() {
     match options(env::args().skip(1)).and_then(build) {
         Ok(r) => println!("{r}"),
         Err(e) => {
             let code = e.split(':').next().unwrap_or("ERROR");
-            eprintln!("{}", json!({"code":code,"message":e}));
+            let mut result = json!({"code":code,"message":e});
+            if let Some(data) = e.strip_prefix("COUNTEREXAMPLE:") {
+                if let Ok(inputs) = serde_json::from_str::<Value>(data) {
+                    result["counterexample"] = inputs;
+                }
+            }
+            eprintln!("{result}");
             std::process::exit(1)
         }
     }

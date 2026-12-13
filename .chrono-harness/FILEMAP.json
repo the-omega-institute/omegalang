@@ -954,6 +954,38 @@
           "to": "test:compiler-tests"
         }
       ]
+    },
+    {
+      "path": "src/scout.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ]
+    },
+    {
+      "path": "examples/countdown.omega",
+      "owner": "compiler-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
     }
   ],
   "project_edges": [
