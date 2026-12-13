@@ -16,7 +16,11 @@
 
 标量表达式 `select(a <= b, yes, no)` 按无符号比较选值，也支持 `==`。四个操作数均先求值，任何中间运算溢出都会被拒绝。静态上界取两个候选值上界的较大者。编译器判断分支，MM0 对见证输入核验 `b - a` 和选中值加零这两次算术转换。[词法规则](bootstrap/tokens.omega) 用它识别字节类别和最长复合运算符。
 
-[位列程序](bootstrap/column.omega) 生成的两个 Rust 函数已接入编译器的 MM0 轨迹生成。检查会比较固定种子和新编译器生成的 Rust、MM0 与 MMB，并复核 16 种输入位组合。`--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。构建与 Rust 测试均逐字节比较此模块和实际链接的 [src/generated.rs](src/generated.rs)。Verus 验证三个生成函数及位列组合。前端、通用安全检查、代码生成器、驱动程序和组合契约仍由手写代码实现。
+[位列程序](bootstrap/column.omega) 生成算术和词元跨度函数。[词法程序](bootstrap/tokens.omega) 生成分类器，实际用于标识符和数字起始判断、单字节分类、复合运算符和注释识别。测试用独立语法表穷举 256 个单字节和 16,777,216 种三字节组合。扫描循环、Unicode 处理、解析、类型检查、SSA 构建、后端和外部接口仍有手写代码。
+
+`./verify.sh` 先构建[固定种子](https://github.com/the-omega-institute/omegalang/commit/1e36ff2247e981d9b84a8b660c38ac435db8861e)。它支持条件选择，使用上一版手写词法规则。种子生成两个模块。独立 Cargo 目录只从这次生成中取得两个模块，再结合手写源文件重建编译器。重建出的编译器再次编译两份源码，逐字节核对 Rust、MM0、MM1 和 MMB，并交给 mm0-c 复核证书。普通构建使用的 [算术模块](src/generated.rs) 和 [词法模块](src/generated_tokens.rs) 也须与重建结果一致。
+
+`--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证五个生成函数及位列组合。
 
 ## 仓库工具
 
@@ -51,4 +55,4 @@ GitHub Actions 依赖默认每日检查。频率、更新范围和自动合并�
 
 ## 编译容量
 
-当前使用 [L0 开发候选](https://github.com/the-omega-institute/omegamm0/tree/aef5c5b0df8715e65a7efb58c7575f2c0154691e)。16 位源码位置允许 65,535 字节。词法扫描每次用生成的 `take` 检查并消费词元跨度。每次编译最多 4,096 个词元和 4,096 个标量算术节点，括号嵌套最多 64 层。内核声明表扣除 24 条创世符号后可用 4,072 条转换。每份 Rust、MM0、MM1 和 MMB 输出最多 8 MiB，相当于每个声明平均 2 KiB。报告和原生程序不受此文件上限约束。`CAPACITY` 位置从零开始。词元识别、解析、SSA 构建和代码生成仍由手写逻辑实现。
+当前使用 [L0 开发候选](https://github.com/the-omega-institute/omegamm0/tree/aef5c5b0df8715e65a7efb58c7575f2c0154691e)。16 位源码位置允许 65,535 字节。词法扫描每次用生成的 `take` 检查并消费词元跨度。每次编译最多 4,096 个词元和 4,096 个标量算术节点，括号嵌套最多 64 层。内核声明表扣除 24 条创世符号后可用 4,072 条转换。每份 Rust、MM0、MM1 和 MMB 输出最多 8 MiB，相当于每个声明平均 2 KiB。报告和原生程序不受此文件上限约束。`CAPACITY` 位置从零开始。
