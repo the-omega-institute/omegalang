@@ -1,0 +1,47 @@
+module compiler::expressions;
+
+// State 0 reads a primary. After a value, state 1 is the outer expression,
+// 2 is a group and 3..6 are the four arguments of select.
+// Symbols 1..10 also name the consume actions. In order they are
+// name, number, group, select, plus, minus, close, le, eq and comma.
+// 0 rejects. 11 finishes the outer expression without consuming.
+fn parse(state: U64, symbol: U64) -> U64
+    witness(state=3,symbol=9)
+    requires state <= 6 && symbol <= 10
+    ensures result == select(state <= 0, select(symbol <= 4, symbol, 0),
+        select(symbol == 5, 5, select(symbol == 6, 6, select(state == 1, 11,
+        select(state == 3, select(symbol == 8, 8, select(symbol == 9, 9, 0)),
+        select(state == 4, select(symbol == 10, 10, 0),
+        select(state == 5, select(symbol == 10, 10, 0), select(symbol == 7, 7, 0))))))))
+{
+    let primary = select(symbol <= 4, symbol, 0);
+    let comma = select(symbol == 10, 10, 0);
+    let close = select(symbol == 7, 7, 0);
+    let comparison = select(symbol == 8, 8, select(symbol == 9, 9, 0));
+    let boundary = select(state == 3, comparison, select(state == 4, comma, select(state == 5, comma, close)));
+    let next = select(symbol == 5, 5, select(symbol == 6, 6, select(state == 1, 11, boundary)));
+    return select(state <= 0, primary, next);
+}
+
+// Width 0 denotes a scalar. A one-lane register is a distinct type.
+// Return 0 for a type error or the number of lane operations to emit.
+fn lanes(left: U64, right: U64, scalar: U64) -> U64
+    witness(left=1,right=1,scalar=0)
+    requires left <= 64 && right <= 64 && scalar <= 1
+    ensures result == select(left == right, select(left <= 0, 1, select(scalar <= 0, left, 0)), 0)
+{
+    let width = select(left <= 0, 1, select(scalar <= 0, left, 0));
+    return select(left == right, width, 0);
+}
+
+// A repeated node can still be referenced when the table is full.
+// earlier is the local index of a match, or used if the operation is new.
+// 0 full, 1 reuse, 2 append.
+fn intern(base: U64, used: U64, earlier: U64) -> U64
+    witness(base=4095,used=1,earlier=0)
+    requires base <= 4096 && used <= 4096 && earlier <= 4096
+    ensures result == select(used <= earlier, select(base + used <= 4095, 2, 0), 1)
+{
+    let append = select(base + used <= 4095, 2, 0);
+    return select(used <= earlier, append, 1);
+}
