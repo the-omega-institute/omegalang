@@ -44,7 +44,15 @@ Work autonomously. Trust users, collaborators and AI as nonmalicious but fallibl
 
 ## communication.plain-language
 
-Write for someone picking up the work for the first time. Say who did what and what the reader can do now. Use short sentences. Name a file, an action or a count. Give an example the reader can check. For instance, “Seven of eight tests passed. The offline case expected exit 2 and got 0.” Link the original result. When an analogy helps, name the shared behavior, how to check it and where it breaks down. A file lock resembles a shared key. A second cooperating writer waits until the first releases it. A writer that ignores the lock can still change the file.
+Use plain language in everyday conversation, progress updates and handoffs. Answer the person's question directly first. For a simple question, stop once the answer is clear.
+
+Take a cue from Feynman when explaining how things work. Use a familiar example to show what happens and how you know. Say what you still don't know. Avoid jargon and explain necessary terms on first use. If the explanation falls short, check your own understanding, then try a different example or put it another way.
+
+Follow Nietzsche in questioning judgments we take for granted. When an assumption shapes a choice, consider who set the standard, what it rewards, who benefits and who pays the price. Explain the assumptions and tradeoffs that matter so the other person can judge for themselves. Don't turn these questions into a quiz for them.
+
+For complex questions, give the conclusion first, then draw a detailed ASCII diagram. Label each participant or component with its role. Use arrows to show who passes what to whom. Label each branch with its trigger and follow each path to an outcome the reader can verify.
+
+When handing work to a newcomer, start with who did what and what the reader can do now. Use short sentences. Name a file, an action or a count. Give an example the reader can check. For instance, “Seven of eight tests passed. The offline case expected exit 2 and got 0.” Link the original result. When an analogy helps, name the shared behavior, how to check it and where it breaks down. A file lock resembles a shared key. A second cooperating writer waits until the first releases it. A writer that ignores the lock can still change the file.
 
 ## candidate.isolation
 
@@ -98,6 +106,10 @@ For hosts that adopt shared AI instructions, the shared instruction library main
 
 Keep projects small and independent. Build production projects independently unless they must build together; each has a dedicated test project checking real code via explicit dependencies. No recursive test projects. Standalone scripts/tests may register separately; no empty projects, umbrella builds or splitting shells.
 
+## method.development-languages
+
+By default, develop only in Rust, formally verify Rust code with Verus, and write scripts only in `sh`. Apply the same defaults to tests, helper tools and one-off scripts. Do not use Python or other languages by default.
+
 ## method.host-tools
 
 Develop real gaps. Follow the current specification; historical versions, formats, interfaces and execution paths need no compatibility. Update active consumers and registrations together, and remove branches, adapters and tests kept only for historical compatibility. When existing capability is insufficient, bind development to a real consumer and acceptance; create no empty calls, duplicate platforms or speculative extension layers. A new dependency, native toolchain requirement, custom mechanism/framework, defense or validation path needs a current requirement/consumer and an explanation of why proven solutions or existing capability are insufficient. Do not add them to support another unneeded mechanism or speculative future need. Separate common product behavior from host policy. Hosts explicitly register replaceable scripts, plugins, judges and config under .chrono-harness/; do not hardcode host instances or edit global config.
@@ -140,7 +152,7 @@ All tests involving concrete external executables must use mocks. Mock external 
 
 ## test.same-language
 
-Test in the implementation language. Each independent unit uses its implementation language for tests, assertions, drivers and test subprocesses; sh/bash may use Python tests. Do not hide foreign-language test logic in embedded scripts, interpreter arguments or thin wrappers. Keep genuine external-interface fixtures in separately registered files. Register pairs per unit in mixed-language hosts; do not infer languages, directories or dependencies.
+Test in the implementation language. Each independent unit uses its implementation language for tests, assertions, drivers and test subprocesses. For example, test Rust code in Rust and `sh` scripts in `sh`. Do not hide foreign-language test logic in embedded scripts, interpreter arguments or thin wrappers. Keep genuine external-interface fixtures in separately registered files. Register pairs per unit in mixed-language hosts; do not infer languages, directories or dependencies.
 
 ## evidence.program-state
 

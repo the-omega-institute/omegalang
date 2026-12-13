@@ -1,6 +1,8 @@
 #[rustfmt::skip]
 #[path="../src/column.rs"]
 mod column;
+#[path = "../src/finite.rs"]
+mod finite;
 #[path = "../src/front.rs"]
 mod front;
 #[path = "../src/limits.rs"]
@@ -481,4 +483,91 @@ fn word_boundaries_comments_and_utf8_positions() {
         assert!(front::parse(&CLASS.replace("digit", name)).is_err());
     }
     assert!(front::parse(&CLASS.replace("digit", "digit_3")).is_ok());
+}
+
+#[test]
+fn all_byte_select_inputs_and_filter() {
+    let f = front::parse(CLASS).unwrap().remove(0);
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for c in 0..=255 {
+        assert_eq!(
+            b.observe(&[c]).unwrap(),
+            (true, vec![u64::from((48..=57).contains(&c))])
+        );
+    }
+    for c in [256, 1 << 63, u64::MAX] {
+        assert!(b.observe(&[c]).unwrap_err().contains("filter"));
+    }
+}
+
+#[test]
+fn carry_and_guarded_subtraction_on_packed_lanes() {
+    let f = front::parse(FIRE).unwrap().remove(0);
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    let mut inputs = [1 << 62; 24];
+    inputs[8..16].fill(0);
+    assert_eq!(b.observe(&inputs).unwrap(), (true, vec![1 << 63; 8]));
+    inputs[15] = 1 << 62;
+    let mut expected = vec![1 << 63; 8];
+    expected[7] = 1 << 62;
+    assert_eq!(b.observe(&inputs).unwrap(), (true, expected));
+    inputs[15] += 1;
+    assert_eq!(b.observe(&inputs).unwrap(), (false, vec![1 << 62; 8]));
+    inputs[15] = u64::MAX;
+    assert_eq!(b.observe(&inputs).unwrap(), (false, vec![1 << 62; 8]));
+    inputs[23] += 1;
+    assert!(b.observe(&inputs).is_err());
+}
+
+#[test]
+fn unsigned_overflow_invalid_postcondition_and_loop_have_no_proof() {
+    let src = "fn f(x:U64)->U64 witness(x=2) requires x<=18446744073709551615
+        ensures result == x { let y=x+1; return x; }";
+    for bad in [
+        src.to_owned(),
+        src.replace("x+1", "x-1"),
+        ADD.replace("result == x + y", "result == x"),
+        FIRE.replace("result.1 == s", "result.1 == den"),
+        COUNTDOWN.to_owned(),
+    ] {
+        let f = front::parse(&bad).unwrap().remove(0);
+        let Err(reason) = finite::encode(&f) else {
+            panic!("accepted {bad}")
+        };
+        assert!(reason.starts_with("PROOF_GAP"), "{reason}");
+    }
+}
+
+#[test]
+fn reject_tampered_circuit_witness_or_last_clause() {
+    let f = front::parse(ADD).unwrap().remove(0);
+    let b = finite::encode(&f).unwrap();
+    let check = omegamm0_core::verify_finite;
+    check(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(
+        b.witness,
+        [1_u64.to_le_bytes(), 2_u64.to_le_bytes()].concat()
+    );
+    let mut circuit = b.ocirc.clone();
+    circuit[10..12].copy_from_slice(&2_u16.to_le_bytes()); // violation always true
+    assert!(check(&circuit, &b.witness, &b.lrat).is_err());
+    let mut witness = b.witness.clone();
+    witness[0] = 101;
+    assert!(check(&b.ocirc, &witness, &b.lrat).is_err());
+    let cut = b.lrat[..b.lrat.len() - 1]
+        .iter()
+        .rposition(|&c| c == b'\n')
+        .unwrap()
+        + 1;
+    assert!(check(&b.ocirc, &b.witness, &b.lrat[..cut]).is_err());
+}
+
+#[test]
+fn wire_capacity_cannot_wrap() {
+    assert_eq!(limits::next_wire(64, 65468), Some(u16::MAX));
+    assert_eq!(limits::next_wire(64, 65469), None);
+    assert_eq!(limits::next_wire(64, usize::MAX), None);
+    assert_eq!(limits::next_wire(u16::MAX, 0), None);
 }

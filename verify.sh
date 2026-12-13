@@ -39,7 +39,9 @@ if ! command -v bitwuzla >/dev/null; then
 fi
 bitwuzla --version
 for program in workspace fire countdown; do
-    "$work/target/release/omegalang" build "examples/$program.omega" --diff-test=5000 --out-dir="$work/$program"
+    set -- --finite
+    if [ "$program" = countdown ]; then set --; fi
+    "$work/target/release/omegalang" build "examples/$program.omega" "$@" --diff-test=5000 --out-dir="$work/$program"
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
 
@@ -54,7 +56,7 @@ cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml
 # sources. Both generated modules must be supplied by the previous compiler.
 mkdir -p "$work/rebuild/src" "$work/rebuild/tactics"
 cp Cargo.toml Cargo.lock "$work/rebuild/"
-cp src/main.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$work/rebuild/src/"
+cp src/main.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$work/rebuild/src/"
 cp tactics/omega_norm.mm1 "$work/rebuild/tactics/"
 for program in column tokens; do
     "$work/seed/release/omegalang" build "bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
@@ -63,7 +65,7 @@ cp "$work/seed-column/module.rs" "$work/rebuild/src/generated.rs"
 cp "$work/seed-tokens/module.rs" "$work/rebuild/src/generated_tokens.rs"
 cargo build --locked --release --offline --manifest-path "$work/rebuild/Cargo.toml" --target-dir "$work/rebuilt"
 for program in column tokens; do
-    "$work/rebuilt/release/omegalang" build "bootstrap/$program.omega" --emit-module --diff-test=5000 --out-dir="$work/rebuilt-$program"
+    "$work/rebuilt/release/omegalang" build "bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$work/rebuilt-$program"
     for name in impl.rs module.rs driver.rs target.mm0 proof.mm1 proof.mmb; do
         cmp "$work/seed-$program/$name" "$work/rebuilt-$program/$name"
     done

@@ -2,6 +2,7 @@
 
 #[rustfmt::skip]
 mod column;
+mod finite;
 mod front;
 mod limits;
 mod native;
@@ -24,21 +25,25 @@ struct Options {
     genesis: Option<PathBuf>,
     count: usize,
     module: bool,
+    finite: bool,
 }
-// verus-boundary d09bcf4f07d0a6190ab658c7e857d1d4d9a9a2834f437a6fe7426d693c7ce8ce Parse command line flags and paths.
+// verus-boundary d4a06cbdbdf070d69076d456e23139b26953b646fce7ac4eb4e5d4c1d287078c Parse command line flags and paths.
 fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut args = args.into_iter();
     if args.next().as_deref() != Some("build") {
-        return Err("USAGE: omegalang build FILE|--workspace [--diff-test=N] [--genesis=PATH] [--out-dir=DIR] [--emit-module]".into());
+        return Err("USAGE: omegalang build FILE|--workspace [--diff-test=N] [--genesis=PATH] [--out-dir=DIR] [--emit-module] [--finite]".into());
     }
     let mut source = None;
     let mut out = PathBuf::from("target_universe");
     let mut count = 1000;
     let mut module = false;
+    let mut finite = false;
     let mut genesis = None;
     for arg in args {
         if arg == "--emit-module" && !module {
             module = true;
+        } else if arg == "--finite" && !finite {
+            finite = true;
         } else if let Some(v) = arg.strip_prefix("--diff-test=") {
             count = v.parse().map_err(|_| "USAGE: invalid diff count")?;
             if count < 1000 {
@@ -64,6 +69,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
         genesis,
         count,
         module,
+        finite,
     })
 }
 // verus-boundary 7468a2c58e995886e1f1bbe4a48c106ebc0b9a734ba478a2d320e9833affc763 Format OS errors in the CLI protocol.
@@ -85,8 +91,13 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 14c41184a2b0e70cd1939d75598aeb68a3e82f986f2494e6a423ce070101167e Exchange cases with the release executable and compare its stdout to reference values.
-fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<Value> {
+// verus-boundary ed7333df4f27783322301864c1064a3503225f46a6b16bba5cb89f331031e02e Exchange cases with the release executable and compare its stdout to reference values.
+fn differential(
+    functions: &[front::Function],
+    n: usize,
+    out: &Path,
+    finite: bool,
+) -> Result<Value> {
     let src = out.join("impl.rs");
     let bin = out.join("native");
     let rust = native::source(functions);
@@ -107,11 +118,36 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
     let mut expected = vec![];
     let mut stats = vec![];
     let mut seed = 0x6a09e667f3bcc909;
+    let dest = out.join("finite");
+    if finite {
+        fs::create_dir(&dest).map_err(io)?;
+    }
     for (id, f) in functions.iter().enumerate() {
+        let bundle = if finite {
+            let b = finite::encode(f).map_err(|e| format!("{e} ({})", f.name))?;
+            omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat)
+                .map_err(|e| format!("L0_REJECTED: {} finite {e:?}", f.name))?;
+            for (ext, data) in [
+                ("ocirc", &b.ocirc),
+                ("lrat", &b.lrat),
+                ("witness", &b.witness),
+            ] {
+                fs::write(dest.join(format!("{}.{ext}", f.name)), data).map_err(io)?;
+            }
+            Some(b)
+        } else {
+            None
+        };
         let mut active = 0;
         for k in 0..n {
             let args = native::sample(f, k, &mut seed)?;
             let (taken, values) = native::interpret(f, &args)?;
+            if let Some(b) = &bundle {
+                let (branch, returned) = b.observe(&args)?;
+                if branch != taken || returned != values {
+                    return Err(format!("DIFF_MISMATCH: {} circuit case {k}", f.name));
+                }
+            }
             active += usize::from(taken);
             writeln!(
                 cases,
@@ -132,6 +168,12 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
         }
         let nodes = f.nodes.len() + usize::from(f.countdown.is_some());
         stats.push(json!({"name":f.name,"witness":f.witness,"nodes":nodes,"obligations":nodes,"cases":n,"active":active,"fallback":n-active}));
+        if let Some(b) = bundle {
+            stats[id]["finite"] = json!({
+                "format":"OC01","prefix":format!("finite/{}",f.name),
+                "input_bits":f.inputs*64,"active":b.active,"result":b.result,"fallback":b.fallback
+            });
+        }
     }
     cases.flush().map_err(io)?;
     drop(cases);
@@ -155,8 +197,11 @@ fn differential(functions: &[front::Function], n: usize, out: &Path) -> Result<V
     Ok(json!({"functions":stats,"diff_test":n}))
 }
 
-// verus-boundary 40b661bf238e5e2e0329ceae9a672386e60d3c425e8536c2eaf8862b67cc254d Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary bebf36f9da0501ca52cc1817dd4165d7258397a0bbf0a8863ed0fb77ef2b4352 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
+    if o.out.join("finite").try_exists().map_err(io)? {
+        return Err("OUTPUT_EXISTS: choose an output path without a finite directory".into());
+    }
     let genesis = omegamm0_core::GENESIS;
     if let Some(path) = o.genesis
         && fs::read(path).map_err(io)? != genesis
@@ -213,7 +258,7 @@ fn build(o: Options) -> Result<Value> {
     }
     omegamm0_core::verify_strict(genesis, target.as_bytes(), &certificate)
         .map_err(|e| format!("L0_REJECTED: {e:?}"))?;
-    let report = differential(&funcs, o.count, dir)?;
+    let report = differential(&funcs, o.count, dir, o.finite)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     if o.module {
         for (name, body) in [
@@ -227,6 +272,9 @@ fn build(o: Options) -> Result<Value> {
         }
     }
     fs::create_dir_all(&o.out).map_err(io)?;
+    if o.finite {
+        fs::rename(dir.join("finite"), o.out.join("finite")).map_err(io)?;
+    }
     if o.module {
         for name in ["module.rs", "driver.rs"] {
             fs::rename(dir.join(name), o.out.join(name)).map_err(io)?;
