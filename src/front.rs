@@ -224,11 +224,12 @@ impl Parser<'_> {
         }
         Ok(name)
     }
-    // verus-boundary 92b8866e8841e53c0a40fd29c9bd4d7a965bf5b82f678e17cc8bc34cc6f580ae Decode a decimal source literal to a U64.
+    // verus-boundary 422248e8a7b952773a5ac8c6506131236eb5effee4c03f3272904ef233906343 Pass source bytes to the verified decimal step and report rejection.
     fn number(&mut self) -> Result<u64> {
         self.word()?
-            .parse()
-            .map_err(|_| "TYPE_ERROR: expected U64 literal".into())
+            .bytes()
+            .try_fold(0, crate::column::decimal_step)
+            .ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
     // verus-boundary 51956cc9dd241b19b99d6b1bdb86c403fbf6204fd559c1f949889a167343165d Decode U64, registers and type aliases in the external grammar.
     fn ty(&mut self, types: &Types) -> Result<Type> {

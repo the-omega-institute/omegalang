@@ -828,3 +828,64 @@ fn emitted_templates_regenerate_and_keep_operand_order() {
         "( s001 dead @ )"
     );
 }
+
+#[test]
+fn decimal_step_matches_wide_arithmetic() {
+    let last = u64::MAX / 10;
+    for prefix in [0, 1, 47, last - 1, last, last + 1, u64::MAX] {
+        for c in 0..=u8::MAX {
+            let expected = if c.is_ascii_digit() {
+                u64::try_from(10 * u128::from(prefix) + u128::from(c - b'0')).ok()
+            } else {
+                None
+            };
+            assert_eq!(column::decimal_step(prefix, c), expected, "{prefix} {c}");
+        }
+    }
+}
+
+#[test]
+fn decimal_tokens_reject_overflow_before_use() {
+    let source = "fn value(x:U64)->U64 witness(x=MAX) requires x<=MAX
+                  ensures result == MAX { return MAX; }";
+    let valid = source.replace("MAX", "00018446744073709551615");
+    let f = front::parse(&valid).unwrap().remove(0);
+    assert_eq!(f.witness, [u64::MAX]);
+    assert_eq!(f.result, [front::Atom::Const(u64::MAX)]);
+    assert_eq!(
+        native::interpret(&f, &[u64::MAX]).unwrap(),
+        (true, vec![u64::MAX])
+    );
+    for bad in ["18446744073709551616", "184467440737095516150", "1a", "1_0"] {
+        let invalid = valid.replace("00018446744073709551615", bad);
+        assert!(
+            front::parse(&invalid)
+                .unwrap_err()
+                .contains("expected U64 literal")
+        );
+    }
+    let oversized = FIRE.replacen("Reg[8]", "Reg[18446744073709551616]", 1);
+    assert!(
+        front::parse(&oversized)
+            .unwrap_err()
+            .contains("expected U64 literal")
+    );
+}
+
+#[test]
+fn decimal_carry_proof_checks_the_whole_input_range() {
+    let f = front::parse(include_str!("../bootstrap/tokens.omega"))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name == "decimal_append")
+        .unwrap();
+    let b = finite::encode(&f).unwrap();
+    let check = omegamm0_core::verify_finite;
+    check(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(
+        b.observe(&[u64::MAX / 10 - 1, 9]).unwrap(),
+        (true, vec![u64::MAX - 6])
+    );
+    assert!(b.observe(&[u64::MAX / 10, 0]).is_err());
+    assert!(check(&b.ocirc, &b.witness, &b.lrat[..b.lrat.len() / 2]).is_err());
+}

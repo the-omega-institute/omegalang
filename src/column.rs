@@ -29,3 +29,26 @@ pub fn column(sub: bool, a: u64, b: u64, c: u64) -> (bool,u64) {
     let (high, [digit]) = omega_reduce([sum,2]);
     (high != sub,digit)
 }
+
+/// Append one ASCII digit exactly when the whole decimal value fits.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (48 <= c <= 57 && 10 * prefix + c - 48 <= u64::MAX),
+        r.is_some() ==> r.unwrap() == 10 * prefix + c - 48,
+))]
+pub fn decimal_step(prefix: u64, c: u8) -> Option<u64> {
+    use self::generated_tokens::{
+        omega_decimal_append, omega_decimal_digit, omega_decimal_last, omega_decimal_path,
+    };
+    let (_, [path]) = omega_decimal_path([prefix, c as u64]);
+    if path == 0 {
+        return None;
+    }
+    let (_, [digit]) = omega_decimal_digit([c as u64]);
+    let (_, [value]) = if path == 1 {
+        omega_decimal_append([prefix, digit])
+    } else {
+        omega_decimal_last([digit])
+    };
+    Some(value)
+}

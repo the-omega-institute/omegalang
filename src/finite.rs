@@ -371,14 +371,8 @@ impl Cnf {
 
     // Each leaf excludes one partial assignment. For a split on bit b,
     // the two child clauses force b and !b under the parent assumptions.
-    // verus-boundary 3d6e9066c23eebc8b06f6c18f58045e334c40dff5b72ed71ff96b3e5dbc795fc Derive LRAT clauses by bounded case splitting on primary input wires.
-    fn derive(
-        &self,
-        assumed: &mut Vec<i32>,
-        bits: &[Wire],
-        out: &mut String,
-        last: &mut usize,
-    ) -> Result<usize> {
+    // verus-boundary e5d7a91bb036a52c9dd87ffa08ab268c35de1d6e290a0ea8010fed31054d0ef0 Derive LRAT clauses by bounded case splitting on primary input wires.
+    fn derive(&self, assumed: &mut Vec<i32>, bits: &[Wire], proof: &mut Lrat) -> Result<usize> {
         let hints = if let Some(hints) = self.propagate(assumed) {
             hints
         } else {
@@ -386,14 +380,56 @@ impl Cnf {
             let mut children = Vec::with_capacity(2);
             for lit in [bit as i32, -(bit as i32)] {
                 assumed.push(lit);
-                children.push(self.derive(assumed, rest, out, last)?);
+                children.push(self.derive(assumed, rest, proof)?);
                 assumed.pop();
             }
             children
         };
-        *last += 1;
-        write!(out, "{} ", *last).unwrap();
-        for &lit in assumed.iter() {
+        proof.append(assumed, hints)
+    }
+
+    // verus-boundary 315eb975ca88bbdde4e9cf7bdc4aea53a87c918419bbd23d65fbf5e2e2cc02c4 Retain direct unit lemmas and split remaining cases on the first input or loop state.
+    fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
+        let mut proof = Lrat {
+            text: String::new(),
+            last: self.clauses.len(),
+            limit: self.clauses.len() + 16384,
+        };
+        let first = Values::default().word(Atom::Param(0));
+        let split = if bits.is_empty() {
+            // A fault without an immediate conflict stays in the violation
+            // circuit. Never assume it false without a checked derivation.
+            for &goal in &c.faults {
+                if let Some(hints) = self.propagate(&[goal as i32]) {
+                    proof.append(&[goal as i32], hints)?;
+                    self.push([-(goal as i32), 0, 0]);
+                }
+            }
+            &first[..]
+        } else {
+            bits
+        };
+        self.derive(&mut Vec::new(), split, &mut proof)?;
+        Ok(proof.text.into_bytes())
+    }
+}
+
+struct Lrat {
+    text: String,
+    last: usize,
+    limit: usize,
+}
+
+impl Lrat {
+    // verus-boundary e3cfa75351c963301ad23435c8852b837ed974d8224cce60c721af376897f800 Number all derived clauses against the original CNF and enforce the L0 resource limits.
+    fn append(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize> {
+        if self.last >= self.limit {
+            return Err("PROOF_GAP: RUP clause limit".into());
+        }
+        self.last += 1;
+        let out = &mut self.text;
+        write!(out, "{} ", self.last).unwrap();
+        for &lit in assumed {
             write!(out, "{} ", -lit).unwrap();
         }
         out.push('0');
@@ -404,24 +440,7 @@ impl Cnf {
         if out.len() > 16 * 1024 * 1024 {
             return Err("PROOF_GAP: LRAT byte limit".into());
         }
-        Ok(*last)
-    }
-
-    // verus-boundary fa1b4ab6cc64a110e4d58ecbb0e5936af71afa0a3f69c98142ae748ea567767c Use unit lemmas for straight-line faults or split the bounded loop state.
-    fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
-        let mut out = String::new();
-        let mut last = self.clauses.len();
-        if bits.is_empty() {
-            if c.faults.len() >= 16384 {
-                return Err("PROOF_GAP: RUP clause limit".into());
-            }
-            for &goal in &c.faults {
-                self.derive(&mut vec![goal as i32], &[], &mut out, &mut last)?;
-                self.push([-(goal as i32), 0, 0]);
-            }
-        }
-        self.derive(&mut Vec::new(), bits, &mut out, &mut last)?;
-        Ok(out.into_bytes())
+        Ok(self.last)
     }
 }
 // verus-boundary c446aa36148045ea5dd130a6c1ce9359316c97869c8d89760850b3dc62dea93c Package the circuit, witness, LRAT proof and output wire map for L0.
