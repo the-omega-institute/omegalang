@@ -680,3 +680,27 @@ fn expression_table_and_type_boundaries() {
         }
     }
 }
+
+#[test]
+fn disabled_branch_cannot_drop_nodes_or_read_success_temporaries() {
+    let bad = FIRE.replace(
+        "return (false, s)",
+        "let unused = s - den; return (false, s)",
+    );
+    let cross = FIRE.replace("result.1 == s\n", "result.1 == s && s - den == s - den\n");
+    for source in [bad, cross] {
+        assert!(matches!(front::parse(&source), Err(e) if e.contains("PROOF_GAP: fallback")));
+    }
+    let alias = FIRE.replace("return (false, s)", "let saved=s; return (false, saved)");
+    let f = front::parse(&alias).unwrap().remove(0);
+    assert_eq!(
+        native::interpret(&f, &[&[0; 8][..], &[1; 8], &[0; 8]].concat()).unwrap(),
+        (false, vec![0; 8])
+    );
+    let scalar = "fn f(x:U64,y:U64)->(bool,U64) witness(x=0,y=1) requires x<=1 && y<=1
+        ensures result.0 == true ==> x>=y && result.1==x
+        ensures result.0 == false ==> (exists i in 0..1 => x<y) && result.1==0
+        { if x>=y {return (true,x);} else {return (false,0);} }";
+    let f = front::parse(scalar).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[0, 1]).unwrap(), (false, vec![0]));
+}

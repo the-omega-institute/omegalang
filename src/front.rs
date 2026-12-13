@@ -488,7 +488,7 @@ impl Parser<'_> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary dfe023782126f8d1e508beac0fa8661144e24c75069489090322d33efdc8f56a Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 88747a88de006abec79a92eeca48a61e26f22ec742dd9f0bcc041ab4b195d413 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -620,7 +620,11 @@ impl Parser<'_> {
             let success = self.block(env.clone(), &mut f.nodes, Some(true))?;
             self.expect("else")?;
             self.expect("{")?;
-            let fallback = self.block(env.clone(), &mut vec![], Some(false))?;
+            let mut fallback_nodes = Vec::new();
+            let fallback = self.block(env.clone(), &mut fallback_nodes, Some(false))?;
+            if !fallback_nodes.is_empty() {
+                return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
+            }
             if fallback.width() != ret || fallback.lanes.iter().any(|a| matches!(a, Atom::Temp(_)))
             {
                 return Err("PROOF_GAP: fallback must be an input or constant".into());
@@ -705,7 +709,12 @@ impl Parser<'_> {
                     lanes: f.fallback.clone(),
                 },
             );
-            f.otherwise = post.conditions(&env, &mut f.nodes, true)?;
+            // A success temporary has no value when the guard is false.
+            let mut fallback_nodes = Vec::new();
+            f.otherwise = post.conditions(&env, &mut fallback_nodes, true)?;
+            if !fallback_nodes.is_empty() {
+                return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
+            }
         }
         if !post.tokens.is_empty() || body_nodes != f.nodes.len() {
             return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
