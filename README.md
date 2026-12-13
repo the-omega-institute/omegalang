@@ -23,6 +23,20 @@ target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=ta
 
 A loop function has a single U64 parameter x and a literal upper bound of at most 1024 in its precondition. The body is `while x >= G invariant x <= I decreases x { x = x - D; } return x;` with literal G, I, D. The input bound must fit I. Each iteration requires 0 < D <= G and strictly decreases x. The postcondition is `result < E` for G <= E, or `result == 0` when G is 1. The compiler uses these checks before code generation. MM1 records each guard, subtraction and exit on the witness. The L0 check concerns the resulting concrete conversions. It gives no general induction principle.
 
+## Scalar selection
+
+`select(a <= b, yes, no)` returns `yes` when the unsigned comparison holds.
+Equality uses both unsigned comparisons. All four operands must be scalar.
+Both values are evaluated before selection, so even an unselected
+expression must fit U64. The static bound uses the larger of the two upper
+bounds. The witness trace records the signed difference `b - a` and
+the selected value plus zero. The producer chooses the branch. The MM0
+kernel verifies the two concrete arithmetic conversions.
+
+[Token classification](bootstrap/tokens.omega) uses this expression for
+byte classes and longest compound operators. For example, when the first
+two bytes are `==`, a third byte of `>` changes the length from two to three.
+
 ## Scope
 
 An explicit witness must supply every argument in parameter order. Preconditions are finite conjunctions of non-strict inequalities over inputs and literals. Postconditions compare the returned expression to the same normalized SSA terms. The guarded form checks the conjunction on success and its existential failure on the original state. Numeric shifts are constant. Branches and quantifiers use the forms shown in the examples. Unsupported forms fail. A failed supplied witness reports `VACUOUS_PRECONDITION`, which alone cannot establish unsatisfiability.

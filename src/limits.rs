@@ -112,3 +112,12 @@ pub fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
 pub fn fits(used: usize, extra: usize, limit: usize) -> bool {
     used <= limit && extra <= limit - used
 }
+
+/// A selected value never exceeds the larger candidate bound.
+#[cfg_attr(verus_keep_ghost, verus_spec(v =>
+    ensures v == if left <= right {yes} else {no},
+        v <= if yes <= no {no} else {yes},
+))]
+pub fn select(left: u64, right: u64, yes: u64, no: u64) -> u64 {
+    if left <= right { yes } else { no }
+}

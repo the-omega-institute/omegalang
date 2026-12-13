@@ -985,6 +985,18 @@
       ]
     },
     {
+      "path": "bootstrap/tokens.omega",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
       "path": "src/scout.rs",
       "owner": "compiler",
       "surface": "product",
