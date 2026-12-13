@@ -245,3 +245,83 @@ fn solver_cannot_close_gaps_and_counterexamples_must_replay() {
         assert!(e.starts_with(expected), "{e}");
     }
 }
+
+#[test]
+fn lexer_capacity_and_cursor() {
+    for remaining in [0u64, 1, 255, 65535] {
+        for span in [0u64, 1, 255, 65535] {
+            let result = column::omega_take([remaining, span]);
+            assert_eq!(
+                result,
+                (
+                    span <= remaining,
+                    [remaining.checked_sub(span).unwrap_or(remaining)]
+                )
+            );
+        }
+    }
+    let s = format!("{ADD}{}", " ".repeat(front::SOURCE_BYTES - ADD.len()));
+    assert!(front::parse(&s).is_ok());
+    assert_eq!(
+        front::parse(&(s + " ")).unwrap_err(),
+        "CAPACITY: source byte 65535"
+    );
+    let tokens = "+".repeat(front::TOKENS);
+    assert!(
+        front::parse(&tokens)
+            .unwrap_err()
+            .starts_with("PARSE_ERROR")
+    );
+    assert_eq!(
+        front::parse(&(tokens + "+")).unwrap_err(),
+        "CAPACITY: token 4096 at byte 4096"
+    );
+    let nested = "(".repeat(front::DEPTH);
+    assert!(
+        front::parse(&nested)
+            .unwrap_err()
+            .starts_with("PARSE_ERROR")
+    );
+    assert_eq!(
+        front::parse(&(nested + "(")).unwrap_err(),
+        "CAPACITY: nesting 64 at byte 64"
+    );
+}
+
+#[test]
+fn ssa_budget_counts_actual_register_lanes() {
+    let f = |n| {
+        format!(
+            "fn add(x:Reg[64])->Reg[64] requires x<=x ensures result==x {{ return x{}; }}",
+            "+x".repeat(n)
+        )
+    };
+    assert_eq!(front::parse(&f(64)).unwrap()[0].nodes.len(), 4096);
+    let err = front::parse(&f(65)).unwrap_err();
+    assert!(
+        err.starts_with("CAPACITY: SSA node 4096 at token "),
+        "{err}"
+    );
+}
+
+#[test]
+fn trace_limits_are_reported_before_publication() {
+    use front::{Atom, Function};
+    let mut f = Function {
+        name: "edge".to_string(),
+        requires: vec![(Atom::Const(0), Atom::Const(1)); proof::TRACE_CELLS],
+        ..Function::default()
+    };
+    assert!(proof::emit("", std::slice::from_ref(&f)).is_ok());
+    f.requires.push((Atom::Const(0), Atom::Const(1)));
+    assert_eq!(
+        proof::emit("", std::slice::from_ref(&f)).unwrap_err(),
+        "CAPACITY: trace edge cell 4072 (global 4072)"
+    );
+    f.requires.truncate(2);
+    f.name = "z".repeat(proof::OUTPUT_BYTES / 2);
+    let err = proof::emit("", &[f]).unwrap_err();
+    assert!(err.starts_with("CAPACITY: target.mm0 byte 8388608"));
+    assert!(limits::fits(0, usize::MAX, usize::MAX));
+    assert!(!limits::fits(1, usize::MAX, usize::MAX));
+}

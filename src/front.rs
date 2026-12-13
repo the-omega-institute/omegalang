@@ -2,6 +2,11 @@
 use crate::Result;
 use std::collections::BTreeMap;
 
+pub const SOURCE_BYTES: usize = u16::MAX as usize;
+pub const TOKENS: usize = 4096;
+pub const SSA_NODES: usize = 4096;
+pub const DEPTH: usize = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Atom {
     Param(usize),
@@ -71,8 +76,12 @@ type Env = BTreeMap<String, Value>;
 type Type = (bool, usize);
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary 72f7fe622c38a74a923b6c16f3df43912d28810b90631e06976ab6ffa0c2e1d1 Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary 767c91e1a1a08189c2e432c40ab8b4ca65eae7d1eba1e196572658f1fbe38c7b Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
+    if s.len() > SOURCE_BYTES {
+        return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
+    }
+    let mut depth = 0usize;
     let mut rest = s;
     let mut tokens = Vec::new();
     while !rest.is_empty() {
@@ -83,6 +92,10 @@ fn lex(s: &str) -> Result<Vec<String>> {
         if rest.starts_with("//") {
             rest = rest.split_once('\n').map_or("", |(_, r)| r);
             continue;
+        }
+        let byte = s.len() - rest.len();
+        if tokens.len() == TOKENS {
+            return Err(format!("CAPACITY: token {TOKENS} at byte {byte}"));
         }
         let count = if let Some(op) = ["==>", "::", "->", "..", "=>", "<=", ">=", "==", "&&", "<<"]
             .iter()
@@ -98,28 +111,47 @@ fn lex(s: &str) -> Result<Vec<String>> {
         };
         if count == 0 {
             return Err(format!(
-                "PARSE_ERROR: invalid symbol {:?}",
+                "PARSE_ERROR: invalid symbol {:?} at byte {byte}",
                 rest.chars().next()
             ));
         }
-        tokens.push(rest[..count].to_string());
-        rest = &rest[count..];
+        let (fits, [remaining]) = crate::column::omega_take([rest.len() as u64, count as u64]);
+        if !fits {
+            return Err(format!("CAPACITY: token span at byte {byte}"));
+        }
+        let next = s.len() - remaining as usize;
+        let token = &s[byte..next];
+        match token {
+            "(" => {
+                if depth == DEPTH {
+                    return Err(format!("CAPACITY: nesting {DEPTH} at byte {byte}"));
+                }
+                depth += 1;
+            }
+            ")" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        tokens.push(token.to_string());
+        rest = &s[next..];
     }
     Ok(tokens)
 }
 #[derive(Clone, Copy)]
 struct Parser<'a> {
     tokens: &'a [String],
+    position: usize,
+    node_base: usize,
 }
 impl Parser<'_> {
     // verus-boundary 2c1ae68993dc3afb163f9fac4bec898b0858ab1c45e987b20accd3d804cee3f7 Read the next .omega token without consuming it.
     fn peek(&self) -> &str {
         self.tokens.first().map_or("", String::as_str)
     }
-    // verus-boundary df5e61042e4b254ff9ca54ac744420fa31aaf2f83a2692c1dcc8ae66d351abfe Consume the matching .omega token.
+    // verus-boundary 1401771f6dd72ae3c37bcb1178cc39cd1b214a4361d19c18bf4817036ec93b30 Consume the matching .omega token.
     fn eat(&mut self, s: &str) -> bool {
         if self.peek() == s {
             self.tokens = &self.tokens[1..];
+            self.position += 1;
             true
         } else {
             false
@@ -133,13 +165,14 @@ impl Parser<'_> {
             Err(format!("PARSE_ERROR: expected {s}, got {:?}", self.peek()))
         }
     }
-    // verus-boundary 0c213ab3dd88aeb3cebb04b40da0c93d6db2d9f6a4cbec16d9eb000f5082ad8e Read one source token, rejecting premature EOF.
+    // verus-boundary 510c0b3b42d4d6dffa9fe630a5c73b73a7ed9e365a684e97104a0a74d0692277 Read one source token, rejecting premature EOF.
     fn word(&mut self) -> Result<String> {
         let w = self.peek().to_string();
         if w.is_empty() {
             return Err("PARSE_ERROR: unexpected end of file".into());
         }
         self.tokens = &self.tokens[1..];
+        self.position += 1;
         Ok(w)
     }
     // verus-boundary aa31fe9afbc177b402df1e056fafdb4af6500a3435419e483e1dbe23e30e56e7 Decode the source identifier spelling.
@@ -223,7 +256,7 @@ impl Parser<'_> {
         }
         Ok(value.clone())
     }
-    // verus-boundary 496ae56cc30fcd364529ba799ba33cedecb13d42fb6d69fcc92fd859b1a642d0 Translate left-associated source expressions to a typed SSA graph.
+    // verus-boundary e2aa37e16468e6c940c5152c3c84370bb0dd65d5189563091dec592c409e5982 Translate left-associated source expressions to a typed SSA graph.
     fn expr(
         &mut self,
         vars: &Env,
@@ -232,6 +265,7 @@ impl Parser<'_> {
     ) -> Result<Value> {
         let mut x = self.primary(vars, nodes, lane)?;
         loop {
+            let token = self.position;
             let op = if self.eat("+") {
                 Op::Add
             } else if self.eat("-") {
@@ -245,13 +279,16 @@ impl Parser<'_> {
                 .into_iter()
                 .map(|(a, b)| {
                     let node = (op, a, b);
-                    let i = nodes.iter().position(|n| *n == node).unwrap_or_else(|| {
-                        nodes.push(node);
-                        nodes.len() - 1
-                    });
-                    Atom::Temp(i)
+                    if let Some(i) = nodes.iter().position(|n| *n == node) {
+                        return Ok(Atom::Temp(i));
+                    }
+                    if self.node_base + nodes.len() >= SSA_NODES {
+                        return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}"));
+                    }
+                    nodes.push(node);
+                    Ok(Atom::Temp(nodes.len() - 1))
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>()?;
         }
         Ok(x)
     }
@@ -332,7 +369,7 @@ impl Parser<'_> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 573d2116bc56b28270ef196c0bb048837679e6bbdcca0dff8e4c2d1d5a89707d Translate function contracts, witness and body to the lane IR.
+    // verus-boundary dfe023782126f8d1e508beac0fa8661144e24c75069489090322d33efdc8f56a Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -406,6 +443,7 @@ impl Parser<'_> {
             .ok_or("PARSE_ERROR: missing body")?;
         post.tokens = &self.tokens[..body];
         self.tokens = &self.tokens[body + 1..];
+        self.position += body + 1;
         if self.eat("while") {
             if f.inputs != 1 || pair || ret != (false, 1) || env[&names[0]].reg {
                 return Err("PROOF_GAP: countdown needs one scalar input and output".into());
@@ -556,10 +594,14 @@ impl Parser<'_> {
         Ok(f)
     }
 }
-// verus-boundary eced8d68fd0189fc20ddcd31c3c8a1cfad0c0888e883f92b55f4a3908a86c481 Read the module stream, resolving aliases and function names.
+// verus-boundary 0b93c27ce03a02e214b2922ba090fcec479c1b2a8fcaf4b06b1cb24d130ff0e2 Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
-    let mut p = Parser { tokens: &tokens };
+    let mut p = Parser {
+        tokens: &tokens,
+        position: 0,
+        node_base: 0,
+    };
     let mut types = Types::new();
     let mut funcs = vec![];
     while !p.tokens.is_empty() {
@@ -584,6 +626,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             if funcs.iter().any(|x: &Function| x.name == f.name) {
                 return Err("TYPE_ERROR: duplicate function".into());
             }
+            p.node_base += f.nodes.len();
             funcs.push(f);
         }
     }
