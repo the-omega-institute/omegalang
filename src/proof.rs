@@ -83,20 +83,20 @@ impl Cell {
         }
     }
     // Independent rendering of the two expected sides of the MM1 macro.
-    // verus-boundary 92bcd37584ab73a9b3fad66edec20f972d5f1bbfc63bdd94ee9401e17324b912 Serialize independent expected and computed MM0 bit-cell terms.
+    // verus-boundary 1b699c8233cbf9865311c13c634fcab78a21d78281c0115d0e43a5c8a86686ec Serialize independent expected and computed MM0 bit-cell terms.
     fn expressions(self) -> (String, String) {
-        let mut carry = 0i8;
+        let mut carry = 0u64;
         let mut cells = vec![];
         let mut n = self.result();
         let (mut x, mut y) = (self.x, self.y);
         while x | y != 0 {
-            let (a, b) = ((x & 1) as i8, (y & 1) as i8);
-            let next = match self.op {
-                Op::Add => a + b + carry >= 2,
-                Op::Sub => a - b - carry < 0,
-            };
-            cells.push((format!("{}{a}{b}{carry}", self.tag()), next, n & 1));
-            carry = i8::from(next);
+            let (a, b) = (x & 1, y & 1);
+            let (next, digit) = crate::column::column(self.op == Op::Sub, a, b, carry);
+            if digit != (n & 1) as u64 {
+                panic!("bootstrap digit mismatch")
+            }
+            cells.push((format!("{}{a}{b}{carry}", self.tag()), next, digit));
+            carry = u64::from(next);
             x >>= 1;
             y >>= 1;
             n >>= 1;

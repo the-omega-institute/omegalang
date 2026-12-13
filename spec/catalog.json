@@ -3,6 +3,21 @@
   "repository": "the-omega-institute/omegalang",
   "requirements": [
     {
+      "id": "compiler/bootstrap-columns",
+      "title": "Rebuild bit-column operations from OmegaLang",
+      "behavior": "The checked compiler consumes the exact generated functions to encode witness arithmetic.",
+      "acceptance": [
+        "Rebuild the same Rust and MM0 trace with a pinned seed and the current compiler.",
+        "Check both linked functions and all 16 column cases."
+      ],
+      "requires": [
+        "compiler/checked-ssa"
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/omegalang/issues/4"
+      ]
+    },
+    {
       "id": "compiler/checked-ssa",
       "title": "Compile checked discrete SSA",
       "behavior": "Elaborate finite U64 and register programs once and derive concrete conditional MM0 traces, checked native execution and a differential report.",
