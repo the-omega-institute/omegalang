@@ -33,6 +33,27 @@ For example, `add` has 128 input bits. The filter accepts exactly the pairs with
 
 In `report.json`, each function's `finite` entry maps its name to the three files by prefix. It records the input width, the active-branch wire and the output wires for each branch and lane. L0 establishes the circuit claim. It does not check the source translation or authenticate this report. Pin the circuit and the expected source together in consuming packages. On every differential sample the compiler also replays the serialized gates, checks the filter and compares branch and result against the integer evaluator and compiled Rust. These samples exercise the translation and leave general compiler correctness open.
 
+## Checked NAND substitution
+
+In `decimal_append`, three doublings such as `n + n` each use the same wire twice for a bitwise XOR. With `--finite`, the compiler retains the original OC01 and replaces each such XOR with false. Shared internal gates stay available to other expressions. Functions without a match keep their ordinary files.
+
+L0 checks the one-bit rule with its filter set to true. It replays the OS01 map and each site against both graphs, including the filter and violation wires. The compiler uses the returned wire images for the active branch, both sets of result lanes and proof goals. Missing images stop compilation. The optimized circuit still needs its own witness and LRAT proof.
+
+```sh
+target/release/omegalang build bootstrap/tokens.omega --finite --out-dir=target/tokens
+p=target/tokens/finite
+omegamm0-cli substitute --before "$p/decimal_append.before.ocirc" \
+    --after "$p/decimal_append.ocirc" --map "$p/decimal_append.os01" \
+    --lemma "$p/xor-self" \
+    --sha256 f2010765e971d00a551ecb2e5417fbd37fce2a55d24980df5002f7f0a5c2f5ae
+omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
+    --witness "$p/decimal_append.witness" --lrat "$p/decimal_append.lrat"
+```
+
+The rule files share the `xor-self` prefix. The digest above pins the rule OC01. Consumers should authenticate the original circuit and its public outputs separately. The `finite.substitution.before` entry in `report.json` lists the original output wires for comparison with the mapped outputs. Neither CLI command authenticates the JSON or the source translation.
+
+For this decimal function, 192 sites reduced 4,308 gates to 3,911. The original circuit, map and shared rule cost 27,855 additional bytes. Including these files, the finite bundle went from 327,166 to 289,325 bytes because the final LRAT also shrank. These figures exclude JSON and apply to this input.
+
 ## Witnesses and bounded loops
 
 [The countdown example](examples/countdown.omega) uses Bitwuzla for a missing witness. Put `bitwuzla` on PATH. For builds on Linux x86_64 or arm64 and macOS arm64, `verify.sh` can also download and check the static 0.11.1 archive using curl, sha256sum and unzip. Each SMT query gets 200 ms. The compiler checks the returned input and records it in `report.json`. An unsuccessful witness search returns `VACUOUS_PRECONDITION`, `SOLVER_UNKNOWN` or `SOLVER_TIMEOUT`. A local arithmetic or postcondition check that cannot establish its result asks for a counterexample. Only a replayed failure yields `COUNTEREXAMPLE` with input values. An unsatisfiable violation query leaves the original `PROOF_GAP` in place.

@@ -154,3 +154,19 @@ pub fn rup_literal(satisfied: bool, open: bool, literal: i32, pending: i32) -> O
         Some(pending)
     }
 }
+
+/// OS01 site header followed by bindings for rule wires 3 through 6.
+#[cfg_attr(verus_keep_ghost, verus_spec(s =>
+    ensures
+        s.is_some() == (a == b && 2 < a < neg < taut < out),
+        s.is_some() ==> s.unwrap()[0] == out && s.unwrap()[1] == a &&
+            s.unwrap()[1] == b && s.unwrap()[2] == neg &&
+            s.unwrap()[3] == taut && s.unwrap()[4] == out,
+))]
+pub fn xor_site(a: u16, b: u16, neg: u16, taut: u16, out: u16) -> Option<[u16; 5]> {
+    if a == b && 2 < a && a < neg && neg < taut && taut < out {
+        Some([out, a, neg, taut, out])
+    } else {
+        None
+    }
+}

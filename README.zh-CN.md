@@ -14,6 +14,27 @@
 
 `report.json` 中各函数的 `finite` 字段列出文件前缀、输入位宽、分支与输出线路。L0 只核验电路本身。源码与电路的对应关系需要下游固定版本及摘要。编译器还对每组差分输入比对电路、整数解释器和原生 Rust 的分支与结果，这些样本无法证明整个编译器正确。
 
+## 核验子电路替换
+
+`decimal_append` 中的 `n + n` 等三次倍增会把同一条线送入异或门的两个输入。启用 `--finite` 时，编译器保留原始 OC01，把这类异或替换成常假，并保留仍有其他用途的共享门。没有匹配的函数仍生成原来的三份文件。
+
+L0 在前提恒真的一位电路上验证规则，再逐门核对 OS01 中的映射、每处接线和两张图的前提与违规输出。编译器用核验后的线号映射更新两个分支的输出、分支标志和证明目标，缺少映射时停止。替换后的电路还要单独通过见证和 LRAT 验收。
+
+```sh
+target/release/omegalang build bootstrap/tokens.omega --finite --out-dir=target/tokens
+p=target/tokens/finite
+omegamm0-cli substitute --before "$p/decimal_append.before.ocirc" \
+    --after "$p/decimal_append.ocirc" --map "$p/decimal_append.os01" \
+    --lemma "$p/xor-self" \
+    --sha256 f2010765e971d00a551ecb2e5417fbd37fce2a55d24980df5002f7f0a5c2f5ae
+omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
+    --witness "$p/decimal_append.witness" --lrat "$p/decimal_append.lrat"
+```
+
+上述摘要固定了 `xor-self.ocirc` 规则。使用方还须独立核对原图和原出口。可用 `report.json` 中 `finite.substitution.before` 的原出口线号对照转换结果。两个 CLI 命令均不认证这份 JSON 和源码翻译。
+
+本例 192 处替换使门数从 4,308 降到 3,911。保存原图、映射和共享规则多用 27,855 字节。由于 LRAT 同时缩短，计入这些材料后，有限证明文件合计从 327,166 降到 289,325 字节。这些数字不含 JSON，仅对应本例。
+
 ## 见证与有限循环
 
 [倒数循环](examples/countdown.omega) 缺省的见证由 Bitwuzla 搜索。每次查询限时 200 ms，模型需经编译器复算，选定的输入保存在 `report.json`。在 PATH 放入 bitwuzla，或由验证脚本下载发行包、核对摘要并使用 unzip 解压。局部检查失败后，只有复现错误的候选才会报告 `COUNTEREXAMPLE`。求解器找不到反例时仍保留原有证明缺口。
