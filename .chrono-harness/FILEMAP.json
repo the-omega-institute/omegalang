@@ -1213,6 +1213,41 @@
       "from": "project:rust-proof-policy-tests",
       "kind": "test-execution",
       "to": "test:rust-proof-policy-tests"
+    },
+    {
+      "from": "tool:verus",
+      "kind": "runtime-input",
+      "to": "project:compiler"
+    },
+    {
+      "from": "input:proof-verus-launcher",
+      "kind": "runtime-input",
+      "to": "project:compiler"
+    },
+    {
+      "from": "project:compiler",
+      "kind": "test-execution",
+      "to": "test:compiler-tests"
+    },
+    {
+      "from": "tool:compiler-check",
+      "kind": "runtime-input",
+      "to": "project:compiler-tests"
+    },
+    {
+      "from": "environment:PATH",
+      "kind": "runtime-input",
+      "to": "project:compiler-tests"
+    },
+    {
+      "from": "environment:HOME",
+      "kind": "runtime-input",
+      "to": "project:compiler-tests"
+    },
+    {
+      "from": "project:compiler-tests",
+      "kind": "test-execution",
+      "to": "test:compiler-tests"
     }
   ],
   "execution_plans": {
@@ -1244,6 +1279,10 @@
   "test_costs": [
     {
       "test": "rust-proof-policy-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "compiler-tests",
       "cost": "unmeasured"
     }
   ]
