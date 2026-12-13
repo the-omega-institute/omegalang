@@ -1,31 +1,9 @@
-//! The two function bodies come from bootstrap/column.omega.
-//! Only the specification attributes are hand-written.
+//! Composition is specified independently of the generated arithmetic.
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1, x[1] <= 1, x[2] <= 1,
-    ensures r.0, r.1[0] == x[0] + x[1] + x[2],
-))]
-pub fn omega_total(x: [u64; 3]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64);
-    let t0 = x[0].checked_add(x[1]).unwrap();
-    let t1 = t0.checked_add(x[2]).unwrap();
-    (true, [t1])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 3, x[1] <= 2,
-    ensures r.0 == (x[1] <= x[0]),
-            r.0 ==> r.1[0] + x[1] == x[0],
-            !r.0 ==> r.1[0] == x[0],
-))]
-pub fn omega_reduce(x: [u64; 2]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 3u64 && x[1] <= 2u64);
-    if !(x[1] <= x[0]) { return (false, [x[0]]); }
-    let t0 = x[0].checked_sub(x[1]).unwrap();
-    (true, [t0])
-}
+#[path = "generated.rs"]
+mod generated;
+use self::generated::{omega_reduce, omega_total};
 
 /// Complement both subtrahend bits. Crossing two means no borrow.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

@@ -52,7 +52,8 @@ printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"
 cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
 "$work/seed/release/omegalang" build bootstrap/column.omega --out-dir="$work/stage1"
-"$work/target/release/omegalang" build bootstrap/column.omega --out-dir="$work/stage2"
+"$work/target/release/omegalang" build bootstrap/column.omega --emit-module --out-dir="$work/stage2"
+cmp src/generated.rs "$work/stage2/module.rs"
 for name in impl.rs target.mm0 proof.mmb; do
     cmp "$work/stage1/$name" "$work/stage2/$name"
 done
