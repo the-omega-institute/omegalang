@@ -9,6 +9,9 @@ mod limits;
 mod native;
 #[path = "../src/proof.rs"]
 mod proof;
+#[path = "../src/scout.rs"]
+#[allow(dead_code)] // Tests inject the command boundary.
+mod scout;
 type Result<T> = std::result::Result<T, String>;
 const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
@@ -144,4 +147,113 @@ fn compiler_links_the_generated_functions() {
         count += 1;
     }
     assert_eq!(count, 2);
+}
+
+const COUNTDOWN: &str = include_str!("../examples/countdown.omega");
+
+fn response(text: &str) -> scout::Reply {
+    scout::Reply {
+        status: Some(0),
+        stdout: text.into(),
+        stderr: String::new(),
+    }
+}
+
+fn model(x: u64) -> scout::Reply {
+    response(&format!(
+        "sat\n(\n (define-fun x0 () (_ BitVec 64) #b{x:064b})\n)\n"
+    ))
+}
+
+#[test]
+fn scout_round_trip_and_exit_record() {
+    let mut funcs = front::parse(COUNTDOWN).unwrap();
+    scout::prepare(&mut funcs[0],|program,args,stdin,deadline|{
+        assert_eq!(program,"bitwuzla");
+        assert_eq!(args,["--print-model","-t","200"]);
+        assert_eq!(deadline,std::time::Duration::from_millis(200));
+        assert_eq!(stdin,"(set-logic QF_BV)\n(declare-fun x0 () (_ BitVec 64))\n(assert (bvule (_ bv11 64) x0))\n(assert (bvule x0 (_ bv11 64)))\n(check-sat)\n");
+        Ok(model(11))
+    }).unwrap();
+    assert_eq!(funcs[0].witness, [11]);
+    let (_, proof) = proof::emit("", &funcs).unwrap();
+    assert!(proof.contains("(arithmetic 'drain_sound 's 2 3 {0 - 1})"));
+    assert_eq!(
+        native::interpret(&funcs[0], &[11]).unwrap(),
+        (true, vec![2])
+    );
+    for i in 0..=64 {
+        assert_eq!(native::interpret(&funcs[1], &[i]).unwrap(), (true, vec![0]))
+    }
+}
+
+#[test]
+fn invalid_countdowns_never_certify() {
+    for (from, to) in [
+        ("x <= 64", "x <= 1025"),
+        ("invariant x <= 64", "invariant x <= 63"),
+        ("x - 1", "x - 0"),
+        ("x - 1", "x - 2"),
+        ("x >= 1 invariant", "x >= 2 invariant"),
+    ] {
+        let src = COUNTDOWN.replace(from, to);
+        assert_ne!(src, COUNTDOWN);
+        let f = front::parse(&src).unwrap().remove(1);
+        assert!(
+            proof::validate(&f).unwrap_err().contains("PROOF_GAP: loop"),
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn bad_solver_evidence_is_rejected() {
+    for (output, expected) in [
+        (Ok(response("unsat\n")), "VACUOUS_PRECONDITION"),
+        (Ok(response("unknown\n")), "SOLVER_UNKNOWN"),
+        (Ok(response("sat\n(\n)\n")), "SOLVER_MODEL"),
+        (
+            Ok(response(
+                "sat\n(\n(define-fun x0 () (_ BitVec 64) #b11)\n)\n",
+            )),
+            "SOLVER_MODEL",
+        ),
+        (Ok(model(12)), "SOLVER_MODEL"),
+        (
+            Ok(scout::Reply {
+                status: Some(2),
+                stdout: "sat".into(),
+                stderr: "bad invocation".into(),
+            }),
+            "bad invocation",
+        ),
+        (Err("SOLVER_TIMEOUT: 200 ms".into()), "SOLVER_TIMEOUT"),
+    ] {
+        let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
+        let mut reply = Some(output);
+        let error = scout::prepare(&mut f, |_, _, _, _| reply.take().unwrap()).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert!(f.witness.is_empty());
+    }
+}
+
+#[test]
+fn solver_cannot_close_gaps_and_counterexamples_must_replay() {
+    let s = "fn f(x:U64)->U64 witness(x=1) requires x <= 18446744073709551615 ensures result == x { let y=x+1; return x; }";
+    for (output, expected) in [
+        (model(1), "SOLVER_MODEL"),
+        (response("unsat\n"), "PROOF_GAP"),
+        (model(u64::MAX), "COUNTEREXAMPLE"),
+    ] {
+        let mut f = front::parse(s).unwrap().remove(0);
+        let mut reply = Some(output);
+        let e = scout::prepare(&mut f, |_, _, stdin, _| {
+            assert!(stdin.contains("(bvult t0 x0)"));
+            reply
+                .take()
+                .ok_or_else(|| "unexpected second query".to_owned())
+        })
+        .unwrap_err();
+        assert!(e.starts_with(expected), "{e}");
+    }
 }

@@ -7,6 +7,7 @@ edition = "2024"
 serde_json = "1"
 omegamm0-core = { git = "https://github.com/the-omega-institute/omegamm0.git", rev = "69556e6d246c28418404f224c49a69063f97428b" }
 tempfile = "3"
+wait-timeout = "*"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }

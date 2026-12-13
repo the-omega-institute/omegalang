@@ -73,3 +73,33 @@ pub fn choose(l: u64, h: u64, seed: u64) -> u64 {
     let sample = (seed as u128) % span;
     l + sample as u64
 }
+
+/// The input bound limits both trace size and the number of native iterations.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (high <= invariant && high <= 1024 && 0 < step <= guard <= exit),
+))]
+pub fn countdown_valid(high: u64, invariant: u64, guard: u64, step: u64, exit: u64) -> bool {
+    high <= invariant && high <= 1024 && step > 0 && step <= guard && guard <= exit
+}
+
+/// Each accepted iteration preserves the invariant and decreases the measure.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (x <= invariant && 0 < step <= guard <= x),
+        r.is_some() ==> r.unwrap() < x && r.unwrap() <= invariant,
+        r.is_some() ==> r.unwrap() + step == x,
+))]
+pub fn countdown_step(x: u64, invariant: u64, guard: u64, step: u64) -> Option<u64> {
+    if x <= invariant && step > 0 && step <= guard && guard <= x {
+        Some(x - step)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (x <= invariant && x < guard && x < exit),
+))]
+pub fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
+    x <= invariant && x < guard && x < exit
+}

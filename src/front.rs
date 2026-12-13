@@ -58,6 +58,14 @@ pub struct Function {
     pub fallback: Vec<Atom>,
     pub post: Vec<Bound>,
     pub otherwise: Vec<Bound>,
+    pub countdown: Option<Countdown>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Countdown {
+    pub guard: u64,
+    pub invariant: u64,
+    pub step: u64,
+    pub exit: u64,
 }
 type Env = BTreeMap<String, Value>;
 type Type = (bool, usize);
@@ -291,7 +299,7 @@ impl Parser<'_> {
         }
         Ok(out)
     }
-    // verus-boundary 8338cfcfb265e1a429c2c46c68048ad80e11b387f364848f10ff200483748860 Translate a source block and its return shape.
+    // verus-boundary 155cba1f260eed7249673f145883097580b4a885aafda33fd9939bc9b09d8312 Translate a source block and its return shape.
     fn block(
         &mut self,
         mut env: Env,
@@ -308,7 +316,7 @@ impl Parser<'_> {
             self.expect(";")?;
         }
         if self.peek() == "while" {
-            return Err("PROOF_GAP: loop requires an induction proof".into());
+            return Err("PROOF_GAP: loop must be the first statement of a scalar function".into());
         }
         self.expect("return")?;
         if let Some(b) = branch {
@@ -324,7 +332,7 @@ impl Parser<'_> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 100d4f1637f8bbc0be3e0e41b795861791a3d33fc955240570fa9e09798fde82 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 573d2116bc56b28270ef196c0bb048837679e6bbdcca0dff8e4c2d1d5a89707d Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -398,6 +406,53 @@ impl Parser<'_> {
             .ok_or("PARSE_ERROR: missing body")?;
         post.tokens = &self.tokens[..body];
         self.tokens = &self.tokens[body + 1..];
+        if self.eat("while") {
+            if f.inputs != 1 || pair || ret != (false, 1) || env[&names[0]].reg {
+                return Err("PROOF_GAP: countdown needs one scalar input and output".into());
+            }
+            let x = &names[0];
+            self.expect(x)?;
+            self.expect(">=")?;
+            let guard = self.number()?;
+            self.expect("invariant")?;
+            self.expect(x)?;
+            self.expect("<=")?;
+            let invariant = self.number()?;
+            self.expect("decreases")?;
+            self.expect(x)?;
+            self.expect("{")?;
+            self.expect(x)?;
+            self.expect("=")?;
+            self.expect(x)?;
+            self.expect("-")?;
+            let step = self.number()?;
+            self.expect(";")?;
+            self.expect("}")?;
+            self.expect("return")?;
+            self.expect(x)?;
+            self.expect(";")?;
+            self.expect("}")?;
+            post.expect("ensures")?;
+            post.expect("result")?;
+            let exit = if post.eat("==") {
+                post.expect("0")?;
+                1
+            } else {
+                post.expect("<")?;
+                post.number()?
+            };
+            if !post.tokens.is_empty() {
+                return Err("PROOF_GAP: unsupported loop postcondition".into());
+            }
+            f.countdown = Some(Countdown {
+                guard,
+                invariant,
+                step,
+                exit,
+            });
+            f.result = vec![Atom::Param(0)];
+            return Ok(f);
+        }
         let v = if pair {
             self.expect("if")?;
             f.guard = self.conditions(&env, &mut f.nodes, false)?;

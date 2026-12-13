@@ -21,7 +21,24 @@ export PATH="$work/mm0-target/debug:$PATH"
 export CARGO_TARGET_DIR="$work/target"
 cargo test --release --locked
 cargo build --release --locked
-for program in workspace fire; do
+if ! command -v bitwuzla >/dev/null; then
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) release=Linux-x86_64
+            sha=d826fd0ea337f30f988657b44ce3e4867fc81f093f54c8b92178093fad3b4cbb ;;
+        Linux-aarch64) release=Linux-arm64
+            sha=e44163ff95be98cbaf787990db9a38a7076e2b84dbdafda9007c366e6e031ddd ;;
+        Darwin-arm64) release=macOS-arm64
+            sha=3fd4d94b30c1bfd0b61a735519b1d4a10af9991c2270424f19d7240085eaf4de ;;
+        *) echo "Install bitwuzla for this platform" >&2; exit 1 ;;
+    esac
+    archive="Bitwuzla-$release-static"
+    curl -fsSL "https://github.com/bitwuzla/bitwuzla/releases/download/0.11.1/$archive.zip" -o "$work/solver.zip"
+    printf '%s  %s\n' "$sha" "$work/solver.zip" | sha256sum -c -
+    unzip -q "$work/solver.zip" "$archive/bin/bitwuzla" -d "$work"
+    export PATH="$work/$archive/bin:$PATH"
+fi
+bitwuzla --version
+for program in workspace fire countdown; do
     "$work/target/release/omegalang" build "examples/$program.omega" --diff-test=5000 --out-dir="$work/$program"
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done

@@ -31,10 +31,16 @@ fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     }
 }
 
-// verus-boundary 136b81a3bace0eda0600ce96e1d0c2c96f32796de029246cc3bbbc9ab01d00d1 Translate per-node obligations to arithmetic checks and compiler diagnostics.
+// verus-boundary 6594027591563967974ec0d76b1d5a4bf9545b8f7925fe708ca847c991f62cd4 Translate per-node obligations to arithmetic checks and compiler diagnostics.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
+    }
+    if let Some(c) = f.countdown {
+        let high = high(Atom::Param(0), f, &[]);
+        if !crate::limits::countdown_valid(high, c.invariant, c.guard, c.step, c.exit) {
+            return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into());
+        }
     }
     if f.post.iter().chain(&f.otherwise).any(|(a, b)| a != b) {
         return Err("PROOF_GAP: SSA expression differs from postcondition".into());
@@ -126,7 +132,7 @@ impl Cell {
     }
 }
 
-// verus-boundary 09baa389bbd9e6f49938d881df1354eb3f6fa12e22192f6fa9db12cb9b715e8d Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary cff1f8f3b3b60bfe7c02f829d738814e9b28f7584fe2da813aea90aaf431c811 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(
@@ -149,6 +155,30 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
                 x: input(b),
                 y: input(a),
             });
+        }
+        if let Some(c) = f.countdown {
+            let mut x = f.witness[0];
+            // The final guard subtraction ends in a deficit and records the exit.
+            loop {
+                cells.push(Cell {
+                    op: Op::Sub,
+                    x,
+                    y: c.guard,
+                });
+                if x < c.guard {
+                    break;
+                }
+                cells.push(Cell {
+                    op: Op::Sub,
+                    x,
+                    y: c.step,
+                });
+                x = crate::limits::countdown_step(x, c.invariant, c.guard, c.step)
+                    .ok_or("PROOF_GAP: non-decreasing loop or failed invariant")?;
+            }
+            if !crate::limits::countdown_exit(x, c.invariant, c.guard, c.exit) {
+                return Err("PROOF_GAP: invalid loop exit".into());
+            }
         }
         let mut active = true;
         for &(a, b) in &f.guard {
