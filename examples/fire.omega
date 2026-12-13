@@ -1,0 +1,16 @@
+module mm2::fractran_step;
+type State = Reg[8];
+
+fn fire_fraction(s: State, den: State, num: State) -> (bool, State)
+    witness(s=[2,0,0,0,0,0,0,0],den=[1,0,0,0,0,0,0,0],num=[0,3,0,0,0,0,0,0])
+    requires forall i in 0..8 => s[i] <= (1 << 62) && num[i] <= (1 << 62)
+    ensures result.0 == true ==> (forall i in 0..8 => s[i] >= den[i] && result.1[i] == (s[i] - den[i]) + num[i])
+    ensures result.0 == false ==> (exists i in 0..8 => s[i] < den[i]) && result.1 == s
+{
+    if s >= den {
+        let next = (s - den) + num;
+        return (true, next);
+    } else {
+        return (false, s);
+    }
+}

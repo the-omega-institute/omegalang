@@ -18,7 +18,9 @@
       ".chrono-harness/pr-reminders.sqlite3",
       ".chrono-harness/pr-reminders.sqlite3-journal",
       ".chrono-harness/pr-reminders.sqlite3-wal",
-      ".chrono-harness/pr-reminders.sqlite3-shm"
+      ".chrono-harness/pr-reminders.sqlite3-shm",
+      "target/",
+      "target_universe/"
     ],
     "required_inputs": [
       ".chrono-harness/ci/check.json",
@@ -32,7 +34,8 @@
     "units": {
       "rust-proof-policy": {
         "tests": [
-          "test:rust-proof-policy-tests"
+          "test:rust-proof-policy-tests",
+          "test:compiler-tests"
         ],
         "report_path": ".chrono-harness/state/rust-proof-policy/check.json"
       }

@@ -4,7 +4,9 @@
   "owners": [
     "host",
     "host-registrations",
-    "rust-proof-policy-tests"
+    "rust-proof-policy-tests",
+    "compiler",
+    "compiler-tests"
   ],
   "projects": [
     {
@@ -38,6 +40,51 @@
             "rust-contracts",
             ".chrono-harness/config.json"
           ]
+        }
+      }
+    },
+    {
+      "id": "compiler",
+      "kind": "production",
+      "language": "rust",
+      "manifest": "Cargo.toml",
+      "test_project": "compiler-tests",
+      "actions": {
+        "proof": {
+          "operation": "verify.arithmetic",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.arithmetic.rlib,dep-info={operation_state}/verify.arithmetic.rlib.d",
+            "src/limits.rs",
+            "-o",
+            "{operation_state}/verify.arithmetic.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "compiler-tests",
+      "kind": "test",
+      "language": "rust",
+      "manifest": "tests/behavior.rs",
+      "tests_for": "compiler",
+      "actions": {
+        "execute": {
+          "operation": "validate.compiler",
+          "tool": "compiler-check",
+          "argv": []
         }
       }
     }
