@@ -15,7 +15,23 @@ cargo build --release --locked
 target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=target/fire
 ```
 
-`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/aef5c5b0df8715e65a7efb58c7575f2c0154691e), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
+`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/802b4d2d1d4bda752fca5f5b5b6dd2816af11c6d), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
+
+## All-input certificates for loop-free code
+
+Add `--finite` to build a NAND circuit for each function in the same compilation. Use a fresh output directory. The compiler rejects an existing `finite/` to keep old proofs separate from new builds.
+
+```sh
+target/release/omegalang build examples/workspace.omega --finite --out-dir=target/checked
+omegamm0-cli finite --circuit target/checked/finite/add.ocirc \
+    --witness target/checked/finite/add.witness --lrat target/checked/finite/add.lrat
+```
+
+For example, `add` has 128 input bits. The filter accepts exactly the pairs with each argument at most 100. The circuit reports a violation if an enabled operation overflows, a subtraction borrows, the branch disagrees with its guard contract, or a returned bit violates an equality. The compiler checks every executed intermediate, including unused temporaries and both values evaluated before a `select`. A guarded fallback skips the body. Each lane is 64 bits in parameter order, least significant bit first. The packed witness is the concatenation of the lanes in little-endian order.
+
+[The emitter](src/finite.rs) derives single-literal clauses and a final conflict using reverse unit propagation. L0 checks the witness, reconstructs the clauses from OC01 and replays the positive LRAT hints in memory before publication. A checked proof excludes every input satisfying both the filter and the violation circuit. Loops, unsupported contracts, exhausted 16-bit wire IDs and failed derivations stop the build. This producer can fail to find a proof for a valid circuit. It never accepts a solver verdict alone.
+
+In `report.json`, each function's `finite` entry maps its name to the three files by prefix. It records the input width, the active-branch wire and the output wires for each branch and lane. L0 establishes the circuit claim. It does not check the source translation or authenticate this report. Pin the circuit and the expected source together in consuming packages. On every differential sample the compiler also replays the serialized gates, checks the filter and compares branch and result against the integer evaluator and compiled Rust. These samples exercise the translation and leave general compiler correctness open.
 
 ## Witnesses and bounded loops
 
@@ -45,7 +61,7 @@ Every addition requires an upper bound that fits U64. Every subtraction requires
 
 The MM0 profile has **zero axioms**. Each exported theorem converts an expected bit-string observation into the corresponding cell expression on one witness. The first and last steps carry the required `_witness` and `_sound` names. Intermediate observations use `_traceN`. MM0 checks each conversion independently. The names give no unconditional truth, universal contract proof, or proof of the compiler's translation. Auditors must compare the operand bits and trace ordering to the SSA and witness. The compiler checks these separately from L0.
 
-The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arithmetic checks, reference operations and range selection. The language and trace translators, differential case encoding and process I/O remain outside that proof. [Behavior tests](tests/behavior.rs) and the native differential runs exercise these boundaries.
+The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arithmetic checks, reference operations, range selection, wire allocation and the single-literal scan in the proof producer. The language and trace translators, differential case encoding and process I/O remain outside that proof. [Behavior tests](tests/behavior.rs) and the native differential runs exercise these boundaries.
 
 ## Bootstrap
 
@@ -53,7 +69,7 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 [Token rules](bootstrap/tokens.omega) generate the [classifier](src/generated_tokens.rs) used for ASCII byte classes, identifier starts, decimal starts and compound token lengths. Tests compare the linked classifier with an independent grammar on all 256 bytes and all 16,777,216 three-byte inputs. This check covers the two generated functions. The scan loop, UTF-8 handling, parsing, type checks, SSA construction, emission and external interfaces are still hand-written.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/1e36ff2247e981d9b84a8b660c38ac435db8861e) in a separate Cargo target directory. The seed knows scalar selection and uses the earlier handwritten token rules. It produces both Rust modules from Omega source. A clean workspace builds the compiler using those modules and the listed hand-written sources. The rebuilt compiler compiles both Omega files again. The check compares the two passes' Rust, MM0, MM1 and stripped MMB files byte for byte, then verifies each certificate with mm0-c. It also compares the modules with the checked-in sources used for a normal Cargo build.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/1e36ff2247e981d9b84a8b660c38ac435db8861e) in a separate Cargo target directory. The seed knows scalar selection and uses the earlier handwritten token rules. It produces both Rust modules from Omega source. A clean workspace builds the compiler using those modules and the listed hand-written sources. The rebuilt compiler compiles both Omega files again with `--finite`, checking each generated function's circuit as well. The check compares the two passes' Rust, MM0, MM1 and stripped MMB files byte for byte, then verifies each certificate with mm0-c. It also compares the modules with the checked-in sources used for a normal Cargo build.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 

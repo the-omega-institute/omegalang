@@ -78,7 +78,7 @@ dependencies = [
 [[package]]
 name = "omegamm0-core"
 version = "0.1.0"
-source = "git+https://github.com/the-omega-institute/omegamm0.git?rev=aef5c5b0df8715e65a7efb58c7575f2c0154691e#aef5c5b0df8715e65a7efb58c7575f2c0154691e"
+source = "git+https://github.com/the-omega-institute/omegamm0.git?rev=802b4d2d1d4bda752fca5f5b5b6dd2816af11c6d#802b4d2d1d4bda752fca5f5b5b6dd2816af11c6d"
 
 [[package]]
 name = "once_cell"
