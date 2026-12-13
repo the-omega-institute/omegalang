@@ -61,3 +61,44 @@ fn scan(mode: U64, class: U64, span: U64, newline: U64) -> U64
     let word = select(class <= 0, 5, select(class <= 3, 4, 5));
     return select(mode == 2, select(newline == 1, 6, 7), select(mode == 1, word, start));
 }
+
+// 0 rejects, 1 appends a digit, 2 handles the last possible prefix.
+// For floor((2^64 - 1) / 10), at most the digit 5 still fits.
+fn decimal_path(n: U64, c: U64) -> U64
+    witness(n=1844674407370955161,c=53)
+    requires c <= 255
+    ensures result == select(c <= 47, 0, select(c <= 57,
+        select(n <= 1844674407370955160, 1,
+        select(n <= 1844674407370955161, select(c <= 53, 2, 0), 0)), 0))
+{
+    let last = select(n <= 1844674407370955161, select(c <= 53, 2, 0), 0);
+    let path = select(n <= 1844674407370955160, 1, last);
+    return select(c <= 47, 0, select(c <= 57, path, 0));
+}
+
+fn decimal_digit(c: U64) -> U64
+    witness(c=57)
+    requires 48 <= c && c <= 57
+    ensures result == c - 48
+{
+    return c - 48;
+}
+
+fn decimal_append(n: U64, d: U64) -> U64
+    witness(n=12,d=3)
+    requires n <= 1844674407370955160 && d <= 9
+    ensures result == (((n + n) + (n + n)) + ((n + n) + (n + n))) + (n + n) + d
+{
+    let twice = n + n;
+    let four = twice + twice;
+    let eight = four + four;
+    return eight + twice + d;
+}
+
+fn decimal_last(d: U64) -> U64
+    witness(d=5)
+    requires d <= 5
+    ensures result == 18446744073709551610 + d
+{
+    return 18446744073709551610 + d;
+}
