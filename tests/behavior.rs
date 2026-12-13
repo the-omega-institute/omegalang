@@ -402,7 +402,7 @@ fn expected_kind(byte: u8) -> u64 {
         b'A'..=b'Z' | b'a'..=b'z' => 1,
         b'0'..=b'9' => 2,
         b'_' => 3,
-        c if b"(){}[],.:;=+-<".contains(&c) => 4,
+        c if b"(){}[],.:;=+-<>@".contains(&c) => 4,
         c if c.is_ascii() && char::from(c).is_whitespace() => 5,
         _ => 0,
     }
@@ -475,7 +475,7 @@ fn linked_token_rules_cover_the_full_lookahead() {
 fn word_boundaries_comments_and_utf8_positions() {
     let src = format!("\u{2003}\t// ignored \u{03c0}\n{CLASS}// no newline");
     assert_eq!(front::parse(&src).unwrap()[0].name, "digit");
-    for (tail, offset) in [("/", 0), ("&", 0), ("\u{2003}\u{03c0}", 3), ("=@", 1)] {
+    for (tail, offset) in [("/", 0), ("&", 0), ("\u{2003}\u{03c0}", 3), ("=?", 1)] {
         let err = front::parse(&format!("{CLASS}{tail}")).unwrap_err();
         assert!(
             err.ends_with(&format!("at byte {}", CLASS.len() + offset)),
@@ -1248,4 +1248,106 @@ fn bit_width_guard_skips_disabled_subtraction() {
         assert_eq!(b.observe(&args).unwrap(), answer);
         assert_eq!(native::interpret(&f, &args).unwrap(), answer);
     }
+}
+
+const MIRROR: &str = "@instantiate(B = [8,16])
+fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
+    witness(x=3,span=10)
+    requires x <= span
+    ensures result == span - x
+{
+    return span - x;
+}";
+
+#[test]
+fn independent_horizon_instances() {
+    let fs = front::parse(MIRROR).unwrap();
+    assert_eq!(fs.len(), 2);
+    let (spec, _) = proof::emit("", &fs).unwrap();
+    for (i, f) in fs.iter().enumerate() {
+        assert_eq!(f.name, ["reflect_b8", "reflect_b16"][i]);
+        assert!(spec.contains(&f.name));
+        let bundle = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+        for input in [
+            [3, 10],
+            [7, 10],
+            [1, 255],
+            [1, 256],
+            [1, 65535],
+            [1, 65536],
+            [4, 2],
+        ] {
+            let [x, span] = input;
+            let result = (x <= span && span <= [255, 65535][i]).then(|| (true, vec![span - x]));
+            assert_eq!(native::interpret(f, &input).ok(), result);
+            assert_eq!(bundle.observe(&input).ok(), result);
+        }
+    }
+}
+
+#[test]
+fn invalid_or_unbounded_width_bindings_are_rejected() {
+    for bad in [
+        MIRROR.replace("8,16", ""),
+        MIRROR.replace("8,16", "8,08"),
+        MIRROR.replace("8,16", "1,65"),
+        MIRROR.replace("8,16", "0"),
+        MIRROR.replace("8,16", "256"),
+        MIRROR.replace("const B", "const C"),
+        MIRROR.replace("Nat[B]", "Nat[8]"),
+        MIRROR.replace("return span", "let B = x; return span"),
+        MIRROR.replace("x: Nat[B]", "B: Nat[B]"),
+        format!(
+            "{MIRROR} fn reflect_b8(x:U64)->U64 requires x<=x ensures result==x {{ return x; }}"
+        ),
+        format!("{MIRROR} fn f(x:Nat[B])->U64 requires x<=x ensures result==x {{ return x; }}"),
+    ] {
+        assert!(front::parse(&bad).is_err(), "{bad}");
+    }
+    let widths = (1..=64)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let too_long = MIRROR.replace("8,16", &widths).replace(
+        "return span",
+        "let a=x; let b=x; let c=x; let d=x; let e=x; return span",
+    );
+    assert!(
+        front::parse(&too_long)
+            .unwrap_err()
+            .contains("expanded token")
+    );
+}
+
+#[test]
+fn bindings_are_local_and_numeric() {
+    let src = "@instantiate(W=[16,8]) fn<const W: usize> scale(x: Nat[W])->Nat[W]
+        witness(x=W) requires x<=W ensures result==x+W {return x+W;}
+        fn use_it(W: Nat[8])->Nat[8] witness(W=1) requires W<=8
+        ensures result==W+8 { return scale_b8(W); }";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs[0].name, "scale_b16");
+    assert_eq!(fs[1].name, "scale_b8");
+    assert_eq!(fs[0].witness, [16]);
+    assert_eq!(fs[1].witness, [8]);
+    proof::emit("", &fs).unwrap();
+    assert_eq!(native::interpret(&fs[0], &[1]).unwrap().1, [17]);
+    assert_eq!(native::interpret(&fs[2], &[1]).unwrap().1, [9]);
+    let registers = MIRROR
+        .replace("Nat[B]", "Reg[1,B]")
+        .replace("x=3,span=10", "x=[3],span=[10]");
+    let f = front::parse(&registers).unwrap().remove(0);
+    assert!(native::interpret(&f, &[0, 256]).is_err());
+}
+
+#[test]
+fn wide_instance_does_not_cover_a_narrow_overflow() {
+    let src = "@instantiate(B=[16,8]) fn<const B: usize> inc(x: Nat[B])->Nat[B]
+        witness(x=1) requires x<=255 ensures result==x+1 {return x+1;}";
+    let mut fs = front::parse(src).unwrap();
+    proof::validate(&fs[0]).unwrap();
+    assert!(proof::emit("", &fs).is_err());
+    let err = scout::prepare(&mut fs[1], |_, _, _, _| Ok(model(255))).unwrap_err();
+    assert!(err.contains("inc_b8") && err.contains("255"), "{err}");
 }

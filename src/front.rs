@@ -237,8 +237,10 @@ struct Parser<'a> {
     tokens: &'a [String],
     position: usize,
     node_base: usize,
+    binding: Option<(&'a str, u64)>,
+    used_width: bool,
 }
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     // verus-boundary 2c1ae68993dc3afb163f9fac4bec898b0858ab1c45e987b20accd3d804cee3f7 Read the next .omega token without consuming it.
     fn peek(&self) -> &str {
         self.tokens.first().map_or("", String::as_str)
@@ -271,22 +273,66 @@ impl Parser<'_> {
         self.position += 1;
         Ok(w)
     }
-    // verus-boundary bc61da6aed1242622f53f0509e96fa96e57114e14e3795ab3bc6a474f5a7eb36 Decode the source identifier spelling.
+    // verus-boundary 91e857bfc2eb96457bc0574c7ec636ed1ce81166651716d6cf3595dbc3e64093 Decode the source identifier spelling.
     fn ident(&mut self) -> Result<String> {
         let name = self.word()?;
+        if self.binding.is_some_and(|(key, _)| key == name) {
+            return Err(format!("TYPE_ERROR: cannot shadow width parameter {name}"));
+        }
         if omega_kind([u64::from(name.as_bytes()[0])]).1[0] != 1 || name == "result" {
             return Err(format!("PARSE_ERROR: invalid identifier {name}"));
         }
         Ok(name)
     }
-    // verus-boundary 422248e8a7b952773a5ac8c6506131236eb5effee4c03f3272904ef233906343 Pass source bytes to the verified decimal step and report rejection.
+    // verus-boundary b2b9c211956ce314224d331c3cba8b51f2613c032642324ea2f5bdcc7f5b543c Pass source bytes to the verified decimal step and report rejection.
     fn number(&mut self) -> Result<u64> {
+        if let Some((key, bits)) = self.binding
+            && self.eat(key)
+        {
+            return Ok(bits);
+        }
         self.word()?
             .bytes()
             .try_fold(0, crate::column::decimal_step)
             .ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
-    // verus-boundary a7b612f0763245d8d63f6611914b468b5e56ff055255872a0602c55da217545f Decode U64, registers and type aliases in the external grammar.
+    // verus-boundary cfb43bb724d78ba618d0efe13a561c808907eba10d9919faa6eda00b8f1fb2e3 Parse explicit finite instantiations and match the declaration's width binder.
+    fn instances(&mut self) -> Result<Vec<Option<(&'a str, u64)>>> {
+        if !self.eat("@") {
+            self.expect("fn")?;
+            return Ok(vec![None]);
+        }
+        self.expect("instantiate")?;
+        self.expect("(")?;
+        let key = self
+            .tokens
+            .first()
+            .ok_or("PARSE_ERROR: missing width name")?
+            .as_str();
+        self.ident()?;
+        self.expect("=")?;
+        self.expect("[")?;
+        let mut widths = Vec::new();
+        loop {
+            let width = self.number()?;
+            if crate::column::omega_extent([1, width]).1[0] == 0 {
+                return Err(format!("TYPE_ERROR: instance width {width} outside 1..64"));
+            }
+            if widths.contains(&Some((key, width))) {
+                return Err(format!("TYPE_ERROR: duplicate instance width {width}"));
+            }
+            widths.push(Some((key, width)));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        for t in ["]", ")", "fn", "<", "const", key, ":", "usize", ">"] {
+            self.expect(t)?;
+        }
+        Ok(widths)
+    }
+
+    // verus-boundary 61d68fc3c8f840d7e7c7e01e1c40cd26de5ec712f58e044a47c6586d557cd187 Decode U64, registers and type aliases in the external grammar.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         if self.eat("U64") {
             return Ok(Type {
@@ -300,6 +346,9 @@ impl Parser<'_> {
             self.expect("[")?;
             let slots = if reg { self.number()? } else { 1 };
             let bits = if !reg || self.eat(",") {
+                if self.binding.is_some_and(|(key, _)| self.peek() == key) {
+                    self.used_width = true;
+                }
                 self.number()?
             } else {
                 64
@@ -334,8 +383,11 @@ impl Parser<'_> {
         }
     }
 
-    // verus-boundary f27d4298d3c8b2b8d29af13b3eaefc875492cc5314580e94df8cd1d4ccecbbc7 Map token spelling to the terminal alphabet of bootstrap/expr.omega.
+    // verus-boundary 87c199450daf06f15d8a7249fa165cfed7baec560e71389f6a9fba15428caa87 Map token spelling to the terminal alphabet of bootstrap/expr.omega.
     fn symbol(&self) -> u64 {
+        if self.binding.is_some_and(|(key, _)| self.peek() == key) {
+            return 2;
+        }
         match self.peek() {
             "(" => 3,
             "select" if self.tokens.get(1).is_some_and(|t| t == "(") => 4,
@@ -967,14 +1019,17 @@ impl Parser<'_> {
         Ok(f)
     }
 }
-// verus-boundary 5ca6cf1e65dc23ff8d84e3e5b2450ef669ca603340769bd1b6eb7671a862495a Read the module stream, resolving aliases and function names.
+// verus-boundary 77b094ca4359db0e12b940f0fa1116aa990d86e0382b3488c4837dbaa209bc9f Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
         tokens: &tokens,
         position: 0,
         node_base: 0,
+        binding: None,
+        used_width: false,
     };
+    let mut expanded = tokens.len();
     let mut types = Types::new();
     let mut funcs = vec![];
     let mut module_start = 0;
@@ -996,13 +1051,44 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                 return Err("TYPE_ERROR: duplicate type".into());
             }
         } else {
-            p.expect("fn")?;
-            let f = p.function(&types, &funcs[module_start..])?;
-            if funcs.iter().any(|x: &Function| x.name == f.name) {
-                return Err("TYPE_ERROR: duplicate function".into());
+            let instances = p.instances()?;
+            let instances_len = instances.len();
+            let start = p;
+            let visible = funcs.len();
+            for (i, binding) in instances.into_iter().enumerate() {
+                let mut instance = Parser {
+                    binding,
+                    node_base: p.node_base,
+                    ..start
+                };
+                let mut f = instance
+                    .function(&types, &funcs[module_start..visible])
+                    .map_err(|e| match binding {
+                        Some((key, width)) => format!("{e} ({} {key}={width})", start.peek()),
+                        None => e,
+                    })?;
+                if let Some((key, width)) = binding {
+                    if !instance.used_width {
+                        return Err(format!("TYPE_ERROR: {key} must specify a lane width"));
+                    }
+                    if i == 0 {
+                        let body = instance.position - start.position;
+                        let extra = (instances_len - 1) * body;
+                        if !crate::limits::fits(expanded, extra, TOKENS) {
+                            return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name));
+                        }
+                        expanded += extra;
+                    }
+                    f.name = format!("{}_b{width}", f.name);
+                }
+                if funcs.iter().any(|x: &Function| x.name == f.name) {
+                    return Err(format!("TYPE_ERROR: duplicate function {}", f.name));
+                }
+                p.tokens = instance.tokens;
+                p.position = instance.position;
+                p.node_base += f.nodes.len();
+                funcs.push(f);
             }
-            p.node_base += f.nodes.len();
-            funcs.push(f);
         }
     }
     if funcs.is_empty() {

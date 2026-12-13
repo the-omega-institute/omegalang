@@ -29,6 +29,7 @@
         "Reject unproved intermediate add and subtract bounds and bad witnesses.",
         "Check both transfer branches and compare at least 1000 valid inputs per function.",
         "Verify concrete zero-axiom conversions independently in L0 and mm0-c.",
+        "Instantiate each requested width in source order and reject the whole build if any concrete instance fails.",
         "Check input and intermediate bit widths for Nat[B] and Reg[K,B] at concrete widths from 1 through 64.",
         "Inline earlier straight-line functions in module order and check call bounds on the active branch without restricting caller inputs."
       ],
@@ -36,7 +37,8 @@
       "evidence": [
         "https://github.com/the-omega-institute/omegalang/issues/1",
         "https://github.com/the-omega-institute/omegalang/issues/29",
-        "https://github.com/the-omega-institute/omegalang/issues/33"
+        "https://github.com/the-omega-institute/omegalang/issues/33",
+        "https://github.com/the-omega-institute/omegalang/issues/35"
       ]
     },
     {

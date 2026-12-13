@@ -218,7 +218,7 @@ fn differential(
     Ok(json!({"functions":stats,"diff_test":n}))
 }
 
-// verus-boundary bebf36f9da0501ca52cc1817dd4165d7258397a0bbf0a8863ed0fb77ef2b4352 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary a2fb9ed3f6128351329d6db40c0a46d0500c96d517399c1e36d3b160336e1f9d Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)? {
         return Err("OUTPUT_EXISTS: choose an output path without a finite directory".into());
@@ -242,7 +242,13 @@ fn build(o: Options) -> Result<Value> {
         .map_err(|e| format!("PARSE_ERROR: UTF-8 at byte {}", e.valid_up_to()))?;
     let mut funcs = front::parse(text)?;
     for f in &mut funcs {
-        scout::prepare(f, scout::run)?;
+        scout::prepare(f, scout::run).map_err(|err| {
+            if err.starts_with("COUNTEREXAMPLE:") {
+                err
+            } else {
+                format!("{err} ({})", f.name)
+            }
+        })?;
     }
     let (target, mm1) = proof::emit(
         std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?,

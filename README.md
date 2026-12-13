@@ -30,6 +30,32 @@ fn inc(x: Nat[8]) -> Nat[8]
 { return x + 1; }
 ```
 
+## Width templates
+
+```text
+@instantiate(B = [8,16])
+fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
+    witness(x=3,span=10)
+    requires x <= span
+    ensures result == span - x
+{
+    return span - x;
+}
+```
+
+The list instantiates `reflect_b8` and `reflect_b16` in that order.
+Each has its own Rust entry, witness, MM0 statements and finite proof
+when built with `--finite`. A later function in this module can call
+`reflect_b8(x,span)` with matching types. An error in any instance
+rejects the whole build.
+
+Use one const parameter per template. It must occur in a `Nat[B]` or
+`Reg[K,B]` width. It can also appear as a number in the body, witness
+and contract. The binding is local to the function. Choose distinct
+widths from 1 through 64 and unique exported names. Each expanded
+function body and signature counts against the shared token and SSA
+limits. Each proof covers its own declared domain.
+
 ## Calls
 
 A straight-line function may call earlier straight-line functions in the
