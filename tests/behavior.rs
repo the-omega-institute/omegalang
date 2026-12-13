@@ -1,6 +1,8 @@
 #[rustfmt::skip]
 #[path="../src/column.rs"]
 mod column;
+#[path = "../src/emit.rs"]
+mod emit;
 #[path = "../src/finite.rs"]
 mod finite;
 #[path = "../src/front.rs"]
@@ -703,4 +705,71 @@ fn disabled_branch_cannot_drop_nodes_or_read_success_temporaries() {
         { if x>=y {return (true,x);} else {return (false,0);} }";
     let f = front::parse(scalar).unwrap().remove(0);
     assert_eq!(native::interpret(&f, &[0, 1]).unwrap(), (false, vec![0]));
+}
+
+fn byte_rule(literal: &str) -> String {
+    format!(
+        "fn bytes(i:U64)->U64 witness(i=2) requires i<=18446744073709551615 ensures result==byte(i,{literal}) {{ return byte(i,{literal}); }}"
+    )
+}
+
+#[test]
+fn finite_byte_lookup_and_literal_scanning() {
+    let literal = r#""A//(\"\\\n)\u03c0$}""#;
+    let bytes = "A//(\"\\\n)\u{03c0}$}".as_bytes();
+    let f = front::parse(&byte_rule(literal)).unwrap().remove(0);
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for i in (0..=bytes.len() as u64).chain([255, u64::MAX]) {
+        let expected = u64::from(*bytes.get(i as usize).unwrap_or(&0));
+        assert_eq!(native::interpret(&f, &[i]).unwrap().1, [expected]);
+        assert_eq!(b.observe(&[i]).unwrap().1, [expected]);
+    }
+    let empty = front::parse(&byte_rule("\"\"")).unwrap().remove(0);
+    assert_eq!(native::interpret(&empty, &[0]).unwrap().1, [0]);
+    for input in [r#""unclosed"#, r#""bad\z""#, r#""\u0000""#, "x", "1"] {
+        assert!(front::parse(&byte_rule(input)).is_err(), "{input}");
+    }
+    let large = format!("\"{}\"", "a".repeat(129));
+    assert!(
+        front::parse(&byte_rule(&large))
+            .unwrap_err()
+            .contains("CAPACITY")
+    );
+    let valid = format!("\"{}\"", "b".repeat(128));
+    let f = front::parse(&byte_rule(&valid)).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[127]).unwrap().1, [98]);
+    assert_eq!(native::interpret(&f, &[128]).unwrap().1, [0]);
+    let bad = byte_rule("\"A\"")
+        .replace("i:U64", "i:Reg[1]")
+        .replace("i=2", "i=[2]")
+        .replace("i<=", "i[0]<=");
+    assert!(front::parse(&bad).unwrap_err().contains("TYPE_ERROR"));
+}
+
+#[test]
+fn emitted_templates_regenerate_and_keep_operand_order() {
+    let functions = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    assert_eq!(
+        native::render(&functions, true),
+        include_str!("../src/generated_emit.rs")
+    );
+    let src = "fn order(x:U64,y:U64)->U64 witness(x=3,y=5)
+        requires x<=10 && y<=10
+        ensures result==select(y<=x,x+y,x)-x
+        { return select(y<=x,x+y,x)-x; }";
+    let fs = front::parse(src).unwrap();
+    let out = native::render(&fs, true);
+    assert!(out.contains("    let t0 = x[0].checked_add(x[1]).unwrap();\n    let t1 = if x[1] <= x[0] { t0 } else { x[0] };\n    let t2 = t1.checked_sub(x[0]).unwrap();"));
+    assert!(out.contains("let t2 = (t1 as int) - (x[0] as int);"));
+    let src = src.replace("select(y<=x,x+y,x)-x", "select(y<=x,x+y,x)");
+    let (target, proof) = proof::emit("", &front::parse(&src).unwrap()).unwrap();
+    assert!(target.contains("theorem order_trace3: $ claim "));
+    assert!(target.contains("theorem order_sound: $ claim "));
+    assert!(proof.contains("(arithmetic 'order_trace3 's 3 5 {0 - 2})"));
+    assert!(proof.contains("(arithmetic 'order_sound 'a 3 0 3)"));
+    assert_eq!(
+        emit::expand(emit::omega_bit_term, 2, &["s001", "@"]),
+        "( s001 dead @ )"
+    );
 }

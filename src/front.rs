@@ -91,7 +91,7 @@ type Env = BTreeMap<String, Value>;
 type Type = (bool, usize);
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary a899fcfcd1a328275b15ca4756c05609f3c26f41b5f585c0d66d6c54473bf052 Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary c080a85cb9c00f11d31bddfa655da8d82ba6f36fdf009a6a96690d510dee9fd0 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
@@ -117,6 +117,22 @@ fn lex(s: &str) -> Result<Vec<String>> {
             if tokens.len() == TOKENS && action < 6 {
                 return Err(format!("CAPACITY: token {TOKENS} at byte {start}"));
             }
+        }
+        if mode == 0 && ch == '"' {
+            let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let text = stream
+                .next()
+                .and_then(|v| v.ok())
+                .ok_or_else(|| format!("PARSE_ERROR: invalid text at byte {pos}"))?;
+            if text.len() > 128 {
+                return Err(format!("CAPACITY: text exceeds 128 bytes at byte {pos}"));
+            }
+            if text.contains('\0') {
+                return Err(format!("PARSE_ERROR: embedded zero at byte {pos}"));
+            }
+            pos += stream.byte_offset();
+            tokens.push(s[start..pos].to_owned());
+            continue;
         }
         let width = match action {
             1..=3 => action as usize,
@@ -269,7 +285,7 @@ impl Parser<'_> {
             },
         }
     }
-    // verus-boundary 905ba4e8a70d229b5dd78d6d45ff069d3fb505cce61b4a115c39c05055fd3331 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary f6a48520fa656b4ef1346067cd6016b4d383479853777ea643f3b8c8829a0fab Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -300,6 +316,30 @@ impl Parser<'_> {
         }
         let token = self.position;
         let name = self.word()?;
+        if name == "byte" && self.eat("(") {
+            let index = self.expr(vars, nodes, lane)?;
+            if index.reg {
+                return Err("TYPE_ERROR: byte index must be scalar".into());
+            }
+            self.expect(",")?;
+            let text: String = serde_json::from_str(&self.word()?)
+                .map_err(|_| "PARSE_ERROR: byte needs a text literal")?;
+            self.expect(")")?;
+            let mut out = Atom::Const(0);
+            for (i, b) in text.bytes().enumerate().rev() {
+                out = self.intern(
+                    nodes,
+                    Node::Select {
+                        left: index.lanes[0],
+                        right: Atom::Const(i as u64),
+                        yes: Atom::Const(b.into()),
+                        no: out,
+                    },
+                    token,
+                )?;
+            }
+            return Ok(Value::scalar(out));
+        }
         if action == 4 {
             self.word()?;
             let mut operand = |state| -> Result<(Atom, u64)> {

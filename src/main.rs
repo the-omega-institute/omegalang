@@ -2,6 +2,7 @@
 
 #[rustfmt::skip]
 mod column;
+mod emit;
 mod finite;
 mod front;
 mod limits;

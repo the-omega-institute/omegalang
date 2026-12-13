@@ -1,0 +1,74 @@
+module compiler::emit;
+
+// Read offset i of the selected layout. Zero terminates the stream.
+// Each @ consumes the next argument, in order, without rescanning it.
+
+fn native_stmt(kind: U64, i: U64) -> U64
+    witness(kind=1,i=1)
+    requires kind <= 2 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "    let t@ = @.checked_add(@).unwrap();\n"),
+        select(kind <= 1, byte(i, "    let t@ = @.checked_sub(@).unwrap();\n"),
+        byte(i, "    let t@ = if @ <= @ { @ } else { @ };\n")))
+{
+    return select(kind <= 0, byte(i, "    let t@ = @.checked_add(@).unwrap();\n"),
+        select(kind <= 1, byte(i, "    let t@ = @.checked_sub(@).unwrap();\n"),
+        byte(i, "    let t@ = if @ <= @ { @ } else { @ };\n")));
+}
+
+fn verus_stmt(kind: U64, i: U64) -> U64
+    witness(kind=1,i=1)
+    requires kind <= 2 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "                let t@ = (@ as int) + (@ as int);\n"),
+        select(kind <= 1, byte(i, "                let t@ = (@ as int) - (@ as int);\n"),
+        byte(i, "                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")))
+{
+    return select(kind <= 0, byte(i, "                let t@ = (@ as int) + (@ as int);\n"),
+        select(kind <= 1, byte(i, "                let t@ = (@ as int) - (@ as int);\n"),
+        byte(i, "                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")));
+}
+
+fn proof_stmt(kind: U64, i: U64) -> U64
+    witness(kind=1,i=1)
+    requires kind <= 1 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "theorem @: $ claim @ $ > $ claim @ $;\n"),
+        byte(i, "  (arithmetic '@ '@ @ @ @)\n"))
+{
+    return select(kind <= 0, byte(i, "theorem @: $ claim @ $ > $ claim @ $;\n"),
+        byte(i, "  (arithmetic '@ '@ @ @ @)\n"));
+}
+
+fn bit_term(kind: U64, i: U64) -> U64
+    witness(kind=1,i=1)
+    requires kind <= 2 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "( b@ @ )"),
+        select(kind <= 1, byte(i, "( @ @ dead )"),
+        byte(i, "( @ dead @ )")))
+{
+    return select(kind <= 0, byte(i, "( b@ @ )"),
+        select(kind <= 1, byte(i, "( @ @ dead )"),
+        byte(i, "( @ dead @ )")));
+}
+
+fn operand(kind: U64, i: U64) -> U64
+    witness(kind=1,i=1)
+    requires kind <= 2 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "x[@]"),
+        select(kind <= 1, byte(i, "@u64"),
+        byte(i, "t@")))
+{
+    return select(kind <= 0, byte(i, "x[@]"),
+        select(kind <= 1, byte(i, "@u64"),
+        byte(i, "t@")));
+}
+
+fn name_suffix(kind: U64, i: U64) -> U64
+    witness(kind=1,i=1)
+    requires kind <= 2 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "witness"),
+        select(kind <= 1, byte(i, "trace@"),
+        byte(i, "sound")))
+{
+    return select(kind <= 0, byte(i, "witness"),
+        select(kind <= 1, byte(i, "trace@"),
+        byte(i, "sound")));
+}
