@@ -15,7 +15,7 @@ cargo build --release --locked
 target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=target/fire
 ```
 
-`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/802b4d2d1d4bda752fca5f5b5b6dd2816af11c6d), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
+`--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against [L0](https://github.com/the-omega-institute/omegamm0/tree/a31303c84e4c90aeda13eb82f0f349d271c932fa), a development candidate. The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
 
 ## All-input certificates
 
