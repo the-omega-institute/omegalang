@@ -2,7 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{Cell, Record, proof_cells, proof_slot},
+    column::{BitStep, Cell, Record, bit_step, proof_cells, proof_slot},
     emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt},
     front::{Atom, Function, Node, Op},
 };
@@ -155,49 +155,38 @@ impl Cell {
     fn result(self) -> i128 {
         crate::limits::signed(self.op == Op::Add, self.x, self.y)
     }
-    // verus-boundary fd008ab5c150876a5ad6082993ba0f2a58e920c0a18266c8b364ea18b8e1b7e3 Encode the MM1 cell family.
-    fn tag(self) -> char {
-        match self.op {
-            Op::Add => 'a',
-            Op::Sub => 's',
-        }
-    }
-    // Independent rendering of the two expected sides of the MM1 macro.
-    // verus-boundary d36a344f9ad5363bd9f9c5ed173867288640b82ac2d182428cc9674a6da0a2c1 Serialize independent expected and computed MM0 bit-cell terms.
-    fn expressions(self) -> (String, String) {
+    // verus-boundary 6252c6636abe7e9e6a68bef514f7bbdc861b3f45dba2043bb92d677dd4e283d4 Check the signed reference and serialize MM0 bit terms and the MM1 operation tag.
+    pub(crate) fn expressions(self, mut n: i128) -> Result<(String, String, char)> {
         let mut carry = 0u64;
         let mut cells = vec![];
-        let mut n = self.result();
         let (mut x, mut y) = (self.x, self.y);
-        while x | y != 0 {
-            let (a, b) = (x & 1, y & 1);
-            let (next, digit) = crate::column::column(self.op == Op::Sub, a, b, carry);
-            if digit != (n & 1) as u64 {
-                panic!("bootstrap digit mismatch")
+        let (mut actual, tag) = loop {
+            match bit_step(self.op, x, y, carry) {
+                BitStep::End { tag, layout } => {
+                    if n != i128::from(layout) - 4 {
+                        return Err("PROOF_GAP: terminal mismatch".into());
+                    }
+                    break (expand(omega_bit_term, layout, &[]), char::from(tag));
+                }
+                BitStep::More { name, layout, digit, next } => {
+                    if digit != (n & 1) as u64 {
+                        return Err("PROOF_GAP: digit mismatch".into());
+                    }
+                    cells.push((name, layout, digit));
+                    carry = next;
+                    x >>= 1;
+                    y >>= 1;
+                    n >>= 1;
+                }
             }
-            cells.push((format!("{}{a}{b}{carry}", self.tag()), next, digit));
-            carry = u64::from(next);
-            x >>= 1;
-            y >>= 1;
-            n >>= 1;
-        }
-        let mut expected = match n {
-            0 => "n0",
-            1 => "( b1 n0 )",
-            _ => "deficit",
-        }
-        .to_owned();
-        let mut actual = match (carry, self.op) {
-            (0, _) => "n0",
-            (_, Op::Add) => "( b1 n0 )",
-            _ => "deficit",
-        }
-        .to_owned();
-        for (cell, high, digit) in cells.into_iter().rev() {
+        };
+        let mut expected = actual.clone();
+        for (name, layout, digit) in cells.into_iter().rev() {
+            let cell = std::str::from_utf8(&name).map_err(|_| "PROOF_GAP: invalid cell name")?;
             expected = expand(omega_bit_term, 0, &[&digit.to_string(), &expected]);
-            actual = expand(omega_bit_term, if high { 2 } else { 1 }, &[&cell, &actual]);
+            actual = expand(omega_bit_term, layout, &[cell, &actual]);
         }
-        (expected, actual)
+        Ok((expected, actual, tag))
     }
 }
 
@@ -366,7 +355,7 @@ fn record_node(
     Ok(())
 }
 
-// verus-boundary d95a2816bb30bc89c17300cdb541acf2c465294975c1b3b84d451347cb8c0e9c Serialize checked SSA operands into MM0 declarations and MM1 instructions
+// verus-boundary d335d0e2550b532637364cfae9bc9d4d6de8b54a71bfd7b7b378a4c84fc6ca40 Serialize checked SSA operands into MM0 declarations and MM1 instructions
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -463,7 +452,8 @@ fn emit_rows<'a>(
                 expand(omega_name_suffix, slot, &[])
             };
             let name = format!("{label}_{suffix}");
-            let (expected, actual) = c.expressions();
+            let n = c.result();
+            let (expected, actual, tag) = c.expressions(n)?;
             let statement = expand(omega_proof_stmt, 0, &[&name, &expected, &actual]);
             if !crate::limits::fits(target.len(), statement.len(), OUTPUT_BYTES) {
                 return Err(format!(
@@ -471,7 +461,6 @@ fn emit_rows<'a>(
                 ));
             }
             target.push_str(&statement);
-            let n = c.result();
             let z = if n < 0 {
                 format!("{{0 - {}}}", -n)
             } else {
@@ -482,7 +471,7 @@ fn emit_rows<'a>(
                 1,
                 &[
                     &name,
-                    &c.tag().to_string(),
+                    &tag.to_string(),
                     &c.x.to_string(),
                     &c.y.to_string(),
                     &z,

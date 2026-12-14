@@ -541,19 +541,72 @@ fn rejected_horizon_and_exact_limits() {
 
 #[test]
 fn bootstrap_cells() {
+    use column::{BitStep, Op, bit_step};
     for a in 0..=1 {
         for b in 0..=1 {
             for c in 0..=1 {
-                for op in [front::Op::Add, front::Op::Sub] {
-                    let (carry, digit) = column::column(op == front::Op::Sub, a, b, c);
-                    let n = match op {
-                        front::Op::Add => (a + b + c) as i64,
-                        front::Op::Sub => a as i64 - b as i64 - c as i64,
+                for (op, tag) in [(Op::Add, 'a'), (Op::Sub, 's')] {
+                    // A higher bit keeps the zero/zero low column live.
+                    let BitStep::More { name, layout, digit, next } = bit_step(op, 2 + a, b, c) else {
+                        panic!("premature end");
                     };
-                    assert_eq!((carry, digit), (!(0..2).contains(&n), (n & 1) as u64));
+                    let n = match op {
+                        Op::Add => (a + b + c) as i64,
+                        Op::Sub => a as i64 - b as i64 - c as i64,
+                    };
+                    let carry = !(0..2).contains(&n);
+                    assert_eq!(&name, format!("{tag}{a}{b}{c}").as_bytes());
+                    assert_eq!((next, digit), (u64::from(carry), (n & 1) as u64));
+                    assert_eq!(layout, if carry { 2 } else { 1 });
                 }
             }
         }
+    }
+}
+
+#[test]
+fn bit_proof_ends_at_zero_carry_or_deficit() {
+    use column::{Cell, Op::*};
+    for (op, x, y, n, tag, expected, actual) in [
+        (Add, 0, 0, 0, 'a', "n0", "n0"),
+        (Sub, 0, 0, 0, 's', "n0", "n0"),
+        (Add, 1, 1, 2, 'a', "( b0 ( b1 n0 ) )", "( a110 dead ( b1 n0 ) )"),
+        (Sub, 0, 1, -1, 's', "( b1 deficit )", "( s010 dead deficit )"),
+        (Sub, 1, 0, 1, 's', "( b1 n0 )", "( s100 n0 dead )"),
+        (Sub, 2, 1, 1, 's', "( b1 ( b0 n0 ) )", "( s010 dead ( s101 n0 dead ) )"),
+    ] {
+        let terms = Cell { op, x, y }.expressions(n).unwrap();
+        assert_eq!(terms, (expected.to_owned(), actual.to_owned(), tag));
+    }
+}
+
+#[test]
+fn bit_proof_propagates_through_64_columns() {
+    use column::{Cell, Op::*};
+    let (expected, actual, tag) = Cell { op: Add, x: u64::MAX, y: 1 }
+        .expressions(1i128 << 64).unwrap();
+    assert_eq!(tag, 'a');
+    assert_eq!(expected, format!("{}( b1 n0 ){}", "( b0 ".repeat(64), " )".repeat(64)));
+    assert_eq!(actual, format!("( a110 dead {}( b1 n0 ){}", "( a101 dead ".repeat(63), " )".repeat(64)));
+
+    let (expected, actual, tag) = Cell { op: Sub, x: 0, y: u64::MAX }
+        .expressions(-i128::from(u64::MAX)).unwrap();
+    assert_eq!(tag, 's');
+    assert_eq!(expected, format!("( b1 {}deficit{}", "( b0 ".repeat(63), " )".repeat(64)));
+    assert_eq!(actual, format!("( s010 dead {}deficit{}", "( s011 dead ".repeat(63), " )".repeat(64)));
+}
+
+#[test]
+fn bit_proof_rejects_wrong_digits_and_signed_tails() {
+    use column::{Cell, Op::*};
+    let sum = Cell { op: Add, x: 1, y: 1 };
+    assert_eq!(sum.expressions(1).unwrap_err(), "PROOF_GAP: digit mismatch");
+    for (cell, n) in [
+        (sum, 0),
+        (Cell { op: Sub, x: 0, y: 1 }, 1),
+        (Cell { op: Sub, x: 0, y: 0 }, -2),
+    ] {
+        assert_eq!(cell.expressions(n).unwrap_err(), "PROOF_GAP: terminal mismatch");
     }
 }
 
