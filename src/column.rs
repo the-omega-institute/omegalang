@@ -119,6 +119,16 @@ impl Op {
 }
 
 impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == (match *self {
+            Node::Limb { op, high, .. } => op == Op::Sub && high,
+            _ => false,
+        }),
+    ))]
+    pub fn input_borrow(&self) -> bool {
+        matches!(self, Node::Limb { op: Op::Sub, high: true, .. })
+    }
+
     /// The first matching node determines the evaluation order in both backends.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures

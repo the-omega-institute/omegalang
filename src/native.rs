@@ -17,15 +17,32 @@ fn read(a: Atom, args: &[u64], vals: &[u64]) -> u64 {
         Atom::Temp(i) => vals[i],
     }
 }
-// verus-boundary 416d51bbb7cd686468c8e8c86292fdeaad38a5bf9fa9724241b6cc0e30a092e3 Decode a conjunction of SSA comparisons in an input record.
-fn holds(bounds: &[Bound], args: &[u64]) -> bool {
+// verus-boundary 601c0cc1dd40a46bfb78ac2691ad030813c694cd9cff859e900244fe074c38f5 Decode a conjunction of SSA comparisons in an input record.
+fn holds(bounds: &[Bound], args: &[u64], vals: &[u64]) -> bool {
     bounds
         .iter()
-        .all(|&(a, b)| read(a, args, &[]) <= read(b, args, &[]))
+        .all(|&(a, b)| read(a, args, vals) <= read(b, args, vals))
 }
-// verus-boundary b5b32bac6509f97c0fc3373e6bd30655e475d67ea040e31f04f3badf692b41a5 Translate the SSA record into the reference row using the verified arithmetic evaluator.
+
+// verus-boundary fade4a588a1626f038e995a5bddbb2e8dc6102be7ead300c92b0010fcd321c92 Evaluate input-only borrow nodes with the same verified limb arithmetic as the body.
+pub fn predicates(f: &Function, args: &[u64]) -> Vec<u64> {
+    let mut values = Vec::with_capacity(f.predicate_len);
+    for &node in &f.nodes[..f.predicate_len] {
+        let Node::Limb { op: Op::Sub, x, y, carry, high: true } = node else {
+            unreachable!("invalid input predicate")
+        };
+        let value = |a| read(a, args, &values);
+        values.push(crate::limits::limb(false, value(x), value(y), value(carry), true));
+    }
+    values
+}
+// verus-boundary a2be89245a01ba08c5017d8c0da92d9a0f8697bd4fe9bc6494c18670a694da4a Translate the SSA record into the reference row using the verified arithmetic evaluator.
 pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
-    if args.len() != f.inputs || !holds(&f.requires, args) {
+    if args.len() != f.inputs {
+        return Err("INVALID_INPUT: wrong arity".into());
+    }
+    let mut vals = predicates(f, args);
+    if !holds(&f.requires, args, &vals) {
         return Err("INVALID_INPUT: requires".into());
     }
     if let Some(c) = f.countdown {
@@ -46,10 +63,9 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
         }
         return Ok((true, vec![x]));
     }
-    let mut vals = vec![];
-    let active = holds(&f.guard, args);
+    let active = holds(&f.guard, args, &vals);
     if active {
-        for &node in &f.nodes {
+        for &node in &f.nodes[f.predicate_len..] {
             let value = |a| read(a, args, &vals);
             let z = match node {
                 Node::Binary(op, a, b) => {
@@ -94,15 +110,15 @@ fn rust(a: Atom) -> String {
     expand(omega_operand, kind, &[&value])
 }
 
-// verus-boundary deb417888c7963dc0ab97be612ac475a30ae6d9c2d2d2f0fffcb2ad3e8e2ddd0 Supply the same SSA operands to the generated executable and specification layouts.
-fn statements(code: &mut String, nodes: &[Node], spec: bool) {
+// verus-boundary 19068c5dea22ff63158eeb4fafb865848adada8c03bacbf1f6c2e554897110fb Supply the same SSA operands to the generated executable and specification layouts.
+fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
     let layout: Layout = if spec {
         omega_verus_stmt
     } else {
         omega_native_stmt
     };
     for (k, node) in nodes.iter().copied().enumerate() {
-        let id = k.to_string();
+        let id = (k + start).to_string();
         let line = match node {
             Node::Binary(op, a, b) => {
                 expand(layout, u64::from(op == Op::Sub), &[&id, &rust(a), &rust(b)])
@@ -170,22 +186,30 @@ fn check(bounds: &[Bound]) -> String {
 }
 // Verus evaluates the contract in mathematical integers. The same numbered
 // SSA temporaries are referenced as in the checked Rust implementation.
-// verus-boundary d8726a66d5c57d6d9b721d47dcf4fecf3d5498a2a8ebd28f8c3beb00748a0846 Translate SSA arithmetic and guarded result expressions to Verus syntax.
+// verus-boundary 3f200c366cda84c7091efc03415f171ed5362e93ae77b747769802609ca8d27c Translate SSA arithmetic and guarded result expressions to Verus syntax.
 fn contract(code: &mut String, f: &Function) {
+    let condition = |bounds: &[Bound]| {
+        if f.predicate_len == 0 {
+            return check(bounds);
+        }
+        let mut s = String::from("{\n");
+        statements(&mut s, &f.nodes[..f.predicate_len], 0, true);
+        format!("{s}                {}\n            }}", check(bounds))
+    };
     let enabled = if f.guard.is_empty() {
         "true".to_string()
     } else {
-        check(&f.guard)
+        condition(&f.guard)
     };
     writeln!(code, "#[cfg_attr(verus_keep_ghost, verus_spec(r =>").unwrap();
-    writeln!(code, "    requires {},", check(&f.requires)).unwrap();
+    writeln!(code, "    requires {},", condition(&f.requires)).unwrap();
     if let Some(c) = f.countdown {
         writeln!(code, "    ensures r.0, r.1[0] < {},\n))]", c.exit).unwrap();
         return;
     }
     writeln!(code, "    ensures r.0 == ({enabled}),").unwrap();
     writeln!(code, "            r.0 ==> {{").unwrap();
-    statements(code, &f.nodes, true);
+    statements(code, &f.nodes, 0, true);
     let equality = |values: &[Atom]| {
         values
             .iter()
@@ -211,7 +235,7 @@ pub fn source(functions: &[Function]) -> String {
     render(functions, false)
 }
 
-// verus-boundary f324bc291c6a921aaeba7cf94f2536838e65c43032155a3a550153413cd97630 Render Rust library functions with Verus contracts or a standalone stdin driver.
+// verus-boundary 27cc8f8a653686bea2af60fd59f130f3726144ccbc403cd2f32804313f0a8ecf Render Rust library functions with Verus contracts or a standalone stdin driver.
 pub fn render(functions: &[Function], module: bool) -> String {
     let mut code = if module {
         "// Generated by omegalang build --emit-module.\n#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;\n\n".to_string()
@@ -236,6 +260,7 @@ pub fn render(functions: &[Function], module: bool) -> String {
             f.result.len()
         )
         .unwrap();
+        statements(&mut code, &f.nodes[..f.predicate_len], 0, false);
         writeln!(code, "    assert!({});", check(&f.requires)).unwrap();
         if let Some(c) = f.countdown {
             writeln!(code, "    let mut x = x;").unwrap();
@@ -258,7 +283,7 @@ pub fn render(functions: &[Function], module: bool) -> String {
             )
             .unwrap();
         }
-        statements(&mut code, &f.nodes, false);
+        statements(&mut code, &f.nodes[f.predicate_len..], f.predicate_len, false);
         for &(a, b) in f.checks.keys() {
             writeln!(code, "    assert!({} <= {});", rust(a), rust(b)).unwrap();
         }
@@ -285,7 +310,7 @@ pub fn driver(functions: &[Function]) -> String {
 
 // Propagate order constraints before sampling. Reject, never silently keep,
 // any case that still violates the precondition.
-// verus-boundary f7da6399dedc8dad0c4a637b5ed36c4d53f2e3fa5a5644a800b70131dccdc681 Translate interval and guard constraints to a native input row using the verified range selector.
+// verus-boundary 5f57380574b069fb91776e525ecb36176569eedcb080cf1adb5b024f4d1e6b9f Translate interval and guard constraints to a native input row using the verified range selector.
 pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     if k == 0 {
         return Ok(f.witness.clone());
@@ -294,6 +319,9 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     let mut hi = vec![u64::MAX; f.inputs];
     for _ in 0..f.inputs {
         for &(a, b) in &f.requires {
+            if matches!(a, Atom::Temp(_)) {
+                continue;
+            }
             if let Atom::Param(i) = a {
                 hi[i] = hi[i].min(read(b, &hi, &[]))
             }
@@ -329,9 +357,27 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
             if let Atom::Param(i) = a {
                 args[i] = args[i].min(read(b, &args, &[])).max(lo[i]);
             }
+            // Visit the most significant words first. Once the high words
+            // differ, the remaining lower words can be sampled freely.
+            let mut next = a;
+            while let Atom::Temp(i) = next {
+                let Node::Limb { x, y, carry, .. } = f.nodes[i] else { break };
+                if read(y, &args, &[]) > read(x, &args, &[]) {
+                    if let Atom::Param(j) = y {
+                        args[j] = read(x, &args, &[]).max(lo[j]);
+                    }
+                    if let Atom::Param(j) = x {
+                        args[j] = args[j].max(read(y, &args, &[])).min(hi[j]);
+                    }
+                }
+                if read(y, &args, &[]) != read(x, &args, &[]) {
+                    break;
+                }
+                next = carry;
+            }
         }
     }
-    if !holds(&f.requires, &args) {
+    if !holds(&f.requires, &args, &predicates(f, &args)) {
         return Err("PROOF_GAP: sampling failed".into());
     }
     Ok(args)

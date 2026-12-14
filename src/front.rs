@@ -90,6 +90,8 @@ pub struct Function {
     pub witness: Vec<u64>,
     pub requires: Vec<Bound>,
     pub guard: Vec<Bound>,
+    // Initial SSA nodes evaluate only input comparisons, even on fallback.
+    pub predicate_len: usize,
     pub nodes: Vec<Node>,
     pub result: Vec<Atom>,
     pub fallback: Vec<Atom>,
@@ -984,7 +986,32 @@ impl<'a> Parser<'a> {
         }
         Ok((index, n as usize))
     }
-    // verus-boundary 9e5dc3184a43a2296920958d570fd3d932bfc04f1ed1278cdf012fda031864aa Translate comparisons to lane-indexed pairs.
+    // verus-boundary cef40ee4aec7285e118b258c90affcd34749a6dc48b50f4e38845db5e114fe7e Translate a whole scalar bound to the final subtraction borrow.
+    fn order(&self, mut a: Value, mut b: Value, nodes: &mut Vec<Node>) -> Result<Vec<Bound>> {
+        if a.bits <= 64 && b.bits <= 64 {
+            return a.zip(&b);
+        }
+        let bits = a.common(&b, 64)?;
+        for v in [&mut a, &mut b] {
+            if v.reg {
+                return Err("TYPE_ERROR: expected wide scalar".into());
+            }
+            if v.bits == 0 {
+                v.lanes.resize(usize::from(bits.div_ceil(64)), Atom::Const(0));
+                v.bits = bits;
+            }
+        }
+        let mut carry = Atom::Const(0);
+        for (y, x) in a.zip(&b)? {
+            if matches!(x, Atom::Temp(_)) || matches!(y, Atom::Temp(_)) {
+                return Err("PROOF_GAP: computed predicate operand".into());
+            }
+            let step = Node::Limb { op: Op::Sub, x, y, carry, high: true };
+            carry = self.intern(nodes, step, self.position)?;
+        }
+        Ok(vec![(carry, Atom::Const(0))])
+    }
+    // verus-boundary b1b9b93f5ddb8d1375f4d09985f49afea22f5abb3b5f59edbd9c9d4917495da6 Translate comparisons to lane-indexed pairs.
     fn conditions(&mut self, vars: &Env, nodes: &mut Vec<Node>, eq: bool) -> Result<Vec<Bound>> {
         let range = self.range(vars)?;
         let start = *self;
@@ -1004,12 +1031,13 @@ impl<'a> Parser<'a> {
                     false
                 };
                 let b = self.expr(vars, nodes, lane)?;
-                if !eq && (a.bits > 64 || b.bits > 64) {
-                    return Err(
-                        "PROOF_GAP: use indexed word bounds for multiword comparisons".into(),
-                    );
-                }
-                out.extend(if rev { b.zip(&a)? } else { a.zip(&b)? });
+                out.extend(if eq {
+                    a.zip(&b)?
+                } else if rev {
+                    self.order(b, a, nodes)?
+                } else {
+                    self.order(a, b, nodes)?
+                });
                 if !self.eat("&&") {
                     break;
                 }
@@ -1050,7 +1078,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 67625e9f97a506cf6c8ac325bae2626b359a7842f7134c424f2e3ffde78570aa Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 8286381e446a2c15cfa2509f8576493cf8376824b7d1631d6052672a9ccaee01 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1155,9 +1183,10 @@ impl<'a> Parser<'a> {
             }
             first += ty.slots;
         }
-        if !f.nodes.is_empty() {
+        if !f.nodes.iter().all(Node::input_borrow) {
             return Err("PROOF_GAP: preconditions require scalar comparisons".into());
         }
+        f.predicate_len = f.nodes.len();
         let mut post = *self;
         let body = self
             .tokens
@@ -1221,9 +1250,10 @@ impl<'a> Parser<'a> {
         let v = if pair {
             self.expect("if")?;
             f.guard = self.conditions(&env, &mut f.nodes, false)?;
-            if !f.nodes.is_empty() {
+            if !f.nodes.iter().all(Node::input_borrow) {
                 return Err("PROOF_GAP: guard arithmetic".into());
             }
+            f.predicate_len = f.nodes.len();
             self.expect("{")?;
             let success = self.block(
                 Env {
@@ -1287,7 +1317,8 @@ impl<'a> Parser<'a> {
                 let b = post.expr(&env, &mut f.nodes, lane)?;
                 match cmp.as_str() {
                     "==" => f.post.extend(a.zip(&b)?),
-                    ">=" if pair && a.bits <= 64 && b.bits <= 64 => enabled.extend(b.zip(&a)?),
+                    ">=" if pair => enabled.extend(post.order(b, a, &mut f.nodes)?),
+                    "<=" if pair => enabled.extend(post.order(a, b, &mut f.nodes)?),
                     _ => return Err("PROOF_GAP: unsupported postcondition".into()),
                 }
                 if !post.eat("&&") {
@@ -1319,7 +1350,7 @@ impl<'a> Parser<'a> {
                 let a = post.expr(&env, &mut f.nodes, lane)?;
                 post.expect("<")?;
                 let b = post.expr(&env, &mut f.nodes, lane)?;
-                if b.zip(&a)? != [expected] {
+                if post.order(b, a, &mut f.nodes)? != [expected] {
                     return Err("PROOF_GAP: failure guard differs from contract".into());
                 }
             }

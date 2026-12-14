@@ -181,13 +181,23 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 59104b48ae0444842d66a2b39b556f1489e7ae44cbeb5c3b542b634372976bb9 Translate typed straight-line SSA to OC01 records and output wire maps.
+    // verus-boundary 80fbe92d391c55a1905159bb3a6858b25c78a91aa29e2f7aa50338e5cfdbccf0 Translate typed straight-line SSA to OC01 records and output wire maps.
     fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         if f.inputs == 0 || f.inputs > 1023 {
             return Err(GAP.into());
         }
         self.inputs = (f.inputs * 64) as Wire;
         let mut values = Values::default();
+        for &node in &f.nodes[..f.predicate_len] {
+            let Node::Limb { op: Op::Sub, x, y, carry, high: true } = node else {
+                return Err(GAP.into());
+            };
+            let mut out = [F; 64];
+            out[0] = self.ripple(
+                values.word(x), values.word(y), true, true, values.word(carry)[0],
+            )?.1;
+            values.0.push(out);
+        }
         let filter = self.guard(&f.requires, &values)?;
         let active = self.guard(&f.guard, &values)?;
         let inactive = self.not(active)?;
@@ -199,7 +209,7 @@ impl Circuit {
         }
         let no_failure = self.not(failed)?;
         self.fault(inactive, no_failure)?;
-        for &node in &f.nodes {
+        for &node in &f.nodes[f.predicate_len..] {
             let word = match node {
                 Node::Binary(op, a, b) => {
                     let (sum, flag) =
