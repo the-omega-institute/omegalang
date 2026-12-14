@@ -49,6 +49,41 @@ fn common(left: U64, right: U64, fallback: U64) -> U64
     return select(left<=0,inferred,typed);
 }
 
+// common supplies width and lanes supplies exact. Keep a matching value
+// (1), take words from an unsized scalar (2), or reject (0).
+fn binding(bits:U64,width:U64,exact:U64,reg:U64,target:U64,slots:U64) -> U64
+    witness(bits=0,width=128,exact=0,reg=0,target=0,slots=1)
+    requires exact<=1 && reg<=1 && target<=1
+    ensures result==select(width<=0,0,select(bits<=0,
+        select(reg<=0,select(target<=0,select(slots==1,2,0),0),exact),exact))
+{
+    let scalar=select(target<=0,select(slots==1,2,0),0);
+    let literal=select(reg<=0,scalar,exact);
+    return select(width<=0,0,select(bits<=0,literal,exact));
+}
+
+// Unsized lanes must be constants and fit before any word is copied.
+fn literal_fits(origin:U64,value:U64,cap:U64) -> U64
+    witness(origin=1,value=255,cap=255)
+    requires origin<=2 && value<=value && cap<=cap
+    ensures result==select(origin==1,select(value<=cap,1,0),0)
+{
+    return select(origin==1,select(value<=cap,1,0),0);
+}
+
+// 3 is plain subtraction, 4 and 5 are the low word and the borrow.
+// 0 rejects, 1 proves zero, 2 needs the incoming borrow to be zero.
+fn sub_zero(tag:U64,ta:U64,a:U64,tb:U64,b:U64) -> U64
+    witness(tag=4,ta=0,a=0,tb=0,b=0)
+    requires tag<=6 && ta<=2 && tb<=2
+    ensures result==select(ta==tb,select(a==b,select(tag==3,1,
+        select(tag==4,2,select(tag==5,2,0))),0),0)
+{
+    let word=select(tag==4,2,select(tag==5,2,0));
+    let proof=select(tag==3,1,word);
+    return select(ta==tb,select(a==b,proof,0),0);
+}
+
 // A repeated node can still be referenced when the table is full.
 // earlier is the local index of a match, or used if the operation is new.
 // 0 full, 1 reuse, 2 append.

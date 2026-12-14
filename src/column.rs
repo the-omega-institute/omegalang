@@ -243,6 +243,33 @@ impl Node {
         }
     }
 
+    // The caller must discharge the returned zero obligation before
+    // concluding that either output of a subtraction vanishes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == match self {
+                Node::Binary(Op::Sub, a, b) if a == b => Some(Atom::Const(0)),
+                Node::Limb { op: Op::Sub, x, y, carry, .. } if x == y => Some(carry),
+                _ => None,
+            },
+            r.is_some() ==> forall|v: spec_fn(Atom) -> int|
+                #[trigger] v(r.unwrap()) == 0 ==> match self {
+                    Node::Binary(Op::Sub, x, y) => v(x) - v(y) == 0,
+                    Node::Limb { op: Op::Sub, x, y, carry, .. } =>
+                        v(x) - v(y) - v(carry) == 0,
+                    _ => false,
+                },
+    ))]
+    pub fn zero_source(self) -> Option<Atom> {
+        let (tag, a, b, c, _) = self.ordered();
+        let ((ta, a), (tb, b)) = (key(a), key(b));
+        match generated_expr::omega_sub_zero([tag, ta, a, tb, b]).1[0] {
+            1 => Some(Atom::Const(0)),
+            2 => Some(c),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures self.has_key(r)))]
     pub fn lookup_key(self) -> NodeKey {
         let (tag, a, b, c, d) = self.ordered();
@@ -376,6 +403,32 @@ pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: boo
         if lreg {1} else {0}, left as u64, if rreg {1} else {0}, right as u64, if scalar {1} else {0},
     ]);
     count != 0
+}
+
+/// 1 keeps the storage, 2 reads an unsized scalar through limb_source.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= count <= 64, 1 <= width <= 4096,
+    ensures r <= 2,
+        (r == 1) == (reg == target && slots == count && (!reg || width <= 64)
+            && (bits == width || (reg && bits == 0))),
+        (r == 2) == (!reg && !target && bits == 0 && slots == 1),
+))]
+pub fn binding(reg: bool, slots: usize, bits: u16, target: bool, count: usize, width: u16) -> u64 {
+    let exact = same_shape(reg, slots, target, count, width > 64);
+    let (_, [plan]) = generated_expr::omega_binding([
+        bits as u64, common_width(bits, width, width) as u64, exact as u64,
+        reg as u64, target as u64, slots as u64,
+    ]);
+    plan
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (match a { Atom::Const(n) => n <= cap, _ => false }),
+))]
+pub fn literal_fits(a: Atom, cap: u64) -> bool {
+    let (origin, value) = key(a);
+    let (_, [ok]) = generated_expr::omega_literal_fits([origin, value, cap]);
+    ok == 1
 }
 
 /// Resolve one word without resizing or truncating either operand.

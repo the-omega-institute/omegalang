@@ -52,6 +52,26 @@ be extended with zeros. A missing word of a typed value is an error.
 the high word and lower segment. Rust traverses the words, links each
 previous borrow and tests the final borrow for zero.
 
+For a `Nat[128]` return type, `return 7;` binds `result` to the two
+words `[7,0]`. The same rule applies to function arguments, fallback
+values and the initial value and every update of a `fold`. Equality
+checks the high words too. A typed `U64` cannot fill a wider argument,
+and a scalar cannot fill a register. For `x:Nat[8]`, even the comparison
+`x <= 256` is a type error.
+
+For `ensures result == 0` with `return x - x;`, the generated
+[`sub_zero`](bootstrap/expr.omega) rule checks the operand identities.
+[Verus](src/column.rs) proves that subtracting equal words gives an exact
+zero when the incoming borrow is zero. [Rust](src/proof.rs) follows
+each borrow to an earlier node until it reaches zero. The original
+operations and all intermediate bounds remain in the verification.
+
+The generated [binding and literal rules](bootstrap/expr.omega) use
+the width and shape checks and `limb_source` to resolve each value.
+[Verus](src/column.rs) checks the decisions against the operand type,
+constant value and supplied limit. [Rust](src/front.rs) supplies the
+declared type and limit, traverses the words and stores the typed value.
+
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
 
