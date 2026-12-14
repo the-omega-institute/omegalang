@@ -138,11 +138,9 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 ## 仓库工具
 
-# Chrono Harness 仓库起点
+本次 [Chrono Harness 升级](https://github.com/the-omega-institute/omegamm0/issues/23)仅覆盖三个仓库。[omegammX](https://github.com/the-omega-institute/omegammX) 提供科研包，OmegaLang 编译包中的 `.omega` 程序，并用 [omegamm0](https://github.com/the-omega-institute/omegamm0) 内核检查证书。各仓库独立安装工具。
 
-[English](README.md)
-
-点击 GitHub 的 **Use this template → Create a new repository**，创建并克隆你的仓库。安装 mise 后，在仓库根目录执行以下命令。
+安装 mise 后，在 OmegaLang 仓库根目录执行以下命令。
 
 ```sh
 mise trust
@@ -151,7 +149,7 @@ mise run harness-setup
 
 安装器查询 GitHub 发行时沿用显式 CI 凭据或本机 `gh` 的 github.com 登录。可运行 `gh auth status --hostname github.com` 核对。没有凭据时，公开查询共用 GitHub 的匿名配额。请勿把令牌写入模板答案或版本文件。
 
-从 `main` 创建的仓库按模板记录的精确版本安装各正式组件。`dev` 分支使用组件预览版。安装时校验当前平台的 SHA-256。可用 Copier 为各工具分别保存正式版、测试版或精确标签，也可在单次安装时覆盖这些选择。[混合选版与单次覆盖示例](.chrono-harness/TEMPLATE.zh-CN.md#保存各工具的版本选择) · [默认工具发行进度](https://github.com/chrono-harness/chrono-harness-main/issues/15)
+OmegaLang 的 `dev` 分支按 [Copier 答案](.chrono-harness/template-answers.yml)固定正式版，包括 Runner 0.1.50 和 chrono-pr 0.2.0。安装时校验当前平台的 SHA-256。[混合选版与单次覆盖示例](.chrono-harness/TEMPLATE.zh-CN.md#保存各工具的版本选择)
 
 首次安装会从 origin 识别 GitHub 仓库与默认分支。运行 `mise current` 查看实际采用的版本。AI 打开根目录的 AGENTS.md 或 CLAUDE.md 即可阅读默认工作规则。
 

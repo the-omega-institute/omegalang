@@ -1,6 +1,8 @@
-_commit: v0.1.74
+_commit: v0.2.0
 _src_path: gh:chrono-harness/chrono-harness-copier
+check_landed_dependencies: false
 dependabot_auto_merge: true
+dependabot_compatible_only: false
 dependabot_updates:
 -   directory: /
     groups:
@@ -19,7 +21,7 @@ dependabot_updates:
     package-ecosystem: github-actions
     schedule:
         interval: daily
-dev_branch: "main"
+dev_branch: "dev"
 features:
 - cache
 - ci
@@ -42,7 +44,6 @@ features:
 - test-git
 - worktree
 - verus
-rust_contracts: true
 generate_check: false
 github_templates: true
 language: en
@@ -53,30 +54,31 @@ portable_guides: true
 project_guide: '[Rust + Verus](.chrono-harness/TEMPLATE.md#rust-verus) · [简体中文](.chrono-harness/TEMPLATE.zh-CN.md#rust-verus)'
 publisher_workflow: Release
 release_plan: {}
-repository: "chrono-harness/chrono-harness-template"
+repository: "the-omega-institute/omegalang"
 required_check: check / pull_request
 roadmap_actions_lock: false
+rust_contracts: true
 strict_host_adapters: {}
 tool_install_channels: stable
 tool_versions:
-    chrono-cache: v0.1.13
-    chrono-ci: v0.1.39
+    chrono-cache: v0.1.14
+    chrono-ci: v0.1.40
     chrono-diagnostics: v0.1.9
     chrono-distribution: v0.1.15
-    chrono-harness: v0.1.47
-    chrono-host-bootstrap: v0.1.27
-    chrono-host-release: v0.1.28
-    chrono-inputs: v0.1.21
-    chrono-instructions: v0.1.19
-    chrono-judge-ci: v0.1.26
+    chrono-harness: v0.1.50
+    chrono-host-bootstrap: v0.1.29
+    chrono-host-release: v0.2.1
+    chrono-inputs: v0.1.24
+    chrono-instructions: v0.1.21
+    chrono-judge-ci: v0.1.28
     chrono-judge-cost: v0.1.11
-    chrono-judge-filemap: v0.1.20
+    chrono-judge-filemap: v0.1.21
     chrono-judge-mixed: v0.1.13
-    chrono-judge-projects: v0.1.26
-    chrono-judge-registration: v0.1.46
-    chrono-judge-routes: v0.1.18
+    chrono-judge-projects: v0.1.28
+    chrono-judge-registration: v0.1.51
+    chrono-judge-routes: v0.1.20
     chrono-judge-workflow: v0.1.16
-    chrono-pr: v0.1.34
-    chrono-test-git: v0.1.8
-    chrono-test-git-profile: v0.1.8
-    chrono-worktree: v0.1.31
+    chrono-pr: v0.2.0
+    chrono-test-git: v0.1.9
+    chrono-test-git-profile: v0.1.9
+    chrono-worktree: v0.1.34
