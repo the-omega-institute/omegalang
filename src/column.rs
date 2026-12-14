@@ -583,6 +583,35 @@ pub fn gate_plan(op: u8, a: u16, b: u16) -> [u64; 8] {
     generated::omega_gate_plan([route]).1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn borrow_value(p: [u64; 10], x: bool, y: bool, bin: bool) -> bool {
+        if p[0] == 0 { bin } else {
+            let s = seq![false, x, y, bin];
+            let s = s.push(!(s[p[0] as int] && s[p[1] as int]));
+            let s = s.push(!(s[p[2] as int] && s[p[3] as int]));
+            let s = s.push(!(s[p[4] as int] && s[p[5] as int]));
+            let s = s.push(!(s[p[6] as int] && s[p[7] as int]));
+            !(s[p[8] as int] && s[p[9] as int])
+        }
+    }
+}
+
+/// Wire 1 is false. Every pair reads only inputs or earlier NAND results.
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    requires bin > 0,
+    ensures
+        p[0] <= 3 && 1 <= p[1] <= 3 && 1 <= p[2] <= 4 && 1 <= p[3] <= 4,
+        1 <= p[4] <= 5 && 1 <= p[5] <= 5 && 1 <= p[6] <= 6 && 1 <= p[7] <= 6,
+        1 <= p[8] <= 7 && 1 <= p[9] <= 7,
+        forall|x: bool, y: bool, b: bool|
+            (bin == 1 ==> !b) && (right == 1 ==> !y) && (left == right ==> x == y) ==>
+            #[trigger] borrow_value(p, x, y, b) == ((x as int) < (y as int) + (b as int)),
+))]
+pub fn borrow_gates(left: u16, right: u16, bin: u16) -> [u64; 10] {
+    generated::omega_borrow_gates([left as u64, right as u64, bin as u64]).1
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r.0 <= r.1,

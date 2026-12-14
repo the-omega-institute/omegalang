@@ -1772,6 +1772,9 @@ fn wide_order_agrees_across_preconditions_guards_and_selects() {
         high[n - 1] = 1;
         let mut both = high.clone();
         both[0] = u64::MAX;
+        let mut middle = zero.clone();
+        middle[(n - 1) / 2] = 1 << 37;
+        let cases = [&zero, &low, &high, &both, &middle];
         let args = format!("(x:Nat[{bits}],y:Nat[{bits}])");
         let witness = format!("witness(x={low:?},y={high:?})");
         let src = format!(
@@ -1788,12 +1791,13 @@ fn wide_order_agrees_across_preconditions_guards_and_selects() {
         let fs = front::parse(&src).unwrap();
         proof::emit("", &fs).unwrap();
         for (i, f) in fs.iter().enumerate() {
-            let circuit = (bits <= 128).then(|| finite::encode(f).unwrap());
-            if let Some(b) = &circuit {
-                omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
-            }
-            for x in [&zero, &low, &high, &both] {
-                for y in [&zero, &low, &high, &both] {
+            let b = finite::encode(f).unwrap_or_else(|e| panic!("{bits} {}: {e}", f.name));
+            omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+            assert_eq!(u16::from_le_bytes([b.ocirc[4], b.ocirc[5]]) as usize, 2 * n * 64);
+            assert_eq!(b.result.len(), if i == 2 { n } else { 1 });
+            assert!(b.result.iter().all(|word| word.len() == 64));
+            for x in cases {
+                for y in cases {
                     let le = x.iter().rev().le(y.iter().rev());
                     let input = [x.as_slice(), y.as_slice()].concat();
                     let expected = match i {
@@ -1807,9 +1811,7 @@ fn wide_order_agrees_across_preconditions_guards_and_selects() {
                         _ => Some((true, vec![u64::from(x == y)])),
                     };
                     assert_eq!(native::interpret(f, &input).ok(), expected, "{bits} {}", f.name);
-                    if let Some(b) = &circuit {
-                        assert_eq!(b.observe(&input).ok(), expected, "{bits} {}", f.name);
-                    }
+                    assert_eq!(b.observe(&input).ok(), expected, "{bits} {}", f.name);
                 }
             }
         }

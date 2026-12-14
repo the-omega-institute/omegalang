@@ -41,6 +41,7 @@ pub const LEMMA_WITNESS: &[u8] = &[0];
 
 #[derive(Default)]
 struct Circuit {
+    compact: bool,
     inputs: Wire,
     gates: Vec<(Wire, Wire)>,
     intern: BTreeMap<(Wire, Wire), Wire>,
@@ -122,7 +123,7 @@ impl Circuit {
     fn arithmetic(&mut self, a: Word, b: Word, sub: bool, only_flag: bool) -> Result<(Word, Wire)> {
         self.ripple(a, b, sub, only_flag, F)
     }
-    // verus-boundary 5ca7142b139fc5974aba295619ec5e4683b557044e97a10dcc8db12319c6f508 Connect the incoming flag of a word to the preceding carry or borrow.
+    // verus-boundary 2915635e7a0a4b79d3f1743bbc798a0fbfe2d8f797549c4f7a34c95b53cee257 Connect the incoming bit and materialize the selected carry or borrow gates.
     fn ripple(
         &mut self,
         a: Word,
@@ -132,6 +133,20 @@ impl Circuit {
         mut flag: Wire,
     ) -> Result<(Word, Wire)> {
         let mut out = [F; 64];
+        if self.compact && sub && only_flag {
+            for (x, y) in a.into_iter().zip(b) {
+                let plan = crate::column::borrow_gates(x, y, flag);
+                if plan[0] == 0 {
+                    continue;
+                }
+                let mut slots = [0, x, y, flag, 0, 0, 0, 0, 0];
+                for (i, pair) in plan.chunks_exact(2).enumerate() {
+                    slots[4 + i] = self.nand(slots[pair[0] as usize], slots[pair[1] as usize])?;
+                }
+                flag = slots[8];
+            }
+            return Ok((out, flag));
+        }
         for i in 0..64 {
             if !only_flag {
                 let xy = self.xor(a[i], b[i])?;
@@ -633,7 +648,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary 97cd4a9614f8ede6778b546722a7db9189c6dec8eba63ad4899c5373f1c0e578 Serialize OC01 and LRAT, using only checked images for externally observable wires.
+// verus-boundary 6731fa607370dc0787f01e33a652fae515693c71ea2f0015d6d3d9307aa1c181 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -650,7 +665,16 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         split.extend_from_slice(&state[..(64 - bound.leading_zeros()) as usize]);
         (filter, active, vec![next.to_vec()], vec![state.to_vec()])
     } else {
-        let (filter, active, values) = c.lower(f)?;
+        // Preserve every fitting layout. Rebuild a full table only once.
+        let (filter, active, values) = match c.lower(f) {
+            Err(e) if e == GAP && 2 + c.inputs as usize + c.gates.len() == u16::MAX as usize
+                && f.nodes.iter().any(|n| matches!(n, Node::Select { .. })) =>
+            {
+                c = Circuit { compact: true, ..Circuit::default() };
+                c.lower(f)?
+            }
+            other => other?,
+        };
         let lanes = |args: &[Atom]| args.iter().map(|&a| values.word(a).to_vec()).collect();
         (filter, active, lanes(&f.result), lanes(&f.fallback))
     };
