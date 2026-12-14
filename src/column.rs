@@ -5,6 +5,8 @@ use vstd::prelude::*;
 mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
+#[path = "generated_word.rs"]
+pub mod generated_word;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::{omega_intern, omega_parse};
@@ -332,7 +334,7 @@ pub fn render_step(pos: usize, slot: usize, count: usize, raw: u8) -> (u8, usize
         r.1 == (!spec && !literal),
 ))]
 pub fn word_mode(spec: bool, sub: bool, literal: bool) -> (u64, bool) {
-    let (_, [mode, check]) = generated_emit::omega_word_mode([
+    let (_, [mode, check]) = generated_word::omega_word_mode([
         spec as u64, sub as u64, literal as u64,
     ]);
     (mode, check == 1)

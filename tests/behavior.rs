@@ -2230,6 +2230,11 @@ fn expansion_consumes_fields_once_and_stops_at_the_template_bound() {
 
 #[test]
 fn wide_generation_distinguishes_biased_execution_from_signed_contracts() {
+    let templates = front::parse(include_str!("../bootstrap/word.omega")).unwrap();
+    assert_eq!(
+        native::render(&templates, true),
+        include_str!("../src/generated_word.rs")
+    );
     let source = format!("{WIDE_SUM}\n{WIDE_SUB}");
     let code = native::render(&front::parse(&source).unwrap(), true);
     for line in [

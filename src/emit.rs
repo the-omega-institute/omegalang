@@ -1,6 +1,7 @@
 //! Render the compiler's fixed Omega layouts. Only template bytes expand
 //! placeholders. A field containing '@' is copied literally.
 pub use crate::column::generated_emit::*;
+pub use crate::column::generated_word::{omega_word_check, omega_word_expr, omega_word_flag, omega_word_low};
 
 pub type Layout = fn([u64; 2]) -> (bool, [u64; 1]);
 
