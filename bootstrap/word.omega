@@ -1,14 +1,40 @@
 module compiler::word;
 
-// 0 and 1 emit executable add and subtract. 2 and 3 emit their contracts.
-// An executable subtraction starts with a 2^64 bias.
-fn word_mode(spec:U64, sub:U64, literal:U64) -> Reg[2]
-    witness(spec=0,sub=1,literal=0)
-    requires spec<=1 && sub<=1 && literal<=1
-    ensures result==[select(spec<=0,sub,2+sub),select(spec<=0,select(literal<=0,1,0),0)]
+// Use the original node tag before addition operands are sorted for lookup.
+// Statement 0..4 selects add, subtract, select, low word or outgoing bit.
+// Modes 0/1 use executable arithmetic, 2/3 mathematical integers.
+// The last two fields select the carry check and proof_cells operation.
+fn emit_plan(tag:U64, spec:U64, origin:U64, value:U64) -> Reg[4]
+    witness(tag=5,spec=0,origin=2,value=9)
+    requires tag<=6 && spec<=1 && origin<=2
+    ensures result==[
+        select(tag<=0,0,select(tag==3,1,select(tag==6,2,
+            select(tag==2,4,select(tag==5,4,3))))),
+        select(spec<=0,select(tag<=2,0,1),select(tag<=2,2,3)),
+        select(spec<=0,select(tag<=0,0,select(tag==3,0,select(tag==6,0,
+            select(origin==1,select(value<=1,0,1),1)))),0),
+        select(tag<=0,0,select(tag==3,1,select(tag==6,4,select(tag<=2,2,3))))]
 {
-    let check=select(literal<=0,1,0);
-    return [select(spec<=0,sub,2+sub),select(spec<=0,check,0)];
+    let output=select(tag==2,4,select(tag==5,4,3));
+    let stmt=select(tag<=0,0,select(tag==3,1,select(tag==6,2,output)));
+    let mode=select(spec<=0,select(tag<=2,0,1),select(tag<=2,2,3));
+    let dynamic=select(origin==1,select(value<=1,0,1),1);
+    let check=select(spec<=0,select(tag<=0,0,select(tag==3,0,select(tag==6,0,dynamic))),0);
+    let record=select(tag<=0,0,select(tag==3,1,select(tag==6,4,select(tag<=2,2,3))));
+    return [stmt,mode,check,record];
+}
+
+// Predicate borrows record independently. In the body, either output of
+// a word operation can appear first. 6 means covered and 7 rejects.
+fn trace_kind(kind:U64, high:U64, predicate:U64, seen:U64) -> U64
+    witness(kind=3,high=1,predicate=0,seen=1)
+    requires kind<=4 && high<=1 && predicate<=1 && seen<=1
+    ensures result==select(predicate==1,select(kind==3,select(high==1,3,7),7),
+        select(seen==1,select(kind==2,6,select(kind==3,6,kind)),kind))
+{
+    let prefix=select(kind==3,select(high==1,3,7),7);
+    let repeat=select(kind==2,6,select(kind==3,6,kind));
+    return select(predicate==1,prefix,select(seen==1,repeat,kind));
 }
 
 fn word_expr(kind:U64, i:U64) -> U64

@@ -77,6 +77,7 @@ for stage in rebuilt next; do
             cmp "$prior/$name" "$out/$name"
         done
         if [ "$previous" = rebuilt ]; then
+            cmp "$prior/native" "$out/native"
             cmp "$prior/report.json" "$out/report.json"
             diff -qr "$prior/finite" "$out/finite"
         fi

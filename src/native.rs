@@ -7,7 +7,28 @@ use crate::{
     },
     front::{Atom, Bound, Function, Node, Op},
 };
-use std::fmt::Write;
+use std::{fmt::Write, path::Path, process::Command};
+
+// verus-boundary 62d30066870190be8eafb0cdd2c2a98456c8c09a756d982fb9d94d1a55c63763 Compile the staged source with a stable file name in the native program.
+pub fn compile(
+    src: &Path,
+    bin: &Path,
+    run: impl FnOnce(&mut Command, &str) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let mut remap = src.as_os_str().to_owned();
+    remap.push("=/omega/impl.rs");
+    run(
+        Command::new("rustc")
+            .args(["--edition", "2024", "--crate-name", "omega_native", "-O"])
+            .arg("--remap-path-prefix")
+            .arg(remap)
+            .arg(src)
+            .arg("-o")
+            .arg(bin),
+        "NATIVE_BUILD",
+    )?;
+    Ok(())
+}
 
 // verus-boundary 662ad90f46bf209f93934849732bd4ad81559d8bc2abcc24c30cf490e08fbbfc Send one native request and compare one bounded newline-terminated response
 pub fn exchange(
@@ -140,7 +161,7 @@ fn rust(a: Atom) -> String {
     expand(omega_operand, kind, &[&value])
 }
 
-// verus-boundary 19068c5dea22ff63158eeb4fafb865848adada8c03bacbf1f6c2e554897110fb Supply the same SSA operands to the generated executable and specification layouts.
+// verus-boundary 621d148363dbf3052a801611df860bdb1a11554c8871cce6a34dc1926710871d Supply ordered operands to the selected executable and specification layouts.
 fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
     let layout: Layout = if spec {
         omega_verus_stmt
@@ -149,47 +170,28 @@ fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
     };
     for (k, node) in nodes.iter().copied().enumerate() {
         let id = (k + start).to_string();
-        let line = match node {
-            Node::Binary(op, a, b) => {
-                expand(layout, u64::from(op == Op::Sub), &[&id, &rust(a), &rust(b)])
-            }
-            Node::Limb {
-                op,
-                x,
-                y,
-                carry,
-                high,
-            } => {
-                let (mode, check) = crate::column::word_mode(
-                    spec,
-                    op == Op::Sub,
-                    matches!(carry, Atom::Const(0 | 1)),
-                );
-                let c = rust(carry);
-                if check {
+        let plan = node.emission(spec);
+        let [x, y, a, b] = plan.args;
+        let line = match plan.statement {
+            0 | 1 => expand(layout, plan.statement, &[&id, &rust(x), &rust(y)]),
+            2 => expand(layout, plan.statement, &[&id, &rust(x), &rust(y), &rust(a), &rust(b)]),
+            3 | 4 => {
+                let c = rust(a);
+                if plan.check {
                     code.push_str(&expand(omega_word_check, 0, &[&c]));
                 }
                 code.push_str(&expand(
                     omega_word_expr,
-                    mode,
+                    plan.mode,
                     &[&id, &rust(x), &rust(y), &c],
                 ));
-                if high {
-                    expand(omega_word_flag, mode, &[&id, &id])
+                if plan.statement == 4 {
+                    expand(omega_word_flag, plan.mode, &[&id, &id])
                 } else {
-                    expand(omega_word_low, mode, &[&id, &id, &id, &id])
+                    expand(omega_word_low, plan.mode, &[&id, &id, &id, &id])
                 }
             }
-            Node::Select {
-                left,
-                right,
-                yes,
-                no,
-            } => expand(
-                layout,
-                2,
-                &[&id, &rust(left), &rust(right), &rust(yes), &rust(no)],
-            ),
+            _ => unreachable!("invalid generated statement"),
         };
         code.push_str(&line);
     }

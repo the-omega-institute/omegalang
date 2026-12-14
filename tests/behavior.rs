@@ -103,6 +103,50 @@ fn read_replay_stops_on_the_original_consumer_error() {
 }
 
 #[test]
+fn native_build_remaps_only_the_embedded_source_path() {
+    use std::{ffi::OsStr, path::Path};
+
+    let check = |src: &OsStr, bin: &OsStr, mapping: &OsStr| {
+        let result = native::compile(Path::new(src), Path::new(bin), |cmd, kind| {
+            assert_eq!(kind, "NATIVE_BUILD");
+            assert_eq!(cmd.get_program(), "rustc");
+            assert_eq!(cmd.get_current_dir(), None);
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                [
+                    OsStr::new("--edition"),
+                    OsStr::new("2024"),
+                    OsStr::new("--crate-name"),
+                    OsStr::new("omega_native"),
+                    OsStr::new("-O"),
+                    OsStr::new("--remap-path-prefix"),
+                    mapping,
+                    src,
+                    OsStr::new("-o"),
+                    bin,
+                ]
+            );
+            Err("NATIVE_BUILD: rustc exited 1: bad input".into())
+        });
+        assert_eq!(result.unwrap_err(), "NATIVE_BUILD: rustc exited 1: bad input");
+    };
+    check(
+        OsStr::new("out dir/omega-A/impl.rs"),
+        OsStr::new("out dir/omega-A/native"),
+        OsStr::new("out dir/omega-A/impl.rs=/omega/impl.rs"),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        check(
+            OsStr::from_bytes(b"/tmp/\xff/omega-B/impl.rs"),
+            OsStr::from_bytes(b"/tmp/\xff/omega-B/native"),
+            OsStr::from_bytes(b"/tmp/\xff/omega-B/impl.rs=/omega/impl.rs"),
+        );
+    }
+}
+
+#[test]
 fn native_exchange_writes_arguments_and_requires_one_complete_matching_line() {
     use std::io::Cursor;
 
@@ -313,6 +357,79 @@ fn proof_rows_slots_reserve_first_and_last_at_capacity() {
     ] {
         assert_eq!(proof_slot(index, count), expected, "slot {index} of {count}");
     }
+}
+
+#[test]
+fn emission_preserves_unsorted_inputs_and_records_each_word_once() {
+    use front::{Atom::*, Function, Node::*, Op::*};
+    let word = |op, high| Limb {
+        op, x: Param(1), y: Param(0), carry: Const(1), high,
+    };
+    let f = Function {
+        name: "ordered".into(),
+        inputs: 2,
+        witness: vec![2, 7],
+        requires: vec![(Param(0), Const(9)), (Param(1), Const(9))],
+        nodes: vec![
+            Binary(Add, Param(1), Param(0)),
+            Binary(Sub, Const(9), Param(0)),
+            word(Add, true), word(Add, false),
+            word(Sub, true), word(Sub, false),
+            Select { left: Temp(3), right: Temp(5), yes: Temp(2), no: Temp(4) },
+        ],
+        result: vec![Temp(6)],
+        ..Function::default()
+    };
+    let fs = std::slice::from_ref(&f);
+    let code = native::render(fs, true);
+    for line in [
+        "let t0 = x[1].checked_add(x[0]).unwrap();",
+        "let t0 = (x[1] as int) + (x[0] as int);",
+        "let t1 = 9u64.checked_sub(x[0]).unwrap();",
+        "let t1 = (9u64 as int) - (x[0] as int);",
+        "let w2 = (x[1] as u128) + (x[0] as u128) + (1u64 as u128);",
+        "let t2 = if w2 >= 18446744073709551616int { 1u64 } else { 0u64 };",
+        "let t4 = if w4 < 0 { 1u64 } else { 0u64 };",
+        "let t6 = if t3 <= t5 { t2 } else { t4 };",
+        "let t6 = if (t3 as int) <= (t5 as int) { t2 as int } else { t4 as int };",
+    ] {
+        assert!(code.contains(line), "{line}");
+    }
+    assert!(!code.contains("assert!(1u64 <= 1u64);"));
+    let (_, script) = proof::emit("", fs).unwrap();
+    let rows: Vec<_> = script.lines()
+        .filter_map(|line| line.trim().strip_prefix("(arithmetic 'ordered_"))
+        .collect();
+    assert_eq!(&rows[2..], [
+        "trace2 'a 7 2 9)", "trace3 's 9 2 7)",
+        "trace4 'a 7 2 9)", "trace5 'a 9 1 10)",
+        "trace6 's 7 2 5)", "trace7 's 5 1 4)",
+        "trace8 's 4 10 {0 - 6})", "sound 'a 0 0 0)",
+    ]);
+}
+
+#[test]
+fn emission_rejects_invalid_predicates_and_carries() {
+    use front::{Atom::*, Function, Node::*, Op::*};
+    let mut f = Function {
+        name: "invalid".into(),
+        inputs: 1,
+        witness: vec![1],
+        predicate_len: 1,
+        ..Function::default()
+    };
+    for node in [
+        Binary(Add, Const(0), Const(1)),
+        Select { left: Param(0), right: Const(0), yes: Const(1), no: Const(0) },
+        Limb { op: Add, x: Param(0), y: Const(0), carry: Const(0), high: true },
+        Limb { op: Sub, x: Param(0), y: Const(0), carry: Const(0), high: false },
+    ] {
+        f.nodes = vec![node];
+        assert_eq!(proof::emit("", std::slice::from_ref(&f)).unwrap_err(),
+            "PROOF_GAP: invalid predicate");
+    }
+    f.nodes = vec![Limb { op: Sub, x: Param(0), y: Const(0), carry: Const(2), high: true }];
+    assert_eq!(proof::emit("", &[f]).unwrap_err(), "PROOF_GAP: invalid carry");
 }
 
 #[test]

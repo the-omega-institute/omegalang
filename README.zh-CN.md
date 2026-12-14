@@ -130,9 +130,11 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [Verus](src/column.rs) 用独立契约检查取出的操作数、每个字的两个 SSA 节点和末字检查条件。[Rust](src/front.rs) 从低到高遍历，复用或登记节点，传入前一字的高位输出，记录约束和诊断信息。证明假定解析器正确提供位宽、位置和前一字的输出。单字和寄存器各槽仍独立计算。
 
+[emit_plan](bootstrap/word.omega) 按 SSA 节点的原始操作数顺序选择 Rust 和 Verus 语句、传入位检查和具体证明的运算。查表时的排序不改变输出顺序。函数体中，同一次运算的低字和进位或借位无论谁先出现，`trace_kind` 都只记录一次算术转换。前提比较即使只输出借位，也要单独记录。[Verus](src/column.rs) 根据节点类型独立检查这些决定。证明假定 [Rust](src/proof.rs) 正确读取操作数和已有记录。Rust 还负责写出轨迹。
+
 生成的 `render_step` 决定何时复制一个字节、填入参数、结束或拒绝模板。Verus 检查这些判断和读取位置的范围。[多字运算程序](bootstrap/word.omega) 生成多字加减法。例如低 64 位计算 `0 - 1` 时，要向高位借 1，低位留下 `2^64 - 1`。Rust 先加 `2^64` 再减，Verus 用有符号整数表示差值。
 
-`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成六个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再比较两代的报告、电路、见证和 LRAT。每份 MMB 都由 mm0-c 独立复核。扫描循环、部分解析和类型检查、函数外层结构、输出缓冲区及写入循环、证明步骤安排、电路存储和写入、工具调用仍有手写 Rust 代码。
+`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成六个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。扫描循环、部分解析和类型检查、函数外层结构、输出缓冲区及写入循环、证明步骤安排、电路存储和写入、工具调用仍有手写 Rust 代码。
 
 `--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证生成函数及位列组合。
 
