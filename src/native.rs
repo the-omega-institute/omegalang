@@ -1,7 +1,10 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    emit::{Layout, expand, omega_native_stmt, omega_operand, omega_verus_stmt},
+    emit::{
+        Layout, expand, omega_native_stmt, omega_operand, omega_verus_stmt, omega_word_check,
+        omega_word_expr, omega_word_flag, omega_word_low,
+    },
     front::{Atom, Bound, Function, Node, Op},
 };
 use std::fmt::Write;
@@ -91,7 +94,7 @@ fn rust(a: Atom) -> String {
     expand(omega_operand, kind, &[&value])
 }
 
-// verus-boundary c1f602b89cf33c0942d59aaa6aae3b6c9a7bc2dcf7673d802955fb4acca3bf8b Supply the same SSA operands to the generated executable and specification layouts.
+// verus-boundary deb417888c7963dc0ab97be612ac475a30ae6d9c2d2d2f0fffcb2ad3e8e2ddd0 Supply the same SSA operands to the generated executable and specification layouts.
 fn statements(code: &mut String, nodes: &[Node], spec: bool) {
     let layout: Layout = if spec {
         omega_verus_stmt
@@ -111,40 +114,25 @@ fn statements(code: &mut String, nodes: &[Node], spec: bool) {
                 carry,
                 high,
             } => {
-                // The contract uses the signed mathematical difference.
-                // Bias only executable subtraction by one radix to avoid underflow.
-                let (x, y, c) = (rust(x), rust(y), rust(carry));
-                let sign = if op == Op::Add { "+" } else { "-" };
-                if !spec && !matches!(carry, Atom::Const(0 | 1)) {
-                    writeln!(code, "    assert!({c} <= 1u64);").unwrap();
+                let (mode, check) = crate::column::word_mode(
+                    spec,
+                    op == Op::Sub,
+                    matches!(carry, Atom::Const(0 | 1)),
+                );
+                let c = rust(carry);
+                if check {
+                    code.push_str(&expand(omega_word_check, 0, &[&c]));
                 }
-                let (indent, ty) = if spec {
-                    ("                ", "int")
+                code.push_str(&expand(
+                    omega_word_expr,
+                    mode,
+                    &[&id, &rust(x), &rust(y), &c],
+                ));
+                if high {
+                    expand(omega_word_flag, mode, &[&id, &id])
                 } else {
-                    ("    ", "u128")
-                };
-                let radix = format!("18446744073709551616{ty}");
-                let bias = if !spec && op == Op::Sub {
-                    format!("{radix} + ")
-                } else {
-                    String::new()
-                };
-                let raw = format!("{bias}({x} as {ty}) {sign} ({y} as {ty}) {sign} ({c} as {ty})");
-                writeln!(code, "{indent}let w{k} = {raw};").unwrap();
-                let result = if high {
-                    let flag = match (op, spec) {
-                        (Op::Add, _) => format!("w{k} >= {radix}"),
-                        (Op::Sub, true) => format!("w{k} < 0"),
-                        (Op::Sub, false) => format!("w{k} < {radix}"),
-                    };
-                    format!("if {flag} {{ 1u64 }} else {{ 0u64 }}")
-                } else if spec && op == Op::Sub {
-                    format!("if w{k} < 0 {{ w{k} + {radix} }} else {{ w{k} }}")
-                } else {
-                    let cast = if spec { "" } else { " as u64" };
-                    format!("if w{k} >= {radix} {{ (w{k} - {radix}){cast} }} else {{ w{k}{cast} }}")
-                };
-                format!("{indent}let t{k} = {result};\n")
+                    expand(omega_word_low, mode, &[&id, &id, &id, &id])
+                }
             }
             Node::Select {
                 left,

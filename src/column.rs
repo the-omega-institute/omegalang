@@ -5,6 +5,8 @@ use vstd::prelude::*;
 mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
+#[path = "generated_word.rs"]
+pub mod generated_word;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::{omega_intern, omega_parse};
@@ -304,4 +306,36 @@ pub fn decimal_step(prefix: u64, c: u8) -> Option<u64> {
         omega_decimal_last([digit])
     };
     Some(value)
+}
+
+/// Return event, next byte and next field. Events 1 and 2 advance, 3 finishes.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 <= 3,
+        (r.0 == 1) == (pos < 128 && slot <= 128 && count <= 128 && raw != 0 && raw != 64),
+        (r.0 == 2) == (pos < 128 && slot < count <= 128 && raw == 64),
+        (r.0 == 3) == (pos <= 128 && count <= 128 && slot == count && raw == 0),
+        r.0 == 1 || r.0 == 2 ==> r.1 == pos + 1 && r.1 <= 128,
+        r.0 == 1 ==> r.2 == slot,
+        r.0 == 2 ==> r.2 == slot + 1 && r.2 <= count,
+))]
+pub fn render_step(pos: usize, slot: usize, count: usize, raw: u8) -> (u8, usize, usize) {
+    if pos > 128 || slot > 128 || count > 128 { return (0, pos, slot); }
+    let (_, [event, next, field]) = generated_emit::omega_render_step([
+        pos as u64, slot as u64, count as u64, raw as u64,
+    ]);
+    (event as u8, next as usize, field as usize)
+}
+
+/// Modes 0/1 emit executable sums/differences, 2/3 use mathematical integers.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 == (if spec { 2int } else { 0int }) + (if sub { 1int } else { 0int }),
+        r.1 == (!spec && !literal),
+))]
+pub fn word_mode(spec: bool, sub: bool, literal: bool) -> (u64, bool) {
+    let (_, [mode, check]) = generated_word::omega_word_mode([
+        spec as u64, sub as u64, literal as u64,
+    ]);
+    (mode, check == 1)
 }

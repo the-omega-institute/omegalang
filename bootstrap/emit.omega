@@ -72,3 +72,20 @@ fn name_suffix(kind: U64, i: U64) -> U64
         select(kind <= 1, byte(i, "trace@"),
         byte(i, "sound")));
 }
+
+// One transition in any Rust, Verus, MM0 or MM1 layout.
+// Events 0..3 reject, copy one byte, insert one opaque field, or finish.
+fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
+    witness(pos=4,slot=1,count=2,raw=64)
+    requires pos<=128 && slot<=128 && count<=128 && raw<=255
+    ensures result==[
+        select(raw<=0,select(slot==count,3,0),select(pos==128,0,
+            select(raw==64,select(count<=slot,0,2),1))),
+        pos+1,select(raw==64,slot+1,slot)]
+{
+    let insert=select(count<=slot,0,2);
+    let output=select(raw==64,insert,1);
+    let end=select(slot==count,3,0);
+    let event=select(raw<=0,end,select(pos==128,0,output));
+    return [event,pos+1,select(raw==64,slot+1,slot)];
+}
