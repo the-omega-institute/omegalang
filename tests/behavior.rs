@@ -21,6 +21,32 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn replay_keeps_absolute_names_and_rejects_invalid_rows() {
+    let f = front::parse(ADD).unwrap().remove(0);
+    let mut rows = vec![vec![1, 2]; 256];
+    assert_eq!(limits::replay_end(0, rows.len()), Some(256));
+    assert_eq!(limits::replay_end(256, rows.len()), None);
+    assert_eq!(
+        limits::replay_end(usize::MAX - 1, usize::MAX),
+        Some(usize::MAX)
+    );
+    assert!(proof::replay("", &f, &[], 0).is_err());
+    rows.push(vec![13, 28]);
+    let (first, _) = proof::replay("", &f, &rows, 0).unwrap();
+    let (last, commands) = proof::replay("", &f, &rows, 256).unwrap();
+    assert_eq!(first.lines().count(), 256 * 3);
+    assert!(first.contains("replay255_sound"));
+    assert!(!first.contains("replay256"));
+    assert_eq!(last.lines().count(), 3);
+    assert!(commands.contains("'replay256_sound 'a 13 28 41)"));
+    assert!(proof::replay("", &f, &rows, 257).is_err());
+    for bad in [vec![1], vec![2, 3, 4], vec![101, 0]] {
+        rows[256] = bad;
+        assert!(proof::replay("", &f, &rows, 256).is_err());
+    }
+}
+
+#[test]
 fn disabled_transfer_returns_initial_state() {
     let f = front::parse(FIRE).unwrap().remove(0);
     let mut args = f.witness.clone();

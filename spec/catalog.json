@@ -49,6 +49,7 @@
         "Accept exchanged addends in scalar, register and multiword contracts. Preserve carry, operand origin, lane and width checks. Reject reordered subtraction and selection.",
         "Check both transfer branches and compare at least 1000 valid inputs per function.",
         "Verify concrete zero-axiom conversions independently in L0 and mm0-c.",
+        "For a single finite function, compare every replay row with native and circuit results in addition to the normal samples. Use absolute row numbers in independently checked groups of at most 256.",
         "Instantiate each requested width in source order and reject the whole build if any concrete instance fails.",
         "Check Nat[B] inputs and every intermediate for 1 through 4096 bits within resource limits. Propagate carry and borrow between scalar words and reject nonzero padding. Keep Reg[K,B] lanes independent with K and B each in 1 through 64.",
         "Assemble 1 to 64 ordered scalar expressions into a register. Check every lane and preserve order through calls, generated Rust and circuit outputs.",
@@ -68,7 +69,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/46",
         "https://github.com/the-omega-institute/omegalang/issues/55",
         "https://github.com/the-omega-institute/omegalang/issues/59",
-        "https://github.com/the-omega-institute/omegalang/issues/61"
+        "https://github.com/the-omega-institute/omegalang/issues/61",
+        "https://github.com/the-omega-institute/omegalang/issues/69"
       ]
     },
     {
