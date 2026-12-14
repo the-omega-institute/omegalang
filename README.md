@@ -127,16 +127,21 @@ target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=ta
 ## Ordered inputs
 
 Use `build FILE --finite --replay=rows.json` with a single function. Supply a
-nonempty JSON array of input arrays, up to 8 MiB. Each row contains the
+nonempty JSON array of input arrays. Each row contains exactly the
 function's unsigned 64-bit words in parameter order, low word first.
 For example, `[[1,2],[13,28]]` calls a two-word function twice.
 Each row runs through the interpreter, circuit and native driver in addition
 to the ordinary differential samples. The report records their count in
-`replayed`. A bad row fails the build before publication.
+`replayed`. The compiler reads the file once, buffering up to 256 rows.
+It checks each driver reply before sending the next request. The proof
+uses the same rows. A malformed tail, driver failure or rejected proof
+stops the build before any batch is published.
 
 `replay/0`, `replay/256`, etc. each contain `target.mm0`, `proof.mm1` and
 `proof.mmb`. Theorems use absolute row numbers such as `replay256_sound`.
-Each group must fit the usual 4,072 conversions and file size limits.
+Each group must fit 4,072 conversions and the 8 MiB limit on each MM0,
+MM1 and MMB file. The input stream can exceed 8 MiB. Staging space on
+disk still grows with the number of certificates.
 The consumer checks the expected input sequence and continuity across groups.
 
 ## All-input certificates

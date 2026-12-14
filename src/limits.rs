@@ -7,15 +7,16 @@ pub const REPLAY_ROWS: usize = 256;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r.is_some() == (start < total),
-        r.is_some() ==> start < r.unwrap() <= total,
-        r.is_some() ==> r.unwrap() <= start + REPLAY_ROWS,
-        r.is_some() ==> r.unwrap() == total || r.unwrap() == start + REPLAY_ROWS,
+        r.is_some() == (0 < len <= REPLAY_ROWS && start + len <= usize::MAX),
+        r.is_some() ==> r.unwrap() == start + len,
+        r.is_some() ==> start <= start + (len - 1) < r.unwrap() <= usize::MAX,
 ))]
-pub fn replay_end(start: usize, total: usize) -> Option<usize> {
-    if start >= total { None }
-    else if total - start > REPLAY_ROWS { Some(start + REPLAY_ROWS) }
-    else { Some(total) }
+pub fn replay_next(start: usize, len: usize) -> Option<usize> {
+    if len == 0 || len > REPLAY_ROWS || len > usize::MAX - start {
+        None
+    } else {
+        Some(start + len)
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
