@@ -227,7 +227,7 @@ pub fn replay(
     )
 }
 
-// verus-boundary 1d173408b7557c67d3e612883e6104a788db3f1807f5e9187424423da1f1df33 Serialize checked SSA operands into MM0 declarations and MM1 instructions
+// verus-boundary d717e7f2c603109b656236bb3cc701e319b2bee485c9739d74152a555d3ff5e2 Serialize checked SSA operands into MM0 declarations and MM1 instructions
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -304,11 +304,10 @@ fn emit_rows<'a>(
                     } => {
                         // Inlined prerequisites can have a borrow without a low output.
                         let key = (op == Op::Add, x, y, carry);
-                        let kind = if high && recorded.contains(&key) {
-                            Record::Covered
-                        } else {
-                            recorded.insert(key);
+                        let kind = if recorded.insert(key) {
                             Record::Word(op)
+                        } else {
+                            Record::Covered
                         };
                         let (x, y, c) = (value(x), value(y), value(carry));
                         record(&mut cells, kind, x, y, c, 0);

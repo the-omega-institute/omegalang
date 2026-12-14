@@ -192,9 +192,9 @@ For these entries, `finite.countdown_bound` in the report gives H. The active wi
 operand order, number of conversions and name suffix for the concrete
 witness trace. A selection records the difference of the compared words
 and the selected value. A limb records its arithmetic and the incoming
-carry or borrow. A flag can reuse a previous recording of the same
-operation, operands and carry. An inlined condition with no low result
-still records both operations.
+carry or borrow. The low word and its flag share a single recording of
+the same operation, operands and carry, whichever appears first in the
+body. An inlined condition with no low result still records both operations.
 
 [Verus](src/column.rs) checks the generated plans against the requested
 record kind. [Rust](src/proof.rs) selects that kind, resolves operands,

@@ -126,6 +126,37 @@ fn concrete_cells_record_operand_bits_and_carry() {
 }
 
 #[test]
+fn inline_condition_and_word_share_records_in_either_order() {
+    let src = "fn keep(x: Nat[128]) -> Nat[128]
+    witness(x=[7, 0]) requires x >= 1 ensures result == x
+{ return x; }
+
+fn lowfirst(x: Nat[128]) -> Nat[128]
+    witness(x=[0, 2]) requires x[1] >= 1 ensures result == x
+{ let d = x - 1; return keep(x); }
+
+fn highfirst(x: Nat[128]) -> Nat[128]
+    witness(x=[0, 2]) requires x[1] >= 1 ensures result == x
+{ let v = keep(x); let d = x - 1; return v; }";
+    let functions = front::parse(src).unwrap();
+    let (_, script) = proof::emit("", &functions).unwrap();
+    for name in ["lowfirst", "highfirst"] {
+        let prefix = format!("(arithmetic '{name}_");
+        let cells = script.lines()
+            .filter_map(|line| line.trim().strip_prefix(&prefix))
+            .collect::<Vec<_>>();
+        assert_eq!(cells, [
+            "witness 's 2 1 1)",
+            "trace1 's 0 1 {0 - 1})",
+            "trace2 's 18446744073709551615 0 18446744073709551615)",
+            "trace3 's 2 0 2)",
+            "trace4 's 2 1 1)",
+            "sound 's 0 0 0)",
+        ]);
+    }
+}
+
+#[test]
 fn inline_comparison_records_borrows_without_low_word_results() {
     let src = "fn keep(x:Nat[128],y:Nat[128])->Nat[128]
     witness(x=[5,2],y=[5,2]) requires y<=x ensures result==x {return x;}
