@@ -1681,3 +1681,95 @@ fn generated_string_steps_match_the_byte_grammar() {
         }
     }
 }
+
+const FOLD: &str = "fn digits(x:Reg[3])->U64
+    witness(x=[1,2,3]) requires forall i in 0..3 => x[i]<=9
+    ensures result==fold(i in 0..3, n:U64=0 => n+n+x[i])
+    {return fold(i in 0..3, n:U64=0 => n+n+x[i]);}";
+
+#[test]
+fn fold_is_left_to_right_and_certified() {
+    let f = front::parse(FOLD).unwrap().remove(0);
+    proof::emit("", std::slice::from_ref(&f)).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for x in [[1, 2, 3], [3, 2, 1], [9, 0, 4]] {
+        let expected = 4 * x[0] + 2 * x[1] + x[2];
+        assert_eq!(native::interpret(&f, &x).unwrap().1, [expected]);
+        assert_eq!(cert.observe(&x).unwrap().1, [expected]);
+    }
+}
+
+#[test]
+fn fold_checks_local_state_and_all_expansion_limits() {
+    let count = "fn count(x:U64)->U64 witness(x=0) requires x<=64
+        ensures result==fold(i in 0..64,n:U64=x => n+1)
+        {return fold(i in 0..64,n:U64=x => n+1);}";
+    for k in [1, 64] {
+        let f = front::parse(&count.replace("..64", &format!("..{k}")))
+            .unwrap()
+            .remove(0);
+        assert_eq!(f.nodes.len(), k);
+        proof::validate(&f).unwrap();
+        assert_eq!(native::interpret(&f, &[1]).unwrap().1, [1 + k as u64]);
+    }
+    let too_many = count.replace("n+1", &format!("n{}", "+1".repeat(65)));
+    assert!(
+        front::parse(&too_many)
+            .unwrap_err()
+            .contains("CAPACITY: SSA")
+    );
+    let swap = "type Pair = Reg[2];
+        fn rotate(x:Pair)->Pair witness(x=[1,2]) requires x[0]<=255
+        ensures result==[x[1],x[0]] { return fold(i in 0..3, p:Pair=x => [p[1],p[0]]); }";
+    let f = front::parse(swap).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[1, 2]).unwrap().1, [2, 1]);
+    for (from, to) in [
+        ("fold(i in 0..3", "fold(i in 0..0"),
+        ("fold(i in 0..3", "fold(i in 0..65"),
+        ("fold(i in 0..3", "fold(i in 0..4"),
+        ("fold(i in", "fold(x in"),
+        ("n:U64", "i:U64"),
+        ("n:U64", "x:U64"),
+        ("n:U64=0", "n:Nat[8]=256"),
+        ("n:U64=0", "n:U64=x"),
+        ("n:U64=0", "n:U64=n"),
+        ("n:U64=0", "n:U64=fold(j in 0..1,t:U64=0=>t)"),
+        ("n+n+x[i]", "fold(j in 0..1,t:U64=0=>t)"),
+        ("n+n+x[i]", "x"),
+        ("n+n+x[i]", "[x[i]]"),
+    ] {
+        let src = FOLD.replace(from, to);
+        assert!(front::parse(&src).is_err(), "{src}");
+    }
+    let leak = FOLD
+        .replace("{return fold", "{let a=fold")
+        .replace(";}", ";return n;}");
+    assert!(front::parse(&leak).unwrap_err().contains("unbound n"));
+    let wrong = FOLD.replacen("n+n+x[i]", "n+x[i]", 1);
+    assert!(
+        front::parse(&wrong)
+            .unwrap_err()
+            .contains("unmatched expression")
+    );
+}
+
+#[test]
+fn fold_rejects_overwritten_overflow_in_every_position() {
+    let src = "fn bad(x:Reg[3,8])->U64 witness(x=[0,0,0])
+        requires forall j in 0..3 => x[j]<=255 ensures result==0
+        {let dead=fold(i in 0..3,n:Nat[8]=0=>x[i]+1);return 0;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+    assert!(finite::encode(&f).is_err());
+    assert_eq!(native::interpret(&f, &[254; 3]).unwrap().1, [0]);
+    for i in 0..3 {
+        let mut values = [0; 3];
+        values[i] = 255;
+        assert!(
+            native::interpret(&f, &values)
+                .unwrap_err()
+                .contains("bit width")
+        );
+    }
+}
