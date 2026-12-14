@@ -1545,3 +1545,139 @@ fn scanner_step_bounds_and_eof() {
     let program = COMPOSED.replace("fn pair", "// hello\n// second\nfn\u{3000}pair");
     assert_eq!(front::parse(&program).unwrap().len(), 3);
 }
+
+#[test]
+fn quoted_bytes_preserve_escape_and_capacity_rules() {
+    let cases = [
+        (r#""\"\\\/\b\f\n\r\t""#, "\"\\/\x08\x0c\n\r\t"),
+        (r#""\ud83D\uDE00\u0041""#, "\u{1f600}A"),
+        (
+            r#""\u0001\u007f\u0080\u07ff\u0800\ud7ff\ue000\uffff""#,
+            "\u{1}\u{7f}\u{80}\u{7ff}\u{800}\u{d7ff}\u{e000}\u{ffff}",
+        ),
+        (r#""\ud800\udc00\uDBFF\uDFFF""#, "\u{10000}\u{10ffff}"),
+        (r#""\u0022\u005c\u007d""#, "\"\\}"),
+    ];
+    for (literal, decoded) in cases {
+        let f = front::parse(&byte_rule(literal)).unwrap().remove(0);
+        for (i, b) in decoded.bytes().chain([0]).enumerate() {
+            assert_eq!(
+                native::interpret(&f, &[i as u64]).unwrap().1,
+                [u64::from(b)]
+            );
+        }
+    }
+    let at_limit = format!("\"{}\"", r"\ud800\udc00".repeat(32));
+    let valid = front::parse(&byte_rule(&at_limit)).unwrap().remove(0);
+    assert_eq!(native::interpret(&valid, &[127]).unwrap().1, [128]);
+    let over = format!("\"{}x\"", r"\ud800\udc00".repeat(32));
+    assert!(
+        front::parse(&byte_rule(&over))
+            .unwrap_err()
+            .contains("CAPACITY")
+    );
+    for bad in [
+        r#""\uD800""#,
+        r#""\uDC00""#,
+        r#""\uD800\uD800""#,
+        r#""\uD800x""#,
+        r#""\uD800\u0041""#,
+        r#""\uD800\\uDC00""#,
+        r#""\udfff\ud800""#,
+        r#""\u0000""#,
+        r#""\u00gg""#,
+        r#""\u00""#,
+        r#""\x41""#,
+        "\"\n\"",
+        "\"\0\"",
+    ] {
+        assert!(front::parse(&byte_rule(bad)).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn every_nonzero_unicode_scalar_round_trips() {
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(16);
+    let mut count = 0;
+    for ch in (1..=0x10ffff).filter_map(char::from_u32) {
+        encoded.clear();
+        encoded.push_str("x\"");
+        for u in ch.encode_utf16(&mut [0; 2]) {
+            write!(encoded, "\\u{u:04x}").unwrap();
+        }
+        encoded.push_str("\",");
+        let (end, bytes) = front::quoted(&encoded, 1).unwrap();
+        assert_eq!(end, encoded.len() - 1);
+        assert_eq!(bytes, ch.encode_utf8(&mut [0; 4]).as_bytes(), "{ch:?}");
+        count += 1;
+    }
+    assert_eq!(count, 1_112_063);
+    for u in 0xd800..=0xdfff {
+        assert!(front::quoted(&format!("\"\\u{u:04x}\""), 0).is_err());
+    }
+    let pair = r#""\ud800\udc00""#;
+    for i in 0..pair.len() {
+        assert!(front::quoted(&pair[..i], 0).is_err());
+    }
+}
+
+#[test]
+fn generated_string_steps_match_the_byte_grammar() {
+    use column::generated_text::{omega_escape, omega_hex, omega_text_step};
+    let fs = front::parse(include_str!("../bootstrap/text.omega")).unwrap();
+    assert_eq!(
+        native::render(&fs, true),
+        include_str!("../src/generated_text.rs")
+    );
+    let step = fs.iter().find(|f| f.name == "text_step").unwrap();
+    let b = finite::encode(step).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for c in 0..=u8::MAX {
+        let byte = u64::from(c);
+        let hex = u64::from((c as char).to_digit(16).unwrap_or(16));
+        let escape = match c {
+            b'"' | b'/' | b'\\' => byte,
+            b'b' => 8,
+            b'f' => 12,
+            b'n' => 10,
+            b'r' => 13,
+            b't' => 9,
+            b'u' => 256,
+            _ => 0,
+        };
+        assert_eq!(omega_hex([byte]), (true, [hex]));
+        assert_eq!(omega_escape([byte]), (true, [escape]));
+        for mode in 0..=7 {
+            let (next, event, value) = match mode {
+                0 => match c {
+                    0..=31 => (0, 0, byte),
+                    b'"' => (0, 1, byte),
+                    b'\\' => (1, 3, byte),
+                    _ => (0, 2, byte),
+                },
+                1 => match escape {
+                    0 => (0, 0, 0),
+                    256 => (2, 3, 256),
+                    _ => (0, 2, escape),
+                },
+                2..=5 => (
+                    if mode == 5 { 0 } else { mode + 1 },
+                    if hex == 16 {
+                        0
+                    } else if mode == 5 {
+                        5
+                    } else {
+                        4
+                    },
+                    hex,
+                ),
+                6 => (7, if c == b'\\' { 3 } else { 0 }, hex),
+                _ => (2, if c == b'u' { 3 } else { 0 }, hex),
+            };
+            let want = [next, event, value];
+            assert_eq!(omega_text_step([mode, byte]), (true, want));
+            assert_eq!(b.observe(&[mode, byte]).unwrap().1, want);
+        }
+    }
+}

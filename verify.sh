@@ -52,7 +52,7 @@ tar -xzf "$work/seed.tar.gz" -C "$work"
 cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
 # Build each generation from the same hand-written sources and only the
 # previous generation's emitted modules. No checkout module enters a rebuild.
-for program in column tokens expr emit; do
+for program in column tokens text expr emit; do
     "$work/seed/release/omegalang" build "bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
 done
 previous=seed
@@ -64,10 +64,11 @@ for stage in rebuilt next; do
     cp tactics/omega_norm.mm1 "$root/tactics/"
     cp "$work/$previous-column/module.rs" "$root/src/generated.rs"
     cp "$work/$previous-tokens/module.rs" "$root/src/generated_tokens.rs"
+    cp "$work/$previous-text/module.rs" "$root/src/generated_text.rs"
     cp "$work/$previous-emit/module.rs" "$root/src/generated_emit.rs"
     cp "$work/$previous-expr/module.rs" "$root/src/generated_expr.rs"
     cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
-    for program in column tokens expr emit; do
+    for program in column tokens text expr emit; do
         out="$work/$stage-$program"
         prior="$work/$previous-$program"
         "$work/$stage/release/omegalang" build "bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
@@ -84,6 +85,7 @@ for stage in rebuilt next; do
 done
 cmp src/generated.rs "$work/next-column/module.rs"
 cmp src/generated_tokens.rs "$work/next-tokens/module.rs"
+cmp src/generated_text.rs "$work/next-text/module.rs"
 cmp src/generated_expr.rs "$work/next-expr/module.rs"
 cmp src/generated_emit.rs "$work/next-emit/module.rs"
 # Compile the same two pieces as an external library and consumer.

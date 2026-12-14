@@ -9,7 +9,12 @@ It combines three bytes of lookahead with the scanner state. One call
 returns the next mode, byte cursor, token start and event. At a word
 boundary the scanner emits the word without consuming its delimiter.
 Rust owns the loop, provides UTF-8 widths and Unicode whitespace flags,
-decodes strings, validates spans, tracks nesting and stores tokens.
+validates spans, tracks nesting and stores tokens.
+[Text rules](bootstrap/text.omega) recognize quotes, escapes and hexadecimal
+digits, validate UTF-16 surrogate pairs and compute Unicode scalar values.
+Rust drives the byte loop, encodes valid scalars as UTF-8 and applies the
+128-byte decoded limit. Each token borrows its source spelling. A string
+also holds its decoded bytes, so `byte` only reads them.
 
 ## Bit widths
 
@@ -190,7 +195,7 @@ Tests compare the linked classifier with an independent grammar on all 256 bytes
 
 Rust still supplies the scan loop, UTF-8 decoding, token spelling, recursion, symbol and node storage, lookup, function and contract grammar, some type checks, SSA assembly, function scaffolding, template expansion, proof scheduling, finite circuit encoding and external interfaces. All four generated modules run in the compiler, with 19 generated functions in total.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/9ba86f8de38d4b0e52516347bb3f0cd73691c927). The seed supports register constructors, which the lexer uses for its four results. It emits the four modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all four modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares both rebuilt compilers' finite circuits, witnesses, LRAT proofs and reports byte for byte. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/9ba86f8de38d4b0e52516347bb3f0cd73691c927). The seed supports register constructors, which the lexer uses for its four results. It emits the five modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all five modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares both rebuilt compilers' finite circuits, witnesses, LRAT proofs and reports byte for byte. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 
