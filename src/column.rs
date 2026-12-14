@@ -131,28 +131,41 @@ fn key(a: Atom) -> (u64, u64) {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (a == b),
-))]
-fn same_atom(a: Atom, b: Atom) -> bool {
-    let (ta, x) = key(a);
-    let (tb, y) = key(b);
-    ta == tb && x == y
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == ((a == x && b == y) || (add && a == y && b == x)),
-))]
-fn operands(add: bool, a: Atom, b: Atom, x: Atom, y: Atom) -> bool {
-    let ((ta, a), (tb, b), (tx, x), (ty, y)) = (key(a), key(b), key(x), key(y));
-    let (_, [same]) = generated_expr::omega_operands([
-        if add {1} else {0}, ta, a, tb, b, tx, x, ty, y,
-    ]);
-    same != 0
-}
+pub type NodeKey = [u64; 9];
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub open spec fn decode_atom(tag: u64, value: u64) -> Atom {
+        if tag == 0 { Atom::Param(value as usize) }
+        else if tag == 1 { Atom::Const(value) }
+        else { Atom::Temp(value as usize) }
+    }
+
+    pub open spec fn decode(k: NodeKey) -> Node {
+        let a = decode_atom(k[1], k[2]);
+        let b = decode_atom(k[3], k[4]);
+        let c = decode_atom(k[5], k[6]);
+        let d = decode_atom(k[7], k[8]);
+        let op = if k[0] < 3 { Op::Add } else { Op::Sub };
+        if k[0] == 6 { Node::Select { left: a, right: b, yes: c, no: d } }
+        else if k[0] == 0 || k[0] == 3 { Node::Binary(op, a, b) }
+        else { Node::Limb { op, x: a, y: b, carry: c, high: k[0] == 2 || k[0] == 5 } }
+    }
+
+    pub open spec fn valid_atom(tag: u64, value: u64) -> bool {
+        tag <= 2 && (tag == 1 || value <= usize::MAX)
+    }
+
+    // Unique padding and source tags make the decoded fields lossless.
+    pub open spec fn canonical(k: NodeKey) -> bool {
+        &&& k[0] <= 6
+        &&& valid_atom(k[1], k[2]) && valid_atom(k[3], k[4])
+        &&& valid_atom(k[5], k[6]) && valid_atom(k[7], k[8])
+        &&& (k[0] == 0 || k[0] == 3) ==> (k[5] == 0 && k[6] == 0)
+        &&& k[0] != 6 ==> (k[7] == 0 && k[8] == 0)
+        &&& k[0] <= 2 ==> (k[1] < k[3] || (k[1] == k[3] && k[2] <= k[4]))
+    }
+
     impl Node {
         // The exact sum determines both the output word and its overflow.
         pub open spec fn sum(self, value: spec_fn(Atom) -> int) -> Option<int> {
@@ -172,13 +185,26 @@ verus! {
                 _ => self,
             }
         }
-    }
-}
 
-impl Op {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (self == Op::Add)))]
-    fn is_add(self) -> bool {
-        matches!(self, Op::Add)
+        pub open spec fn has_key(self, k: NodeKey) -> bool {
+            canonical(k) && (decode(k) == self || decode(k) == self.exchanged())
+        }
+    }
+
+    pub proof fn node_key_iff(a: Node, b: Node, p: NodeKey, q: NodeKey)
+        requires a.has_key(p), b.has_key(q),
+        ensures
+            (p == q) == (a == b || a.exchanged() == b),
+            p == q ==> forall |value: spec_fn(Atom) -> int|
+                #[trigger] a.sum(value) == b.sum(value),
+    {
+        if a == b || a.exchanged() == b {
+            assert(decode(p) == decode(q) || decode(p).exchanged() == decode(q));
+            assert(p[0] == q[0]);
+            assert(p[1] == q[1] && p[2] == q[2] && p[3] == q[3] && p[4] == q[4]);
+            assert(p[5] == q[5] && p[6] == q[6] && p[7] == q[7] && p[8] == q[8]);
+            assert(ext_equal(p, q));
+        }
     }
 }
 
@@ -193,26 +219,20 @@ impl Node {
         matches!(self, Node::Limb { op: Op::Sub, high: true, .. })
     }
 
-    /// The first matching node determines the evaluation order in both backends.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == (self == other || self.exchanged() == other),
-            r ==> forall |value: spec_fn(Atom) -> int|
-                #[trigger] self.sum(value) == other.sum(value),
-    ))]
-    pub fn equivalent(self, other: Self) -> bool {
-        match (self, other) {
-            (Node::Binary(op, a, b), Node::Binary(rhs, x, y)) =>
-                op.is_add() == rhs.is_add() && operands(op.is_add(), a, b, x, y),
-            (Node::Limb { op, x: a, y: b, carry, high },
-             Node::Limb { op: rhs, x, y, carry: c, high: h }) =>
-                op.is_add() == rhs.is_add() && high == h && same_atom(carry, c)
-                    && operands(op.is_add(), a, b, x, y),
-            (Node::Select { left, right, yes, no },
-             Node::Select { left: l, right: r, yes: y, no: n }) =>
-                same_atom(left, l) && same_atom(right, r) && same_atom(yes, y) && same_atom(no, n),
-            _ => false,
-        }
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures self.has_key(r)))]
+    pub fn lookup_key(self) -> NodeKey {
+        let pad = Atom::Param(0);
+        let (tag, a, b, c, d) = match self {
+            Node::Binary(op, a, b) =>
+                (match op { Op::Add => 0u64, Op::Sub => 3 }, a, b, pad, pad),
+            Node::Limb { op, x, y, carry, high } => {
+                let tag = match op { Op::Add => 1u64, Op::Sub => 4 };
+                (tag + high as u64, x, y, carry, pad)
+            }
+            Node::Select { left, right, yes, no } => (6, left, right, yes, no),
+        };
+        let ((ta, a), (tb, b), (tc, c), (td, d)) = (key(a), key(b), key(c), key(d));
+        generated_expr::omega_node_key([tag, ta, a, tb, b, tc, c, td, d]).1
     }
 }
 

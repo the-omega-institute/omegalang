@@ -16,6 +16,13 @@ pub const DEPTH: usize = 64;
 pub use crate::column::{Atom, Node, Op};
 pub type Bound = (Atom, Atom);
 
+// Each parsed body owns its index. Only insertion order reaches the backends.
+#[derive(Default)]
+struct Nodes {
+    ordered: Vec<Node>,
+    index: BTreeMap<crate::column::NodeKey, usize>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Value {
     pub reg: bool,
@@ -500,17 +507,16 @@ impl<'a> Parser<'a> {
             bits: width,
         })
     }
-    // verus-boundary 7a59d0a40dabec58b06fd7b67501ce3b25fc0b2c40a30fce21da5a3ec3932e07 Intern a typed operation or report the source token at the bounded table limit.
-    fn intern(&self, nodes: &mut Vec<Node>, node: Node, token: usize) -> Result<Atom> {
-        let used = nodes.len();
-        let index = nodes
-            .iter()
-            .position(|n| n.equivalent(node))
-            .unwrap_or(used);
+    // verus-boundary f17c3c50eb623f4a9b112c15f90e04ae2b97449445b01f1c6dcce1e0bdf2e2cf Intern a typed operation or report the source token at the bounded table limit.
+    fn intern(&self, nodes: &mut Nodes, node: Node, token: usize) -> Result<Atom> {
+        let used = nodes.ordered.len();
+        let key = node.lookup_key();
+        let index = nodes.index.get(&key).copied().unwrap_or(used);
         match omega_intern([self.node_base as u64, used as u64, index as u64]).1[0] {
             1 => Ok(Atom::Temp(index)),
             2 => {
-                nodes.push(node);
+                nodes.index.insert(key, used);
+                nodes.ordered.push(node);
                 Ok(Atom::Temp(used))
             }
             _ => Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
@@ -543,11 +549,11 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 9938eab3f6e69561469f185e47e073ea133137a1d58975eff19e2fa30bddac65 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 6a58b9cd238bda23ad4595f1aa9e823f76abe6117d759fa1c0702e2735673b42 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
-        nodes: &mut Vec<Node>,
+        nodes: &mut Nodes,
         lane: Option<(&str, usize)>,
     ) -> Result<Value> {
         let action = omega_parse([0, self.symbol()]).1[0];
@@ -744,12 +750,12 @@ impl<'a> Parser<'a> {
         }
         Ok(value.clone())
     }
-    // verus-boundary d45c7ea0aef58db820abfe87c84689d105c788f609b6dd2bf8f6478cb69862cf Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary cce398a83355737337639bb24b7a01fd68d518c799fc23db72c618e80d1ceb91 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
         vars: &Env,
-        nodes: &mut Vec<Node>,
+        nodes: &mut Nodes,
         lane: Option<(&str, usize)>,
         token: usize,
     ) -> Result<Value> {
@@ -837,20 +843,20 @@ impl<'a> Parser<'a> {
             lanes: callee.result.iter().map(|&a| bind(a, &temps)).collect(),
         })
     }
-    // verus-boundary 906239b704e41e49dce920baa2b2db590dba13605ea4c69b4cbb19b9cf1d3ee3 Translate left-associated source expressions to a typed SSA graph.
+    // verus-boundary 762ce0e70b0d6a942076365865ca16721efefac7572a0e0f2f4fd39ef76317aa Translate left-associated source expressions to a typed SSA graph.
     fn expr(
         &mut self,
         vars: &Env,
-        nodes: &mut Vec<Node>,
+        nodes: &mut Nodes,
         lane: Option<(&str, usize)>,
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 255a65559c92fcf0c020b8c642bd9f1d11381298224eaa6a33718dbb432c8c58 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary f8b415ec9625757f9672a16baf9e2b8b9d61d75aa5103561f1514d55bee8cdf7 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
-        nodes: &mut Vec<Node>,
+        nodes: &mut Nodes,
         lane: Option<(&str, usize)>,
         state: u64,
     ) -> Result<(Value, u64)> {
@@ -914,8 +920,8 @@ impl<'a> Parser<'a> {
                 .collect::<Result<Vec<_>>>()?;
         }
     }
-    // verus-boundary 41b2058eebe823a057ee950f243ca93c8ee8dd8ea4cbcaebb811e48091f45da7 Expand a fixed left fold with typed local bindings into ordinary checked SSA.
-    fn fold(&mut self, outer: &Env, nodes: &mut Vec<Node>) -> Result<Value> {
+    // verus-boundary 4f191ffda672a5901c9b409b6493933be45ff5033a58d6481c178a06b6aac94f Expand a fixed left fold with typed local bindings into ordinary checked SSA.
+    fn fold(&mut self, outer: &Env, nodes: &mut Nodes) -> Result<Value> {
         if outer.folding {
             return Err("TYPE_ERROR: nested fold".into());
         }
@@ -980,8 +986,8 @@ impl<'a> Parser<'a> {
         }
         Ok((index, n as usize))
     }
-    // verus-boundary 3d250ef8a08e5de69db979f61bc9bf43db6f7fb27f71cd69ff6b6d3097e3ecae Translate a whole scalar bound to the final subtraction borrow.
-    fn order(&self, a: &Value, b: &Value, ge: bool, nodes: &mut Vec<Node>) -> Result<Vec<Bound>> {
+    // verus-boundary 8d0b18f95e7af9be7d0820c30a13bba4c42350ce3ff3fa305400471983c8b08b Translate a whole scalar bound to the final subtraction borrow.
+    fn order(&self, a: &Value, b: &Value, ge: bool, nodes: &mut Nodes) -> Result<Vec<Bound>> {
         if a.bits <= 64 && b.bits <= 64 {
             return if ge { b.zip(a) } else { a.zip(b) };
         }
@@ -996,8 +1002,8 @@ impl<'a> Parser<'a> {
         }
         Ok(vec![(previous.ok_or("TYPE_ERROR: empty comparison")?, Atom::Const(0))])
     }
-    // verus-boundary a3c4a5632acf55f54e9d15d667a77c04dc4b96157a7729f398db8751306348ed Translate comparisons to lane-indexed pairs.
-    fn conditions(&mut self, vars: &Env, nodes: &mut Vec<Node>, eq: bool) -> Result<Vec<Bound>> {
+    // verus-boundary 3add3cff6f78ee4fc09287d832dd51b814a924c2474126281ae4c074961df704 Translate comparisons to lane-indexed pairs.
+    fn conditions(&mut self, vars: &Env, nodes: &mut Nodes, eq: bool) -> Result<Vec<Bound>> {
         let range = self.range(vars)?;
         let start = *self;
         let mut out = vec![];
@@ -1028,11 +1034,11 @@ impl<'a> Parser<'a> {
         }
         Ok(out)
     }
-    // verus-boundary 4feca671a9d1a235f27a8da95b47ed99d49d5e208f64ad6e2b404e27a05da384 Translate a source block and its return shape.
+    // verus-boundary d869f7efb652e5cf6b1dc48075db6a330307ee08593570f1fa6244aa32a26c40 Translate a source block and its return shape.
     fn block(
         &mut self,
         mut env: Env,
-        nodes: &mut Vec<Node>,
+        nodes: &mut Nodes,
         branch: Option<bool>,
     ) -> Result<Value> {
         while self.eat("let") {
@@ -1061,7 +1067,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 3caee633d8ab1d5e8a5c9d3d700cca1358b294499cf215dba6a9ed9f840d20c0 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 7b5de0937a984be5406c89d61e0a1dd41e7d49af097e06f3494d3f57f47dfeec Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1151,7 +1157,8 @@ impl<'a> Parser<'a> {
             self.expect(")")?;
         }
         self.expect("requires")?;
-        f.requires = self.conditions(&env, &mut f.nodes, false)?;
+        let mut nodes = Nodes::default();
+        f.requires = self.conditions(&env, &mut nodes, false)?;
         let mut first = 0;
         for ty in &f.params {
             let used = (ty.bits % 64) as u8;
@@ -1166,10 +1173,10 @@ impl<'a> Parser<'a> {
             }
             first += ty.slots;
         }
-        if !f.nodes.iter().all(Node::input_borrow) {
+        if !nodes.ordered.iter().all(Node::input_borrow) {
             return Err("PROOF_GAP: preconditions require scalar comparisons".into());
         }
-        f.predicate_len = f.nodes.len();
+        f.predicate_len = nodes.ordered.len();
         let mut post = *self;
         let body = self
             .tokens
@@ -1228,29 +1235,30 @@ impl<'a> Parser<'a> {
                 exit,
             });
             f.result = vec![Atom::Param(0)];
+            f.nodes = nodes.ordered;
             return Ok(f);
         }
         let v = if pair {
             self.expect("if")?;
-            f.guard = self.conditions(&env, &mut f.nodes, false)?;
-            if !f.nodes.iter().all(Node::input_borrow) {
+            f.guard = self.conditions(&env, &mut nodes, false)?;
+            if !nodes.ordered.iter().all(Node::input_borrow) {
                 return Err("PROOF_GAP: guard arithmetic".into());
             }
-            f.predicate_len = f.nodes.len();
+            f.predicate_len = nodes.ordered.len();
             self.expect("{")?;
             let success = self.block(
                 Env {
                     prior: Some(scope),
                     ..env.clone()
                 },
-                &mut f.nodes,
+                &mut nodes,
                 Some(true),
             )?;
             self.expect("else")?;
             self.expect("{")?;
-            let mut fallback_nodes = Vec::new();
+            let mut fallback_nodes = Nodes::default();
             let fallback = self.block(env.clone(), &mut fallback_nodes, Some(false))?;
-            if !fallback_nodes.is_empty() {
+            if !fallback_nodes.ordered.is_empty() {
                 return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
             }
             if !fallback.fits(ret) || fallback.lanes.iter().any(|a| matches!(a, Atom::Temp(_))) {
@@ -1265,7 +1273,7 @@ impl<'a> Parser<'a> {
                     prior: Some(scope),
                     ..env.clone()
                 },
-                &mut f.nodes,
+                &mut nodes,
                 None,
             )?
         };
@@ -1280,7 +1288,7 @@ impl<'a> Parser<'a> {
         if !pair {
             env.prior = Some(scope);
         }
-        let body_nodes = f.nodes.len();
+        let body_nodes = nodes.ordered.len();
         post.expect("ensures")?;
         if pair {
             for t in ["result", ".", "0", "==", "true", "==>"] {
@@ -1295,12 +1303,12 @@ impl<'a> Parser<'a> {
             post = start;
             let lane = quantified.as_ref().map(|(v, _)| (v.as_str(), i));
             loop {
-                let a = post.expr(&env, &mut f.nodes, lane)?;
+                let a = post.expr(&env, &mut nodes, lane)?;
                 let cmp = post.word()?;
-                let b = post.expr(&env, &mut f.nodes, lane)?;
+                let b = post.expr(&env, &mut nodes, lane)?;
                 match cmp.as_str() {
                     "==" => f.post.extend(a.zip(&b)?),
-                    ">=" | "<=" if pair => enabled.extend(post.order(&a, &b, cmp == ">=", &mut f.nodes)?),
+                    ">=" | "<=" if pair => enabled.extend(post.order(&a, &b, cmp == ">=", &mut nodes)?),
                     _ => return Err("PROOF_GAP: unsupported postcondition".into()),
                 }
                 if !post.eat("&&") {
@@ -1329,10 +1337,10 @@ impl<'a> Parser<'a> {
             for (i, &expected) in f.guard.iter().enumerate() {
                 post = fail;
                 let lane = Some((index.as_str(), i));
-                let a = post.expr(&env, &mut f.nodes, lane)?;
+                let a = post.expr(&env, &mut nodes, lane)?;
                 post.expect("<")?;
-                let b = post.expr(&env, &mut f.nodes, lane)?;
-                if post.order(&a, &b, true, &mut f.nodes)? != [expected] {
+                let b = post.expr(&env, &mut nodes, lane)?;
+                if post.order(&a, &b, true, &mut nodes)? != [expected] {
                     return Err("PROOF_GAP: failure guard differs from contract".into());
                 }
             }
@@ -1344,16 +1352,17 @@ impl<'a> Parser<'a> {
                 lanes: f.fallback.clone(),
             };
             // A success temporary has no value when the guard is false.
-            let mut fallback_nodes = Vec::new();
+            let mut fallback_nodes = Nodes::default();
             f.otherwise = post.conditions(&env, &mut fallback_nodes, true)?;
-            if !fallback_nodes.is_empty() {
+            if !fallback_nodes.ordered.is_empty() {
                 return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
             }
         }
-        if !post.tokens.is_empty() || body_nodes != f.nodes.len() {
+        if !post.tokens.is_empty() || body_nodes != nodes.ordered.len() {
             return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
         }
         f.checks = checks.into_inner();
+        f.nodes = nodes.ordered;
         Ok(f)
     }
 }
