@@ -613,6 +613,10 @@ fn ssa_budget_counts_actual_register_lanes() {
         )
     };
     assert_eq!(front::parse(&f(64)).unwrap()[0].nodes.len(), 4096);
+    let full = f(64).replace("result==x", "result==x+x");
+    let parsed = front::parse(&full).unwrap();
+    assert_eq!(parsed[0].nodes.len(), 4096);
+    assert_eq!(parsed[0].post[0].1, front::Atom::Temp(0));
     let err = front::parse(&f(65)).unwrap_err();
     assert!(
         err.starts_with("CAPACITY: SSA node 4096 at token "),
@@ -2669,31 +2673,56 @@ fn exchanged_sums_share_the_first_node_and_keep_carries() {
 }
 
 #[test]
+fn lookup_keeps_the_first_operand_order_local_to_each_function() {
+    use front::{Atom::*, Node::Binary, Op::Add};
+    let fs = front::parse(
+        "fn first(x:U64,y:U64)->U64 witness(x=1,y=2) requires x<=9 && y<=9
+         ensures result==x+y {let a=y+x; return x+y;}
+         fn second(x:U64,y:U64)->U64 witness(x=1,y=2) requires x<=9 && y<=9
+         ensures result==y+x {let a=x+1; return x+y;}",
+    )
+    .unwrap();
+    assert_eq!(fs[0].nodes, [Binary(Add, Param(1), Param(0))]);
+    assert_eq!(fs[0].result, [Temp(0)]);
+    assert_eq!(fs[1].nodes[1], Binary(Add, Param(0), Param(1)));
+    assert_eq!(fs[1].result, [Temp(1)]);
+    proof::emit("", &fs).unwrap();
+}
+
+#[test]
 fn reuse_keeps_operand_origins_carries_and_ordered_operations_distinct() {
     use front::{
         Atom::{Const, Param, Temp},
-        Node::{Binary, Limb},
+        Node::{Binary, Limb, Select},
         Op::{Add, Sub},
     };
-    for a in [Const(0), Param(0), Temp(0), Const(u64::MAX)] {
-        for b in [Const(0), Param(0), Temp(0), Const(u64::MAX)] {
+    let atoms = [Const(0), Param(0), Temp(0), Const(u64::MAX), Param(usize::MAX), Temp(usize::MAX)];
+    for a in atoms {
+        for b in atoms {
             assert_eq!(
-                Binary(Add, a, Const(1)).equivalent(Binary(Add, Const(1), b)),
+                Binary(Add, a, Const(1)).lookup_key() == Binary(Add, Const(1), b).lookup_key(),
                 a == b
             );
-            assert!(!Binary(Add, a, b).equivalent(Binary(Sub, a, b)));
-            let limb = |x, y, carry, high| Limb {
-                op: Add,
-                x,
-                y,
-                carry,
-                high,
-            };
-            let low = limb(a, b, Const(0), false);
-            assert!(low.equivalent(limb(b, a, Const(0), false)));
-            assert!(!low.equivalent(limb(b, a, Const(0), true)));
-            assert!(!low.equivalent(limb(b, a, Temp(0), false)));
-            assert!(!low.equivalent(Binary(Add, a, b)));
+            let mut keys = std::collections::BTreeSet::new();
+            for op in [Add, Sub] {
+                let key = Binary(op, a, b).lookup_key();
+                assert!(keys.insert(key));
+                assert_eq!(key == Binary(op, b, a).lookup_key(), op == Add || a == b);
+                for high in [false, true] {
+                    for carry in atoms {
+                        let limb = |x, y| Limb { op, x, y, carry, high }.lookup_key();
+                        assert!(keys.insert(limb(a, b)));
+                        assert_eq!(limb(a, b) == limb(b, a), op == Add || a == b);
+                    }
+                }
+            }
+            for yes in atoms {
+                for no in atoms {
+                    let select = |left, right| Select { left, right, yes, no }.lookup_key();
+                    assert!(keys.insert(select(a, b)));
+                    assert_eq!(select(a, b) == select(b, a), a == b);
+                }
+            }
         }
     }
     for (actual, wrong) in [
