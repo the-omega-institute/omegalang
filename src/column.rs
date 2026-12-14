@@ -339,3 +339,49 @@ pub fn word_mode(spec: bool, sub: bool, literal: bool) -> (u64, bool) {
     ]);
     (mode, check == 1)
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn pin(id: u64, a: bool, b: bool, c: bool, d: bool, e: bool) -> bool {
+        match id { 1 => a, 2 => b, 3 => c, 4 => d, _ => e }
+    }
+
+    pub open spec fn gate_value(l: u64, r: u64, a: bool, b: bool, c: bool, d: bool, e: bool) -> bool {
+        let x = pin(l,a,b,c,d,e);
+        let y = pin(r,a,b,c,d,e);
+        if l == 0 { y } else if r == 0 { !x } else { !(x && y) }
+    }
+
+    pub open spec fn evaluate(p: [u64;8], a: bool, b: bool) -> bool {
+        let c = gate_value(p[0],p[1],a,b,false,false,false);
+        let d = gate_value(p[2],p[3],a,b,c,false,false);
+        let e = gate_value(p[4],p[5],a,b,c,d,false);
+        if p[2] == 0 && p[3] == 0 { c }
+        else if p[4] == 0 && p[5] == 0 { d }
+        else if p[6] == 0 && p[7] == 0 { e }
+        else { gate_value(p[6],p[7],a,b,c,d,e) }
+    }
+
+    pub open spec fn correct(p: [u64;8], op: u8, a: u16, b: u16, x: bool, y: bool) -> bool {
+        (a == 1 ==> !x) && (a == 2 ==> x) &&
+        (b == 1 ==> !y) && (b == 2 ==> y) && (a == b ==> x == y)
+        ==> evaluate(p,x,y) == match op {
+            0 => !x, 1 => x && y, 2 => x || y, _ => x != y,
+        }
+    }
+}
+
+/// A pair may only read input slots or already produced wires.
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    requires op <= 3,
+    ensures
+        p[0] <= 2 && p[1] <= 2 && (p[0] != 0 || p[1] != 0),
+        p[2] <= 3 && p[3] <= 3 && p[4] <= 4 && p[5] <= 4 && p[6] <= 5 && p[7] <= 5,
+        correct(p,op,a,b,false,false), correct(p,op,a,b,false,true),
+        correct(p,op,a,b,true,false), correct(p,op,a,b,true,true),
+        op == 3 && 2 < a && a == b ==> p == [1u64,2,1,3,2,3,4,5],
+))]
+pub fn gate_plan(op: u8, a: u16, b: u16) -> [u64; 8] {
+    let (_, [route]) = generated::omega_gate_route([op as u64, a as u64, b as u64]);
+    generated::omega_gate_plan([route]).1
+}

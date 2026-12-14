@@ -28,3 +28,47 @@ fn take(remaining: Reg[1], span: Reg[1]) -> (bool, Reg[1])
     if remaining >= span { return (true, remaining - span); }
     else { return (false, remaining); }
 }
+
+// OC01 wires 1 and 2 are false and true. Operations 0..3 are NOT,
+// AND, OR and XOR. Keep equal nonconstant XOR inputs for the OS01 proof.
+fn gate_route(op:U64, a:U64, b:U64) -> U64
+    witness(op=3,a=4,b=4)
+    requires op<=3 && a<=65535 && b<=65535
+    ensures result==select(op<=0,3,
+        select(op==1,select(a==1,1,select(b==1,2,select(a==b,1,
+            select(b==2,1,select(a==2,2,5))))),
+        select(op==2,select(a==2,1,select(b==2,2,select(a==1,2,
+            select(a==b,2,select(b==1,1,6))))),
+        select(a==1,2,select(b==1,1,select(a==2,4,select(b==2,3,7)))))))
+{
+    let both=select(a==1,1,select(b==1,2,select(a==b,1,
+        select(b==2,1,select(a==2,2,5)))));
+    let either=select(a==2,1,select(b==2,2,select(a==1,2,
+        select(a==b,2,select(b==1,1,6)))));
+    let different=select(a==1,2,select(b==1,1,select(a==2,4,select(b==2,3,7))));
+    return select(op<=0,3,select(op==1,both,select(op==2,either,different)));
+}
+
+// Routes 1..7 copy A/B, invert A/B, AND, OR, XOR. Each pair reads
+// slots 1 (A), 2 (B) or a prior result (3..5). (0,x) copies, (x,0)
+// inverts, (0,0) stops. Two nonzero operands always emit a raw NAND.
+fn gate_plan(route:U64) -> Reg[8]
+    witness(route=7)
+    requires route<=7
+    ensures result==[
+        select(route<=2,0,select(route==4,2,1)),
+        select(route<=2,route,select(route==5,2,select(route==7,2,0))),
+        select(route<=4,0,select(route==5,3,select(route==6,2,1))),
+        select(route==7,3,0),
+        select(route<=5,0,select(route==6,3,2)),
+        select(route<=5,0,select(route==6,4,3)),
+        select(route==7,4,0),select(route==7,5,0)]
+{
+    let l=select(route<=2,0,select(route==4,2,1));
+    let r=select(route<=2,route,select(route==5,2,select(route==7,2,0)));
+    let second=select(route<=4,0,select(route==5,3,select(route==6,2,1)));
+    return [l,r,second,select(route==7,3,0),
+        select(route<=5,0,select(route==6,3,2)),
+        select(route<=5,0,select(route==6,4,3)),
+        select(route==7,4,0),select(route==7,5,0)];
+}
