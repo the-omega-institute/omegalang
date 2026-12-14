@@ -137,3 +137,29 @@ fn advance(mode:U64,a:U64,b:U64,c:U64,space:U64,width:U64,pos:U64,start:U64,coun
     let event=select(op<=0,quoted,select(op<=3,2,select(op==5,2,1)));
     return [next,pos+step,select(mode<=0,pos,start),select(full==1,4,event)];
 }
+
+// An ASCII run stops before any change of mode or UTF-8 sequence.
+fn continues(mode: U64, c: U64) -> U64
+    witness(mode=1,c=97)
+    requires mode<=2 && c<=255
+    ensures result == select(mode<=0,select(kind(c)==5,1,0),
+        select(mode==1,select(kind(c)<=0,0,select(kind(c)<=3,1,0)),
+        select(c<=127,select(c==10,0,1),0)))
+{
+    let k = kind(c);
+    let space = select(k==5,1,0);
+    let word = select(k<=0,0,select(k<=3,1,0));
+    let comment = select(c<=127,select(c==10,0,1),0);
+    return select(mode<=0,space,select(mode==1,word,comment));
+}
+
+// Once n falls behind i, no later byte can extend this prefix.
+fn ascii_run(mode: U64, x: Reg[8]) -> U64
+    witness(mode=1,x=[97,98,99,44,0,0,0,0])
+    requires forall j in 0..8 => mode<=2 && x[j]<=255
+    ensures result == fold(i in 0..8, n:U64=0 =>
+        select(n+continues(mode,x[i])<=i,n,i+1))
+{
+    return fold(i in 0..8, n:U64=0 =>
+        select(n+continues(mode,x[i])<=i,n,i+1));
+}

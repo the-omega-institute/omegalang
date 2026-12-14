@@ -43,9 +43,9 @@ for program in workspace fire countdown; do
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
 
-# The seed constructs ordered register results for the scanner transition.
-seed=9ba86f8de38d4b0e52516347bb3f0cd73691c927
-sha=cc3d2777919440170383e8bce644bc96eda08b711c977f2f225d2b4541072ada
+# The seed expands typed folds for the scanner's ASCII runs.
+seed=bb09cc6b0acf85dd25dc980a71106d292531c8e6
+sha=60fb2b73b7253b500dc70f54a84ec3464ee01294c87cce7c460b21e92623f1cf
 curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$seed" -o "$work/seed.tar.gz"
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"

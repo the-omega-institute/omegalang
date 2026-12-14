@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{omega_advance, omega_intern, omega_kind, omega_lanes, omega_parse},
+    column::{omega_advance, omega_ascii_run, omega_intern, omega_kind, omega_lanes, omega_parse},
 };
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -229,7 +229,7 @@ pub(crate) fn quoted(s: &str, start: usize) -> Result<(usize, Vec<u8>)> {
     Err(invalid())
 }
 
-// verus-boundary b4245176076a505edfcad8f938c3e88a9b4e4d28e82e9eb80aba524dfc9a4dce Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary 62e6bf09d71d0b8a2c9099207a6f99e6c70b66552297985ffae0c62a857365d9 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<Token<'_>>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
@@ -285,6 +285,18 @@ fn lex(s: &str) -> Result<Vec<Token<'_>>> {
         mode = next_mode;
         pos = next;
         if event == 1 {
+            while let Some(block) = s.as_bytes()[pos..].first_chunk::<8>() {
+                let mut input = [mode; 9];
+                input[1..].copy_from_slice(&block.map(u64::from));
+                let (_, [len]) = omega_ascii_run(input);
+                if len > 8 || !s.is_char_boundary(pos + len as usize) {
+                    return Err(format!("CAPACITY: token span at byte {start}"));
+                }
+                pos += len as usize;
+                if len < 8 {
+                    break;
+                }
+            }
             continue;
         }
         let span = pos - start;
