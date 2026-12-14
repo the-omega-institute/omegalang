@@ -1,0 +1,118 @@
+module compiler::decl;
+
+// Only these exact spellings branch the grammar. 0 EOF, 1 module,
+// 2 type, 3 @, 4 ::, 5 comma, 6 other (including fn).
+fn lead(n:U64,a:U64,b:U64,c:U64,d:U64,e:U64,f:U64) -> U64
+    witness(n=6,a=109,b=111,c=100,d=117,e=108,f=101)
+    requires a<=255 && b<=255 && c<=255 && d<=255 && e<=255 && f<=255
+    ensures result==select(n<=0,0,select(n==1,select(a==64,3,select(a==44,5,6)),
+        select(n==2,select(a==58,select(b==58,4,6),6),
+        select(n==4,select(a==116,select(b==121,select(c==112,select(d==101,2,6),6),6),6),
+        select(n==6,select(a==109,select(b==111,select(c==100,select(d==117,
+        select(e==108,select(f==101,1,6),6),6),6),6),6),6)))))
+{
+    let path=select(a==58,select(b==58,4,6),6);
+    let alias=select(a==116,select(b==121,select(c==112,select(d==101,2,6),6),6),6);
+    let head=select(a==109,select(b==111,select(c==100,select(d==117,
+        select(e==108,select(f==101,1,6),6),6),6),6),6);
+    return select(n<=0,0,select(n==1,select(a==64,3,select(a==44,5,6)),
+        select(n==2,path,select(n==4,alias,select(n==6,head,6)))));
+}
+
+// State is the preceding action. Paths use 1..4, aliases 5..9,
+// annotations 10..26, a plain function 27. 28 ends and 29 rejects EOF.
+fn step(state:U64,look:U64,exports:U64) -> U64
+    witness(state=16,look=5,exports=2)
+    requires state<=25 && look<=6 && exports<=4096
+    ensures result==select(state<=0,
+        select(look<=0,select(exports<=0,29,28),select(look==1,1,select(look==2,5,select(look==3,10,27)))),
+        select(state==2,select(look==4,3,4),select(state==3,2,
+        select(state==16,select(look==5,17,18),select(state==17,16,state+1)))))
+{
+    let start=select(look<=0,select(exports<=0,29,28),select(look==1,1,select(look==2,5,select(look==3,10,27))));
+    let widths=select(state==16,select(look==5,17,18),select(state==17,16,state+1));
+    return select(state<=0,start,select(state==2,select(look==4,3,4),select(state==3,2,widths)));
+}
+
+// Exact terminals required after branching. State 23 uses the captured name.
+fn terminal(state:U64,i:U64) -> U64
+    witness(state=11,i=0)
+    requires state<=27 && i<=128
+    ensures result==select(state==4,byte(i,";"),select(state==7,byte(i,"="),
+        select(state==9,byte(i,";"),select(state==11,byte(i,"instantiate"),
+        select(state==12,byte(i,"("),select(state==14,byte(i,"="),select(state==15,byte(i,"["),
+        select(state==18,byte(i,"]"),select(state==19,byte(i,")"),select(state==20,byte(i,"fn"),
+        select(state==21,byte(i,"<"),select(state==22,byte(i,"const"),select(state==24,byte(i,":"),
+        select(state==25,byte(i,"usize"),select(state==26,byte(i,">"),byte(i,"fn"))))))))))))))))
+{
+    let tail=select(state==24,byte(i,":"),select(state==25,byte(i,"usize"),select(state==26,byte(i,">"),byte(i,"fn"))));
+    let binder=select(state==20,byte(i,"fn"),select(state==21,byte(i,"<"),select(state==22,byte(i,"const"),tail)));
+    let list=select(state==15,byte(i,"["),select(state==18,byte(i,"]"),select(state==19,byte(i,")"),binder)));
+    let annotation=select(state==11,byte(i,"instantiate"),select(state==12,byte(i,"("),select(state==14,byte(i,"="),list)));
+    return select(state==4,byte(i,";"),select(state==7,byte(i,"="),select(state==9,byte(i,";"),annotation)));
+}
+
+// Complete a module (reset local aliases), an alias, or a function group.
+// The interval is captured once before any sibling is registered.
+fn scope(state:U64,first:U64,exports:U64) -> Reg[3]
+    witness(state=4,first=1,exports=2)
+    requires state<=27 && first<=exports && exports<=4096
+    ensures result==[select(state==4,1,select(state==9,2,select(state==26,3,select(state==27,3,0)))),
+        select(state==4,exports,first),exports]
+{
+    let action=select(state==4,1,select(state==9,2,select(state==26,3,select(state==27,3,0))));
+    return [action,select(state==4,exports,first),exports];
+}
+
+fn width(value:U64,duplicate:U64) -> U64
+    witness(value=8,duplicate=0)
+    requires duplicate<=1
+    ensures result==select(value<=0,0,select(value<=4096,select(duplicate==1,2,1),0))
+{
+    return select(value<=0,0,select(value<=4096,select(duplicate==1,2,1),0));
+}
+
+// Role 0 is an identifier, 1 a number, 2 a lane width. A matching
+// parameter shadows a name (1) or substitutes a number (2). Only a
+// lane width satisfies the required use of a template parameter.
+fn parameter(matches:U64,role:U64,used:U64) -> Reg[2]
+    witness(matches=1,role=2,used=0)
+    requires matches<=1 && role<=2 && used<=1
+    ensures result==[select(matches==1,select(role<=0,1,2),0),
+        select(matches==1,select(role==2,1,used),used)]
+{
+    let use=select(role==2,1,used);
+    return [select(matches==1,select(role<=0,1,2),0),select(matches==1,use,used)];
+}
+
+// Zero stored widths denotes one ordinary function. Otherwise the next
+// action is a one-based list index. 4097 emits the ordinary function.
+fn instance(count:U64,index:U64) -> U64
+    witness(count=2,index=1)
+    requires count<=4096 && index<=4096
+    ensures result==select(count<=0,select(index<=0,4097,0),select(count<=index,0,index+1))
+{
+    return select(count<=0,select(index<=0,4097,0),select(count<=index,0,index+1));
+}
+
+// 0 unused binder, 1 capacity, 2 plain export, 3 suffixed export.
+// Charge the repeated declaration exactly once, after parsing its first copy.
+fn publish(count:U64,index:U64,used:U64,size:U64,extra:U64) -> Reg[2]
+    witness(count=2,index=0,used=1,size=90,extra=35)
+    requires count<=4096 && index<=4096 && used<=1 && size<=4096 && extra<=16777216
+    ensures result==[select(count<=0,2,select(used<=0,0,
+        select(index<=0,select(size+extra<=4096,3,1),3))),
+        select(count<=0,size,select(index<=0,size+extra,size))]
+{
+    let first=select(size+extra<=4096,3,1);
+    return [select(count<=0,2,select(used<=0,0,select(index<=0,first,3))),
+        select(count<=0,size,select(index<=0,size+extra,size))];
+}
+
+fn export_name(kind:U64,i:U64) -> U64
+    witness(kind=0,i=0)
+    requires kind<=0 && i<=128
+    ensures result==byte(i,"@_b@")
+{
+    return byte(i,"@_b@");
+}

@@ -1960,6 +1960,70 @@ fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
 }";
 
 #[test]
+fn declaration_heads_and_incomplete_paths_preserve_diagnostics() {
+    let source = include_str!("../bootstrap/decl.omega");
+    let functions = front::parse(source).unwrap();
+    assert_eq!(native::render(&functions, true), include_str!("../src/generated_decl.rs"));
+    for (src, diagnostic) in [
+        ("moduleX a;", "PARSE_ERROR: expected fn, got \"moduleX\""),
+        ("typeX A=U64;", "PARSE_ERROR: expected fn, got \"typeX\""),
+        ("module a::", "PARSE_ERROR: unexpected end of file"),
+        ("module a::b", "PARSE_ERROR: expected ;, got \"\""),
+        ("module a::b; type T=U64;", "PARSE_ERROR: no functions"),
+        ("type U64=Nat[8];", "TYPE_ERROR: cannot redefine built-in type U64"),
+        ("@instantiateX", "PARSE_ERROR: expected instantiate, got \"instantiateX\""),
+        ("@instantiate(", "PARSE_ERROR: missing width name"),
+        ("@instantiate(B=[8,08])", "TYPE_ERROR: duplicate instance width 8"),
+        ("@instantiate(B=[4097])", "TYPE_ERROR: instance width 4097 outside 1..4096"),
+        ("@instantiate(B=[8]) fn<const BB:usize>", "PARSE_ERROR: expected B, got \"BB\""),
+        ("@instantiate(B=[8]) fn<const B:usize", "PARSE_ERROR: expected >, got \"\""),
+    ] {
+        assert_eq!(front::parse(src).unwrap_err(), diagnostic, "{src}");
+    }
+}
+
+#[test]
+fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
+    let src = "module a::b; type T=U64;
+        fn prior(x:T)->T witness(x=1) requires x<=1 ensures result==x {return x;}
+        @instantiate(W=[16,8]) fn<const W:usize> copy(x:T)->Nat[W]
+        witness(x=1) requires x<=1 ensures result==0 {let t=prior(x); return 0;}";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+               ["prior", "copy_b16", "copy_b8"]);
+    let (_, first, limit) = column::declaration_scope(26, 0, 1);
+    assert_eq!(column::symbol_slot(1, first, limit, false), Some(0));
+    assert_eq!(column::symbol_slot(2, first, limit, false), None);
+    let self_call = src.replace("t=prior(x)", "t=copy_b16(x)");
+    assert!(front::parse(&self_call).unwrap_err().contains("no earlier function copy_b16"));
+    let isolated = src.replace("@instantiate", "module a::b; @instantiate");
+    assert!(front::parse(&isolated).unwrap_err().contains("unknown type"));
+    let unused = "@instantiate(W=[2]) fn<const W:usize> f(x:Reg[W])->U64
+        witness(x=[0,0]) requires x[0]<=W ensures result==W {return W;}";
+    assert_eq!(front::parse(unused).unwrap_err(), "TYPE_ERROR: W must specify a lane width");
+    let shadow = src.replace("let t=", "let W=");
+    assert_eq!(front::parse(&shadow).unwrap_err(),
+               "TYPE_ERROR: cannot shadow width parameter W (copy W=16)");
+}
+
+#[test]
+fn declaration_expansion_charges_each_extra_body_once() {
+    let head = "@ instantiate ( B = [ 8 , 16 ] ) fn < const B : usize >";
+    let body = "f ( x : Nat [ B ] ) -> Nat [ B ] requires x <= 1 ensures result == x { return x ; }";
+    let build = |expanded: usize| {
+        let pad = expanded - head.split_whitespace().count() - 2 * body.split_whitespace().count();
+        let aliases = (0..3).find(|n| (pad - 5 * n) % 3 == 0).unwrap();
+        let mut src = "module a; ".repeat((pad - 5 * aliases) / 3);
+        for i in 0..aliases {
+            src.push_str(&format!("type Alias{i}=U64; "));
+        }
+        format!("{src}{head} {body}")
+    };
+    assert_eq!(front::parse(&build(4096)).unwrap().len(), 2);
+    assert_eq!(front::parse(&build(4097)).unwrap_err(), "CAPACITY: expanded token 4096 at f");
+}
+
+#[test]
 fn independent_horizon_instances() {
     let fs = front::parse(MIRROR).unwrap();
     assert_eq!(fs.len(), 2);

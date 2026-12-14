@@ -365,10 +365,10 @@ impl<'a> Parser<'a> {
         self.position += 1;
         Ok(w)
     }
-    // verus-boundary 91e857bfc2eb96457bc0574c7ec636ed1ce81166651716d6cf3595dbc3e64093 Decode the source identifier spelling.
+    // verus-boundary 87d5c78a43970938de76c4d282b65c23ff808f32014432ddec78451a5730b358 Decode the source identifier spelling.
     fn ident(&mut self) -> Result<String> {
         let name = self.word()?;
-        if self.binding.is_some_and(|(key, _)| key == name) {
+        if self.parameter(&name, 0).0 == 1 {
             return Err(format!("TYPE_ERROR: cannot shadow width parameter {name}"));
         }
         if omega_kind([u64::from(name.as_bytes()[0])]).1[0] != 1 || name == "result" {
@@ -376,54 +376,27 @@ impl<'a> Parser<'a> {
         }
         Ok(name)
     }
-    // verus-boundary b2b9c211956ce314224d331c3cba8b51f2613c032642324ea2f5bdcc7f5b543c Pass source bytes to the verified decimal step and report rejection.
+    // verus-boundary b714e4de011c979ec7d2d35c94c05b4743f4b07eb31d0a613edaecb49f71577f Supply exact spelling equality and the syntactic role to the binding rule.
+    fn parameter(&self, name: &str, role: u64) -> (u64, bool) {
+        let same = self.binding.is_some_and(|(key, _)| key == name);
+        column::parameter(same, role, self.used_width)
+    }
+    // verus-boundary 7f7f096a8c6a2cd5a32d768b1dc973e106612e4a09984d753923cdb1da7b2893 Read a numeric position outside the type's lane width.
     fn number(&mut self) -> Result<u64> {
-        if let Some((key, bits)) = self.binding
-            && self.eat(key)
-        {
-            return Ok(bits);
+        self.numeric(1)
+    }
+    // verus-boundary eba1a0e15b0bb5a28f61f8bb33593dbb2cc2b1f01ca15ee2e4b0cb41b00a6cc5 Consume the selected parameter or decode the literal via the decimal step.
+    fn numeric(&mut self, role: u64) -> Result<u64> {
+        let (action, used) = self.parameter(self.peek(), role);
+        self.used_width = used;
+        if action == 2 {
+            self.word()?;
+            return Ok(self.binding.unwrap().1);
         }
         self.word()?
             .bytes()
             .try_fold(0, crate::column::decimal_step)
             .ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
-    }
-    // verus-boundary 35e91f931adf935ec9002d401178c1754dbd15947e4842af0d2f409840f57d62 Parse explicit finite instantiations and match the declaration's width binder.
-    fn instances(&mut self) -> Result<Vec<Option<(&'a str, u64)>>> {
-        if !self.eat("@") {
-            self.expect("fn")?;
-            return Ok(vec![None]);
-        }
-        self.expect("instantiate")?;
-        self.expect("(")?;
-        let key = self
-            .tokens
-            .first()
-            .ok_or("PARSE_ERROR: missing width name")?
-            .raw;
-        self.ident()?;
-        self.expect("=")?;
-        self.expect("[")?;
-        let mut widths = Vec::new();
-        loop {
-            let width = self.number()?;
-            if !(1..=4096).contains(&width) {
-                return Err(format!(
-                    "TYPE_ERROR: instance width {width} outside 1..4096"
-                ));
-            }
-            if widths.contains(&Some((key, width))) {
-                return Err(format!("TYPE_ERROR: duplicate instance width {width}"));
-            }
-            widths.push(Some((key, width)));
-            if !self.eat(",") {
-                break;
-            }
-        }
-        for t in ["]", ")", "fn", "<", "const", key, ":", "usize", ">"] {
-            self.expect(t)?;
-        }
-        Ok(widths)
     }
 
     // verus-boundary 9fbf4b7d8376bcf15e2fb9baf24f7f404c9a3b6692bc4e3c1e3774e993acf1cf Pass only single-byte punctuation in the lookahead slots to the generated grammar.
@@ -435,7 +408,7 @@ impl<'a> Parser<'a> {
         crate::column::type_form(self.peek().as_bytes(), bind, mark(1), mark(3), mark(5))
     }
 
-    // verus-boundary 126e511727e62271c65307255ad8fa663c7c9c217347dce8299ff6994977ec98 Consume the selected form and resolve numeric arguments or the module-local alias.
+    // verus-boundary 9d48606dc6da7aa0c81452751bc3df98a6055431694918486a959a54312fb7f3 Consume the selected form and resolve numeric arguments or the module-local alias.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         let form = self.type_form(false);
         match form {
@@ -467,10 +440,7 @@ impl<'a> Parser<'a> {
             if reg {
                 self.expect(",")?;
             }
-            if self.binding.is_some_and(|(key, _)| self.peek() == key) {
-                self.used_width = true;
-            }
-            self.number()?
+            self.numeric(2)?
         };
         self.expect("]")?;
         let width = declared_width(reg, slots, bits);
@@ -505,9 +475,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 53fbda6f1c7d628972f3ddc5017a74b3293bbcf88544fd0d59f53d9ba3008562 Map token spelling to the terminal alphabet of bootstrap/expr.omega.
+    // verus-boundary 893cfca389be7a1948b7b257a17685059905d7fa27726c08b16bd5370f32395b Map token spelling to the terminal alphabet of bootstrap/expr.omega.
     fn symbol(&self) -> u64 {
-        if self.binding.is_some_and(|(key, _)| self.peek() == key) {
+        if self.parameter(self.peek(), 1).0 == 2 {
             return 2;
         }
         match self.peek() {
@@ -1339,7 +1309,7 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary 2c60bd0d19f55d90e0d96e3e05b12237f767e373d618ef8318c5ad97d72de0b8 Read the module stream, resolving aliases and function names.
+// verus-boundary 58b7275a8e41192108c017dfab3ec1d7229007cb355831d81fd35d6a17ff8489 Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1353,80 +1323,92 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
     let mut types = Types::new();
     let mut funcs = Symbols::new();
     let mut module_start = 0;
-    while !p.tokens.is_empty() {
-        if p.eat("module") {
-            p.ident()?;
-            while p.eat("::") {
-                p.ident()?;
-            }
-            p.expect(";")?;
-            types = Types::new();
-            module_start = funcs.values.len();
-        } else if p.eat("type") {
-            if p.type_form(true) != TypeForm::Alias {
-                return Err(format!(
-                    "TYPE_ERROR: cannot redefine built-in type {}",
-                    p.peek()
-                ));
-            }
-            let name = p.ident()?;
-            p.expect("=")?;
-            let ty = p.ty(&types)?;
-            p.expect(";")?;
-            if types.bind(name, ty).is_none() {
-                return Err("TYPE_ERROR: duplicate type".into());
-            }
-        } else {
-            let instances = p.instances()?;
-            let instances_len = instances.len();
-            let start = p;
-            let visible = funcs.values.len();
-            for (i, binding) in instances.into_iter().enumerate() {
-                let mut instance = Parser {
-                    binding,
-                    node_base: p.node_base,
-                    ..start
-                };
-                let mut f = instance
-                    .function(
-                        &types,
-                        Scope {
-                            exports: &funcs,
-                            first: module_start,
-                            limit: visible,
-                        },
-                    )
-                    .map_err(|e| match binding {
-                        Some((key, width)) => format!("{e} ({} {key}={width})", start.peek()),
-                        None => e,
-                    })?;
-                if let Some((key, width)) = binding {
-                    if !instance.used_width {
-                        return Err(format!("TYPE_ERROR: {key} must specify a lane width"));
+    loop {
+        let mut state = 0;
+        let mut name = String::new();
+        let mut ty = Type::default();
+        let mut key = "";
+        let mut widths = Vec::new();
+        let visible = loop {
+            let exports = funcs.values.len();
+            state = column::declaration(state, p.peek().as_bytes(), exports);
+            match state {
+                1 | 3 | 5 | 10 | 17 => { p.word()?; }
+                2 => { p.ident()?; }
+                6 => {
+                    if p.type_form(true) != TypeForm::Alias {
+                        return Err(format!("TYPE_ERROR: cannot redefine built-in type {}", p.peek()));
                     }
-                    if i == 0 {
-                        let body = instance.position - start.position;
-                        let extra = (instances_len - 1) * body;
-                        if !crate::limits::fits(expanded, extra, TOKENS) {
-                            return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name));
-                        }
-                        expanded += extra;
-                    }
-                    f.name = format!("{}_b{width}", f.name);
+                    name = p.ident()?;
                 }
-                let node_count = f.nodes.len();
-                let name = f.name.clone();
-                funcs
-                    .bind(name.clone(), f)
-                    .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
-                p.tokens = instance.tokens;
-                p.position = instance.position;
-                p.node_base += node_count;
+                8 => ty = p.ty(&types)?,
+                13 => {
+                    key = p.tokens.first().ok_or("PARSE_ERROR: missing width name")?.raw;
+                    p.ident()?;
+                }
+                16 => {
+                    let width = p.number()?;
+                    match column::instance_width(width, widths.contains(&width)) {
+                        1 => widths.push(width),
+                        2 => return Err(format!("TYPE_ERROR: duplicate instance width {width}")),
+                        _ => return Err(format!("TYPE_ERROR: instance width {width} outside 1..4096")),
+                    }
+                }
+                23 => p.expect(key)?,
+                28 => return Ok(funcs.values),
+                29 => return Err("PARSE_ERROR: no functions".into()),
+                _ => p.expect(&crate::emit::expand(column::generated_decl::omega_terminal, state, &[]))?,
             }
+            let (action, first, limit) = column::declaration_scope(state, module_start, exports);
+            match action {
+                0 => continue,
+                1 => {
+                    types = Types::new();
+                    module_start = first;
+                }
+                2 => {
+                    types.bind(name, ty).ok_or("TYPE_ERROR: duplicate type")?;
+                }
+                3 => break Some((first, limit)),
+                _ => unreachable!("invalid declaration action"),
+            }
+            break None;
+        };
+        let Some((first, limit)) = visible else { continue };
+        let start = p;
+        for index in 0.. {
+            let binding = match column::instance(widths.len(), index) {
+                column::Instance::Done => break,
+                column::Instance::Plain => None,
+                column::Instance::Width(i) => Some((key, widths[i])),
+            };
+            let mut instance = Parser { binding, node_base: p.node_base, ..start };
+            let scope = Scope { exports: &funcs, first, limit };
+            let mut f = instance.function(&types, scope).map_err(|e| match binding {
+                Some((key, width)) => format!("{e} ({} {key}={width})", start.peek()),
+                None => e,
+            })?;
+            let (action, total) = column::publish(
+                widths.len(), index, instance.used_width, expanded, instance.position - start.position,
+            );
+            match action {
+                0 => return Err(format!("TYPE_ERROR: {key} must specify a lane width")),
+                1 => return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name)),
+                2 => {}
+                3 => f.name = crate::emit::expand(
+                    column::generated_decl::omega_export_name, 0,
+                    &[&f.name, &binding.unwrap().1.to_string()],
+                ),
+                _ => unreachable!("invalid export action"),
+            }
+            expanded = total;
+            let node_count = f.nodes.len();
+            let name = f.name.clone();
+            funcs.bind(name.clone(), f)
+                .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
+            p.tokens = instance.tokens;
+            p.position = instance.position;
+            p.node_base += node_count;
         }
     }
-    if funcs.values.is_empty() {
-        return Err("PARSE_ERROR: no functions".into());
-    }
-    Ok(funcs.values)
 }

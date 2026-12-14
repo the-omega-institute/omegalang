@@ -55,6 +55,10 @@ fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
 
 按列表顺序生成 `reflect_b8` 和 `reflect_b16`。每个实例有自己的 Rust 入口、见证和 MM0 声明，启用 `--finite` 后各有一份电路证明。同模块后面的函数可以用相同位宽的参数调用 `reflect_b8(x,span)`。任一实例失败，整个构建停止。
 
+[声明规则](bootstrap/decl.omega) 决定下一步读取什么词元、执行什么声明动作。新模块清空局部别名，重新确定可见函数的起点。同组实例只能看到本模块中先于整组声明的函数。位宽按数值比较，`[8,08]` 会报重复。
+
+[Verus](src/column.rs) 核对声明头的完整拼写、路径和列表的转移、作用域边界、位宽参数用途、实例次序和展开用量。[Rust](src/front.rs) 提供词元切片、精确比较名字、存储别名和函数、逐个解析函数体并报错。
+
 每个模板有一个局部常量参数，必须在 `Nat[B]` 或 `Reg[K,B]` 里指定位宽，也可以在函数体、见证和契约中作为数值使用。实例位宽须符合所有用到该参数的类型，列表和导出名都不能重复。每次展开的函数签名和函数体都计入共享的词元和 SSA 上限。每份证明只覆盖对应实例的输入范围。
 
 ## 函数签名
@@ -148,7 +152,7 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [Verus](src/column.rs) 根据文件模式和函数标志检查两组输出顺序。证明假定 [Rust](src/native.rs) 正确提供标志、查找操作数、遍历函数和节点、填入模板字段。扫描循环、部分解析和类型检查、输出缓冲区及写入循环、证明步骤安排、电路存储和写入、工具调用仍有手写 Rust 代码。
 
-`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成七个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
+`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成八个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
 
 `--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证生成函数及位列组合。
 
