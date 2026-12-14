@@ -189,11 +189,11 @@ fn order_plan(equal:U64, low:U64) -> Reg[2]
     return [reverse,select(equal==1,0,1)];
 }
 
-// A wide operand supplies its word at pos (1), zero (2), or rejects (0).
+// A scalar supplies its word at pos (1), zero (2), or rejects (0).
 // Only an unsized scalar literal can occupy fewer slots than the result.
 fn limb_source(reg:U64, literal:U64, slots:U64, words:U64, pos:U64) -> U64
     witness(reg=0,literal=1,slots=1,words=2,pos=1)
-    requires reg<=1 && literal<=1 && 2<=words && words<=64 && pos<=63
+    requires reg<=1 && literal<=1 && 1<=words && words<=64 && pos<=63
     ensures result==select(reg==1,0,select(words<=pos,0,select(literal==1,
         select(slots==1,select(pos<=0,1,2),0),select(slots==words,1,0))))
 {
@@ -215,4 +215,18 @@ fn limb_plan(sub:U64, base:U64, bits:U64) -> Reg[3]
     let end=base+64;
     let exact=select(sub==1,2,1);
     return [select(base<=0,0,1),select(bits<=end,exact,0),select(end<=bits,0,bits-base)];
+}
+
+// A predicate may only read parameters (0) and constants (1).
+// Direction 1 tests left-right for >= and 2 tests right-left for <=.
+// Direction 0 rejects. Only the first subtraction starts without a borrow.
+fn borrow_plan(ge:U64, pos:U64, left:U64, right:U64) -> Reg[2]
+    witness(ge=0,pos=1,left=0,right=1)
+    requires ge<=1 && pos<=63 && left<=2 && right<=2
+    ensures result==[select(left<=1,select(right<=1,select(ge==1,1,2),0),0),
+                     select(pos<=0,0,1)]
+{
+    let direction=select(ge==1,1,2);
+    let input=select(left<=1,select(right<=1,direction,0),0);
+    return [input,select(pos<=0,0,1)];
 }

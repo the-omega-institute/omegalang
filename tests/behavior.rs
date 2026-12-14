@@ -1762,6 +1762,80 @@ const WIDE_SUB: &str = "fn retreat(x: Nat[256], d: Nat[256]) -> Nat[256]
     ensures result == x-d { return x-d; }";
 
 #[test]
+fn wide_order_agrees_across_preconditions_guards_and_selects() {
+    for bits in [65usize, 128, 4096] {
+        let n = bits.div_ceil(64);
+        let zero = vec![0u64; n];
+        let mut low = zero.clone();
+        low[0] = u64::MAX;
+        let mut high = zero.clone();
+        high[n - 1] = 1;
+        let mut both = high.clone();
+        both[0] = u64::MAX;
+        let args = format!("(x:Nat[{bits}],y:Nat[{bits}])");
+        let witness = format!("witness(x={low:?},y={high:?})");
+        let src = format!(
+            "fn filter{args}->U64 {witness} requires y>=x ensures result==1 {{return 1;}}
+             fn guard{args}->(bool,U64) {witness} requires 0<=x
+             ensures result.0==true ==> (y>=x && result.1==1)
+             ensures result.0==false ==> (exists i in 0..1 => y<x) && result.1==0
+             {{if x<=y {{return (true,1);}} else {{return (false,0);}}}}
+             fn pick{args}->Nat[{bits}] {witness} requires 0<=x
+             ensures result==select(x<=y,7,y) {{return select(x<=y,7,y);}}
+             fn same{args}->U64 {witness} requires 0<=x
+             ensures result==select(x==y,1,0) {{return select(x==y,1,0);}}"
+        );
+        let fs = front::parse(&src).unwrap();
+        proof::emit("", &fs).unwrap();
+        for (i, f) in fs.iter().enumerate() {
+            let circuit = (bits <= 128).then(|| finite::encode(f).unwrap());
+            if let Some(b) = &circuit {
+                omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+            }
+            for x in [&zero, &low, &high, &both] {
+                for y in [&zero, &low, &high, &both] {
+                    let le = x.iter().rev().le(y.iter().rev());
+                    let input = [x.as_slice(), y.as_slice()].concat();
+                    let expected = match i {
+                        0 => le.then(|| (true, vec![1])),
+                        1 => Some((le, vec![u64::from(le)])),
+                        2 => {
+                            let mut seven = zero.clone();
+                            seven[0] = 7;
+                            Some((true, if le { seven } else { y.clone() }))
+                        }
+                        _ => Some((true, vec![u64::from(x == y)])),
+                    };
+                    assert_eq!(native::interpret(f, &input).ok(), expected, "{bits} {}", f.name);
+                    if let Some(b) = &circuit {
+                        assert_eq!(b.observe(&input).ok(), expected, "{bits} {}", f.name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_literal_order_preserves_direction_and_rejects_computed_guards() {
+    let src = "fn compare(x:Nat[65])->(bool,Nat[65]) witness(x=[1,0]) requires x<=18446744073709551615
+        ensures result.0==true ==> (1<=x && result.1==select(1<=x,x,0))
+        ensures result.0==false ==> (exists i in 0..1 => x<1) && result.1==x
+        { if x>=1 {return (true,select(1<=x,x,0));} else {return (false,x);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[0, 0]).unwrap(), (false, vec![0, 0]));
+    assert_eq!(native::interpret(&f, &[1, 0]).unwrap(), (true, vec![1, 0]));
+    assert!(native::interpret(&f, &[0, 1]).is_err());
+    for guard in ["x+1>=1", "1<=x-1", "select(x<=1,x,0)>=1"] {
+        let bad = src.replace("if x>=1", &format!("if {guard}"));
+        assert!(front::parse(&bad).unwrap_err().contains("computed predicate operand"));
+    }
+    for guard in ["x>1", "x==1", "x>=x[0]", "x>=[1,0]"] {
+        assert!(front::parse(&src.replace("if x>=1", &format!("if {guard}"))).is_err());
+    }
+}
+
+#[test]
 fn wide_predicates_compare_whole_inputs_before_executing_the_body() {
     let src = "fn elapsed(x:Nat[128],y:Nat[128])->(bool,Nat[128])
         witness(x=[0,1],y=[1,0]) requires 1<=x

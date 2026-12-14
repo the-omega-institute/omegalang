@@ -429,7 +429,7 @@ pub fn omega_order_plan(x: [u64; 2]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1u64 && x[1] <= 1u64 && 2u64 <= x[3] && x[3] <= 64u64 && x[4] <= 63u64,
+    requires x[0] <= 1u64 && x[1] <= 1u64 && 1u64 <= x[3] && x[3] <= 64u64 && x[4] <= 63u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (x[4] as int) <= (0u64 as int) { 1u64 as int } else { 2u64 as int };
@@ -446,7 +446,7 @@ pub fn omega_order_plan(x: [u64; 2]) -> (bool, [u64; 2]) {
             },
 ))]
 pub fn omega_limb_source(x: [u64; 5]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 1u64 && x[1] <= 1u64 && 2u64 <= x[3] && x[3] <= 64u64 && x[4] <= 63u64);
+    assert!(x[0] <= 1u64 && x[1] <= 1u64 && 1u64 <= x[3] && x[3] <= 64u64 && x[4] <= 63u64);
     let t0 = if x[4] <= 0u64 { 1u64 } else { 2u64 };
     let t1 = if 1u64 <= x[2] { t0 } else { 0u64 };
     let t2 = if x[2] <= 1u64 { t1 } else { 0u64 };
@@ -484,5 +484,27 @@ pub fn omega_limb_plan(x: [u64; 3]) -> (bool, [u64; 3]) {
     let t5 = x[2].checked_sub(x[1]).unwrap();
     let t6 = if t0 <= x[2] { 0u64 } else { t5 };
     (true, [t3, t4, t6])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 63u64 && x[2] <= 2u64 && x[3] <= 2u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { 2u64 as int };
+                let t1 = if (x[0] as int) <= (1u64 as int) { t0 as int } else { 2u64 as int };
+                let t2 = if (x[3] as int) <= (1u64 as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[2] as int) <= (1u64 as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[1] as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
+                r.1[0] == t3 && r.1[1] == t4
+            },
+))]
+pub fn omega_borrow_plan(x: [u64; 4]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 1u64 && x[1] <= 63u64 && x[2] <= 2u64 && x[3] <= 2u64);
+    let t0 = if 1u64 <= x[0] { 1u64 } else { 2u64 };
+    let t1 = if x[0] <= 1u64 { t0 } else { 2u64 };
+    let t2 = if x[3] <= 1u64 { t1 } else { 0u64 };
+    let t3 = if x[2] <= 1u64 { t2 } else { 0u64 };
+    let t4 = if x[1] <= 0u64 { 0u64 } else { 1u64 };
+    (true, [t3, t4])
 }
 

@@ -58,6 +58,11 @@ impl Value {
         }
         Ok(bits)
     }
+    // verus-boundary 86fb5d002d635d090d420dfe8caaa3404929885b05f9dc6d19c880077c3db63a Pass the scalar shape and literal tag to the generated word selector.
+    fn word(&self, count: usize, pos: usize) -> Result<Atom> {
+        crate::column::limb_source(self.reg, self.bits == 0, &self.lanes, count, pos)
+            .ok_or_else(|| "TYPE_ERROR: different multiword shapes".into())
+    }
     // verus-boundary ebaf766a3c7c1de8cc2603d4ae980e6df36e0968fc2952688764a6ab1204dab4 Translate two operand lists to lane pairs or a shape diagnostic.
     fn zip(&self, b: &Self) -> Result<Vec<Bound>> {
         let width = common_width(self.bits, b.bits, 64);
@@ -538,7 +543,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary f39d4996c62322e323b7aa2216a5e6ba9bea478d2065cc5349590c6f4128b097 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 9938eab3f6e69561469f185e47e073ea133137a1d58975eff19e2fa30bddac65 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -661,9 +666,6 @@ impl<'a> Parser<'a> {
             let no = operand(6)?.0;
             let width = left.common(&right, 64)?;
             let bits = yes.common(&no, vars.default_bits)?;
-            // Only unsized constants need zero extension. Typed scalar widths
-            // have already been matched independently for test and branches.
-            let word = |v: &Value, i: usize| v.lanes.get(i).copied().unwrap_or(Atom::Const(0));
             let mut choose = |left, right, yes, no| {
                 self.intern(nodes, Node::Select { left, right, yes, no }, token)
             };
@@ -672,11 +674,12 @@ impl<'a> Parser<'a> {
             let (on, off) = if bits > 64 {
                 (Atom::Const(1), Atom::Const(0))
             } else {
-                (yes.lanes[0], no.lanes[0])
+                (yes.word(1, 0)?, no.word(1, 0)?)
             };
             let mut prior = on;
-            for i in 0..usize::from(width.div_ceil(64)) {
-                let (a, b) = (word(&left, i), word(&right, i));
+            let words = usize::from(width.div_ceil(64));
+            for i in 0..words {
+                let (a, b) = (left.word(words, i)?, right.word(words, i)?);
                 let (reverse, less) = crate::column::order_plan(equal, i == 0);
                 if reverse {
                     prior = choose(b, a, prior, if less { on } else { off })?;
@@ -691,7 +694,7 @@ impl<'a> Parser<'a> {
             let count = usize::from(bits.div_ceil(64));
             let mut lanes = Vec::with_capacity(count);
             for i in 0..count {
-                lanes.push(choose(on, prior, word(&yes, i), word(&no, i))?);
+                lanes.push(choose(on, prior, yes.word(count, i)?, no.word(count, i)?)?);
             }
             if bits % 64 != 0 {
                 vars.bounded(lanes[count - 1], bits % 64);
@@ -843,7 +846,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 3762ddf864fee18997c7055041c4eecf57ab886e01b036707a4104f66fd65c8c Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary 255a65559c92fcf0c020b8c642bd9f1d11381298224eaa6a33718dbb432c8c58 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -877,12 +880,8 @@ impl<'a> Parser<'a> {
                 let mut previous = None;
                 let mut words = Vec::with_capacity(count);
                 for pos in 0..count {
-                    let source = |v: &Value| {
-                        crate::column::limb_source(v.reg, v.bits == 0, &v.lanes, count, pos)
-                            .ok_or("TYPE_ERROR: different multiword shapes")
-                    };
                     let plan = crate::column::limb_plan(
-                        op, bits, pos, source(&x)?, source(&y)?, previous,
+                        op, bits, pos, x.word(count, pos)?, y.word(count, pos)?, previous,
                     );
                     let low = self.intern(nodes, plan.low, token)?;
                     let high = self.intern(nodes, plan.high, token)?;
@@ -981,32 +980,23 @@ impl<'a> Parser<'a> {
         }
         Ok((index, n as usize))
     }
-    // verus-boundary cef40ee4aec7285e118b258c90affcd34749a6dc48b50f4e38845db5e114fe7e Translate a whole scalar bound to the final subtraction borrow.
-    fn order(&self, mut a: Value, mut b: Value, nodes: &mut Vec<Node>) -> Result<Vec<Bound>> {
+    // verus-boundary 3d250ef8a08e5de69db979f61bc9bf43db6f7fb27f71cd69ff6b6d3097e3ecae Translate a whole scalar bound to the final subtraction borrow.
+    fn order(&self, a: &Value, b: &Value, ge: bool, nodes: &mut Vec<Node>) -> Result<Vec<Bound>> {
         if a.bits <= 64 && b.bits <= 64 {
-            return a.zip(&b);
+            return if ge { b.zip(a) } else { a.zip(b) };
         }
-        let bits = a.common(&b, 64)?;
-        for v in [&mut a, &mut b] {
-            if v.reg {
-                return Err("TYPE_ERROR: expected wide scalar".into());
-            }
-            if v.bits == 0 {
-                v.lanes.resize(usize::from(bits.div_ceil(64)), Atom::Const(0));
-                v.bits = bits;
-            }
+        let count = usize::from(a.common(b, 64)?.div_ceil(64));
+        let mut previous = None;
+        for pos in 0..count {
+            let step = crate::column::borrow_plan(
+                ge, pos, a.word(count, pos)?, b.word(count, pos)?, previous,
+            )
+            .ok_or("PROOF_GAP: computed predicate operand")?;
+            previous = Some(self.intern(nodes, step, self.position)?);
         }
-        let mut carry = Atom::Const(0);
-        for (y, x) in a.zip(&b)? {
-            if matches!(x, Atom::Temp(_)) || matches!(y, Atom::Temp(_)) {
-                return Err("PROOF_GAP: computed predicate operand".into());
-            }
-            let step = Node::Limb { op: Op::Sub, x, y, carry, high: true };
-            carry = self.intern(nodes, step, self.position)?;
-        }
-        Ok(vec![(carry, Atom::Const(0))])
+        Ok(vec![(previous.ok_or("TYPE_ERROR: empty comparison")?, Atom::Const(0))])
     }
-    // verus-boundary b1b9b93f5ddb8d1375f4d09985f49afea22f5abb3b5f59edbd9c9d4917495da6 Translate comparisons to lane-indexed pairs.
+    // verus-boundary a3c4a5632acf55f54e9d15d667a77c04dc4b96157a7729f398db8751306348ed Translate comparisons to lane-indexed pairs.
     fn conditions(&mut self, vars: &Env, nodes: &mut Vec<Node>, eq: bool) -> Result<Vec<Bound>> {
         let range = self.range(vars)?;
         let start = *self;
@@ -1016,7 +1006,7 @@ impl<'a> Parser<'a> {
             let lane = range.as_ref().map(|(v, _)| (v.as_str(), i));
             loop {
                 let a = self.expr(vars, nodes, lane)?;
-                let rev = if eq {
+                let ge = if eq {
                     self.expect("==")?;
                     false
                 } else if self.eat(">=") {
@@ -1028,10 +1018,8 @@ impl<'a> Parser<'a> {
                 let b = self.expr(vars, nodes, lane)?;
                 out.extend(if eq {
                     a.zip(&b)?
-                } else if rev {
-                    self.order(b, a, nodes)?
                 } else {
-                    self.order(a, b, nodes)?
+                    self.order(&a, &b, ge, nodes)?
                 });
                 if !self.eat("&&") {
                     break;
@@ -1073,7 +1061,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 8286381e446a2c15cfa2509f8576493cf8376824b7d1631d6052672a9ccaee01 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 3caee633d8ab1d5e8a5c9d3d700cca1358b294499cf215dba6a9ed9f840d20c0 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1312,8 +1300,7 @@ impl<'a> Parser<'a> {
                 let b = post.expr(&env, &mut f.nodes, lane)?;
                 match cmp.as_str() {
                     "==" => f.post.extend(a.zip(&b)?),
-                    ">=" if pair => enabled.extend(post.order(b, a, &mut f.nodes)?),
-                    "<=" if pair => enabled.extend(post.order(a, b, &mut f.nodes)?),
+                    ">=" | "<=" if pair => enabled.extend(post.order(&a, &b, cmp == ">=", &mut f.nodes)?),
                     _ => return Err("PROOF_GAP: unsupported postcondition".into()),
                 }
                 if !post.eat("&&") {
@@ -1345,7 +1332,7 @@ impl<'a> Parser<'a> {
                 let a = post.expr(&env, &mut f.nodes, lane)?;
                 post.expect("<")?;
                 let b = post.expr(&env, &mut f.nodes, lane)?;
-                if post.order(b, a, &mut f.nodes)? != [expected] {
+                if post.order(&a, &b, true, &mut f.nodes)? != [expected] {
                     return Err("PROOF_GAP: failure guard differs from contract".into());
                 }
             }
