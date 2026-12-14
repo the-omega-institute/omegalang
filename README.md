@@ -33,8 +33,12 @@ Whole-value equality checks every word. In `select(x <= y, x, y)`,
 the highest differing word decides which scalar is smaller. The test
 also accepts `==`. Comparison width and result width are independent.
 Numeric literals fit in one word and are zero-extended when paired with
-a wide scalar. Use indexed word comparisons in `if` guards and
-`requires` bounds, such as `x[1] <= 0`.
+a wide scalar. Both `requires` and `if` accept whole scalar comparisons
+using `<=` and `>=`. For example, `x >= y` tests the last borrow of
+`x - y` before any body arithmetic executes. The same borrow can justify
+the subtraction in the success branch. Indexed bounds such as
+`x[1] <= 0` still compare a single word. Conditions use input values
+or literals. A register comparison checks every lane independently.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

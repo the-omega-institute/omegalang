@@ -224,7 +224,7 @@ pub fn replay(
     )
 }
 
-// verus-boundary 2e22ed32e4355e571078ff6b67696457002e89430d383dde1ee856d4246579b4 Serialize checked SSA operands into MM0 declarations and MM1 instructions
+// verus-boundary 82444d2d74bd53caf5cb03bc0a3bee8c7c4fdae5bed3a82f61b739e2266a92cd Serialize checked SSA operands into MM0 declarations and MM1 instructions
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -240,8 +240,20 @@ fn emit_rows<'a>(
         if witness.len() != f.inputs {
             return Err(format!("INVALID_INPUT: wrong arity for {label}"));
         }
-        let input = |x| concrete(x, witness, &[]);
         let mut cells = vec![];
+        let mut temps = vec![];
+        for &node in &f.nodes[..f.predicate_len] {
+            let Node::Limb { op: Op::Sub, x, y, carry, high: true } = node else {
+                return Err("PROOF_GAP: invalid predicate".into());
+            };
+            let read = |a| concrete(a, witness, &temps);
+            let base = Cell { op: Op::Sub, x: read(x), y: read(y) };
+            let incoming = read(carry);
+            cells.push(base);
+            cells.push(Cell { op: Op::Sub, x: base.result().rem_euclid(1i128 << 64) as u64, y: incoming });
+            temps.push(u64::from(base.result() < i128::from(incoming)));
+        }
+        let input = |x| concrete(x, witness, &temps);
         for &(a, b) in &f.requires {
             if input(a) > input(b) {
                 return Err(format!(
@@ -292,8 +304,7 @@ fn emit_rows<'a>(
             }
         }
         if active {
-            let mut temps = vec![];
-            for &node in &f.nodes {
+            for &node in &f.nodes[f.predicate_len..] {
                 let value = |a| concrete(a, witness, &temps);
                 let cell = match node {
                     Node::Binary(op, x, y) => Cell {
@@ -379,8 +390,8 @@ fn emit_rows<'a>(
             for &(left, right) in &f.post {
                 cells.push(Cell {
                     op: Op::Sub,
-                    x: input(left),
-                    y: input(right),
+                    x: concrete(left, witness, &temps),
+                    y: concrete(right, witness, &temps),
                 });
             }
         }

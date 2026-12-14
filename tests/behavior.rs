@@ -1477,6 +1477,84 @@ const WIDE_SUB: &str = "fn retreat(x: Nat[256], d: Nat[256]) -> Nat[256]
     ensures result == x-d { return x-d; }";
 
 #[test]
+fn wide_predicates_compare_whole_inputs_before_executing_the_body() {
+    let src = "fn elapsed(x:Nat[128],y:Nat[128])->(bool,Nat[128])
+        witness(x=[0,1],y=[1,0]) requires 1<=x
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        { if x>=y {return (true,x-y);} else {return (false,x);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::emit("", std::slice::from_ref(&f)).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    let m = u128::from(u64::MAX);
+    for x in [0, 1, m, m+1, m+2, u128::MAX] {
+        for y in [0, 1, m, m+1, m+2, u128::MAX] {
+            let args = [x as u64, (x >> 64) as u64, y as u64, (y >> 64) as u64];
+            let actual = native::interpret(&f, &args);
+            let observed = b.observe(&args);
+            if x == 0 {
+                assert!(actual.is_err() && observed.is_err());
+            } else {
+                let n = x.checked_sub(y).unwrap_or(x);
+                let want = (x>=y, vec![n as u64, (n >> 64) as u64]);
+                assert_eq!(actual.unwrap(), want);
+                assert_eq!(observed.unwrap(), want);
+            }
+        }
+    }
+    let wrong = src.replace("x<y", "y<x");
+    assert!(front::parse(&wrong).is_err());
+    let reversed = src.replace("if x>=y", "if y>=x");
+    assert!(front::parse(&reversed).is_err());
+    let bad = src.replace("x=[0,1]", "x=[0,0]");
+    assert!(proof::emit("", &front::parse(&bad).unwrap()).is_err());
+}
+
+#[test]
+fn wide_predicates_bind_witness_sampling_and_input_filters() {
+    let src = "fn distance(x:Nat[128],y:Nat[128])->Nat[128]
+        witness(x=[0,1],y=[1,0]) requires y<=x
+        ensures result==x-y {return x-y;}";
+    let f = front::parse(src).unwrap().remove(0);
+    let mut seed = 7283;
+    for i in 0..128 {
+        let sample = native::sample(&f, i, &mut seed).unwrap();
+        assert!((sample[3],sample[2]) <= (sample[1],sample[0]));
+    }
+    let mut bad = front::parse(&src.replace("y<=x", "x<=y")).unwrap().remove(0);
+    bad.witness = vec![0,0,1,0];
+    assert!(proof::validate(&bad).is_err());
+    for wrong in ["x<=y+1", "x-1<=y", "x<=x[0]", "x<=select(x<=y,x,y)"] {
+        assert!(front::parse(&src.replace("y<=x", wrong)).is_err());
+    }
+}
+
+#[test]
+fn wide_solver_replays_the_full_predicate_before_accepting_a_model() {
+    let src = "fn diff(x:Nat[128],y:Nat[128])->Nat[128]
+        requires y<=x ensures result==x-y {return x-y;}";
+    let reply = |words: [u64; 4]| {
+        let mut text = "sat\n(\n".to_string();
+        for (i, v) in words.iter().enumerate() {
+            text.push_str(&format!(" (define-fun x{i} () (_ BitVec 64) #b{v:064b})\n"));
+        }
+        response(&format!("{text})\n"))
+    };
+    let good = [0, 1, u64::MAX, 0];
+    let mut f = front::parse(src).unwrap().remove(0);
+    scout::prepare(&mut f, |_, _, _, _| Ok(reply(good))).unwrap();
+    assert_eq!(f.witness, good);
+    let mut bad = front::parse(src).unwrap().remove(0);
+    let error = scout::prepare(&mut bad, |_, _, _, _| Ok(reply([u64::MAX, 0, 0, 1]))).unwrap_err();
+    assert!(error.contains("violates requires"), "{error}");
+    let mut wrong = front::parse(&src.replace("x-y", "y-x")).unwrap().remove(0);
+    wrong.witness = vec![1, 0, 1, 0];
+    let error = scout::prepare(&mut wrong, |_, _, _, _| Ok(reply(good))).unwrap_err();
+    assert!(error.contains("COUNTEREXAMPLE") && error.contains("multiword underflow"), "{error}");
+}
+
+#[test]
 fn wide_select_uses_the_highest_differing_word() {
     for bits in [65, 128] {
         for (expr, ty) in [
@@ -1578,7 +1656,13 @@ fn partial_word_horizon_is_checked_on_inputs_and_dead_temporaries() {
             && err.contains("18446744073709551615"),
         "{err}"
     );
-    assert!(front::parse(&src.replace("x[1]<=0", "x<=0")).is_err());
+    let zero = src.replace("x[1]<=0", "x<=0").replace("18446744073709551615", "0");
+    for f in front::parse(&zero).unwrap() {
+        assert_eq!(native::interpret(&f, &[0,0]).unwrap().1, [1,0]);
+        for nonzero in [[1,0], [0,1]] {
+            assert!(native::interpret(&f, &nonzero).is_err());
+        }
+    }
     let literal = src.replace("x+1", "select(x[0]<=1,1,0)+select(x[0]<=1,1,0)");
     for f in front::parse(&literal).unwrap() {
         assert_eq!(native::interpret(&f, &[1, 0]).unwrap().1, [2, 0]);

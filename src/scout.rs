@@ -67,11 +67,17 @@ fn term(a: Atom) -> String {
     }
 }
 
-// verus-boundary 93cea30d58287e9794230bea8cbec8ed7f209f8fa280ad021564f2e4ebf25ba2 Render the precondition or violation query in SMT-LIB.
+// verus-boundary 689d0ea5808db9bc293fc28c300edd9ed8707ec8783102b54ccc8d7f12807912 Render the precondition or violation query in SMT-LIB.
 fn query(f: &Function, bug: bool) -> String {
     let mut s = "(set-logic QF_BV)\n".to_string();
     for i in 0..f.inputs {
         writeln!(s, "(declare-fun x{i} () (_ BitVec 64))").unwrap();
+    }
+    for (i, node) in f.nodes[..f.predicate_len].iter().enumerate() {
+        let Node::Limb { x, y, carry, .. } = *node else { unreachable!() };
+        let wide = |a| format!("((_ zero_extend 1) {})", term(a));
+        writeln!(s, "(define-fun t{i} () (_ BitVec 64) (ite (bvult {} (bvadd {} {})) (_ bv1 64) (_ bv0 64)))",
+            wide(x), wide(y), wide(carry)).unwrap();
     }
     for &(a, b) in &f.requires {
         writeln!(s, "(assert (bvule {} {}))", term(a), term(b)).unwrap();
@@ -83,7 +89,7 @@ fn query(f: &Function, bug: bool) -> String {
         }
         writeln!(s, "(define-fun active () Bool {guard})").unwrap();
         let mut failures = vec![];
-        for (i, &node) in f.nodes.iter().enumerate() {
+        for (i, &node) in f.nodes.iter().enumerate().skip(f.predicate_len) {
             let (op, x, y) = match node {
                 Node::Limb {
                     op,
@@ -195,21 +201,21 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
-// verus-boundary 76b2e275a99c02edf9081ae0f088f41e21e8cdc632f143cd19ab28cd7fde090e Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
+// verus-boundary e99988b59ef2f5962dd9157ccd66b9564c31f654ac84a6f84a6d7befb526c2f7 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
 fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let read = |a: Atom, t: &[u64]| match a {
         Atom::Param(i) => args[i],
         Atom::Const(n) => n,
         Atom::Temp(i) => t[i],
     };
-    let holds = |(a, b): &(Atom, Atom)| read(*a, &[]) <= read(*b, &[]);
+    let mut values = crate::native::predicates(f, args);
+    let holds = |(a, b): &(Atom, Atom)| read(*a, &values) <= read(*b, &values);
     if !f.requires.iter().all(holds) {
         return Err("SOLVER_MODEL: input violates requires".into());
     }
     let active = f.guard.iter().all(holds);
-    let mut values = vec![];
     if active {
-        for (i, &node) in f.nodes.iter().enumerate() {
+        for (i, &node) in f.nodes.iter().enumerate().skip(f.predicate_len) {
             let v = |a| read(a, &values);
             let (op, a, b) = match node {
                 Node::Limb {
