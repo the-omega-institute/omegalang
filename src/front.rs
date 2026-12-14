@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{omega_action, omega_intern, omega_kind, omega_lanes, omega_parse},
+    column::{omega_advance, omega_intern, omega_kind, omega_lanes, omega_parse},
 };
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -169,7 +169,7 @@ impl Env<'_> {
 }
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary a116f4e5ff5c48c0c0b7bc116e31d5d2f90f78d09d74a7107066b28986472924 Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary 1a86819dcda91048d0ece88dd280f1f39b5be77d8508c105450f8fa48b754f75 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
@@ -184,15 +184,22 @@ fn lex(s: &str) -> Result<Vec<String>> {
         let ch = rest.chars().next().unwrap_or('\0');
         let byte = |i: usize| u64::from(rest.as_bytes().get(i).copied().unwrap_or(0));
         let unicode_space = !ch.is_ascii() && ch.is_whitespace();
-        let (_, [action]) =
-            omega_action([mode, byte(0), byte(1), byte(2), u64::from(unicode_space)]);
-        if mode == 0 {
-            start = pos;
-            if tokens.len() == TOKENS && action < 6 {
-                return Err(format!("CAPACITY: token {TOKENS} at byte {start}"));
-            }
+        let (_, [next_mode, next_pos, origin, event]) = omega_advance([
+            mode,
+            byte(0),
+            byte(1),
+            byte(2),
+            u64::from(unicode_space),
+            ch.len_utf8() as u64,
+            pos as u64,
+            start as u64,
+            tokens.len() as u64,
+        ]);
+        start = origin as usize;
+        if event == 4 {
+            return Err(format!("CAPACITY: token {TOKENS} at byte {start}"));
         }
-        if mode == 0 && ch == '"' {
+        if event == 3 {
             let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
             let text = stream
                 .next()
@@ -208,34 +215,31 @@ fn lex(s: &str) -> Result<Vec<String>> {
             tokens.push(s[start..pos].to_owned());
             continue;
         }
-        let width = match action {
-            1..=3 => action as usize,
-            4 => {
-                mode = 1;
-                pos += 1;
-                continue;
-            }
-            5 => 0,
-            6 | 7 => {
-                mode = if action == 7 { 2 } else { 0 };
-                pos += ch.len_utf8();
-                continue;
-            }
-            _ => {
-                return Err(format!(
-                    "PARSE_ERROR: invalid symbol {:?} at byte {pos}",
-                    rest.chars().next()
-                ));
-            }
-        };
-        let span = pos - start + width;
-        let (fits, [remaining]) =
-            crate::column::omega_take([(s.len() - start) as u64, span as u64]);
-        if !fits {
+        if event != 1 && event != 2 {
+            return Err(format!(
+                "PARSE_ERROR: invalid symbol {:?} at byte {pos}",
+                rest.chars().next()
+            ));
+        }
+        let next = next_pos as usize;
+        if !s.is_char_boundary(next)
+            || next < start
+            || next < pos
+            || (next == pos && !(mode == 1 && event == 2 && next_mode == 0))
+        {
             return Err(format!("CAPACITY: token span at byte {start}"));
         }
-        pos = s.len() - remaining as usize;
-        mode = 0;
+        mode = next_mode;
+        pos = next;
+        if event == 1 {
+            continue;
+        }
+        let span = pos - start;
+        let (fits, [remaining]) =
+            crate::column::omega_take([(s.len() - start) as u64, span as u64]);
+        if !fits || remaining as usize != s.len() - pos {
+            return Err(format!("CAPACITY: token span at byte {start}"));
+        }
         let token = &s[start..pos];
         match token {
             "(" | "[" => {

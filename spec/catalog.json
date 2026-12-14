@@ -9,7 +9,7 @@
       "acceptance": [
         "Rebuild the same Rust and MM0 trace with a pinned seed and the current compiler.",
         "Check both linked functions and all 16 column cases.",
-        "Rebuild the composed lexical action from the call-capable seed and check all three modes against the byte grammar.",
+        "Rebuild the scanner transition from the register-capable seed. Check the mode, cursor, token start and event in all three modes against the byte grammar.",
         "Replay the OS01 substitution for repeated same-wire XORs in decimal_append, remap public wires with L0, and check the final OC01 independently."
       ],
       "requires": [
@@ -18,7 +18,8 @@
       "evidence": [
         "https://github.com/the-omega-institute/omegalang/issues/4",
         "https://github.com/the-omega-institute/omegalang/issues/27",
-        "https://github.com/the-omega-institute/omegalang/issues/31"
+        "https://github.com/the-omega-institute/omegalang/issues/31",
+        "https://github.com/the-omega-institute/omegalang/issues/41"
       ]
     },
     {

@@ -113,3 +113,27 @@ fn action(mode: U64, a: U64, b: U64, c: U64, space: U64) -> U64
     let span = compound(a,b,c);
     return scan(mode,class,span,select(a == 10, 1, 0));
 }
+
+// One scanner transition. Outputs are mode, byte cursor, token start and event.
+// Events 0 reject, 1 continue, 2 emit, 3 decode quoted text, 4 token capacity.
+fn advance(mode:U64,a:U64,b:U64,c:U64,space:U64,width:U64,pos:U64,start:U64,count:U64) -> Reg[4]
+    witness(mode=1,a=44,b=0,c=0,space=0,width=1,pos=3,start=0,count=1)
+    requires mode<=2 && a<=255 && b<=255 && c<=255 && space<=1 && 1<=width && width<=4
+        && pos<=65535 && start<=65535 && count<=4096
+    ensures result == [
+        select(action(mode,a,b,c,space)==4,1,select(action(mode,a,b,c,space)==7,2,0)),
+        pos+select(action(mode,a,b,c,space)<=3,action(mode,a,b,c,space),
+            select(action(mode,a,b,c,space)==4,1,select(action(mode,a,b,c,space)==5,0,width))),
+        select(mode<=0,pos,start),
+        select(select(mode<=0,select(count==4096,select(action(mode,a,b,c,space)<=5,1,0),0),0)==1,4,
+            select(action(mode,a,b,c,space)<=0,select(mode<=0,select(a==34,3,0),0),
+            select(action(mode,a,b,c,space)<=3,2,select(action(mode,a,b,c,space)==5,2,1))))]
+{
+    let op=action(mode,a,b,c,space);
+    let next=select(op==4,1,select(op==7,2,0));
+    let step=select(op<=3,op,select(op==4,1,select(op==5,0,width)));
+    let full=select(mode<=0,select(count==4096,select(op<=5,1,0),0),0);
+    let quoted=select(mode<=0,select(a==34,3,0),0);
+    let event=select(op<=0,quoted,select(op<=3,2,select(op==5,2,1)));
+    return [next,pos+step,select(mode<=0,pos,start),select(full==1,4,event)];
+}
