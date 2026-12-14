@@ -2,8 +2,8 @@
 use crate::{
     Result,
     column::{
-        common_width, declared_width, omega_advance, omega_ascii_run, omega_intern, omega_kind,
-        omega_parse, same_shape,
+        TypeForm, common_width, declared_width, omega_advance, omega_ascii_run, omega_intern,
+        omega_kind, omega_parse, same_shape,
     },
 };
 use std::{cell::RefCell, collections::BTreeMap};
@@ -429,49 +429,68 @@ impl<'a> Parser<'a> {
         Ok(widths)
     }
 
-    // verus-boundary aab528378ebdfe1c3ceba51bfb967ca9430fcddb05c7694d0fe440c172643a70 Decode U64, registers and type aliases in the external grammar.
+    // verus-boundary 9fbf4b7d8376bcf15e2fb9baf24f7f404c9a3b6692bc4e3c1e3774e993acf1cf Pass only single-byte punctuation in the lookahead slots to the generated grammar.
+    fn type_form(&self, bind: bool) -> TypeForm {
+        let mark = |i: usize| match self.tokens.get(i).map(|t| t.raw.as_bytes()) {
+            Some([c]) => *c,
+            _ => 0,
+        };
+        crate::column::type_form(self.peek().as_bytes(), bind, mark(1), mark(3), mark(5))
+    }
+
+    // verus-boundary 126e511727e62271c65307255ad8fa663c7c9c217347dce8299ff6994977ec98 Consume the selected form and resolve numeric arguments or the module-local alias.
     fn ty(&mut self, types: &Types) -> Result<Type> {
-        if self.eat("U64") {
+        let form = self.type_form(false);
+        match form {
+            TypeForm::Alias => {
+                return types
+                    .get(&self.ident()?)
+                    .copied()
+                    .ok_or_else(|| "TYPE_ERROR: unknown type".into());
+            }
+            TypeForm::Invalid => {
+                return Err(format!("PARSE_ERROR: malformed {} type", self.peek()));
+            }
+            _ => {}
+        }
+        self.word()?;
+        if form == TypeForm::U64 {
             return Ok(Type {
                 reg: false,
                 slots: 1,
                 bits: 64,
             });
         }
-        let reg = self.eat("Reg");
-        if reg || self.eat("Nat") {
-            self.expect("[")?;
-            let slots = if reg { self.number()? } else { 1 };
-            let bits = if !reg || self.eat(",") {
-                if self.binding.is_some_and(|(key, _)| self.peek() == key) {
-                    self.used_width = true;
-                }
-                self.number()?
-            } else {
-                64
-            };
-            self.expect("]")?;
-            let width = declared_width(reg, slots, bits);
-            if width == 0 {
-                return Err(
-                    "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits"
-                        .into(),
-                );
+        let reg = form != TypeForm::Natural;
+        self.expect("[")?;
+        let slots = if reg { self.number()? } else { 1 };
+        let bits = if form == TypeForm::Register {
+            64
+        } else {
+            if reg {
+                self.expect(",")?;
             }
-            return Ok(Type {
-                reg,
-                slots: if reg {
-                    slots as usize
-                } else {
-                    usize::from(width.div_ceil(64))
-                },
-                bits: width,
-            });
+            if self.binding.is_some_and(|(key, _)| self.peek() == key) {
+                self.used_width = true;
+            }
+            self.number()?
+        };
+        self.expect("]")?;
+        let width = declared_width(reg, slots, bits);
+        if width == 0 {
+            return Err(
+                "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits".into(),
+            );
         }
-        types
-            .get(&self.ident()?)
-            .copied()
-            .ok_or_else(|| "TYPE_ERROR: unknown type".into())
+        Ok(Type {
+            reg,
+            slots: if reg {
+                slots as usize
+            } else {
+                usize::from(width.div_ceil(64))
+            },
+            bits: width,
+        })
     }
     // verus-boundary 7a59d0a40dabec58b06fd7b67501ce3b25fc0b2c40a30fce21da5a3ec3932e07 Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Vec<Node>, node: Node, token: usize) -> Result<Atom> {
@@ -1301,7 +1320,7 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary 97750850547b0d5c80b580c7f95bd2873392a184aa5d1eae5c996deafd20fffc Read the module stream, resolving aliases and function names.
+// verus-boundary 2c60bd0d19f55d90e0d96e3e05b12237f767e373d618ef8318c5ad97d72de0b8 Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1325,6 +1344,12 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             types = Types::new();
             module_start = funcs.values.len();
         } else if p.eat("type") {
+            if p.type_form(true) != TypeForm::Alias {
+                return Err(format!(
+                    "TYPE_ERROR: cannot redefine built-in type {}",
+                    p.peek()
+                ));
+            }
             let name = p.ident()?;
             p.expect("=")?;
             let ty = p.ty(&types)?;

@@ -18,6 +18,8 @@ also holds its decoded bytes, so `byte` only reads them.
 
 ## Bit widths
 
+Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are built-in type names. Declaring an alias with any of those names is an error, even when unused. The generated [type rules](bootstrap/expr.omega) recognize the exact spelling and select the argument form. Rust resolves numeric arguments, width bindings and module-local aliases.
+
 A scalar `Nat[B]` has 1 to 4096 bits, subject to the SSA and circuit
 limits. Wider than 64 bits, its arguments and witnesses use an array of
 64-bit words, least significant first. For example, adding 1 to
@@ -149,7 +151,7 @@ For this decimal function, 192 sites reduced 4,308 gates to 3,911. The original 
 
 ## Witnesses and bounded loops
 
-[The countdown example](examples/countdown.omega) uses Bitwuzla for a missing witness. Put `bitwuzla` on PATH. For builds on Linux x86_64 or arm64 and macOS arm64, `verify.sh` can also download and check the static 0.11.1 archive using curl, sha256sum and unzip. Each SMT query gets 200 ms. The compiler checks the returned input and records it in `report.json`. An unsuccessful witness search returns `VACUOUS_PRECONDITION`, `SOLVER_UNKNOWN` or `SOLVER_TIMEOUT`. A local arithmetic or postcondition check that cannot establish its result asks for a counterexample. Only a replayed failure yields `COUNTEREXAMPLE` with input values. An unsatisfiable violation query leaves the original `PROOF_GAP` in place.
+[The countdown example](examples/countdown.omega) uses Bitwuzla for a missing witness. Put `bitwuzla` on PATH. For builds on Linux x86_64 or arm64 and macOS arm64, `verify.sh` can also download and check the static 0.11.1 archive using curl, sha256sum and unzip. Each SMT query gets 200 ms. The compiler checks the returned input and records it in `report.json`. An unsuccessful witness search returns `VACUOUS_PRECONDITION`, `SOLVER_UNKNOWN` or `SOLVER_TIMEOUT`. When a local arithmetic or postcondition check fails, the compiler first replays the available input. If it satisfies the precondition and demonstrates the failure, the compiler returns it immediately. Otherwise it asks the solver for a counterexample. Only a replayed failure yields `COUNTEREXAMPLE` with input values. An unsatisfiable violation query leaves the original `PROOF_GAP` in place.
 
 A loop function has a single U64 parameter x and a literal upper bound of at most 1024 in its precondition. The body is `while x >= G invariant x <= I decreases x { x = x - D; } return x;` with literal G, I, D. The input bound must fit I. Each iteration requires 0 < D <= G and strictly decreases x. The postcondition is `result < E` for G <= E, or `result == 0` when G is 1. The compiler uses these checks before code generation. MM1 records each guard, subtraction and exit on the witness. The MMB check covers those concrete conversions.
 

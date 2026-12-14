@@ -103,3 +103,38 @@ fn operands(add:U64, a:Reg[2], b:Reg[2], x:Reg[2], y:Reg[2]) -> U64
     let reverse=select(a[0]==y[0],select(a[1]==y[1],bx,0),0);
     return select(direct==1,1,select(add==1,reverse,0));
 }
+
+// Type heads are exact three-byte words. 0 is an ordinary name.
+// U64 = 1, Nat = 2, Reg = 3.
+fn type_word(len:U64, a:U64, b:U64, c:U64) -> U64
+    witness(len=3,a=78,b=97,c=116)
+    requires a<=255 && b<=255 && c<=255
+    ensures result==select(len==3,
+        select(a==85,select(b==54,select(c==52,1,0),0),
+        select(a==78,select(b==97,select(c==116,2,0),0),
+        select(a==82,select(b==101,select(c==103,3,0),0),0))),0)
+{
+    let scalar=select(b==54,select(c==52,1,0),0);
+    let nat=select(b==97,select(c==116,2,0),0);
+    let reg=select(b==101,select(c==103,3,0),0);
+    let code=select(a==85,scalar,select(a==78,nat,select(a==82,reg,0)));
+    return select(len==3,code,0);
+}
+
+// Look ahead at punctuation after the head, first number and second number.
+// 0 rejects, 1 alias, 2 U64, 3 Nat[B], 4 Reg[K], 5 Reg[K,B].
+// Assigning an alias is legal only for a non-builtin head.
+fn type_form(head:U64, bind:U64, open:U64, sep:U64, close:U64) -> U64
+    witness(head=3,bind=0,open=91,sep=44,close=93)
+    requires head<=3 && bind<=1 && open<=255 && sep<=255 && close<=255
+    ensures result==select(head<=0,1,select(bind==1,0,select(head==1,2,
+        select(open==91,select(head==2,select(sep==93,3,0),
+        select(sep==93,4,select(sep==44,select(close==93,5,0),0))),0))))
+{
+    let wide=select(sep==44,select(close==93,5,0),0);
+    let reg=select(sep==93,4,wide);
+    let nat=select(sep==93,3,0);
+    let args=select(open==91,select(head==2,nat,reg),0);
+    let use_type=select(head==1,2,args);
+    return select(head<=0,1,select(bind==1,0,use_type));
+}

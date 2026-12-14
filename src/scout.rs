@@ -256,7 +256,7 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     Ok(None)
 }
 
-// verus-boundary 88819e9f0f99daf9c8da7f0515df8b9dac28f4ab23c8284d624d47f101e6671d Dispatch the solver and convert its replies to witness inputs or CLI diagnostics.
+// verus-boundary b6e2f739c0b67f1d97dc28684815f6ea6d2b41db9d816986ab3933cde21ff52c Dispatch the solver and convert its replies to witness inputs or CLI diagnostics.
 pub fn prepare(
     f: &mut Function,
     mut execute: impl FnMut(&str, &[&str], &str, Duration) -> Result<Reply>,
@@ -281,11 +281,20 @@ pub fn prepare(
         if f.countdown.is_some() {
             return Err(gap);
         }
-        let Some(values) = solve(f, true)? else {
-            return Err(gap);
+        // A complete witness may already demonstrate the failed obligation.
+        // Only report it if it passes the filter and fails during replay.
+        let (values, failed) = if f.witness.len() == f.inputs
+            && let Ok(Some(failure)) = replay(f, &f.witness)
+        {
+            (f.witness.clone(), failure)
+        } else {
+            let Some(values) = solve(f, true)? else {
+                return Err(gap);
+            };
+            let failure =
+                replay(f, &values)?.ok_or("SOLVER_MODEL: counterexample does not reproduce")?;
+            (values, failure)
         };
-        let failed =
-            replay(f, &values)?.ok_or("SOLVER_MODEL: counterexample does not reproduce")?;
         return Err(format!(
             "COUNTEREXAMPLE:{}",
             serde_json::json!({"function":f.name,"args":values,"failure":failed})
