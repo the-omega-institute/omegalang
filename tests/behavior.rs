@@ -714,15 +714,23 @@ fn expression_table_and_type_boundaries() {
             assert_eq!(column::omega_parse([state, symbol]), (true, [expected]));
         }
     }
-    for left in 0..=64 {
-        for right in 0..=64 {
-            for scalar in [0, 1] {
-                let n = if left != right || (scalar == 1 && left > 0) {
-                    0
-                } else {
-                    left.max(1)
-                };
-                assert_eq!(column::omega_lanes([left, right, scalar]), (true, [n]));
+    for left in 0..=65 {
+        for right in 0..=65 {
+            for lreg in [false, true] {
+                for rreg in [false, true] {
+                    for scalar in [false, true] {
+                        let allowed = match (lreg, rreg) {
+                            (false, false) => true,
+                            (true, true) => !scalar,
+                            _ => false,
+                        };
+                        let expected = allowed && (1..=64).contains(&left) && left == right;
+                        assert_eq!(
+                            column::same_shape(lreg, left, rreg, right, scalar),
+                            expected
+                        );
+                    }
+                }
             }
         }
     }
@@ -1172,11 +1180,11 @@ fn register_bit_horizon_preserves_the_two_lanes() {
 fn bit_width_boundaries_and_explicit_input_domain() {
     for n in 1..=64u8 {
         assert_eq!(limits::limit(n), ((1u128 << n) - 1) as u64);
-        assert_eq!(column::omega_extent([64, n.into()]).1, [n as u64]);
+        assert_eq!(column::declared_width(true, 64, n.into()), n as u16);
     }
     for x in [0, 65, u64::MAX] {
-        assert_eq!(column::omega_extent([x, 8]).1, [0]);
-        assert_eq!(column::omega_extent([1, x]).1, [0]);
+        assert_eq!(column::declared_width(true, x, 8), 0);
+        assert_eq!(column::declared_width(true, 1, x), 0);
     }
     let src = "type Byte=Nat[8]; fn id(x:Byte)->Byte witness(x=255) requires x<=x ensures result==x { return x; }";
     for typo in [
@@ -1815,5 +1823,60 @@ fn lexer_preserves_names_and_utf8_across_blocks() {
                 .unwrap_err()
                 .ends_with(&format!("at byte {}", 3 + name.len()))
         );
+    }
+}
+
+#[test]
+fn generated_widths_preserve_literals_and_reject_conflicts() {
+    for bits in 1..=4096u16 {
+        assert_eq!(column::declared_width(false, 1, bits.into()), bits);
+        assert_eq!(column::common_width(bits, 0, 64), bits);
+        assert_eq!(column::common_width(0, bits, 64), bits);
+        assert_eq!(column::common_width(bits, bits, 64), bits);
+        assert_eq!(column::common_width(0, 0, bits), bits);
+        let other = if bits == 1 { 4096 } else { bits - 1 };
+        assert_eq!(column::common_width(bits, other, 64), 0);
+        assert_eq!(column::common_width(other, bits, 64), 0);
+    }
+    for bits in [0, 4097, u64::MAX] {
+        assert_eq!(column::declared_width(false, 1, bits), 0);
+    }
+    assert!(!column::same_shape(
+        true,
+        usize::MAX,
+        true,
+        usize::MAX,
+        false
+    ));
+    let literal =
+        "fn add(x:Nat[8])->Nat[8] witness(x=0) requires x<=0 ensures result==x+255 {return x+255;}";
+    let f = front::parse(literal).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[0]).unwrap().1, [255]);
+    assert!(
+        front::parse(&literal.replace("255", "256"))
+            .unwrap_err()
+            .contains("literal exceeds")
+    );
+}
+
+#[test]
+fn two_machine_words_do_not_make_a_register_an_integer() {
+    let wide = "fn wide(x:Nat[128])->Nat[128] witness(x=[1,0]) requires x[0]<=1 ensures result==x {return x;}";
+    for (a, b) in [
+        ("Nat[128]", "Reg[2,64]"),
+        ("Reg[2,64]", "Nat[128]"),
+        ("Nat[65]", "Nat[128]"),
+    ] {
+        let good = wide.replace("Nat[128]", a);
+        let call = format!(
+            "{good} fn pair(x:{a})->{a} witness(x=[1,0]) requires x[0]<=1 ensures result==x {{return wide(x);}}"
+        );
+        front::parse(&call).unwrap();
+        let bad = call.replace(&format!("pair(x:{a}"), &format!("pair(x:{b}"));
+        assert!(front::parse(&bad).is_err(), "{bad}");
+        let step = format!(
+            "fn f(x:{a},y:{b})->{a} requires x[0]<=1 ensures result==x {{return fold(i in 0..2,n:{a}=x=>y);}}"
+        );
+        assert!(front::parse(&step).unwrap_err().contains("fold state"));
     }
 }

@@ -7,7 +7,7 @@ mod generated;
 pub mod generated_emit;
 #[path = "generated_expr.rs"]
 mod generated_expr;
-pub use self::generated_expr::{omega_extent, omega_intern, omega_lanes, omega_parse};
+pub use self::generated_expr::{omega_intern, omega_parse};
 #[path = "generated_text.rs"]
 pub mod generated_text;
 #[path = "generated_tokens.rs"]
@@ -17,6 +17,41 @@ pub use self::generated_tokens::{omega_advance, omega_ascii_run, omega_kind};
 pub use self::generated_tokens::{omega_action, omega_compound, omega_scan};
 use self::generated::{omega_reduce, omega_total};
 pub use self::generated::omega_take;
+
+/// Return zero for an invalid declaration, before narrowing either dimension.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (r != 0) == (1 <= bits && (if reg { 1 <= slots <= 64 && bits <= 64 } else { bits <= 4096 })),
+        r != 0 ==> r == bits,
+))]
+pub fn declared_width(reg: bool, slots: u64, bits: u64) -> u16 {
+    let (_, [width]) = generated_expr::omega_extent([if reg {1} else {0}, slots, bits]);
+    width as u16
+}
+
+/// Two known widths must agree. An unsized literal inherits the other width.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        left == 0 && right == 0 ==> r == fallback,
+        left != 0 && right != 0 && left != right ==> r == 0,
+        left != 0 && (right == 0 || right == left) ==> r == left,
+        left == 0 && right != 0 ==> r == right,
+))]
+pub fn common_width(left: u16, right: u16, fallback: u16) -> u16 {
+    let (_, [width]) = generated_expr::omega_common([left as u64, right as u64, fallback as u64]);
+    width as u16
+}
+
+/// Scalar-only contexts still allow multiple words of a single integer.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (lreg == rreg && left == right && 1 <= left <= 64 && (!scalar || !lreg)),
+))]
+pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: bool) -> bool {
+    let (_, [count]) = generated_expr::omega_lanes([
+        if lreg {1} else {0}, left as u64, if rreg {1} else {0}, right as u64, if scalar {1} else {0},
+    ]);
+    count != 0
+}
 
 /// Complement both subtrahend bits. Crossing two means no borrow.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

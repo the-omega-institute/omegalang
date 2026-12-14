@@ -1,7 +1,10 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{omega_advance, omega_ascii_run, omega_intern, omega_kind, omega_lanes, omega_parse},
+    column::{
+        common_width, declared_width, omega_advance, omega_ascii_run, omega_intern, omega_kind,
+        omega_parse, same_shape,
+    },
 };
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -56,25 +59,22 @@ impl Value {
             lanes: vec![a],
         }
     }
-    // verus-boundary 391f43cb7ea24fbda75335950ebf539109c0a1ddb1c41ec7bc76c06fad3e38ed Decode the scalar flag and lane count for signature matching.
+    // verus-boundary d70f83897ee14bb2fa11b0a8051599ca2d064bd918f393d948fd0dce46ff20dc Decode the scalar flag and lane count for signature matching.
     fn fits(&self, ty: Type) -> bool {
-        self.reg == ty.reg
-            && self.lanes.len() == ty.slots
-            && (self.bits == ty.bits
-                || self.bits == 0
-                    && self
-                        .lanes
-                        .iter()
-                        .all(|&a| matches!(a,Atom::Const(n) if n<=limit(ty.bits.min(64) as u8))))
+        same_shape(self.reg, self.lanes.len(), ty.reg, ty.slots, false)
+            && common_width(self.bits, ty.bits, ty.bits) == ty.bits
+            && (self.bits != 0
+                || self
+                    .lanes
+                    .iter()
+                    .all(|&a| matches!(a,Atom::Const(n) if n<=limit(ty.bits.min(64) as u8))))
     }
-    // verus-boundary fb6a2456b1fba49729cdeb4438ecdd51aecd223ee425f84bf6ee34ae2da73987 Resolve unsized literals against a typed operand.
+    // verus-boundary 9653dc7a055bf4648b5da5d4f67bd5e12d3d1d51fbf28bdb4d5e64a94ac2eec4 Resolve unsized literals against a typed operand.
     fn common(&self, rhs: &Self, default: u16) -> Result<u16> {
-        let bits = match (self.bits, rhs.bits) {
-            (0, 0) => default,
-            (0, b) | (b, 0) => b,
-            (a, b) if a == b => a,
-            _ => return Err("TYPE_ERROR: incompatible bit widths".into()),
-        };
+        let bits = common_width(self.bits, rhs.bits, default);
+        if bits == 0 {
+            return Err("TYPE_ERROR: incompatible bit widths".into());
+        }
         for v in [self, rhs] {
             if v.bits == 0
                 && v.lanes
@@ -86,33 +86,25 @@ impl Value {
         }
         Ok(bits)
     }
-    // verus-boundary 780f887568d6af97c968f75cd2be40c4f34d375a1fefec071afc7e0fd154784a Translate two operand lists to lane pairs or a shape diagnostic.
+    // verus-boundary ebaf766a3c7c1de8cc2603d4ae980e6df36e0968fc2952688764a6ab1204dab4 Translate two operand lists to lane pairs or a shape diagnostic.
     fn zip(&self, b: &Self) -> Result<Vec<Bound>> {
-        if self.bits != 0 && b.bits != 0 && self.bits != b.bits {
+        let width = common_width(self.bits, b.bits, 64);
+        if width == 0 {
             return Err("TYPE_ERROR: incompatible bit widths".into());
         }
-        if self.bits > 64 || b.bits > 64 {
-            if self.reg || b.reg || self.lanes.len() != b.lanes.len() {
-                return Err("TYPE_ERROR: different multiword shapes".into());
-            }
-            return Ok(self
-                .lanes
-                .iter()
-                .copied()
-                .zip(b.lanes.iter().copied())
-                .collect());
-        }
-        let width = |v: &Self| if v.reg { v.lanes.len() as u64 } else { 0 };
-        let (_, [count]) = omega_lanes([width(self), width(b), 0]);
-        if count == 0 {
-            return Err("TYPE_ERROR: incompatible lane types".into());
+        if !same_shape(self.reg, self.lanes.len(), b.reg, b.lanes.len(), width > 64) {
+            let reason = if width > 64 {
+                "different multiword shapes"
+            } else {
+                "incompatible lane types"
+            };
+            return Err(format!("TYPE_ERROR: {reason}"));
         }
         Ok(self
             .lanes
             .iter()
             .copied()
             .zip(b.lanes.iter().copied())
-            .take(count as usize)
             .collect())
     }
 }
@@ -425,7 +417,7 @@ impl<'a> Parser<'a> {
         Ok(widths)
     }
 
-    // verus-boundary 8909195caab93020bfce29a614dfe35c3a4ffc040813b6c43659183610eb7e71 Decode U64, registers and type aliases in the external grammar.
+    // verus-boundary aab528378ebdfe1c3ceba51bfb967ca9430fcddb05c7694d0fe440c172643a70 Decode U64, registers and type aliases in the external grammar.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         if self.eat("U64") {
             return Ok(Type {
@@ -447,13 +439,7 @@ impl<'a> Parser<'a> {
                 64
             };
             self.expect("]")?;
-            let slots = if reg { slots } else { bits.div_ceil(64) };
-            let top = if reg || bits == 0 {
-                bits
-            } else {
-                (bits - 1) % 64 + 1
-            };
-            let (_, [width]) = crate::column::omega_extent([slots, top]);
+            let width = declared_width(reg, slots, bits);
             if width == 0 {
                 return Err(
                     "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits"
@@ -462,8 +448,12 @@ impl<'a> Parser<'a> {
             }
             return Ok(Type {
                 reg,
-                slots: slots as usize,
-                bits: bits as u16,
+                slots: if reg {
+                    slots as usize
+                } else {
+                    usize::from(width.div_ceil(64))
+                },
+                bits: width,
             });
         }
         types
@@ -511,7 +501,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary e88ff7b360b0b7c9f0fc15d5e70f63c324ea6ea5d779992a85e805f8ed4c737d Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary ed64ca7a88fc3f3f1fa45c79ffd594fa31ee2c4602204fed9cffa4fdc966af26 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -543,10 +533,11 @@ impl<'a> Parser<'a> {
                     if let Atom::Const(n) = atom {
                         literal = literal.max(n);
                     }
-                } else if bits == 0 {
-                    bits = item.bits;
-                } else if bits != item.bits {
-                    return Err("TYPE_ERROR: incompatible register lane widths".into());
+                } else {
+                    bits = common_width(bits, item.bits, 0);
+                    if bits == 0 {
+                        return Err("TYPE_ERROR: incompatible register lane widths".into());
+                    }
                 }
                 lanes.push(atom);
                 if self.eat("]") {
@@ -621,8 +612,7 @@ impl<'a> Parser<'a> {
             self.word()?;
             let mut operand = |state| -> Result<(Value, u64)> {
                 let (v, end) = self.part(vars, nodes, lane, state)?;
-                let width = if v.reg { v.lanes.len() as u64 } else { 0 };
-                if v.bits > 64 || omega_lanes([width, width, 1]).1[0] == 0 {
+                if !same_shape(v.reg, v.lanes.len(), false, 1, true) {
                     return Err("TYPE_ERROR: select requires scalar operands".into());
                 }
                 Ok((v, end))
