@@ -2,9 +2,9 @@
 name: "check"
 on:
   push:
-    branches: ["**"]
+    branches: ["dev","main"]
   pull_request:
-    branches: ["**"]
+    branches: ["dev","main"]
   workflow_dispatch:
     inputs:
       base:
@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   detect:
-    if: ${{ github.event.deleted != true && (github.event_name != 'push' || github.ref_name == 'dev' || github.ref_name == 'main' || github.ref_name == github.event.repository.default_branch) && (github.event_name != 'pull_request' || github.base_ref == 'dev' || github.base_ref == 'main' || github.base_ref == github.event.repository.default_branch) && !(github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created == true)) }}
+    if: ${{ github.event.deleted != true && !(github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created == true)) }}
     name: Detect registered DELTA
     runs-on: "ubuntu-24.04"
     timeout-minutes: 45
@@ -158,7 +158,7 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
   standalone:
-    if: ${{ github.event.deleted != true && (github.event_name != 'push' || github.ref_name == 'dev' || github.ref_name == 'main' || github.ref_name == github.event.repository.default_branch) && (github.event_name != 'pull_request' || github.base_ref == 'dev' || github.base_ref == 'main' || github.base_ref == github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created == true)) }}
+    if: ${{ github.event.deleted != true && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created == true)) }}
     runs-on: "ubuntu-24.04"
     timeout-minutes: 45
     steps:

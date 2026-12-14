@@ -180,19 +180,7 @@
       ]
     },
     {
-      "path": ".chrono-harness/installer/darwin/chrono-distribution",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "file:.chrono-harness/install-tools.sh"
-        }
-      ]
-    },
-    {
-      "path": ".chrono-harness/installer/linux/chrono-distribution",
+      "path": ".chrono-harness/installer/fetch.sh",
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",

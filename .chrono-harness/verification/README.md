@@ -9,7 +9,7 @@
 | `../../.config/mise/conf.d/template-bootstrap.toml` | 绿色模板。从同一根投影，读取 mise 平台及安装器选择回执或固定配方 | mise 注册 `harness-setup` 并提供实际平台摘要 | 未测 |
 | `../check-template-host.sh`、`host/{linux,darwin}/template-host`、`host_io.rs` | 绿色模板。启动器选择平台程序，Rust 读取首次设置后的链接、mise 工具请求和 PR 配置 | Harness setup 工作流在真实模板仓与派生仓核对当前 GitHub 宿主并读取提醒 | 未测 |
 | `../ci/bootstrap.sh`、`host/{linux,darwin}/ci-bootstrap`、`ci_bootstrap.rs`、`ci_bootstrap_io.rs` | 绿色模板。Rust 读取平台配置、standalone profile、mise 已安装项及目标路径类型 | 工作流无参安装全部登记工具。本地 `--installed` 链接已选项，按实际链接结果调用生成器 | 两个平台程序随模板检出，各自运行时无需编译 |
-| `../install-tools.sh`、`../installer/request.json`、`../installer/{darwin,linux}/chrono-distribution` | 绿色模板维护两个平台的启动路径与 21 项工具清单。Distribution 发行提供 Rust 安装器 | `harness-setup` 选择通道、校验安装文件，再提交选版收据 | 未测 |
+| `../install-tools.sh`、`../installer/request.json`、`../installer/fetch.sh` | Copier 维护两个平台的下载地址、SHA-256 和 21 项工具清单。Distribution 发行提供 Rust 安装器 | `harness-setup` 下载并校验当前平台的安装器，安装工具后写入选版收据 | 每次运行下载一次安装器 |
 | `../../.config/mise/conf.d/chrono-harness.toml` 与 `../../.config/mise/conf.d/selected-chrono-harness.toml` | 固定工具、摘要及 Copier 投影的动态覆盖 | mise 安装工具，`template-bootstrap.toml` 读取对应平台摘要 | 未测 |
 | `check.sh`、`proof_driver.rs`、`proof_io.rs` | 绿色模板。启动器选择模板自带的平台程序，Rust 调度固定工具、证明根及三份跟踪的投影 | 专用验收仓的 Harness setup 作业在实际首次设置与宿主绑定检查成功后，执行整 crate 证明及逐字比较 | 未测 |
 | `link-observer/Cargo.toml`、`Cargo.lock` 和 `src/main.rs` | 绿色模板。固定 Rust 构建输入并读取 Linux 的 Verus 登记和证明参数 | 专用验收仓用 `check.sh --observe-linux DIR` 启动观察器并生成报告 | 未测 |
