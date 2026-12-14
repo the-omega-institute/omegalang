@@ -40,6 +40,18 @@ the subtraction in the success branch. Indexed bounds such as
 `x[1] <= 0` still compare a single word. Conditions use input values
 or literals. A register comparison checks every lane independently.
 
+For example, with the low word first, `[0,1]` exceeds `[2^64-1,0]`.
+The low word borrows in the subtraction, and the higher word pays it
+back. Equal higher words preserve the lower comparison.
+[Generated rules](bootstrap/expr.omega) select the subtraction direction
+and incoming borrow for each word of a wide predicate. The same
+`limb_source` rule reads arithmetic operands, predicate inputs and both
+the test and result arms of `select`. Only an unsized scalar literal can
+be extended with zeros. A missing word of a typed value is an error.
+[Verus](src/column.rs) checks each borrow node against the ordering of
+the high word and lower segment. Rust traverses the words, links each
+previous borrow and tests the final borrow for zero.
+
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
 

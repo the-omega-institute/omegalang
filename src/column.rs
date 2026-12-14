@@ -345,7 +345,7 @@ pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: boo
 
 /// Resolve one word without resizing or truncating either operand.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 2 <= words <= 64, pos < 64,
+    requires 1 <= words <= 64, pos < 64,
     ensures
         r.is_some() == (!reg && pos < words && lanes.len() == (if literal { 1 } else { words as int })),
         r.is_some() ==> r.unwrap() == (if pos < lanes.len() { lanes[pos as int] } else { Atom::Const(0) }),
@@ -401,6 +401,53 @@ verus! {
     pub open spec fn order_step(plan: (bool, bool), a: u64, b: u64, prior: bool) -> bool {
         a <= b && (!plan.0 || (if b <= a { prior } else { plan.1 }))
     }
+
+    // lo_a and lo_b denote the complete, equally wide lower segments.
+    pub open spec fn segments_ordered(ge: bool, a: u64, b: u64, lo_a: int, lo_b: int) -> bool {
+        if a == b { if ge { lo_a >= lo_b } else { lo_a <= lo_b } }
+        else if ge { a > b } else { a < b }
+    }
+
+    // The high subtraction output specified by limits::limb is zero.
+    pub open spec fn no_borrow(step: Node, read: spec_fn(Atom) -> u64) -> bool {
+        match step {
+            Node::Limb { op: Op::Sub, x, y, carry, high: true } =>
+                read(x) >= read(y) + read(carry),
+            _ => false,
+        }
+    }
+}
+
+/// A comparison emits only a borrow. Computed predicate inputs are unsupported.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos < 64, pos > 0 ==> previous.is_some(),
+    ensures
+        r.is_some() == (!matches!(left, Atom::Temp(_)) && !matches!(right, Atom::Temp(_))),
+        r.is_some() ==> r.unwrap() == (Node::Limb {
+            op: Op::Sub, high: true,
+            x: if ge { left } else { right }, y: if ge { right } else { left },
+            carry: if pos == 0 { Atom::Const(0) } else { previous.unwrap() },
+        }),
+        r.is_some() ==> forall|read: spec_fn(Atom) -> u64, a: int, b: int|
+            read(Atom::Const(0)) == 0 &&
+            (if pos == 0 { a == b } else {
+                read(previous.unwrap()) == (if (if ge { a < b } else { a > b }) { 1u64 } else { 0u64 })
+            }) ==> (no_borrow(r.unwrap(), read) ==
+                #[trigger] segments_ordered(ge, read(left), read(right), a, b)),
+))]
+pub fn borrow_plan(
+    ge: bool, pos: usize, left: Atom, right: Atom, previous: Option<Atom>,
+) -> Option<Node> {
+    let (_, [direction, incoming]) = generated_expr::omega_borrow_plan([
+        ge as u64, pos as u64, key(left).0, key(right).0,
+    ]);
+    let (x, y) = match direction {
+        1 => (left, right),
+        2 => (right, left),
+        _ => return None,
+    };
+    let carry = if incoming == 0 { Atom::Const(0) } else { previous.unwrap() };
+    Some(Node::Limb { op: Op::Sub, x, y, carry, high: true })
 }
 
 /// A more significant unequal word overrides all less significant words.
