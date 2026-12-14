@@ -186,6 +186,21 @@ With `--finite`, [countdown](examples/countdown.omega) also gets a single-step O
 
 For these entries, `finite.countdown_bound` in the report gives H. The active wire selects another iteration. The result wires give the next state and the fallback wires give the exit value. The differential check starts at (x,x) and replays the serialized circuit until exit. For example, `drain(11)` visits 11, 8, 5 and 2. Only the first lane must stay equal to 11.
 
+## Concrete proof records
+
+[proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
+operand order, number of conversions and name suffix for the concrete
+witness trace. A selection records the difference of the compared words
+and the selected value. A limb records its arithmetic and the incoming
+carry or borrow. A flag can reuse a previous recording of the same
+operation, operands and carry. An inlined condition with no low result
+still records both operations.
+
+[Verus](src/column.rs) checks the generated plans against the requested
+record kind. [Rust](src/proof.rs) selects that kind, resolves operands,
+tracks prior recordings and serializes the resulting trace. The proof
+assumes those steps use the correct SSA inputs and order.
+
 ## Scalar selection
 
 Use a fresh index in `forall`, `exists` and `fold`. In `forall j in 0..2 => x[j] <= j` both uses of `j` refer to the current position. The bounds are zero and one. Reusing an outer parameter as the index is a type error. The index expires with the range.

@@ -2,6 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
+    column::{Cell, Record, proof_cells, proof_slot},
     emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt},
     front::{Atom, Function, Node, Op},
 };
@@ -140,11 +141,13 @@ pub fn validate(f: &Function) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-struct Cell {
-    op: Op,
-    x: u64,
-    y: u64,
+// verus-boundary bfad0fd4a5a7c0244fbd5fb920f1943e330c1355999ff44501dceadaf1df0f42 Append the checked prefix of the generated record and return the last conversion.
+fn record(cells: &mut Vec<Cell>, kind: Record, x: u64, y: u64, a: u64, b: u64) -> Option<i128> {
+    let (count, first, second) = proof_cells(kind, x, y, a, b);
+    let pair = [first, second];
+    let used = &pair[..count];
+    cells.extend_from_slice(used);
+    used.last().map(|c| c.result())
 }
 impl Cell {
     // verus-boundary dab8bac7192cc912519e79c0b8155817dfb2fe6dc3da8f651fc9806c0f052a64 Map a circuit opcode to signed reference arithmetic.
@@ -224,7 +227,7 @@ pub fn replay(
     )
 }
 
-// verus-boundary 82444d2d74bd53caf5cb03bc0a3bee8c7c4fdae5bed3a82f61b739e2266a92cd Serialize checked SSA operands into MM0 declarations and MM1 instructions
+// verus-boundary 1d173408b7557c67d3e612883e6104a788db3f1807f5e9187424423da1f1df33 Serialize checked SSA operands into MM0 declarations and MM1 instructions
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -247,11 +250,9 @@ fn emit_rows<'a>(
                 return Err("PROOF_GAP: invalid predicate".into());
             };
             let read = |a| concrete(a, witness, &temps);
-            let base = Cell { op: Op::Sub, x: read(x), y: read(y) };
-            let incoming = read(carry);
-            cells.push(base);
-            cells.push(Cell { op: Op::Sub, x: base.result().rem_euclid(1i128 << 64) as u64, y: incoming });
-            temps.push(u64::from(base.result() < i128::from(incoming)));
+            let (x, y, c) = (read(x), read(y), read(carry));
+            record(&mut cells, Record::Word(Op::Sub), x, y, c, 0);
+            temps.push(crate::limits::limb(false, x, y, c, true));
         }
         let input = |x| concrete(x, witness, &temps);
         for &(a, b) in &f.requires {
@@ -261,29 +262,17 @@ fn emit_rows<'a>(
                     label
                 ));
             }
-            cells.push(Cell {
-                op: Op::Sub,
-                x: input(b),
-                y: input(a),
-            });
+            record(&mut cells, Record::Bound, input(a), input(b), 0, 0);
         }
         if let Some(c) = f.countdown {
             let mut x = witness[0];
             // The final guard subtraction ends in a deficit and records the exit.
             loop {
-                cells.push(Cell {
-                    op: Op::Sub,
-                    x,
-                    y: c.guard,
-                });
+                record(&mut cells, Record::Bound, c.guard, x, 0, 0);
                 if x < c.guard {
                     break;
                 }
-                cells.push(Cell {
-                    op: Op::Sub,
-                    x,
-                    y: c.step,
-                });
+                record(&mut cells, Record::Binary(Op::Sub), x, c.step, 0, 0);
                 x = crate::limits::countdown_step(x, c.invariant, c.guard, c.step)
                     .ok_or("PROOF_GAP: non-decreasing loop or failed invariant")?;
             }
@@ -293,25 +282,19 @@ fn emit_rows<'a>(
         }
         let mut active = true;
         for &(a, b) in &f.guard {
-            cells.push(Cell {
-                op: Op::Sub,
-                x: input(b),
-                y: input(a),
-            });
+            record(&mut cells, Record::Bound, input(a), input(b), 0, 0);
             if input(a) > input(b) {
                 active = false;
                 break;
             }
         }
         if active {
+            let mut recorded = std::collections::BTreeSet::new();
             for &node in &f.nodes[f.predicate_len..] {
                 let value = |a| concrete(a, witness, &temps);
-                let cell = match node {
-                    Node::Binary(op, x, y) => Cell {
-                        op,
-                        x: value(x),
-                        y: value(y),
-                    },
+                let result = match node {
+                    Node::Binary(op, x, y) =>
+                        record(&mut cells, Record::Binary(op), value(x), value(y), 0, 0),
                     Node::Limb {
                         op,
                         x,
@@ -319,33 +302,17 @@ fn emit_rows<'a>(
                         carry,
                         high,
                     } => {
-                        let base = Cell {
-                            op,
-                            x: value(x),
-                            y: value(y),
-                        };
-                        let incoming = value(carry);
-                        let n = base.result()
-                            + if op == Op::Add {
-                                i128::from(incoming)
-                            } else {
-                                -i128::from(incoming)
-                            };
-                        let word = 1i128 << 64;
-                        let result = if high {
-                            u64::from(!(0..word).contains(&n))
+                        // Inlined prerequisites can have a borrow without a low output.
+                        let key = (op == Op::Add, x, y, carry);
+                        let kind = if high && recorded.contains(&key) {
+                            Record::Covered
                         } else {
-                            n.rem_euclid(word) as u64
+                            recorded.insert(key);
+                            Record::Word(op)
                         };
-                        if !high {
-                            cells.push(base);
-                            cells.push(Cell {
-                                op,
-                                x: base.result().rem_euclid(word) as u64,
-                                y: incoming,
-                            });
-                        }
-                        temps.push(result);
+                        let (x, y, c) = (value(x), value(y), value(carry));
+                        record(&mut cells, kind, x, y, c, 0);
+                        temps.push(crate::limits::limb(op == Op::Add, x, y, c, high));
                         continue;
                     }
                     Node::Select {
@@ -353,46 +320,26 @@ fn emit_rows<'a>(
                         right,
                         yes,
                         no,
-                    } => {
-                        let test = Cell {
-                            op: Op::Sub,
-                            x: value(right),
-                            y: value(left),
-                        };
-                        cells.push(test);
-                        let pick = if test.result() >= 0 { yes } else { no };
-                        Cell {
-                            op: Op::Add,
-                            x: value(pick),
-                            y: 0,
-                        }
-                    }
+                    } => record(&mut cells, Record::Select, value(left), value(right), value(yes), value(no)),
                 };
-                temps
-                    .push(u64::try_from(cell.result()).map_err(|_| "PROOF_GAP: witness overflow")?);
-                cells.push(cell);
+                let result = result.ok_or("PROOF_GAP: missing conversion")?;
+                temps.push(u64::try_from(result).map_err(|_| "PROOF_GAP: witness overflow")?);
             }
             for &(a, b) in f.checks.keys() {
-                let test = Cell {
-                    op: Op::Sub,
-                    x: concrete(b, witness, &temps),
-                    y: concrete(a, witness, &temps),
-                };
-                if test.result() < 0 {
+                let left = concrete(a, witness, &temps);
+                let right = concrete(b, witness, &temps);
+                if left > right {
                     return Err("PROOF_GAP: witness violates local bound".into());
                 }
-                cells.push(test);
+                record(&mut cells, Record::Bound, left, right, 0, 0);
             }
         }
         // An identity may have only a precondition and no arithmetic nodes.
         // Use the actual output comparison as its second conversion.
         if cells.len() == 1 && active && f.nodes.is_empty() && f.countdown.is_none() {
             for &(left, right) in &f.post {
-                cells.push(Cell {
-                    op: Op::Sub,
-                    x: concrete(left, witness, &temps),
-                    y: concrete(right, witness, &temps),
-                });
+                record(&mut cells, Record::Binary(Op::Sub), concrete(left, witness, &temps),
+                    concrete(right, witness, &temps), 0, 0);
             }
         }
         if cells.len() < 2 {
@@ -408,12 +355,11 @@ fn emit_rows<'a>(
         }
         emitted += cells.len();
         for (i, c) in cells.iter().enumerate() {
-            let suffix = if i == 0 {
-                expand(omega_name_suffix, 0, &[])
-            } else if i + 1 == cells.len() {
-                expand(omega_name_suffix, 2, &[])
+            let slot = proof_slot(i, cells.len()).ok_or("PROOF_GAP: invalid trace slot")?;
+            let suffix = if slot == 1 {
+                expand(omega_name_suffix, slot, &[&i.to_string()])
             } else {
-                expand(omega_name_suffix, 1, &[&i.to_string()])
+                expand(omega_name_suffix, slot, &[])
             };
             let name = format!("{label}_{suffix}");
             let (expected, actual) = c.expressions();

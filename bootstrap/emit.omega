@@ -89,3 +89,40 @@ fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
     let event=select(raw<=0,end,select(pos==128,0,output));
     return [event,pos+1,select(raw==64,slot+1,slot)];
 }
+
+// The result starts with the number of cells, then two triples
+// [subtract, left, right]. 0/1 are add/subtract, 2/3 include the incoming
+// carry/borrow, 4 is select(x <= y, a, b), 5 checks x <= y.
+// 6 is a high word whose arithmetic was already recorded by its low word.
+// low is the reduced first result for a two-cell limb operation.
+fn proof_cells(kind:U64, x:U64, y:U64, a:U64, b:U64, low:U64) -> Reg[7]
+    witness(kind=4,x=2,y=1,a=3,b=4,low=0)
+    requires kind<=6
+    ensures result==[
+        select(kind<=1,1,select(kind<=4,2,select(kind==5,1,0))),
+        select(kind==0,0,select(kind==2,0,1)),
+        select(kind<=3,x,y),select(kind<=3,y,x),
+        select(kind==3,1,0),select(kind==4,select(x<=y,a,b),low),
+        select(kind==4,0,a)]
+{
+    let count=select(kind<=1,1,select(kind<=4,2,select(kind==5,1,0)));
+    let sub=select(kind==0,0,select(kind==2,0,1));
+    let left=select(kind<=3,x,y);
+    let right=select(kind<=3,y,x);
+    let pick=select(x<=y,a,b);
+    return [count,sub,left,right,select(kind==3,1,0),
+        select(kind==4,pick,low),select(kind==4,0,a)];
+}
+
+// A trace has at least two cells. The first and last own the two
+// public names. 3 rejects an invalid index or a one-cell trace.
+fn proof_slot(i:U64, count:U64) -> U64
+    witness(i=1,count=2)
+    requires i<=4072 && count<=4072
+    ensures result==select(count<=1,3,select(count<=i,3,
+        select(i==0,0,select(i+1==count,2,1))))
+{
+    let tail=select(i+1==count,2,1);
+    let slot=select(i==0,0,tail);
+    return select(count<=1,3,select(count<=i,3,slot));
+}
