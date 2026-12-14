@@ -33,6 +33,70 @@ pub enum Op {
     Add,
     Sub,
 }
+
+/// Concrete conversions, in their serialization order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub op: Op,
+    pub x: u64,
+    pub y: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Record {
+    Binary(Op),
+    Word(Op),
+    Select,
+    Bound,
+    Covered,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 <= 2,
+        match kind {
+            Record::Binary(op) => r.0 == 1 && r.1 == (Cell { op, x, y }),
+            Record::Word(op) => r.0 == 2 && r.1 == (Cell { op, x, y })
+                && r.2.op == op && r.2.y == a
+                && r.2.x == (if op == Op::Add { (x + y) % 18446744073709551616int }
+                             else { (x - y) % 18446744073709551616int }),
+            Record::Select => r.0 == 2 && r.1 == (Cell { op: Op::Sub, x: y, y: x })
+                && r.2 == (Cell { op: Op::Add, x: if x <= y { a } else { b }, y: 0 }),
+            Record::Bound => r.0 == 1 && r.1 == (Cell { op: Op::Sub, x: y, y: x }),
+            Record::Covered => r.0 == 0,
+        },
+))]
+pub fn proof_cells(kind: Record, x: u64, y: u64, a: u64, b: u64) -> (usize, Cell, Cell) {
+    // Only the explicitly reduced low word is used as a second operand.
+    let (tag, low) = match kind {
+        Record::Binary(Op::Add) => (0, 0),
+        Record::Binary(Op::Sub) => (1, 0),
+        Record::Word(Op::Add) => (2, x.wrapping_add(y)),
+        Record::Word(Op::Sub) => (3, x.wrapping_sub(y)),
+        Record::Select => (4, 0),
+        Record::Bound => (5, 0),
+        Record::Covered => (6, 0),
+    };
+    let (_, [n, s, l, r, t, p, q]) =
+        generated_emit::omega_proof_cells([tag, x, y, a, b, low]);
+    (n as usize,
+        Cell { op: if s == 0 { Op::Add } else { Op::Sub }, x: l, y: r },
+        Cell { op: if t == 0 { Op::Add } else { Op::Sub }, x: p, y: q })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if count > 4072 || count < 2 || i >= count { None }
+        else if i == 0 { Some(0u64) }
+        else if i + 1 == count { Some(2u64) }
+        else { Some(1u64) }),
+))]
+pub fn proof_slot(i: usize, count: usize) -> Option<u64> {
+    if i > 4072 || count > 4072 {
+        return None;
+    }
+    let (_, [slot]) = generated_emit::omega_proof_slot([i as u64, count as u64]);
+    if slot == 3 { None } else { Some(slot) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Node {
     Binary(Op, Atom, Atom),

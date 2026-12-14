@@ -124,6 +124,212 @@ fn concrete_cells_record_operand_bits_and_carry() {
     assert!(s.contains("claim ( b0 ( b0 ( b1 n0 ) ) )"));
     assert!(s.contains("a110 dead ( a101 dead ( b1 n0 ) )"));
 }
+
+#[test]
+fn inline_condition_and_word_share_records_in_either_order() {
+    let src = "fn keep(x: Nat[128]) -> Nat[128]
+    witness(x=[7, 0]) requires x >= 1 ensures result == x
+{ return x; }
+
+fn lowfirst(x: Nat[128]) -> Nat[128]
+    witness(x=[0, 2]) requires x[1] >= 1 ensures result == x
+{ let d = x - 1; return keep(x); }
+
+fn highfirst(x: Nat[128]) -> Nat[128]
+    witness(x=[0, 2]) requires x[1] >= 1 ensures result == x
+{ let v = keep(x); let d = x - 1; return v; }";
+    let functions = front::parse(src).unwrap();
+    let (_, script) = proof::emit("", &functions).unwrap();
+    for name in ["lowfirst", "highfirst"] {
+        let prefix = format!("(arithmetic '{name}_");
+        let cells = script.lines()
+            .filter_map(|line| line.trim().strip_prefix(&prefix))
+            .collect::<Vec<_>>();
+        assert_eq!(cells, [
+            "witness 's 2 1 1)",
+            "trace1 's 0 1 {0 - 1})",
+            "trace2 's 18446744073709551615 0 18446744073709551615)",
+            "trace3 's 2 0 2)",
+            "trace4 's 2 1 1)",
+            "sound 's 0 0 0)",
+        ]);
+    }
+}
+
+#[test]
+fn inline_comparison_records_borrows_without_low_word_results() {
+    let src = "fn keep(x:Nat[128],y:Nat[128])->Nat[128]
+    witness(x=[5,2],y=[5,2]) requires y<=x ensures result==x {return x;}
+fn inline(x:Nat[128])->Nat[128]
+    witness(x=[5,2]) requires x[0]<=10 ensures result==x {return keep(x,x);}";
+    let fs = front::parse(src).unwrap();
+    let (_, script) = proof::emit("", &fs).unwrap();
+    let caller = script.lines().map(str::trim_start)
+        .filter(|line| line.starts_with("(arithmetic 'inline_"))
+        .collect::<Vec<_>>();
+    assert_eq!(caller, [
+        "(arithmetic 'inline_witness 's 10 5 5)",
+        "(arithmetic 'inline_trace1 's 5 5 0)",
+        "(arithmetic 'inline_trace2 's 0 0 0)",
+        "(arithmetic 'inline_trace3 's 2 2 0)",
+        "(arithmetic 'inline_trace4 's 0 0 0)",
+        "(arithmetic 'inline_sound 's 0 0 0)",
+    ]);
+}
+
+#[test]
+fn proof_rows_record_only_the_ordered_conversions() {
+    use column::{Cell, Op::*, Record::*, proof_cells};
+
+    let max = u64::MAX;
+    let cell = |op, x, y| Cell { op, x, y };
+    let check = |kind, [x, y, a, b]: [u64; 4], expected: &[Cell]| {
+        let (count, first, second) = proof_cells(kind, x, y, a, b);
+        assert_eq!(count, expected.len(), "inputs: {x}, {y}, {a}, {b}");
+        assert_eq!(&[first, second][..count], expected);
+    };
+
+    check(Binary(Add), [0, 0, 7, 9], &[cell(Add, 0, 0)]);
+    check(Binary(Sub), [max, max, 7, 9], &[cell(Sub, max, max)]);
+    check(
+        Word(Add),
+        [max, 2, 1, 9],
+        &[cell(Add, max, 2), cell(Add, 1, 1)],
+    );
+    check(
+        Word(Add),
+        [max, 0, 1, 9],
+        &[cell(Add, max, 0), cell(Add, max, 1)],
+    );
+    check(
+        Word(Sub),
+        [0, 1, 1, 9],
+        &[cell(Sub, 0, 1), cell(Sub, max, 1)],
+    );
+    check(
+        Word(Sub),
+        [0, 0, 1, 9],
+        &[cell(Sub, 0, 0), cell(Sub, 0, 1)],
+    );
+    check(Select, [0, max, 7, 9], &[cell(Sub, max, 0), cell(Add, 7, 0)]);
+    check(Select, [max, 0, 7, 9], &[cell(Sub, 0, max), cell(Add, 9, 0)]);
+    check(Select, [max, max, 7, 9], &[cell(Sub, max, max), cell(Add, 7, 0)]);
+    check(Bound, [0, max, 7, 9], &[cell(Sub, max, 0)]);
+    check(Covered, [max, 0, 7, 9], &[]);
+}
+
+#[test]
+fn proof_rows_slots_reserve_first_and_last_at_capacity() {
+    use column::proof_slot;
+
+    for (index, count, expected) in [
+        (0, 0, None),
+        (0, 1, None),
+        (0, 2, Some(0)),
+        (1, 2, Some(2)),
+        (2, 2, None),
+        (0, 4072, Some(0)),
+        (1, 4072, Some(1)),
+        (4070, 4072, Some(1)),
+        (4071, 4072, Some(2)),
+        (4072, 4072, None),
+        (0, 4073, None),
+        (usize::MAX, 2, None),
+        (0, usize::MAX, None),
+    ] {
+        assert_eq!(proof_slot(index, count), expected, "slot {index} of {count}");
+    }
+}
+
+#[test]
+fn proof_rows_emit_predicate_bounds_words_and_selection_in_order() {
+    use front::{Atom::*, Function, Node::*, Op::*};
+
+    let limb = |op, x, y, carry, high| Limb {
+        op,
+        x,
+        y,
+        carry,
+        high,
+    };
+    let (zero, one, max) = (Const(0), Const(1), Const(u64::MAX));
+    let mut f = Function {
+        name: "mixed".into(),
+        inputs: 1,
+        witness: vec![0],
+        requires: vec![(zero, Param(0))],
+        guard: vec![(Param(0), one)],
+        predicate_len: 1,
+        // The predicate feeds the add carry, and the add carry feeds the subtraction.
+        nodes: vec![
+            limb(Sub, Param(0), one, zero, true),
+            limb(Add, max, one, Temp(0), false),
+            limb(Add, max, one, Temp(0), true),
+            limb(Sub, zero, one, Temp(2), false),
+            limb(Sub, zero, one, Temp(2), true),
+            Select {
+                left: Temp(4),
+                right: Temp(2),
+                yes: Temp(3),
+                no: zero,
+            },
+            Select {
+                left: Temp(5),
+                right: zero,
+                yes: zero,
+                no: Temp(4),
+            },
+            Binary(Add, Temp(6), Const(2)),
+            Binary(Sub, Temp(7), zero),
+        ],
+        ..Function::default()
+    };
+
+    let check = |f: &Function, expected: &[&str]| {
+        let (target, script) = proof::emit("", std::slice::from_ref(f)).unwrap();
+        let instructions: Vec<_> = script
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("(arithmetic "))
+            .collect();
+        assert_eq!(instructions, expected);
+        let names: Vec<_> = target
+            .lines()
+            .filter_map(|line| line.strip_prefix("theorem "))
+            .map(|line| line.split_once(':').unwrap().0)
+            .collect();
+        let instruction_names: Vec<_> = expected
+            .iter()
+            .map(|line| line.split_whitespace().nth(1).unwrap().trim_start_matches('\''))
+            .collect();
+        assert_eq!(names, instruction_names);
+    };
+
+    check(&f, &[
+        "(arithmetic 'mixed_witness 's 0 1 {0 - 1})",
+        "(arithmetic 'mixed_trace1 's 18446744073709551615 0 18446744073709551615)",
+        "(arithmetic 'mixed_trace2 's 0 0 0)",
+        "(arithmetic 'mixed_trace3 's 1 0 1)",
+        "(arithmetic 'mixed_trace4 'a 18446744073709551615 1 18446744073709551616)",
+        "(arithmetic 'mixed_trace5 'a 0 1 1)",
+        "(arithmetic 'mixed_trace6 's 0 1 {0 - 1})",
+        "(arithmetic 'mixed_trace7 's 18446744073709551615 1 18446744073709551614)",
+        "(arithmetic 'mixed_trace8 's 1 1 0)",
+        "(arithmetic 'mixed_trace9 'a 18446744073709551614 0 18446744073709551614)",
+        "(arithmetic 'mixed_trace10 's 0 18446744073709551614 {0 - 18446744073709551614})",
+        "(arithmetic 'mixed_trace11 'a 1 0 1)",
+        "(arithmetic 'mixed_trace12 'a 1 2 3)",
+        "(arithmetic 'mixed_sound 's 3 0 3)",
+    ]);
+    f.witness[0] = 2;
+    check(&f, &[
+        "(arithmetic 'mixed_witness 's 2 1 1)",
+        "(arithmetic 'mixed_trace1 's 1 0 1)",
+        "(arithmetic 'mixed_trace2 's 2 0 2)",
+        "(arithmetic 'mixed_sound 's 1 2 {0 - 1})",
+    ]);
+}
+
 #[test]
 fn compile_register_return() {
     let f = front::parse(ADD).unwrap();
@@ -341,14 +547,19 @@ fn ssa_budget_counts_actual_register_lanes() {
 }
 
 #[test]
-fn trace_limits_are_reported_before_publication() {
+fn proof_rows_trace_limits_are_reported_before_publication() {
     use front::{Atom, Function};
     let mut f = Function {
         name: "edge".to_string(),
         requires: vec![(Atom::Const(0), Atom::Const(1)); proof::TRACE_CELLS],
         ..Function::default()
     };
-    assert!(proof::emit("", std::slice::from_ref(&f)).is_ok());
+    let (target, _) = proof::emit("", std::slice::from_ref(&f)).unwrap();
+    let mut lines = target.lines();
+    assert_eq!(lines.clone().count(), proof::TRACE_CELLS);
+    assert!(lines.next().unwrap().starts_with("theorem edge_witness:"));
+    assert!(lines.next_back().unwrap().starts_with("theorem edge_sound:"));
+    assert!(lines.next_back().unwrap().starts_with("theorem edge_trace4070:"));
     f.requires.push((Atom::Const(0), Atom::Const(1)));
     assert_eq!(
         proof::emit("", std::slice::from_ref(&f)).unwrap_err(),
