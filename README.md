@@ -8,13 +8,21 @@ The production lexer calls `advance` in [tokens.omega](bootstrap/tokens.omega).
 It combines three bytes of lookahead with the scanner state. One call
 returns the next mode, byte cursor, token start and event. At a word
 boundary the scanner emits the word without consuming its delimiter.
-Rust owns the loop, provides UTF-8 widths and Unicode whitespace flags,
-validates spans, tracks nesting and stores tokens.
+At EOF a pending word is emitted once and a comment ends immediately.
+The generated rules classify Unicode whitespace and check spans, the
+65,535-byte source limit and the 4,096-token limit. Only emitted
+parentheses and brackets count toward the nesting limit of 64.
+Opening a 65th level reports the delimiter's byte offset.
+
 [Text rules](bootstrap/text.omega) recognize quotes, escapes and hexadecimal
-digits, validate UTF-16 surrogate pairs and compute Unicode scalar values.
-Rust drives the byte loop, encodes valid scalars as UTF-8 and applies the
-128-byte decoded limit. Each token borrows its source spelling. A string
-also holds its decoded bytes, so `byte` only reads them.
+digits, validate UTF-16 surrogate pairs and check the 128-byte limit
+on the decoded UTF-8. For example, 32 four-byte characters fit. One
+more byte causes an error at the opening quote.
+[Verus](src/column.rs) checks the scanner transitions and bounds.
+[Rust](src/front.rs) iterates, provides bytes, scalar values and UTF-8
+widths from the same input, checks slice boundaries, encodes scalars,
+stores tokens and reports errors. Each token borrows its source spelling.
+A string also holds its decoded bytes, so `byte` only reads them.
 
 ## Bit widths
 

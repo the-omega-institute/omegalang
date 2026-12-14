@@ -254,7 +254,7 @@ fn compare(
     Ok(report)
 }
 
-// verus-boundary 0040ffa23ae550baf8b0980fb5db08f852d96cf12078fad473474380d180c7d7 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 2aef03a3510e549794e0fd0a3d897262bdd22ffdbc50eb8658e4b7ff110d18b5 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -275,7 +275,7 @@ fn build(o: Options) -> Result<Value> {
         .take(front::SOURCE_BYTES as u64 + 1)
         .read_to_end(&mut source)
         .map_err(io)?;
-    if source.len() > front::SOURCE_BYTES {
+    if column::cursor(source.len(), 0, 0) == 0 {
         return Err(format!("CAPACITY: source byte {}", front::SOURCE_BYTES));
     }
     let text = std::str::from_utf8(&source)
