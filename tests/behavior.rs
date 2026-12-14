@@ -21,28 +21,102 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn replay_next_checks_batch_size_and_index_overflow() {
+    assert_eq!(limits::replay_next(0, 256), Some(256));
+    assert_eq!(limits::replay_next(256, 1), Some(257));
+    assert_eq!(limits::replay_next(256, 0), None);
+    assert_eq!(limits::replay_next(0, 257), None);
+    assert_eq!(limits::replay_next(usize::MAX - 1, 1), Some(usize::MAX));
+    assert_eq!(limits::replay_next(usize::MAX - 1, 2), None);
+}
+
+#[test]
 fn replay_keeps_absolute_names_and_rejects_invalid_rows() {
     let f = front::parse(ADD).unwrap().remove(0);
     let mut rows = vec![vec![1, 2]; 256];
-    assert_eq!(limits::replay_end(0, rows.len()), Some(256));
-    assert_eq!(limits::replay_end(256, rows.len()), None);
-    assert_eq!(
-        limits::replay_end(usize::MAX - 1, usize::MAX),
-        Some(usize::MAX)
-    );
-    assert!(proof::replay("", &f, &[], 0).is_err());
     rows.push(vec![13, 28]);
-    let (first, _) = proof::replay("", &f, &rows, 0).unwrap();
-    let (last, commands) = proof::replay("", &f, &rows, 256).unwrap();
+    let (first, _) = proof::replay("", &f, &rows[..256], 0).unwrap();
+    let (last, commands) = proof::replay("", &f, &rows[256..], 256).unwrap();
     assert_eq!(first.lines().count(), 256 * 3);
     assert!(first.contains("replay255_sound"));
     assert!(!first.contains("replay256"));
     assert_eq!(last.lines().count(), 3);
     assert!(commands.contains("'replay256_sound 'a 13 28 41)"));
-    assert!(proof::replay("", &f, &rows, 257).is_err());
+    assert!(proof::replay("", &f, &[], 0).is_err());
+    assert!(proof::replay("", &f, &rows, 0).is_err());
+    assert!(proof::replay("", &f, &rows[256..], usize::MAX).is_err());
     for bad in [vec![1], vec![2, 3, 4], vec![101, 0]] {
-        rows[256] = bad;
-        assert!(proof::replay("", &f, &rows, 256).is_err());
+        assert!(proof::replay("", &f, &[bad], 256).is_err());
+    }
+}
+
+#[test]
+fn read_replay_delivers_full_and_partial_batches_in_order() {
+    let rows: Vec<_> = (0..257).map(|i| vec![i, u64::MAX - i]).collect();
+    for count in [256, 257] {
+        let input = serde_json::to_vec(&rows[..count]).unwrap();
+        let mut batches = Vec::new();
+        let total = proof::read_replay(input.as_slice(), 2, |start, batch| {
+            batches.push((start, batch.len()));
+            assert_eq!(batch, &rows[start..start + batch.len()]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(total, count);
+        if count == 256 {
+            assert_eq!(batches, [(0, 256)]);
+        } else {
+            assert_eq!(batches, [(0, 256), (256, 1)]);
+        }
+    }
+}
+
+#[test]
+fn read_replay_rejects_invalid_rows_and_incomplete_or_trailing_input() {
+    for input in [
+        b"".as_slice(),
+        b"[]",
+        b"[[1]]",
+        b"[[1,2],[3,4,5]]",
+        b"[[1,18446744073709551616]]",
+        b"[[1,\xff]]",
+        b"[[1,2]",
+        b"[[1,2]][]",
+    ] {
+        assert!(proof::read_replay(input, 2, |_, _| Ok(())).is_err(), "{input:?}");
+    }
+    let wide = format!("[[{}0]]", "0,".repeat(4096));
+    assert!(proof::read_replay(wide.as_bytes(), 2, |_, _| Ok(())).is_err());
+}
+
+#[test]
+fn read_replay_stops_on_the_original_consumer_error() {
+    let input = serde_json::to_vec(&vec![[1, 2]; 257]).unwrap();
+    let mut calls = Vec::new();
+    let error = proof::read_replay(input.as_slice(), 2, |start, batch| {
+        calls.push((start, batch.len()));
+        Err("DIFF_MISMATCH: case 17".into())
+    })
+    .unwrap_err();
+    assert_eq!(calls, [(0, 256)]);
+    assert_eq!(error, "DIFF_MISMATCH: case 17");
+}
+
+#[test]
+fn native_exchange_writes_arguments_and_requires_one_complete_matching_line() {
+    use std::io::Cursor;
+
+    let mut input = Vec::new();
+    let mut output = Cursor::new(b"true [41]\nfalse [0]\n");
+    native::exchange(&mut input, &mut output, 3, 256, &[13, 28], "true [41]").unwrap();
+    native::exchange(&mut input, &mut output, 4, 257, &[0], "false [0]").unwrap();
+    assert_eq!(input, b"3 13 28\n4 0\n");
+
+    for reply in ["", "true [41]", "true [42]\n", "false [41]\n"] {
+        let mut input = Vec::new();
+        let mut output = Cursor::new(reply.as_bytes());
+        assert!(native::exchange(&mut input, &mut output, 3, 256, &[13, 28], "true [41]").is_err());
+        assert_eq!(input, b"3 13 28\n");
     }
 }
 

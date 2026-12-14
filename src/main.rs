@@ -13,7 +13,7 @@ mod scout;
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -100,13 +100,13 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 1df828a6c1faadfe39fc0dfb586e2ee082e8a7826c7472b023ef6d4e5aa65457 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary 713f0376ac08dc59b3916b9416dcb55724ca252e23ca09236c6f9ca28b497cb8 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
     n: usize,
     out: &Path,
     finite: bool,
-    replay: &[Vec<u64>],
+    replay: Option<fs::File>,
 ) -> Result<Value> {
     let src = out.join("impl.rs");
     let bin = out.join("native");
@@ -123,10 +123,41 @@ fn differential(
             .arg(&bin),
         "NATIVE_BUILD",
     )?;
-    let inputs = out.join("inputs.txt");
-    let mut cases = BufWriter::new(fs::File::create(&inputs).map_err(io)?);
-    let mut expected = vec![];
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(io)?;
+    let result = compare(
+        functions,
+        n,
+        out,
+        finite,
+        replay,
+        BufWriter::new(child.stdin.take().unwrap()),
+        BufReader::new(child.stdout.take().unwrap()),
+    );
+    let status = child.wait().map_err(io)?;
+    let report = result?;
+    if !status.success() {
+        return Err(format!("NATIVE_RUN: native driver exited {status}"));
+    }
+    Ok(report)
+}
+
+// verus-boundary 8b1fab3aa4c2408915b11c209d510527b085bf5d4b6a4e39ffcf4d3a95bfbd1b Compare sample and replay observations through the live driver and stage checked segment outputs
+fn compare(
+    functions: &[front::Function],
+    n: usize,
+    out: &Path,
+    finite: bool,
+    mut replay: Option<fs::File>,
+    mut cases: impl std::io::Write,
+    mut output: impl BufRead,
+) -> Result<Value> {
     let mut stats = vec![];
+    let mut replayed = 0;
+    let mut case = 0usize;
     let mut seed = 0x6a09e667f3bcc909;
     let dest = out.join("finite");
     let mut rule_written = false;
@@ -160,29 +191,40 @@ fn differential(
             None
         };
         let mut active = 0;
-        let samples = (0..n).map(|k| native::sample(f, k, &mut seed));
-        for (k, args) in samples.chain(replay.iter().cloned().map(Ok)).enumerate() {
-            let args = args?;
-            let (taken, values) = native::interpret(f, &args)?;
+        let mut compare_case = |args: &[u64]| -> Result<bool> {
+            let (taken, values) = native::interpret(f, args)?;
             if let Some(b) = &bundle {
-                let (branch, returned) = b.observe(&args)?;
+                let (branch, returned) = b.observe(args)?;
                 if branch != taken || returned != values {
-                    return Err(format!("DIFF_MISMATCH: {} circuit case {k}", f.name));
+                    return Err(format!("DIFF_MISMATCH: {} circuit case {case}", f.name));
                 }
             }
-            if k < n {
-                active += usize::from(taken);
-            }
-            writeln!(
-                cases,
-                "{id} {}",
-                args.iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )
-            .map_err(io)?;
-            expected.push(format!("{taken} {values:?}"));
+            native::exchange(
+                &mut cases,
+                &mut output,
+                id,
+                case,
+                args,
+                &format!("{taken} {values:?}"),
+            )?;
+            case = case.checked_add(1).ok_or("CAPACITY: case index overflow")?;
+            Ok(taken)
+        };
+        for k in 0..n {
+            let args = native::sample(f, k, &mut seed)?;
+            active += usize::from(compare_case(&args)?);
+        }
+        if let Some(file) = replay.take() {
+            let prefix = std::str::from_utf8(omegamm0_core::GENESIS)
+                .map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
+            replayed = proof::read_replay(file, f.inputs, |start, rows| {
+                for args in rows {
+                    compare_case(args)?;
+                }
+                let part = out.join("replay").join(start.to_string());
+                fs::create_dir_all(&part).map_err(io)?;
+                compile_proof(&part, proof::replay(prefix, f, rows, start)?)
+            })?;
         }
         if !f.nodes.is_empty() && active == 0 {
             return Err(format!(
@@ -208,52 +250,18 @@ fn differential(
             }
         }
     }
-    cases.flush().map_err(io)?;
     drop(cases);
-    let result = run(
-        Command::new(bin).stdin(Stdio::from(fs::File::open(&inputs).map_err(io)?)),
-        "NATIVE_RUN",
-    )?;
-    let text = String::from_utf8(result).map_err(|_| "DIFF_MISMATCH: invalid output encoding")?;
-    let mut output = text.lines();
-    for (i, line) in expected.iter().enumerate() {
-        let actual = output.next();
-        if actual != Some(line.as_str()) {
-            return Err(format!(
-                "DIFF_MISMATCH: case {i}, expected {line}, got {actual:?}"
-            ));
-        }
-    }
-    if output.next().is_some() {
+    if !output.fill_buf().map_err(io)?.is_empty() {
         return Err("DIFF_MISMATCH: extra output".into());
     }
     let mut report = json!({"functions":stats,"diff_test":n});
-    if !replay.is_empty() {
-        report["replayed"] = json!(replay.len());
+    if replayed != 0 {
+        report["replayed"] = json!(replayed);
     }
     Ok(report)
 }
 
-// verus-boundary b79af15e3c4e3de0f41a48d1ac9edabf2f28a6aa57088ed1ebfa36a66e7fe45b Read a bounded JSON sequence of concrete machine-word inputs for a single function
-fn read_replay(path: &Path) -> Result<Vec<Vec<u64>>> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .map_err(io)?
-        .take(proof::OUTPUT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io)?;
-    if bytes.len() > proof::OUTPUT_BYTES {
-        return Err("CAPACITY: replay input exceeds 8 MiB".into());
-    }
-    let rows: Vec<Vec<u64>> =
-        serde_json::from_slice(&bytes).map_err(|e| format!("INVALID_INPUT: replay {e}"))?;
-    if rows.is_empty() {
-        return Err("INVALID_INPUT: empty replay".into());
-    }
-    Ok(rows)
-}
-
-// verus-boundary 3e7608e958bc2cef6eddbb295a029436bb86495e05e8d0baaa4abb99134f84ec Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 0040ffa23ae550baf8b0980fb5db08f852d96cf12078fad473474380d180c7d7 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -280,10 +288,10 @@ fn build(o: Options) -> Result<Value> {
     let text = std::str::from_utf8(&source)
         .map_err(|e| format!("PARSE_ERROR: UTF-8 at byte {}", e.valid_up_to()))?;
     let mut funcs = front::parse(text)?;
-    let rows = match o.replay {
-        Some(file) if o.finite && funcs.len() == 1 => read_replay(&file)?,
+    let replay = match &o.replay {
+        Some(file) if o.finite && funcs.len() == 1 => Some(fs::File::open(file).map_err(io)?),
         Some(_) => return Err("USAGE: replay requires --finite and one function".into()),
-        None => Vec::new(),
+        None => None,
     };
     for f in &mut funcs {
         scout::prepare(f, scout::run).map_err(|err| {
@@ -308,14 +316,7 @@ fn build(o: Options) -> Result<Value> {
         .map_err(io)?;
     let dir = stage.path();
     compile_proof(dir, initial)?;
-    let report = differential(&funcs, o.count, dir, o.finite, &rows)?;
-    let mut start = 0;
-    while let Some(end) = limits::replay_end(start, rows.len()) {
-        let part = dir.join("replay").join(start.to_string());
-        fs::create_dir_all(&part).map_err(io)?;
-        compile_proof(&part, proof::replay(prefix, &funcs[0], &rows, start)?)?;
-        start = end;
-    }
+    let report = differential(&funcs, o.count, dir, o.finite, replay)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     if o.module {
         for (name, body) in [
@@ -329,7 +330,7 @@ fn build(o: Options) -> Result<Value> {
         }
     }
     fs::create_dir_all(&o.out).map_err(io)?;
-    if !rows.is_empty() {
+    if o.replay.is_some() {
         fs::rename(dir.join("replay"), o.out.join("replay")).map_err(io)?;
     }
     if o.finite {

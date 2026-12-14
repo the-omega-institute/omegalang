@@ -9,6 +9,36 @@ use crate::{
 };
 use std::fmt::Write;
 
+// verus-boundary 662ad90f46bf209f93934849732bd4ad81559d8bc2abcc24c30cf490e08fbbfc Send one native request and compare one bounded newline-terminated response
+pub fn exchange(
+    input: &mut impl std::io::Write,
+    output: &mut impl std::io::BufRead,
+    id: usize,
+    case: usize,
+    args: &[u64],
+    expected: &str,
+) -> Result<()> {
+    use std::io::{BufRead, Read};
+    let io = |e| format!("NATIVE_RUN: case {case}: {e}");
+    write!(input, "{id}").map_err(io)?;
+    for arg in args {
+        write!(input, " {arg}").map_err(io)?;
+    }
+    writeln!(input).map_err(io)?;
+    input.flush().map_err(io)?;
+    let mut actual = String::new();
+    output
+        .take(expected.len() as u64 + 1)
+        .read_line(&mut actual)
+        .map_err(io)?;
+    if actual.strip_suffix('\n') != Some(expected) {
+        return Err(format!(
+            "DIFF_MISMATCH: case {case}, expected {expected}, got {actual:?}"
+        ));
+    }
+    Ok(())
+}
+
 // verus-boundary 126ccc738816d4c009c8433f9316410d10aa1e27a0a22cf789f930318c15a42b Decode a lane operand in a differential case.
 fn read(a: Atom, args: &[u64], vals: &[u64]) -> u64 {
     match a {

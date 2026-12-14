@@ -6,6 +6,7 @@ use crate::{
     emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt},
     front::{Atom, Function, Node, Op},
 };
+use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
 // The L0 name table already contains eight primitive terms and sixteen definitions.
 pub const TRACE_CELLS: usize = 4096 - 24;
 pub const OUTPUT_BYTES: usize = 4096 * 2048;
@@ -210,20 +211,123 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     )
 }
 
-// verus-boundary acecbdde7ff41362355fe45b5f7111c75b5f1cc8ff708264b2cbab993780bca9 Bind a slice of the input file to global ordinal theorem names and one checked function
+// Read exactly the function's arity. Decoding a Vec first would let one
+// oversized row defeat the segment memory bound.
+struct Row(usize);
+
+impl<'de> DeserializeSeed<'de> for Row {
+    type Value = Vec<u64>;
+    // verus-boundary 3064c2813e3bbb5045dedf7f0a1d158fc9f461a8574c9403e6403c764204d991 Request a JSON array for the next machine-word input
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        decoder: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        decoder.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Row {
+    type Value = Vec<u64>;
+    // verus-boundary deebc97681034b4670560a524f752898dbdc6c883ddc8c56958abf168dc7eee4 Report the required machine-word arity to serde
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "an array of {} unsigned words", self.0)
+    }
+
+    // verus-boundary c21c6f0778bf2c0ff65acf66c8b4172366335d4e6b465319f1403777d1473af8 Decode only the declared words and reject missing or additional array entries
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let mut row = Vec::with_capacity(self.0);
+        for i in 0..self.0 {
+            row.push(
+                seq.next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(i, &self))?,
+            );
+        }
+        if seq.next_element::<u64>()?.is_some() {
+            return Err(A::Error::custom("too many input words"));
+        }
+        Ok(row)
+    }
+}
+
+struct Batches<F> {
+    width: usize,
+    consume: F,
+}
+
+impl<'de, F: FnMut(usize, &[Vec<u64>]) -> Result<()>> Visitor<'de> for Batches<F> {
+    type Value = usize;
+    // verus-boundary ab4d12c53095794397467b7863d19b192922c0141976f45b1413fc2134bd7352 Describe the replay input sequence
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a nonempty array of replay inputs")
+    }
+
+    // verus-boundary bbb34e7de17d17dc73f6142bb5101db75950337f5fe25d157c87959aa3e84bf9 Decode one group and pass its borrowed rows to differential execution and proof emission
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> std::result::Result<usize, A::Error> {
+        let mut start = 0;
+        let mut rows = Vec::with_capacity(crate::limits::REPLAY_ROWS);
+        loop {
+            while rows.len() < crate::limits::REPLAY_ROWS {
+                let Some(row) = seq.next_element_seed(Row(self.width))? else {
+                    break;
+                };
+                rows.push(row);
+            }
+            if rows.is_empty() {
+                if start == 0 {
+                    return Err(A::Error::custom("empty replay"));
+                }
+                break;
+            }
+            let next = crate::limits::replay_next(start, rows.len())
+                .ok_or_else(|| A::Error::custom("replay index overflow"))?;
+            (self.consume)(start, &rows).map_err(A::Error::custom)?;
+            start = next;
+            if rows.len() < crate::limits::REPLAY_ROWS {
+                break;
+            }
+            rows.clear();
+        }
+        Ok(start)
+    }
+}
+
+// verus-boundary 47ad269ee2763fe0926281191ea5ea75e6571ba33f53f17154d87acd74f55344 Stream one complete JSON sequence while retaining original compiler errors
+pub fn read_replay(
+    input: impl std::io::Read,
+    width: usize,
+    mut consume: impl FnMut(usize, &[Vec<u64>]) -> Result<()>,
+) -> Result<usize> {
+    let mut decoder = serde_json::Deserializer::from_reader(std::io::BufReader::new(input));
+    let mut failure = None;
+    let batches = Batches {
+        width,
+        consume: |start, rows: &[Vec<u64>]| {
+            consume(start, rows).inspect_err(|e| failure = Some(e.clone()))
+        },
+    };
+    (&mut decoder)
+        .deserialize_seq(batches)
+        .and_then(|n| decoder.end().map(|_| n))
+        .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
+}
+
+// verus-boundary 14f05831f846608283ee3aad2165fa0cc406f9464d2e6a016c7ec9d51a968bd9 Bind a single batch to absolute theorem names and one checked function
 pub fn replay(
     genesis: &str,
     f: &Function,
     rows: &[Vec<u64>],
     start: usize,
 ) -> Result<(String, String)> {
-    let end = crate::limits::replay_end(start, rows.len()).ok_or("INVALID_INPUT: empty replay")?;
+    let end = crate::limits::replay_next(start, rows.len())
+        .ok_or("INVALID_INPUT: invalid replay range")?;
     emit_rows(
         genesis,
-        rows[start..end]
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (f, format!("replay{}", start + i), row.as_slice())),
+        (start..end)
+            .zip(rows)
+            .map(|(i, row)| (f, format!("replay{i}"), row.as_slice())),
     )
 }
 
