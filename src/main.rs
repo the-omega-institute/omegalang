@@ -27,12 +27,13 @@ struct Options {
     count: usize,
     module: bool,
     finite: bool,
+    replay: Option<PathBuf>,
 }
-// verus-boundary d4a06cbdbdf070d69076d456e23139b26953b646fce7ac4eb4e5d4c1d287078c Parse command line flags and paths.
+// verus-boundary 901ef84d49996a2f81617b0ea2ec9c5fc019e3ea73287a02e496e8ec8bc4c12f Parse command line flags and paths.
 fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut args = args.into_iter();
     if args.next().as_deref() != Some("build") {
-        return Err("USAGE: omegalang build FILE|--workspace [--diff-test=N] [--genesis=PATH] [--out-dir=DIR] [--emit-module] [--finite]".into());
+        return Err("USAGE: omegalang build FILE|--workspace [--diff-test=N] [--genesis=PATH] [--out-dir=DIR] [--emit-module] [--finite [--replay=FILE]]".into());
     }
     let mut source = None;
     let mut out = PathBuf::from("target_universe");
@@ -40,11 +41,17 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut module = false;
     let mut finite = false;
     let mut genesis = None;
+    let mut replay = None;
     for arg in args {
         if arg == "--emit-module" && !module {
             module = true;
         } else if arg == "--finite" && !finite {
             finite = true;
+        } else if let Some(v) = arg.strip_prefix("--replay=")
+            && replay.is_none()
+            && !v.is_empty()
+        {
+            replay = Some(PathBuf::from(v));
         } else if let Some(v) = arg.strip_prefix("--diff-test=") {
             count = v.parse().map_err(|_| "USAGE: invalid diff count")?;
             if count < 1000 {
@@ -71,6 +78,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
         count,
         module,
         finite,
+        replay,
     })
 }
 // verus-boundary 7468a2c58e995886e1f1bbe4a48c106ebc0b9a734ba478a2d320e9833affc763 Format OS errors in the CLI protocol.
@@ -92,12 +100,13 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary dee27cab1f43ba851775a2dc59956b5f1c373689b06efab44aa53fdebc384750 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary 1df828a6c1faadfe39fc0dfb586e2ee082e8a7826c7472b023ef6d4e5aa65457 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
     n: usize,
     out: &Path,
     finite: bool,
+    replay: &[Vec<u64>],
 ) -> Result<Value> {
     let src = out.join("impl.rs");
     let bin = out.join("native");
@@ -151,8 +160,9 @@ fn differential(
             None
         };
         let mut active = 0;
-        for k in 0..n {
-            let args = native::sample(f, k, &mut seed)?;
+        let samples = (0..n).map(|k| native::sample(f, k, &mut seed));
+        for (k, args) in samples.chain(replay.iter().cloned().map(Ok)).enumerate() {
+            let args = args?;
             let (taken, values) = native::interpret(f, &args)?;
             if let Some(b) = &bundle {
                 let (branch, returned) = b.observe(&args)?;
@@ -160,7 +170,9 @@ fn differential(
                     return Err(format!("DIFF_MISMATCH: {} circuit case {k}", f.name));
                 }
             }
-            active += usize::from(taken);
+            if k < n {
+                active += usize::from(taken);
+            }
             writeln!(
                 cases,
                 "{id} {}",
@@ -215,13 +227,40 @@ fn differential(
     if output.next().is_some() {
         return Err("DIFF_MISMATCH: extra output".into());
     }
-    Ok(json!({"functions":stats,"diff_test":n}))
+    let mut report = json!({"functions":stats,"diff_test":n});
+    if !replay.is_empty() {
+        report["replayed"] = json!(replay.len());
+    }
+    Ok(report)
 }
 
-// verus-boundary a2fb9ed3f6128351329d6db40c0a46d0500c96d517399c1e36d3b160336e1f9d Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary b79af15e3c4e3de0f41a48d1ac9edabf2f28a6aa57088ed1ebfa36a66e7fe45b Read a bounded JSON sequence of concrete machine-word inputs for a single function
+fn read_replay(path: &Path) -> Result<Vec<Vec<u64>>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(io)?
+        .take(proof::OUTPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() > proof::OUTPUT_BYTES {
+        return Err("CAPACITY: replay input exceeds 8 MiB".into());
+    }
+    let rows: Vec<Vec<u64>> =
+        serde_json::from_slice(&bytes).map_err(|e| format!("INVALID_INPUT: replay {e}"))?;
+    if rows.is_empty() {
+        return Err("INVALID_INPUT: empty replay".into());
+    }
+    Ok(rows)
+}
+
+// verus-boundary 3e7608e958bc2cef6eddbb295a029436bb86495e05e8d0baaa4abb99134f84ec Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
-    if o.out.join("finite").try_exists().map_err(io)? {
-        return Err("OUTPUT_EXISTS: choose an output path without a finite directory".into());
+    if o.out.join("finite").try_exists().map_err(io)?
+        || o.out.join("replay").try_exists().map_err(io)?
+    {
+        return Err(
+            "OUTPUT_EXISTS: choose an output path without a finite or replay directory".into(),
+        );
     }
     let genesis = omegamm0_core::GENESIS;
     if let Some(path) = o.genesis
@@ -241,6 +280,11 @@ fn build(o: Options) -> Result<Value> {
     let text = std::str::from_utf8(&source)
         .map_err(|e| format!("PARSE_ERROR: UTF-8 at byte {}", e.valid_up_to()))?;
     let mut funcs = front::parse(text)?;
+    let rows = match o.replay {
+        Some(file) if o.finite && funcs.len() == 1 => read_replay(&file)?,
+        Some(_) => return Err("USAGE: replay requires --finite and one function".into()),
+        None => Vec::new(),
+    };
     for f in &mut funcs {
         scout::prepare(f, scout::run).map_err(|err| {
             if err.starts_with("COUNTEREXAMPLE:") {
@@ -250,10 +294,8 @@ fn build(o: Options) -> Result<Value> {
             }
         })?;
     }
-    let (target, mm1) = proof::emit(
-        std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?,
-        &funcs,
-    )?;
+    let prefix = std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
+    let initial = proof::emit(prefix, &funcs)?;
     let parent = o
         .out
         .parent()
@@ -265,27 +307,15 @@ fn build(o: Options) -> Result<Value> {
         .tempdir_in(parent)
         .map_err(io)?;
     let dir = stage.path();
-    fs::write(dir.join("proof.mm1"), mm1).map_err(io)?;
-    fs::write(dir.join("target.mm0"), &target).map_err(io)?;
-    run(
-        Command::new("mm0-rs")
-            .args(["compile", "-W", "-s"])
-            .arg(dir.join("proof.mm1"))
-            .arg(dir.join("proof.mmb")),
-        "PROOF_GAP",
-    )?;
-    let mut certificate = Vec::new();
-    fs::File::open(dir.join("proof.mmb"))
-        .map_err(io)?
-        .take(proof::OUTPUT_BYTES as u64 + 1)
-        .read_to_end(&mut certificate)
-        .map_err(io)?;
-    if certificate.len() > proof::OUTPUT_BYTES {
-        return Err(format!("CAPACITY: proof.mmb byte {}", proof::OUTPUT_BYTES));
+    compile_proof(dir, initial)?;
+    let report = differential(&funcs, o.count, dir, o.finite, &rows)?;
+    let mut start = 0;
+    while let Some(end) = limits::replay_end(start, rows.len()) {
+        let part = dir.join("replay").join(start.to_string());
+        fs::create_dir_all(&part).map_err(io)?;
+        compile_proof(&part, proof::replay(prefix, &funcs[0], &rows, start)?)?;
+        start = end;
     }
-    omegamm0_core::verify_strict(genesis, target.as_bytes(), &certificate)
-        .map_err(|e| format!("L0_REJECTED: {e:?}"))?;
-    let report = differential(&funcs, o.count, dir, o.finite)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     if o.module {
         for (name, body) in [
@@ -299,6 +329,9 @@ fn build(o: Options) -> Result<Value> {
         }
     }
     fs::create_dir_all(&o.out).map_err(io)?;
+    if !rows.is_empty() {
+        fs::rename(dir.join("replay"), o.out.join("replay")).map_err(io)?;
+    }
     if o.finite {
         fs::rename(dir.join("finite"), o.out.join("finite")).map_err(io)?;
     }
@@ -318,6 +351,30 @@ fn build(o: Options) -> Result<Value> {
         fs::rename(dir.join(name), o.out.join(name)).map_err(io)?;
     }
     Ok(report)
+}
+
+// verus-boundary 5a110d19a76b7dcf74342fe133e994f14c2877f8fc7e7397ef20a1e76a125970 Invoke the proof compiler and check the resulting bytes against the exact emitted specification
+fn compile_proof(dir: &Path, (target, mm1): (String, String)) -> Result<()> {
+    fs::write(dir.join("proof.mm1"), mm1).map_err(io)?;
+    fs::write(dir.join("target.mm0"), &target).map_err(io)?;
+    run(
+        Command::new("mm0-rs")
+            .args(["compile", "-W", "-s"])
+            .arg(dir.join("proof.mm1"))
+            .arg(dir.join("proof.mmb")),
+        "PROOF_GAP",
+    )?;
+    let mut certificate = Vec::new();
+    fs::File::open(dir.join("proof.mmb"))
+        .map_err(io)?
+        .take(proof::OUTPUT_BYTES as u64 + 1)
+        .read_to_end(&mut certificate)
+        .map_err(io)?;
+    if certificate.len() > proof::OUTPUT_BYTES {
+        return Err(format!("CAPACITY: proof.mmb byte {}", proof::OUTPUT_BYTES));
+    }
+    omegamm0_core::verify_strict(omegamm0_core::GENESIS, target.as_bytes(), &certificate)
+        .map_err(|e| format!("L0_REJECTED: {e:?}"))
 }
 // verus-boundary e8160f111612389079c4f8a6c6a7f04ce03c344b52fbca0566fcb023ff0e9d49 CLI process entry and JSON output.
 fn main() {

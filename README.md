@@ -118,6 +118,21 @@ target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=ta
 
 `--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against the genesis file embedded in the [L0 revision pinned in Cargo.toml](Cargo.toml). The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
 
+## Ordered inputs
+
+Use `build FILE --finite --replay=rows.json` with a single function. Supply a
+nonempty JSON array of input arrays, up to 8 MiB. Each row contains the
+function's unsigned 64-bit words in parameter order, low word first.
+For example, `[[1,2],[13,28]]` calls a two-word function twice.
+Each row runs through the interpreter, circuit and native driver in addition
+to the ordinary differential samples. The report records their count in
+`replayed`. A bad row fails the build before publication.
+
+`replay/0`, `replay/256`, etc. each contain `target.mm0`, `proof.mm1` and
+`proof.mmb`. Theorems use absolute row numbers such as `replay256_sound`.
+Each group must fit the usual 4,072 conversions and file size limits.
+The consumer checks the expected input sequence and continuity across groups.
+
 ## All-input certificates
 
 Add `--finite` to build a NAND circuit for each function in the same compilation. Use a fresh output directory. The compiler rejects an existing `finite/` to keep old proofs separate from new builds.

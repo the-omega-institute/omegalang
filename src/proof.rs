@@ -197,23 +197,56 @@ impl Cell {
     }
 }
 
-// verus-boundary 9f0c1df2971ad67c7cdfd4d6d224b73a2488c667131a78c3d3482b7c880b7131 Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary a87c982b6ceab94a28ef7937688a24705a940a95daabacc477e2abbca8e804b1 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
+    emit_rows(
+        genesis,
+        funcs
+            .iter()
+            .map(|f| (f, f.name.clone(), f.witness.as_slice())),
+    )
+}
+
+// verus-boundary acecbdde7ff41362355fe45b5f7111c75b5f1cc8ff708264b2cbab993780bca9 Bind a slice of the input file to global ordinal theorem names and one checked function
+pub fn replay(
+    genesis: &str,
+    f: &Function,
+    rows: &[Vec<u64>],
+    start: usize,
+) -> Result<(String, String)> {
+    let end = crate::limits::replay_end(start, rows.len()).ok_or("INVALID_INPUT: empty replay")?;
+    emit_rows(
+        genesis,
+        rows[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (f, format!("replay{}", start + i), row.as_slice())),
+    )
+}
+
+// verus-boundary 2e22ed32e4355e571078ff6b67696457002e89430d383dde1ee856d4246579b4 Serialize checked SSA operands into MM0 declarations and MM1 instructions
+fn emit_rows<'a>(
+    genesis: &str,
+    rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
+) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(
         "{genesis}\n{}\ndo {{\n",
         include_str!("../tactics/omega_norm.mm1")
     );
     let mut emitted = 0usize;
-    for f in funcs {
+    for (f, label, witness) in rows {
         validate(f)?;
-        let input = |x| concrete(x, &f.witness, &[]);
+        if witness.len() != f.inputs {
+            return Err(format!("INVALID_INPUT: wrong arity for {label}"));
+        }
+        let input = |x| concrete(x, witness, &[]);
         let mut cells = vec![];
         for &(a, b) in &f.requires {
             if input(a) > input(b) {
                 return Err(format!(
                     "VACUOUS_PRECONDITION: {} witness violates requires",
-                    f.name
+                    label
                 ));
             }
             cells.push(Cell {
@@ -223,7 +256,7 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
             });
         }
         if let Some(c) = f.countdown {
-            let mut x = f.witness[0];
+            let mut x = witness[0];
             // The final guard subtraction ends in a deficit and records the exit.
             loop {
                 cells.push(Cell {
@@ -261,7 +294,7 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
         if active {
             let mut temps = vec![];
             for &node in &f.nodes {
-                let value = |a| concrete(a, &f.witness, &temps);
+                let value = |a| concrete(a, witness, &temps);
                 let cell = match node {
                     Node::Binary(op, x, y) => Cell {
                         op,
@@ -331,8 +364,8 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
             for &(a, b) in f.checks.keys() {
                 let test = Cell {
                     op: Op::Sub,
-                    x: concrete(b, &f.witness, &temps),
-                    y: concrete(a, &f.witness, &temps),
+                    x: concrete(b, witness, &temps),
+                    y: concrete(a, witness, &temps),
                 };
                 if test.result() < 0 {
                     return Err("PROOF_GAP: witness violates local bound".into());
@@ -357,7 +390,7 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
         if !crate::limits::fits(emitted, cells.len(), TRACE_CELLS) {
             return Err(format!(
                 "CAPACITY: trace {} cell {} (global {})",
-                f.name,
+                label,
                 TRACE_CELLS - emitted,
                 TRACE_CELLS
             ));
@@ -371,7 +404,7 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
             } else {
                 expand(omega_name_suffix, 1, &[&i.to_string()])
             };
-            let name = format!("{}_{suffix}", f.name);
+            let name = format!("{label}_{suffix}");
             let (expected, actual) = c.expressions();
             let statement = expand(omega_proof_stmt, 0, &[&name, &expected, &actual]);
             if !crate::limits::fits(target.len(), statement.len(), OUTPUT_BYTES) {
