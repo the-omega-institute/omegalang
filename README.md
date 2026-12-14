@@ -82,6 +82,12 @@ widths valid for every type using the parameter and unique exported names. Each 
 function body and signature counts against the shared token and SSA
 limits. Each proof covers its own declared domain.
 
+## Function signatures
+
+Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
+
+The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. Rust consumes the selected tokens, resolves names and constructs the function.
+
 ## Calls
 
 A straight-line function may call earlier straight-line functions in the

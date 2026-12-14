@@ -2136,3 +2136,65 @@ fn supplied_input_must_reproduce_the_failure_before_skipping_search() {
         "{error}"
     );
 }
+
+#[test]
+fn result_projection_must_match_the_declared_return_shape() {
+    let scalar = "fn id(x:U64)->U64 witness(x=2) requires x<=100 ensures result==x {return x;}";
+    for name in ["result.1", "result.0", "result.2"] {
+        let error = front::parse(&scalar.replace("result", name)).unwrap_err();
+        assert!(error.contains("TYPE_ERROR"), "{error}");
+    }
+    for (from, to) in [
+        ("result.1[i]", "result[i]"),
+        ("result.1 == s", "result == s"),
+        ("result.1 == s", "result.0 == s"),
+        ("result.1[i]", "result.2[i]"),
+    ] {
+        let changed = FIRE.replace(from, to);
+        assert_ne!(changed, FIRE);
+        let error = front::parse(&changed).unwrap_err();
+        assert!(error.contains("TYPE_ERROR"), "{error}");
+    }
+    for from in ["bool,", "(bool,", "->", ", State)", "result.0 == false ==>"] {
+        let changed = FIRE.replacen(from, "", 1);
+        assert_ne!(changed, FIRE);
+        assert!(front::parse(&changed).is_err(), "{from}");
+    }
+    for src in [scalar, FIRE] {
+        let f = front::parse(src).unwrap().remove(0);
+        let proof = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&proof.ocirc, &proof.witness, &proof.lrat).unwrap();
+    }
+}
+
+#[test]
+fn witness_words_follow_the_declared_parameters() {
+    let src = "fn value(x:U64,y:Reg[1],z:Nat[65])->U64
+        witness(x=1,y=[2],z=[3,1]) requires x<=10 ensures result==x {return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.witness, [1, 2, 3, 1]);
+    let implicit = src.replace("witness(x=1,y=[2],z=[3,1])", "");
+    assert!(front::parse(&implicit).unwrap()[0].witness.is_empty());
+    for (from, to) in [
+        ("x=1", "x=[1]"),
+        ("y=[2]", "y=2"),
+        ("y=[2]", "y=[]"),
+        ("z=[3,1]", "z=3"),
+        ("z=[3,1]", "z=[3]"),
+        ("z=[3,1]", "z=[3,1,0]"),
+        ("x=1,y=[2]", "y=[2],x=1"),
+        ("x=1,y=[2]", "x=1,x=[2]"),
+    ] {
+        assert!(front::parse(&src.replace(from, to)).is_err(), "{to}");
+    }
+    for n in 1..=64 {
+        let words = (0..n).map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+        let input = format!(
+            "fn lane(v:Reg[{n}])->U64 witness(v=[{words}]) requires v[0]<=1 ensures result==v[0] {{return v[0];}}"
+        );
+        assert_eq!(
+            front::parse(&input).unwrap()[0].witness,
+            (0..n).collect::<Vec<_>>()
+        );
+    }
+}
