@@ -66,66 +66,55 @@ impl Circuit {
         }
         Ok(z)
     }
-    // verus-boundary 6f3be540f32abe31e6ad0460f8c6ed1373eac64997d2d3b760e6e4cab3a51427 Encode a complemented Boolean wire with a tied NAND input.
-    fn not(&mut self, a: Wire) -> Result<Wire> {
-        match a {
-            T => Ok(F),
-            F => Ok(T),
-            _ => match self.inverses.get(&a) {
-                Some(&b) => Ok(b),
-                None => self.nand(a, a),
-            },
+    // verus-boundary 260f7baf41931a0795ae2ea6480aac0b82b321b2f932caf8fb874c1eaf132be9 Resolve generated gate slots using the OC01 wire and complement caches.
+    fn gate(&mut self, op: u8, a: Wire, b: Wire) -> Result<Wire> {
+        let plan = crate::column::gate_plan(op, a, b);
+        let mut slots = [0, a, b, 0, 0, 0, 0];
+        let mut last = 2;
+        for pair in plan.chunks_exact(2) {
+            let (l, r) = (pair[0] as usize, pair[1] as usize);
+            if (l, r) == (0, 0) {
+                break;
+            }
+            let (x, y) = (slots[l], slots[r]);
+            let z = match (l, r) {
+                (0, _) => y,
+                (_, 0) => match x {
+                    T => F,
+                    F => T,
+                    _ => match self.inverses.get(&x) {
+                        Some(&wire) => wire,
+                        None => self.nand(x, x)?,
+                    },
+                },
+                _ => self.nand(x, y)?,
+            };
+            last += 1;
+            slots[last] = z;
         }
-    }
-    // verus-boundary 2d02a15335be8055852241db28b1b733d4c288ae8e75573112da986049d5b228 Translate a Boolean conjunction to OC01 wire references.
-    fn and(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        if a == F || b == F {
-            return Ok(F);
-        }
-        if a == b || b == T {
-            return Ok(a);
-        }
-        if a == T {
-            return Ok(b);
-        }
-        let x = self.nand(a, b)?;
-        self.not(x)
-    }
-    // verus-boundary e0ee05807f44b0d6bae3a070130a1cea56e94fb1af359715ce86a3af00c01de4 Translate a Boolean disjunction to OC01 wire references.
-    fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        if a == T || b == T {
-            return Ok(T);
-        }
-        if a == F || a == b {
-            return Ok(b);
-        }
-        if b == F {
-            return Ok(a);
-        }
-        let (x, y) = (self.not(a)?, self.not(b)?);
-        self.nand(x, y)
-    }
-    // verus-boundary bbe05f5cb742b9c039eb4062eaae1fe2442423a389974437f59fde4a455041fb Encode a sum or difference bit as a NAND subcircuit.
-    fn xor(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        if a == F {
-            return Ok(b);
-        }
-        if b == F {
-            return Ok(a);
-        }
-        if a == T {
-            return self.not(b);
-        }
-        if b == T {
-            return self.not(a);
-        }
-        let xy = self.nand(a, b)?;
-        let (x, y) = (self.nand(a, xy)?, self.nand(b, xy)?);
-        let z = self.nand(x, y)?;
-        if let Some(site) = crate::limits::xor_site(a, b, xy, x, z) {
+        let z = slots[last];
+        if op == 3 && last == 6
+            && let Some(site) = crate::limits::xor_site(a, b, slots[3], slots[4], z)
+        {
             self.sites.insert(z, site);
         }
         Ok(z)
+    }
+    // verus-boundary 7b6b13c88f579daad2eebd06ce0c70f8b21e7a0a1e625f8deddc51ae74e7392c Encode a complemented Boolean wire with a tied NAND input.
+    fn not(&mut self, a: Wire) -> Result<Wire> {
+        self.gate(0, a, a)
+    }
+    // verus-boundary da3880ca725505040e21094310f09f42f872dd90827e338ad23601d5c371bc78 Translate a Boolean conjunction to OC01 wire references.
+    fn and(&mut self, a: Wire, b: Wire) -> Result<Wire> {
+        self.gate(1, a, b)
+    }
+    // verus-boundary 1d20be0df91b2196b121f42f935afc192e6113623d0552cf7b926d2167656be8 Translate a Boolean disjunction to OC01 wire references.
+    fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
+        self.gate(2, a, b)
+    }
+    // verus-boundary 96e36252abe4368fc98f4a1b94afbd2392063fe78a73cfdda89e26a8c21f62c1 Encode a sum or difference bit as a NAND subcircuit.
+    fn xor(&mut self, a: Wire, b: Wire) -> Result<Wire> {
+        self.gate(3, a, b)
     }
     // Full binary adder or subtractor. Only the majority function's
     // first operand changes polarity for borrow propagation.

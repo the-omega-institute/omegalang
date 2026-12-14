@@ -917,6 +917,37 @@ fn assert_public_images(b: &finite::Bundle) {
 }
 
 #[test]
+fn generated_gate_plans_follow_the_oc01_truth_table() {
+    for x in [false, true] {
+        for y in [false, true] {
+            let inputs = [(1, false), (2, true), (3, x), (u16::MAX, y)];
+            for (a, left) in inputs {
+                for (b, right) in inputs {
+                    let expected = [!left, left && right, left || right, left ^ right];
+                    for (op, want) in expected.into_iter().enumerate() {
+                        let plan = column::gate_plan(op as u8, a, b);
+                        let mut wires = vec![false, left, right];
+                        for step in plan.chunks_exact(2) {
+                            let i = step[0] as usize;
+                            let j = step[1] as usize;
+                            let value = match (i, j) {
+                                (0, 0) => break,
+                                (0, b) => wires[b],
+                                (a, 0) => !wires[a],
+                                (a, b) => !(wires[a] && wires[b]),
+                            };
+                            wires.push(value);
+                        }
+                        assert!(wires.len() > 3);
+                        assert_eq!(*wires.last().unwrap(), want, "{op}({a}, {b})");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn decimal_append_reuses_one_checked_rule_and_preserves_shared_gates() {
     let f = front::parse(include_str!("../bootstrap/tokens.omega"))
         .unwrap()
