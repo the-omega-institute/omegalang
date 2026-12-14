@@ -1120,6 +1120,22 @@ fn composed_lexer_handles_words_operators_comments_and_unicode() {
                 for (mode, expected) in [(0, start), (1, word), (2, comment)] {
                     let actual = column::omega_action([mode, a.into(), b.into(), c.into(), 0]);
                     assert_eq!(actual, (true, [expected]), "{mode} {a} {b} {c}");
+                    let (next, bytes, event) = match expected {
+                        0 if mode == 0 && a == b'"' => (0, 0, 3),
+                        0 => (0, 0, 0),
+                        1..=3 => (0, expected, 2),
+                        4 => (1, 1, 1),
+                        5 => (0, 0, 2),
+                        6 => (0, 1, 1),
+                        7 => (2, 1, 1),
+                        _ => unreachable!(),
+                    };
+                    let input = [mode, a.into(), b.into(), c.into(), 0, 1, 37, 10, 4095];
+                    let origin = if mode == 0 { 37 } else { 10 };
+                    assert_eq!(
+                        column::omega_advance(input),
+                        (true, [next, 37 + bytes, origin, event])
+                    );
                 }
             }
         }
@@ -1506,4 +1522,26 @@ fn register_literal_shape_and_width_limits() {
     );
     let f = front::parse(&make(2, "0,x")).unwrap().remove(0);
     assert_eq!(native::interpret(&f, &[9, 0]).unwrap().1, [0, 9]);
+}
+
+#[test]
+fn scanner_step_bounds_and_eof() {
+    let fs = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
+    let f = fs.iter().find(|f| f.name == "advance").unwrap();
+    let cert = finite::encode(f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for (input, output) in [
+        ([1, 0, 0, 0, 0, 1, 65535, 65000, 4095], [0, 65535, 65000, 2]),
+        ([0, 0xe3, 0x80, 0x80, 1, 3, 20, 8, 4096], [0, 23, 20, 1]),
+        ([0, 47, 47, 0, 0, 1, 7, 1, 4096], [2, 8, 7, 1]),
+        ([2, 10, 0, 0, 0, 1, 18, 7, 4096], [0, 19, 7, 1]),
+        ([0, 34, 0, 0, 0, 1, 4, 0, 4096], [0, 4, 4, 4]),
+        ([0, 34, 0, 0, 0, 1, 4, 0, 4095], [0, 4, 4, 3]),
+    ] {
+        assert_eq!(column::omega_advance(input), (true, output));
+        assert_eq!(cert.observe(&input).unwrap().1, output);
+    }
+    assert!(cert.observe(&[0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+    let program = COMPOSED.replace("fn pair", "// hello\n// second\nfn\u{3000}pair");
+    assert_eq!(front::parse(&program).unwrap().len(), 3);
 }

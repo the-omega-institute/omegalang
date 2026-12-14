@@ -43,9 +43,9 @@ for program in workspace fire countdown; do
     "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
 done
 
-# The seed lowers calls and checks their argument bounds.
-seed=de6f5319c59f43a006a1a7bd148bf9b10b40f3b8
-sha=7b004fd786299153d185e26e91fc85f8f4686ca944315342628cd7d37c40f34e
+# The seed constructs ordered register results for the scanner transition.
+seed=9ba86f8de38d4b0e52516347bb3f0cd73691c927
+sha=cc3d2777919440170383e8bce644bc96eda08b711c977f2f225d2b4541072ada
 curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$seed" -o "$work/seed.tar.gz"
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"
