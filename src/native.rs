@@ -20,7 +20,7 @@ fn holds(bounds: &[Bound], args: &[u64]) -> bool {
         .iter()
         .all(|&(a, b)| read(a, args, &[]) <= read(b, args, &[]))
 }
-// verus-boundary f6a3bb152cc337635af6eb25c8c4957bb9c32cfa0f8882813079ecf07d2a806f Translate the SSA record into the reference row using the verified arithmetic evaluator.
+// verus-boundary b5b32bac6509f97c0fc3373e6bd30655e475d67ea040e31f04f3badf692b41a5 Translate the SSA record into the reference row using the verified arithmetic evaluator.
 pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
     if args.len() != f.inputs || !holds(&f.requires, args) {
         return Err("INVALID_INPUT: requires".into());
@@ -53,6 +53,13 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
                     crate::limits::reference(op == Op::Add, value(a), value(b))
                         .ok_or("PROOF_GAP: invalid arithmetic in reference evaluator")?
                 }
+                Node::Limb {
+                    op,
+                    x,
+                    y,
+                    carry,
+                    high,
+                } => crate::limits::limb(op == Op::Add, value(x), value(y), value(carry), high),
                 Node::Select {
                     left,
                     right,
@@ -84,13 +91,60 @@ fn rust(a: Atom) -> String {
     expand(omega_operand, kind, &[&value])
 }
 
-// verus-boundary 61a174549ca4a7d2d80b5fc0ad49e3391b0d077f3b2a1081accd3da66303ff05 Supply the same SSA operands to the generated executable and specification layouts.
-fn statements(code: &mut String, nodes: &[Node], layout: Layout) {
+// verus-boundary c1f602b89cf33c0942d59aaa6aae3b6c9a7bc2dcf7673d802955fb4acca3bf8b Supply the same SSA operands to the generated executable and specification layouts.
+fn statements(code: &mut String, nodes: &[Node], spec: bool) {
+    let layout: Layout = if spec {
+        omega_verus_stmt
+    } else {
+        omega_native_stmt
+    };
     for (k, node) in nodes.iter().copied().enumerate() {
         let id = k.to_string();
         let line = match node {
             Node::Binary(op, a, b) => {
                 expand(layout, u64::from(op == Op::Sub), &[&id, &rust(a), &rust(b)])
+            }
+            Node::Limb {
+                op,
+                x,
+                y,
+                carry,
+                high,
+            } => {
+                // The contract uses the signed mathematical difference.
+                // Bias only executable subtraction by one radix to avoid underflow.
+                let (x, y, c) = (rust(x), rust(y), rust(carry));
+                let sign = if op == Op::Add { "+" } else { "-" };
+                if !spec && !matches!(carry, Atom::Const(0 | 1)) {
+                    writeln!(code, "    assert!({c} <= 1u64);").unwrap();
+                }
+                let (indent, ty) = if spec {
+                    ("                ", "int")
+                } else {
+                    ("    ", "u128")
+                };
+                let radix = format!("18446744073709551616{ty}");
+                let bias = if !spec && op == Op::Sub {
+                    format!("{radix} + ")
+                } else {
+                    String::new()
+                };
+                let raw = format!("{bias}({x} as {ty}) {sign} ({y} as {ty}) {sign} ({c} as {ty})");
+                writeln!(code, "{indent}let w{k} = {raw};").unwrap();
+                let result = if high {
+                    let flag = match (op, spec) {
+                        (Op::Add, _) => format!("w{k} >= {radix}"),
+                        (Op::Sub, true) => format!("w{k} < 0"),
+                        (Op::Sub, false) => format!("w{k} < {radix}"),
+                    };
+                    format!("if {flag} {{ 1u64 }} else {{ 0u64 }}")
+                } else if spec && op == Op::Sub {
+                    format!("if w{k} < 0 {{ w{k} + {radix} }} else {{ w{k} }}")
+                } else {
+                    let cast = if spec { "" } else { " as u64" };
+                    format!("if w{k} >= {radix} {{ (w{k} - {radix}){cast} }} else {{ w{k}{cast} }}")
+                };
+                format!("{indent}let t{k} = {result};\n")
             }
             Node::Select {
                 left,
@@ -128,7 +182,7 @@ fn check(bounds: &[Bound]) -> String {
 }
 // Verus evaluates the contract in mathematical integers. The same numbered
 // SSA temporaries are referenced as in the checked Rust implementation.
-// verus-boundary 80176e62dc5291b94cbee19537d6f6e2becff3a3226cdccb084daec957693d8f Translate SSA arithmetic and guarded result expressions to Verus syntax.
+// verus-boundary d8726a66d5c57d6d9b721d47dcf4fecf3d5498a2a8ebd28f8c3beb00748a0846 Translate SSA arithmetic and guarded result expressions to Verus syntax.
 fn contract(code: &mut String, f: &Function) {
     let enabled = if f.guard.is_empty() {
         "true".to_string()
@@ -143,7 +197,7 @@ fn contract(code: &mut String, f: &Function) {
     }
     writeln!(code, "    ensures r.0 == ({enabled}),").unwrap();
     writeln!(code, "            r.0 ==> {{").unwrap();
-    statements(code, &f.nodes, omega_verus_stmt);
+    statements(code, &f.nodes, true);
     let equality = |values: &[Atom]| {
         values
             .iter()
@@ -169,7 +223,7 @@ pub fn source(functions: &[Function]) -> String {
     render(functions, false)
 }
 
-// verus-boundary 87c91f09c0fbff753de366e4ab61c39200bbd4f117dd320a1e8f86ea7cda94a4 Render Rust library functions with Verus contracts or a standalone stdin driver.
+// verus-boundary f324bc291c6a921aaeba7cf94f2536838e65c43032155a3a550153413cd97630 Render Rust library functions with Verus contracts or a standalone stdin driver.
 pub fn render(functions: &[Function], module: bool) -> String {
     let mut code = if module {
         "// Generated by omegalang build --emit-module.\n#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;\n\n".to_string()
@@ -216,7 +270,7 @@ pub fn render(functions: &[Function], module: bool) -> String {
             )
             .unwrap();
         }
-        statements(&mut code, &f.nodes, omega_native_stmt);
+        statements(&mut code, &f.nodes, false);
         for &(a, b) in f.checks.keys() {
             writeln!(code, "    assert!({} <= {});", rust(a), rust(b)).unwrap();
         }

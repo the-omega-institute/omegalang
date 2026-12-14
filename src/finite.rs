@@ -129,10 +129,20 @@ impl Circuit {
     }
     // Full binary adder or subtractor. Only the majority function's
     // first operand changes polarity for borrow propagation.
-    // verus-boundary 4de1cd2d6271d843e6f875411d38e9ab47f564d88d79fcbbe9ae4906c15e14dd Lower one SSA lane to NAND sum and carry or borrow wires.
+    // verus-boundary b850265b5053774a21ce4331e17f469c1516a4144834e1fda30c5eed748f363e Lower one SSA lane to NAND sum and carry or borrow wires.
     fn arithmetic(&mut self, a: Word, b: Word, sub: bool, only_flag: bool) -> Result<(Word, Wire)> {
+        self.ripple(a, b, sub, only_flag, F)
+    }
+    // verus-boundary 5ca7142b139fc5974aba295619ec5e4683b557044e97a10dcc8db12319c6f508 Connect the incoming flag of a word to the preceding carry or borrow.
+    fn ripple(
+        &mut self,
+        a: Word,
+        b: Word,
+        sub: bool,
+        only_flag: bool,
+        mut flag: Wire,
+    ) -> Result<(Word, Wire)> {
         let mut out = [F; 64];
-        let mut flag = F;
         for i in 0..64 {
             if !only_flag {
                 let xy = self.xor(a[i], b[i])?;
@@ -182,7 +192,7 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 731edf658c666aa2de8bf2480210269a21487295ea2a18251ec34aa2c14fb042 Translate typed straight-line SSA to OC01 records and output wire maps.
+    // verus-boundary 59104b48ae0444842d66a2b39b556f1489e7ae44cbeb5c3b542b634372976bb9 Translate typed straight-line SSA to OC01 records and output wire maps.
     fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         if f.inputs == 0 || f.inputs > 1023 {
             return Err(GAP.into());
@@ -207,6 +217,28 @@ impl Circuit {
                         self.arithmetic(values.word(a), values.word(b), op == Op::Sub, false)?;
                     self.fault(active, flag)?;
                     sum
+                }
+                Node::Limb {
+                    op,
+                    x,
+                    y,
+                    carry,
+                    high,
+                } => {
+                    let (word, flag) = self.ripple(
+                        values.word(x),
+                        values.word(y),
+                        op == Op::Sub,
+                        high,
+                        values.word(carry)[0],
+                    )?;
+                    if high {
+                        let mut out = [F; 64];
+                        out[0] = flag;
+                        out
+                    } else {
+                        word
+                    }
                 }
                 Node::Select {
                     left,

@@ -34,7 +34,7 @@ pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     }
 }
 
-// verus-boundary b9157a2b46751f868733b0f039edc954883b95556602b311e232bbff27c83361 Translate per-node obligations to arithmetic checks and compiler diagnostics.
+// verus-boundary 28dad9371a2e4c9c2847a891db1dcde55e1b3f63442eba79e07d2b10de0cea16 Translate per-node obligations to arithmetic checks and compiler diagnostics.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -53,6 +53,53 @@ pub fn validate(f: &Function) -> Result<()> {
         let (op, x, y) = match node {
             Node::Select { yes, no, .. } => {
                 limits.push(high(yes, f, &limits).max(high(no, f, &limits)));
+                continue;
+            }
+            Node::Limb {
+                op,
+                x,
+                y,
+                carry,
+                high: upper,
+            } => {
+                let a = u128::from(high(x, f, &limits));
+                let b = u128::from(high(y, f, &limits));
+                let c = u128::from(high(carry, f, &limits));
+                if c > 1 {
+                    return Err("PROOF_GAP: invalid carry".into());
+                }
+                let bound = match op {
+                    Op::Add if upper => ((a + b + c) >> 64) as u64,
+                    Op::Add => (a + b + c).min(u128::from(u64::MAX)) as u64,
+                    Op::Sub => {
+                        let low = match x {
+                            Atom::Const(n) => n,
+                            _ => f
+                                .requires
+                                .iter()
+                                .chain(&f.guard)
+                                .filter_map(|&(l, r)| match l {
+                                    Atom::Const(n) if r == x => Some(n),
+                                    _ => None,
+                                })
+                                .max()
+                                .unwrap_or(0),
+                        };
+                        let enough = c == 0
+                            && (x == y
+                                || f.requires.contains(&(y, x))
+                                || f.guard.contains(&(y, x)));
+                        let borrow = !enough && u128::from(low) < b + c;
+                        if upper {
+                            u64::from(borrow)
+                        } else if borrow {
+                            u64::MAX
+                        } else {
+                            a as u64
+                        }
+                    }
+                };
+                limits.push(bound);
                 continue;
             }
             Node::Binary(op, x, y) => (op, x, y),
@@ -150,7 +197,7 @@ impl Cell {
     }
 }
 
-// verus-boundary a0fd0f0569e8a6d5d63e7936650243ea2c0152bc6577165454770e155f36870e Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary 9f0c1df2971ad67c7cdfd4d6d224b73a2488c667131a78c3d3482b7c880b7131 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
     let mut proof = format!(
@@ -221,6 +268,42 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
                         x: value(x),
                         y: value(y),
                     },
+                    Node::Limb {
+                        op,
+                        x,
+                        y,
+                        carry,
+                        high,
+                    } => {
+                        let base = Cell {
+                            op,
+                            x: value(x),
+                            y: value(y),
+                        };
+                        let incoming = value(carry);
+                        let n = base.result()
+                            + if op == Op::Add {
+                                i128::from(incoming)
+                            } else {
+                                -i128::from(incoming)
+                            };
+                        let word = 1i128 << 64;
+                        let result = if high {
+                            u64::from(!(0..word).contains(&n))
+                        } else {
+                            n.rem_euclid(word) as u64
+                        };
+                        if !high {
+                            cells.push(base);
+                            cells.push(Cell {
+                                op,
+                                x: base.result().rem_euclid(word) as u64,
+                                y: incoming,
+                            });
+                        }
+                        temps.push(result);
+                        continue;
+                    }
                     Node::Select {
                         left,
                         right,

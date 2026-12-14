@@ -1164,7 +1164,7 @@ fn bit_width_boundaries_and_explicit_input_domain() {
     let src = "type Byte=Nat[8]; fn id(x:Byte)->Byte witness(x=255) requires x<=x ensures result==x { return x; }";
     for typo in [
         "Nat[0]",
-        "Nat[65]",
+        "Nat[4097]",
         "Nat[18446744073709551615]",
         "Reg[0,8]",
         "Reg[1,65]",
@@ -1291,9 +1291,9 @@ fn invalid_or_unbounded_width_bindings_are_rejected() {
     for bad in [
         MIRROR.replace("8,16", ""),
         MIRROR.replace("8,16", "8,08"),
-        MIRROR.replace("8,16", "1,65"),
+        MIRROR.replace("8,16", "1,4097"),
         MIRROR.replace("8,16", "0"),
-        MIRROR.replace("8,16", "256"),
+        MIRROR.replace("8,16", "4098"),
         MIRROR.replace("const B", "const C"),
         MIRROR.replace("Nat[B]", "Nat[8]"),
         MIRROR.replace("return span", "let B = x; return span"),
@@ -1350,4 +1350,91 @@ fn wide_instance_does_not_cover_a_narrow_overflow() {
     assert!(proof::emit("", &fs).is_err());
     let err = scout::prepare(&mut fs[1], |_, _, _, _| Ok(model(255))).unwrap_err();
     assert!(err.contains("inc_b8") && err.contains("255"), "{err}");
+}
+
+const WIDE_SUM: &str = "fn translate(x:Nat[128],d:Nat[128])->Nat[128]
+    witness(x=[18446744073709551615,0],d=[1,0])
+    requires x[1]<=9223372036854775807 && d[1]<=9223372036854775807
+    ensures result==x+d { return x+d; }";
+const WIDE_SUB: &str = "fn retreat(x: Nat[256], d: Nat[256]) -> Nat[256]
+    witness(x=[0,0,0,1],d=[1,0,0,0])
+    requires 1<=x[3] && d[3]<=0
+    ensures result == x-d { return x-d; }";
+
+#[test]
+fn multiword_crosses_limbs_without_crossing_the_horizon() {
+    let fs = front::parse(&format!("{WIDE_SUM}\n{WIDE_SUB}")).unwrap();
+    proof::emit("", &fs).unwrap();
+    for (f, want) in fs
+        .iter()
+        .zip([vec![0, 1], vec![u64::MAX, u64::MAX, u64::MAX, 0]])
+    {
+        let b = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        assert_eq!(native::interpret(f, &f.witness).unwrap().1, want);
+        assert_eq!(b.observe(&f.witness).unwrap().1, want);
+    }
+    let vector = WIDE_SUM.replace("Nat[128]", "Reg[2,64]");
+    let f = front::parse(&vector).unwrap().remove(0);
+    assert!(proof::validate(&f).is_err());
+    assert!(native::interpret(&f, &f.witness).is_err());
+}
+
+#[test]
+fn partial_word_horizon_is_checked_on_inputs_and_dead_temporaries() {
+    let src = "@instantiate(B=[65,128]) fn<const B:usize> inc(x:Nat[B])->Nat[B]
+        witness(x=[18446744073709551615,0]) requires x[1]<=0
+        ensures result==x+1 {return x+1;}";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs.len(), 2);
+    proof::emit("", &fs).unwrap();
+    for f in &fs {
+        let b = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for n in [0, 1, u64::MAX - 1, u64::MAX] {
+            let want = n as u128 + 1;
+            let words = [want as u64, (want >> 64) as u64];
+            assert_eq!(native::interpret(f, &[n, 0]).unwrap().1, words);
+            assert_eq!(b.observe(&[n, 0]).unwrap().1, words);
+        }
+    }
+    let mut f = front::parse(
+        "fn extra(x:Nat[65])->Nat[65] witness(x=[18446744073709551615,0])
+        requires x[1]<=1 ensures result==x { let dead=(x+1)-1; return x; }",
+    )
+    .unwrap()
+    .remove(0);
+    assert!(native::interpret(&f, &[0, 2]).is_err());
+    assert!(native::interpret(&f, &[u64::MAX, 1]).is_err());
+    assert!(proof::validate(&f).is_err());
+    assert!(finite::encode(&f).is_err());
+    let err=scout::prepare(&mut f,|_,_,_,_|Ok(response(&format!(
+        "sat\n(\n (define-fun x0 () (_ BitVec 64) #b{:064b})\n (define-fun x1 () (_ BitVec 64) #b{:064b})\n)\n",u64::MAX,1)))).unwrap_err();
+    assert!(
+        err.contains("COUNTEREXAMPLE")
+            && err.contains("bit width")
+            && err.contains("18446744073709551615"),
+        "{err}"
+    );
+    assert!(front::parse(&src.replace("x[1]<=0", "x<=0")).is_err());
+    assert!(front::parse(&src.replace("x+1", "select(x[0]<=1,1,0)+select(x[0]<=1,1,0)")).is_err());
+}
+
+#[test]
+fn multiword_detects_terminal_carry_and_borrow() {
+    for (op, inputs, reason) in [
+        ("+", [u64::MAX, u64::MAX], "multiword overflow"),
+        ("-", [0, 0], "multiword underflow"),
+    ] {
+        let src = format!(
+            "fn bad(x:Nat[128])->Nat[128] witness(x=[1,0]) requires 0<=x[0] ensures result==x {{let unused=x{op}1;return x;}}"
+        );
+        let f = front::parse(&src).unwrap().remove(0);
+        assert!(proof::validate(&f).unwrap_err().contains(reason));
+        assert!(native::interpret(&f, &inputs).unwrap_err().contains(reason));
+        assert!(finite::encode(&f).is_err());
+    }
+    let src = "fn both(x:Nat[65])->Nat[65] witness(x=[1,0]) requires 0<=x[0] ensures result==1+1 {return 1+1;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &f.witness).unwrap().1, [2, 0]);
 }

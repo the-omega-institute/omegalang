@@ -11,11 +11,22 @@ token storage and diagnostics.
 
 ## Bit widths
 
-`Nat[B]` holds a nonnegative integer and `Reg[K,B]` holds K lanes of
-that type. Both sizes must be concrete integers from 1 through 64.
-`U64` and `Reg[K]` use 64 bits per lane. Storage and witnesses retain
-one little endian 64-bit word per lane. A nonzero bit above B makes an
-input invalid. The compiler adds these limits to the input filter.
+A scalar `Nat[B]` has 1 to 4096 bits, subject to the SSA and circuit
+limits. Wider than 64 bits, its arguments and witnesses use an array of
+64-bit words, least significant first. For example, adding 1 to
+`[18446744073709551615, 0]` in `Nat[128]` produces `[0, 1]`. Index
+individual words as `x[0]`, `x[1]`. Addition and subtraction propagate
+carry and borrow. A flag leaving the last word or a nonzero bit above
+B fails the check, even in a discarded expression. Input filters
+require the unused high bits to be zero.
+
+Whole-value equality checks every word. Use indexed word comparisons
+in guards and bounds, such as `x[1] <= 0`. Whole-value ordering and
+`select` on multiword scalars are unsupported. Numeric literals fit
+in a single word and are zero-extended in wide arithmetic.
+
+`Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
+and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
 
 Arithmetic on typed operands requires matching bit widths. Literals use
 the other operand's width, or the declared return width for literal-only
@@ -52,7 +63,7 @@ rejects the whole build.
 Use one const parameter per template. It must occur in a `Nat[B]` or
 `Reg[K,B]` width. It can also appear as a number in the body, witness
 and contract. The binding is local to the function. Choose distinct
-widths from 1 through 64 and unique exported names. Each expanded
+widths valid for every type using the parameter and unique exported names. Each expanded
 function body and signature counts against the shared token and SSA
 limits. Each proof covers its own declared domain.
 
