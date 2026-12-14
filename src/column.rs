@@ -12,7 +12,7 @@ pub use self::generated_expr::{omega_extent, omega_intern, omega_lanes, omega_pa
 pub mod generated_text;
 #[path = "generated_tokens.rs"]
 mod generated_tokens;
-pub use self::generated_tokens::{omega_advance, omega_kind};
+pub use self::generated_tokens::{omega_advance, omega_ascii_run, omega_kind};
 #[cfg(test)]
 pub use self::generated_tokens::{omega_action, omega_compound, omega_scan};
 use self::generated::{omega_reduce, omega_total};

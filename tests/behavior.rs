@@ -1773,3 +1773,47 @@ fn fold_rejects_overwritten_overflow_in_every_position() {
         );
     }
 }
+
+#[test]
+fn ascii_blocks_stop_at_the_first_delimiter_in_all_modes() {
+    for (mode, fill) in [(0, b' '), (1, b'A'), (2, b',')] {
+        for index in 0..8 {
+            for byte in 0..=u8::MAX {
+                let mut input = [u64::from(fill); 9];
+                input[0] = mode;
+                input[index + 1] = u64::from(byte);
+                let continues = match mode {
+                    0 => matches!(byte, 9..=13 | 32),
+                    1 => byte.is_ascii_alphanumeric() || byte == b'_',
+                    _ => byte.is_ascii() && byte != b'\n',
+                };
+                let n = if continues { 8 } else { index as u64 };
+                assert_eq!(
+                    column::omega_ascii_run(input),
+                    (true, [n]),
+                    "mode {mode}, byte {byte}, position {index}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn lexer_preserves_names_and_utf8_across_blocks() {
+    for n in 0..=24 {
+        let name = format!("a{}", "_2".repeat(n));
+        let spaces = " ".repeat(n);
+        let comment = format!("//{}π{}", "!".repeat(n), spaces);
+        let src = format!(
+            "{comment}\nfn{spaces}\u{2003}{name}(x:U64)->U64 witness(x=2) requires x<=9 ensures result==x {{return x;}}{comment}"
+        );
+        let fs = front::parse(&src).unwrap();
+        assert_eq!(fs[0].name, name);
+        let bad = format!("fn {name}π{x}", x = "x".repeat(8));
+        assert!(
+            front::parse(&bad)
+                .unwrap_err()
+                .ends_with(&format!("at byte {}", 3 + name.len()))
+        );
+    }
+}
