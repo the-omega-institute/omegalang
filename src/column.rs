@@ -7,6 +7,8 @@ mod generated;
 pub mod generated_emit;
 #[path = "generated_word.rs"]
 pub mod generated_word;
+#[path = "generated_rust.rs"]
+pub mod generated_rust;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::{omega_intern, omega_parse};
@@ -637,6 +639,50 @@ pub fn render_step(pos: usize, slot: usize, count: usize, raw: u8) -> (u8, usize
         pos as u64, slot as u64, count as u64, raw as u64,
     ]);
     (event as u8, next as usize, field as usize)
+}
+
+#[derive(Clone, Copy)]
+pub enum RustFile {
+    Program,
+    Module,
+    Driver,
+}
+
+/// A module never emits main. Only a module with a loop needs the feature.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (match file {
+        RustFile::Program => [0u64, 3, 4, 5, 6, 7, 8, 9],
+        RustFile::Module => [if loops { 1u64 } else { 0 }, 2, 4, 0, 0, 0, 0, 0],
+        RustFile::Driver => [0u64, 0, 0, 5, 6, 7, 8, 9],
+    }),
+))]
+pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
+    let mode = match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 };
+    generated_rust::omega_file_plan([mode, loops as u64]).1
+}
+
+/// The first six slots carry the contract. Predicate statements and
+/// preconditions precede a possible early return, then body and local checks.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r[0] == (if !module { 0int } else if prefix { 2 } else { 1 }),
+        r[1] == (if !module { 0int } else if countdown { 3 } else if !guard { 4 }
+                 else if prefix { 6 } else { 5 }),
+        r[2] == (if module && !countdown { 7int } else { 0 }),
+        r[3] == (if module && !countdown { 8int } else { 0 }),
+        r[4] == (if module && !countdown && guard { 9int } else { 0 }),
+        r[5] == (if module { 10int } else { 0 }),
+        r[6] == 11, r[7] == (if prefix { 12int } else { 0 }), r[8] == 13,
+        r[9] == (if countdown { 14int } else { 0 }),
+        r[10] == (if countdown && module { 15int } else { 0 }),
+        r[11] == (if countdown { 16int } else { 0 }),
+        r[12] == (if guard { 17int } else { 0 }),
+        r[13] == 18, r[14] == 19, r[15] == 20,
+))]
+pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -> [u64; 16] {
+    generated_rust::omega_function_plan([
+        module as u64, countdown as u64, guard as u64, prefix as u64,
+    ]).1
 }
 
 pub struct Emission {

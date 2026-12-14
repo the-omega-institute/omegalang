@@ -1,13 +1,14 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
+    column::{RustFile, file_plan, function_plan, generated_rust::*},
     emit::{
         Layout, expand, omega_native_stmt, omega_operand, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_flag, omega_word_low,
     },
     front::{Atom, Bound, Function, Node, Op},
 };
-use std::{fmt::Write, path::Path, process::Command};
+use std::{path::Path, process::Command};
 
 // verus-boundary 62d30066870190be8eafb0cdd2c2a98456c8c09a756d982fb9d94d1a55c63763 Compile the staged source with a stable file name in the native program.
 pub fn compile(
@@ -196,70 +197,111 @@ fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
         code.push_str(&line);
     }
 }
-// verus-boundary 506183eb4ec2787771228072da29de96b48cbc694b90693e0fd393c7850e2b95 Render a fixed register result as a Rust array.
+// verus-boundary 07f4e9c0400dbf5918bbadd15231b25cf32ecddc0500a9acc674b35f5e0447ff Fill the array and separator layouts in register order.
 fn array(atoms: &[Atom]) -> String {
-    format!(
-        "[{}]",
-        atoms
-            .iter()
-            .copied()
-            .map(rust)
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+    let items = atoms.iter().copied().map(rust).collect::<Vec<_>>();
+    expand(omega_fields, 2, &[&items.join(&expand(omega_fields, 0, &[]))])
 }
-// verus-boundary fde26d85a0640b29529542572949fbdb05322bf8709750448b02f0dbd71cb263 Render guard clauses as Rust comparisons.
+
+// verus-boundary 69c4c8de9087f342b9d494a30e4d0c8c3ebdf8d084594a0461fb9ba35db97613 Supply comparison operands to the generated conjunction.
 fn check(bounds: &[Bound]) -> String {
     bounds
         .iter()
-        .map(|&(a, b)| format!("{} <= {}", rust(a), rust(b)))
+        .map(|&(a, b)| expand(omega_fields, 3, &[&rust(a), &rust(b)]))
         .collect::<Vec<_>>()
-        .join(" && ")
+        .join(&expand(omega_fields, 1, &[]))
 }
-// Verus evaluates the contract in mathematical integers. The same numbered
-// SSA temporaries are referenced as in the checked Rust implementation.
-// verus-boundary 3f200c366cda84c7091efc03415f171ed5362e93ae77b747769802609ca8d27c Translate SSA arithmetic and guarded result expressions to Verus syntax.
-fn contract(code: &mut String, f: &Function) {
+
+// verus-boundary 5706dced003e8d4c22bf78a477508859ef15bae3d4e440159a98bdb98b77a8a7 Bind result indices to the corresponding ordered SSA operands.
+fn equality(values: &[Atom]) -> String {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| expand(omega_fields, 4, &[&i.to_string(), &rust(v)]))
+        .collect::<Vec<_>>()
+        .join(&expand(omega_fields, 1, &[]))
+}
+
+// verus-boundary 5695eb001c70bef4f22d1164dc7200fc43e34267f41468603e143461b9ebb911 Fill the ordered contract and executable layouts from one function.
+fn function(code: &mut String, f: &Function, module: bool) {
+    let (prefix, body) = f.nodes.split_at(f.predicate_len);
+    let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), !prefix.is_empty());
     let condition = |bounds: &[Bound]| {
-        if f.predicate_len == 0 {
-            return check(bounds);
+        let mut predicates = String::new();
+        statements(&mut predicates, prefix, 0, true);
+        expand(omega_precondition, 1, &[&predicates, &check(bounds)])
+    };
+    for action in plan {
+        let piece = match action {
+            0 => continue,
+            1 => expand(omega_precondition, 0, &[&check(&f.requires)]),
+            2 => expand(omega_precondition, 0, &[&condition(&f.requires)]),
+            3 => expand(omega_guarantee, action, &[&f.countdown.unwrap().exit.to_string()]),
+            4 => expand(omega_guarantee, action, &[]),
+            5 => expand(omega_guarantee, action, &[&check(&f.guard)]),
+            6 => expand(omega_guarantee, 5, &[&condition(&f.guard)]),
+            7 => {
+                statements(code, &f.nodes, 0, true);
+                continue;
+            }
+            8 => expand(omega_postamble, action, &[&equality(&f.result)]),
+            9 => expand(omega_postamble, action, &[&equality(&f.fallback)]),
+            10 => expand(omega_postamble, action, &[]),
+            11 => expand(omega_signature, action, &[&f.name, &f.inputs.to_string(), &f.result.len().to_string()]),
+            12 => {
+                statements(code, prefix, 0, false);
+                continue;
+            }
+            13 => expand(omega_signature, action, &[&check(&f.requires)]),
+            14 => expand(omega_signature, action, &[]),
+            15 => expand(omega_countdown, action, &[&f.countdown.unwrap().invariant.to_string()]),
+            16 => {
+                let c = f.countdown.unwrap();
+                expand(omega_countdown, action, &[&c.guard.to_string(), &c.step.to_string()])
+            }
+            17 => expand(omega_outcome, action, &[&check(&f.guard), &array(&f.fallback)]),
+            18 => {
+                statements(code, body, prefix.len(), false);
+                continue;
+            }
+            19 => {
+                for &(a, b) in f.checks.keys() {
+                    code.push_str(&expand(omega_outcome, action, &[&rust(a), &rust(b)]));
+                }
+                continue;
+            }
+            20 => expand(omega_outcome, action, &[&array(&f.result)]),
+            _ => unreachable!("invalid function action"),
+        };
+        code.push_str(&piece);
+    }
+}
+
+// verus-boundary 7403b314f5b86b84ebcbb6bda80076baec1a7aa16327ea424257dd9a0aa0584e Traverse the requested definitions and driver entries in source order.
+fn file(functions: &[Function], mode: RustFile) -> String {
+    let mut code = String::new();
+    let loops = functions.iter().any(|f| f.countdown.is_some());
+    for action in file_plan(mode, loops) {
+        match action {
+            0 => {}
+            1..=3 => code.push_str(&expand(omega_heading, action, &[])),
+            4 => {
+                for f in functions {
+                    function(&mut code, f, matches!(mode, RustFile::Module));
+                }
+            }
+            5 => code.push_str(&expand(omega_input_line, action, &[])),
+            6 | 7 => code.push_str(&expand(omega_numbers, action, &[])),
+            8 => {
+                for (i, f) in functions.iter().enumerate() {
+                    code.push_str(&expand(omega_dispatch, action, &[&i.to_string(), &f.name]));
+                }
+            }
+            9 => code.push_str(&expand(omega_dispatch, action, &[])),
+            _ => unreachable!("invalid file action"),
         }
-        let mut s = String::from("{\n");
-        statements(&mut s, &f.nodes[..f.predicate_len], 0, true);
-        format!("{s}                {}\n            }}", check(bounds))
-    };
-    let enabled = if f.guard.is_empty() {
-        "true".to_string()
-    } else {
-        condition(&f.guard)
-    };
-    writeln!(code, "#[cfg_attr(verus_keep_ghost, verus_spec(r =>").unwrap();
-    writeln!(code, "    requires {},", condition(&f.requires)).unwrap();
-    if let Some(c) = f.countdown {
-        writeln!(code, "    ensures r.0, r.1[0] < {},\n))]", c.exit).unwrap();
-        return;
     }
-    writeln!(code, "    ensures r.0 == ({enabled}),").unwrap();
-    writeln!(code, "            r.0 ==> {{").unwrap();
-    statements(code, &f.nodes, 0, true);
-    let equality = |values: &[Atom]| {
-        values
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| format!("r.1[{i}] == {}", rust(v)))
-            .collect::<Vec<_>>()
-            .join(" && ")
-    };
-    writeln!(
-        code,
-        "                {}\n            }},",
-        equality(&f.result)
-    )
-    .unwrap();
-    if !f.guard.is_empty() {
-        writeln!(code, "            !r.0 ==> ({}),", equality(&f.fallback)).unwrap();
-    }
-    writeln!(code, "))]").unwrap();
+    code
 }
 
 // verus-boundary e583488ddf63f1882424af626e8c96101c1528477decc3e67679235f136248e5 Emit an executable Rust source for the native differential protocol.
@@ -267,77 +309,14 @@ pub fn source(functions: &[Function]) -> String {
     render(functions, false)
 }
 
-// verus-boundary 27cc8f8a653686bea2af60fd59f130f3726144ccbc403cd2f32804313f0a8ecf Render Rust library functions with Verus contracts or a standalone stdin driver.
+// verus-boundary 0f98d08ab1e3807b4b634c5e59e828732ae86131231b46b98cbb72197f09cdb1 Render the requested Rust file.
 pub fn render(functions: &[Function], module: bool) -> String {
-    let mut code = if module {
-        "// Generated by omegalang build --emit-module.\n#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;\n\n".to_string()
-    } else {
-        "#![forbid(unsafe_code)]\n".to_string()
-    };
-    if module && functions.iter().any(|f| f.countdown.is_some()) {
-        code.insert_str(
-            0,
-            "#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]\n",
-        );
-    }
-    for f in functions {
-        if module {
-            contract(&mut code, f);
-        }
-        writeln!(
-            code,
-            "pub fn omega_{}(x: [u64; {}]) -> (bool, [u64; {}]) {{",
-            f.name,
-            f.inputs,
-            f.result.len()
-        )
-        .unwrap();
-        statements(&mut code, &f.nodes[..f.predicate_len], 0, false);
-        writeln!(code, "    assert!({});", check(&f.requires)).unwrap();
-        if let Some(c) = f.countdown {
-            writeln!(code, "    let mut x = x;").unwrap();
-            if module {
-                writeln!(code, "    #[cfg_attr(verus_keep_ghost, verus_spec(invariant x[0] <= {}, decreases x[0],))]", c.invariant).unwrap();
-            }
-            writeln!(
-                code,
-                "    while x[0] >= {}u64 {{ x[0] = x[0].checked_sub({}u64).unwrap(); }}",
-                c.guard, c.step
-            )
-            .unwrap();
-        }
-        if !f.guard.is_empty() {
-            writeln!(
-                code,
-                "    if !({}) {{ return (false, {}); }}",
-                check(&f.guard),
-                array(&f.fallback)
-            )
-            .unwrap();
-        }
-        statements(&mut code, &f.nodes[f.predicate_len..], f.predicate_len, false);
-        for &(a, b) in f.checks.keys() {
-            writeln!(code, "    assert!({} <= {});", rust(a), rust(b)).unwrap();
-        }
-        writeln!(code, "    (true, {})\n}}\n", array(&f.result)).unwrap();
-    }
-    if !module {
-        code.push_str(&driver(functions));
-    }
-    code
+    file(functions, if module { RustFile::Module } else { RustFile::Program })
 }
 
-// verus-boundary 53e2c990b7642e05b90803defad58f39958ff5565b2dd73a98b85bf2c2075f69 Emit standalone stdin dispatch referring to generated library functions.
+// verus-boundary 501716f18d4a165099a61136203942860f869735c1790b5d4dc7e74f3cfefb1f Emit standalone stdin dispatch referring to generated library functions.
 pub fn driver(functions: &[Function]) -> String {
-    let mut code = String::new();
-    let mut dispatch = String::new();
-    for (i, f) in functions.iter().enumerate() {
-        writeln!(dispatch,"            {i} => {{ let (b,v) = omega_{}(args.try_into().unwrap()); println!(\"{{b}} {{v:?}}\"); }}",f.name).unwrap();
-    }
-    code.push_str("fn main() {\n    for line in std::io::stdin().lines() {\n        let line = line.unwrap();\n        let mut nums = line.split_whitespace().map(|s| s.parse::<u64>().unwrap());\n        let id = nums.next().unwrap();\n        let args: Vec<_> = nums.collect();\n        match id {\n");
-    code.push_str(&dispatch);
-    code.push_str("            _ => panic!(\"unknown function\"),\n        }\n    }\n}\n");
-    code
+    file(functions, RustFile::Driver)
 }
 
 // Propagate order constraints before sampling. Reject, never silently keep,
