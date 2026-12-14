@@ -343,6 +343,59 @@ pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: boo
     count != 0
 }
 
+/// Resolve one word without resizing or truncating either operand.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 2 <= words <= 64, pos < 64,
+    ensures
+        r.is_some() == (!reg && pos < words && lanes.len() == (if literal { 1 } else { words as int })),
+        r.is_some() ==> r.unwrap() == (if pos < lanes.len() { lanes[pos as int] } else { Atom::Const(0) }),
+))]
+pub fn limb_source(reg: bool, literal: bool, lanes: &[Atom], words: usize, pos: usize) -> Option<Atom> {
+    let (_, [source]) = generated_expr::omega_limb_source([
+        reg as u64, literal as u64, lanes.len() as u64, words as u64, pos as u64,
+    ]);
+    match source {
+        1 => Some(lanes[pos]),
+        2 => Some(Atom::Const(0)),
+        _ => None,
+    }
+}
+
+pub struct LimbPlan {
+    pub low: Node,
+    pub high: Node,
+    pub terminal: Option<Op>,
+    pub partial: Option<u16>,
+}
+
+/// Both nodes read the same incoming bit. The high output is consumed
+/// by the following word or checked for exactness, even for a dead result.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 65 <= bits <= 4096, 64 * pos < bits, pos > 0 ==> previous.is_some(),
+    ensures
+        r.low == (Node::Limb { op, x, y, high: false,
+            carry: if pos == 0 { Atom::Const(0) } else { previous.unwrap() } }),
+        r.high == (Node::Limb { op, x, y, high: true,
+            carry: if pos == 0 { Atom::Const(0) } else { previous.unwrap() } }),
+        r.terminal == (if 64 * (pos + 1) >= bits { Some(op) } else { None }),
+        r.partial.is_some() == (64 * (pos + 1) > bits),
+        r.partial.is_some() ==> 1 <= r.partial.unwrap() < 64 && 64 * pos + r.partial.unwrap() == bits,
+))]
+pub fn limb_plan(
+    op: Op, bits: u16, pos: usize, x: Atom, y: Atom, previous: Option<Atom>,
+) -> LimbPlan {
+    let (_, [incoming, outgoing, width]) = generated_expr::omega_limb_plan([
+        match op { Op::Add => 0, Op::Sub => 1 }, 64 * pos as u64, bits as u64,
+    ]);
+    let carry = if incoming == 0 { Atom::Const(0) } else { previous.unwrap() };
+    LimbPlan {
+        low: Node::Limb { op, x, y, carry, high: false },
+        high: Node::Limb { op, x, y, carry, high: true },
+        terminal: match outgoing { 1 => Some(Op::Add), 2 => Some(Op::Sub), _ => None },
+        partial: if width == 0 { None } else { Some(width as u16) },
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn order_step(plan: (bool, bool), a: u64, b: u64, prior: bool) -> bool {
