@@ -8,6 +8,8 @@ pub mod generated_emit;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::{omega_extent, omega_intern, omega_lanes, omega_parse};
+#[path = "generated_text.rs"]
+pub mod generated_text;
 #[path = "generated_tokens.rs"]
 mod generated_tokens;
 pub use self::generated_tokens::{omega_advance, omega_kind};

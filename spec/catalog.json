@@ -10,7 +10,8 @@
         "Rebuild the same Rust and MM0 trace with a pinned seed and the current compiler.",
         "Check both linked functions and all 16 column cases.",
         "Rebuild the scanner transition from the register-capable seed. Check the mode, cursor, token start and event in all three modes against the byte grammar.",
-        "Replay the OS01 substitution for repeated same-wire XORs in decimal_append, remap public wires with L0, and check the final OC01 independently."
+        "Replay the OS01 substitution for repeated same-wire XORs in decimal_append, remap public wires with L0, and check the final OC01 independently.",
+        "Decode quoted strings once with generated escape, hexadecimal and UTF-16 rules. Reject malformed input, embedded zero and decoded text longer than 128 bytes. Rebuild the text module and its consumers twice."
       ],
       "requires": [
         "compiler/checked-ssa"
@@ -19,7 +20,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/4",
         "https://github.com/the-omega-institute/omegalang/issues/27",
         "https://github.com/the-omega-institute/omegalang/issues/31",
-        "https://github.com/the-omega-institute/omegalang/issues/41"
+        "https://github.com/the-omega-institute/omegalang/issues/41",
+        "https://github.com/the-omega-institute/omegalang/issues/44"
       ]
     },
     {

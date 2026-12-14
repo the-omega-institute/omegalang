@@ -1,0 +1,97 @@
+module compiler::text;
+
+// A simple escape yields a byte. 256 starts a Unicode escape, 0 rejects.
+fn escape(c:U64) -> U64
+    witness(c=110) requires c<=255
+    ensures result==select(c==34,34,select(c==47,47,select(c==92,92,
+        select(c==98,8,select(c==102,12,select(c==110,10,select(c==114,13,
+        select(c==116,9,select(c==117,256,0)))))))))
+{
+    let tail=select(c==114,13,select(c==116,9,select(c==117,256,0)));
+    let control=select(c==98,8,select(c==102,12,select(c==110,10,tail)));
+    return select(c==34,34,select(c==47,47,select(c==92,92,control)));
+}
+
+// A nibble is 0..15. 16 rejects the byte.
+fn hex(c:U64) -> U64
+    witness(c=70) requires c<=255
+    ensures result==select(c==48,0,select(c==49,1,select(c==50,2,select(c==51,3,
+        select(c==52,4,select(c==53,5,select(c==54,6,select(c==55,7,
+        select(c==56,8,select(c==57,9,
+        select(c==65,10,select(c==66,11,select(c==67,12,select(c==68,13,select(c==69,14,select(c==70,15,
+        select(c==97,10,select(c==98,11,select(c==99,12,select(c==100,13,select(c==101,14,select(c==102,15,16))))))))))))))))))))))
+{
+    let lower=select(c==97,10,select(c==98,11,select(c==99,12,select(c==100,13,select(c==101,14,select(c==102,15,16))))));
+    let upper=select(c==65,10,select(c==66,11,select(c==67,12,select(c==68,13,select(c==69,14,select(c==70,15,lower))))));
+    let tail=select(c==53,5,select(c==54,6,select(c==55,7,select(c==56,8,select(c==57,9,upper)))));
+    return select(c==48,0,select(c==49,1,select(c==50,2,select(c==51,3,select(c==52,4,tail)))));
+}
+
+fn hex_append(prefix:U64, digit:U64) -> U64
+    witness(prefix=3456,digit=15) requires prefix<=4095 && digit<=15
+    ensures result==(((prefix+prefix)+(prefix+prefix))+((prefix+prefix)+(prefix+prefix)))+
+        (((prefix+prefix)+(prefix+prefix))+((prefix+prefix)+(prefix+prefix)))+digit
+{
+    let two=prefix+prefix;
+    let four=two+two;
+    let eight=four+four;
+    return eight+eight+digit;
+}
+
+// Completed UTF-16 code unit. 0 invalid, 1 direct, 2 save high, 3 join.
+fn unit(pending:U64, value:U64) -> U64
+    witness(pending=1,value=56320) requires pending<=1 && value<=65535
+    ensures result==select(pending<=0,
+        select(value<=55295,1,select(value<=56319,2,select(value<=57343,0,1))),
+        select(value<=56319,0,select(value<=57343,3,0)))
+{
+    let first=select(value<=55295,1,select(value<=56319,2,select(value<=57343,0,1)));
+    let second=select(value<=56319,0,select(value<=57343,3,0));
+    return select(pending<=0,first,second);
+}
+
+fn scale32(n:U64) -> U64
+    witness(n=1) requires n<=4294967295
+    ensures result==((((n+n)+(n+n))+((n+n)+(n+n)))+(((n+n)+(n+n))+((n+n)+(n+n))))+
+        ((((n+n)+(n+n))+((n+n)+(n+n)))+(((n+n)+(n+n))+((n+n)+(n+n))))
+{
+    let two=n+n;
+    let four=two+two;
+    let eight=four+four;
+    let sixteen=eight+eight;
+    return sixteen+sixteen;
+}
+
+fn join(hi:U64,lo:U64) -> U64
+    witness(hi=55357,lo=56832)
+    requires 55296<=hi && hi<=56319 && 56320<=lo && lo<=57343
+    ensures result==65536+scale32(scale32(hi-55296))+(lo-56320)
+{
+    let h=hi-55296;
+    let l=lo-56320;
+    return 65536+scale32(scale32(h))+l;
+}
+
+// States 0 ordinary, 1 escaped, 2..5 hexadecimal digits, 6..7 required second prefix.
+// Output is [next state, event, byte or nibble].
+// Events 0 reject, 1 close, 2 append byte, 3 advance, 4 more digits, 5 finish unit.
+fn text_step(mode:U64,c:U64) -> Reg[3]
+    witness(mode=1,c=117) requires mode<=7 && c<=255
+    ensures result==[
+        select(mode<=0,select(c==92,1,0),select(mode==1,select(c==117,2,0),
+            select(mode<=4,mode+1,select(mode==5,0,select(mode==6,7,2))))),
+        select(mode<=0,select(c<=31,0,select(c==34,1,select(c==92,3,2))),
+            select(mode==1,select(escape(c)<=0,0,select(escape(c)==256,3,2)),
+            select(mode<=5,select(hex(c)==16,0,select(mode==5,5,4)),
+            select(mode==6,select(c==92,3,0),select(c==117,3,0))))),
+        select(mode<=0,c,select(mode==1,escape(c),hex(c)))]
+{
+    let raw=select(c<=31,0,select(c==34,1,select(c==92,3,2)));
+    let escaped=select(escape(c)<=0,0,select(escape(c)==256,3,2));
+    let digits=select(hex(c)==16,0,select(mode==5,5,4));
+    let prefix=select(mode==6,select(c==92,3,0),select(c==117,3,0));
+    let event=select(mode<=0,raw,select(mode==1,escaped,select(mode<=5,digits,prefix)));
+    let tail=select(mode<=4,mode+1,select(mode==5,0,select(mode==6,7,2)));
+    let next=select(mode<=0,select(c==92,1,0),select(mode==1,select(c==117,2,0),tail));
+    return [next,event,select(mode<=0,c,select(mode==1,escape(c),hex(c)))];
+}

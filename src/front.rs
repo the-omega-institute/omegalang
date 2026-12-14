@@ -169,8 +169,66 @@ impl Env<'_> {
 }
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary 1a86819dcda91048d0ece88dd280f1f39b5be77d8508c105450f8fa48b754f75 Tokenize .omega source bytes and report unsupported syntax.
-fn lex(s: &str) -> Result<Vec<String>> {
+struct Token<'a> {
+    raw: &'a str,
+    decoded: Option<Vec<u8>>,
+}
+
+// verus-boundary 9f51e64272495bca7fd322eca89ffbf877bb2778188f01fba4016cc14685aac7 Drive the generated string transitions and store the decoded UTF-8 bytes.
+pub(crate) fn quoted(s: &str, start: usize) -> Result<(usize, Vec<u8>)> {
+    use crate::column::generated_text::{
+        omega_hex_append, omega_join, omega_text_step, omega_unit,
+    };
+    let invalid = || format!("PARSE_ERROR: invalid text at byte {start}");
+    let mut out = Vec::new();
+    let (mut state, mut high, mut unit) = (0, 0, 0);
+    let tail = s
+        .as_bytes()
+        .get(start..)
+        .and_then(|b| b.strip_prefix(b"\""))
+        .ok_or_else(invalid)?;
+    for (i, &byte) in tail.iter().enumerate() {
+        let (_, [next, event, value]) = omega_text_step([state, u64::from(byte)]);
+        state = next;
+        match event {
+            1 => return Ok((start + i + 2, out)),
+            2 => out.push(value as u8),
+            3 => continue,
+            4 | 5 => {
+                unit = omega_hex_append([unit, value]).1[0];
+                if event == 4 {
+                    continue;
+                }
+                let scalar = match omega_unit([u64::from(high != 0), unit]).1[0] {
+                    1 => unit,
+                    2 => {
+                        high = unit;
+                        unit = 0;
+                        state = 6;
+                        continue;
+                    }
+                    3 => omega_join([high, unit]).1[0],
+                    _ => return Err(invalid()),
+                };
+                high = 0;
+                unit = 0;
+                if scalar == 0 {
+                    return Err(format!("PARSE_ERROR: embedded zero at byte {start}"));
+                }
+                let ch = char::from_u32(scalar as u32).ok_or_else(invalid)?;
+                out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            _ => return Err(invalid()),
+        }
+        if out.len() > 128 {
+            return Err(format!("CAPACITY: text exceeds 128 bytes at byte {start}"));
+        }
+    }
+    Err(invalid())
+}
+
+// verus-boundary b4245176076a505edfcad8f938c3e88a9b4e4d28e82e9eb80aba524dfc9a4dce Tokenize .omega source bytes and report unsupported syntax.
+fn lex(s: &str) -> Result<Vec<Token<'_>>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
     }
@@ -200,19 +258,12 @@ fn lex(s: &str) -> Result<Vec<String>> {
             return Err(format!("CAPACITY: token {TOKENS} at byte {start}"));
         }
         if event == 3 {
-            let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
-            let text = stream
-                .next()
-                .and_then(|v| v.ok())
-                .ok_or_else(|| format!("PARSE_ERROR: invalid text at byte {pos}"))?;
-            if text.len() > 128 {
-                return Err(format!("CAPACITY: text exceeds 128 bytes at byte {pos}"));
-            }
-            if text.contains('\0') {
-                return Err(format!("PARSE_ERROR: embedded zero at byte {pos}"));
-            }
-            pos += stream.byte_offset();
-            tokens.push(s[start..pos].to_owned());
+            let (end, decoded) = quoted(s, pos)?;
+            tokens.push(Token {
+                raw: &s[pos..end],
+                decoded: Some(decoded),
+            });
+            pos = end;
             continue;
         }
         if event != 1 && event != 2 {
@@ -251,22 +302,25 @@ fn lex(s: &str) -> Result<Vec<String>> {
             ")" | "]" => depth = depth.saturating_sub(1),
             _ => {}
         }
-        tokens.push(token.to_owned());
+        tokens.push(Token {
+            raw: token,
+            decoded: None,
+        });
     }
     Ok(tokens)
 }
 #[derive(Clone, Copy)]
 struct Parser<'a> {
-    tokens: &'a [String],
+    tokens: &'a [Token<'a>],
     position: usize,
     node_base: usize,
     binding: Option<(&'a str, u64)>,
     used_width: bool,
 }
 impl<'a> Parser<'a> {
-    // verus-boundary 2c1ae68993dc3afb163f9fac4bec898b0858ab1c45e987b20accd3d804cee3f7 Read the next .omega token without consuming it.
+    // verus-boundary 31d755a9d785612e81425660b96bfe85a96472be964c76ec046e39bc17b5a3bf Read the next .omega token without consuming it.
     fn peek(&self) -> &str {
-        self.tokens.first().map_or("", String::as_str)
+        self.tokens.first().map_or("", |t| t.raw)
     }
     // verus-boundary 1401771f6dd72ae3c37bcb1178cc39cd1b214a4361d19c18bf4817036ec93b30 Consume the matching .omega token.
     fn eat(&mut self, s: &str) -> bool {
@@ -319,7 +373,7 @@ impl<'a> Parser<'a> {
             .try_fold(0, crate::column::decimal_step)
             .ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
-    // verus-boundary e901440282da285f46e5953f625ee3284ad9a1e36bd95f0c02f39cee05754348 Parse explicit finite instantiations and match the declaration's width binder.
+    // verus-boundary 35e91f931adf935ec9002d401178c1754dbd15947e4842af0d2f409840f57d62 Parse explicit finite instantiations and match the declaration's width binder.
     fn instances(&mut self) -> Result<Vec<Option<(&'a str, u64)>>> {
         if !self.eat("@") {
             self.expect("fn")?;
@@ -331,7 +385,7 @@ impl<'a> Parser<'a> {
             .tokens
             .first()
             .ok_or("PARSE_ERROR: missing width name")?
-            .as_str();
+            .raw;
         self.ident()?;
         self.expect("=")?;
         self.expect("[")?;
@@ -417,14 +471,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 37f0995fe6283391cf83a95069e418822fae1f731e202fe6c15080b0cdf9ac1f Map token spelling to the terminal alphabet of bootstrap/expr.omega.
+    // verus-boundary 53fbda6f1c7d628972f3ddc5017a74b3293bbcf88544fd0d59f53d9ba3008562 Map token spelling to the terminal alphabet of bootstrap/expr.omega.
     fn symbol(&self) -> u64 {
         if self.binding.is_some_and(|(key, _)| self.peek() == key) {
             return 2;
         }
         match self.peek() {
             "(" => 3,
-            "select" if self.tokens.get(1).is_some_and(|t| t == "(") => 4,
+            "select" if self.tokens.get(1).is_some_and(|t| t.raw == "(") => 4,
             "+" => 5,
             "-" => 6,
             ")" => 7,
@@ -443,7 +497,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 4fbd4714239e1ad9579a2b98ec5c8d983dfda4492e55f41e064455a5645720ad Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary 9f786c32eeb54d9acb4e6c0ade377524e8c860614618a2b23833f736df734095 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -518,11 +572,16 @@ impl<'a> Parser<'a> {
                 return Err("TYPE_ERROR: byte index must be scalar".into());
             }
             self.expect(",")?;
-            let text: String = serde_json::from_str(&self.word()?)
-                .map_err(|_| "PARSE_ERROR: byte needs a text literal")?;
+            let text = self
+                .tokens
+                .first()
+                .and_then(|t| t.decoded.as_deref())
+                .ok_or("PARSE_ERROR: byte needs a text literal")?;
+            self.tokens = &self.tokens[1..];
+            self.position += 1;
             self.expect(")")?;
             let mut out = Atom::Const(0);
-            for (i, b) in text.bytes().enumerate().rev() {
+            for (i, b) in text.iter().copied().enumerate().rev() {
                 out = self.intern(
                     nodes,
                     Node::Select {
@@ -872,7 +931,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 1da9d1b31f7ff65a104a1f53983d7116f434be13501ef3dd5d4feb0ab1f08404 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 69eff4e9a0a37d135a5fd872a3cbfefdc6954363ce2d2669df8c2335540e85f8 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, prior: &[Function]) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -971,7 +1030,7 @@ impl<'a> Parser<'a> {
         let body = self
             .tokens
             .iter()
-            .position(|x| x == "{")
+            .position(|x| x.raw == "{")
             .ok_or("PARSE_ERROR: missing body")?;
         post.tokens = &self.tokens[..body];
         self.tokens = &self.tokens[body + 1..];
