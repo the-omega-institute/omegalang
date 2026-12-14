@@ -213,10 +213,17 @@ carry or borrow. The low word and its flag share a single recording of
 the same operation, operands and carry, whichever appears first in the
 body. An inlined condition with no low result still records both operations.
 
-[Verus](src/column.rs) checks the generated plans against the requested
-record kind. [Rust](src/proof.rs) selects that kind, resolves operands,
-tracks prior recordings and serializes the resulting trace. The proof
-assumes those steps use the correct SSA inputs and order.
+[emit_plan](bootstrap/word.omega) reads the original SSA node before any
+sorting for lookup. It chooses the executable Rust and Verus statements,
+the incoming bit check and the concrete proof operation. `trace_kind`
+uses the record history to suppress a second conversion in the body.
+A comparison in the predicate prefix must record its outgoing borrow
+even when no low word is emitted.
+
+[Verus](src/column.rs) checks these decisions against the typed node.
+[Rust](src/proof.rs) resolves operands, tracks prior recordings and
+serializes the trace. The proof assumes correct operand values and
+record history.
 
 ## Scalar selection
 
@@ -281,7 +288,7 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 Rust still supplies the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, function and contract grammar, some type checks, SSA assembly, function scaffolding, the output buffer and loop, proof scheduling, circuit storage and serialization and external interfaces. All six generated modules run in the compiler.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits the six modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all six modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares both rebuilt compilers' finite circuits, witnesses, LRAT proofs and reports byte for byte. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits the six modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all six modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 

@@ -331,7 +331,42 @@ pub fn replay(
     )
 }
 
-// verus-boundary d717e7f2c603109b656236bb3cc701e319b2bee485c9739d74152a555d3ff5e2 Serialize checked SSA operands into MM0 declarations and MM1 instructions
+type Recorded = std::collections::BTreeSet<(bool, Atom, Atom, Atom)>;
+
+// Predicate borrows precede the body and have their own conversions.
+// verus-boundary 2666c44aee4def3a7cecd004297207191a84c4c393a2da1adee08ff22ab9b4bc Read witness values and store the generated conversion and selected SSA result.
+fn record_node(
+    node: Node,
+    witness: &[u64],
+    temps: &mut Vec<u64>,
+    cells: &mut Vec<Cell>,
+    recorded: Option<&mut Recorded>,
+) -> Result<()> {
+    let plan = node.emission(false);
+    let [x, y, a, b] = plan.args;
+    let word = plan.word();
+    let predicate = recorded.is_none();
+    let seen = match (word, recorded) {
+        (Some((add, _)), Some(entries)) => !entries.insert((add, x, y, a)),
+        _ => false,
+    };
+    let kind = plan.trace(predicate, seen).ok_or("PROOF_GAP: invalid predicate")?;
+    let read = |atom| concrete(atom, witness, temps);
+    let (x, y) = (read(x), read(y));
+    let result = if let Some((add, high)) = word {
+        let carry = read(a);
+        record(cells, kind, x, y, carry, 0);
+        crate::limits::limb(add, x, y, carry, high)
+    } else {
+        let (a, b) = if plan.statement == 2 { (read(a), read(b)) } else { (0, 0) };
+        let value = record(cells, kind, x, y, a, b).ok_or("PROOF_GAP: missing conversion")?;
+        u64::try_from(value).map_err(|_| "PROOF_GAP: witness overflow")?
+    };
+    temps.push(result);
+    Ok(())
+}
+
+// verus-boundary d95a2816bb30bc89c17300cdb541acf2c465294975c1b3b84d451347cb8c0e9c Serialize checked SSA operands into MM0 declarations and MM1 instructions
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -350,13 +385,7 @@ fn emit_rows<'a>(
         let mut cells = vec![];
         let mut temps = vec![];
         for &node in &f.nodes[..f.predicate_len] {
-            let Node::Limb { op: Op::Sub, x, y, carry, high: true } = node else {
-                return Err("PROOF_GAP: invalid predicate".into());
-            };
-            let read = |a| concrete(a, witness, &temps);
-            let (x, y, c) = (read(x), read(y), read(carry));
-            record(&mut cells, Record::Word(Op::Sub), x, y, c, 0);
-            temps.push(crate::limits::limb(false, x, y, c, true));
+            record_node(node, witness, &mut temps, &mut cells, None)?;
         }
         let input = |x| concrete(x, witness, &temps);
         for &(a, b) in &f.requires {
@@ -393,40 +422,9 @@ fn emit_rows<'a>(
             }
         }
         if active {
-            let mut recorded = std::collections::BTreeSet::new();
+            let mut recorded = Recorded::new();
             for &node in &f.nodes[f.predicate_len..] {
-                let value = |a| concrete(a, witness, &temps);
-                let result = match node {
-                    Node::Binary(op, x, y) =>
-                        record(&mut cells, Record::Binary(op), value(x), value(y), 0, 0),
-                    Node::Limb {
-                        op,
-                        x,
-                        y,
-                        carry,
-                        high,
-                    } => {
-                        // Inlined prerequisites can have a borrow without a low output.
-                        let key = (op == Op::Add, x, y, carry);
-                        let kind = if recorded.insert(key) {
-                            Record::Word(op)
-                        } else {
-                            Record::Covered
-                        };
-                        let (x, y, c) = (value(x), value(y), value(carry));
-                        record(&mut cells, kind, x, y, c, 0);
-                        temps.push(crate::limits::limb(op == Op::Add, x, y, c, high));
-                        continue;
-                    }
-                    Node::Select {
-                        left,
-                        right,
-                        yes,
-                        no,
-                    } => record(&mut cells, Record::Select, value(left), value(right), value(yes), value(no)),
-                };
-                let result = result.ok_or("PROOF_GAP: missing conversion")?;
-                temps.push(u64::try_from(result).map_err(|_| "PROOF_GAP: witness overflow")?);
+                record_node(node, witness, &mut temps, &mut cells, Some(&mut recorded))?;
             }
             for &(a, b) in f.checks.keys() {
                 let left = concrete(a, witness, &temps);

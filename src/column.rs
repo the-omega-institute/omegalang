@@ -219,10 +219,20 @@ impl Node {
         matches!(self, Node::Limb { op: Op::Sub, high: true, .. })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures self.has_key(r)))]
-    pub fn lookup_key(self) -> NodeKey {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.0 <= 6, match self {
+            Node::Binary(op, a, b) => r.0 == (if op == Op::Add { 0int } else { 3int })
+                && r.1 == a && r.2 == b && r.3 == Atom::Param(0) && r.4 == Atom::Param(0),
+            Node::Limb { op, x, y, carry, high } =>
+                r.0 == (if op == Op::Add { 1int } else { 4int }) + high as int
+                && r.1 == x && r.2 == y && r.3 == carry && r.4 == Atom::Param(0),
+            Node::Select { left, right, yes, no } =>
+                r.0 == 6 && r.1 == left && r.2 == right && r.3 == yes && r.4 == no,
+        },
+    ))]
+    fn ordered(self) -> (u64, Atom, Atom, Atom, Atom) {
         let pad = Atom::Param(0);
-        let (tag, a, b, c, d) = match self {
+        match self {
             Node::Binary(op, a, b) =>
                 (match op { Op::Add => 0u64, Op::Sub => 3 }, a, b, pad, pad),
             Node::Limb { op, x, y, carry, high } => {
@@ -230,7 +240,12 @@ impl Node {
                 (tag + high as u64, x, y, carry, pad)
             }
             Node::Select { left, right, yes, no } => (6, left, right, yes, no),
-        };
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures self.has_key(r)))]
+    pub fn lookup_key(self) -> NodeKey {
+        let (tag, a, b, c, d) = self.ordered();
         let ((ta, a), (tb, b), (tc, c), (td, d)) = (key(a), key(b), key(c), key(d));
         generated_expr::omega_node_key([tag, ta, a, tb, b, tc, c, td, d]).1
     }
@@ -544,17 +559,79 @@ pub fn render_step(pos: usize, slot: usize, count: usize, raw: u8) -> (u8, usize
     (event as u8, next as usize, field as usize)
 }
 
-/// Modes 0/1 emit executable sums/differences, 2/3 use mathematical integers.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.0 == (if spec { 2int } else { 0int }) + (if sub { 1int } else { 0int }),
-        r.1 == (!spec && !literal),
-))]
-pub fn word_mode(spec: bool, sub: bool, literal: bool) -> (u64, bool) {
-    let (_, [mode, check]) = generated_word::omega_word_mode([
-        spec as u64, sub as u64, literal as u64,
-    ]);
-    (mode, check == 1)
+pub struct Emission {
+    pub args: [Atom; 4],
+    pub statement: u64,
+    pub mode: u64,
+    pub check: bool,
+    pub kind: u64,
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(p =>
+        ensures p.kind <= 4, p.statement <= 4, p.mode <= 3,
+            match self {
+                Node::Binary(op, a, b) =>
+                    p.statement == (if op == Op::Add { 0int } else { 1int })
+                    && p.kind == p.statement && !p.check && p.args[0] == a && p.args[1] == b,
+                Node::Select { left, right, yes, no } =>
+                    p.statement == 2 && p.kind == 4 && !p.check
+                    && p.args == [left, right, yes, no],
+                Node::Limb { op, x, y, carry, high } =>
+                    p.statement == (if high { 4int } else { 3int })
+                    && p.kind == (if op == Op::Add { 2int } else { 3int })
+                    && p.mode == (if spec { 2int } else { 0int }) + (if op == Op::Sub { 1int } else { 0int })
+                    && p.check == (!spec && carry != Atom::Const(0) && carry != Atom::Const(1))
+                    && p.args[0] == x && p.args[1] == y && p.args[2] == carry,
+            },
+    ))]
+    pub fn emission(self, spec: bool) -> Emission {
+        let (tag, a, b, c, d) = self.ordered();
+        let (origin, value) = key(c);
+        let (_, [statement, mode, check, kind]) =
+            generated_word::omega_emit_plan([tag, spec as u64, origin, value]);
+        Emission { args: [a, b, c, d], statement, mode, check: check == 1, kind }
+    }
+}
+
+impl Emission {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some() == (self.kind == 2 || self.kind == 3),
+            r.is_some() ==> r.unwrap().0 == (self.kind == 2) && r.unwrap().1 == (self.statement == 4),
+    ))]
+    pub fn word(&self) -> Option<(bool, bool)> {
+        match self.kind {
+            2 | 3 => Some((self.kind == 2, self.statement == 4)),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.kind <= 4,
+        ensures
+            r.is_some() == (!predicate || (self.kind == 3 && self.statement == 4)),
+            r.is_some() ==> r.unwrap() == (match self.kind {
+                0 => Record::Binary(Op::Add),
+                1 => Record::Binary(Op::Sub),
+                2 => if seen { Record::Covered } else { Record::Word(Op::Add) },
+                3 => if seen && !predicate { Record::Covered } else { Record::Word(Op::Sub) },
+                _ => Record::Select,
+            }),
+    ))]
+    pub fn trace(&self, predicate: bool, seen: bool) -> Option<Record> {
+        let (_, [kind]) = generated_word::omega_trace_kind([
+            self.kind, (self.statement == 4) as u64, predicate as u64, seen as u64,
+        ]);
+        match kind {
+            0 => Some(Record::Binary(Op::Add)),
+            1 => Some(Record::Binary(Op::Sub)),
+            2 => Some(Record::Word(Op::Add)),
+            3 => Some(Record::Word(Op::Sub)),
+            4 => Some(Record::Select),
+            6 => Some(Record::Covered),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(verus_keep_ghost)]

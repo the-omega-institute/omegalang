@@ -100,7 +100,7 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 713f0376ac08dc59b3916b9416dcb55724ca252e23ca09236c6f9ca28b497cb8 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary 85c1c364a8648b900341918bfafdaa8786814b1e0b235098771b892c8dab8b81 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
     n: usize,
@@ -115,14 +115,7 @@ fn differential(
         return Err(format!("CAPACITY: impl.rs byte {}", proof::OUTPUT_BYTES));
     }
     fs::write(&src, rust).map_err(io)?;
-    run(
-        Command::new("rustc")
-            .args(["--edition", "2024", "--crate-name", "omega_native", "-O"])
-            .arg(&src)
-            .arg("-o")
-            .arg(&bin),
-        "NATIVE_BUILD",
-    )?;
+    native::compile(&src, &bin, run)?;
     let mut child = Command::new(bin)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
