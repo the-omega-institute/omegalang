@@ -2198,3 +2198,52 @@ fn witness_words_follow_the_declared_parameters() {
         );
     }
 }
+
+#[test]
+fn expansion_consumes_fields_once_and_stops_at_the_template_bound() {
+    // A full 128-byte template can end exactly at the last permitted position.
+    fn bytes([kind, i]: [u64; 2]) -> (bool, [u64; 1]) {
+        let ch = if i < 128 || kind == 2 {
+            if kind == 1 { b'@' } else { b'x' }
+        } else {
+            0
+        };
+        (true, [ch as u64])
+    }
+    assert_eq!(emit::expand(bytes, 0, &[]), "x".repeat(128));
+    assert_eq!(emit::expand(bytes, 1, &["@x"; 128]), "@x".repeat(128));
+    assert!(std::panic::catch_unwind(|| emit::expand(bytes, 0, &["extra"])).is_err());
+    assert!(std::panic::catch_unwind(|| emit::expand(bytes, 1, &["missing"; 127])).is_err());
+    assert!(std::panic::catch_unwind(|| emit::expand(bytes, 2, &[])).is_err());
+    for ch in 0..=u8::MAX {
+        let want = match ch {
+            0 => (0, 9, 0),
+            b'@' => (2, 9, 1),
+            _ => (1, 9, 0),
+        };
+        assert_eq!(column::render_step(8, 0, 1, ch), want);
+    }
+    assert_eq!(column::render_step(128, 128, 128, 0).0, 3);
+    assert_eq!(column::render_step(129, 0, 0, 0).0, 0);
+    assert_eq!(column::render_step(0, 0, 129, 0).0, 0);
+}
+
+#[test]
+fn wide_generation_distinguishes_biased_execution_from_signed_contracts() {
+    let source = format!("{WIDE_SUM}\n{WIDE_SUB}");
+    let code = native::render(&front::parse(&source).unwrap(), true);
+    for line in [
+        "let w0 = (x[0] as u128) + (x[2] as u128) + (0u64 as u128);",
+        "let t1 = if w1 >= 18446744073709551616u128 { 1u64 } else { 0u64 };",
+        "let w0 = 18446744073709551616u128 + (x[0] as u128) - (x[4] as u128) - (0u64 as u128);",
+        "let w0 = (x[0] as int) - (x[4] as int) - (0u64 as int);",
+        "let t0 = if w0 < 0 { w0 + 18446744073709551616int } else { w0 };",
+        "let t1 = if w1 < 0 { 1u64 } else { 0u64 };",
+        "let t1 = if w1 < 18446744073709551616u128 { 1u64 } else { 0u64 };",
+    ] {
+        assert!(code.contains(line), "{line}");
+    }
+    // The second limb of both functions checks the incoming carry for each of its two outputs.
+    assert_eq!(code.matches("assert!(t1 <= 1u64);").count(), 4);
+    assert!(!code.contains("assert!(0u64 <= 1u64);"));
+}

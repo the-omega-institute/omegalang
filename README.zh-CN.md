@@ -110,7 +110,9 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [输出程序](bootstrap/emit.omega) 生成 Rust 和 Verus 运算语句、操作数、MM0 位表达式和定理声明、定理名后缀以及 MM1 算术调用。比如 `byte(i,"AB")` 在位置 0 和 1 分别返回 65 和 66，越界返回 0。文本使用 JSON 引号和转义，解码后最多 128 个 UTF-8 字节，不能含零字节。每个 `@` 填入下一个参数，参数里的字符按原样保留。
 
-`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成五个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再比较两代的报告、电路、见证和 LRAT。每份 MMB 都由 mm0-c 独立复核。扫描循环、部分解析和类型检查、函数外层结构、模板展开、证明步骤安排、电路生成和工具调用仍有手写 Rust 代码。
+生成的 `render_step` 决定何时复制一个字节、填入参数、结束或拒绝模板。Verus 检查这些判断和读取位置的范围。同一份 Omega 程序还生成多字加减法。例如低 64 位计算 `0 - 1` 时，要向高位借 1，低位留下 `2^64 - 1`。Rust 先加 `2^64` 再减，Verus 用有符号整数表示差值。
+
+`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成五个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再比较两代的报告、电路、见证和 LRAT。每份 MMB 都由 mm0-c 独立复核。扫描循环、部分解析和类型检查、函数外层结构、输出缓冲区及写入循环、证明步骤安排、电路生成和工具调用仍有手写 Rust 代码。
 
 `--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证生成函数及位列组合。
 

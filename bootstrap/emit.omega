@@ -72,3 +72,79 @@ fn name_suffix(kind: U64, i: U64) -> U64
         select(kind <= 1, byte(i, "trace@"),
         byte(i, "sound")));
 }
+
+// One transition in any Rust, Verus, MM0 or MM1 layout.
+// Events 0..3 reject, copy one byte, insert one opaque field, or finish.
+fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
+    witness(pos=4,slot=1,count=2,raw=64)
+    requires pos<=128 && slot<=128 && count<=128 && raw<=255
+    ensures result==[
+        select(raw<=0,select(slot==count,3,0),select(pos==128,0,
+            select(raw==64,select(count<=slot,0,2),1))),
+        pos+1,select(raw==64,slot+1,slot)]
+{
+    let insert=select(count<=slot,0,2);
+    let output=select(raw==64,insert,1);
+    let end=select(slot==count,3,0);
+    let event=select(raw<=0,end,select(pos==128,0,output));
+    return [event,pos+1,select(raw==64,slot+1,slot)];
+}
+
+// 0 and 1 emit executable add and subtract. 2 and 3 emit their contracts.
+// An executable subtraction starts with a 2^64 bias.
+fn word_mode(spec:U64, sub:U64, literal:U64) -> Reg[2]
+    witness(spec=0,sub=1,literal=0)
+    requires spec<=1 && sub<=1 && literal<=1
+    ensures result==[select(spec<=0,sub,2+sub),select(spec<=0,select(literal<=0,1,0),0)]
+{
+    let check=select(literal<=0,1,0);
+    return [select(spec<=0,sub,2+sub),select(spec<=0,check,0)];
+}
+
+fn word_expr(kind:U64, i:U64) -> U64
+    witness(kind=0,i=1)
+    requires kind <= 3 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
+        select(kind <= 1, byte(i, "    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
+        select(kind <= 2, byte(i, "                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
+        byte(i, "                let w@ = (@ as int) - (@ as int) - (@ as int);\n"))))
+{
+    return select(kind <= 0, byte(i, "    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
+        select(kind <= 1, byte(i, "    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
+        select(kind <= 2, byte(i, "                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
+        byte(i, "                let w@ = (@ as int) - (@ as int) - (@ as int);\n"))));
+}
+
+fn word_flag(kind:U64, i:U64) -> U64
+    witness(kind=0,i=1)
+    requires kind <= 3 && i <= 128
+    ensures result == select(kind <= 0, byte(i, "    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        select(kind <= 1, byte(i, "    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        select(kind <= 2, byte(i, "                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
+        byte(i, "                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n"))))
+{
+    return select(kind <= 0, byte(i, "    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        select(kind <= 1, byte(i, "    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        select(kind <= 2, byte(i, "                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
+        byte(i, "                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n"))));
+}
+
+fn word_low(kind:U64, i:U64) -> U64
+    witness(kind=0,i=1)
+    requires kind <= 3 && i <= 128
+    ensures result == select(kind <= 1, byte(i, "    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
+        select(kind <= 2, byte(i, "                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
+        byte(i, "                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")))
+{
+    return select(kind <= 1, byte(i, "    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
+        select(kind <= 2, byte(i, "                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
+        byte(i, "                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")));
+}
+
+fn word_check(kind:U64, i:U64) -> U64
+    witness(kind=0,i=1)
+    requires kind <= 0 && i <= 128
+    ensures result == byte(i, "    assert!(@ <= 1u64);\n")
+{
+    return byte(i, "    assert!(@ <= 1u64);\n");
+}
