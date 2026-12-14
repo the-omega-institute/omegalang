@@ -21,6 +21,55 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn zero_difference_keeps_subtractions_and_discharge_of_each_borrow() {
+    for (ty, witness, required, count) in [
+        ("U64", "7", "x<=7", 1),
+        ("Nat[65]", "[0,1]", "x[0]<=2", 4),
+        ("Nat[128]", "[0,1]", "x[0]<=2", 4),
+        ("Nat[256]", "[1,0,0,1]", "x[0]<=2", 8),
+    ] {
+        let source = format!(
+            "fn zero(x:{ty})->{ty} witness(x={witness}) requires {required} ensures result==0 {{return x-x;}}"
+        );
+        let mut f = front::parse(&source).unwrap().remove(0);
+        assert_eq!(f.nodes.len(), count);
+        for _ in 0..2 {
+            proof::validate(&f).unwrap();
+            let bundle = finite::encode(&f).unwrap();
+            omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+            for (a, b) in &mut f.post {
+                std::mem::swap(a, b);
+            }
+        }
+        if count > 1 {
+            let front::Node::Limb { carry, .. } = &mut f.nodes[2] else { panic!() };
+            *carry = front::Atom::Const(1);
+            assert!(proof::validate(&f).unwrap_err().contains("postcondition"));
+        }
+    }
+}
+
+#[test]
+fn zero_difference_rejects_lookalikes_and_preserves_intermediate_obligations() {
+    for body in ["x-y", "x+x", "select(x<=y,x,y)"] {
+        let source = format!("fn bad(x:U64,y:U64)->U64 witness(x=0,y=0)
+            requires x<=2 && y<=x ensures result==0 {{ return {body}; }}");
+        let f = front::parse(&source).unwrap().remove(0);
+        assert!(proof::validate(&f).unwrap_err().contains("postcondition"));
+    }
+    for (a, b) in [("[1,1]", "[1,0]"), ("[0,1]", "[1,1]")] {
+        let source = format!("fn wide(x:Nat[128],y:Nat[128])->Nat[128]
+            witness(x={a},y={b}) requires x[0]<=1 ensures result==0 {{return x-y;}}");
+        let f = front::parse(&source).unwrap().remove(0);
+        assert!(proof::validate(&f).unwrap_err().contains("postcondition"));
+    }
+    let f = front::parse("fn bad(x:Nat[8])->Nat[8] witness(x=0)
+        requires x<=255 ensures result==0 {let t=x+1; return t-t;}")
+        .unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+}
+
+#[test]
 fn replay_next_checks_batch_size_and_index_overflow() {
     assert_eq!(limits::replay_next(0, 256), Some(256));
     assert_eq!(limits::replay_next(256, 1), Some(257));
@@ -2133,6 +2182,105 @@ fn wide_select_rejects_registers_and_conflicting_widths() {
             witness(x=[1,0],y=[1,0],r=[1,0]) requires 0<=x[0]
             ensures result==x {{return {expr};}}");
         assert!(front::parse(&src).unwrap_err().contains("TYPE_ERROR"), "{expr}");
+    }
+}
+
+#[test]
+fn literal_bindings_preserve_the_declared_result_width_and_all_words() {
+    use front::Atom::Const;
+    for bits in [1usize, 8, 64, 65, 128, 4096] {
+        let n = bits.div_ceil(64);
+        let low = if bits < 64 { (1u64 << bits) - 1 } else { u64::MAX };
+        let mut expected = vec![0; n];
+        expected[0] = low;
+        let src = format!(
+            "fn give(x:U64)->Nat[{bits}] witness(x=0) requires x<=1
+             ensures {low}==result {{return {low};}}"
+        );
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(f.result, expected.iter().copied().map(Const).collect::<Vec<_>>());
+        assert_eq!(f.post, f.result.iter().map(|&a| (a, a)).collect::<Vec<_>>());
+        proof::emit("", std::slice::from_ref(&f)).unwrap();
+        let circuit = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+        assert_eq!(native::interpret(&f, &[1]).unwrap().1, expected);
+        assert_eq!(circuit.observe(&[1]).unwrap().1, expected);
+        if n > 1 {
+            let indexed = src.replace("==result", &format!("==result && result[{}]==0", n - 1));
+            front::parse(&indexed).unwrap();
+        } else if bits < 64 {
+            let bad = src.replace(&format!("{low}==result"), &format!("result=={}", low + 1));
+            assert!(front::parse(&bad).unwrap_err().contains("literal exceeds"));
+        }
+    }
+}
+
+#[test]
+fn literal_bindings_reach_calls_folds_and_both_guard_results() {
+    let src = "fn first(x:Nat[128],y:U64)->Nat[128] witness(x=[7,0],y=2)
+        requires x[1]<=0 && y<=2 ensures result==x {return x;}
+        fn inline(x:U64)->Nat[128] witness(x=2) requires x<=2
+        ensures result==7 {return first(7,x);}
+        fn step(x:U64)->Nat[128] witness(x=0) requires x<=1
+        ensures result==7 {return fold(i in 0..2,acc:Nat[128]=7=>acc);}
+        fn reset(x:U64)->Nat[128] witness(x=0) requires x<=1
+        ensures result==1 {return fold(i in 0..2,acc:Nat[128]=0=>i);}
+        fn guard(x:U64)->(bool,Nat[128]) witness(x=0) requires x<=2
+        ensures result.0==true ==> (x<=1 && result.1==7)
+        ensures result.0==false ==> (exists i in 0..1 => 1<x) && result.1==0
+        {if x<=1 {return (true,7);} else {return (false,0);}}";
+    let fs = front::parse(src).unwrap();
+    proof::emit("", &fs).unwrap();
+    for (i, input, active, low) in [(1, 2, true, 7), (2, 1, true, 7), (3, 1, true, 1),
+                                    (4, 1, true, 7), (4, 2, false, 0)] {
+        let expected = (active, vec![low, 0]);
+        let f = &fs[i];
+        let circuit = finite::encode(f).unwrap();
+        assert_eq!(native::interpret(f, &[input]).unwrap(), expected);
+        assert_eq!(circuit.observe(&[input]).unwrap(), expected);
+    }
+}
+
+#[test]
+fn literal_equality_and_order_retain_high_words() {
+    use front::Atom::{Const, Param};
+    let src = "fn wide(x:Nat[128])->Nat[128] witness(x=[0,1])
+        requires x[0]<=2 ensures result==0 {return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.post, [(Param(0), Const(0)), (Param(1), Const(0))]);
+    assert!(proof::validate(&f).is_err());
+    assert!(finite::encode(&f).is_err());
+    let diff = front::parse(&src.replace("return x;", "return x-x;")).unwrap().remove(0);
+    assert_eq!(diff.post.len(), 2);
+    assert_eq!(native::interpret(&diff, &[0, 1]).unwrap().1, [0, 0]);
+    let cmp = "fn small(x:Nat[128])->U64 witness(x=[7,0]) requires x<=7
+        ensures result==1 {return 1;}";
+    let f = front::parse(cmp).unwrap().remove(0);
+    let circuit = finite::encode(&f).unwrap();
+    assert_eq!(native::interpret(&f, &[7, 0]).unwrap().1, [1]);
+    assert!(native::interpret(&f, &[7, 1]).is_err());
+    assert!(circuit.observe(&[7, 1]).is_err());
+}
+
+#[test]
+fn literal_bindings_reject_out_of_range_and_mixed_shapes() {
+    for pair in ["x<=256", "256>=x", "256<=x", "x>=256"] {
+        let src = format!("fn small(x:Nat[8])->Nat[8] witness(x=0) requires {pair}
+            ensures result==x {{return x;}}");
+        assert!(front::parse(&src).unwrap_err().contains("literal exceeds"));
+        front::parse(&src.replace("256", "255")).unwrap();
+    }
+    for (ty, expr) in [
+        ("Nat[8]", "256"), ("Nat[8]", "fold(i in 0..1,n:Nat[8]=256=>0)"),
+        ("Nat[8]", "fold(i in 0..1,n:Nat[8]=0=>256)"), ("Reg[1]", "0"),
+        ("Reg[2,8]", "[0,256]"), ("Reg[2]", "w"), ("Nat[128]", "[0,0]"),
+        ("Nat[128]", "r"), ("Nat[128]", "x"), ("Nat[65]", "w"),
+        ("Nat[128]", "fold(i in 0..2,n:Nat[128]=7=>n[1])"),
+    ] {
+        let src = format!("fn bad(x:U64,w:Nat[128],r:Reg[2])->{ty}
+            requires x<=1 ensures result==0 {{return {expr};}}");
+        let err = front::parse(&src).unwrap_err();
+        assert!(err.contains("return shape") || err.contains("fold"), "{expr}: {err}");
     }
 }
 

@@ -36,7 +36,7 @@ pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     }
 }
 
-// verus-boundary 28dad9371a2e4c9c2847a891db1dcde55e1b3f63442eba79e07d2b10de0cea16 Translate per-node obligations to arithmetic checks and compiler diagnostics.
+// verus-boundary a2c13c5450b72163dc41775c706161793819a338aebfc51775f4fae9f0c6ac16 Walk preceding borrow sources and translate per-node arithmetic obligations to diagnostics.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -47,7 +47,25 @@ pub fn validate(f: &Function) -> Result<()> {
             return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into());
         }
     }
-    if f.post.iter().chain(&f.otherwise).any(|(a, b)| a != b) {
+    // Only a success expression can read body temporaries. Follow each
+    // incoming borrow strictly backwards to a literal zero.
+    let zero = |mut a: Atom| {
+        let mut end = f.nodes.len();
+        while let Atom::Temp(i) = a {
+            if i >= end {
+                return false;
+            }
+            let Some(source) = f.nodes[i].zero_source() else {
+                return false;
+            };
+            a = source;
+            end = i;
+        }
+        a == Atom::Const(0)
+    };
+    if f.post.iter().any(|&(a, b)| {
+        a != b && !(a == Atom::Const(0) && zero(b) || b == Atom::Const(0) && zero(a))
+    }) || f.otherwise.iter().any(|(a, b)| a != b) {
         return Err("PROOF_GAP: SSA expression differs from postcondition".into());
     }
     let mut limits = vec![];

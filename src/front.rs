@@ -38,30 +38,38 @@ impl Value {
             lanes: vec![a],
         }
     }
-    // verus-boundary d70f83897ee14bb2fa11b0a8051599ca2d064bd918f393d948fd0dce46ff20dc Decode the scalar flag and lane count for signature matching.
-    fn fits(&self, ty: Type) -> bool {
-        same_shape(self.reg, self.lanes.len(), ty.reg, ty.slots, false)
-            && common_width(self.bits, ty.bits, ty.bits) == ty.bits
-            && (self.bits != 0
-                || self
-                    .lanes
-                    .iter()
-                    .all(|&a| matches!(a,Atom::Const(n) if n<=limit(ty.bits.min(64) as u8))))
+    // verus-boundary 0a1ae252f252ec19d8aabe75680291a183b49b2c9c9f49ae391715204c4928df Check every unsized lane against the target word limit.
+    fn literals_fit(&self, bits: u16) -> bool {
+        let cap = limit(bits.min(64) as u8);
+        self.bits != 0 || self.lanes.iter().all(|&a| crate::column::literal_fits(a, cap))
     }
-    // verus-boundary 9653dc7a055bf4648b5da5d4f67bd5e12d3d1d51fbf28bdb4d5e64a94ac2eec4 Resolve unsized literals against a typed operand.
+    // verus-boundary 538e716f62670d20d1dd5dc3fdbbe97035735bc6f5ea7708f0d83148b13255b2 Materialize the generated binding and store the declared width.
+    fn typed(mut self, ty: Type) -> Option<Self> {
+        if !self.literals_fit(ty.bits) {
+            return None;
+        }
+        match crate::column::binding(self.reg, self.lanes.len(), self.bits, ty.reg, ty.slots, ty.bits) {
+            1 => {}
+            2 => {
+                let mut words = Vec::with_capacity(ty.slots);
+                for pos in 0..ty.slots {
+                    words.push(self.word(ty.slots, pos).ok()?);
+                }
+                self.lanes = words;
+            }
+            _ => return None,
+        }
+        self.bits = ty.bits;
+        Some(self)
+    }
+    // verus-boundary f97ad6ee2161dfe714b2dac5260c305799823e541dc4439a07b60e65d5ac5f5f Resolve unsized literals against a typed operand.
     fn common(&self, rhs: &Self, default: u16) -> Result<u16> {
         let bits = common_width(self.bits, rhs.bits, default);
         if bits == 0 {
             return Err("TYPE_ERROR: incompatible bit widths".into());
         }
-        for v in [self, rhs] {
-            if v.bits == 0
-                && v.lanes
-                    .iter()
-                    .any(|&a| matches!(a,Atom::Const(n) if n>limit(bits.min(64) as u8)))
-            {
-                return Err("TYPE_ERROR: literal exceeds bit width".into());
-            }
+        if !self.literals_fit(bits) || !rhs.literals_fit(bits) {
+            return Err("TYPE_ERROR: literal exceeds bit width".into());
         }
         Ok(bits)
     }
@@ -70,19 +78,17 @@ impl Value {
         crate::column::limb_source(self.reg, self.bits == 0, &self.lanes, count, pos)
             .ok_or_else(|| "TYPE_ERROR: different multiword shapes".into())
     }
-    // verus-boundary ebaf766a3c7c1de8cc2603d4ae980e6df36e0968fc2952688764a6ab1204dab4 Translate two operand lists to lane pairs or a shape diagnostic.
+    // verus-boundary a610bc07dbebe30be7a1b32092b60703b094268d0ced89d5f87dafac821d319b Translate two operand lists to lane pairs or a shape diagnostic.
     fn zip(&self, b: &Self) -> Result<Vec<Bound>> {
-        let width = common_width(self.bits, b.bits, 64);
-        if width == 0 {
-            return Err("TYPE_ERROR: incompatible bit widths".into());
+        let width = self.common(b, 64)?;
+        if width > 64 {
+            let count = usize::from(width.div_ceil(64));
+            return (0..count)
+                .map(|i| Ok((self.word(count, i)?, b.word(count, i)?)))
+                .collect();
         }
-        if !same_shape(self.reg, self.lanes.len(), b.reg, b.lanes.len(), width > 64) {
-            let reason = if width > 64 {
-                "different multiword shapes"
-            } else {
-                "incompatible lane types"
-            };
-            return Err(format!("TYPE_ERROR: {reason}"));
+        if !same_shape(self.reg, self.lanes.len(), b.reg, b.lanes.len(), false) {
+            return Err("TYPE_ERROR: incompatible lane types".into());
         }
         Ok(self
             .lanes
@@ -750,7 +756,7 @@ impl<'a> Parser<'a> {
         }
         Ok(value.clone())
     }
-    // verus-boundary cce398a83355737337639bb24b7a01fd68d518c799fc23db72c618e80d1ceb91 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary 349d01ea4fc665367afc432907e11986231e68fc8715c73636a39cf83f5249d1 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -775,13 +781,12 @@ impl<'a> Parser<'a> {
             if i != 0 {
                 self.expect(",")?;
             }
-            let actual = self.expr(vars, nodes, lane)?;
-            if !actual.fits(shape) {
-                return Err(format!(
+            let actual = self.expr(vars, nodes, lane)?.typed(shape).ok_or_else(|| {
+                format!(
                     "TYPE_ERROR: argument {} of {name} at token {token}",
                     i + 1
-                ));
-            }
+                )
+            })?;
             args.extend(actual.lanes);
         }
         self.expect(")")?;
@@ -920,7 +925,7 @@ impl<'a> Parser<'a> {
                 .collect::<Result<Vec<_>>>()?;
         }
     }
-    // verus-boundary 4f191ffda672a5901c9b409b6493933be45ff5033a58d6481c178a06b6aac94f Expand a fixed left fold with typed local bindings into ordinary checked SSA.
+    // verus-boundary 5fbc8973c32cbbf200a6538fda858f2e93eed6dba7aab9e673ca31cf3d657b03 Expand a fixed left fold with typed local bindings into ordinary checked SSA.
     fn fold(&mut self, outer: &Env, nodes: &mut Nodes) -> Result<Value> {
         if outer.folding {
             return Err("TYPE_ERROR: nested fold".into());
@@ -937,10 +942,8 @@ impl<'a> Parser<'a> {
         let mut env = outer.clone();
         env.folding = true;
         env.default_bits = ty.bits;
-        let mut value = self.expr(&env, nodes, None)?;
-        if !value.fits(ty) {
-            return Err("TYPE_ERROR: fold initial state".into());
-        }
+        let mut value = self.expr(&env, nodes, None)?.typed(ty)
+            .ok_or("TYPE_ERROR: fold initial state")?;
         self.expect("=>")?;
         let body = *self;
         let slot = env
@@ -949,15 +952,11 @@ impl<'a> Parser<'a> {
             .ok_or("TYPE_ERROR: duplicate fold state")?;
         for i in 0..count {
             *self = body;
-            value.bits = ty.bits;
             env.names.values[slot] = value;
-            value = self.expr(&env, nodes, Some((&index, i)))?;
-            if !value.fits(ty) {
-                return Err(format!("TYPE_ERROR: fold state at iteration {i}"));
-            }
+            value = self.expr(&env, nodes, Some((&index, i)))?.typed(ty)
+                .ok_or_else(|| format!("TYPE_ERROR: fold state at iteration {i}"))?;
             self.expect(")")?;
         }
-        value.bits = ty.bits;
         Ok(value)
     }
     // verus-boundary 9e8c256d46f7262ba3520e59c248c4ae4af428c1cca19cfdda53a17f03d438ba Decode finite source ranges for lane expansion.
@@ -1067,7 +1066,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 7b5de0937a984be5406c89d61e0a1dd41e7d49af097e06f3494d3f57f47dfeec Translate function contracts, witness and body to the lane IR.
+    // verus-boundary c852f5e651f2897ae82f72d0ca1627e9bf0880b9ac3f981d171de7a3edc1f456 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1190,7 +1189,7 @@ impl<'a> Parser<'a> {
             if f.inputs != 1
                 || pair
                 || ret.reg
-                || !env.names.get(&names[0]).is_some_and(|v| v.fits(ret))
+                || f.params != [ret]
             {
                 return Err("PROOF_GAP: countdown needs one scalar input and output".into());
             }
@@ -1261,9 +1260,9 @@ impl<'a> Parser<'a> {
             if !fallback_nodes.ordered.is_empty() {
                 return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
             }
-            if !fallback.fits(ret) || fallback.lanes.iter().any(|a| matches!(a, Atom::Temp(_))) {
-                return Err("PROOF_GAP: fallback must be an input or constant".into());
-            }
+            let fallback = fallback.typed(ret)
+                .filter(|v| !v.lanes.iter().any(|a| matches!(a, Atom::Temp(_))))
+                .ok_or("PROOF_GAP: fallback must be an input or constant")?;
             self.expect("}")?;
             f.fallback = fallback.lanes;
             success
@@ -1277,9 +1276,7 @@ impl<'a> Parser<'a> {
                 None,
             )?
         };
-        if !v.fits(ret) {
-            return Err("TYPE_ERROR: return shape".into());
-        }
+        let v = v.typed(ret).ok_or("TYPE_ERROR: return shape")?;
         f.result = v.lanes.clone();
         let result_slot = env
             .names
