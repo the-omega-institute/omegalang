@@ -72,26 +72,51 @@ fn join(hi:U64,lo:U64) -> U64
     return 65536+scale32(scale32(h))+l;
 }
 
-// States 0 ordinary, 1 escaped, 2..5 hexadecimal digits, 6..7 required second prefix.
+// States 0 ordinary, 1 escaped, 2..5 hexadecimal digits, 6..7 required
+// second prefix, 8 opening quote. A zero sentinel at EOF always rejects.
 // Output is [next state, event, byte or nibble].
 // Events 0 reject, 1 close, 2 append byte, 3 advance, 4 more digits, 5 finish unit.
 fn text_step(mode:U64,c:U64) -> Reg[3]
-    witness(mode=1,c=117) requires mode<=7 && c<=255
+    witness(mode=1,c=117) requires mode<=8 && c<=255
     ensures result==[
         select(mode<=0,select(c==92,1,0),select(mode==1,select(c==117,2,0),
-            select(mode<=4,mode+1,select(mode==5,0,select(mode==6,7,2))))),
+            select(mode<=4,mode+1,select(mode==5,0,select(mode==6,7,select(mode==7,2,0)))))),
         select(mode<=0,select(c<=31,0,select(c==34,1,select(c==92,3,2))),
             select(mode==1,select(escape(c)<=0,0,select(escape(c)==256,3,2)),
             select(mode<=5,select(hex(c)==16,0,select(mode==5,5,4)),
-            select(mode==6,select(c==92,3,0),select(c==117,3,0))))),
+            select(mode==6,select(c==92,3,0),select(mode==7,select(c==117,3,0),select(c==34,3,0)))))),
         select(mode<=0,c,select(mode==1,escape(c),hex(c)))]
 {
     let raw=select(c<=31,0,select(c==34,1,select(c==92,3,2)));
     let escaped=select(escape(c)<=0,0,select(escape(c)==256,3,2));
     let digits=select(hex(c)==16,0,select(mode==5,5,4));
-    let prefix=select(mode==6,select(c==92,3,0),select(c==117,3,0));
+    let prefix=select(mode==6,select(c==92,3,0),select(mode==7,select(c==117,3,0),select(c==34,3,0)));
     let event=select(mode<=0,raw,select(mode==1,escaped,select(mode<=5,digits,prefix)));
-    let tail=select(mode<=4,mode+1,select(mode==5,0,select(mode==6,7,2)));
+    let tail=select(mode<=4,mode+1,select(mode==5,0,select(mode==6,7,select(mode==7,2,0))));
     let next=select(mode<=0,select(c==92,1,0),select(mode==1,select(c==117,2,0),tail));
     return [next,event,select(mode<=0,c,select(mode==1,escape(c),hex(c)))];
+}
+
+// Return the operation, next scanner state and pending high surrogate.
+// Route 4 distinguishes an escaped zero from an invalid surrogate pair.
+fn finish(high:U64,u:U64) -> Reg[3]
+    witness(high=55357,u=56832) requires high<=65535 && u<=65535
+    ensures result==[
+        select(high<=0,select(u<=0,4,unit(0,u)),
+            select(55296<=high,select(high<=56319,unit(1,u),0),0)),
+        select(high<=0,select(unit(0,u)==2,6,0),0),
+        select(high<=0,select(unit(0,u)==2,u,0),0)]
+{
+    let first=select(u<=0,4,unit(0,u));
+    let second=select(55296<=high,select(high<=56319,unit(1,u),0),0);
+    return [select(high<=0,first,second),
+        select(high<=0,select(unit(0,u)==2,6,0),0),
+        select(high<=0,select(unit(0,u)==2,u,0),0)];
+}
+
+fn text_room(used:U64,width:U64) -> U64
+    witness(used=124,width=4) requires used<=128 && 1<=width && width<=4
+    ensures result==select(used+width<=128,1,0)
+{
+    return select(used+width<=128,1,0);
 }

@@ -16,9 +16,9 @@ pub use self::generated_expr::{omega_intern, omega_parse};
 pub mod generated_text;
 #[path = "generated_tokens.rs"]
 mod generated_tokens;
-pub use self::generated_tokens::{omega_advance, omega_ascii_run, omega_kind};
+pub use self::generated_tokens::{omega_ascii_run, omega_kind};
 #[cfg(test)]
-pub use self::generated_tokens::{omega_action, omega_compound, omega_scan};
+pub use self::generated_tokens::{omega_action, omega_advance, omega_compound, omega_scan};
 use self::generated::{omega_reduce, omega_total};
 pub use self::generated::omega_take;
 
@@ -597,6 +597,127 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64) -> BitStep {
         name: [tag as u8, left as u8, right as u8, incoming as u8],
         layout, digit, next,
     }
+}
+
+/// A final word flush consumes no byte. A final comment is already complete.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 2,
+    ensures r <= 2,
+        (r == 0) == (size > 65535 || pos > size),
+        (r == 1) == (pos <= size <= 65535 && (pos < size || mode == 1)),
+        (r == 2) == (pos == size && size <= 65535 && mode != 1),
+))]
+pub fn cursor(size: usize, pos: usize, mode: u64) -> u64 {
+    generated_tokens::omega_cursor([size as u64, pos as u64, mode]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires c <= 1114111,
+    ensures r == (c == 133 || c == 160 || c == 5760 || 8192 <= c <= 8202 ||
+        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288),
+))]
+pub fn unicode_space(c: u32) -> bool {
+    generated_tokens::omega_unicode_space([c as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 1,
+        x[4] == 1 ==> x[1] >= 128,
+        1 <= x[5] <= 4, x[6] <= 65535, x[7] <= 65535, x[8] <= 4096,
+    ensures r[0] <= 2, r[3] <= 4, x[6] <= r[1] <= x[6] + 4,
+        r[2] == (if x[0] == 0 { x[6] } else { x[7] }),
+        (r[3] == 4) == (x[0] == 0 && x[8] == 4096 && x[4] == 0
+            && !(9 <= x[1] <= 13) && x[1] != 32 && !(x[1] == 47 && x[2] == 47)),
+        (r[3] == 3) == (x[0] == 0 && x[1] == 34 && x[4] == 0 && x[8] < 4096),
+        x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
+))]
+pub fn advance(x: [u64; 9]) -> [u64; 4] {
+    generated_tokens::omega_advance(x).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires size <= 65535, mode <= 2, step[0] <= 2, step[3] <= 4,
+    ensures r == (step[2] <= pos && pos <= step[1] && step[1] <= size &&
+        (pos < step[1] || (mode == 1 && step[3] == 2 && step[0] == 0))),
+))]
+pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
+    let [after, end, start, event] = step;
+    let (_, [ok]) = generated_tokens::omega_span([mode, event, after, start, pos as u64, end]);
+    ok == 1 && omega_take([size as u64, end]).0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos <= size <= 65535, len <= 8,
+    ensures r.is_some() == (pos + len <= size),
+        r.is_some() ==> r.unwrap().0 == pos + len && r.unwrap().1 == (len == 8),
+))]
+pub fn run_end(pos: usize, len: u64, size: usize) -> Option<(usize, bool)> {
+    let (_, [kind, end]) = generated_tokens::omega_run_end([pos as u64, len, size as u64]);
+    if kind == 0 { None } else { Some((end as usize, kind == 2)) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires depth <= 64,
+    ensures r.is_none() == (depth == 64 && (c == 40 || c == 91)),
+        r.is_some() ==> r.unwrap() <= 64 &&
+            r.unwrap() == (if c == 40 || c == 91 { depth + 1 }
+                else if (c == 41 || c == 93) && depth > 0 { depth - 1 } else { depth as int }),
+))]
+pub fn nesting(depth: u64, c: u8) -> Option<u64> {
+    let (_, [action]) = generated_tokens::omega_nesting([depth, c as u64]);
+    match action {
+        65 => None,
+        66 => Some(generated_tokens::omega_unnest([depth]).1[0]),
+        _ => Some(action),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 8,
+    ensures r[0] <= 7, r[1] <= 5, c == 0 ==> r[1] == 0,
+        (r[1] == 1) == (state == 0 && c == 34),
+        state == 8 ==> r[0] == 0 && r[1] == (if c == 34 { 3int } else { 0 }),
+        state == 6 ==> r[0] == 7 && r[1] == (if c == 92 { 3int } else { 0 }),
+        state == 7 ==> r[0] == 2 && r[1] == (if c == 117 { 3int } else { 0 }),
+        r[1] == 2 ==> 1 <= r[2] <= 255,
+        (r[1] == 4 || r[1] == 5) == (2 <= state <= 5 &&
+            (48 <= c <= 57 || 65 <= c <= 70 || 97 <= c <= 102)),
+        r[1] == 4 || r[1] == 5 ==> r[2] <= 15 && (r[1] == 5) == (state == 5),
+))]
+pub fn text_step(state: u64, c: u8) -> [u64; 3] {
+    generated_text::omega_text_step([state, c as u64]).1
+}
+
+/// Invalid, scalar, pending high surrogate, or embedded zero.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires high <= 65535, u <= 65535,
+    ensures r.0 <= 3,
+        (r.0 == 2) == (high == 0 && 55296 <= u <= 56319),
+        (r.0 == 3) == (high == 0 && u == 0),
+        (r.0 == 1) == ((high == 0 && u > 0 && !(55296 <= u <= 57343)) ||
+            (55296 <= high <= 56319 && 56320 <= u <= 57343)),
+        r.0 == 2 ==> r.1 == 6 && r.2 == u,
+        r.0 == 1 ==> r.1 == 0 && r.2 == 0 && 1 <= r.3 <= 1114111 &&
+            r.3 == (if high == 0 { u as int } else { 65536 + (high-55296)*1024 + (u-56320) }),
+))]
+pub fn finish_unit(high: u64, u: u64) -> (u64, u64, u64, u64) {
+    let (_, [action, state, pending]) = generated_text::omega_finish([high, u]);
+    let (event, value) = match action {
+        1 => (1, u),
+        2 => (2, 0),
+        3 => (1, generated_text::omega_join([high, u]).1[0]),
+        4 => (3, 0),
+        _ => (0, 0),
+    };
+    (event, state, pending, value)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires used <= 128, 1 <= width <= 4,
+    ensures r == (used + width <= 128),
+))]
+pub fn text_room(used: usize, width: usize) -> bool {
+    generated_text::omega_text_room([used as u64, width as u64]).1[0] == 1
 }
 
 /// Append one ASCII digit exactly when the whole decimal value fits.

@@ -2613,6 +2613,74 @@ fn scanner_step_bounds_and_eof() {
 }
 
 #[test]
+fn scanner_whitespace_and_eof_match_source_boundaries() {
+    for ch in (0..=0x10ffff).filter_map(char::from_u32) {
+        assert_eq!(column::unicode_space(ch as u32), !ch.is_ascii() && ch.is_whitespace());
+    }
+    for mode in 0..=2 {
+        assert_eq!(column::cursor(65536, 0, mode), 0);
+        assert_eq!(column::cursor(65535, 65534, mode), 1);
+        assert_eq!(column::cursor(65535, 65535, mode), if mode == 1 { 1 } else { 2 });
+    }
+    let prefix = format!("{}\u{3000}last", "+".repeat(4095));
+    let tail = format!("{prefix}// [\" \u{3000}");
+    assert!(front::parse(&tail).unwrap_err().starts_with("PARSE_ERROR"));
+    for extra in ["word", "\"unterminated", "+"] {
+        let s = format!("{tail}\n\u{a0}");
+        assert_eq!(front::parse(&format!("{s}{extra}")).unwrap_err(),
+                   format!("CAPACITY: token 4096 at byte {}", s.len()));
+    }
+    assert_eq!(front::parse("word\u{3000}#").unwrap_err(),
+               "PARSE_ERROR: invalid symbol Some('#') at byte 7");
+}
+
+#[test]
+fn scanner_depth_ignores_comment_and_quoted_delimiters() {
+    let brackets = "(".repeat(65);
+    let source = byte_rule(&format!("\"{brackets}\""));
+    front::parse(&format!("//{brackets}\n{source}//{brackets}")).unwrap();
+    let prefix = format!("//{brackets}\n\u{2003}{}", "[".repeat(64));
+    assert_eq!(front::parse(&format!("{prefix}(")).unwrap_err(),
+               format!("CAPACITY: nesting 64 at byte {}", prefix.len()));
+    assert_eq!(column::nesting(0, b']'), Some(0));
+    assert_eq!(column::nesting(64, b')'), Some(63));
+    assert_eq!(column::nesting(64, b'['), None);
+    assert_eq!(column::nesting(64, b'{'), Some(64));
+}
+
+#[test]
+fn scanner_span_only_stalls_for_a_word_flush() {
+    assert!(column::valid_span(9, 9, 1, [0, 9, 0, 2]));
+    for step in [[1, 9, 0, 2], [0, 9, 0, 1], [0, 8, 0, 2], [0, 10, 0, 2],
+                 [0, 9, 10, 2], [0, 65536, 0, 2]] {
+        assert!(!column::valid_span(9, 9, 1, step));
+    }
+    assert!(!column::valid_span(9, 9, 0, [0, 9, 0, 2]));
+    assert_eq!(column::run_end(3, 8, 11), Some((11, true)));
+    assert_eq!(column::run_end(3, 7, 11), Some((10, false)));
+    assert_eq!(column::run_end(3, 8, 10), None);
+}
+
+#[test]
+fn quoted_limit_and_errors_point_to_the_opening_quote() {
+    let prefix = "\u{3000}  ";
+    for part in ["\u{1f600}", r"\ud83d\ude00"] {
+        let exact = format!("{prefix}\"{}\"+", part.repeat(32));
+        let (end, bytes) = front::quoted(&exact, prefix.len()).unwrap();
+        assert_eq!(end, exact.len() - 1);
+        assert_eq!(bytes.len(), 128);
+        let over = format!("{prefix}\"x{}\"", part.repeat(32));
+        assert_eq!(front::parse(&over).unwrap_err(), "CAPACITY: text exceeds 128 bytes at byte 5");
+    }
+    for tail in ["x", "", "\"", "\"\\", "\"\\u", "\"\\uD801", "\"\\uD801\\u1234\"", "\"\\uDC00\""] {
+        assert_eq!(front::quoted(&format!("{prefix}{tail}"), prefix.len()).unwrap_err(),
+                   "PARSE_ERROR: invalid text at byte 5");
+    }
+    assert_eq!(front::parse(&format!("{prefix}\"\\u0000\"")).unwrap_err(),
+               "PARSE_ERROR: embedded zero at byte 5");
+}
+
+#[test]
 fn quoted_bytes_preserve_escape_and_capacity_rules() {
     let cases = [
         (r#""\"\\\/\b\f\n\r\t""#, "\"\\/\x08\x0c\n\r\t"),
