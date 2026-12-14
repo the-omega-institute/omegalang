@@ -159,6 +159,8 @@ For these entries, `finite.countdown_bound` in the report gives H. The active wi
 
 ## Scalar selection
 
+Use a fresh index in `forall`, `exists` and `fold`. In `forall j in 0..2 => x[j] <= j` both uses of `j` refer to the current position. The bounds are zero and one. Reusing an outer parameter as the index is a type error. The index expires with the range.
+
 `fold(i in 0..3, n:U64=0 => n+n+x[i])` visits three lanes in order. For `[1,2,3]`, `n` takes the values 1, 4 and 11. Use a fixed count from 1 to 64 and a scalar or register state. The two local names must be fresh. Each step is expanded into the same checked SSA and counts toward its limits, including overwritten computations. Folds cannot nest or appear inside a quantified range.
 
 `select(a <= b, yes, no)` returns `yes` when the unsigned comparison holds.
@@ -195,7 +197,9 @@ Tests cover every byte at each of eight positions in all three modes. They compa
 
 [Emission rules](bootstrap/emit.omega) produce the text of Rust and Verus node statements, operand references, MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
-Rust still supplies the scan loop, UTF-8 decoding, token spelling, recursion, symbol and node storage, lookup, function and contract grammar, some type checks, SSA assembly, function scaffolding, template expansion, proof scheduling, finite circuit encoding and external interfaces. All five generated modules run in the compiler.
+The generated `symbol` rule checks whether a slot can be read or a name is fresh. Calls see only earlier functions in the same module. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
+
+Rust still supplies the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, function and contract grammar, some type checks, SSA assembly, function scaffolding, template expansion, proof scheduling, finite circuit encoding and external interfaces. All five generated modules run in the compiler.
 
 `./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits the five modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all five modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares both rebuilt compilers' finite circuits, witnesses, LRAT proofs and reports byte for byte. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 

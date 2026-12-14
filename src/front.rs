@@ -132,10 +132,50 @@ pub struct Countdown {
     pub step: u64,
     pub exit: u64,
 }
+// Storage remains in Rust. The generated rule selects the slot and enforces
+// the visible declaration interval for calls in the current module.
+#[derive(Clone)]
+struct Symbols<T> {
+    slots: BTreeMap<String, usize>,
+    values: Vec<T>,
+}
+impl<T> Symbols<T> {
+    // verus-boundary dcc37e0a93fd8fea9c5475385b13e199dbe443d80d60a8d19b764fdc199e2881 Allocate host containers for the current scope.
+    fn new() -> Self {
+        Self {
+            slots: BTreeMap::new(),
+            values: Vec::new(),
+        }
+    }
+    // verus-boundary 7a96370c6805163cc82575c5e527874f6daa29ee3ba808afd3aa9260cbb64b33 Pass the exact name lookup and visible interval to the generated decision.
+    fn visible(&self, name: &str, first: usize, limit: usize) -> Option<&T> {
+        let slot = self.slots.get(name).copied().unwrap_or(0);
+        let index = crate::column::symbol_slot(slot, first, limit, false)?;
+        self.values.get(index)
+    }
+    // verus-boundary f9df78a0face9bd87170f45ce006cb10191fada3dd440911cbc401ad0d0944d8 Look up an identifier within one local scope.
+    fn get(&self, name: &str) -> Option<&T> {
+        self.visible(name, 0, self.values.len())
+    }
+    // verus-boundary 2b97f3afa7f8cfe052c5512848c67a5cdac5831c3325bd08c7aebfb9ae0bc4f4 Commit only fresh names at the next checked slot and preserve the original on error.
+    fn bind(&mut self, name: String, value: T) -> Option<usize> {
+        let slot = self.slots.get(&name).copied().unwrap_or(0);
+        let i = crate::column::symbol_slot(slot, 0, self.values.len(), true)?;
+        self.slots.insert(name, i + 1);
+        self.values.push(value);
+        Some(i)
+    }
+}
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    exports: &'a Symbols<Function>,
+    first: usize,
+    limit: usize,
+}
 #[derive(Clone)]
 struct Env<'a> {
-    names: BTreeMap<String, Value>,
-    prior: &'a [Function],
+    names: Symbols<Value>,
+    prior: Option<Scope<'a>>,
     default_bits: u16,
     types: &'a Types,
     folding: bool,
@@ -161,7 +201,7 @@ impl Env<'_> {
         a
     }
 }
-type Types = BTreeMap<String, Type>;
+type Types = Symbols<Type>;
 
 struct Token<'a> {
     raw: &'a str,
@@ -501,7 +541,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary ed64ca7a88fc3f3f1fa45c79ffd594fa31ee2c4602204fed9cffa4fdc966af26 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary 098664f070590224d158e56c3976f5f06a911de0042d947e13e74d78b793c980 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -663,10 +703,17 @@ impl<'a> Parser<'a> {
         if self.eat("(") {
             return self.call(&name, vars, nodes, lane, token);
         }
-        let value = vars
-            .names
-            .get(&name)
-            .ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?;
+        let current;
+        let value = match lane {
+            Some((key, i)) if key == name => {
+                current = Value::scalar(Atom::Const(i as u64), 0);
+                &current
+            }
+            _ => vars
+                .names
+                .get(&name)
+                .ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?,
+        };
         if self.eat("[") {
             if !value.reg && value.bits <= 64 {
                 return Err("TYPE_ERROR: indexing a scalar".into());
@@ -685,7 +732,7 @@ impl<'a> Parser<'a> {
         }
         Ok(value.clone())
     }
-    // verus-boundary f98508e021ed2663a9782dd92badbf7eb57de88ea4800c15cb9a0ab23dbe9179 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary d45c7ea0aef58db820abfe87c84689d105c788f609b6dd2bf8f6478cb69862cf Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -694,9 +741,12 @@ impl<'a> Parser<'a> {
         lane: Option<(&str, usize)>,
         token: usize,
     ) -> Result<Value> {
-        let callee = vars.prior.iter().find(|f| f.name == name).ok_or_else(|| {
-            format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
-        })?;
+        let callee = vars
+            .prior
+            .and_then(|s| s.exports.visible(name, s.first, s.limit))
+            .ok_or_else(|| {
+                format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
+            })?;
         if callee.countdown.is_some() || !callee.fallback.is_empty() {
             return Err(format!(
                 "TYPE_ERROR: {name} is not a straight-line function"
@@ -861,15 +911,15 @@ impl<'a> Parser<'a> {
                 .collect::<Result<Vec<_>>>()?;
         }
     }
-    // verus-boundary 51288f255258ff9857341104e42a4e19fb9aef6fc9f17b7a3078f97fe4ffb31d Expand a fixed left fold with typed local bindings into ordinary checked SSA.
+    // verus-boundary 41b2058eebe823a057ee950f243ca93c8ee8dd8ea4cbcaebb811e48091f45da7 Expand a fixed left fold with typed local bindings into ordinary checked SSA.
     fn fold(&mut self, outer: &Env, nodes: &mut Vec<Node>) -> Result<Value> {
         if outer.folding {
             return Err("TYPE_ERROR: nested fold".into());
         }
-        let (index, count) = self.indices()?;
+        let (index, count) = self.indices(outer)?;
         self.expect(",")?;
         let state = self.ident()?;
-        if state == index || outer.names.contains_key(&state) || outer.names.contains_key(&index) {
+        if state == index || outer.names.get(&state).is_some() {
             return Err("TYPE_ERROR: fold binding shadows an existing name".into());
         }
         self.expect(":")?;
@@ -884,12 +934,14 @@ impl<'a> Parser<'a> {
         }
         self.expect("=>")?;
         let body = *self;
+        let slot = env
+            .names
+            .bind(state, value.clone())
+            .ok_or("TYPE_ERROR: duplicate fold state")?;
         for i in 0..count {
             *self = body;
             value.bits = ty.bits;
-            env.names.insert(state.clone(), value);
-            env.names
-                .insert(index.clone(), Value::scalar(Atom::Const(i as u64), 0));
+            env.names.values[slot] = value;
             value = self.expr(&env, nodes, Some((&index, i)))?;
             if !value.fits(ty) {
                 return Err(format!("TYPE_ERROR: fold state at iteration {i}"));
@@ -899,18 +951,23 @@ impl<'a> Parser<'a> {
         value.bits = ty.bits;
         Ok(value)
     }
-    // verus-boundary dbc0158ec4ba967b0e29e8605ed1267bb91f554de129e8ce51214eeeeecdeb46 Decode finite source ranges for lane expansion.
-    fn range(&mut self) -> Result<Option<(String, usize)>> {
+    // verus-boundary 9e8c256d46f7262ba3520e59c248c4ae4af428c1cca19cfdda53a17f03d438ba Decode finite source ranges for lane expansion.
+    fn range(&mut self, vars: &Env) -> Result<Option<(String, usize)>> {
         if !self.eat("forall") {
             return Ok(None);
         }
-        let indices = self.indices()?;
+        let indices = self.indices(vars)?;
         self.expect("=>")?;
         Ok(Some(indices))
     }
-    // verus-boundary 53a12486e09984a94d504572d0e680a019220aea6bf905ab8682532f7943291b Decode finite index bounds shared by quantified contracts and fixed folds.
-    fn indices(&mut self) -> Result<(String, usize)> {
+    // verus-boundary 9bf984d42c9193b54d714c64e86acb5ac56a32ad039c579cb84d7dc3ec84fb10 Decode finite index bounds shared by quantified contracts and fixed folds.
+    fn indices(&mut self, vars: &Env) -> Result<(String, usize)> {
         let index = self.ident()?;
+        if vars.names.get(&index).is_some() {
+            return Err(format!(
+                "TYPE_ERROR: range index {index} shadows an existing name"
+            ));
+        }
         self.expect("in")?;
         self.expect("0")?;
         self.expect("..")?;
@@ -920,9 +977,9 @@ impl<'a> Parser<'a> {
         }
         Ok((index, n as usize))
     }
-    // verus-boundary eeee20a36be1d6922893fc9aa6889d2ce2d9cb173a0ad1d04d4e6e0bc991bc20 Translate comparisons to lane-indexed pairs.
+    // verus-boundary 9e5dc3184a43a2296920958d570fd3d932bfc04f1ed1278cdf012fda031864aa Translate comparisons to lane-indexed pairs.
     fn conditions(&mut self, vars: &Env, nodes: &mut Vec<Node>, eq: bool) -> Result<Vec<Bound>> {
-        let range = self.range()?;
+        let range = self.range(vars)?;
         let start = *self;
         let mut out = vec![];
         for i in 0..range.as_ref().map_or(1, |(_, n)| *n) {
@@ -953,7 +1010,7 @@ impl<'a> Parser<'a> {
         }
         Ok(out)
     }
-    // verus-boundary 9abd49719a4e22bb7be12b71218142c966aa2498e6a36e2a326a311f7a556446 Translate a source block and its return shape.
+    // verus-boundary 4feca671a9d1a235f27a8da95b47ed99d49d5e208f64ad6e2b404e27a05da384 Translate a source block and its return shape.
     fn block(
         &mut self,
         mut env: Env,
@@ -964,7 +1021,7 @@ impl<'a> Parser<'a> {
             let name = self.ident()?;
             self.expect("=")?;
             let x = self.expr(&env, nodes, None)?;
-            if env.names.insert(name, x).is_some() {
+            if env.names.bind(name, x).is_none() {
                 return Err("TYPE_ERROR: reassignment".into());
             }
             self.expect(";")?;
@@ -986,16 +1043,16 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary a9895932e2b988602ae5ada1a35cbd1726088f4f291fc4bfcff9ce143627e609 Translate function contracts, witness and body to the lane IR.
-    fn function(&mut self, types: &Types, prior: &[Function]) -> Result<Function> {
+    // verus-boundary 8c7106d8414c54bfe5943729283112933c12574ff18ffbaecd5342f9e4a920a3 Translate function contracts, witness and body to the lane IR.
+    fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
             ..Function::default()
         };
         let checks = RefCell::new(BTreeMap::new());
         let mut env = Env {
-            names: BTreeMap::new(),
-            prior: &[],
+            names: Symbols::new(),
+            prior: None,
             default_bits: 64,
             types,
             folding: false,
@@ -1018,7 +1075,7 @@ impl<'a> Parser<'a> {
                 bits,
                 lanes: (f.inputs..f.inputs + n).map(Atom::Param).collect(),
             };
-            if env.names.insert(name.clone(), v).is_some() {
+            if env.names.bind(name.clone(), v).is_none() {
                 return Err("TYPE_ERROR: duplicate parameter".into());
             }
             names.push(name);
@@ -1048,7 +1105,7 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(name)?;
                 self.expect("=")?;
-                let val = &env.names[name];
+                let val = env.names.get(name).ok_or("TYPE_ERROR: missing parameter")?;
                 if val.reg || val.bits > 64 {
                     self.expect("[")?
                 }
@@ -1093,7 +1150,11 @@ impl<'a> Parser<'a> {
         self.tokens = &self.tokens[body + 1..];
         self.position += body + 1;
         if self.eat("while") {
-            if f.inputs != 1 || pair || ret.reg || !env.names[&names[0]].fits(ret) {
+            if f.inputs != 1
+                || pair
+                || ret.reg
+                || !env.names.get(&names[0]).is_some_and(|v| v.fits(ret))
+            {
                 return Err("PROOF_GAP: countdown needs one scalar input and output".into());
             }
             let x = &names[0];
@@ -1148,7 +1209,7 @@ impl<'a> Parser<'a> {
             self.expect("{")?;
             let success = self.block(
                 Env {
-                    prior,
+                    prior: Some(scope),
                     ..env.clone()
                 },
                 &mut f.nodes,
@@ -1170,7 +1231,7 @@ impl<'a> Parser<'a> {
         } else {
             self.block(
                 Env {
-                    prior,
+                    prior: Some(scope),
                     ..env.clone()
                 },
                 &mut f.nodes,
@@ -1181,9 +1242,12 @@ impl<'a> Parser<'a> {
             return Err("TYPE_ERROR: return shape".into());
         }
         f.result = v.lanes.clone();
-        env.names.insert("result".into(), v);
+        let result_slot = env
+            .names
+            .bind("result".into(), v)
+            .ok_or("TYPE_ERROR: duplicate result")?;
         if !pair {
-            env.prior = prior;
+            env.prior = Some(scope);
         }
         let body_nodes = f.nodes.len();
         post.expect("ensures")?;
@@ -1193,7 +1257,7 @@ impl<'a> Parser<'a> {
             }
         }
         let wrapped = post.eat("(");
-        let quantified = post.range()?;
+        let quantified = post.range(&env)?;
         let mut enabled = vec![];
         let start = post;
         for i in 0..quantified.as_ref().map_or(1, |(_, n)| *n) {
@@ -1225,13 +1289,9 @@ impl<'a> Parser<'a> {
             ] {
                 post.expect(t)?
             }
-            let index = post.ident()?;
-            post.expect("in")?;
-            post.expect("0")?;
-            post.expect("..")?;
-            let n = post.number()?;
+            let (index, n) = post.indices(&env)?;
             post.expect("=>")?;
-            if n != f.guard.len() as u64 {
+            if n != f.guard.len() {
                 return Err("PROOF_GAP: guard coverage".into());
             }
             let fail = post;
@@ -1247,14 +1307,11 @@ impl<'a> Parser<'a> {
             }
             post.expect(")")?;
             post.expect("&&")?;
-            env.names.insert(
-                "result".into(),
-                Value {
-                    reg: ret.reg,
-                    bits: ret.bits,
-                    lanes: f.fallback.clone(),
-                },
-            );
+            env.names.values[result_slot] = Value {
+                reg: ret.reg,
+                bits: ret.bits,
+                lanes: f.fallback.clone(),
+            };
             // A success temporary has no value when the guard is false.
             let mut fallback_nodes = Vec::new();
             f.otherwise = post.conditions(&env, &mut fallback_nodes, true)?;
@@ -1269,7 +1326,7 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary 77b094ca4359db0e12b940f0fa1116aa990d86e0382b3488c4837dbaa209bc9f Read the module stream, resolving aliases and function names.
+// verus-boundary 97750850547b0d5c80b580c7f95bd2873392a184aa5d1eae5c996deafd20fffc Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1281,7 +1338,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
     };
     let mut expanded = tokens.len();
     let mut types = Types::new();
-    let mut funcs = vec![];
+    let mut funcs = Symbols::new();
     let mut module_start = 0;
     while !p.tokens.is_empty() {
         if p.eat("module") {
@@ -1290,21 +1347,21 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                 p.ident()?;
             }
             p.expect(";")?;
-            types.clear();
-            module_start = funcs.len();
+            types = Types::new();
+            module_start = funcs.values.len();
         } else if p.eat("type") {
             let name = p.ident()?;
             p.expect("=")?;
             let ty = p.ty(&types)?;
             p.expect(";")?;
-            if types.insert(name, ty).is_some() {
+            if types.bind(name, ty).is_none() {
                 return Err("TYPE_ERROR: duplicate type".into());
             }
         } else {
             let instances = p.instances()?;
             let instances_len = instances.len();
             let start = p;
-            let visible = funcs.len();
+            let visible = funcs.values.len();
             for (i, binding) in instances.into_iter().enumerate() {
                 let mut instance = Parser {
                     binding,
@@ -1312,7 +1369,14 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                     ..start
                 };
                 let mut f = instance
-                    .function(&types, &funcs[module_start..visible])
+                    .function(
+                        &types,
+                        Scope {
+                            exports: &funcs,
+                            first: module_start,
+                            limit: visible,
+                        },
+                    )
                     .map_err(|e| match binding {
                         Some((key, width)) => format!("{e} ({} {key}={width})", start.peek()),
                         None => e,
@@ -1331,18 +1395,19 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                     }
                     f.name = format!("{}_b{width}", f.name);
                 }
-                if funcs.iter().any(|x: &Function| x.name == f.name) {
-                    return Err(format!("TYPE_ERROR: duplicate function {}", f.name));
-                }
+                let node_count = f.nodes.len();
+                let name = f.name.clone();
+                funcs
+                    .bind(name.clone(), f)
+                    .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
                 p.tokens = instance.tokens;
                 p.position = instance.position;
-                p.node_base += f.nodes.len();
-                funcs.push(f);
+                p.node_base += node_count;
             }
         }
     }
-    if funcs.is_empty() {
+    if funcs.values.is_empty() {
         return Err("PARSE_ERROR: no functions".into());
     }
-    Ok(funcs)
+    Ok(funcs.values)
 }

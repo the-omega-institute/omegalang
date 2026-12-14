@@ -150,3 +150,27 @@ pub fn omega_extent(x: [u64; 3]) -> (bool, [u64; 1]) {
     (true, [t4])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 4096u64 && x[1] <= 4096u64 && x[2] <= 4096u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (x[2] as int) { x[0] as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (x[1] as int) { 0u64 as int } else { t0 as int };
+                let t2 = (x[2] as int) + (1u64 as int);
+                let t3 = if (x[2] as int) <= (4095u64 as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[0] as int) <= (0u64 as int) { t3 as int } else { 0u64 as int };
+                let t5 = if (x[3] as int) <= (0u64 as int) { t1 as int } else { t4 as int };
+                r.1[0] == t5
+            },
+))]
+pub fn omega_symbol(x: [u64; 4]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 4096u64 && x[1] <= 4096u64 && x[2] <= 4096u64 && x[3] <= 1u64);
+    let t0 = if x[0] <= x[2] { x[0] } else { 0u64 };
+    let t1 = if x[0] <= x[1] { 0u64 } else { t0 };
+    let t2 = x[2].checked_add(1u64).unwrap();
+    let t3 = if x[2] <= 4095u64 { t2 } else { 0u64 };
+    let t4 = if x[0] <= 0u64 { t3 } else { 0u64 };
+    let t5 = if x[3] <= 0u64 { t1 } else { t4 };
+    (true, [t5])
+}
+
