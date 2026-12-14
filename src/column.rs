@@ -9,6 +9,8 @@ pub mod generated_emit;
 pub mod generated_word;
 #[path = "generated_rust.rs"]
 pub mod generated_rust;
+#[path = "generated_decl.rs"]
+pub mod generated_decl;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::{omega_intern, omega_parse};
@@ -304,6 +306,114 @@ pub enum TypeForm {
     Natural,
     Register,
     SizedRegister,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if i < word.len() { word@[i as int] as int } else { 0int }),
+))]
+fn decl_byte(word: &[u8], i: usize) -> u64 {
+    if i < word.len() { word[i] as u64 } else { 0 }
+}
+
+/// Only exact heads start a declaration. Independently check the two
+/// backward edges: path components and list elements.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 25, exports <= 4096,
+    ensures
+        1 <= r <= 29,
+        r == (if state == 0 {
+            if word.len() == 0 { if exports == 0 { 29int } else { 28 } }
+            else if word.len() == 6 && word@[0] == b'm' && word@[1] == b'o'
+                && word@[2] == b'd' && word@[3] == b'u' && word@[4] == b'l' && word@[5] == b'e' { 1 }
+            else if word.len() == 4 && word@[0] == b't' && word@[1] == b'y'
+                && word@[2] == b'p' && word@[3] == b'e' { 5 }
+            else if word.len() == 1 && word@[0] == b'@' { 10 }
+            else { 27 }
+        } else if state == 2 {
+            if word.len() == 2 && word@[0] == b':' && word@[1] == b':' { 3 } else { 4 }
+        } else if state == 3 { 2 }
+        else if state == 16 { if word.len() == 1 && word@[0] == b',' { 17 } else { 18 } }
+        else if state == 17 { 16 }
+        else { state + 1 }),
+))]
+pub fn declaration(state: u64, word: &[u8], exports: usize) -> u64 {
+    let (_, [look]) = generated_decl::omega_lead([
+        word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
+        decl_byte(word, 3), decl_byte(word, 4), decl_byte(word, 5),
+    ]);
+    generated_decl::omega_step([state, look, exports as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 27, first <= exports <= 4096,
+    ensures
+        r.0 == (if state == 4 { 1int } else if state == 9 { 2 }
+                else if state == 26 || state == 27 { 3 } else { 0 }),
+        r.1 == (if state == 4 { exports } else { first }), r.2 == exports,
+))]
+pub fn declaration_scope(state: u64, first: usize, exports: usize) -> (u64, usize, usize) {
+    let (_, [kind, begin, limit]) = generated_decl::omega_scope([state, first as u64, exports as u64]);
+    (kind, begin as usize, limit as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if width == 0 || width > 4096 { 0int } else if duplicate { 2 } else { 1 }),
+))]
+pub fn instance_width(width: u64, duplicate: bool) -> u64 {
+    generated_decl::omega_width([width, duplicate as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires role <= 2,
+    ensures r.0 == (if !same { 0int } else if role == 0 { 1 } else { 2 }),
+        r.1 == (used || (same && role == 2)),
+))]
+pub fn parameter(same: bool, role: u64, used: bool) -> (u64, bool) {
+    let (_, [action, seen]) = generated_decl::omega_parameter([same as u64, role, used as u64]);
+    (action, seen == 1)
+}
+
+pub enum Instance {
+    Done,
+    Plain,
+    Width(usize),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires count <= 4096, index <= 4096,
+    ensures match r {
+        Instance::Done => index >= count && index > 0,
+        Instance::Plain => index == 0 && count == 0,
+        Instance::Width(i) => i == index && i < count,
+    },
+))]
+pub fn instance(count: usize, index: usize) -> Instance {
+    let (_, [slot]) = generated_decl::omega_instance([count as u64, index as u64]);
+    match slot {
+        0 => Instance::Done,
+        4097 => Instance::Plain,
+        _ => Instance::Width((slot - 1) as usize),
+    }
+}
+
+/// Count the extra bodies against the original source exactly once.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires count <= 4096, index <= 4096, size <= 4096, body <= 4096,
+    ensures
+        r.0 == (if count == 0 { 2int } else if !used { 0 }
+            else if index == 0 && size + (count - 1) * body > 4096 { 1 } else { 3 }),
+        r.1 == (if count > 0 && index == 0 { size + (count - 1) * body } else { size as int }),
+        r.0 >= 2 ==> r.1 <= 4096,
+))]
+pub fn publish(count: usize, index: usize, used: bool, size: usize, body: usize) -> (u64, usize) {
+    let copies = if count == 0 { 0 } else { count - 1 };
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(copies * body <= 16777216) by(nonlinear_arith)
+        requires copies <= 4096, body <= 4096; }
+    let (_, [action, total]) = generated_decl::omega_publish([
+        count as u64, index as u64, used as u64, size as u64, (copies * body) as u64,
+    ]);
+    (action, total as usize)
 }
 
 /// The same byte spelling selects the type constructor or forbids its redeclaration.

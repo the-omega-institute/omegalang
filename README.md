@@ -121,6 +121,17 @@ when built with `--finite`. A later function in this module can call
 `reflect_b8(x,span)` with matching types. An error in any instance
 rejects the whole build.
 
+[Declaration rules](bootstrap/decl.omega) select the next token or
+declaration action. A new module clears local aliases and starts a new
+interval of visible functions. Every instance sees only functions that
+precede the entire group in that module. Widths are compared numerically,
+so `[8,08]` repeats the same width and fails.
+
+[Verus](src/column.rs) checks exact declaration heads, path and list
+transitions, scope boundaries, width use, instance order and expansion
+cost. [Rust](src/front.rs) supplies token slices, compares names, stores
+aliases and exports, parses each body and reports errors.
+
 Use one const parameter per template. It must occur in a `Nat[B]` or
 `Reg[K,B]` width. It can also appear as a number in the body, witness
 and contract. The binding is local to the function. Choose distinct
@@ -320,7 +331,7 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 [Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits seven modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all seven modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits eight modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all eight modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 
