@@ -536,7 +536,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary ff6f7f5039826aae05e341e33bd08209807f16176b91b097bebc9875cc5facd5 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary f39d4996c62322e323b7aa2216a5e6ba9bea478d2065cc5349590c6f4128b097 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -647,7 +647,7 @@ impl<'a> Parser<'a> {
             self.word()?;
             let mut operand = |state| -> Result<(Value, u64)> {
                 let (v, end) = self.part(vars, nodes, lane, state)?;
-                if !same_shape(v.reg, v.lanes.len(), false, 1, true) {
+                if v.reg {
                     return Err("TYPE_ERROR: select requires scalar operands".into());
                 }
                 Ok((v, end))
@@ -657,40 +657,44 @@ impl<'a> Parser<'a> {
             let right = operand(4)?.0;
             let yes = operand(5)?.0;
             let no = operand(6)?.0;
-            left.common(&right, 64)?;
+            let width = left.common(&right, 64)?;
             let bits = yes.common(&no, vars.default_bits)?;
-            if bits > 64 {
-                return Err("TYPE_ERROR: select only supports one word".into());
-            }
-            let (left, right, yes, no) = (left.lanes[0], right.lanes[0], yes.lanes[0], no.lanes[0]);
-            // Equality is the conjunction of both unsigned comparisons.
-            let yes = if equal {
-                self.intern(
-                    nodes,
-                    Node::Select {
-                        left: right,
-                        right: left,
-                        yes,
-                        no,
-                    },
-                    token,
-                )?
-            } else {
-                yes
+            // Only unsized constants need zero extension. Typed scalar widths
+            // have already been matched independently for test and branches.
+            let word = |v: &Value, i: usize| v.lanes.get(i).copied().unwrap_or(Atom::Const(0));
+            let mut choose = |left, right, yes, no| {
+                self.intern(nodes, Node::Select { left, right, yes, no }, token)
             };
-            let yes = if equal { vars.bounded(yes, bits) } else { yes };
-            return self
-                .intern(
-                    nodes,
-                    Node::Select {
-                        left,
-                        right,
-                        yes,
-                        no,
-                    },
-                    token,
-                )
-                .map(|a| Value::scalar(vars.bounded(a, bits), bits));
+            // Keep the one-word lowering unchanged. Wide results share a
+            // single predicate, so comparison cost is linear in the width.
+            let (on, off) = if bits > 64 {
+                (Atom::Const(1), Atom::Const(0))
+            } else {
+                (yes.lanes[0], no.lanes[0])
+            };
+            let mut prior = on;
+            for i in 0..usize::from(width.div_ceil(64)) {
+                let (a, b) = (word(&left, i), word(&right, i));
+                let (reverse, less) = crate::column::order_plan(equal, i == 0);
+                if reverse {
+                    prior = choose(b, a, prior, if less { on } else { off })?;
+                    vars.bounded(prior, bits);
+                }
+                prior = choose(a, b, prior, off)?;
+                vars.bounded(prior, bits);
+            }
+            if bits <= 64 {
+                return Ok(Value::scalar(prior, bits));
+            }
+            let count = usize::from(bits.div_ceil(64));
+            let mut lanes = Vec::with_capacity(count);
+            for i in 0..count {
+                lanes.push(choose(on, prior, word(&yes, i), word(&no, i))?);
+            }
+            if bits % 64 != 0 {
+                vars.bounded(lanes[count - 1], bits % 64);
+            }
+            return Ok(Value { reg: false, bits, lanes });
         }
         if name == "result" {
             let dot = self.eat(".");

@@ -269,6 +269,29 @@ pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: boo
     count != 0
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn order_step(plan: (bool, bool), a: u64, b: u64, prior: bool) -> bool {
+        a <= b && (!plan.0 || (if b <= a { prior } else { plan.1 }))
+    }
+}
+
+/// A more significant unequal word overrides all less significant words.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 == (equal || !low), r.1 == !equal,
+        forall|a: u64, b: u64, prior: bool|
+            (low ==> prior) ==>
+            (#[trigger] order_step(r, a, b, prior)
+                == (if a == b { prior } else { !equal && a < b })),
+))]
+pub fn order_plan(equal: bool, low: bool) -> (bool, bool) {
+    let (_, [reverse, less]) = generated_expr::omega_order_plan([
+        if equal {1} else {0}, if low {1} else {0},
+    ]);
+    (reverse == 1, less == 1)
+}
+
 /// Complement both subtrahend bits. Crossing two means no borrow.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires a<=1, b<=1, c<=1,

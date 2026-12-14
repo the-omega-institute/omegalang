@@ -1477,6 +1477,53 @@ const WIDE_SUB: &str = "fn retreat(x: Nat[256], d: Nat[256]) -> Nat[256]
     ensures result == x-d { return x-d; }";
 
 #[test]
+fn wide_select_uses_the_highest_differing_word() {
+    for bits in [65, 128] {
+        for (expr, ty) in [
+            ("select(x<=y,x,y)", format!("Nat[{bits}]")),
+            ("select(x==y,7,9)", "U64".into()),
+            ("select(x<=1,1,x)", format!("Nat[{bits}]")),
+            ("select(x[0]<=y[0],y,0)", format!("Nat[{bits}]")),
+        ] {
+            let src = format!("fn choose(x:Nat[{bits}],y:Nat[{bits}])->{ty}
+                witness(x=[18446744073709551615,0],y=[0,1]) requires 0<=x[0]
+                ensures result=={expr} {{return {expr};}}");
+            let f = front::parse(&src).unwrap().remove(0);
+            proof::emit("", std::slice::from_ref(&f)).unwrap();
+            let b = finite::encode(&f).unwrap();
+            omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+            let m = u128::from(u64::MAX);
+            let values = [0, 1, 2, m, m + 1, m + 2, u128::MAX >> (128 - bits)];
+            let words = |n: u128| [n as u64, (n >> 64) as u64];
+            for x in values {
+                for y in values {
+                    let input = [words(x), words(y)].concat();
+                    let want = match expr {
+                        "select(x<=y,x,y)" => words(x.min(y)).to_vec(),
+                        "select(x==y,7,9)" => vec![if x == y { 7 } else { 9 }],
+                        "select(x<=1,1,x)" => words(x.max(1)).to_vec(),
+                        _ => words(if x as u64 <= y as u64 { y } else { 0 }).to_vec(),
+                    };
+                    assert_eq!(native::interpret(&f, &input).unwrap().1, want);
+                    assert_eq!(b.observe(&input).unwrap().1, want);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_select_rejects_registers_and_conflicting_widths() {
+    for expr in ["select(x<=y,x,x)", "select(x<=x,x,y)", "select(r<=r,x,x)",
+                 "select(x<=x,r,r)", "select(x==[1,0],x,x)"] {
+        let src = format!("fn bad(x:Nat[128],y:Nat[65],r:Reg[2])->Nat[128]
+            witness(x=[1,0],y=[1,0],r=[1,0]) requires 0<=x[0]
+            ensures result==x {{return {expr};}}");
+        assert!(front::parse(&src).unwrap_err().contains("TYPE_ERROR"), "{expr}");
+    }
+}
+
+#[test]
 fn multiword_crosses_limbs_without_crossing_the_horizon() {
     let fs = front::parse(&format!("{WIDE_SUM}\n{WIDE_SUB}")).unwrap();
     proof::emit("", &fs).unwrap();
@@ -1532,7 +1579,11 @@ fn partial_word_horizon_is_checked_on_inputs_and_dead_temporaries() {
         "{err}"
     );
     assert!(front::parse(&src.replace("x[1]<=0", "x<=0")).is_err());
-    assert!(front::parse(&src.replace("x+1", "select(x[0]<=1,1,0)+select(x[0]<=1,1,0)")).is_err());
+    let literal = src.replace("x+1", "select(x[0]<=1,1,0)+select(x[0]<=1,1,0)");
+    for f in front::parse(&literal).unwrap() {
+        assert_eq!(native::interpret(&f, &[1, 0]).unwrap().1, [2, 0]);
+        assert_eq!(native::interpret(&f, &[2, 0]).unwrap().1, [0, 0]);
+    }
 }
 
 #[test]

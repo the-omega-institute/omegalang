@@ -29,10 +29,12 @@ carry and borrow. A flag leaving the last word or a nonzero bit above
 B fails the check, even in a discarded expression. Input filters
 require the unused high bits to be zero.
 
-Whole-value equality checks every word. Use indexed word comparisons
-in guards and bounds, such as `x[1] <= 0`. Whole-value ordering and
-`select` on multiword scalars are unsupported. Numeric literals fit
-in a single word and are zero-extended in wide arithmetic.
+Whole-value equality checks every word. In `select(x <= y, x, y)`,
+the highest differing word decides which scalar is smaller. The test
+also accepts `==`. Comparison width and result width are independent.
+Numeric literals fit in one word and are zero-extended when paired with
+a wide scalar. Use indexed word comparisons in `if` guards and
+`requires` bounds, such as `x[1] <= 0`.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
@@ -189,10 +191,13 @@ Use a fresh index in `forall`, `exists` and `fold`. In `forall j in 0..2 => x[j]
 `select(a <= b, yes, no)` returns `yes` when the unsigned comparison holds.
 Equality uses both unsigned comparisons. All four operands must be scalar.
 Both values are evaluated before selection, so even an unselected
-expression must fit U64. The static bound uses the larger of the two upper
-bounds. The witness trace records the signed difference `b - a` and
-the selected value plus zero. The producer chooses the branch. The MM0
-kernel verifies the two concrete arithmetic conversions.
+expression must fit its declared width. The compiler uses
+[order_plan](bootstrap/expr.omega) from the lowest word up. A higher
+unequal word overrides the lower comparison. All words of a wide result
+share one decision. For each single-word selection the witness records
+two arithmetic conversions checked by the MM0 kernel. The producer picks
+the branch. Verus checks the single-word decision rule, while Rust
+assembles the sequence of SSA nodes.
 
 [Token classification](bootstrap/tokens.omega) uses this expression for
 byte classes and longest compound operators. For example, when the first

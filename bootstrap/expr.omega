@@ -175,3 +175,16 @@ fn projection(pair:U64, dot:U64, one:U64) -> U64
     let field=select(dot==1,select(one==1,1,0),0);
     return select(pair<=0,select(dot<=0,1,0),field);
 }
+
+// Compare the next more significant word. The outer test is left <= right.
+// When that passes, right <= left means a tie and keeps the previous result.
+// On the lowest word, <= needs only the outer test.
+// Output: [need reverse test, choose true on strict less].
+fn order_plan(equal:U64, low:U64) -> Reg[2]
+    witness(equal=0,low=0)
+    requires equal<=1 && low<=1
+    ensures result==[select(low==1,equal,1),select(equal==1,0,1)]
+{
+    let reverse=select(low==1,equal,1);
+    return [reverse,select(equal==1,0,1)];
+}
