@@ -649,10 +649,43 @@ fn reject_tampered_circuit_witness_or_last_clause() {
 
 #[test]
 fn wire_capacity_cannot_wrap() {
-    assert_eq!(limits::next_wire(64, 65468), Some(u16::MAX));
-    assert_eq!(limits::next_wire(64, 65469), None);
-    assert_eq!(limits::next_wire(64, usize::MAX), None);
-    assert_eq!(limits::next_wire(u16::MAX, 0), None);
+    use column::wire_slot;
+    let key = (3, 66);
+    assert_eq!(wire_slot(64, 65468, key, 0), Some(u16::MAX));
+    assert_eq!(wire_slot(64, 65469, key, 0), None);
+    assert_eq!(wire_slot(64, 65469, key, 65535), Some(65535));
+    assert_eq!(wire_slot(64, 65469, key, 67), Some(67));
+    assert_eq!(wire_slot(64, 65470, key, 67), None);
+    assert_eq!(wire_slot(64, usize::MAX, key, 0), None);
+    assert_eq!(wire_slot(u16::MAX, 0, key, 0), None);
+}
+
+#[test]
+fn wire_table_requires_an_existing_later_gate_on_hits() {
+    use column::{inverse, wire_key, wire_slot};
+    // Two input pins 3 and 4, then three existing gates 5, 6 and 7.
+    for a in 0..=8 {
+        for b in 0..=8 {
+            let key = wire_key(a, b);
+            assert_eq!(key, (a.min(b), a.max(b)));
+            assert_eq!(key, wire_key(b, a));
+            for cached in 0..=8 {
+                let want = match cached {
+                    _ if a == 0 || b == 0 || a > 7 || b > 7 => None,
+                    0 => Some(8),
+                    5..=7 if cached > a && cached > b => Some(cached),
+                    _ => None,
+                };
+                assert_eq!(wire_slot(2, 3, key, cached), want);
+            }
+        }
+    }
+    assert_eq!(wire_slot(2, 3, (4, 3), 0), None);
+    assert_eq!(inverse(1, 0), Some(2));
+    assert_eq!(inverse(2, 0), Some(1));
+    assert_eq!(inverse(3, 0), None);
+    assert_eq!(inverse(3, 7), Some(7));
+    assert_eq!(inverse(7, 3), Some(3));
 }
 
 #[test]

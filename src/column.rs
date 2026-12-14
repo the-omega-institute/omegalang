@@ -385,3 +385,42 @@ pub fn gate_plan(op: u8, a: u16, b: u16) -> [u64; 8] {
     let (_, [route]) = generated::omega_gate_route([op as u64, a as u64, b as u64]);
     generated::omega_gate_plan([route]).1
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 <= r.1,
+        (r.0 == a && r.1 == b) || (r.0 == b && r.1 == a),
+))]
+pub fn wire_key(a: u16, b: u16) -> (u16, u16) {
+    let (_, [lo, hi]) = generated::omega_wire_key([a as u64, b as u64]);
+    (lo as u16, hi as u16)
+}
+
+/// The lookup supplies zero on a miss. A full table can still serve a hit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (0 < key.0 <= key.1 <= inputs + used + 2 <= u16::MAX &&
+            if cached == 0 { inputs + used + 3 <= u16::MAX }
+            else { inputs + 2 < cached && key.1 < cached <= inputs + used + 2 }),
+        r.is_some() ==> key.1 < r.unwrap(),
+        r.is_some() && cached == 0 ==> r.unwrap() == inputs + used + 3,
+        r.is_some() && cached != 0 ==> r.unwrap() == cached,
+))]
+pub fn wire_slot(inputs: u16, used: usize, key: (u16, u16), cached: u16) -> Option<u16> {
+    if used > u16::MAX as usize { return None; }
+    let (_, [id]) = generated::omega_wire_slot([
+        inputs as u64, used as u64, key.0 as u64, key.1 as u64, cached as u64,
+    ]);
+    if id == 0 { None } else { Some(id as u16) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_none() == (x != 1 && x != 2 && cached == 0),
+        r.is_some() ==> r.unwrap() == if x == 1 { 2int } else if x == 2 { 1int }
+            else { cached as int },
+))]
+pub fn inverse(x: u16, cached: u16) -> Option<u16> {
+    let (_, [id]) = generated::omega_inverse([x as u64, cached as u64]);
+    if id == 0 { None } else { Some(id as u16) }
+}

@@ -72,3 +72,41 @@ fn gate_plan(route:U64) -> Reg[8]
         select(route<=5,0,select(route==6,4,3)),
         select(route==7,4,0),select(route==7,5,0)];
 }
+
+// NAND(a,b) and NAND(b,a) use the same table entry.
+fn wire_key(a:U64,b:U64) -> Reg[2]
+    witness(a=9,b=3)
+    requires a<=65535 && b<=65535
+    ensures result==[select(a<=b,a,b),select(a<=b,b,a)]
+{
+    return [select(a<=b,a,b),select(a<=b,b,a)];
+}
+
+// Missing gates have cached=0. A nonzero hit must follow both operands.
+// Return zero for an invalid reference or a full table on a miss.
+fn wire_slot(inputs:U64,used:U64,lo:U64,hi:U64,cached:U64) -> U64
+    witness(inputs=64,used=65469,lo=3,hi=66,cached=65535)
+    requires inputs<=65535 && used<=65535 && lo<=65535 && hi<=65535 && cached<=65535
+    ensures result==select(lo<=0,0,select(lo<=hi,select(hi<=inputs+used+2,
+        select(inputs+used+2<=65535,select(cached<=0,
+            select(inputs+used+3<=65535,inputs+used+3,0),
+            select(inputs+3<=cached,select(hi+1<=cached,
+                select(cached<=inputs+used+2,cached,0),0),0)),0),0),0))
+{
+    let last=inputs+used+2;
+    let fresh=select(inputs+used+3<=65535,inputs+used+3,0);
+    let valid=select(cached<=last,cached,0);
+    let hit=select(inputs+3<=cached,select(hi+1<=cached,valid,0),0);
+    let id=select(cached<=0,fresh,hit);
+    let live=select(hi<=last,select(last<=65535,id,0),0);
+    return select(lo<=0,0,select(lo<=hi,live,0));
+}
+
+// Wires 1 and 2 are constants. Zero requests a tied NAND.
+fn inverse(x:U64,cached:U64) -> U64
+    witness(x=3,cached=0)
+    requires x<=65535 && cached<=65535
+    ensures result==select(x==1,2,select(x==2,1,cached))
+{
+    return select(x==1,2,select(x==2,1,cached));
+}
