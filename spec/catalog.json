@@ -12,6 +12,7 @@
         "Rebuild the scanner transition from the fold-capable seed. Check the mode, cursor, token start and event in all three modes against the byte grammar.",
         "Scan eight ASCII bytes at a time in the compiler using a generated fold. Stop before a delimiter or a UTF-8 character. Check all 256 byte values at every position for spaces, words and comments.",
         "Use generated declaration bounds, literal width resolution and shape checks in the compiler. Independently specify the decisions in Verus, including wide scalars and one-lane registers.",
+        "Use generated operand matching in the node table. Verify in Verus that node reuse admits only identity or exchanged addends with equal exact sums.",
         "Use generated slot decisions for declarations and lookup. Keep prior functions module-local and exported names unique. Reject captured range indices and use one value inside and outside brackets.",
         "Replay the OS01 substitution for repeated same-wire XORs in decimal_append, remap public wires with L0, and check the final OC01 independently.",
         "Decode quoted strings once with generated escape, hexadecimal and UTF-16 rules. Reject malformed input, embedded zero and decoded text longer than 128 bytes. Rebuild the text module and its consumers twice."
@@ -27,7 +28,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/46",
         "https://github.com/the-omega-institute/omegalang/issues/44",
         "https://github.com/the-omega-institute/omegalang/issues/51",
-        "https://github.com/the-omega-institute/omegalang/issues/53"
+        "https://github.com/the-omega-institute/omegalang/issues/53",
+        "https://github.com/the-omega-institute/omegalang/issues/55"
       ]
     },
     {
@@ -36,6 +38,7 @@
       "behavior": "Elaborate finite scalar and register programs once and derive concrete conditional MM0 traces, checked native execution and a differential report.",
       "acceptance": [
         "Reject unproved intermediate add and subtract bounds and bad witnesses.",
+        "Accept exchanged addends in scalar, register and multiword contracts. Preserve carry, operand origin, lane and width checks. Reject reordered subtraction and selection.",
         "Check both transfer branches and compare at least 1000 valid inputs per function.",
         "Verify concrete zero-axiom conversions independently in L0 and mm0-c.",
         "Instantiate each requested width in source order and reject the whole build if any concrete instance fails.",
@@ -52,7 +55,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/35",
         "https://github.com/the-omega-institute/omegalang/issues/37",
         "https://github.com/the-omega-institute/omegalang/issues/41",
-        "https://github.com/the-omega-institute/omegalang/issues/46"
+        "https://github.com/the-omega-institute/omegalang/issues/46",
+        "https://github.com/the-omega-institute/omegalang/issues/55"
       ]
     },
     {

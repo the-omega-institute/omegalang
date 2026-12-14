@@ -18,6 +18,128 @@ pub use self::generated_tokens::{omega_action, omega_compound, omega_scan};
 use self::generated::{omega_reduce, omega_total};
 pub use self::generated::omega_take;
 
+// Ordering is used only by the parser's BTreeMap of bounds.
+#[cfg_attr(not(verus_keep_ghost), derive(PartialOrd, Ord))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Atom {
+    Param(usize),
+    Const(u64),
+    Temp(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Add,
+    Sub,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Node {
+    Binary(Op, Atom, Atom),
+    // low word and outgoing carry/borrow of the same exact operation
+    Limb {
+        op: Op,
+        x: Atom,
+        y: Atom,
+        carry: Atom,
+        high: bool,
+    },
+    Select {
+        left: Atom,
+        right: Atom,
+        yes: Atom,
+        no: Atom,
+    },
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match a {
+        Atom::Param(i) => r.0 == 0 && r.1 == i,
+        Atom::Const(n) => r.0 == 1 && r.1 == n,
+        Atom::Temp(i) => r.0 == 2 && r.1 == i,
+    },
+))]
+fn key(a: Atom) -> (u64, u64) {
+    match a {
+        Atom::Param(i) => (0, i as u64),
+        Atom::Const(n) => (1, n),
+        Atom::Temp(i) => (2, i as u64),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (a == b),
+))]
+fn same_atom(a: Atom, b: Atom) -> bool {
+    let (ta, x) = key(a);
+    let (tb, y) = key(b);
+    ta == tb && x == y
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == ((a == x && b == y) || (add && a == y && b == x)),
+))]
+fn operands(add: bool, a: Atom, b: Atom, x: Atom, y: Atom) -> bool {
+    let ((ta, a), (tb, b), (tx, x), (ty, y)) = (key(a), key(b), key(x), key(y));
+    let (_, [same]) = generated_expr::omega_operands([
+        if add {1} else {0}, ta, a, tb, b, tx, x, ty, y,
+    ]);
+    same != 0
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Node {
+        // The exact sum determines both the output word and its overflow.
+        pub open spec fn sum(self, value: spec_fn(Atom) -> int) -> Option<int> {
+            match self {
+                Node::Binary(Op::Add, a, b) => Some(value(a) + value(b)),
+                Node::Limb { op: Op::Add, x, y, carry, .. } =>
+                    Some(value(x) + value(y) + value(carry)),
+                _ => None,
+            }
+        }
+
+        pub open spec fn exchanged(self) -> Self {
+            match self {
+                Node::Binary(Op::Add, a, b) => Node::Binary(Op::Add, b, a),
+                Node::Limb { op: Op::Add, x, y, carry, high } =>
+                    Node::Limb { op: Op::Add, x: y, y: x, carry, high },
+                _ => self,
+            }
+        }
+    }
+}
+
+impl Op {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (self == Op::Add)))]
+    fn is_add(self) -> bool {
+        matches!(self, Op::Add)
+    }
+}
+
+impl Node {
+    /// The first matching node determines the evaluation order in both backends.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (self == other || self.exchanged() == other),
+            r ==> forall |value: spec_fn(Atom) -> int|
+                #[trigger] self.sum(value) == other.sum(value),
+    ))]
+    pub fn equivalent(self, other: Self) -> bool {
+        match (self, other) {
+            (Node::Binary(op, a, b), Node::Binary(rhs, x, y)) =>
+                op.is_add() == rhs.is_add() && operands(op.is_add(), a, b, x, y),
+            (Node::Limb { op, x: a, y: b, carry, high },
+             Node::Limb { op: rhs, x, y, carry: c, high: h }) =>
+                op.is_add() == rhs.is_add() && high == h && same_atom(carry, c)
+                    && operands(op.is_add(), a, b, x, y),
+            (Node::Select { left, right, yes, no },
+             Node::Select { left: l, right: r, yes: y, no: n }) =>
+                same_atom(left, l) && same_atom(right, r) && same_atom(yes, y) && same_atom(no, n),
+            _ => false,
+        }
+    }
+}
+
 /// Convert the generated one-based decision to a zero-based storage index.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

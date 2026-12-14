@@ -13,35 +13,7 @@ pub const TOKENS: usize = 4096;
 pub const SSA_NODES: usize = 4096;
 pub const DEPTH: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Atom {
-    Param(usize),
-    Const(u64),
-    Temp(usize),
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Op {
-    Add,
-    Sub,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Node {
-    Binary(Op, Atom, Atom),
-    // low word and outgoing carry/borrow of the same exact operation
-    Limb {
-        op: Op,
-        x: Atom,
-        y: Atom,
-        carry: Atom,
-        high: bool,
-    },
-    Select {
-        left: Atom,
-        right: Atom,
-        yes: Atom,
-        no: Atom,
-    },
-}
+pub use crate::column::{Atom, Node, Op};
 pub type Bound = (Atom, Atom);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -501,10 +473,13 @@ impl<'a> Parser<'a> {
             .copied()
             .ok_or_else(|| "TYPE_ERROR: unknown type".into())
     }
-    // verus-boundary 086b3f5c51ab22b82047e0d18868f7bae56e3539725713474ada53357584a3cb Intern a typed operation or report the source token at the bounded table limit.
+    // verus-boundary 7a59d0a40dabec58b06fd7b67501ce3b25fc0b2c40a30fce21da5a3ec3932e07 Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Vec<Node>, node: Node, token: usize) -> Result<Atom> {
         let used = nodes.len();
-        let index = nodes.iter().position(|n| *n == node).unwrap_or(used);
+        let index = nodes
+            .iter()
+            .position(|n| n.equivalent(node))
+            .unwrap_or(used);
         match omega_intern([self.node_base as u64, used as u64, index as u64]).1[0] {
             1 => Ok(Atom::Temp(index)),
             2 => {

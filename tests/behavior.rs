@@ -1974,3 +1974,93 @@ fn exact_names_survive_long_prefixes_but_do_not_cross_module_boundaries() {
         assert!(err.contains(reason), "{err}");
     }
 }
+
+#[test]
+fn exchanged_sums_share_the_first_node_and_keep_carries() {
+    use front::{Atom::Param, Node::Binary, Op::Add};
+    let sum = "fn sum(x:U64,y:U64)->U64 witness(x=3,y=5) requires x<=100 && y<=100
+        ensures result==y+x { let first=x+y; return y+x; }";
+    let narrow = "fn bit(x:Nat[1])->Nat[1] witness(x=1) requires x<=1
+        ensures result==0+x { return x+0; }";
+    let lanes = "fn plus(x:Reg[2,8], y:Reg[2,8])->Reg[2,8] witness(x=[2,4],y=[3,5])
+        requires forall i in 0..2 => x[i]<=127 && y[i]<=127
+        ensures forall i in 0..2 => result[i]==y[i]+x[i] { return x+y; }";
+    let wide = WIDE_SUM.replace("result==x+d", "result==d+x");
+    let partial = wide
+        .replace("128", "65")
+        .replace("9223372036854775807", "0");
+    for (source, nodes, expected) in [
+        (sum, 1, vec![8]),
+        (narrow, 1, vec![1]),
+        (lanes, 2, vec![5, 9]),
+        (wide.as_str(), 4, vec![0, 1]),
+        (partial.as_str(), 4, vec![0, 1]),
+    ] {
+        let f = front::parse(source).unwrap().remove(0);
+        assert_eq!(f.nodes.len(), nodes);
+        if source == sum {
+            assert_eq!(f.nodes, [Binary(Add, Param(0), Param(1))]);
+        }
+        proof::validate(&f).unwrap();
+        let bundle = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+        assert_eq!(native::interpret(&f, &f.witness).unwrap().1, expected);
+        assert_eq!(bundle.observe(&f.witness).unwrap().1, expected);
+    }
+}
+
+#[test]
+fn reuse_keeps_operand_origins_carries_and_ordered_operations_distinct() {
+    use front::{
+        Atom::{Const, Param, Temp},
+        Node::{Binary, Limb},
+        Op::{Add, Sub},
+    };
+    for a in [Const(0), Param(0), Temp(0), Const(u64::MAX)] {
+        for b in [Const(0), Param(0), Temp(0), Const(u64::MAX)] {
+            assert_eq!(
+                Binary(Add, a, Const(1)).equivalent(Binary(Add, Const(1), b)),
+                a == b
+            );
+            assert!(!Binary(Add, a, b).equivalent(Binary(Sub, a, b)));
+            let limb = |x, y, carry, high| Limb {
+                op: Add,
+                x,
+                y,
+                carry,
+                high,
+            };
+            let low = limb(a, b, Const(0), false);
+            assert!(low.equivalent(limb(b, a, Const(0), false)));
+            assert!(!low.equivalent(limb(b, a, Const(0), true)));
+            assert!(!low.equivalent(limb(b, a, Temp(0), false)));
+            assert!(!low.equivalent(Binary(Add, a, b)));
+        }
+    }
+    for (actual, wrong) in [
+        ("x-y", "y-x"),
+        ("x+y", "y+0"),
+        ("select(x<=y,x,y)", "select(y<=x,x,y)"),
+        ("select(x<=y,x,y)", "select(x<=y,y,x)"),
+    ] {
+        let src = format!(
+            "fn f(x:U64,y:U64)->U64 witness(x=1,y=1)
+            requires y<=x && x<=10 && y<=10 ensures result=={wrong} {{return {actual};}}"
+        );
+        assert!(
+            front::parse(&src).unwrap_err().contains("PROOF_GAP"),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn reuse_cannot_hide_an_overflow_in_a_discarded_sum() {
+    let src = "fn f(x:Nat[8])->Nat[8] witness(x=1) requires x<=255
+        ensures result==x {let a=x+1; let b=1+x; return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.nodes.len(), 1);
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+    assert!(native::interpret(&f, &[255]).is_err());
+    assert!(finite::encode(&f).is_err());
+}
