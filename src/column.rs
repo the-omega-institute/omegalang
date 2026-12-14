@@ -18,6 +18,22 @@ pub use self::generated_tokens::{omega_action, omega_compound, omega_scan};
 use self::generated::{omega_reduce, omega_total};
 pub use self::generated::omega_take;
 
+/// Convert the generated one-based decision to a zero-based storage index.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (slot <= 4096 && first <= 4096 && limit <= 4096 &&
+            if bind { slot == 0 && limit < 4096 } else { first < slot <= limit }),
+        r.is_some() && bind ==> r.unwrap() == limit,
+        r.is_some() && !bind ==> first <= r.unwrap() < limit && r.unwrap() + 1 == slot,
+))]
+pub fn symbol_slot(slot: usize, first: usize, limit: usize, bind: bool) -> Option<usize> {
+    if slot > 4096 || first > 4096 || limit > 4096 { return None; }
+    let (_, [id]) = generated_expr::omega_symbol([
+        slot as u64, first as u64, limit as u64, if bind {1} else {0},
+    ]);
+    if id == 0 { None } else { Some((id - 1) as usize) }
+}
+
 /// Return zero for an invalid declaration, before narrowing either dimension.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

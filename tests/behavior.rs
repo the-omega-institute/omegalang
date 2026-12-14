@@ -1880,3 +1880,97 @@ fn two_machine_words_do_not_make_a_register_an_integer() {
         assert!(front::parse(&step).unwrap_err().contains("fold state"));
     }
 }
+
+const CAPTURE: &str = "fn cap(i:U64,x:Reg[2])->U64
+    witness(i=9,x=[9,9]) requires forall i in 0..2 => x[i]<=i
+    ensures result==i { return i; }";
+
+#[test]
+fn range_binding_is_fresh_and_means_the_same_in_and_out_of_brackets() {
+    for bad in [
+        CAPTURE.to_owned(),
+        "fn f(i:U64,x:Reg[2])->Reg[2] requires i<=1 ensures forall i in 0..2 => result[i]==x[i] {return x;}".into(),
+        FIRE.replace("exists i in","exists s in"),
+        FIRE.replace("if s >= den","if forall den in 0..8 => s[den]>=den[den]"),
+        FIRE.replace("forall i in","forall den in"),
+    ] {
+        assert!(front::parse(&bad).unwrap_err().contains("shadow"),"{bad}");
+    }
+    let fixed = CAPTURE
+        .replace("forall i", "forall j")
+        .replace("x[i]<=i", "x[j]<=j");
+    let invalid = front::parse(&fixed).unwrap().remove(0);
+    assert!(
+        proof::emit("", &[invalid])
+            .unwrap_err()
+            .contains("witness violates requires")
+    );
+    let good = fixed.replace("[9,9]", "[0,1]");
+    let f = front::parse(&good).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    assert_eq!(native::interpret(&f, &[9, 0, 1]).unwrap().1, [9]);
+    assert_eq!(cert.observe(&[9, 0, 1]).unwrap().1, [9]);
+    for args in [[9, 1, 1], [9, 0, 2], [9, 9, 9]] {
+        assert!(native::interpret(&f, &args).is_err());
+    }
+    assert!(
+        front::parse(&good.replace("return i", "return j"))
+            .unwrap_err()
+            .contains("unbound j")
+    );
+}
+
+#[test]
+fn symbol_slots_respect_scope_and_capacity() {
+    for end in [0usize, 1, 2, 4095, 4096] {
+        for start in [0, 1, end.saturating_sub(1), end, 4096] {
+            for slot in [0, 1, start, start + 1, end, end + 1, usize::MAX] {
+                let read = if slot > start && slot <= end {
+                    Some(slot - 1)
+                } else {
+                    None
+                };
+                assert_eq!(column::symbol_slot(slot, start, end, false), read);
+                let insert = (slot == 0 && end < 4096).then_some(end);
+                assert_eq!(column::symbol_slot(slot, start, end, true), insert);
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_names_survive_long_prefixes_but_do_not_cross_module_boundaries() {
+    let prefix = "k".repeat(2048);
+    let a = format!("{prefix}a");
+    let b = format!("{prefix}b");
+    let src=format!("module a; type A=U64;
+        fn base({prefix}:A,{a}:A)->A witness({prefix}=1,{a}=2)
+        requires {prefix}<=4 && {a}<=4 ensures result=={a} {{let {b}={a};return {b};}}
+        fn usebase(x:A)->A witness(x=3) requires x<=4 ensures result==x {{return base(0,x);}}
+        module b; type A=Reg[1]; fn after(x:A)->A witness(x=[1]) requires x<=x ensures result==x {{return x;}}");
+    let fs = front::parse(&src).unwrap();
+    assert_eq!(native::interpret(&fs[0], &[1, 2]).unwrap().1, [2]);
+    assert_eq!(native::interpret(&fs[1], &[3]).unwrap().1, [3]);
+    assert_eq!(native::interpret(&fs[2], &[1]).unwrap().1, [1]);
+    for (from, to, reason) in [
+        ("module b; type A=Reg[1];", "module b;", "unknown type"),
+        ("fn after", "fn base", "duplicate function"),
+        (
+            "fn usebase",
+            "module hidden; type A=U64; fn usebase",
+            "no earlier function",
+        ),
+        ("type A=U64;", "type A=U64;type A=U64;", "duplicate type"),
+        (
+            "fn usebase(x:A)",
+            "fn usebase(x:A,x:A)",
+            "duplicate parameter",
+        ),
+        ("return base(0,x);", "let x=x; return x;", "reassignment"),
+    ] {
+        let err = front::parse(&src.replace(from, to)).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+}

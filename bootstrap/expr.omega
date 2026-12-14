@@ -73,3 +73,17 @@ fn extent(reg: U64, slots: U64, bits: U64) -> U64
     let register=select(slots<=0,0,select(slots<=64,lane,0));
     return select(reg<=0,natural,register);
 }
+
+// One-based symbol slots. Zero means absent or denied.
+// Lookup sees the interval (first, limit]. Binding must be globally fresh.
+fn symbol(slot:U64, first:U64, limit:U64, bind:U64) -> U64
+    witness(slot=3,first=2,limit=4,bind=0)
+    requires slot<=4096 && first<=4096 && limit<=4096 && bind<=1
+    ensures result==select(bind<=0,
+        select(slot<=first,0,select(slot<=limit,slot,0)),
+        select(slot<=0,select(limit<=4095,limit+1,0),0))
+{
+    let visible=select(slot<=first,0,select(slot<=limit,slot,0));
+    let fresh=select(slot<=0,select(limit<=4095,limit+1,0),0);
+    return select(bind<=0,visible,fresh);
+}
