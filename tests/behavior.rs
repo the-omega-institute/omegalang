@@ -1887,6 +1887,79 @@ fn wide_select_rejects_registers_and_conflicting_widths() {
 }
 
 #[test]
+fn wide_sources_reject_malformed_shapes_and_extend_only_literals() {
+    use column::{Atom::*, limb_source};
+    let one = [Const(7)];
+    let pair = [Param(0), Param(1)];
+    assert_eq!(limb_source(false, true, &one, 2, 0), Some(Const(7)));
+    assert_eq!(limb_source(false, true, &one, 2, 1), Some(Const(0)));
+    assert_eq!(limb_source(false, false, &pair, 2, 1), Some(Param(1)));
+    assert_eq!(limb_source(false, false, &one, 2, 0), None);
+    assert_eq!(limb_source(false, true, &pair, 2, 0), None);
+    assert_eq!(limb_source(false, false, &pair, 2, 2), None);
+    assert_eq!(limb_source(true, false, &pair, 2, 0), None);
+    let src = "fn bad(x:Nat[65])->Nat[65] witness(x=[1,0]) requires x[1]<=0
+        ensures result==x {let unused=x+[1,2]; return x;}";
+    assert!(front::parse(src).unwrap_err().contains("different multiword shapes"));
+}
+
+#[test]
+fn wide_literal_carry_and_borrow_cross_all_64_words() {
+    let mut below = [u64::MAX; 64];
+    below[63] = 0;
+    let mut above = [0; 64];
+    above[63] = 1;
+    for (expr, input, expected, invalid, reason, bound) in [
+        ("1+x", below, above, [u64::MAX; 64], "multiword overflow", "x[63]<=0"),
+        ("x-1", above, below, [0; 64], "multiword underflow", "1<=x[63]"),
+    ] {
+        let src = format!(
+            "fn step(x:Nat[4096])->Nat[4096] witness(x={input:?}) requires 0<=x[0]
+             ensures result=={expr} {{return {expr};}}"
+        );
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(native::interpret(&f, &input).unwrap().1, expected);
+        assert!(native::interpret(&f, &invalid).unwrap_err().contains(reason));
+        assert!(proof::emit("", &[f]).unwrap_err().contains(reason));
+        let safe = front::parse(&src.replace("0<=x[0]", bound)).unwrap();
+        proof::emit("", &safe).unwrap();
+    }
+}
+
+#[test]
+fn wide_dead_results_check_the_partial_word_and_final_borrow() {
+    for (expr, valid, invalid) in [
+        ("1+x", [u64::MAX, 0], [u64::MAX, 1]),
+        ("x-1", [0, 1], [0, 0]),
+        ("1-x", [1, 0], [0, 1]),
+    ] {
+        let src = format!(
+            "fn dead(x:Nat[65])->Nat[65] witness(x={invalid:?}) requires x[1]<=1
+             ensures result==x {{let unused={expr}; return x;}}"
+        );
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(native::interpret(&f, &valid).unwrap().1, valid);
+        assert!(native::interpret(&f, &invalid).is_err());
+        assert!(proof::validate(&f).is_err());
+        assert!(finite::encode(&f).is_err());
+    }
+}
+
+#[test]
+fn single_words_and_registers_keep_independent_checked_arithmetic() {
+    let fs = front::parse(
+        "fn single(x:U64)->U64 witness(x=1) requires 0<=x ensures result==x+1 {return x+1;}
+         fn lanes(x:Reg[2])->Reg[2] witness(x=[1,2]) requires 0<=x[0]
+         ensures result==x+[1,0] {return x+[1,0];}",
+    )
+    .unwrap();
+    assert_eq!(native::interpret(&fs[0], &[1]).unwrap().1, [2]);
+    assert!(native::interpret(&fs[0], &[u64::MAX]).is_err());
+    assert_eq!(native::interpret(&fs[1], &[1, 2]).unwrap().1, [2, 2]);
+    assert!(native::interpret(&fs[1], &[u64::MAX, 0]).is_err());
+}
+
+#[test]
 fn multiword_crosses_limbs_without_crossing_the_horizon() {
     let fs = front::parse(&format!("{WIDE_SUM}\n{WIDE_SUB}")).unwrap();
     proof::emit("", &fs).unwrap();

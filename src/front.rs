@@ -843,7 +843,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 5fa2c0199bf7b09bf8eaacfc9928681f835abe3f9e63a3709b5f100d0e88d483 Execute the generated expression actions and apply reductions to SSA operands.
+    // verus-boundary 3762ddf864fee18997c7055041c4eecf57ab886e01b036707a4104f66fd65c8c Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -870,40 +870,35 @@ impl<'a> Parser<'a> {
                 6 => Op::Sub,
                 _ => return Ok((x, action)),
             };
-            let mut y = self.primary(vars, nodes, lane)?;
+            let y = self.primary(vars, nodes, lane)?;
             let bits = x.common(&y, vars.default_bits)?;
             if bits > 64 {
                 let count = usize::from(bits.div_ceil(64));
-                // Unsized literals occupy the low word, with zero extension.
-                for operand in [&mut x, &mut y] {
-                    if operand.bits == 0 {
-                        operand.lanes.resize(count, Atom::Const(0));
-                        operand.bits = bits;
-                    }
-                }
-                let mut carry = Atom::Const(0);
+                let mut previous = None;
                 let mut words = Vec::with_capacity(count);
-                for (a, b) in x.zip(&y)? {
-                    let limb = |high| Node::Limb {
-                        op,
-                        x: a,
-                        y: b,
-                        carry,
-                        high,
+                for pos in 0..count {
+                    let source = |v: &Value| {
+                        crate::column::limb_source(v.reg, v.bits == 0, &v.lanes, count, pos)
+                            .ok_or("TYPE_ERROR: different multiword shapes")
                     };
-                    words.push(self.intern(nodes, limb(false), token)?);
-                    carry = self.intern(nodes, limb(true), token)?;
-                }
-                vars.checks.borrow_mut().insert(
-                    (carry, Atom::Const(0)),
-                    if op == Op::Add {
-                        "multiword overflow"
+                    let plan = crate::column::limb_plan(
+                        op, bits, pos, source(&x)?, source(&y)?, previous,
+                    );
+                    let low = self.intern(nodes, plan.low, token)?;
+                    let high = self.intern(nodes, plan.high, token)?;
+                    words.push(low);
+                    if let Some(check) = plan.terminal {
+                        let reason = match check {
+                            Op::Add => "multiword overflow",
+                            Op::Sub => "multiword underflow",
+                        };
+                        vars.checks.borrow_mut().insert((high, Atom::Const(0)), reason);
                     } else {
-                        "multiword underflow"
-                    },
-                );
-                if bits % 64 != 0 {
-                    vars.bounded(words[count - 1], bits % 64);
+                        previous = Some(high);
+                    }
+                    if let Some(width) = plan.partial {
+                        vars.bounded(low, width);
+                    }
                 }
                 x.bits = bits;
                 x.lanes = words;
