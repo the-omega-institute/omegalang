@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 serde_core = "*"
 serde_json = "1"
-omegamm0-core = { git = "https://github.com/the-omega-institute/omegamm0.git", rev = "b47840624df0d46149ae849ebffc78e64353487d" }
+omegamm0-core = { git = "https://github.com/the-omega-institute/omegamm0.git", rev = "72fd0dc6e00b1372a3241f5c99b406d055e9fdd4" }
 tempfile = "3"
 wait-timeout = "*"
 
