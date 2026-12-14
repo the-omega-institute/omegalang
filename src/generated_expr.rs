@@ -174,3 +174,55 @@ pub fn omega_symbol(x: [u64; 4]) -> (bool, [u64; 1]) {
     (true, [t5])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[8] as int) <= (x[4] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[4] as int) <= (x[8] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[7] as int) <= (x[3] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[3] as int) <= (x[7] as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[6] as int) <= (x[4] as int) { 1u64 as int } else { 0u64 as int };
+                let t5 = if (x[4] as int) <= (x[6] as int) { t4 as int } else { 0u64 as int };
+                let t6 = if (x[5] as int) <= (x[3] as int) { t5 as int } else { 0u64 as int };
+                let t7 = if (x[3] as int) <= (x[5] as int) { t6 as int } else { 0u64 as int };
+                let t8 = if (x[6] as int) <= (x[2] as int) { t3 as int } else { 0u64 as int };
+                let t9 = if (x[2] as int) <= (x[6] as int) { t8 as int } else { 0u64 as int };
+                let t10 = if (x[5] as int) <= (x[1] as int) { t9 as int } else { 0u64 as int };
+                let t11 = if (x[1] as int) <= (x[5] as int) { t10 as int } else { 0u64 as int };
+                let t12 = if (x[8] as int) <= (x[2] as int) { t7 as int } else { 0u64 as int };
+                let t13 = if (x[2] as int) <= (x[8] as int) { t12 as int } else { 0u64 as int };
+                let t14 = if (x[7] as int) <= (x[1] as int) { t13 as int } else { 0u64 as int };
+                let t15 = if (x[1] as int) <= (x[7] as int) { t14 as int } else { 0u64 as int };
+                let t16 = if (1u64 as int) <= (x[0] as int) { t15 as int } else { 0u64 as int };
+                let t17 = if (x[0] as int) <= (1u64 as int) { t16 as int } else { 0u64 as int };
+                let t18 = if (1u64 as int) <= (t11 as int) { 1u64 as int } else { t17 as int };
+                let t19 = if (t11 as int) <= (1u64 as int) { t18 as int } else { t17 as int };
+                r.1[0] == t19
+            },
+))]
+pub fn omega_operands(x: [u64; 9]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1u64);
+    let t0 = if x[8] <= x[4] { 1u64 } else { 0u64 };
+    let t1 = if x[4] <= x[8] { t0 } else { 0u64 };
+    let t2 = if x[7] <= x[3] { t1 } else { 0u64 };
+    let t3 = if x[3] <= x[7] { t2 } else { 0u64 };
+    let t4 = if x[6] <= x[4] { 1u64 } else { 0u64 };
+    let t5 = if x[4] <= x[6] { t4 } else { 0u64 };
+    let t6 = if x[5] <= x[3] { t5 } else { 0u64 };
+    let t7 = if x[3] <= x[5] { t6 } else { 0u64 };
+    let t8 = if x[6] <= x[2] { t3 } else { 0u64 };
+    let t9 = if x[2] <= x[6] { t8 } else { 0u64 };
+    let t10 = if x[5] <= x[1] { t9 } else { 0u64 };
+    let t11 = if x[1] <= x[5] { t10 } else { 0u64 };
+    let t12 = if x[8] <= x[2] { t7 } else { 0u64 };
+    let t13 = if x[2] <= x[8] { t12 } else { 0u64 };
+    let t14 = if x[7] <= x[1] { t13 } else { 0u64 };
+    let t15 = if x[1] <= x[7] { t14 } else { 0u64 };
+    let t16 = if 1u64 <= x[0] { t15 } else { 0u64 };
+    let t17 = if x[0] <= 1u64 { t16 } else { 0u64 };
+    let t18 = if 1u64 <= t11 { 1u64 } else { t17 };
+    let t19 = if t11 <= 1u64 { t18 } else { t17 };
+    (true, [t19])
+}
+

@@ -197,6 +197,8 @@ Tests cover every byte at each of eight positions in all three modes. They compa
 
 [Emission rules](bootstrap/emit.omega) produce the text of Rust and Verus node statements, operand references, MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
+For addition, `return x+y` can satisfy `ensures result==y+x`. The generated `operands` rule compares both the source and value of each operand. The first expression determines evaluation order. [Verus](src/column.rs) checks that reuse keeps the exact sum for every operand valuation, with the same incoming carry and output word. Subtraction and selection remain ordered. This translation step happens before the independent checks of the circuit and concrete trace.
+
 The generated `symbol` rule checks whether a slot can be read or a name is fresh. Calls see only earlier functions in the same module. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
 
 Rust still supplies the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, function and contract grammar, some type checks, SSA assembly, function scaffolding, template expansion, proof scheduling, finite circuit encoding and external interfaces. All five generated modules run in the compiler.

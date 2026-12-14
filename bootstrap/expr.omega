@@ -87,3 +87,19 @@ fn symbol(slot:U64, first:U64, limit:U64, bind:U64) -> U64
     let fresh=select(slot<=0,select(limit<=4095,limit+1,0),0);
     return select(bind<=0,visible,fresh);
 }
+
+// Each operand is a pair of origin (parameter, literal or temporary) and value.
+// The caller has already checked the operation and any carry and output selector.
+fn operands(add:U64, a:Reg[2], b:Reg[2], x:Reg[2], y:Reg[2]) -> U64
+    witness(add=1,a=[0,0],b=[1,3],x=[1,3],y=[0,0])
+    requires add<=1
+    ensures result==select(
+        select(a[0]==x[0],select(a[1]==x[1],select(b[0]==y[0],select(b[1]==y[1],1,0),0),0),0)==1,
+        1,select(add==1,select(a[0]==y[0],select(a[1]==y[1],select(b[0]==x[0],select(b[1]==x[1],1,0),0),0),0),0))
+{
+    let by=select(b[0]==y[0],select(b[1]==y[1],1,0),0);
+    let bx=select(b[0]==x[0],select(b[1]==x[1],1,0),0);
+    let direct=select(a[0]==x[0],select(a[1]==x[1],by,0),0);
+    let reverse=select(a[0]==y[0],select(a[1]==y[1],bx,0),0);
+    return select(direct==1,1,select(add==1,reverse,0));
+}
