@@ -197,6 +197,41 @@ pub fn type_form(word: &[u8], bind: bool, open: u8, sep: u8, close: u8) -> TypeF
     }
 }
 
+/// Token count after a parameter. Zero rejects the signature.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if sep == b',' { 1int }
+        else if sep != b')' || !arrow { 0int }
+        else if !open { 2int }
+        else if flag && comma { 5int } else { 0int }),
+))]
+pub fn signature(sep: u8, arrow: bool, open: bool, flag: bool, comma: bool) -> usize {
+    let (_, [tokens]) = generated_expr::omega_signature([
+        sep as u64, arrow as u64, open as u64, flag as u64, comma as u64,
+    ]);
+    tokens as usize
+}
+
+/// Every register and each multiword scalar needs a list, even for Reg[1].
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (1 <= words <= 64 && pos <= words),
+        r.is_some() ==> r.unwrap() == (if !reg && words == 1 { 0u8 }
+            else if pos == 0 { b'[' } else if pos == words { b']' } else { b',' }),
+))]
+pub fn delimiter(reg: bool, words: usize, pos: usize) -> Option<u8> {
+    if words == 0 || words > 64 || pos > words { return None; }
+    let (_, [mark]) = generated_expr::omega_delimiter([reg as u64, words as u64, pos as u64]);
+    Some(mark as u8)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if pair { dot && one } else { !dot }),
+))]
+pub fn projection(pair: bool, dot: bool, one: bool) -> bool {
+    let (_, [ok]) = generated_expr::omega_projection([pair as u64, dot as u64, one as u64]);
+    ok == 1
+}
+
 /// Return zero for an invalid declaration, before narrowing either dimension.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

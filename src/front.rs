@@ -151,6 +151,7 @@ struct Env<'a> {
     default_bits: u16,
     types: &'a Types,
     folding: bool,
+    pair_result: bool,
     checks: &'a RefCell<BTreeMap<Bound, &'static str>>,
 }
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -535,7 +536,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 098664f070590224d158e56c3976f5f06a911de0042d947e13e74d78b793c980 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary ff6f7f5039826aae05e341e33bd08209807f16176b91b097bebc9875cc5facd5 Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -691,8 +692,16 @@ impl<'a> Parser<'a> {
                 )
                 .map(|a| Value::scalar(vars.bounded(a, bits), bits));
         }
-        if name == "result" && self.eat(".") {
-            self.expect("1")?
+        if name == "result" {
+            let dot = self.eat(".");
+            if !crate::column::projection(vars.pair_result, dot, self.peek() == "1") {
+                return Err(
+                    "TYPE_ERROR: use result for a single value or result.1 for a pair".into(),
+                );
+            }
+            if dot {
+                self.expect("1")?;
+            }
         }
         if self.eat("(") {
             return self.call(&name, vars, nodes, lane, token);
@@ -1037,7 +1046,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 8c7106d8414c54bfe5943729283112933c12574ff18ffbaecd5342f9e4a920a3 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary 67625e9f97a506cf6c8ac325bae2626b359a7842f7134c424f2e3ffde78570aa Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1050,11 +1059,12 @@ impl<'a> Parser<'a> {
             default_bits: 64,
             types,
             folding: false,
+            pair_result: false,
             checks: &checks,
         };
         let mut names = vec![];
         self.expect("(")?;
-        loop {
+        let pair = loop {
             let name = self.ident()?;
             self.expect(":")?;
             let ty = self.ty(types)?;
@@ -1074,17 +1084,26 @@ impl<'a> Parser<'a> {
             }
             names.push(name);
             f.inputs += n;
-            if !self.eat(",") {
-                break;
+            let sep = match self.peek().as_bytes() {
+                [c] => *c,
+                _ => 0,
+            };
+            let at = |i: usize, word: &str| self.tokens.get(i).is_some_and(|t| t.raw == word);
+            let span =
+                crate::column::signature(sep, at(1, "->"), at(2, "("), at(3, "bool"), at(4, ","));
+            if span == 0 {
+                return Err("PARSE_ERROR: expected another parameter or a return type".into());
             }
-        }
-        self.expect(")")?;
-        self.expect("->")?;
-        let pair = self.eat("(");
-        if pair {
-            self.expect("bool")?;
-            self.expect(",")?
-        }
+            self.tokens = self
+                .tokens
+                .get(span..)
+                .ok_or("PARSE_ERROR: incomplete signature")?;
+            self.position += span;
+            if span != 1 {
+                break span == 5;
+            }
+        };
+        env.pair_result = pair;
         let ret = self.ty(types)?;
         f.output = ret;
         env.default_bits = ret.bits;
@@ -1100,17 +1119,18 @@ impl<'a> Parser<'a> {
                 self.expect(name)?;
                 self.expect("=")?;
                 let val = env.names.get(name).ok_or("TYPE_ERROR: missing parameter")?;
-                if val.reg || val.bits > 64 {
-                    self.expect("[")?
-                }
-                for j in 0..val.lanes.len() {
-                    if j > 0 {
-                        self.expect(",")?
+                let words = val.lanes.len();
+                for j in 0..=words {
+                    match crate::column::delimiter(val.reg, words, j) {
+                        Some(b'[') => self.expect("[")?,
+                        Some(b',') => self.expect(",")?,
+                        Some(b']') => self.expect("]")?,
+                        Some(0) => {}
+                        _ => return Err("TYPE_ERROR: invalid witness shape".into()),
                     }
-                    f.witness.push(self.number()?);
-                }
-                if val.reg || val.bits > 64 {
-                    self.expect("]")?
+                    if j < words {
+                        f.witness.push(self.number()?);
+                    }
                 }
             }
             self.expect(")")?;
