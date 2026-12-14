@@ -88,6 +88,8 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 ## 首次自举
 
+`fold(i in 0..3, n:U64=0 => n+n+x[i])` 按顺序读取三个槽。输入 `[1,2,3]` 时，`n` 依次为 1、4、11。次数固定在 1 至 64 之间，状态可以是标量或寄存器。两个局部名称不能重名或遮蔽已有变量。每步都展开为同一份 SSA 中的运算，受相同容量限制。即使后面覆盖了结果，仍会检查该步有无溢出。不支持嵌套或在量化范围内使用。
+
 标量表达式 `select(a <= b, yes, no)` 按无符号比较选值，也支持 `==`。四个操作数均先求值，任何中间运算溢出都会被拒绝。静态上界取两个候选值上界的较大者。编译器判断分支，MM0 对见证输入核验 `b - a` 和选中值加零这两次算术转换。[词法规则](bootstrap/tokens.omega) 用它识别字节类别和最长复合运算符。
 
 [位列程序](bootstrap/column.omega) 处理算术和词元长度。[词法程序](bootstrap/tokens.omega) 控制分词、注释和复合运算符。[表达式程序](bootstrap/expr.omega) 选择解析动作，判断类型宽度，以及何时复用计算结果。
@@ -96,7 +98,7 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 `./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/9ba86f8de38d4b0e52516347bb3f0cd73691c927) 生成五个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再比较两代的报告、电路、见证和 LRAT。每份 MMB 都由 mm0-c 独立复核。扫描循环、部分解析和类型检查、函数外层结构、模板展开、证明步骤安排、电路生成和工具调用仍有手写 Rust 代码。
 
-`--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证十五个生成函数及位列组合。
+`--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证生成函数及位列组合。
 
 ## 仓库工具
 

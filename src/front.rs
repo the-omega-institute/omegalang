@@ -145,6 +145,8 @@ struct Env<'a> {
     names: BTreeMap<String, Value>,
     prior: &'a [Function],
     default_bits: u16,
+    types: &'a Types,
+    folding: bool,
     checks: &'a RefCell<BTreeMap<Bound, &'static str>>,
 }
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,7 +499,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 9f786c32eeb54d9acb4e6c0ade377524e8c860614618a2b23833f736df734095 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary e88ff7b360b0b7c9f0fc15d5e70f63c324ea6ea5d779992a85e805f8ed4c737d Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -566,6 +568,14 @@ impl<'a> Parser<'a> {
         }
         let token = self.position;
         let name = self.word()?;
+        if name == "fold" && self.peek() == "(" && self.tokens.get(2).is_some_and(|t| t.raw == "in")
+        {
+            if lane.is_some() {
+                return Err("TYPE_ERROR: nested fold or quantified range".into());
+            }
+            self.expect("(")?;
+            return self.fold(vars, nodes);
+        }
         if name == "byte" && self.eat("(") {
             let index = self.expr(vars, nodes, lane)?;
             if index.reg || index.bits > 64 {
@@ -849,21 +859,64 @@ impl<'a> Parser<'a> {
                 .collect::<Result<Vec<_>>>()?;
         }
     }
-    // verus-boundary 4d69cd513513809cb2372fac3c94827ea93ae916c107a373ad940a8b026bd27b Decode finite source ranges for lane expansion.
+    // verus-boundary 51288f255258ff9857341104e42a4e19fb9aef6fc9f17b7a3078f97fe4ffb31d Expand a fixed left fold with typed local bindings into ordinary checked SSA.
+    fn fold(&mut self, outer: &Env, nodes: &mut Vec<Node>) -> Result<Value> {
+        if outer.folding {
+            return Err("TYPE_ERROR: nested fold".into());
+        }
+        let (index, count) = self.indices()?;
+        self.expect(",")?;
+        let state = self.ident()?;
+        if state == index || outer.names.contains_key(&state) || outer.names.contains_key(&index) {
+            return Err("TYPE_ERROR: fold binding shadows an existing name".into());
+        }
+        self.expect(":")?;
+        let ty = self.ty(outer.types)?;
+        self.expect("=")?;
+        let mut env = outer.clone();
+        env.folding = true;
+        env.default_bits = ty.bits;
+        let mut value = self.expr(&env, nodes, None)?;
+        if !value.fits(ty) {
+            return Err("TYPE_ERROR: fold initial state".into());
+        }
+        self.expect("=>")?;
+        let body = *self;
+        for i in 0..count {
+            *self = body;
+            value.bits = ty.bits;
+            env.names.insert(state.clone(), value);
+            env.names
+                .insert(index.clone(), Value::scalar(Atom::Const(i as u64), 0));
+            value = self.expr(&env, nodes, Some((&index, i)))?;
+            if !value.fits(ty) {
+                return Err(format!("TYPE_ERROR: fold state at iteration {i}"));
+            }
+            self.expect(")")?;
+        }
+        value.bits = ty.bits;
+        Ok(value)
+    }
+    // verus-boundary dbc0158ec4ba967b0e29e8605ed1267bb91f554de129e8ce51214eeeeecdeb46 Decode finite source ranges for lane expansion.
     fn range(&mut self) -> Result<Option<(String, usize)>> {
         if !self.eat("forall") {
             return Ok(None);
         }
+        let indices = self.indices()?;
+        self.expect("=>")?;
+        Ok(Some(indices))
+    }
+    // verus-boundary 53a12486e09984a94d504572d0e680a019220aea6bf905ab8682532f7943291b Decode finite index bounds shared by quantified contracts and fixed folds.
+    fn indices(&mut self) -> Result<(String, usize)> {
         let index = self.ident()?;
         self.expect("in")?;
         self.expect("0")?;
         self.expect("..")?;
         let n = self.number()?;
-        self.expect("=>")?;
         if !(1..=64).contains(&n) {
             return Err("TYPE_ERROR: range must be nonempty and finite".into());
         }
-        Ok(Some((index, n as usize)))
+        Ok((index, n as usize))
     }
     // verus-boundary eeee20a36be1d6922893fc9aa6889d2ce2d9cb173a0ad1d04d4e6e0bc991bc20 Translate comparisons to lane-indexed pairs.
     fn conditions(&mut self, vars: &Env, nodes: &mut Vec<Node>, eq: bool) -> Result<Vec<Bound>> {
@@ -931,7 +984,7 @@ impl<'a> Parser<'a> {
         self.expect("}")?;
         Ok(v)
     }
-    // verus-boundary 69eff4e9a0a37d135a5fd872a3cbfefdc6954363ce2d2669df8c2335540e85f8 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary a9895932e2b988602ae5ada1a35cbd1726088f4f291fc4bfcff9ce143627e609 Translate function contracts, witness and body to the lane IR.
     fn function(&mut self, types: &Types, prior: &[Function]) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -942,6 +995,8 @@ impl<'a> Parser<'a> {
             names: BTreeMap::new(),
             prior: &[],
             default_bits: 64,
+            types,
+            folding: false,
             checks: &checks,
         };
         let mut names = vec![];
