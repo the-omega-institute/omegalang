@@ -15,7 +15,8 @@
         "Use generated operand matching in the node table. Verify in Verus that node reuse admits only identity or exchanged addends with equal exact sums.",
         "Use generated slot decisions for declarations and lookup. Keep prior functions module-local and exported names unique. Reject captured range indices and use one value inside and outside brackets.",
         "Replay the OS01 substitution for repeated same-wire XORs in decimal_append, remap public wires with L0, and check the final OC01 independently.",
-        "Decode quoted strings once with generated escape, hexadecimal and UTF-16 rules. Reject malformed input, embedded zero and decoded text longer than 128 bytes. Rebuild the text module and its consumers twice."
+        "Decode quoted strings once with generated escape, hexadecimal and UTF-16 rules. Reject malformed input, embedded zero and decoded text longer than 128 bytes. Rebuild the text module and its consumers twice.",
+        "Use generated rules for type names and argument forms in alias declarations and type references. Check exact spellings and punctuation in Verus."
       ],
       "requires": [
         "compiler/checked-ssa"
@@ -29,7 +30,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/44",
         "https://github.com/the-omega-institute/omegalang/issues/51",
         "https://github.com/the-omega-institute/omegalang/issues/53",
-        "https://github.com/the-omega-institute/omegalang/issues/55"
+        "https://github.com/the-omega-institute/omegalang/issues/55",
+        "https://github.com/the-omega-institute/omegalang/issues/59"
       ]
     },
     {
@@ -45,7 +47,8 @@
         "Check Nat[B] inputs and every intermediate for 1 through 4096 bits within resource limits. Propagate carry and borrow between scalar words and reject nonzero padding. Keep Reg[K,B] lanes independent with K and B each in 1 through 64.",
         "Assemble 1 to 64 ordered scalar expressions into a register. Check every lane and preserve order through calls, generated Rust and circuit outputs.",
         "Expand a typed left fold over indices 0 through N-1 for N from 1 to 64. Reject invalid scope, indexing, width and capacity even on overwritten steps.",
-        "Inline earlier straight-line functions in module order and check call bounds on the active branch without restricting caller inputs."
+        "Inline earlier straight-line functions in module order and check call bounds on the active branch without restricting caller inputs.",
+        "Reject aliases for U64, Nat and Reg. Preserve width checks for ordinary aliases. Replay an existing input before counterexample search and report it only when it satisfies the preconditions and demonstrates the failure."
       ],
       "requires": [],
       "evidence": [
@@ -56,7 +59,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/37",
         "https://github.com/the-omega-institute/omegalang/issues/41",
         "https://github.com/the-omega-institute/omegalang/issues/46",
-        "https://github.com/the-omega-institute/omegalang/issues/55"
+        "https://github.com/the-omega-institute/omegalang/issues/55",
+        "https://github.com/the-omega-institute/omegalang/issues/59"
       ]
     },
     {

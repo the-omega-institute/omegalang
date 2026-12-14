@@ -156,6 +156,47 @@ pub fn symbol_slot(slot: usize, first: usize, limit: usize, bind: bool) -> Optio
     if id == 0 { None } else { Some((id - 1) as usize) }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum TypeForm {
+    Invalid,
+    Alias,
+    U64,
+    Natural,
+    Register,
+    SizedRegister,
+}
+
+/// The same byte spelling selects the type constructor or forbids its redeclaration.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if word.len() == 3 && word@[0] == b'U' && word@[1] == b'6' && word@[2] == b'4' {
+        if bind { TypeForm::Invalid } else { TypeForm::U64 }
+    } else if word.len() == 3 && word@[0] == b'N' && word@[1] == b'a' && word@[2] == b't' {
+        if !bind && open == 91 && sep == 93 { TypeForm::Natural } else { TypeForm::Invalid }
+    } else if word.len() == 3 && word@[0] == b'R' && word@[1] == b'e' && word@[2] == b'g' {
+        if bind || open != 91 { TypeForm::Invalid }
+        else if sep == 93 { TypeForm::Register }
+        else if sep == 44 && close == 93 { TypeForm::SizedRegister }
+        else { TypeForm::Invalid }
+    } else { TypeForm::Alias }),
+))]
+pub fn type_form(word: &[u8], bind: bool, open: u8, sep: u8, close: u8) -> TypeForm {
+    let (a, b, c) = if word.len() == 3 { (word[0], word[1], word[2]) } else { (0, 0, 0) };
+    let (_, [head]) = generated_expr::omega_type_word([
+        word.len() as u64, a as u64, b as u64, c as u64,
+    ]);
+    let (_, [form]) = generated_expr::omega_type_form([
+        head, if bind {1} else {0}, open as u64, sep as u64, close as u64,
+    ]);
+    match form {
+        1 => TypeForm::Alias,
+        2 => TypeForm::U64,
+        3 => TypeForm::Natural,
+        4 => TypeForm::Register,
+        5 => TypeForm::SizedRegister,
+        _ => TypeForm::Invalid,
+    }
+}
+
 /// Return zero for an invalid declaration, before narrowing either dimension.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

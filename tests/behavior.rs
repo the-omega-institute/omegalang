@@ -2064,3 +2064,75 @@ fn reuse_cannot_hide_an_overflow_in_a_discarded_sum() {
     assert!(native::interpret(&f, &[255]).is_err());
     assert!(finite::encode(&f).is_err());
 }
+
+#[test]
+fn aliases_cannot_hide_builtin_types_or_widen_results() {
+    let source = "type Byte=Nat[8]; fn inc(x:Byte)->Byte witness(x=255)
+        requires x<=255 ensures result==x+1 { return x+1; }";
+    for name in ["U64", "Reg", "Nat"] {
+        let msg = front::parse(&source.replace("Byte", name)).unwrap_err();
+        assert_eq!(
+            msg,
+            format!("TYPE_ERROR: cannot redefine built-in type {name}")
+        );
+    }
+    for name in ["Byte", "U64x", "u64", "NAT", "Reg2", "Na"] {
+        let src = source.replace("Byte", name);
+        let f = front::parse(&src).unwrap().remove(0);
+        assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+        assert!(native::interpret(&f, &[255]).is_err());
+        let safe = front::parse(&src.replace("255", "254")).unwrap().remove(0);
+        proof::validate(&safe).unwrap();
+        assert_eq!(native::interpret(&safe, &[254]).unwrap().1, [255]);
+        let b = finite::encode(&safe).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        assert_eq!(b.observe(&[254]).unwrap().1, [255]);
+    }
+}
+
+#[test]
+fn type_grammar_keeps_register_and_natural_arguments_distinct() {
+    let src = "type Item=Nat[8]; type Pair=Reg[2,8];
+        fn head(x:Pair)->Item witness(x=[255,1]) requires x[0]<=255
+        ensures result==x[0] {return x[0];}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[255, 1]).unwrap().1, [255]);
+    for (from, to) in [
+        ("Nat[8]", "Nat[8,1]"),
+        ("Nat[8]", "Nat[]"),
+        ("Reg[2,8]", "Reg[2 8]"),
+        ("Reg[2,8]", "Reg(2,8)"),
+        ("Reg[2,8]", "Reg[2,]"),
+        ("Reg[2,8]", "Reg[2,8,1]"),
+        ("Reg[2,8]", "Reg[2,8)"),
+        ("Reg[2,8]", "Reg[2,width]"),
+    ] {
+        assert!(front::parse(&src.replace(from, to)).is_err(), "{to}");
+    }
+    let parametric = "@instantiate(B=[8,16]) fn<const B:usize> head(x:Reg[2,B])->Nat[B]
+        witness(x=[1,2]) requires x[0]<=1 ensures result==x[0] {return x[0];}";
+    let functions = front::parse(parametric).unwrap();
+    assert_eq!(functions.len(), 2);
+    assert!(native::interpret(&functions[0], &[1, 256]).is_err());
+    assert_eq!(native::interpret(&functions[1], &[1, 256]).unwrap().1, [1]);
+}
+
+#[test]
+fn supplied_input_must_reproduce_the_failure_before_skipping_search() {
+    let source = "type Byte=Nat[8]; fn inc(x:Byte)->Byte witness(x=255)
+        requires x<=255 ensures result==x+1 {return x+1;}";
+    let mut f = front::parse(source).unwrap().remove(0);
+    let error = scout::prepare(&mut f, |_, _, _, _| Err("unexpected search".into())).unwrap_err();
+    assert!(
+        error.starts_with("COUNTEREXAMPLE:")
+            && error.contains("255")
+            && error.contains("bit width"),
+        "{error}"
+    );
+    f.witness[0] = 256;
+    let error = scout::prepare(&mut f, |_, _, _, _| Ok(model(255))).unwrap_err();
+    assert!(
+        error.starts_with("COUNTEREXAMPLE:") && error.contains("255") && !error.contains("256"),
+        "{error}"
+    );
+}
