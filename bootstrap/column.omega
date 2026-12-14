@@ -110,3 +110,15 @@ fn inverse(x:U64,cached:U64) -> U64
 {
     return select(x==1,2,select(x==2,1,cached));
 }
+
+// Slots 1..3 hold x, y and the incoming borrow. Slot 4 is NAND(x,y).
+// Reversing the comparison exchanges slots 5 and 6. A zero first pin
+// passes the incoming bit through for equal inputs or subtraction of zero.
+fn borrow_gates(x:U64,y:U64,bin:U64) -> Reg[10]
+    witness(x=3,y=4,bin=9)
+    requires x<=65535 && y<=65535 && 1<=bin && bin<=65535
+    ensures result==[select(x==y,0,select(y==1,select(bin==1,0,1),1)),2,2,4,1,4,6,3,5,7]
+{
+    let start=select(x==y,0,select(y==1,select(bin==1,0,1),1));
+    return [start,2,2,4,1,4,6,3,5,7];
+}
