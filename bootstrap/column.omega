@@ -122,3 +122,29 @@ fn borrow_gates(x:U64,y:U64,bin:U64) -> Reg[10]
     let start=select(x==y,0,select(y==1,select(bin==1,0,1),1));
     return [start,2,2,4,1,4,6,3,5,7];
 }
+
+// x and y are the remaining words, a and b their low bits. A zero
+// route consumes a bit. Terminal layouts 3..5 represent -1, 0 and 1.
+// Keep the original name bits even when total needs complemented inputs.
+fn bit_route(sub:U64,x:U64,y:U64,a:U64,b:U64,c:U64) -> Reg[7]
+    witness(sub=1,x=0,y=1,a=0,b=1,c=0)
+    requires sub<=1 && a<=1 && b<=1 && c<=1
+    ensures result==[
+        select(x<=0,select(y<=0,select(c<=0,4,select(sub==1,3,5)),0),0),
+        byte(sub,"as"),48+a,48+b,48+c,select(sub==1,1-b,b),select(sub==1,1-c,c)]
+{
+    let end=select(c<=0,4,select(sub==1,3,5));
+    let route=select(x<=0,select(y<=0,end,0),0);
+    return [route,byte(sub,"as"),48+a,48+b,48+c,select(sub==1,1-b,b),select(sub==1,1-c,c)];
+}
+
+// Crossing two in reduce means a carry for addition and no borrow
+// for subtraction. Layouts 1 and 2 retain the left and right terms.
+fn bit_branch(sub:U64,high:U64) -> Reg[2]
+    witness(sub=1,high=0)
+    requires sub<=1 && high<=1
+    ensures result==[select(sub==1,1-high,high),1+select(sub==1,1-high,high)]
+{
+    let next=select(sub==1,1-high,high);
+    return [next,1+next];
+}

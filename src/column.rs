@@ -501,20 +501,47 @@ pub fn order_plan(equal: bool, low: bool) -> (bool, bool) {
     (reverse == 1, less == 1)
 }
 
-/// Complement both subtrahend bits. Crossing two means no borrow.
+pub enum BitStep {
+    More { name: [u8; 4], layout: u64, digit: u64, next: u64 },
+    End { tag: u8, layout: u64 },
+}
+
+/// Each live step preserves the signed remainder after removing its low bit.
+/// Terminal layouts encode the remaining signed value plus four.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires a<=1, b<=1, c<=1,
-    ensures
-        r.1 <= 1,
-        sub ==> (r.0 == (a < b + c)),
-        sub ==> a + (if r.0 { 2u64 } else { 0u64 }) == r.1 + b + c,
-        !sub ==> (r.0 == (a + b + c >= 2)),
-        !sub ==> a + b + c == r.1 + (if r.0 { 2u64 } else { 0u64 }),
+    requires c <= 1,
+    ensures match r {
+        BitStep::End { tag, layout } =>
+            x == 0 && y == 0 && tag == (if op == Op::Sub { 115int } else { 97int })
+            && layout == (if op == Op::Sub { 4 - c } else { 4 + c }),
+        BitStep::More { name, layout, digit, next } =>
+            (x > 0 || y > 0) && next <= 1 && digit <= 1 && layout == 1 + next
+            && name[0] == (if op == Op::Sub { 115int } else { 97int })
+            && name[1] == 48 + x % 2 && name[2] == 48 + y % 2 && name[3] == 48 + c
+            && (if op == Op::Sub {
+                (next == 1) == (x % 2 < y % 2 + c)
+                && x - y - c == digit + 2 * (x / 2 - y / 2 - next)
+            } else {
+                (next == 1) == (x % 2 + y % 2 + c >= 2)
+                && x + y + c == digit + 2 * (x / 2 + y / 2 + next)
+            }),
+    },
 ))]
-pub fn column(sub: bool, a: u64, b: u64, c: u64) -> (bool,u64) {
-    let (_, [sum]) = omega_total([a, if sub {1-b} else {b}, if sub {1-c} else {c}]);
-    let (high, [digit]) = omega_reduce([sum,2]);
-    (high != sub,digit)
+pub fn bit_step(op: Op, x: u64, y: u64, c: u64) -> BitStep {
+    let sub = match op { Op::Sub => 1u64, Op::Add => 0 };
+    let a = x % 2;
+    let (_, [end, tag, left, right, incoming, b, carry]) =
+        generated::omega_bit_route([sub, x, y, a, y % 2, c]);
+    if end != 0 {
+        return BitStep::End { tag: tag as u8, layout: end };
+    }
+    let (_, [sum]) = omega_total([a, b, carry]);
+    let (high, [digit]) = omega_reduce([sum, 2]);
+    let (_, [next, layout]) = generated::omega_bit_branch([sub, high as u64]);
+    BitStep::More {
+        name: [tag as u8, left as u8, right as u8, incoming as u8],
+        layout, digit, next,
+    }
 }
 
 /// Append one ASCII digit exactly when the whole decimal value fits.

@@ -258,7 +258,9 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 ## Bootstrap
 
-[Column arithmetic](bootstrap/column.omega) generates the Rust functions linked into [the trace encoder](src/column.rs). Each bit in a nonempty witness trace calls both functions. Subtraction complements the second input and borrow before summing. The result crosses two exactly when no borrow is needed. The compiler emits [the entire Rust module](src/generated.rs), including its Verus contracts, from the same SSA nodes. Strict Verus checks the generated functions and an independently specified composition. All 16 single-bit cases have an independent truth-table check.
+[Column arithmetic](bootstrap/column.omega) drives the concrete proof from the low bit up. `bit_route` chooses whether to stop, supplies the MM1 operation tag and names each MM0 cell with the original bits. For subtraction it complements the second input and incoming borrow before calling `total` and `reduce`. A sum of at least two then means no borrow. `bit_branch` chooses the outgoing bit and which branch to keep. When both inputs run out, [the terminal layout](bootstrap/emit.omega) gives `n0` for zero, `( b1 n0 )` for a carry or `deficit` for a borrow. For example, `0 - 1` produces `( s010 dead deficit )`. The borrow is valid. The conversion for `0 + 0` ends immediately.
+
+The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/column.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations. [Rust](src/proof.rs) shifts the words, checks each digit and the signed tail against a separate `i128` calculation, stores the steps and writes the nested terms in reverse order. A mismatch returns `PROOF_GAP`.
 
 The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four pairs of input slots. [Verus](src/column.rs) checks every slot bound and all Boolean assignments consistent with constant and shared wires. Equal nonconstant XOR inputs keep all four steps for the OS01 substitution proof.
 
