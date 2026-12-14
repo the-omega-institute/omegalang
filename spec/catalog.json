@@ -31,6 +31,7 @@
         "Verify concrete zero-axiom conversions independently in L0 and mm0-c.",
         "Instantiate each requested width in source order and reject the whole build if any concrete instance fails.",
         "Check Nat[B] inputs and every intermediate for 1 through 4096 bits within resource limits. Propagate carry and borrow between scalar words and reject nonzero padding. Keep Reg[K,B] lanes independent with K and B each in 1 through 64.",
+        "Assemble 1 to 64 ordered scalar expressions into a register. Check every lane and preserve order through calls, generated Rust and circuit outputs.",
         "Inline earlier straight-line functions in module order and check call bounds on the active branch without restricting caller inputs."
       ],
       "requires": [],
@@ -39,7 +40,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/29",
         "https://github.com/the-omega-institute/omegalang/issues/33",
         "https://github.com/the-omega-institute/omegalang/issues/35",
-        "https://github.com/the-omega-institute/omegalang/issues/37"
+        "https://github.com/the-omega-institute/omegalang/issues/37",
+        "https://github.com/the-omega-institute/omegalang/issues/41"
       ]
     },
     {

@@ -28,6 +28,12 @@ in a single word and are zero-extended in wide arithmetic.
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
 
+Construct a register in source order with `[x, x + 1]`. The 1 to 64
+elements must be single-word scalars with the same width. Constants must
+fit that width. You can bind the value, pass it to a function, or return
+it. For example `return [p[1], p[0]];` exchanges two slots. Every
+element is evaluated even when the caller reads only the first slot.
+
 Arithmetic on typed operands requires matching bit widths. Literals use
 the other operand's width, or the declared return width for literal-only
 arithmetic. Each active operation must fit, including unused temporary
@@ -217,4 +223,4 @@ Template maintainers update affected requirements in feature PRs. Find dependenc
 
 ## Compilation limits
 
-A 16-bit source cursor admits up to 65,535 bytes. At each token the lexer uses the generated `take` function to check and consume the span. The token and scalar arithmetic node tables each hold 4,096 entries per compilation. Parentheses may nest 64 levels. A register operation emits one node per unique lane operation. The trace can use 4,072 names after the 24 genesis declarations. Each emitted Rust, MM0, MM1 and MMB file is limited to 8 MiB (4,096 entries at an average 2 KiB each). The diagnostic JSON and native executable are outside that file budget. `CAPACITY` locations are zero based.
+A 16-bit source cursor admits up to 65,535 bytes. At each token the lexer uses the generated `take` function to check and consume the span. The token and scalar arithmetic node tables each hold 4,096 entries per compilation. Parentheses and brackets together may nest 64 levels. A register operation emits one node per unique lane operation. The trace can use 4,072 names after the 24 genesis declarations. Each emitted Rust, MM0, MM1 and MMB file is limited to 8 MiB (4,096 entries at an average 2 KiB each). The diagnostic JSON and native executable are outside that file budget. `CAPACITY` locations are zero based.
