@@ -701,9 +701,10 @@ fn expression_table_and_type_boundaries() {
         include_str!("../src/generated_expr.rs")
     );
     for state in 0..=6 {
-        for symbol in 0..=10 {
+        for symbol in 0..=11 {
             let expected = match (state, symbol) {
                 (0, 1..=4) => symbol,
+                (0, 11) => 12,
                 (0, _) => 0,
                 (_, 5 | 6) => symbol,
                 (1, _) => 11,
@@ -1437,4 +1438,72 @@ fn multiword_detects_terminal_carry_and_borrow() {
     let src = "fn both(x:Nat[65])->Nat[65] witness(x=[1,0]) requires 0<=x[0] ensures result==1+1 {return 1+1;}";
     let f = front::parse(src).unwrap().remove(0);
     assert_eq!(native::interpret(&f, &f.witness).unwrap().1, [2, 0]);
+}
+
+const COMPOSED: &str = "fn pair(x:Nat[8])->Reg[2,8] witness(x=10) requires x<=254
+    ensures result[0]==x && result[1]==x+1 { return [x,x+1]; }
+fn swap(p:Reg[2,8])->Reg[2,8] witness(p=[0,255]) requires p[0]<=255
+    ensures result == [p[1],p[0]] { return [p[1],p[0]]; }
+fn compose(x:Nat[8])->Reg[2,8] witness(x=10) requires x<=254
+    ensures result == [x+1,x] { let p=pair(x); return swap([p[0],p[1]]); }";
+
+#[test]
+fn register_values_preserve_order_and_operand_proofs() {
+    let fs = front::parse(COMPOSED).unwrap();
+    proof::emit("", &fs).unwrap();
+    for (f, want) in fs.iter().zip([[10, 11], [255, 0], [11, 10]]) {
+        let circuit = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+        assert_eq!(native::interpret(f, &f.witness).unwrap().1, want);
+        assert_eq!(circuit.observe(&f.witness).unwrap().1, want);
+    }
+    let wrong = front::parse(&COMPOSED.replace("return [x,x+1]", "return [x+1,x]")).unwrap();
+    assert!(proof::validate(&wrong[0]).is_err());
+    let unused=front::parse("fn f(x:Nat[8])->Nat[8] witness(x=10) requires x<=255 ensures result==x {let a=[x,x+1]; return a[0];}").unwrap();
+    assert!(proof::validate(&unused[0]).is_err());
+    assert!(native::interpret(&unused[0], &[255]).is_err());
+}
+
+#[test]
+fn register_literal_shape_and_width_limits() {
+    let make = |n, words: &str| {
+        format!(
+            "fn f(x:Nat[8],y:U64)->Reg[{n},8] witness(x=0,y=0) requires x<=255 ensures result==[{words}] {{return [{words}];}}"
+        )
+    };
+    for n in [1, 64] {
+        let list = vec!["x"; n].join(",");
+        let f = front::parse(&make(n, &list)).unwrap().remove(0);
+        assert_eq!(native::interpret(&f, &[255, 0]).unwrap().1, vec![255; n]);
+    }
+    for (n, words) in [
+        (1, ""),
+        (1, "x,"),
+        (1, "x,y"),
+        (1, "[x]"),
+        (1, "256"),
+        (2, "x"),
+        (2, "x,y"),
+        (2, "256,x"),
+        (2, "x,256"),
+    ] {
+        assert!(front::parse(&make(n, words)).is_err(), "{words}");
+    }
+    assert!(
+        front::parse(&make(64, &vec!["x"; 65].join(",")))
+            .unwrap_err()
+            .contains("64 lanes")
+    );
+    let deep = make(1, &format!("{}x{}", "[".repeat(64), "]".repeat(64)));
+    assert!(front::parse(&deep).unwrap_err().contains("nesting"));
+    assert!(
+        front::parse(
+            &make(1, "y")
+                .replace("y:U64", "y:Nat[128]")
+                .replace("y=0", "y=[0,0]")
+        )
+        .is_err()
+    );
+    let f = front::parse(&make(2, "0,x")).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[9, 0]).unwrap().1, [0, 9]);
 }

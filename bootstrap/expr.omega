@@ -4,17 +4,17 @@ module compiler::expressions;
 // 2 is a group and 3..6 are the four arguments of select.
 // Symbols 1..10 also name the consume actions. In order they are
 // name, number, group, select, plus, minus, close, le, eq and comma.
-// 0 rejects. 11 finishes the outer expression without consuming.
+// 0 rejects. 11 finishes without consuming. Symbol 11 opens a register with action 12.
 fn parse(state: U64, symbol: U64) -> U64
     witness(state=3,symbol=9)
-    requires state <= 6 && symbol <= 10
-    ensures result == select(state <= 0, select(symbol <= 4, symbol, 0),
+    requires state <= 6 && symbol <= 11
+    ensures result == select(state <= 0, select(symbol <= 4, symbol, select(symbol == 11, 12, 0)),
         select(symbol == 5, 5, select(symbol == 6, 6, select(state == 1, 11,
         select(state == 3, select(symbol == 8, 8, select(symbol == 9, 9, 0)),
         select(state == 4, select(symbol == 10, 10, 0),
         select(state == 5, select(symbol == 10, 10, 0), select(symbol == 7, 7, 0))))))))
 {
-    let primary = select(symbol <= 4, symbol, 0);
+    let primary = select(symbol <= 4, symbol, select(symbol == 11, 12, 0));
     let comma = select(symbol == 10, 10, 0);
     let close = select(symbol == 7, 7, 0);
     let comparison = select(symbol == 8, 8, select(symbol == 9, 9, 0));

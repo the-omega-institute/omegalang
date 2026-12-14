@@ -169,7 +169,7 @@ impl Env<'_> {
 }
 type Types = BTreeMap<String, Type>;
 
-// verus-boundary c0b67b1be7c162beef94d4126039eb97dc34500d94ca468ed2e427cc579ee5d6 Tokenize .omega source bytes and report unsupported syntax.
+// verus-boundary a116f4e5ff5c48c0c0b7bc116e31d5d2f90f78d09d74a7107066b28986472924 Tokenize .omega source bytes and report unsupported syntax.
 fn lex(s: &str) -> Result<Vec<String>> {
     if s.len() > SOURCE_BYTES {
         return Err(format!("CAPACITY: source byte {SOURCE_BYTES}"));
@@ -238,13 +238,13 @@ fn lex(s: &str) -> Result<Vec<String>> {
         mode = 0;
         let token = &s[start..pos];
         match token {
-            "(" => {
+            "(" | "[" => {
                 if depth == DEPTH {
                     return Err(format!("CAPACITY: nesting {DEPTH} at byte {start}"));
                 }
                 depth += 1;
             }
-            ")" => depth = depth.saturating_sub(1),
+            ")" | "]" => depth = depth.saturating_sub(1),
             _ => {}
         }
         tokens.push(token.to_owned());
@@ -413,7 +413,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 87c199450daf06f15d8a7249fa165cfed7baec560e71389f6a9fba15428caa87 Map token spelling to the terminal alphabet of bootstrap/expr.omega.
+    // verus-boundary 37f0995fe6283391cf83a95069e418822fae1f731e202fe6c15080b0cdf9ac1f Map token spelling to the terminal alphabet of bootstrap/expr.omega.
     fn symbol(&self) -> u64 {
         if self.binding.is_some_and(|(key, _)| self.peek() == key) {
             return 2;
@@ -427,6 +427,7 @@ impl<'a> Parser<'a> {
             "<=" => 8,
             "==" => 9,
             "," => 10,
+            "[" => 11,
             other => match other
                 .as_bytes()
                 .first()
@@ -438,7 +439,7 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary b208b46b17ab3d5248b553afccc1f48379a6374eced37f8b3169d26686e69b94 Resolve source operands, projections and indexes into SSA inputs.
+    // verus-boundary 4fbd4714239e1ad9579a2b98ec5c8d983dfda4492e55f41e064455a5645720ad Resolve source operands, projections and indexes into SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -451,6 +452,44 @@ impl<'a> Parser<'a> {
                 "PARSE_ERROR: expected operand, got {:?}",
                 self.peek()
             ));
+        }
+        if action == 12 {
+            self.expect("[")?;
+            let mut bits = 0;
+            let mut lanes = Vec::new();
+            let mut literal = 0;
+            loop {
+                if lanes.len() == 64 {
+                    return Err("TYPE_ERROR: register literal exceeds 64 lanes".into());
+                }
+                let item = self.expr(vars, nodes, lane)?;
+                if item.reg || item.bits > 64 {
+                    return Err("TYPE_ERROR: register lanes must be single-word scalars".into());
+                }
+                let atom = item.lanes[0];
+                if item.bits == 0 {
+                    if let Atom::Const(n) = atom {
+                        literal = literal.max(n);
+                    }
+                } else if bits == 0 {
+                    bits = item.bits;
+                } else if bits != item.bits {
+                    return Err("TYPE_ERROR: incompatible register lane widths".into());
+                }
+                lanes.push(atom);
+                if self.eat("]") {
+                    break;
+                }
+                self.expect(",")?;
+            }
+            if bits != 0 && literal > limit(bits as u8) {
+                return Err("TYPE_ERROR: literal exceeds register lane width".into());
+            }
+            return Ok(Value {
+                reg: true,
+                bits,
+                lanes,
+            });
         }
         if action == 3 {
             self.word()?;
