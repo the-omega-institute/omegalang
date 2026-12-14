@@ -190,3 +190,79 @@ pub fn omega_gate_plan(x: [u64; 1]) -> (bool, [u64; 8]) {
     (true, [t2, t7, t12, t14, t17, t20, t22, t24])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 65535u64 && x[1] <= 65535u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (x[1] as int) { x[0] as int } else { x[1] as int };
+                let t1 = if (x[0] as int) <= (x[1] as int) { x[1] as int } else { x[0] as int };
+                r.1[0] == t0 && r.1[1] == t1
+            },
+))]
+pub fn omega_wire_key(x: [u64; 2]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 65535u64 && x[1] <= 65535u64);
+    let t0 = if x[0] <= x[1] { x[0] } else { x[1] };
+    let t1 = if x[0] <= x[1] { x[1] } else { x[0] };
+    (true, [t0, t1])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 65535u64 && x[1] <= 65535u64 && x[2] <= 65535u64 && x[3] <= 65535u64 && x[4] <= 65535u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) + (x[1] as int);
+                let t1 = (t0 as int) + (2u64 as int);
+                let t2 = (t0 as int) + (3u64 as int);
+                let t3 = if (t2 as int) <= (65535u64 as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[4] as int) <= (t1 as int) { x[4] as int } else { 0u64 as int };
+                let t5 = (x[0] as int) + (3u64 as int);
+                let t6 = (x[3] as int) + (1u64 as int);
+                let t7 = if (t6 as int) <= (x[4] as int) { t4 as int } else { 0u64 as int };
+                let t8 = if (t5 as int) <= (x[4] as int) { t7 as int } else { 0u64 as int };
+                let t9 = if (x[4] as int) <= (0u64 as int) { t3 as int } else { t8 as int };
+                let t10 = if (t1 as int) <= (65535u64 as int) { t9 as int } else { 0u64 as int };
+                let t11 = if (x[3] as int) <= (t1 as int) { t10 as int } else { 0u64 as int };
+                let t12 = if (x[2] as int) <= (x[3] as int) { t11 as int } else { 0u64 as int };
+                let t13 = if (x[2] as int) <= (0u64 as int) { 0u64 as int } else { t12 as int };
+                r.1[0] == t13
+            },
+))]
+pub fn omega_wire_slot(x: [u64; 5]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 65535u64 && x[1] <= 65535u64 && x[2] <= 65535u64 && x[3] <= 65535u64 && x[4] <= 65535u64);
+    let t0 = x[0].checked_add(x[1]).unwrap();
+    let t1 = t0.checked_add(2u64).unwrap();
+    let t2 = t0.checked_add(3u64).unwrap();
+    let t3 = if t2 <= 65535u64 { t2 } else { 0u64 };
+    let t4 = if x[4] <= t1 { x[4] } else { 0u64 };
+    let t5 = x[0].checked_add(3u64).unwrap();
+    let t6 = x[3].checked_add(1u64).unwrap();
+    let t7 = if t6 <= x[4] { t4 } else { 0u64 };
+    let t8 = if t5 <= x[4] { t7 } else { 0u64 };
+    let t9 = if x[4] <= 0u64 { t3 } else { t8 };
+    let t10 = if t1 <= 65535u64 { t9 } else { 0u64 };
+    let t11 = if x[3] <= t1 { t10 } else { 0u64 };
+    let t12 = if x[2] <= x[3] { t11 } else { 0u64 };
+    let t13 = if x[2] <= 0u64 { 0u64 } else { t12 };
+    (true, [t13])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 65535u64 && x[1] <= 65535u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (2u64 as int) <= (x[0] as int) { 1u64 as int } else { x[1] as int };
+                let t1 = if (x[0] as int) <= (2u64 as int) { t0 as int } else { x[1] as int };
+                let t2 = if (1u64 as int) <= (x[0] as int) { 2u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { t1 as int };
+                r.1[0] == t3
+            },
+))]
+pub fn omega_inverse(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 65535u64 && x[1] <= 65535u64);
+    let t0 = if 2u64 <= x[0] { 1u64 } else { x[1] };
+    let t1 = if x[0] <= 2u64 { t0 } else { x[1] };
+    let t2 = if 1u64 <= x[0] { 2u64 } else { t1 };
+    let t3 = if x[0] <= 1u64 { t2 } else { t1 };
+    (true, [t3])
+}
+

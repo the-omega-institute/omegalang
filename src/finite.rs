@@ -51,13 +51,14 @@ struct Circuit {
     sites: BTreeMap<Wire, [Wire; 5]>,
 }
 impl Circuit {
-    // verus-boundary 0cd1e23fe5e744e62994e97c9c60f1873ade9a0b0c09e1664adcd8b66155c620 Translate a pair of SSA wire handles to a shared OC01 NAND record.
+    // verus-boundary 6310db7195474f535da621b7e76353040aeeb8594c5defca1bd3c47b89b9517d Translate a pair of SSA wire handles to a shared OC01 NAND record.
     fn nand(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        let key = (a.min(b), a.max(b));
-        if let Some(&z) = self.intern.get(&key) {
+        let key = crate::column::wire_key(a, b);
+        let cached = self.intern.get(&key).copied().unwrap_or(0);
+        let z = crate::column::wire_slot(self.inputs, self.gates.len(), key, cached).ok_or(GAP)?;
+        if cached != 0 {
             return Ok(z);
         }
-        let z = crate::limits::next_wire(self.inputs, self.gates.len()).ok_or(GAP)?;
         self.gates.push(key);
         self.intern.insert(key, z);
         if a == b {
@@ -66,7 +67,7 @@ impl Circuit {
         }
         Ok(z)
     }
-    // verus-boundary 260f7baf41931a0795ae2ea6480aac0b82b321b2f932caf8fb874c1eaf132be9 Resolve generated gate slots using the OC01 wire and complement caches.
+    // verus-boundary 1071fe3cd6a3d6ea8a991718b7f8c94d2d37600cbe1e312766278b2344d4b95d Resolve generated gate slots using the OC01 wire and complement caches.
     fn gate(&mut self, op: u8, a: Wire, b: Wire) -> Result<Wire> {
         let plan = crate::column::gate_plan(op, a, b);
         let mut slots = [0, a, b, 0, 0, 0, 0];
@@ -79,14 +80,13 @@ impl Circuit {
             let (x, y) = (slots[l], slots[r]);
             let z = match (l, r) {
                 (0, _) => y,
-                (_, 0) => match x {
-                    T => F,
-                    F => T,
-                    _ => match self.inverses.get(&x) {
-                        Some(&wire) => wire,
+                (_, 0) => {
+                    let cached = self.inverses.get(&x).copied().unwrap_or(0);
+                    match crate::column::inverse(x, cached) {
+                        Some(wire) => wire,
                         None => self.nand(x, x)?,
-                    },
-                },
+                    }
+                }
                 _ => self.nand(x, y)?,
             };
             last += 1;

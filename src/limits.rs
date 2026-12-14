@@ -165,20 +165,6 @@ pub fn select(left: u64, right: u64, yes: u64, no: u64) -> u64 {
     if left <= right { yes } else { no }
 }
 
-/// Wires 1 and 2 are constants. Allocate after all inputs and earlier gates.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-       r.is_some() == (inputs + prior + 3 <= u16::MAX),
-       r.is_some() ==> r.unwrap() == inputs + prior + 3,
-))]
-pub fn next_wire(inputs: u16, prior: usize) -> Option<u16> {
-    if inputs <= u16::MAX - 3 && prior <= (u16::MAX - 3 - inputs) as usize {
-        Some(inputs + prior as u16 + 3)
-    } else {
-        None
-    }
-}
-
 /// Continue scanning a clause only while it could force one literal or fail.
 /// Zero means no unassigned literal so far. A satisfied clause or a second
 /// open literal cannot justify a hint at this point.
