@@ -23,15 +23,30 @@ fn parse(state: U64, symbol: U64) -> U64
     return select(state <= 0, primary, next);
 }
 
-// Width 0 denotes a scalar. A one-lane register is a distinct type.
-// Return 0 for a type error or the number of lane operations to emit.
-fn lanes(left: U64, right: U64, scalar: U64) -> U64
-    witness(left=1,right=1,scalar=0)
-    requires left <= 64 && right <= 64 && scalar <= 1
-    ensures result == select(left == right, select(left <= 0, 1, select(scalar <= 0, left, 0)), 0)
+// Pair the actual storage words, preserving scalar versus register identity.
+// A scalar may span many words. Wide arithmetic forbids registers.
+fn lanes(lreg: U64, left: U64, rreg: U64, right: U64, scalar: U64) -> U64
+    witness(lreg=0,left=2,rreg=0,right=2,scalar=1)
+    requires lreg<=1 && rreg<=1 && scalar<=1 && left<=left && right<=right
+    ensures result == select(lreg==rreg,select(left==right,
+        select(left<=64,select(scalar<=0,left,select(lreg<=0,left,0)),0),0),0)
 {
-    let width = select(left <= 0, 1, select(scalar <= 0, left, 0));
-    return select(left == right, width, 0);
+    let allowed=select(scalar<=0,left,select(lreg<=0,left,0));
+    let size=select(left<=64,allowed,0);
+    return select(lreg==rreg,select(left==right,size,0),0);
+}
+
+// Zero denotes an unsized operand. Two literals inherit their context.
+// A nonzero result identifies the single width for the expression.
+fn common(left: U64, right: U64, fallback: U64) -> U64
+    witness(left=0,right=128,fallback=64)
+    requires left<=65535 && right<=65535 && fallback<=65535
+    ensures result == select(left<=0,select(right<=0,fallback,right),
+        select(right<=0,left,select(left==right,left,0)))
+{
+    let inferred=select(right<=0,fallback,right);
+    let typed=select(right<=0,left,select(left==right,left,0));
+    return select(left<=0,inferred,typed);
 }
 
 // A repeated node can still be referenced when the table is full.
@@ -46,13 +61,15 @@ fn intern(base: U64, used: U64, earlier: U64) -> U64
     return select(used <= earlier, append, 1);
 }
 
-// The machine backend stores one word per lane. Reject before narrowing.
-fn extent(slots: U64, bits: U64) -> U64
-    witness(slots=2,bits=8)
-    requires slots <= slots && bits <= bits
-    ensures result == select(slots <= 0, 0, select(slots <= 64,
-        select(bits <= 64, bits, 0), 0))
+// Check the original U64 values before the host narrows storage indices.
+fn extent(reg: U64, slots: U64, bits: U64) -> U64
+    witness(reg=1,slots=2,bits=8)
+    requires reg<=1 && slots<=slots && bits<=bits
+    ensures result == select(reg<=0,select(bits<=4096,bits,0),
+        select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)))
 {
-    let width = select(bits <= 64, bits, 0);
-    return select(slots <= 0, 0, select(slots <= 64, width, 0));
+    let natural=select(bits<=4096,bits,0);
+    let lane=select(bits<=64,bits,0);
+    let register=select(slots<=0,0,select(slots<=64,lane,0));
+    return select(reg<=0,natural,register);
 }

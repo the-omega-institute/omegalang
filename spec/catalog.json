@@ -11,6 +11,7 @@
         "Check both linked functions and all 16 column cases.",
         "Rebuild the scanner transition from the fold-capable seed. Check the mode, cursor, token start and event in all three modes against the byte grammar.",
         "Scan eight ASCII bytes at a time in the compiler using a generated fold. Stop before a delimiter or a UTF-8 character. Check all 256 byte values at every position for spaces, words and comments.",
+        "Use generated declaration bounds, literal width resolution and shape checks in the compiler. Independently specify the decisions in Verus, including wide scalars and one-lane registers.",
         "Replay the OS01 substitution for repeated same-wire XORs in decimal_append, remap public wires with L0, and check the final OC01 independently.",
         "Decode quoted strings once with generated escape, hexadecimal and UTF-16 rules. Reject malformed input, embedded zero and decoded text longer than 128 bytes. Rebuild the text module and its consumers twice."
       ],
@@ -23,7 +24,8 @@
         "https://github.com/the-omega-institute/omegalang/issues/31",
         "https://github.com/the-omega-institute/omegalang/issues/41",
         "https://github.com/the-omega-institute/omegalang/issues/46",
-        "https://github.com/the-omega-institute/omegalang/issues/44"
+        "https://github.com/the-omega-institute/omegalang/issues/44",
+        "https://github.com/the-omega-institute/omegalang/issues/51"
       ]
     },
     {

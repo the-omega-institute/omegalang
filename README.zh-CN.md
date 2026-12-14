@@ -92,7 +92,7 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 标量表达式 `select(a <= b, yes, no)` 按无符号比较选值，也支持 `==`。四个操作数均先求值，任何中间运算溢出都会被拒绝。静态上界取两个候选值上界的较大者。编译器判断分支，MM0 对见证输入核验 `b - a` 和选中值加零这两次算术转换。[词法规则](bootstrap/tokens.omega) 用它识别字节类别和最长复合运算符。
 
-[位列程序](bootstrap/column.omega) 处理算术和词元长度。[词法程序](bootstrap/tokens.omega) 控制分词、注释和复合运算符。[表达式程序](bootstrap/expr.omega) 选择解析动作，判断类型宽度，以及何时复用计算结果。
+[位列程序](bootstrap/column.omega) 处理算术和词元长度。[词法程序](bootstrap/tokens.omega) 控制分词、注释和复合运算符。[表达式程序](bootstrap/expr.omega) 选择解析动作、检查声明范围、推断字面量位宽、判断类型和槽数是否匹配，并决定何时复用计算结果。比如 `Nat[128]` 允许跨字进位，`Reg[2,64]` 分槽计算，二者不能混用。[三条 Verus 契约](src/column.rs) 独立描述这三类类型判断。Rust 仍负责读取字面量、检查数值和分配存储空间。
 
 [输出程序](bootstrap/emit.omega) 生成 Rust 和 Verus 运算语句、操作数、MM0 位表达式和定理声明、定理名后缀以及 MM1 算术调用。比如 `byte(i,"AB")` 在位置 0 和 1 分别返回 65 和 66，越界返回 0。文本使用 JSON 引号和转义，解码后最多 128 个 UTF-8 字节，不能含零字节。每个 `@` 填入下一个参数，参数里的字符按原样保留。
 
