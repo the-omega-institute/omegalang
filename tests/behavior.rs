@@ -300,9 +300,75 @@ fn interval_debits_respect_the_guard_and_local_call_source() {
 }
 
 #[test]
+fn word_intervals_reach_the_next_subtraction_and_width_check() {
+    let cases: [(&str, &str, &str, u64, u64, fn(u64) -> u64); 5] = [
+        ("U64", "x<=7", "x+1-1", 0, 7, |x| x),
+        ("U64", "5<=x && x<=12", "(x-3)-2", 5, 12, |x| x-5),
+        ("U64", "x<=12", "select(x<=5,5,x)-5", 0, 12, |x| x.max(5)-5),
+        ("U64", "x<=12", "select(5<=x,x,5)-5", 0, 12, |x| x.max(5)-5),
+        ("Nat[8]", "5<=x", "(x-5)+5", 5, 255, |x| x),
+    ];
+    for (ty, condition, expr, lo, hi, value) in cases {
+        let src = format!("fn delta(x:{ty})->{ty} witness(x=5) requires {condition}
+            ensures result=={expr} {{return {expr};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in lo..=hi {
+            let expected = (true, vec![value(x)]);
+            assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+            assert_eq!(b.observe(&[x]).unwrap(), expected);
+        }
+    }
+    for (ty, condition, expr, x, error) in [
+        ("U64", "x<=7", "x+1-2", 0, "OBL_SUB_EXACT"),
+        ("U64", "4<=x && x<=12", "(x-3)-2", 4, "OBL_SUB_EXACT"),
+        ("U64", "x<=12", "select(x<=4,4,x)-5", 0, "OBL_SUB_EXACT"),
+        ("Nat[8]", "5<=x", "(x-5)+6", 255, "bit width"),
+        ("U64", "x<=7", "select(x<=x,1,x-1)", 0, "OBL_SUB_EXACT"),
+    ] {
+        let src = format!("fn delta(x:{ty})->{ty} witness(x=5) requires {condition}
+            ensures result==x {{let unused={expr}; return x;}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert!(proof::validate(&f).unwrap_err().contains(error), "{expr}");
+        assert!(native::interpret(&f, &[x]).is_err());
+        assert_eq!(circuit_flags(&f, &[x]), (true, true, true));
+    }
+}
+
+#[test]
+fn word_intervals_follow_the_success_guard_and_exact_operand_identity() {
+    let guard = "fn delta(x:U64)->(bool,U64) witness(x=5) requires x<=12
+        ensures result.0==true ==> (x>=5 && result.1==(x-3)-2)
+        ensures result.0==false ==> (exists i in 0..1 => x<5) && result.1==x
+        {if x>=5 {return (true,(x-3)-2);} else {return (false,x);}}";
+    let f = front::parse(guard).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for x in 0..=12 {
+        let expected = if x>=5 { (true, vec![x-5]) } else { (false, vec![x]) };
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(b.observe(&[x]).unwrap(), expected);
+    }
+    let src = "fn compare(x:U64,y:U64)->U64 witness(x=0,y=0) requires x<=3 && y<=3
+        ensures result==select(x<=x,1,0)-1 {return select(x<=x,1,0)-1;}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(b.observe(&[1,0]).unwrap(), (true, vec![0]));
+    let f = front::parse(&src.replace("x<=x", "x<=y")).unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("OBL_SUB_EXACT"));
+    assert_eq!(circuit_flags(&f, &[1,0]), (true, true, true));
+}
+
+#[test]
 fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
-    use column::{Atom::*, Op::*, arithmetic_bound, covered};
+    use column::{Atom::*, Interval, Op::*, arithmetic_bound, covered};
     let max = u64::MAX;
+    let cap = |hi| Interval { lo: 0, hi };
     for small in [Const(0), Temp(0), Param(1)] {
         assert!(!covered((small, 9), (Param(0), 5), false, false, 0));
     }
@@ -315,23 +381,30 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
             for carry in [0, 1] {
                 let ordered = covered((Param(0), top), (Param(1), bottom), false, false, carry);
                 assert_eq!(ordered, top as u128 + carry as u128 <= bottom as u128);
-                assert_eq!(arithmetic_bound(Sub, Some(true), bottom, top, carry, ordered),
-                    (0, u64::from(!ordered)));
-                assert_eq!(arithmetic_bound(Sub, Some(false), bottom, top, carry, ordered),
-                    (0, if ordered { bottom } else { max }));
+                let a = Interval { lo: bottom, hi: bottom };
+                let b = cap(top);
+                assert_eq!(arithmetic_bound(Sub, Some(true), a, b, carry, ordered),
+                    (0, cap(u64::from(!ordered))));
+                assert_eq!(arithmetic_bound(Sub, Some(false), a, b, carry, ordered),
+                    (0, cap(if ordered { bottom } else { max })));
                 let sum = top as u128 + bottom as u128 + carry as u128;
-                assert_eq!(arithmetic_bound(Add, Some(true), bottom, top, carry, false),
-                    (0, (sum >> 64) as u64));
-                assert_eq!(arithmetic_bound(Add, Some(false), bottom, top, carry, false),
-                    (0, sum.min(max as u128) as u64));
+                assert_eq!(arithmetic_bound(Add, Some(true), a, b, carry, false),
+                    (0, cap((sum >> 64) as u64)));
+                assert_eq!(arithmetic_bound(Add, Some(false), a, b, carry, false),
+                    (0, cap(sum.min(max as u128) as u64)));
             }
         }
     }
     for op in [Add, Sub] {
-        assert_eq!(arithmetic_bound(op, Some(true), max, max, max, true).0, 3);
+        assert_eq!(arithmetic_bound(op, Some(true), cap(max), cap(max), max, true).0, 3);
     }
-    assert_eq!(arithmetic_bound(Add, None, max, 1, 0, false).0, 1);
-    assert_eq!(arithmetic_bound(Sub, None, max, 1, 0, false).0, 2);
+    assert_eq!(arithmetic_bound(Add, None, cap(max), cap(1), 0, false).0, 1);
+    assert_eq!(arithmetic_bound(Sub, None, cap(max), cap(1), 0, false).0, 2);
+    let pair = Interval { lo: 1, hi: 2 };
+    assert_eq!(arithmetic_bound(Sub, None, pair, pair, 0, true), (0, cap(1)));
+    let edge = Interval { lo: max-2, hi: max-2 };
+    assert_eq!(arithmetic_bound(Add, None, edge, pair, 0, false),
+        (0, Interval { lo: max-1, hi: max }));
 }
 
 #[test]
@@ -1499,18 +1572,25 @@ fn selected_and_unselected_values_must_fit() {
 
 #[test]
 fn select_limits_keep_atom_identity_and_handle_zero_and_maximum() {
+    use column::{Interval, select_interval, term};
     use front::Atom::{Const, Param, Temp};
-    let x = (Param(0), u64::MAX);
-    let zero = (Const(0), 0);
-    let max = (Const(u64::MAX), u64::MAX);
-    let seven = (Const(7), 7);
-    assert_eq!(column::select_limit(x, zero, x, zero), 0);
-    assert_eq!(column::select_limit(zero, x, zero, x), 0);
-    assert_eq!(column::select_limit(x, max, x, zero), u64::MAX);
-    assert_eq!(column::select_limit(max, x, zero, x), u64::MAX - 1);
-    for other in [(Temp(0), 9), (Param(1), 9), (Const(9), 9)] {
-        assert_eq!(column::select_limit(x, seven, other, zero), 9);
-        assert_eq!(column::select_limit(seven, x, zero, other), 9);
+    let literal = |n| term(Const(n), Interval { lo: n, hi: n }, None);
+    let x = term(Param(0), Interval { lo: 0, hi: u64::MAX }, None);
+    let (zero, seven, max) = (literal(0), literal(7), literal(u64::MAX));
+    assert_eq!(select_interval(x, zero, x, zero), zero.range);
+    assert_eq!(select_interval(zero, x, zero, x), zero.range);
+    assert_eq!(select_interval(x, max, x, zero), x.range);
+    assert_eq!(select_interval(max, x, zero, x).hi, u64::MAX - 1);
+    assert_eq!(select_interval(x, max, max, x), max.range);
+    assert_eq!(select_interval(x, zero, max, x).lo, 1);
+    assert_eq!(select_interval(seven, x, x, seven).lo, 7);
+    assert_eq!(select_interval(x, seven, max, x).lo, 8);
+    for atom in [Temp(0), Param(1), Const(9)] {
+        let other = term(atom, Interval { lo: 0, hi: 9 }, None);
+        assert_eq!(select_interval(x, seven, other, zero).hi, 9);
+        assert_eq!(select_interval(seven, x, zero, other).hi, 9);
+        assert_eq!(select_interval(x, seven, max, other).lo, 0);
+        assert_eq!(select_interval(seven, x, other, max).lo, 0);
     }
     for arm in ["0<=x,0,x", "x<=0,x,0", "18446744073709551615<=x,0,x"] {
         let src = format!("fn f(x:U64)->U64 witness(x=0) requires 0<=x
@@ -1550,6 +1630,103 @@ fn select_limits_cover_both_orders_and_keep_real_call_checks() {
         assert!(native::interpret(&f, &[8]).unwrap_err().contains("call precondition"));
         assert_eq!(circuit_flags(&f, &[8]), (true, true, true));
     }
+}
+
+#[test]
+fn direct_offset_selection_matches_all_small_integer_ranges() {
+    use column::{Atom::*, Interval, Node, Op, select_interval, term};
+    let sum = Node::Binary(Op::Add, Param(0), Const(1));
+    let terms = [
+        term(Param(0), Interval { lo: 0, hi: 3 }, None),
+        term(Param(1), Interval { lo: 2, hi: 4 }, None),
+        term(Param(2), Interval { lo: 0, hi: 2 }, None),
+        term(Const(0), Interval { lo: 0, hi: 0 }, None),
+        term(Const(1), Interval { lo: 1, hi: 1 }, None),
+        term(Const(2), Interval { lo: 2, hi: 2 }, None),
+        term(Temp(0), Interval { lo: 1, hi: 4 }, Some(sum)),
+    ];
+    for i in 0..7usize.pow(4) {
+        let [a, b, y, n] = [i%7, i/7%7, i/49%7, i/343];
+        let mut expected = Interval { lo: u64::MAX, hi: 0 };
+        for x in 0..=3 {
+            for v in 2..=4 {
+                for z in 0..=2 {
+                    let values = [x, v, z, 0, 1, 2, x+1];
+                    let value = values[if values[a] <= values[b] { y } else { n }];
+                    expected.lo = expected.lo.min(value);
+                    expected.hi = expected.hi.max(value);
+                }
+            }
+        }
+        assert_eq!(select_interval(terms[a], terms[b], terms[y], terms[n]), expected,
+            "select({a}<={b},{y},{n})");
+    }
+}
+
+#[test]
+fn offset_selection_requires_checked_exact_addition() {
+    use column::{Atom::*, Interval, Node, Op, select_interval, term};
+    let src = "fn compare(x:U64)->U64 witness(x=0) requires x<=3
+        ensures result==select(x<=x+1,1,0)-1 {return select(x<=x+1,1,0)-1;}";
+    for arms in ["x<=x+1,1,0", "x+1<=x,0,1", "1+x<=x,0,1", "x+0<=x,1,0"] {
+        let f = front::parse(&src.replace("x<=x+1,1,0", arms)).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in 0..=3 {
+            assert_eq!(native::interpret(&f, &[x]).unwrap(), (true, vec![0]));
+            assert_eq!(b.observe(&[x]).unwrap(), (true, vec![0]));
+        }
+    }
+    let f = front::parse(&src.replace("x<=3", "0<=x")).unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("OBL_HORIZON_U64"));
+    assert_eq!(circuit_flags(&f, &[u64::MAX]), (true, true, true));
+    let full = Interval { lo: 0, hi: u64::MAX };
+    let x = term(Param(0), full, None);
+    let wrapped = term(Temp(0), full, Some(Node::Limb {
+        op: Op::Add, x: Param(0), y: Const(1), carry: Const(0), high: false,
+    }));
+    let literal = |k| term(Const(k), Interval { lo: k, hi: k }, None);
+    assert_eq!(select_interval(x, wrapped, literal(1), literal(0)), Interval { lo: 0, hi: 1 });
+    let high = Interval { lo: u64::MAX-1, hi: u64::MAX };
+    let t = term(Temp(0), high, Some(Node::Binary(Op::Add, Const(u64::MAX-1), Param(0))));
+    let y = term(Param(1), high, None);
+    assert_eq!(select_interval(t, y, t, y), high);
+}
+
+#[test]
+fn selected_call_checks_remaining_inputs_at_choice_leaves() {
+    let src = "fn zero(n:U64)->U64 witness(n=0) requires n<=0 ensures result==n {return n;}
+        fn caller(x:U64)->U64 witness(x=0) requires x<=3
+        ensures result==zero(select(x<=x+1,0,1))
+        {return zero(select(x<=x+1,0,1));}";
+    for arms in ["x<=x+1,0,1", "x+1<=x,1,0"] {
+        let f = front::parse(&src.replace("x<=x+1,0,1", arms)).unwrap().remove(1);
+        proof::validate(&f).unwrap();
+        let bundle = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+        for x in 0..=3 {
+            assert_eq!(bundle.observe(&[x]).unwrap(), (true, vec![0]));
+        }
+        let truncated = &bundle.lrat[..bundle.lrat.len() / 2];
+        assert!(omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, truncated).is_err());
+    }
+    // Neither argument order should spend the branch budget on y and z.
+    for (params, witness) in [
+        ("x:U64,y:U64,z:U64", "x=0,y=1,z=1"),
+        ("y:U64,z:U64,x:U64", "y=1,z=1,x=0"),
+    ] {
+        let extra = src.replace("x:U64", params).replace("x=0", witness)
+            .replace("requires x<=3", "requires x<=3 && 1<=y && 1<=z");
+        let f = front::parse(&extra).unwrap().remove(1);
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    }
+    let bad = front::parse(&src.replace("x<=x+1", "x+1<=x")).unwrap().remove(1);
+    assert!(proof::validate(&bad).unwrap_err().contains("call precondition"));
+    assert!(native::interpret(&bad, &[0]).unwrap_err().contains("call precondition"));
+    assert!(finite::encode(&bad).is_err());
 }
 
 fn expected_kind(byte: u8) -> u64 {

@@ -535,24 +535,43 @@ impl Cnf {
         Err(values)
     }
 
-    // verus-boundary eea5d5c5992b3f5fd067d918be07ea4e3b99ba58bf04ca6a335637fb1adae590 Traverse split sources and remaining open inputs, restoring assumptions after each child.
+    // verus-boundary bf26f5d8ba2f9289b24205d858b5533ed50062a1d7af10e81fd444c15efed6cc Traverse split sources and remaining open inputs, restoring assumptions after each child.
     fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
         loop {
             let conflict = self.propagate(assumed);
             let item = match source {
                 Split::Inputs(bits, end) => match bits.split_last() {
                     Some((&bit, rest)) => Some((bit, [Split::Inputs(rest, end); 2])),
-                    // The original word is exhausted. Only split a live input
-                    // still open after propagation. Never guess an internal gate.
                     None => conflict.as_ref().err().and_then(|states| {
                         (3..end).rev()
                             .find(|&i| states[i] == [1, 1] && !self.incident[i].is_empty())
                             .map(|i| (i as Wire, [Split::Inputs(&[], i); 2]))
                     }),
                 },
-                Split::Choice(c, atom) => c.choices.get(&atom).map(|&(bit, yes, no)| {
-                    (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
-                }),
+                Split::Choice(c, atom) => match c.choices.get(&atom) {
+                    Some(&(bit, yes, no)) => Some((bit, [Split::Choice(c, yes), Split::Choice(c, no)])),
+                    None => {
+                        if let Err(states) = &conflict {
+                            // Prioritize the comparison inputs. The first assumption
+                            // is the entire fault, which also includes unrelated guards.
+                            let end = 3 + c.inputs as usize;
+                            let mut live = vec![false; states.len()];
+                            for &lit in &assumed[1..] {
+                                live[lit.unsigned_abs() as usize] = true;
+                            }
+                            for (i, &(a, b)) in c.gates.iter().enumerate().rev() {
+                                if live[end + i] {
+                                    live[a as usize] = true;
+                                    live[b as usize] = true;
+                                }
+                            }
+                            let bits: Vec<_> = (3..end).filter(|&i| live[i] && states[i] == [1, 1])
+                                .map(|i| i as Wire).collect();
+                            return self.derive(assumed, Split::Inputs(&bits, end), proof);
+                        }
+                        None
+                    }
+                },
             };
             let bit = item.map_or(0, |(wire, _)| wire);
             let known = |lit| matches!(source, Split::Choice(..)) && assumed.contains(&lit);
@@ -712,7 +731,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary 2c0375c8a4f1235c3419d98ef46adbd19e4269451591580288b75f2b6d955dc0 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
+// verus-boundary ebc3adc166169ea6f03134abcfbfbe554aac4fbebab0c7dc3a12f1c2600338d7 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -720,7 +739,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
     let mut split = Vec::new();
     let (mut filter, mut active, mut result, mut fallback) = if let Some(loop_spec) = f.countdown {
         crate::proof::validate(f)?;
-        let bound = crate::proof::high(Atom::Param(0), f, &[]);
+        let bound = crate::proof::interval(Atom::Param(0), f, &[]).hi;
         let (filter, active, next, state) = c.countdown(f, loop_spec, bound)?;
         countdown_bound = Some(bound);
         witness.extend_from_within(..);

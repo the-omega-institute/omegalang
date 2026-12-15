@@ -249,35 +249,51 @@ verus! {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval {
+    pub lo: u64,
+    pub hi: u64,
+}
+
 // None denotes an exact single word. A limb returns either its low
 // word or its outgoing bit, even when the full result does not fit.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires limb.is_none() ==> carry == 0,
     ensures
         (r.0 == 3) == (carry > 1),
-        (r.0 == 1) == (limb.is_none() && op == Op::Add && a + b > u64::MAX),
+        (r.0 == 1) == (limb.is_none() && op == Op::Add && a.hi + b.hi > u64::MAX),
         (r.0 == 2) == (limb.is_none() && op == Op::Sub && !ordered),
         r.0 <= 3,
-        r.0 == 0 ==> {
-            let flag = if op == Op::Add { a + b + carry > u64::MAX } else { !ordered };
-            r.1 == if limb == Some(true) { flag as int } else if flag { u64::MAX as int }
-                else if op == Op::Add { a + b + carry } else { a as int }
+        r.0 == 0 && limb.is_some() ==> {
+            let flag = if op == Op::Add { a.hi + b.hi + carry > u64::MAX } else { !ordered };
+            r.1.lo == 0 &&
+            r.1.hi == if limb == Some(true) { flag as int } else if flag { u64::MAX as int }
+                else if op == Op::Add { a.hi + b.hi + carry } else { a.hi as int }
+        },
+        r.0 == 0 && limb.is_none() && a.lo <= a.hi && b.lo <= b.hi ==> {
+            if op == Op::Add {
+                r.1.lo == a.lo + b.lo && r.1.hi == a.hi + b.hi
+            } else {
+                r.1.lo == if a.lo >= b.hi { a.lo - b.hi } else { 0int } &&
+                r.1.hi == if a.hi >= b.lo { a.hi - b.lo } else { 0int }
+            }
         },
         r.0 == 0 ==> forall|x:u64,y:u64,c:u64|
-            x <= a && y <= b && c <= carry &&
+            a.lo <= x <= a.hi && b.lo <= y <= b.hi && c <= carry &&
             (op == Op::Sub && ordered ==> x >= y + c) ==>
-            0 <= #[trigger] word_output(op, limb, x, y, c) <= r.1,
+            r.1.lo <= #[trigger] word_output(op, limb, x, y, c) <= r.1.hi,
 ))]
 pub fn arithmetic_bound(
-    op: Op, limb: Option<bool>, a: u64, b: u64, carry: u64, ordered: bool,
-) -> (u64, u64) {
+    op: Op, limb: Option<bool>, a: Interval, b: Interval, carry: u64, ordered: bool,
+) -> (u64, Interval) {
     let sub = match op { Op::Add => 0, Op::Sub => 1 };
     let form = match limb { None => 0, Some(false) => 1, Some(true) => 2 };
-    let sum = a as u128 + b as u128 + carry as u128;
-    let (_, [error, bound]) = generated_word::omega_arithmetic_bound([
-        sub, form, a, carry, ordered as u64, sum as u64, (sum / 18446744073709551616u128) as u64,
+    let sum = a.hi as u128 + b.hi as u128 + carry as u128;
+    let (_, [error, lo, hi]) = generated_word::omega_arithmetic_bound([
+        sub, form, a.hi, carry, ordered as u64, sum as u64, (sum / 18446744073709551616u128) as u64,
+        a.lo.saturating_add(b.lo), a.lo.saturating_sub(b.hi), a.hi.saturating_sub(b.lo),
     ]);
-    (error, bound)
+    (error, Interval { lo, hi })
 }
 
 pub type NodeKey = [u64; 9];
@@ -1367,30 +1383,97 @@ pub fn select_seed(wide: bool, yes: Atom, no: Atom) -> (Atom, Atom) {
     (source[on as usize], source[off as usize])
 }
 
-// Each operand carries its previously proved upper bound. Under left > right
-// a zero upper bound on left makes the false branch unreachable.
+#[derive(Clone, Copy)]
+pub struct Term {
+    pub base: Atom,
+    pub add: u64,
+    pub range: Interval,
+}
+
+// The caller supplies the defining node only for a checked earlier temporary.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.range == range,
+        (r.base, r.add) == match source {
+            Some(Node::Binary(Op::Add, a, Atom::Const(c))) => (a, c),
+            Some(Node::Binary(Op::Add, Atom::Const(c), b)) => (b, c),
+            _ => (atom, 0u64),
+        },
+))]
+pub fn term(atom: Atom, range: Interval, source: Option<Node>) -> Term {
+    let (base, add) = if let Some(node) = source {
+        let (tag, a, b, _, _) = node.ordered();
+        let (x, y) = (key(a), key(b));
+        let slot = generated_word::omega_offset_source([tag, x.0, y.0]).1[0] as usize;
+        [(atom, 0), (a, y.1), (b, x.1)][slot]
+    } else { (atom, 0) };
+    Term { base, add, range }
+}
+
+// Apply the offset difference and strict step before clamping either end.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures {
+        let n = bound + to - from - strict as int;
+        r == if n < 0 { 0int } else if n > u64::MAX { u64::MAX as int } else { n }
+    },
+))]
+fn translate(bound: u64, from: u64, to: u64, strict: bool) -> u64 {
+    let wide = bound as u128 + to as u128;
+    wide.saturating_sub(from as u128 + strict as u128).min(u64::MAX as u128) as u64
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        {
-            let a = if yes.0 == left.0 && right.1 < yes.1 { right.1 as int } else { yes.1 as int };
-            let strict = if left.1 == 0 { 0int } else { left.1 - 1 };
-            let b = if no.0 == right.0 && strict < no.1 { strict } else { no.1 as int };
-            r == if a >= b { a } else { b }
-        },
-        forall|read: spec_fn(Atom) -> u64|
-            #[trigger] read(left.0) <= left.1 && read(right.0) <= right.1 &&
-            read(yes.0) <= yes.1 && read(no.0) <= no.1 ==>
-                (if read(left.0) <= read(right.0) { read(yes.0) } else { read(no.0) }) <= r,
+        r.0 == (if yes.0 == left && inclusive < yes.1 { inclusive } else { yes.1 }),
+        r.1 == (if no.0 == right && strict < no.1 { strict } else { no.1 }),
 ))]
-pub fn select_limit(
-    left: (Atom, u64), right: (Atom, u64), yes: (Atom, u64), no: (Atom, u64),
-) -> u64 {
-    let (a, b, y, n) = (key(left.0), key(right.0), key(yes.0), key(no.0));
+fn select_caps(
+    left: Atom, right: Atom, yes: (Atom, u64), no: (Atom, u64), inclusive: u64, strict: u64,
+) -> (u64, u64) {
+    let (a, b, y, n) = (key(left), key(right), key(yes.0), key(no.0));
     let (_, [on, off]) = generated_wiring::omega_select_caps([
-        a.0, a.1, b.0, b.1, y.0, y.1, n.0, n.1, yes.1, no.1,
-        right.1, left.1.saturating_sub(1),
+        a.0, a.1, b.0, b.1, y.0, y.1, n.0, n.1, yes.1, no.1, inclusive, strict,
     ]);
-    on.max(off)
+    (on, off)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn value(t: Term, read: spec_fn(Atom) -> u64) -> int {
+        read(t.base) + t.add
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures forall|read: spec_fn(Atom) -> u64|
+        left.range.lo <= #[trigger] value(left, read) <= left.range.hi &&
+        right.range.lo <= value(right, read) <= right.range.hi &&
+        yes.range.lo <= value(yes, read) <= yes.range.hi &&
+        no.range.lo <= value(no, read) <= no.range.hi ==>
+        r.lo <= (if value(left, read) <= value(right, read) {
+            value(yes, read)
+        } else { value(no, read) }) <= r.hi,
+))]
+pub fn select_interval(left: Term, right: Term, yes: Term, no: Term) -> Interval {
+    let (on_hi, off_hi) = select_caps(
+        left.base, right.base, (yes.base, yes.range.hi), (no.base, no.range.hi),
+        translate(right.range.hi, left.add, yes.add, false),
+        translate(left.range.hi, right.add, no.add, true),
+    );
+    // MAX - y <= MAX - x reverses the offsets as well as the comparison.
+    let (on, off) = select_caps(
+        right.base, left.base, (yes.base, u64::MAX - yes.range.lo), (no.base, u64::MAX - no.range.lo),
+        translate(u64::MAX - left.range.lo, yes.add, right.add, false),
+        translate(u64::MAX - right.range.lo, no.add, left.add, true),
+    );
+    let (a, b) = (key(left.base), key(right.base));
+    let order = generated_word::omega_select_order([
+        a.0, a.1, b.0, b.1, left.add, right.add, left.range.lo, left.range.hi,
+        right.range.lo, right.range.hi,
+    ]).1[0];
+    let (_, [lo, hi]) = generated_word::omega_select_join([
+        order, u64::MAX - on, on_hi, u64::MAX - off, off_hi,
+    ]);
+    Interval { lo, hi }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

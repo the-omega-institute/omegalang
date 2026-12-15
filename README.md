@@ -117,9 +117,13 @@ bound. An incoming borrow of one requires a strict gap. Without a borrow,
 identical operands, a precondition or the active guard can also establish
 the comparison. Each operand keeps its kind and full value or slot.
 
-Rust looks up those facts, combines literal bounds with the generated
-clipping rule and supplies both halves of a widened sum. Omega rejects
-an overflowing single word or an invalid carry. For limbs it bounds the
+Rust intersects literal bounds from preconditions and the success guard,
+stores each intermediate interval and supplies widened and saturating
+arithmetic. Omega rejects an overflowing single word or an invalid carry.
+For single words it adds corresponding endpoints and subtracts opposite
+endpoints, flooring differences at zero only after proving order.
+With `5 <= x` on `Nat[8]`, `x-5` lies in `[0,250]`, so `(x-5)+5` fits
+and `(x-5)+6` can overflow. For limbs it bounds the
 outgoing bit separately and uses the full word range when a carry or
 borrow is possible. [Verus](src/column.rs) checks the decisions against
 integer arithmetic. The independent evaluator still checks unused results.
@@ -291,6 +295,12 @@ For example, `add` has 128 input bits. The filter accepts exactly the pairs with
 
 After the first word, straight-line proofs can split on remaining input wires that occur in the clauses and are still open after propagation. For example, knowing `x` alone may leave several possible values of `y` in `x-(y+1)`. Rust visits the remaining wires in descending order. Omega controls the split, both signs and the existing clause limits. Loop proofs stay within the supplied state bits.
 
+At a leaf of a nested selection, an unresolved call obligation can still
+depend on the comparison inputs. Rust follows the assumed choice wires
+back through the NAND gates and splits open inputs on those paths first.
+For `select(x<=x+1,0,1)` this prioritizes `x` even when other parameters
+come first. The same proof limits and independent LRAT check apply.
+
 A call can move a requirement such as `x <= x` onto the second input.
 Splitting the first input cannot settle that word's borrow chain.
 For an unresolved local check with identical SSA operands, the producer
@@ -406,11 +416,22 @@ For a single word, [select_caps](bootstrap/wiring.omega) checks the
 operand kind and full value or slot. When `a <= b` holds, an arm that
 returns `a` can use the upper bound of `b`. Otherwise an arm returning
 `b` can use one less than the upper bound of `a`. If that bound is zero,
-the false arm is unreachable. Rust supplies the bounds with a saturating
-predecessor and takes the larger of the two refined bounds. Verus checks
-that the chosen value fits. Both `select(y<=7,y,7)` and
+the false arm is unreachable. Reversing the comparison and mapping each
+lower bound `v` to `MAX-v` reuses the same rule for lower bounds.
+For example, `select(y<=5,5,y)` is at least 5. [select_join](bootstrap/word.omega)
+combines both ranges unless a common source or separate ranges settle
+the comparison. Verus checks both endpoints. Both `select(y<=7,y,7)` and
 `select(8<=y,7,y)` therefore meet a call requirement of at most 7.
 All intermediate arithmetic and the call itself are still checked.
+
+[offset_source](bootstrap/word.omega) looks through one checked exact
+addition of a literal on either side. For a common base, `select_order`
+compares the two offsets, so `x<=x+1` holds whenever the sum fits.
+For a branch returning `x+2` under `x+1<=y`, the upper bound becomes
+at most `high(y)+1`. Rust applies the offset difference and any strict
+step in widened arithmetic before clamping. Verus checks the range
+against the integer value of each base plus its offset. A wrapping limb
+keeps its own identity. The analysis does not flatten chains of sums.
 
 [Token classification](bootstrap/tokens.omega) uses this expression for
 byte classes and longest compound operators. For example, when the first
@@ -420,7 +441,7 @@ two bytes are `==`, a third byte of `>` changes the length from two to three.
 
 An explicit witness must supply every argument in parameter order. Preconditions are finite conjunctions of non-strict inequalities over inputs and literals. Postconditions compare the returned expression to the same normalized SSA terms. The guarded form checks the conjunction on success and its existential failure on the original state. The failure branch and its postcondition can only use inputs, aliases and constants. A calculation there is rejected even if the returned value ignores it, since this IR only executes arithmetic when the guard holds. Numeric shifts are constant. Branches and quantifiers use the forms shown in the examples. Unsupported forms fail. A failed supplied witness reports `VACUOUS_PRECONDITION`, which alone cannot establish unsatisfiability.
 
-Every addition requires an upper bound that fits U64. Every subtraction requires a matching input or branch comparison, equal operands, zero subtrahend, or ordered literals. Even unused operations are checked. Unresolved conditions return `PROOF_GAP`. Generated Rust checks preconditions, then uses checked arithmetic. Differential execution includes the witness, boundary values and deterministic pseudorandom valid inputs, with a minimum of 1,000 cases per function.
+Every exact single-word addition requires an upper bound that fits U64. Subtraction requires ordered intervals, equal operands or a matching input or branch comparison. Even unused operations are checked. Unresolved conditions return `PROOF_GAP`. Generated Rust checks preconditions, then uses checked arithmetic. Differential execution includes the witness, boundary values and deterministic pseudorandom valid inputs, with a minimum of 1,000 cases per function.
 
 The MM0 profile has **zero axioms**. Each exported theorem converts an expected bit-string observation into the corresponding cell expression on one witness. The first and last steps carry the required `_witness` and `_sound` names. Intermediate observations use `_traceN`. MM0 checks each conversion independently. The names give no unconditional truth, universal contract proof, or proof of the compiler's translation. Auditors must compare the operand bits and trace ordering to the SSA and witness. The compiler checks these separately from L0.
 
