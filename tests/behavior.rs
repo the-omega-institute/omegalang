@@ -718,14 +718,116 @@ fn rust_files_keep_contracts_loops_and_dispatch_in_their_own_modes() {
     ));
 }
 
-#[test]
-fn rust_layout_checks_predicates_and_returns_before_the_disabled_body() {
-    let src = "fn clipped_gap(x:Nat[128],y:Nat[128])->(bool,Nat[128])
+const CLIPPED: &str = "fn clipped_gap(x:Nat[128],y:Nat[128])->(bool,Nat[128])
         witness(x=[3,0],y=[2,0]) requires 1<=x
         ensures result.0==true ==> (x>=y && result.1==x-y)
         ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==0
         {if x>=y {return (true,x-y);} else {return (false,0);}}";
-    let fs = front::parse(src).unwrap();
+
+#[test]
+fn body_plans_require_a_complete_block_and_fresh_locals() {
+    let rules = front::parse(include_str!("../bootstrap/body.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_body.rs"));
+    let head = "fn f(x:U64)->U64 witness(x=3) requires x<=5 ensures (result==x+1)";
+    let f = front::parse(&format!("{head} {{let a=x; let b=a+1; return b;}}")).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(native::interpret(&f, &[5]).unwrap(), (true, vec![6]));
+    for (tail, error) in [
+        ("", "PARSE_ERROR: missing body"),
+        ("{let", "PARSE_ERROR: unexpected end of file"),
+        ("{let x=x;", "TYPE_ERROR: reassignment"),
+        ("{let a=x; while", "PROOF_GAP: loop must be the first statement of a scalar function"),
+        ("{let a=x;}", "PARSE_ERROR: expected return, got \"}\""),
+        ("{return x", "PARSE_ERROR: expected ;, got \"\""),
+        ("{return x;", "PARSE_ERROR: expected }, got \"\""),
+        ("{return x; let a=x;}", "PARSE_ERROR: expected }, got \"let\""),
+        ("{returnX x;}", "PARSE_ERROR: expected return, got \"returnX\""),
+    ] {
+        assert_eq!(front::parse(&format!("{head}{tail}")).unwrap_err(), error, "{tail}");
+    }
+    let bad = format!("{} {{return x;}}", head.replace("result==x+1", "result<=x"));
+    assert_eq!(front::parse(&bad).unwrap_err(), "PROOF_GAP: unsupported postcondition");
+}
+
+#[test]
+fn body_plans_bind_the_result_on_each_path_before_proof() {
+    let wrong = CLIPPED.replace("false,0", "false,x");
+    let returning_input = wrong.replace("result.1==0", "result.1==x");
+    for (src, expected, valid) in [
+        (CLIPPED, vec![0, 0], true),
+        (wrong.as_str(), vec![1, 0], false),
+        (returning_input.as_str(), vec![1, 0], true),
+    ] {
+        let f = front::parse(src).unwrap().remove(0);
+        assert_eq!(native::interpret(&f, &[1, 0, 2, 0]).unwrap(), (false, expected));
+        if valid {
+            proof::validate(&f).unwrap();
+        } else {
+            assert_eq!(proof::validate(&f).unwrap_err(), "PROOF_GAP: SSA expression differs from postcondition");
+        }
+    }
+    for (old, new, error) in [
+        ("return (true", "return (false", "PARSE_ERROR: expected true, got \"false\""),
+        ("return (false", "return (true", "PARSE_ERROR: expected false, got \"true\""),
+        ("else", "otherwise", "PARSE_ERROR: expected else, got \"otherwise\""),
+        ("(x>=y", "(x<=y", "PROOF_GAP: success guard differs from contract"),
+        ("(x>=y && result.1==x-y)", "(x>=y)", "PROOF_GAP: success guard differs from contract"),
+        ("0..1", "0..2", "PROOF_GAP: guard coverage"),
+        ("x<y", "y<x", "PROOF_GAP: failure guard differs from contract"),
+        ("x<y", "x<=y", "PARSE_ERROR: expected <, got \"<=\""),
+        ("result.1==0", "result.1<=0", "PARSE_ERROR: expected ==, got \"<=\""),
+        ("result.1==0", "result.1==0 trailing", "PROOF_GAP: unsupported contract or unmatched expression"),
+    ] {
+        assert_eq!(front::parse(&CLIPPED.replace(old, new)).unwrap_err(), error, "{new}");
+    }
+}
+
+#[test]
+fn body_plans_quantify_every_slot_and_preserve_guard_orientation() {
+    let src = FIRE.replace("if s >= den", "if forall i in 0..8 => den[i] <= s[i]");
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let mut input = [1; 24];
+    input[23] = 3;
+    assert_eq!(native::interpret(&f, &input).unwrap(), (true, vec![1,1,1,1,1,1,1,3]));
+    for i in 0..8 {
+        input[i] = 0;
+        assert_eq!(native::interpret(&f, &input).unwrap(), (false, input[..8].to_vec()));
+        input[i] = 1;
+    }
+    for n in [0, 65, u64::MAX] {
+        let invalid = src.replacen("0..8", &format!("0..{n}"), 1);
+        assert_eq!(front::parse(&invalid).unwrap_err(), "TYPE_ERROR: range must be nonempty and finite");
+    }
+    let reversed = src.replace("s[i] < den[i]", "den[i] < s[i]");
+    assert_eq!(front::parse(&reversed).unwrap_err(), "PROOF_GAP: failure guard differs from contract");
+}
+
+#[test]
+fn body_plans_read_the_same_state_and_an_exact_loop_exit() {
+    let fs = front::parse(COUNTDOWN).unwrap();
+    for (f, expected) in fs.iter().zip([(3, 11, 3, 3), (1, 64, 1, 1)]) {
+        let c = f.countdown.unwrap();
+        assert_eq!((c.guard, c.invariant, c.step, c.exit), expected);
+    }
+    let lt = front::parse(&COUNTDOWN.replace("result == 0", "result < 1")).unwrap();
+    assert_eq!(native::interpret(&lt[1], &[64]).unwrap(), (true, vec![0]));
+    for (old, new, error) in [
+        ("result == 0", "result == 1", "PARSE_ERROR: expected 0, got \"1\""),
+        ("result < 3", "result <= 3", "PARSE_ERROR: expected <, got \"<=\""),
+        ("result < 3", "result < 3 && x>=1", "PROOF_GAP: unsupported loop postcondition"),
+        ("invariant x", "invariant y", "PARSE_ERROR: expected x, got \"y\""),
+        ("decreases x", "decreases y", "PARSE_ERROR: expected x, got \"y\""),
+        ("x = x", "x = y", "PARSE_ERROR: expected x, got \"y\""),
+        ("return x", "return y", "PARSE_ERROR: expected x, got \"y\""),
+    ] {
+        assert_eq!(front::parse(&COUNTDOWN.replace(old, new)).unwrap_err(), error, "{new}");
+    }
+}
+
+#[test]
+fn rust_layout_checks_predicates_and_returns_before_the_disabled_body() {
+    let fs = front::parse(CLIPPED).unwrap();
     let f = &fs[0];
     assert!(native::interpret(f, &[0, 0, 2, 0]).is_err());
     assert_eq!(native::interpret(f, &[1, 0, 2, 0]).unwrap(), (false, vec![0, 0]));

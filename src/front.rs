@@ -6,7 +6,7 @@ use crate::{
         omega_kind, omega_parse, same_shape,
     },
 };
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
@@ -15,6 +15,16 @@ pub const DEPTH: usize = 64;
 
 pub use crate::column::{Atom, Node, Op};
 pub type Bound = (Atom, Atom);
+
+// Index zero is reserved for padding and unknown input.
+static TERMINALS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut words = vec![String::new()];
+    for group in 0..=1 {
+        let text = crate::emit::expand(column::generated_body::omega_terminal, group, &[]);
+        words.extend(text.split_ascii_whitespace().map(str::to_owned));
+    }
+    words
+});
 
 // Each parsed body owns its index. Only insertion order reaches the backends.
 #[derive(Default)]
@@ -871,12 +881,12 @@ impl<'a> Parser<'a> {
                 .collect::<Result<Vec<_>>>()?;
         }
     }
-    // verus-boundary 5fbc8973c32cbbf200a6538fda858f2e93eed6dba7aab9e673ca31cf3d657b03 Expand a fixed left fold with typed local bindings into ordinary checked SSA.
+    // verus-boundary e6b1e34bc726a07ff2c5034bbf022ae4b3024d1f1697835d11629130510aa9ab Expand a fixed left fold with typed local bindings into ordinary checked SSA.
     fn fold(&mut self, outer: &Env, nodes: &mut Nodes) -> Result<Value> {
         if outer.folding {
             return Err("TYPE_ERROR: nested fold".into());
         }
-        let (index, count) = self.indices(outer)?;
+        let (index, count) = self.indices(outer, false)?;
         self.expect(",")?;
         let state = self.ident()?;
         if state == index || outer.names.get(&state).is_some() {
@@ -905,114 +915,145 @@ impl<'a> Parser<'a> {
         }
         Ok(value)
     }
-    // verus-boundary 9e8c256d46f7262ba3520e59c248c4ae4af428c1cca19cfdda53a17f03d438ba Decode finite source ranges for lane expansion.
-    fn range(&mut self, vars: &Env) -> Result<Option<(String, usize)>> {
-        if !self.eat("forall") {
-            return Ok(None);
-        }
-        let indices = self.indices(vars)?;
-        self.expect("=>")?;
-        Ok(Some(indices))
+    // verus-boundary f2028900d4c9b40303de64ae2344ec617b4c79d026f432bb802891d8c5151293 Look up the complete token in the generated terminal vocabulary.
+    fn look(&self) -> u64 {
+        TERMINALS.iter().position(|s| s == self.peek()).unwrap_or(0) as u64
     }
-    // verus-boundary 9bf984d42c9193b54d714c64e86acb5ac56a32ad039c579cb84d7dc3ec84fb10 Decode finite index bounds shared by quantified contracts and fixed folds.
-    fn indices(&mut self, vars: &Env) -> Result<(String, usize)> {
+    // verus-boundary b0852393905c450d8c7bf48a205b03bc167daecb29f9d1a5bf713d1984d44d29 Consume a nonempty slot using the original mismatch diagnostic.
+    fn fixed(&mut self, code: u64) -> Result<()> {
+        if code != 0 {
+            self.expect(&TERMINALS[code as usize])?;
+        }
+        Ok(())
+    }
+    // verus-boundary 8d03ade69b97cdb67cc73e935e19cc59488001843cc83186e3ffbfc7c147cace Bind the index and read the numeric extent at the generated range action.
+    fn indices(&mut self, vars: &Env, quantified: bool) -> Result<(String, usize)> {
         let index = self.ident()?;
         if vars.names.get(&index).is_some() {
             return Err(format!(
                 "TYPE_ERROR: range index {index} shadows an existing name"
             ));
         }
-        self.expect("in")?;
-        self.expect("0")?;
-        self.expect("..")?;
-        let n = self.number()?;
-        if !(1..=64).contains(&n) {
-            return Err("TYPE_ERROR: range must be nonempty and finite".into());
+        let mut count = 0;
+        for op in column::body_frame(if quantified { 1 } else { 2 }) {
+            if op == 40 {
+                count = column::range_extent(self.number()?);
+                if count == 0 {
+                    return Err("TYPE_ERROR: range must be nonempty and finite".into());
+                }
+            } else {
+                self.fixed(op)?;
+            }
         }
-        Ok((index, n as usize))
+        Ok((index, count))
     }
-    // verus-boundary 8d0b18f95e7af9be7d0820c30a13bba4c42350ce3ff3fa305400471983c8b08b Translate a whole scalar bound to the final subtraction borrow.
-    fn order(&self, a: &Value, b: &Value, ge: bool, nodes: &mut Nodes) -> Result<Vec<Bound>> {
-        if a.bits <= 64 && b.bits <= 64 {
-            return if ge { b.zip(a) } else { a.zip(b) };
+    // verus-boundary ec62b3c39731c5ef79919304452b17c0e37301fb659c57c2f89c5577d6449286 Resolve two expressions and materialize the selected pairs or borrow chain.
+    fn comparison(
+        &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
+        equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
+    ) -> Result<()> {
+        let a = self.expr(vars, nodes, lane)?;
+        let [token, op] = column::comparison(mode, self.look());
+        if token == 0 {
+            self.word()?;
+        } else {
+            self.fixed(token)?;
         }
-        let count = usize::from(a.common(b, 64)?.div_ceil(64));
-        let mut previous = None;
-        for pos in 0..count {
-            let step = crate::column::borrow_plan(
-                ge, pos, a.word(count, pos)?, b.word(count, pos)?, previous,
-            )
-            .ok_or("PROOF_GAP: computed predicate operand")?;
-            previous = Some(self.intern(nodes, step, self.position)?);
+        let b = self.expr(vars, nodes, lane)?;
+        match column::relation(op, a.bits, b.bits) {
+            1 => ordered.extend(a.zip(&b)?),
+            2 => ordered.extend(b.zip(&a)?),
+            direction @ (3 | 4) => {
+                let count = usize::from(a.common(&b, 64)?.div_ceil(64));
+                let mut previous = None;
+                for pos in 0..count {
+                    let step = column::borrow_plan(
+                        direction == 4, pos, a.word(count, pos)?, b.word(count, pos)?, previous,
+                    )
+                    .ok_or("PROOF_GAP: computed predicate operand")?;
+                    previous = Some(self.intern(nodes, step, self.position)?);
+                }
+                ordered.push((previous.ok_or("TYPE_ERROR: empty comparison")?, Atom::Const(0)));
+            }
+            5 => equal.extend(a.zip(&b)?),
+            _ => return Err("PROOF_GAP: unsupported postcondition".into()),
         }
-        Ok(vec![(previous.ok_or("TYPE_ERROR: empty comparison")?, Atom::Const(0))])
+        Ok(())
     }
-    // verus-boundary 3add3cff6f78ee4fc09287d832dd51b814a924c2474126281ae4c074961df704 Translate comparisons to lane-indexed pairs.
-    fn conditions(&mut self, vars: &Env, nodes: &mut Nodes, eq: bool) -> Result<Vec<Bound>> {
-        let range = self.range(vars)?;
+    // verus-boundary fa61670dbb967df4776b56ddf0c447000a974a8dcb30b4642918c76f25632658 Replay the selected conjunction with each bound index in source order.
+    fn conditions(
+        &mut self, vars: &Env, nodes: &mut Nodes, mode: u64,
+    ) -> Result<(Vec<Bound>, Vec<Bound>)> {
+        let [open, _, _, close] = column::condition(mode, self.look());
+        self.fixed(open)?;
+        let quantifier = column::condition(mode, self.look())[1];
+        self.fixed(quantifier)?;
+        let range = if quantifier == 0 { None } else { Some(self.indices(vars, true)?) };
         let start = *self;
-        let mut out = vec![];
+        let (mut equal, mut ordered) = (vec![], vec![]);
         for i in 0..range.as_ref().map_or(1, |(_, n)| *n) {
             *self = start;
             let lane = range.as_ref().map(|(v, _)| (v.as_str(), i));
             loop {
-                let a = self.expr(vars, nodes, lane)?;
-                let ge = if eq {
-                    self.expect("==")?;
-                    false
-                } else if self.eat(">=") {
-                    true
-                } else {
-                    self.expect("<=")?;
-                    false
-                };
-                let b = self.expr(vars, nodes, lane)?;
-                out.extend(if eq {
-                    a.zip(&b)?
-                } else {
-                    self.order(&a, &b, ge, nodes)?
-                });
-                if !self.eat("&&") {
+                self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
+                let next = column::condition(mode, self.look())[2];
+                if next == 0 {
                     break;
                 }
+                self.fixed(next)?;
             }
         }
-        Ok(out)
+        self.fixed(close)?;
+        Ok((equal, ordered))
     }
-    // verus-boundary d869f7efb652e5cf6b1dc48075db6a330307ee08593570f1fa6244aa32a26c40 Translate a source block and its return shape.
-    fn block(
-        &mut self,
-        mut env: Env,
-        nodes: &mut Nodes,
-        branch: Option<bool>,
-    ) -> Result<Value> {
-        while self.eat("let") {
-            let name = self.ident()?;
-            self.expect("=")?;
-            let x = self.expr(&env, nodes, None)?;
-            if env.names.bind(name, x).is_none() {
-                return Err("TYPE_ERROR: reassignment".into());
+    // verus-boundary 6c431d7173b73cdbea7e51ff2f4fe77f9608ebc50fc7deb1696240a0b4cf6cd2 Store local values and evaluate the selected return before consuming its terminator.
+    fn block(&mut self, mut env: Env, nodes: &mut Nodes, branch: u64) -> Result<Value> {
+        loop {
+            let mut name = String::new();
+            let mut result = None;
+            for op in column::statement(self.look(), branch) {
+                match op {
+                    40 => name = self.ident()?,
+                    41 => {
+                        let value = self.expr(&env, nodes, None)?;
+                        if env.names.bind(std::mem::take(&mut name), value).is_none() {
+                            return Err("TYPE_ERROR: reassignment".into());
+                        }
+                    }
+                    42 => return Err("PROOF_GAP: loop must be the first statement of a scalar function".into()),
+                    43 => result = Some(self.expr(&env, nodes, None)?),
+                    _ => self.fixed(op)?,
+                }
             }
-            self.expect(";")?;
+            if let Some(v) = result {
+                return Ok(v);
+            }
         }
-        if self.peek() == "while" {
-            return Err("PROOF_GAP: loop must be the first statement of a scalar function".into());
-        }
-        self.expect("return")?;
-        if let Some(b) = branch {
-            self.expect("(")?;
-            self.expect(if b { "true" } else { "false" })?;
-            self.expect(",")?
-        }
-        let v = self.expr(&env, nodes, None)?;
-        if branch.is_some() {
-            self.expect(")")?
-        }
-        self.expect(";")?;
-        self.expect("}")?;
-        Ok(v)
     }
-    // verus-boundary c852f5e651f2897ae82f72d0ca1627e9bf0880b9ac3f981d171de7a3edc1f456 Translate function contracts, witness and body to the lane IR.
+    // verus-boundary b10b353f1b5915ee3bcf6c6b771da01af0ea4652aa09619c750bdf761bfb475a Capture loop fields and switch from the body to the saved postcondition cursor.
+    fn countdown(&mut self, mut post: Self, name: &str) -> Result<Countdown> {
+        let mut stream = self;
+        let (mut guard, mut invariant, mut step) = (0, 0, 0);
+        for op in column::countdown() {
+            match op {
+                40 => stream.expect(name)?,
+                41 => guard = stream.number()?,
+                42 => invariant = stream.number()?,
+                43 => step = stream.number()?,
+                44 => stream = &mut post,
+                _ => stream.fixed(op)?,
+            }
+        }
+        let [cmp, literal, bound] = column::exit_bound(post.look());
+        post.fixed(cmp)?;
+        post.fixed(literal)?;
+        let exit = if bound == 0 { post.number()? } else { bound };
+        if !column::contract_accept(true, post.tokens.len(), true) {
+            return Err("PROOF_GAP: unsupported loop postcondition".into());
+        }
+        Ok(Countdown { guard, invariant, step, exit })
+    }
+    // verus-boundary 04d884eaacc119a1c40d47a4362f2895262b3f8f2e21401b8ef998078bc1a258 Bind parameters and witnesses, execute body and contract actions and compare concrete SSA bounds.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1101,9 +1142,10 @@ impl<'a> Parser<'a> {
             }
             self.expect(")")?;
         }
-        self.expect("requires")?;
+        let [requires, open, ..] = column::body_frame(0);
+        self.fixed(requires)?;
         let mut nodes = Nodes::default();
-        f.requires = self.conditions(&env, &mut nodes, false)?;
+        f.requires = self.conditions(&env, &mut nodes, 0)?.1;
         let mut first = 0;
         for ty in &f.params {
             let used = (ty.bits % 64) as u8;
@@ -1126,183 +1168,104 @@ impl<'a> Parser<'a> {
         let body = self
             .tokens
             .iter()
-            .position(|x| x.raw == "{")
+            .position(|x| x.raw == TERMINALS[open as usize])
             .ok_or("PARSE_ERROR: missing body")?;
         post.tokens = &self.tokens[..body];
         self.tokens = &self.tokens[body + 1..];
         self.position += body + 1;
-        if self.eat("while") {
-            if f.inputs != 1
-                || pair
-                || ret.reg
-                || f.params != [ret]
-            {
-                return Err("PROOF_GAP: countdown needs one scalar input and output".into());
+        let mut result = None;
+        for op in column::body(self.look(), pair, f.inputs, ret.reg, f.params == [ret]) {
+            match op {
+                40 => {
+                    f.guard = self.conditions(&env, &mut nodes, 0)?.1;
+                    if !nodes.ordered.iter().all(Node::input_borrow) {
+                        return Err("PROOF_GAP: guard arithmetic".into());
+                    }
+                    f.predicate_len = nodes.ordered.len();
+                }
+                41 | 43 => {
+                    let local = Env { prior: Some(scope), ..env.clone() };
+                    result = Some(self.block(local, &mut nodes, u64::from(op == 41))?);
+                }
+                42 => {
+                    let mut detached = Nodes::default();
+                    let fallback = self.block(env.clone(), &mut detached, 2)?;
+                    if !detached.ordered.is_empty() {
+                        return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
+                    }
+                    f.fallback = fallback.typed(ret)
+                        .filter(|v| !v.lanes.iter().any(|a| matches!(a, Atom::Temp(_))))
+                        .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
+                }
+                44 => {
+                    f.countdown = Some(self.countdown(post, &names[0])?);
+                    f.result = vec![Atom::Param(0)];
+                    f.nodes = nodes.ordered;
+                    return Ok(f);
+                }
+                45 => return Err("PROOF_GAP: countdown needs one scalar input and output".into()),
+                _ => self.fixed(op)?,
             }
-            let x = &names[0];
-            self.expect(x)?;
-            self.expect(">=")?;
-            let guard = self.number()?;
-            self.expect("invariant")?;
-            self.expect(x)?;
-            self.expect("<=")?;
-            let invariant = self.number()?;
-            self.expect("decreases")?;
-            self.expect(x)?;
-            self.expect("{")?;
-            self.expect(x)?;
-            self.expect("=")?;
-            self.expect(x)?;
-            self.expect("-")?;
-            let step = self.number()?;
-            self.expect(";")?;
-            self.expect("}")?;
-            self.expect("return")?;
-            self.expect(x)?;
-            self.expect(";")?;
-            self.expect("}")?;
-            post.expect("ensures")?;
-            post.expect("result")?;
-            let exit = if post.eat("==") {
-                post.expect("0")?;
-                1
-            } else {
-                post.expect("<")?;
-                post.number()?
-            };
-            if !post.tokens.is_empty() {
-                return Err("PROOF_GAP: unsupported loop postcondition".into());
-            }
-            f.countdown = Some(Countdown {
-                guard,
-                invariant,
-                step,
-                exit,
-            });
-            f.result = vec![Atom::Param(0)];
-            f.nodes = nodes.ordered;
-            return Ok(f);
         }
-        let v = if pair {
-            self.expect("if")?;
-            f.guard = self.conditions(&env, &mut nodes, false)?;
-            if !nodes.ordered.iter().all(Node::input_borrow) {
-                return Err("PROOF_GAP: guard arithmetic".into());
-            }
-            f.predicate_len = nodes.ordered.len();
-            self.expect("{")?;
-            let success = self.block(
-                Env {
-                    prior: Some(scope),
-                    ..env.clone()
-                },
-                &mut nodes,
-                Some(true),
-            )?;
-            self.expect("else")?;
-            self.expect("{")?;
-            let mut fallback_nodes = Nodes::default();
-            let fallback = self.block(env.clone(), &mut fallback_nodes, Some(false))?;
-            if !fallback_nodes.ordered.is_empty() {
-                return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
-            }
-            let fallback = fallback.typed(ret)
-                .filter(|v| !v.lanes.iter().any(|a| matches!(a, Atom::Temp(_))))
-                .ok_or("PROOF_GAP: fallback must be an input or constant")?;
-            self.expect("}")?;
-            f.fallback = fallback.lanes;
-            success
-        } else {
-            self.block(
-                Env {
-                    prior: Some(scope),
-                    ..env.clone()
-                },
-                &mut nodes,
-                None,
-            )?
-        };
-        let v = v.typed(ret).ok_or("TYPE_ERROR: return shape")?;
+        let v = result.and_then(|v| v.typed(ret)).ok_or("TYPE_ERROR: return shape")?;
         f.result = v.lanes.clone();
         let result_slot = env
             .names
             .bind("result".into(), v)
             .ok_or("TYPE_ERROR: duplicate result")?;
-        if !pair {
-            env.prior = Some(scope);
-        }
         let body_nodes = nodes.ordered.len();
-        post.expect("ensures")?;
-        if pair {
-            for t in ["result", ".", "0", "==", "true", "==>"] {
-                post.expect(t)?
-            }
-        }
-        let wrapped = post.eat("(");
-        let quantified = post.range(&env)?;
-        let mut enabled = vec![];
-        let start = post;
-        for i in 0..quantified.as_ref().map_or(1, |(_, n)| *n) {
-            post = start;
-            let lane = quantified.as_ref().map(|(v, _)| (v.as_str(), i));
-            loop {
-                let a = post.expr(&env, &mut nodes, lane)?;
-                let cmp = post.word()?;
-                let b = post.expr(&env, &mut nodes, lane)?;
-                match cmp.as_str() {
-                    "==" => f.post.extend(a.zip(&b)?),
-                    ">=" | "<=" if pair => enabled.extend(post.order(&a, &b, cmp == ">=", &mut nodes)?),
-                    _ => return Err("PROOF_GAP: unsupported postcondition".into()),
+        for op in column::contract(pair) {
+            match op {
+                40 | 41 => {
+                    let mode = if op == 40 {
+                        env.prior = Some(scope);
+                        2
+                    } else {
+                        3
+                    };
+                    let (equal, enabled) = post.conditions(&env, &mut nodes, mode)?;
+                    if !column::contract_accept(false, equal.len(), enabled == f.guard) {
+                        return Err("PROOF_GAP: success guard differs from contract".into());
+                    }
+                    f.post = equal;
                 }
-                if !post.eat("&&") {
-                    break;
+                42 => {
+                    let (index, n) = post.indices(&env, true)?;
+                    if n != f.guard.len() {
+                        return Err("PROOF_GAP: guard coverage".into());
+                    }
+                    let fail = post;
+                    for (i, &expected) in f.guard.iter().enumerate() {
+                        post = fail;
+                        let lane = Some((index.as_str(), i));
+                        let mut actual = vec![];
+                        post.comparison(&env, &mut nodes, lane, 4, &mut vec![], &mut actual)?;
+                        if actual != [expected] {
+                            return Err("PROOF_GAP: failure guard differs from contract".into());
+                        }
+                    }
                 }
-            }
-        }
-        if wrapped {
-            post.expect(")")?
-        }
-        if f.post.is_empty() || enabled != f.guard {
-            return Err("PROOF_GAP: success guard differs from contract".into());
-        }
-        if pair {
-            for t in [
-                "ensures", "result", ".", "0", "==", "false", "==>", "(", "exists",
-            ] {
-                post.expect(t)?
-            }
-            let (index, n) = post.indices(&env)?;
-            post.expect("=>")?;
-            if n != f.guard.len() {
-                return Err("PROOF_GAP: guard coverage".into());
-            }
-            let fail = post;
-            for (i, &expected) in f.guard.iter().enumerate() {
-                post = fail;
-                let lane = Some((index.as_str(), i));
-                let a = post.expr(&env, &mut nodes, lane)?;
-                post.expect("<")?;
-                let b = post.expr(&env, &mut nodes, lane)?;
-                if post.order(&a, &b, true, &mut nodes)? != [expected] {
-                    return Err("PROOF_GAP: failure guard differs from contract".into());
+                43 => {
+                    env.names.values[result_slot] = Value {
+                        reg: ret.reg,
+                        bits: ret.bits,
+                        lanes: f.fallback.clone(),
+                    };
+                    // A success temporary has no value when the guard is false.
+                    let mut detached = Nodes::default();
+                    f.otherwise = post.conditions(&env, &mut detached, 1)?.0;
+                    if !detached.ordered.is_empty() {
+                        return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
+                    }
                 }
+                44 => {
+                    let unchanged = body_nodes == nodes.ordered.len();
+                    if !column::contract_accept(true, post.tokens.len(), unchanged) {
+                        return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
+                    }
+                }
+                _ => post.fixed(op)?,
             }
-            post.expect(")")?;
-            post.expect("&&")?;
-            env.names.values[result_slot] = Value {
-                reg: ret.reg,
-                bits: ret.bits,
-                lanes: f.fallback.clone(),
-            };
-            // A success temporary has no value when the guard is false.
-            let mut fallback_nodes = Nodes::default();
-            f.otherwise = post.conditions(&env, &mut fallback_nodes, true)?;
-            if !fallback_nodes.ordered.is_empty() {
-                return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
-            }
-        }
-        if !post.tokens.is_empty() || body_nodes != nodes.ordered.len() {
-            return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
         }
         f.checks = checks.into_inner();
         f.nodes = nodes.ordered;

@@ -11,6 +11,8 @@ pub mod generated_word;
 pub mod generated_rust;
 #[path = "generated_decl.rs"]
 pub mod generated_decl;
+#[path = "generated_body.rs"]
+pub mod generated_body;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::{omega_intern, omega_parse};
@@ -414,6 +416,119 @@ pub fn publish(count: usize, index: usize, used: bool, size: usize, body: usize)
         count as u64, index as u64, used as u64, size as u64, (copies * body) as u64,
     ]);
     (action, total as usize)
+}
+
+// Whole productions specify the order independently of the per-slot
+// selects in the generated code. Zero is an empty instruction.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 2,
+    ensures
+        kind == 0 ==> ext_equal(r, [33u64,12,0,0,0]),
+        kind == 1 ==> ext_equal(r, [31u64,25,32,40,28]),
+        kind == 2 ==> ext_equal(r, [31u64,25,32,40,0]),
+))]
+pub fn body_frame(kind: u64) -> [u64; 5] {
+    generated_body::omega_frame([kind]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if 1 <= n <= 64 { n as int } else { 0int }),
+))]
+pub fn range_extent(n: u64) -> usize {
+    generated_body::omega_extent([n]).1[0] as usize
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 4, look <= 33,
+    ensures
+        mode == 0 && look == 15 ==> ext_equal(r, [15u64,2]),
+        mode == 0 && look != 15 ==> ext_equal(r, [16u64,1]),
+        mode == 1 ==> ext_equal(r, [17u64,3]),
+        2 <= mode <= 3 ==> r[0] == 0 && r[1] == (if look == 17 { 3int }
+            else if mode == 3 && look == 16 { 1 } else if mode == 3 && look == 15 { 2 } else { 0 }),
+        mode == 4 ==> ext_equal(r, [18u64,2]),
+))]
+pub fn comparison(mode: u64, look: u64) -> [u64; 2] {
+    generated_body::omega_comparison([mode, look]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires op <= 3,
+    ensures r == (if op == 0 { 0int } else if op == 3 { 5 }
+        else if a > 64 || b > 64 { if op == 1 { 3 } else { 4 } }
+        else if op == 1 { 1 } else { 2 }),
+))]
+pub fn relation(op: u64, a: u16, b: u16) -> u64 {
+    generated_body::omega_relation([op, a as u64, b as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 3, look <= 33,
+    ensures
+        r[0] == (if mode >= 2 && look == 5 { 5int } else { 0 }),
+        r[1] == (if look == 30 { 30int } else { 0 }),
+        r[2] == (if look == 29 { 29int } else { 0 }),
+        r[3] == (if r[0] == 5 { 9int } else { 0 }),
+))]
+pub fn condition(mode: u64, look: u64) -> [u64; 4] {
+    generated_body::omega_condition([mode, look]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires look <= 33, branch <= 2,
+    ensures
+        look == 1 ==> ext_equal(r, [1u64,40,2,41,3,0,0,0]),
+        look == 14 ==> r[0] == 42,
+        look != 1 && look != 14 ==> match branch {
+            0 => ext_equal(r, [4u64,0,0,0,43,0,3,10]),
+            1 => ext_equal(r, [4u64,5,6,8,43,9,3,10]),
+            _ => ext_equal(r, [4u64,5,7,8,43,9,3,10]),
+        },
+))]
+pub fn statement(look: u64, branch: u64) -> [u64; 8] {
+    generated_body::omega_statement([look, branch]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires look <= 33,
+    ensures
+        look == 14 ==> r[0] == (if !pair && !reg && same && inputs == 1 { 44int } else { 45 }),
+        look != 14 && pair ==> ext_equal(r, [11u64,40,12,41,13,12,42,10]),
+        look != 14 && !pair ==> ext_equal(r, [43u64,0,0,0,0,0,0,0]),
+))]
+pub fn body(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> [u64; 8] {
+    generated_body::omega_body([look, pair as u64, inputs as u64, reg as u64, same as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        pair ==> ext_equal(r, [22u64,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,27,42,9,29,43,44]),
+        !pair ==> ext_equal(r, [22u64,0,0,0,0,0,0,40,0,0,0,0,0,0,0,0,0,0,0,0,0,44]),
+))]
+pub fn contract(pair: bool) -> [u64; 22] {
+    generated_body::omega_contract([pair as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ext_equal(r, [14u64,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,44,22,23]),
+))]
+pub fn countdown() -> [u64; 25] {
+    generated_body::omega_countdown([0]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires look <= 33,
+    ensures look == 17 ==> ext_equal(r, [17u64,25,1]), look != 17 ==> ext_equal(r, [18u64,0,0]),
+))]
+pub fn exit_bound(look: u64) -> [u64; 3] {
+    generated_body::omega_exit_bound([look]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (same && (if finished { count == 0 } else { count > 0 })),
+))]
+pub fn contract_accept(finished: bool, count: usize, same: bool) -> bool {
+    generated_body::omega_accept([finished as u64, count as u64, same as u64]).1[0] == 1
 }
 
 /// The same byte spelling selects the type constructor or forbids its redeclaration.
