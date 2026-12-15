@@ -55,14 +55,50 @@ fn relation(op:U64,wide:U64) -> U64
     return select(op==3,5,select(wide==1,op+2,op));
 }
 
-// Optional wrapper, quantifier, conjunct and matching close.
-fn condition(mode:U64,look:U64) -> Reg[4]
-    witness(mode=2,look=5) requires mode<=3 && look<=33
-    ensures result==[select(mode<=1,0,select(look==5,5,0)),select(look==30,30,0),
-        select(look==29,29,0),select(mode<=1,0,select(look==5,9,0))]
+// Wrapper and binder. The failure clause already has its own parentheses.
+fn condition(mode:U64,look:U64) -> Reg[3]
+    witness(mode=2,look=5) requires mode<=4 && look<=33
+    ensures result==[select(mode<=1,0,select(mode==4,0,select(look==5,5,0))),
+        select(mode==4,27,select(look==30,30,0)),
+        select(mode<=1,0,select(mode==4,0,select(look==5,9,0)))]
 {
-    return [select(mode<=1,0,select(look==5,5,0)),select(look==30,30,0),
-        select(look==29,29,0),select(mode<=1,0,select(look==5,9,0))];
+    return [select(mode<=1,0,select(mode==4,0,select(look==5,5,0))),
+        select(mode==4,27,select(look==30,30,0)),
+        select(mode<=1,0,select(mode==4,0,select(look==5,9,0)))];
+}
+
+// Zero extent means an unquantified clause. Finish, read once, replay
+// the next lane, reject incomplete coverage, or continue this lane (&&).
+// An existential reads exactly one strict comparison per guard slot.
+fn expand(mode:U64,look:U64,n:U64,done:U64,guards:U64) -> U64
+    witness(mode=4,look=0,n=2,done=1,guards=2)
+    requires mode<=4 && look<=33 && n<=64 && done<=64
+    ensures result==select(mode==4,select(n==guards,select(n<=done,0,2),3),
+        select(done<=0,select(n<=0,1,2),select(look==29,29,select(n<=done,0,2))))
+{
+    let next=select(n<=done,0,2);
+    let first=select(n<=0,1,2);
+    return select(mode==4,select(n==guards,next,3),select(done<=0,first,select(look==29,29,next)));
+}
+
+// Success consumes the complete list in order. Failure supplies just
+// one normalized comparison at the current index. 0 rejects, 2 ends.
+fn slot(fail:U64,guards:U64,actual:U64,i:U64) -> U64
+    witness(fail=0,guards=2,actual=2,i=0) requires fail<=1
+    ensures result==select(fail==1,select(actual==1,select(guards<=i,0,1),0),
+        select(actual==guards,select(i==guards,2,select(guards<=i,0,1)),0))
+{
+    let read=select(guards<=i,0,1);
+    return select(fail==1,select(actual==1,read,0),select(actual==guards,select(i==guards,2,read),0));
+}
+
+// Each side has an atom tag and its complete payload, in guard order.
+fn matches(a:Reg[4],b:Reg[4]) -> U64
+    witness(a=[0,0,1,1],b=[0,0,1,1]) requires 0<=a[0]
+    ensures result==select(a[0]==b[0],select(a[1]==b[1],select(a[2]==b[2],select(a[3]==b[3],1,0),0),0),0)
+{
+    let right=select(a[2]==b[2],select(a[3]==b[3],1,0),0);
+    return select(a[0]==b[0],select(a[1]==b[1],right,0),0);
 }
 
 // Bind a name and expression, reject a misplaced loop, or return an
@@ -99,13 +135,13 @@ fn body(look:U64,pair:U64,inputs:U64,reg:U64,same:U64) -> Reg[8]
 }
 
 // 40 ordinary post, 41 success, 42 existential complement, 43 fallback.
-fn contract(pair:U64) -> Reg[22]
+fn contract(pair:U64) -> Reg[21]
     witness(pair=1) requires pair<=1
     ensures result==[22,select(pair==1,23,0),select(pair==1,24,0),select(pair==1,25,0),
         select(pair==1,17,0),select(pair==1,6,0),select(pair==1,26,0),select(pair==1,41,40),
         select(pair==1,22,0),select(pair==1,23,0),select(pair==1,24,0),select(pair==1,25,0),
         select(pair==1,17,0),select(pair==1,7,0),select(pair==1,26,0),select(pair==1,5,0),
-        select(pair==1,27,0),select(pair==1,42,0),select(pair==1,9,0),select(pair==1,29,0),
+        select(pair==1,42,0),select(pair==1,9,0),select(pair==1,29,0),
         select(pair==1,43,0),44]
 {
     let value=select(pair==1,23,0);
@@ -115,7 +151,7 @@ fn contract(pair:U64) -> Reg[22]
     let implies=select(pair==1,26,0);
     return [22,value,dot,zero,eq,select(pair==1,6,0),implies,select(pair==1,41,40),
         select(pair==1,22,0),value,dot,zero,eq,select(pair==1,7,0),implies,select(pair==1,5,0),
-        select(pair==1,27,0),select(pair==1,42,0),select(pair==1,9,0),select(pair==1,29,0),
+        select(pair==1,42,0),select(pair==1,9,0),select(pair==1,29,0),
         select(pair==1,43,0),44];
 }
 

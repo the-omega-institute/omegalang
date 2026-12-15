@@ -783,6 +783,86 @@ fn body_plans_bind_the_result_on_each_path_before_proof() {
 }
 
 #[test]
+fn failure_contract_reads_the_returned_value_on_both_sides_of_less_than() {
+    let choose = |guard: &str, success: &str, fail: &str, fallback: &str| format!(
+        "fn choose(x:Nat[8],d:Nat[8])->(bool,Nat[8])
+         witness(x=2,d=1) requires 0<=x
+         ensures result.0==true ==> ({guard} && result.1=={success})
+         ensures result.0==false ==> (exists i in 0..1 => {fail}) && result.1=={fallback}
+         {{if {guard} {{return (true,{success});}} else {{return (false,{fallback});}}}}"
+    );
+    for (success, fail, fallback) in [
+        ("x", "result.1<d", "d"), // x=0,d=1 would require 1<1.
+        ("x", "result.1<d", "255"),
+        ("x", "result.1<d", "0"), // Param(0) and Const(0) are distinct.
+        ("d", "x<result.1", "x"),
+        ("x", "result.1<result.1", "d"),
+    ] {
+        assert_eq!(front::parse(&choose("x>=d", success, fail, fallback)).unwrap_err(),
+            "PROOF_GAP: failure guard differs from contract", "{fail} with {fallback}");
+    }
+    for (guard, success, fail, fallback, value) in [
+        ("x>=d", "x", "result.1<d", "x", 0),
+        ("x>=d", "x-d", "result.1<d", "x", 0),
+        ("x>=d", "d", "result.1<d", "x", 0),
+        ("x>=d", "x", "x<result.1", "d", 3),
+        ("2>=d", "x", "result.1<d", "2", 2),
+    ] {
+        let f = front::parse(&choose(guard, success, fail, fallback)).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        assert_eq!(native::interpret(&f, &[0, 3]).unwrap(), (false, vec![value]));
+        assert!(native::interpret(&f, &[2, 2]).unwrap().0);
+    }
+}
+
+#[test]
+fn failure_contract_uses_the_wide_predicate_and_indexed_fallback() {
+    let wide = CLIPPED.replace("false,0", "false,x").replace("result.1==0", "result.1==x")
+        .replace("x<y", "result.1<y");
+    let f = front::parse(&wide).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(native::interpret(&f, &[u64::MAX, 0, 0, 1]).unwrap(), (false, vec![u64::MAX, 0]));
+    let indexed = FIRE.replace("s[i] < den[i]", "result.1[i] < den[i]");
+    let f = front::parse(&indexed).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let mut input = [1; 24];
+    input[7] = 0;
+    assert_eq!(native::interpret(&f, &input).unwrap(), (false, input[..8].to_vec()));
+    for invalid in [
+        wide.replace("false,x", "false,y"),
+        indexed.replace("result.1[i] < den", "result.1[0] < den"),
+        indexed.replace("result.1[i] < den[i]", "result.1 < den"),
+    ] {
+        assert_eq!(front::parse(&invalid).unwrap_err(), "PROOF_GAP: failure guard differs from contract");
+    }
+    let mismatch = indexed.replace("result.1[i] < den", "result.1 < den");
+    assert_eq!(front::parse(&mismatch).unwrap_err(), "TYPE_ERROR: incompatible lane types");
+}
+
+#[test]
+fn guard_matching_keeps_both_tags_full_values_and_source_order() {
+    use column::Atom::{Const, Param, Temp};
+    let a = (Param(0), Const(1));
+    let b = (Temp(0), Const(1));
+    let c = (Param(0), Const((1 << 63) + 1));
+    let guard = [a, b, c];
+    assert!(column::success_guard(&guard, &guard));
+    for actual in [&[b, a, c][..], &[a, b], &[a, b, c, c], &[a, b, a], &[a, b, (c.1, c.0)]] {
+        assert!(!column::success_guard(&guard, actual));
+    }
+    for (i, pair) in guard.iter().enumerate() {
+        assert!(column::failure_guard(&guard, &[*pair], i));
+        assert!(!column::failure_guard(&guard, &[guard[(i + 1) % guard.len()]], i));
+        assert!(!column::failure_guard(&guard, &[*pair, *pair], i));
+    }
+    assert!(!column::failure_guard(&guard, &[], 0));
+    assert!(!column::failure_guard(&guard, &[a], guard.len()));
+
+    let reordered = FIRE.replace("s[i] >= den[i]", "s[0] >= den[0]");
+    assert_eq!(front::parse(&reordered).unwrap_err(), "PROOF_GAP: success guard differs from contract");
+}
+
+#[test]
 fn body_plans_quantify_every_slot_and_preserve_guard_orientation() {
     let src = FIRE.replace("if s >= den", "if forall i in 0..8 => den[i] <= s[i]");
     let f = front::parse(&src).unwrap().remove(0);
