@@ -12,6 +12,12 @@ use std::{
 
 type Wire = u16;
 type Word = [Wire; 64];
+// Borrows for (middle - low, high - middle, high - low) and the
+// corresponding input bits. Only used to propose LRAT deductions.
+struct OrderBit {
+    borrow: [Wire; 3],
+    inputs: [Wire; 3],
+}
 const F: Wire = 1;
 const T: Wire = 2;
 const GAP: &str = "PROOF_GAP: OC01 wire capacity";
@@ -182,6 +188,33 @@ impl Circuit {
     // verus-boundary 729721920b72e6a075d916aa3b0cc83ac2c8358229e5854276aa709c321cb7e5 Return the generated non-strict comparison wire.
     fn cmp(&mut self, left: Word, right: Word) -> Result<Wire> {
         Ok(self.lane(left, right, Lane::Ordered)?.1)
+    }
+    // verus-boundary 24491ce34d0fd22aa6142d4ee6531ad0d2d6c67559e4bdd69a42215ae7aa4ba8 Resolve the generated path through cached borrow gates without adding filter assumptions.
+    fn order_bits(&mut self, f: &Function) -> Result<Vec<OrderBit>> {
+        let mut steps = Vec::new();
+        let mut done = BTreeSet::new();
+        let values = Values::default();
+        for &node in &f.nodes {
+            let Node::Binary(Op::Sub, high, low) = node else { continue };
+            let Some(path) = crate::proof::order_path(f, low, high) else { continue };
+            let plan = column::ripple_plan(true, true);
+            for edge in path.windows(2).skip(1) {
+                let (mid, end) = (edge[0], edge[1]);
+                if !done.insert((low, mid, end)) {
+                    continue;
+                }
+                let [a, b, c] = [low, mid, end].map(|x| values.word(x));
+                let mut borrow = [F; 3];
+                for i in 0..64 {
+                    let inputs = [a[i], b[i], c[i]];
+                    for (slot, (x, y)) in borrow.iter_mut().zip([(b[i], a[i]), (c[i], b[i]), (c[i], a[i])]) {
+                        *slot = self.bits(&plan, x, y, *slot)?.1;
+                    }
+                    steps.push(OrderBit { borrow, inputs });
+                }
+            }
+        }
+        Ok(steps)
     }
     // verus-boundary 1af738d145b7c87df454d79127af411d6e700d7ed69e292638e004e2accf7962 Translate a list of input comparisons to a conjunction wire.
     fn guard(&mut self, tests: &[Bound], values: &Values) -> Result<Wire> {
@@ -596,20 +629,30 @@ impl Cnf {
         }
     }
 
-    // verus-boundary be2a7f77f0bd63f53ea60043b642a64c31260ff8e589eba5385016ac587e4ad6 Index only the parent unit and preserve the actual proof ID after child derivations.
-    fn index_unit(&mut self, assumption: i32, id: usize) {
+    // verus-boundary ad4f69744fb2ad4051f8b9c2fa3bf333798bbab74b47c1d6b36cac391f7b2a24 Index the checked parent clause with its proof ID after any child derivations.
+    fn index_lemma<const N: usize>(&mut self, assumed: [i32; N], id: usize) {
         let index = self.clauses.len();
         if column::trace(index, id)[2] == 1 {
             self.learned.insert(index, id);
         }
-        self.push([column::learned_literal(assumption), 0, 0]);
+        let mut row = [0; 3];
+        row[..N].copy_from_slice(&assumed.map(column::learned_literal));
+        self.push(row);
     }
 
-    // verus-boundary 5ad953f5dedf8b2a33b56d7a3d3e49b1f547d68619665529fa004c31c65a0a67 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
-    fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
+    // verus-boundary f1157f2f1fcaf5d0d37b280040cca9b592010dca51470b18096f3b1f91e47a8e Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+    fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
         let first = Values::default().word(Atom::Param(0));
         let split = if column::learn(0, false, false, bits.len()) == 4 {
+            // Each prefix must satisfy borrow(c-a) -> borrow(b-a) or borrow(c-b).
+            // Split only on this bit. The previous prefix is already indexed.
+            for step in order {
+                let [ab, bc, ac] = step.borrow.map(i32::from);
+                let assumed = [-ab, -bc, ac];
+                let id = self.derive(&mut assumed.to_vec(), Split::Inputs(&step.inputs, 0), &mut proof)?;
+                self.index_lemma(assumed, id);
+            }
             // A fault without an immediate conflict stays in the violation
             // circuit. Never assume it false without a checked derivation.
             for &goal in &c.faults {
@@ -621,7 +664,7 @@ impl Cnf {
                     2 => self.derive(&mut vec![lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
                     _ => continue,
                 };
-                self.index_unit(lit, id);
+                self.index_lemma([lit], id);
             }
             // A bound on the second argument need not follow from a
             // split on the first. For v <= v each borrow starts with
@@ -638,7 +681,7 @@ impl Cnf {
                     let hints = self.propagate(&opposite);
                     if column::learn(3, hints.is_ok(), false, 0) == 1 {
                         let id = proof.append(&opposite, hints.unwrap())?;
-                        self.index_unit(opposite[0], id);
+                        self.index_lemma([opposite[0]], id);
                     }
                 }
             }
@@ -702,14 +745,14 @@ impl Lrat {
 }
 // The first three gates are XOR(x,x). The final four compare that output
 // to wire 1 (false) on all inputs. L0 requires this exact comparator order.
-// verus-boundary ce3574c1f2033390800229f64e432b3c25bcc3c56bb609f14a2b72a623c0354f Assemble the fixed comparator and serialize RUP hints for L0.
+// verus-boundary 9b0b63e66c33a7a3e713f7907758a145f0e45bd7a440bc9343d66c24aed4232a Assemble the fixed comparator and serialize RUP hints for L0.
 fn xor_lemma() -> Result<(Vec<u8>, Vec<u8>)> {
     let rule = Circuit {
         inputs: 1,
         gates: vec![(3, 3), (3, 4), (5, 5), (6, 1), (6, 7), (1, 7), (8, 9)],
         ..Circuit::default()
     };
-    let proof = Cnf::from(&rule, T, 10).proof(&rule, &[3])?;
+    let proof = Cnf::from(&rule, T, 10).proof(&rule, &[3], &[])?;
     Ok((rule.bytes(T, 10), proof))
 }
 
@@ -728,7 +771,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary ebc3adc166169ea6f03134abcfbfbe554aac4fbebab0c7dc3a12f1c2600338d7 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
+// verus-boundary feba9321a869da562676bec5bc093a16f712da6455dfb1b3e10c3d361e7e26d3 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -758,12 +801,14 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         let lanes = |args: &[Atom]| args.iter().map(|&a| values.word(a).to_vec()).collect();
         (filter, active, lanes(&f.result), lanes(&f.fallback))
     };
+    let mut order = c.order_bits(f)?;
     let mut bad = c.violation()?;
     let mut substitution = None;
     if !c.sites.is_empty() {
         let mut roots = vec![filter, bad, active];
         roots.extend(result.iter().chain(&fallback).flatten().copied());
         roots.extend(c.choices.values().map(|&(w, _, _)| w));
+        roots.extend(order.iter().flat_map(|s| s.borrow));
         let (mut dest, images, plan) = c.replace(&roots)?;
         let (lemma, lrat) = xor_lemma()?;
         let sub = Substitution {
@@ -788,6 +833,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
             .into_iter()
             .chain(result.iter_mut().chain(&mut fallback).flatten())
             .chain(&mut split)
+            .chain(order.iter_mut().flat_map(|s| &mut s.borrow))
         {
             *wire = image(*wire)?;
         }
@@ -810,7 +856,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         substitution = Some(sub);
     }
     let mut cnf = Cnf::from(&c, filter, bad);
-    let lrat = cnf.proof(&c, &split)?;
+    let lrat = cnf.proof(&c, &split, &order)?;
     Ok(Bundle {
         substitution,
         ocirc: c.bytes(filter, bad),

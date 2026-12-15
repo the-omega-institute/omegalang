@@ -414,6 +414,63 @@ fn word_intervals_follow_the_success_guard_and_exact_operand_identity() {
 }
 
 #[test]
+fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
+    use column::Atom::{Const, Param, Temp};
+    let src = "fn window(first:Nat[8],tick:Nat[8],last:Nat[8])->Nat[8]
+        witness(first=5,tick=5,last=5) requires tick<=last && tick<=first && first<=tick
+        ensures result==last-first {return last-first;}";
+    let mut f = front::parse(src).unwrap().remove(0);
+    let [a, b, c] = [Param(0), Param(1), Param(2)];
+    let path = |f: &front::Function| proof::order_path(f, a, c);
+    let original = f.requires.clone();
+    assert_eq!(path(&f), Some(vec![a,b,c]));
+    assert_eq!(proof::order_path(&f, c, a), None);
+    assert_eq!(proof::order_path(&f, b, b), None);
+    proof::validate(&f).unwrap();
+    let bundle = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+    assert_eq!(bundle.observe(&[5,5,5]).unwrap(), (true, vec![0]));
+    assert_eq!(bundle.observe(&[0,0,255]).unwrap(), (true, vec![255]));
+    assert!(bundle.observe(&[0,1,2]).is_err());
+    assert!(bundle.observe(&[1,1,0]).is_err());
+    assert_eq!(f.requires, original);
+    assert!(!f.requires.contains(&(a, c)));
+
+    for edges in [
+        vec![(c,b),(b,a)], vec![(a,b),(c,b)], vec![(a,b),(b,a)],
+        vec![(a,b),(Const(1),c)], vec![(a,b),(Temp(1),c)],
+        vec![(a,Param(3)),(Param(3),c)],
+    ] {
+        f.requires = edges;
+        assert_eq!(path(&f), None);
+        assert_eq!(proof::validate(&f).unwrap_err(), "PROOF_GAP: OBL_SUB_EXACT node 0");
+    }
+    f.requires = vec![(a,b)];
+    f.guard = vec![(b,c)];
+    assert_eq!(path(&f), None);
+    assert!(proof::validate(&f).is_err());
+}
+
+#[test]
+fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
+    use column::Atom::{Const, Param};
+    let src = "fn span(a:U64,b:U64,c:U64)->U64 witness(a=1,b=2,c=3)
+        requires a<=b && b<=c ensures result==c-a {return c-a;}";
+    let mut f = front::parse(src).unwrap().remove(0);
+    let [a,b,c] = [Param(0), Param(1), Param(2)];
+    for (premises, guard) in [
+        (vec![(a,c)], vec![]), (vec![], vec![(a,c)]),
+        (vec![(a,Const(2)),(Const(2),c)], vec![]),
+    ] {
+        f.requires = vec![(a,b),(b,c)];
+        f.requires.extend(premises);
+        f.guard = guard;
+        assert_eq!(proof::order_path(&f, a, c), None);
+        proof::validate(&f).unwrap();
+    }
+}
+
+#[test]
 fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
     use column::{Atom::*, Interval, Op::*, arithmetic_bound, covered};
     let max = u64::MAX;
@@ -5376,4 +5433,24 @@ fn wide_generation_distinguishes_biased_execution_from_signed_contracts() {
     // The second limb of both functions checks the incoming carry for each of its two outputs.
     assert_eq!(code.matches("assert!(t1 <= 1u64);").count(), 4);
     assert!(!code.contains("assert!(0u64 <= 1u64);"));
+}
+
+#[test]
+fn adjacent_guards_prove_distant_borrows_through_the_real_circuit() {
+    let source = "module clocks;
+        fn span(a:Nat[8],b:Nat[8],c:Nat[8],d:Nat[8])->Nat[8]
+        witness(a=1,b=1,c=2,d=127)
+        requires c<=d && b<=c && a<=b && d<=127
+        ensures result==(d-a)+(d-a) {let gap=d-a;return gap+gap;}";
+    let fs = front::parse(source).unwrap();
+    proof::validate(&fs[0]).unwrap();
+    let b = finite::encode(&fs[0]).unwrap();
+    assert_public_images(&b);
+    let check = |proof: &[u8]| omegamm0_core::verify_finite(&b.ocirc, &b.witness, proof);
+    check(&b.lrat).unwrap();
+    assert_eq!(b.observe(&[0, 10, 51, 127]).unwrap(), (true, vec![254]));
+    assert_eq!(b.observe(&[7;4]).unwrap(), (true, vec![0]));
+    assert!(b.observe(&[0, 6, 5, 8]).is_err());
+    let (_, rest) = std::str::from_utf8(&b.lrat).unwrap().split_once('\n').unwrap();
+    assert!(check(rest.as_bytes()).is_err());
 }

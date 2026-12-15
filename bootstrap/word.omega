@@ -7,6 +7,21 @@ fn same_key(a:Reg[2],b:Reg[2]) -> U64
     return select(a[0]==b[0],select(a[1]==b[1],1,0),0);
 }
 
+// Follow an unused parameter edge from the current end of the chain.
+// 0 skips, 1 extends the search, 2 reaches the requested upper bound.
+fn order_link(here:Reg[2],goal:Reg[2],a:Reg[2],b:Reg[2],size:U64,seen:U64) -> U64
+    witness(here=[0,1],goal=[0,2],a=[0,1],b=[0,2],size=3,seen=0)
+    requires here[0]<=2 && goal[0]<=2 && a[0]<=2 && b[0]<=2 && seen<=1
+    ensures result==select(seen<=0,select(a[0]<=0,select(b[0]<=0,
+        select(size<=a[1],0,select(size<=b[1],0,
+            select(same_key(here,a)==1,select(same_key(goal,b)==1,2,1),0))),0),0),0)
+{
+    let action=select(same_key(goal,b)==1,2,1);
+    let next=select(same_key(here,a)==1,action,0);
+    let valid=select(size<=a[1],0,select(size<=b[1],0,next));
+    return select(seen<=0,select(a[0]<=0,select(b[0]<=0,valid,0),0),0);
+}
+
 // Prove a + carry <= b. When carry is one, even identical operands
 // cannot justify the comparison. The interval must have a strict gap.
 fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,top:U64,bottom:U64,carry:U64) -> U64
