@@ -191,6 +191,27 @@ limits, a comparison already in scope, or a computed upper bound. Unsupported
 proofs fail closed. An active violation sets a circuit fault. The LRAT
 generator can split on the actual selection conditions in the argument.
 
+## Differential inputs
+
+[The sampling rules](bootstrap/scout.omega) choose the witness for case
+zero, then the lower and upper endpoints, their neighbours and random
+values. They propagate bounds between lanes. Wide comparisons start with
+the highest word and continue only while the adjusted words are equal.
+From case five onward, odd cases also try to satisfy the branch guards.
+
+For example, a zero balance cannot cover a positive cost. Lowering the
+cost to zero would break `1 <= cost`. If the guarded row fails the
+precondition check, the sampler regenerates the same draw once using
+only required constraints. The next case starts at the same random state.
+A second failure stops the build. Arithmetic that never runs still fails
+the coverage check.
+
+[Verus](src/column.rs) checks the decisions for each interval, word and
+case. [Rust](src/native.rs) advances the fixed random stream, computes
+endpoint neighbours and the full-width remainder, stores the lanes and
+traverses constraints. It independently evaluates the predicates and
+executes the case for comparison with native and finite outputs.
+
 ## Build and check
 
 From this checkout, run `./verify.sh` with Rust 2024, Cargo, GCC, curl, tar and sha256sum available. It builds the pinned MM0 tools, tests the compiler, compiles the examples, checks 5,000 inputs per function, and verifies the stripped certificates using both the in-process L0 candidate and mm0-c. The script removes its temporary build afterwards.

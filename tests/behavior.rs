@@ -2953,6 +2953,107 @@ fn wide_predicates_compare_whole_inputs_before_executing_the_body() {
 }
 
 #[test]
+fn sampling_optional_guard_keeps_the_same_draw_and_rng_stream() {
+    let src = r#"module mm4::budget;
+
+fn spend(budget:Nat[128],cost:Nat[128]) -> (bool,Nat[128])
+    witness(budget=[1,0],cost=[1,0])
+    requires 1 <= cost && budget[0] <= 1 && budget[1] <= 0
+    ensures result.0 == true ==> (budget >= cost && result.1 == budget - cost)
+    ensures result.0 == false ==> (exists i in 0..1 => budget < cost) && result.1 == budget
+{
+    if budget >= cost {
+        return (true,budget-cost);
+    } else {
+        return (false,budget);
+    }
+}"#;
+    let f = front::parse(src).unwrap().remove(0);
+    let mut seed = 0x6a09e667f3bcc909u64;
+    let mut reference = seed;
+    let (mut active, mut repaired) = (0, 0);
+    for k in 0..5000 {
+        let mut raw = || {
+            reference ^= reference << 13;
+            reference ^= reference >> 7;
+            reference ^= reference << 17;
+            reference
+        };
+        let mut expected = [1, 0, 1, 0];
+        if k != 0 {
+            let [budget, _, low, high] = [raw(), raw(), raw(), raw()];
+            expected = match k {
+                1 => [0, 0, 1, 0],
+                2 => [1, 0, u64::MAX, u64::MAX],
+                3 => [1, 0, 1, 1],
+                4 => [0, 0, u64::MAX - 1, u64::MAX - 1],
+                _ if k % 2 == 1 && budget & 1 == 1 => [1, 0, 1, 0],
+                _ => {
+                    repaired += usize::from(k % 2 == 1);
+                    [budget & 1, 0, low.max(u64::from(high == 0)), high]
+                }
+            };
+        }
+        let args = native::sample(&f, k, &mut seed).unwrap_or_else(|err| panic!("k={k}: {err}"));
+        assert_eq!(args, expected, "case {k}");
+        assert_eq!(seed, reference, "case {k}");
+        let (taken, result) = native::interpret(&f, &args).unwrap();
+        assert_eq!(taken, args[3] == 0 && args[2] <= args[0]);
+        assert_eq!(result, [if taken { 0 } else { args[0] }, 0]);
+        active += usize::from(taken);
+    }
+    assert_eq!((active, repaired), (1254, 1245));
+}
+
+#[test]
+fn sampling_propagates_endpoints_and_refuses_impossible_rows() {
+    use front::{Atom::*, Function};
+    let mut f = Function {
+        inputs: 5,
+        requires: vec![
+            (Param(0), Param(1)), (Param(1), Param(2)), (Const(2), Param(0)),
+            (Param(2), Const(9)), (Const(u64::MAX), Param(3)), (Param(4), Const(0)),
+        ],
+        ..Default::default()
+    };
+    let mut seed = 17;
+    for (k, value) in [(1, 2), (2, 9), (3, 3), (4, 8)] {
+        let row = native::sample(&f, k, &mut seed).unwrap();
+        assert_eq!(row, [value, value, value, u64::MAX, 0]);
+    }
+    f.requires.push((Const(10), Param(0)));
+    let start = seed;
+    assert_eq!(native::sample(&f, 5, &mut seed).unwrap_err(),
+        "VACUOUS_PRECONDITION: conflicting bounds");
+    assert_eq!(seed, start);
+
+    // Even after removing the guard there is no admissible wide input.
+    let src = "fn impossible(x:Nat[128])->Nat[128] witness(x=[1,0])
+        requires 1<=x && x[0]<=0 && x[1]<=0 ensures result==x {return x;}";
+    let mut impossible = front::parse(src).unwrap().remove(0);
+    impossible.guard = vec![(Param(0), Const(0))];
+    for k in [1, 5] {
+        assert_eq!(native::sample(&impossible, k, &mut seed).unwrap_err(),
+            "PROOF_GAP: sampling failed");
+    }
+}
+
+#[test]
+fn sampling_follows_equal_high_words_and_leaves_ordered_tails_alone() {
+    use column::sample_word;
+    assert_eq!(sample_word(8, 7, 9, 6), (8, 7, false));
+    assert_eq!(sample_word(7, 7, 9, 6), (7, 7, true));
+    assert_eq!(sample_word(1, 9, 5, 3), (3, 3, true));
+    assert_eq!(sample_word(1, 9, 2, 3), (2, 3, false));
+    let src = "fn high(x:Nat[128],y:Nat[128])->Nat[128]
+        witness(x=[0,1],y=[1,0])
+        requires y<=x && 1<=x[1] && x[1]<=1 && x[0]<=0 && y[1]<=0
+        ensures result==x-y {return x-y;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(native::sample(&f, 2, &mut 11).unwrap(), [0, 1, u64::MAX, 0]);
+}
+
+#[test]
 fn wide_predicates_bind_witness_sampling_and_input_filters() {
     let src = "fn distance(x:Nat[128],y:Nat[128])->Nat[128]
         witness(x=[0,1],y=[1,0]) requires y<=x

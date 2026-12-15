@@ -1,7 +1,7 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    column::{RustFile, file_plan, function_plan, generated_rust::*},
+    column::{self, RustFile, file_plan, function_plan, generated_rust::*},
     emit::{
         Layout, expand, omega_native_stmt, omega_operand, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_flag, omega_word_low,
@@ -319,77 +319,107 @@ pub fn driver(functions: &[Function]) -> String {
     file(functions, RustFile::Driver)
 }
 
-// Propagate order constraints before sampling. Reject, never silently keep,
-// any case that still violates the precondition.
-// verus-boundary 5f57380574b069fb91776e525ecb36176569eedcb080cf1adb5b024f4d1e6b9f Translate interval and guard constraints to a native input row using the verified range selector.
-pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
-    if k == 0 {
-        return Ok(f.witness.clone());
-    }
+// verus-boundary b4fa3c80bc5fd936f5a94a4ff01b4765f22d6ed7cee527c7712197249c53ad8a Read and store the selected endpoints until a pass makes no change.
+fn intervals(f: &Function) -> (Vec<u64>, Vec<u64>) {
     let mut lo = vec![0; f.inputs];
     let mut hi = vec![u64::MAX; f.inputs];
     for _ in 0..f.inputs {
+        let mut changed = false;
         for &(a, b) in &f.requires {
-            if matches!(a, Atom::Temp(_)) {
-                continue;
+            let (path, lower) = column::sample_path(a, b);
+            if path == 1 {
+                let Atom::Param(i) = a else { unreachable!() };
+                let cap = column::sample_clip(hi[i], read(b, &hi, &[]), 0, false);
+                changed |= cap != hi[i];
+                hi[i] = cap;
             }
-            if let Atom::Param(i) = a {
-                hi[i] = hi[i].min(read(b, &hi, &[]))
-            }
-            if let Atom::Param(i) = b {
-                lo[i] = lo[i].max(read(a, &lo, &[]))
+            if lower {
+                let Atom::Param(i) = b else { unreachable!() };
+                let floor = column::sample_clip(lo[i], read(a, &lo, &[]), 0, true);
+                changed |= floor != lo[i];
+                lo[i] = floor;
             }
         }
-    }
-    let mut args = vec![];
-    for (&l, &h) in lo.iter().zip(&hi) {
-        if h < l {
-            return Err("VACUOUS_PRECONDITION: conflicting bounds".into());
+        if !changed {
+            break;
         }
-        *seed ^= *seed << 13;
-        *seed ^= *seed >> 7;
-        *seed ^= *seed << 17;
-        args.push(match k {
-            1 => l,
-            2 => h,
-            3 => l.saturating_add(1).min(h),
-            4 => h.saturating_sub(1).max(l),
-            _ => crate::limits::choose(l, h, *seed),
-        });
     }
-    // Vary both outcomes of vector guards, including high-dimensional ones.
-    let guards = if k > 4 && k % 2 == 1 {
-        &f.guard[..]
-    } else {
-        &[]
-    };
+    (lo, hi)
+}
+
+// verus-boundary c57674e69df2d6c70aa6656e1a0fdae7c3b3a13aaffb2dbb66768a612bdd6f19 Traverse constraints and predicate borrow links, writing only parameter lanes.
+fn constrain(f: &Function, guards: usize, lo: &[u64], hi: &[u64], args: &mut [u64]) {
     for _ in 0..f.inputs {
-        for &(a, b) in f.requires.iter().chain(guards) {
-            if let Atom::Param(i) = a {
-                args[i] = args[i].min(read(b, &args, &[])).max(lo[i]);
-            }
-            // Visit the most significant words first. Once the high words
-            // differ, the remaining lower words can be sampled freely.
-            let mut next = a;
-            while let Atom::Temp(i) = next {
-                let Node::Limb { x, y, carry, .. } = f.nodes[i] else { break };
-                if read(y, &args, &[]) > read(x, &args, &[]) {
-                    if let Atom::Param(j) = y {
-                        args[j] = read(x, &args, &[]).max(lo[j]);
-                    }
-                    if let Atom::Param(j) = x {
-                        args[j] = args[j].max(read(y, &args, &[])).min(hi[j]);
+        let mut changed = false;
+        for &(a, b) in f.requires.iter().chain(&f.guard[..guards]) {
+            match column::sample_path(a, b).0 {
+                1 => {
+                    let Atom::Param(i) = a else { unreachable!() };
+                    let new = column::sample_clip(args[i], read(b, args, &[]), lo[i], false);
+                    changed |= args[i] != new;
+                    args[i] = new;
+                }
+                2 => {
+                    let mut next = a;
+                    while let Atom::Temp(i) = next {
+                        let Node::Limb { x, y, carry, .. } = f.nodes[i] else { break };
+                        let (left, right, descend) = column::sample_word(
+                            read(x, args, &[]), read(y, args, &[]), read(x, hi, &[]), read(y, lo, &[]),
+                        );
+                        if let Atom::Param(j) = y {
+                            changed |= args[j] != right;
+                            args[j] = right;
+                        }
+                        if let Atom::Param(j) = x {
+                            changed |= args[j] != left;
+                            args[j] = left;
+                        }
+                        if !descend {
+                            break;
+                        }
+                        next = carry;
                     }
                 }
-                if read(y, &args, &[]) != read(x, &args, &[]) {
-                    break;
-                }
-                next = carry;
+                _ => {}
             }
         }
+        if !changed {
+            break;
+        }
     }
-    if !holds(&f.requires, &args, &predicates(f, &args)) {
-        return Err("PROOF_GAP: sampling failed".into());
+}
+
+// verus-boundary 5a4c59742db140aeb1b130770269843246aebf140383d071d8c4fa9ac8a8b79b Advance the fixed stream, reuse the input buffer and independently evaluate the required predicates.
+pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
+    let (mode, mut guards) = column::sample_plan(k, f.guard.len());
+    if mode == 0 {
+        return Ok(f.witness.clone());
     }
-    Ok(args)
+    let (lo, hi) = intervals(f);
+    let mut args = Vec::with_capacity(f.inputs);
+    // Only a failed guarded attempt redraws this row from its starting
+    // state. The caller's stream advances exactly once per input lane.
+    let mut saved = *seed;
+    let mut state = seed;
+    loop {
+        args.clear();
+        for (&l, &h) in lo.iter().zip(&hi) {
+            let (random, point) = column::sample_pick(mode, l, h)
+                .ok_or("VACUOUS_PRECONDITION: conflicting bounds")?;
+            *state ^= *state << 13;
+            *state ^= *state >> 7;
+            *state ^= *state << 17;
+            args.push(if random { crate::limits::choose(l, h, *state) } else { point });
+        }
+        constrain(f, guards, &lo, &hi, &mut args);
+        let valid = holds(&f.requires, &args, &predicates(f, &args));
+        match column::sample_result(valid, guards) {
+            1 => return Ok(args),
+            2 => {
+                guards = 0;
+                state = &mut saved;
+            }
+            _ => return Err("PROOF_GAP: sampling failed".into()),
+        }
+    }
 }
