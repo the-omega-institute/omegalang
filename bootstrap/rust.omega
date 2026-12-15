@@ -45,6 +45,30 @@ fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[16]
         select(looped==1,16,0),select(guard==1,17,0),18,19,20];
 }
 
+// A half-open slice of three rows: optional check, operation, word result.
+// Each row gives template, variant and a slice of the final source table.
+// Four copies of the node number (0) precede the ordered SSA operands (1..4).
+fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64) -> Reg[22]
+    witness(stmt=3,mode=1,check=1,spec=0)
+    requires stmt<=4 && mode<=3 && check<=1 && spec<=1
+    ensures result==[
+        select(check==1,0,1),select(stmt<=2,2,3),
+        2,0,6,7,
+        select(stmt<=2,spec,3),select(stmt<=2,stmt,mode),3,
+        select(stmt<=1,6,select(stmt==2,8,7)),
+        select(stmt==4,5,4),mode,0,select(stmt==4,2,4),
+        0,0,0,0,1,2,3,4]
+{
+    let template=select(stmt<=2,spec,3);
+    let variant=select(stmt<=2,stmt,mode);
+    let end=select(stmt<=1,6,select(stmt==2,8,7));
+    return [select(check==1,0,1),select(stmt<=2,2,3),
+        2,0,6,7,
+        template,variant,3,end,
+        select(stmt==4,5,4),mode,0,select(stmt==4,2,4),
+        0,0,0,0,1,2,3,4];
+}
+
 // Short, repeated fields never read the long file and driver layouts.
 fn fields(kind:U64,i:U64) -> U64
     witness(kind=2,i=1)

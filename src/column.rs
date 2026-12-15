@@ -2180,6 +2180,25 @@ pub struct Emission {
     pub kind: u64,
 }
 
+pub struct Statements {
+    pub args: [Atom; 4],
+    pub first: usize,
+    pub end: usize,
+    pub rows: [[u64; 4]; 3],
+    pub sources: [u64; 8],
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Statements {
+        pub open spec fn emits(self, index: int, template: int, variant: int, fields: Seq<u64>) -> bool {
+            let row = self.rows[index];
+            row[0] == template && row[1] == variant && row[2] <= row[3] <= 8 &&
+                ext_equal(self.sources@.subrange(row[2] as int, row[3] as int), fields)
+        }
+    }
+}
+
 impl Node {
     #[cfg_attr(verus_keep_ghost, verus_spec(p =>
         ensures p.kind <= 4, p.statement <= 4, p.mode <= 3,
@@ -2204,6 +2223,42 @@ impl Node {
         let (_, [statement, mode, check, kind]) =
             generated_word::omega_emit_plan([tag, spec as u64, origin, value]);
         Emission { args: [a, b, c, d], statement, mode, check: check == 1, kind }
+    }
+
+    // Source zero is the current temporary number. The other sources
+    // index the ordered operands, including the guard and both arms.
+    #[cfg_attr(verus_keep_ghost, verus_spec(p =>
+        ensures
+            p.first <= 1 && 2 <= p.end <= 3,
+            match self {
+                Node::Binary(op, a, b) =>
+                    p.first == 1 && p.end == 2 && p.args[0] == a && p.args[1] == b &&
+                    p.emits(1, spec as int, (op == Op::Sub) as int, seq![0u64,1,2]),
+                Node::Select { left, right, yes, no } =>
+                    p.first == 1 && p.end == 2 && p.args == [left, right, yes, no] &&
+                    p.emits(1, spec as int, 2, seq![0u64,1,2,3,4]),
+                Node::Limb { op, x, y, carry, high } => {
+                    let variant = (if spec { 2int } else { 0int }) + (op == Op::Sub) as int;
+                    p.args[0] == x && p.args[1] == y && p.args[2] == carry &&
+                    (p.first == 0) == (!spec && carry != Atom::Const(0) && carry != Atom::Const(1)) &&
+                    p.end == 3 && p.emits(0, 2, 0, seq![3u64]) &&
+                    p.emits(1, 3, variant, seq![0u64,1,2,3]) &&
+                    if high { p.emits(2, 5, variant, seq![0u64,0]) }
+                    else { p.emits(2, 4, variant, seq![0u64,0,0,0]) }
+                },
+            },
+    ))]
+    pub fn statements(self, spec: bool) -> Statements {
+        let p = self.emission(spec);
+        let (_, [first, end, c0,c1,c2,c3, m0,m1,m2,m3, r0,r1,r2,r3, a,b,c,d,e,f,g,h]) =
+            generated_rust::omega_statement_plan([p.statement, p.mode, p.check as u64, spec as u64]);
+        Statements {
+            args: p.args,
+            first: first as usize,
+            end: end as usize,
+            rows: [[c0,c1,c2,c3], [m0,m1,m2,m3], [r0,r1,r2,r3]],
+            sources: [a,b,c,d,e,f,g,h],
+        }
     }
 }
 

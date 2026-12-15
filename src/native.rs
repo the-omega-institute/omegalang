@@ -152,49 +152,36 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
         output.iter().map(|&v| read(v, args, &vals)).collect(),
     ))
 }
-// verus-boundary 5ab02c8740e576b6e672fdc7a38dc2ad18dbc9d7f2e5cbb8e156916a1e06c429 Render an SSA atom in Rust syntax.
+// verus-boundary 0101f7ce8d81e92fb1389ebe55ae7489c243ce41992e40eddcfd7b995967cb71 Render an SSA atom in Rust syntax.
 fn rust(a: Atom) -> String {
-    let (kind, value) = match a {
-        Atom::Param(i) => (0, i.to_string()),
-        Atom::Const(n) => (1, n.to_string()),
-        Atom::Temp(i) => (2, i.to_string()),
-    };
-    expand(omega_operand, kind, &[&value])
+    let (kind, value) = column::key(a);
+    expand(omega_operand, kind, &[&value.to_string()])
 }
 
-// verus-boundary 621d148363dbf3052a801611df860bdb1a11554c8871cce6a34dc1926710871d Supply ordered operands to the selected executable and specification layouts.
+// verus-boundary b7a6045a9f9a9f7b860b7ed335597eba4b5e2665c3f9ef33890528f5b6ad6e94 Bind generated template numbers to byte layouts and write the selected fields in order.
 fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
-    let layout: Layout = if spec {
-        omega_verus_stmt
-    } else {
-        omega_native_stmt
-    };
+    const TEMPLATES: [Layout; 6] = [
+        omega_native_stmt, omega_verus_stmt, omega_word_check,
+        omega_word_expr, omega_word_low, omega_word_flag,
+    ];
     for (k, node) in nodes.iter().copied().enumerate() {
+        let plan = node.statements(spec);
         let id = (k + start).to_string();
-        let plan = node.emission(spec);
-        let [x, y, a, b] = plan.args;
-        let line = match plan.statement {
-            0 | 1 => expand(layout, plan.statement, &[&id, &rust(x), &rust(y)]),
-            2 => expand(layout, plan.statement, &[&id, &rust(x), &rust(y), &rust(a), &rust(b)]),
-            3 | 4 => {
-                let c = rust(a);
-                if plan.check {
-                    code.push_str(&expand(omega_word_check, 0, &[&c]));
-                }
-                code.push_str(&expand(
-                    omega_word_expr,
-                    plan.mode,
-                    &[&id, &rust(x), &rust(y), &c],
-                ));
-                if plan.statement == 4 {
-                    expand(omega_word_flag, plan.mode, &[&id, &id])
+        let operands: [std::cell::OnceCell<String>; 4] = Default::default();
+        for &[template, variant, first, end] in &plan.rows[plan.first..plan.end] {
+            let sources = &plan.sources[first as usize..end as usize];
+            let mut fields = [""; 5];
+            let args = &mut fields[..sources.len()];
+            for (field, &source) in args.iter_mut().zip(sources) {
+                *field = if source == 0 {
+                    &id
                 } else {
-                    expand(omega_word_low, plan.mode, &[&id, &id, &id, &id])
-                }
+                    let i = source as usize - 1;
+                    operands[i].get_or_init(|| rust(plan.args[i]))
+                };
             }
-            _ => unreachable!("invalid generated statement"),
-        };
-        code.push_str(&line);
+            code.push_str(&expand(TEMPLATES[template as usize], variant, args));
+        }
     }
 }
 // verus-boundary 07f4e9c0400dbf5918bbadd15231b25cf32ecddc0500a9acc674b35f5e0447ff Fill the array and separator layouts in register order.

@@ -388,6 +388,17 @@ uses the record history to suppress a second conversion in the body.
 A comparison in the predicate prefix must record its outgoing borrow
 even when no low word is emitted.
 
+[statement_plan](bootstrap/rust.omega) uses that decision once per node
+and output mode. It selects an ordered range of fragments and gives each
+one a template, a variant and a slice of operand sources. For a subtraction
+with an incoming borrow `t1`, executable Rust first checks `t1 <= 1`,
+then computes the widened difference and writes the low word or the
+outgoing flag. The contract uses signed integers and skips the bit check.
+Literal bits 0 and 1 also need no executable check. [Verus](src/column.rs)
+checks the order and exact argument sequence against the original node.
+[Rust](src/native.rs) binds template numbers to byte generators, formats
+each requested operand once per node and writes the fragments.
+
 [Verus](src/column.rs) independently checks node decisions, phase order
 and progress, branch actions and capacity arithmetic. It assumes the
 [Rust driver](src/proof.rs) traverses the selected ranges, resolves
@@ -591,6 +602,11 @@ initial clauses and checks the complete proof independently.
 `./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits fifteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all fifteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 ### Deliver the rebuilt compiler
+
+During bootstrap, compiler builds map the Cargo cache path to
+`/omega/cargo` in embedded source locations. A plain `cargo build`
+can retain local paths and has no guarantee of matching the delivered
+compiler's SHA-256 digest.
 
 From a fixed omegalang checkout, the [science workspace](https://github.com/the-omega-institute/omegammX/issues/121) can request a compiler in an existing directory. Supply an absolute path to a new file.
 

@@ -26,6 +26,23 @@ finish_bootstrap() {
     ln "$staged" "$parent"
 }
 
+# Cargo dependencies can embed absolute source paths in panic locations.
+# Encode the mapping as one argument, even when the cache path has spaces.
+compiler_cargo() (
+    root=${CARGO_HOME:-"$HOME/.cargo"}
+    case "$root" in /*) ;; *) root=$PWD/$root ;; esac
+    sep=$(printf '\037')
+    flags=${CARGO_ENCODED_RUSTFLAGS-}
+    if [ -z "${CARGO_ENCODED_RUSTFLAGS+x}" ]; then
+        set -f
+        IFS=' '
+        for arg in ${RUSTFLAGS-}; do
+            flags=${flags:+"$flags$sep"}$arg
+        done
+    fi
+    CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$sep}--remap-path-prefix=${root%/}=/omega/cargo" cargo "$@"
+)
+
 dest=
 if [ "$#" = 0 ]; then
     ( . ./tests/bootstrap.sh )
@@ -71,8 +88,8 @@ CARGO_PROFILE_DEV_OPT_LEVEL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --q
 export PATH="$work/mm0-target/debug:$PATH"
 if [ -z "$dest" ]; then
     export CARGO_TARGET_DIR="$work/target"
-    cargo test --release --locked
-    cargo build --release --locked
+    compiler_cargo test --release --locked
+    compiler_cargo build --release --locked
 else
     # Populate the locked host dependencies for the offline rebuilds.
     cargo fetch --locked --manifest-path "$host/Cargo.toml"
@@ -122,7 +139,7 @@ for stage in rebuilt next; do
         module_name "$program"
         cp "$work/$previous-$program/module.rs" "$root/src/$module"
     done
-    cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
+    compiler_cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
     for program in $programs; do
         out="$work/$stage-$program"
         prior="$work/$previous-$program"
