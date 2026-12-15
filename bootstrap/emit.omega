@@ -130,3 +130,69 @@ fn proof_slot(i:U64, count:U64) -> U64
     let slot=select(i==0,0,tail);
     return select(count<=1,3,select(count<=i,3,slot));
 }
+
+// Row phases: 0 start or arity error, 1 predicates, 2 requires,
+// 3 countdown, 4 guards, 5 body, 6 local bounds, 7 identity,
+// 8 trace budget, 9 serialize, 10 done. A failed guard goes straight
+// to the budget with its conversion already recorded.
+fn row(state:U64,inputs:U64,width:U64,loops:U64,active:U64,cells:U64,nodes:U64) -> U64
+    witness(state=4,inputs=3,width=3,loops=0,active=0,cells=2,nodes=4)
+    requires state<=9 && loops<=1 && active<=1
+    ensures result==select(state<=0,select(inputs==width,1,0),
+        select(state==2,select(loops==1,3,4),select(state==4,select(active==1,5,8),
+        select(state==6,select(cells==1,select(nodes<=0,select(loops<=0,
+        select(active==1,7,8),8),8),8),state+1))))
+{
+    let identity=select(cells==1,select(nodes<=0,select(loops<=0,select(active==1,7,8),8),8),8);
+    let tail=select(state==6,identity,state+1);
+    let guard=select(state==4,select(active==1,5,8),tail);
+    return select(state<=0,select(inputs==width,1,0),select(state==2,select(loops==1,3,4),guard));
+}
+
+// 1 records and continues. A failing guard (2) is also recorded.
+// Failed preconditions (0) and local bounds (3) reject before recording.
+fn row_test(role:U64,left:U64,right:U64) -> U64
+    witness(role=1,left=4,right=3) requires role<=2
+    ensures result==select(left<=right,1,select(role<=0,0,select(role==1,2,3)))
+{
+    return select(left<=right,1,select(role<=0,0,select(role==1,2,3)));
+}
+
+// Always emit the comparison, including the final deficit. Then either
+// record the subtraction and check the step, or check the exit.
+fn row_loop(guard:U64,x:U64) -> Reg[3]
+    witness(guard=3,x=2) requires 1<=guard
+    ensures result==[1,select(guard<=x,2,0),select(guard<=x,3,4)]
+{
+    return [1,select(guard<=x,2,0),select(guard<=x,3,4)];
+}
+
+// Resource order: at least two conversions, shared declaration slots,
+// MM0 before MM1. Reserve the three closing bytes of the proof.
+fn row_space(kind:U64,total:U64,count:U64) -> U64
+    witness(kind=2,total=8388605,count=1) requires kind<=2
+    ensures result==select(kind<=0,select(count<=1,0,select(total<=4072,1,2)),
+        select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4)))
+{
+    let trace=select(count<=1,0,select(total<=4072,1,2));
+    let bytes=select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4));
+    return select(kind<=0,trace,bytes);
+}
+
+// The slot selects the suffix argument count. Write the MM0 statement
+// before the matching MM1 instruction. The latter uses a signed term.
+fn row_output(slot:U64,negative:U64) -> Reg[4]
+    witness(slot=1,negative=1) requires slot<=2 && negative<=1
+    ensures result==[select(slot==1,1,0),0,1,select(negative==1,1,0)]
+{
+    return [select(slot==1,1,0),0,1,select(negative==1,1,0)];
+}
+
+fn row_text(kind:U64,i:U64) -> U64
+    witness(kind=1,i=1) requires kind<=4 && i<=128
+    ensures result==select(kind<=0,byte(i,"@"),select(kind==1,byte(i,"{0 - @}"),
+        select(kind==2,byte(i,"@_@"),select(kind==3,byte(i,"\ndo {\n"),byte(i,"};\n")))))
+{
+    let frame=select(kind==3,byte(i,"\ndo {\n"),byte(i,"};\n"));
+    return select(kind<=0,byte(i,"@"),select(kind==1,byte(i,"{0 - @}"),select(kind==2,byte(i,"@_@"),frame)));
+}

@@ -1023,6 +1023,108 @@ fn ssa_budget_counts_actual_register_lanes() {
 }
 
 #[test]
+fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
+    use front::{Atom::*, Function, Node::Binary, Op::Sub};
+    let mut f = Function {
+        name: "spend".into(),
+        inputs: 3,
+        witness: vec![5, 1, 0],
+        requires: vec![(Param(0), Const(10))],
+        guard: (0..3).map(|i| (Const(2), Param(i))).collect(),
+        nodes: vec![Binary(Sub, Param(1), Const(2))],
+        checks: [((Temp(0), Temp(0)), "local")].into(),
+        ..Function::default()
+    };
+    let rows = [f.witness.clone(), vec![5, 4, 7]];
+    let (target, script) = proof::replay("", &f, &rows, 256).unwrap();
+    let instructions: Vec<_> = script.lines().map(str::trim)
+        .filter(|s| s.starts_with("(arithmetic ")).collect();
+    assert_eq!(instructions, [
+        "(arithmetic 'replay256_witness 's 10 5 5)",
+        "(arithmetic 'replay256_trace1 's 5 2 3)",
+        "(arithmetic 'replay256_sound 's 1 2 {0 - 1})",
+        "(arithmetic 'replay257_witness 's 10 5 5)",
+        "(arithmetic 'replay257_trace1 's 5 2 3)",
+        "(arithmetic 'replay257_trace2 's 4 2 2)",
+        "(arithmetic 'replay257_trace3 's 7 2 5)",
+        "(arithmetic 'replay257_trace4 's 4 2 2)",
+        "(arithmetic 'replay257_sound 's 2 2 0)",
+    ]);
+    assert_eq!(target.lines().count(), instructions.len());
+    let (witness, _) = proof::emit("", std::slice::from_ref(&f)).unwrap();
+    assert_eq!(witness, target.lines().take(3)
+        .map(|s| format!("{}\n", s.replace("replay256", "spend"))).collect::<String>());
+
+    assert_eq!(proof::replay("", &f, &[vec![11, 0, 0]], 258).unwrap_err(),
+        "VACUOUS_PRECONDITION: replay258 witness violates requires");
+    assert_eq!(proof::replay("", &f, &[vec![11]], 258).unwrap_err(),
+        "INVALID_INPUT: wrong arity for replay258");
+    f.witness.clear();
+    assert_eq!(proof::replay("", &f, &[vec![11]], 258).unwrap_err(),
+        "PROOF_GAP: missing complete witness");
+}
+
+#[test]
+fn proof_rows_include_the_last_loop_guard_and_only_supplement_active_identities() {
+    use front::{Atom::*, Function};
+    let fs = front::parse(COUNTDOWN).unwrap();
+    let (_, script) = proof::replay("", &fs[1], &[vec![0], vec![2]], 8).unwrap();
+    let instructions: Vec<_> = script.lines().map(str::trim)
+        .filter(|s| s.starts_with("(arithmetic ")).collect();
+    assert_eq!(instructions, [
+        "(arithmetic 'replay8_witness 's 64 0 64)",
+        "(arithmetic 'replay8_sound 's 0 1 {0 - 1})",
+        "(arithmetic 'replay9_witness 's 64 2 62)",
+        "(arithmetic 'replay9_trace1 's 2 1 1)",
+        "(arithmetic 'replay9_trace2 's 2 1 1)",
+        "(arithmetic 'replay9_trace3 's 1 1 0)",
+        "(arithmetic 'replay9_trace4 's 1 1 0)",
+        "(arithmetic 'replay9_sound 's 0 1 {0 - 1})",
+    ]);
+    let mut f = Function {
+        inputs: 1, witness: vec![2], guard: vec![(Const(1), Param(0))],
+        post: vec![(Param(0), Param(0))], ..Function::default()
+    };
+    let (_, script) = proof::replay("", &f, &[vec![2]], 0).unwrap();
+    assert!(script.contains("(arithmetic 'replay0_sound 's 2 2 0)"));
+    let missing = "PROOF_GAP: missing arithmetic witness trace";
+    assert_eq!(proof::replay("", &f, &[vec![0]], 0).unwrap_err(), missing);
+    f.post.clear();
+    assert_eq!(proof::replay("", &f, &[vec![2]], 0).unwrap_err(), missing);
+}
+
+#[test]
+fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
+    use front::{Atom::Const, Function};
+    use proof::{OUTPUT_BYTES, TRACE_CELLS};
+    for (kind, limit, error) in [(0, TRACE_CELLS, 2), (1, OUTPUT_BYTES, 3), (2, OUTPUT_BYTES - 3, 4)] {
+        assert_eq!(column::row_space(kind, limit - 2, 2), 1);
+        assert_eq!(column::row_space(kind, limit - 1, 2), error);
+        assert_eq!(column::row_space(kind, usize::MAX, 2), error);
+    }
+    assert_eq!(column::row_space(0, TRACE_CELLS, 1), 0);
+    assert_eq!(column::row_test(2, 3, 2), 3);
+    let mut f = Function {
+        requires: vec![(Const(0), Const(0)); TRACE_CELLS / 2 + 1],
+        ..Function::default()
+    };
+    assert_eq!(proof::replay("", &f, &[vec![], vec![]], 255).unwrap_err(),
+        "CAPACITY: trace replay256 cell 2035 (global 4072)");
+    f.requires.truncate(2);
+    let (_, script) = proof::replay("", &f, &[vec![]], 1).unwrap();
+    let mut genesis = " ".repeat(OUTPUT_BYTES - script.len());
+    let (_, full) = proof::replay(&genesis, &f, &[vec![]], 1).unwrap();
+    assert_eq!(full.len(), OUTPUT_BYTES);
+    assert!(full.ends_with("};\n"));
+    genesis.push(' ');
+    assert_eq!(proof::replay(&genesis, &f, &[vec![]], 1).unwrap_err(),
+        "CAPACITY: proof.mm1 byte 8388608 at replay1_sound");
+    let full = " ".repeat(OUTPUT_BYTES);
+    assert_eq!(proof::replay(&full, &f, &[vec![]], 1).unwrap_err(),
+        "CAPACITY: target.mm0 byte 8388608 at replay1_witness");
+}
+
+#[test]
 fn proof_rows_trace_limits_are_reported_before_publication() {
     use front::{Atom, Function};
     let mut f = Function {

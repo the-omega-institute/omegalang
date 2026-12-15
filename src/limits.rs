@@ -12,7 +12,7 @@ pub const REPLAY_ROWS: usize = 256;
         r.is_some() ==> start <= start + (len - 1) < r.unwrap() <= usize::MAX,
 ))]
 pub fn replay_next(start: usize, len: usize) -> Option<usize> {
-    if len == 0 || len > REPLAY_ROWS || len > usize::MAX - start {
+    if len == 0 || len > REPLAY_ROWS || !fits(start, len, usize::MAX) {
         None
     } else {
         Some(start + len)
@@ -148,8 +148,7 @@ pub fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
     x <= invariant && x < guard && x < exit
 }
 
-/// Both offsets and lengths are measured in bytes; the same predicate
-/// handles table slots by using a count instead.
+/// Check an offset and length without overflowing the exclusive end.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok == (used + extra <= limit),
 ))]
