@@ -1137,25 +1137,84 @@ pub fn storage(reg: bool, length: u64, bits: u64) -> Option<(usize, u16)> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires span <= 5,
-    ensures r[0] == (if span == 1 { 1int } else if span == 2 { 2 } else if span == 5 { 3 } else { 0 }),
-        r[1] == (if span == 5 { 5int } else { 0 }),
-        r[2] == (if (span == 5 && after) || (span != 5 && here) { 1int } else { 0 }),
+    ensures
+        r.0 == (if !fresh { 4int } else if sep == b',' { 1int }
+            else if sep != b')' || !arrow { 0int } else if !open { 2int }
+            else if flag && comma { 3int } else { 0int }),
+        1 <= r.0 <= 3 ==> r.1 == (if r.0 == 3 { 5int } else { r.0 as int }),
 ))]
-pub fn header(span: usize, here: bool, after: bool) -> [u64; 3] {
-    generated_operand::omega_header([span as u64, here as u64, after as u64]).1
+pub fn header(fresh: bool, sep: u8, arrow: bool, open: bool, flag: bool, comma: bool) -> (u64, usize) {
+    let span = signature(sep, arrow, open, flag, comma);
+    let (_, [action]) = generated_operand::omega_header([span as u64, fresh as u64]);
+    (action, span)
 }
 
-/// The end position advances to the next argument without consuming a value.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires first <= 4096 * 64, pos <= words <= 64,
-    ensures r.0 == first + pos, r.1 == (pos < words),
-        r.1 ==> first <= r.0 < first + words,
-        !r.1 ==> r.0 == first + words,
+    ensures r[0] == (if pair { 5int } else { 0 }),
+        r[1] == (if pair { after as int } else { here as int }),
 ))]
-pub fn position(first: usize, words: usize, pos: usize) -> (usize, bool) {
-    let (_, [index, read]) = generated_operand::omega_position([first as u64, words as u64, pos as u64]);
-    (index as usize, read == 1)
+pub fn result_header(pair: bool, here: bool, after: bool) -> [u64; 2] {
+    generated_operand::omega_result_header([pair as u64, here as u64, after as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires done <= count <= 4096,
+    ensures
+        r.0 == (if !given { 0int } else if done == count { 5 } else if done == 0 { 0 } else { 8 }),
+        (r.1 == 0) == (done == count),
+        done < count ==> r.1 == done + 1 && r.1 <= count && count - r.1 < count - done,
+))]
+pub fn formal(count: usize, done: usize, given: bool) -> (u64, usize) {
+    let (_, [sep, next]) = generated_operand::omega_formal([count as u64, done as u64, given as u64]);
+    (sep, next as usize)
+}
+
+pub enum InputStep {
+    End(usize),
+    Word { index: usize, next: usize, read: bool, narrow: Option<u8> },
+    Invalid,
+}
+
+// A single cursor numbers the inputs and the optional witness. At the
+// closing delimiter, the next argument starts exactly past the last word.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first <= 4096 * 64, 1 <= ty.slots <= 64, pos <= ty.slots,
+        1 <= ty.bits <= 4096, ty.reg ==> ty.bits <= 64,
+        !ty.reg ==> 64 * (ty.slots - 1) < ty.bits <= 64 * ty.slots,
+    ensures
+        r.0 == (if !given || (!ty.reg && ty.slots == 1) { 0int }
+            else if pos == 0 { 9 } else if pos == ty.slots { 10 } else { 8 }),
+        match r.1 {
+            InputStep::Invalid => given && written != first + pos,
+            InputStep::End(end) => pos == ty.slots && end == first + ty.slots &&
+                (given ==> written == end),
+            InputStep::Word { index, next, read, narrow } => {
+                let width = if ty.reg { ty.bits as int } else if pos + 1 < ty.slots { 64int }
+                    else { ty.bits - 64 * pos };
+                pos < ty.slots && next == pos + 1 && next <= ty.slots &&
+                ty.slots - next < ty.slots - pos && index == first + pos &&
+                first <= index < first + ty.slots && read == given &&
+                (read ==> written == index && written + 1 == first + next) &&
+                (narrow.is_some() == (width < 64)) &&
+                (narrow.is_some() ==> 1 <= narrow.unwrap() == width)
+            },
+        },
+))]
+pub fn input_step(ty: Type, first: usize, pos: usize, given: bool, written: usize) -> (u64, InputStep) {
+    let mark = if given { delimiter(ty.reg, ty.slots, pos).unwrap() } else { 0 };
+    let (_, [index, next, action]) = generated_operand::omega_position([
+        first as u64, ty.slots as u64, pos as u64, given as u64, written as u64,
+    ]);
+    let step = match action {
+        0 => InputStep::End(index as usize),
+        1 | 2 => {
+            let width = live_width(ty.reg, ty.bits, ty.slots, pos);
+            let narrow = if needs_bound(width, false) { Some(width as u8) } else { None };
+            InputStep::Word { index: index as usize, next: next as usize, read: action == 2, narrow }
+        }
+        _ => InputStep::Invalid,
+    };
+    (mark, step)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

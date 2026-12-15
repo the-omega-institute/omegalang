@@ -323,7 +323,7 @@ fn record_node(
     Ok(())
 }
 
-// verus-boundary 52d4d446916e5607aa4946a7302619c5d202202d5ee7d32fcacddfdaa46dd70e Read bound operands in source order and record the selected comparisons or diagnostic.
+// verus-boundary 7bb95ccad9ad1fb3b84122234819bd2973009bef6a04cc13051795c59336d59e Read bound operands in source order and record the selected comparisons or diagnostic.
 fn row_tests(
     role: u64,
     bounds: impl Iterator<Item = Bound>,
@@ -335,7 +335,7 @@ fn row_tests(
     for (a, b) in bounds {
         let (x, y) = (concrete(a, witness, temps), concrete(b, witness, temps));
         match column::row_test(role, x, y) {
-            0 => return Err(format!("VACUOUS_PRECONDITION: {label} witness violates requires")),
+            0 => return Err(format!("INVALID_INPUT: {label} witness violates requires ({x} > {y})")),
             1 => { record(cells, Record::Bound, x, y, 0, 0); }
             2 => {
                 record(cells, Record::Bound, x, y, 0, 0);
