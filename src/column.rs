@@ -15,6 +15,8 @@ pub mod generated_decl;
 pub mod generated_body;
 #[path = "generated_operand.rs"]
 pub mod generated_operand;
+#[path = "generated_wiring.rs"]
+mod generated_wiring;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::omega_intern;
@@ -224,7 +226,7 @@ impl Node {
         }),
     ))]
     pub fn input_borrow(&self) -> bool {
-        matches!(self, Node::Limb { op: Op::Sub, high: true, .. })
+        generated_wiring::omega_available([self.ordered().0, 0, 0]).1[0] == 1
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -941,6 +943,183 @@ pub fn limb_source(reg: bool, literal: bool, lanes: &[Atom], words: usize, pos: 
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == !matches!(atom, Atom::Temp(_)),
+))]
+pub fn fallback_source(atom: Atom) -> bool {
+    generated_wiring::omega_available([0, key(atom).0, 0]).1[1] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (nodes == 0),
+))]
+pub fn fallback_path(nodes: usize) -> bool {
+    generated_wiring::omega_available([0, 0, nodes as u64]).1[2] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires action <= 45,
+    ensures r.0 == (if post { action == 40 } else { action == 41 || action == 43 }),
+        r.1 == (if post { if action == 40 { 2int } else if action == 41 { 3 } else { 0 } }
+            else if action == 41 { 1 } else if action == 42 { 2 } else { 0 }),
+))]
+pub fn branch(post: bool, action: u64) -> (bool, u64) {
+    let (_, [scope, mode]) = generated_wiring::omega_branch([post as u64, action]);
+    (scope == 1, mode)
+}
+
+// Decode an ordered node. Only lookup_key may commute an addition.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires tag <= 6,
+    ensures r == (if tag == 6 { Node::Select { left: a, right: b, yes: c, no: d } }
+        else if tag == 0 || tag == 3 {
+            Node::Binary(if tag == 0 { Op::Add } else { Op::Sub }, a, b)
+        } else { Node::Limb { op: if tag < 3 { Op::Add } else { Op::Sub },
+            x: a, y: b, carry: c, high: tag == 2 || tag == 5 } }),
+))]
+fn decode_node(tag: u64, a: Atom, b: Atom, c: Atom, d: Atom) -> Node {
+    let op = if tag < 3 { Op::Add } else { Op::Sub };
+    match tag {
+        0 | 3 => Node::Binary(op, a, b),
+        6 => Node::Select { left: a, right: b, yes: c, no: d },
+        _ => Node::Limb { op, x: a, y: b, carry: c, high: tag == 2 || tag == 5 },
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires form <= 2,
+    ensures r == (if form == 0 {
+        Node::Binary(op, if swap { b } else { a }, if swap { a } else { b })
+    } else {
+        Node::Limb { op, x: if swap { b } else { a }, y: if swap { a } else { b },
+                     carry, high: form == 2 }
+    }),
+))]
+pub fn arithmetic_node(op: Op, form: u64, swap: bool, a: Atom, b: Atom, carry: Atom) -> Node {
+    let sub = match op { Op::Add => 0, Op::Sub => 1 };
+    let (_, [tag, x, y, c]) = generated_wiring::omega_arithmetic([sub, form, swap as u64]);
+    let source = [a, b, carry];
+    decode_node(tag, source[x as usize], source[y as usize], source[c as usize], Atom::Param(0))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if wide { (Atom::Const(1), Atom::Const(0)) } else { (yes, no) }),
+))]
+pub fn select_seed(wide: bool, yes: Atom, no: Atom) -> (Atom, Atom) {
+    let (_, [on, off]) = generated_wiring::omega_seed([wide as u64]);
+    let source = [yes, no, Atom::Const(1), Atom::Const(0)];
+    (source[on as usize], source[off as usize])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if outer {
+        Some(Node::Select { left: a, right: b, yes: prior, no: off })
+    } else if equal || !low {
+        Some(Node::Select { left: b, right: a, yes: prior, no: if equal { off } else { on } })
+    } else { None }),
+))]
+pub fn compare_node(
+    equal: bool, low: bool, outer: bool, a: Atom, b: Atom, prior: Atom, on: Atom, off: Atom,
+) -> Option<Node> {
+    let (reverse, less) = order_plan(equal, low);
+    let (_, [emit, x, y, t, f]) = generated_wiring::omega_compare([
+        reverse as u64, less as u64, outer as u64,
+    ]);
+    if emit == 0 { return None; }
+    let source = [a, b, prior, on, off];
+    Some(Node::Select {
+        left: source[x as usize], right: source[y as usize],
+        yes: source[t as usize], no: source[f as usize],
+    })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if lookup {
+        Node::Select { left: index, right: Atom::Const(pos), yes: Atom::Const(byte as u64), no: next }
+    } else {
+        Node::Select { left: Atom::Const(1), right: predicate, yes, no }
+    }),
+))]
+fn select_word(
+    lookup: bool, index: Atom, pos: u64, byte: u8, next: Atom, predicate: Atom, yes: Atom, no: Atom,
+) -> Node {
+    let (_, [x, y, t, f]) = generated_wiring::omega_select_word([lookup as u64]);
+    let source = [index, Atom::Const(pos), Atom::Const(byte as u64), next,
+                  Atom::Const(1), predicate, yes, no];
+    Node::Select { left: source[x as usize], right: source[y as usize],
+                   yes: source[t as usize], no: source[f as usize] }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (Node::Select { left: index, right: Atom::Const(pos), yes: Atom::Const(byte as u64), no: next }),
+))]
+pub fn byte_node(index: Atom, pos: u64, byte: u8, next: Atom) -> Node {
+    let pad = Atom::Const(0);
+    select_word(true, index, pos, byte, next, pad, pad, pad)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (Node::Select { left: Atom::Const(1), right: predicate, yes, no }),
+))]
+pub fn result_node(predicate: Atom, yes: Atom, no: Atom) -> Node {
+    let pad = Atom::Const(0);
+    select_word(false, pad, 0, 0, pad, predicate, yes, no)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn actual(a: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
+        match a {
+            Atom::Param(i) => if i < args.len() { Some(args@[i as int]) } else { None },
+            Atom::Temp(i) => if i < temps.len() { Some(temps@[i as int]) } else { None },
+            Atom::Const(_) => Some(a),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires slot <= 4,
+    ensures r == (if slot == 0 { Some(Atom::Param(0)) }
+        else { actual(source[(slot - 1) as int], args, temps) }),
+))]
+fn inline_slot(slot: u64, source: [Atom; 4], args: &[Atom], temps: &[Atom]) -> Option<Atom> {
+    if slot == 0 { Some(Atom::Param(0)) } else { call_source(source[(slot - 1) as usize], args, temps) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match node {
+        Node::Binary(op, a, b) => {
+            let x = actual(a, args, temps);
+            let y = actual(b, args, temps);
+            r == if x.is_some() && y.is_some() { Some(Node::Binary(op, x.unwrap(), y.unwrap())) } else { None }
+        },
+        Node::Limb { op, x, y, carry, high } => {
+            let a = actual(x, args, temps);
+            let b = actual(y, args, temps);
+            let c = actual(carry, args, temps);
+            r == if a.is_some() && b.is_some() && c.is_some() {
+                Some(Node::Limb { op, x: a.unwrap(), y: b.unwrap(), carry: c.unwrap(), high })
+            } else { None }
+        },
+        Node::Select { left, right, yes, no } => {
+            let a = actual(left, args, temps);
+            let b = actual(right, args, temps);
+            let c = actual(yes, args, temps);
+            let d = actual(no, args, temps);
+            r == if a.is_some() && b.is_some() && c.is_some() && d.is_some() {
+                Some(Node::Select { left: a.unwrap(), right: b.unwrap(), yes: c.unwrap(), no: d.unwrap() })
+            } else { None }
+        },
+    },
+))]
+pub fn inline_node(node: Node, args: &[Atom], temps: &[Atom]) -> Option<Node> {
+    let (kind, left, right, third, fourth) = node.ordered();
+    let source = [left, right, third, fourth];
+    let (_, [tag, a, b, c, d]) = generated_wiring::omega_inline_node([kind]);
+    Some(decode_node(tag, inline_slot(a, source, args, temps)?, inline_slot(b, source, args, temps)?,
+        inline_slot(c, source, args, temps)?, inline_slot(d, source, args, temps)?))
+}
+
 pub struct LimbPlan {
     pub low: Node,
     pub high: Node,
@@ -969,8 +1148,8 @@ pub fn limb_plan(
     ]);
     let carry = if incoming == 0 { Atom::Const(0) } else { previous.unwrap() };
     LimbPlan {
-        low: Node::Limb { op, x, y, carry, high: false },
-        high: Node::Limb { op, x, y, carry, high: true },
+        low: arithmetic_node(op, 1, false, x, y, carry),
+        high: arithmetic_node(op, 2, false, x, y, carry),
         terminal: match outgoing { 1 => Some(Op::Add), 2 => Some(Op::Sub), _ => None },
         partial: if width == 0 { None } else { Some(width as u16) },
     }
@@ -1021,13 +1200,9 @@ pub fn borrow_plan(
     let (_, [direction, incoming]) = generated_expr::omega_borrow_plan([
         ge as u64, pos as u64, key(left).0, key(right).0,
     ]);
-    let (x, y) = match direction {
-        1 => (left, right),
-        2 => (right, left),
-        _ => return None,
-    };
+    if direction == 0 { return None; }
     let carry = if incoming == 0 { Atom::Const(0) } else { previous.unwrap() };
-    Some(Node::Limb { op: Op::Sub, x, y, carry, high: true })
+    Some(arithmetic_node(Op::Sub, 2, direction == 2, left, right, carry))
 }
 
 /// A more significant unequal word overrides all less significant words.

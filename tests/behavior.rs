@@ -1497,6 +1497,129 @@ fn operand_calls_retain_unused_limb_steps_and_transitive_checks() {
 }
 
 #[test]
+fn reflexive_call_uses_checked_units_for_the_substituted_word() {
+    use column::Atom::Param;
+    let source = "fn pick(x:U64,y:U64)->U64
+        witness(x=0,y=1) requires x<=x
+        ensures result==select(x<=y,y,x)
+        {return select(x<=y,y,x);}
+    fn nested(x:U64,y:U64)->U64
+        witness(x=0,y=1) requires x<=x
+        ensures result==pick(y,x)
+        {return pick(y,x);}";
+    let f = front::parse(source).unwrap().pop().unwrap();
+    assert_eq!(f.checks.get(&(Param(1), Param(1))), Some(&"call precondition"));
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    assert_eq!(&b.ocirc[..4], b"OC01");
+    assert_eq!(b.witness, [0u64.to_le_bytes(), 1u64.to_le_bytes()].concat());
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    let split = b.lrat.iter().position(|&x| x == b'\n').unwrap() + 1;
+    assert!(omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat[split..]).is_err());
+    for x in [0, 1, 1<<63, u64::MAX] {
+        for y in [0, 1, 1<<63, u64::MAX] {
+            let expected = (true, vec![x.max(y)]);
+            assert_eq!(b.observe(&[x, y]).unwrap(), expected);
+            assert_eq!(native::interpret(&f, &[x, y]).unwrap(), expected);
+        }
+    }
+    let invalid = "fn ident(z:U64)->U64 witness(z=0) requires z<=0 ensures result==z {return z;}
+    fn outer(x:U64,y:U64)->U64 witness(x=0,y=1) requires 0<=x ensures result==ident(y) {return ident(y);}";
+    let bad = front::parse(invalid).unwrap().pop().unwrap();
+    assert!(native::interpret(&bad, &[0, 1]).unwrap_err().contains("call precondition"));
+    assert!(proof::validate(&bad).unwrap_err().contains("call precondition"));
+    assert!(finite::encode(&bad).is_err());
+}
+
+#[test]
+fn wiring_order_and_result_arms_agree_with_integers() {
+    use column::{Atom::*, Node::Select};
+    let rules = front::parse(include_str!("../bootstrap/wiring.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_wiring.rs"));
+    let src = "fn pick(x:Nat[128],y:Nat[128])->Nat[128]
+        witness(x=[0,1],y=[18446744073709551615,0]) requires x[0]<=x[0]
+        ensures result==select(x<=y,y,x)
+        {return select(x<=y,y,x);}
+    fn classify(x:Nat[128],y:Nat[128])->U64
+        witness(x=[0,1],y=[18446744073709551615,0]) requires x[0]<=x[0]
+        ensures result==select(x==y,7,select(x<=y,11,13))
+        {return select(x==y,7,select(x<=y,11,13));}
+    fn nested(x:Nat[128],y:Nat[128])->Nat[128]
+        witness(x=[0,1],y=[18446744073709551615,0]) requires x[0]<=x[0]
+        ensures result==pick(y,x)
+        {let unused=pick(y,x); return pick(y,x);}";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs[0].nodes, [
+        Select { left: Param(0), right: Param(2), yes: Const(1), no: Const(0) },
+        Select { left: Param(3), right: Param(1), yes: Temp(0), no: Const(1) },
+        Select { left: Param(1), right: Param(3), yes: Temp(1), no: Const(0) },
+        Select { left: Const(1), right: Temp(2), yes: Param(2), no: Param(0) },
+        Select { left: Const(1), right: Temp(2), yes: Param(3), no: Param(1) },
+    ]);
+    assert_eq!(fs[2].nodes.len(), 5);
+    assert_eq!(fs[2].checks.get(&(Param(2), Param(2))), Some(&"call precondition"));
+    assert_eq!(fs[2].nodes[0], Select { left: Param(2), right: Param(0), yes: Const(1), no: Const(0) });
+    for (k, f) in fs.iter().enumerate() {
+        proof::validate(f).unwrap();
+        let circuit = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+        for x in [0u128, 1, (1<<64)-1, 1<<64, (1<<64)+1, u128::MAX] {
+            for y in [0u128, 1, (1<<64)-1, 1<<64, (1<<64)+1, u128::MAX] {
+                let input = [x as u64, (x>>64) as u64, y as u64, (y>>64) as u64];
+                let max = x.max(y);
+                let words = if k == 1 {
+                    vec![if x == y { 7 } else if x < y { 11 } else { 13 }]
+                } else {
+                    vec![max as u64, (max>>64) as u64]
+                };
+                let expected = (true, words);
+                assert_eq!(native::interpret(f, &input).unwrap(), expected);
+                assert_eq!(circuit.observe(&input).unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn wiring_substitution_reads_only_live_slots_in_original_order() {
+    use column::{Atom::*, Node::*, Op::*};
+    let args = [Const(8), Param(0)];
+    let temps = [Temp(7)];
+    for op in [Add, Sub] {
+        assert_eq!(column::inline_node(Binary(op, Param(1), Param(0)), &args, &[]),
+            Some(Binary(op, Param(0), Const(8))));
+        for high in [false, true] {
+            let node = Limb { op, x: Param(1), y: Param(0), carry: Temp(0), high };
+            assert_eq!(column::inline_node(node, &args, &temps),
+                Some(Limb { op, x: Param(0), y: Const(8), carry: Temp(7), high }));
+            assert_eq!(column::inline_node(node, &args, &[]), None);
+            assert_eq!(node.input_borrow(), op == Sub && high);
+        }
+    }
+    let literals = Binary(Add, Const(2), Const(1));
+    assert_eq!(column::inline_node(literals, &[], &[]), Some(literals));
+    assert_eq!(column::inline_node(Select { left: Param(0), right: Param(1), yes: Temp(0), no: Temp(1) },
+                                    &args, &temps), None);
+    let f = front::parse(&byte_rule(r#""AZ""#)).unwrap().remove(0);
+    assert_eq!(f.nodes, [
+        Select { left: Param(0), right: Const(1), yes: Const(90), no: Const(0) },
+        Select { left: Param(0), right: Const(0), yes: Const(65), no: Temp(0) },
+    ]);
+}
+
+#[test]
+fn wiring_rejects_computation_without_a_branch_path() {
+    let arithmetic = CLIPPED.replace("return (false,0)", "let ignored=x+1; return (false,0)");
+    assert_eq!(front::parse(&arithmetic).unwrap_err(), "PROOF_GAP: fallback arithmetic has no execution path");
+    let guard = CLIPPED.replace("if x>=y", "if x+1>=y");
+    assert_eq!(front::parse(&guard).unwrap_err(), "PROOF_GAP: computed predicate operand");
+    let misplaced = CLIPPED.replace("result.1==0", "result.1==x-y");
+    assert_eq!(front::parse(&misplaced).unwrap_err(), "PROOF_GAP: fallback contract requires inputs or constants");
+    assert!(!column::fallback_source(column::Atom::Temp(0)));
+    assert!(column::fallback_source(column::Atom::Const(0)));
+}
+
+#[test]
 fn generated_expression_parsing() {
     let program = "fn calc(a:U64,b:U64)->U64 witness(a=3,b=2) requires a<=9 && b<=4
         ensures result==E { return E; }";
