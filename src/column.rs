@@ -2492,6 +2492,39 @@ pub fn gate_plan(op: u8, a: u16, b: u16) -> [u64; 8] {
     generated::omega_gate_plan([route]).1
 }
 
+/// OS01 header and bindings for rule wires 3 through 6 of a full XOR.
+#[cfg_attr(verus_keep_ghost, verus_spec(s =>
+    requires op <= 3, last <= 6,
+    ensures
+        s.is_some() == (op == 3 && last == 6 && a == b && 2 < a < neg < taut < out),
+        s.is_some() ==> s.unwrap() == [out, b, neg, taut, out],
+))]
+pub fn xor_site(op: u8, last: usize, a: u16, b: u16, neg: u16, taut: u16, out: u16) -> Option<[u16; 5]> {
+    let (_, [id, x, n, t, z]) = generated::omega_xor_site([
+        op as u64, last as u64, a as u64, b as u64, neg as u64, taut as u64, out as u64,
+    ]);
+    if id == 0 { None } else { Some([id as u16, x as u16, n as u16, t as u16, z as u16]) }
+}
+
+// Only unresolved gates use this marker. Their final image is zero
+// (discarded), wire 1 (false), or the output of a rebuilt NAND.
+pub const REBUILD: u16 = 2;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (r[0] == REBUILD) == (site == 0 && live),
+        (r[0] == 0) == (site == 0 && !live),
+        (r[0] == 1) == (site != 0),
+        site != 0 ==> r[1] == site && r[2] == 0,
+        site == 0 && live ==> r[1] == a && r[2] == b,
+        site == 0 && !live ==> r[1] == 0 && r[2] == 0,
+        r[1] <= a || r[1] <= site, r[2] <= b,
+))]
+pub fn rewire(a: u16, b: u16, site: u16, live: bool) -> [u16; 3] {
+    let (_, [mode, x, y]) = generated::omega_rewire([a as u64, b as u64, site as u64, live as u64]);
+    [mode as u16, x as u16, y as u16]
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn borrow_value(p: [u64; 10], x: bool, y: bool, bin: bool) -> bool {

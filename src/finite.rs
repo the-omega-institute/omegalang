@@ -78,7 +78,7 @@ impl Circuit {
         }
         Ok(z)
     }
-    // verus-boundary 1071fe3cd6a3d6ea8a991718b7f8c94d2d37600cbe1e312766278b2344d4b95d Resolve generated gate slots using the OC01 wire and complement caches.
+    // verus-boundary 56c217e9130f9b320df720f2b3228d5f424d3441f8a5dc1104a3e890e824ea8f Resolve generated gate slots using the OC01 wire and complement caches.
     fn gate(&mut self, op: u8, a: Wire, b: Wire) -> Result<Wire> {
         let plan = crate::column::gate_plan(op, a, b);
         let mut slots = [0, a, b, 0, 0, 0, 0];
@@ -104,10 +104,8 @@ impl Circuit {
             slots[last] = z;
         }
         let z = slots[last];
-        if op == 3 && last == 6
-            && let Some(site) = crate::limits::xor_site(a, b, slots[3], slots[4], z)
-        {
-            self.sites.insert(z, site);
+        if let Some(site) = column::xor_site(op, last, a, b, slots[3], slots[4], z) {
+            self.sites.insert(site[0], site);
         }
         Ok(z)
     }
@@ -375,43 +373,42 @@ impl Circuit {
 
     // Drop internal NANDs only when no retained consumer or public output
     // still uses them. Other gates keep their original operation.
-    // verus-boundary 5fecc9b39f32f41d921396b00620a58dad8ff99083276461f697928f3775ecce Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
+    // verus-boundary e2539d942d6ca3a3553cc5b9626b0f937b58533f7ce7f45358d95a7a9fb3d88b Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
     fn replace(&self, roots: &[Wire]) -> Result<(Self, Vec<Wire>, Vec<u8>)> {
         let first = self.inputs as usize + 3;
-        let mut live = vec![true; first + self.gates.len()];
+        // A single table holds demand, then the chosen action, then the
+        // final image. Only the two private wires of a site can be dropped.
+        let mut images = vec![column::REBUILD; first + self.gates.len()];
         for &[_, _, neg, taut, _] in self.sites.values() {
-            live[neg as usize] = false;
-            live[taut as usize] = false;
+            images[neg as usize] = 0;
+            images[taut as usize] = 0;
         }
         for &root in roots.iter().chain(&self.faults) {
-            live[root as usize] = true;
+            images[root as usize] = column::REBUILD;
         }
         for (i, &(a, b)) in self.gates.iter().enumerate().rev() {
             let z = first + i;
-            if let Some(&[_, x, _, _, _]) = self.sites.get(&(z as Wire)) {
-                live[x as usize] = true;
-            } else if live[z] {
-                live[a as usize] = true;
-                live[b as usize] = true;
-            }
+            let site = self.sites.get(&(z as Wire)).map_or(0, |s| s[1]);
+            let [mode, x, y] = column::rewire(a, b, site, images[z] == column::REBUILD);
+            images[z] = mode;
+            // Unused slots point at zero, outside the OC01 wire space.
+            images[x as usize] = column::REBUILD;
+            images[y as usize] = column::REBUILD;
         }
         let mut dest = Self {
             inputs: self.inputs,
             ..Self::default()
         };
-        let mut images = (0..=self.inputs + 2).collect::<Vec<_>>();
+        for (i, image) in images[..first].iter_mut().enumerate() {
+            *image = i as Wire;
+        }
         let mut plan = b"OS01".to_vec();
-        for &(a, b) in &self.gates {
-            let z = images.len();
-            let image = if self.sites.contains_key(&(z as Wire)) {
-                F
-            } else if live[z] {
-                dest.nand(images[a as usize], images[b as usize])?
-            } else {
-                0
-            };
-            images.push(image);
-            plan.extend(image.to_le_bytes());
+        for (i, &(a, b)) in self.gates.iter().enumerate() {
+            let z = first + i;
+            if images[z] == column::REBUILD {
+                images[z] = dest.nand(images[a as usize], images[b as usize])?;
+            }
+            plan.extend(images[z].to_le_bytes());
         }
         for site in self.sites.values() {
             for word in site {

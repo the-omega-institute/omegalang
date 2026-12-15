@@ -73,6 +73,35 @@ fn gate_plan(route:U64) -> Reg[8]
         select(route==7,4,0),select(route==7,5,0)];
 }
 
+// OS01 stores the replaced output followed by rule wires 3 through 6.
+// A zero header rejects the site, including constant-folded XORs.
+fn xor_site(op:U64,last:U64,a:U64,b:U64,neg:U64,taut:U64,out:U64) -> Reg[5]
+    witness(op=3,last=6,a=3,b=3,neg=4,taut=5,out=6)
+    requires op<=3 && last<=6
+    ensures result==[select(3<=op,select(6<=last,select(a==b,select(a<=2,0,
+        select(neg<=a,0,select(taut<=neg,0,select(out<=taut,0,out)))),0),0),0),
+        a,neg,taut,out]
+{
+    let ordered=select(neg<=a,0,select(taut<=neg,0,select(out<=taut,0,out)));
+    let same=select(a==b,select(a<=2,0,ordered),0);
+    return [select(3<=op,select(6<=last,same,0),0),a,neg,taut,out];
+}
+
+// The reverse pass chooses the forward image and up to two dependencies.
+// A site needs its bound input even when the original NAND is unused.
+// Zero drops a wire, one maps to false, two requests a translated NAND.
+fn rewire(a:U64,b:U64,site:U64,live:U64) -> Reg[3]
+    witness(a=5,b=5,site=3,live=1)
+    requires live<=1
+    ensures result==[select(site<=0,select(live<=0,0,2),1),
+        select(site<=0,select(live<=0,0,a),site),
+        select(site<=0,select(live<=0,0,b),0)]
+{
+    let mode=select(site<=0,select(live<=0,0,2),1);
+    return [mode,select(site<=0,select(live<=0,0,a),site),
+        select(site<=0,select(live<=0,0,b),0)];
+}
+
 // NAND(a,b) and NAND(b,a) use the same table entry.
 fn wire_key(a:U64,b:U64) -> Reg[2]
     witness(a=9,b=3)
