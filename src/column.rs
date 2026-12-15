@@ -19,6 +19,8 @@ pub mod generated_operand;
 mod generated_wiring;
 #[path = "generated_scanner.rs"]
 mod generated_scanner;
+#[path = "generated_terminal.rs"]
+mod generated_terminal;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::omega_intern;
@@ -321,6 +323,86 @@ pub enum TypeForm {
 ))]
 fn decl_byte(word: &[u8], i: usize) -> u64 {
     if i < word.len() { word[i] as u64 } else { 0 }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] == 0, x[1] <= 128,
+    ensures r.0, r.1[0] == (if x[1] < 15 {
+        [45u64,62,32,98,111,111,108,32,119,105,116,110,101,115,115][x[1] as int] as int
+    } else { 0int }),
+))]
+pub fn header_words(x: [u64; 2]) -> (bool, [u64; 1]) {
+    generated_terminal::omega_extra(x)
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
+pub struct Look {
+    pub sep: u8,
+    pub arrow: bool,
+    pub open: bool,
+    pub flag: bool,
+    pub witness: bool,
+    pub one: bool,
+    pub comma: bool,
+    pub close_index: bool,
+}
+
+/// The host supplies the exact indices, with zero for an absent spelling.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 20, extra <= 3,
+    ensures r.sep == (if mark == 5 { b')' } else if mark == 8 { b',' }
+        else if mark == 9 { b'[' } else if mark == 10 { b']' } else { 0u8 }),
+        r.arrow == (extra == 1), r.open == (mark == 1), r.flag == (extra == 2),
+        r.witness == (extra == 3), r.one == (mark == 16), r.comma == (mark == 8),
+        r.close_index == (mark == 10),
+))]
+pub fn recognize(mark: u64, extra: u64) -> Look {
+    let (_, [sep, arrow, open, flag, witness, one, comma, close]) =
+        generated_terminal::omega_recognize([mark, extra]);
+    Look { sep: sep as u8, arrow: arrow == 1, open: open == 1, flag: flag == 1,
+        witness: witness == 1, one: one == 1, comma: comma == 1, close_index: close == 1 }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 20,
+    ensures r == (if shadow { 2int } else if kind == 1 && mark != 14 { 1 } else { 0 }),
+))]
+pub fn identifier(kind: u64, mark: u64, shadow: bool) -> u64 {
+    generated_terminal::omega_identifier([kind, mark, shadow as u64]).1[0]
+}
+
+/// Padded slots succeed even at EOF. A failed match never moves the cursor.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires left <= 4096, span <= 4096,
+    ensures r.0 == (if want == 0 { 1int } else if left < span { 2 }
+        else if seen != want { 0 } else { 1 }),
+        r.1 == (if want != 0 && r.0 == 1 { span as int } else { 0 }),
+        r.1 <= left,
+))]
+pub fn consume(left: usize, span: usize, want: u64, seen: u64) -> (u64, usize) {
+    let (_, [event, step]) = generated_terminal::omega_consume([left as u64, span as u64, want, seen]);
+    (event, step as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ext_equal(r, [1u64,18,19,14,10,if delimiter == b'[' { 9u64 }
+        else if delimiter == b']' { 10 } else if delimiter == b',' { 8 } else { 0 }]),
+))]
+pub fn layout(delimiter: u8) -> [u64; 6] {
+    generated_terminal::omega_layout([delimiter as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= state <= 29,
+    ensures r == (if state == 1 || state == 3 || state == 5 || state == 10 || state == 17 { 1int }
+        else if state == 2 { 2 } else if state == 6 { 3 } else if state == 8 { 4 }
+        else if state == 13 { 5 } else if state == 16 { 6 } else if state == 23 { 7 }
+        else if state == 28 { 8 } else if state == 29 { 9 } else { 0 }),
+        r == 0 ==> state <= 27,
+))]
+pub fn declaration_action(state: u64) -> u64 {
+    generated_terminal::omega_declaration([state]).1[0]
 }
 
 /// Only exact heads start a declaration. Independently check the two
@@ -766,13 +848,13 @@ pub fn signature(sep: u8, arrow: bool, open: bool, flag: bool, comma: bool) -> u
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r.is_some() == (1 <= words <= 64 && pos <= words),
-        r.is_some() ==> r.unwrap() == (if !reg && words == 1 { 0u8 }
-            else if pos == 0 { b'[' } else if pos == words { b']' } else { b',' }),
+        r.is_some() ==> r.unwrap() == (if !reg && words == 1 { 0int }
+            else if pos == 0 { 9 } else if pos == words { 10 } else { 8 }),
 ))]
-pub fn delimiter(reg: bool, words: usize, pos: usize) -> Option<u8> {
+pub fn delimiter(reg: bool, words: usize, pos: usize) -> Option<u64> {
     if words == 0 || words > 64 || pos > words { return None; }
     let (_, [mark]) = generated_expr::omega_delimiter([reg as u64, words as u64, pos as u64]);
-    Some(mark as u8)
+    Some(layout(mark as u8)[5])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

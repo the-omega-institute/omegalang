@@ -1,0 +1,68 @@
+module compiler::terminal;
+
+// Additional header tokens. Operand and body marks keep their original
+// numbering, including tokens that appear in both vocabularies.
+fn extra(group:U64,i:U64) -> U64
+    witness(group=0,i=1) requires group<=0 && i<=128
+    ensures result==byte(i,"-> bool witness")
+{
+    return byte(i,"-> bool witness");
+}
+
+// Convert exact vocabulary positions into the lookahead expected by
+// expr.type_form, expr.signature, operand.header and expr.projection.
+fn recognize(mark:U64,extra:U64) -> Reg[8]
+    witness(mark=8,extra=0) requires mark<=20 && extra<=3
+    ensures result==[select(mark==5,41,select(mark==8,44,select(mark==9,91,select(mark==10,93,0)))),
+        select(extra==1,1,0),select(mark==1,1,0),select(extra==2,1,0),
+        select(extra==3,1,0),select(mark==16,1,0),select(mark==8,1,0),select(mark==10,1,0)]
+{
+    let bracket=select(mark==9,91,select(mark==10,93,0));
+    let sep=select(mark==5,41,select(mark==8,44,bracket));
+    return [sep,select(extra==1,1,0),select(mark==1,1,0),select(extra==2,1,0),
+        select(extra==3,1,0),select(mark==16,1,0),select(mark==8,1,0),select(mark==10,1,0)];
+}
+
+// Binding errors take precedence over the lexical class and reserved name.
+fn identifier(kind:U64,mark:U64,shadow:U64) -> U64
+    witness(kind=1,mark=14,shadow=0) requires mark<=20 && shadow<=1
+    ensures result==select(shadow==1,2,select(kind==1,select(mark==14,0,1),0))
+{
+    return select(shadow==1,2,select(kind==1,select(mark==14,0,1),0));
+}
+
+// Zero is a padding slot. A real slot consumes its entire span or nothing.
+// A short stream (2) is distinct from a mismatched terminal (0).
+fn consume(left:U64,span:U64,want:U64,seen:U64) -> Reg[2]
+    witness(left=5,span=5,want=1,seen=1) requires left<=4096 && span<=4096
+    ensures result==[select(want<=0,1,select(span<=left,select(want==seen,1,0),2)),
+        select(want<=0,0,select(span<=left,select(want==seen,span,0),0))]
+{
+    let event=select(want<=0,1,select(span<=left,select(want==seen,1,0),2));
+    return [event,select(want<=0,0,select(span<=left,select(want==seen,span,0),0))];
+}
+
+// Signature start, type annotation, witness assignment and result binding.
+// Translate expr.delimiter to the corresponding operand slot.
+fn layout(delimiter:U64) -> Reg[6]
+    witness(delimiter=91) requires delimiter<=255
+    ensures result==[1,18,19,14,10,select(delimiter==91,9,select(delimiter==93,10,select(delimiter==44,8,0)))]
+{
+    return [1,18,19,14,10,select(delimiter==91,9,select(delimiter==93,10,select(delimiter==44,8,0)))];
+}
+
+// decl.step has already matched each branching token. Other states require
+// a fixed terminal, a semantic value, the captured binder or EOF handling.
+fn declaration(state:U64) -> U64
+    witness(state=17) requires 1<=state && state<=29
+    ensures result==select(state==1,1,select(state==3,1,select(state==5,1,select(state==10,1,
+        select(state==17,1,select(state==2,2,select(state==6,3,select(state==8,4,select(state==13,5,
+        select(state==16,6,select(state==23,7,select(state==28,8,select(state==29,9,0)))))))))))))
+{
+    let end=select(state==28,8,select(state==29,9,0));
+    let binder=select(state==13,5,select(state==16,6,select(state==23,7,end)));
+    let value=select(state==2,2,select(state==6,3,select(state==8,4,binder)));
+    let action=select(state==1,1,select(state==3,1,select(state==5,1,
+        select(state==10,1,select(state==17,1,value)))));
+    return action;
+}
