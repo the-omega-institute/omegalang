@@ -1,0 +1,167 @@
+module compiler::operand;
+
+// Exact words in positions 1..20. Zero denotes any other token.
+fn terminal(kind:U64,i:U64) -> U64
+    witness(kind=0,i=1) requires kind<=0 && i<=128
+    ensures result==byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>")
+{
+    return byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>");
+}
+
+// The first result feeds expr.parse. Only a parenthesized select is
+// reserved. A width parameter takes precedence over every spelling.
+fn symbol(mark:U64,kind:U64,param:U64,next:U64) -> U64
+    witness(mark=2,kind=1,param=0,next=1)
+    requires mark<=20 && param<=1 && next<=20
+    ensures result==select(param==1,2,select(mark==2,select(next==1,4,1),
+        select(mark<=0,select(kind<=2,kind,0),select(mark<=9,mark+2,select(kind<=2,kind,0)))))
+{
+    let ordinary=select(kind<=2,kind,0);
+    let token=select(mark<=0,ordinary,select(mark<=9,mark+2,ordinary));
+    return select(param==1,2,select(mark==2,select(next==1,4,1),token));
+}
+
+// A name introduces a projection, a special form, or an ordinary
+// call/reference. A function named fold is legal without a range.
+fn named(mark:U64,next:U64,third:U64,lane:U64,nested:U64) -> U64
+    witness(mark=12,next=1,third=17,lane=0,nested=0)
+    requires mark<=20 && next<=20 && third<=20 && lane<=1 && nested<=1
+    ensures result==select(mark==14,1,select(next==1,select(mark==13,2,
+        select(mark==12,select(third==17,select(lane==1,4,select(nested==1,5,3)),0),0)),0))
+{
+    let foldcase=select(third==17,select(lane==1,4,select(nested==1,5,3)),0);
+    return select(mark==14,1,select(next==1,select(mark==13,2,select(mark==12,foldcase,0)),0));
+}
+
+// Optional numeric shift, result dot, call or lane reference, subscript.
+fn suffix(mark:U64,local:U64) -> Reg[4]
+    witness(mark=9,local=0) requires mark<=20 && local<=1
+    ensures result==[select(mark==11,11,0),select(mark==15,15,0),
+        select(mark==1,1,select(local==1,2,0)),select(mark==9,9,0)]
+{
+    return [select(mark==11,11,0),select(mark==15,15,0),
+        select(mark==1,1,select(local==1,2,0)),select(mark==9,9,0)];
+}
+
+// The host supplies MAX >> (amount mod 64) and shifts only on success.
+fn shift(value:U64,amount:U64,cap:U64) -> U64
+    witness(value=1,amount=63,cap=1) requires 1<=cap
+    ensures result==select(amount<=63,select(value<=cap,1,0),0)
+{
+    return select(amount<=63,select(value<=cap,1,0),0);
+}
+
+// Check scalar use before reading an index. Check the slot after the
+// closing bracket. Wide scalar words are full U64 values.
+fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64) -> Reg[3]
+    witness(reg=1,bits=8,slots=2,pos=1,local=0)
+    requires reg<=1 && local<=1
+    ensures result==[select(reg==1,select(local==1,2,1),select(bits<=64,0,select(local==1,2,1))),
+        select(slots<=pos,0,1),select(bits<=64,bits,64)]
+{
+    let source=select(local==1,2,1);
+    return [select(reg==1,source,select(bits<=64,0,source)),select(slots<=pos,0,1),select(bits<=64,bits,64)];
+}
+
+// Before a lane, after its expression, and after the closing bracket.
+// next is expr.common's width. Unsized items contribute a literal bound.
+fn item(count:U64,reg:U64,bits:U64,next:U64,mark:U64) -> Reg[3]
+    witness(count=1,reg=0,bits=8,next=8,mark=10)
+    requires reg<=1 && mark<=20
+    ensures result==[select(count<=63,1,0),
+        select(reg==1,0,select(bits<=0,1,select(bits<=64,select(next<=0,2,3),0))),
+        select(mark==10,10,8)]
+{
+    let typed=select(bits<=64,select(next<=0,2,3),0);
+    return [select(count<=63,1,0),select(reg==1,0,select(bits<=0,1,typed)),select(mark==10,10,8)];
+}
+
+// byte and fold syntax. Actions 30..35 read index, text, range,
+// accumulator, type and initial expression. The update closes per step.
+fn form(folding:U64) -> Reg[10]
+    witness(folding=1) requires folding<=1
+    ensures result==[1,select(folding==1,32,30),8,select(folding==1,33,31),
+        select(folding==1,18,5),select(folding==1,34,0),select(folding==1,19,0),
+        select(folding==1,35,0),select(folding==1,20,0),select(folding==1,5,0)]
+{
+    return [1,select(folding==1,32,30),8,select(folding==1,33,31),
+        select(folding==1,18,5),select(folding==1,34,0),select(folding==1,19,0),
+        select(folding==1,35,0),select(folding==1,20,0),select(folding==1,5,0)];
+}
+
+// Select consumes four scalar parts in grammar states 3 through 6.
+// Use a shared Boolean predicate only when the result spans words.
+fn choice(cmp:U64,bits:U64) -> Reg[6]
+    witness(cmp=9,bits=65) requires cmp<=9
+    ensures result==[3,4,5,6,select(cmp==9,1,0),select(bits<=64,0,1)]
+{
+    return [3,4,5,6,select(cmp==9,1,0),select(bits<=64,0,1)];
+}
+
+// Select accepts wide scalars. Byte requires a single index word.
+fn scalar(reg:U64,bits:U64,byte_index:U64) -> U64
+    witness(reg=0,bits=8,byte_index=0) requires reg<=1 && byte_index<=1
+    ensures result==select(reg==1,0,select(byte_index==1,select(bits<=64,1,0),1))
+{
+    return select(reg==1,0,select(byte_index==1,select(bits<=64,1,0),1));
+}
+
+fn fresh(alias:U64,known:U64) -> U64
+    witness(alias=0,known=0) requires alias<=1 && known<=1
+    ensures result==select(alias==1,0,select(known==1,0,1))
+{
+    return select(alias==1,0,select(known==1,0,1));
+}
+
+// One-based slots. Folds advance, byte selects nest in reverse order.
+fn step(count:U64,done:U64,reverse:U64) -> U64
+    witness(count=2,done=1,reverse=1)
+    requires done<=count && count<=128 && done<=128 && reverse<=1
+    ensures result==select(reverse==1,count-done,select(count<=done,0,done+1))
+{
+    return select(reverse==1,count-done,select(count<=done,0,done+1));
+}
+
+// Preserve eager evaluation. Bind all arguments, copy every node,
+// require the callee's premises, inherit local checks, then read outputs.
+fn call(looped:U64,paired:U64) -> Reg[5]
+    witness(looped=0,paired=0) requires looped<=1 && paired<=1
+    ensures result==[select(looped==1,0,select(paired==1,0,1)),2,3,4,5]
+{
+    return [select(looped==1,0,select(paired==1,0,1)),2,3,4,5];
+}
+
+fn argument(count:U64,done:U64) -> Reg[2]
+    witness(count=2,done=1) requires done<=count
+    ensures result==[select(count<=done,5,select(done<=0,0,8)),select(count<=done,0,1)]
+{
+    return [select(count<=done,5,select(done<=0,0,8)),select(count<=done,0,1)];
+}
+
+// Node operands, both ends of a bound and every result use the same
+// substitution. Constants keep all 64 bits. Reject missing slots.
+fn source(tag:U64,value:U64,inputs:U64,prior:U64) -> U64
+    witness(tag=2,value=0,inputs=1,prior=1) requires tag<=2
+    ensures result==select(tag<=0,select(inputs<=value,0,1),
+        select(tag==1,2,select(prior<=value,0,3)))
+{
+    return select(tag<=0,select(inputs<=value,0,1),
+        select(tag==1,2,select(prior<=value,0,3)));
+}
+
+// Local premises and propagated checks share the existing bound table.
+fn room(count:U64,capacity:U64) -> U64
+    witness(count=4096,capacity=4096) requires capacity<=4096
+    ensures result==select(count<=capacity,1,0)
+{
+    return select(count<=capacity,1,0);
+}
+
+// A non-operator terminates a part. Select lane arithmetic or a full
+// limb chain only after the two operands have a common width.
+fn arithmetic(action:U64,bits:U64) -> Reg[2]
+    witness(action=6,bits=128) requires action<=12
+    ensures result==[select(action==5,1,select(action==6,2,0)),select(bits<=64,0,1)]
+{
+    return [select(action==5,1,select(action==6,2,0)),select(bits<=64,0,1)];
+}

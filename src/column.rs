@@ -13,9 +13,11 @@ pub mod generated_rust;
 pub mod generated_decl;
 #[path = "generated_body.rs"]
 pub mod generated_body;
+#[path = "generated_operand.rs"]
+pub mod generated_operand;
 #[path = "generated_expr.rs"]
 mod generated_expr;
-pub use self::generated_expr::{omega_intern, omega_parse};
+pub use self::generated_expr::omega_intern;
 #[path = "generated_text.rs"]
 pub mod generated_text;
 #[path = "generated_tokens.rs"]
@@ -529,6 +531,186 @@ pub fn exit_bound(look: u64) -> [u64; 3] {
 ))]
 pub fn contract_accept(finished: bool, count: usize, same: bool) -> bool {
     generated_body::omega_accept([finished as u64, count as u64, same as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 6, symbol <= 11,
+    ensures r <= 12, r == (if state == 0 {
+        if symbol <= 4 { symbol as int } else if symbol == 11 { 12 } else { 0 }
+    } else if symbol == 5 || symbol == 6 { symbol as int }
+    else if state == 1 { 11 }
+    else if (state == 2 || state == 6) && symbol == 7
+        || state == 3 && (symbol == 8 || symbol == 9)
+        || (state == 4 || state == 5) && symbol == 10 { symbol as int }
+    else { 0 }),
+))]
+pub fn expression_action(state: u64, symbol: u64) -> u64 {
+    generated_expr::omega_parse([state, symbol]).1[0]
+}
+
+// Operand marks are the one-based positions in the generated vocabulary.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 20, next <= 20,
+    ensures r <= 11, r == (if param { 2int } else if mark == 2 {
+        if next == 1 { 4 } else { 1 }
+    } else if 1 <= mark <= 9 { mark + 2 }
+    else if kind == 1 || kind == 2 { kind as int } else { 0 }),
+))]
+pub fn operand_symbol(mark: u64, kind: u64, param: bool, next: u64) -> u64 {
+    generated_operand::omega_symbol([mark, kind, param as u64, next]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 20, next <= 20, third <= 20,
+    ensures r == (if mark == 14 { 1int }
+        else if mark == 13 && next == 1 { 2 }
+        else if mark == 12 && next == 1 && third == 17 {
+            if lane { 4 } else if nested { 5 } else { 3 }
+        } else { 0 }),
+))]
+pub fn named(mark: u64, next: u64, third: u64, lane: bool, nested: bool) -> u64 {
+    generated_operand::omega_named([mark, next, third, lane as u64, nested as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 20,
+    ensures
+        r[0] == (if mark == 11 { 11int } else { 0 }),
+        r[1] == (if mark == 15 { 15int } else { 0 }),
+        r[2] == (if mark == 1 { 1int } else if local { 2 } else { 0 }),
+        r[3] == (if mark == 9 { 9int } else { 0 }),
+))]
+pub fn suffix(mark: u64, local: bool) -> [u64; 4] {
+    generated_operand::omega_suffix([mark, local as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (amount < 64 && value <= (u64::MAX >> amount)),
+))]
+pub fn can_shift(value: u64, amount: u64) -> bool {
+    let cap = u64::MAX >> (amount % 64);
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(1 <= (u64::MAX >> (amount % 64))) by(bit_vector); }
+    generated_operand::omega_shift([value, amount, cap]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == (if !reg && bits <= 64 { 0int } else if local { 2 } else { 1 }),
+        (r[1] == 1) == (pos < slots), r[1] <= 1,
+        r[2] == (if bits > 64 { 64int } else { bits as int }),
+))]
+pub fn subscript(reg: bool, bits: u16, slots: usize, pos: usize, local: bool) -> [u64; 3] {
+    generated_operand::omega_index([reg as u64, bits as u64, slots as u64, pos as u64, local as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 20,
+    ensures r[0] == (if count < 64 { 1int } else { 0 }),
+        r[1] == (if reg || bits > 64 { 0int } else if bits == 0 { 1 }
+            else if next == 0 { 2 } else { 3 }),
+        r[2] == (if mark == 10 { 10int } else { 8 }),
+))]
+pub fn register_item(count: usize, reg: bool, bits: u16, next: u16, mark: u64) -> [u64; 3] {
+    generated_operand::omega_item([count as u64, reg as u64, bits as u64, next as u64, mark]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19,35,20,5]),
+        !fold ==> ext_equal(r, [1u64,30,8,31,5,0,0,0,0,0]),
+))]
+pub fn operand_form(fold: bool) -> [u64; 10] {
+    generated_operand::omega_form([fold as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires cmp <= 9,
+    ensures r[0] == 3, r[1] == 4, r[2] == 5, r[3] == 6,
+        r[4] == (if cmp == 9 { 1int } else { 0 }),
+        r[5] == (if bits > 64 { 1int } else { 0 }),
+))]
+pub fn choice(cmp: u64, bits: u16) -> [u64; 6] {
+    generated_operand::omega_choice([cmp, bits as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (!reg && (!byte || bits <= 64)),
+))]
+pub fn scalar_operand(reg: bool, bits: u16, byte: bool) -> bool {
+    generated_operand::omega_scalar([reg as u64, bits as u64, byte as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (!alias && !known),
+))]
+pub fn fresh_state(alias: bool, known: bool) -> bool {
+    generated_operand::omega_fresh([alias as u64, known as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires done <= count <= 128,
+    ensures r.is_none() == (done == count),
+        r.is_some() ==> r.unwrap() < count &&
+            (if reverse { r.unwrap() + done + 1 == count } else { r.unwrap() == done }),
+))]
+pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<usize> {
+    let (_, [slot]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64]);
+    if slot == 0 { None } else { Some((slot - 1) as usize) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures looped || paired ==> r[0] == 0,
+        !looped && !paired ==> ext_equal(r, [1u64,2,3,4,5]),
+))]
+pub fn call_plan(looped: bool, paired: bool) -> [u64; 5] {
+    generated_operand::omega_call([looped as u64, paired as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires done <= count,
+    ensures done == count ==> ext_equal(r, [5u64,0]),
+        done < count && done == 0 ==> ext_equal(r, [0u64,1]),
+        0 < done < count ==> ext_equal(r, [8u64,1]),
+))]
+pub fn argument(count: usize, done: usize) -> [u64; 2] {
+    generated_operand::omega_argument([count as u64, done as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match atom {
+        Atom::Param(i) => if i < args.len() { Some(args@[i as int]) } else { None },
+        Atom::Temp(i) => if i < temps.len() { Some(temps@[i as int]) } else { None },
+        Atom::Const(_) => Some(atom),
+    },
+))]
+pub fn call_source(atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
+    let (tag, value) = key(atom);
+    let (_, [source]) = generated_operand::omega_source([
+        tag, value, args.len() as u64, temps.len() as u64,
+    ]);
+    match source {
+        1 => Some(args[value as usize]),
+        2 => Some(atom),
+        3 => Some(temps[value as usize]),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires capacity <= 4096,
+    ensures r == (count <= capacity),
+))]
+pub fn check_room(count: usize, capacity: usize) -> bool {
+    generated_operand::omega_room([count as u64, capacity as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires action <= 12,
+    ensures r.0 == (if action == 5 { Some(Op::Add) } else if action == 6 { Some(Op::Sub) } else { None }),
+        r.1 == (bits > 64),
+))]
+pub fn arithmetic(action: u64, bits: u16) -> (Option<Op>, bool) {
+    let (_, [op, wide]) = generated_operand::omega_arithmetic([action, bits as u64]);
+    (match op { 1 => Some(Op::Add), 2 => Some(Op::Sub), _ => None }, wide == 1)
 }
 
 /// The same byte spelling selects the type constructor or forbids its redeclaration.
