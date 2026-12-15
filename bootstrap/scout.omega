@@ -153,3 +153,65 @@ fn scout(state:U64,words:U64,inputs:U64,loops:U64,ok:U64,hit:U64) -> U64
     return select(state<=0,select(words<=0,1,2),select(state==1,select(ok==1,2,6),
         select(state==2,check,search)));
 }
+
+// Case zero uses the witness. The next four draw the endpoints and
+// their neighbours. Only later odd cases try the optional guards.
+fn sample_plan(k:U64,odd:U64,guards:U64) -> Reg[2]
+    witness(k=15,odd=1,guards=2) requires odd<=1
+    ensures result==[select(k<=4,k,5),select(k<=4,0,select(odd==1,guards,0))]
+{
+    return [select(k<=4,k,5),select(k<=4,0,select(odd==1,guards,0))];
+}
+
+// Reject a conflicting interval before drawing. For a singleton,
+// even the neighbouring cases use the only available endpoint.
+fn sample_pick(mode:U64,lo:U64,hi:U64,above:U64,below:U64) -> Reg[2]
+    witness(mode=3,lo=2,hi=5,above=3,below=4) requires 1<=mode && mode<=5
+    ensures result==[select(lo<=hi,select(mode==5,2,1),0),
+        select(hi<=lo,lo,select(mode==2,hi,select(mode==3,above,select(mode==4,below,lo))))]
+{
+    let point=select(mode==2,hi,select(mode==3,above,select(mode==4,below,lo)));
+    return [select(lo<=hi,select(mode==5,2,1),0),select(hi<=lo,lo,point)];
+}
+
+// For a <= b, the first field selects the left endpoint to cap (1)
+// or the borrow chain to follow (2). Only direct pairs propagate lows.
+fn sample_path(a:U64,b:U64) -> Reg[2]
+    witness(a=0,b=0) requires a<=2 && b<=2
+    ensures result==[select(a<=0,1,select(a==2,2,0)),select(a<=1,select(b<=0,1,0),0)]
+{
+    return [select(a<=0,1,select(a==2,2,0)),select(a<=1,select(b<=0,1,0),0)];
+}
+
+// Propagate lower bounds by raising. When lowering, the required floor
+// still applies even if the optional cap is too small.
+fn sample_clip(value:U64,limit:U64,floor:U64,raise:U64) -> U64
+    witness(value=7,limit=1,floor=3,raise=0) requires raise<=1 && floor<=value
+    ensures result==select(raise==1,select(value<=limit,limit,value),
+        select(value<=limit,value,select(limit<=floor,floor,limit)))
+{
+    return select(raise==1,select(value<=limit,limit,value),
+        select(value<=limit,value,select(limit<=floor,floor,limit)));
+}
+
+// The borrow node represents y <= x. Literals have identical endpoints.
+// Lower y first, then raise x if necessary. Descend only on equality.
+fn sample_word(x:U64,y:U64,top:U64,bottom:U64) -> Reg[3]
+    witness(x=1,y=3,top=5,bottom=2) requires x<=top && bottom<=y
+    ensures result==[
+        select(y<=x,x,select(bottom<=x,x,select(bottom<=top,bottom,top))),
+        select(y<=x,y,select(bottom<=x,x,bottom)),
+        select(x<=y,select(bottom<=top,1,0),0)]
+{
+    let right=select(y<=x,y,select(bottom<=x,x,bottom));
+    let left=select(y<=x,x,select(bottom<=x,x,select(bottom<=top,bottom,top)));
+    return [left,right,select(x<=y,select(bottom<=top,1,0),0)];
+}
+
+// A failed independent check permits one reconstruction without guards.
+fn sample_result(valid:U64,guards:U64) -> U64
+    witness(valid=0,guards=1) requires valid<=1
+    ensures result==select(valid==1,1,select(guards<=0,0,2))
+{
+    return select(valid==1,1,select(guards<=0,0,2));
+}

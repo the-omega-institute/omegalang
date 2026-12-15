@@ -1795,6 +1795,75 @@ pub fn scout_step(state: u64, words: usize, inputs: usize, loops: bool, ok: bool
         ok as u64, hit as u64]).1[0]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (if k < 5 { k as int } else { 5int }),
+        r.1 == (if k >= 5 && k % 2 == 1 { guards } else { 0usize }),
+))]
+pub fn sample_plan(k: usize, guards: usize) -> (u64, usize) {
+    let (_, [mode, count]) = generated_scout::omega_sample_plan([
+        k as u64, (k % 2) as u64, guards as u64,
+    ]);
+    (mode, count as usize)
+}
+
+// None rejects the interval. A true flag requests the full-span random selector.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= mode <= 5,
+    ensures r.is_some() == (lo <= hi),
+        r.is_some() ==> lo <= r.unwrap().1 <= hi,
+        r.is_some() ==> r.unwrap().0 == (mode == 5),
+        r.is_some() && mode == 1 ==> r.unwrap().1 == lo,
+        r.is_some() && mode == 2 ==> r.unwrap().1 == hi,
+        lo < hi && mode == 3 ==> r.unwrap().1 == lo + 1,
+        lo < hi && mode == 4 ==> r.unwrap().1 + 1 == hi,
+))]
+pub fn sample_pick(mode: u64, lo: u64, hi: u64) -> Option<(bool, u64)> {
+    let (_, [action, point]) = generated_scout::omega_sample_pick([
+        mode, lo, hi, lo.saturating_add(1), hi.saturating_sub(1),
+    ]);
+    if action == 0 { None } else { Some((action == 2, point)) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == match a { Atom::Param(_) => 1int, Atom::Temp(_) => 2, _ => 0 },
+        r.1 == (!matches!(a, Atom::Temp(_)) && matches!(b, Atom::Param(_))),
+))]
+pub fn sample_path(a: Atom, b: Atom) -> (u64, bool) {
+    let (_, [path, lower]) = generated_scout::omega_sample_path([key(a).0, key(b).0]);
+    (path, lower == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires floor <= value,
+    ensures raise ==> r == (if limit > value { limit } else { value }),
+        !raise ==> r == (if limit < floor { floor } else if limit < value { limit } else { value }),
+))]
+pub fn sample_clip(value: u64, limit: u64, floor: u64, raise: bool) -> u64 {
+    generated_scout::omega_sample_clip([value, limit, floor, raise as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x <= top, bottom <= y,
+    ensures x <= r.0 <= top, bottom <= r.1 <= y,
+        y <= x ==> r.0 == x && r.1 == y,
+        x < y ==> r.1 == (if x >= bottom { x } else { bottom })
+            && r.0 == (if top < r.1 { top } else { r.1 }),
+        (r.1 <= r.0) == (bottom <= top),
+        r.2 == (r.0 == r.1),
+))]
+pub fn sample_word(x: u64, y: u64, top: u64, bottom: u64) -> (u64, u64, bool) {
+    let (_, [left, right, next]) = generated_scout::omega_sample_word([x, y, top, bottom]);
+    (left, right, next == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures (r == 1) == valid, (r == 2) == (!valid && guards > 0),
+        (r == 0) == (!valid && guards == 0),
+))]
+pub fn sample_result(valid: bool, guards: usize) -> u64 {
+    generated_scout::omega_sample_result([valid as u64, guards as u64]).1[0]
+}
+
 pub struct Emission {
     pub args: [Atom; 4],
     pub statement: u64,
