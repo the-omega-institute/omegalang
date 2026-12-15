@@ -180,6 +180,20 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 `./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成十三个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
 
+### 交付重建的编译器
+
+[科研仓](https://github.com/the-omega-institute/omegammX/issues/121) 可在固定版本的 omegalang 根目录执行以下命令。`dest` 必须是新文件的绝对路径，父目录须已存在。
+
+```sh
+sh verify.sh --bootstrap "$dest"
+```
+
+两种模式都只复制一次手写 Rust、Cargo 清单和锁文件、证明策略及 Omega 源码作为共同输入。B 采用种子生成的模块，C 采用 B 生成的模块。脚本打印两份编译器的 SHA-256，再用 `cmp` 逐字节比较整个可执行文件。这验证了相同工具链、依赖和手写代码下的固定点。种子和手写代码的正确性仍需独立核验。
+
+交付模式执行两轮重建、逐模块与证明检查、外部库对照，并用 C 编译样例。只有默认检查还会构建并测试当前仓库，核对签入的生成文件。交付模式无需这些生成文件。所有检查通过后，脚本在目标的父目录内暂存 C，逐字节复核副本，再用硬链接创建目标。已有文件、目录和悬空符号链接都会被拒绝。失败时不会在目标路径留下新的编译器。
+
+仅在退出码为零后使用交付文件。临时工具随脚本退出而清理。后续编译所需的 `rustc`、`mm0-rs` 和 Bitwuzla 由调用方通过 `PATH` 提供。
+
 `--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证生成函数及位列组合。
 
 ## 仓库工具

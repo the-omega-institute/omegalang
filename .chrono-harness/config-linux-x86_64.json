@@ -463,7 +463,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "compiler-check 1"
+      "expected_version": "compiler-check 2"
     }
   ],
   "semantic_fields": [],
