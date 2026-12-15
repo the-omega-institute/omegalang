@@ -122,6 +122,10 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [倒数循环](examples/countdown.omega) 缺省的见证由 Bitwuzla 搜索。每次查询限时 200 ms，模型需经编译器复算，选定的输入保存在 `report.json`。在 PATH 放入 bitwuzla，或由验证脚本下载发行包、核对摘要并使用 unzip 解压。局部检查失败后，只有复现错误的候选才会报告 `COUNTEREXAMPLE`。求解器找不到反例时仍保留原有证明缺口。
 
+[求解器规则](bootstrap/scout.omega) 按 SSA 原始操作数顺序生成两种查询。缺少见证时只查谓词前缀和前提。查反例时还要考虑守卫、正文、局部上界和两个出口。例如检查 `x + 1` 是否溢出，要比较 64 位结果和 `x`。多字加减先把操作数和传入的进借位扩展到 65 位。
+
+模型可以乱序返回。每个已声明的变量名必须恰好出现一次，值由 64 个二进制数字组成。第 10 号输入可写为 `x10`，而 `x00` 和 `x+0` 都会触发 `SOLVER_MODEL`。[Verus](src/column.rs) 核对查询计划、模型判断和见证搜索步骤。[Rust](src/scout.rs) 遍历 SSA、展开模板、匹配词元、存储值、调用 Bitwuzla 并独立复算候选输入。启动和等待共用 200 毫秒预算。超时后终止并回收进程，`launch_us` 和 `wait_us` 分别给出启动与等待的微秒数。仅凭这两个时长无法确定延迟原因。
+
 目前支持一个 U64 参数的递减循环，输入上界不超过 1024，且初值必须满足不变量。循环体每次减去正整数常量，守卫保证不下溢，退出后检查结果上界。证明记录见证输入的每一步转换和退出守卫。
 
 ## 首次自举
@@ -192,7 +196,7 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [Verus](src/column.rs) 核对 NAND 等价性、部分赋值、分支决策、编号、符号和边界。[Rust](src/finite.rs) 保存出现位置、队列、赋值和传播轨迹，遍历证明树并写出十进制数字。每次传播决策只读取当前条款及其三个赋值。L0 独立重建初始条款并核验完整证明。
 
-`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成十四个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
+`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成十五个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
 
 ### 交付重建的编译器
 

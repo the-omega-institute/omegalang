@@ -272,6 +272,22 @@ For this decimal function, 192 sites reduced 4,308 gates to 3,911. The original 
 
 [The countdown example](examples/countdown.omega) uses Bitwuzla for a missing witness. Put `bitwuzla` on PATH. For builds on Linux x86_64 or arm64 and macOS arm64, `verify.sh` can also download and check the static 0.11.1 archive using curl, sha256sum and unzip. Each SMT query gets 200 ms. The compiler checks the returned input and records it in `report.json`. An unsuccessful witness search returns `VACUOUS_PRECONDITION`, `SOLVER_UNKNOWN` or `SOLVER_TIMEOUT`. When a local arithmetic or postcondition check fails, the compiler first replays the available input. If it satisfies the precondition and demonstrates the failure, the compiler returns it immediately. Otherwise it asks the solver for a counterexample. Only a replayed failure yields `COUNTEREXAMPLE` with input values. An unsatisfiable violation query leaves the original `PROOF_GAP` in place.
 
+[The solver rules](bootstrap/scout.omega) build both queries from ordered SSA
+operands. A missing witness needs only the predicate prefix and preconditions.
+A violation query also covers the active body, local bounds and both exits.
+For example, overflow of `x + 1` compares the 64-bit result with `x`.
+Limb operations first widen the operands and incoming bit to 65 bits.
+
+Model definitions may arrive in any order. Each declared name must occur
+exactly once with 64 binary digits. `x10` is valid for input 10.
+`x00` and `x+0` both fail with `SOLVER_MODEL`. [Verus](src/column.rs)
+checks the query plans, model decisions and witness search transitions.
+[Rust](src/scout.rs) traverses SSA, expands templates, matches tokens,
+stores values, invokes Bitwuzla and independently replays candidates.
+On timeout it terminates and reaps the process. `launch_us` and `wait_us`
+measure launch and waiting in microseconds within the same 200 ms budget.
+These intervals alone cannot identify the cause of a delay.
+
 A loop function has a single U64 parameter x and a literal upper bound of at most 1024 in its precondition. The body is `while x >= G invariant x <= I decreases x { x = x - D; } return x;` with literal G, I, D. The input bound must fit I. Each iteration requires 0 < D <= G and strictly decreases x. The postcondition is `result < E` for G <= E, or `result == 0` when G is 1. The compiler uses these checks before code generation. MM1 records each guard, subtraction and exit on the witness. The MMB check covers those concrete conversions.
 
 With `--finite`, [countdown](examples/countdown.omega) also gets a single-step OC01 certificate per function. It has two independent U64 inputs, the initial value x and current state s. The witness repeats the initial value in both lanes. The filter requires the source precondition on x and `s <= H`, where H is the tightest literal input upper bound. Since H fits I, keeping s within H also preserves the stated invariant. The circuit checks that x starts within H. For `s >= G`, it checks that subtracting D never borrows, strictly decreases s and stays within H. Otherwise it checks the exit condition. Thus each legal execution takes at most H subtractions. These checks concern the encoded finite transition. L0 has no loop or induction rule.
@@ -470,7 +486,7 @@ proof tree and writes decimal fields. Each propagation decision reads
 only the current clause and its three assignments. L0 reconstructs the
 initial clauses and checks the complete proof independently.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits fourteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all fourteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits fifteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all fifteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 ### Deliver the rebuilt compiler
 

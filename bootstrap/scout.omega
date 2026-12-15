@@ -1,0 +1,155 @@
+module compiler::scout;
+
+// Shared prefix: declarations, predicate borrows and preconditions.
+// Only a violation query includes guards, body, checks and both contracts.
+fn smt_steps(bug:U64) -> Reg[10]
+    witness(bug=1) requires bug<=1
+    ensures result==[1,2,3,select(bug==1,4,0),select(bug==1,5,0),select(bug==1,6,0),
+        select(bug==1,7,0),select(bug==1,8,0),select(bug==1,9,0),10]
+{
+    return [1,2,3,select(bug==1,4,0),select(bug==1,5,0),select(bug==1,6,0),
+        select(bug==1,7,0),select(bug==1,8,0),select(bug==1,9,0),10];
+}
+
+// Consume emit_plan in original operand order. Choose expression, arity,
+// widened operation and violation (1 compares result with x, 2 compares x with y).
+fn smt_node(stmt:U64,kind:U64,pred:U64) -> Reg[4]
+    witness(stmt=4,kind=3,pred=1) requires stmt<=4 && kind<=4 && pred<=1
+    ensures result==[select(pred==1,5,stmt),select(stmt<=1,2,select(stmt==2,4,3)),
+        select(pred==1,0,select(kind==2,1,select(kind==3,2,0))),
+        select(kind<=0,1,select(kind==1,2,0))]
+{
+    let wide=select(kind==2,1,select(kind==3,2,0));
+    return [select(pred==1,5,stmt),select(stmt<=1,2,select(stmt==2,4,3)),
+        select(pred==1,0,wide),select(kind<=0,1,select(kind==1,2,0))];
+}
+
+fn smt_atom(kind:U64,i:U64) -> U64
+    witness(kind=0,i=0) requires kind<=2 && i<=128
+    ensures result==select(kind<=0,byte(i,"x@"),select(kind==1,byte(i,"(_ bv@ 64)"),byte(i,"t@")))
+{
+    return select(kind<=0,byte(i,"x@"),select(kind==1,byte(i,"(_ bv@ 64)"),byte(i,"t@")));
+}
+
+fn smt_line(kind:U64,i:U64) -> U64
+    witness(kind=2,i=1) requires kind<=6 && i<=128
+    ensures result==select(kind<=0,byte(i,"(set-logic QF_BV)\n"),
+        select(kind==1,byte(i,"(declare-fun @ () (_ BitVec 64))\n"),
+        select(kind==2,byte(i,"(define-fun @ () (_ BitVec 64) @)\n"),
+        select(kind==3,byte(i,"(define-fun active () Bool @)\n"),
+        select(kind==4,byte(i,"(assert (or false @))\n"),
+        select(kind==5,byte(i,"(check-sat)\n"),byte(i,"true")))))))
+{
+    let tail=select(kind==5,byte(i,"(check-sat)\n"),byte(i,"true"));
+    let bug=select(kind==3,byte(i,"(define-fun active () Bool @)\n"),
+        select(kind==4,byte(i,"(assert (or false @))\n"),tail));
+    return select(kind<=0,byte(i,"(set-logic QF_BV)\n"),
+        select(kind==1,byte(i,"(declare-fun @ () (_ BitVec 64))\n"),
+        select(kind==2,byte(i,"(define-fun @ () (_ BitVec 64) @)\n"),bug)));
+}
+
+fn smt_expr(kind:U64,i:U64) -> U64
+    witness(kind=3,i=1) requires kind<=5 && i<=128
+    ensures result==select(kind<=0,byte(i,"(bvadd @ @)"),select(kind==1,byte(i,"(bvsub @ @)"),
+        select(kind==2,byte(i,"(ite (bvule @ @) @ @)"),select(kind==3,byte(i,"((_ extract 63 0) @)"),
+        select(kind==4,byte(i,"((_ zero_extend 63) ((_ extract 64 64) @))"),
+        byte(i,"(ite (bvult ((_ zero_extend 1) @) (bvadd ((_ zero_extend 1) @) ((_ zero_extend 1) @))) (_ bv1 64) (_ bv0 64))"))))))
+{
+    let bit=select(kind==4,byte(i,"((_ zero_extend 63) ((_ extract 64 64) @))"),
+        byte(i,"(ite (bvult ((_ zero_extend 1) @) (bvadd ((_ zero_extend 1) @) ((_ zero_extend 1) @))) (_ bv1 64) (_ bv0 64))"));
+    return select(kind<=0,byte(i,"(bvadd @ @)"),select(kind==1,byte(i,"(bvsub @ @)"),
+        select(kind==2,byte(i,"(ite (bvule @ @) @ @)"),select(kind==3,byte(i,"((_ extract 63 0) @)"),bit))));
+}
+
+fn smt_wide(kind:U64,i:U64) -> U64
+    witness(kind=2,i=1) requires 1<=kind && kind<=2 && i<=128
+    ensures result==select(kind==1,
+        byte(i,"(bvadd (bvadd ((_ zero_extend 1) @) ((_ zero_extend 1) @)) ((_ zero_extend 1) @))"),
+        byte(i,"(bvsub (bvsub ((_ zero_extend 1) @) ((_ zero_extend 1) @)) ((_ zero_extend 1) @))"))
+{
+    return select(kind==1,
+        byte(i,"(bvadd (bvadd ((_ zero_extend 1) @) ((_ zero_extend 1) @)) ((_ zero_extend 1) @))"),
+        byte(i,"(bvsub (bvsub ((_ zero_extend 1) @) ((_ zero_extend 1) @)) ((_ zero_extend 1) @))"));
+}
+
+// 1 and 2 select consecutive pairs from [result, x, y].
+// Other clauses are indexed by the corresponding query phase.
+fn smt_clause(kind:U64,i:U64) -> U64
+    witness(kind=8,i=1) requires 1<=kind && kind<=8 && i<=128
+    ensures result==select(kind<=2,byte(i,"(and active (bvult @ @))"),
+        select(kind==3,byte(i,"(assert (bvule @ @))\n"),select(kind==4,byte(i,"(and @ (bvule @ @))"),
+        select(kind==6,byte(i,"(and active (bvugt @ @))"),select(kind==7,byte(i,"(and active (distinct @ @))"),
+        byte(i,"(and (not active) (distinct @ @))"))))))
+{
+    let post=select(kind==7,byte(i,"(and active (distinct @ @))"),byte(i,"(and (not active) (distinct @ @))"));
+    return select(kind<=2,byte(i,"(and active (bvult @ @))"),
+        select(kind==3,byte(i,"(assert (bvule @ @))\n"),select(kind==4,byte(i,"(and @ (bvule @ @))"),
+        select(kind==6,byte(i,"(and active (bvugt @ @))"),post))));
+}
+
+fn model_text(kind:U64,i:U64) -> U64
+    witness(kind=6,i=0) requires 1<=kind && kind<=7 && i<=128
+    ensures result==select(kind==1,byte(i,"sat"),select(kind==2,byte(i,"unsat"),
+        select(kind==3,byte(i,"unknown"),select(kind==4,byte(i,"("),select(kind==5,byte(i,")"),
+        select(kind==6,byte(i,"(define-fun x"),byte(i," () (_ BitVec 64) #b")))))))
+{
+    let fields=select(kind==6,byte(i,"(define-fun x"),byte(i," () (_ BitVec 64) #b"));
+    return select(kind==1,byte(i,"sat"),select(kind==2,byte(i,"unsat"),
+        select(kind==3,byte(i,"unknown"),select(kind==4,byte(i,"("),select(kind==5,byte(i,")"),fields)))));
+}
+
+// 0 rejects, 1 expects an opening line, 2 enters the model, 3 reads
+// a definition, 4 accepts, 5 unsat, 6 unknown, 7 process error.
+fn model_line(state:U64,token:U64,ok:U64,more:U64,complete:U64) -> U64
+    witness(state=2,token=5,ok=1,more=0,complete=1)
+    requires state<=2 && token<=6 && ok<=1 && more<=1 && complete<=1
+    ensures result==select(ok<=0,7,select(state<=0,select(token==1,1,
+        select(token==2,select(more<=0,5,0),select(token==3,6,0))),
+        select(state==1,select(token==4,2,0),select(token==6,3,
+        select(token==5,select(more<=0,select(complete==1,4,0),0),0)))))
+{
+    let answer=select(token==1,1,select(token==2,select(more<=0,5,0),select(token==3,6,0)));
+    let end=select(more<=0,select(complete==1,4,0),0);
+    let entry=select(token==6,3,select(token==5,end,0));
+    return select(ok<=0,7,select(state<=0,answer,select(state==1,select(token==4,2,0),entry)));
+}
+
+// decimal_step checks each character and overflow. Canonical zero is
+// a single digit. Reject aliases before indexing the lane table.
+fn model_slot(size:U64,first:U64,index:U64,inputs:U64) -> U64
+    witness(size=2,first=49,index=10,inputs=11) requires first<=255
+    ensures result==select(size<=0,0,select(inputs<=index,0,
+        select(first==48,select(size==1,1,0),1)))
+{
+    return select(size<=0,0,select(inputs<=index,0,select(first==48,select(size==1,1,0),1)));
+}
+
+fn model_value(used:U64,width:U64) -> U64
+    witness(used=0,width=64) requires used<=1
+    ensures result==select(used<=0,select(width==64,1,0),0)
+{
+    return select(used<=0,select(width==64,1,0),0);
+}
+
+fn model_bit(n:U64,c:U64) -> Reg[2]
+    witness(n=5,c=49) requires n<=9223372036854775807 && c<=255
+    ensures result==[select(c==48,1,select(c==49,1,0)),n+n+select(c==49,1,0)]
+{
+    return [select(c==48,1,select(c==49,1,0)),n+n+select(c==49,1,0)];
+}
+
+// 0 start, 1 witness query, 2 validate, 3 replay an available input,
+// 4 violation query, 5 accept, 6 vacuous, 7 preserve the gap,
+// 8 report a replayed failure, 9 reject a non-reproducing model.
+fn scout(state:U64,words:U64,inputs:U64,loops:U64,ok:U64,hit:U64) -> U64
+    witness(state=2,words=1,inputs=1,loops=0,ok=0,hit=0)
+    requires state<=4 && loops<=1 && ok<=1 && hit<=1
+    ensures result==select(state<=0,select(words<=0,1,2),select(state==1,select(ok==1,2,6),
+        select(state==2,select(ok==1,5,select(loops==1,7,select(words==inputs,3,4))),
+        select(state==3,select(hit==1,8,4),select(ok<=0,7,select(hit==1,8,9))))))
+{
+    let check=select(ok==1,5,select(loops==1,7,select(words==inputs,3,4)));
+    let search=select(state==3,select(hit==1,8,4),select(ok<=0,7,select(hit==1,8,9)));
+    return select(state<=0,select(words<=0,1,2),select(state==1,select(ok==1,2,6),
+        select(state==2,check,search)));
+}
