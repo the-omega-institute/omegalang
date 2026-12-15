@@ -1785,6 +1785,87 @@ pub fn borrow_gates(left: u16, right: u16, bin: u16) -> [u64; 10] {
     generated::omega_borrow_gates([left as u64, right as u64, bin as u64]).1
 }
 
+pub type BitPlan = [u64; 23];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn bit_gate(p: BitPlan, i: int, s: Seq<bool>) -> bool {
+        let a = s[p[i+1] as int];
+        let b = s[p[i+2] as int];
+        match p[i] { 0 => !a, 1 => a && b, 2 => a || b, 3 => a != b, _ => false }
+    }
+
+    pub open spec fn bit_outputs(p: BitPlan, a: bool, b: bool, c: bool) -> (bool, bool) {
+        let s = seq![false, a, b, c];
+        let s = s.push(bit_gate(p, 2, s));
+        let s = s.push(bit_gate(p, 5, s));
+        let s = s.push(bit_gate(p, 8, s));
+        let s = s.push(bit_gate(p, 11, s));
+        let s = s.push(bit_gate(p, 14, s));
+        let s = s.push(bit_gate(p, 17, s));
+        let s = s.push(bit_gate(p, 20, s));
+        (s[p[0] as int], s[p[1] as int])
+    }
+
+    pub open spec fn ordered_gates(p: BitPlan) -> bool {
+        p[0] <= 10 && p[1] <= 10 && forall|i:int| 0 <= i < 7 ==>
+            #[trigger] p[2+3*i] <= 4 && p[3+3*i] < 4+i && p[4+3*i] < 4+i
+    }
+
+    pub open spec fn word_flag(p: [u64;7], a: u64, b: u64, prior: bool) -> bool {
+        let x = if p[0] == 0 { a } else { b };
+        let y = if p[1] == 0 { a } else { b };
+        let c = (p[2] == 1 && prior) as int;
+        let flag = if p[3] == 1 { x < y+c } else { x+y+c > u64::MAX };
+        flag != (p[5] == 1)
+    }
+}
+
+/// A limb chains the flag even when its high words are equal. Comparisons
+/// test the opposite subtraction and expose either success or violation.
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    requires mode <= 3,
+    ensures
+        p[0] == (if mode >= 2 { 1int } else { 0 }), p[0] + p[1] == 1,
+        p[2] == (if mode == 1 { 1int } else { 0 }),
+        p[3] == (if mode >= 2 || sub { 1int } else { 0 }),
+        p[4] == (if mode >= 2 || (mode == 1 && high) { 1int } else { 0 }),
+        p[5] == (if mode == 2 { 1int } else { 0 }),
+        p[6] == (if compact && p[3] == 1 && p[4] == 1 { 1int } else { 0 }),
+        forall|a:u64,b:u64,c:bool| #[trigger] word_flag(p,a,b,c) ==
+            (if mode == 2 { a <= b } else if mode == 3 { a > b }
+            else if sub { a < b || (a == b && mode == 1 && c) }
+            else { a+b > u64::MAX || (a+b == u64::MAX && mode == 1 && c) }),
+))]
+pub fn finite_lane(mode: u64, sub: bool, high: bool, compact: bool) -> [u64; 7] {
+    generated_wiring::omega_lane([mode, sub as u64, high as u64, compact as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures ordered_gates(p),
+        high ==> p[2] == 4 && p[5] == 4,
+        forall|x:bool,y:bool,c:bool| {
+            let r = #[trigger] bit_outputs(p,x,y,c);
+            let a = x as int;
+            let b = y as int + c as int;
+            (r.1 == (if sub { a < b } else { a+b >= 2 })) &&
+            (if high { !r.0 } else if sub { r.0 as int - 2*(r.1 as int) == a-b }
+                else { r.0 as int + 2*(r.1 as int) == a+b })
+        },
+))]
+pub fn ripple_plan(sub: bool, high: bool) -> BitPlan {
+    generated_wiring::omega_ripple([sub as u64, high as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures ordered_gates(p),
+        forall|x:bool,y:bool,on:bool| #[trigger] bit_outputs(p,x,y,on) ==
+            (if post { (on && x && !y, on && y && !x) } else { (if on { x } else { y }, false) }),
+))]
+pub fn branch_plan(post: bool) -> BitPlan {
+    generated_wiring::omega_branch_bits([post as u64]).1
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r.0 <= r.1,

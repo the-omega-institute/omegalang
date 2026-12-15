@@ -343,6 +343,21 @@ The generated `wire_key` sorts the two NAND inputs. `wire_slot` accepts only exi
 
 If lowering a function with a selection fills the OC01 table and needs another wire, the compiler rebuilds once with [borrow_gates](bootstrap/column.omega). Comparisons in opposite directions share `NAND(x,y)` and both directional tests. Verus checks the outgoing borrow against `x < y + incoming`. Layouts that already fit keep their wire numbers. The 4096-bit `select(x<=y,7,y)` test uses 8,192 input wires and 53,571 gates, or 61,765 wires including the constants. The kernel checks the full circuit, witness and LRAT proof under the same limits.
 
+[OC01 wiring](bootstrap/wiring.omega) chooses the word order, incoming
+flag and gate sequence. To test `x <= y`, it subtracts `x` from `y` and
+negates the final borrow. A violation uses that borrow directly. For each
+bit, `0 - 1` gives both a one and a borrow. A flag-only step omits the two
+parity gates. Selection keeps one arm per bit. A postcondition records
+both directions of inequality under the corresponding branch.
+
+[Verus](src/column.rs) evaluates the generated gates on Boolean inputs,
+checks that slots refer only to earlier wires, and relates each arithmetic
+step to signed integer arithmetic. It checks how the incoming flag affects
+equal high words. [Rust](src/finite.rs) traverses SSA nodes and 64-bit
+words, threads the flag, resolves wire slots and caches, and writes the
+circuit and proof. These operations remain outside the gate proofs.
+The kernel independently checks each submitted certificate.
+
 [Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail. Four functions in the same module decode decimal literals. For each byte, `decimal_path` chooses rejection, an ordinary digit, or the final digit at prefix 1844674407370955161. The last case permits only 0 through 5. The generated arithmetic computes ten times the prefix plus the digit with checked additions. [Verus](src/column.rs) checks that each step accepts exactly the ASCII digits whose updated value fits in a U64 and returns that value. Rust still traverses the token bytes and reports errors.
 
 Tests cover every byte at each of eight positions in all three modes. They compare the linked classifier with an independent grammar on all 256 bytes and all 16,777,216 three-byte inputs.

@@ -76,3 +76,54 @@ fn branch(post:U64,action:U64) -> Reg[2]
     return [select(post==1,select(action==40,1,0),scope),
         select(post==1,mode,select(action==41,1,select(action==42,2,0)))];
 }
+
+// OC01 word modes: binary, limb, <=, violation of <=. The latter two
+// subtract left from right. Only a limb reads an incoming flag.
+// Return source indices, initial flag slot, subtract, flag only, invert,
+// and whether to use the compact borrow chain.
+fn lane(mode:U64,sub:U64,high:U64,compact:U64) -> Reg[7]
+    witness(mode=2,sub=0,high=0,compact=1)
+    requires mode<=3 && sub<=1 && high<=1 && compact<=1
+    ensures result==[select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,1,0),
+        select(mode<=1,sub,1),select(mode<=0,0,select(mode==1,high,1)),select(mode==2,1,0),
+        select(select(mode<=1,sub,1)==1,select(select(mode<=0,0,select(mode==1,high,1))==1,compact,0),0)]
+{
+    let minus=select(mode<=1,sub,1);
+    let flag=select(mode<=0,0,select(mode==1,high,1));
+    return [select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,1,0),
+        minus,flag,select(mode==2,1,0),select(minus==1,select(flag==1,compact,0),0)];
+}
+
+// Two output indices followed by seven (gate, left, right) triples.
+// Slots 0..3 are false, x, y, incoming. Each gate writes the next slot.
+// Opcodes 0..3 use column.gate_plan, 4 leaves an unused slot false.
+fn ripple(sub:U64,high:U64) -> Reg[23]
+    witness(sub=1,high=0) requires sub<=1 && high<=1
+    ensures result==[select(high==1,0,5),10,select(high==1,4,3),1,2,select(high==1,4,3),4,3,
+        select(sub==1,0,4),1,1,1,select(sub==1,6,1),2,2,select(sub==1,6,1),2,1,8,3,2,7,9]
+{
+    let parity=select(high==1,4,3);
+    let first=select(sub==1,6,1);
+    return [select(high==1,0,5),10,parity,1,2,parity,4,3,
+        select(sub==1,0,4),1,1,1,first,2,2,first,2,1,8,3,2,7,9];
+}
+
+// Input 3 enables the first arm of a selection or both postcondition
+// faults. Preserve the two directions even for identical source wires.
+fn branch_bits(post:U64) -> Reg[23]
+    witness(post=1) requires post<=1
+    ensures result==[select(post==1,8,7),select(post==1,9,0),
+        0,select(post==1,1,3),select(post==1,1,3),
+        select(post==1,0,1),select(post==1,2,3),select(post==1,2,1),
+        1,select(post==1,1,4),select(post==1,5,2),
+        select(post==1,1,2),select(post==1,2,5),select(post==1,4,6),
+        select(post==1,1,4),3,6,select(post==1,1,4),3,7,4,0,0]
+{
+    let flip=select(post==1,1,3);
+    let mask=select(post==1,1,4);
+    return [select(post==1,8,7),select(post==1,9,0),
+        0,flip,flip,select(post==1,0,1),select(post==1,2,3),select(post==1,2,1),
+        1,mask,select(post==1,5,2),
+        select(post==1,1,2),select(post==1,2,5),select(post==1,4,6),
+        mask,3,6,mask,3,7,4,0,0];
+}
