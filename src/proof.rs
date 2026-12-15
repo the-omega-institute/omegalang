@@ -36,7 +36,7 @@ pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     }
 }
 
-// verus-boundary a2c13c5450b72163dc41775c706161793819a338aebfc51775f4fae9f0c6ac16 Walk preceding borrow sources and translate per-node arithmetic obligations to diagnostics.
+// verus-boundary 9a9f31234e82cd62ede6da01c17b69dcfb4867ef39704a8336a95b6d4c1ccffd Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -71,8 +71,11 @@ pub fn validate(f: &Function) -> Result<()> {
     let mut limits = vec![];
     for (i, &node) in f.nodes.iter().enumerate() {
         let (op, x, y) = match node {
-            Node::Select { yes, no, .. } => {
-                limits.push(high(yes, f, &limits).max(high(no, f, &limits)));
+            Node::Select { left, right, yes, no } => {
+                let bounded = |a| (a, high(a, f, &limits));
+                limits.push(column::select_limit(
+                    bounded(left), bounded(right), bounded(yes), bounded(no),
+                ));
                 continue;
             }
             Node::Limb {

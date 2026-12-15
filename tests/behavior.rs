@@ -1393,18 +1393,78 @@ fn selected_and_unselected_values_must_fit() {
     );
     let src = src.replace("x+1);", "0)+1;");
     let mut f = front::parse(&src).unwrap().remove(0);
-    assert!(proof::validate(&f).unwrap_err().contains("OBL_HORIZON_U64"));
-    let err = scout::prepare(&mut f, |_, _, text, _| {
-        assert!(text.contains("(ite (bvule x0 (_ bv1 64)) x0 (_ bv0 64))"));
-        Ok(model(u64::MAX))
-    })
-    .unwrap_err();
-    assert!(err.starts_with("SOLVER_MODEL"), "{err}");
+    proof::validate(&f).unwrap();
+    scout::prepare(&mut f, |_, _, _, _| panic!("bounded selection needs no model")).unwrap();
+    assert_eq!(native::interpret(&f, &[u64::MAX]).unwrap(), (true, vec![u64::MAX]));
     let mut f = front::parse(&src.replace("1, x, 0", "1, 0, x"))
         .unwrap()
         .remove(0);
+    let err = scout::prepare(&mut f, |_, _, text, _| {
+        assert!(text.contains("(ite (bvule x0 (_ bv1 64)) (_ bv0 64) x0)"));
+        Ok(model(0))
+    }).unwrap_err();
+    assert!(err.starts_with("SOLVER_MODEL"), "{err}");
     let err = scout::prepare(&mut f, |_, _, _, _| Ok(model(u64::MAX))).unwrap_err();
     assert!(err.starts_with("COUNTEREXAMPLE"), "{err}");
+    let never = src.replace("x <= 1, x, 0)+1", "x <= 18446744073709551615, x, x+1)");
+    let f = front::parse(&never).unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("OBL_HORIZON_U64"));
+    assert!(native::interpret(&f, &[u64::MAX]).is_err());
+}
+
+#[test]
+fn select_limits_keep_atom_identity_and_handle_zero_and_maximum() {
+    use front::Atom::{Const, Param, Temp};
+    let x = (Param(0), u64::MAX);
+    let zero = (Const(0), 0);
+    let max = (Const(u64::MAX), u64::MAX);
+    let seven = (Const(7), 7);
+    assert_eq!(column::select_limit(x, zero, x, zero), 0);
+    assert_eq!(column::select_limit(zero, x, zero, x), 0);
+    assert_eq!(column::select_limit(x, max, x, zero), u64::MAX);
+    assert_eq!(column::select_limit(max, x, zero, x), u64::MAX - 1);
+    for other in [(Temp(0), 9), (Param(1), 9), (Const(9), 9)] {
+        assert_eq!(column::select_limit(x, seven, other, zero), 9);
+        assert_eq!(column::select_limit(seven, x, zero, other), 9);
+    }
+    for arm in ["0<=x,0,x", "x<=0,x,0", "18446744073709551615<=x,0,x"] {
+        let src = format!("fn f(x:U64)->U64 witness(x=0) requires 0<=x
+            ensures result==x {{let t=select({arm})+1; return x;}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        for value in [0, 1, u64::MAX-1, u64::MAX] {
+            assert_eq!(native::interpret(&f, &[value]).unwrap(), (true, vec![value]));
+            assert_eq!(circuit_flags(&f, &[value]), (true, true, false));
+        }
+    }
+}
+
+#[test]
+fn select_limits_cover_both_orders_and_keep_real_call_checks() {
+    let src = "fn small(x:U64)->U64 witness(x=1) requires x<=7 ensures result==x {return x;}
+        fn limited(y:U64)->U64 witness(y=0) requires y<=9
+        ensures result==small(select(y<=7,y,7))
+        {return small(select(y<=7,y,7));}";
+    for choice in ["y<=7,y,7", "8<=y,7,y"] {
+        let f = front::parse(&src.replace("y<=7,y,7", choice)).unwrap().remove(1);
+        assert_eq!(f.checks.get(&(front::Atom::Temp(0), front::Atom::Const(7))),
+            Some(&"call precondition"));
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for y in 0..=9 {
+            let expected = (true, vec![y.min(7)]);
+            assert_eq!(native::interpret(&f, &[y]).unwrap(), expected);
+            assert_eq!(b.observe(&[y]).unwrap(), expected);
+        }
+        assert!(b.observe(&[10]).is_err());
+    }
+    for choice in ["y<=7,y,8", "y<=8,y,7", "7<=y,y,7", "y<=7,7,y", "9<=y,7,y"] {
+        let f = front::parse(&src.replace("y<=7,y,7", choice)).unwrap().remove(1);
+        assert!(proof::validate(&f).unwrap_err().contains("call precondition"), "{choice}");
+        assert!(native::interpret(&f, &[8]).unwrap_err().contains("call precondition"));
+        assert_eq!(circuit_flags(&f, &[8]), (true, true, true));
+    }
 }
 
 fn expected_kind(byte: u8) -> u64 {
