@@ -1405,6 +1405,98 @@ fn generated_scanner_actions() {
 }
 
 #[test]
+fn operand_names_and_local_indices_use_complete_tokens() {
+    let fs = front::parse(include_str!("../bootstrap/operand.omega")).unwrap();
+    assert_eq!(native::render(&fs, true), include_str!("../src/generated_operand.rs"));
+    let source = r#"
+fn fold(x:U64)->U64 witness(x=3) requires x<=255 ensures result==x {return x;}
+fn bytecode(x:U64)->U64 witness(x=2) requires x<=2 ensures result==byte(x,"AZ") {return byte(x,"AZ");}
+fn select_item(x:U64)->U64 witness(x=1) requires x<=2 ensures result==select(x==2,fold(x),bytecode(x)) {
+    let select=x;
+    return select(select==2,fold(select),bytecode(select));
+}
+fn total(x:Reg[2])->U64 witness(x=[1,2]) requires forall i in 0..2 => x[i]<=2
+    ensures result==fold(i in 0..2,n:U64=0=>n+x[i])
+{ return fold(i in 0..2,n:U64=0=>n+x[i]); }
+    "#;
+    let fs = front::parse(source).unwrap();
+    for (i, expected) in [(0, 65), (1, 90), (2, 2)] {
+        assert_eq!(native::interpret(&fs[2], &[i]).unwrap(), (true, vec![expected]));
+    }
+    assert_eq!(native::interpret(&fs[3], &[1, 2]).unwrap(), (true, vec![3]));
+    for name in ["select_more", "folded", "bytes", "result2", "select", "byte", "fold"] {
+        let src = format!("fn f({name}:U64)->U64 requires {name}<=1 ensures result=={name} {{return {name};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(native::interpret(&f, &[1]).unwrap(), (true, vec![1]));
+    }
+}
+
+#[test]
+fn operand_slots_distinguish_registers_and_wide_words() {
+    for (ty, out, inputs) in [
+        ("Reg[2,8]", "Nat[8]", [11, 255]),
+        ("Nat[65]", "U64", [u64::MAX, 1]),
+    ] {
+        let src = format!("fn f(x:{ty})->{out} requires x[0]<=x[0] ensures result==x[1] {{return x[1];}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(native::interpret(&f, &inputs).unwrap(), (true, vec![inputs[1]]));
+        for pos in [2, u64::MAX] {
+            let bad = src.replace("x[1]", &format!("x[{pos}]"));
+            assert_eq!(front::parse(&bad).unwrap_err(), "TYPE_ERROR: index out of range");
+        }
+        let bad = src.replace("return x[1]", "return x[2");
+        assert_eq!(front::parse(&bad).unwrap_err(), "PARSE_ERROR: expected ], got \";\"");
+    }
+    let scalar = "fn f(x:U64)->U64 requires x<=1 ensures result==x {return x[0];}";
+    assert_eq!(front::parse(scalar).unwrap_err(), "TYPE_ERROR: indexing a scalar");
+}
+
+#[test]
+fn operand_shift_checks_amount_and_value_before_execution() {
+    let template = "fn f(x:U64)->U64 requires x<=1 ensures result==E {return E;}";
+    for (expr, expected) in [("1<<63", 1u64<<63), ("18446744073709551615<<0", u64::MAX)] {
+        let f = front::parse(&template.replace('E', expr)).unwrap().remove(0);
+        assert_eq!(native::interpret(&f, &[1]).unwrap(), (true, vec![expected]));
+    }
+    for expr in ["0<<64", "2<<63", "9223372036854775808<<1", "1<<18446744073709551615"] {
+        assert_eq!(front::parse(&template.replace('E', expr)).unwrap_err(), "TYPE_ERROR: shift overflow");
+    }
+    for amount in 0..64 {
+        let cap = u64::MAX >> amount;
+        assert!(column::can_shift(cap, amount));
+        if amount != 0 {
+            assert!(!column::can_shift(cap + 1, amount));
+        }
+    }
+}
+
+#[test]
+fn operand_calls_retain_unused_limb_steps_and_transitive_checks() {
+    let source = "fn leaf(x:Nat[128])->U64 requires x[0]<=x[0] ensures result==0 {
+        let discarded=x+1; return 0;
+    }
+    fn middle(x:Nat[128])->U64 requires x[0]<=x[0] ensures result==0 {return leaf(x);}
+    fn outer(x:Nat[128])->U64 requires x[0]<=x[0] ensures result==0 {
+        let unused=middle(x); return 0;
+    }";
+    let f = front::parse(source).unwrap().pop().unwrap();
+    assert_eq!(native::interpret(&f, &[u64::MAX, 0]).unwrap(), (true, vec![0]));
+    assert!(native::interpret(&f, &[u64::MAX; 2]).unwrap_err().contains("multiword overflow"));
+    assert!(proof::validate(&f).is_err());
+    assert!(finite::encode(&f).is_err());
+    use column::Atom::*;
+    let (args, temps) = ([Const(7)], [Param(3)]);
+    assert_eq!(column::call_source(Param(0), &args, &temps), Some(Const(7)));
+    assert_eq!(column::call_source(Temp(0), &args, &temps), Some(Param(3)));
+    assert_eq!(column::call_source(Const(u64::MAX), &args, &temps), Some(Const(u64::MAX)));
+    for bad in [Param(1), Temp(1), Temp(usize::MAX)] {
+        assert_eq!(column::call_source(bad, &args, &temps), None);
+    }
+    assert!(column::check_room(4096, 4096));
+    assert!(!column::check_room(4097, 4096));
+}
+
+#[test]
 fn generated_expression_parsing() {
     let program = "fn calc(a:U64,b:U64)->U64 witness(a=3,b=2) requires a<=9 && b<=4
         ensures result==E { return E; }";
@@ -1457,7 +1549,7 @@ fn expression_table_and_type_boundaries() {
                 (2 | 6, 7) | (3, 8 | 9) | (4 | 5, 10) => symbol,
                 _ => 0,
             };
-            assert_eq!(column::omega_parse([state, symbol]), (true, [expected]));
+            assert_eq!(column::expression_action(state, symbol), expected);
         }
     }
     for left in 0..=65 {

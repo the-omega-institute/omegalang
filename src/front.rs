@@ -3,7 +3,7 @@ use crate::{
     Result,
     column::{
         self, TypeForm, common_width, declared_width, omega_ascii_run, omega_intern,
-        omega_kind, omega_parse, same_shape,
+        omega_kind, same_shape,
     },
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
@@ -15,6 +15,11 @@ pub const DEPTH: usize = 64;
 
 pub use crate::column::{Atom, Node, Op};
 pub type Bound = (Atom, Atom);
+
+static OPERANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let text = crate::emit::expand(column::generated_operand::omega_terminal, 0, &[]);
+    std::iter::once(String::new()).chain(text.split_ascii_whitespace().map(str::to_owned)).collect()
+});
 
 // Index zero is reserved for padding and unknown input.
 static TERMINALS: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -485,40 +490,32 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 893cfca389be7a1948b7b257a17685059905d7fa27726c08b16bd5370f32395b Map token spelling to the terminal alphabet of bootstrap/expr.omega.
-    fn symbol(&self) -> u64 {
-        if self.parameter(self.peek(), 1).0 == 2 {
-            return 2;
-        }
-        match self.peek() {
-            "(" => 3,
-            "select" if self.tokens.get(1).is_some_and(|t| t.raw == "(") => 4,
-            "+" => 5,
-            "-" => 6,
-            ")" => 7,
-            "<=" => 8,
-            "==" => 9,
-            "," => 10,
-            "[" => 11,
-            other => match other
-                .as_bytes()
-                .first()
-                .map(|&c| omega_kind([u64::from(c)]).1[0])
-            {
-                Some(1) => 1,
-                Some(2) => 2,
-                _ => 0,
-            },
-        }
+    // verus-boundary 3a82cf42cd2a8ad493c476ae65077f7780d7cbded95e39c4bc409be6c2825268 Match the entire lexeme at a lookahead offset against the generated vocabulary.
+    fn mark(&self, offset: usize) -> u64 {
+        self.tokens.get(offset)
+            .and_then(|t| OPERANDS.iter().position(|s| s == t.raw))
+            .unwrap_or(0) as u64
     }
-    // verus-boundary 6a58b9cd238bda23ad4595f1aa9e823f76abe6117d759fa1c0702e2735673b42 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary b91728aa3c53755a6c143689d3fb92e9ea7688a1c560858157ca2714c819a059 Consume an operand terminal or a generated empty slot.
+    fn punctuation(&mut self, mark: u64) -> Result<()> {
+        if mark != 0 {
+            self.expect(&OPERANDS[mark as usize])?;
+        }
+        Ok(())
+    }
+    // verus-boundary 77493b5326c74d79e97861fc4b21dff150c0ce342c75bf6d6bcf4b9cab3affb6 Pass lexical class, parameter binding and exact marks to the generated symbol rule.
+    fn symbol(&self) -> u64 {
+        let kind = self.peek().as_bytes().first().map_or(0, |&c| omega_kind([c as u64]).1[0]);
+        column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
+    }
+    // verus-boundary 620ec0205da0b59109068a04e32bbb2feeb8ef51f049c326c99fc9fe6e107527 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
         nodes: &mut Nodes,
         lane: Option<(&str, usize)>,
     ) -> Result<Value> {
-        let action = omega_parse([0, self.symbol()]).1[0];
+        let action = column::expression_action(0, self.symbol());
         if action == 0 {
             return Err(format!(
                 "PARSE_ERROR: expected operand, got {:?}",
@@ -526,36 +523,36 @@ impl<'a> Parser<'a> {
             ));
         }
         if action == 12 {
-            self.expect("[")?;
+            self.word()?;
             let mut bits = 0;
             let mut lanes = Vec::new();
             let mut literal = 0;
             loop {
-                if lanes.len() == 64 {
+                if column::register_item(lanes.len(), false, 0, 0, 0)[0] == 0 {
                     return Err("TYPE_ERROR: register literal exceeds 64 lanes".into());
                 }
                 let item = self.expr(vars, nodes, lane)?;
-                if item.reg || item.bits > 64 {
-                    return Err("TYPE_ERROR: register lanes must be single-word scalars".into());
-                }
-                let atom = item.lanes[0];
-                if item.bits == 0 {
-                    if let Atom::Const(n) = atom {
-                        literal = literal.max(n);
+                let next = common_width(bits, item.bits, 0);
+                let [_, action, sep] = column::register_item(
+                    lanes.len(), item.reg, item.bits, next, self.mark(0),
+                );
+                match action {
+                    1 => {
+                        if let Atom::Const(n) = item.lanes[0] {
+                            literal = literal.max(n);
+                        }
                     }
-                } else {
-                    bits = common_width(bits, item.bits, 0);
-                    if bits == 0 {
-                        return Err("TYPE_ERROR: incompatible register lane widths".into());
-                    }
+                    2 => return Err("TYPE_ERROR: incompatible register lane widths".into()),
+                    3 => bits = next,
+                    _ => return Err("TYPE_ERROR: register lanes must be single-word scalars".into()),
                 }
-                lanes.push(atom);
-                if self.eat("]") {
+                lanes.push(item.lanes[0]);
+                self.punctuation(sep)?;
+                if sep == 10 {
                     break;
                 }
-                self.expect(",")?;
             }
-            if bits != 0 && literal > limit(bits as u8) {
+            if bits != 0 && !column::literal_fits(Atom::Const(literal), limit(bits as u8)) {
                 return Err("TYPE_ERROR: literal exceeds register lane width".into());
             }
             return Ok(Value {
@@ -570,9 +567,11 @@ impl<'a> Parser<'a> {
         }
         if action == 2 {
             let mut n = self.number()?;
-            if self.eat("<<") {
+            let shift = column::suffix(self.mark(0), false)[0];
+            if shift != 0 {
+                self.punctuation(shift)?;
                 let b = self.number()?;
-                if b >= 64 || n > (u64::MAX >> b) {
+                if !column::can_shift(n, b) {
                     return Err("TYPE_ERROR: shift overflow".into());
                 }
                 n <<= b;
@@ -580,66 +579,39 @@ impl<'a> Parser<'a> {
             return Ok(Value::scalar(Atom::Const(n), 0));
         }
         let token = self.position;
+        let mark = self.mark(0);
         let name = self.word()?;
-        if name == "fold" && self.peek() == "(" && self.tokens.get(2).is_some_and(|t| t.raw == "in")
-        {
-            if lane.is_some() {
-                return Err("TYPE_ERROR: nested fold or quantified range".into());
-            }
-            self.expect("(")?;
-            return self.fold(vars, nodes);
-        }
-        if name == "byte" && self.eat("(") {
-            let index = self.expr(vars, nodes, lane)?;
-            if index.reg || index.bits > 64 {
-                return Err("TYPE_ERROR: byte index must be scalar".into());
-            }
-            self.expect(",")?;
-            let text = self
-                .tokens
-                .first()
-                .and_then(|t| t.decoded.as_deref())
-                .ok_or("PARSE_ERROR: byte needs a text literal")?;
-            self.tokens = &self.tokens[1..];
-            self.position += 1;
-            self.expect(")")?;
-            let mut out = Atom::Const(0);
-            for (i, b) in text.iter().copied().enumerate().rev() {
-                out = self.intern(
-                    nodes,
-                    Node::Select {
-                        left: index.lanes[0],
-                        right: Atom::Const(i as u64),
-                        yes: Atom::Const(b.into()),
-                        no: out,
-                    },
-                    token,
-                )?;
-            }
-            return Ok(Value::scalar(out, 64));
+        let form = column::named(mark, self.mark(0), self.mark(2), lane.is_some(), vars.folding);
+        match form {
+            2 => return self.byte(vars, nodes, lane, token),
+            3 => return self.fold(vars, nodes),
+            4 => return Err("TYPE_ERROR: nested fold or quantified range".into()),
+            5 => return Err("TYPE_ERROR: nested fold".into()),
+            _ => {}
         }
         if action == 4 {
             self.word()?;
             let mut operand = |state| -> Result<(Value, u64)> {
                 let (v, end) = self.part(vars, nodes, lane, state)?;
-                if v.reg {
+                if !column::scalar_operand(v.reg, v.bits, false) {
                     return Err("TYPE_ERROR: select requires scalar operands".into());
                 }
                 Ok((v, end))
             };
-            let (left, cmp) = operand(3)?;
-            let equal = cmp == 9;
-            let right = operand(4)?.0;
-            let yes = operand(5)?.0;
-            let no = operand(6)?.0;
+            let [lhs, rhs, then_part, else_part, ..] = column::choice(0, 0);
+            let (left, cmp) = operand(lhs)?;
+            let right = operand(rhs)?.0;
+            let yes = operand(then_part)?.0;
+            let no = operand(else_part)?.0;
             let width = left.common(&right, 64)?;
             let bits = yes.common(&no, vars.default_bits)?;
+            let [.., eq, wide] = column::choice(cmp, bits);
             let mut choose = |left, right, yes, no| {
                 self.intern(nodes, Node::Select { left, right, yes, no }, token)
             };
             // Keep the one-word lowering unchanged. Wide results share a
             // single predicate, so comparison cost is linear in the width.
-            let (on, off) = if bits > 64 {
+            let (on, off) = if wide == 1 {
                 (Atom::Const(1), Atom::Const(0))
             } else {
                 (yes.word(1, 0)?, no.word(1, 0)?)
@@ -648,7 +620,7 @@ impl<'a> Parser<'a> {
             let words = usize::from(width.div_ceil(64));
             for i in 0..words {
                 let (a, b) = (left.word(words, i)?, right.word(words, i)?);
-                let (reverse, less) = crate::column::order_plan(equal, i == 0);
+                let (reverse, less) = column::order_plan(eq == 1, i == 0);
                 if reverse {
                     prior = choose(b, a, prior, if less { on } else { off })?;
                     vars.bounded(prior, bits);
@@ -656,7 +628,7 @@ impl<'a> Parser<'a> {
                 prior = choose(a, b, prior, off)?;
                 vars.bounded(prior, bits);
             }
-            if bits <= 64 {
+            if wide == 0 {
                 return Ok(Value::scalar(prior, bits));
             }
             let count = usize::from(bits.div_ceil(64));
@@ -669,50 +641,86 @@ impl<'a> Parser<'a> {
             }
             return Ok(Value { reg: false, bits, lanes });
         }
-        if name == "result" {
-            let dot = self.eat(".");
-            if !crate::column::projection(vars.pair_result, dot, self.peek() == "1") {
-                return Err(
-                    "TYPE_ERROR: use result for a single value or result.1 for a pair".into(),
-                );
+        if form == 1 {
+            let dot = column::suffix(self.mark(0), false)[1];
+            self.punctuation(dot)?;
+            if !column::projection(vars.pair_result, dot != 0, self.mark(0) == 16) {
+                return Err("TYPE_ERROR: use result for a single value or result.1 for a pair".into());
             }
-            if dot {
-                self.expect("1")?;
+            if dot != 0 {
+                self.word()?;
             }
         }
-        if self.eat("(") {
-            return self.call(&name, vars, nodes, lane, token);
-        }
+        let local = lane.is_some_and(|(key, _)| key == name);
+        let [_, _, source, bracket] = column::suffix(self.mark(0), local);
         let current;
-        let value = match lane {
-            Some((key, i)) if key == name => {
-                current = Value::scalar(Atom::Const(i as u64), 0);
+        let value = match source {
+            1 => {
+                self.punctuation(source)?;
+                return self.call(&name, vars, nodes, lane, token);
+            }
+            2 => {
+                current = Value::scalar(Atom::Const(lane.unwrap().1 as u64), 0);
                 &current
             }
-            _ => vars
-                .names
-                .get(&name)
-                .ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?,
+            _ => vars.names.get(&name).ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?,
         };
-        if self.eat("[") {
-            if !value.reg && value.bits <= 64 {
-                return Err("TYPE_ERROR: indexing a scalar".into());
-            }
-            let i = match lane {
-                Some((v, i)) if self.eat(v) => i,
-                _ => usize::try_from(self.number()?).map_err(|_| "TYPE_ERROR: index overflow")?,
-            };
-            self.expect("]")?;
-            return value
-                .lanes
-                .get(i)
-                .copied()
-                .map(|a| Value::scalar(a, value.bits.min(64)))
-                .ok_or_else(|| "TYPE_ERROR: index out of range".into());
+        if bracket == 0 {
+            return Ok(value.clone());
         }
-        Ok(value.clone())
+        self.punctuation(bracket)?;
+        let local = lane.is_some_and(|(key, _)| key == self.peek());
+        let subscript = |pos| column::subscript(value.reg, value.bits, value.lanes.len(), pos, local);
+        let i = match subscript(0)[0] {
+            0 => return Err("TYPE_ERROR: indexing a scalar".into()),
+            2 => {
+                self.word()?;
+                lane.unwrap().1
+            }
+            _ => usize::try_from(self.number()?).map_err(|_| "TYPE_ERROR: index overflow")?,
+        };
+        self.punctuation(10)?;
+        let [_, valid, width] = subscript(i);
+        if valid == 0 {
+            return Err("TYPE_ERROR: index out of range".into());
+        }
+        Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary 349d01ea4fc665367afc432907e11986231e68fc8715c73636a39cf83f5249d1 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary c594e2076fc4732648ecfa16dec0b84e9b1d14ca04f04a538732212195d68997 Read the decoded literal and intern its reverse-ordered selection chain.
+    fn byte(
+        &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, token: usize,
+    ) -> Result<Value> {
+        let mut index = Atom::Const(0);
+        let mut text = &[][..];
+        for op in column::operand_form(false) {
+            match op {
+                30 => {
+                    let value = self.expr(vars, nodes, lane)?;
+                    if !column::scalar_operand(value.reg, value.bits, true) {
+                        return Err("TYPE_ERROR: byte index must be scalar".into());
+                    }
+                    index = value.lanes[0];
+                }
+                31 => {
+                    text = self.tokens.first().and_then(|t| t.decoded.as_deref())
+                        .ok_or("PARSE_ERROR: byte needs a text literal")?;
+                    self.tokens = &self.tokens[1..];
+                    self.position += 1;
+                }
+                _ => self.punctuation(op)?,
+            }
+        }
+        let mut out = Atom::Const(0);
+        let mut done = 0;
+        while let Some(i) = column::operand_step(text.len(), done, true) {
+            out = self.intern(nodes, Node::Select {
+                left: index, right: Atom::Const(i as u64), yes: Atom::Const(text[i].into()), no: out,
+            }, token)?;
+            done += 1;
+        }
+        Ok(Value::scalar(out, 64))
+    }
+    // verus-boundary 80440b335b853359d798ab2dbd96f43d57986c2bf0877e02241ae85f08ee16f2 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -727,82 +735,90 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| {
                 format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
             })?;
-        if callee.countdown.is_some() || !callee.fallback.is_empty() {
-            return Err(format!(
-                "TYPE_ERROR: {name} is not a straight-line function"
-            ));
-        }
-        let mut args = Vec::with_capacity(callee.inputs);
-        for (i, &shape) in callee.params.iter().enumerate() {
-            if i != 0 {
-                self.expect(",")?;
-            }
-            let actual = self.expr(vars, nodes, lane)?.typed(shape).ok_or_else(|| {
-                format!(
-                    "TYPE_ERROR: argument {} of {name} at token {token}",
-                    i + 1
-                )
-            })?;
-            args.extend(actual.lanes);
-        }
-        self.expect(")")?;
-        let mut temps = Vec::with_capacity(callee.nodes.len());
-        let bind = |a: Atom, t: &[Atom]| match a {
-            Atom::Param(i) => args[i],
-            Atom::Temp(i) => t[i],
-            Atom::Const(_) => a,
+        let mut args = Vec::new();
+        let mut temps = Vec::new();
+        let bind = |a: Atom, args: &[Atom], t: &[Atom]| {
+            column::call_source(a, args, t).ok_or("TYPE_ERROR: invalid call operand")
         };
-        // Eager arguments and unused computations still have safety obligations.
-        for &node in &callee.nodes {
-            let get = |a| bind(a, &temps);
-            let mapped = match node {
-                Node::Binary(op, a, b) => Node::Binary(op, get(a), get(b)),
-                Node::Limb {
-                    op,
-                    x,
-                    y,
-                    carry,
-                    high,
-                } => Node::Limb {
-                    op,
-                    x: get(x),
-                    y: get(y),
-                    carry: get(carry),
-                    high,
-                },
-                Node::Select {
-                    left,
-                    right,
-                    yes,
-                    no,
-                } => Node::Select {
-                    left: get(left),
-                    right: get(right),
-                    yes: get(yes),
-                    no: get(no),
-                },
-            };
-            temps.push(self.intern(nodes, mapped, token)?);
-        }
-        let mut checks = vars.checks.borrow_mut();
-        for (&(a, b), reason) in callee
-            .requires
-            .iter()
-            .map(|b| (b, "call precondition"))
-            .chain(callee.checks.iter().map(|(b, &reason)| (b, reason)))
-        {
-            checks
-                .entry((bind(a, &temps), bind(b, &temps)))
-                .or_insert(reason);
-            if checks.len() > SSA_NODES {
-                return Err(format!("CAPACITY: local bounds at token {token}"));
+        for phase in column::call_plan(callee.countdown.is_some(), !callee.fallback.is_empty()) {
+            match phase {
+                1 => {
+                    args.reserve(callee.inputs);
+                    for i in 0..=callee.params.len() {
+                        let [sep, read] = column::argument(callee.params.len(), i);
+                        self.punctuation(sep)?;
+                        if read == 0 {
+                            break;
+                        }
+                        let actual = self.expr(vars, nodes, lane)?.typed(callee.params[i])
+                            .ok_or_else(|| format!("TYPE_ERROR: argument {} of {name} at token {token}", i + 1))?;
+                        args.extend(actual.lanes);
+                    }
+                }
+                2 => {
+                    temps.reserve(callee.nodes.len());
+                    for &node in &callee.nodes {
+                        let get = |a| bind(a, &args, &temps);
+                        let mapped = match node {
+                            Node::Binary(op, a, b) => Node::Binary(op, get(a)?, get(b)?),
+                            Node::Limb {
+                                op,
+                                x,
+                                y,
+                                carry,
+                                high,
+                            } => Node::Limb {
+                                op,
+                                x: get(x)?,
+                                y: get(y)?,
+                                carry: get(carry)?,
+                                high,
+                            },
+                            Node::Select {
+                                left,
+                                right,
+                                yes,
+                                no,
+                            } => Node::Select {
+                                left: get(left)?,
+                                right: get(right)?,
+                                yes: get(yes)?,
+                                no: get(no)?,
+                            },
+                        };
+                        temps.push(self.intern(nodes, mapped, token)?);
+                    }
+                }
+                3 | 4 => {
+                    let mut checks = vars.checks.borrow_mut();
+                    let mut insert = |&(a, b): &Bound, reason| -> Result<()> {
+                        let key = (bind(a, &args, &temps)?, bind(b, &args, &temps)?);
+                        checks.entry(key).or_insert(reason);
+                        if !column::check_room(checks.len(), SSA_NODES) {
+                            return Err(format!("CAPACITY: local bounds at token {token}"));
+                        }
+                        Ok(())
+                    };
+                    if phase == 3 {
+                        for bound in &callee.requires {
+                            insert(bound, "call precondition")?;
+                        }
+                    } else {
+                        for (bound, &reason) in &callee.checks {
+                            insert(bound, reason)?;
+                        }
+                    }
+                }
+                5 => return Ok(Value {
+                    reg: callee.output.reg,
+                    bits: callee.output.bits,
+                    lanes: callee.result.iter().map(|&a| bind(a, &args, &temps))
+                        .collect::<std::result::Result<_, _>>()?,
+                }),
+                _ => return Err(format!("TYPE_ERROR: {name} is not a straight-line function")),
             }
         }
-        Ok(Value {
-            reg: callee.output.reg,
-            bits: callee.output.bits,
-            lanes: callee.result.iter().map(|&a| bind(a, &temps)).collect(),
-        })
+        unreachable!("call plan must reject or return")
     }
     // verus-boundary 762ce0e70b0d6a942076365865ca16721efefac7572a0e0f2f4fd39ef76317aa Translate left-associated source expressions to a typed SSA graph.
     fn expr(
@@ -813,7 +829,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary f8b415ec9625757f9672a16baf9e2b8b9d61d75aa5103561f1514d55bee8cdf7 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary c49ec5201f08e3429112a3916404b3230b3406e6a3dfc83748652c2cadc1d2bf Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -824,7 +840,7 @@ impl<'a> Parser<'a> {
         let mut x = self.primary(vars, nodes, lane)?;
         loop {
             let token = self.position;
-            let action = omega_parse([state, self.symbol()]).1[0];
+            let action = column::expression_action(state, self.symbol());
             if action == 11 {
                 return Ok((x, action));
             }
@@ -835,14 +851,12 @@ impl<'a> Parser<'a> {
                 ));
             }
             self.word()?;
-            let op = match action {
-                5 => Op::Add,
-                6 => Op::Sub,
-                _ => return Ok((x, action)),
+            let (Some(op), _) = column::arithmetic(action, 0) else {
+                return Ok((x, action));
             };
             let y = self.primary(vars, nodes, lane)?;
             let bits = x.common(&y, vars.default_bits)?;
-            if bits > 64 {
+            if column::arithmetic(action, bits).1 {
                 let count = usize::from(bits.div_ceil(64));
                 let mut previous = None;
                 let mut words = Vec::with_capacity(count);
@@ -881,37 +895,47 @@ impl<'a> Parser<'a> {
                 .collect::<Result<Vec<_>>>()?;
         }
     }
-    // verus-boundary e6b1e34bc726a07ff2c5034bbf022ae4b3024d1f1697835d11629130510aa9ab Expand a fixed left fold with typed local bindings into ordinary checked SSA.
+    // verus-boundary 98a35ea5167317c537940c1f4805de0d6008e1a5eb6eedef61da81c6e079cebe Expand a fixed left fold with typed local bindings into ordinary checked SSA.
     fn fold(&mut self, outer: &Env, nodes: &mut Nodes) -> Result<Value> {
-        if outer.folding {
-            return Err("TYPE_ERROR: nested fold".into());
-        }
-        let (index, count) = self.indices(outer, false)?;
-        self.expect(",")?;
-        let state = self.ident()?;
-        if state == index || outer.names.get(&state).is_some() {
-            return Err("TYPE_ERROR: fold binding shadows an existing name".into());
-        }
-        self.expect(":")?;
-        let ty = self.ty(outer.types)?;
-        self.expect("=")?;
         let mut env = outer.clone();
         env.folding = true;
-        env.default_bits = ty.bits;
-        let mut value = self.expr(&env, nodes, None)?.typed(ty)
-            .ok_or("TYPE_ERROR: fold initial state")?;
-        self.expect("=>")?;
+        let (mut index, mut count) = (String::new(), 0);
+        let mut state = String::new();
+        let mut ty = Type::default();
+        let mut initial = None;
+        let plan = column::operand_form(true);
+        let (close, header) = plan.split_last().unwrap();
+        for &op in header {
+            match op {
+                32 => (index, count) = self.indices(outer, false)?,
+                33 => {
+                    state = self.ident()?;
+                    if !column::fresh_state(state == index, outer.names.get(&state).is_some()) {
+                        return Err("TYPE_ERROR: fold binding shadows an existing name".into());
+                    }
+                }
+                34 => {
+                    ty = self.ty(outer.types)?;
+                    env.default_bits = ty.bits;
+                }
+                35 => {
+                    initial = Some(self.expr(&env, nodes, None)?.typed(ty)
+                        .ok_or("TYPE_ERROR: fold initial state")?);
+                }
+                _ => self.punctuation(op)?,
+            }
+        }
+        let mut value = initial.ok_or("TYPE_ERROR: fold initial state")?;
         let body = *self;
-        let slot = env
-            .names
-            .bind(state, value.clone())
-            .ok_or("TYPE_ERROR: duplicate fold state")?;
-        for i in 0..count {
+        let slot = env.names.bind(state, value.clone()).ok_or("TYPE_ERROR: duplicate fold state")?;
+        let mut done = 0;
+        while let Some(i) = column::operand_step(count, done, false) {
             *self = body;
             env.names.values[slot] = value;
             value = self.expr(&env, nodes, Some((&index, i)))?.typed(ty)
                 .ok_or_else(|| format!("TYPE_ERROR: fold state at iteration {i}"))?;
-            self.expect(")")?;
+            self.punctuation(*close)?;
+            done += 1;
         }
         Ok(value)
     }

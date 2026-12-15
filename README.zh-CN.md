@@ -132,6 +132,10 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [位列程序](bootstrap/column.omega) 处理算术和词元长度。[词法程序](bootstrap/tokens.omega) 控制分词、注释和复合运算符。[表达式程序](bootstrap/expr.omega) 选择解析动作、检查声明范围、推断字面量位宽、判断类型和槽数是否匹配，并决定何时复用计算结果。比如 `Nat[128]` 允许跨字进位，`Reg[2,64]` 分槽计算，二者不能混用。[三条 Verus 契约](src/column.rs) 独立描述这三类类型判断。生成的 `symbol` 规则判断名字能否登记、是否在可见范围内。函数只能调用同模块中更早声明的函数，导出名在整个工作区唯一。Verus 检查槽号和可见范围。Rust 仍负责按字符串查找槽号、存储值、读取字面量和检查数值。
 
+[操作数规则](bootstrap/operand.omega) 根据完整词元和后续语法区分普通名称和内建表达式。例如 `fold(x)` 可以调用先前声明的函数，`fold(i in 0..2, n:U64=0 => n+x[i])` 则绑定索引并按顺序更新带类型的状态。`byte` 按逆序构造选择节点。规则还决定寄存器取槽、宽标量取字、移位范围及单字和多字运算的选择。对于 `x:Reg[2,8]`，`x[1]` 的位宽是 8，`x[2]` 越界。
+
+函数调用先绑定实参，复制所有计算节点，把前提和局部检查带入调用方，再取返回值。即使返回值未使用，调用也可能失败。[Verus](src/column.rs) 独立核对这些决定，包括替换每个操作数时使用的来源。[Rust](src/front.rs) 按生成的词表精确匹配词元，提供作用域和类型数据，执行已通过检查的移位，遍历存储的值，组装 SSA 节点并报告错误。
+
 具体证明从低位开始。[位列程序](bootstrap/column.omega) 的 `bit_route` 决定何时结束，给出 MM1 操作标记，并用原始位生成 MM0 单元名。减法先把第二个输入位和传入借位取反，再交给 `total` 和 `reduce`。此时和达到 2 表示不借位。`bit_branch` 决定传出位和保留的分支。两个输入都耗尽时，[终止项](bootstrap/emit.omega) 用 `n0` 表示零、`( b1 n0 )` 表示进位、`deficit` 表示借位。例如 `0 - 1` 生成 `( s010 dead deficit )`，这个借位合法。`0 + 0` 则直接结束。
 
 [Verus](src/column.rs) 独立检查单元名、分支、每一步的有符号算术关系和终止值。测试覆盖全部 16 种位组合。[Rust](src/proof.rs) 移动输入位，用独立的 `i128` 计算逐位核对结果与末项，保存各步并倒序写出嵌套表达式。不一致时返回 `PROOF_GAP`。
@@ -156,7 +160,7 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [Verus](src/column.rs) 根据文件模式和函数标志检查两组输出顺序。证明假定 [Rust](src/native.rs) 正确提供标志、查找操作数、遍历函数和节点、填入模板字段。扫描循环、部分解析和类型检查、输出缓冲区及写入循环、证明步骤安排、电路存储和写入、工具调用仍有手写 Rust 代码。
 
-`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成九个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
+`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成十个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
 
 `--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证生成函数及位列组合。
 

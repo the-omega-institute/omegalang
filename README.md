@@ -326,7 +326,23 @@ If lowering a function with a selection fills the OC01 table and needs another w
 
 Tests cover every byte at each of eight positions in all three modes. They compare the linked classifier with an independent grammar on all 256 bytes and all 16,777,216 three-byte inputs.
 
-[Expression rules](bootstrap/expr.omega) choose what to read next inside a group or a `select` call. They check declaration bounds before narrowing, infer the width of a literal from its partner or the surrounding expression, and reject incompatible widths and storage shapes. A two-word natural and a pair of register lanes have different carry rules. [Three Verus contracts](src/column.rs) independently specify these decisions. Rust still reads literals, checks their values and allocates storage. Tests cover 84 parser state and symbol pairs, all supported widths, and every lane count in scalar and register contexts. The generated rules also permit reusing an existing node when the table is full.
+[Expression rules](bootstrap/expr.omega) choose what to read next inside a group or a `select` call. They check declaration bounds before narrowing, infer the width of a literal from its partner or the surrounding expression, and reject incompatible widths and storage shapes. A two-word natural and a pair of register lanes have different carry rules. [Verus contracts](src/column.rs) independently specify these decisions. Tests cover 84 parser state and symbol pairs, all supported widths, and every lane count in scalar and register contexts. The generated rules also permit reusing an existing node when the table is full.
+
+[Operand rules](bootstrap/operand.omega) distinguish names from built-ins
+using complete tokens and lookahead. For instance, `fold(x)` can call
+an earlier function, while `fold(i in 0..2, n:U64=0 => n+x[i])` binds
+an index and threads the typed state forward. Byte lookup builds selects
+in reverse order. The rules also select register lanes and wide scalar
+words, check shift bounds and choose single-word or multiword arithmetic.
+For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
+
+Calls bind arguments, copy every node and carry both preconditions and
+local checks into the caller before reading the result. Even an unused
+call can fail. [Verus](src/column.rs) checks these choices, including the
+source of each substituted operand. [Rust](src/front.rs) matches token
+spellings against the generated vocabulary, supplies scope and type data,
+performs accepted shifts, iterates over stored values, assembles SSA nodes
+and reports diagnostics.
 
 [For multiword addition and subtraction](bootstrap/expr.omega), `limb_source` selects an operand word, supplies zero above an unsized literal, or rejects a shape mismatch. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
 
@@ -346,7 +362,7 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 [Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits nine modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all nine modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits ten modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all ten modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 
