@@ -419,6 +419,24 @@ bit, `0 - 1` gives both a one and a borrow. A flag-only step omits the two
 parity gates. Selection keeps one arm per bit. A postcondition records
 both directions of inequality under the corresponding branch.
 
+The same module schedules the predicate prefix, input filter, guard,
+body, local checks and both exits. Only high subtraction outputs can
+precede the filter. The guard and the disjunction of its violations
+must agree on opposite branches. Subtracting 2 from 1 on a disabled
+path leaves the fallback valid. On the active path even an unused
+`Nat[8]` addition of 1 to 255 raises a fault. A live local check on
+equal operands uses the reflexive proof before considering a split
+on a saved selection.
+
+A countdown has two inputs. The original precondition applies to the
+initial value. The other input ranges over all states up to the smaller
+of the inferred bound and the invariant. The generated schedule checks
+initialization, then borrow, strict decrease and preservation on a
+running step, and the exit bound on a stopped step. With initial value
+11 and a guard and step of 3, state 2 must satisfy the exit bound and
+state 3 must decrease, even though repeated subtraction from 11 never
+visits 3. Verus checks the order, operand sources and branch conditions.
+
 [Verus](src/column.rs) evaluates the generated gates on Boolean inputs,
 checks that slots refer only to earlier wires, and relates each arithmetic
 step to signed integer arithmetic. It checks how the incoming flag affects

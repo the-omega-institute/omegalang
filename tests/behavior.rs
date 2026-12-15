@@ -1534,6 +1534,96 @@ fn carry_and_guarded_subtraction_on_packed_lanes() {
     assert!(b.observe(&inputs).is_err());
 }
 
+// Evaluate the original NAND table before proof generation. Invalid
+// obligations must set the fault wire even if no LRAT proof can exist.
+fn circuit_flags(f: &front::Function, args: &[u64]) -> (bool, bool, bool) {
+    let mut circuit = finite::Circuit::default();
+    let (filter, active) = if let Some(spec) = f.countdown {
+        let (filter, active, _, _) = circuit.countdown(f, spec, 11).unwrap();
+        (filter, active)
+    } else {
+        let (filter, active, _) = circuit.lower(f).unwrap();
+        (filter, active)
+    };
+    let bad = circuit.violation().unwrap();
+    let bytes = circuit.bytes(filter, bad);
+    let index = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]) as usize;
+    assert_eq!(index(&bytes[4..]), args.len() * 64);
+    let mut wires = vec![false, false, true];
+    for &x in args {
+        wires.extend((0..64).map(|i| x & (1u64 << i) != 0));
+    }
+    for gate in bytes[12..].chunks_exact(4) {
+        wires.push(!(wires[index(gate)] && wires[index(&gate[2..])]));
+    }
+    (wires[index(&bytes[8..])], wires[active as usize], wires[index(&bytes[10..])])
+}
+
+#[test]
+fn circuit_obligations_apply_only_on_the_corresponding_branch() {
+    let src = "fn take(x:U64,d:U64)->(bool,U64)
+        witness(x=3,d=2) requires x<=3 && d<=3
+        ensures result.0==true ==> (x>=d && result.1==x-d)
+        ensures result.0==false ==> (exists i in 0..1 => x<d) && result.1==x
+        {if x>=d {return (true,x-d);} else {return (false,x);}}";
+    let mut f = front::parse(src).unwrap().remove(0);
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(b.observe(&[1, 2]).unwrap(), (false, vec![1]));
+    assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, false));
+    assert_eq!(circuit_flags(&f, &[2, 2]), (true, true, false));
+    assert!(!circuit_flags(&f, &[4, 2]).0);
+    let original = f.post[0];
+    f.post[0].1 = front::Atom::Const(9);
+    assert_eq!(circuit_flags(&f, &[3, 2]), (true, true, true));
+    assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, false));
+    f.post[0] = original;
+    f.otherwise[0].1 = front::Atom::Const(0);
+    assert_eq!(circuit_flags(&f, &[3, 2]), (true, true, false));
+    assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, true));
+    f.predicate_len = 1;
+    assert!(matches!(finite::Circuit::default().lower(&f), Err(e) if e.contains("OC01 wire capacity")));
+}
+
+#[test]
+fn circuit_obligations_keep_unused_arithmetic_and_call_bounds() {
+    for (ty, maximum) in [("Nat[8]", 255), ("U64", u64::MAX)] {
+        let src = format!("fn hidden(x:{ty})->{ty} witness(x=0) requires 0<=x
+            ensures result==x {{let unused=x+1; return x;}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(circuit_flags(&f, &[maximum - 1]), (true, true, false));
+        assert_eq!(circuit_flags(&f, &[maximum]), (true, true, true));
+        assert!(native::interpret(&f, &[maximum]).is_err());
+    }
+    let src = "fn small(x:U64)->U64 witness(x=0) requires x<=7 ensures result==x {return x;}
+        fn caller(y:U64)->U64 witness(y=0) requires y<=9 ensures result==y
+        {let unused=small(y); return y;}";
+    let f = front::parse(src).unwrap().remove(1);
+    assert_eq!(circuit_flags(&f, &[7]), (true, true, false));
+    assert_eq!(circuit_flags(&f, &[8]), (true, true, true));
+}
+
+#[test]
+fn circuit_obligations_check_independent_loop_states_and_faults() {
+    let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
+    for state in 0..=11 {
+        assert_eq!(circuit_flags(&f, &[11, state]), (true, state >= 3, false));
+    }
+    assert!(!circuit_flags(&f, &[10, 2]).0);
+    assert!(!circuit_flags(&f, &[11, 12]).0);
+    let spec = f.countdown.unwrap();
+    for (bad, state, active) in [
+        (front::Countdown { invariant: 10, ..spec }, 0, false),
+        (front::Countdown { step: 4, ..spec }, 3, true),
+        (front::Countdown { step: 0, ..spec }, 3, true),
+        (front::Countdown { exit: 2, ..spec }, 2, false),
+    ] {
+        f.countdown = Some(bad);
+        assert_eq!(circuit_flags(&f, &[11, state]), (true, active, true), "{bad:?}");
+        assert!(finite::encode(&f).is_err());
+    }
+}
+
 #[test]
 fn countdown_certificates_cover_initial_state_step_and_exit() {
     let check = omegamm0_core::verify_finite;

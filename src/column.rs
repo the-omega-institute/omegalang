@@ -303,7 +303,7 @@ impl Node {
         }),
     ))]
     pub fn input_borrow(&self) -> bool {
-        generated_wiring::omega_available([self.ordered().0, 0, 0]).1[0] == 1
+        generated_wiring::omega_input_borrow([self.ordered().0]).1[0] == 1
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1240,14 +1240,14 @@ pub fn limb_source(reg: bool, literal: bool, lanes: &[Atom], words: usize, pos: 
     ensures r == !matches!(atom, Atom::Temp(_)),
 ))]
 pub fn fallback_source(atom: Atom) -> bool {
-    generated_wiring::omega_available([0, key(atom).0, 0]).1[1] == 1
+    generated_wiring::omega_available([key(atom).0, 0]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (nodes == 0),
 ))]
 pub fn fallback_path(nodes: usize) -> bool {
-    generated_wiring::omega_available([0, 0, nodes as u64]).1[2] == 1
+    generated_wiring::omega_available([0, nodes as u64]).1[1] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2149,6 +2149,116 @@ verus! {
 ))]
 pub fn borrow_gates(left: u16, right: u16, bin: u16) -> [u64; 10] {
     generated::omega_borrow_gates([left as u64, right as u64, bin as u64]).1
+}
+
+// Wires 0..3 hold the filter, guard, negated guard and disjunction
+// of violations. Lists 0..3 are requires, guard, post and otherwise.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn branch_faults(
+        p: [u64; 31], active: bool, failed: bool, local: bool, post: bool, otherwise: bool,
+    ) -> Seq<bool> {
+        let wires = seq![true, active, !active, failed];
+        let mismatches = seq![false, false, post, otherwise];
+        seq![
+            wires[p[15] as int] && failed,
+            wires[p[18] as int] && !wires[p[17] as int],
+            p[22] != 0 && wires[p[24] as int] && local,
+            wires[p[27] as int] && mismatches[p[26] as int],
+            wires[p[30] as int] && mismatches[p[29] as int],
+        ]
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures
+        (p[0] != 0) == (1 <= inputs <= 1023 && prefix <= nodes),
+        p[0] != 0 ==> p[0] == inputs && p[0] * 64 + 2 <= u16::MAX,
+        p[1] == (if prefix > 0 { 1int } else { 0 }) && p[2] == 0 && p[3] == prefix,
+        p@.subrange(4, 19) == seq![2u64,0,0, 2,1,1, 3,1,2, 4,1,1, 5,3,2],
+        p[0] != 0 ==> (p[19] == (if prefix < nodes { 6int } else { 0 })
+            && p[20] == p[3] && p[21] == nodes),
+        p[22] == (if checks > 0 { 7int } else { 0 }) && p[23] == 0 && p[24] == 1,
+        p@.subrange(25, 31) == seq![8u64,2,1, 8,3,2],
+        forall|on:bool, failed:bool, local:bool, yes:bool, no:bool|
+            #[trigger] branch_faults(p,on,failed,local,yes,no) == seq![
+                on && failed, !on && !failed, on && checks > 0 && local, on && yes, !on && no,
+            ],
+))]
+pub fn obligations(inputs: usize, prefix: usize, nodes: usize, checks: usize) -> [u64; 31] {
+    generated_wiring::omega_obligations([
+        inputs as u64, prefix as u64, nodes as u64, checks as u64,
+    ]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (r.1[0] == 0) == (predicate && !matches!(node,
+            Node::Limb { op: Op::Sub, high: true, .. })),
+        r.1[0] != 0 ==> match node {
+            Node::Binary(op, x, y) => r.0[0] == x && r.0[1] == y &&
+                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, 0, 1, 0]),
+            Node::Limb { op, x, y, carry, high } =>
+                r.0[0] == x && r.0[1] == y && r.0[2] == carry &&
+                ext_equal(r.1, [2u64, (op == Op::Sub) as u64, high as u64, 0, 0]),
+            Node::Select { left, right, yes, no } =>
+                ext_equal(r.0, [left, right, yes, no]) &&
+                ext_equal(r.1, [3u64, 0, 0, 0, (checks > 0) as u64]),
+        },
+))]
+pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 5]) {
+    let (tag, a, b, c, d) = node.ordered();
+    let (_, plan) = generated_wiring::omega_circuit_node([tag, predicate as u64, checks as u64]);
+    ([a, b, c, d], plan)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures (r != 0) == (wire != 1),
+        (r == 2) == (wire != 1 && same),
+        (r == 3) == (wire != 1 && !same && choice),
+        r <= 3,
+))]
+pub fn collect(wire: u16, same: bool, choice: bool) -> u64 {
+    generated_wiring::omega_collect([wire as u64, same as u64, choice as u64]).1[0]
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn induction_checks(
+        p: [u64; 36], x: u64, state: u64, guard: u64, step: u64, exit: u64, next: u64,
+    ) -> Seq<bool> {
+        let w = seq![x, state, p[1], guard, step, exit, next];
+        let running = w[p[13] as int] <= w[p[14] as int];
+        let branch = seq![true, running, !running];
+        seq![
+            w[p[5] as int] <= w[p[6] as int],
+            branch[p[11] as int] && w[p[9] as int] > w[p[10] as int],
+            branch[p[19] as int] && w[p[17] as int] < w[p[18] as int],
+            branch[p[23] as int] && w[p[21] as int] <= w[p[22] as int],
+            branch[p[27] as int] && w[p[25] as int] > w[p[26] as int],
+            branch[p[35] as int] && w[p[33] as int] <= w[p[34] as int],
+        ]
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures
+        p[0] == 128 && p[1] == (if bound < invariant { bound } else { invariant }),
+        p[2] == 6 && p[3] == 1,
+        p@.subrange(4, 36) == seq![1u64,1,2,0, 4,0,2,0, 2,3,1,1, 5,1,4,1,
+            3,1,6,1, 4,6,2,1, 6,1,2,0, 3,5,1,2],
+        forall|x:u64, s:u64, g:u64, d:u64, e:u64, n:u64|
+            #[trigger] induction_checks(p,x,s,g,d,e,n) == seq![
+                s <= bound && s <= invariant,
+                x > bound || x > invariant,
+                s >= g && s < d,
+                s >= g && n >= s,
+                s >= g && (n > bound || n > invariant),
+                s < g && s >= e,
+            ],
+))]
+pub fn induction(bound: u64, invariant: u64) -> [u64; 36] {
+    generated_wiring::omega_induction([bound, invariant]).1
 }
 
 pub type BitPlan = [u64; 23];
