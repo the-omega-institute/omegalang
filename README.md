@@ -328,6 +328,17 @@ In `report.json`, each function's `finite` entry maps its name to the three file
 
 In `decimal_append`, three doublings such as `n + n` each use the same wire twice for a bitwise XOR. With `--finite`, the compiler retains the original OC01 and replaces each such XOR with false. Shared internal gates stay available to other expressions. Functions without a match keep their ordinary files.
 
+[Omega](bootstrap/column.omega) recognizes a complete XOR with equal
+nonconstant inputs and ordered rule wires. For example, calling a two-lane
+mediant with the same pair twice produces 128 sites. Distinct input pairs
+produce none. In reverse gate order, each site retains its rule input and
+maps its output to wire 1 (false). A retained NAND needs both inputs. A
+private gate with no remaining consumer or output gets image 0 (absent).
+[Verus](src/column.rs) checks these decisions and the exact site bindings.
+[Rust](src/finite.rs) marks roots and shared dependencies, stores the
+decisions in the image table and rebuilds requested NANDs in forward order.
+It skips both passes when the site table is empty.
+
 L0 checks the one-bit rule with its filter set to true. It replays the OS01 map and each site against both graphs, including the filter and violation wires. The compiler uses the returned wire images for the active branch, both sets of result lanes and proof goals. Missing images stop compilation. The optimized circuit still needs its own witness and LRAT proof.
 
 ```sh

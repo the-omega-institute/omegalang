@@ -2955,6 +2955,53 @@ fn generated_gate_plans_follow_the_oc01_truth_table() {
 }
 
 #[test]
+fn os01_requires_a_complete_ordered_xor_and_keeps_only_used_inputs() {
+    use column::{REBUILD, rewire, xor_site};
+    assert_eq!(xor_site(3, 6, 3, 3, 4, 5, u16::MAX), Some([u16::MAX, 3, 4, 5, u16::MAX]));
+    for (op, last, a, b, n, t, z) in [
+        (2, 6, 3, 3, 4, 5, 6), (3, 5, 3, 3, 4, 5, 6),
+        (3, 6, 1, 1, 4, 5, 6), (3, 6, 2, 2, 4, 5, 6),
+        (3, 6, 3, 4, 5, 6, 7), (3, 6, 3, 3, 3, 5, 6),
+        (3, 6, 3, 3, 5, 4, 6), (3, 6, 3, 3, 4, 5, 5),
+    ] {
+        assert_eq!(xor_site(op, last, a, b, n, t, z), None);
+    }
+    for live in [false, true] {
+        assert_eq!(rewire(5, 5, 3, live), [1, 3, 0]);
+    }
+    assert_eq!(rewire(3, 4, 0, false), [0, 0, 0]);
+    assert_eq!(rewire(3, 4, 0, true), [REBUILD, 3, 4]);
+}
+
+#[test]
+fn os01_rewrites_both_lanes_only_after_aliasing_the_mediant_arguments() {
+    let src = "module mm1::mediant;
+        fn mediant(a:Reg[2,8],b:Reg[2,8])->Reg[2,8] witness(a=[1,3],b=[1,2])
+        requires a[0]<=127 && 1<=a[1] && a[1]<=127 && b[0]<=127 && 1<=b[1] && b[1]<=127
+        ensures forall i in 0..2 => result[i]==a[i]+b[i] {return a+b;}
+        module mm1::scale;
+        fn rescale(p:Reg[2,8])->Reg[2,8] witness(p=[1,3])
+        requires p[0]<=127 && 1<=p[1] && p[1]<=127
+        ensures forall i in 0..2 => result[i]==p[i]+p[i] {return mm1::mediant::mediant(p,p);}";
+    let fs = front::parse(src).unwrap();
+    let plain = finite::encode(&fs[0]).unwrap();
+    assert!(plain.substitution.is_none());
+    assert_eq!(plain.observe(&[1,3,1,2]).unwrap(), (true, vec![2,5]));
+    let b = finite::encode(&fs[1]).unwrap();
+    let sub = b.substitution.as_ref().unwrap();
+    assert_eq!(sub.sites, 128);
+    assert!(b.ocirc.len() < sub.before.len());
+    assert_public_images(&b);
+    assert_eq!([b.result[0][0], b.result[1][0]], [1, 1]);
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for [x,y] in [[1,3], [0,1], [127,127], [37,101]] {
+        assert_eq!(b.observe(&[x,y]).unwrap(), (true, vec![2*x, 2*y]));
+    }
+    assert!(b.observe(&[128,1]).is_err());
+    assert!(b.observe(&[0,0]).is_err());
+}
+
+#[test]
 fn decimal_append_reuses_one_checked_rule_and_preserves_shared_gates() {
     let f = front::parse(include_str!("../bootstrap/tokens.omega"))
         .unwrap()
