@@ -395,7 +395,19 @@ subtraction borrows. Fallbacks read inputs or constants.
 branch restrictions. [Rust](src/front.rs) traverses words and source
 nodes, looks up names, interns nodes, stores results and reports errors.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits eleven modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all eleven modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+[Scanner transitions](bootstrap/scanner.omega) connect the token and
+text rules. A partial eight-byte run switches to single steps even if
+it takes no bytes. A word flush leaves the delimiter for the next step
+and clears word mode. At EOF a pending word is delivered once. A quoted
+token closes only after a complete escape or surrogate pair. Invalid
+escapes and decoded zero take precedence over a full output buffer.
+
+[Verus](src/column.rs) checks cursor progress, span bounds, hexadecimal
+prefixes and text output limits. [Rust](src/front.rs) drives the steps,
+supplies the immutable byte window and UTF-8 scalar width, checks slice
+boundaries, encodes scalars, stores tokens and formats diagnostics.
+
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits twelve modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all twelve modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 

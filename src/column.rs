@@ -17,6 +17,8 @@ pub mod generated_body;
 pub mod generated_operand;
 #[path = "generated_wiring.rs"]
 mod generated_wiring;
+#[path = "generated_scanner.rs"]
+mod generated_scanner;
 #[path = "generated_expr.rs"]
 mod generated_expr;
 pub use self::generated_expr::omega_intern;
@@ -1277,6 +1279,18 @@ pub fn cursor(size: usize, pos: usize, mode: u64) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 2,
+    ensures r == (if pos > size || size > 65535 { 0int }
+        else if pos == size && mode != 1 { 3 }
+        else if batch && pos + 8 <= size { 2 } else { 1 }),
+))]
+pub fn scanner_route(size: usize, pos: usize, mode: u64, batch: bool) -> u64 {
+    let status = cursor(size, pos, mode);
+    let full = pos <= size && size - pos >= 8;
+    generated_scanner::omega_dispatch([status, batch as u64, full as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires c <= 1114111,
     ensures r == (c == 133 || c == 160 || c == 5760 || 8192 <= c <= 8202 ||
         c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288),
@@ -1311,14 +1325,48 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
     ok == 1 && omega_take([size as u64, end]).0
 }
 
+/// A delimiter can remain at the cursor only after delivering a word.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 1,
+        x[4] == 1 ==> x[1] >= 128,
+        1 <= x[5] <= 4, x[7] <= x[6] <= size <= 65535, x[8] <= 4096,
+        x[0] == 1 ==> x[7] < x[6],
+    ensures r[0] <= 2, r[3] <= 5, r[4] == (if r[3] == 1 { 1int } else { 0 }),
+        r[2] == (if x[0] == 0 { x[6] } else { x[7] }),
+        r[3] == 1 ==> x[6] < r[1] <= size,
+        r[3] == 2 ==> r[2] < r[1] <= size && x[6] <= r[1],
+        r[3] == 2 && x[6] == r[1] ==> x[0] == 1 && r[0] == 0,
+        r[3] == 3 ==> r[1] == x[6] && x[1] == 34 && x[8] < 4096,
+        r[3] == 4 ==> x[8] == 4096,
+        x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
+))]
+pub fn scanner_step(size: usize, x: [u64; 9]) -> [u64; 5] {
+    let step = advance(x);
+    let ok = valid_span(size, x[6] as usize, x[0], step);
+    generated_scanner::omega_commit([step[0], step[1], step[2], step[3], ok as u64, x[6]]).1
+}
+
+/// A partial block always leaves batch mode, including a zero-byte run.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 2, start <= pos, pos + 8 <= size <= 65535,
+    ensures r[0] == mode, r[2] == start, r[3] == 1,
+        pos <= r[1] <= pos + 8, r[1] <= size,
+        r[4] == (if r[1] == pos + 8 { 1int } else { 0 }),
+))]
+pub fn scanner_block(size: usize, pos: usize, start: usize, mode: u64, b: [u8; 8]) -> [u64; 5] {
+    let (_, [len]) = omega_ascii_run([mode, b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64,
+        b[4] as u64, b[5] as u64, b[6] as u64, b[7] as u64]);
+    let [kind, end] = run_end(pos, len, size);
+    generated_scanner::omega_block([mode, end, start as u64, kind]).1
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires pos <= size <= 65535, len <= 8,
-    ensures r.is_some() == (pos + len <= size),
-        r.is_some() ==> r.unwrap().0 == pos + len && r.unwrap().1 == (len == 8),
+    ensures r[1] == pos + len,
+        r[0] == (if pos + len > size { 0int } else if len == 8 { 2 } else { 1 }),
 ))]
-pub fn run_end(pos: usize, len: u64, size: usize) -> Option<(usize, bool)> {
-    let (_, [kind, end]) = generated_tokens::omega_run_end([pos as u64, len, size as u64]);
-    if kind == 0 { None } else { Some((end as usize, kind == 2)) }
+pub fn run_end(pos: usize, len: u64, size: usize) -> [u64; 2] {
+    generated_tokens::omega_run_end([pos as u64, len, size as u64]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1348,6 +1396,7 @@ pub fn nesting(depth: u64, c: u8) -> Option<u64> {
         (r[1] == 4 || r[1] == 5) == (2 <= state <= 5 &&
             (48 <= c <= 57 || 65 <= c <= 70 || 97 <= c <= 102)),
         r[1] == 4 || r[1] == 5 ==> r[2] <= 15 && (r[1] == 5) == (state == 5),
+        r[1] == 4 ==> r[0] == state + 1,
 ))]
 pub fn text_step(state: u64, c: u8) -> [u64; 3] {
     generated_text::omega_text_step([state, c as u64]).1
@@ -1356,7 +1405,7 @@ pub fn text_step(state: u64, c: u8) -> [u64; 3] {
 /// Invalid, scalar, pending high surrogate, or embedded zero.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires high <= 65535, u <= 65535,
-    ensures r.0 <= 3,
+    ensures r.0 <= 3, r.1 <= 6, r.2 <= 65535,
         (r.0 == 2) == (high == 0 && 55296 <= u <= 56319),
         (r.0 == 3) == (high == 0 && u == 0),
         (r.0 == 1) == ((high == 0 && u > 0 && !(55296 <= u <= 57343)) ||
@@ -1383,6 +1432,39 @@ pub fn finish_unit(high: u64, u: u64) -> (u64, u64, u64, u64) {
 ))]
 pub fn text_room(used: usize, width: usize) -> bool {
     generated_text::omega_text_room([used as u64, width as u64]).1[0] == 1
+}
+
+/// Feed one byte, including the zero sentinel. The prefix never includes
+/// a completed unit, even when a second surrogate must immediately follow.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 8, high <= 65535, prefix <= 4095,
+        state == 2 ==> prefix == 0, state == 3 ==> prefix <= 15, state == 4 ==> prefix <= 255,
+    ensures r[0] <= 7, r[1] <= 65535, r[2] <= 4095, r[3] <= 5,
+        r[0] == 2 ==> r[2] == 0, r[0] == 3 ==> r[2] <= 15, r[0] == 4 ==> r[2] <= 255,
+        c == 0 ==> r[3] == 0, (r[3] == 1) == (state == 0 && c == 34),
+        r[3] == 2 ==> 1 <= r[4] <= 255,
+        r[3] == 4 ==> 1 <= r[4] <= 1114111 && !(55296 <= r[4] <= 57343),
+        r[3] == 5 ==> state == 5 && high == 0 && prefix == 0,
+))]
+pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
+    let [next, event, value] = text_step(state, c);
+    let unit = match event {
+        4 | 5 => generated_text::omega_hex_append([prefix, value]).1[0],
+        _ => 0,
+    };
+    let (action, mode, pending, scalar) = finish_unit(high, unit);
+    generated_scanner::omega_decode([event, next, high, unit, value, action, mode, pending, scalar]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires event <= 5, used <= 128, 1 <= width <= 4,
+    ensures r[0] == (if (event == 2 || event == 4) && used + width > 128 { 6int } else { event as int }),
+        r[1] == (if 1 <= r[0] <= 4 { 1int } else { 0 }),
+        r[0] == 2 || r[0] == 4 ==> used + width <= 128,
+))]
+pub fn text_output(event: u64, used: usize, width: usize) -> [u64; 2] {
+    let room = text_room(used, width);
+    generated_scanner::omega_output([event, room as u64]).1
 }
 
 /// Append one ASCII digit exactly when the whole decimal value fits.

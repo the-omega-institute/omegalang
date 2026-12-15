@@ -2972,6 +2972,50 @@ fn register_literal_shape_and_width_limits() {
 }
 
 #[test]
+fn scanner_original_spans_keep_the_delimiter_and_pending_word() {
+    for n in [1, 3, 7, 8, 9, 15, 16, 17, 64, 255] {
+        let name = "a".repeat(n);
+        let comment = "b".repeat(n);
+        let text = r#""a\uD83D\uDE00\n水""#;
+        let source = format!("{name},//{comment}水[\"\n\u{2003}x==>{text} {name}");
+        let tokens = front::lex(&source).unwrap();
+        assert_eq!(tokens.iter().map(|t| t.raw).collect::<Vec<_>>(),
+                   [name.as_str(), ",", "x", "==>", text, name.as_str()]);
+        assert_eq!(tokens[4].decoded.as_deref(), Some("a\u{1f600}\n水".as_bytes()));
+        assert!(tokens.iter().enumerate().all(|(i,t)| (i == 4) == t.decoded.is_some()));
+        for tail in ["", "//", "//comment", "\u{3000}", " //x\n"] {
+            let src = format!("{name}{tail}");
+            let t = front::lex(&src).unwrap();
+            assert_eq!(t.len(), 1);
+            assert_eq!(t[0].raw, name);
+        }
+    }
+}
+
+#[test]
+fn scanner_original_error_order_and_capacity() {
+    let error = |s: &str| front::lex(s).err().unwrap();
+    let full = ",".repeat(4096);
+    assert_eq!(front::lex(&format!("{full} //end")).unwrap().len(), 4096);
+    for tail in ["$", "word", "\"\\uD800", "("] {
+        assert_eq!(error(&format!("{full}{tail}")), "CAPACITY: token 4096 at byte 4096");
+    }
+    assert_eq!(error(&format!("{}$", " ".repeat(65535))), "CAPACITY: source byte 65535");
+    assert_eq!(front::lex(&"a".repeat(65535)).unwrap()[0].raw.len(), 65535);
+    for n in [6, 7, 8, 9, 14, 15, 16] {
+        let prefix = format!("{}\u{2003}", " ".repeat(n));
+        for tail in [r#""\uD800"#, r#""\uD800\u1234""#, r#""\uDE00""#, r#""\"#] {
+            assert_eq!(error(&format!("{prefix}{tail}")),
+                       format!("PARSE_ERROR: invalid text at byte {}", prefix.len()));
+        }
+    }
+    let max = "a".repeat(128);
+    assert_eq!(error(&format!("\"{max}\\u0000\"")), "PARSE_ERROR: embedded zero at byte 0");
+    assert_eq!(error(&format!("\"{max}\\uD800")), "PARSE_ERROR: invalid text at byte 0");
+    assert_eq!(error(&format!("\"{max}\\uD83D\\uDE00\"")), "CAPACITY: text exceeds 128 bytes at byte 0");
+}
+
+#[test]
 fn scanner_step_bounds_and_eof() {
     let fs = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
     let f = fs.iter().find(|f| f.name == "advance").unwrap();
@@ -3037,9 +3081,28 @@ fn scanner_span_only_stalls_for_a_word_flush() {
         assert!(!column::valid_span(9, 9, 1, step));
     }
     assert!(!column::valid_span(9, 9, 0, [0, 9, 0, 2]));
-    assert_eq!(column::run_end(3, 8, 11), Some((11, true)));
-    assert_eq!(column::run_end(3, 7, 11), Some((10, false)));
-    assert_eq!(column::run_end(3, 8, 10), None);
+    assert_eq!(column::run_end(3, 8, 11), [2, 11]);
+    assert_eq!(column::run_end(3, 7, 11), [1, 10]);
+    assert_eq!(column::run_end(3, 8, 10), [0, 11]);
+}
+
+#[test]
+fn scanner_batch_handoff_never_loses_the_first_delimiter() {
+    let rules = front::parse(include_str!("../bootstrap/scanner.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_scanner.rs"));
+    for n in 0..=8 {
+        let mut b = [b','; 8];
+        b[..n].fill(b'a');
+        let [mode, end, start, event, batch] = column::scanner_block(20, 3, 0, 1, b);
+        assert_eq!((mode, end, start, event, batch), (1, 3+n as u64, 0, 1, u64::from(n==8)));
+        assert_eq!(column::scanner_route(20, end as usize, mode, batch==1), if n==8 { 2 } else { 1 });
+        if n < 8 {
+            let flush = column::scanner_step(20, [mode, 44, 0, 0, 0, 1, end, start, 0]);
+            assert_eq!(flush, [0, end, 0, 2, 0]);
+            assert_eq!(column::scanner_step(20, [0, 44, 0, 0, 0, 1, end, 0, 1]),
+                       [0, end+1, end, 2, 0]);
+        }
+    }
 }
 
 #[test]

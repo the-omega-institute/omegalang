@@ -170,7 +170,11 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [Verus](src/column.rs) 核对节点各字段的次序、操作数替换和分支限制。[Rust](src/front.rs) 遍历各字和原始节点，查找名字，复用或保存节点，存储结果并报错。
 
-`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成十一个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
+[扫描状态转移](bootstrap/scanner.omega) 串接词元和文本规则。八字节批次没有读满时，即使读到零字节，也会转回单步。交付单词后清除单词状态，下一步重读分隔符。文件末尾只交付一次待处理单词。引号内的转义和代理对必须完整，非法转义和解码出的零优先于输出缓冲区已满的错误。
+
+[Verus](src/column.rs) 核对游标前进、切片范围、十六进制前缀和文本容量。[Rust](src/front.rs) 驱动循环，提供只读字节窗口和 UTF-8 字符宽度，检查切片边界，编码字符，存储词元并报告错误。
+
+`./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成十二个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
 
 `--emit-module` 会从同一份 SSA 生成带函数契约的 Rust 库 `module.rs` 和独立的 `driver.rs`。二进制入口先导入库中函数，再包含驱动文件。它与 `impl.rs` 使用相同的标准输入协议。Verus 验证生成函数及位列组合。
 
