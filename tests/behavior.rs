@@ -250,6 +250,91 @@ fn all_lanes_and_both_branches() {
     assert_eq!(covered, [true, true]);
 }
 #[test]
+fn interval_debits_cover_touching_bounds_and_computed_subtrahends() {
+    for (lo, hi, cap, rhs, offset) in [(5,12,5,"y",0), (8,15,8,"y",0), (5,12,4,"(y+1)",1)] {
+        let src = format!("fn debit(x:U64,y:U64)->U64 witness(x={lo},y={cap})
+            requires {lo}<=x && x<={hi} && y<={cap}
+            ensures result==x-{rhs} {{return x-{rhs};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap_or_else(|e| panic!("{src}: {e}"));
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in lo..=hi {
+            for y in 0..=cap {
+                let expected = (true, vec![x - (y + offset)]);
+                assert_eq!(native::interpret(&f, &[x,y]).unwrap(), expected);
+                assert_eq!(b.observe(&[x,y]).unwrap(), expected);
+            }
+        }
+        assert!(b.observe(&[lo-1,cap]).is_err());
+        let bad = src.replace(&format!("{lo}<=x"), &format!("{}<=x", lo-1));
+        let bad = front::parse(&bad).unwrap().remove(0);
+        assert!(proof::validate(&bad).unwrap_err().contains("OBL_SUB_EXACT"));
+        assert_eq!(circuit_flags(&bad, &[lo-1,cap]), (true, true, true));
+    }
+}
+
+#[test]
+fn interval_debits_respect_the_guard_and_local_call_source() {
+    let src = "fn small(x:U64,y:U64)->U64 witness(x=5,y=5) requires y<=x
+            ensures result==x-y {return x-y;}
+        fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=5)
+            requires 5<=x && x<=12 && y<=9
+            ensures result.0==true ==> (y<=5 && result.1==x-y)
+            ensures result.0==false ==> (exists i in 0..1 => 5<y) && result.1==x
+            {if y<=5 {return (true,small(x,y));} else {return (false,x);}}";
+    let f = front::parse(src).unwrap().remove(1);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for y in 0..=9 {
+        let expected = if y <= 5 { (true, vec![5-y]) } else { (false, vec![5]) };
+        assert_eq!(b.observe(&[5,y]).unwrap(), expected);
+        assert_eq!(native::interpret(&f, &[5,y]).unwrap(), expected);
+    }
+    let bad = src.replace("x-y", "x").replace("5<=x", "4<=x");
+    let f = front::parse(&bad).unwrap().remove(1);
+    assert!(proof::validate(&f).unwrap_err().contains("call precondition"));
+    assert_eq!(circuit_flags(&f, &[4,5]), (true, true, true));
+    assert_eq!(circuit_flags(&f, &[4,6]), (true, false, false));
+}
+
+#[test]
+fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
+    use column::{Atom::*, Op::*, arithmetic_bound, covered};
+    let max = u64::MAX;
+    for small in [Const(0), Temp(0), Param(1)] {
+        assert!(!covered((small, 9), (Param(0), 5), false, false, 0));
+    }
+    for (premise, guard) in [(true,false), (false,true), (false,false)] {
+        assert!(covered((Param(0), max), (Param(0), 0), premise, guard, 0));
+        assert!(!covered((Param(0), max), (Param(0), 0), premise, guard, 1));
+    }
+    for top in [0, 1, max-1, max] {
+        for bottom in [0, 1, max-1, max] {
+            for carry in [0, 1] {
+                let ordered = covered((Param(0), top), (Param(1), bottom), false, false, carry);
+                assert_eq!(ordered, top as u128 + carry as u128 <= bottom as u128);
+                assert_eq!(arithmetic_bound(Sub, Some(true), bottom, top, carry, ordered),
+                    (0, u64::from(!ordered)));
+                assert_eq!(arithmetic_bound(Sub, Some(false), bottom, top, carry, ordered),
+                    (0, if ordered { bottom } else { max }));
+                let sum = top as u128 + bottom as u128 + carry as u128;
+                assert_eq!(arithmetic_bound(Add, Some(true), bottom, top, carry, false),
+                    (0, (sum >> 64) as u64));
+                assert_eq!(arithmetic_bound(Add, Some(false), bottom, top, carry, false),
+                    (0, sum.min(max as u128) as u64));
+            }
+        }
+    }
+    for op in [Add, Sub] {
+        assert_eq!(arithmetic_bound(op, Some(true), max, max, max, true).0, 3);
+    }
+    assert_eq!(arithmetic_bound(Add, None, max, 1, 0, false).0, 1);
+    assert_eq!(arithmetic_bound(Sub, None, max, 1, 0, false).0, 2);
+}
+
+#[test]
 fn invalid_intermediates_even_if_final_result_fits() {
     let s = "fn f(x:U64)->U64 witness(x=1) requires x <= 18446744073709551615 ensures result == x { let y=x+1; return x; }";
     for (expr, err) in [("x+1", "OBL_HORIZON_U64"), ("x-1", "OBL_SUB_EXACT")] {
@@ -2423,6 +2508,29 @@ fn finite_branch_faults_reject_each_direction_independently() {
             ensures result=={claimed} {{ return {actual}; }}");
         let f = front::parse(&source).unwrap().remove(0);
         assert!(finite::encode(&f).is_err());
+    }
+}
+
+#[test]
+fn finite_subtraction_uses_unassigned_inputs_after_the_first_word() {
+    for (params, reverse) in [("x:U64,y:U64", false), ("y:U64,x:U64", true)] {
+        let witness = if reverse { "y=1,x=5" } else { "x=5,y=1" };
+        let source = format!("fn debit({params})->U64 witness({witness})
+            requires 5<=x && x<=12 && y<=4
+            ensures result==x-(y+1) {{return x-(y+1);}}");
+        let f = front::parse(&source).unwrap().remove(0);
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in 5..=12 {
+            for y in 0..=4 {
+                let args = if reverse { [y, x] } else { [x, y] };
+                assert_eq!(b.observe(&args).unwrap(), (true, vec![x - y - 1]));
+            }
+        }
+        let last = b.lrat.iter().rposition(|&a| a == b'0').unwrap();
+        assert!(omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat[..last]).is_err());
+        let bad = front::parse(&source.replace("y<=4", "y<=5")).unwrap().remove(0);
+        assert!(finite::encode(&bad).is_err());
     }
 }
 

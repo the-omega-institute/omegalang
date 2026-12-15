@@ -218,6 +218,68 @@ pub fn key(a: Atom) -> (u64, u64) {
     }
 }
 
+// A borrowed unit requires strict separation. Equal atom payloads
+// count as a direct comparison only when their kinds also match.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (carry <= 1 && (small.1 + carry <= large.1 ||
+            (carry == 0 && (small.0 == large.0 || premise || guard)))),
+        r ==> forall|read: spec_fn(Atom) -> u64|
+            #[trigger] read(small.0) <= small.1 && read(large.0) >= large.1 &&
+            ((premise || guard) ==> read(small.0) <= read(large.0)) ==>
+            read(small.0) + carry <= read(large.0),
+))]
+pub fn covered(
+    small: (Atom, u64), large: (Atom, u64), premise: bool, guard: bool, carry: u64,
+) -> bool {
+    let (a, b) = (key(small.0), key(large.0));
+    generated_word::omega_covered([
+        a.0, a.1, b.0, b.1, premise as u64, guard as u64, small.1, large.1, carry,
+    ]).1[0] == 1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn word_output(op: Op, limb: Option<bool>, x: u64, y: u64, c: u64) -> int {
+        let raw = if op == Op::Add { x + y + c } else { x - y - c };
+        if limb == Some(true) { (raw < 0 || raw > u64::MAX) as int }
+        else if raw < 0 { raw + 18446744073709551616int }
+        else if raw > u64::MAX { raw - 18446744073709551616int }
+        else { raw }
+    }
+}
+
+// None denotes an exact single word. A limb returns either its low
+// word or its outgoing bit, even when the full result does not fit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires limb.is_none() ==> carry == 0,
+    ensures
+        (r.0 == 3) == (carry > 1),
+        (r.0 == 1) == (limb.is_none() && op == Op::Add && a + b > u64::MAX),
+        (r.0 == 2) == (limb.is_none() && op == Op::Sub && !ordered),
+        r.0 <= 3,
+        r.0 == 0 ==> {
+            let flag = if op == Op::Add { a + b + carry > u64::MAX } else { !ordered };
+            r.1 == if limb == Some(true) { flag as int } else if flag { u64::MAX as int }
+                else if op == Op::Add { a + b + carry } else { a as int }
+        },
+        r.0 == 0 ==> forall|x:u64,y:u64,c:u64|
+            x <= a && y <= b && c <= carry &&
+            (op == Op::Sub && ordered ==> x >= y + c) ==>
+            0 <= #[trigger] word_output(op, limb, x, y, c) <= r.1,
+))]
+pub fn arithmetic_bound(
+    op: Op, limb: Option<bool>, a: u64, b: u64, carry: u64, ordered: bool,
+) -> (u64, u64) {
+    let sub = match op { Op::Add => 0, Op::Sub => 1 };
+    let form = match limb { None => 0, Some(false) => 1, Some(true) => 2 };
+    let sum = a as u128 + b as u128 + carry as u128;
+    let (_, [error, bound]) = generated_word::omega_arithmetic_bound([
+        sub, form, a, carry, ordered as u64, sum as u64, (sum / 18446744073709551616u128) as u64,
+    ]);
+    (error, bound)
+}
+
 pub type NodeKey = [u64; 9];
 
 #[cfg(verus_keep_ghost)]
