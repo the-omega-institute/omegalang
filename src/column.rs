@@ -19,6 +19,8 @@ pub mod generated_operand;
 mod generated_wiring;
 #[path = "generated_lrat.rs"]
 mod generated_lrat;
+#[path = "generated_scout.rs"]
+pub mod generated_scout;
 #[path = "generated_scanner.rs"]
 mod generated_scanner;
 #[path = "generated_terminal.rs"]
@@ -208,7 +210,7 @@ pub enum Node {
         Atom::Temp(i) => r.0 == 2 && r.1 == i,
     },
 ))]
-fn key(a: Atom) -> (u64, u64) {
+pub fn key(a: Atom) -> (u64, u64) {
     match a {
         Atom::Param(i) => (0, i as u64),
         Atom::Const(n) => (1, n),
@@ -1704,6 +1706,93 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -
     generated_rust::omega_function_plan([
         module as u64, countdown as u64, guard as u64, prefix as u64,
     ]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures bug ==> ext_equal(r, [1u64,2,3,4,5,6,7,8,9,10]),
+        !bug ==> ext_equal(r, [1u64,2,3,0,0,0,0,0,0,10]),
+))]
+pub fn smt_steps(bug: bool) -> [u64; 10] {
+    generated_scout::omega_smt_steps([bug as u64]).1
+}
+
+// Failure 1 selects [result, x] and 2 selects [x, y] for bvult.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires !pred || matches!(node, Node::Limb { op: Op::Sub, high: true, .. }),
+    ensures match node {
+        Node::Binary(op, x, y) => r.0[0] == x && r.0[1] == y &&
+            if op == Op::Add { ext_equal(r.1, [0u64,2,0,1]) }
+            else { ext_equal(r.1, [1u64,2,0,2]) },
+        Node::Select { left, right, yes, no } =>
+            ext_equal(r.0, [left,right,yes,no]) && ext_equal(r.1, [2u64,4,0,0]),
+        Node::Limb { op, x, y, carry, high } =>
+            r.0[0] == x && r.0[1] == y && r.0[2] == carry &&
+            if pred { ext_equal(r.1, [5u64,3,0,0]) }
+            else { ext_equal(r.1, [if high { 4u64 } else { 3 }, 3,
+                if op == Op::Add { 1 } else { 2 }, 0]) },
+    },
+))]
+pub fn smt_node(node: Node, pred: bool) -> ([Atom; 4], [u64; 4]) {
+    let p = node.emission(false);
+    (p.args, generated_scout::omega_smt_node([p.statement, p.kind, pred as u64]).1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 2, token <= 6,
+    ensures r == if !ok { 7int }
+        else if state == 0 && token == 1 { 1 }
+        else if state == 0 && token == 2 && !more { 5 }
+        else if state == 0 && token == 3 { 6 }
+        else if state == 1 && token == 4 { 2 }
+        else if state == 2 && token == 6 { 3 }
+        else if state == 2 && token == 5 && complete && !more { 4 }
+        else { 0 },
+))]
+pub fn model_line(state: u64, token: u64, ok: bool, more: bool, complete: bool) -> u64 {
+    generated_scout::omega_model_line([state, token, ok as u64, more as u64, complete as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (size > 0 && (size == 1 || first != 48) && index < inputs),
+        r.is_some() ==> r.unwrap() == index,
+))]
+pub fn model_slot(size: usize, first: u8, index: u64, inputs: usize) -> Option<usize> {
+    let (_, [ok]) = generated_scout::omega_model_slot([size as u64, first as u64, index, inputs as u64]);
+    if ok == 1 { Some(index as usize) } else { None }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (!used && width == 64),
+))]
+pub fn model_value(used: bool, width: usize) -> bool {
+    generated_scout::omega_model_value([used as u64, width as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires n <= u64::MAX / 2,
+    ensures r.is_some() == (c == 48 || c == 49),
+        r.is_some() ==> r.unwrap() == n * 2 + (c - 48),
+))]
+pub fn model_bit(n: u64, c: u8) -> Option<u64> {
+    let (_, [ok, value]) = generated_scout::omega_model_bit([n, c as u64]);
+    if ok == 1 { Some(value) } else { None }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 4,
+    ensures state < r <= 9,
+        r == match state {
+            0 => if words == 0 { 1int } else { 2 },
+            1 => if ok { 2 } else { 6 },
+            2 => if ok { 5 } else if loops { 7 } else if words == inputs { 3 } else { 4 },
+            3 => if hit { 8 } else { 4 },
+            _ => if !ok { 7 } else if hit { 8 } else { 9 },
+        },
+        r == 8 ==> hit && (state == 3 || state == 4 && ok),
+))]
+pub fn scout_step(state: u64, words: usize, inputs: usize, loops: bool, ok: bool, hit: bool) -> u64 {
+    generated_scout::omega_scout([state, words as u64, inputs as u64, loops as u64,
+        ok as u64, hit as u64]).1[0]
 }
 
 pub struct Emission {

@@ -1,10 +1,12 @@
 //! Bitwuzla is a source of candidate inputs. Only a replay can report a bug.
 use crate::{
     Result,
+    column::{self, generated_scout::*},
+    emit::expand,
     front::{Atom, Function, Node, Op},
     limits, proof,
 };
-use std::{fmt::Write as _, time::Duration};
+use std::time::Duration;
 use std::{
     io::{Read, Seek, Write},
     process::{Command, Stdio},
@@ -21,7 +23,7 @@ pub struct Reply {
     pub stderr: String,
 }
 
-// verus-boundary 5accd18d57263fe765854aff9f4c5c47b9c6819f254e1754bd0e909fb2f83f87 Invoke Bitwuzla with bounded wait and collect both output streams.
+// verus-boundary a36a3ef1bbda614398d078570b42d02b4895c6b6d51e98f5fb02ebc996872f9c Invoke Bitwuzla with bounded wait and collect both output streams.
 pub fn run(program: &str, args: &[&str], text: &str, limit: Duration) -> Result<Reply> {
     let io = |e: std::io::Error| format!("SOLVER_ERROR: {e}");
     let mut stdin = tempfile::tempfile().map_err(io)?;
@@ -37,13 +39,16 @@ pub fn run(program: &str, args: &[&str], text: &str, limit: Duration) -> Result<
         .stderr(Stdio::from(stderr.try_clone().map_err(io)?))
         .spawn()
         .map_err(io)?;
-    let status = match child.wait_timeout(limit.saturating_sub(started.elapsed())) {
+    let waiting = Instant::now();
+    let launch = waiting.duration_since(started);
+    let status = match child.wait_timeout(limit.saturating_sub(launch)) {
         Ok(Some(s)) => s,
         expired => {
+            let wait = waiting.elapsed();
             let _ = child.kill();
             child.wait().map_err(io)?;
             expired.map_err(io)?;
-            return Err(TIMEOUT.into());
+            return Err(format!("{TIMEOUT} launch_us={} wait_us={}", launch.as_micros(), wait.as_micros()));
         }
     };
     let mut reply = Reply {
@@ -58,146 +63,125 @@ pub fn run(program: &str, args: &[&str], text: &str, limit: Duration) -> Result<
     Ok(reply)
 }
 
-// verus-boundary a63e36113f0e756c43bcd5917776a8d8aeab2bc960724b88789ab2f87295df41 Encode a scalar SSA operand in SMT-LIB.
+// verus-boundary 61c566c4c70f7724f882788fbbfdfebec47be64fb6599fbb5914376890e8be20 Render the typed operand using the shared tag and exact decimal value.
 fn term(a: Atom) -> String {
-    match a {
-        Atom::Const(n) => format!("(_ bv{n} 64)"),
-        Atom::Temp(i) => format!("t{i}"),
-        Atom::Param(i) => format!("x{i}"),
+    let (kind, value) = column::key(a);
+    expand(omega_smt_atom, kind, &[&value.to_string()])
+}
+
+// verus-boundary e7534f1a6c8aa7ab93354749ff73390f03988e546d7a4ea792f59940c86852ca Read ordered SSA arguments and expand the selected bit-vector definition and failure.
+fn define(i: usize, node: Node, pred: bool, text: &mut String, failures: &mut Vec<String>) {
+    let (args, [form, count, wide, failure]) = column::smt_node(node, pred);
+    let terms: Vec<_> = args[..count as usize].iter().copied().map(term).collect();
+    let fields: Vec<_> = terms.iter().map(String::as_str).collect();
+    let expr = if wide == 0 {
+        expand(omega_smt_expr, form, &fields)
+    } else {
+        let raw = expand(omega_smt_wide, wide, &fields);
+        expand(omega_smt_expr, form, &[&raw])
+    };
+    let name = term(Atom::Temp(i));
+    text.push_str(&expand(omega_smt_line, 2, &[&name, &expr]));
+    if failure != 0 {
+        let pair = [name.as_str(), fields[0], fields[1]];
+        let start = failure as usize - 1;
+        failures.push(expand(omega_smt_clause, failure, &pair[start..start + 2]));
     }
 }
 
-// verus-boundary 689d0ea5808db9bc293fc28c300edd9ed8707ec8783102b54ccc8d7f12807912 Render the precondition or violation query in SMT-LIB.
+// verus-boundary 1c784483860c35371ee1a58c2c12ef359f3714fc4319b4dafb7b3d49a8f55a8b Traverse the selected query sections, collecting terms in SSA order.
 fn query(f: &Function, bug: bool) -> String {
-    let mut s = "(set-logic QF_BV)\n".to_string();
-    for i in 0..f.inputs {
-        writeln!(s, "(declare-fun x{i} () (_ BitVec 64))").unwrap();
-    }
-    for (i, node) in f.nodes[..f.predicate_len].iter().enumerate() {
-        let Node::Limb { x, y, carry, .. } = *node else { unreachable!() };
-        let wide = |a| format!("((_ zero_extend 1) {})", term(a));
-        writeln!(s, "(define-fun t{i} () (_ BitVec 64) (ite (bvult {} (bvadd {} {})) (_ bv1 64) (_ bv0 64)))",
-            wide(x), wide(y), wide(carry)).unwrap();
-    }
-    for &(a, b) in &f.requires {
-        writeln!(s, "(assert (bvule {} {}))", term(a), term(b)).unwrap();
-    }
-    if bug {
-        let mut guard = "true".to_owned();
-        for &(a, b) in &f.guard {
-            guard = format!("(and {guard} (bvule {} {}))", term(a), term(b));
-        }
-        writeln!(s, "(define-fun active () Bool {guard})").unwrap();
-        let mut failures = vec![];
-        for (i, &node) in f.nodes.iter().enumerate().skip(f.predicate_len) {
-            let (op, x, y) = match node {
-                Node::Limb {
-                    op,
-                    x,
-                    y,
-                    carry,
-                    high,
-                } => {
-                    // The 65th bit holds the carry (sum) or borrow (difference).
-                    // Only f.checks decides whether it escapes the declared width.
-                    let wide = |a| format!("((_ zero_extend 1) {})", term(a));
-                    let op = if op == Op::Add { "bvadd" } else { "bvsub" };
-                    let raw = format!("({op} ({op} {} {}) {})", wide(x), wide(y), wide(carry));
-                    let result = if high {
-                        format!("((_ zero_extend 63) ((_ extract 64 64) {raw}))")
-                    } else {
-                        format!("((_ extract 63 0) {raw})")
-                    };
-                    writeln!(s, "(define-fun t{i} () (_ BitVec 64) {result})").unwrap();
-                    continue;
+    let mut text = String::new();
+    let mut failures = vec![];
+    for phase in column::smt_steps(bug) {
+        match phase {
+            0 => {}
+            1 => {
+                text.push_str(&expand(omega_smt_line, 0, &[]));
+                for i in 0..f.inputs {
+                    text.push_str(&expand(omega_smt_line, 1, &[&term(Atom::Param(i))]));
                 }
-                Node::Select {
-                    left,
-                    right,
-                    yes,
-                    no,
-                } => {
-                    writeln!(
-                        s,
-                        "(define-fun t{i} () (_ BitVec 64) (ite (bvule {} {}) {} {}))",
-                        term(left),
-                        term(right),
-                        term(yes),
-                        term(no)
-                    )
-                    .unwrap();
-                    continue;
-                }
-                Node::Binary(op, x, y) => (op, x, y),
-            };
-            let (x, y) = (term(x), term(y));
-            let operator = if op == Op::Add { "bvadd" } else { "bvsub" };
-            writeln!(s, "(define-fun t{i} () (_ BitVec 64) ({operator} {x} {y}))").unwrap();
-            let bad = match op {
-                Op::Add => format!("(bvult t{i} {x})"),
-                Op::Sub => format!("(bvult {x} {y})"),
-            };
-            failures.push(format!("(and active {bad})"));
-        }
-        for &(a, b) in f.checks.keys() {
-            failures.push(format!("(and active (bvugt {} {}))", term(a), term(b)));
-        }
-        for (condition, bounds) in [("active", &f.post), ("(not active)", &f.otherwise)] {
-            for &(a, b) in bounds {
-                failures.push(format!(
-                    "(and {condition} (distinct {} {}))",
-                    term(a),
-                    term(b)
-                ));
             }
+            2 => {
+                for (i, &node) in f.nodes[..f.predicate_len].iter().enumerate() {
+                    define(i, node, true, &mut text, &mut failures);
+                }
+            }
+            3 => {
+                for &(a, b) in &f.requires {
+                    text.push_str(&expand(omega_smt_clause, phase, &[&term(a), &term(b)]));
+                }
+            }
+            4 => {
+                let mut guard = expand(omega_smt_line, 6, &[]);
+                for &(a, b) in &f.guard {
+                    guard = expand(omega_smt_clause, phase, &[&guard, &term(a), &term(b)]);
+                }
+                text.push_str(&expand(omega_smt_line, 3, &[&guard]));
+            }
+            5 => {
+                for (i, &node) in f.nodes.iter().enumerate().skip(f.predicate_len) {
+                    define(i, node, false, &mut text, &mut failures);
+                }
+            }
+            6..=8 => {
+                let mut append = |&(a, b): &(Atom, Atom)| {
+                    failures.push(expand(omega_smt_clause, phase, &[&term(a), &term(b)]));
+                };
+                match phase {
+                    6 => f.checks.keys().for_each(&mut append),
+                    7 => f.post.iter().for_each(&mut append),
+                    _ => f.otherwise.iter().for_each(&mut append),
+                }
+            }
+            9 => text.push_str(&expand(omega_smt_line, 4, &[&failures.join(" ")])),
+            10 => text.push_str(&expand(omega_smt_line, 5, &[])),
+            _ => unreachable!(),
         }
-        writeln!(s, "(assert (or false {}))", failures.join(" ")).unwrap();
     }
-    s.push_str("(check-sat)\n");
-    s
+    text
 }
 
-// verus-boundary 9faeef2c9996a70150561ad401b31a0c608c26547e0f61304cd6de5d0623fdaa Decode one named Bitwuzla value for every input lane.
+// verus-boundary cfb990e4909dde74f2b54dc98d633744473d051260b13d40d38c186b4e6f55a1 Match generated model delimiters and store exactly one checked word per input.
 fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
-    if reply.status != Some(0) {
-        return Err(format!(
-            "SOLVER_ERROR: {:?}: {} {}",
-            reply.status, reply.stderr, reply.stdout
-        ));
-    }
-    let mut lines = reply.stdout.lines().map(str::trim);
     let bad = "SOLVER_MODEL: malformed or incomplete output";
-    match lines.next() {
-        Some("unsat") if lines.next().is_none() => return Ok(None),
-        Some("unknown") => return Err("SOLVER_UNKNOWN: no decision".into()),
-        Some("sat") if lines.next() == Some("(") => {}
-        _ => return Err(bad.into()),
-    }
+    let tokens = [1, 2, 3, 4, 5, 6, 7].map(|k| expand(omega_model_text, k, &[]));
+    let mut lines = reply.stdout.lines().map(str::trim).peekable();
     let mut values = vec![None; inputs];
-    for line in lines.by_ref() {
-        if line == ")" {
-            if lines.next().is_some() {
-                return Err(bad.into());
+    let mut filled = 0;
+    let mut state = 0;
+    loop {
+        let line = lines.next().unwrap_or_default();
+        let field = line.strip_prefix(&tokens[5]);
+        let token = if field.is_some() {
+            6
+        } else {
+            tokens[..5].iter().position(|s| s == line).map_or(0, |i| i as u64 + 1)
+        };
+        let more = lines.peek().is_some();
+        match column::model_line(state, token, reply.status == Some(0), more, filled == inputs) {
+            1 => state = 1,
+            2 => state = 2,
+            3 => {
+                let (name, bits) = field.and_then(|s| s.strip_suffix(&tokens[4]))
+                    .and_then(|s| s.split_once(&tokens[6])).ok_or(bad)?;
+                let number = name.bytes().try_fold(0, column::decimal_step).ok_or(bad)?;
+                let first = name.as_bytes().first().copied().unwrap_or_default();
+                let index = column::model_slot(name.len(), first, number, inputs).ok_or(bad)?;
+                let slot = &mut values[index];
+                if !column::model_value(slot.is_some(), bits.len()) {
+                    return Err(bad.into());
+                }
+                *slot = Some(bits.bytes().try_fold(0, column::model_bit).ok_or(bad)?);
+                filled += 1;
             }
-            return values
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .map(Some)
-                .ok_or_else(|| bad.into());
+            4 => return values.into_iter().collect::<Option<Vec<_>>>().map(Some).ok_or_else(|| bad.into()),
+            5 => return Ok(None),
+            6 => return Err("SOLVER_UNKNOWN: no decision".into()),
+            7 => return Err(format!("SOLVER_ERROR: {:?}: {} {}", reply.status, reply.stderr, reply.stdout)),
+            _ => return Err(bad.into()),
         }
-        let (name, bits) = line
-            .strip_prefix("(define-fun x")
-            .and_then(|s| s.strip_suffix(')'))
-            .and_then(|s| s.split_once(" () (_ BitVec 64) #b"))
-            .ok_or(bad)?;
-        let index = name.parse::<usize>().map_err(|_| bad)?;
-        let slot = values.get_mut(index).ok_or(bad)?;
-        if slot.is_some() || bits.len() != 64 || !bits.bytes().all(|b| matches!(b, b'0' | b'1')) {
-            return Err(bad.into());
-        }
-        *slot = Some(u64::from_str_radix(bits, 2).map_err(|_| bad)?);
     }
-    Err(bad.into())
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
@@ -262,7 +246,7 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     Ok(None)
 }
 
-// verus-boundary b6e2f739c0b67f1d97dc28684815f6ea6d2b41db9d816986ab3933cde21ff52c Dispatch the solver and convert its replies to witness inputs or CLI diagnostics.
+// verus-boundary 6d096a403808d737ccc9b1848324c2f4a61f1c1e22707a835bfc0e893c1368f6 Dispatch the solver and convert its replies to witness inputs or CLI diagnostics.
 pub fn prepare(
     f: &mut Function,
     mut execute: impl FnMut(&str, &[&str], &str, Duration) -> Result<Reply>,
@@ -278,33 +262,52 @@ pub fn prepare(
             f.inputs,
         )
     };
-    if f.witness.is_empty() {
-        let values = solve(f, false)?.ok_or("VACUOUS_PRECONDITION: solver found no witness")?;
-        replay(f, &values)?;
-        f.witness = values;
-    }
-    if let Err(gap) = proof::validate(f) {
-        if f.countdown.is_some() {
-            return Err(gap);
-        }
-        // A complete witness may already demonstrate the failed obligation.
-        // Only report it if it passes the filter and fails during replay.
-        let (values, failed) = if f.witness.len() == f.inputs
-            && let Ok(Some(failure)) = replay(f, &f.witness)
-        {
-            (f.witness.clone(), failure)
-        } else {
-            let Some(values) = solve(f, true)? else {
-                return Err(gap);
-            };
-            let failure =
-                replay(f, &values)?.ok_or("SOLVER_MODEL: counterexample does not reproduce")?;
-            (values, failure)
+    let mut state = 0;
+    let mut gap = None;
+    let mut counterexample = None;
+    let mut failure = None;
+    loop {
+        let ok = match state {
+            0 => true,
+            1 => {
+                if let Some(values) = solve(f, false)? {
+                    replay(f, &values)?;
+                    f.witness = values;
+                    true
+                } else {
+                    false
+                }
+            }
+            2 => {
+                gap = proof::validate(f).err();
+                gap.is_none()
+            }
+            3 => {
+                failure = replay(f, &f.witness).ok().flatten();
+                true
+            }
+            4 => {
+                counterexample = solve(f, true)?;
+                if let Some(values) = &counterexample {
+                    failure = replay(f, values)?;
+                }
+                counterexample.is_some()
+            }
+            5 => return Ok(()),
+            6 => return Err("VACUOUS_PRECONDITION: solver found no witness".into()),
+            7 => return Err(gap.unwrap()),
+            8 => {
+                let values = counterexample.as_ref().unwrap_or(&f.witness);
+                return Err(format!(
+                    "COUNTEREXAMPLE:{}",
+                    serde_json::json!({"function":f.name,"args":values,"failure":failure.unwrap()})
+                ));
+            }
+            9 => return Err("SOLVER_MODEL: counterexample does not reproduce".into()),
+            _ => unreachable!(),
         };
-        return Err(format!(
-            "COUNTEREXAMPLE:{}",
-            serde_json::json!({"function":f.name,"args":values,"failure":failed})
-        ));
+        state = column::scout_step(
+            state, f.witness.len(), f.inputs, f.countdown.is_some(), ok, failure.is_some(),
+        );
     }
-    Ok(())
 }

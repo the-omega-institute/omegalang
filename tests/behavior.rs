@@ -909,6 +909,121 @@ fn invalid_countdowns_never_certify() {
 }
 
 #[test]
+fn scout_model_names_are_exact_and_order_independent() {
+    let mut aliases = Vec::new();
+    for name in ["x00", "x+0", "x01", "x1", "x", "x18446744073709551616", "y0"] {
+        let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
+        let text = model(11).stdout.replace("x0", name);
+        match scout::prepare(&mut f, |_, _, _, _| Ok(response(&text))) {
+            Ok(()) => aliases.push(name),
+            Err(err) => {
+                assert!(err.starts_with("SOLVER_MODEL:"));
+                assert!(f.witness.is_empty());
+            }
+        }
+    }
+    assert!(aliases.is_empty(), "accepted aliases {aliases:?}");
+
+    let mut f = front::Function { inputs: 11, ..Default::default() };
+    let mut lines = String::from("sat\n(\n");
+    for i in (0..11).rev() {
+        lines.push_str(&format!("(define-fun x{i} () (_ BitVec 64) #b{i:064b})\n"));
+    }
+    lines.push_str(")\n");
+    scout::prepare(&mut f, |_, _, text, _| {
+        assert!(text.contains("(declare-fun x10 () (_ BitVec 64))"));
+        Ok(response(&lines))
+    }).unwrap();
+    assert_eq!(f.witness, (0..11).collect::<Vec<_>>());
+    for invalid in [
+        lines.replace("x10 ", "x1 "),
+        lines.replace("x10 ", "x010 "),
+        lines.replace("x10 ", "x11 "),
+        lines.replace("x10 ", "x+10 "),
+        lines.replace("(_ BitVec 64)", "(_ BitVec 63)"),
+        lines.replace("#b", "#b0"),
+        lines.replace("#b0", "#b+"),
+        lines.replace(")\n", ")\nextra\n"),
+        lines.lines().filter(|s| !s.contains("x10 ")).collect::<Vec<_>>().join("\n"),
+    ] {
+        f.witness.clear();
+        let err = scout::prepare(&mut f, |_, _, _, _| Ok(response(&invalid))).unwrap_err();
+        assert!(err.starts_with("SOLVER_MODEL:"), "{err}");
+        assert!(f.witness.is_empty());
+    }
+}
+
+#[test]
+fn scout_violation_query_preserves_widths_operand_order_and_both_exits() {
+    use front::{Atom::*, Function, Node::*, Op::*};
+    let limb = |op, x, y, carry, high| Limb { op, x, y, carry, high };
+    let (x, y, zero) = (Param(0), Param(1), Const(0));
+    let mut f = Function {
+        inputs: 2, witness: vec![4, 2],
+        predicate_len: 1,
+        requires: vec![(Temp(0), zero)],
+        guard: vec![(Const(1), x), (y, x)],
+        nodes: vec![
+            limb(Sub, x, y, zero, true),
+            limb(Add, y, x, Temp(0), false),
+            limb(Add, y, x, Temp(0), true),
+            limb(Sub, x, y, Temp(2), false),
+            limb(Sub, x, y, Temp(2), true),
+            Select { left: x, right: y, yes: Temp(1), no: Temp(3) },
+            Binary(Add, Temp(5), x),
+            Binary(Sub, Temp(6), y),
+        ],
+        checks: [((Temp(7), Const(8)), "width")].into(),
+        post: vec![(Temp(7), x)], otherwise: vec![(x, Const(1))],
+        ..Default::default()
+    };
+    let mut calls = 0;
+    let err = scout::prepare(&mut f, |_, _, query, _| {
+        calls += 1;
+        assert_eq!(query, concat!(
+            "(set-logic QF_BV)\n(declare-fun x0 () (_ BitVec 64))\n(declare-fun x1 () (_ BitVec 64))\n",
+            "(define-fun t0 () (_ BitVec 64) (ite (bvult ((_ zero_extend 1) x0) (bvadd ((_ zero_extend 1) x1) ((_ zero_extend 1) (_ bv0 64)))) (_ bv1 64) (_ bv0 64)))\n",
+            "(assert (bvule t0 (_ bv0 64)))\n",
+            "(define-fun active () Bool (and (and true (bvule (_ bv1 64) x0)) (bvule x1 x0)))\n",
+            "(define-fun t1 () (_ BitVec 64) ((_ extract 63 0) (bvadd (bvadd ((_ zero_extend 1) x1) ((_ zero_extend 1) x0)) ((_ zero_extend 1) t0))))\n",
+            "(define-fun t2 () (_ BitVec 64) ((_ zero_extend 63) ((_ extract 64 64) (bvadd (bvadd ((_ zero_extend 1) x1) ((_ zero_extend 1) x0)) ((_ zero_extend 1) t0)))))\n",
+            "(define-fun t3 () (_ BitVec 64) ((_ extract 63 0) (bvsub (bvsub ((_ zero_extend 1) x0) ((_ zero_extend 1) x1)) ((_ zero_extend 1) t2))))\n",
+            "(define-fun t4 () (_ BitVec 64) ((_ zero_extend 63) ((_ extract 64 64) (bvsub (bvsub ((_ zero_extend 1) x0) ((_ zero_extend 1) x1)) ((_ zero_extend 1) t2)))))\n",
+            "(define-fun t5 () (_ BitVec 64) (ite (bvule x0 x1) t1 t3))\n",
+            "(define-fun t6 () (_ BitVec 64) (bvadd t5 x0))\n",
+            "(define-fun t7 () (_ BitVec 64) (bvsub t6 x1))\n",
+            "(assert (or false (and active (bvult t6 t5)) (and active (bvult t6 x1)) ",
+            "(and active (bvugt t7 (_ bv8 64))) (and active (distinct t7 x0)) ",
+            "(and (not active) (distinct x0 (_ bv1 64)))))\n(check-sat)\n"
+        ));
+        Ok(response(&format!("sat\n(\n(define-fun x1 () (_ BitVec 64) #b{0:064b})\n(define-fun x0 () (_ BitVec 64) #b{0:064b})\n)\n", 0)))
+    }).unwrap_err();
+    assert_eq!(calls, 1);
+    assert!(err.starts_with("COUNTEREXAMPLE:") && err.contains("postcondition"), "{err}");
+}
+
+#[test]
+fn scout_synthesizes_before_search_and_never_searches_invalid_loops() {
+    let src = "fn f(x:U64)->U64 requires x<=18446744073709551615 ensures result==x { let dead=x+1; return x; }";
+    for (first, searches) in [(1, 2), (u64::MAX, 1)] {
+        let mut f = front::parse(src).unwrap().remove(0);
+        let mut calls = 0;
+        let err = scout::prepare(&mut f, |_, _, query, _| {
+            calls += 1;
+            assert_eq!(query.contains("active"), calls == 2);
+            assert_eq!(query.contains("(bvult t0 x0)"), calls == 2);
+            Ok(model(if calls == 1 { first } else { u64::MAX }))
+        }).unwrap_err();
+        assert_eq!(calls, searches);
+        assert_eq!(f.witness, [first]);
+        assert!(err.starts_with("COUNTEREXAMPLE:") && err.contains("Add node 0"));
+    }
+    let mut invalid = front::parse(&COUNTDOWN.replace("x - 1", "x - 0")).unwrap().remove(1);
+    let err = scout::prepare(&mut invalid, |_, _, _, _| panic!("unexpected query")).unwrap_err();
+    assert!(err.starts_with("PROOF_GAP: loop"));
+}
+
+#[test]
 fn bad_solver_evidence_is_rejected() {
     for (output, expected) in [
         (Ok(response("unsat\n")), "VACUOUS_PRECONDITION"),
