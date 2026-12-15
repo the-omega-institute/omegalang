@@ -19,7 +19,7 @@ fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
         Atom::Temp(i) => temps[i],
     }
 }
-// verus-boundary 4f282115e6c14ad0a4e99817bef110bee0738193c91f31f2f223a9473ddd3c3b Decode the tightest literal limit for a lane from the SSA precondition.
+// verus-boundary 7c2ea32a24cd8f1be2134d34fc7286efe324fbfcee333e09cffdefae284941fd Look up a stored result or intersect input caps on the active path.
 pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
     match x {
         Atom::Const(n) => n,
@@ -27,16 +27,27 @@ pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
         Atom::Param(_) => f
             .requires
             .iter()
+            .chain(&f.guard)
             .filter_map(|&(a, b)| match b {
                 Atom::Const(n) if a == x => Some(n),
                 _ => None,
             })
-            .min()
-            .unwrap_or(u64::MAX),
+            .fold(u64::MAX, |cap, n| column::sample_clip(cap, n, 0, false)),
     }
 }
 
-// verus-boundary 9a9f31234e82cd62ede6da01c17b69dcfb4867ef39704a8336a95b6d4c1ccffd Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 2ccaf1ebf386d20e1d091f20e5a36cfc2e829c27c0d8bfe12b5b24a99e65762d Resolve lower bounds on the path where the body executes.
+fn low(x: Atom, f: &Function) -> u64 {
+    match x {
+        Atom::Const(n) => n,
+        _ => f.requires.iter().chain(&f.guard).filter_map(|&(a, b)| match a {
+            Atom::Const(n) if b == x => Some(n),
+            _ => None,
+        }).fold(0, |floor, n| column::sample_clip(floor, n, 0, true)),
+    }
+}
+
+// verus-boundary 18dde105a01488be20b9b34d27cb993a0c3aef9ae9308a0e59cd7feaf9c8e75f Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -68,95 +79,37 @@ pub fn validate(f: &Function) -> Result<()> {
     }) || f.otherwise.iter().any(|(a, b)| a != b) {
         return Err("PROOF_GAP: SSA expression differs from postcondition".into());
     }
-    let mut limits = vec![];
+    let covered = |small, large, top, carry| {
+        let pair = (small, large);
+        column::covered((small, top), (large, low(large, f)),
+            f.requires.contains(&pair), f.guard.contains(&pair), carry)
+    };
+    let mut limits = Vec::with_capacity(f.nodes.len());
     for (i, &node) in f.nodes.iter().enumerate() {
-        let (op, x, y) = match node {
+        let upper = |a| high(a, f, &limits);
+        let (op, limb, x, y, c) = match node {
             Node::Select { left, right, yes, no } => {
-                let bounded = |a| (a, high(a, f, &limits));
+                let bounded = |a| (a, upper(a));
                 limits.push(column::select_limit(
                     bounded(left), bounded(right), bounded(yes), bounded(no),
                 ));
                 continue;
             }
-            Node::Limb {
-                op,
-                x,
-                y,
-                carry,
-                high: upper,
-            } => {
-                let a = u128::from(high(x, f, &limits));
-                let b = u128::from(high(y, f, &limits));
-                let c = u128::from(high(carry, f, &limits));
-                if c > 1 {
-                    return Err("PROOF_GAP: invalid carry".into());
-                }
-                let bound = match op {
-                    Op::Add if upper => ((a + b + c) >> 64) as u64,
-                    Op::Add => (a + b + c).min(u128::from(u64::MAX)) as u64,
-                    Op::Sub => {
-                        let low = match x {
-                            Atom::Const(n) => n,
-                            _ => f
-                                .requires
-                                .iter()
-                                .chain(&f.guard)
-                                .filter_map(|&(l, r)| match l {
-                                    Atom::Const(n) if r == x => Some(n),
-                                    _ => None,
-                                })
-                                .max()
-                                .unwrap_or(0),
-                        };
-                        let enough = c == 0
-                            && (x == y
-                                || f.requires.contains(&(y, x))
-                                || f.guard.contains(&(y, x)));
-                        let borrow = !enough && u128::from(low) < b + c;
-                        if upper {
-                            u64::from(borrow)
-                        } else if borrow {
-                            u64::MAX
-                        } else {
-                            a as u64
-                        }
-                    }
-                };
-                limits.push(bound);
-                continue;
-            }
-            Node::Binary(op, x, y) => (op, x, y),
+            Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, upper(carry)),
+            Node::Binary(op, x, y) => (op, None, x, y, 0),
         };
-        let a = high(x, f, &limits);
-        let b = high(y, f, &limits);
-        let bound = match op {
-            Op::Add => crate::limits::sum_limit(a, b)
-                .ok_or_else(|| format!("PROOF_GAP: OBL_HORIZON_U64 node {i}"))?,
-            Op::Sub => {
-                if !crate::limits::enough(
-                    x == y,
-                    y == Atom::Const(0),
-                    f.requires.contains(&(y, x)),
-                    f.guard.contains(&(y, x)),
-                    matches!((x,y),(Atom::Const(m),Atom::Const(n)) if crate::limits::exact(m,n).is_some()),
-                ) {
-                    return Err(format!("PROOF_GAP: OBL_SUB_EXACT node {i}"));
-                }
-                a
-            }
-        };
-        limits.push(bound);
+        let (a, b) = (upper(x), upper(y));
+        let ordered = op == Op::Sub && covered(y, x, b, c);
+        let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
+        match error {
+            0 => limits.push(bound),
+            1 => return Err(format!("PROOF_GAP: OBL_HORIZON_U64 node {i}")),
+            2 => return Err(format!("PROOF_GAP: OBL_SUB_EXACT node {i}")),
+            _ => return Err("PROOF_GAP: invalid carry".into()),
+        }
     }
     for (&(a, b), reason) in &f.checks {
-        let lower = match b {
-            Atom::Const(n) => n,
-            _ => 0,
-        };
-        if a != b
-            && !f.requires.contains(&(a, b))
-            && !f.guard.contains(&(a, b))
-            && high(a, f, &limits) > lower
-        {
+        if !covered(a, b, high(a, f, &limits), 0) {
             return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
         }
     }

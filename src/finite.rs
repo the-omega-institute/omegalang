@@ -436,7 +436,7 @@ impl Values {
 
 #[derive(Clone, Copy)]
 enum Split<'a> {
-    Inputs(&'a [Wire]),
+    Inputs(&'a [Wire], usize),
     Choice(&'a Circuit, Atom),
 }
 
@@ -482,8 +482,8 @@ impl Cnf {
         cnf.push([bad, 0, 0]);
         cnf
     }
-    // verus-boundary 523057b00fa0854cc7eea89171fd72053ca90f27d8987d3a61023bb2ffd2389e Translate the clause database to an untrusted LRAT reason sequence, rechecked in L0.
-    pub(crate) fn propagate(&self, assumed: &[i32]) -> Option<Vec<usize>> {
+    // verus-boundary 037ee135c377c39c4eacd4814f189a70e4444e6005fd6a37e2d0cbe88936dfec Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
+    pub(crate) fn propagate(&self, assumed: &[i32]) -> std::result::Result<Vec<usize>, Vec<[u8; 2]>> {
         let mut values = vec![column::assigned(false, 0); self.incident.len()];
         values[0] = column::assigned(true, 0);
         let mut queue = self.units.clone();
@@ -527,31 +527,40 @@ impl Cnf {
                 if restore == 1 {
                     hints.reverse();
                 }
-                return Some(hints);
+                return Ok(hints);
             }
             values[v] = column::assigned(false, unit);
             queue.extend_from_slice(&self.incident[v]);
         }
-        None
+        Err(values)
     }
 
-    // verus-boundary 160cd0a09d2ff355c34f5fb6f0bfab4ab202261184da378632aa7c199bfc18bb Traverse the selected split sources, restoring assumptions after each child.
+    // verus-boundary eea5d5c5992b3f5fd067d918be07ea4e3b99ba58bf04ca6a335637fb1adae590 Traverse split sources and remaining open inputs, restoring assumptions after each child.
     fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
         loop {
             let conflict = self.propagate(assumed);
             let item = match source {
-                Split::Inputs(bits) => bits.split_last().map(|(&bit, rest)| (bit, [Split::Inputs(rest); 2])),
+                Split::Inputs(bits, end) => match bits.split_last() {
+                    Some((&bit, rest)) => Some((bit, [Split::Inputs(rest, end); 2])),
+                    // The original word is exhausted. Only split a live input
+                    // still open after propagation. Never guess an internal gate.
+                    None => conflict.as_ref().err().and_then(|states| {
+                        (3..end).rev()
+                            .find(|&i| states[i] == [1, 1] && !self.incident[i].is_empty())
+                            .map(|i| (i as Wire, [Split::Inputs(&[], i); 2]))
+                    }),
+                },
                 Split::Choice(c, atom) => c.choices.get(&atom).map(|&(bit, yes, no)| {
                     (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
                 }),
             };
             let bit = item.map_or(0, |(wire, _)| wire);
             let known = |lit| matches!(source, Split::Choice(..)) && assumed.contains(&lit);
-            let (action, signs) = column::rup_split(conflict.is_some(), item.is_some(),
+            let (action, signs) = column::rup_split(conflict.is_ok(), item.is_some(),
                 known(bit as i32), known(-(bit as i32)), assumed.len(), bit);
             match action {
                 0 => return Err(match source {
-                    Split::Inputs(_) => "PROOF_GAP: no RUP conflict",
+                    Split::Inputs(..) => "PROOF_GAP: no RUP conflict",
                     Split::Choice(..) => "PROOF_GAP: call argument is not bounded by propagation",
                 }.into()),
                 1 => return proof.append(assumed, conflict.unwrap()),
@@ -580,7 +589,7 @@ impl Cnf {
         self.push([column::learned_literal(assumption), 0, 0]);
     }
 
-    // verus-boundary 958d6a55ddc76fbff97aedad047eac245863aaac3f2181092cc3d712ecd40677 Retain direct unit lemmas and split remaining cases on the first input or loop state.
+    // verus-boundary 5ad953f5dedf8b2a33b56d7a3d3e49b1f547d68619665529fa004c31c65a0a67 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
     fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
         let first = Values::default().word(Atom::Param(0));
@@ -591,7 +600,7 @@ impl Cnf {
                 let lit = goal as i32;
                 let hints = self.propagate(&[lit]);
                 let choice = c.call_goals.get(&goal);
-                let id = match column::learn(1, hints.is_some(), choice.is_some(), 0) {
+                let id = match column::learn(1, hints.is_ok(), choice.is_some(), 0) {
                     1 => proof.append(&[lit], hints.unwrap())?,
                     2 => self.derive(&mut vec![lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
                     _ => continue,
@@ -603,7 +612,7 @@ impl Cnf {
             // !x & x. Prove the complementary NAND true at each bit,
             // then let propagation carry zero through the original gates.
             for (&goal, word) in &c.reflexive {
-                if column::learn(2, self.propagate(&[goal as i32]).is_some(), false, 0) != 3 {
+                if column::learn(2, self.propagate(&[goal as i32]).is_ok(), false, 0) != 3 {
                     continue;
                 }
                 for &x in word {
@@ -611,17 +620,17 @@ impl Cnf {
                     let Some(&nand) = c.intern.get(&crate::column::wire_key(x, neg)) else { continue };
                     let opposite = [-(nand as i32)];
                     let hints = self.propagate(&opposite);
-                    if column::learn(3, hints.is_some(), false, 0) == 1 {
+                    if column::learn(3, hints.is_ok(), false, 0) == 1 {
                         let id = proof.append(&opposite, hints.unwrap())?;
                         self.index_unit(opposite[0], id);
                     }
                 }
             }
-            &first[..]
+            Split::Inputs(&first, 3 + c.inputs as usize)
         } else {
-            bits
+            Split::Inputs(bits, 0)
         };
-        self.derive(&mut Vec::new(), Split::Inputs(split), &mut proof)?;
+        self.derive(&mut Vec::new(), split, &mut proof)?;
         Ok(proof.text.into_bytes())
     }
 }

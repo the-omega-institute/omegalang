@@ -110,6 +110,20 @@ fn inc(x: Nat[8]) -> Nat[8]
 { return x + 1; }
 ```
 
+[Word rules](bootstrap/word.omega) use the same comparison for subtraction
+and local obligations. With `5 <= x` and `y <= 5`, the difference `x - y`
+is safe. A prior sum such as `y + 1` contributes its own checked upper
+bound. An incoming borrow of one requires a strict gap. Without a borrow,
+identical operands, a precondition or the active guard can also establish
+the comparison. Each operand keeps its kind and full value or slot.
+
+Rust looks up those facts, combines literal bounds with the generated
+clipping rule and supplies both halves of a widened sum. Omega rejects
+an overflowing single word or an invalid carry. For limbs it bounds the
+outgoing bit separately and uses the full word range when a carry or
+borrow is possible. [Verus](src/column.rs) checks the decisions against
+integer arithmetic. The independent evaluator still checks unused results.
+
 ## Width templates
 
 ```text
@@ -274,6 +288,8 @@ omegamm0-cli finite --circuit target/checked/finite/add.ocirc \
 For example, `add` has 128 input bits. The filter accepts exactly the pairs with each argument at most 100. The circuit reports a violation if an enabled operation overflows, a subtraction borrows, the branch disagrees with its guard contract, or a returned bit violates an equality. The compiler checks every executed intermediate, including unused temporaries and both values evaluated before a `select`. A guarded fallback skips the body. Each lane is 64 bits in parameter order, least significant bit first. The packed witness is the concatenation of the lanes in little-endian order.
 
 [The emitter](src/finite.rs) uses reverse unit propagation. It retains directly proven unit clauses. If the remaining violation does not yield an immediate conflict, it splits the first input lane from high bit to low bit, or the bounded state bits for a loop. It derives each parent clause from both cases. Every unresolved fault remains in the violation circuit. The same budget of 16,384 derived clauses and 16 MiB covers the whole proof. L0 checks the witness, reconstructs the clauses from OC01 and replays the positive LRAT hints in memory before publication. A checked proof excludes every input satisfying both the filter and the violation circuit. Unsupported loop forms or contracts, exhausted 16-bit wire IDs and failed derivations stop the build. This producer can fail to find a proof for a valid circuit. It never accepts a solver verdict alone.
+
+After the first word, straight-line proofs can split on remaining input wires that occur in the clauses and are still open after propagation. For example, knowing `x` alone may leave several possible values of `y` in `x-(y+1)`. Rust visits the remaining wires in descending order. Omega controls the split, both signs and the existing clause limits. Loop proofs stay within the supplied state bits.
 
 A call can move a requirement such as `x <= x` onto the second input.
 Splitting the first input cannot settle that word's borrow chain.

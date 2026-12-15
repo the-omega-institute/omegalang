@@ -1,5 +1,37 @@
 module compiler::word;
 
+// Prove a + carry <= b. When carry is one, even identical operands
+// cannot justify the comparison. The interval must have a strict gap.
+fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,top:U64,bottom:U64,carry:U64) -> U64
+    witness(a=[0,1],b=[0,0],premise=0,guard=0,top=5,bottom=5,carry=0)
+    requires a[0]<=2 && b[0]<=2 && premise<=1 && guard<=1
+    ensures result==select(carry<=0,select(top<=bottom,1,select(premise==1,1,
+        select(guard==1,1,select(a[0]==b[0],select(a[1]==b[1],1,0),0)))),
+        select(carry==1,select(bottom<=top,0,1),0))
+{
+    let same=select(a[0]==b[0],select(a[1]==b[1],1,0),0);
+    let direct=select(premise==1,1,select(guard==1,1,same));
+    return select(carry<=0,select(top<=bottom,1,direct),select(carry==1,select(bottom<=top,0,1),0));
+}
+
+// Forms match wiring.arithmetic: exact word, low limb, outgoing flag.
+// sum and upper are the two halves of the widened sum of upper bounds.
+// Errors 1/2/3 mean overflow, unproved subtraction, invalid carry.
+fn arithmetic_bound(sub:U64,form:U64,first:U64,carry:U64,ordered:U64,sum:U64,upper:U64) -> Reg[2]
+    witness(sub=1,form=2,first=12,carry=1,ordered=0,sum=17,upper=0)
+    requires sub<=1 && form<=2 && ordered<=1
+    ensures result==[
+        select(carry<=1,select(form<=0,select(sub==1,select(ordered==1,0,2),select(upper<=0,0,1)),0),3),
+        select(form==2,select(sub==1,select(ordered==1,0,1),upper),
+            select(select(sub==1,select(ordered==1,0,1),upper)<=0,
+                select(sub==1,first,sum),18446744073709551615))]
+{
+    let flag=select(sub==1,select(ordered==1,0,1),upper);
+    let exact=select(sub==1,select(ordered==1,0,2),select(upper<=0,0,1));
+    let word=select(flag<=0,select(sub==1,first,sum),18446744073709551615);
+    return [select(carry<=1,select(form<=0,exact,0),3),select(form==2,flag,word)];
+}
+
 // Use the original node tag before addition operands are sorted for lookup.
 // Statement 0..4 selects add, subtract, select, low word or outgoing bit.
 // Modes 0/1 use executable arithmetic, 2/3 mathematical integers.
