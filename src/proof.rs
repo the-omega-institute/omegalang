@@ -2,7 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, BitStep, Cell, Record, bit_step, proof_cells, proof_slot},
+    column::{self, BitStep, Cell, Interval, Record, bit_step, proof_cells, proof_slot},
     emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt, omega_row_text},
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
@@ -19,41 +19,32 @@ fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
         Atom::Temp(i) => temps[i],
     }
 }
-// verus-boundary 7c2ea32a24cd8f1be2134d34fc7286efe324fbfcee333e09cffdefae284941fd Look up a stored result or intersect input caps on the active path.
-pub(crate) fn high(x: Atom, f: &Function, limits: &[u64]) -> u64 {
+// verus-boundary 2fe7ae76996003f1069bc2f8922822e22f426497439efd1cb9e75b7e1ecb1eaf Look up a stored interval or intersect literal bounds on the active path.
+pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
     match x {
-        Atom::Const(n) => n,
+        Atom::Const(n) => Interval { lo: n, hi: n },
         Atom::Temp(i) => limits[i],
-        Atom::Param(_) => f
-            .requires
-            .iter()
-            .chain(&f.guard)
-            .filter_map(|&(a, b)| match b {
-                Atom::Const(n) if a == x => Some(n),
-                _ => None,
-            })
-            .fold(u64::MAX, |cap, n| column::sample_clip(cap, n, 0, false)),
+        Atom::Param(_) => {
+            let mut range = Interval { lo: 0, hi: u64::MAX };
+            for &(a, b) in f.requires.iter().chain(&f.guard) {
+                match (a, b) {
+                    (Atom::Const(n), _) if b == x => range.lo = column::sample_clip(range.lo, n, 0, true),
+                    (_, Atom::Const(n)) if a == x => range.hi = column::sample_clip(range.hi, n, 0, false),
+                    _ => {}
+                }
+            }
+            range
+        }
     }
 }
 
-// verus-boundary 2ccaf1ebf386d20e1d091f20e5a36cfc2e829c27c0d8bfe12b5b24a99e65762d Resolve lower bounds on the path where the body executes.
-fn low(x: Atom, f: &Function) -> u64 {
-    match x {
-        Atom::Const(n) => n,
-        _ => f.requires.iter().chain(&f.guard).filter_map(|&(a, b)| match a {
-            Atom::Const(n) if b == x => Some(n),
-            _ => None,
-        }).fold(0, |floor, n| column::sample_clip(floor, n, 0, true)),
-    }
-}
-
-// verus-boundary 18dde105a01488be20b9b34d27cb993a0c3aef9ae9308a0e59cd7feaf9c8e75f Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 937180cc5bd6e859eeddd944b0711d4ee2d419036781cf87c34dd95ee8b2be3f Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
     }
     if let Some(c) = f.countdown {
-        let high = high(Atom::Param(0), f, &[]);
+        let high = interval(Atom::Param(0), f, &[]).hi;
         if !crate::limits::countdown_valid(high, c.invariant, c.guard, c.step, c.exit) {
             return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into());
         }
@@ -79,27 +70,30 @@ pub fn validate(f: &Function) -> Result<()> {
     }) || f.otherwise.iter().any(|(a, b)| a != b) {
         return Err("PROOF_GAP: SSA expression differs from postcondition".into());
     }
-    let covered = |small, large, top, carry| {
+    let covered = |small, large, top, bottom, carry| {
         let pair = (small, large);
-        column::covered((small, top), (large, low(large, f)),
+        column::covered((small, top), (large, bottom),
             f.requires.contains(&pair), f.guard.contains(&pair), carry)
     };
     let mut limits = Vec::with_capacity(f.nodes.len());
     for (i, &node) in f.nodes.iter().enumerate() {
-        let upper = |a| high(a, f, &limits);
+        let range = |a| interval(a, f, &limits);
         let (op, limb, x, y, c) = match node {
             Node::Select { left, right, yes, no } => {
-                let bounded = |a| (a, upper(a));
-                limits.push(column::select_limit(
+                let bounded = |a| column::term(a, range(a), match a {
+                    Atom::Temp(j) => Some(f.nodes[..i][j]),
+                    _ => None,
+                });
+                limits.push(column::select_interval(
                     bounded(left), bounded(right), bounded(yes), bounded(no),
                 ));
                 continue;
             }
-            Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, upper(carry)),
+            Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, range(carry).hi),
             Node::Binary(op, x, y) => (op, None, x, y, 0),
         };
-        let (a, b) = (upper(x), upper(y));
-        let ordered = op == Op::Sub && covered(y, x, b, c);
+        let (a, b) = (range(x), range(y));
+        let ordered = op == Op::Sub && covered(y, x, b.hi, a.lo, c);
         let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
         match error {
             0 => limits.push(bound),
@@ -109,7 +103,7 @@ pub fn validate(f: &Function) -> Result<()> {
         }
     }
     for (&(a, b), reason) in &f.checks {
-        if !covered(a, b, high(a, f, &limits), 0) {
+        if !covered(a, b, interval(a, f, &limits).hi, interval(b, f, &limits).lo, 0) {
             return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
         }
     }

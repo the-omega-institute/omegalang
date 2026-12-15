@@ -1,5 +1,12 @@
 module compiler::word;
 
+fn same_key(a:Reg[2],b:Reg[2]) -> U64
+    witness(a=[0,1],b=[0,0]) requires a[0]<=2 && b[0]<=2
+    ensures result==select(a[0]==b[0],select(a[1]==b[1],1,0),0)
+{
+    return select(a[0]==b[0],select(a[1]==b[1],1,0),0);
+}
+
 // Prove a + carry <= b. When carry is one, even identical operands
 // cannot justify the comparison. The interval must have a strict gap.
 fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,top:U64,bottom:U64,carry:U64) -> U64
@@ -9,27 +16,66 @@ fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,top:U64,bottom:U64,carry:U64)
         select(guard==1,1,select(a[0]==b[0],select(a[1]==b[1],1,0),0)))),
         select(carry==1,select(bottom<=top,0,1),0))
 {
-    let same=select(a[0]==b[0],select(a[1]==b[1],1,0),0);
+    let same=same_key(a,b);
     let direct=select(premise==1,1,select(guard==1,1,same));
     return select(carry<=0,select(top<=bottom,1,direct),select(carry==1,select(bottom<=top,0,1),0));
 }
 
 // Forms match wiring.arithmetic: exact word, low limb, outgoing flag.
 // sum and upper are the two halves of the widened sum of upper bounds.
+// floor is the saturated sum of lower bounds. diff holds the two
+// cross differences clamped at zero, independent of the order proof.
 // Errors 1/2/3 mean overflow, unproved subtraction, invalid carry.
-fn arithmetic_bound(sub:U64,form:U64,first:U64,carry:U64,ordered:U64,sum:U64,upper:U64) -> Reg[2]
-    witness(sub=1,form=2,first=12,carry=1,ordered=0,sum=17,upper=0)
+fn arithmetic_bound(sub:U64,form:U64,first:U64,carry:U64,ordered:U64,sum:U64,upper:U64,
+    floor:U64,diff:Reg[2]) -> Reg[3]
+    witness(sub=1,form=2,first=12,carry=1,ordered=0,sum=17,upper=0,floor=3,diff=[0,11])
     requires sub<=1 && form<=2 && ordered<=1
     ensures result==[
         select(carry<=1,select(form<=0,select(sub==1,select(ordered==1,0,2),select(upper<=0,0,1)),0),3),
+        select(form<=0,select(sub==1,diff[0],floor),0),
         select(form==2,select(sub==1,select(ordered==1,0,1),upper),
             select(select(sub==1,select(ordered==1,0,1),upper)<=0,
-                select(sub==1,first,sum),18446744073709551615))]
+                select(sub==1,select(form<=0,diff[1],first),sum),18446744073709551615))]
 {
     let flag=select(sub==1,select(ordered==1,0,1),upper);
     let exact=select(sub==1,select(ordered==1,0,2),select(upper<=0,0,1));
-    let word=select(flag<=0,select(sub==1,first,sum),18446744073709551615);
-    return [select(carry<=1,select(form<=0,exact,0),3),select(form==2,flag,word)];
+    let low=select(form<=0,select(sub==1,diff[0],floor),0);
+    let high=select(sub==1,select(form<=0,diff[1],first),sum);
+    let word=select(flag<=0,high,18446744073709551615);
+    return [select(carry<=1,select(form<=0,exact,0),3),low,select(form==2,flag,word)];
+}
+
+// Only a checked exact sum with a literal can expose a base operand.
+// Slot 0 keeps the original atom, 1 and 2 name the two addends.
+fn offset_source(tag:U64,a:U64,b:U64) -> U64
+    witness(tag=0,a=0,b=1) requires tag<=6 && a<=2 && b<=2
+    ensures result==select(tag<=0,select(b==1,1,select(a==1,2,0)),0)
+{
+    return select(tag<=0,select(b==1,1,select(a==1,2,0)),0);
+}
+
+// 1 forces the true arm, 2 the false arm, 0 keeps both.
+fn select_order(a:Reg[2],b:Reg[2],x:U64,y:U64,left:Reg[2],right:Reg[2]) -> U64
+    witness(a=[0,0],b=[0,0],x=1,y=0,left=[1,4],right=[0,3])
+    requires a[0]<=2 && b[0]<=2
+    ensures result==select(same_key(a,b)==1,select(x<=y,1,2),
+        select(left[1]<=right[0],1,select(left[0]<=right[1],0,2)))
+{
+    let separate=select(left[1]<=right[0],1,select(left[0]<=right[1],0,2));
+    return select(same_key(a,b)==1,select(x<=y,1,2),separate);
+}
+
+fn select_join(order:U64,on:Reg[2],off:Reg[2]) -> Reg[2]
+    witness(order=0,on=[3,8],off=[4,7])
+    requires order<=2
+    ensures result==[
+        select(order==1,on[0],select(order<=0,select(on[0]<=off[0],on[0],off[0]),off[0])),
+        select(order==1,on[1],select(order<=0,select(on[1]<=off[1],off[1],on[1]),off[1]))]
+{
+    let low=select(on[0]<=off[0],on[0],off[0]);
+    let high=select(on[1]<=off[1],off[1],on[1]);
+    return [select(order==1,on[0],select(order<=0,low,off[0])),
+        select(order==1,on[1],select(order<=0,high,off[1]))];
 }
 
 // Use the original node tag before addition operands are sorted for lookup.
