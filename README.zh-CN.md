@@ -204,6 +204,8 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [emit_plan](bootstrap/word.omega) 按 SSA 节点的原始操作数顺序选择 Rust 和 Verus 语句、传入位检查和具体证明的运算。查表时的排序不改变输出顺序。函数体中，同一次运算的低字和进位或借位无论谁先出现，`trace_kind` 都只记录一次算术转换。前提比较即使只输出借位，也要单独记录。[Verus](src/column.rs) 根据节点类型独立检查这些决定。证明假定 [Rust](src/proof.rs) 正确读取操作数和已有记录。Rust 还负责写出轨迹。
 
+[statement_plan](bootstrap/rust.omega) 对每个节点和输出模式读取一次上述决定，选择按顺序写出的片段，为每段指定模板、变体及操作数来源区间。例如减法传入借位 `t1` 时，可执行代码先检查 `t1 <= 1`，再加宽求差，最后写出低字或传出借位。契约直接使用有符号整数，省去传入位检查。字面量 0 和 1 也无需运行时检查。[Verus](src/column.rs) 对照原节点核对片段顺序和每段的实参序列。[Rust](src/native.rs) 把模板编号绑定到字节生成函数，按需格式化操作数并写出片段，同一节点内的每个操作数槽只格式化一次。
+
 生成的 `render_step` 决定何时复制一个字节、填入参数、结束或拒绝模板。Verus 检查这些判断和读取位置的范围。[多字运算程序](bootstrap/word.omega) 生成多字加减法。例如低 64 位计算 `0 - 1` 时，要向高位借 1，低位留下 `2^64 - 1`。Rust 先加 `2^64` 再减，Verus 用有符号整数表示差值。
 
 [Rust 输出规则](bootstrap/rust.omega) 决定独立程序、库和驱动的文本与次序。库中含递减循环时，`file_plan` 只在文件开头启用一次所需特性。`function_plan` 把 Verus 契约放在函数前面，并在提前返回前完成谓词计算和前提检查。例如带守卫的减法收到 1 和 2 时，先返回回退值。只有守卫成立才执行正文和局部界限检查。驱动的长模板按行切分，短字段和分隔符使用独立模板。
@@ -229,6 +231,8 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 `./verify.sh` 从[固定起点](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6) 生成十五个模块。随后在两个独立目录里，每次用上一代生成的模块和相同的手写文件重建编译器。对每个函数执行 5,000 组差分，核对生成的 Rust、MM0、MM1 和 MMB，再逐字节比较两轮重建生成的原生程序、报告、电路、见证和 LRAT。两轮使用同一工具链，各自向 rustc 传入临时目录中的源码文件，把程序内嵌的源码路径统一映射到 `/omega/impl.rs`。每份 MMB 都由 mm0-c 独立复核。
 
 ### 交付重建的编译器
+
+自举时，编译器构建会将嵌入源码位置的 Cargo 缓存路径统一映射到 `/omega/cargo`。普通 `cargo build` 可能保留本机路径，无法保证其产物的 SHA-256 与交付版相同。
 
 [科研仓](https://github.com/the-omega-institute/omegammX/issues/121) 可在固定版本的 omegalang 根目录执行以下命令。`dest` 必须是新文件的绝对路径，父目录须已存在。
 

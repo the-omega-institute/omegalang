@@ -1,5 +1,29 @@
 # Sourced in a subshell by the default check. All command boundaries are
 # mocked here. verify.sh is an existing executable for the staged mode check.
+(
+    cargo() {
+        [ "$#" -eq 3 ] && [ "$1" = build ] && [ "$2" = --target-dir ] &&
+            [ "$3" = '/tmp/a b' ] && [ "$CARGO_ENCODED_RUSTFLAGS" = "$expected" ] || exit 1
+        return 42
+    }
+    check_cargo() {
+        if compiler_cargo build --target-dir '/tmp/a b'; then exit 1; else [ "$?" = 42 ]; fi
+    }
+    unset CARGO_HOME RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+    HOME='/home/with space'
+    expected='--remap-path-prefix=/home/with space/.cargo=/omega/cargo'
+    check_cargo
+    sep=$(printf '\037')
+    CARGO_HOME='relative cache'
+    RUSTFLAGS='-C  opt-level=2'
+    expected="-C${sep}opt-level=2${sep}--remap-path-prefix=$PWD/relative cache=/omega/cargo"
+    check_cargo
+    CARGO_HOME='/var/cargo root/'
+    CARGO_ENCODED_RUSTFLAGS="--cfg${sep}text=\"a b\""
+    expected="$CARGO_ENCODED_RUSTFLAGS${sep}--remap-path-prefix=/var/cargo root=/omega/cargo"
+    check_cargo
+)
+
 for path in relative "$PWD/" "$PWD/verify.sh" "$PWD/verify.sh/child"; do
     if new_destination "$path"; then exit 1; fi
 done

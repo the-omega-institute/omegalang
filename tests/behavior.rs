@@ -616,6 +616,50 @@ fn emission_preserves_unsorted_inputs_and_records_each_word_once() {
 }
 
 #[test]
+fn statement_fragments_bind_dynamic_bits_before_their_uses() {
+    use front::{Atom::*, Function, Node::*, Op::*};
+    let f = Function {
+        name: "mixed".into(),
+        inputs: 2,
+        requires: vec![(Param(0), Const(9))],
+        predicate_len: 1,
+        nodes: vec![
+            Limb { op: Sub, x: Param(1), y: Param(0), carry: Const(0), high: true },
+            Limb { op: Add, x: Param(0), y: Const(7), carry: Temp(0), high: false },
+            Limb { op: Sub, x: Temp(1), y: Param(1), carry: Temp(0), high: true },
+            Select { left: Temp(2), right: Temp(0), yes: Param(1), no: Temp(1) },
+        ],
+        result: vec![Temp(3)],
+        ..Function::default()
+    };
+    let fs = std::slice::from_ref(&f);
+    let executable = concat!(
+        "    assert!(t0 <= 1u64);\n",
+        "    let w1 = (x[0] as u128) + (7u64 as u128) + (t0 as u128);\n",
+        "    let t1 = if w1 >= 18446744073709551616u128 { (w1 - 18446744073709551616u128) as u64 } else { w1 as u64 };\n",
+        "    assert!(t0 <= 1u64);\n",
+        "    let w2 = 18446744073709551616u128 + (t1 as u128) - (x[1] as u128) - (t0 as u128);\n",
+        "    let t2 = if w2 < 18446744073709551616u128 { 1u64 } else { 0u64 };\n",
+        "    let t3 = if t2 <= t0 { x[1] } else { t1 };\n",
+    );
+    let contract = concat!(
+        "                let w1 = (x[0] as int) + (7u64 as int) + (t0 as int);\n",
+        "                let t1 = if w1 >= 18446744073709551616int { (w1 - 18446744073709551616int) } else { w1 };\n",
+        "                let w2 = (t1 as int) - (x[1] as int) - (t0 as int);\n",
+        "                let t2 = if w2 < 0 { 1u64 } else { 0u64 };\n",
+        "                let t3 = if (t2 as int) <= (t0 as int) { x[1] as int } else { t1 as int };\n",
+    );
+    for module in [false, true] {
+        let code = native::render(fs, module);
+        assert_eq!(code.matches(executable).count(), 1);
+        assert_eq!(code.matches(contract).count(), usize::from(module));
+        assert_eq!(code.matches("assert!(t0 <= 1u64);").count(), 2);
+        assert!(!code.contains("assert!(0u64 <= 1u64);"));
+    }
+    assert!(!native::driver(fs).contains("let w"));
+}
+
+#[test]
 fn emission_rejects_invalid_predicates_and_carries() {
     use front::{Atom::*, Function, Node::*, Op::*};
     let mut f = Function {
@@ -636,6 +680,7 @@ fn emission_rejects_invalid_predicates_and_carries() {
             "PROOF_GAP: invalid predicate");
     }
     f.nodes = vec![Limb { op: Sub, x: Param(0), y: Const(0), carry: Const(2), high: true }];
+    assert!(native::source(std::slice::from_ref(&f)).contains("assert!(2u64 <= 1u64);\n    let w0 = "));
     assert_eq!(proof::emit("", &[f]).unwrap_err(), "PROOF_GAP: invalid carry");
 }
 
