@@ -1405,6 +1405,70 @@ fn generated_scanner_actions() {
 }
 
 #[test]
+fn terminal_matches_consume_only_complete_spans() {
+    let rules = front::parse(include_str!("../bootstrap/terminal.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_terminal.rs"));
+    assert_eq!(column::consume(0, 1, 0, 0), (1, 0));
+    assert_eq!(column::consume(0, 1, 1, 0), (2, 0));
+    assert_eq!(column::consume(4, 5, 1, 1), (2, 0));
+    assert_eq!(column::consume(5, 5, 1, 1), (1, 5));
+    assert_eq!(column::consume(4096, 4096, 1, 1), (1, 4096));
+    assert_eq!(column::consume(1, 1, 9, 10), (0, 0));
+    assert_eq!(column::consume(1, 1, 9, 0), (0, 0));
+}
+
+#[test]
+fn terminal_lookahead_preserves_complete_names_and_witness_order() {
+    let prefix = "result".repeat(512);
+    let src = format!("module m::modulex; type U64x=U64;
+        fn choose({prefix}a:U64x,{prefix}b:U64x)->U64x
+            witness({prefix}a=3,{prefix}b=9) requires {prefix}a<=9 && {prefix}b<=9
+            ensures result==select({prefix}a<={prefix}b,{prefix}b,{prefix}a)
+            {{let select={prefix}a; let resultx={prefix}b;
+              return select(select<=resultx,resultx,select);}}");
+    let f = front::parse(&src).unwrap().remove(0);
+    assert_eq!(f.witness, [3, 9]);
+    for (input, value) in [([1, 2], 2), ([9, 7], 9)] {
+        assert_eq!(native::interpret(&f, &input).unwrap(), (true, vec![value]));
+    }
+    let mismatch = src.replace(&format!("{prefix}a=3"), &format!("{prefix}b=3"));
+    assert_eq!(front::parse(&mismatch).unwrap_err(),
+               format!("PARSE_ERROR: expected {prefix}a, got \"{prefix}b\""));
+    let source = "@instantiate(W=[8,16]) fn<const W:usize> copy(Wx:Nat[W])->Nat[W]
+        witness(Wx=3) requires Wx<=7 ensures result==Wx {return Wx;}";
+    let fs = front::parse(source).unwrap();
+    assert_eq!(fs.len(), 2);
+    for (f, max) in fs.iter().zip([255, 65535]) {
+        assert!(f.requires.contains(&(front::Atom::Param(0), front::Atom::Const(max))));
+    }
+    assert_eq!(front::parse(&source.replace("Wx", "W")).unwrap_err(),
+               "TYPE_ERROR: cannot shadow width parameter W (copy W=8)");
+}
+
+#[test]
+fn terminal_rejections_preserve_eof_and_error_priority() {
+    let bad_signature = "PARSE_ERROR: expected another parameter or a return type";
+    for (src, error) in [
+        ("fn f(result:U64", "PARSE_ERROR: invalid identifier result"),
+        ("fn f(x:U64,x:U64)->(boolx", "TYPE_ERROR: duplicate parameter"),
+        ("fn f(x:U64)- >U64", bad_signature),
+        ("fn f(x:U64)->(boolean,U64)", bad_signature),
+        ("fn f(x:U64)->(bool", bad_signature),
+        ("fn f(x:U64)->(bool,U64", "PARSE_ERROR: expected ), got \"\""),
+        ("fn f(x:U64)->U64 witnessx(x=0)", "PARSE_ERROR: expected requires, got \"witnessx\""),
+        ("fn f(x:U64)->U64 witness(x=", "PARSE_ERROR: unexpected end of file"),
+        ("fn f(x:Reg[1])->U64 witness(x=1)", "PARSE_ERROR: expected [, got \"1\""),
+        ("fn f(x:U64)->U64 requires x< =1", "PARSE_ERROR: expected <=, got \"<\""),
+        ("fn f(x:U64)->U64 requires x<=0 ensures result==x {returnx x;}",
+            "PARSE_ERROR: expected return, got \"returnx\""),
+    ] {
+        assert_eq!(front::parse(src).unwrap_err(), error, "{src}");
+    }
+    assert_eq!(front::parse(&CLIPPED.replace("result.1", "result.10")).unwrap_err(),
+               "TYPE_ERROR: use result for a single value or result.1 for a pair");
+}
+
+#[test]
 fn operand_names_and_local_indices_use_complete_tokens() {
     let fs = front::parse(include_str!("../bootstrap/operand.omega")).unwrap();
     assert_eq!(native::render(&fs, true), include_str!("../src/generated_operand.rs"));

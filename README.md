@@ -140,7 +140,7 @@ one state name through the guard, invariant, decrease, update and
 return. Its exit `result == 0` means the strict bound `result < 1`.
 
 [Verus](src/column.rs) checks whole action sequences and decisions.
-Rust matches tokens against the generated vocabulary, saves the
+Rust indexes spellings in the generated vocabulary, saves the
 contract cursor, expands ranges, resolves types and expressions, and
 stores bindings and SSA nodes. It compares concrete guard slots and
 isolates the fallback from successful temporaries. [Proof validation](src/proof.rs)
@@ -158,7 +158,7 @@ limits. Each proof covers its own declared domain.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
-The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. Rust consumes the selected tokens, resolves names and constructs the function.
+The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. Rust advances the slice by the selected count, resolves names and constructs the function.
 
 [Layout rules](bootstrap/operand.omega) choose the type arguments, word
 count and positions shared by parameters and witnesses. Both `Nat[65]`
@@ -407,7 +407,21 @@ prefixes and text output limits. [Rust](src/front.rs) drives the steps,
 supplies the immutable byte window and UTF-8 scalar width, checks slice
 boundaries, encodes scalars, stores tokens and formats diagnostics.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits twelve modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all twelve modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+[Terminal rules](bootstrap/terminal.omega) use the complete spelling of
+each token. `result` is reserved and `resultx` is a valid name. The
+[operand grammar](bootstrap/operand.omega) reads `select` as an operator
+only before `(`. The signature consumes five tokens for `) -> ( bool ,`.
+A misspelling such as `boolean` rejects that form. Empty grammar slots
+consume nothing, even at EOF. A mismatch or a short span leaves the cursor
+unchanged.
+
+[Rust](src/front.rs) performs one exact dictionary lookup per token and
+caches its operand, body and header information. It compares captured
+names in full, slices the input and reports the original spelling on error.
+[Verus](src/column.rs) checks the decisions given these indices, including
+the declaration action, reserved name, witness punctuation and cursor bounds.
+
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits thirteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all thirteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 
