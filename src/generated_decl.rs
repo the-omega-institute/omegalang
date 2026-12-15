@@ -313,6 +313,26 @@ pub fn omega_scope(x: [u64; 3]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= x[1] && x[1] <= 4096u64 && x[2] <= 1u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[3] as int) { 0u64 as int } else { x[1] as int };
+                let t1 = if (x[3] as int) <= (1u64 as int) { t0 as int } else { x[1] as int };
+                let t2 = if (1u64 as int) <= (x[2] as int) { t1 as int } else { x[0] as int };
+                let t3 = if (x[2] as int) <= (1u64 as int) { t2 as int } else { x[0] as int };
+                r.1[0] == t3
+            },
+))]
+pub fn omega_call_start(x: [u64; 4]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= x[1] && x[1] <= 4096u64 && x[2] <= 1u64 && x[3] <= 1u64);
+    let t0 = if 1u64 <= x[3] { 0u64 } else { x[1] };
+    let t1 = if x[3] <= 1u64 { t0 } else { x[1] };
+    let t2 = if 1u64 <= x[2] { t1 } else { x[0] };
+    let t3 = if x[2] <= 1u64 { t2 } else { x[0] };
+    (true, [t3])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[1] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

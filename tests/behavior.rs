@@ -3030,6 +3030,84 @@ fn xor_rewrite_checks_both_exits_and_skips_distinct_inputs() {
 }
 
 #[test]
+fn inline_permutations_keep_zero_node_results_and_repeated_arguments_in_order() {
+    use front::Atom::Param;
+    let src = "fn cycle_axes(p:Reg[3])->Reg[3]
+        witness(p=[1,2,3]) requires forall i in 0..3 => p[i]<=9
+        ensures result==[p[1],p[2],p[0]] {return [p[1],p[2],p[0]];}
+        fn twice(p:Reg[3])->Reg[3]
+        witness(p=[1,2,3]) requires forall i in 0..3 => p[i]<=9
+        ensures result==[p[2],p[0],p[1]] {return cycle_axes(cycle_axes(p));}
+        fn swap(x:U64,y:U64)->Reg[2] requires x<=9 && y<=9
+        ensures result==[y,x] {return [y,x];}
+        fn repeat(p:Reg[3])->Reg[3] witness(p=[1,2,3])
+        requires forall i in 0..3 => p[i]<=9 ensures result==[p[2],p[0],p[0]]
+        {let a=swap(p[0],p[2]); let b=swap(a[1],a[1]); return [a[0],b[0],b[1]];}";
+    let fs = front::parse(src).unwrap();
+    for (f, last) in [(&fs[1], 1), (&fs[3], 0)] {
+        assert!(f.nodes.is_empty());
+        assert_eq!(f.result, [Param(2), Param(0), Param(last)]);
+        assert_eq!(f.checks.len(), 2 + last);
+        proof::validate(f).unwrap();
+        let b = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for p in [[1,2,3], [9,0,4], [6,6,6]] {
+            let expected = (true, vec![p[2], p[0], p[last]]);
+            assert_eq!(native::interpret(f, &p).unwrap(), expected);
+            assert_eq!(b.observe(&p).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn inline_unused_narrow_sum_keeps_the_first_bound_reason() {
+    use front::Atom::{Const, Temp};
+    let src = "fn sink(x:Nat[8])->U64 requires x<=255 ensures result==0 {return 0;}
+        fn add(x:Nat[8])->U64 requires x<=255 ensures result==0 {
+            let y=x+1; let z=sink(y); return 0;
+        }
+        fn caller(x:Nat[8])->U64 witness(x=1) requires x<=255 ensures result==0 {
+            let unused=add(x); return 0;
+        }";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    assert_eq!(f.nodes.len(), 1);
+    assert_eq!(f.checks.get(&(Temp(0), Const(255))), Some(&"bit width"));
+    assert_eq!(native::interpret(&f, &[254]).unwrap(), (true, vec![0]));
+    assert!(native::interpret(&f, &[255]).unwrap_err().contains("bit width"));
+    assert!(proof::validate(&f).is_err());
+    assert!(finite::encode(&f).is_err());
+}
+
+#[test]
+fn inline_full_bound_table_accepts_only_duplicates() {
+    let params = (0..65).map(|i| format!("x{i}:Reg[64,8]")).collect::<Vec<_>>().join(",");
+    let calls = (0..64).map(|i| format!("let y{i}=sink(x{i});")).collect::<String>();
+    let src = format!("fn sink(v:Reg[64,8])->U64 requires v[0]<=255 ensures result==0 {{return 0;}}
+        fn caller({params})->U64 requires x0[0]<=255 ensures result==0 {{
+            {calls} return sink(x0);
+        }}");
+    let f = front::parse(&src).unwrap().pop().unwrap();
+    assert_eq!(f.checks.len(), 4096);
+    let over = src.replace("return sink(x0)", "return sink(x64)");
+    assert!(front::parse(&over).unwrap_err().starts_with("CAPACITY: local bounds at token "));
+}
+
+#[test]
+fn inline_rejects_loops_and_paired_results_before_reading_arguments() {
+    for def in [
+        "fn f(x:U64)->U64 requires x<=16 ensures result<5
+         {while x>=4 invariant x<=17 decreases x {x=x-2;} return x;}",
+        "fn f(x:U64)->(bool,U64) requires x<=16
+         ensures result.0==true ==> (1<=x && result.1==x)
+         ensures result.0==false ==> (exists i in 0..1 => x<1) && result.1==0
+         {if 1<=x {return (true,x);} else {return (false,0);}}",
+    ] {
+        let src = format!("{def} fn caller(x:U64)->U64 requires x<=1 ensures result==0 {{return f();}}");
+        assert_eq!(front::parse(&src).unwrap_err(), "TYPE_ERROR: f is not a straight-line function");
+    }
+}
+
+#[test]
 fn nested_calls_share_checked_operations() {
     let src = "module m;
         fn inc(a:U64)->U64 witness(a=1) requires a<=10 ensures result==a+1 { return a+1; }
@@ -4706,6 +4784,67 @@ fn symbol_slots_respect_scope_and_capacity() {
             }
         }
     }
+}
+
+#[test]
+fn qualified_calls_resolve_exact_prior_exports_and_retain_bounds() {
+    let src = "module mm3::octarcon;
+        fn turn(p:Reg[3,8])->Reg[3,8] witness(p=[1,2,3])
+        requires forall i in 0..3 => p[i]<=255
+        ensures result[0]==p[1] && result[1]==p[2] && result[2]==p[0]
+        {return [p[1],p[2],p[0]];}
+        module mm3::inverse;
+        fn back(p:Reg[3,8])->Reg[3,8] witness(p=[3,2,1])
+        requires forall i in 0..3 => p[i]<=255
+        ensures result[0]==p[2] && result[1]==p[0] && result[2]==p[1]
+        {return mm3 :: octarcon :: turn(mm3::octarcon::turn(p));}";
+    let fs = front::parse(src).unwrap();
+    let f = &fs[1];
+    assert_eq!((f.nodes.len(),f.checks.len()),(0,3));
+    proof::validate(f).unwrap();
+    let circuit = finite::encode(f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for input in [[0,0,0],[1,2,3],[0,255,127]] {
+        let [x,y,z] = input;
+        let expected = (true,vec![z,x,y]);
+        assert_eq!(native::interpret(f,&input).unwrap(),expected);
+        assert_eq!(circuit.observe(&input).unwrap(),expected);
+    }
+    for bad in ["turn","mm3::turn","octarcon::turn","mm3::octarconx::turn",
+        "mm3::inverse::turn","mm3::inverse::back","mm3::::turn","mm3::octarcon::"] {
+        let err = front::parse(&src.replace("mm3::octarcon::turn",bad)).unwrap_err();
+        assert!(err.contains("TYPE_ERROR") || err.contains("PARSE_ERROR"),"{bad}: {err}");
+    }
+}
+
+#[test]
+fn qualified_calls_respect_export_order_templates_and_call_contracts() {
+    let lib = "module math; type Small=U64;
+        fn keep(x:Small)->Small witness(x=1) requires x<=5 ensures result==x {return x;}";
+    let client = "module other; fn next(x:U64)->U64 witness(x=1) requires x<=5
+        ensures result==math::keep(x) {return math::keep(x);}";
+    let src = format!("{lib}{client}");
+    let fs = front::parse(&src).unwrap();
+    proof::validate(&fs[1]).unwrap();
+    let invalid=front::parse(&format!("{lib}{}",client.replace("x<=5","x<=6"))).unwrap();
+    assert!(proof::validate(&invalid[1]).unwrap_err().contains("call precondition"));
+    assert!(native::interpret(&invalid[1], &[6]).is_err());
+    for bad in [format!("{client}{lib}"),src.replace("module math;",""),
+        src.replace("x:U64","x:Small"),src.replace("math::keep(x)","math::keep"),
+        src.replace("module other;","module math;").replace("math::keep","keep")] {
+        assert!(front::parse(&bad).is_err(),"{bad}");
+    }
+    let inst="module lib; @instantiate(B=[8,16])
+        fn<const B:usize> copy(x:Nat[B])->Nat[B] witness(x=1) requires x<=5
+        ensures result==x {return x;}
+        module client; fn use8(x:Nat[8])->Nat[8] witness(x=2) requires x<=5
+        ensures result==x {return lib::copy_b8(x);}";
+    assert_eq!(front::parse(inst).unwrap().len(),3);
+    for bad in ["lib::copy", "lib::copy_b16", "copy_b8"] {
+        assert!(front::parse(&inst.replace("lib::copy_b8",bad)).is_err());
+    }
+    let self_call=inst.replace("return x;", "return lib::copy_b8(x);");
+    assert!(front::parse(&self_call).is_err());
 }
 
 #[test]

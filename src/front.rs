@@ -197,6 +197,7 @@ impl<T> Symbols<T> {
 #[derive(Clone, Copy)]
 struct Scope<'a> {
     exports: &'a Symbols<Function>,
+    paths: &'a [&'a [Token<'a>]],
     first: usize,
     limit: usize,
 }
@@ -462,7 +463,7 @@ impl<'a> Parser<'a> {
         let kind = self.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 88e1da1e83a29faa52444e2b3936162f37d07e2d6c36f9c5782c9fb4f0dd2434 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary d7069fb72dad13ca686ced35fa2b0664748cd8bb8f0265a8356a52cb578a2624 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -531,8 +532,22 @@ impl<'a> Parser<'a> {
             return Ok(Value::scalar(Atom::Const(n), 0));
         }
         let token = self.position;
+        let start = self.tokens;
         let head = self.word()?;
         let name = head.raw;
+        if self.peek() == "::" {
+            self.identifier(head)?;
+            loop {
+                let path = &start[..start.len() - self.tokens.len()];
+                self.word()?;
+                let component = self.word()?;
+                let export = self.identifier(component)?;
+                if column::declaration(2, self.peek().as_bytes(), 0) != 3 {
+                    self.punctuation(1)?;
+                    return self.call(export, path, vars, nodes, lane, token);
+                }
+            }
+        }
         let form = column::named(head.operand, self.mark(0), self.mark(2), lane.is_some(), vars.folding);
         match form {
             2 => return self.byte(vars, nodes, lane, token),
@@ -598,7 +613,7 @@ impl<'a> Parser<'a> {
         let value = match source {
             1 => {
                 self.punctuation(source)?;
-                return self.call(name, vars, nodes, lane, token);
+                return self.call(name, &[], vars, nodes, lane, token);
             }
             2 => {
                 current = Value::scalar(Atom::Const(lane.unwrap().1 as u64), 0);
@@ -657,10 +672,11 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 410d74b47ef5e9af8e60e91f521ece850212569e95bbcbd11a23c7352b7b600c Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary 6d95a40f81d98c8d01c6c9b1611db06019b3a6d4f86027da53bb4ec2faf79415 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
+        path: &[Token<'_>],
         vars: &Env,
         nodes: &mut Nodes,
         lane: Option<(&str, usize)>,
@@ -668,7 +684,14 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         let callee = vars
             .prior
-            .and_then(|s| s.exports.visible(name, s.first, s.limit))
+            .and_then(|s| {
+                let slot = *s.exports.slots.get(name)?;
+                let exact = !path.is_empty() && s.paths.get(slot - 1).is_some_and(|p| {
+                    p.iter().map(|t| t.raw).eq(path.iter().map(|t| t.raw))
+                });
+                let index = column::call_slot(slot, s.first, s.limit, !path.is_empty(), exact)?;
+                s.exports.values.get(index)
+            })
             .ok_or_else(|| {
                 format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
             })?;
@@ -677,59 +700,81 @@ impl<'a> Parser<'a> {
         let bind = |a: Atom, args: &[Atom], t: &[Atom]| {
             column::call_source(a, args, t).ok_or("TYPE_ERROR: invalid call operand")
         };
-        for phase in column::call_plan(callee.countdown.is_some(), !callee.fallback.is_empty()) {
+        let plan = column::call_plan(
+            callee.countdown.is_some(), !callee.fallback.is_empty(),
+            callee.nodes.len(), callee.requires.len(), callee.checks.len(),
+        );
+        let slots = |count| {
+            let mut done = 0;
+            std::iter::from_fn(move || {
+                let i = column::operand_step(count, done, false)?;
+                done = i + 1;
+                Some(i)
+            })
+        };
+        let mut phase = plan[0];
+        loop {
             match phase {
                 1 => {
                     args.reserve(callee.inputs);
-                    for i in 0..=callee.params.len() {
-                        let [sep, read] = column::argument(callee.params.len(), i);
+                    let mut done = 0;
+                    loop {
+                        let (sep, next) = column::formal(callee.params.len(), done, true);
                         self.punctuation(sep)?;
-                        if read == 0 {
+                        if next == 0 {
                             break;
                         }
-                        let actual = self.expr(vars, nodes, lane)?.typed(callee.params[i])
-                            .ok_or_else(|| format!("TYPE_ERROR: argument {} of {name} at token {token}", i + 1))?;
+                        let actual = self.expr(vars, nodes, lane)?.typed(callee.params[next - 1])
+                            .ok_or_else(|| format!("TYPE_ERROR: argument {next} of {name} at token {token}"))?;
                         args.extend(actual.lanes);
+                        done = next;
                     }
                 }
                 2 => {
                     temps.reserve(callee.nodes.len());
-                    for &node in &callee.nodes {
-                        let mapped = column::inline_node(node, &args, &temps)
+                    for i in slots(callee.nodes.len()) {
+                        let mapped = column::inline_node(callee.nodes[i], &args, &temps)
                             .ok_or("TYPE_ERROR: invalid call operand")?;
                         temps.push(self.intern(nodes, mapped, token)?);
                     }
                 }
                 3 | 4 => {
+                    use std::collections::btree_map::Entry;
                     let mut checks = vars.checks.borrow_mut();
-                    let mut insert = |&(a, b): &Bound, reason| -> Result<()> {
+                    let mut merge = |&(a, b): &Bound, reason| -> Result<()> {
                         let key = (bind(a, &args, &temps)?, bind(b, &args, &temps)?);
-                        checks.entry(key).or_insert(reason);
-                        if !column::check_room(checks.len(), SSA_NODES) {
-                            return Err(format!("CAPACITY: local bounds at token {token}"));
+                        let used = checks.len();
+                        let entry = checks.entry(key);
+                        let known = matches!(entry, Entry::Occupied(_));
+                        match (column::merge_bound(phase, known, used, SSA_NODES), entry, reason) {
+                            (1, Entry::Occupied(_), _) => {}
+                            (2, Entry::Vacant(slot), None) => { slot.insert("call precondition"); }
+                            (3, Entry::Vacant(slot), Some(why)) => { slot.insert(why); }
+                            _ => return Err(format!("CAPACITY: local bounds at token {token}")),
                         }
                         Ok(())
                     };
                     if phase == 3 {
-                        for bound in &callee.requires {
-                            insert(bound, "call precondition")?;
+                        for i in slots(callee.requires.len()) {
+                            merge(&callee.requires[i], None)?;
                         }
                     } else {
-                        for (bound, &reason) in &callee.checks {
-                            insert(bound, reason)?;
+                        for (_, (bound, &reason)) in slots(callee.checks.len()).zip(&callee.checks) {
+                            merge(bound, Some(reason))?;
                         }
                     }
                 }
-                5 => return Ok(Value {
-                    reg: callee.output.reg,
-                    bits: callee.output.bits,
-                    lanes: callee.result.iter().map(|&a| bind(a, &args, &temps))
-                        .collect::<std::result::Result<_, _>>()?,
-                }),
+                5 => {
+                    let mut lanes = Vec::with_capacity(callee.result.len());
+                    for i in slots(callee.result.len()) {
+                        lanes.push(bind(callee.result[i], &args, &temps)?);
+                    }
+                    return Ok(Value { reg: callee.output.reg, bits: callee.output.bits, lanes });
+                }
                 _ => return Err(format!("TYPE_ERROR: {name} is not a straight-line function")),
             }
+            phase = plan[phase as usize];
         }
-        unreachable!("call plan must reject or return")
     }
     // verus-boundary 762ce0e70b0d6a942076365865ca16721efefac7572a0e0f2f4fd39ef76317aa Translate left-associated source expressions to a typed SSA graph.
     fn expr(
@@ -1199,7 +1244,7 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary aaf45904fc5c20be3653aa20dc54dee81aeac3679778e384867e8700eccda9ea Read the module stream, resolving aliases and function names.
+// verus-boundary 1fa4ca50af2875f4df2b75c6bfeebad1e76702a156ca28af2d92c7c5b27cd2f3 Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1212,8 +1257,12 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
     let mut expanded = tokens.len();
     let mut types = Types::new();
     let mut funcs = Symbols::new();
+    // Store only borrowed spans, one per exported instance.
+    let mut paths = Vec::new();
+    let mut module = &tokens[..0];
     let mut module_start = 0;
     loop {
+        let declaration = p.tokens;
         let mut state = 0;
         let mut name = String::new();
         let mut ty = Type::default();
@@ -1255,6 +1304,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                 0 => continue,
                 1 => {
                     types = Types::new();
+                    module = &declaration[1..declaration.len() - p.tokens.len() - 1];
                     module_start = first;
                 }
                 2 => {
@@ -1274,7 +1324,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                 column::Instance::Width(i) => Some((key, widths[i])),
             };
             let mut instance = Parser { binding, node_base: p.node_base, ..start };
-            let scope = Scope { exports: &funcs, first, limit };
+            let scope = Scope { exports: &funcs, paths: &paths, first, limit };
             let mut f = instance.function(&types, scope).map_err(|e| match binding {
                 Some((key, width)) => format!("{e} ({} {key}={width})", start.peek()),
                 None => e,
@@ -1297,6 +1347,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             let name = f.name.clone();
             funcs.bind(name.clone(), f)
                 .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
+            paths.push(module);
             p.tokens = instance.tokens;
             p.position = instance.position;
             p.node_base += node_count;

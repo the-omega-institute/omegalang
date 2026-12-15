@@ -149,8 +149,8 @@ rejects the whole build.
 
 [Declaration rules](bootstrap/decl.omega) select the next token or
 declaration action. A new module clears local aliases and starts a new
-interval of visible functions. Every instance sees only functions that
-precede the entire group in that module. Widths are compared numerically,
+interval for unqualified calls. Every instance sees only functions that
+precede the entire group. Widths are compared numerically,
 so `[8,08]` repeats the same width and fails.
 
 [Verus](src/column.rs) checks exact declaration heads, path and list
@@ -224,11 +224,20 @@ accumulate at most 4,096 distinct call bounds.
 
 Calls work in expressions in a plain body and its result contract, and
 in the success body of a guarded function. Preconditions, guards, fallback
-bodies and loop bodies cannot call functions. Forward, recursive and
-cross-module calls fail. The caller must establish each bound from literal
+bodies and loop bodies cannot call functions. Forward and recursive
+calls fail. The caller must establish each bound from literal
 limits, a comparison already in scope, or a computed upper bound. Unsupported
 proofs fail closed. An active violation sets a circuit fault. The LRAT
 generator can split on the actual selection conditions in the argument.
+
+To call an earlier function from another module in the same source stream,
+write its full path, for example `mm3::octarcon::cycle_axes(p)`. A short
+name only searches the current module block. A new `module` declaration
+starts a fresh block even when its name repeats. Type aliases stay local.
+For a width instance, use its exported name, such as `geom::reflect_b8`.
+Rust compares the exact module path tokens. [Omega](bootstrap/decl.omega)
+selects the visible range, and [Verus](src/column.rs) checks that a path
+match cannot expose a later export or another instance of the current group.
 
 ## Differential inputs
 
@@ -529,13 +538,21 @@ in reverse order. The rules also select register lanes and wide scalar
 words, check shift bounds and choose single-word or multiword arithmetic.
 For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
 
-Calls bind arguments, copy every node and carry both preconditions and
-local checks into the caller before reading the result. Even an unused
-call can fail. [Verus](src/column.rs) checks these choices, including the
-source of each substituted operand. [Rust](src/front.rs) matches token
-spellings against the generated vocabulary, supplies scope and type data,
-performs accepted shifts, iterates over stored values, assembles SSA nodes
-and reports diagnostics.
+For each call, Omega computes which stages to visit. It binds the arguments,
+copies every node, transfers preconditions and then inherited checks, and
+reads the result slots in order. Empty stages take no steps. A function
+that rotates three lanes needs no arithmetic nodes. Calling it twice as
+`cycle_axes(cycle_axes(p))` maps `[1,2,3]` to `[3,1,2]`. An unused call
+still carries its preconditions and all checked arithmetic.
+
+[Verus](src/column.rs) checks the generated successors, slot indices,
+termination, operand sources and merge decisions. After substitution,
+an existing bound keeps its first reason, even at 4,096 entries. A new
+bound at that limit fails. [Rust](src/front.rs) supplies lengths, scope
+and types, matches tokens, executes accepted shifts and assembles nodes.
+It walks the callee's ordered checks once and looks up each substituted
+pair in the caller's map. The proofs assume those lengths, keys and lookup
+results are accurate. Rust stores the entries and reports diagnostics.
 
 [For multiword addition and subtraction](bootstrap/expr.omega), `limb_source` selects an operand word, supplies zero above an unsized literal, or rejects a shape mismatch. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
 
@@ -547,7 +564,7 @@ For addition, `return x+y` can satisfy `ensures result==y+x`. The generated [nod
 
 [Rust](src/front.rs) packs the typed operands and looks up the complete key in a function-local `BTreeMap`. A hit reuses the first node with its original operand order, even at the 4,096-node limit. Only the ordered nodes reach the backends. [Verus](src/column.rs) proves that keys coincide exactly when the nodes are identical or differ by exchanging the two inputs of an addition. It also checks that reuse preserves the exact sum for every operand valuation. The proof assumes correct map lookup and storage.
 
-The generated `symbol` rule checks whether a slot can be read or a name is fresh. Calls see only earlier functions in the same module. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
+The generated `symbol` rule checks whether a slot can be read or a name is fresh. Short names see only earlier functions in the current module block. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
 
 The generated `render_step` decides when to copy a byte, insert a field, stop or reject a layout. Verus checks these decisions and the cursor bounds. [Word rules](bootstrap/word.omega) emit the word operations for wide arithmetic. For example, borrowing from the next word leaves a low word of `2^64 - 1` for `0 - 1`. The Rust expression adds `2^64` before subtracting, while the Verus expression uses signed integers.
 
