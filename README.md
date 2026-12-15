@@ -238,6 +238,13 @@ For example, `add` has 128 input bits. The filter accepts exactly the pairs with
 
 [The emitter](src/finite.rs) uses reverse unit propagation. It retains directly proven unit clauses. If the remaining violation does not yield an immediate conflict, it splits the first input lane from high bit to low bit, or the bounded state bits for a loop. It derives each parent clause from both cases. Every unresolved fault remains in the violation circuit. The same budget of 16,384 derived clauses and 16 MiB covers the whole proof. L0 checks the witness, reconstructs the clauses from OC01 and replays the positive LRAT hints in memory before publication. A checked proof excludes every input satisfying both the filter and the violation circuit. Unsupported loop forms or contracts, exhausted 16-bit wire IDs and failed derivations stop the build. This producer can fail to find a proof for a valid circuit. It never accepts a solver verdict alone.
 
+A call can move a requirement such as `x <= x` onto the second input.
+Splitting the first input cannot settle that word's borrow chain.
+For an unresolved local check with identical SSA operands, the producer
+derives unit clauses for existing `NAND(bit, !bit)` gates by propagation.
+These units let the original subtractor propagate zero borrow. The OC01
+fault and the proof budget stay in place. L0 checks each LRAT step.
+
 In `report.json`, each function's `finite` entry maps its name to the three files by prefix. It records the input width, the active-branch wire and the output wires for each branch and lane. L0 establishes the circuit claim. It does not check the source translation or authenticate this report. Pin the circuit and the expected source together in consuming packages. On every differential sample the compiler also replays the serialized gates, checks the filter and compares branch and result against the integer evaluator and compiled Rust. These samples exercise the translation and leave general compiler correctness open.
 
 ## Checked NAND substitution
@@ -376,7 +383,19 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 [Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits ten modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all ten modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+[SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
+byte and comparison nodes. Equal high words preserve the comparison of
+the lower words. Otherwise the high words decide, so `[0,1]` exceeds
+`[18446744073709551615,0]`. A wide result uses the same predicate for
+every output word. Inlining substitutes each live operand in its original
+order, even when the lookup key sorts a sum. Guards can compute only
+subtraction borrows. Fallbacks read inputs or constants.
+
+[Verus](src/column.rs) checks the ordered node fields, substitutions and
+branch restrictions. [Rust](src/front.rs) traverses words and source
+nodes, looks up names, interns nodes, stores results and reports errors.
+
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits eleven modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all eleven modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 

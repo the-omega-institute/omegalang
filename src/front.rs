@@ -487,7 +487,7 @@ impl<'a> Parser<'a> {
         let kind = self.peek().as_bytes().first().map_or(0, |&c| omega_kind([c as u64]).1[0]);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary ea928bc8f8aee3afb6a99a24fc8cb8a716c4f62380b5398a43848c235c54498f Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 2d8a0d7e2c673683e578c37e699d1d0486ba2edee7404e885d187d6eef15e29d Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -585,35 +585,25 @@ impl<'a> Parser<'a> {
             let width = left.common(&right, 64)?;
             let bits = yes.common(&no, vars.default_bits)?;
             let [.., eq, wide] = column::choice(cmp, bits);
-            let mut choose = |left, right, yes, no| {
-                self.intern(nodes, Node::Select { left, right, yes, no }, token)
-            };
-            // Keep the one-word lowering unchanged. Wide results share a
-            // single predicate, so comparison cost is linear in the width.
-            let (on, off) = if wide == 1 {
-                (Atom::Const(1), Atom::Const(0))
-            } else {
-                (yes.word(1, 0)?, no.word(1, 0)?)
-            };
+            let count = usize::from(bits.div_ceil(64));
+            let (on, off) = column::select_seed(wide == 1, yes.word(count, 0)?, no.word(count, 0)?);
             let mut prior = on;
             let words = usize::from(width.div_ceil(64));
             for i in 0..words {
                 let (a, b) = (left.word(words, i)?, right.word(words, i)?);
-                let (reverse, less) = column::order_plan(eq == 1, i == 0);
-                if reverse {
-                    prior = choose(b, a, prior, if less { on } else { off })?;
-                    vars.bounded(prior, bits);
+                for outer in [false, true] {
+                    if let Some(node) = column::compare_node(eq == 1, i == 0, outer, a, b, prior, on, off) {
+                        prior = vars.bounded(self.intern(nodes, node, token)?, bits);
+                    }
                 }
-                prior = choose(a, b, prior, off)?;
-                vars.bounded(prior, bits);
             }
             if wide == 0 {
                 return Ok(Value::scalar(prior, bits));
             }
-            let count = usize::from(bits.div_ceil(64));
             let mut lanes = Vec::with_capacity(count);
             for i in 0..count {
-                lanes.push(choose(on, prior, yes.word(count, i)?, no.word(count, i)?)?);
+                let node = column::result_node(prior, yes.word(count, i)?, no.word(count, i)?);
+                lanes.push(self.intern(nodes, node, token)?);
             }
             vars.bounded(lanes[count - 1], column::live_width(false, bits, count, count - 1));
             return Ok(Value { reg: false, bits, lanes });
@@ -663,7 +653,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary c594e2076fc4732648ecfa16dec0b84e9b1d14ca04f04a538732212195d68997 Read the decoded literal and intern its reverse-ordered selection chain.
+    // verus-boundary 2ec88e0d26d4b8ce4169fc54f92510e06bd2ed9e224b86559761f9528222b72e Read the decoded literal and intern its reverse-ordered selection chain.
     fn byte(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, token: usize,
     ) -> Result<Value> {
@@ -690,14 +680,12 @@ impl<'a> Parser<'a> {
         let mut out = Atom::Const(0);
         let mut done = 0;
         while let Some(i) = column::operand_step(text.len(), done, true) {
-            out = self.intern(nodes, Node::Select {
-                left: index, right: Atom::Const(i as u64), yes: Atom::Const(text[i].into()), no: out,
-            }, token)?;
+            out = self.intern(nodes, column::byte_node(index, i as u64, text[i], out), token)?;
             done += 1;
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 80440b335b853359d798ab2dbd96f43d57986c2bf0877e02241ae85f08ee16f2 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary 410d74b47ef5e9af8e60e91f521ece850212569e95bbcbd11a23c7352b7b600c Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -735,34 +723,8 @@ impl<'a> Parser<'a> {
                 2 => {
                     temps.reserve(callee.nodes.len());
                     for &node in &callee.nodes {
-                        let get = |a| bind(a, &args, &temps);
-                        let mapped = match node {
-                            Node::Binary(op, a, b) => Node::Binary(op, get(a)?, get(b)?),
-                            Node::Limb {
-                                op,
-                                x,
-                                y,
-                                carry,
-                                high,
-                            } => Node::Limb {
-                                op,
-                                x: get(x)?,
-                                y: get(y)?,
-                                carry: get(carry)?,
-                                high,
-                            },
-                            Node::Select {
-                                left,
-                                right,
-                                yes,
-                                no,
-                            } => Node::Select {
-                                left: get(left)?,
-                                right: get(right)?,
-                                yes: get(yes)?,
-                                no: get(no)?,
-                            },
-                        };
+                        let mapped = column::inline_node(node, &args, &temps)
+                            .ok_or("TYPE_ERROR: invalid call operand")?;
                         temps.push(self.intern(nodes, mapped, token)?);
                     }
                 }
@@ -806,7 +768,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary c49ec5201f08e3429112a3916404b3230b3406e6a3dfc83748652c2cadc1d2bf Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary 81d3663f7111fdd141106ae592cbc23f817f84c7a84bf39f217cd6519150cc19 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -866,7 +828,8 @@ impl<'a> Parser<'a> {
                 .zip(&y)?
                 .into_iter()
                 .map(|(a, b)| {
-                    self.intern(nodes, Node::Binary(op, a, b), token)
+                    let node = column::arithmetic_node(op, 0, false, a, b, Atom::Const(0));
+                    self.intern(nodes, node, token)
                         .map(|a| vars.bounded(a, x.bits))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -1054,7 +1017,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary 2255537283213efccc833d80f341c22b6b6752b3985ea49a68531e1643666ce9 Bind parameters and witnesses, execute body and contract actions and compare concrete SSA bounds.
+    // verus-boundary 06b7e80e24ce784ee2f1bacdcff7bb9cce4c24c589fe26c4f161b23d48e80ba5 Bind parameters and witnesses, execute body and contract actions and compare concrete SSA bounds.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1190,17 +1153,20 @@ impl<'a> Parser<'a> {
                     f.predicate_len = nodes.ordered.len();
                 }
                 41 | 43 => {
-                    let local = Env { prior: Some(scope), ..env.clone() };
-                    result = Some(self.block(local, &mut nodes, u64::from(op == 41))?);
+                    let (calls, branch) = column::branch(false, op);
+                    let local = Env { prior: calls.then_some(scope), ..env.clone() };
+                    result = Some(self.block(local, &mut nodes, branch)?);
                 }
                 42 => {
                     let mut detached = Nodes::default();
-                    let fallback = self.block(env.clone(), &mut detached, 2)?;
-                    if !detached.ordered.is_empty() {
+                    let (calls, branch) = column::branch(false, op);
+                    let local = Env { prior: calls.then_some(scope), ..env.clone() };
+                    let fallback = self.block(local, &mut detached, branch)?;
+                    if !column::fallback_path(detached.ordered.len()) {
                         return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
                     }
                     f.fallback = fallback.typed(ret)
-                        .filter(|v| !v.lanes.iter().any(|a| matches!(a, Atom::Temp(_))))
+                        .filter(|v| v.lanes.iter().copied().all(column::fallback_source))
                         .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
                 }
                 44 => {
@@ -1223,12 +1189,8 @@ impl<'a> Parser<'a> {
         for op in column::contract(pair) {
             match op {
                 40 | 41 => {
-                    let mode = if op == 40 {
-                        env.prior = Some(scope);
-                        2
-                    } else {
-                        3
-                    };
+                    let (calls, mode) = column::branch(true, op);
+                    env.prior = calls.then_some(scope);
                     let (equal, enabled) = post.conditions(&env, &mut nodes, mode)?;
                     if !column::contract_accept(false, equal.len(), enabled == f.guard) {
                         return Err("PROOF_GAP: success guard differs from contract".into());
@@ -1260,7 +1222,7 @@ impl<'a> Parser<'a> {
                     // A success temporary has no value when the guard is false.
                     let mut detached = Nodes::default();
                     f.otherwise = post.conditions(&env, &mut detached, 1)?.0;
-                    if !detached.ordered.is_empty() {
+                    if !column::fallback_path(detached.ordered.len()) {
                         return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
                     }
                 }

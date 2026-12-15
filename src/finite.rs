@@ -49,6 +49,7 @@ struct Circuit {
     faults: BTreeSet<Wire>,
     choices: BTreeMap<Atom, (Wire, Atom, Atom)>,
     call_goals: BTreeMap<Wire, Atom>,
+    reflexive: BTreeMap<Wire, Word>,
     sites: BTreeMap<Wire, [Wire; 5]>,
 }
 impl Circuit {
@@ -196,7 +197,7 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 80fbe92d391c55a1905159bb3a6858b25c78a91aa29e2f7aa50338e5cfdbccf0 Translate typed straight-line SSA to OC01 records and output wire maps.
+    // verus-boundary 2c4431bdf28e3812f9600be863fc4cbdd16cea9c51d2bca0461912a60f99a674 Translate typed straight-line SSA to OC01 records and output wire maps.
     fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         if f.inputs == 0 || f.inputs > 1023 {
             return Err(GAP.into());
@@ -281,7 +282,9 @@ impl Circuit {
         for &(a, b) in f.checks.keys() {
             let (_, violation) = self.arithmetic(values.word(b), values.word(a), true, true)?;
             let goal = self.fault(active, violation)?;
-            if self.choices.contains_key(&a) && goal != F {
+            if a == b && goal != F {
+                self.reflexive.insert(goal, values.word(a));
+            } else if self.choices.contains_key(&a) && goal != F {
                 self.call_goals.insert(goal, a);
             }
         }
@@ -558,7 +561,7 @@ impl Cnf {
         }
     }
 
-    // verus-boundary e8db9a8f75d91581391b4e1941a486fb3d26e934969a13778f51328f01b9917f Retain direct unit lemmas and split remaining cases on the first input or loop state.
+    // verus-boundary 59591316243d394629eee38e0ae2e3447063c0a3ae04c9350dcdb6a046e58364 Retain direct unit lemmas and split remaining cases on the first input or loop state.
     fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
         let mut proof = Lrat {
             text: String::new(),
@@ -581,6 +584,25 @@ impl Cnf {
                     self.learned.insert(self.clauses.len(), id);
                 }
                 self.push([-(goal as i32), 0, 0]);
+            }
+            // A bound on the second argument need not follow from a
+            // split on the first. For v <= v each borrow starts with
+            // !x & x. Prove the complementary NAND true at each bit,
+            // then let propagation carry zero through the original gates.
+            for (&goal, word) in &c.reflexive {
+                if self.propagate(&[goal as i32]).is_some() {
+                    continue;
+                }
+                for &x in word {
+                    let Some(&neg) = c.inverses.get(&x) else { continue };
+                    let Some(&nand) = c.intern.get(&crate::column::wire_key(x, neg)) else { continue };
+                    let opposite = [-(nand as i32)];
+                    if let Some(hints) = self.propagate(&opposite) {
+                        let id = proof.append(&opposite, hints)?;
+                        self.learned.insert(self.clauses.len(), id);
+                        self.push([nand as i32, 0, 0]);
+                    }
+                }
             }
             &first[..]
         } else {
@@ -648,7 +670,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary 6731fa607370dc0787f01e33a652fae515693c71ea2f0015d6d3d9307aa1c181 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
+// verus-boundary 2c0375c8a4f1235c3419d98ef46adbd19e4269451591580288b75f2b6d955dc0 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -719,6 +741,12 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         }
         for (w, a) in c.call_goals {
             dest.call_goals.insert(image(w)?, a);
+        }
+        for (w, mut word) in c.reflexive {
+            for bit in &mut word {
+                *bit = image(*bit)?;
+            }
+            dest.reflexive.insert(image(w)?, word);
         }
         c = dest;
         substitution = Some(sub);
