@@ -436,7 +436,25 @@ names in full, slices the input and reports the original spelling on error.
 [Verus](src/column.rs) checks the decisions given these indices, including
 the declaration action, reserved name, witness punctuation and cursor bounds.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits thirteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all thirteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+[Proof rules](bootstrap/lrat.omega) choose NAND clauses and their signs.
+For `z = NAND(x,x)`, both forward clauses keep their IDs, while the reverse
+clause contains just `-x -z`. With `z` true this forces `x` false. The rules
+select units and conflicts from three literal states, trace reasons from
+the conflict back to their causes and emit hints in propagation order.
+They follow known selection conditions or split positive then negative.
+Only proved units enter the index, with the actual LRAT ID after any
+child proofs. A row negates its assumptions and cites earlier clauses.
+The limits are 128 literals, 16,384 derived clauses and 16 MiB including
+the last newline.
+
+[Verus](src/column.rs) checks NAND equivalence, partial assignments,
+branch decisions, identifiers, signs and bounds. [Rust](src/finite.rs)
+stores the occurrence lists, queue, assignments and trail, walks the
+proof tree and writes decimal fields. Each propagation decision reads
+only the current clause and its three assignments. L0 reconstructs the
+initial clauses and checks the complete proof independently.
+
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits fourteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all fourteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 ### Deliver the rebuilt compiler
 

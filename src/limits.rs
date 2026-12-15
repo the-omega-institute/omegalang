@@ -166,25 +166,6 @@ pub fn select(left: u64, right: u64, yes: u64, no: u64) -> u64 {
     if left <= right { yes } else { no }
 }
 
-/// Continue scanning a clause only while it could force one literal or fail.
-/// Zero means no unassigned literal so far. A satisfied clause or a second
-/// open literal cannot justify a hint at this point.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-       r.is_none() == (satisfied || (open && pending != 0)),
-       r.is_some() && open ==> r.unwrap() == literal,
-       r.is_some() && !open ==> r.unwrap() == pending,
-))]
-pub fn rup_literal(satisfied: bool, open: bool, literal: i32, pending: i32) -> Option<i32> {
-    if satisfied || (open && pending != 0) {
-        None
-    } else if open {
-        Some(literal)
-    } else {
-        Some(pending)
-    }
-}
-
 /// OS01 site header followed by bindings for rule wires 3 through 6.
 #[cfg_attr(verus_keep_ghost, verus_spec(s =>
     ensures
