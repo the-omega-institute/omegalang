@@ -1305,6 +1305,32 @@ pub fn select_seed(wide: bool, yes: Atom, no: Atom) -> (Atom, Atom) {
     (source[on as usize], source[off as usize])
 }
 
+// Each operand carries its previously proved upper bound. Under left > right
+// a zero upper bound on left makes the false branch unreachable.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        {
+            let a = if yes.0 == left.0 && right.1 < yes.1 { right.1 as int } else { yes.1 as int };
+            let strict = if left.1 == 0 { 0int } else { left.1 - 1 };
+            let b = if no.0 == right.0 && strict < no.1 { strict } else { no.1 as int };
+            r == if a >= b { a } else { b }
+        },
+        forall|read: spec_fn(Atom) -> u64|
+            #[trigger] read(left.0) <= left.1 && read(right.0) <= right.1 &&
+            read(yes.0) <= yes.1 && read(no.0) <= no.1 ==>
+                (if read(left.0) <= read(right.0) { read(yes.0) } else { read(no.0) }) <= r,
+))]
+pub fn select_limit(
+    left: (Atom, u64), right: (Atom, u64), yes: (Atom, u64), no: (Atom, u64),
+) -> u64 {
+    let (a, b, y, n) = (key(left.0), key(right.0), key(yes.0), key(no.0));
+    let (_, [on, off]) = generated_wiring::omega_select_caps([
+        a.0, a.1, b.0, b.1, y.0, y.1, n.0, n.1, yes.1, no.1,
+        right.1, left.1.saturating_sub(1),
+    ]);
+    on.max(off)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (if outer {
         Some(Node::Select { left: a, right: b, yes: prior, no: off })

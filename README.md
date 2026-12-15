@@ -386,6 +386,16 @@ two arithmetic conversions checked by the MM0 kernel. The producer picks
 the branch. Verus checks the single-word decision rule, while Rust
 assembles the sequence of SSA nodes.
 
+For a single word, [select_caps](bootstrap/wiring.omega) checks the
+operand kind and full value or slot. When `a <= b` holds, an arm that
+returns `a` can use the upper bound of `b`. Otherwise an arm returning
+`b` can use one less than the upper bound of `a`. If that bound is zero,
+the false arm is unreachable. Rust supplies the bounds with a saturating
+predecessor and takes the larger of the two refined bounds. Verus checks
+that the chosen value fits. Both `select(y<=7,y,7)` and
+`select(8<=y,7,y)` therefore meet a call requirement of at most 7.
+All intermediate arithmetic and the call itself are still checked.
+
 [Token classification](bootstrap/tokens.omega) uses this expression for
 byte classes and longest compound operators. For example, when the first
 two bytes are `==`, a third byte of `>` changes the length from two to three.
