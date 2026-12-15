@@ -541,6 +541,8 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 [Rust output rules](bootstrap/rust.omega) select the text and order of a standalone program, library or driver. `file_plan` adds the loop feature once for a library containing a countdown. `function_plan` places the Verus contract before the function and the predicate and precondition checks before the early return. For example, a guarded difference of 1 and 2 returns the fallback before attempting subtraction. Only the active path runs the body and checks its local bounds. Long driver templates are split at line boundaries. Short fields and separators use a separate layout.
 
+`file_fields`, `function_fields` and `list_fields` select templates, repetitions and argument order. For example, the failure contract and early return read the same fallback vector. Rust fetches the named operands, traverses lists and caches the predicate text when both contract clauses use it.
+
 [Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
@@ -621,6 +623,8 @@ Delivery runs both rebuilds, their module and proof checks, the external library
 Use the file only after exit zero. The caller supplies `rustc`, `mm0-rs` and Bitwuzla on `PATH` for subsequent builds. The script's temporary tools are removed on exit.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
+
+With `--emit-module`, the compiler also links the staged module and driver in a temporary executable. Every differential sample and replay row goes to both executables. Each must match the same interpreter result, finish without extra output and exit successfully before publication. A loop with a wrong decrement could still satisfy an upper bound. Comparing the exact output can catch that change on the exercised inputs. The extra build runs only in this mode.
 
 ## Repository harness
 

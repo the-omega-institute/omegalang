@@ -45,6 +45,75 @@ fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[16]
         select(looped==1,16,0),select(guard==1,17,0),18,19,20];
 }
 
+// Repeat once (0), over program/module definitions (1/2), or over
+// dispatch entries (3). Fields 1 and 2 are the function index and name.
+fn file_fields(a:U64,lib:U64) -> Reg[5]
+    witness(a=8,lib=0) requires 1<=a && a<=9 && lib<=1
+    ensures result==[
+        select(a==4,1+lib,select(a==8,3,0)),
+        select(a<=4,0,select(a<=5,1,select(a<=7,2,3))),a,
+        select(a==8,1,0),select(a==8,2,0)]
+{
+    let repeat=select(a==4,1+lib,select(a==8,3,0));
+    let layout=select(a<=4,0,select(a<=5,1,select(a<=7,2,3)));
+    return [repeat,layout,a,select(a==8,1,0),select(a==8,2,0)];
+}
+
+// Repeat once (0) or per local check (1), with template, variant and
+// up to three fields. A statement range (2) carries spec, begin, end
+// using cuts 0, predicate length, node count.
+// Fields 1..3: name, inputs, outputs. 4..7: exit, invariant, guard,
+// step. 8..9: local operands. 10..17 refer to list_fields below.
+fn function_fields(a:U64) -> Reg[6]
+    witness(a=17) requires 1<=a && a<=20
+    ensures result==[
+        select(a==7,2,select(a==12,2,select(a==18,2,select(a==19,1,0)))),
+        select(a<=2,0,select(a<=7,1,select(a<=10,2,select(a<=14,
+            select(a==12,0,3),select(a<=16,4,select(a==18,0,5)))))),
+        select(a<=2,0,select(a==6,5,select(a==7,0,select(a==12,0,select(a==18,1,a))))),
+        select(a<=6,select(a<=2,9+a,select(a==3,4,select(a==4,0,7+a))),
+            select(a<=12,select(a==7,2,select(a<=9,6+a,select(a==10,0,1))),
+                select(a<=16,select(a==13,10,select(a==14,0,select(a==15,5,6))),
+                    select(a==17,12,select(a==18,2,select(a==19,8,16)))))),
+        select(a==11,2,select(a==16,7,select(a==17,17,select(a==19,9,0)))),
+        select(a==11,3,0)]
+{
+    let repeat=select(a==7,2,select(a==12,2,select(a==18,2,select(a==19,1,0))));
+    let signature=select(a==12,0,3);
+    let tail=select(a<=14,signature,select(a<=16,4,select(a==18,0,5)));
+    let layout=select(a<=2,0,select(a<=7,1,select(a<=10,2,tail)));
+    let variant=select(a<=2,0,select(a==6,5,select(a==7,0,select(a==12,0,select(a==18,1,a)))));
+    let contract=select(a<=2,9+a,select(a==3,4,select(a==4,0,7+a)));
+    let head=select(a==7,2,select(a<=9,6+a,select(a==10,0,1)));
+    let loop_field=select(a==13,10,select(a==14,0,select(a==15,5,6)));
+    let result_field=select(a==17,12,select(a==18,2,select(a==19,8,16)));
+    let first=select(a<=6,contract,select(a<=12,head,select(a<=16,loop_field,result_field)));
+    let second=select(a==11,2,select(a==16,7,select(a==17,17,select(a==19,9,0))));
+    return [repeat,layout,variant,first,second,select(a==11,3,0)];
+}
+
+// Lists: requires (10/11), guard (12/13), result/fallback equalities
+// (14/15), result/fallback arrays (16/17). Row fields 1/2 are operands,
+// 3 is the index. The wrapper takes joined text (1) or prefix code (2).
+fn list_fields(field:U64) -> Reg[8]
+    witness(field=13) requires 10<=field && field<=17
+    ensures result==[
+        select(field<=11,0,select(field<=13,1,select(field==14,2,select(field==16,2,3)))),
+        select(field<=15,1,0),select(field<=13,3,select(field<=15,4,0)),
+        select(field<=13,1,select(field<=15,3,1)),select(field<=13,2,select(field<=15,1,0)),
+        select(select(field==11,1,select(field==13,1,0))==1,1,select(field<=15,0,2)),
+        select(select(field==11,1,select(field==13,1,0))==1,2,1),select(field==11,1,select(field==13,1,0))]
+{
+    let data=select(field<=11,0,select(field<=13,1,select(field==14,2,select(field==16,2,3))));
+    let prefix=select(field==11,1,select(field==13,1,0));
+    let item=select(field<=13,3,select(field<=15,4,0));
+    let first=select(field<=13,1,select(field<=15,3,1));
+    let second=select(field<=13,2,select(field<=15,1,0));
+    let wrapper=select(prefix==1,1,select(field<=15,0,2));
+    return [data,select(field<=15,1,0),item,first,second,wrapper,
+        select(prefix==1,2,1),prefix];
+}
+
 // A half-open slice of three rows: optional check, operation, word result.
 // Each row gives template, variant and a slice of the final source table.
 // Four copies of the node number (0) precede the ordered SSA operands (1..4).

@@ -199,17 +199,66 @@ fn native_build_remaps_only_the_embedded_source_path() {
 fn native_exchange_writes_arguments_and_requires_one_complete_matching_line() {
     use std::io::Cursor;
 
-    let mut input = Vec::new();
-    let mut output = Cursor::new(b"true [41]\nfalse [0]\n");
-    native::exchange(&mut input, &mut output, 3, 256, &[13, 28], "true [41]").unwrap();
-    native::exchange(&mut input, &mut output, 4, 257, &[0], "false [0]").unwrap();
-    assert_eq!(input, b"3 13 28\n4 0\n");
+    let replies = b"true [41]\nfalse [0]\n";
+    let mut drivers = [
+        ("native", Vec::new(), Cursor::new(replies)),
+        ("module", Vec::new(), Cursor::new(replies)),
+    ];
+    native::exchange(&mut drivers, 3, 256, &[13, 28], "true [41]").unwrap();
+    native::exchange(&mut drivers, 4, 257, &[0], "false [0]").unwrap();
+    for (_, input, _) in drivers {
+        assert_eq!(input, b"3 13 28\n4 0\n");
+    }
 
     for reply in ["", "true [41]", "true [42]\n", "false [41]\n"] {
-        let mut input = Vec::new();
-        let mut output = Cursor::new(reply.as_bytes());
-        assert!(native::exchange(&mut input, &mut output, 3, 256, &[13, 28], "true [41]").is_err());
-        assert_eq!(input, b"3 13 28\n");
+        let mut drivers = [
+            ("native", Vec::new(), Cursor::new(replies.as_slice())),
+            ("module", Vec::new(), Cursor::new(reply.as_bytes())),
+        ];
+        let error = native::exchange(&mut drivers, 3, 256, &[13, 28], "true [41]").unwrap_err();
+        assert!(error.contains("module case 256"), "{error}");
+        assert_eq!(drivers[1].1, b"3 13 28\n");
+    }
+}
+
+#[test]
+fn paired_drivers_check_both_statuses_and_keep_the_first_failure() {
+    use std::path::Path;
+    let programs = [("native", Path::new("p")), ("module", Path::new("m"))];
+    for (count, reply, fail, error) in [
+        (1, "unused", "", ""),
+        (2, "true [3]\n", "", ""),
+        (2, "true [3]\nextra\n", "", "extra output from module"),
+        (2, "true [3]\n", "m", "module: exit 1"),
+        (2, "true [3]\n", "p", "native: exit 1"),
+        (2, "true [4]\n", "p", "module case 257"),
+        (2, "launch", "p", "failed to start module"),
+    ] {
+        let mut joined = vec![];
+        let result = native::with_drivers(
+            &programs[..count],
+            |path| {
+                let name = path.to_str().unwrap().to_owned();
+                if name == "m" && reply == "launch" {
+                    return Err("failed to start module".into());
+                }
+                let line = if name == "p" { "true [3]\n" } else { reply };
+                Ok((Vec::new(), line.as_bytes(), name))
+            },
+            |name| {
+                let failed = name == fail;
+                joined.push(name);
+                if failed { Err("exit 1".into()) } else { Ok(()) }
+            },
+            |drivers| native::exchange(drivers, 0, 257, &[5], "true [3]"),
+        );
+        if error.is_empty() {
+            result.unwrap();
+        } else {
+            let actual = result.unwrap_err();
+            assert!(actual.contains(error), "{actual}");
+        }
+        assert_eq!(joined, &["p", "m"][..if reply == "launch" { 1 } else { count }]);
     }
 }
 
@@ -919,6 +968,44 @@ fn rust_files_keep_contracts_loops_and_dispatch_in_their_own_modes() {
         "            1 => { let (b,v) = omega_drain(args.try_into().unwrap()); println!(\"{b} {v:?}\"); }\n",
         "            _ => panic!(\"unknown function\"),\n        }\n    }\n}\n",
     ));
+}
+
+#[test]
+fn rust_fields_distinguish_both_results_local_bounds_and_loop_literals() {
+    let src = "fn choose(x:U64,y:U64)->(bool,Reg[2])
+        witness(x=3,y=2) requires x<=7 && y<=8
+        ensures result.0==true ==> (y<=x && result.1==[x-y,y])
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==[y,x]
+        {if y<=x {return (true,[x-y,y]);} else {return (false,[y,x]);}}
+        fn pair(x:Nat[8],y:Nat[8])->Reg[2,8] witness(x=1,y=2) requires x<=7 && y<=8
+        ensures result==[y+1,x+2] {return [y+1,x+2];}
+        fn drain(x:U64)->U64 witness(x=12) requires x<=16 ensures result<5
+        {while x>=4 invariant x<=17 decreases x {x=x-2;} return x;}";
+    let fs = front::parse(src).unwrap();
+    for f in &fs {
+        proof::validate(f).unwrap();
+    }
+    assert_eq!(native::interpret(&fs[0], &[6,2]).unwrap(), (true, vec![4,2]));
+    assert_eq!(native::interpret(&fs[0], &[2,6]).unwrap(), (false, vec![6,2]));
+    assert!(native::interpret(&fs[0], &[8,2]).is_err());
+    let module = native::render(&fs, true);
+    assert!(module.contains("requires x[0] <= 7u64 && x[1] <= 8u64,\n    ensures r.0 == (x[1] <= x[0]),"));
+    assert!(module.contains("r.1[0] == t0 && r.1[1] == x[1]\n            },\n            !r.0 ==> (r.1[0] == x[1] && r.1[1] == x[0]),"));
+    assert!(module.contains("ensures r.0, r.1[0] < 5,"));
+    assert!(module.contains("invariant x[0] <= 17, decreases x[0]"));
+    let program = native::source(&fs);
+    for text in [&module, &program] {
+        assert!(text.contains(concat!(
+            "    if !(x[1] <= x[0]) { return (false, [x[1], x[0]]); }\n",
+            "    let t0 = x[0].checked_sub(x[1]).unwrap();\n",
+            "    (true, [t0, x[1]])")));
+        assert!(text.contains("    assert!(t0 <= 255u64);\n    assert!(t1 <= 255u64);\n    (true, [t0, t1])"));
+        assert!(text.contains("while x[0] >= 4u64 { x[0] = x[0].checked_sub(2u64).unwrap(); }"));
+    }
+    let driver = native::driver(&fs);
+    assert!(program.ends_with(&driver));
+    assert!(driver.contains("2 => { let (b,v) = omega_drain("));
+    assert!(driver.contains("_ => panic!(\"unknown function\")"));
 }
 
 const CLIPPED: &str = "fn clipped_gap(x:Nat[128],y:Nat[128])->(bool,Nat[128])

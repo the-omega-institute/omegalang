@@ -100,12 +100,13 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 85c1c364a8648b900341918bfafdaa8786814b1e0b235098771b892c8dab8b81 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary a39d5c7441bb68b2e558bc88e278f924141a43ee9a2901572f1cb30308b5fcbd Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
     n: usize,
     out: &Path,
     finite: bool,
+    module: bool,
     replay: Option<fs::File>,
 ) -> Result<Value> {
     let src = out.join("impl.rs");
@@ -116,37 +117,48 @@ fn differential(
     }
     fs::write(&src, rust).map_err(io)?;
     native::compile(&src, &bin, run)?;
-    let mut child = Command::new(bin)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
+    let mut programs = vec![("native", bin.as_path())];
+    let linked = out.join("linked");
+    if module {
+        let consumer = out.join("consumer.rs");
+        fs::write(
+            &consumer,
+            "#![forbid(unsafe_code)]\nmod module;\nuse module::*;\ninclude!(\"driver.rs\");\n",
+        )
         .map_err(io)?;
-    let result = compare(
-        functions,
-        n,
-        out,
-        finite,
-        replay,
-        BufWriter::new(child.stdin.take().unwrap()),
-        BufReader::new(child.stdout.take().unwrap()),
-    );
-    let status = child.wait().map_err(io)?;
-    let report = result?;
-    if !status.success() {
-        return Err(format!("NATIVE_RUN: native driver exited {status}"));
+        native::compile(&consumer, &linked, run)?;
+        programs.push(("module", linked.as_path()));
     }
-    Ok(report)
+    native::with_drivers(
+        &programs,
+        |path| {
+            let mut child = Command::new(path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(io)?;
+            Ok((
+                BufWriter::new(child.stdin.take().unwrap()),
+                BufReader::new(child.stdout.take().unwrap()),
+                child,
+            ))
+        },
+        |mut child| {
+            let status = child.wait().map_err(io)?;
+            status.success().then_some(()).ok_or_else(|| format!("driver exited {status}"))
+        },
+        |drivers| compare(functions, n, out, finite, replay, drivers),
+    )
 }
 
-// verus-boundary 8b1fab3aa4c2408915b11c209d510527b085bf5d4b6a4e39ffcf4d3a95bfbd1b Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 6416cc09785766ceafde6c202c6fd52cb9dc3d53bfac6a3d21426f0a7e345253 Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     functions: &[front::Function],
     n: usize,
     out: &Path,
     finite: bool,
     mut replay: Option<fs::File>,
-    mut cases: impl std::io::Write,
-    mut output: impl BufRead,
+    drivers: &mut [(&str, impl std::io::Write, impl BufRead)],
 ) -> Result<Value> {
     let mut stats = vec![];
     let mut replayed = 0;
@@ -192,14 +204,7 @@ fn compare(
                     return Err(format!("DIFF_MISMATCH: {} circuit case {case}", f.name));
                 }
             }
-            native::exchange(
-                &mut cases,
-                &mut output,
-                id,
-                case,
-                args,
-                &format!("{taken} {values:?}"),
-            )?;
+            native::exchange(drivers, id, case, args, &format!("{taken} {values:?}"))?;
             case = case.checked_add(1).ok_or("CAPACITY: case index overflow")?;
             Ok(taken)
         };
@@ -243,10 +248,6 @@ fn compare(
             }
         }
     }
-    drop(cases);
-    if !output.fill_buf().map_err(io)?.is_empty() {
-        return Err("DIFF_MISMATCH: extra output".into());
-    }
     let mut report = json!({"functions":stats,"diff_test":n});
     if replayed != 0 {
         report["replayed"] = json!(replayed);
@@ -254,7 +255,7 @@ fn compare(
     Ok(report)
 }
 
-// verus-boundary 2aef03a3510e549794e0fd0a3d897262bdd22ffdbc50eb8658e4b7ff110d18b5 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 34f823bc8bd089a5514e6c6b3fc1223b2d9df033bbe185a057e8537bf9e5f1de Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -309,8 +310,6 @@ fn build(o: Options) -> Result<Value> {
         .map_err(io)?;
     let dir = stage.path();
     compile_proof(dir, initial)?;
-    let report = differential(&funcs, o.count, dir, o.finite, replay)?;
-    fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     if o.module {
         for (name, body) in [
             ("module.rs", native::render(&funcs, true)),
@@ -322,6 +321,8 @@ fn build(o: Options) -> Result<Value> {
             fs::write(dir.join(name), body).map_err(io)?;
         }
     }
+    let report = differential(&funcs, o.count, dir, o.finite, o.module, replay)?;
+    fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     fs::create_dir_all(&o.out).map_err(io)?;
     if o.replay.is_some() {
         fs::rename(dir.join("replay"), o.out.join("replay")).map_err(io)?;

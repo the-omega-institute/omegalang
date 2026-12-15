@@ -1992,6 +1992,23 @@ pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
     generated_rust::omega_file_plan([mode, loops as u64]).1
 }
 
+// File rows select a traversal, byte template, variant and driver fields.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= action <= 9,
+    ensures r == match action {
+        1..=3 => [0u64, 0, action, 0, 0],
+        4 => [if file == RustFile::Module { 2u64 } else { 1 }, 0, 4, 0, 0],
+        5 => [0u64, 1, 5, 0, 0],
+        6 | 7 => [0u64, 2, action, 0, 0],
+        8 => [3u64, 3, 8, 1, 2],
+        _ => [0u64, 3, 9, 0, 0],
+    },
+))]
+pub fn file_fields(action: u64, file: RustFile) -> [u64; 5] {
+    let lib = match file { RustFile::Module => 1, _ => 0 };
+    generated_rust::omega_file_fields([action, lib]).1
+}
+
 /// The first six slots carry the contract. Predicate statements and
 /// preconditions precede a possible early return, then body and local checks.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2014,6 +2031,46 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -
     generated_rust::omega_function_plan([
         module as u64, countdown as u64, guard as u64, prefix as u64,
     ]).1
+}
+
+// Template rows carry up to three source slots. Statement rows select
+// the output mode and the begin/end positions in [0, prefix, total].
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= action <= 20,
+    ensures r == match action {
+        1 => [0u64,0,0,10,0,0], 2 => [0u64,0,0,11,0,0], // requires
+        3 => [0u64,1,3,4,0,0],  4 => [0u64,1,4,0,0,0],  // exit or unconditional
+        5 => [0u64,1,5,12,0,0], 6 => [0u64,1,5,13,0,0], // guard
+        7 => [2u64,1,0,2,0,0],                          // all specification nodes
+        8 => [0u64,2,8,14,0,0], 9 => [0u64,2,9,15,0,0], // result and fallback
+        10 => [0u64,2,10,0,0,0],
+        11 => [0u64,3,11,1,2,3],                        // name and both widths
+        12 => [2u64,0,0,1,0,0], 13 => [0u64,3,13,10,0,0],
+        14 => [0u64,3,14,0,0,0], 15 => [0u64,4,15,5,0,0],
+        16 => [0u64,4,16,6,7,0],                        // loop guard then step
+        17 => [0u64,5,17,12,17,0],                      // guard then fallback
+        18 => [2u64,0,1,2,0,0],                         // body after the prefix
+        19 => [1u64,5,19,8,9,0],                        // each local inequality
+        _ => [0u64,5,20,16,0,0],
+    },
+))]
+pub fn function_fields(action: u64) -> [u64; 6] {
+    generated_rust::omega_function_fields([action]).1
+}
+
+// For each list, fix the data source, separator, element and wrapper
+// layouts, including the argument order inside both nested templates.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 10 <= field <= 17,
+    ensures r == match field {
+        10 => [0u64,1,3,1,2,0,1,0], 11 => [0u64,1,3,1,2,1,2,1],
+        12 => [1u64,1,3,1,2,0,1,0], 13 => [1u64,1,3,1,2,1,2,1],
+        14 => [2u64,1,4,3,1,0,1,0], 15 => [3u64,1,4,3,1,0,1,0],
+        16 => [2u64,0,0,1,0,2,1,0], _ => [3u64,0,0,1,0,2,1,0],
+    },
+))]
+pub fn list_fields(field: u64) -> [u64; 8] {
+    generated_rust::omega_list_fields([field]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

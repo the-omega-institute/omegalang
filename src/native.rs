@@ -31,32 +31,76 @@ pub fn compile(
     Ok(())
 }
 
-// verus-boundary 662ad90f46bf209f93934849732bd4ad81559d8bc2abcc24c30cf490e08fbbfc Send one native request and compare one bounded newline-terminated response
+// verus-boundary 045a4a0e3cb8407b9d0b513923b90ca04b50a5eefd2751e276e4d9782d13f3a6 Close pipes and join every started process even when a later startup or comparison fails.
+pub fn with_drivers<W, R: std::io::BufRead, P, T>(
+    programs: &[(&str, &Path)],
+    mut launch: impl FnMut(&Path) -> Result<(W, R, P)>,
+    mut wait: impl FnMut(P) -> Result<()>,
+    compare: impl FnOnce(&mut [(&str, W, R)]) -> Result<T>,
+) -> Result<T> {
+    if programs.is_empty() {
+        return Err("NATIVE_RUN: missing driver".into());
+    }
+    let mut processes = Vec::new();
+    let mut pipes = Vec::new();
+    let mut result = (|| {
+        for &(name, path) in programs {
+            let (input, output, child) = launch(path)?;
+            processes.push((name, child));
+            pipes.push((name, input, output));
+        }
+        compare(&mut pipes)
+    })();
+    for (name, input, mut output) in pipes {
+        drop(input);
+        if result.is_ok() {
+            match output.fill_buf() {
+                Ok([]) => {}
+                Ok(_) => result = Err(format!("DIFF_MISMATCH: extra output from {name}")),
+                Err(e) => result = Err(format!("NATIVE_RUN: {name}: {e}")),
+            }
+        }
+    }
+    for (name, child) in processes {
+        if let Err(e) = wait(child)
+            && result.is_ok()
+        {
+            result = Err(format!("NATIVE_RUN: {name}: {e}"));
+        }
+    }
+    result
+}
+
+// verus-boundary 887cd5a5d85ec4bc4f48ecb631516bdf9be4f6c370007b51f1bb616774f7a9ca Send one case to the standalone and optional module processes and check both replies.
 pub fn exchange(
-    input: &mut impl std::io::Write,
-    output: &mut impl std::io::BufRead,
+    drivers: &mut [(&str, impl std::io::Write, impl std::io::BufRead)],
     id: usize,
     case: usize,
     args: &[u64],
     expected: &str,
 ) -> Result<()> {
     use std::io::{BufRead, Read};
-    let io = |e| format!("NATIVE_RUN: case {case}: {e}");
-    write!(input, "{id}").map_err(io)?;
-    for arg in args {
-        write!(input, " {arg}").map_err(io)?;
+    for (name, input, _) in drivers.iter_mut() {
+        let io = |e| format!("NATIVE_RUN: {name} case {case}: {e}");
+        write!(input, "{id}").map_err(io)?;
+        for arg in args {
+            write!(input, " {arg}").map_err(io)?;
+        }
+        writeln!(input).map_err(io)?;
+        input.flush().map_err(io)?;
     }
-    writeln!(input).map_err(io)?;
-    input.flush().map_err(io)?;
     let mut actual = String::new();
-    output
-        .take(expected.len() as u64 + 1)
-        .read_line(&mut actual)
-        .map_err(io)?;
-    if actual.strip_suffix('\n') != Some(expected) {
-        return Err(format!(
-            "DIFF_MISMATCH: case {case}, expected {expected}, got {actual:?}"
-        ));
+    for (name, _, output) in drivers {
+        actual.clear();
+        output
+            .take(expected.len() as u64 + 1)
+            .read_line(&mut actual)
+            .map_err(|e| format!("NATIVE_RUN: {name} case {case}: {e}"))?;
+        if actual.strip_suffix('\n') != Some(expected) {
+            return Err(format!(
+                "DIFF_MISMATCH: {name} case {case}, expected {expected}, got {actual:?}"
+            ));
+        }
     }
     Ok(())
 }
@@ -184,108 +228,131 @@ fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
         }
     }
 }
-// verus-boundary 07f4e9c0400dbf5918bbadd15231b25cf32ecddc0500a9acc674b35f5e0447ff Fill the array and separator layouts in register order.
-fn array(atoms: &[Atom]) -> String {
-    let items = atoms.iter().copied().map(rust).collect::<Vec<_>>();
-    expand(omega_fields, 2, &[&items.join(&expand(omega_fields, 0, &[]))])
+// verus-boundary 20a80b9c791e1ebb548294aec96fa9fa913969beba6a1fe5c40d522fcc985878 Resolve the nonzero argument slots of a generated template.
+fn fill<const N: usize, S: AsRef<str> + Default>(
+    layout: Layout, variant: u64, sources: [u64; N], read: impl Fn(u64) -> S,
+) -> String {
+    let count = sources.iter().position(|&s| s == 0).unwrap_or(N);
+    let values = sources.map(|s| if s == 0 { S::default() } else { read(s) });
+    let args = values.each_ref().map(AsRef::as_ref);
+    expand(layout, variant, &args[..count])
 }
 
-// verus-boundary 69c4c8de9087f342b9d494a30e4d0c8c3ebdf8d084594a0461fb9ba35db97613 Supply comparison operands to the generated conjunction.
-fn check(bounds: &[Bound]) -> String {
-    bounds
-        .iter()
-        .map(|&(a, b)| expand(omega_fields, 3, &[&rust(a), &rust(b)]))
-        .collect::<Vec<_>>()
-        .join(&expand(omega_fields, 1, &[]))
-}
-
-// verus-boundary 5706dced003e8d4c22bf78a477508859ef15bae3d4e440159a98bdb98b77a8a7 Bind result indices to the corresponding ordered SSA operands.
-fn equality(values: &[Atom]) -> String {
-    values
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| expand(omega_fields, 4, &[&i.to_string(), &rust(v)]))
-        .collect::<Vec<_>>()
-        .join(&expand(omega_fields, 1, &[]))
-}
-
-// verus-boundary 5695eb001c70bef4f22d1164dc7200fc43e34267f41468603e143461b9ebb911 Fill the ordered contract and executable layouts from one function.
-fn function(code: &mut String, f: &Function, module: bool) {
-    let (prefix, body) = f.nodes.split_at(f.predicate_len);
-    let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), !prefix.is_empty());
-    let condition = |bounds: &[Bound]| {
-        let mut predicates = String::new();
-        statements(&mut predicates, prefix, 0, true);
-        expand(omega_precondition, 1, &[&predicates, &check(bounds)])
-    };
-    for action in plan {
-        let piece = match action {
-            0 => continue,
-            1 => expand(omega_precondition, 0, &[&check(&f.requires)]),
-            2 => expand(omega_precondition, 0, &[&condition(&f.requires)]),
-            3 => expand(omega_guarantee, action, &[&f.countdown.unwrap().exit.to_string()]),
-            4 => expand(omega_guarantee, action, &[]),
-            5 => expand(omega_guarantee, action, &[&check(&f.guard)]),
-            6 => expand(omega_guarantee, 5, &[&condition(&f.guard)]),
-            7 => {
-                statements(code, &f.nodes, 0, true);
-                continue;
-            }
-            8 => expand(omega_postamble, action, &[&equality(&f.result)]),
-            9 => expand(omega_postamble, action, &[&equality(&f.fallback)]),
-            10 => expand(omega_postamble, action, &[]),
-            11 => expand(omega_signature, action, &[&f.name, &f.inputs.to_string(), &f.result.len().to_string()]),
-            12 => {
-                statements(code, prefix, 0, false);
-                continue;
-            }
-            13 => expand(omega_signature, action, &[&check(&f.requires)]),
-            14 => expand(omega_signature, action, &[]),
-            15 => expand(omega_countdown, action, &[&f.countdown.unwrap().invariant.to_string()]),
-            16 => {
-                let c = f.countdown.unwrap();
-                expand(omega_countdown, action, &[&c.guard.to_string(), &c.step.to_string()])
-            }
-            17 => expand(omega_outcome, action, &[&check(&f.guard), &array(&f.fallback)]),
-            18 => {
-                statements(code, body, prefix.len(), false);
-                continue;
-            }
-            19 => {
-                for &(a, b) in f.checks.keys() {
-                    code.push_str(&expand(omega_outcome, action, &[&rust(a), &rust(b)]));
-                }
-                continue;
-            }
-            20 => expand(omega_outcome, action, &[&array(&f.result)]),
-            _ => unreachable!("invalid function action"),
+// verus-boundary 3016167c79a5914c7abd623e01997db8f5950cb2952bc23311ae55a335b5ed99 Walk the selected input list and bind individual fields, separators and wrapper sources.
+fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>) -> String {
+    let [data, separator, item, x, y, wrapper, a, b] = column::list_fields(field);
+    let mut text = String::new();
+    let sep = expand(omega_fields, separator, &[]);
+    let mut append = |i: usize, left, right: Option<Atom>| {
+        if i != 0 {
+            text.push_str(&sep);
+        }
+        let read = |slot| match slot {
+            1 => rust(left),
+            2 => rust(right.unwrap()),
+            3 => i.to_string(),
+            _ => unreachable!(),
         };
-        code.push_str(&piece);
+        let value = if item == 0 { read(x) } else { fill(omega_fields, item, [x, y], read) };
+        text.push_str(&value);
+    };
+    match data {
+        0 | 1 => {
+            let bounds = [&f.requires, &f.guard][data as usize];
+            for (i, &(left, right)) in bounds.iter().enumerate() {
+                append(i, left, Some(right));
+            }
+        }
+        2 | 3 => {
+            let values = [&f.result, &f.fallback][data as usize - 2];
+            for (i, &value) in values.iter().enumerate() {
+                append(i, value, None);
+            }
+        }
+        _ => unreachable!(),
+    }
+    if wrapper == 0 {
+        return text;
+    }
+    let layouts: [Layout; 2] = [omega_precondition, omega_fields];
+    fill(layouts[wrapper as usize - 1], wrapper, [a, b], |slot| match slot {
+        1 => text.as_str(),
+        2 => prefix.get_or_init(|| {
+            let mut code = String::new();
+            statements(&mut code, &f.nodes[..f.predicate_len], 0, true);
+            code
+        }).as_str(),
+        _ => unreachable!(),
+    })
+}
+
+// verus-boundary 526a421dc0669493b3e4483fd01218950e9a8352dd8185d74cab403cf894a9b3 Resolve function values and traverse the generated node ranges and local checks.
+fn function(code: &mut String, f: &Function, module: bool) {
+    const TEMPLATES: [Layout; 6] = [
+        omega_precondition, omega_guarantee, omega_postamble,
+        omega_signature, omega_countdown, omega_outcome,
+    ];
+    let cuts = [0, f.predicate_len, f.nodes.len()];
+    let prefix = std::cell::OnceCell::new();
+    let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), f.predicate_len != 0);
+    for action in plan.into_iter().filter(|&a| a != 0) {
+        let [repeat, template, variant, a, b, c] = column::function_fields(action);
+        let piece = |bound: Option<Bound>| {
+            fill(TEMPLATES[template as usize], variant, [a, b, c], |slot| match slot {
+                1 => f.name.clone(),
+                2 => f.inputs.to_string(),
+                3 => f.result.len().to_string(),
+                4 => f.countdown.unwrap().exit.to_string(),
+                5 => f.countdown.unwrap().invariant.to_string(),
+                6 => f.countdown.unwrap().guard.to_string(),
+                7 => f.countdown.unwrap().step.to_string(),
+                8 => rust(bound.unwrap().0),
+                9 => rust(bound.unwrap().1),
+                10..=17 => list(f, slot, &prefix),
+                _ => unreachable!(),
+            })
+        };
+        match repeat {
+            0 => code.push_str(&piece(None)),
+            1 => {
+                for &bound in f.checks.keys() {
+                    code.push_str(&piece(Some(bound)));
+                }
+            }
+            2 => {
+                let start = cuts[variant as usize];
+                statements(code, &f.nodes[start..cuts[a as usize]], start, template != 0);
+            }
+            _ => unreachable!(),
+        }
     }
 }
 
-// verus-boundary 7403b314f5b86b84ebcbb6bda80076baec1a7aa16327ea424257dd9a0aa0584e Traverse the requested definitions and driver entries in source order.
+// verus-boundary 0e1be0f3e14c0984b36bc1f303cbe01e553d83f0153df4764257d565b4537157 Bind file templates and traverse definitions or driver entries in source order.
 fn file(functions: &[Function], mode: RustFile) -> String {
+    const TEMPLATES: [Layout; 4] = [omega_heading, omega_input_line, omega_numbers, omega_dispatch];
     let mut code = String::new();
     let loops = functions.iter().any(|f| f.countdown.is_some());
-    for action in file_plan(mode, loops) {
-        match action {
-            0 => {}
-            1..=3 => code.push_str(&expand(omega_heading, action, &[])),
-            4 => {
+    for action in file_plan(mode, loops).into_iter().filter(|&a| a != 0) {
+        let [repeat, template, variant, a, b] = column::file_fields(action, mode);
+        let layout = TEMPLATES[template as usize];
+        match repeat {
+            0 => code.push_str(&expand(layout, variant, &[])),
+            1 | 2 => {
                 for f in functions {
-                    function(&mut code, f, matches!(mode, RustFile::Module));
+                    function(&mut code, f, repeat == 2);
                 }
             }
-            5 => code.push_str(&expand(omega_input_line, action, &[])),
-            6 | 7 => code.push_str(&expand(omega_numbers, action, &[])),
-            8 => {
+            3 => {
                 for (i, f) in functions.iter().enumerate() {
-                    code.push_str(&expand(omega_dispatch, action, &[&i.to_string(), &f.name]));
+                    code.push_str(&fill(layout, variant, [a, b], |slot| match slot {
+                        1 => i.to_string(),
+                        2 => f.name.clone(),
+                        _ => unreachable!(),
+                    }));
                 }
             }
-            9 => code.push_str(&expand(omega_dispatch, action, &[])),
-            _ => unreachable!("invalid file action"),
+            _ => unreachable!(),
         }
     }
     code
