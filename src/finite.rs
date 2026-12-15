@@ -2,6 +2,7 @@
 //! untrusted. L0 rebuilds every input clause independently from the circuit.
 use crate::{
     Result,
+    column::{self, BitPlan},
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use std::{
@@ -14,6 +15,14 @@ type Word = [Wire; 64];
 const F: Wire = 1;
 const T: Wire = 2;
 const GAP: &str = "PROOF_GAP: OC01 wire capacity";
+const BAD_PLAN: &str = "PROOF_GAP: invalid OC01 gate plan";
+
+enum Lane {
+    Binary(Op),
+    Limb(Op, bool, Wire),
+    Ordered,
+    Violation,
+}
 
 pub struct Bundle {
     pub substitution: Option<Substitution>,
@@ -40,7 +49,7 @@ pub struct Substitution {
 pub const LEMMA_WITNESS: &[u8] = &[0];
 
 #[derive(Default)]
-struct Circuit {
+pub(crate) struct Circuit {
     compact: bool,
     inputs: Wire,
     gates: Vec<(Wire, Wire)>,
@@ -114,29 +123,41 @@ impl Circuit {
     fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         self.gate(2, a, b)
     }
-    // verus-boundary 96e36252abe4368fc98f4a1b94afbd2392063fe78a73cfdda89e26a8c21f62c1 Encode a sum or difference bit as a NAND subcircuit.
-    fn xor(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        self.gate(3, a, b)
+    // verus-boundary 313ecb9f8e46c8dd4608a50138b12fe34bf0672ceb51c6b4d2924786df73d052 Read only earlier slots and append each selected gate through the OC01 cache.
+    pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
+        let mut slots = [F; 11];
+        slots[1..4].copy_from_slice(&[x, y, input]);
+        for (i, gate) in plan[2..].chunks_exact(3).enumerate() {
+            let next = 4 + i;
+            if gate[0] > 4 || gate[1] >= next as u64 || gate[2] >= next as u64 {
+                return Err(BAD_PLAN.into());
+            }
+            if gate[0] != 4 {
+                slots[next] = self.gate(gate[0] as u8, slots[gate[1] as usize], slots[gate[2] as usize])?;
+            }
+        }
+        if plan[0] > 10 || plan[1] > 10 {
+            return Err(BAD_PLAN.into());
+        }
+        Ok((slots[plan[0] as usize], slots[plan[1] as usize]))
     }
-    // Full binary adder or subtractor. Only the majority function's
-    // first operand changes polarity for borrow propagation.
-    // verus-boundary b850265b5053774a21ce4331e17f469c1516a4144834e1fda30c5eed748f363e Lower one SSA lane to NAND sum and carry or borrow wires.
-    fn arithmetic(&mut self, a: Word, b: Word, sub: bool, only_flag: bool) -> Result<(Word, Wire)> {
-        self.ripple(a, b, sub, only_flag, F)
-    }
-    // verus-boundary 2915635e7a0a4b79d3f1743bbc798a0fbfe2d8f797549c4f7a34c95b53cee257 Connect the incoming bit and materialize the selected carry or borrow gates.
-    fn ripple(
-        &mut self,
-        a: Word,
-        b: Word,
-        sub: bool,
-        only_flag: bool,
-        mut flag: Wire,
-    ) -> Result<(Word, Wire)> {
+    // verus-boundary 6e439c4609d429993f7d253f4f64fae721e3b2737041713b4a39666d5dd08bb8 Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
+    fn lane(&mut self, left: Word, right: Word, kind: Lane) -> Result<(Word, Wire)> {
+        let (mode, sub, high, input) = match kind {
+            Lane::Binary(op) => (0, op == Op::Sub, false, F),
+            Lane::Limb(op, high, carry) => (1, op == Op::Sub, high, carry),
+            Lane::Ordered => (2, false, false, F),
+            Lane::Violation => (3, false, false, F),
+        };
+        let [l, r, initial, minus, only, invert, compact] =
+            column::finite_lane(mode, sub, high, self.compact);
+        let words = [&left, &right];
+        let (a, b) = (words[l as usize], words[r as usize]);
+        let mut flag = [F, input][initial as usize];
         let mut out = [F; 64];
-        if self.compact && sub && only_flag {
-            for (x, y) in a.into_iter().zip(b) {
-                let plan = crate::column::borrow_gates(x, y, flag);
+        if compact == 1 {
+            for (&x, &y) in a.iter().zip(b) {
+                let plan = column::borrow_gates(x, y, flag);
                 if plan[0] == 0 {
                     continue;
                 }
@@ -146,25 +167,23 @@ impl Circuit {
                 }
                 flag = slots[8];
             }
-            return Ok((out, flag));
-        }
-        for i in 0..64 {
-            if !only_flag {
-                let xy = self.xor(a[i], b[i])?;
-                out[i] = self.xor(xy, flag)?;
+        } else {
+            let plan = column::ripple_plan(minus == 1, only == 1);
+            for i in 0..64 {
+                (out[i], flag) = self.bits(&plan, a[i], b[i], flag)?;
             }
-            let x = if sub { self.not(a[i])? } else { a[i] };
-            let both = self.and(x, b[i])?;
-            let one = self.or(x, b[i])?;
-            let carried = self.and(one, flag)?;
-            flag = self.or(both, carried)?;
+        }
+        if invert == 1 {
+            flag = self.not(flag)?;
+        }
+        if only == 1 {
+            out[0] = flag;
         }
         Ok((out, flag))
     }
-    // verus-boundary f04fffe61ae86404de1686e9cceb37d531e74469d8563941a74389895ac6b5de Translate an unsigned comparison to a borrow wire.
+    // verus-boundary 729721920b72e6a075d916aa3b0cc83ac2c8358229e5854276aa709c321cb7e5 Return the generated non-strict comparison wire.
     fn cmp(&mut self, left: Word, right: Word) -> Result<Wire> {
-        let (_, borrow) = self.arithmetic(right, left, true, true)?;
-        self.not(borrow)
+        Ok(self.lane(left, right, Lane::Ordered)?.1)
     }
     // verus-boundary 1af738d145b7c87df454d79127af411d6e700d7ed69e292638e004e2accf7962 Translate a list of input comparisons to a conjunction wire.
     fn guard(&mut self, tests: &[Bound], values: &Values) -> Result<Wire> {
@@ -185,19 +204,18 @@ impl Circuit {
     }
     // Retain both mismatch directions, even when the front end interned
     // the postcondition and the returned value into one SSA node.
-    // verus-boundary f3119f45517c0521d8ab817d4c4bdcbd31021862c1cd985868da9f0fe95ef3e8 Encode per-bit equality violations for one SSA exit.
+    // verus-boundary 61b3695b1cb245169af1e1d645251fe1745f42b2efd2c2097cb7c7d5bbb003f2 Encode per-bit equality violations for one SSA exit.
     fn post(&mut self, branch: Wire, tests: &[Bound], values: &Values) -> Result<()> {
+        let plan = column::branch_plan(true);
         for &(a, b) in tests {
             for (x, y) in values.word(a).into_iter().zip(values.word(b)) {
-                let (nx, ny) = (self.not(x)?, self.not(y)?);
-                let (left, right) = (self.and(x, ny)?, self.and(y, nx)?);
-                self.fault(branch, left)?;
-                self.fault(branch, right)?;
+                let (left, right) = self.bits(&plan, x, y, branch)?;
+                self.faults.extend([left, right].into_iter().filter(|&wire| wire != F));
             }
         }
         Ok(())
     }
-    // verus-boundary 2c4431bdf28e3812f9600be863fc4cbdd16cea9c51d2bca0461912a60f99a674 Translate typed straight-line SSA to OC01 records and output wire maps.
+    // verus-boundary 00b08c6093e5c6c821b1c7792f8ec3b48a0c0b5ec3f73962a9e620993fb973f0 Translate typed straight-line SSA to OC01 records and output wire maps.
     fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         if f.inputs == 0 || f.inputs > 1023 {
             return Err(GAP.into());
@@ -208,10 +226,9 @@ impl Circuit {
             let Node::Limb { op: Op::Sub, x, y, carry, high: true } = node else {
                 return Err(GAP.into());
             };
-            let mut out = [F; 64];
-            out[0] = self.ripple(
-                values.word(x), values.word(y), true, true, values.word(carry)[0],
-            )?.1;
+            let (out, _) = self.lane(
+                values.word(x), values.word(y), Lane::Limb(Op::Sub, true, values.word(carry)[0]),
+            )?;
             values.0.push(out);
         }
         let filter = self.guard(&f.requires, &values)?;
@@ -219,7 +236,7 @@ impl Circuit {
         let inactive = self.not(active)?;
         let mut failed = F;
         for &(a, b) in &f.guard {
-            let (_, violation) = self.arithmetic(values.word(b), values.word(a), true, true)?;
+            let (_, violation) = self.lane(values.word(a), values.word(b), Lane::Violation)?;
             failed = self.or(failed, violation)?;
             self.fault(active, violation)?;
         }
@@ -228,8 +245,7 @@ impl Circuit {
         for &node in &f.nodes[f.predicate_len..] {
             let word = match node {
                 Node::Binary(op, a, b) => {
-                    let (sum, flag) =
-                        self.arithmetic(values.word(a), values.word(b), op == Op::Sub, false)?;
+                    let (sum, flag) = self.lane(values.word(a), values.word(b), Lane::Binary(op))?;
                     self.fault(active, flag)?;
                     sum
                 }
@@ -240,20 +256,9 @@ impl Circuit {
                     carry,
                     high,
                 } => {
-                    let (word, flag) = self.ripple(
-                        values.word(x),
-                        values.word(y),
-                        op == Op::Sub,
-                        high,
-                        values.word(carry)[0],
-                    )?;
-                    if high {
-                        let mut out = [F; 64];
-                        out[0] = flag;
-                        out
-                    } else {
-                        word
-                    }
+                    self.lane(
+                        values.word(x), values.word(y), Lane::Limb(op, high, values.word(carry)[0]),
+                    )?.0
                 }
                 Node::Select {
                     left,
@@ -266,13 +271,11 @@ impl Circuit {
                         self.choices
                             .insert(Atom::Temp(values.0.len()), (cond, yes, no));
                     }
-                    let off = self.not(cond)?;
+                    let plan = column::branch_plan(false);
                     let (a, b) = (values.word(yes), values.word(no));
                     let mut out = [F; 64];
                     for i in 0..64 {
-                        let t = self.and(cond, a[i])?;
-                        let e = self.and(off, b[i])?;
-                        out[i] = self.or(t, e)?;
+                        out[i] = self.bits(&plan, a[i], b[i], cond)?.0;
                     }
                     out
                 }
@@ -280,7 +283,7 @@ impl Circuit {
             values.0.push(word);
         }
         for &(a, b) in f.checks.keys() {
-            let (_, violation) = self.arithmetic(values.word(b), values.word(a), true, true)?;
+            let (_, violation) = self.lane(values.word(a), values.word(b), Lane::Violation)?;
             let goal = self.fault(active, violation)?;
             if a == b && goal != F {
                 self.reflexive.insert(goal, values.word(a));
@@ -295,7 +298,7 @@ impl Circuit {
 
     // A second, independent lane ranges over all states in the strengthened
     // invariant. The initial precondition need not hold after a subtraction.
-    // verus-boundary c62044ddec57d453d660ee2c8350a191dd0b775f7bb9ef1a15a656456898eea8 Encode initialization, strict descent, closure and exit as OC01 obligations.
+    // verus-boundary 70f1b2d264be98368de34aeb5091cda9120e5b93c32b03a282f091fe53b1f084 Encode initialization, strict descent, closure and exit as OC01 obligations.
     fn countdown(
         &mut self,
         f: &Function,
@@ -315,7 +318,7 @@ impl Circuit {
         self.fault(T, outside)?;
 
         let active = self.cmp(constant(c.guard), state)?;
-        let (next, borrow) = self.arithmetic(state, constant(c.step), true, false)?;
+        let (next, borrow) = self.lane(state, constant(c.step), Lane::Binary(Op::Sub))?;
         self.fault(active, borrow)?;
         let no_decrease = self.cmp(state, next)?;
         self.fault(active, no_decrease)?;

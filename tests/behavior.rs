@@ -1942,6 +1942,44 @@ fn assert_public_images(b: &finite::Bundle) {
 }
 
 #[test]
+fn finite_bit_plans_propagate_flags_and_gate_both_mismatches() {
+    let wire = |bit: bool| 1 + u16::from(bit);
+    let mut circuit = finite::Circuit::default();
+    for x in [false, true] {
+        for y in [false, true] {
+            for c in [false, true] {
+                let mut run = |plan| circuit.bits(&plan, wire(x), wire(y), wire(c)).unwrap();
+                for sub in [false, true] {
+                    let rhs = y as i32 + c as i32;
+                    let value = if sub { x as i32 - rhs } else { x as i32 + rhs };
+                    for high in [false, true] {
+                        let expected = (wire(!high && value & 1 != 0), wire(!(0..=1).contains(&value)));
+                        assert_eq!(run(column::ripple_plan(sub, high)), expected);
+                    }
+                }
+                assert_eq!(run(column::branch_plan(false)), (wire(if c { x } else { y }), 1));
+                assert_eq!(run(column::branch_plan(true)), (wire(c && x && !y), wire(c && y && !x)));
+            }
+        }
+    }
+    for (index, bad) in [(0, 11), (1, u64::MAX), (2, 5), (3, 4), (4, 9)] {
+        let mut plan = column::ripple_plan(true, false);
+        plan[index] = bad;
+        assert_eq!(circuit.bits(&plan, 1, 2, 1).unwrap_err(), "PROOF_GAP: invalid OC01 gate plan");
+    }
+}
+
+#[test]
+fn finite_branch_faults_reject_each_direction_independently() {
+    for (actual, claimed) in [(1, 0), (0, 1)] {
+        let source = format!("fn bad(x:U64)->U64 witness(x=0) requires x<=0
+            ensures result=={claimed} {{ return {actual}; }}");
+        let f = front::parse(&source).unwrap().remove(0);
+        assert!(finite::encode(&f).is_err());
+    }
+}
+
+#[test]
 fn generated_gate_plans_follow_the_oc01_truth_table() {
     for x in [false, true] {
         for y in [false, true] {
