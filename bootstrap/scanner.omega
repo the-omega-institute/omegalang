@@ -1,0 +1,67 @@
+module compiler::scanner;
+
+// cursor checks source capacity and a final pending word first.
+// 0 source error, 1 single scan, 2 block, 3 finished.
+fn dispatch(cursor:U64,batch:U64,full:U64) -> U64
+    witness(cursor=1,batch=1,full=1)
+    requires cursor<=2 && batch<=1 && full<=1
+    ensures result==select(cursor<=0,0,select(cursor==2,3,select(batch==1,select(full==1,2,1),1)))
+{
+    let scan=select(batch==1,select(full==1,2,1),1);
+    return select(cursor<=0,0,select(cursor==2,3,scan));
+}
+
+// Commit the mode, cursor, origin, event and next batch flag.
+// 0 invalid, 1 continue, 2 emit, 3 quoted, 4 full, 5 bad span.
+// Error events and quoted text leave the current byte to the consumer.
+fn commit(mode:U64,pos:U64,start:U64,event:U64,valid:U64,at:U64) -> Reg[5]
+    witness(mode=0,pos=3,start=0,event=2,valid=1,at=3)
+    requires mode<=2 && event<=4 && valid<=1
+    ensures result==[mode,select(event==1,pos,select(event==2,pos,at)),start,
+        select(event==1,select(valid==1,1,5),select(event==2,select(valid==1,2,5),event)),
+        select(event==1,valid,0)]
+{
+    let emit=select(event==2,select(valid==1,2,5),event);
+    let action=select(event==1,select(valid==1,1,5),emit);
+    return [mode,select(event==1,pos,select(event==2,pos,at)),start,action,select(event==1,valid,0)];
+}
+
+// run_end returns 0 for an invalid span, 1 for a prefix and 2 for
+// eight bytes. Even a zero-length prefix leaves batch mode.
+fn block(mode:U64,pos:U64,start:U64,kind:U64) -> Reg[5]
+    witness(mode=1,pos=9,start=0,kind=2)
+    requires mode<=2 && kind<=2
+    ensures result==[mode,pos,start,select(kind<=0,5,1),select(kind==2,1,0)]
+{
+    return [mode,pos,start,select(kind<=0,5,1),select(kind==2,1,0)];
+}
+
+// text_step provides the raw event. Only hexadecimal events consume
+// a nibble. Completing a unit may instead start a required low surrogate.
+fn decode(event:U64,next:U64,high:U64,unit:U64,value:U64,action:U64,
+          mode:U64,pending:U64,scalar:U64) -> Reg[5]
+    witness(event=5,next=0,high=0,unit=65,value=1,action=1,mode=0,pending=0,scalar=65)
+    requires event<=5 && next<=7 && action<=3 && mode<=6
+    ensures result==[select(event==5,mode,next),select(event==5,pending,high),
+        select(event==4,unit,0),select(event==5,select(action==1,4,
+        select(action==2,3,select(action==3,5,0))),select(event==4,3,event)),
+        select(event==5,scalar,value)]
+{
+    let finish=select(action==1,4,select(action==2,3,select(action==3,5,0)));
+    let write=select(event==5,finish,select(event==4,3,event));
+    return [select(event==5,mode,next),select(event==5,pending,high),
+        select(event==4,unit,0),write,select(event==5,scalar,value)];
+}
+
+// 0 invalid, 1 closed, 2 raw byte, 3 continue, 4 scalar, 5 zero, 6 full.
+// Only writes can hit capacity. Closing consumes the quote even at 128.
+fn output(event:U64,room:U64) -> Reg[2]
+    witness(event=4,room=1) requires event<=5 && room<=1
+    ensures result==[select(event==2,select(room==1,2,6),
+        select(event==4,select(room==1,4,6),event)),
+        select(event<=0,0,select(event==5,0,select(event==2,room,select(event==4,room,1))))]
+{
+    let write=select(event==2,select(room==1,2,6),select(event==4,select(room==1,4,6),event));
+    let advance=select(event==2,room,select(event==4,room,1));
+    return [write,select(event<=0,0,select(event==5,0,advance))];
+}

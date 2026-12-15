@@ -2,7 +2,7 @@
 use crate::{
     Result,
     column::{
-        self, TypeForm, common_width, omega_ascii_run, omega_intern,
+        self, TypeForm, common_width, omega_intern,
         omega_kind, same_shape,
     },
 };
@@ -211,132 +211,86 @@ impl Env<'_> {
 }
 type Types = Symbols<Type>;
 
-struct Token<'a> {
-    raw: &'a str,
-    decoded: Option<Vec<u8>>,
+pub(crate) struct Token<'a> {
+    pub(crate) raw: &'a str,
+    pub(crate) decoded: Option<Vec<u8>>,
 }
 
-// verus-boundary 9d8ae888e539519f15198e4e08a206471cf6a1a565c78f5d0e4d29ec4c5436ab Drive the generated string transitions and store the decoded UTF-8 bytes.
+// verus-boundary c016a61622a68f8ccc7835941f53349ec5173cafa482e6c976968100d9dce1d6 Encode selected scalars and copy approved bytes at the generated text cursor.
 pub(crate) fn quoted(s: &str, start: usize) -> Result<(usize, Vec<u8>)> {
-    use column::generated_text::omega_hex_append;
     let invalid = || format!("PARSE_ERROR: invalid text at byte {start}");
     let mut out = Vec::new();
-    let (mut state, mut high, mut unit) = (8, 0, 0);
-    let tail = s.as_bytes().get(start..).ok_or_else(invalid)?;
-    for (i, byte) in tail.iter().copied().chain([0]).enumerate() {
-        let [next, event, value] = column::text_step(state, byte);
-        state = next;
-        let mut buf = [0u8; 4];
-        let bytes = match event {
-            1 => return Ok((start + i + 1, out)),
-            2 => {
-                buf[0] = value as u8;
-                &buf[..1]
-            }
-            3 => continue,
-            4 | 5 => {
-                unit = omega_hex_append([unit, value]).1[0];
-                if event == 4 {
-                    continue;
-                }
-                let (action, mode, pending, scalar) = column::finish_unit(high, unit);
-                state = mode;
-                high = pending;
-                unit = 0;
-                match action {
-                    1 => char::from_u32(scalar as u32).ok_or_else(invalid)?
-                        .encode_utf8(&mut buf).as_bytes(),
-                    2 => continue,
-                    3 => return Err(format!("PARSE_ERROR: embedded zero at byte {start}")),
-                    _ => return Err(invalid()),
-                }
-            }
-            _ => return Err(invalid()),
+    let (mut state, mut high, mut unit, mut pos) = (8, 0, 0, start);
+    loop {
+        let byte = s.as_bytes().get(pos).copied().unwrap_or(0);
+        let [next, pending, prefix, event, value] = column::decode_byte(state, high, unit, byte);
+        let mut buf = [value as u8; 4];
+        let width = if event == 4 {
+            char::from_u32(value as u32).ok_or_else(invalid)?.encode_utf8(&mut buf).len()
+        } else {
+            1
         };
-        if !column::text_room(out.len(), bytes.len()) {
-            return Err(format!("CAPACITY: text exceeds 128 bytes at byte {start}"));
+        let [action, advance] = column::text_output(event, out.len(), width);
+        pos += advance as usize;
+        (state, high, unit) = (next, pending, prefix);
+        match action {
+            1 => return Ok((pos, out)),
+            2 | 4 => out.extend_from_slice(&buf[..width]),
+            3 => {}
+            5 => return Err(format!("PARSE_ERROR: embedded zero at byte {start}")),
+            6 => return Err(format!("CAPACITY: text exceeds 128 bytes at byte {start}")),
+            _ => return Err(invalid()),
         }
-        out.extend_from_slice(bytes);
     }
-    Err(invalid())
 }
 
-// verus-boundary 0409a1211bbf72410ad4cf5b47887ebe7e3b51b8e57e0fa29492e8df4ec6a7e7 Tokenize .omega source bytes and report unsupported syntax.
-fn lex(s: &str) -> Result<Vec<Token<'_>>> {
-    let mut depth = 0;
+// verus-boundary 29fcb0249cc3143550b20e3b5653f840dabc806eccc0e105107c6d69cc2aebaf Supply UTF-8 lookahead, store the selected spans and report diagnostics at their origins.
+pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>> {
     let mut tokens = Vec::new();
-    let mut pos = 0;
-    let mut start = 0;
-    let mut mode = 0;
+    let (mut depth, mut mode, mut pos, mut start, mut batch) = (0, 0, 0, 0, false);
     loop {
-        match column::cursor(s.len(), pos, mode) {
-            1 => {}
-            2 => return Ok(tokens),
-            _ => return Err(format!("CAPACITY: source byte {SOURCE_BYTES}")),
-        }
-        let rest = &s[pos..];
-        let ch = rest.chars().next().unwrap_or('\0');
-        let byte = |i: usize| u64::from(rest.as_bytes().get(i).copied().unwrap_or(0));
-        let step = column::advance([
-            mode,
-            byte(0),
-            byte(1),
-            byte(2),
-            u64::from(column::unicode_space(ch as u32)),
-            ch.len_utf8() as u64,
-            pos as u64,
-            start as u64,
-            tokens.len() as u64,
-        ]);
-        let [next_mode, next_pos, origin, event] = step;
-        start = origin as usize;
-        if event == 4 {
-            return Err(format!("CAPACITY: token {TOKENS} at byte {start}"));
-        }
-        if event == 3 {
-            let (end, decoded) = quoted(s, pos)?;
-            tokens.push(Token {
-                raw: &s[pos..end],
-                decoded: Some(decoded),
-            });
-            pos = end;
-            continue;
-        }
-        if event != 1 && event != 2 {
-            return Err(format!(
-                "PARSE_ERROR: invalid symbol {:?} at byte {pos}",
-                rest.chars().next()
-            ));
-        }
-        let next = next_pos as usize;
-        if !column::valid_span(s.len(), pos, mode, step) || !s.is_char_boundary(next) {
-            return Err(format!("CAPACITY: token span at byte {start}"));
-        }
-        mode = next_mode;
-        pos = next;
-        if event == 1 {
-            while let Some(block) = s.as_bytes()[pos..].first_chunk::<8>() {
-                let mut input = [mode; 9];
-                input[1..].copy_from_slice(&block.map(u64::from));
-                let (_, [len]) = omega_ascii_run(input);
-                let (end, more) = column::run_end(pos, len, s.len())
-                    .filter(|&(end, _)| s.is_char_boundary(end))
-                    .ok_or_else(|| format!("CAPACITY: token span at byte {start}"))?;
-                pos = end;
-                if !more {
-                    break;
-                }
+        let [after, end, origin, action, more] = match column::scanner_route(s.len(), pos, mode, batch) {
+            1 => {
+                let rest = &s[pos..];
+                let ch = rest.chars().next().unwrap_or('\0');
+                let byte = |i: usize| u64::from(rest.as_bytes().get(i).copied().unwrap_or(0));
+                column::scanner_step(s.len(), [
+                    mode, byte(0), byte(1), byte(2), u64::from(column::unicode_space(ch as u32)),
+                    ch.len_utf8() as u64, pos as u64, start as u64, tokens.len() as u64,
+                ])
             }
-            continue;
+            2 => {
+                let block = s.as_bytes()[pos..].first_chunk::<8>()
+                    .ok_or_else(|| format!("CAPACITY: token span at byte {start}"))?;
+                column::scanner_block(s.len(), pos, start, mode, *block)
+            }
+            3 => return Ok(tokens),
+            _ => return Err(format!("CAPACITY: source byte {SOURCE_BYTES}")),
+        };
+        (mode, pos, start, batch) = (after, end as usize, origin as usize, more == 1);
+        let span = || format!("CAPACITY: token span at byte {start}");
+        if !s.is_char_boundary(pos) {
+            return Err(span());
         }
-        let token = s.get(start..pos)
-            .ok_or_else(|| format!("CAPACITY: token span at byte {start}"))?;
-        depth = column::nesting(depth, token.as_bytes()[0])
-            .ok_or_else(|| format!("CAPACITY: nesting {DEPTH} at byte {start}"))?;
-        tokens.push(Token {
-            raw: token,
-            decoded: None,
-        });
+        match action {
+            1 => {}
+            2 => {
+                let raw = s.get(start..pos).ok_or_else(span)?;
+                depth = column::nesting(depth, raw.as_bytes()[0])
+                    .ok_or_else(|| format!("CAPACITY: nesting {DEPTH} at byte {start}"))?;
+                tokens.push(Token { raw, decoded: None });
+            }
+            3 => {
+                let (end, decoded) = quoted(s, pos)?;
+                tokens.push(Token { raw: &s[pos..end], decoded: Some(decoded) });
+                pos = end;
+            }
+            4 => return Err(format!("CAPACITY: token {TOKENS} at byte {start}")),
+            5 => return Err(span()),
+            _ => return Err(format!(
+                "PARSE_ERROR: invalid symbol {:?} at byte {pos}", s[pos..].chars().next()
+            )),
+        }
     }
 }
 #[derive(Clone, Copy)]
