@@ -931,6 +931,18 @@
       ]
     },
     {
+      "path": "tests/bootstrap.sh",
+      "owner": "compiler-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
       "path": "verify.sh",
       "owner": "compiler-tests",
       "surface": "test",

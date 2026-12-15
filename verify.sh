@@ -1,13 +1,64 @@
 #!/bin/sh
 set -eu
-if [ "${1-}" = --version ]; then
-    echo "compiler-check 1"
+if [ "$#" = 1 ] && [ "$1" = --version ]; then
+    echo "compiler-check 2"
     exit 0
 fi
 
+new_destination() {
+    case "$1" in /*) ;; *) return 1 ;; esac
+    [ -n "${1##*/}" ] && [ -d "${1%/*}/" ] && [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+finish_bootstrap() {
+    sha256sum "$1" "$2" || return 1
+    cmp "$1" "$2" || return 1
+    [ -n "$3" ] || return 0
+
+    # Stage on the destination filesystem. Linking into the parent with the
+    # final basename fails atomically even if a directory appeared meanwhile.
+    parent=${3%/*}/
+    delivery=$(mktemp -d "${parent}.omegalang.XXXXXXXX") || return 1
+    staged=$delivery/${3##*/}
+    cp "$2" "$staged" || return 1
+    cmp "$2" "$staged" || return 1
+    [ -x "$staged" ] || return 1
+    ln "$staged" "$parent"
+}
+
+dest=
+if [ "$#" = 0 ]; then
+    ( . ./tests/bootstrap.sh )
+elif [ "$#" = 2 ] && [ "$1" = --bootstrap ] && new_destination "$2"; then
+    dest=$2
+else
+    echo 'usage: sh verify.sh [--bootstrap ABSOLUTE_DEST] (new file in an existing directory)' >&2
+    exit 2
+fi
+
+delivery=
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'if [ -n "$delivery" ]; then rm -rf "$delivery"; fi; rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
+
+# Freeze the host and grammar once. Each generation gets its own clean
+# source tree and target directory, with modules from its predecessor.
+programs="column tokens text expr emit word rust decl body operand wiring scanner terminal"
+module_name() {
+    case "$1" in
+        column) module=generated.rs ;;
+        *) module=generated_$1.rs ;;
+    esac
+}
+host="$work/host"
+mkdir -p "$host/src" "$host/tactics" "$work/bootstrap"
+cp Cargo.toml Cargo.lock "$host/"
+cp src/main.rs src/emit.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$host/src/"
+cp tactics/omega_norm.mm1 "$host/tactics/"
+for program in $programs; do
+    cp "bootstrap/$program.omega" "$work/bootstrap/"
+done
+
 revision=f5e4a27485eb932f4321b7d71fed8462958ebe7c
 digest=2be833469879688ffff787477dc9c373ad28040511205726aa972f8d90c6ea6b
 curl -fsSL "https://codeload.github.com/the-omega-institute/mm0/tar.gz/$revision" -o "$work/mm0.tar.gz"
@@ -18,9 +69,14 @@ gcc -O2 "$src/mm0-c/main.c" -o "$work/mm0-c"
 CARGO_PROFILE_DEV_OPT_LEVEL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --quiet \
   --manifest-path "$src/mm0-rs/Cargo.toml" --target-dir "$work/mm0-target" --no-default-features --bin mm0-rs
 export PATH="$work/mm0-target/debug:$PATH"
-export CARGO_TARGET_DIR="$work/target"
-cargo test --release --locked
-cargo build --release --locked
+if [ -z "$dest" ]; then
+    export CARGO_TARGET_DIR="$work/target"
+    cargo test --release --locked
+    cargo build --release --locked
+else
+    # Populate the locked host dependencies for the offline rebuilds.
+    cargo fetch --locked --manifest-path "$host/Cargo.toml"
+fi
 if ! command -v bitwuzla >/dev/null; then
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) release=Linux-x86_64
@@ -38,10 +94,15 @@ if ! command -v bitwuzla >/dev/null; then
     export PATH="$work/$archive/bin:$PATH"
 fi
 bitwuzla --version
-for program in workspace fire countdown; do
-    "$work/target/release/omegalang" build "examples/$program.omega" --finite --diff-test=5000 --out-dir="$work/$program"
-    "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
-done
+check_examples() {
+    for program in workspace fire countdown; do
+        "$1" build "examples/$program.omega" --finite --diff-test=5000 --out-dir="$work/$program"
+        "$work/mm0-c" "$work/$program/proof.mmb" < "$work/$program/target.mm0"
+    done
+}
+if [ -z "$dest" ]; then
+    check_examples "$work/target/release/omegalang"
+fi
 
 # The seed expands typed folds for the scanner's ASCII runs.
 seed=bb09cc6b0acf85dd25dc980a71106d292531c8e6
@@ -50,36 +111,22 @@ curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$se
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"
 cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
-# Build each generation from the same hand-written sources and only the
-# previous generation's emitted modules. No checkout module enters a rebuild.
-for program in column tokens text expr emit word rust decl body operand wiring scanner terminal; do
-    "$work/seed/release/omegalang" build "bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
+for program in $programs; do
+    "$work/seed/release/omegalang" build "$work/bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
 done
 previous=seed
 for stage in rebuilt next; do
     root="$work/$stage-src"
-    mkdir -p "$root/src" "$root/tactics"
-    cp Cargo.toml Cargo.lock "$root/"
-    cp src/main.rs src/emit.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$root/src/"
-    cp tactics/omega_norm.mm1 "$root/tactics/"
-    cp "$work/$previous-column/module.rs" "$root/src/generated.rs"
-    cp "$work/$previous-tokens/module.rs" "$root/src/generated_tokens.rs"
-    cp "$work/$previous-text/module.rs" "$root/src/generated_text.rs"
-    cp "$work/$previous-emit/module.rs" "$root/src/generated_emit.rs"
-    cp "$work/$previous-word/module.rs" "$root/src/generated_word.rs"
-    cp "$work/$previous-rust/module.rs" "$root/src/generated_rust.rs"
-    cp "$work/$previous-decl/module.rs" "$root/src/generated_decl.rs"
-    cp "$work/$previous-body/module.rs" "$root/src/generated_body.rs"
-    cp "$work/$previous-operand/module.rs" "$root/src/generated_operand.rs"
-    cp "$work/$previous-wiring/module.rs" "$root/src/generated_wiring.rs"
-    cp "$work/$previous-scanner/module.rs" "$root/src/generated_scanner.rs"
-    cp "$work/$previous-terminal/module.rs" "$root/src/generated_terminal.rs"
-    cp "$work/$previous-expr/module.rs" "$root/src/generated_expr.rs"
+    cp -R "$host" "$root"
+    for program in $programs; do
+        module_name "$program"
+        cp "$work/$previous-$program/module.rs" "$root/src/$module"
+    done
     cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
-    for program in column tokens text expr emit word rust decl body operand wiring scanner terminal; do
+    for program in $programs; do
         out="$work/$stage-$program"
         prior="$work/$previous-$program"
-        "$work/$stage/release/omegalang" build "bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
+        "$work/$stage/release/omegalang" build "$work/bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
         for name in impl.rs module.rs driver.rs target.mm0 proof.mm1 proof.mmb; do
             cmp "$prior/$name" "$out/$name"
         done
@@ -92,19 +139,14 @@ for stage in rebuilt next; do
     done
     previous=$stage
 done
-cmp src/generated.rs "$work/next-column/module.rs"
-cmp src/generated_tokens.rs "$work/next-tokens/module.rs"
-cmp src/generated_text.rs "$work/next-text/module.rs"
-cmp src/generated_expr.rs "$work/next-expr/module.rs"
-cmp src/generated_emit.rs "$work/next-emit/module.rs"
-cmp src/generated_word.rs "$work/next-word/module.rs"
-cmp src/generated_rust.rs "$work/next-rust/module.rs"
-cmp src/generated_decl.rs "$work/next-decl/module.rs"
-cmp src/generated_body.rs "$work/next-body/module.rs"
-cmp src/generated_operand.rs "$work/next-operand/module.rs"
-cmp src/generated_wiring.rs "$work/next-wiring/module.rs"
-cmp src/generated_scanner.rs "$work/next-scanner/module.rs"
-cmp src/generated_terminal.rs "$work/next-terminal/module.rs"
+if [ -z "$dest" ]; then
+    for program in $programs; do
+        module_name "$program"
+        cmp "src/$module" "$work/next-$program/module.rs"
+    done
+else
+    check_examples "$work/next/release/omegalang"
+fi
 # Compile the same two pieces as an external library and consumer.
 rustc --edition 2024 --crate-type lib --crate-name omega_science "$work/rebuilt-column/module.rs" -o "$work/libomega_science.rlib"
 printf '%s\n' 'use omega_science::*;' 'include!("rebuilt-column/driver.rs");' > "$work/consumer.rs"
@@ -113,3 +155,4 @@ printf '%s\n' '0 1 1 1' '1 3 2' '1 1 2' > "$work/inputs"
 "$work/consumer" < "$work/inputs" > "$work/linked"
 "$work/rebuilt-column/native" < "$work/inputs" > "$work/inlined"
 cmp "$work/linked" "$work/inlined"
+finish_bootstrap "$work/rebuilt/release/omegalang" "$work/next/release/omegalang" "$dest"

@@ -421,7 +421,21 @@ names in full, slices the input and reports the original spelling on error.
 [Verus](src/column.rs) checks the decisions given these indices, including
 the declaration action, reserved name, witness punctuation and cursor bounds.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits thirteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all thirteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. The final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/bb09cc6b0acf85dd25dc980a71106d292531c8e6). The seed expands the lexer's typed folds and register constructors. It emits thirteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all thirteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+
+### Deliver the rebuilt compiler
+
+From a fixed omegalang checkout, the [science workspace](https://github.com/the-omega-institute/omegammX/issues/121) can request a compiler in an existing directory. Supply an absolute path to a new file.
+
+```sh
+sh verify.sh --bootstrap "$dest"
+```
+
+Both modes snapshot the hand-written Rust, Cargo manifest and lockfile, proof tactic and Omega inputs once. Compiler B uses the seed's modules. Compiler C uses B's modules. The script prints both compiler SHA-256 digests and compares the entire executables with `cmp`. This checks a fixed point under the same toolchain, dependencies and host code. It does not establish correctness of the seed or the hand-written code.
+
+Delivery runs both rebuilds, their module and proof checks, the external library comparison and the examples with C. Only the default check also builds and tests the checkout and compares the checked-in generated files. Delivery needs none of those generated files. After all checks pass, the script copies C to a temporary directory beside the destination, compares the copy and publishes it by hard link. Existing names, including dangling symlinks, are rejected. A failure leaves no new compiler at the requested path.
+
+Use the file only after exit zero. The caller supplies `rustc`, `mm0-rs` and Bitwuzla on `PATH` for subsequent builds. The script's temporary tools are removed on exit.
 
 The `--emit-module` option writes a standalone `module.rs` and a separate `driver.rs`. Put the former in the library and import its public functions in the binary before including the driver. The stdin protocol is the same as in `impl.rs`.
 
