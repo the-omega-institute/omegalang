@@ -209,7 +209,7 @@ mise run harness-setup
 
 安装器查询 GitHub 发行时沿用显式 CI 凭据或本机 `gh` 的 github.com 登录。可运行 `gh auth status --hostname github.com` 核对。没有凭据时，公开查询共用 GitHub 的匿名配额。请勿把令牌写入模板答案或版本文件。
 
-OmegaLang 的 `dev` 分支按 [Copier 答案](.chrono-harness/template-answers.yml)固定正式版，包括 Runner 0.1.50 和 chrono-pr 0.2.0。安装时校验当前平台的 SHA-256。[混合选版与单次覆盖示例](.chrono-harness/TEMPLATE.zh-CN.md#保存各工具的版本选择)
+OmegaLang 的 `dev` 分支按 [Copier 答案](.chrono-harness/template-answers.yml)固定正式版，包括 Runner 0.1.51 和 chrono-pr 0.2.0。安装时校验当前平台的 SHA-256。[混合选版与单次覆盖示例](.chrono-harness/TEMPLATE.zh-CN.md#保存各工具的版本选择)
 
 首次安装会从 origin 识别 GitHub 仓库与默认分支。运行 `mise current` 查看实际采用的版本。AI 打开根目录的 AGENTS.md 或 CLAUDE.md 即可阅读默认工作规则。
 

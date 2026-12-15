@@ -458,7 +458,7 @@ When setup needs GitHub release metadata, it uses the supplied CI credentials or
 
 Setup reads the GitHub repository and default branch from `origin`. Run `mise current` to see the installed tools. Open `AGENTS.md` or `CLAUDE.md` for this project's working instructions. The project starts in English. You can [switch the generated guides and GitHub forms to Simplified Chinese](.chrono-harness/TEMPLATE.md#language).
 
-OmegaLang's `dev` branch pins stable releases in the [Copier answers](.chrono-harness/template-answers.yml), including Runner 0.1.50 and chrono-pr 0.2.0. Setup verifies the SHA-256 for your platform. [Version selection](.chrono-harness/TEMPLATE.md#tool-versions)
+OmegaLang's `dev` branch pins stable releases in the [Copier answers](.chrono-harness/template-answers.yml), including Runner 0.1.51 and chrono-pr 0.2.0. Setup verifies the SHA-256 for your platform. [Version selection](.chrono-harness/TEMPLATE.md#tool-versions)
 
 A host can use a default branch such as `trunk`. The initial push reads the default branch from the GitHub event. Local setup generates case-sensitive branch filters for that branch, `dev` and `main`. On a new repository, start the registered worktree from the parentless default-branch commit and submit the generated workflow and host answers in its first pull request. Rerun setup after renaming the default branch. Pull requests check their merge commit. Landed pushes check the event's before and after commits.
 
