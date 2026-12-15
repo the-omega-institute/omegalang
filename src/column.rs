@@ -459,6 +459,22 @@ pub fn symbol_slot(slot: usize, first: usize, limit: usize, bind: bool) -> Optio
     if id == 0 { None } else { Some((id - 1) as usize) }
 }
 
+/// The host compares full module token sequences. Qualification never
+/// extends the frozen upper limit of a template's export group.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (first <= limit <= 4096 && 0 < slot <= limit &&
+            if qualified { exact } else { first < slot }),
+        r.is_some() ==> r.unwrap() < limit && r.unwrap() + 1 == slot,
+))]
+pub fn call_slot(slot: usize, first: usize, limit: usize, qualified: bool, exact: bool) -> Option<usize> {
+    if first > limit || limit > 4096 { return None; }
+    let start = generated_decl::omega_call_start([
+        first as u64, limit as u64, qualified as u64, exact as u64,
+    ]).1[0];
+    symbol_slot(slot, start as usize, limit, false)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum TypeForm {
     Invalid,
@@ -956,32 +972,44 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= count <= 128,
+    requires done <= count < usize::MAX,
     ensures r.is_none() == (done == count),
         r.is_some() ==> r.unwrap() < count &&
-            (if reverse { r.unwrap() + done + 1 == count } else { r.unwrap() == done }),
+            (if reverse { r.unwrap() + done + 1 == count }
+             else { r.unwrap() == done && count - (r.unwrap() + 1) < count - done }),
 ))]
 pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<usize> {
-    let (_, [slot]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64]);
+    let (_, [_, slot]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0]);
     if slot == 0 { None } else { Some((slot - 1) as usize) }
 }
 
+// Each successor is the first remaining nonempty phase, or the result.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures looped || paired ==> r[0] == 0,
-        !looped && !paired ==> ext_equal(r, [1u64,2,3,4,5]),
+    ensures r[0] == (if looped || paired { 0int } else { 1 }),
+        forall|i: int| 1 <= i < 5 ==> i < #[trigger] r[i] <= 5,
+        (r[1] == 2) == (nodes > 0),
+        forall|i: int| 1 <= i <= 2 ==>
+            (#[trigger] r[i] == 3) == (premises > 0 && (i >= 2 || nodes == 0)),
+        forall|i: int| 1 <= i <= 3 ==>
+            (#[trigger] r[i] == 4) == (checks > 0 && (i >= 3 || premises == 0)
+                && (i >= 2 || nodes == 0)),
 ))]
-pub fn call_plan(looped: bool, paired: bool) -> [u64; 5] {
-    generated_operand::omega_call([looped as u64, paired as u64]).1
+pub fn call_plan(looped: bool, paired: bool, nodes: usize, premises: usize, checks: usize) -> [u64; 5] {
+    generated_operand::omega_call([
+        looped as u64, paired as u64, nodes as u64, premises as u64, checks as u64,
+    ]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= count,
-    ensures done == count ==> ext_equal(r, [5u64,0]),
-        done < count && done == 0 ==> ext_equal(r, [0u64,1]),
-        0 < done < count ==> ext_equal(r, [8u64,1]),
+    requires 3 <= phase <= 4, capacity <= 4096,
+    ensures r <= 3,
+        (r == 0) == (used + (if known { 0int } else { 1 }) > capacity),
+        (r == 1) == (known && used <= capacity),
+        (r == 2) == (!known && used < capacity && phase == 3),
+        (r == 3) == (!known && used < capacity && phase == 4),
 ))]
-pub fn argument(count: usize, done: usize) -> [u64; 2] {
-    generated_operand::omega_argument([count as u64, done as u64]).1
+pub fn merge_bound(phase: u64, known: bool, used: usize, capacity: usize) -> u64 {
+    generated_operand::omega_merge([phase, known as u64, used as u64, capacity as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1165,7 +1193,7 @@ pub fn result_header(pair: bool, here: bool, after: bool) -> [u64; 2] {
         done < count ==> r.1 == done + 1 && r.1 <= count && count - r.1 < count - done,
 ))]
 pub fn formal(count: usize, done: usize, given: bool) -> (u64, usize) {
-    let (_, [sep, next]) = generated_operand::omega_formal([count as u64, done as u64, given as u64]);
+    let (_, [sep, next]) = generated_operand::omega_step([count as u64, done as u64, 0, given as u64]);
     (sep, next as usize)
 }
 
