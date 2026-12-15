@@ -194,153 +194,174 @@ impl Circuit {
         }
         Ok(enabled)
     }
-    // verus-boundary 314f60ed20d00075488477c83ccec400012e8a1851741fd5e2601abde10906bc Encode a branch-specific violation as a wire in the certificate.
-    fn fault(&mut self, branch: Wire, violation: Wire) -> Result<Wire> {
-        let fault = self.and(branch, violation)?;
-        if fault != F {
-            self.faults.insert(fault);
+    // verus-boundary 621e9710daac603f36b2cf50c8d36f0c5d4a032e849928ee86bbf1349ada9cbf Store each live wire and the selected source for its LRAT proof.
+    fn record(&mut self, wire: Wire, check: Option<(Bound, &Values)>) {
+        let (same, choice) = check.map_or((false, false), |((a, b), _)| {
+            (a == b, self.choices.contains_key(&a))
+        });
+        match (column::collect(wire, same, choice), check) {
+            (0, _) => return,
+            (2, Some(((a, _), values))) => { self.reflexive.insert(wire, values.word(a)); }
+            (3, Some(((a, _), _))) => { self.call_goals.insert(wire, a); }
+            _ => {}
         }
-        Ok(fault)
+        self.faults.insert(wire);
+    }
+    // verus-boundary d87afa864c5a37044a128cfa641b9e0fea0c21eb5bc89b3ae626b29d883dc4b9 Gate a violation on the selected branch before recording it.
+    fn fault(&mut self, branch: Wire, violation: Wire) -> Result<()> {
+        let wire = self.and(branch, violation)?;
+        self.record(wire, None);
+        Ok(())
     }
     // Retain both mismatch directions, even when the front end interned
     // the postcondition and the returned value into one SSA node.
-    // verus-boundary 61b3695b1cb245169af1e1d645251fe1745f42b2efd2c2097cb7c7d5bbb003f2 Encode per-bit equality violations for one SSA exit.
+    // verus-boundary be11145a1e681c147dde34f9b27dbb3d2925ff6c98ebee4fea4fe6c2cdc73be5 Encode per-bit equality violations for one SSA exit.
     fn post(&mut self, branch: Wire, tests: &[Bound], values: &Values) -> Result<()> {
         let plan = column::branch_plan(true);
         for &(a, b) in tests {
             for (x, y) in values.word(a).into_iter().zip(values.word(b)) {
                 let (left, right) = self.bits(&plan, x, y, branch)?;
-                self.faults.extend([left, right].into_iter().filter(|&wire| wire != F));
+                self.record(left, None);
+                self.record(right, None);
             }
         }
         Ok(())
     }
-    // verus-boundary 00b08c6093e5c6c821b1c7792f8ec3b48a0c0b5ec3f73962a9e620993fb973f0 Translate typed straight-line SSA to OC01 records and output wire maps.
-    fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
-        if f.inputs == 0 || f.inputs > 1023 {
+    // verus-boundary 85e51d6a4a3e77faa0824c3aa3f4ba50d159590002bd36b90db7d9cde304b602 Execute one ordered SSA operation and store the selected output and proof inputs.
+    fn node(
+        &mut self, node: Node, predicate: bool, checks: usize, wires: &[Wire; 4], values: &mut Values,
+    ) -> Result<()> {
+        let ([x, y, c, d], [kind, sub, high, branch, save]) =
+            column::circuit_node(node, predicate, checks);
+        let op = [Op::Add, Op::Sub][sub as usize];
+        let (out, flag) = match kind {
+            1 => self.lane(values.word(x), values.word(y), Lane::Binary(op))?,
+            2 => self.lane(values.word(x), values.word(y),
+                Lane::Limb(op, high == 1, values.word(c)[0]))?,
+            3 => {
+                let cond = self.cmp(values.word(x), values.word(y))?;
+                if save == 1 {
+                    self.choices.insert(Atom::Temp(values.0.len()), (cond, c, d));
+                }
+                let plan = column::branch_plan(false);
+                let (a, b) = (values.word(c), values.word(d));
+                let mut out = [F; 64];
+                for i in 0..64 {
+                    out[i] = self.bits(&plan, a[i], b[i], cond)?.0;
+                }
+                (out, F)
+            }
+            _ => return Err(GAP.into()),
+        };
+        if branch != 0 {
+            self.fault(wires[branch as usize], flag)?;
+        }
+        values.0.push(out);
+        Ok(())
+    }
+
+    // verus-boundary d68f51a1dad25f0b18e0a41bb524b1aeab3a0ed60a94bd6f022b7cfb654557cd Traverse selected slices and connect the generated obligations to real circuit wires.
+    pub(crate) fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
+        let checks = f.checks.len();
+        let [inputs, steps @ ..] = column::obligations(f.inputs, f.predicate_len, f.nodes.len(), checks);
+        if inputs == 0 {
             return Err(GAP.into());
         }
-        self.inputs = (f.inputs * 64) as Wire;
+        self.inputs = (inputs * 64) as Wire;
         let mut values = Values::default();
-        for &node in &f.nodes[..f.predicate_len] {
-            let Node::Limb { op: Op::Sub, x, y, carry, high: true } = node else {
-                return Err(GAP.into());
-            };
-            let (out, _) = self.lane(
-                values.word(x), values.word(y), Lane::Limb(Op::Sub, true, values.word(carry)[0]),
-            )?;
-            values.0.push(out);
-        }
-        let filter = self.guard(&f.requires, &values)?;
-        let active = self.guard(&f.guard, &values)?;
-        let inactive = self.not(active)?;
-        let mut failed = F;
-        for &(a, b) in &f.guard {
-            let (_, violation) = self.lane(values.word(a), values.word(b), Lane::Violation)?;
-            failed = self.or(failed, violation)?;
-            self.fault(active, violation)?;
-        }
-        let no_failure = self.not(failed)?;
-        self.fault(inactive, no_failure)?;
-        for &node in &f.nodes[f.predicate_len..] {
-            let word = match node {
-                Node::Binary(op, a, b) => {
-                    let (sum, flag) = self.lane(values.word(a), values.word(b), Lane::Binary(op))?;
-                    self.fault(active, flag)?;
-                    sum
-                }
-                Node::Limb {
-                    op,
-                    x,
-                    y,
-                    carry,
-                    high,
-                } => {
-                    self.lane(
-                        values.word(x), values.word(y), Lane::Limb(op, high, values.word(carry)[0]),
-                    )?.0
-                }
-                Node::Select {
-                    left,
-                    right,
-                    yes,
-                    no,
-                } => {
-                    let cond = self.cmp(values.word(left), values.word(right))?;
-                    if !f.checks.is_empty() {
-                        self.choices
-                            .insert(Atom::Temp(values.0.len()), (cond, yes, no));
+        let lists = [&f.requires, &f.guard, &f.post, &f.otherwise];
+        // Filter, active, inactive, disjunction of failed guards.
+        let mut wires = [F; 4];
+        for &[action, x, y] in steps.as_chunks::<3>().0 {
+            let (a, b) = (x as usize, y as usize);
+            match action {
+                0 => {}
+                1 | 6 => {
+                    for &node in &f.nodes[a..b] {
+                        self.node(node, action == 1, checks, &wires, &mut values)?;
                     }
-                    let plan = column::branch_plan(false);
-                    let (a, b) = (values.word(yes), values.word(no));
-                    let mut out = [F; 64];
-                    for i in 0..64 {
-                        out[i] = self.bits(&plan, a[i], b[i], cond)?.0;
-                    }
-                    out
                 }
-            };
-            values.0.push(word);
-        }
-        for &(a, b) in f.checks.keys() {
-            let (_, violation) = self.lane(values.word(a), values.word(b), Lane::Violation)?;
-            let goal = self.fault(active, violation)?;
-            if a == b && goal != F {
-                self.reflexive.insert(goal, values.word(a));
-            } else if self.choices.contains_key(&a) && goal != F {
-                self.call_goals.insert(goal, a);
+                2 => wires[b] = self.guard(lists[a], &values)?,
+                3 => wires[b] = self.not(wires[a])?,
+                4 => {
+                    for &(x, y) in lists[a] {
+                        let (_, bad) = self.lane(values.word(x), values.word(y), Lane::Violation)?;
+                        wires[3] = self.or(wires[3], bad)?;
+                        self.fault(wires[b], bad)?;
+                    }
+                }
+                5 => {
+                    let absent = self.not(wires[a])?;
+                    self.fault(wires[b], absent)?;
+                }
+                7 => {
+                    for &(x, y) in f.checks.keys() {
+                        let (_, bad) = self.lane(values.word(x), values.word(y), Lane::Violation)?;
+                        let goal = self.and(wires[b], bad)?;
+                        self.record(goal, Some(((x, y), &values)));
+                    }
+                }
+                8 => self.post(wires[b], lists[a], &values)?,
+                _ => return Err(BAD_PLAN.into()),
             }
         }
-        self.post(active, &f.post, &values)?;
-        self.post(inactive, &f.otherwise, &values)?;
-        Ok((filter, active, values))
+        Ok((wires[0], wires[1], values))
     }
 
     // A second, independent lane ranges over all states in the strengthened
     // invariant. The initial precondition need not hold after a subtraction.
-    // verus-boundary 70f1b2d264be98368de34aeb5091cda9120e5b93c32b03a282f091fe53b1f084 Encode initialization, strict descent, closure and exit as OC01 obligations.
-    fn countdown(
+    // verus-boundary ba992b3704565544dc150f23ff592cdcbd048afc5a76dae25c324ca7b22c05ff Connect the generated loop schedule to independent input and state wires.
+    pub(crate) fn countdown(
         &mut self,
         f: &Function,
         c: Countdown,
         bound: u64,
     ) -> Result<(Wire, Wire, Word, Word)> {
-        self.inputs = 128;
+        let [inputs, limit, next, stopped, steps @ ..] = column::induction(bound, c.invariant);
+        self.inputs = inputs as Wire;
         let values = Values::default();
-        let (x, state) = (values.word(Atom::Param(0)), values.word(Atom::Param(1)));
         let constant = |n| values.word(Atom::Const(n));
-        let limit = constant(bound.min(c.invariant));
-        let requires = self.guard(&f.requires, &values)?;
-        let in_range = self.cmp(state, limit)?;
-        let filter = self.and(requires, in_range)?;
-        let init = self.cmp(x, limit)?;
-        let outside = self.not(init)?;
-        self.fault(T, outside)?;
-
-        let active = self.cmp(constant(c.guard), state)?;
-        let (next, borrow) = self.lane(state, constant(c.step), Lane::Binary(Op::Sub))?;
-        self.fault(active, borrow)?;
-        let no_decrease = self.cmp(state, next)?;
-        self.fault(active, no_decrease)?;
-        let preserved = self.cmp(next, limit)?;
-        let escaped = self.not(preserved)?;
-        self.fault(active, escaped)?;
-        let stopped = self.not(active)?;
-        let bad_exit = self.cmp(constant(c.exit), state)?;
-        self.fault(stopped, bad_exit)?;
-        Ok((filter, active, next, state))
+        let mut words = [
+            values.word(Atom::Param(0)), values.word(Atom::Param(1)), constant(limit),
+            constant(c.guard), constant(c.step), constant(c.exit), [F; 64],
+        ];
+        let mut filter = self.guard(&f.requires, &values)?;
+        let mut branches = [T, F, F];
+        for &[action, left, right, on] in steps.as_chunks::<4>().0 {
+            let (a, b, gate) = (left as usize, right as usize, on as usize);
+            match action {
+                1 => {
+                    let enabled = self.cmp(words[a], words[b])?;
+                    filter = self.and(filter, enabled)?;
+                }
+                2 => branches[gate] = self.cmp(words[a], words[b])?,
+                3 | 4 => {
+                    let test = self.cmp(words[a], words[b])?;
+                    let bad = if action == 4 { self.not(test)? } else { test };
+                    self.fault(branches[gate], bad)?;
+                }
+                5 => {
+                    let (out, borrow) = self.lane(words[a], words[b], Lane::Binary(Op::Sub))?;
+                    words[next as usize] = out;
+                    self.fault(branches[gate], borrow)?;
+                }
+                6 => branches[b] = self.not(branches[a])?,
+                _ => return Err(BAD_PLAN.into()),
+            }
+        }
+        Ok((filter, branches[1], words[next as usize], words[stopped as usize]))
     }
 
-    // verus-boundary 6da73f8f80b1b7b9ae988c5f6cbcd4dae025bb05b48c68853d7dea3642fc359a Combine the violation wires into the OC01 output.
-    fn violation(&mut self) -> Result<Wire> {
+    // verus-boundary 683add4cf2512050def81ca24bd73bd7ec8f409450e73ecd1ef362ee72a2487b Combine the violation wires into the OC01 output.
+    pub(crate) fn violation(&mut self) -> Result<Wire> {
         let mut bad = F;
         for v in self.faults.clone() {
             bad = self.or(bad, v)?;
         }
         Ok(bad)
     }
-    // verus-boundary 7584af52f1af301abd84baef934f1b4d30d31a7205d441f6d1757ded1449dbce Serialize header and NAND records as little-endian OC01.
-    fn bytes(&self, filter: Wire, bad: Wire) -> Vec<u8> {
+    // verus-boundary 86fe4238d81ca47639b24993736af6f94f94779d1c5b75c74cce085b11c51823 Serialize header and NAND records as little-endian OC01.
+    pub(crate) fn bytes(&self, filter: Wire, bad: Wire) -> Vec<u8> {
         let mut out = b"OC01".to_vec();
         for n in [self.inputs, self.gates.len() as u16, filter, bad] {
             out.extend(n.to_le_bytes());
@@ -401,7 +422,7 @@ impl Circuit {
     }
 }
 #[derive(Default)]
-struct Values(Vec<Word>);
+pub(crate) struct Values(Vec<Word>);
 impl Values {
     // verus-boundary 50e17721ebc07caf34791b563896196826f6015a5e8e8e0467b08d837e540b61 Map each SSA operand to its ordered OC01 bit wires.
     fn word(&self, a: Atom) -> Word {
