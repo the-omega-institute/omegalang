@@ -17,6 +17,8 @@ pub mod generated_body;
 pub mod generated_operand;
 #[path = "generated_wiring.rs"]
 mod generated_wiring;
+#[path = "generated_lrat.rs"]
+mod generated_lrat;
 #[path = "generated_scanner.rs"]
 mod generated_scanner;
 #[path = "generated_terminal.rs"]
@@ -1864,6 +1866,156 @@ pub fn ripple_plan(sub: bool, high: bool) -> BitPlan {
 ))]
 pub fn branch_plan(post: bool) -> BitPlan {
     generated_wiring::omega_branch_bits([post as u64]).1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn nand_cnf(p: [u64;9], x:bool, y:bool, z:bool) -> bool {
+        let s = seq![false, x, y, z, !x, !y, !z];
+        (s[p[0] as int] || s[p[1] as int] || s[p[2] as int]) &&
+        (s[p[3] as int] || s[p[4] as int] || s[p[5] as int]) &&
+        (s[p[6] as int] || s[p[7] as int] || s[p[8] as int])
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures ext_equal(p, [1u64,3,0,2,3,0,4,if tied {6u64} else {5},if tied {0u64} else {6}]),
+        forall|x:bool,y:bool,z:bool| (tied ==> x == y) ==>
+            (#[trigger] nand_cnf(p,x,y,z) == (z == !(x && y))),
+))]
+pub fn nand_clauses(tied: bool) -> [u64; 9] {
+    generated_lrat::omega_nand([tied as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == -1, r[1] == 2, r[2] == filter, r[3] == bad,
+))]
+pub fn cnf_units(filter: u16, bad: u16) -> [i32; 4] {
+    let (_, [f, t, a, b, sign]) = generated_lrat::omega_units([filter as u64, bad as u64]);
+    [[f as i32, -(f as i32)][sign as usize], t as i32, a as i32, b as i32]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (second == 0),
+        r.1 == (if second == 0 { 1int } else if third == 0 { 2 } else { 3 }),
+))]
+pub fn clause_arity(second: i32, third: i32) -> (bool, usize) {
+    let (_, [unit, count]) = generated_lrat::omega_arity([(second != 0) as u64, (third != 0) as u64]);
+    (unit == 1, count as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if n < 0 { 2int } else if n > 0 { 1 } else { 0 }),
+))]
+fn polarity(n: i32) -> u64 {
+    if n < 0 { 2 } else if n > 0 { 1 } else { 0 }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <= 2, (r == 1) == (lit != 0 && value == 0),
+        (r == 2) == ((lit > 0 && value > 0) || (lit < 0 && value < 0)),
+))]
+pub fn literal_state(lit: i32, value: i32) -> u64 {
+    generated_lrat::omega_literal([polarity(lit), polarity(value)]).1[0]
+}
+
+/// Cache both polarities once per assignment. Slot zero is padding.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == (if padding || value < 0 { 0int } else if value == 0 { 1 } else { 2 }),
+        r[1] == (if padding || value > 0 { 0int } else if value == 0 { 1 } else { 2 }),
+))]
+pub fn assigned(padding: bool, value: i32) -> [u8; 2] {
+    let lit = if padding { 0 } else { 1 };
+    [literal_state(lit, value) as u8, literal_state(-lit, value) as u8]
+}
+
+/// Two open literals cannot be a reason, even if the third is false.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires a <= 2, b <= 2, c <= 2,
+    ensures r <= 4,
+        (r == 0) == (a == 0 && b == 0 && c == 0),
+        (r == 1) == (a == 1 && b == 0 && c == 0),
+        (r == 2) == (a == 0 && b == 1 && c == 0),
+        (r == 3) == (a == 0 && b == 0 && c == 1),
+        (r == 4) == (a == 2 || b == 2 || c == 2 || (a == 1 && b == 1)
+            || (a == 1 && c == 1) || (b == 1 && c == 1)),
+))]
+pub fn propagation(a: u64, b: u64, c: u64) -> u64 {
+    generated_lrat::omega_propagate([a, b, c]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires index <= 262144,
+    ensures r == (if !needed { 0int } else if learned != 0 { learned as int } else { index+1 }),
+))]
+pub fn reason(needed: bool, index: usize, learned: usize) -> usize {
+    generated_lrat::omega_reason([needed as u64, index as u64, learned as u64]).1[0] as usize
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires index <= 262144,
+    ensures r[0] == 1, r[1] == 1, r[2] == (if id != index+1 { 1int } else { 0 }),
+))]
+pub fn trace(index: usize, id: usize) -> [u64;3] {
+    generated_lrat::omega_trace([index as u64, id as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (if conflict { 1int } else if !available { 0 } else if yes { 2 }
+        else if no { 3 } else if width >= 128 { 5 } else { 4 }),
+        r.1[0] == wire, r.1[1] == -(wire as int),
+))]
+pub fn rup_split(conflict: bool, available: bool, yes: bool, no: bool, width: usize, wire: u16)
+    -> (u64, [i32; 2])
+{
+    let (_, [action, a, b]) = generated_lrat::omega_split([
+        conflict as u64, available as u64, yes as u64, no as u64, width as u64,
+    ]);
+    let signs = [wire as i32, -(wire as i32)];
+    (action, [signs[a as usize], signs[b as usize]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 3,
+    ensures r == (if mode == 0 { if bits == 0 { 4int } else { 5 } }
+        else if mode == 2 { if conflict { 0 } else { 3 } }
+        else if conflict { 1 } else if mode == 1 && choice { 2 } else { 0 }),
+))]
+pub fn learn(mode: u64, conflict: bool, choice: bool, bits: usize) -> u64 {
+    generated_lrat::omega_learn([mode, conflict as u64, choice as u64, bits as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base <= 262144, last <= 524288,
+    ensures r[0] == (if last >= base+16384 { 0int } else if width > 128 { 2 }
+        else if hints == 0 { 3 } else { 1 }),
+        r[1] == last+1,
+))]
+pub fn lrat_line(base: usize, last: usize, width: usize, hints: usize) -> [u64; 2] {
+    generated_lrat::omega_line([base as u64, last as u64, width as u64, hints as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (0 < hint <= last), r.1 == (bytes <= 16*1024*1024),
+))]
+pub fn lrat_check(hint: usize, last: usize, bytes: usize) -> (bool, bool) {
+    let (_, [valid, fits]) = generated_lrat::omega_check([hint as u64, last as u64, bytes as u64]);
+    (valid == 1, fits == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ext_equal(r, [1u64,32,2,48,3,32,48,10,32,1]),
+))]
+pub fn lrat_layout() -> [u64; 10] {
+    generated_lrat::omega_layout([0]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires -65535 <= lit <= 65535,
+    ensures r == -(lit as int),
+))]
+pub fn learned_literal(lit: i32) -> i32 {
+    [lit, -lit][lrat_layout()[9] as usize]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

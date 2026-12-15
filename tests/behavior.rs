@@ -1980,6 +1980,86 @@ fn finite_branch_faults_reject_each_direction_independently() {
 }
 
 #[test]
+fn tied_nands_keep_each_unit_reason_in_propagation_order() {
+    let mut c = finite::Circuit::default();
+    c.inputs = 1;
+    let mut last = 3;
+    let gates = 32767;
+    for _ in 0..gates {
+        last = c.nand(last, last).unwrap();
+    }
+    let start = std::time::Instant::now();
+    let cnf = finite::Cnf::from(&c, 3, last);
+    let build = start.elapsed();
+    let start = std::time::Instant::now();
+    let reasons = cnf.propagate(&[]).unwrap();
+    eprintln!("{gates} tied gates, CNF {build:?}, propagation {:?}", start.elapsed());
+    assert_eq!(reasons.len(), gates + 2);
+    assert_eq!(&reasons[..4], &[3*gates+3, 3*gates+4, 5, 3*gates+2]);
+}
+
+#[test]
+fn lrat_decisions_match_partial_assignments_and_learned_ids() {
+    let rules = front::parse(include_str!("../bootstrap/lrat.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_lrat.rs"));
+    for a in -1..=1 {
+        for b in -1..=1 {
+            for c in -1..=1 {
+                for clause in [[1, -2, 3], [-1, -2, 0], [1, 0, 0]] {
+                    let mut states = [0; 3];
+                    let mut open = vec![];
+                    let mut satisfied = false;
+                    for (i, value) in [a,b,c].into_iter().enumerate() {
+                        states[i] = column::literal_state(clause[i], value);
+                        if clause[i] != 0 && value == 0 { open.push(i + 1); }
+                        satisfied |= clause[i] * value > 0;
+                    }
+                    let expected = if satisfied || open.len() > 1 { 4 }
+                        else { open.first().copied().unwrap_or(0) };
+                    assert_eq!(column::propagation(states[0], states[1], states[2]), expected as u64);
+                }
+            }
+        }
+    }
+    assert_eq!(column::reason(true, 7, 0), 8);
+    assert_eq!(column::reason(true, 7, 10), 10);
+    assert_eq!(column::reason(false, 7, 10), 0);
+    assert_eq!(column::trace(7, 8)[2], 0);
+    assert_eq!(column::trace(7, 10)[2], 1);
+    assert_eq!(column::rup_split(false, true, false, false, 127, 35), (4, [35, -35]));
+    assert_eq!(column::rup_split(false, true, false, false, 128, 35).0, 5);
+    assert_eq!(column::rup_split(false, true, true, false, 128, 35).0, 2);
+    assert_eq!(column::rup_split(false, true, false, true, 128, 35).0, 3);
+    assert_eq!(column::rup_split(true, false, false, false, 128, 0).0, 1);
+    assert_eq!(column::rup_split(false, false, false, false, 0, 0).0, 0);
+}
+
+#[test]
+fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
+    let mut proof = finite::Lrat::new(7);
+    for hints in [vec![], vec![1,0], vec![1,8]] {
+        assert!(proof.append(&[3], hints).is_err());
+        assert!(proof.text.is_empty());
+    }
+    assert_eq!(proof.append(&[7, -4], vec![5, 3]).unwrap(), 8);
+    assert_eq!(proof.append(&[], vec![8, 2]).unwrap(), 9);
+    assert_eq!(proof.text, "8 -7 4 0 5 3 0\n9 0 8 2 0\n");
+    assert!(proof.append(&[1; 129], vec![1]).is_err());
+    assert_eq!(proof.append(&[1; 128], vec![1]).unwrap(), 10);
+    for n in 11..=7+16384 {
+        assert_eq!(proof.append(&[], vec![1]).unwrap(), n);
+    }
+    assert_eq!(proof.append(&[], vec![1]).unwrap_err(), "PROOF_GAP: RUP clause limit");
+    let mut exact = finite::Lrat::new(4);
+    let cap = 16*1024*1024;
+    exact.text = " ".repeat(cap - "5 0 1 0\n".len());
+    assert_eq!(exact.append(&[], vec![1]).unwrap(), 5);
+    assert_eq!(exact.text.len(), cap);
+    assert_eq!(exact.append(&[], vec![1]).unwrap_err(), "PROOF_GAP: LRAT byte limit");
+    assert_eq!(exact.text.len(), cap);
+}
+
+#[test]
 fn generated_gate_plans_follow_the_oc01_truth_table() {
     for x in [false, true] {
         for y in [false, true] {

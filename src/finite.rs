@@ -51,7 +51,7 @@ pub const LEMMA_WITNESS: &[u8] = &[0];
 #[derive(Default)]
 pub(crate) struct Circuit {
     compact: bool,
-    inputs: Wire,
+    pub(crate) inputs: Wire,
     gates: Vec<(Wire, Wire)>,
     intern: BTreeMap<(Wire, Wire), Wire>,
     inverses: BTreeMap<Wire, Wire>,
@@ -62,8 +62,8 @@ pub(crate) struct Circuit {
     sites: BTreeMap<Wire, [Wire; 5]>,
 }
 impl Circuit {
-    // verus-boundary 6310db7195474f535da621b7e76353040aeeb8594c5defca1bd3c47b89b9517d Translate a pair of SSA wire handles to a shared OC01 NAND record.
-    fn nand(&mut self, a: Wire, b: Wire) -> Result<Wire> {
+    // verus-boundary cb656e60349257e4fc61ee1d76de5b987a008b54d6eb3042dbc555ae9d86aea7 Translate a pair of SSA wire handles to a shared OC01 NAND record.
+    pub(crate) fn nand(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         let key = crate::column::wire_key(a, b);
         let cached = self.intern.get(&key).copied().unwrap_or(0);
         let z = crate::column::wire_slot(self.inputs, self.gates.len(), key, cached).ok_or(GAP)?;
@@ -413,197 +413,186 @@ impl Values {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Split<'a> {
+    Inputs(&'a [Wire]),
+    Choice(&'a Circuit, Atom),
+}
+
 // A fixed clause order lets L0 rederive IDs without accepting a compiler CNF.
-struct Cnf {
+pub(crate) struct Cnf {
     clauses: Vec<[i32; 3]>,
     incident: Vec<Vec<usize>>,
     units: Vec<usize>,
     learned: BTreeMap<usize, usize>,
 }
 impl Cnf {
-    // verus-boundary 7428cec39bae7ad34ce6ecf33f830e60a0ccd52dddc759d9ca9bfce842b341a0 Index outgoing proof clauses by occurrence and clause number.
+    // verus-boundary 7ed5ffeea9487a21a96a4f0cea91c9ebc20faec95a66de0279ecd92bbe5fa414 Index outgoing proof clauses by occurrence and clause number.
     fn push(&mut self, clause: [i32; 3]) {
         let id = self.clauses.len();
-        if clause[1] == 0 {
+        let (unit, width) = column::clause_arity(clause[1], clause[2]);
+        if unit {
             self.units.push(id);
         }
-        for &lit in clause.iter().take_while(|x| **x != 0) {
+        for &lit in &clause[..width] {
             self.incident[lit.unsigned_abs() as usize].push(id);
         }
         self.clauses.push(clause);
     }
-    // verus-boundary 0cb3afd95e42000ff3bf55dff9e28372137334cd992bc0f583bf070555d37745 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
-    fn from(c: &Circuit, filter: Wire, bad: Wire) -> Self {
+    // verus-boundary 7e3b94c721cad7f55762c4ec48d43293cf1882bd4c552c9ac776b9c6e2c07aa0 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
+    pub(crate) fn from(c: &Circuit, filter: Wire, bad: Wire) -> Self {
         let mut cnf = Self {
             clauses: vec![],
             incident: vec![vec![]; 3 + c.inputs as usize + c.gates.len()],
             units: vec![],
             learned: BTreeMap::new(),
         };
-        cnf.push([-1, 0, 0]);
-        cnf.push([2, 0, 0]);
+        let [f, t, filter, bad] = column::cnf_units(filter, bad);
+        cnf.push([f, 0, 0]);
+        cnf.push([t, 0, 0]);
         for (i, &(a, b)) in c.gates.iter().enumerate() {
             let (a, b, z) = (a as i32, b as i32, i as i32 + c.inputs as i32 + 3);
-            cnf.push([a, z, 0]);
-            cnf.push([b, z, 0]);
-            cnf.push(if a == b { [-a, -z, 0] } else { [-a, -b, -z] });
+            let slots = [0, a, b, z, -a, -b, -z];
+            for row in column::nand_clauses(a == b).chunks_exact(3) {
+                cnf.push([slots[row[0] as usize], slots[row[1] as usize], slots[row[2] as usize]]);
+            }
         }
-        cnf.push([filter as i32, 0, 0]);
-        cnf.push([bad as i32, 0, 0]);
+        cnf.push([filter, 0, 0]);
+        cnf.push([bad, 0, 0]);
         cnf
     }
-    // verus-boundary 4b656a8003714d392b748c742ce423f8b173759666c01fdf994c1ee0d8360671 Translate the clause database to an untrusted LRAT reason sequence, rechecked in L0.
-    fn propagate(&self, assumed: &[i32]) -> Option<Vec<usize>> {
-        let mut values = vec![0i32; self.incident.len()];
+    // verus-boundary 523057b00fa0854cc7eea89171fd72053ca90f27d8987d3a61023bb2ffd2389e Translate the clause database to an untrusted LRAT reason sequence, rechecked in L0.
+    pub(crate) fn propagate(&self, assumed: &[i32]) -> Option<Vec<usize>> {
+        let mut values = vec![column::assigned(false, 0); self.incident.len()];
+        values[0] = column::assigned(true, 0);
         let mut queue = self.units.clone();
         for &lit in assumed {
             let i = lit.unsigned_abs() as usize;
-            values[i] = lit.signum();
+            values[i] = column::assigned(false, lit);
             queue.extend_from_slice(&self.incident[i]);
         }
         let mut trail = Vec::new();
         let mut cursor = 0;
-        'next: while cursor < queue.len() {
+        while cursor < queue.len() {
             let id = queue[cursor];
             cursor += 1;
-            let mut unit = 0;
-            for &lit in &self.clauses[id] {
-                if lit == 0 {
-                    break;
-                }
-                let v = values[lit.unsigned_abs() as usize];
-                let Some(next) = crate::limits::rup_literal(v == lit.signum(), v == 0, lit, unit)
-                else {
-                    continue 'next;
-                };
-                unit = next;
+            let [a, b, c] = self.clauses[id];
+            let state = |lit: i32| values[lit.unsigned_abs() as usize][(lit < 0) as usize] as u64;
+            let position = column::propagation(state(a), state(b), state(c));
+            if position == 4 {
+                continue;
             }
+            let unit = [0, a, b, c][position as usize];
             let v = unit.unsigned_abs() as usize;
             trail.push((v, id));
-            if unit == 0 {
+            if position == 0 {
                 // Start with the conflict and retain the reasons for every
                 // falsified literal it depends on, in propagation order.
                 let mut needed = vec![false; values.len()];
                 needed[0] = true;
                 let mut hints = vec![];
-                for (variable, reason) in trail.into_iter().rev() {
-                    if needed[variable] {
-                        hints.push(self.learned.get(&reason).copied().unwrap_or(reason + 1));
+                let [backward, restore, _] = column::trace(0, 0);
+                let mut steps = trail.into_iter();
+                while let Some((variable, reason)) = if backward == 1 { steps.next_back() } else { steps.next() } {
+                    let learned = self.learned.get(&reason).copied().unwrap_or(0);
+                    let hint = column::reason(needed[variable], reason, learned);
+                    if hint != 0 {
+                        hints.push(hint);
                         for lit in self.clauses[reason] {
                             needed[lit.unsigned_abs() as usize] = true;
                         }
                     }
                 }
-                hints.reverse();
+                if restore == 1 {
+                    hints.reverse();
+                }
                 return Some(hints);
             }
-            values[v] = unit.signum();
+            values[v] = column::assigned(false, unit);
             queue.extend_from_slice(&self.incident[v]);
         }
         None
     }
 
-    // Each leaf excludes one partial assignment. For a split on bit b,
-    // the two child clauses force b and !b under the parent assumptions.
-    // verus-boundary e5d7a91bb036a52c9dd87ffa08ab268c35de1d6e290a0ea8010fed31054d0ef0 Derive LRAT clauses by bounded case splitting on primary input wires.
-    fn derive(&self, assumed: &mut Vec<i32>, bits: &[Wire], proof: &mut Lrat) -> Result<usize> {
-        let hints = if let Some(hints) = self.propagate(assumed) {
-            hints
-        } else {
-            let (&bit, rest) = bits.split_last().ok_or("PROOF_GAP: no RUP conflict")?;
-            let mut children = Vec::with_capacity(2);
-            for lit in [bit as i32, -(bit as i32)] {
-                assumed.push(lit);
-                children.push(self.derive(assumed, rest, proof)?);
-                assumed.pop();
-            }
-            children
-        };
-        proof.append(assumed, hints)
-    }
-
-    // Split a selected argument on its actual condition. Only the final
-    // unit is indexed for later propagation. Its LRAT ID includes both
-    // child proofs, which need no entries in the occurrence lists.
-    // verus-boundary 0b2e8646d9e68580055662022164e171c8e0d019750a1aaf83d65d053dde8f4d Serialize the finite branch proof for each argument bound.
-    fn choice(
-        &self,
-        c: &Circuit,
-        a: Atom,
-        assumed: &mut Vec<i32>,
-        proof: &mut Lrat,
-    ) -> Result<usize> {
-        let mut next = a;
+    // verus-boundary 160cd0a09d2ff355c34f5fb6f0bfab4ab202261184da378632aa7c199bfc18bb Traverse the selected split sources, restoring assumptions after each child.
+    fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
         loop {
-            if let Some(hints) = self.propagate(assumed) {
-                return proof.append(assumed, hints);
+            let conflict = self.propagate(assumed);
+            let item = match source {
+                Split::Inputs(bits) => bits.split_last().map(|(&bit, rest)| (bit, [Split::Inputs(rest); 2])),
+                Split::Choice(c, atom) => c.choices.get(&atom).map(|&(bit, yes, no)| {
+                    (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
+                }),
+            };
+            let bit = item.map_or(0, |(wire, _)| wire);
+            let known = |lit| matches!(source, Split::Choice(..)) && assumed.contains(&lit);
+            let (action, signs) = column::rup_split(conflict.is_some(), item.is_some(),
+                known(bit as i32), known(-(bit as i32)), assumed.len(), bit);
+            match action {
+                0 => return Err(match source {
+                    Split::Inputs(_) => "PROOF_GAP: no RUP conflict",
+                    Split::Choice(..) => "PROOF_GAP: call argument is not bounded by propagation",
+                }.into()),
+                1 => return proof.append(assumed, conflict.unwrap()),
+                2 | 3 => source = item.unwrap().1[action as usize - 2],
+                4 => {
+                    let mut hints = Vec::with_capacity(2);
+                    for (lit, child) in signs.into_iter().zip(item.unwrap().1) {
+                        assumed.push(lit);
+                        let id = self.derive(assumed, child, proof);
+                        assumed.pop();
+                        hints.push(id?);
+                    }
+                    return proof.append(assumed, hints);
+                }
+                _ => return Err("PROOF_GAP: RUP clause width".into()),
             }
-            let &(wire, yes, no) = c
-                .choices
-                .get(&next)
-                .ok_or("PROOF_GAP: call argument is not bounded by propagation")?;
-            let bit = wire as i32;
-            if assumed.contains(&bit) {
-                next = yes;
-                continue;
-            }
-            if assumed.contains(&-bit) {
-                next = no;
-                continue;
-            }
-            if assumed.len() >= 128 {
-                return Err("PROOF_GAP: RUP clause width".into());
-            }
-            assumed.push(bit);
-            let one = self.choice(c, yes, assumed, proof)?;
-            assumed.pop();
-            assumed.push(-bit);
-            let zero = self.choice(c, no, assumed, proof)?;
-            assumed.pop();
-            return proof.append(assumed, vec![one, zero]);
         }
     }
 
-    // verus-boundary 59591316243d394629eee38e0ae2e3447063c0a3ae04c9350dcdb6a046e58364 Retain direct unit lemmas and split remaining cases on the first input or loop state.
+    // verus-boundary be2a7f77f0bd63f53ea60043b642a64c31260ff8e589eba5385016ac587e4ad6 Index only the parent unit and preserve the actual proof ID after child derivations.
+    fn index_unit(&mut self, assumption: i32, id: usize) {
+        let index = self.clauses.len();
+        if column::trace(index, id)[2] == 1 {
+            self.learned.insert(index, id);
+        }
+        self.push([column::learned_literal(assumption), 0, 0]);
+    }
+
+    // verus-boundary 958d6a55ddc76fbff97aedad047eac245863aaac3f2181092cc3d712ecd40677 Retain direct unit lemmas and split remaining cases on the first input or loop state.
     fn proof(&mut self, c: &Circuit, bits: &[Wire]) -> Result<Vec<u8>> {
-        let mut proof = Lrat {
-            text: String::new(),
-            last: self.clauses.len(),
-            limit: self.clauses.len() + 16384,
-        };
+        let mut proof = Lrat::new(self.clauses.len());
         let first = Values::default().word(Atom::Param(0));
-        let split = if bits.is_empty() {
+        let split = if column::learn(0, false, false, bits.len()) == 4 {
             // A fault without an immediate conflict stays in the violation
             // circuit. Never assume it false without a checked derivation.
             for &goal in &c.faults {
-                let id = if let Some(hints) = self.propagate(&[goal as i32]) {
-                    proof.append(&[goal as i32], hints)?
-                } else if let Some(&value) = c.call_goals.get(&goal) {
-                    self.choice(c, value, &mut vec![goal as i32], &mut proof)?
-                } else {
-                    continue;
+                let lit = goal as i32;
+                let hints = self.propagate(&[lit]);
+                let choice = c.call_goals.get(&goal);
+                let id = match column::learn(1, hints.is_some(), choice.is_some(), 0) {
+                    1 => proof.append(&[lit], hints.unwrap())?,
+                    2 => self.derive(&mut vec![lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
+                    _ => continue,
                 };
-                if id != self.clauses.len() + 1 {
-                    self.learned.insert(self.clauses.len(), id);
-                }
-                self.push([-(goal as i32), 0, 0]);
+                self.index_unit(lit, id);
             }
             // A bound on the second argument need not follow from a
             // split on the first. For v <= v each borrow starts with
             // !x & x. Prove the complementary NAND true at each bit,
             // then let propagation carry zero through the original gates.
             for (&goal, word) in &c.reflexive {
-                if self.propagate(&[goal as i32]).is_some() {
+                if column::learn(2, self.propagate(&[goal as i32]).is_some(), false, 0) != 3 {
                     continue;
                 }
                 for &x in word {
                     let Some(&neg) = c.inverses.get(&x) else { continue };
                     let Some(&nand) = c.intern.get(&crate::column::wire_key(x, neg)) else { continue };
                     let opposite = [-(nand as i32)];
-                    if let Some(hints) = self.propagate(&opposite) {
-                        let id = proof.append(&opposite, hints)?;
-                        self.learned.insert(self.clauses.len(), id);
-                        self.push([nand as i32, 0, 0]);
+                    let hints = self.propagate(&opposite);
+                    if column::learn(3, hints.is_some(), false, 0) == 1 {
+                        let id = proof.append(&opposite, hints.unwrap())?;
+                        self.index_unit(opposite[0], id);
                     }
                 }
             }
@@ -611,37 +600,57 @@ impl Cnf {
         } else {
             bits
         };
-        self.derive(&mut Vec::new(), split, &mut proof)?;
+        self.derive(&mut Vec::new(), Split::Inputs(split), &mut proof)?;
         Ok(proof.text.into_bytes())
     }
 }
 
-struct Lrat {
-    text: String,
+pub(crate) struct Lrat {
+    pub(crate) text: String,
     last: usize,
-    limit: usize,
+    base: usize,
 }
 
 impl Lrat {
-    // verus-boundary e3cfa75351c963301ad23435c8852b837ed974d8224cce60c721af376897f800 Number all derived clauses against the original CNF and enforce the L0 resource limits.
-    fn append(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize> {
-        if self.last >= self.limit {
-            return Err("PROOF_GAP: RUP clause limit".into());
+    // verus-boundary e5d3ee5b5af1cdac95205157c322e40260ddfc90cf298293e7850aa7a4d58d45 Anchor the proof IDs to the initial clause count.
+    pub(crate) fn new(base: usize) -> Self {
+        Self { text: String::new(), last: base, base }
+    }
+    // verus-boundary e012d578a72e4773e1a1e467b1668ba9b3c47fb85291308f812896776b8fa3ca Number all derived clauses against the original CNF and enforce the L0 resource limits.
+    pub(crate) fn append(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize> {
+        let [status, number] = column::lrat_line(self.base, self.last, assumed.len(), hints.len());
+        match status {
+            0 => return Err("PROOF_GAP: RUP clause limit".into()),
+            2 => return Err("PROOF_GAP: RUP clause width".into()),
+            3 => return Err("PROOF_GAP: missing RUP reason".into()),
+            _ => {}
         }
-        self.last += 1;
         let out = &mut self.text;
-        write!(out, "{} ", self.last).unwrap();
-        for &lit in assumed {
-            write!(out, "{} ", -lit).unwrap();
+        let start = out.len();
+        let layout = column::lrat_layout();
+        let space = layout[8] as u8 as char;
+        for &field in &layout[..8] {
+            match field {
+                1 => write!(out, "{number}").unwrap(),
+                2 => for &lit in assumed {
+                    let value = column::learned_literal(lit);
+                    write!(out, "{value}{space}").unwrap();
+                },
+                3 => for &id in &hints {
+                    if !column::lrat_check(id, self.last, 0).0 {
+                        out.truncate(start);
+                        return Err("PROOF_GAP: invalid RUP reason".into());
+                    }
+                    write!(out, "{space}{id}").unwrap();
+                },
+                byte => out.push(byte as u8 as char),
+            }
         }
-        out.push('0');
-        for h in hints {
-            write!(out, " {h}").unwrap();
-        }
-        out.push_str(" 0\n");
-        if out.len() > 16 * 1024 * 1024 {
+        if !column::lrat_check(0, self.last, out.len()).1 {
+            out.truncate(start);
             return Err("PROOF_GAP: LRAT byte limit".into());
         }
+        self.last = number as usize;
         Ok(self.last)
     }
 }
