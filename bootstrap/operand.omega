@@ -165,3 +165,66 @@ fn arithmetic(action:U64,bits:U64) -> Reg[2]
 {
     return [select(action==5,1,select(action==6,2,0)),select(bits<=64,0,1)];
 }
+
+// Builtin forms from expr.type_form. The first slot distinguishes
+// registers. Marks follow terminal above. 30 reads length, 31 width.
+fn builtin(form:U64) -> Reg[6]
+    witness(form=5) requires 2<=form && form<=5
+    ensures result==[select(form<=3,0,1),select(form==2,0,9),
+        select(form<=3,0,30),select(form==5,8,0),
+        select(form==3,31,select(form==5,31,0)),select(form==2,0,10)]
+{
+    return [select(form<=3,0,1),select(form==2,0,9),
+        select(form<=3,0,30),select(form==5,8,0),
+        select(form==3,31,select(form==5,31,0)),select(form==2,0,10)];
+}
+
+// After expr.extent validates both dimensions, round a scalar up by
+// one word only when the width has a remainder. Registers keep length.
+fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64
+    witness(reg=0,length=1,whole=1,tail=1)
+    requires reg<=1 && length<=64 && whole<=64 && tail<=63
+    ensures result==select(reg==1,length,select(tail<=0,whole,whole+1))
+{
+    return select(reg==1,length,select(tail<=0,whole,whole+1));
+}
+
+// Signature spans 1, 2 and 5 continue or finish with one or two
+// results. Witness clauses open after any closing pair delimiter.
+fn header(span:U64,here:U64,after:U64) -> Reg[3]
+    witness(span=5,here=0,after=1) requires span<=5 && here<=1 && after<=1
+    ensures result==[select(span==1,1,select(span==2,2,select(span==5,3,0))),
+        select(span==5,5,0),select(span==5,after,here)]
+{
+    return [select(span==1,1,select(span==2,2,select(span==5,3,0))),
+        select(span==5,5,0),select(span==5,after,here)];
+}
+
+// The final position closes a list without reading another word.
+// Each of at most 4096 source tokens accounts for at most 64 words.
+fn position(first:U64,words:U64,pos:U64) -> Reg[2]
+    witness(first=3,words=2,pos=1)
+    requires first<=262144 && words<=64 && pos<=64 && pos<=words
+    ensures result==[first+pos,select(pos==words,0,1)]
+{
+    return [first+pos,select(pos==words,0,1)];
+}
+
+// The tail of a scalar constrains only its final word. Every register
+// lane uses the declared width, including a single-lane register.
+fn live(reg:U64,bits:U64,tail:U64,words:U64,pos:U64) -> U64
+    witness(reg=0,bits=65,tail=1,words=2,pos=1)
+    requires reg<=1 && bits<=4096 && tail<=63 && words<=64 && pos<=63
+    ensures result==select(reg==1,bits,select(pos+1==words,select(tail<=0,64,tail),64))
+{
+    return select(reg==1,bits,select(pos+1==words,select(tail<=0,64,tail),64));
+}
+
+// Skip full words and implicit input bounds already present in requires.
+// Local results must still be checked when their values go unused.
+fn bound(bits:U64,known:U64) -> U64
+    witness(bits=8,known=0) requires bits<=4096 && known<=1
+    ensures result==select(bits<=63,select(known==1,0,1),0)
+{
+    return select(bits<=63,select(known==1,0,1),0);
+}

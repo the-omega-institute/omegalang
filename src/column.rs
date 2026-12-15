@@ -790,6 +790,89 @@ pub fn declared_width(reg: bool, slots: u64, bits: u64) -> u16 {
     width as u16
 }
 
+/// The selected form determines both the type tag and token order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires !matches!(form, TypeForm::Alias | TypeForm::Invalid),
+    ensures match form {
+        TypeForm::U64 => ext_equal(r, [0u64,0,0,0,0,0]),
+        TypeForm::Natural => ext_equal(r, [0u64,9,0,0,31,10]),
+        TypeForm::Register => ext_equal(r, [1u64,9,30,0,0,10]),
+        TypeForm::SizedRegister => ext_equal(r, [1u64,9,30,8,31,10]),
+        _ => false,
+    },
+))]
+pub fn builtin(form: TypeForm) -> [u64; 6] {
+    let tag = match form {
+        TypeForm::U64 => 2,
+        TypeForm::Natural => 3,
+        TypeForm::Register => 4,
+        TypeForm::SizedRegister => 5,
+        _ => unreachable!(),
+    };
+    generated_operand::omega_builtin([tag]).1
+}
+
+/// Validate the original numbers before narrowing a count or a width.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires !reg ==> length == 1,
+    ensures r.is_some() == (1 <= bits && (if reg { 1 <= length <= 64 && bits <= 64 } else { bits <= 4096 })),
+        r.is_some() ==> 1 <= r.unwrap().0 <= 64 && r.unwrap().1 == bits,
+        r.is_some() && reg ==> r.unwrap().0 == length,
+        r.is_some() && !reg ==> 64 * (r.unwrap().0 - 1) < bits <= 64 * r.unwrap().0,
+))]
+pub fn storage(reg: bool, length: u64, bits: u64) -> Option<(usize, u16)> {
+    let width = declared_width(reg, length, bits);
+    if width == 0 { return None; }
+    let (_, [words]) = generated_operand::omega_storage([reg as u64, length, bits / 64, bits % 64]);
+    Some((words as usize, width))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires span <= 5,
+    ensures r[0] == (if span == 1 { 1int } else if span == 2 { 2 } else if span == 5 { 3 } else { 0 }),
+        r[1] == (if span == 5 { 5int } else { 0 }),
+        r[2] == (if (span == 5 && after) || (span != 5 && here) { 1int } else { 0 }),
+))]
+pub fn header(span: usize, here: bool, after: bool) -> [u64; 3] {
+    generated_operand::omega_header([span as u64, here as u64, after as u64]).1
+}
+
+/// The end position advances to the next argument without consuming a value.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first <= 4096 * 64, pos <= words <= 64,
+    ensures r.0 == first + pos, r.1 == (pos < words),
+        r.1 ==> first <= r.0 < first + words,
+        !r.1 ==> r.0 == first + words,
+))]
+pub fn position(first: usize, words: usize, pos: usize) -> (usize, bool) {
+    let (_, [index, read]) = generated_operand::omega_position([first as u64, words as u64, pos as u64]);
+    (index as usize, read == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= bits <= 4096, pos < words <= 64,
+        reg ==> bits <= 64,
+        !reg ==> 64 * (words - 1) < bits <= 64 * words,
+    ensures 1 <= r <= 64,
+        reg ==> r == bits,
+        !reg && pos + 1 < words ==> r == 64,
+        !reg && pos + 1 == words ==> 64 * pos + r == bits,
+))]
+pub fn live_width(reg: bool, bits: u16, words: usize, pos: usize) -> u16 {
+    let (_, [width]) = generated_operand::omega_live([
+        reg as u64, bits as u64, (bits % 64) as u64, words as u64, pos as u64,
+    ]);
+    width as u16
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires bits <= 4096,
+    ensures r == (bits < 64 && !known),
+))]
+pub fn needs_bound(bits: u16, known: bool) -> bool {
+    generated_operand::omega_bound([bits as u64, known as u64]).1[0] == 1
+}
+
 /// Two known widths must agree. An unsized literal inherits the other width.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

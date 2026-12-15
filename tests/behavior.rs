@@ -3577,6 +3577,86 @@ fn result_projection_must_match_the_declared_return_shape() {
 }
 
 #[test]
+fn layout_mixed_inputs_keep_bounds_and_witness_positions() {
+    use column::Atom::{Const, Param};
+    let src = "fn mixed(x:Nat[65],r:Reg[2,8],z:Nat[128],b:Nat[1])->Nat[65]
+        witness(x=[256,1],r=[255,0],z=[1,2],b=1)
+        requires r[0]<=255 && b<=1
+        ensures result==x {return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.inputs, 7);
+    assert_eq!(f.witness, [256, 1, 255, 0, 1, 2, 1]);
+    assert_eq!(f.requires, [
+        (Param(2), Const(255)), (Param(6), Const(1)),
+        (Param(1), Const(1)), (Param(3), Const(255)),
+    ]);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for input in [[0; 7], [256, 1, 255, 0, 1, 2, 1], [u64::MAX, 1, 255, 255, u64::MAX, u64::MAX, 1]] {
+        let expected = (true, input[..2].to_vec());
+        assert_eq!(native::interpret(&f, &input).unwrap(), expected);
+        assert_eq!(circuit.observe(&input).unwrap(), expected);
+    }
+    for (pos, value) in [(1, 2), (2, 256), (3, 256), (6, 2)] {
+        let mut input = [0; 7];
+        input[pos] = value;
+        assert!(native::interpret(&f, &input).is_err());
+        assert!(circuit.observe(&input).is_err());
+    }
+    for (old, new) in [("256,1", "256,2"), ("255,0", "256,0"), ("255,0", "0,256"), ("b=1", "b=2")] {
+        let bad = front::parse(&src.replace(old, new)).unwrap();
+        assert_eq!(proof::emit("", &bad).unwrap_err(), "VACUOUS_PRECONDITION: mixed witness violates requires");
+    }
+}
+
+#[test]
+fn layout_word_widths_cover_full_and_partial_storage() {
+    for bits in 1..=4096u64 {
+        let words = bits.div_ceil(64) as usize;
+        assert_eq!(column::storage(false, 1, bits), Some((words, bits as u16)));
+        for pos in 0..words {
+            let used = (bits as usize - pos * 64).min(64) as u16;
+            assert_eq!(column::live_width(false, bits as u16, words, pos), used);
+            assert_eq!(column::needs_bound(used, false), used < 64);
+            assert!(!column::needs_bound(used, true));
+        }
+    }
+    for bits in 1..=64 {
+        for slots in 1..=64 {
+            assert_eq!(column::storage(true, slots, bits), Some((slots as usize, bits as u16)));
+            for pos in 0..slots as usize {
+                assert_eq!(column::live_width(true, bits as u16, slots as usize, pos), bits as u16);
+            }
+        }
+    }
+    for (reg, slots, bits) in [(false,1,0), (false,1,4097), (true,0,8), (true,65,8),
+                               (true,1,65), (true,u64::MAX,1), (true,1,u64::MAX)] {
+        assert_eq!(column::storage(reg, slots, bits), None);
+    }
+}
+
+#[test]
+fn layout_discarded_results_keep_local_bounds() {
+    let src = "fn f(x:Reg[2,8])->Reg[2,8] witness(x=[255,0]) requires x[0]<=255
+        ensures result==x {let discarded=x+[1,1]; return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.checks.len(), 2);
+    assert!(native::interpret(&f, &[254, 254]).is_ok());
+    for input in [[255, 0], [0, 255]] {
+        assert!(native::interpret(&f, &input).unwrap_err().contains("bit width"));
+    }
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+    assert!(finite::encode(&f).is_err());
+    let src = "fn f(x:Nat[65])->Nat[65] witness(x=[256,1]) requires x[1]<=1
+        ensures result==x {let unused=select(x==x,x,0); return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.checks.len(), 1);
+    assert!(f.checks.keys().any(|&(_, b)| b == column::Atom::Const(1)));
+    assert_eq!(native::interpret(&f, &[u64::MAX, 1]).unwrap(), (true, vec![u64::MAX, 1]));
+}
+
+#[test]
 fn witness_words_follow_the_declared_parameters() {
     let src = "fn value(x:U64,y:Reg[1],z:Nat[65])->U64
         witness(x=1,y=[2],z=[3,1]) requires x<=10 ensures result==x {return x;}";
