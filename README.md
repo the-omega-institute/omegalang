@@ -194,13 +194,18 @@ Use `result` for a single return value. For `(bool, T)`, use `result.0` for the 
 
 The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. Rust advances the slice by the selected count, resolves names and constructs the function.
 
-[Layout rules](bootstrap/operand.omega) choose the type arguments, word
-count and positions shared by parameters and witnesses. Both `Nat[65]`
-and `Reg[2,8]` use two words. The natural accepts `[256,1]` because only
-the high word is limited to one bit. Both register lanes must fit in
-eight bits, so the same witness fails. An exact input bound already
-present in `requires` is not added again. Narrow local results retain
-their checks even when unused.
+[Signature rules](bootstrap/operand.omega) preserve each parameter boundary.
+One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
+`witness(x=2,y=3)`. After reading the return type, one pass assigns each
+input word, reads its optional witness and records its width limit.
+The solver uses the same layout when the witness is omitted. Implicit
+limits follow explicit requirements in word order, skipping exact duplicates.
+Narrow local results retain their checks even when unused.
+
+For `Nat[65]`, only the high word is limited to one bit. The witness
+`[256,1]` fits. For `Reg[2,8]` the same input exceeds the first lane's
+limit of 255. For `Nat[4095]` the last word holds at most
+`9223372036854775807`. A `Nat[4096]` uses all 64 bits of that word.
 
 [Verus](src/column.rs) checks the generated layout and bound decisions.
 [Rust](src/front.rs) supplies the quotient and remainder by 64, looks up
@@ -450,7 +455,14 @@ two bytes are `==`, a third byte of `>` changes the length from two to three.
 
 ## Scope
 
-An explicit witness must supply every argument in parameter order. Preconditions are finite conjunctions of non-strict inequalities over inputs and literals. Postconditions compare the returned expression to the same normalized SSA terms. The guarded form checks the conjunction on success and its existential failure on the original state. The failure branch and its postcondition can only use inputs, aliases and constants. A calculation there is rejected even if the returned value ignores it, since this IR only executes arithmetic when the guard holds. Numeric shifts are constant. Branches and quantifiers use the forms shown in the examples. Unsupported forms fail. A failed supplied witness reports `VACUOUS_PRECONDITION`, which alone cannot establish unsatisfiability.
+An explicit witness must supply every argument in parameter order. Preconditions are finite conjunctions of non-strict inequalities over inputs and literals. Postconditions compare the returned expression to the same normalized SSA terms. The guarded form checks the conjunction on success and its existential failure on the original state. The failure branch and its postcondition can only use inputs, aliases and constants. A calculation there is rejected even if the returned value ignores it, since this IR only executes arithmetic when the guard holds. Numeric shifts are constant. Branches and quantifiers use the forms shown in the examples. Unsupported forms fail.
+
+When a supplied witness or replay row violates a precondition, the compiler
+reports `INVALID_INPUT` and the first failed comparison. For example,
+`[7,2]` exceeds the high-word limit for `Nat[65]` (`2 > 1`).
+Replay labels are zero based across batches. `replay256` means row 257.
+`VACUOUS_PRECONDITION` indicates conflicting bounds or an unsatisfiable
+witness search. Solver timeouts and unknown results remain separate errors.
 
 Every exact single-word addition requires an upper bound that fits U64. Subtraction requires ordered intervals, equal operands or a matching input or branch comparison. Even unused operations are checked. Unresolved conditions return `PROOF_GAP`. Generated Rust checks preconditions, then uses checked arithmetic. Differential execution includes the witness, boundary values and deterministic pseudorandom valid inputs, with a minimum of 1,000 cases per function.
 

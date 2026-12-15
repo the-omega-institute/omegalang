@@ -113,11 +113,12 @@ fn read(a: Atom, args: &[u64], vals: &[u64]) -> u64 {
         Atom::Temp(i) => vals[i],
     }
 }
-// verus-boundary 601c0cc1dd40a46bfb78ac2691ad030813c694cd9cff859e900244fe074c38f5 Decode a conjunction of SSA comparisons in an input record.
-fn holds(bounds: &[Bound], args: &[u64], vals: &[u64]) -> bool {
+// verus-boundary db68e53392b4ac06a7004110a9caee677b4f3aeec1146ff8987ee12d31620954 Decode a conjunction of SSA comparisons in an input record.
+fn failed_bound(bounds: &[Bound], args: &[u64], vals: &[u64]) -> Option<(u64, u64)> {
     bounds
         .iter()
-        .all(|&(a, b)| read(a, args, vals) <= read(b, args, vals))
+        .map(|&(a, b)| (read(a, args, vals), read(b, args, vals)))
+        .find(|(x, y)| x > y)
 }
 
 // verus-boundary fade4a588a1626f038e995a5bddbb2e8dc6102be7ead300c92b0010fcd321c92 Evaluate input-only borrow nodes with the same verified limb arithmetic as the body.
@@ -132,14 +133,14 @@ pub fn predicates(f: &Function, args: &[u64]) -> Vec<u64> {
     }
     values
 }
-// verus-boundary a2be89245a01ba08c5017d8c0da92d9a0f8697bd4fe9bc6494c18670a694da4a Translate the SSA record into the reference row using the verified arithmetic evaluator.
+// verus-boundary 2f168e6c7bcec7a520fd05de06d79a188417c72e7f1046be4d998649bc002b9c Translate the SSA record into the reference row using the verified arithmetic evaluator.
 pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
     if args.len() != f.inputs {
         return Err("INVALID_INPUT: wrong arity".into());
     }
     let mut vals = predicates(f, args);
-    if !holds(&f.requires, args, &vals) {
-        return Err("INVALID_INPUT: requires".into());
+    if let Some((x, y)) = failed_bound(&f.requires, args, &vals) {
+        return Err(format!("INVALID_INPUT: requires ({x} > {y})"));
     }
     if let Some(c) = f.countdown {
         let mut x = args[0];
@@ -159,7 +160,7 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
         }
         return Ok((true, vec![x]));
     }
-    let active = holds(&f.guard, args, &vals);
+    let active = failed_bound(&f.guard, args, &vals).is_none();
     if active {
         for &node in &f.nodes[f.predicate_len..] {
             let value = |a| read(a, args, &vals);
@@ -443,7 +444,7 @@ fn constrain(f: &Function, guards: usize, lo: &[u64], hi: &[u64], args: &mut [u6
     }
 }
 
-// verus-boundary 5a4c59742db140aeb1b130770269843246aebf140383d071d8c4fa9ac8a8b79b Advance the fixed stream, reuse the input buffer and independently evaluate the required predicates.
+// verus-boundary e9c04af07bc1747df9ce04db922a3281b31d699de47bca463b2a851bccef68d2 Advance the fixed stream, reuse the input buffer and independently evaluate the required predicates.
 pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     let (mode, mut guards) = column::sample_plan(k, f.guard.len());
     if mode == 0 {
@@ -466,7 +467,7 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
             args.push(if random { crate::limits::choose(l, h, *state) } else { point });
         }
         constrain(f, guards, &lo, &hi, &mut args);
-        let valid = holds(&f.requires, &args, &predicates(f, &args));
+        let valid = failed_bound(&f.requires, &args, &predicates(f, &args)).is_none();
         match column::sample_result(valid, guards) {
             1 => return Ok(args),
             2 => {

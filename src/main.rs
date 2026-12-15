@@ -151,7 +151,7 @@ fn differential(
     )
 }
 
-// verus-boundary 6416cc09785766ceafde6c202c6fd52cb9dc3d53bfac6a3d21426f0a7e345253 Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 73f4c83e60159774d70e0177e528994bf790d2a49f8a1205b62acb9029a164e3 Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     functions: &[front::Function],
     n: usize,
@@ -216,8 +216,8 @@ fn compare(
             let prefix = std::str::from_utf8(omegamm0_core::GENESIS)
                 .map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
             replayed = proof::read_replay(file, f.inputs, |start, rows| {
-                for args in rows {
-                    compare_case(args)?;
+                for (offset, args) in rows.iter().enumerate() {
+                    compare_case(args).map_err(|e| format!("{e} (replay{})", start + offset))?;
                 }
                 let part = out.join("replay").join(start.to_string());
                 fs::create_dir_all(&part).map_err(io)?;

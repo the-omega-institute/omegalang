@@ -467,7 +467,7 @@ fn invalid_intermediates_even_if_final_result_fits() {
 #[test]
 fn witness_and_contract_are_checked() {
     for (from, to, err) in [
-        ("x=1", "x=101", "VACUOUS_PRECONDITION"),
+        ("x=1", "x=101", "INVALID_INPUT: add witness violates requires (101 > 100)"),
         ("result == x + y", "result == x", "PROOF_GAP"),
     ] {
         let bad = front::parse(&ADD.replace(from, to)).unwrap();
@@ -1541,7 +1541,7 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
         .map(|s| format!("{}\n", s.replace("replay256", "spend"))).collect::<String>());
 
     assert_eq!(proof::replay("", &f, &[vec![11, 0, 0]], 258).unwrap_err(),
-        "VACUOUS_PRECONDITION: replay258 witness violates requires");
+        "INVALID_INPUT: replay258 witness violates requires (11 > 10)");
     assert_eq!(proof::replay("", &f, &[vec![11]], 258).unwrap_err(),
         "INVALID_INPUT: wrong arity for replay258");
     f.witness.clear();
@@ -4961,6 +4961,64 @@ fn result_projection_must_match_the_declared_return_shape() {
 }
 
 #[test]
+fn signature_preserves_parameter_boundaries_with_the_same_word_count() {
+    let src = "fn wide(x:Nat[128])->U64 witness(x=[2,3]) requires x[1]<=5
+            ensures result==x[1] {return x[1];}
+        fn split(x:Nat[64],y:Nat[64])->U64 witness(x=2,y=3) requires y<=5
+            ensures result==y {return y;}
+        fn lanes(x:Reg[2,8])->Nat[8] witness(x=[2,3]) requires x[1]<=5
+            ensures result==x[1] {return x[1];}";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs[0].params.len(), 1);
+    assert_eq!(fs[1].params.len(), 2);
+    assert!(fs[2].params[0].reg);
+    for f in &fs {
+        assert_eq!(f.inputs, 2);
+        assert_eq!(f.witness, [2,3]);
+        assert_eq!(native::interpret(f, &[1,4]).unwrap(), (true, vec![4]));
+        assert!(native::interpret(f, &[1,6]).is_err());
+    }
+    assert!(native::interpret(&fs[0], &[256,4]).is_ok());
+    assert!(native::interpret(&fs[2], &[256,4]).is_err());
+    let omitted = src.replace("witness(x=[2,3])", "").replace("witness(x=2,y=3)", "");
+    for (parsed, original) in front::parse(&omitted).unwrap().iter().zip(&fs) {
+        assert!(parsed.witness.is_empty());
+        assert_eq!(parsed.params, original.params);
+        assert_eq!(parsed.requires, original.requires);
+        assert_eq!(parsed.result, original.result);
+    }
+    for (from, to, expected) in [
+        ("x=2,y=3", "y=3,x=2", "expected x, got \"y\""),
+        ("x=2,y=3", "x=2", "expected ,, got \")\""),
+        ("x=[2,3]", "x=[2]", "expected ,, got \"]\""),
+        ("x=[2,3]", "x=[2,3,4]", "expected ], got \",\""),
+    ] {
+        let error = front::parse(&src.replacen(from, to, 1)).unwrap_err();
+        assert_eq!(error, format!("PARSE_ERROR: {expected}"));
+    }
+}
+
+#[test]
+fn signature_reaches_the_last_word_and_rejects_a_displaced_witness() {
+    use column::{Atom::*, InputStep, Type};
+    let words = (0..64).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let src = format!("fn last(x:Nat[4096],y:Nat[65])->U64 witness(x=[{words}],y=[9,1])
+        requires x[63]<=63 ensures result==y[0] {{return y[0];}}");
+    let f = front::parse(&src).unwrap().remove(0);
+    assert_eq!(f.inputs, 66);
+    assert_eq!(&f.witness[63..], &[63,9,1]);
+    assert_eq!(f.requires, [(Param(63),Const(63)), (Param(65),Const(1))]);
+    assert_eq!(f.result, [Param(64)]);
+    let ty = Type { reg: false, bits: 65, slots: 2 };
+    for pos in 0..=2 {
+        assert!(matches!(column::input_step(ty, 64, pos, true, 63+pos).1, InputStep::Invalid));
+    }
+    assert!(matches!(column::input_step(ty, 64, 2, true, 66), (10, InputStep::End(66))));
+    assert!(matches!(column::input_step(ty, 64, 1, false, 0),
+        (0, InputStep::Word { index: 65, next: 2, read: false, narrow: Some(1) })));
+}
+
+#[test]
 fn layout_mixed_inputs_keep_bounds_and_witness_positions() {
     use column::Atom::{Const, Param};
     let src = "fn mixed(x:Nat[65],r:Reg[2,8],z:Nat[128],b:Nat[1])->Nat[65]
@@ -4988,9 +5046,17 @@ fn layout_mixed_inputs_keep_bounds_and_witness_positions() {
         assert!(native::interpret(&f, &input).is_err());
         assert!(circuit.observe(&input).is_err());
     }
-    for (old, new) in [("256,1", "256,2"), ("255,0", "256,0"), ("255,0", "0,256"), ("b=1", "b=2")] {
+    for (old, new, failure) in [
+        ("256,1", "256,2", "2 > 1"),
+        ("255,0", "256,0", "256 > 255"),
+        ("255,0", "0,256", "256 > 255"),
+        ("b=1", "b=2", "2 > 1"),
+    ] {
         let bad = front::parse(&src.replace(old, new)).unwrap();
-        assert_eq!(proof::emit("", &bad).unwrap_err(), "VACUOUS_PRECONDITION: mixed witness violates requires");
+        assert_eq!(proof::emit("", &bad).unwrap_err(),
+            format!("INVALID_INPUT: mixed witness violates requires ({failure})"));
+        assert_eq!(native::interpret(&bad[0], &bad[0].witness).unwrap_err(),
+            format!("INVALID_INPUT: requires ({failure})"));
     }
 }
 

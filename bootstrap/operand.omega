@@ -212,25 +212,47 @@ fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64
     return select(reg==1,length,select(tail<=0,whole,whole+1));
 }
 
-// Signature spans 1, 2 and 5 continue or finish with one or two
-// results. Witness clauses open after any closing pair delimiter.
-fn header(span:U64,here:U64,after:U64) -> Reg[3]
-    witness(span=5,here=0,after=1) requires span<=5 && here<=1 && after<=1
-    ensures result==[select(span==1,1,select(span==2,2,select(span==5,3,0))),
-        select(span==5,5,0),select(span==5,after,here)]
+// Duplicate names (4) take precedence over a malformed continuation (0).
+// Spans 1, 2 and 5 continue or finish with one or two results.
+fn header(span:U64,fresh:U64) -> U64
+    witness(span=5,fresh=1) requires span<=5 && fresh<=1
+    ensures result==select(fresh<=0,4,select(span==1,1,select(span==2,2,select(span==5,3,0))))
 {
-    return [select(span==1,1,select(span==2,2,select(span==5,3,0))),
-        select(span==5,5,0),select(span==5,after,here)];
+    let next=select(span==1,1,select(span==2,2,select(span==5,3,0)));
+    return select(fresh<=0,4,next);
 }
 
-// The final position closes a list without reading another word.
-// Each of at most 4096 source tokens accounts for at most 64 words.
-fn position(first:U64,words:U64,pos:U64) -> Reg[2]
-    witness(first=3,words=2,pos=1)
-    requires first<=262144 && words<=64 && pos<=64 && pos<=words
-    ensures result==[first+pos,select(pos==words,0,1)]
+// Read the witness keyword only after closing a pair result.
+fn result_header(pair:U64,here:U64,after:U64) -> Reg[2]
+    witness(pair=1,here=0,after=1) requires pair<=1 && here<=1 && after<=1
+    ensures result==[select(pair==1,5,0),select(pair==1,after,here)]
 {
-    return [first+pos,select(pos==words,0,1)];
+    return [select(pair==1,5,0),select(pair==1,after,here)];
+}
+
+// A missing witness still visits every parameter. Zero next ends the
+// list, after consuming the closing parenthesis only for a witness.
+fn formal(count:U64,done:U64,given:U64) -> Reg[2]
+    witness(count=2,done=1,given=1) requires count<=4096 && done<=4096 && done<=count && given<=1
+    ensures result==[select(given==1,select(count<=done,5,select(done<=0,0,8)),0),
+        select(select(count<=done,0,1)==1,done+1,0)]
+{
+    let arg=argument(count,done);
+    return [select(given==1,arg[0],0),select(arg[1]==1,done+1,0)];
+}
+
+// Fields are absolute input slot, next word, action. At the end (0)
+// the absolute slot starts the next parameter. Allocate (1), allocate
+// and read (2), or reject a witness cursor mismatch (3), even at end.
+fn position(first:U64,words:U64,pos:U64,given:U64,written:U64) -> Reg[3]
+    witness(first=3,words=2,pos=1,given=1,written=4)
+    requires first<=262144 && words<=64 && pos<=64 && pos<=words && given<=1
+    ensures result==[first+pos,select(pos==words,0,pos+1),
+        select(given==1,select(first+pos==written,select(pos==words,0,2),3),select(pos==words,0,1))]
+{
+    let index=first+pos;
+    let read=select(index==written,select(pos==words,0,2),3);
+    return [index,select(pos==words,0,pos+1),select(given==1,read,select(pos==words,0,1))];
 }
 
 // The tail of a scalar constrains only its final word. Every register

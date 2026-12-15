@@ -996,7 +996,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary b81cf5182955f1c2800a8f506a4e32d94a354a79885217a2cb87621b7aa554da Bind parameters and witnesses and materialize the chosen body and contract environments.
+    // verus-boundary a0295b315b86ca2acd977270eb93068e01bb6baf273136b3c1f63eef8ad4d38d Bind parameters and witnesses and materialize the chosen body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1015,85 +1015,86 @@ impl<'a> Parser<'a> {
         let mut names = vec![];
         let [start, colon, assign, result_name, ..] = column::layout(0);
         self.punctuation(start)?;
-        let (span, pair) = loop {
+        let pair = loop {
             let name = self.ident()?;
             self.punctuation(colon)?;
             let ty = self.ty(types)?;
-            let first = f.inputs;
-            let mut lanes = Vec::with_capacity(ty.slots);
-            for pos in 0..=ty.slots {
-                let (index, read) = column::position(first, ty.slots, pos);
-                if read {
-                    lanes.push(Atom::Param(index));
-                } else {
-                    f.inputs = index;
-                }
-            }
-            let v = Value { reg: ty.reg, bits: ty.bits, lanes };
-            if env.names.bind(name.clone(), v).is_none() {
-                return Err("TYPE_ERROR: duplicate parameter".into());
-            }
-            names.push((name, first));
-            f.params.push(ty);
-            let span = column::signature(
-                self.at(0).sep, self.at(1).arrow, self.at(2).open, self.at(3).flag, self.at(4).comma,
+            let value = Value { reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots) };
+            let fresh = env.names.bind(name.clone(), value).is_some();
+            let (action, span) = column::header(
+                fresh, self.at(0).sep, self.at(1).arrow, self.at(2).open, self.at(3).flag, self.at(4).comma,
             );
-            let action = column::header(span, false, false)[0];
-            if action == 0 {
-                return Err("PARSE_ERROR: expected another parameter or a return type".into());
+            match action {
+                4 => return Err("TYPE_ERROR: duplicate parameter".into()),
+                0 => return Err("PARSE_ERROR: expected another parameter or a return type".into()),
+                _ => {}
             }
+            names.push(name);
+            f.params.push(ty);
             self.consume(span, 1, 1, None).map_err(|_| "PARSE_ERROR: incomplete signature")?;
             if action != 1 {
-                break (span, action == 3);
+                break action == 3;
             }
         };
         env.pair_result = pair;
         let ret = self.ty(types)?;
         f.output = ret;
         env.default_bits = ret.bits;
-        let [_, close, open] = column::header(span, self.at(0).witness, self.at(1).witness);
+        let [close, witness] = column::result_header(pair, self.at(0).witness, self.at(1).witness);
         self.punctuation(close)?;
-        if open != 0 {
+        let given = witness != 0;
+        if given {
             self.word()?;
-            self.punctuation(open)?;
-            for k in 0..=names.len() {
-                let [sep, read] = column::argument(names.len(), k);
-                self.punctuation(sep)?;
-                if read == 0 {
-                    break;
-                }
-                let (name, first) = &names[k];
-                self.expect(name)?;
+            self.punctuation(witness)?;
+        }
+
+        // Bind one input and its optional witness at the same cursor.
+        // Delay narrow bounds so explicit conditions keep their order.
+        let mut implicit = Vec::new();
+        let mut k = 0;
+        loop {
+            let (sep, next_param) = column::formal(names.len(), k, given);
+            self.punctuation(sep)?;
+            if next_param == 0 {
+                break;
+            }
+            if given {
+                self.expect(&names[k])?;
                 self.punctuation(assign)?;
-                let ty = f.params[k];
-                for pos in 0..=ty.slots {
-                    let slot = column::delimiter(ty.reg, ty.slots, pos)
-                        .ok_or("TYPE_ERROR: invalid witness shape")?;
-                    self.punctuation(slot)?;
-                    let (index, read) = column::position(*first, ty.slots, pos);
-                    if index != f.witness.len() {
-                        return Err("TYPE_ERROR: invalid witness shape".into());
+            }
+            let mut pos = 0;
+            loop {
+                let (mark, step) = column::input_step(f.params[k], f.inputs, pos, given, f.witness.len());
+                self.punctuation(mark)?;
+                match step {
+                    column::InputStep::Invalid => return Err("TYPE_ERROR: invalid witness shape".into()),
+                    column::InputStep::End(end) => {
+                        f.inputs = end;
+                        break;
                     }
-                    if read {
-                        f.witness.push(self.number()?);
+                    column::InputStep::Word { index, next, read, narrow } => {
+                        env.names.values[k].lanes.push(Atom::Param(index));
+                        if read {
+                            f.witness.push(self.number()?);
+                        }
+                        if let Some(width) = narrow {
+                            implicit.push((index, width));
+                        }
+                        pos = next;
                     }
                 }
             }
+            k = next_param;
         }
         let [requires, open, ..] = column::body_frame(0);
         self.fixed(requires)?;
         let mut nodes = Nodes::default();
         f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
-        for (ty, &(_, first)) in f.params.iter().zip(&names) {
-            for pos in 0..ty.slots {
-                let width = column::live_width(ty.reg, ty.bits, ty.slots, pos);
-                if column::needs_bound(width, false) {
-                    let (index, _) = column::position(first, ty.slots, pos);
-                    let bound = (Atom::Param(index), Atom::Const(limit(width as u8)));
-                    if column::needs_bound(width, f.requires.contains(&bound)) {
-                        f.requires.push(bound);
-                    }
-                }
+        let explicit = f.requires.len();
+        for (index, width) in implicit {
+            let bound = (Atom::Param(index), Atom::Const(limit(width)));
+            if column::needs_bound(width.into(), f.requires[..explicit].contains(&bound)) {
+                f.requires.push(bound);
             }
         }
         if !nodes.ordered.iter().all(Node::input_borrow) {
@@ -1136,7 +1137,7 @@ impl<'a> Parser<'a> {
                         .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
                 }
                 44 => {
-                    f.countdown = Some(self.countdown(post, &names[0].0)?);
+                    f.countdown = Some(self.countdown(post, &names[0])?);
                     f.result = vec![Atom::Param(0)];
                     f.nodes = nodes.ordered;
                     return Ok(f);
