@@ -38,7 +38,56 @@ pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
     }
 }
 
-// verus-boundary 937180cc5bd6e859eeddd944b0711d4ee2d419036781cf87c34dd95ee8b2be3f Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 103d7a91c2c06adbf64bd9790b007a63b825c857dc1e3cf38ce800e508f5befe Index the original premises and reconstruct the shortest chain selected by the generated order rule.
+pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
+    use std::collections::{BTreeMap, VecDeque};
+    if small == large || f.inputs < 3 || f.requires.len() < 2
+        || !matches!((small, large), (Atom::Param(_), Atom::Param(_))) {
+        return None;
+    }
+    // The finite producer also queries this function. Preserve its existing
+    // proof when a direct comparison or disjoint intervals already suffice.
+    let edges = f.requires.iter().filter(|(a, b)| matches!((a, b), (Atom::Param(_), Atom::Param(_))));
+    if !edges.clone().any(|&(a, _)| a == small) || f.requires.contains(&(small, large))
+        || f.guard.contains(&(small, large)) {
+        return None;
+    }
+    let mut outgoing = BTreeMap::<Atom, Vec<&Bound>>::new();
+    for edge in edges {
+        outgoing.entry(edge.0).or_default().push(edge);
+    }
+    let mut queue = VecDeque::from([small]);
+    let mut parent = BTreeMap::from([(small, small)]);
+    while let Some(here) = queue.pop_front() {
+        for &edge in outgoing.remove(&here).unwrap_or_default() {
+            let next = edge.1;
+            match column::order_link(here, large, edge, f.inputs, parent.contains_key(&next)) {
+                1 => {
+                    parent.insert(next, here);
+                    queue.push_back(next);
+                }
+                2 => {
+                    if column::covered((small, interval(small, f, &[]).hi),
+                        (large, interval(large, f, &[]).lo), false, false, 0) {
+                        return None;
+                    }
+                    let mut path = vec![next, here];
+                    let mut cursor = here;
+                    while cursor != small {
+                        cursor = *parent.get(&cursor)?;
+                        path.push(cursor);
+                    }
+                    path.reverse();
+                    return Some(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+// verus-boundary 85671d2048ec1676aeb5da00b6c94c26cfa376030bde6d69eab3a93734a075b1 Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -93,7 +142,8 @@ pub fn validate(f: &Function) -> Result<()> {
             Node::Binary(op, x, y) => (op, None, x, y, 0),
         };
         let (a, b) = (range(x), range(y));
-        let ordered = op == Op::Sub && covered(y, x, b.hi, a.lo, c);
+        let ordered = op == Op::Sub && (covered(y, x, b.hi, a.lo, c)
+            || limb.is_none() && order_path(f, y, x).is_some());
         let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
         match error {
             0 => limits.push(bound),

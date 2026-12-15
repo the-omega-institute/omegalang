@@ -38,7 +38,7 @@ pub use self::generated_tokens::{omega_action, omega_advance, omega_compound, om
 use self::generated::{omega_reduce, omega_total};
 pub use self::generated::omega_take;
 
-// Ordering is used only by the parser's BTreeMap of bounds.
+// Exact keys index both local bounds and the graph of parameter premises.
 #[cfg_attr(not(verus_keep_ghost), derive(PartialOrd, Ord))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Atom {
@@ -216,6 +216,31 @@ pub fn key(a: Atom) -> (u64, u64) {
         Atom::Const(n) => (1, n),
         Atom::Temp(i) => (2, i as u64),
     }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn input_atom(a: Atom, size: usize) -> bool {
+        match a { Atom::Param(i) => i < size, _ => false }
+    }
+}
+
+// A successful step extends any established lower bound on the cursor.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r <= 2,
+        (r != 0) == (!seen && here == edge.0 &&
+            input_atom(edge.0, size) && input_atom(edge.1, size)),
+        r != 0 ==> (r == 2) == (edge.1 == goal),
+        r != 0 ==> forall|read: spec_fn(Atom) -> u64, first: Atom|
+            #[trigger] read(first) <= read(here) && read(edge.0) <= read(edge.1) ==>
+            read(first) <= read(edge.1),
+))]
+pub fn order_link(here: Atom, goal: Atom, edge: (Atom, Atom), size: usize, seen: bool) -> u64 {
+    let (x, y, a, b) = (key(here), key(goal), key(edge.0), key(edge.1));
+    generated_word::omega_order_link([
+        x.0, x.1, y.0, y.1, a.0, a.1, b.0, b.1, size as u64, seen as u64,
+    ]).1[0]
 }
 
 // A borrowed unit requires strict separation. Equal atom payloads
