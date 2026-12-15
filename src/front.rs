@@ -913,27 +913,37 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    // verus-boundary fa61670dbb967df4776b56ddf0c447000a974a8dcb30b4642918c76f25632658 Replay the selected conjunction with each bound index in source order.
+    // verus-boundary 636fc8177c79cd6c546588a1d6d81beceb03ffb22d879e1e255987f8412e861a Replay the selected conjunction with each bound index in source order.
     fn conditions(
-        &mut self, vars: &Env, nodes: &mut Nodes, mode: u64,
+        &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
-        let [open, _, _, close] = column::condition(mode, self.look());
+        let [open, _, close] = column::condition(mode, self.look());
         self.fixed(open)?;
         let quantifier = column::condition(mode, self.look())[1];
         self.fixed(quantifier)?;
-        let range = if quantifier == 0 { None } else { Some(self.indices(vars, true)?) };
+        let (index, n) = if quantifier == 0 { (String::new(), 0) } else { self.indices(vars, true)? };
         let start = *self;
         let (mut equal, mut ordered) = (vec![], vec![]);
-        for i in 0..range.as_ref().map_or(1, |(_, n)| *n) {
-            *self = start;
-            let lane = range.as_ref().map(|(v, _)| (v.as_str(), i));
-            loop {
-                self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
-                let next = column::condition(mode, self.look())[2];
-                if next == 0 {
-                    break;
+        let mut lane = None;
+        let mut done = 0;
+        loop {
+            match column::expand(mode, self.look(), n, done, guard.len()) {
+                0 => break,
+                1 => done += 1,
+                2 => {
+                    *self = start;
+                    lane = Some((index.as_str(), done));
+                    done += 1;
                 }
-                self.fixed(next)?;
+                3 => return Err("PROOF_GAP: guard coverage".into()),
+                token => self.fixed(token)?,
+            }
+            self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
+            if mode == 4 {
+                if !column::failure_guard(guard, &ordered, done - 1) {
+                    return Err("PROOF_GAP: failure guard differs from contract".into());
+                }
+                ordered.clear();
             }
         }
         self.fixed(close)?;
@@ -986,7 +996,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary 1d4a99fb9e594b4ae9d018b0811c328d565b61f80e26e45946cd1e6a2e66de87 Bind parameters and witnesses, execute body and contract actions and compare concrete SSA bounds.
+    // verus-boundary b81cf5182955f1c2800a8f506a4e32d94a354a79885217a2cb87621b7aa554da Bind parameters and witnesses and materialize the chosen body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1073,7 +1083,7 @@ impl<'a> Parser<'a> {
         let [requires, open, ..] = column::body_frame(0);
         self.fixed(requires)?;
         let mut nodes = Nodes::default();
-        f.requires = self.conditions(&env, &mut nodes, 0)?.1;
+        f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
         for (ty, &(_, first)) in f.params.iter().zip(&names) {
             for pos in 0..ty.slots {
                 let width = column::live_width(ty.reg, ty.bits, ty.slots, pos);
@@ -1102,20 +1112,20 @@ impl<'a> Parser<'a> {
         for op in column::body(self.look(), pair, f.inputs, ret.reg, f.params == [ret]) {
             match op {
                 40 => {
-                    f.guard = self.conditions(&env, &mut nodes, 0)?.1;
+                    f.guard = self.conditions(&env, &mut nodes, 0, &[])?.1;
                     if !nodes.ordered.iter().all(Node::input_borrow) {
                         return Err("PROOF_GAP: guard arithmetic".into());
                     }
                     f.predicate_len = nodes.ordered.len();
                 }
                 41 | 43 => {
-                    let (calls, branch) = column::branch(false, op);
+                    let (calls, branch, _) = column::branch(false, op);
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };
                     result = Some(self.block(local, &mut nodes, branch)?);
                 }
                 42 => {
                     let mut detached = Nodes::default();
-                    let (calls, branch) = column::branch(false, op);
+                    let (calls, branch, _) = column::branch(false, op);
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };
                     let fallback = self.block(local, &mut detached, branch)?;
                     if !column::fallback_path(detached.ordered.len()) {
@@ -1144,42 +1154,34 @@ impl<'a> Parser<'a> {
         let body_nodes = nodes.ordered.len();
         for op in column::contract(pair) {
             match op {
-                40 | 41 => {
-                    let (calls, mode) = column::branch(true, op);
+                40..=43 => {
+                    let (calls, mode, source) = column::branch(true, op);
                     env.prior = calls.then_some(scope);
-                    let (equal, enabled) = post.conditions(&env, &mut nodes, mode)?;
-                    if !column::contract_accept(false, equal.len(), enabled == f.guard) {
-                        return Err("PROOF_GAP: success guard differs from contract".into());
-                    }
-                    f.post = equal;
-                }
-                42 => {
-                    let (index, n) = post.indices(&env, true)?;
-                    if n != f.guard.len() {
-                        return Err("PROOF_GAP: guard coverage".into());
-                    }
-                    let fail = post;
-                    for (i, &expected) in f.guard.iter().enumerate() {
-                        post = fail;
-                        let lane = Some((index.as_str(), i));
-                        let mut actual = vec![];
-                        post.comparison(&env, &mut nodes, lane, 4, &mut vec![], &mut actual)?;
-                        if actual != [expected] {
-                            return Err("PROOF_GAP: failure guard differs from contract".into());
+                    match source {
+                        0 => {
+                            let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;
+                            let same = column::success_guard(&f.guard, &enabled);
+                            if !column::contract_accept(false, equal.len(), same) {
+                                return Err("PROOF_GAP: success guard differs from contract".into());
+                            }
+                            f.post = equal;
                         }
-                    }
-                }
-                43 => {
-                    env.names.values[result_slot] = Value {
-                        reg: ret.reg,
-                        bits: ret.bits,
-                        lanes: f.fallback.clone(),
-                    };
-                    // A success temporary has no value when the guard is false.
-                    let mut detached = Nodes::default();
-                    f.otherwise = post.conditions(&env, &mut detached, 1)?.0;
-                    if !column::fallback_path(detached.ordered.len()) {
-                        return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
+                        1 => {
+                            env.names.values[result_slot] = Value {
+                                reg: ret.reg,
+                                bits: ret.bits,
+                                lanes: f.fallback.clone(),
+                            };
+                            // Wide comparisons must reuse the original predicate nodes.
+                            post.conditions(&env, &mut nodes, mode, &f.guard)?;
+                        }
+                        _ => {
+                            let mut detached = Nodes::default();
+                            f.otherwise = post.conditions(&env, &mut detached, mode, &[])?.0;
+                            if !column::fallback_path(detached.ordered.len()) {
+                                return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
+                            }
+                        }
                     }
                 }
                 44 => {

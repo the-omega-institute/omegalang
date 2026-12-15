@@ -624,15 +624,82 @@ pub fn relation(op: u64, wide: bool) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 3, look <= 33,
+    requires mode <= 4, look <= 33,
     ensures
-        r[0] == (if mode >= 2 && look == 5 { 5int } else { 0 }),
-        r[1] == (if look == 30 { 30int } else { 0 }),
-        r[2] == (if look == 29 { 29int } else { 0 }),
-        r[3] == (if r[0] == 5 { 9int } else { 0 }),
+        r[0] == (if 2 <= mode <= 3 && look == 5 { 5int } else { 0 }),
+        r[1] == (if mode == 4 { 27int } else if look == 30 { 30 } else { 0 }),
+        r[2] == (if r[0] == 5 { 9int } else { 0 }),
 ))]
-pub fn condition(mode: u64, look: u64) -> [u64; 4] {
+pub fn condition(mode: u64, look: u64) -> [u64; 3] {
     generated_body::omega_condition([mode, look]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 4, look <= 33, n <= 64, done <= 64,
+    ensures
+        mode == 4 ==> r == (if n != guards { 3int } else if done < n { 2 } else { 0 }),
+        mode != 4 ==> r == (if done > 0 && look == 29 { 29int }
+            else if done < n { 2 } else if n == 0 && done == 0 { 1 } else { 0 }),
+        r == 2 ==> done < n && done + 1 <= 64 && (mode != 4 || done < guards),
+))]
+pub fn expand(mode: u64, look: u64, n: usize, done: usize, guards: usize) -> u64 {
+    generated_body::omega_expand([mode, look, n as u64, done as u64, guards as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (r == 1) == (i < guards && actual == (if fail { 1usize } else { guards })),
+        (r == 2) == (!fail && i == guards && actual == guards),
+        r <= 2,
+))]
+fn guard_slot(fail: bool, guards: usize, actual: usize, i: usize) -> u64 {
+    generated_body::omega_slot([fail as u64, guards as u64, actual as u64, i as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (a.0 == b.0 && a.1 == b.1),
+))]
+fn same_bound(a: (Atom, Atom), b: (Atom, Atom)) -> bool {
+    let (x, y) = (key(a.0), key(a.1));
+    let (u, v) = (key(b.0), key(b.1));
+    generated_body::omega_matches([x.0, x.1, y.0, y.1, u.0, u.1, v.0, v.1]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (guard@.len() == actual@.len() &&
+        forall|j: int| 0 <= j < guard@.len() ==> guard@[j] == actual@[j]),
+))]
+pub fn success_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)]) -> bool {
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= guard.len(), i <= actual.len(),
+            verus_proof_expr!(forall|j: int| 0 <= j < i ==> guard@[j] == actual@[j]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((guard.len() - i,));
+        match guard_slot(false, guard.len(), actual.len(), i) {
+            1 => {
+                if !same_bound(guard[i], actual[i]) { return false; }
+                i += 1;
+            }
+            action => return action == 2,
+        }
+    }
+}
+
+// Mode 4 normalizes a < b to the bound (b,a). Its violation is strict,
+// including when the normalized pair is a final borrow and zero.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (i < guard@.len() && actual@.len() == 1 && guard@[i as int] == actual@[0]),
+        r ==> forall|read: spec_fn(Atom) -> u64|
+            (#[trigger] read(actual@[0].1) < read(actual@[0].0)) ==
+                !(read(guard@[i as int].0) <= read(guard@[i as int].1)),
+))]
+pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) -> bool {
+    guard_slot(true, guard.len(), actual.len(), i) == 1 && same_bound(guard[i], actual[0])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -663,10 +730,10 @@ pub fn body(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> [u64
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        pair ==> ext_equal(r, [22u64,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,27,42,9,29,43,44]),
-        !pair ==> ext_equal(r, [22u64,0,0,0,0,0,0,40,0,0,0,0,0,0,0,0,0,0,0,0,0,44]),
+        pair ==> ext_equal(r, [22u64,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44]),
+        !pair ==> ext_equal(r, [22u64,0,0,0,0,0,0,40,0,0,0,0,0,0,0,0,0,0,0,0,44]),
 ))]
-pub fn contract(pair: bool) -> [u64; 22] {
+pub fn contract(pair: bool) -> [u64; 21] {
     generated_body::omega_contract([pair as u64]).1
 }
 
@@ -1186,12 +1253,13 @@ pub fn fallback_path(nodes: usize) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires action <= 45,
     ensures r.0 == (if post { action == 40 } else { action == 41 || action == 43 }),
-        r.1 == (if post { if action == 40 { 2int } else if action == 41 { 3 } else { 0 } }
+        r.1 == (if post { match action { 40 => 2int, 41 => 3, 42 => 4, 43 => 1, _ => 0 } }
             else if action == 41 { 1 } else if action == 42 { 2 } else { 0 }),
+        r.2 == (if post && action == 42 { 1int } else if post && action == 43 { 2 } else { 0 }),
 ))]
-pub fn branch(post: bool, action: u64) -> (bool, u64) {
-    let (_, [scope, mode]) = generated_wiring::omega_branch([post as u64, action]);
-    (scope == 1, mode)
+pub fn branch(post: bool, action: u64) -> (bool, u64, u64) {
+    let (_, [scope, mode, source]) = generated_wiring::omega_branch([post as u64, action]);
+    (scope == 1, mode, source)
 }
 
 // Decode an ordered node. Only lookup_key may commute an addition.

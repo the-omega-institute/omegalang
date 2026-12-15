@@ -147,13 +147,21 @@ multiword borrow, quantifiers and conjunctions. A countdown repeats
 one state name through the guard, invariant, decrease, update and
 return. Its exit `result == 0` means the strict bound `result < 1`.
 
-[Verus](src/column.rs) checks whole action sequences and decisions.
-Rust indexes spellings in the generated vocabulary, saves the
-contract cursor, expands ranges, resolves types and expressions, and
-stores bindings and SSA nodes. It compares concrete guard slots and
-isolates the fallback from successful temporaries. [Proof validation](src/proof.rs)
-checks both results independently. Returning an input on failure
-when the contract requires zero fails even if the witness succeeds.
+[Branch rules](bootstrap/wiring.omega) bind `result.1` to the fallback
+before the existential comparison and keep that binding for the equality.
+For example, if `x >= d` fails and the function returns `d`, the clause
+`result.1 < d` means `d < d` and is rejected. Returning `x` makes the
+clause the exact complement, even if success returns `x - d`.
+
+The body rules advance through conjunctions and quantified indices.
+Success must reproduce the entire guard in order. Failure must give
+one strict complement per index. Each comparison checks both atom
+kinds and their full payloads. [Verus](src/column.rs) checks the phase
+sequence, range steps, ordered traversal and strict complement.
+Rust saves and replays the cursor, resolves names and types, and stores
+the bindings and SSA nodes. Wide comparisons reuse the original borrow
+chain. The fallback equality cannot use successful temporaries.
+[Proof validation](src/proof.rs) checks both returned values independently.
 
 Use one const parameter per template. It must occur in a `Nat[B]` or
 `Reg[K,B]` width. It can also appear as a number in the body, witness
