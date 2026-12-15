@@ -208,13 +208,14 @@ impl Cell {
     }
 }
 
-// verus-boundary a87c982b6ceab94a28ef7937688a24705a940a95daabacc477e2abbca8e804b1 Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary 872bdbbe7b6450557e9c78dfba042a7a8ac297941648041a2049156ee782d754 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     emit_rows(
         genesis,
         funcs
             .iter()
             .map(|f| (f, f.name.clone(), f.witness.as_slice())),
+        None,
     )
 }
 
@@ -321,21 +322,29 @@ pub fn read_replay(
         .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
 }
 
-// verus-boundary 14f05831f846608283ee3aad2165fa0cc406f9464d2e6a016c7ec9d51a968bd9 Bind a single batch to absolute theorem names and one checked function
+// verus-boundary 7c6c6b32cb026bcb9b835cda2439e43382a2c1880e702a9c700b62c56e22d4cb Bind a single batch to absolute theorem names and one checked function
 pub fn replay(
     genesis: &str,
     f: &Function,
     rows: &[Vec<u64>],
     start: usize,
-) -> Result<(String, String)> {
+    mut consume: impl FnMut(usize, (String, String)) -> Result<()>,
+) -> Result<()> {
     let end = crate::limits::replay_next(start, rows.len())
         .ok_or("INVALID_INPUT: invalid replay range")?;
-    emit_rows(
+    let mut first = start;
+    let last = emit_rows(
         genesis,
         (start..end)
             .zip(rows)
             .map(|(i, row)| (f, format!("replay{i}"), row.as_slice())),
-    )
+        Some(&mut |offset, part| {
+            consume(first, part)?;
+            first = start + offset;
+            Ok(())
+        }),
+    )?;
+    consume(first, last)
 }
 
 type Recorded = std::collections::BTreeSet<(bool, Atom, Atom, Atom)>;
@@ -457,16 +466,22 @@ fn write_trace(label: &str, cells: &[Cell], target: &mut String, proof: &mut Str
     Ok(())
 }
 
-// verus-boundary 1eb2d3d783c8628e1d62badd9f90fcb0b29ccfc9fcad9ff9575d2138222ed918 Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
+// verus-boundary 0621a746a5d2c913f1ba70711dcf6e45a0ab431c1030bdf7eca0b63e35accaa3 Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
+    mut split: Option<&mut dyn FnMut(usize, (String, String)) -> Result<()>>,
 ) -> Result<(String, String)> {
-    let mut target = genesis.to_owned();
-    let mut proof = format!("{genesis}\n{}", include_str!("../tactics/omega_norm.mm1"));
-    proof.push_str(&expand(omega_row_text, 3, &[]));
+    let begin = || {
+        let mut proof = format!("{genesis}\n{}", include_str!("../tactics/omega_norm.mm1"));
+        proof.push_str(&expand(omega_row_text, 3, &[]));
+        (genesis.to_owned(), proof)
+    };
+    let close = expand(omega_row_text, 4, &[]);
+    let space = if split.is_some() { 3 } else { 0 };
+    let (mut target, mut proof) = begin();
     let mut emitted = 0usize;
-    for (f, label, witness) in rows {
+    for (offset, (f, label, witness)) in rows.enumerate() {
         validate(f)?;
         let mut cells = vec![];
         let mut temps = vec![];
@@ -506,13 +521,22 @@ fn emit_rows<'a>(
                         record(&mut cells, Record::Binary(Op::Sub), x, y, 0, 0);
                     }
                 }
-                8 => match column::row_space(0, emitted, cells.len()) {
+                8 => match column::row_space(space, emitted, cells.len()) {
                     0 => return Err("PROOF_GAP: missing arithmetic witness trace".into()),
                     1 => emitted += cells.len(),
                     2 => return Err(format!(
                         "CAPACITY: trace {label} cell {} (global {TRACE_CELLS})",
                         TRACE_CELLS - emitted
                     )),
+                    5 => {
+                        // The current row is complete, but none of it was written yet.
+                        proof.push_str(&close);
+                        split.as_mut().ok_or("PROOF_GAP: unexpected replay part")?(
+                            offset, (target, proof),
+                        )?;
+                        (target, proof) = begin();
+                        emitted = cells.len();
+                    }
                     _ => unreachable!(),
                 },
                 9 => write_trace(&label, &cells, &mut target, &mut proof)?,
@@ -521,6 +545,6 @@ fn emit_rows<'a>(
             }
         }
     }
-    proof.push_str(&expand(omega_row_text, 4, &[]));
+    proof.push_str(&close);
     Ok((target, proof))
 }

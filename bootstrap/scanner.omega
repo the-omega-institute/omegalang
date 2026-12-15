@@ -1,29 +1,36 @@
 module compiler::scanner;
 
-// cursor checks source capacity and a final pending word first.
-// 0 source error, 1 single scan, 2 block, 3 finished.
-fn dispatch(cursor:U64,batch:U64,full:U64) -> U64
-    witness(cursor=1,batch=1,full=1)
-    requires cursor<=2 && batch<=1 && full<=1
-    ensures result==select(cursor<=0,0,select(cursor==2,3,select(batch==1,select(full==1,2,1),1)))
+// Phase 0 single, 1 batch permitted, 2 quoted token, 3 standalone quote.
+// A standalone quote can start anywhere, outside the source size limit.
+// Routes 0 source error, 1 single, 2 block, 3 finished, 4 decode.
+fn dispatch(cursor:U64,phase:U64,full:U64) -> U64
+    witness(cursor=1,phase=1,full=1)
+    requires cursor<=2 && phase<=3 && full<=1
+    ensures result==select(2<=phase,4,select(cursor<=0,0,
+        select(2<=cursor,3,select(phase<=0,1,select(full<=0,1,2)))))
 {
-    let scan=select(batch==1,select(full==1,2,1),1);
-    return select(cursor<=0,0,select(cursor==2,3,scan));
+    let scan=select(phase<=0,1,select(full<=0,1,2));
+    return select(2<=phase,4,select(cursor<=0,0,select(2<=cursor,3,scan)));
 }
 
-// Commit the mode, cursor, origin, event and next batch flag.
-// 0 invalid, 1 continue, 2 emit, 3 quoted, 4 full, 5 bad span.
-// Error events and quoted text leave the current byte to the consumer.
-fn commit(mode:U64,pos:U64,start:U64,event:U64,valid:U64,at:U64) -> Reg[5]
-    witness(mode=0,pos=3,start=0,event=2,valid=1,at=3)
-    requires mode<=2 && event<=4 && valid<=1
+// Commit mode, cursor, origin, event, phase and depth. A pending word
+// leaves the delimiter for the next scan, including a bracket or quote.
+// Events 0 invalid, 1 continue, 2 emit, 3 enter text, 4 full, 5 span, 6 depth.
+fn commit(mode:U64,pos:U64,start:U64,event:U64,valid:U64,at:U64,depth:U64,nested:U64) -> Reg[6]
+    witness(mode=0,pos=3,start=0,event=2,valid=1,at=3,depth=1,nested=2)
+    requires mode<=2 && event<=4 && valid<=1 && depth<=64 && nested<=65
     ensures result==[mode,select(event==1,pos,select(event==2,pos,at)),start,
-        select(event==1,select(valid==1,1,5),select(event==2,select(valid==1,2,5),event)),
-        select(event==1,valid,0)]
+        select(event==1,select(valid==1,1,5),select(event==2,select(valid==1,
+            select(select(pos<=at,depth,nested)<=64,2,6),5),event)),
+        select(event==3,2,select(event==1,valid,0)),
+        select(event==2,select(valid==1,select(pos<=at,depth,nested),depth),depth)]
 {
-    let emit=select(event==2,select(valid==1,2,5),event);
+    let level=select(pos<=at,depth,nested);
+    let emit=select(event==2,select(valid==1,select(level<=64,2,6),5),event);
     let action=select(event==1,select(valid==1,1,5),emit);
-    return [mode,select(event==1,pos,select(event==2,pos,at)),start,action,select(event==1,valid,0)];
+    let phase=select(event==3,2,select(event==1,valid,0));
+    return [mode,select(event==1,pos,select(event==2,pos,at)),start,action,phase,
+        select(event==2,select(valid==1,level,depth),depth)];
 }
 
 // run_end returns 0 for an invalid span, 1 for a prefix and 2 for
@@ -53,15 +60,20 @@ fn decode(event:U64,next:U64,high:U64,unit:U64,value:U64,action:U64,
         select(event==4,unit,0),write,select(event==5,scalar,value)];
 }
 
-// 0 invalid, 1 closed, 2 raw byte, 3 continue, 4 scalar, 5 zero, 6 full.
-// Only writes can hit capacity. Closing consumes the quote even at 128.
-fn output(event:U64,room:U64) -> Reg[2]
-    witness(event=4,room=1) requires event<=5 && room<=1
-    ensures result==[select(event==2,select(room==1,2,6),
-        select(event==4,select(room==1,4,6),event)),
-        select(event<=0,0,select(event==5,0,select(event==2,room,select(event==4,room,1))))]
+// Text actions 0 invalid, 1 deliver token, 2 raw byte, 3 continue,
+// 4 scalar, 5 zero, 6 full, 7 return standalone. Only writes need space.
+// Closing advances once, leaves text mode and resets the next decoder.
+fn output(event:U64,room:U64,phase:U64,next:U64) -> Reg[4]
+    witness(event=4,room=1,phase=2,next=0)
+    requires event<=5 && room<=1 && 2<=phase && phase<=3 && next<=7
+    ensures result==[select(event==1,select(phase<=2,1,7),
+        select(event==2,select(room==1,2,6),select(event==4,select(room==1,4,6),event))),
+        select(event<=0,0,select(event==5,0,select(event==2,room,select(event==4,room,1)))),
+        select(event==1,0,phase),select(event==1,8,next)]
 {
     let write=select(event==2,select(room==1,2,6),select(event==4,select(room==1,4,6),event));
     let advance=select(event==2,room,select(event==4,room,1));
-    return [write,select(event<=0,0,select(event==5,0,advance))];
+    return [select(event==1,select(phase<=2,1,7),write),
+        select(event<=0,0,select(event==5,0,advance)),
+        select(event==1,0,phase),select(event==1,8,next)];
 }

@@ -79,23 +79,35 @@ fn replay_next_checks_batch_size_and_index_overflow() {
     assert_eq!(limits::replay_next(usize::MAX - 1, 2), None);
 }
 
+fn single_replay(
+    genesis: &str, f: &front::Function, rows: &[Vec<u64>], start: usize,
+) -> Result<(String, String)> {
+    let mut part = None;
+    proof::replay(genesis, f, rows, start, |first, pair| {
+        assert_eq!(first, start);
+        assert!(part.replace(pair).is_none());
+        Ok(())
+    })?;
+    Ok(part.unwrap())
+}
+
 #[test]
 fn replay_keeps_absolute_names_and_rejects_invalid_rows() {
     let f = front::parse(ADD).unwrap().remove(0);
     let mut rows = vec![vec![1, 2]; 256];
     rows.push(vec![13, 28]);
-    let (first, _) = proof::replay("", &f, &rows[..256], 0).unwrap();
-    let (last, commands) = proof::replay("", &f, &rows[256..], 256).unwrap();
+    let (first, _) = single_replay("", &f, &rows[..256], 0).unwrap();
+    let (last, commands) = single_replay("", &f, &rows[256..], 256).unwrap();
     assert_eq!(first.lines().count(), 256 * 3);
     assert!(first.contains("replay255_sound"));
     assert!(!first.contains("replay256"));
     assert_eq!(last.lines().count(), 3);
     assert!(commands.contains("'replay256_sound 'a 13 28 41)"));
-    assert!(proof::replay("", &f, &[], 0).is_err());
-    assert!(proof::replay("", &f, &rows, 0).is_err());
-    assert!(proof::replay("", &f, &rows[256..], usize::MAX).is_err());
+    assert!(single_replay("", &f, &[], 0).is_err());
+    assert!(single_replay("", &f, &rows, 0).is_err());
+    assert!(single_replay("", &f, &rows[256..], usize::MAX).is_err());
     for bad in [vec![1], vec![2, 3, 4], vec![101, 0]] {
-        assert!(proof::replay("", &f, &[bad], 256).is_err());
+        assert!(single_replay("", &f, &[bad], 256).is_err());
     }
 }
 
@@ -1578,7 +1590,7 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
         ..Function::default()
     };
     let rows = [f.witness.clone(), vec![5, 4, 7]];
-    let (target, script) = proof::replay("", &f, &rows, 256).unwrap();
+    let (target, script) = single_replay("", &f, &rows, 256).unwrap();
     let instructions: Vec<_> = script.lines().map(str::trim)
         .filter(|s| s.starts_with("(arithmetic ")).collect();
     assert_eq!(instructions, [
@@ -1597,12 +1609,12 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
     assert_eq!(witness, target.lines().take(3)
         .map(|s| format!("{}\n", s.replace("replay256", "spend"))).collect::<String>());
 
-    assert_eq!(proof::replay("", &f, &[vec![11, 0, 0]], 258).unwrap_err(),
+    assert_eq!(single_replay("", &f, &[vec![11, 0, 0]], 258).unwrap_err(),
         "INVALID_INPUT: replay258 witness violates requires (11 > 10)");
-    assert_eq!(proof::replay("", &f, &[vec![11]], 258).unwrap_err(),
+    assert_eq!(single_replay("", &f, &[vec![11]], 258).unwrap_err(),
         "INVALID_INPUT: wrong arity for replay258");
     f.witness.clear();
-    assert_eq!(proof::replay("", &f, &[vec![11]], 258).unwrap_err(),
+    assert_eq!(single_replay("", &f, &[vec![11]], 258).unwrap_err(),
         "PROOF_GAP: missing complete witness");
 }
 
@@ -1610,7 +1622,7 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
 fn proof_rows_include_the_last_loop_guard_and_only_supplement_active_identities() {
     use front::{Atom::*, Function};
     let fs = front::parse(COUNTDOWN).unwrap();
-    let (_, script) = proof::replay("", &fs[1], &[vec![0], vec![2]], 8).unwrap();
+    let (_, script) = single_replay("", &fs[1], &[vec![0], vec![2]], 8).unwrap();
     let instructions: Vec<_> = script.lines().map(str::trim)
         .filter(|s| s.starts_with("(arithmetic ")).collect();
     assert_eq!(instructions, [
@@ -1627,12 +1639,12 @@ fn proof_rows_include_the_last_loop_guard_and_only_supplement_active_identities(
         inputs: 1, witness: vec![2], guard: vec![(Const(1), Param(0))],
         post: vec![(Param(0), Param(0))], ..Function::default()
     };
-    let (_, script) = proof::replay("", &f, &[vec![2]], 0).unwrap();
+    let (_, script) = single_replay("", &f, &[vec![2]], 0).unwrap();
     assert!(script.contains("(arithmetic 'replay0_sound 's 2 2 0)"));
     let missing = "PROOF_GAP: missing arithmetic witness trace";
-    assert_eq!(proof::replay("", &f, &[vec![0]], 0).unwrap_err(), missing);
+    assert_eq!(single_replay("", &f, &[vec![0]], 0).unwrap_err(), missing);
     f.post.clear();
-    assert_eq!(proof::replay("", &f, &[vec![2]], 0).unwrap_err(), missing);
+    assert_eq!(single_replay("", &f, &[vec![2]], 0).unwrap_err(), missing);
 }
 
 #[test]
@@ -1650,20 +1662,63 @@ fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
         requires: vec![(Const(0), Const(0)); TRACE_CELLS / 2 + 1],
         ..Function::default()
     };
-    assert_eq!(proof::replay("", &f, &[vec![], vec![]], 255).unwrap_err(),
-        "CAPACITY: trace replay256 cell 2035 (global 4072)");
+    let mut starts = vec![];
+    proof::replay("", &f, &[vec![], vec![]], 255, |first, (target, _)| {
+        assert_eq!(target.lines().count(), TRACE_CELLS / 2 + 1);
+        assert!(target.ends_with('\n'));
+        assert!(target.contains(&format!("replay{first}_sound")));
+        starts.push(first);
+        Ok(())
+    }).unwrap();
+    assert_eq!(starts, [255, 256]);
     f.requires.truncate(2);
-    let (_, script) = proof::replay("", &f, &[vec![]], 1).unwrap();
+    let (_, script) = single_replay("", &f, &[vec![]], 1).unwrap();
     let mut genesis = " ".repeat(OUTPUT_BYTES - script.len());
-    let (_, full) = proof::replay(&genesis, &f, &[vec![]], 1).unwrap();
+    let (_, full) = single_replay(&genesis, &f, &[vec![]], 1).unwrap();
     assert_eq!(full.len(), OUTPUT_BYTES);
     assert!(full.ends_with("};\n"));
     genesis.push(' ');
-    assert_eq!(proof::replay(&genesis, &f, &[vec![]], 1).unwrap_err(),
+    assert_eq!(single_replay(&genesis, &f, &[vec![]], 1).unwrap_err(),
         "CAPACITY: proof.mm1 byte 8388608 at replay1_sound");
     let full = " ".repeat(OUTPUT_BYTES);
-    assert_eq!(proof::replay(&full, &f, &[vec![]], 1).unwrap_err(),
+    assert_eq!(single_replay(&full, &f, &[vec![]], 1).unwrap_err(),
         "CAPACITY: target.mm0 byte 8388608 at replay1_witness");
+}
+
+#[test]
+fn replay_cuts_before_a_whole_row_and_stops_on_the_first_failed_part() {
+    use front::{Atom::Const, Function};
+    use proof::TRACE_CELLS;
+    let mut f = Function {
+        requires: vec![(Const(0), Const(0)); TRACE_CELLS / 2],
+        ..Function::default()
+    };
+    let rows = vec![vec![]; 5];
+    let mut parts = vec![];
+    proof::replay("", &f, &rows, 512, |start, (target, script)| {
+        let mut ids = vec![];
+        for i in 512..517 {
+            let label = format!("replay{i}_sound");
+            if target.contains(&label) {
+                assert_eq!(script.matches(&label).count(), 1);
+                ids.push(i);
+            }
+        }
+        assert_eq!(target.lines().count(), ids.len() * TRACE_CELLS / 2);
+        parts.push((start, ids));
+        Ok(())
+    }).unwrap();
+    assert_eq!(parts, [(512, vec![512,513]), (514, vec![514,515]), (516, vec![516])]);
+    let mut seen = vec![];
+    let error = proof::replay("", &f, &rows, 512, |start, _| {
+        seen.push(start);
+        if start == 514 { Err("rejected part".into()) } else { Ok(()) }
+    }).unwrap_err();
+    assert_eq!(error, "rejected part");
+    assert_eq!(seen, [512,514]);
+    f.requires.resize(TRACE_CELLS + 1, (Const(0), Const(0)));
+    assert_eq!(proof::replay("", &f, &rows, 512, |_, _| panic!("oversized row"))
+        .unwrap_err(), "CAPACITY: trace replay512 cell 4072 (global 4072)");
 }
 
 #[test]
@@ -4475,14 +4530,52 @@ fn scanner_batch_handoff_never_loses_the_first_delimiter() {
         b[..n].fill(b'a');
         let [mode, end, start, event, batch] = column::scanner_block(20, 3, 0, 1, b);
         assert_eq!((mode, end, start, event, batch), (1, 3+n as u64, 0, 1, u64::from(n==8)));
-        assert_eq!(column::scanner_route(20, end as usize, mode, batch==1), if n==8 { 2 } else { 1 });
+        assert_eq!(column::scanner_route(20, end as usize, mode, batch), if n==8 { 2 } else { 1 });
         if n < 8 {
-            let flush = column::scanner_step(20, [mode, 44, 0, 0, 0, 1, end, start, 0]);
-            assert_eq!(flush, [0, end, 0, 2, 0]);
-            assert_eq!(column::scanner_step(20, [0, 44, 0, 0, 0, 1, end, 0, 1]),
-                       [0, end+1, end, 2, 0]);
+            let flush = column::scanner_step(20, [mode, 44, 0, 0, 0, 1, end, start, 0], 4);
+            assert_eq!(flush, [0, end, 0, 2, 0, 4]);
+            assert_eq!(column::scanner_step(20, [0, 44, 0, 0, 0, 1, end, 0, 1], 4),
+                       [0, end+1, end, 2, 0, 4]);
         }
     }
+}
+
+#[test]
+fn scanner_zero_block_flush_and_open_quote_share_one_cursor() {
+    let source = r#"abc"水\uD83D\uDE00"""x"#;
+    let size = source.len();
+    let bytes = source.as_bytes()[3..11].try_into().unwrap();
+    assert_eq!(column::scanner_route(size, 3, 1, 1), 2);
+    assert_eq!(column::scanner_block(size, 3, 0, 1, bytes), [1,3,0,1,0]);
+    assert_eq!(column::scanner_step(size, [1,34,230,176,0,1,3,0,0], 5),
+               [0,3,0,2,0,5]);
+    assert_eq!(column::scanner_step(size, [0,34,230,176,0,1,3,0,1], 5),
+               [0,3,3,3,2,5]);
+    assert_eq!(column::scanner_route(size, 3, 0, 2), 4);
+    let words = front::lex(source).unwrap();
+    assert_eq!(words.iter().map(|t| t.raw).collect::<Vec<_>>(),
+               ["abc",r#""水\uD83D\uDE00""#,r#""""#,"x"]);
+    assert_eq!(words[1].decoded.as_deref(), Some("水😀".as_bytes()));
+    assert_eq!(words[2].decoded.as_deref(), Some(&[][..]));
+    assert_eq!(front::quoted(source, 3).unwrap(), (size-3, "水😀".as_bytes().to_vec()));
+    let nested = format!("{}abc({source}", "(".repeat(64));
+    assert_eq!(front::lex(&nested).err().unwrap(), "CAPACITY: nesting 64 at byte 67");
+}
+
+#[test]
+fn standalone_quoted_stops_at_close_without_source_or_token_limits() {
+    let prefix = ",".repeat(65536);
+    let source = format!("{prefix}\"水\"\"\\uD800");
+    assert_eq!(front::quoted(&source, prefix.len()).unwrap(), (65541, "水".as_bytes().to_vec()));
+    assert_eq!(front::lex(&source).err().unwrap(), "CAPACITY: source byte 65535");
+    for start in [65538, 65541, source.len(), usize::MAX] {
+        assert_eq!(front::quoted(&source, start).unwrap_err(),
+                   format!("PARSE_ERROR: invalid text at byte {start}"));
+    }
+    let full = r#""""#.repeat(4096);
+    assert_eq!(front::lex(&full).unwrap().len(), 4096);
+    assert_eq!(front::lex(&format!("{full}\"\\uD800")).err().unwrap(),
+               "CAPACITY: token 4096 at byte 8192");
 }
 
 #[test]
