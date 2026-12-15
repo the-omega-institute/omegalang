@@ -3428,6 +3428,57 @@ fn register_values_preserve_order_and_operand_proofs() {
 }
 
 #[test]
+fn expression_layout_keeps_carry_out_of_register_lanes_and_checks_unused_words() {
+    let add = |ty| {
+        let source = format!("fn add(x:{ty},y:{ty})->{ty}
+            witness(x=[0,0],y=[0,0]) requires x[0]>=0
+            ensures result==x+y {{return x+y;}}");
+        front::parse(&source).unwrap().remove(0)
+    };
+    let args = [u64::MAX, 0, 1, 0];
+    for ty in ["Nat[65]", "Nat[128]"] {
+        assert_eq!(native::interpret(&add(ty), &args).unwrap(), (true, vec![0, 1]));
+    }
+    let reg = add("Reg[2,64]");
+    assert_eq!(native::interpret(&reg, &args).unwrap_err(),
+        "PROOF_GAP: invalid arithmetic in reference evaluator");
+    assert_eq!(native::interpret(&reg, &[4, 2, 7, 3]).unwrap(), (true, vec![11, 5]));
+
+    let dead = "fn unused(x:Nat[65])->Nat[65] witness(x=[0,0])
+        requires x[1]<=1 ensures result==x {let t=select(x<=7,1,x)+1; return x;}";
+    let f = front::parse(dead).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[u64::MAX, 0]).unwrap().1, [u64::MAX, 0]);
+    assert_eq!(native::interpret(&f, &[u64::MAX, 1]).unwrap_err(), "INVALID_INPUT: bit width");
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+}
+
+#[test]
+fn expression_layout_reports_the_first_error_and_rejects_empty_storage() {
+    use column::{Type, resolve};
+    let literal = Type { reg: false, slots: 1, bits: 0 };
+    for bits in [8, 65, 4096] {
+        let empty = Type { slots: 0, bits, ..literal };
+        assert_eq!(resolve(literal, literal, empty, true).0, if bits <= 64 { 2 } else { 3 });
+    }
+    for (expr, error) in [
+        ("a+r", "incompatible bit widths"),
+        ("b+256", "literal exceeds bit width"),
+        ("b+255", "incompatible lane types"),
+        ("x+[0,0]", "different multiword shapes"),
+        ("select(a<=256,x,1)", "literal exceeds bit width"),
+        ("select(a<=r,1,256)", "select requires scalar operands"),
+        ("[256,a,r[0]]", "incompatible register lane widths"),
+        ("[256,a,255]", "literal exceeds register lane width"),
+        ("[a,255,256]", "literal exceeds register lane width"),
+        ("[256,x]", "register lanes must be single-word scalars"),
+    ] {
+        let src = format!("fn bad(a:Nat[8],b:Reg[1,8],r:Reg[2,16],x:Nat[65])->Nat[8]
+            requires a<=8 ensures result==a {{let t={expr}; return a;}}");
+        assert_eq!(front::parse(&src).unwrap_err(), format!("TYPE_ERROR: {error}"), "{expr}");
+    }
+}
+
+#[test]
 fn register_literal_shape_and_width_limits() {
     let make = |n, words: &str| {
         format!(

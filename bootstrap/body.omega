@@ -48,13 +48,11 @@ fn comparison(mode:U64,look:U64) -> Reg[2]
 }
 
 // Equality zips lanes. Order zips one word or chains a whole borrow.
-fn relation(op:U64,a:U64,b:U64) -> U64
-    witness(op=2,a=65,b=0) requires op<=3
-    ensures result==select(op==3,5,select(op<=0,0,
-        select(a<=64,select(b<=64,op,op+2),op+2)))
+fn relation(op:U64,wide:U64) -> U64
+    witness(op=2,wide=1) requires 1<=op && op<=3 && wide<=1
+    ensures result==select(op==3,5,select(wide==1,op+2,op))
 {
-    let wide=op+2;
-    return select(op==3,5,select(op<=0,0,select(a<=64,select(b<=64,op,wide),wide)));
+    return select(op==3,5,select(wide==1,op+2,op));
 }
 
 // Optional wrapper, quantifier, conjunct and matching close.
