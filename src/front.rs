@@ -2,7 +2,7 @@
 use crate::{
     Result,
     column::{
-        self, TypeForm, common_width, declared_width, omega_ascii_run, omega_intern,
+        self, TypeForm, common_width, omega_ascii_run, omega_intern,
         omega_kind, same_shape,
     },
 };
@@ -199,12 +199,12 @@ pub struct Type {
 use crate::limits::limit;
 
 impl Env<'_> {
-    // verus-boundary b1a523683b4d59f39fcc04af478612a4b6be591f89e47b59b0022213d6c5f9f9 Record a horizon check even for an unused temporary.
+    // verus-boundary cd33f27ca46550afd5159af0025cfd747b9c921f06ef7d58e6135e5d11fd1f17 Record a horizon check even for an unused temporary.
     fn bounded(&self, a: Atom, bits: u16) -> Atom {
-        if bits < 64 {
+        if column::needs_bound(bits, false) {
             self.checks
                 .borrow_mut()
-                .insert((a, Atom::Const(limit(bits.min(64) as u8))), "bit width");
+                .insert((a, Atom::Const(limit(bits as u8))), "bit width");
         }
         a
     }
@@ -423,7 +423,7 @@ impl<'a> Parser<'a> {
         crate::column::type_form(self.peek().as_bytes(), bind, mark(1), mark(3), mark(5))
     }
 
-    // verus-boundary 9d48606dc6da7aa0c81452751bc3df98a6055431694918486a959a54312fb7f3 Consume the selected form and resolve numeric arguments or the module-local alias.
+    // verus-boundary 263695f121e5740fa274bb8e99da983635428454b27ff4317b2d68027c3c8e5d Consume the selected form and resolve numeric arguments or the module-local alias.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         let form = self.type_form(false);
         match form {
@@ -439,40 +439,19 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         self.word()?;
-        if form == TypeForm::U64 {
-            return Ok(Type {
-                reg: false,
-                slots: 1,
-                bits: 64,
-            });
-        }
-        let reg = form != TypeForm::Natural;
-        self.expect("[")?;
-        let slots = if reg { self.number()? } else { 1 };
-        let bits = if form == TypeForm::Register {
-            64
-        } else {
-            if reg {
-                self.expect(",")?;
+        let [tag, syntax @ ..] = column::builtin(form);
+        let reg = tag == 1;
+        let (mut length, mut bits) = (1, 64);
+        for action in syntax {
+            match action {
+                30 => length = self.number()?,
+                31 => bits = self.numeric(2)?,
+                _ => self.punctuation(action)?,
             }
-            self.numeric(2)?
-        };
-        self.expect("]")?;
-        let width = declared_width(reg, slots, bits);
-        if width == 0 {
-            return Err(
-                "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits".into(),
-            );
         }
-        Ok(Type {
-            reg,
-            slots: if reg {
-                slots as usize
-            } else {
-                usize::from(width.div_ceil(64))
-            },
-            bits: width,
-        })
+        let (slots, bits) = column::storage(reg, length, bits)
+            .ok_or("TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits")?;
+        Ok(Type { reg, slots, bits })
     }
     // verus-boundary f17c3c50eb623f4a9b112c15f90e04ae2b97449445b01f1c6dcce1e0bdf2e2cf Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Nodes, node: Node, token: usize) -> Result<Atom> {
@@ -508,7 +487,7 @@ impl<'a> Parser<'a> {
         let kind = self.peek().as_bytes().first().map_or(0, |&c| omega_kind([c as u64]).1[0]);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 620ec0205da0b59109068a04e32bbb2feeb8ef51f049c326c99fc9fe6e107527 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary ea928bc8f8aee3afb6a99a24fc8cb8a716c4f62380b5398a43848c235c54498f Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -636,9 +615,7 @@ impl<'a> Parser<'a> {
             for i in 0..count {
                 lanes.push(choose(on, prior, yes.word(count, i)?, no.word(count, i)?)?);
             }
-            if bits % 64 != 0 {
-                vars.bounded(lanes[count - 1], bits % 64);
-            }
+            vars.bounded(lanes[count - 1], column::live_width(false, bits, count, count - 1));
             return Ok(Value { reg: false, bits, lanes });
         }
         if form == 1 {
@@ -1077,7 +1054,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary 04d884eaacc119a1c40d47a4362f2895262b3f8f2e21401b8ef998078bc1a258 Bind parameters and witnesses, execute body and contract actions and compare concrete SSA bounds.
+    // verus-boundary 2255537283213efccc833d80f341c22b6b6752b3985ea49a68531e1643666ce9 Bind parameters and witnesses, execute body and contract actions and compare concrete SSA bounds.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1095,26 +1072,26 @@ impl<'a> Parser<'a> {
         };
         let mut names = vec![];
         self.expect("(")?;
-        let pair = loop {
+        let (span, pair) = loop {
             let name = self.ident()?;
             self.expect(":")?;
             let ty = self.ty(types)?;
-            let Type {
-                reg,
-                slots: n,
-                bits,
-            } = ty;
-            f.params.push(ty);
-            let v = Value {
-                reg,
-                bits,
-                lanes: (f.inputs..f.inputs + n).map(Atom::Param).collect(),
-            };
+            let first = f.inputs;
+            let mut lanes = Vec::with_capacity(ty.slots);
+            for pos in 0..=ty.slots {
+                let (index, read) = column::position(first, ty.slots, pos);
+                if read {
+                    lanes.push(Atom::Param(index));
+                } else {
+                    f.inputs = index;
+                }
+            }
+            let v = Value { reg: ty.reg, bits: ty.bits, lanes };
             if env.names.bind(name.clone(), v).is_none() {
                 return Err("TYPE_ERROR: duplicate parameter".into());
             }
-            names.push(name);
-            f.inputs += n;
+            names.push((name, first));
+            f.params.push(ty);
             let sep = match self.peek().as_bytes() {
                 [c] => *c,
                 _ => 0,
@@ -1122,7 +1099,8 @@ impl<'a> Parser<'a> {
             let at = |i: usize, word: &str| self.tokens.get(i).is_some_and(|t| t.raw == word);
             let span =
                 crate::column::signature(sep, at(1, "->"), at(2, "("), at(3, "bool"), at(4, ","));
-            if span == 0 {
+            let action = column::header(span, false, false)[0];
+            if action == 0 {
                 return Err("PARSE_ERROR: expected another parameter or a return type".into());
             }
             self.tokens = self
@@ -1130,59 +1108,63 @@ impl<'a> Parser<'a> {
                 .get(span..)
                 .ok_or("PARSE_ERROR: incomplete signature")?;
             self.position += span;
-            if span != 1 {
-                break span == 5;
+            if action != 1 {
+                break (span, action == 3);
             }
         };
         env.pair_result = pair;
         let ret = self.ty(types)?;
         f.output = ret;
         env.default_bits = ret.bits;
-        if pair {
-            self.expect(")")?
-        }
-        if self.eat("witness") {
-            self.expect("(")?;
-            for (k, name) in names.iter().enumerate() {
-                if k > 0 {
-                    self.expect(",")?
+        let witness = |i: usize| self.tokens.get(i).is_some_and(|t| t.raw == "witness");
+        let [_, close, open] = column::header(span, witness(0), witness(1));
+        self.punctuation(close)?;
+        if open != 0 {
+            self.word()?;
+            self.punctuation(open)?;
+            for k in 0..=names.len() {
+                let [sep, read] = column::argument(names.len(), k);
+                self.punctuation(sep)?;
+                if read == 0 {
+                    break;
                 }
+                let (name, first) = &names[k];
                 self.expect(name)?;
                 self.expect("=")?;
-                let val = env.names.get(name).ok_or("TYPE_ERROR: missing parameter")?;
-                let words = val.lanes.len();
-                for j in 0..=words {
-                    match crate::column::delimiter(val.reg, words, j) {
+                let ty = f.params[k];
+                for pos in 0..=ty.slots {
+                    match column::delimiter(ty.reg, ty.slots, pos) {
                         Some(b'[') => self.expect("[")?,
                         Some(b',') => self.expect(",")?,
                         Some(b']') => self.expect("]")?,
                         Some(0) => {}
                         _ => return Err("TYPE_ERROR: invalid witness shape".into()),
                     }
-                    if j < words {
+                    let (index, read) = column::position(*first, ty.slots, pos);
+                    if index != f.witness.len() {
+                        return Err("TYPE_ERROR: invalid witness shape".into());
+                    }
+                    if read {
                         f.witness.push(self.number()?);
                     }
                 }
             }
-            self.expect(")")?;
         }
         let [requires, open, ..] = column::body_frame(0);
         self.fixed(requires)?;
         let mut nodes = Nodes::default();
         f.requires = self.conditions(&env, &mut nodes, 0)?.1;
-        let mut first = 0;
-        for ty in &f.params {
-            let used = (ty.bits % 64) as u8;
-            if used != 0 {
-                let start = if ty.reg { first } else { first + ty.slots - 1 };
-                for i in start..first + ty.slots {
-                    let bound = (Atom::Param(i), Atom::Const(limit(used)));
-                    if !f.requires.contains(&bound) {
+        for (ty, &(_, first)) in f.params.iter().zip(&names) {
+            for pos in 0..ty.slots {
+                let width = column::live_width(ty.reg, ty.bits, ty.slots, pos);
+                if column::needs_bound(width, false) {
+                    let (index, _) = column::position(first, ty.slots, pos);
+                    let bound = (Atom::Param(index), Atom::Const(limit(width as u8)));
+                    if column::needs_bound(width, f.requires.contains(&bound)) {
                         f.requires.push(bound);
                     }
                 }
             }
-            first += ty.slots;
         }
         if !nodes.ordered.iter().all(Node::input_borrow) {
             return Err("PROOF_GAP: preconditions require scalar comparisons".into());
@@ -1222,7 +1204,7 @@ impl<'a> Parser<'a> {
                         .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
                 }
                 44 => {
-                    f.countdown = Some(self.countdown(post, &names[0])?);
+                    f.countdown = Some(self.countdown(post, &names[0].0)?);
                     f.result = vec![Atom::Param(0)];
                     f.nodes = nodes.ordered;
                     return Ok(f);

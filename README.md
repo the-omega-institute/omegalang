@@ -160,6 +160,20 @@ Use `result` for a single return value. For `(bool, T)`, use `result.0` for the 
 
 The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. Rust consumes the selected tokens, resolves names and constructs the function.
 
+[Layout rules](bootstrap/operand.omega) choose the type arguments, word
+count and positions shared by parameters and witnesses. Both `Nat[65]`
+and `Reg[2,8]` use two words. The natural accepts `[256,1]` because only
+the high word is limited to one bit. Both register lanes must fit in
+eight bits, so the same witness fails. An exact input bound already
+present in `requires` is not added again. Narrow local results retain
+their checks even when unused.
+
+[Verus](src/column.rs) checks the generated layout and bound decisions.
+[Rust](src/front.rs) supplies the quotient and remainder by 64, looks up
+existing bounds, computes masks with [limit](src/limits.rs), stores the
+words and reports errors. [Proof validation](src/proof.rs) still checks
+arithmetic independently, and proof generation checks the witness.
+
 ## Calls
 
 A straight-line function may call earlier straight-line functions in the
