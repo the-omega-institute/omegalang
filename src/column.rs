@@ -614,13 +614,13 @@ pub fn comparison(mode: u64, look: u64) -> [u64; 2] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires op <= 3,
-    ensures r == (if op == 0 { 0int } else if op == 3 { 5 }
-        else if a > 64 || b > 64 { if op == 1 { 3 } else { 4 } }
+    requires 1 <= op <= 3,
+    ensures r == (if op == 3 { 5int }
+        else if wide { if op == 1 { 3 } else { 4 } }
         else if op == 1 { 1 } else { 2 }),
 ))]
-pub fn relation(op: u64, a: u16, b: u16) -> u64 {
-    generated_body::omega_relation([op, a as u64, b as u64]).1[0]
+pub fn relation(op: u64, wide: bool) -> u64 {
+    generated_body::omega_relation([op, wide as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -764,13 +764,19 @@ pub fn subscript(reg: bool, bits: u16, slots: usize, pos: usize, local: bool) ->
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires mark <= 20,
-    ensures r[0] == (if count < 64 { 1int } else { 0 }),
-        r[1] == (if reg || bits > 64 { 0int } else if bits == 0 { 1 }
-            else if next == 0 { 2 } else { 3 }),
-        r[2] == (if mark == 10 { 10int } else { 8 }),
+    ensures r[0] == (if reg || bits > 64 { 0int } else if bits == 0 { 1 }
+            else if prior != 0 && prior != bits { 2 } else { 3 }),
+        r[1] == (if mark == 10 { 10int } else { 8 }),
+        r[0] == 1 ==> r[2] == prior, r[0] == 3 ==> r[2] == bits,
+        r[3] == (if bits == 0 && value > largest { value } else { largest }),
 ))]
-pub fn register_item(count: usize, reg: bool, bits: u16, next: u16, mark: u64) -> [u64; 3] {
-    generated_operand::omega_item([count as u64, reg as u64, bits as u64, next as u64, mark]).1
+pub fn register_item(
+    reg: bool, bits: u16, prior: u16, mark: u64, largest: u64, value: u64,
+) -> [u64; 4] {
+    let next = common_width(prior, bits, 0);
+    generated_operand::omega_item([
+        reg as u64, bits as u64, next as u64, mark, largest, value,
+    ]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -785,10 +791,9 @@ pub fn operand_form(fold: bool) -> [u64; 10] {
     requires cmp <= 9,
     ensures r[0] == 3, r[1] == 4, r[2] == 5, r[3] == 6,
         r[4] == (if cmp == 9 { 1int } else { 0 }),
-        r[5] == (if bits > 64 { 1int } else { 0 }),
 ))]
-pub fn choice(cmp: u64, bits: u16) -> [u64; 6] {
-    generated_operand::omega_choice([cmp, bits as u64]).1
+pub fn choice(cmp: u64) -> [u64; 5] {
+    generated_operand::omega_choice([cmp]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -864,12 +869,12 @@ pub fn check_room(count: usize, capacity: usize) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires action <= 12,
-    ensures r.0 == (if action == 5 { Some(Op::Add) } else if action == 6 { Some(Op::Sub) } else { None }),
-        r.1 == (bits > 64),
+    ensures r == (if action == 5 { Some(Op::Add) } else if action == 6 { Some(Op::Sub) } else { None }),
 ))]
-pub fn arithmetic(action: u64, bits: u16) -> (Option<Op>, bool) {
-    let (_, [op, wide]) = generated_operand::omega_arithmetic([action, bits as u64]);
-    (match op { 1 => Some(Op::Add), 2 => Some(Op::Sub), _ => None }, wide == 1)
+pub fn arithmetic(action: u64) -> Option<Op> {
+    match generated_operand::omega_arithmetic([action]).1[0] {
+        1 => Some(Op::Add), 2 => Some(Op::Sub), _ => None,
+    }
 }
 
 /// The same byte spelling selects the type constructor or forbids its redeclaration.
@@ -1056,21 +1061,85 @@ pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: boo
     count != 0
 }
 
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Type {
+    pub reg: bool,
+    pub slots: usize,
+    pub bits: u16,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires target <= 4096,
+    ensures r == (if source != 0 { 0int } else if target > 64 { 64 } else { target as int }),
+))]
+pub fn literal_width(source: u16, target: u16) -> u8 {
+    generated_operand::omega_literal_width([source as u64, target as u64]).1[0] as u8
+}
+
+/// Width zero marks a conflict. The left shape determines the proposed
+/// storage. Both operands must still match it, including the register tag.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires left.slots <= 64, left.bits <= 4096, right.bits <= 4096, 1 <= fallback <= 4096,
+    ensures r.reg == left.reg, r.slots <= 64, r.bits <= 4096,
+        (r.bits == 0) == (left.bits != 0 && right.bits != 0 && left.bits != right.bits),
+        r.bits != 0 ==> r.bits == (if left.bits != 0 { left.bits }
+            else if right.bits != 0 { right.bits } else { fallback }),
+        r.reg ==> r.slots == left.slots,
+        !r.reg && r.bits > 0 ==> 64 * (r.slots - 1) < r.bits <= 64 * r.slots,
+))]
+pub fn expression_type(left: Type, right: Type, fallback: u16) -> Type {
+    let bits = common_width(left.bits, right.bits, fallback);
+    let (_, [slots]) = generated_operand::omega_storage([
+        left.reg as u64, left.slots as u64, (bits / 64) as u64, (bits % 64) as u64,
+    ]);
+    Type { reg: left.reg, slots: slots as usize, bits }
+}
+
 /// 1 keeps the storage, 2 reads an unsized scalar through limb_source.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= count <= 64, 1 <= width <= 4096,
+    requires target.slots <= 64,
+        target.bits == 0 || source.bits == 0 || source.bits == target.bits,
     ensures r <= 2,
-        (r == 1) == (reg == target && slots == count && (!reg || width <= 64)
-            && (bits == width || (reg && bits == 0))),
-        (r == 2) == (!reg && !target && bits == 0 && slots == 1),
+        (r == 1) == (target.bits != 0 && source.reg == target.reg
+            && source.slots == target.slots && target.slots > 0 && (!source.reg || target.bits <= 64)
+            && (source.bits == target.bits || (source.reg && source.bits == 0))),
+        (r == 2) == (target.bits != 0 && !source.reg && !target.reg && source.bits == 0 && source.slots == 1),
 ))]
-pub fn binding(reg: bool, slots: usize, bits: u16, target: bool, count: usize, width: u16) -> u64 {
-    let exact = same_shape(reg, slots, target, count, width > 64);
+fn binding(source: Type, target: Type) -> u64 {
+    let exact = same_shape(source.reg, source.slots, target.reg, target.slots, target.bits > 64);
     let (_, [plan]) = generated_expr::omega_binding([
-        bits as u64, common_width(bits, width, width) as u64, exact as u64,
-        reg as u64, target as u64, slots as u64,
+        source.bits as u64, target.bits as u64, exact as u64,
+        source.reg as u64, target.reg as u64, source.slots as u64,
     ]);
     plan
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires target.slots <= 64, target.bits <= 4096,
+        target.bits == 0 || left.bits == 0 || left.bits == target.bits,
+        target.bits == 0 || right.bits == 0 || right.bits == target.bits,
+    ensures r.0 <= 5, r.1 == target.slots,
+        (r.0 == 0) == (target.bits == 0),
+        (r.0 == 1) == (target.bits != 0 && !fits),
+        r.0 == 2 ==> 1 <= target.bits <= 64 && fits,
+        r.0 == 3 ==> target.bits > 64 && fits,
+        r.0 == 4 ==> 1 <= target.bits <= 64 && fits,
+        r.0 == 5 ==> target.bits > 64 && fits && !target.reg,
+        (r.0 >= 4) == (fits && target.bits > 0 && target.slots > 0
+            && left.reg == target.reg && right.reg == target.reg
+            && (!target.reg || target.bits <= 64)
+            && left.slots == (if left.bits == 0 && !left.reg { 1usize } else { target.slots })
+            && right.slots == (if right.bits == 0 && !right.reg { 1usize } else { target.slots })),
+        r.0 >= 4 ==> (r.2 == 2) == (!right.reg && right.bits == 0),
+))]
+pub fn resolve(left: Type, right: Type, target: Type, fits: bool) -> (u64, usize, u64) {
+    let a = binding(left, target);
+    let b = binding(right, target);
+    let (_, [path, slots]) = generated_operand::omega_resolve([
+        target.bits as u64, fits as u64, a, b, target.slots as u64,
+    ]);
+    (path, slots as usize, b)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

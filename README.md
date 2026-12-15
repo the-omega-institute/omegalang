@@ -74,11 +74,19 @@ zero when the incoming borrow is zero. [Rust](src/proof.rs) follows
 each borrow to an earlier node until it reaches zero. The original
 operations and all intermediate bounds remain in the verification.
 
-The generated [binding and literal rules](bootstrap/expr.omega) use
-the width and shape checks and `limb_source` to resolve each value.
-[Verus](src/column.rs) checks the decisions against the operand type,
-constant value and supplied limit. [Rust](src/front.rs) supplies the
-declared type and limit, traverses the words and stores the typed value.
+Arithmetic, comparisons, both pairs of `select` operands and typed
+bindings use the same [layout rules](bootstrap/operand.omega).
+They combine [width and shape matching](bootstrap/expr.omega) with the
+storage count. They report width conflicts first, oversized literals
+second and mismatched shapes third. A register constructor keeps the
+largest unsized constant until its lane width is known.
+
+Adding `[1,0]` to `[18446744073709551615,0]` gives `[0,1]` for
+`Nat[128]`. With `Reg[2,64]` the first lane overflows. [Verus](src/column.rs)
+checks the layout, error order and the choice between keeping a value
+and extending a scalar literal. [Rust](src/front.rs) supplies the type
+and numeric limit, walks the lanes and stores the SSA nodes. The live
+width of the final word still applies to unused results.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

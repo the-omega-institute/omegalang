@@ -63,17 +63,17 @@ fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64) -> Reg[3]
     return [select(reg==1,source,select(bits<=64,0,source)),select(slots<=pos,0,1),select(bits<=64,bits,64)];
 }
 
-// Before a lane, after its expression, and after the closing bracket.
-// next is expr.common's width. Unsized items contribute a literal bound.
-fn item(count:U64,reg:U64,bits:U64,next:U64,mark:U64) -> Reg[3]
-    witness(count=1,reg=0,bits=8,next=8,mark=10)
+// next is expr.common's width. Keep the largest unsized constant
+// until the closing bracket, when the lane width is known.
+fn item(reg:U64,bits:U64,next:U64,mark:U64,largest:U64,value:U64) -> Reg[4]
+    witness(reg=0,bits=8,next=8,mark=10,largest=7,value=0)
     requires reg<=1 && mark<=20
-    ensures result==[select(count<=63,1,0),
-        select(reg==1,0,select(bits<=0,1,select(bits<=64,select(next<=0,2,3),0))),
-        select(mark==10,10,8)]
+    ensures result==[select(reg==1,0,select(bits<=0,1,select(bits<=64,select(next<=0,2,3),0))),
+        select(mark==10,10,8),next,select(bits<=0,select(largest<=value,value,largest),largest)]
 {
     let typed=select(bits<=64,select(next<=0,2,3),0);
-    return [select(count<=63,1,0),select(reg==1,0,select(bits<=0,1,typed)),select(mark==10,10,8)];
+    let high=select(bits<=0,select(largest<=value,value,largest),largest);
+    return [select(reg==1,0,select(bits<=0,1,typed)),select(mark==10,10,8),next,high];
 }
 
 // byte and fold syntax. Actions 30..35 read index, text, range,
@@ -90,12 +90,11 @@ fn form(folding:U64) -> Reg[10]
 }
 
 // Select consumes four scalar parts in grammar states 3 through 6.
-// Use a shared Boolean predicate only when the result spans words.
-fn choice(cmp:U64,bits:U64) -> Reg[6]
-    witness(cmp=9,bits=65) requires cmp<=9
-    ensures result==[3,4,5,6,select(cmp==9,1,0),select(bits<=64,0,1)]
+fn choice(cmp:U64) -> Reg[5]
+    witness(cmp=9) requires cmp<=9
+    ensures result==[3,4,5,6,select(cmp==9,1,0)]
 {
-    return [3,4,5,6,select(cmp==9,1,0),select(bits<=64,0,1)];
+    return [3,4,5,6,select(cmp==9,1,0)];
 }
 
 // Select accepts wide scalars. Byte requires a single index word.
@@ -157,13 +156,37 @@ fn room(count:U64,capacity:U64) -> U64
     return select(count<=capacity,1,0);
 }
 
-// A non-operator terminates a part. Select lane arithmetic or a full
-// limb chain only after the two operands have a common width.
-fn arithmetic(action:U64,bits:U64) -> Reg[2]
-    witness(action=6,bits=128) requires action<=12
-    ensures result==[select(action==5,1,select(action==6,2,0)),select(bits<=64,0,1)]
+// A non-operator terminates a part. The shared layout selects the word path.
+fn arithmetic(action:U64) -> U64
+    witness(action=6) requires action<=12
+    ensures result==select(action==5,1,select(action==6,2,0))
 {
-    return [select(action==5,1,select(action==6,2,0)),select(bits<=64,0,1)];
+    return select(action==5,1,select(action==6,2,0));
+}
+
+// Only unsized lanes need a literal check. A wide scalar starts with
+// one full low word, regardless of the width of its last word.
+fn literal_width(source:U64,target:U64) -> U64
+    witness(source=0,target=65) requires target<=4096
+    ensures result==select(source<=0,select(target<=64,target,64),0)
+{
+    return select(source<=0,select(target<=64,target,64),0);
+}
+
+// common, binding and storage supply the width, source plans and slots.
+// Resolve diagnostics before the caller allocates SSA nodes: 0 width,
+// 1 literal, 2 lanes, 3 multiword shape. 4 pairs lanes, 5 chains words.
+fn resolve(width:U64,fits:U64,left:U64,right:U64,slots:U64) -> Reg[2]
+    witness(width=65,fits=1,left=1,right=2,slots=2)
+    requires width<=4096 && fits<=1 && left<=2 && right<=2 && slots<=64
+    ensures result==[select(width<=0,0,select(fits<=0,1,
+        select(slots<=0,select(width<=64,2,3),select(left<=0,select(width<=64,2,3),
+        select(right<=0,select(width<=64,2,3),select(width<=64,4,5)))))),slots]
+{
+    let error=select(width<=64,2,3);
+    let path=select(width<=64,4,5);
+    let pair=select(slots<=0,error,select(left<=0,error,select(right<=0,error,path)));
+    return [select(width<=0,0,select(fits<=0,1,pair)),slots];
 }
 
 // Builtin forms from expr.type_form. The first slot distinguishes

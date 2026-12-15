@@ -1,10 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{
-        self, TypeForm, common_width, omega_intern,
-        omega_kind, same_shape,
-    },
+    column::{self, TypeForm, omega_intern, omega_kind},
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
 
@@ -13,7 +10,7 @@ pub const TOKENS: usize = 4096;
 pub const SSA_NODES: usize = 4096;
 pub const DEPTH: usize = 64;
 
-pub use crate::column::{Atom, Node, Op};
+pub use crate::column::{Atom, Node, Op, Type};
 pub type Bound = (Atom, Atom);
 
 static OPERANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -68,64 +65,73 @@ impl Value {
             lanes: vec![a],
         }
     }
-    // verus-boundary 0a1ae252f252ec19d8aabe75680291a183b49b2c9c9f49ae391715204c4928df Check every unsized lane against the target word limit.
-    fn literals_fit(&self, bits: u16) -> bool {
-        let cap = limit(bits.min(64) as u8);
-        self.bits != 0 || self.lanes.iter().all(|&a| crate::column::literal_fits(a, cap))
+    // verus-boundary e0581ca082115f8c2270197ec728ba8bcaf8ec06edfafc6866f3fe60cfda4b86 Pack the stored shape and width for the generated expression rules.
+    fn ty(&self) -> Type {
+        Type { reg: self.reg, bits: self.bits, slots: self.lanes.len() }
     }
-    // verus-boundary 538e716f62670d20d1dd5dc3fdbbe97035735bc6f5ea7708f0d83148b13255b2 Materialize the generated binding and store the declared width.
-    fn typed(mut self, ty: Type) -> Option<Self> {
-        if !self.literals_fit(ty.bits) {
-            return None;
+    // verus-boundary d26a4ac291bfd59400a8597f31aa90e094c01f7165251547a89ccb5003bbd2dc Visit the unsized atoms selected for checking against a word limit.
+    fn literals_fit(source: u16, bits: u16, lanes: &[Atom]) -> bool {
+        let width = column::literal_width(source, bits);
+        if width == 0 {
+            return true;
         }
-        match crate::column::binding(self.reg, self.lanes.len(), self.bits, ty.reg, ty.slots, ty.bits) {
-            1 => {}
-            2 => {
-                let mut words = Vec::with_capacity(ty.slots);
-                for pos in 0..ty.slots {
-                    words.push(self.word(ty.slots, pos).ok()?);
-                }
-                self.lanes = words;
+        let cap = limit(width);
+        lanes.iter().all(|&a| column::literal_fits(a, cap))
+    }
+    // verus-boundary 250eb6c24c0784e0094d77c5ef4659218fcfe14291b0017eb530780efef6f51e Use the declaration as the fixed left type and materialize only the requested extension.
+    fn typed(mut self, ty: Type) -> Option<Self> {
+        let source = self.ty();
+        let target = column::expression_type(ty, source, ty.bits);
+        let fits = Self::literals_fit(self.bits, target.bits, &self.lanes);
+        let (path, count, plan) = column::resolve(ty, source, target, fits);
+        match (path, plan) {
+            (4 | 5, 1) => {}
+            (4 | 5, 2) => {
+                self.lanes = (0..count).map(|pos| self.word(count, pos)).collect::<Result<_>>().ok()?;
             }
             _ => return None,
         }
-        self.bits = ty.bits;
+        self.bits = target.bits;
         Some(self)
     }
-    // verus-boundary f97ad6ee2161dfe714b2dac5260c305799823e541dc4439a07b60e65d5ac5f5f Resolve unsized literals against a typed operand.
-    fn common(&self, rhs: &Self, default: u16) -> Result<u16> {
-        let bits = common_width(self.bits, rhs.bits, default);
-        if bits == 0 {
-            return Err("TYPE_ERROR: incompatible bit widths".into());
+    // verus-boundary be0322b1704bf42334ba17a738591d0036d713ac4bbbbddfe7a15a9ac5034cda Report the selected diagnostic before exposing paired storage to SSA construction.
+    fn pair<'a>(&'a self, rhs: &'a Self, default: u16) -> Result<Pair<'a>> {
+        let (left, right) = (self.ty(), rhs.ty());
+        let target = column::expression_type(left, right, default);
+        let fits = Self::literals_fit(self.bits, target.bits, &self.lanes)
+            && Self::literals_fit(rhs.bits, target.bits, &rhs.lanes);
+        let (path, count, _) = column::resolve(left, right, target, fits);
+        match path {
+            0 => Err("TYPE_ERROR: incompatible bit widths".into()),
+            1 => Err("TYPE_ERROR: literal exceeds bit width".into()),
+            2 => Err("TYPE_ERROR: incompatible lane types".into()),
+            3 => Err("TYPE_ERROR: different multiword shapes".into()),
+            _ => Ok(Pair { left: self, right: rhs, bits: target.bits, count, wide: path == 5 }),
         }
-        if !self.literals_fit(bits) || !rhs.literals_fit(bits) {
-            return Err("TYPE_ERROR: literal exceeds bit width".into());
-        }
-        Ok(bits)
     }
-    // verus-boundary 86fb5d002d635d090d420dfe8caaa3404929885b05f9dc6d19c880077c3db63a Pass the scalar shape and literal tag to the generated word selector.
+    // verus-boundary c0d625cd8859e7945181c3a10a49871f98fdb1f78a026c56a8fcb3038653b84f Read a scalar word or a generated zero without changing the original storage.
     fn word(&self, count: usize, pos: usize) -> Result<Atom> {
-        crate::column::limb_source(self.reg, self.bits == 0, &self.lanes, count, pos)
+        column::limb_source(self.reg, self.bits == 0, &self.lanes, count, pos)
             .ok_or_else(|| "TYPE_ERROR: different multiword shapes".into())
     }
-    // verus-boundary a610bc07dbebe30be7a1b32092b60703b094268d0ced89d5f87dafac821d319b Translate two operand lists to lane pairs or a shape diagnostic.
-    fn zip(&self, b: &Self) -> Result<Vec<Bound>> {
-        let width = self.common(b, 64)?;
-        if width > 64 {
-            let count = usize::from(width.div_ceil(64));
-            return (0..count)
-                .map(|i| Ok((self.word(count, i)?, b.word(count, i)?)))
-                .collect();
+}
+
+struct Pair<'a> {
+    left: &'a Value,
+    right: &'a Value,
+    bits: u16,
+    count: usize,
+    wide: bool,
+}
+
+impl Pair<'_> {
+    // verus-boundary 5d02391f329877346d08c8754e9fa11de7c04f48ff8aa16c4fcfa596091a1480 Fetch one pair in low-word or register index order.
+    fn at(&self, pos: usize) -> Result<Bound> {
+        if self.wide {
+            Ok((self.left.word(self.count, pos)?, self.right.word(self.count, pos)?))
+        } else {
+            Ok((self.left.lanes[pos], self.right.lanes[pos]))
         }
-        if !same_shape(self.reg, self.lanes.len(), b.reg, b.lanes.len(), false) {
-            return Err("TYPE_ERROR: incompatible lane types".into());
-        }
-        Ok(self
-            .lanes
-            .iter()
-            .copied()
-            .zip(b.lanes.iter().copied())
-            .collect())
     }
 }
 #[derive(Default, Debug)]
@@ -203,12 +209,6 @@ struct Env<'a> {
     folding: bool,
     pair_result: bool,
     checks: &'a RefCell<BTreeMap<Bound, &'static str>>,
-}
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Type {
-    reg: bool,
-    slots: usize,
-    bits: u16,
 }
 
 use crate::limits::limit;
@@ -462,7 +462,7 @@ impl<'a> Parser<'a> {
         let kind = self.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 1efaaab5270ec8b3b1c763bc4ca2d81c00980be29aa85bf44bc1bd2a1f2a86f7 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 88e1da1e83a29faa52444e2b3936162f37d07e2d6c36f9c5782c9fb4f0dd2434 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -482,24 +482,21 @@ impl<'a> Parser<'a> {
             let mut lanes = Vec::new();
             let mut literal = 0;
             loop {
-                if column::register_item(lanes.len(), false, 0, 0, 0)[0] == 0 {
+                if !column::check_room(lanes.len() + 1, 64) {
                     return Err("TYPE_ERROR: register literal exceeds 64 lanes".into());
                 }
                 let item = self.expr(vars, nodes, lane)?;
-                let next = common_width(bits, item.bits, 0);
-                let [_, action, sep] = column::register_item(
-                    lanes.len(), item.reg, item.bits, next, self.mark(0),
+                let value = match item.lanes[0] { Atom::Const(n) => n, _ => 0 };
+                let [action, sep, next, high] = column::register_item(
+                    item.reg, item.bits, bits, self.mark(0), literal, value,
                 );
                 match action {
-                    1 => {
-                        if let Atom::Const(n) = item.lanes[0] {
-                            literal = literal.max(n);
-                        }
-                    }
+                    1 | 3 => {}
                     2 => return Err("TYPE_ERROR: incompatible register lane widths".into()),
-                    3 => bits = next,
                     _ => return Err("TYPE_ERROR: register lanes must be single-word scalars".into()),
                 }
+                bits = next as u16;
+                literal = high;
                 lanes.push(item.lanes[0]);
                 let close = self.at(0).close_index;
                 self.punctuation(sep)?;
@@ -507,7 +504,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            if bits != 0 && !column::literal_fits(Atom::Const(literal), limit(bits as u8)) {
+            if !Value::literals_fit(0, bits, &[Atom::Const(literal)]) {
                 return Err("TYPE_ERROR: literal exceeds register lane width".into());
             }
             return Ok(Value {
@@ -553,32 +550,33 @@ impl<'a> Parser<'a> {
                 }
                 Ok((v, end))
             };
-            let [lhs, rhs, then_part, else_part, ..] = column::choice(0, 0);
+            let [lhs, rhs, then_part, else_part, ..] = column::choice(0);
             let (left, cmp) = operand(lhs)?;
             let right = operand(rhs)?.0;
             let yes = operand(then_part)?.0;
             let no = operand(else_part)?.0;
-            let width = left.common(&right, 64)?;
-            let bits = yes.common(&no, vars.default_bits)?;
-            let [.., eq, wide] = column::choice(cmp, bits);
-            let count = usize::from(bits.div_ceil(64));
-            let (on, off) = column::select_seed(wide == 1, yes.word(count, 0)?, no.word(count, 0)?);
+            let condition = left.pair(&right, 64)?;
+            let result = yes.pair(&no, vars.default_bits)?;
+            let [.., eq] = column::choice(cmp);
+            let (bits, count) = (result.bits, result.count);
+            let (a, b) = result.at(0)?;
+            let (on, off) = column::select_seed(result.wide, a, b);
             let mut prior = on;
-            let words = usize::from(width.div_ceil(64));
-            for i in 0..words {
-                let (a, b) = (left.word(words, i)?, right.word(words, i)?);
+            for i in 0..condition.count {
+                let (a, b) = condition.at(i)?;
                 for outer in [false, true] {
                     if let Some(node) = column::compare_node(eq == 1, i == 0, outer, a, b, prior, on, off) {
                         prior = vars.bounded(self.intern(nodes, node, token)?, bits);
                     }
                 }
             }
-            if wide == 0 {
+            if !result.wide {
                 return Ok(Value::scalar(prior, bits));
             }
             let mut lanes = Vec::with_capacity(count);
             for i in 0..count {
-                let node = column::result_node(prior, yes.word(count, i)?, no.word(count, i)?);
+                let (a, b) = result.at(i)?;
+                let node = column::result_node(prior, a, b);
                 lanes.push(self.intern(nodes, node, token)?);
             }
             vars.bounded(lanes[count - 1], column::live_width(false, bits, count, count - 1));
@@ -742,7 +740,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 81d3663f7111fdd141106ae592cbc23f817f84c7a84bf39f217cd6519150cc19 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary 0fff7cd9cfa8e96779d0d5d6602843ec4df99457a40332f0451a70c695a2c35d Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -764,19 +762,18 @@ impl<'a> Parser<'a> {
                 ));
             }
             self.word()?;
-            let (Some(op), _) = column::arithmetic(action, 0) else {
+            let Some(op) = column::arithmetic(action) else {
                 return Ok((x, action));
             };
             let y = self.primary(vars, nodes, lane)?;
-            let bits = x.common(&y, vars.default_bits)?;
-            if column::arithmetic(action, bits).1 {
-                let count = usize::from(bits.div_ceil(64));
-                let mut previous = None;
-                let mut words = Vec::with_capacity(count);
-                for pos in 0..count {
-                    let plan = crate::column::limb_plan(
-                        op, bits, pos, x.word(count, pos)?, y.word(count, pos)?, previous,
-                    );
+            let pair = x.pair(&y, vars.default_bits)?;
+            let bits = pair.bits;
+            let mut previous = None;
+            let mut words = Vec::with_capacity(pair.count);
+            for pos in 0..pair.count {
+                let (a, b) = pair.at(pos)?;
+                if pair.wide {
+                    let plan = column::limb_plan(op, bits, pos, a, b, previous);
                     let low = self.intern(nodes, plan.low, token)?;
                     let high = self.intern(nodes, plan.high, token)?;
                     words.push(low);
@@ -792,21 +789,13 @@ impl<'a> Parser<'a> {
                     if let Some(width) = plan.partial {
                         vars.bounded(low, width);
                     }
+                } else {
+                    let node = column::arithmetic_node(op, 0, false, a, b, Atom::Const(0));
+                    words.push(vars.bounded(self.intern(nodes, node, token)?, bits));
                 }
-                x.bits = bits;
-                x.lanes = words;
-                continue;
             }
             x.bits = bits;
-            x.lanes = x
-                .zip(&y)?
-                .into_iter()
-                .map(|(a, b)| {
-                    let node = column::arithmetic_node(op, 0, false, a, b, Atom::Const(0));
-                    self.intern(nodes, node, token)
-                        .map(|a| vars.bounded(a, x.bits))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            x.lanes = words;
         }
     }
     // verus-boundary 98a35ea5167317c537940c1f4805de0d6008e1a5eb6eedef61da81c6e079cebe Expand a fixed left fold with typed local bindings into ordinary checked SSA.
@@ -882,7 +871,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary ec62b3c39731c5ef79919304452b17c0e37301fb659c57c2f89c5577d6449286 Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary af73e1e3ff47b0d46cfef8b4ec7b92104ab7157addd6f12ba3f0e3f1ba664a7a Resolve two expressions and materialize the selected pairs or borrow chain.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -895,23 +884,32 @@ impl<'a> Parser<'a> {
             self.fixed(token)?;
         }
         let b = self.expr(vars, nodes, lane)?;
-        match column::relation(op, a.bits, b.bits) {
-            1 => ordered.extend(a.zip(&b)?),
-            2 => ordered.extend(b.zip(&a)?),
+        if op == 0 {
+            return Err("PROOF_GAP: unsupported postcondition".into());
+        }
+        let pair = a.pair(&b, 64)?;
+        match column::relation(op, pair.wide) {
+            direction @ (1 | 2 | 5) => {
+                for pos in 0..pair.count {
+                    let (x, y) = pair.at(pos)?;
+                    match direction {
+                        1 => ordered.push((x, y)),
+                        2 => ordered.push((y, x)),
+                        _ => equal.push((x, y)),
+                    }
+                }
+            }
             direction @ (3 | 4) => {
-                let count = usize::from(a.common(&b, 64)?.div_ceil(64));
                 let mut previous = None;
-                for pos in 0..count {
-                    let step = column::borrow_plan(
-                        direction == 4, pos, a.word(count, pos)?, b.word(count, pos)?, previous,
-                    )
-                    .ok_or("PROOF_GAP: computed predicate operand")?;
+                for pos in 0..pair.count {
+                    let (x, y) = pair.at(pos)?;
+                    let step = column::borrow_plan(direction == 4, pos, x, y, previous)
+                        .ok_or("PROOF_GAP: computed predicate operand")?;
                     previous = Some(self.intern(nodes, step, self.position)?);
                 }
                 ordered.push((previous.ok_or("TYPE_ERROR: empty comparison")?, Atom::Const(0)));
             }
-            5 => equal.extend(a.zip(&b)?),
-            _ => return Err("PROOF_GAP: unsupported postcondition".into()),
+            _ => unreachable!(),
         }
         Ok(())
     }
