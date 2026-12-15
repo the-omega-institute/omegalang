@@ -280,6 +280,20 @@ For these entries, `finite.countdown_bound` in the report gives H. The active wi
 
 ## Concrete proof records
 
+[The row rules](bootstrap/emit.omega) drive both witness builds and replay.
+After checking arity, they select predicate nodes, preconditions, any
+countdown (including the last failed test), then guards in order. If the
+second of three balances is too small, the trace includes the first two
+guard comparisons and skips the third, the body and local bounds. On
+success, local bounds follow the body. An active identity with no loop,
+no nodes and just one conversion also records its output comparisons.
+
+Each row needs at least two conversions. Rows in one build or replay batch
+share 4,072 slots. Replay names keep their absolute input numbers across
+batches. For each conversion the rules check the MM0 declaration before
+the MM1 instruction. Each file has an 8 MiB limit, including the three
+closing bytes of the MM1 script.
+
 [proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
 operand order, number of conversions and name suffix for the concrete
 witness trace. A selection records the difference of the compared words
@@ -295,10 +309,12 @@ uses the record history to suppress a second conversion in the body.
 A comparison in the predicate prefix must record its outgoing borrow
 even when no low word is emitted.
 
-[Verus](src/column.rs) checks these decisions against the typed node.
-[Rust](src/proof.rs) resolves operands, tracks prior recordings and
-serializes the trace. The proof assumes correct operand values and
-record history.
+[Verus](src/column.rs) independently checks node decisions, phase order
+and progress, branch actions and capacity arithmetic. It assumes the
+[Rust driver](src/proof.rs) traverses the selected ranges, resolves
+operands, maintains record history and writes the selected layouts
+correctly. Rust still validates the SSA, checks every loop decrease and
+exit independently, and invokes the proof tools.
 
 ## Scalar selection
 

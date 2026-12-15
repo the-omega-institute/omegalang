@@ -2,9 +2,9 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{BitStep, Cell, Record, bit_step, proof_cells, proof_slot},
-    emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt},
-    front::{Atom, Function, Node, Op},
+    column::{self, BitStep, Cell, Record, bit_step, proof_cells, proof_slot},
+    emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt, omega_row_text},
+    front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
 // The L0 name table already contains eight primitive terms and sixteen definitions.
@@ -373,134 +373,154 @@ fn record_node(
     Ok(())
 }
 
-// verus-boundary d335d0e2550b532637364cfae9bc9d4d6de8b54a71bfd7b7b378a4c84fc6ca40 Serialize checked SSA operands into MM0 declarations and MM1 instructions
+// verus-boundary 52d4d446916e5607aa4946a7302619c5d202202d5ee7d32fcacddfdaa46dd70e Read bound operands in source order and record the selected comparisons or diagnostic.
+fn row_tests(
+    role: u64,
+    bounds: impl Iterator<Item = Bound>,
+    label: &str,
+    witness: &[u64],
+    temps: &[u64],
+    cells: &mut Vec<Cell>,
+) -> Result<bool> {
+    for (a, b) in bounds {
+        let (x, y) = (concrete(a, witness, temps), concrete(b, witness, temps));
+        match column::row_test(role, x, y) {
+            0 => return Err(format!("VACUOUS_PRECONDITION: {label} witness violates requires")),
+            1 => { record(cells, Record::Bound, x, y, 0, 0); }
+            2 => {
+                record(cells, Record::Bound, x, y, 0, 0);
+                return Ok(false);
+            }
+            3 => return Err("PROOF_GAP: witness violates local bound".into()),
+            _ => unreachable!(),
+        }
+    }
+    Ok(true)
+}
+
+// verus-boundary 6a5b9d1c2310463bc5c0d40a68aa0d4749fa0b1292c64cc7d510fe89f96d8940 Store the loop conversions and independently check each decrease and the final exit.
+fn row_loop(c: Countdown, mut x: u64, cells: &mut Vec<Cell>) -> Result<()> {
+    loop {
+        for action in column::row_loop(c.guard, x) {
+            match action {
+                0 => {}
+                1 => { record(cells, Record::Bound, c.guard, x, 0, 0); }
+                2 => { record(cells, Record::Binary(Op::Sub), x, c.step, 0, 0); }
+                3 => {
+                    x = crate::limits::countdown_step(x, c.invariant, c.guard, c.step)
+                        .ok_or("PROOF_GAP: non-decreasing loop or failed invariant")?;
+                }
+                4 => {
+                    if !crate::limits::countdown_exit(x, c.invariant, c.guard, c.exit) {
+                        return Err("PROOF_GAP: invalid loop exit".into());
+                    }
+                    return Ok(());
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+// verus-boundary 9d71985cf630812d1ca6e03dcf36c28bd92a2a2d5576ad3c0bfa612d960dd7c1 Expand the selected layouts and append each declaration or instruction within its budget.
+fn write_trace(label: &str, cells: &[Cell], target: &mut String, proof: &mut String) -> Result<()> {
+    for (i, c) in cells.iter().enumerate() {
+        let slot = proof_slot(i, cells.len()).ok_or("PROOF_GAP: invalid trace slot")?;
+        let n = c.result();
+        let [arity, first, second, sign] = column::row_output(slot, n < 0);
+        let index = i.to_string();
+        let suffix = expand(omega_name_suffix, slot, &[index.as_str()][..arity as usize]);
+        let name = expand(omega_row_text, 2, &[label, &suffix]);
+        let (expected, actual, tag) = c.expressions(n)?;
+        for kind in [first, second] {
+            let (output, text) = match kind {
+                0 => (&mut *target, expand(omega_proof_stmt, kind, &[&name, &expected, &actual])),
+                1 => {
+                    let z = expand(omega_row_text, sign, &[&n.unsigned_abs().to_string()]);
+                    let instruction = expand(
+                        omega_proof_stmt,
+                        kind,
+                        &[&name, &tag.to_string(), &c.x.to_string(), &c.y.to_string(), &z],
+                    );
+                    (&mut *proof, instruction)
+                }
+                _ => unreachable!(),
+            };
+            match column::row_space(kind + 1, output.len(), text.len()) {
+                1 => output.push_str(&text),
+                3 => return Err(format!("CAPACITY: target.mm0 byte {OUTPUT_BYTES} at {name}")),
+                4 => return Err(format!("CAPACITY: proof.mm1 byte {OUTPUT_BYTES} at {name}")),
+                _ => unreachable!(),
+            }
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary 1eb2d3d783c8628e1d62badd9f90fcb0b29ccfc9fcad9ff9575d2138222ed918 Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
 ) -> Result<(String, String)> {
     let mut target = genesis.to_owned();
-    let mut proof = format!(
-        "{genesis}\n{}\ndo {{\n",
-        include_str!("../tactics/omega_norm.mm1")
-    );
+    let mut proof = format!("{genesis}\n{}", include_str!("../tactics/omega_norm.mm1"));
+    proof.push_str(&expand(omega_row_text, 3, &[]));
     let mut emitted = 0usize;
     for (f, label, witness) in rows {
         validate(f)?;
-        if witness.len() != f.inputs {
-            return Err(format!("INVALID_INPUT: wrong arity for {label}"));
-        }
         let mut cells = vec![];
         let mut temps = vec![];
-        for &node in &f.nodes[..f.predicate_len] {
-            record_node(node, witness, &mut temps, &mut cells, None)?;
-        }
-        let input = |x| concrete(x, witness, &temps);
-        for &(a, b) in &f.requires {
-            if input(a) > input(b) {
-                return Err(format!(
-                    "VACUOUS_PRECONDITION: {} witness violates requires",
-                    label
-                ));
-            }
-            record(&mut cells, Record::Bound, input(a), input(b), 0, 0);
-        }
-        if let Some(c) = f.countdown {
-            let mut x = witness[0];
-            // The final guard subtraction ends in a deficit and records the exit.
-            loop {
-                record(&mut cells, Record::Bound, c.guard, x, 0, 0);
-                if x < c.guard {
-                    break;
-                }
-                record(&mut cells, Record::Binary(Op::Sub), x, c.step, 0, 0);
-                x = crate::limits::countdown_step(x, c.invariant, c.guard, c.step)
-                    .ok_or("PROOF_GAP: non-decreasing loop or failed invariant")?;
-            }
-            if !crate::limits::countdown_exit(x, c.invariant, c.guard, c.exit) {
-                return Err("PROOF_GAP: invalid loop exit".into());
-            }
-        }
         let mut active = true;
-        for &(a, b) in &f.guard {
-            record(&mut cells, Record::Bound, input(a), input(b), 0, 0);
-            if input(a) > input(b) {
-                active = false;
-                break;
-            }
-        }
-        if active {
-            let mut recorded = Recorded::new();
-            for &node in &f.nodes[f.predicate_len..] {
-                record_node(node, witness, &mut temps, &mut cells, Some(&mut recorded))?;
-            }
-            for &(a, b) in f.checks.keys() {
-                let left = concrete(a, witness, &temps);
-                let right = concrete(b, witness, &temps);
-                if left > right {
-                    return Err("PROOF_GAP: witness violates local bound".into());
-                }
-                record(&mut cells, Record::Bound, left, right, 0, 0);
-            }
-        }
-        // An identity may have only a precondition and no arithmetic nodes.
-        // Use the actual output comparison as its second conversion.
-        if cells.len() == 1 && active && f.nodes.is_empty() && f.countdown.is_none() {
-            for &(left, right) in &f.post {
-                record(&mut cells, Record::Binary(Op::Sub), concrete(left, witness, &temps),
-                    concrete(right, witness, &temps), 0, 0);
-            }
-        }
-        if cells.len() < 2 {
-            return Err("PROOF_GAP: missing arithmetic witness trace".into());
-        }
-        if !crate::limits::fits(emitted, cells.len(), TRACE_CELLS) {
-            return Err(format!(
-                "CAPACITY: trace {} cell {} (global {})",
-                label,
-                TRACE_CELLS - emitted,
-                TRACE_CELLS
-            ));
-        }
-        emitted += cells.len();
-        for (i, c) in cells.iter().enumerate() {
-            let slot = proof_slot(i, cells.len()).ok_or("PROOF_GAP: invalid trace slot")?;
-            let suffix = if slot == 1 {
-                expand(omega_name_suffix, slot, &[&i.to_string()])
-            } else {
-                expand(omega_name_suffix, slot, &[])
-            };
-            let name = format!("{label}_{suffix}");
-            let n = c.result();
-            let (expected, actual, tag) = c.expressions(n)?;
-            let statement = expand(omega_proof_stmt, 0, &[&name, &expected, &actual]);
-            if !crate::limits::fits(target.len(), statement.len(), OUTPUT_BYTES) {
-                return Err(format!(
-                    "CAPACITY: target.mm0 byte {OUTPUT_BYTES} at {name}"
-                ));
-            }
-            target.push_str(&statement);
-            let z = if n < 0 {
-                format!("{{0 - {}}}", -n)
-            } else {
-                n.to_string()
-            };
-            let instruction = expand(
-                omega_proof_stmt,
-                1,
-                &[
-                    &name,
-                    &tag.to_string(),
-                    &c.x.to_string(),
-                    &c.y.to_string(),
-                    &z,
-                ],
+        let mut state = 0;
+        loop {
+            state = column::row_phase(
+                state, f.inputs, witness.len(), f.countdown.is_some(), active, cells.len(), f.nodes.len(),
             );
-            if !crate::limits::fits(proof.len(), instruction.len() + "};\n".len(), OUTPUT_BYTES) {
-                return Err(format!("CAPACITY: proof.mm1 byte {OUTPUT_BYTES} at {name}"));
+            match state {
+                0 => return Err(format!("INVALID_INPUT: wrong arity for {label}")),
+                1 => {
+                    for &node in &f.nodes[..f.predicate_len] {
+                        record_node(node, witness, &mut temps, &mut cells, None)?;
+                    }
+                }
+                2 => {
+                    row_tests(0, f.requires.iter().copied(), &label, witness, &temps, &mut cells)?;
+                }
+                3 => row_loop(f.countdown.unwrap(), witness[0], &mut cells)?,
+                4 => {
+                    active = row_tests(1, f.guard.iter().copied(), &label, witness, &temps, &mut cells)?;
+                }
+                5 => {
+                    let mut recorded = Recorded::new();
+                    for &node in &f.nodes[f.predicate_len..] {
+                        record_node(node, witness, &mut temps, &mut cells, Some(&mut recorded))?;
+                    }
+                }
+                6 => {
+                    row_tests(2, f.checks.keys().copied(), &label, witness, &temps, &mut cells)?;
+                }
+                7 => {
+                    for &(a, b) in &f.post {
+                        let x = concrete(a, witness, &temps);
+                        let y = concrete(b, witness, &temps);
+                        record(&mut cells, Record::Binary(Op::Sub), x, y, 0, 0);
+                    }
+                }
+                8 => match column::row_space(0, emitted, cells.len()) {
+                    0 => return Err("PROOF_GAP: missing arithmetic witness trace".into()),
+                    1 => emitted += cells.len(),
+                    2 => return Err(format!(
+                        "CAPACITY: trace {label} cell {} (global {TRACE_CELLS})",
+                        TRACE_CELLS - emitted
+                    )),
+                    _ => unreachable!(),
+                },
+                9 => write_trace(&label, &cells, &mut target, &mut proof)?,
+                10 => break,
+                _ => unreachable!(),
             }
-            proof.push_str(&instruction);
         }
     }
-    proof.push_str("};\n");
+    proof.push_str(&expand(omega_row_text, 4, &[]));
     Ok((target, proof))
 }

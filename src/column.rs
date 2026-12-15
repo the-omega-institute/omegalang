@@ -113,6 +113,75 @@ pub fn proof_slot(i: usize, count: usize) -> Option<u64> {
     if slot == 3 { None } else { Some(slot) }
 }
 
+// A valid phase advances strictly. Phase 10 is terminal and 0 rejects arity.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 9,
+    ensures (r == 0) == (state == 0 && width != inputs),
+        r != 0 ==> state < r <= 10,
+        r == match state {
+            0 => if width == inputs { 1int } else { 0 },
+            1 => 2,
+            2 => if loops { 3 } else { 4 },
+            3 => 4,
+            4 => if active { 5 } else { 8 },
+            5 => 6,
+            6 => if active && !loops && nodes == 0 && cells == 1 { 7 } else { 8 },
+            7 => 8,
+            8 => 9,
+            _ => 10,
+        },
+))]
+pub fn row_phase(
+    state: u64, inputs: usize, width: usize, loops: bool, active: bool, cells: usize, nodes: usize,
+) -> u64 {
+    let (_, [next]) = generated_emit::omega_row([
+        state, inputs as u64, width as u64, loops as u64, active as u64, cells as u64, nodes as u64,
+    ]);
+    next
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires role <= 2,
+    ensures (r == 1) == (left <= right),
+        (r == 0) == (left > right && role == 0),
+        (r == 2) == (left > right && role == 1),
+        (r == 3) == (left > right && role == 2),
+))]
+pub fn row_test(role: u64, left: u64, right: u64) -> u64 {
+    generated_emit::omega_row_test([role, left, right]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= guard,
+    ensures x >= guard ==> ext_equal(r, [1u64, 2, 3]),
+        x < guard ==> ext_equal(r, [1u64, 0, 4]),
+))]
+pub fn row_loop(guard: u64, x: u64) -> [u64; 3] {
+    generated_emit::omega_row_loop([guard, x]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 2,
+    ensures r == match kind {
+        0 => if count < 2 { 0int } else if used + count <= 4072 { 1 } else { 2 },
+        1 => if used + count <= 8388608 { 1 } else { 3 },
+        _ => if used + count + 3 <= 8388608 { 1 } else { 4 },
+    },
+))]
+pub fn row_space(kind: u64, used: usize, count: usize) -> u64 {
+    // Even a saturated total exceeds every output budget.
+    let total = used.saturating_add(count);
+    generated_emit::omega_row_space([kind, total as u64, count as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires slot <= 2,
+    ensures ext_equal(r, [if slot == 1 { 1u64 } else { 0 }, 0, 1, if negative { 1 } else { 0 }]),
+))]
+pub fn row_output(slot: u64, negative: bool) -> [u64; 4] {
+    generated_emit::omega_row_output([slot, negative as u64]).1
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Node {
     Binary(Op, Atom, Atom),
