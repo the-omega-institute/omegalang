@@ -1,0 +1,148 @@
+module compiler::body;
+
+// Terminals 1..21 and 22..33. Zero pads a production. Actions from
+// 40 up are local to each production and consume typed parser values.
+fn terminal(group:U64,i:U64) -> U64
+    witness(group=1,i=2)
+    requires group<=1 && i<=128
+    ensures result==select(group<=0,
+        byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
+        byte(i,"ensures result . 0 ==> exists => && forall in .. requires"))
+{
+    return select(group<=0,
+        byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
+        byte(i,"ensures result . 0 ==> exists => && forall in .. requires"));
+}
+
+// The precondition and the body delimiter bracket the deferred contract.
+// A quantified range also supplies its binder and bound to fixed folds.
+fn frame(kind:U64) -> Reg[5]
+    witness(kind=0) requires kind<=2
+    ensures result==[select(kind<=0,33,31),select(kind<=0,12,25),
+        select(kind<=0,0,32),select(kind<=0,0,40),select(kind==1,28,0)]
+{
+    return [select(kind<=0,33,31),select(kind<=0,12,25),
+        select(kind<=0,0,32),select(kind<=0,0,40),select(kind==1,28,0)];
+}
+
+fn extent(n:U64) -> U64
+    witness(n=64) requires 0<=n
+    ensures result==select(n<=0,0,select(n<=64,n,0))
+{
+    return select(n<=0,0,select(n<=64,n,0));
+}
+
+// Guard, fallback, ordinary post, successful post, existential failure.
+// A post consumes any operator before diagnosing an unsupported relation.
+// Relations are reject, <=, >= (also the complement of <), and equality.
+fn comparison(mode:U64,look:U64) -> Reg[2]
+    witness(mode=3,look=15) requires mode<=4 && look<=33
+    ensures result==[select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,0))),
+        select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,
+        select(look==17,3,select(mode==3,select(look==15,2,select(look==16,1,0)),0)))))]
+{
+    let cmp=select(look==15,2,select(look==16,1,0));
+    let post=select(look==17,3,select(mode==3,cmp,0));
+    let op=select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,0)));
+    return [op,select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,post)))];
+}
+
+// Equality zips lanes. Order zips one word or chains a whole borrow.
+fn relation(op:U64,a:U64,b:U64) -> U64
+    witness(op=2,a=65,b=0) requires op<=3
+    ensures result==select(op==3,5,select(op<=0,0,
+        select(a<=64,select(b<=64,op,op+2),op+2)))
+{
+    let wide=op+2;
+    return select(op==3,5,select(op<=0,0,select(a<=64,select(b<=64,op,wide),wide)));
+}
+
+// Optional wrapper, quantifier, conjunct and matching close.
+fn condition(mode:U64,look:U64) -> Reg[4]
+    witness(mode=2,look=5) requires mode<=3 && look<=33
+    ensures result==[select(mode<=1,0,select(look==5,5,0)),select(look==30,30,0),
+        select(look==29,29,0),select(mode<=1,0,select(look==5,9,0))]
+{
+    return [select(mode<=1,0,select(look==5,5,0)),select(look==30,30,0),
+        select(look==29,29,0),select(mode<=1,0,select(look==5,9,0))];
+}
+
+// Bind a name and expression, reject a misplaced loop, or return an
+// expression in the shape prescribed by the enclosing branch.
+fn statement(look:U64,branch:U64) -> Reg[8]
+    witness(look=4,branch=1) requires look<=33 && branch<=2
+    ensures result==[select(look==1,1,select(look==14,42,4)),
+        select(look==1,40,select(branch<=0,0,5)),
+        select(look==1,2,select(branch<=0,0,select(branch==1,6,7))),
+        select(look==1,41,select(branch<=0,0,8)),select(look==1,3,43),
+        select(look==1,0,select(branch<=0,0,9)),select(look==1,0,3),select(look==1,0,10)]
+{
+    let flag=select(branch<=0,0,select(branch==1,6,7));
+    return [select(look==1,1,select(look==14,42,4)),
+        select(look==1,40,select(branch<=0,0,5)),select(look==1,2,flag),
+        select(look==1,41,select(branch<=0,0,8)),select(look==1,3,43),
+        select(look==1,0,select(branch<=0,0,9)),select(look==1,0,3),select(look==1,0,10)];
+}
+
+// A loop commits or rejects immediately. Otherwise run a guard with
+// success and fallback blocks or one ordinary block.
+fn body(look:U64,pair:U64,inputs:U64,reg:U64,same:U64) -> Reg[8]
+    witness(look=14,pair=0,inputs=1,reg=0,same=1)
+    requires look<=33 && pair<=1 && reg<=1 && same<=1
+    ensures result==[select(look==14,select(inputs==1,select(pair<=0,select(reg<=0,
+        select(same==1,44,45),45),45),45),select(pair==1,11,43)),
+        select(pair==1,40,0),select(pair==1,12,0),select(pair==1,41,0),
+        select(pair==1,13,0),select(pair==1,12,0),select(pair==1,42,0),select(pair==1,10,0)]
+{
+    let loopcase=select(inputs==1,select(pair<=0,select(reg<=0,select(same==1,44,45),45),45),45);
+    return [select(look==14,loopcase,select(pair==1,11,43)),
+        select(pair==1,40,0),select(pair==1,12,0),select(pair==1,41,0),
+        select(pair==1,13,0),select(pair==1,12,0),select(pair==1,42,0),select(pair==1,10,0)];
+}
+
+// 40 ordinary post, 41 success, 42 existential complement, 43 fallback.
+fn contract(pair:U64) -> Reg[22]
+    witness(pair=1) requires pair<=1
+    ensures result==[22,select(pair==1,23,0),select(pair==1,24,0),select(pair==1,25,0),
+        select(pair==1,17,0),select(pair==1,6,0),select(pair==1,26,0),select(pair==1,41,40),
+        select(pair==1,22,0),select(pair==1,23,0),select(pair==1,24,0),select(pair==1,25,0),
+        select(pair==1,17,0),select(pair==1,7,0),select(pair==1,26,0),select(pair==1,5,0),
+        select(pair==1,27,0),select(pair==1,42,0),select(pair==1,9,0),select(pair==1,29,0),
+        select(pair==1,43,0),44]
+{
+    let value=select(pair==1,23,0);
+    let dot=select(pair==1,24,0);
+    let zero=select(pair==1,25,0);
+    let eq=select(pair==1,17,0);
+    let implies=select(pair==1,26,0);
+    return [22,value,dot,zero,eq,select(pair==1,6,0),implies,select(pair==1,41,40),
+        select(pair==1,22,0),value,dot,zero,eq,select(pair==1,7,0),implies,select(pair==1,5,0),
+        select(pair==1,27,0),select(pair==1,42,0),select(pair==1,9,0),select(pair==1,29,0),
+        select(pair==1,43,0),44];
+}
+
+// 40 repeats the same state name, 41..43 capture numeric fields.
+// 44 switches to the saved postcondition stream.
+fn countdown(kind:U64) -> Reg[25]
+    witness(kind=0) requires kind<=0
+    ensures result==[14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,44,22,23]
+{
+    return [14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,44,22,23];
+}
+
+// result == 0 and result < 1 share the same strict upper bound.
+fn exit_bound(look:U64) -> Reg[3]
+    witness(look=17) requires look<=33
+    ensures result==[select(look==17,17,18),select(look==17,25,0),select(look==17,1,0)]
+{
+    return [select(look==17,17,18),select(look==17,25,0),select(look==17,1,0)];
+}
+
+// Success needs at least one equality and exactly the operational
+// guard. A completed contract admits no suffix or fresh computation.
+fn accept(phase:U64,count:U64,same:U64) -> U64
+    witness(phase=0,count=1,same=1) requires phase<=1 && same<=1
+    ensures result==select(same<=0,0,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)))
+{
+    return select(same<=0,0,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)));
+}

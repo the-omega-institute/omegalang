@@ -52,7 +52,7 @@ tar -xzf "$work/seed.tar.gz" -C "$work"
 cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml" --target-dir "$work/seed"
 # Build each generation from the same hand-written sources and only the
 # previous generation's emitted modules. No checkout module enters a rebuild.
-for program in column tokens text expr emit word rust decl; do
+for program in column tokens text expr emit word rust decl body; do
     "$work/seed/release/omegalang" build "bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
 done
 previous=seed
@@ -69,9 +69,10 @@ for stage in rebuilt next; do
     cp "$work/$previous-word/module.rs" "$root/src/generated_word.rs"
     cp "$work/$previous-rust/module.rs" "$root/src/generated_rust.rs"
     cp "$work/$previous-decl/module.rs" "$root/src/generated_decl.rs"
+    cp "$work/$previous-body/module.rs" "$root/src/generated_body.rs"
     cp "$work/$previous-expr/module.rs" "$root/src/generated_expr.rs"
     cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
-    for program in column tokens text expr emit word rust decl; do
+    for program in column tokens text expr emit word rust decl body; do
         out="$work/$stage-$program"
         prior="$work/$previous-$program"
         "$work/$stage/release/omegalang" build "bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
@@ -95,6 +96,7 @@ cmp src/generated_emit.rs "$work/next-emit/module.rs"
 cmp src/generated_word.rs "$work/next-word/module.rs"
 cmp src/generated_rust.rs "$work/next-rust/module.rs"
 cmp src/generated_decl.rs "$work/next-decl/module.rs"
+cmp src/generated_body.rs "$work/next-body/module.rs"
 # Compile the same two pieces as an external library and consumer.
 rustc --edition 2024 --crate-type lib --crate-name omega_science "$work/rebuilt-column/module.rs" -o "$work/libomega_science.rlib"
 printf '%s\n' 'use omega_science::*;' 'include!("rebuilt-column/driver.rs");' > "$work/consumer.rs"
