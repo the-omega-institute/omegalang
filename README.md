@@ -296,10 +296,15 @@ It checks each driver reply before sending the next request. The proof
 uses the same rows. A malformed tail, driver failure or rejected proof
 stops the build before any batch is published.
 
-`replay/0`, `replay/256`, etc. each contain `target.mm0`, `proof.mm1` and
-`proof.mmb`. Theorems use absolute row numbers such as `replay256_sound`.
-Each group must fit 4,072 conversions and the 8 MiB limit on each MM0,
-MM1 and MMB file. The input stream can exceed 8 MiB. Staging space on
+Each input batch starts a proof group. If the next complete row would
+exceed 4,072 conversions, the compiler verifies the current group and
+starts another at that row. A row too large for an empty group fails.
+Each directory is named for its first absolute row and contains
+`target.mm0`, `proof.mm1` and `proof.mmb`. For example, with 257 conversions
+per row the first two directories are `replay/0` and `replay/15`, and
+the second starts with `replay15_witness`. A 256-row batch that fits
+still produces just one group. Each MM0, MM1 and MMB file is limited
+to 8 MiB. The input stream can exceed 8 MiB. Staging space on
 disk still grows with the number of certificates.
 The consumer checks the expected input sequence and continuity across groups.
 
@@ -607,17 +612,22 @@ subtraction borrows. Fallbacks read inputs or constants.
 branch restrictions. [Rust](src/front.rs) traverses words and source
 nodes, looks up names, interns nodes, stores results and reports errors.
 
-[Scanner transitions](bootstrap/scanner.omega) connect the token and
-text rules. A partial eight-byte run switches to single steps even if
-it takes no bytes. A word flush leaves the delimiter for the next step
-and clears word mode. At EOF a pending word is delivered once. A quoted
-token closes only after a complete escape or surrogate pair. Invalid
-escapes and decoded zero take precedence over a full output buffer.
+[Scanner transitions](bootstrap/scanner.omega) schedule one driver for
+source and quoted text. In `abc"water"` a block can stop before the quote,
+then the scanner delivers `abc` and enters text mode at the same byte.
+[Verus](src/column.rs) checks that every continuing step advances the
+cursor or strictly lowers its rank at that byte. The ranks are batch (3),
+pending word (2), ordinary scan (1) and text (0). EOF delivers a pending
+word once. Nesting changes only when consuming a bracket or parenthesis.
 
-[Verus](src/column.rs) checks cursor progress, span bounds, hexadecimal
-prefixes and text output limits. [Rust](src/front.rs) drives the steps,
-supplies the immutable byte window and UTF-8 scalar width, checks slice
-boundaries, encodes scalars, stores tokens and formats diagnostics.
+Each successful text step takes one byte. Closing the quote delivers a
+token and resumes scanning, or returns immediately for the standalone
+`quoted` entry. This entry uses the given offset and the 128-byte text
+limit even when the surrounding input exceeds the source limit. Invalid
+escapes and decoded zero take precedence over a full buffer. The proofs
+assume [Rust](src/front.rs) supplies the original byte window, UTF-8
+widths and counts. Rust checks slice boundaries, encodes scalars, stores
+tokens and reports errors at the selected offsets.
 
 [Terminal rules](bootstrap/terminal.omega) use the complete spelling of
 each token. `result` is reserved and `resultx` is a valid name. The

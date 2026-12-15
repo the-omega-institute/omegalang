@@ -163,12 +163,15 @@ pub fn row_loop(guard: u64, x: u64) -> [u64; 3] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires kind <= 2,
+    requires kind <= 3,
     ensures r == match kind {
         0 => if count < 2 { 0int } else if used + count <= 4072 { 1 } else { 2 },
         1 => if used + count <= 8388608 { 1 } else { 3 },
-        _ => if used + count + 3 <= 8388608 { 1 } else { 4 },
+        2 => if used + count + 3 <= 8388608 { 1 } else { 4 },
+        _ => if count < 2 { 0int } else if count > 4072 { 2 }
+             else if used + count <= 4072 { 1 } else { 5 },
     },
+        r == 5 ==> kind == 3 && used > 0 && 2 <= count <= 4072 && used + count > 4072,
 ))]
 pub fn row_space(kind: u64, used: usize, count: usize) -> u64 {
     // Even a saturated total exceeds every output budget.
@@ -1853,16 +1856,29 @@ pub fn cursor(size: usize, pos: usize, mode: u64) -> u64 {
     generated_tokens::omega_cursor([size as u64, pos as u64, mode]).1[0]
 }
 
+// For a fixed byte cursor the only possible handoffs are batch -> word
+// -> ordinary scan -> quoted byte. A text continuation consumes a byte.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn scan_rank(mode: u64, phase: u64) -> int {
+        if phase >= 2 { 0 } else if phase == 1 { 3 } else if mode == 1 { 2 } else { 1 }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 2,
-    ensures r == (if pos > size || size > 65535 { 0int }
+    requires mode <= 2, phase <= 3,
+    ensures r == (if phase >= 2 { 4int }
+        else if pos > size || size > 65535 { 0 }
         else if pos == size && mode != 1 { 3 }
-        else if batch && pos + 8 <= size { 2 } else { 1 }),
+        else if phase == 1 && pos + 8 <= size { 2 } else { 1 }),
+        r == 1 ==> scan_rank(mode, 0) <= scan_rank(mode, phase),
+        r == 2 ==> scan_rank(mode, phase) == 3,
+        r == 4 ==> scan_rank(mode, phase) == 0,
 ))]
-pub fn scanner_route(size: usize, pos: usize, mode: u64, batch: bool) -> u64 {
+pub fn scanner_route(size: usize, pos: usize, mode: u64, phase: u64) -> u64 {
     let status = cursor(size, pos, mode);
     let full = pos <= size && size - pos >= 8;
-    generated_scanner::omega_dispatch([status, batch as u64, full as u64]).1[0]
+    generated_scanner::omega_dispatch([status, phase, full as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1883,6 +1899,8 @@ pub fn unicode_space(c: u32) -> bool {
         (r[3] == 4) == (x[0] == 0 && x[8] == 4096 && x[4] == 0
             && !(9 <= x[1] <= 13) && x[1] != 32 && !(x[1] == 47 && x[2] == 47)),
         (r[3] == 3) == (x[0] == 0 && x[1] == 34 && x[4] == 0 && x[8] < 4096),
+        r[3] == 3 || r[3] == 2 ==> r[0] == 0,
+        x[0] != 1 && (r[3] == 2 || (r[0] == 1 && r[3] == 1)) ==> x[8] < 4096,
         x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
 ))]
 pub fn advance(x: [u64; 9]) -> [u64; 4] {
@@ -1905,20 +1923,31 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
     requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 1,
         x[4] == 1 ==> x[1] >= 128,
         1 <= x[5] <= 4, x[7] <= x[6] <= size <= 65535, x[8] <= 4096,
-        x[0] == 1 ==> x[7] < x[6],
-    ensures r[0] <= 2, r[3] <= 5, r[4] == (if r[3] == 1 { 1int } else { 0 }),
+        x[0] == 1 ==> x[7] < x[6] && x[8] < 4096, depth <= 64,
+    ensures r[0] <= 2, r[3] <= 6,
+        r[4] == (if r[3] == 1 { 1int } else if r[3] == 3 { 2 } else { 0 }),
+        1 <= r[3] <= 3 ==> r[1] <= size && r[5] <= 64 &&
+            (x[6] < r[1] || (r[1] == x[6] && scan_rank(r[0], r[4]) < scan_rank(x[0], 0))),
+        r[3] != 2 && r[3] != 6 ==> r[5] == depth,
+        r[3] == 2 ==> r[5] == (if r[1] == x[6] { depth as int }
+            else if x[1] == 40 || x[1] == 91 { depth + 1 }
+            else if (x[1] == 41 || x[1] == 93) && depth > 0 { depth - 1 } else { depth as int }),
+        r[3] == 6 ==> r[1] > x[6] && depth == 64 && (x[1] == 40 || x[1] == 91),
         r[2] == (if x[0] == 0 { x[6] } else { x[7] }),
-        r[3] == 1 ==> x[6] < r[1] <= size,
-        r[3] == 2 ==> r[2] < r[1] <= size && x[6] <= r[1],
+        r[3] == 1 ==> r[2] <= x[6] < r[1] <= size && (r[0] == 1 ==> x[8] < 4096),
+        r[3] == 2 ==> r[2] < r[1] <= size && x[6] <= r[1] && x[8] < 4096 && r[0] == 0,
         r[3] == 2 && x[6] == r[1] ==> x[0] == 1 && r[0] == 0,
-        r[3] == 3 ==> r[1] == x[6] && x[1] == 34 && x[8] < 4096,
+        r[3] == 3 ==> r[0] == 0 && r[2] == r[1] == x[6] && x[1] == 34 && x[8] < 4096,
         r[3] == 4 ==> x[8] == 4096,
         x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
 ))]
-pub fn scanner_step(size: usize, x: [u64; 9]) -> [u64; 5] {
+pub fn scanner_step(size: usize, x: [u64; 9], depth: u64) -> [u64; 6] {
     let step = advance(x);
     let ok = valid_span(size, x[6] as usize, x[0], step);
-    generated_scanner::omega_commit([step[0], step[1], step[2], step[3], ok as u64, x[6]]).1
+    let nested = match nesting(depth, x[1] as u8) { Some(d) => d, None => 65 };
+    generated_scanner::omega_commit([
+        step[0], step[1], step[2], step[3], ok as u64, x[6], depth, nested,
+    ]).1
 }
 
 /// A partial block always leaves batch mode, including a zero-byte run.
@@ -1927,6 +1956,7 @@ pub fn scanner_step(size: usize, x: [u64; 9]) -> [u64; 5] {
     ensures r[0] == mode, r[2] == start, r[3] == 1,
         pos <= r[1] <= pos + 8, r[1] <= size,
         r[4] == (if r[1] == pos + 8 { 1int } else { 0 }),
+        r[1] == pos ==> scan_rank(r[0], r[4]) < scan_rank(mode, 1),
 ))]
 pub fn scanner_block(size: usize, pos: usize, start: usize, mode: u64, b: [u8; 8]) -> [u64; 5] {
     let (_, [len]) = omega_ascii_run([mode, b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64,
@@ -2032,14 +2062,23 @@ pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires event <= 5, used <= 128, 1 <= width <= 4,
-    ensures r[0] == (if (event == 2 || event == 4) && used + width > 128 { 6int } else { event as int }),
-        r[1] == (if 1 <= r[0] <= 4 { 1int } else { 0 }),
+    requires event <= 5, used <= 128, 1 <= width <= 4, 2 <= phase <= 3, next <= 7,
+        event != 0 ==> pos < size,
+    ensures r[0] == (if (event == 2 || event == 4) && used + width > 128 { 6int }
+            else if event == 1 && phase == 3 { 7 } else { event as int }),
+        r[1] == (if 1 <= r[0] <= 4 || r[0] == 7 { pos + 1 } else { pos as int }),
+        r[2] == (if event == 1 { 0int } else { phase as int }),
+        r[3] == (if event == 1 { 8int } else { next as int }),
+        1 <= r[0] <= 4 ==> pos < r[1] <= size,
         r[0] == 2 || r[0] == 4 ==> used + width <= 128,
 ))]
-pub fn text_output(event: u64, used: usize, width: usize) -> [u64; 2] {
+pub fn text_output(event: u64, used: usize, width: usize, phase: u64, next: u64,
+                   pos: usize, size: usize) -> [u64; 4] {
+    let _ = size;
     let room = text_room(used, width);
-    generated_scanner::omega_output([event, room as u64]).1
+    let (_, [write, advance, resume, decoder]) =
+        generated_scanner::omega_output([event, room as u64, phase, next]);
+    [write, pos as u64 + advance, resume, decoder]
 }
 
 /// Append one ASCII digit exactly when the whole decimal value fits.
