@@ -28,20 +28,54 @@ static TERMINALS: LazyLock<Vec<String>> = LazyLock::new(|| {
     words
 });
 
-// The same spelling can have different positions in the two grammars.
 static HEADER: LazyLock<String> = LazyLock::new(|| crate::emit::expand(column::header_words, 0, &[]));
-static WORDS: LazyLock<BTreeMap<&'static str, [u64; 3]>> = LazyLock::new(|| {
-    let mut index = BTreeMap::new();
+
+// One byte per possible slot, with zero for empty. Only spellings from the
+// generated tables get an entry. A spelling may occur in several grammars.
+const WORD_SLOTS: usize = 1084; // word_slot gives 0..=1083 for every byte slice.
+struct Vocabulary {
+    slots: [u8; WORD_SLOTS],
+    entries: Vec<(&'static str, [u8; 3])>,
+}
+
+static WORDS: LazyLock<Vocabulary> = LazyLock::new(|| {
+    let mut slots = [0u8; WORD_SLOTS];
+    let mut entries = Vec::with_capacity(OPERANDS.len() + TERMINALS.len() + 3);
+    entries.push(("", [0u8; 3]));
+    let mut bind = |word: &'static str, table: usize, pos: usize| {
+        let slot = column::word_slot(word.as_bytes());
+        assert_ne!(slot, 0, "unsupported grammar word {word}");
+        if slots[slot] == 0 {
+            slots[slot] = u8::try_from(entries.len()).expect("too many grammar words");
+            entries.push((word, [0; 3]));
+        }
+        let (prior, marks) = &mut entries[slots[slot] as usize];
+        assert_eq!(*prior, word, "grammar word collision");
+        assert_eq!(marks[table], 0, "duplicate grammar word {word}");
+        marks[table] = u8::try_from(pos).expect("too many grammar positions");
+    };
     for (slot, table) in [&*OPERANDS, &*TERMINALS].into_iter().enumerate() {
         for (i, word) in table.iter().enumerate().skip(1) {
-            index.entry(word.as_str()).or_insert([0; 3])[slot] = i as u64;
+            bind(word, slot, i);
         }
     }
     for (i, word) in HEADER.split_ascii_whitespace().enumerate() {
-        index.entry(word).or_insert([0; 3])[2] = (i + 1) as u64;
+        bind(word, 2, i + 1);
     }
-    index
+    Vocabulary { slots, entries }
 });
+
+// verus-boundary 99b362e09ff948337151cfcf55def4c06e3e2e5376ab74dbb82f1fcf733205fb Read the candidate from the generated vocabulary and return its registered positions only on a full match.
+pub(crate) fn grammar_marks(raw: &[u8]) -> [u64; 3] {
+    let words = &*WORDS;
+    let id = words.slots[column::word_slot(raw)];
+    let (word, marks) = words.entries[id as usize];
+    if id != 0 && column::word_match(raw, word.as_bytes()) {
+        marks.map(u64::from)
+    } else {
+        [0; 3]
+    }
+}
 
 // Each parsed body owns its index. Only insertion order reaches the backends.
 #[derive(Default)]
@@ -384,9 +418,9 @@ pub(crate) struct Token<'a> {
 }
 
 impl<'a> Token<'a> {
-    // verus-boundary 0bf5cef5ae0b2c5db0fefcf37d3d890bf006d8a10c797f077b42d47819537b80 Index each complete nonempty spelling once and cache the generated lookahead.
+    // verus-boundary c7f8644648b5d61b843779c8b8b076e1a7ea58e045afdf45c83fda2b4a9d0a0d Index each complete nonempty spelling once and cache the generated lookahead.
     fn new(raw: &'a str, decoded: Option<Vec<u8>>) -> Self {
-        let [operand, body, extra] = WORDS.get(raw).copied().unwrap_or_default();
+        let [operand, body, extra] = grammar_marks(raw.as_bytes());
         let kind = omega_kind([raw.as_bytes()[0] as u64]).1[0];
         Self { raw, decoded, operand, body, kind, look: column::recognize(operand, extra) }
     }

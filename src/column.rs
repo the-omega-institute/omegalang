@@ -835,6 +835,44 @@ fn decl_byte(word: &[u8], i: usize) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        1 <= raw.len() <= 9 ==> 7 <= r <= 1083 &&
+            r == raw@[0] + 3 * raw@[raw.len() - 1] + 7 * raw.len(),
+        raw.len() == 0 || raw.len() > 9 ==> r == 0,
+))]
+pub fn word_slot(raw: &[u8]) -> usize {
+    generated_terminal::omega_word_slot([
+        raw.len() as u64, decl_byte(raw, 0), decl_byte(raw, raw.len().saturating_sub(1)),
+    ]).1[0] as usize
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (1 <= raw.len() <= 9 && raw@ == word@),
+))]
+pub fn word_match(raw: &[u8], word: &[u8]) -> bool {
+    let (_, [exact]) = generated_terminal::omega_word_match([
+        raw.len() as u64, decl_byte(raw, 0), decl_byte(raw, 1), decl_byte(raw, 2),
+        decl_byte(raw, 3), decl_byte(raw, 4), decl_byte(raw, 5),
+        decl_byte(raw, 6), decl_byte(raw, 7), decl_byte(raw, 8),
+        word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
+        decl_byte(word, 3), decl_byte(word, 4), decl_byte(word, 5),
+        decl_byte(word, 6), decl_byte(word, 7), decl_byte(word, 8),
+    ]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if exact == 1 {
+            assert forall|i: int| 0 <= i < raw.len() implies
+                #[trigger] raw@[i] == word@[i] by {
+                assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 ||
+                    i == 5 || i == 6 || i == 7 || i == 8);
+            }
+            vstd::assert_seqs_equal!(raw@, word@);
+        }
+    }
+    exact == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] == 0, x[1] <= 128,
     ensures r.0, r.1[0] == (if x[1] < 15 {
         [45u64,62,32,98,111,111,108,32,119,105,116,110,101,115,115][x[1] as int] as int
