@@ -121,9 +121,9 @@ if [ -z "$dest" ]; then
     check_examples "$work/target/release/omegalang"
 fi
 
-# The seed expands typed folds for the scanner's ASCII runs.
-seed=bb09cc6b0acf85dd25dc980a71106d292531c8e6
-sha=60fb2b73b7253b500dc70f54a84ec3464ee01294c87cce7c460b21e92623f1cf
+# LRAT propagation reads the signed literal at a computed register index.
+seed=783ecb04e3fcd391ad2685755362a6522c92fa95
+sha=f4c684eb0dcbed70b81f22029b2c6439e46adaddf2a3be156dc0e7046a99755f
 curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$seed" -o "$work/seed.tar.gz"
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"

@@ -489,7 +489,7 @@ impl Cnf {
         }
         self.clauses.push(clause);
     }
-    // verus-boundary 7e3b94c721cad7f55762c4ec48d43293cf1882bd4c552c9ac776b9c6e2c07aa0 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
+    // verus-boundary dd64584bb786c1a0ec5729cb160da35661d78c9294debd75b4e35898db1ba3c4 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
     pub(crate) fn from(c: &Circuit, filter: Wire, bad: Wire) -> Self {
         let mut cnf = Self {
             clauses: vec![],
@@ -501,17 +501,16 @@ impl Cnf {
         cnf.push([f, 0, 0]);
         cnf.push([t, 0, 0]);
         for (i, &(a, b)) in c.gates.iter().enumerate() {
-            let (a, b, z) = (a as i32, b as i32, i as i32 + c.inputs as i32 + 3);
-            let slots = [0, a, b, z, -a, -b, -z];
-            for row in column::nand_clauses(a == b).chunks_exact(3) {
-                cnf.push([slots[row[0] as usize], slots[row[1] as usize], slots[row[2] as usize]]);
+            let z = (i + c.inputs as usize + 3) as Wire;
+            for row in column::nand_clauses(a, b, z) {
+                cnf.push(row);
             }
         }
         cnf.push([filter, 0, 0]);
         cnf.push([bad, 0, 0]);
         cnf
     }
-    // verus-boundary 037ee135c377c39c4eacd4814f189a70e4444e6005fd6a37e2d0cbe88936dfec Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
+    // verus-boundary 3bea3f0e9caee0cd6d9572f7b58b42cef17cc99e2abcbc92adae2c88a6e169bf Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
     pub(crate) fn propagate(&self, assumed: &[i32]) -> std::result::Result<Vec<usize>, Vec<[u8; 2]>> {
         let mut values = vec![column::assigned(false, 0); self.incident.len()];
         values[0] = column::assigned(true, 0);
@@ -526,13 +525,12 @@ impl Cnf {
         while cursor < queue.len() {
             let id = queue[cursor];
             cursor += 1;
-            let [a, b, c] = self.clauses[id];
+            let clause = self.clauses[id];
             let state = |lit: i32| values[lit.unsigned_abs() as usize][(lit < 0) as usize] as u64;
-            let position = column::propagation(state(a), state(b), state(c));
+            let (position, unit) = column::propagation(clause, clause.map(state));
             if position == 4 {
                 continue;
             }
-            let unit = [0, a, b, c][position as usize];
             let v = unit.unsigned_abs() as usize;
             trail.push((v, id));
             if position == 0 {
