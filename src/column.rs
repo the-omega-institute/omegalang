@@ -988,12 +988,21 @@ pub fn can_shift(value: u64, amount: u64) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r[0] == (if !reg && bits <= 64 { 0int } else if local { 2 } else { 1 }),
-        (r[1] == 1) == (pos < slots), r[1] <= 1,
-        r[2] == (if bits > 64 { 64int } else { bits as int }),
+    ensures r[0] == (if !value.reg && value.bits <= 64 { 0int } else if local { 2 }
+        else if index.is_none() { 1 }
+        else if !value.reg || index.unwrap().reg || index.unwrap().bits > 64 { 4 }
+        else if calls || mode == 3 { 3 } else { 5 }),
+        (r[1] == 1) == (pos < value.slots), r[1] <= 1,
+        r[2] == (if value.bits > 64 { 64int } else { value.bits as int }),
 ))]
-pub fn subscript(reg: bool, bits: u16, slots: usize, pos: usize, local: bool) -> [u64; 3] {
-    generated_operand::omega_index([reg as u64, bits as u64, slots as u64, pos as u64, local as u64]).1
+pub fn subscript(value: Type, pos: usize, local: bool, index: Option<Type>, calls: bool, mode: u64)
+    -> [u64; 3]
+{
+    let (vector, width) = match index { Some(i) => (i.reg, i.bits), None => (false, 0) };
+    generated_operand::omega_index([
+        value.reg as u64, value.bits as u64, value.slots as u64, pos as u64, local as u64,
+        index.is_some() as u64, vector as u64, width as u64, calls as u64, mode,
+    ]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1660,27 +1669,94 @@ pub fn compare_node(
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (if lookup {
-        Node::Select { left: index, right: Atom::Const(pos), yes: Atom::Const(byte as u64), no: next }
+        Node::Select { left: index, right: Atom::Const(pos), yes: lane, no: next }
     } else {
         Node::Select { left: Atom::Const(1), right: predicate, yes, no }
     }),
 ))]
 fn select_word(
-    lookup: bool, index: Atom, pos: u64, byte: u8, next: Atom, predicate: Atom, yes: Atom, no: Atom,
+    lookup: bool, index: Atom, pos: u64, lane: Atom, next: Atom, predicate: Atom, yes: Atom, no: Atom,
 ) -> Node {
     let (_, [x, y, t, f]) = generated_wiring::omega_select_word([lookup as u64]);
-    let source = [index, Atom::Const(pos), Atom::Const(byte as u64), next,
+    let source = [index, Atom::Const(pos), lane, next,
                   Atom::Const(1), predicate, yes, no];
     Node::Select { left: source[x as usize], right: source[y as usize],
                    yes: source[t as usize], no: source[f as usize] }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (Node::Select { left: index, right: Atom::Const(pos), yes: Atom::Const(byte as u64), no: next }),
+    ensures r == (Node::Select { left: index, right: Atom::Const(pos), yes: lane, no: next }),
 ))]
-pub fn byte_node(index: Atom, pos: u64, byte: u8, next: Atom) -> Node {
+pub fn lookup_node(index: Atom, pos: u64, lane: Atom, next: Atom) -> Node {
     let pad = Atom::Const(0);
-    select_word(true, index, pos, byte, next, pad, pad, pad)
+    select_word(true, index, pos, lane, next, pad, pad, pad)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // A suffix contains the last 'done' lanes. Its first comparison wins
+    // for any smaller index, until the remaining lanes are prepended.
+    pub open spec fn suffix_value(
+        lanes: Seq<Atom>, read: spec_fn(Atom) -> u64, i: u64, done: int,
+    ) -> u64
+        decreases done
+    {
+        let pos = lanes.len() - done;
+        if done <= 1 || i <= pos { read(lanes[pos]) }
+        else { suffix_value(lanes, read, i, done - 1) }
+    }
+
+    pub open spec fn lookup_value(node: Node, read: spec_fn(Atom) -> u64) -> u64 {
+        match node {
+            Node::Select { left, right: Atom::Const(limit), yes, no } =>
+                if read(left) <= limit { read(yes) } else { read(no) },
+            _ => 0,
+        }
+    }
+
+    pub proof fn index_projection(lanes: Seq<Atom>, read: spec_fn(Atom) -> u64, i: u64, done: int)
+        requires 1 <= done <= lanes.len() <= 64, lanes.len() - done <= i < lanes.len(),
+        ensures suffix_value(lanes, read, i, done) == read(lanes[i as int]),
+        decreases done
+    {
+        if i > lanes.len() - done {
+            index_projection(lanes, read, i, done - 1);
+        }
+    }
+}
+
+// The last lane seeds the chain even for a singleton. Its position is
+// also the upper bound checked independently of any uses of the result.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= lanes.len() <= 64,
+    ensures r.0 == lanes@[lanes.len()-1],
+        r.1 == (index, Atom::Const((lanes.len()-1) as u64)),
+        forall|read: spec_fn(Atom) -> u64| read(r.0) ==
+            #[trigger] suffix_value(lanes@, read, read(index), 1),
+))]
+pub fn index_start(index: Atom, lanes: &[Atom]) -> (Atom, (Atom, Atom)) {
+    let last = operand_step(lanes.len(), 0, true).unwrap();
+    (lanes[last], (index, Atom::Const(last as u64)))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= done <= lanes.len() <= 64,
+    ensures r.is_none() == (done == lanes.len()),
+        r.is_some() ==> {
+            let pos = lanes.len() - done - 1;
+            r.unwrap() == (Node::Select { left: index, right: Atom::Const(pos as u64),
+                yes: lanes@[pos], no: next }) &&
+            forall|read: spec_fn(Atom) -> u64|
+                read(next) == suffix_value(lanes@, read, read(index), done as int) ==>
+                    #[trigger] lookup_value(r.unwrap(), read) ==
+                        suffix_value(lanes@, read, read(index), done + 1)
+        },
+))]
+pub fn index_node(index: Atom, lanes: &[Atom], done: usize, next: Atom) -> Option<Node> {
+    match operand_step(lanes.len(), done, true) {
+        Some(pos) => Some(lookup_node(index, pos as u64, lanes[pos], next)),
+        None => None,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1688,7 +1764,7 @@ pub fn byte_node(index: Atom, pos: u64, byte: u8, next: Atom) -> Node {
 ))]
 pub fn result_node(predicate: Atom, yes: Atom, no: Atom) -> Node {
     let pad = Atom::Const(0);
-    select_word(false, pad, 0, 0, pad, predicate, yes, no)
+    select_word(false, pad, 0, pad, pad, predicate, yes, no)
 }
 
 #[cfg(verus_keep_ghost)]
