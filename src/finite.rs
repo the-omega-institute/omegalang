@@ -396,28 +396,21 @@ impl Circuit {
 
     // Drop internal NANDs only when no retained consumer or public output
     // still uses them. Other gates keep their original operation.
-    // verus-boundary 353ec6ba9704a4cc516af2c7db111d6e4c699d699f260287f13bf520822bf4ec Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
-    fn replace(&self, roots: &[Wire]) -> Result<(Self, Vec<Wire>, Vec<u8>)> {
+    // verus-boundary b703741445f45a4c3c6fed39b5f20e94dc19d126848c1180ac19b76eb481f606 Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
+    fn replace(&self, roots: &[Wire], sites: &[[Wire; 5]]) -> Result<(Self, Vec<Wire>, Vec<u8>)> {
         let first = self.inputs as usize + 3;
         // A single table holds demand, then the chosen action, then the
         // final image. Only the two private wires of a site can be dropped.
         let mut images = vec![column::REBUILD; first + self.gates.len()];
-        for &[_, _, neg, taut, _] in self.sites.values() {
+        for &[_, _, neg, taut, _] in sites {
             images[neg as usize] = 0;
             images[taut as usize] = 0;
         }
         for &root in roots.iter().chain(&self.faults) {
             images[root as usize] = column::REBUILD;
         }
-        for (i, &(a, b)) in self.gates.iter().enumerate().rev() {
-            let z = first + i;
-            let site = self.sites.get(&(z as Wire)).map_or(0, |s| s[1]);
-            let [mode, x, y] = column::rewire(a, b, site, images[z] == column::REBUILD);
-            images[z] = mode;
-            // Unused slots point at zero, outside the OC01 wire space.
-            images[x as usize] = column::REBUILD;
-            images[y as usize] = column::REBUILD;
-        }
+        let mut images = column::replacement_modes(first, &self.gates, sites, images)
+            .ok_or_else(|| BAD_PLAN.to_string())?;
         let mut dest = Self {
             inputs: self.inputs,
             ..Self::default()
@@ -425,18 +418,13 @@ impl Circuit {
         for (i, image) in images[..first].iter_mut().enumerate() {
             *image = i as Wire;
         }
-        let mut plan = Vec::with_capacity(4 + 2 * self.gates.len() + 10 * self.sites.len());
-        plan.extend_from_slice(&column::os_header());
         for (i, &(a, b)) in self.gates.iter().enumerate() {
             let z = first + i;
             if images[z] == column::REBUILD {
                 images[z] = dest.nand(images[a as usize], images[b as usize])?;
             }
-            plan.extend_from_slice(&column::wire_record(images[z]));
         }
-        for site in self.sites.values() {
-            plan.extend_from_slice(&column::site_record(*site));
-        }
+        let plan = column::substitution_bytes(&images[first..], sites);
         Ok((dest, images, plan))
     }
 }
@@ -823,7 +811,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary a4d24d60f3980d5461c087709d468f50aef75211097a5b9d5e930916395f86d9 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
+// verus-boundary a7c47bda1f4aa24f8be292b820fd7803c5fceab483dfcd6e5e37a729b42a6035 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(&f.witness, f.countdown.is_some());
@@ -860,14 +848,16 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         roots.extend(result.iter().chain(&fallback).flatten().copied());
         roots.extend(c.choices.values().map(|&(w, _, _)| w));
         roots.extend(order.iter().flat_map(|s| s.borrow));
-        let (mut dest, images, plan) = c.replace(&roots)?;
+        // Recognition keys each site by its output. Keep that order for both passes.
+        let sites: Vec<_> = std::mem::take(&mut c.sites).into_values().collect();
+        let (mut dest, images, plan) = c.replace(&roots, &sites)?;
         let (lemma, lrat) = xor_lemma()?;
         let sub = Substitution {
             before: c.bytes(filter, bad),
             plan,
             lemma,
             lrat,
-            sites: c.sites.len(),
+            sites: sites.len(),
             active,
             result: result.clone(),
             fallback: fallback.clone(),

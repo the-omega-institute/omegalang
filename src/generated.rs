@@ -327,6 +327,36 @@ pub fn omega_xor_site(x: [u64; 7]) -> (bool, [u64; 5]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1u64 <= x[0] && x[0] <= 65535u64 && x[1] <= 65535u64 && x[2] <= 65535u64 && x[3] <= 65535u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[2] as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[3] as int) <= (0u64 as int) { 0u64 as int } else { t0 as int };
+                let t2 = if (x[2] as int) <= (0u64 as int) { 0u64 as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (1u64 as int) { 1u64 as int } else { x[1] as int };
+                let t4 = (t3 as int) - (1u64 as int);
+                let t5 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { t2 as int };
+                let t6 = if (x[0] as int) <= (x[2] as int) { t4 as int } else { x[1] as int };
+                let t7 = if (x[0] as int) <= (x[2] as int) { x[3] as int } else { 0u64 as int };
+                let t8 = if (x[1] as int) <= (0u64 as int) { 0u64 as int } else { t7 as int };
+                r.1[0] == t5 && r.1[1] == t6 && r.1[2] == t8
+            },
+))]
+pub fn omega_pull_site(x: [u64; 4]) -> (bool, [u64; 3]) {
+    assert!(1u64 <= x[0] && x[0] <= 65535u64 && x[1] <= 65535u64 && x[2] <= 65535u64 && x[3] <= 65535u64);
+    let t0 = if x[2] <= x[0] { 1u64 } else { 0u64 };
+    let t1 = if x[3] <= 0u64 { 0u64 } else { t0 };
+    let t2 = if x[2] <= 0u64 { 0u64 } else { t1 };
+    let t3 = if x[1] <= 1u64 { 1u64 } else { x[1] };
+    let t4 = t3.checked_sub(1u64).unwrap();
+    let t5 = if x[1] <= 0u64 { 1u64 } else { t2 };
+    let t6 = if x[0] <= x[2] { t4 } else { x[1] };
+    let t7 = if x[0] <= x[2] { x[3] } else { 0u64 };
+    let t8 = if x[1] <= 0u64 { 0u64 } else { t7 };
+    (true, [t5, t6, t8])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[3] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

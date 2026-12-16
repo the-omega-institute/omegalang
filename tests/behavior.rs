@@ -3855,6 +3855,27 @@ fn os01_requires_a_complete_ordered_xor_and_keeps_only_used_inputs() {
 }
 
 #[test]
+fn os01_pull_site_consumes_only_the_current_output() {
+    use column::pull_site;
+    let max = u16::MAX;
+    assert_eq!(pull_site(1, 0, 0, 0), Some((0, 0)));
+    assert_eq!(pull_site(max, 65535, max, max), Some((65534, max)));
+    assert_eq!(pull_site(max, 65535, max - 1, 3), Some((65535, 0)));
+    for (last, x) in [(0, 3), (5, 0), (6, 0), (7, 3)] {
+        assert_eq!(pull_site(6, 1, last, x), None);
+    }
+
+    let mut pending = &[(6, 3), (9, 4)][..];
+    for (z, bound) in [(10, 0), (9, 4), (8, 0), (7, 0), (6, 3), (5, 0)] {
+        let (last, x) = pending.last().copied().unwrap_or_default();
+        let (left, input) = pull_site(z, pending.len(), last, x).unwrap();
+        assert_eq!(input, bound);
+        pending = &pending[..left];
+    }
+    assert!(pending.is_empty());
+}
+
+#[test]
 fn os01_rewrites_both_lanes_only_after_aliasing_the_mediant_arguments() {
     let src = "module mm1::mediant;
         fn mediant(a:Reg[2,8],b:Reg[2,8])->Reg[2,8] witness(a=[1,3],b=[1,2])
@@ -7117,4 +7138,40 @@ fn layout_stream_keeps_opaque_fields_and_rejects_nonbytes() {
     }
     assert!(std::panic::catch_unwind(|| emit::expand(layout, 0, &["a"])).is_err());
     assert!(std::panic::catch_unwind(|| emit::expand(layout, 2, &["a", "b"])).is_err());
+}
+
+#[test]
+fn os01_reverse_walk_preserves_shared_inputs_and_consumes_every_site() {
+    use column::{REBUILD, replacement_modes};
+    // Wire 11 keeps the first private negation alive. The second is unused.
+    let gates = [(3, 3), (3, 5), (6, 6), (4, 4), (4, 8), (9, 9), (5, 10)];
+    let a = [7, 3, 5, 6, 7];
+    let b = [10, 4, 8, 9, 10];
+    let mut demand = vec![REBUILD; 12];
+    for z in [5, 6, 8, 9] {
+        demand[z] = 0;
+    }
+    let walk = |sites: &[[u16; 5]]| replacement_modes(5, &gates, sites, demand.clone());
+    assert_eq!(walk(&[a, b]).unwrap()[5..], [2, 0, 1, 0, 0, 1, 2]);
+    assert_eq!(walk(&[b, a]), None);
+    assert_eq!(walk(&[a, a]), None);
+    assert_eq!(walk(&[[4, 3, 0, 0, 4]]), None);
+    assert_eq!(walk(&[[7, 0, 5, 6, 7]]), None);
+    let top = [[65535, 256, 65533, 65534, 65535]];
+    let gates = [(256, 256), (256, 65533), (65534, 65534)];
+    let end = replacement_modes(65533, &gates, &top, vec![0; 65536]).unwrap();
+    assert_eq!(end[256], REBUILD);
+    assert_eq!(end[65533..], [0, 0, 1]);
+}
+
+#[test]
+fn os01_table_starts_sites_at_the_end_of_the_gate_map() {
+    assert_eq!(column::substitution_bytes(&[], &[]), b"OS01");
+    let sites = [[257, 3, 255, 256, 257], [65535, 256, 257, 65280, 65535]];
+    let plan = column::substitution_bytes(&[0, 1, 256, 65535], &sites);
+    assert_eq!(plan, [
+        79, 83, 48, 49, 0, 0, 1, 0, 0, 1, 255, 255,
+        1, 1, 3, 0, 255, 0, 0, 1, 1, 1,
+        255, 255, 0, 1, 1, 1, 0, 255, 255, 255,
+    ]);
 }

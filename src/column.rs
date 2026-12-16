@@ -3624,6 +3624,24 @@ pub fn xor_site(op: u8, last: usize, a: u16, b: u16, neg: u16, taut: u16, out: u
     if id == 0 { None } else { Some([id as u16, x as u16, n as u16, t as u16, z as u16]) }
 }
 
+/// Take the largest pending OS01 site only at its own output gate.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires z > 0, remaining <= 65535,
+    ensures
+        r.is_none() == (remaining > 0 && (last == 0 || x == 0 || last > z)),
+        r.is_some() ==> r.unwrap().0 <= remaining,
+        r.is_some() && remaining > 0 && last == z ==>
+            r.unwrap().0 + 1 == remaining && r.unwrap().1 == x,
+        r.is_some() && (remaining == 0 || last < z) ==> r.unwrap() == (remaining, 0u16),
+        r.is_some() ==> (r.unwrap().1 != 0) == (remaining > 0 && last == z),
+))]
+pub fn pull_site(z: u16, remaining: usize, last: u16, x: u16) -> Option<(usize, u16)> {
+    let (_, [valid, next, input]) = generated::omega_pull_site([
+        z as u64, remaining as u64, last as u64, x as u64,
+    ]);
+    if valid == 0 { None } else { Some((next as usize, input as u16)) }
+}
+
 // Only unresolved gates use this marker. Their final image is zero
 // (discarded), wire 1 (false), or the output of a rebuilt NAND.
 pub const REBUILD: u16 = 2;
@@ -4462,5 +4480,150 @@ pub fn render<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
         }
         pos = next;
         slot = field;
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn site_at(b: Seq<u8>, offset: int, s: [u16; 5]) -> bool {
+        wire_at(b, offset, s[0]) && wire_at(b, offset + 2, s[1])
+        && wire_at(b, offset + 4, s[2]) && wire_at(b, offset + 6, s[3])
+        && wire_at(b, offset + 8, s[4])
+    }
+
+    pub open spec fn os_prefix(b: Seq<u8>, map: Seq<u16>, n: int) -> bool {
+        0 <= n <= map.len() && 4 + 2 * n <= b.len()
+        && b[0] == 79 && b[1] == 83 && b[2] == 48 && b[3] == 49
+        && forall|i: int| 0 <= i < n ==> wire_at(b, 4 + 2 * i, #[trigger] map[i])
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires map.len() <= 65535, count <= 65535,
+    ensures r.len() == 4 + 2 * map.len(), os_prefix(r@, map@, map.len() as int),
+))]
+fn image_bytes(map: &[u16], count: usize) -> Vec<u8> {
+    let mut b = Vec::with_capacity(4 + 2 * map.len() + 10 * count);
+    b.extend_from_slice(&os_header());
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            map.len() <= 65535,
+            verus_proof_expr!(b.len() == 4 + 2 * i),
+            verus_proof_expr!(os_prefix(b@, map@, i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((map.len() - i,));
+        if i == map.len() { return b; }
+        b.extend_from_slice(&wire_record(map[i]));
+        i += 1;
+    }
+}
+
+/// Only gate images appear on disk. Input and constant wires are implicit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires map.len() <= 65535, sites.len() <= 65535,
+    ensures r.len() == 4 + 2 * map.len() + 10 * sites.len(),
+        os_prefix(r@, map@, map.len() as int),
+        forall|j: int| 0 <= j < sites.len() ==>
+            site_at(r@, 4 + 2 * map.len() + 10 * j, #[trigger] sites@[j]),
+))]
+pub fn substitution_bytes(map: &[u16], sites: &[[u16; 5]]) -> Vec<u8> {
+    let mut b = image_bytes(map, sites.len());
+    let mut j = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            map.len() <= 65535, sites.len() <= 65535, j <= sites.len(),
+            verus_proof_expr!(b.len() == 4 + 2 * map.len() + 10 * j),
+            verus_proof_expr!(os_prefix(b@, map@, map.len() as int)),
+            verus_proof_expr!(forall|k: int| 0 <= k < j ==>
+                site_at(b@, 4 + 2 * map.len() + 10 * k, #[trigger] sites@[k])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((sites.len() - j,));
+        if j == sites.len() { return b; }
+        b.extend_from_slice(&site_record(sites[j]));
+        j += 1;
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn ordered_sites(s: Seq<[u16; 5]>, first: int, end: int) -> bool {
+        (forall|j: int| 0 <= j < s.len() ==> first <= #[trigger] s[j][0] < end
+            && 0 < s[j][1] < s[j][0])
+        && (forall|j: int| 0 < j < s.len() ==> s[j-1][0] < #[trigger] s[j][0])
+    }
+
+    pub open spec fn replaced(s: Seq<[u16; 5]>, z: int) -> bool {
+        exists|i: int| 0 <= i < s.len() && #[trigger] s[i][0] == z
+    }
+}
+
+/// Merge two descending sequences. Waking an input can only modify
+/// a lower wire, so no processed output changes again.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first >= 3, first + gates.len() == images.len() <= 65536,
+        sites.len() <= 65535, ordered_sites(sites@, first as int, images.len() as int),
+        forall|i: int| 0 <= i < gates.len() ==> #[trigger] gates@[i].0 < first + i
+            && gates@[i].1 < first + i,
+    ensures r.is_some(), r.unwrap().len() == first + gates.len(),
+        forall|z: int| first <= z < first + gates.len() ==>
+            (#[trigger] r.unwrap()@[z] == 1) == replaced(sites@, z),
+))]
+pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
+                         mut images: Vec<u16>) -> Option<Vec<u16>> {
+    let mut remaining = sites.len();
+    let mut i = gates.len();
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            first >= 3, i <= gates.len(), images.len() <= 65536,
+            verus_proof_expr!(first + gates.len() == images.len()),
+            verus_proof_expr!(forall|k: int| 0 <= k < gates.len() ==>
+                #[trigger] gates@[k].0 < first + k && gates@[k].1 < first + k),
+            remaining <= sites.len(), sites.len() <= 65535,
+            verus_proof_expr!(ordered_sites(sites@, first as int, images.len() as int)),
+            verus_proof_expr!(forall|j: int| 0 <= j < sites.len() ==>
+                (j < remaining) == (#[trigger] sites@[j][0] < first + i)),
+            verus_proof_expr!(forall|z: int| first + i <= z < images.len() ==>
+                (#[trigger] images@[z] == 1) == replaced(sites@, z)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((i,));
+        if i == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if remaining > 0 { assert(sites@[0][0] >= first); }
+            }
+            return if remaining == 0 { Some(images) } else { None };
+        }
+        i -= 1;
+        let z = first + i;
+        let (a, b) = gates[i];
+        let (last, input) = if remaining == 0 { (0, 0) } else {
+            let s = sites[remaining - 1];
+            (s[0], s[1])
+        };
+        let (next, site) = match pull_site(z as u16, remaining, last, input) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < sites.len() implies
+                (j < next) == (#[trigger] sites@[j][0] < z) by {
+                if j < remaining - 1 { assert(sites@[j+1][0] < z + 1); }
+            }
+            if site != 0 { assert(sites@[next as int][0] == z); }
+            assert((site != 0) == replaced(sites@, z as int));
+        }
+        remaining = next;
+        let [mode, x, y] = rewire(a, b, site, images[z] == REBUILD);
+        images[z] = mode;
+        images[x as usize] = REBUILD;
+        images[y as usize] = REBUILD;
     }
 }
