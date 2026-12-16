@@ -25,7 +25,21 @@ A string also holds its decoded bytes, so `byte` reads them directly.
 
 ## Bit widths
 
-Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are built-in type names. Declaring an alias with any of those names is an error, even when unused. The generated [type rules](bootstrap/expr.omega) recognize the exact spelling and select the argument form. Rust resolves numeric arguments, width bindings and module-local aliases.
+Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are built-in type names. Declaring an alias with any of those names is an error, even when unused.
+
+[Type rules](bootstrap/expr.omega) recognize the name and delimiters.
+[Omega](bootstrap/operand.omega) then supplies the register flag, token
+count and positions of the length and width relative to the type name.
+`U64` consumes one token. Both `Nat[B]` and `Reg[B]` consume four.
+In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
+`Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
+
+[Rust](src/front.rs) looks up module-local aliases, supplies the original
+tokens at offsets 2 and 4 and the current binding, then advances by the
+selected count. [Verus](src/column.rs) checks argument selection, defaults,
+width use and storage layout for each recognized form. A malformed form
+fails before numeric decoding. An invalid number takes precedence over a
+dimension outside its range.
 
 A scalar `Nat[B]` has 1 to 4096 bits, subject to the SSA and circuit
 limits. Wider than 64 bits, its arguments and witnesses use an array of
@@ -720,7 +734,15 @@ words, threads the flag, resolves wire slots and caches, and supplies
 the records and proof. These operations remain outside the gate proofs.
 The kernel independently checks each submitted certificate.
 
-[Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail. Four functions in the same module decode decimal literals. For each byte, `decimal_path` chooses rejection, an ordinary digit, or the final digit at prefix 1844674407370955161. The last case permits only 0 through 5. The generated arithmetic computes ten times the prefix plus the digit with checked additions. [Verus](src/column.rs) checks that each step accepts exactly the ASCII digits whose updated value fits in a U64 and returns that value. Rust still traverses the token bytes and reports errors.
+[Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail.
+
+For each decimal byte, `decimal_path` chooses rejection, an ordinary digit,
+or the final digit at prefix 1844674407370955161. The last case permits
+only 0 through 5. The generated arithmetic computes ten times the prefix
+plus the digit with checked additions. [Verus](src/column.rs) proves that
+`read_decimal` accepts exactly nonempty sequences of ASCII digits whose
+value fits in a U64 and returns that value. Source literals may have leading
+zeroes. Solver model names still require the exact spelling of each index.
 
 Tests cover every byte at each of eight positions in all three modes. They compare the linked classifier with an independent grammar on all 256 bytes and all 16,777,216 three-byte inputs.
 
@@ -751,6 +773,15 @@ pair in the caller's map. The proofs assume those lengths, keys and lookup
 results are accurate. Rust stores the entries and reports diagnostics.
 
 [For multiword addition and subtraction](bootstrap/expr.omega), `limb_source` selects an operand word, supplies zero above an unsized literal, or rejects a shape mismatch. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
+
+For `x <= span`, the final borrow of `span - x` is zero. This also bounds
+the top result word by the top word of `span`. For example, subtracting
+`[3,0]` from `[0,1]` at 65 bits gives `[18446744073709551613,0]`.
+[Verus](src/column.rs) checks that both operands and the incoming borrow
+match the constrained subtraction. The proof assumes the recorded borrow
+values follow the SSA operations and the supplied comparisons hold.
+[Rust](src/proof.rs) supplies preconditions and adds guards only on the
+success path. The finite circuit still checks the actual result and carry.
 
 [Verus](src/column.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [Rust](src/front.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds and diagnostics. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
 

@@ -6357,6 +6357,56 @@ fn aliases_cannot_hide_builtin_types_or_widen_results() {
 }
 
 #[test]
+fn type_arguments_keep_aliases_defaults_and_bound_dimensions() {
+    use front::Type;
+    let src = "type Word=Nat[00064]; type Pair=Reg[2]; type Duo=Pair;
+        fn first(x:Duo)->Word witness(x=[5,9]) requires x[0]<=15
+        ensures result==x[0] {return x[0];}";
+    let explicit = src.replace("x:Duo", "x:Reg[2,64]").replace("->Word", "->U64");
+    for source in [src, &explicit] {
+        let f = front::parse(source).unwrap().remove(0);
+        assert_eq!(f.params, [Type { reg: true, slots: 2, bits: 64 }]);
+        assert_eq!(f.output, Type { reg: false, slots: 1, bits: 64 });
+        assert_eq!(native::interpret(&f, &[5, 9]).unwrap().1, [5]);
+    }
+
+    let bound = "type Word=U64; @instantiate(B=[2,4]) fn<const B:usize>
+        pick(x:Reg[1,B],y:Reg[B])->Word requires x[0]<=1
+        ensures result==y[0] {return y[0];}";
+    let fs = front::parse(bound).unwrap();
+    assert_eq!(fs.len(), 2);
+    for (f, b) in fs.iter().zip([2, 4]) {
+        assert_eq!(f.params, [
+            Type { reg: true, slots: 1, bits: b },
+            Type { reg: true, slots: b as usize, bits: 64 },
+        ]);
+        assert_eq!(f.inputs, 1 + b as usize);
+    }
+    assert_eq!(front::parse(&bound.replace("Reg[1,B]", "Reg[1,4]")).unwrap_err(),
+               "TYPE_ERROR: B must specify a lane width");
+}
+
+#[test]
+fn type_arguments_report_syntax_then_numbers_then_range() {
+    let range = "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits";
+    let literal = "TYPE_ERROR: expected U64 literal";
+    for (ty, error) in [
+        ("Missing", "TYPE_ERROR: unknown type"),
+        ("Nat[bad,0]", "PARSE_ERROR: malformed Nat type"),
+        ("Reg[bad,]", "PARSE_ERROR: malformed Reg type"),
+        ("Reg[unknown,0]", literal),
+        ("Reg[0,18446744073709551616]", literal),
+        ("Nat[18446744073709551616]", literal),
+        ("Reg[18446744073709551615,64]", range),
+        ("Reg[2,65]", range),
+        ("Nat[4097]", range),
+    ] {
+        let src = format!("type A={ty}; type A=U64;");
+        assert_eq!(front::parse(&src).unwrap_err(), error, "{ty}");
+    }
+}
+
+#[test]
 fn type_grammar_keeps_register_and_natural_arguments_distinct() {
     let src = "type Item=Nat[8]; type Pair=Reg[2,8];
         fn head(x:Pair)->Item witness(x=[255,1]) requires x[0]<=255
@@ -7174,4 +7224,82 @@ fn os01_table_starts_sites_at_the_end_of_the_gate_map() {
         1, 1, 3, 0, 255, 0, 0, 1, 1, 1,
         255, 255, 0, 1, 1, 1, 0, 255, 255, 255,
     ]);
+}
+
+#[test]
+fn decimal_tokens_require_the_full_byte_sequence() {
+    let long = format!("{}{}", "0".repeat(65000), u64::MAX);
+    assert_eq!(column::read_decimal(long.as_bytes()), Some(u64::MAX));
+    assert_eq!(column::read_decimal(&[]), None);
+    for prefix in ["", "0", "1844674407370955161", "18446744073709551615"] {
+        for c in 0..=255 {
+            let mut s = prefix.as_bytes().to_vec();
+            s.push(c);
+            let expected = c.is_ascii_digit().then(|| {
+                std::str::from_utf8(&s).unwrap().parse::<u64>().ok()
+            }).flatten();
+            assert_eq!(column::read_decimal(&s), expected, "{s:?}");
+        }
+    }
+    for s in ["+1", "-1", "1_0", "1 2", "0\0", "12b", "１２"] {
+        assert_eq!(column::read_decimal(s.as_bytes()), None);
+    }
+}
+
+#[test]
+fn partial_limb_respects_the_actual_final_borrow() {
+    let source = "@instantiate(B=[65,128]) fn<const B:usize> reflect(x:Nat[B],span:Nat[B])->Nat[B]
+        witness(x=[3,0],span=[0,1]) requires x<=span ensures result==span-x {return span-x;}";
+    let fs = front::parse(source).unwrap();
+    assert_eq!(fs.len(), 2);
+    for f in &fs {
+        proof::validate(f).unwrap();
+        let circuit = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+        for (x, span, expect) in [(3, 1u128 << 64, u64::MAX as u128 - 2),
+            (1u128 << 64, 1u128 << 64, 0), (0, (1u128 << 65) - 1, (1u128 << 65) - 1)] {
+            let input = [x as u64, (x >> 64) as u64, span as u64, (span >> 64) as u64];
+            let result = (true, vec![expect as u64, (expect >> 64) as u64]);
+            assert_eq!(native::interpret(f, &input).unwrap(), result);
+            assert_eq!(circuit.observe(&input).unwrap(), result);
+        }
+        assert!(circuit.observe(&[1, 0, 0, 0]).is_err());
+    }
+    let reversed = source.replace("x<=span", "span<=x");
+    let invalid = front::parse(&reversed).unwrap().remove(0);
+    assert!(proof::validate(&invalid).is_err());
+    assert!(native::interpret(&invalid, &[1, 0, 0, 0]).is_err());
+}
+
+#[test]
+fn partial_limb_requires_the_same_inputs_and_active_borrow() {
+    use column::{Atom::{Const, Param, Temp}, Node, Op, cleared_borrow};
+    let step = Node::Limb { op: Op::Sub, x: Param(1), y: Param(3), carry: Temp(0), high: true };
+    let low = Node::Limb { op: Op::Sub, x: Param(0), y: Param(2), carry: Const(0), high: true };
+    let prefix = [low, step];
+    let active = [(Temp(1), Const(0))];
+    assert!(cleared_borrow(&prefix, &active, Param(1), Param(3), Temp(0)));
+    for (a, b, c) in [(Param(3), Param(1), Temp(0)), (Const(1), Param(3), Temp(0)),
+        (Param(1), Param(4), Temp(0)), (Param(1), Param(3), Const(0))] {
+        assert!(!cleared_borrow(&prefix, &active, a, b, c));
+    }
+    for bound in [(Temp(1), Const(1)), (Const(0), Temp(1)), (Temp(0), Const(0)), (Temp(2), Const(0))] {
+        assert!(!cleared_borrow(&prefix, &[bound], Param(1), Param(3), Temp(0)));
+    }
+    let src = "fn clip(x:Nat[65],y:Nat[65])->(bool,Nat[65]) witness(x=[0,1],y=[1,0])
+        requires 0<=x[0] ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==0
+        {if x>=y {return (true,x-y);} else {return (false,0);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for (input, expect) in [
+        ([0, 1, 1, 0], (true, vec![u64::MAX, 0])),
+        ([1, 0, 0, 1], (false, vec![0, 0])),
+        ([1, 1, 2, 1], (false, vec![0, 0])),
+    ] {
+        assert_eq!(native::interpret(&f, &input).unwrap(), expect);
+        assert_eq!(circuit.observe(&input).unwrap(), expect);
+    }
 }

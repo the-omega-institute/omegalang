@@ -551,22 +551,11 @@ impl<'a> Parser<'a> {
         let same = self.binding.is_some_and(|(key, _)| same_name(key, name));
         column::parameter(same, role, self.used_width)
     }
-    // verus-boundary 7f7f096a8c6a2cd5a32d768b1dc973e106612e4a09984d753923cdb1da7b2893 Read a numeric position outside the type's lane width.
+    // verus-boundary 118a34a22c87b44efa036c94fb0c49b083ea46eb4e6f47e711925c2a30e1cdfd Read a numeric position outside the type's lane width.
     fn number(&mut self) -> Result<u64> {
-        self.numeric(1)
-    }
-    // verus-boundary ad0b2dc9680274abaa4e7e951acb7d2f51b521319cc7379595440a314ad8a967 Consume the selected parameter or decode the literal via the decimal step.
-    fn numeric(&mut self, role: u64) -> Result<u64> {
-        let (action, used) = self.parameter(self.peek(), role);
-        self.used_width = used;
-        if action == 2 {
-            self.word()?;
-            return Ok(self.binding.unwrap().1);
-        }
-        self.word()?.raw
-            .bytes()
-            .try_fold(0, crate::column::decimal_step)
-            .ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
+        let raw = self.word()?.raw.as_bytes();
+        column::number_argument(raw, self.binding.map(|(k, v)| (k.as_bytes(), v)), false, self.used_width)
+            .0.ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
 
     // verus-boundary d516d0e6f5b8f283930f7055503686e3d702ffbc243976c484a6777883dfc59a Absent lookahead slots carry no punctuation or keyword flags.
@@ -578,7 +567,7 @@ impl<'a> Parser<'a> {
         column::type_form(self.peek().as_bytes(), bind, self.at(1).sep, self.at(3).sep, self.at(5).sep)
     }
 
-    // verus-boundary 263695f121e5740fa274bb8e99da983635428454b27ff4317b2d68027c3c8e5d Consume the selected form and resolve numeric arguments or the module-local alias.
+    // verus-boundary fbec49be43a882469145eebf4ea29bab703d7554416be2d9e0da8b60b126abd1 Consume the selected form and resolve numeric arguments or the module-local alias.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         let form = self.type_form(false);
         match form {
@@ -593,20 +582,17 @@ impl<'a> Parser<'a> {
             }
             _ => {}
         }
-        self.word()?;
-        let [tag, syntax @ ..] = column::builtin(form);
-        let reg = tag == 1;
-        let (mut length, mut bits) = (1, 64);
-        for action in syntax {
-            match action {
-                30 => length = self.number()?,
-                31 => bits = self.numeric(2)?,
-                _ => self.punctuation(action)?,
-            }
-        }
-        let (slots, bits) = column::storage(reg, length, bits)
-            .ok_or("TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits")?;
-        Ok(Type { reg, slots, bits })
+        // type_form already checked the delimiters around these argument slots.
+        let arg = |i: usize| self.tokens.get(i).map_or(&[][..], |t| t.raw.as_bytes());
+        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
+        let (span, ty, used) = column::builtin_type(form, arg(2), arg(4), binding, self.used_width)
+            .map_err(|error| match error {
+                column::TypeError::Literal => "TYPE_ERROR: expected U64 literal",
+                column::TypeError::Extent => "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits",
+            })?;
+        self.consume(span, 1, 1, None)?;
+        self.used_width = used;
+        Ok(ty)
     }
     // verus-boundary cd18c1b547874353132cf54465ffc4e84b162a96a45bc744c44fb8b48ad8f0a8 Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Nodes, node: Node, token: usize) -> Result<Atom> {

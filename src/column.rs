@@ -817,7 +817,7 @@ pub fn call_slot(slot: usize, first: usize, limit: usize, qualified: bool, exact
     symbol_slot(slot, start as usize, limit, false)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeForm {
     Invalid,
     Alias,
@@ -1605,18 +1605,18 @@ pub fn declared_width(reg: bool, slots: u64, bits: u64) -> u16 {
     width as u16
 }
 
-/// The selected form determines both the type tag and token order.
+/// Register flag, token span, then length and width offsets (zero for defaults).
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires !matches!(form, TypeForm::Alias | TypeForm::Invalid),
     ensures match form {
-        TypeForm::U64 => ext_equal(r, [0u64,0,0,0,0,0]),
-        TypeForm::Natural => ext_equal(r, [0u64,9,0,0,31,10]),
-        TypeForm::Register => ext_equal(r, [1u64,9,30,0,0,10]),
-        TypeForm::SizedRegister => ext_equal(r, [1u64,9,30,8,31,10]),
+        TypeForm::U64 => ext_equal(r, [0u64,1,0,0]),
+        TypeForm::Natural => ext_equal(r, [0u64,4,0,2]),
+        TypeForm::Register => ext_equal(r, [1u64,4,2,0]),
+        TypeForm::SizedRegister => ext_equal(r, [1u64,6,2,4]),
         _ => false,
     },
 ))]
-pub fn builtin(form: TypeForm) -> [u64; 6] {
+pub fn builtin(form: TypeForm) -> [u64; 4] {
     let tag = match form {
         TypeForm::U64 => 2,
         TypeForm::Natural => 3,
@@ -4626,4 +4626,210 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
         images[x as usize] = REBUILD;
         images[y as usize] = REBUILD;
     }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn decimal_lower_bound(s: Seq<u8>, acc: int, value: int)
+        requires acc >= 0, decimal_read(s, acc, value),
+        ensures acc <= value,
+        decreases s.len(),
+    {
+        if s.len() > 0 {
+            decimal_lower_bound(s.drop_first(), 10 * acc + s[0] - 48, value);
+        }
+    }
+}
+
+/// Read one nonempty token. Leading zeroes are legal in source literals.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures forall|v: u64| (r == Some(v)) ==
+        (s.len() > 0 && #[trigger] decimal_read(s@, 0, v as int)),
+))]
+pub fn read_decimal(s: &[u8]) -> Option<u64> {
+    if s.is_empty() { return None; }
+    let mut i = 0;
+    let mut acc = 0u64;
+    #[cfg(verus_keep_ghost)]
+    proof! { vstd::assert_seqs_equal!(s@.subrange(0, s@.len() as int), s@); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            0 < s.len(), i <= s.len(),
+            verus_proof_expr!(forall|v: u64| #[trigger] decimal_read(s@, 0, v as int)
+                == decimal_read(s@.subrange(i as int, s@.len() as int), acc as int, v as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((s.len() - i,));
+        if i == s.len() { return Some(acc); }
+        let byte = s[i];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let rest = s@.subrange(i as int, s@.len() as int);
+            assert(rest[0] == byte);
+            vstd::assert_seqs_equal!(rest.drop_first(), s@.subrange(i + 1, s@.len() as int));
+        }
+        acc = match decimal_step(acc, byte) {
+            Some(n) => n,
+            None => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|v: u64| #[trigger] decimal_read(s@, 0, v as int) implies false by {
+                        let rest = s@.subrange(i as int, s@.len() as int);
+                        decimal_lower_bound(rest.drop_first(), 10 * acc + byte - 48, v as int);
+                    }
+                }
+                return None;
+            }
+        };
+        i += 1;
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn names_width(s: Seq<u8>, binding: Option<(&[u8], u64)>) -> bool {
+        binding.is_some() && s == binding.unwrap().0@
+    }
+
+    pub open spec fn argument_value(s: Seq<u8>, binding: Option<(&[u8], u64)>) -> Option<u64> {
+        if names_width(s, binding) { Some(binding.unwrap().1) }
+        else if s.len() > 0 && (exists|v: u64| #[trigger] decimal_read(s, 0, v as int)) {
+            Some(choose|v: u64| #[trigger] decimal_read(s, 0, v as int))
+        } else { None }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == argument_value(s@, binding),
+        r.1 == (used || (width && names_width(s@, binding))),
+))]
+pub fn number_argument(s: &[u8], binding: Option<(&[u8], u64)>, width: bool, used: bool)
+    -> (Option<u64>, bool)
+{
+    if let Some((name, n)) = binding {
+        let (action, seen) = parameter(name_order(s, name) == 0, if width { 2 } else { 1 }, used);
+        if action == 2 { return (Some(n), seen); }
+    }
+    let number = read_decimal(s);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if let Some(n) = number { assert(decimal_read(s@, 0, n as int)); }
+    }
+    (number, used)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeError { Literal, Extent }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn type_result(form: TypeForm, a: Seq<u8>, b: Seq<u8>,
+        binding: Option<(&[u8], u64)>, used: bool, r: Result<(usize, Type, bool), TypeError>) -> bool
+    {
+        let reg = matches!(form, TypeForm::Register | TypeForm::SizedRegister);
+        let length = if reg { argument_value(a, binding) } else { Some(1u64) };
+        let bits = match form {
+            TypeForm::Natural => argument_value(a, binding),
+            TypeForm::SizedRegister => argument_value(b, binding),
+            _ => Some(64u64),
+        };
+        let seen = used || (form == TypeForm::Natural && names_width(a, binding))
+            || (form == TypeForm::SizedRegister && names_width(b, binding));
+        if length.is_none() || bits.is_none() { r == Err(TypeError::Literal) }
+        else {
+            let n = length.unwrap() as int;
+            let w = bits.unwrap() as int;
+            if n < 1 || n > 64 || w < 1 || w > (if reg { 64int } else { 4096int }) {
+                r == Err(TypeError::Extent)
+            } else {
+                let t = r.unwrap().1;
+                r.is_ok() && r.unwrap().2 == seen && t.reg == reg && t.bits == w
+                    && r.unwrap().0 == (if form == TypeForm::U64 { 1int }
+                        else if form == TypeForm::SizedRegister { 6 } else { 4 })
+                    && (if reg { t.slots == n } else { 64 * (t.slots - 1) < w <= 64 * t.slots })
+            }
+        }
+    }
+}
+
+/// The caller supplies the original spelling at offsets 2 and 4.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires !matches!(form, TypeForm::Alias | TypeForm::Invalid),
+    ensures type_result(form, a@, b@, binding, used, r),
+))]
+pub fn builtin_type(form: TypeForm, a: &[u8], b: &[u8], binding: Option<(&[u8], u64)>, used: bool)
+    -> Result<(usize, Type, bool), TypeError>
+{
+    let [tag, span, len_at, width_at] = builtin(form);
+    let reg = tag == 1;
+    let length = if len_at == 0 { Some(1) } else { number_argument(a, binding, false, used).0 };
+    let (width, seen) = if width_at == 0 { (Some(64), used) } else {
+        number_argument(if width_at == 2 { a } else { b }, binding, true, used)
+    };
+    let (Some(n), Some(w)) = (length, width) else { return Err(TypeError::Literal); };
+    match storage(reg, n, w) {
+        Some((slots, bits)) => Ok((span as usize, Type { reg, slots, bits }, seen)),
+        None => Err(TypeError::Extent),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn checked_borrow(prefix: Seq<Node>, bounds: Seq<(Atom, Atom)>,
+        read: spec_fn(Atom) -> u64) -> bool {
+        read(Atom::Const(0)) == 0
+        && (forall|i: int| 0 <= i < bounds.len() ==>
+            read(#[trigger] bounds[i].0) <= read(bounds[i].1))
+        && (forall|j: usize| j < prefix.len() ==> match #[trigger] prefix[j as int] {
+            Node::Limb { op: Op::Sub, x, y, carry, high: true } =>
+                read(Atom::Temp(j)) == word_output(Op::Sub, Some(true), read(x), read(y), read(carry)),
+            _ => true,
+        })
+    }
+}
+
+/// A comparison can discharge a limb bound only for the same subtraction,
+/// including its incoming borrow. The caller supplies the active premises.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (exists|i: int, j: usize| 0 <= i < bounds.len() && j < prefix.len()
+        && #[trigger] bounds@[i] == (Atom::Temp(j), Atom::Const(0))
+        && #[trigger] prefix@[j as int] == (Node::Limb { op: Op::Sub, x, y, carry, high: true })),
+        r ==> forall|read: spec_fn(Atom) -> u64| #[trigger] checked_borrow(prefix@, bounds@, read)
+            ==> read(x) >= read(y) + read(carry)
+                && word_output(Op::Sub, Some(false), read(x), read(y), read(carry)) <= read(x),
+))]
+pub fn cleared_borrow(prefix: &[Node], bounds: &[(Atom, Atom)], x: Atom, y: Atom, carry: Atom) -> bool {
+    let mut i = 0;
+    while i < bounds.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= bounds.len(),
+            verus_proof_expr!(forall|k: int, j: usize| 0 <= k < i && j < prefix.len()
+                && #[trigger] bounds@[k] == (Atom::Temp(j), Atom::Const(0))
+                ==> #[trigger] prefix@[j as int] != (Node::Limb { op: Op::Sub, x, y, carry, high: true })),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((bounds.len() - i,));
+        let (a, ceiling) = bounds[i];
+        if let Atom::Temp(j) = a {
+            if j < prefix.len() && prefix[j].input_borrow() {
+                let (_, left, right, c, _) = prefix[j].ordered();
+                if same_bound((left, right), (x, y)) && same_bound((c, ceiling), (carry, Atom::Const(0))) {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|read: spec_fn(Atom) -> u64| #[trigger] checked_borrow(prefix@, bounds@, read)
+                            implies read(x) >= read(y) + read(carry)
+                                && word_output(Op::Sub, Some(false), read(x), read(y), read(carry)) <= read(x) by {
+                            assert(read(bounds@[i as int].0) == 0);
+                            assert(read(Atom::Temp(j)) == word_output(Op::Sub, Some(true), read(x), read(y), read(carry)));
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
