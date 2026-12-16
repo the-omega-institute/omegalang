@@ -496,6 +496,18 @@ Use a fresh index in `forall`, `exists` and `fold`. In `forall j in 0..2 => x[j]
 
 `fold(i in 0..3, n:U64=0 => n+n+x[i])` visits three lanes in order. For `[1,2,3]`, `n` takes the values 1, 4 and 11. Use a fixed count from 1 to 64 and a scalar or register state. The two local names must be fresh. Each step is expanded into the same checked SSA and counts toward its limits, including overwritten computations. Folds cannot nest or appear inside a quantified range.
 
+A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
+Successful contracts try the original SSA keys first. On a mismatch,
+[Omega](bootstrap/wiring.omega) identifies the source of a single-word
+`0+x`, `x+0` or `x-0` in either spelling. Rust indexes the body once,
+in order, and looks up later operations by the complete keys of their
+representative operands. [Verus](src/column.rs) proves that extending
+this table preserves values and that matching keys give the same result.
+This relies on Rust binding each temporary to its defining node and
+returning an earlier entry with the requested key. Width checks and call
+requirements still apply. Both `(x-x)+0` and `(x+0)-x` can prove zero.
+The original arithmetic is checked and multiword borrows keep their rules.
+
 `select(a <= b, yes, no)` returns `yes` when the unsigned comparison holds.
 The two comparison operands must be scalars. Equality uses both unsigned
 comparisons. The result arms can be matching scalars or registers with

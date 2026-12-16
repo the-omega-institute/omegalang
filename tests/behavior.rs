@@ -4585,6 +4585,88 @@ fn wide_select_uses_the_highest_differing_word() {
 }
 
 #[test]
+fn zero_contract_reuses_the_eight_word_fold_in_both_directions() {
+    let sum = "x[0]+x[1]+x[2]+x[3]+x[4]+x[5]+x[6]+x[7]";
+    let fold = "fold(i in 0..8,n:U64=0=>n+x[i])";
+    for (body, contract, count) in [(fold,sum,8),(sum,fold,7)] {
+        let parse = |post: &str| front::parse(&format!("fn total(x:Reg[8])->U64
+            witness(x=[4,6,0,0,0,0,0,0]) requires forall i in 0..8 => x[i]<=65535
+            ensures result=={post} {{return {body};}}")).unwrap().remove(0);
+        let f = parse(contract);
+        let reference = parse(body);
+        assert_eq!(f.nodes.len(), count);
+        assert_eq!(f.nodes, reference.nodes);
+        assert_eq!(f.checks, reference.checks);
+        assert_eq!(f.result, reference.result);
+        assert_eq!(native::source(std::slice::from_ref(&f)), native::source(&[reference]));
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for row in [[0;8], [65535;8], [4,6,1,2,9,3,7,5]] {
+            let expected = (true, vec![row.iter().sum()]);
+            assert_eq!(native::interpret(&f,&row).unwrap(), expected);
+            assert_eq!(b.observe(&row).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn zero_contract_preserves_widths_guards_and_the_selected_source() {
+    for bits in [1,8,64] {
+        let high = u64::MAX >> (64-bits);
+        for term in ["x+0","0+x","x-0","(0+x-0)+0"] {
+            for (body, post) in [(term,"x"),("x",term)] {
+                let src = format!("fn keep(x:Nat[{bits}])->Nat[{bits}] witness(x=1)
+                    requires x<={high} ensures result=={post} {{return {body};}}");
+                let f = front::parse(&src).unwrap().remove(0);
+                proof::validate(&f).unwrap();
+                assert_eq!(f.nodes.is_empty(), body == "x");
+                assert_eq!(f.checks.len(), if bits < 64 { f.nodes.len() } else { 0 });
+                assert_eq!(native::interpret(&f,&[high]).unwrap(), (true,vec![high]));
+            }
+        }
+    }
+    let src = "fn take(x:Nat[8],y:Nat[8])->(bool,Nat[8]) witness(x=7,y=6)
+        requires x<=255 && y<=255
+        ensures result.0==true ==> (y<=x && result.1==((x+0)-(0+y))-0)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        {if y<=x {return (true,x-y);} else {return (false,x);}}";
+    let fs = front::parse(src).unwrap();
+    let base = front::parse(&src.replace("((x+0)-(0+y))-0","x-y")).unwrap();
+    assert_eq!(native::render(&fs,true), native::render(&base,true));
+    assert_eq!(fs[0].checks, base[0].checks);
+    assert_eq!(native::interpret(&fs[0],&[6,7]).unwrap(), (false,vec![6]));
+    assert!(front::parse(&src.replace("result.1==x\n","result.1==x+0\n")).is_err());
+}
+
+#[test]
+fn zero_contract_rejects_wrong_sources_and_preserves_call_and_overflow_checks() {
+    for (body,post) in [("0-x","x"),("x+y","x"),("x+0","y"),("x+1","x"),
+                        ("(x+0)-y","y-x"),("select(x+0<=y,x,y)","select(x<=y,y,x)")] {
+        let src = format!("fn fail(x:U64,y:U64)->U64 witness(x=0,y=0)
+            requires x<=15 && y<=15 ensures result=={post} {{return {body};}}");
+        match front::parse(&src) {
+            Ok(fs) => assert!(proof::validate(&fs[0]).is_err(), "{body} {post}"),
+            Err(e) => assert!(e.contains("PROOF_GAP"), "{e}"),
+        }
+    }
+    let bad = "fn small(x:U64)->U64 witness(x=1) requires x<=5 ensures result==x {return x;}
+        fn call(x:U64)->U64 witness(x=7) requires x<=9 ensures result==small(x+0) {return x;}
+        fn dead(x:Nat[8])->Nat[8] witness(x=0) requires x<=255
+        ensures result==x {let unused=x+1;return x-0;}";
+    let fs = front::parse(bad).unwrap();
+    for (index, arg, message) in [(1,7,"call precondition"),(2,255,"bit width")] {
+        let f = &fs[index];
+        assert!(proof::validate(f).unwrap_err().contains(message));
+        assert!(native::interpret(f,&[arg]).unwrap_err().contains(message));
+        assert_eq!(circuit_flags(f,&[arg]), (true,true,true));
+    }
+    let wide = "fn wide(x:Nat[128])->Nat[128] witness(x=[0,0])
+        requires x[1]<=0 ensures result==x {return x+0;}";
+    assert!(proof::validate(&front::parse(wide).unwrap()[0]).is_err());
+}
+
+#[test]
 fn selection_contract_matches_nested_layouts_in_both_directions() {
     for bits in [65, 128] {
         let group = "select(x<=y,select(x==y,p,[11,22]),q)";
@@ -5911,7 +5993,6 @@ fn reuse_keeps_operand_origins_carries_and_ordered_operations_distinct() {
     }
     for (actual, wrong) in [
         ("x-y", "y-x"),
-        ("x+y", "y+0"),
         ("select(x<=y,x,y)", "select(y<=x,x,y)"),
         ("select(x<=y,x,y)", "select(x<=y,y,x)"),
     ] {
@@ -5924,6 +6005,21 @@ fn reuse_keeps_operand_origins_carries_and_ordered_operations_distinct() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn neutral_postcondition_keeps_the_sum_distinct_from_its_operand() {
+    use front::{Atom::{Param, Temp}, Node::Binary, Op::Add};
+    let src = "fn f(x:U64,y:U64)->U64 witness(x=1,y=1)
+            requires y<=x && x<=10 && y<=10 ensures result==y+0 {return x+y;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.nodes, [Binary(Add, Param(0), Param(1))]);
+    assert_eq!(f.result, [Temp(0)]);
+    assert_eq!(f.post, [(Temp(0), Param(1))]);
+    assert_eq!(
+        proof::validate(&f).unwrap_err(),
+        "PROOF_GAP: SSA expression differs from postcondition"
+    );
 }
 
 #[test]
@@ -6289,4 +6385,28 @@ fn adjacent_guards_prove_distant_borrows_through_the_real_circuit() {
     assert!(b.observe(&[0, 6, 5, 8]).is_err());
     let (_, rest) = std::str::from_utf8(&b.lrat).unwrap().split_once('\n').unwrap();
     assert!(check(rest.as_bytes()).is_err());
+}
+
+#[test]
+fn neutral_operands_keep_subtraction_checks_and_zero_results() {
+    let parse = |expr: &str| {
+        let source = format!("fn delta(x:U64,y:U64)->U64 witness(x=0,y=0)
+            requires x<=255 && y<=x ensures result==0 {{return {expr};}}");
+        front::parse(&source).unwrap().remove(0)
+    };
+    for expr in ["(x-x)+0", "(x+0)-x", "x-(x-0)", "(0+x)-(x+0)"] {
+        let f = parse(expr);
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in 0..=255 {
+            assert_eq!(b.observe(&[x, 0]).unwrap(), (true, vec![0]));
+            assert_eq!(native::interpret(&f, &[x, 0]).unwrap(), (true, vec![0]));
+        }
+    }
+    for expr in ["(x-y)+0", "(x+0)-y", "x-(y-0)"] {
+        let f = parse(expr);
+        assert_eq!(native::interpret(&f, &[1, 0]).unwrap(), (true, vec![1]));
+        assert!(proof::validate(&f).is_err());
+    }
 }

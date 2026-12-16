@@ -10,6 +10,22 @@ fn arithmetic(sub:U64,form:U64,swap:U64) -> Reg[4]
     return [select(sub==1,form+3,form),swap,select(swap==1,0,1),select(form<=0,0,2)];
 }
 
+// Successful contracts may read an existing word through a literal zero.
+// 1/2 identify the left/right source, 3 keeps the full operation key.
+// Limb nodes (0) retain their original carry or borrow and exact key.
+fn neutral(tag:U64,a:Reg[2],b:Reg[2]) -> U64
+    witness(tag=0,a=[1,0],b=[0,0]) requires tag<=6 && a[0]<=2 && b[0]<=2
+    ensures result==select(tag<=0,select(select(b[0]==1,b[1],1)<=0,1,
+        select(select(a[0]==1,a[1],1)<=0,2,3)),
+        select(tag==3,select(select(b[0]==1,b[1],1)<=0,1,3),select(tag==6,3,0)))
+{
+    let left=select(a[0]==1,a[1],1);
+    let right=select(b[0]==1,b[1],1);
+    let add=select(right<=0,1,select(left<=0,2,3));
+    let sub=select(right<=0,1,3);
+    return select(tag<=0,add,select(tag==3,sub,select(tag==6,3,0)));
+}
+
 // The comparison produces either the final scalar or one shared flag.
 // Return seed slots in [yes,no,one,zero], output count and check width.
 fn seed(reg:U64,bits:U64,slots:U64) -> Reg[4]

@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, TypeForm, omega_intern, omega_kind},
+    column::{self, TypeForm, WordView, omega_intern, omega_kind},
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
 
@@ -51,9 +51,46 @@ struct Nodes {
     body_len: usize,
     // Success-contract only. Each pair was found by both complete chains.
     projections: BTreeMap<Atom, Atom>,
+    words: Option<std::cell::OnceCell<Words>>,
+}
+
+pub(crate) struct Words {
+    pub(crate) roots: Vec<Atom>,
+    index: BTreeMap<column::NodeKey, Atom>,
+}
+
+impl Words {
+    // verus-boundary da69d2b527e739c58064ffc348794a8a719f28e62161a0d8a88937af082032db Index the frozen body once in SSA order and keep the first equivalent computation.
+    pub(crate) fn build(body: &[Node]) -> Self {
+        let mut words = Self { roots: Vec::with_capacity(body.len()), index: BTreeMap::new() };
+        for (i, &node) in body.iter().enumerate() {
+            let root = match column::word_view(node, &words.roots) {
+                WordView::Exact => Atom::Temp(i),
+                WordView::Source(atom) => column::word_root(atom, &words.roots),
+                WordView::Operation(key) => *words.index.entry(key).or_insert(Atom::Temp(i)),
+            };
+            words.roots.push(root);
+        }
+        words
+    }
 }
 
 impl Nodes {
+    // verus-boundary 2cb0331225e2114a144850fab009150369af36b257f56a50fe5746932f02fdee Enable read-only alternate lookups only before a contract has introduced new nodes.
+    fn words(&self) -> Option<&Words> {
+        if self.body_len != self.ordered.len() { return None; }
+        Some(self.words.as_ref()?.get_or_init(|| Words::build(&self.ordered)))
+    }
+
+    // verus-boundary 1903d771817e7d05437d57ecb520c9206ccc590f0f76959847ead068a9f04589 Preserve exact and projected matches before resolving equivalent arithmetic operands.
+    fn equation(&self, x: Atom, y: Atom) -> Bound {
+        let y = column::bind_view(x, y, self.projections.get(&y).copied());
+        if x != y && let Some(words) = self.words() {
+            return column::word_equation(x, y, &words.roots);
+        }
+        (x, y)
+    }
+
     // verus-boundary 6a949145f5e41a2b89a3e2b1017571ef11e1ddac5b486c9b263f4c810e5f32bf Probe the original ordered key first, then at most two proved views per selection operand.
     fn selection(&self, node: Node) -> Option<Atom> {
         let find = |n: Node| self.index.get(&n.lookup_key()).copied().map(Atom::Temp);
@@ -523,17 +560,31 @@ impl<'a> Parser<'a> {
             .ok_or("TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits")?;
         Ok(Type { reg, slots, bits })
     }
-    // verus-boundary f17c3c50eb623f4a9b112c15f90e04ae2b97449445b01f1c6dcce1e0bdf2e2cf Intern a typed operation or report the source token at the bounded table limit.
+    // verus-boundary cd18c1b547874353132cf54465ffc4e84b162a96a45bc744c44fb8b48ad8f0a8 Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Nodes, node: Node, token: usize) -> Result<Atom> {
+        self.checked(nodes, node, token, std::convert::identity)
+    }
+
+    // verus-boundary 2ce87764cdaee715eebb445c767650772e9fe27d69218c289f344a5745ef8a26 Apply the local width check to actual operations and preserve the already typed source of a contract identity.
+    fn checked(&self, nodes: &mut Nodes, node: Node, token: usize, bound: impl FnOnce(Atom) -> Atom) -> Result<Atom> {
         let used = nodes.ordered.len();
         let key = node.lookup_key();
         let index = nodes.index.get(&key).copied().unwrap_or(used);
+        if index == used && let Some(words) = nodes.words() {
+            match column::word_view(node, &words.roots) {
+                WordView::Source(atom) => return Ok(atom),
+                WordView::Operation(k) => {
+                    if let Some(&atom) = words.index.get(&k) { return Ok(bound(atom)); }
+                }
+                WordView::Exact => {}
+            }
+        }
         match omega_intern([self.node_base as u64, used as u64, index as u64]).1[0] {
-            1 => Ok(Atom::Temp(index)),
+            1 => Ok(bound(Atom::Temp(index))),
             2 => {
                 nodes.index.insert(key, used);
                 nodes.ordered.push(node);
-                Ok(Atom::Temp(used))
+                Ok(bound(Atom::Temp(used)))
             }
             _ => Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
         }
@@ -894,7 +945,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 0fff7cd9cfa8e96779d0d5d6602843ec4df99457a40332f0451a70c695a2c35d Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary 103922b7d9ce459a4506fef5a816c384aee9df3155247c3059f6f55df0336f3b Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -945,7 +996,7 @@ impl<'a> Parser<'a> {
                     }
                 } else {
                     let node = column::arithmetic_node(op, 0, false, a, b, Atom::Const(0));
-                    words.push(vars.bounded(self.intern(nodes, node, token)?, bits));
+                    words.push(self.checked(nodes, node, token, |v| vars.bounded(v, bits))?);
                 }
             }
             x.bits = bits;
@@ -1025,7 +1076,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary 016e4641c259948f2d89e374cb0541eedd7e70d18ec6389c98358d8da219fa58 Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary 5bcf0fe959f60c3576608c5d3e928dbdb079e7de639cb7f7fce0aa322f323da1 Resolve two expressions and materialize the selected pairs or borrow chain.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -1049,7 +1100,7 @@ impl<'a> Parser<'a> {
                     match direction {
                         1 => ordered.push((x, y)),
                         2 => ordered.push((y, x)),
-                        _ => equal.push((x, column::bind_view(x, y, nodes.projections.get(&y).copied()))),
+                        _ => equal.push(nodes.equation(x, y)),
                     }
                 }
             }
@@ -1150,7 +1201,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary 9ab9357cff68181aaa16af90fdea39e87385160d8fba305ba35351510d47dce0 Bind parameters and witnesses and materialize the chosen body and contract environments.
+    // verus-boundary a7d75c29a8ea64d71d1e7fe559bd9754b2bfcd07978fc319f1debf0ba4449079 Bind parameters and witnesses and materialize the chosen body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1316,7 +1367,9 @@ impl<'a> Parser<'a> {
                     env.contract_mode = mode;
                     match source {
                         0 => {
+                            nodes.words = Some(std::cell::OnceCell::new());
                             let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;
+                            nodes.words = None;
                             let same = column::success_guard(&f.guard, &enabled);
                             if !column::contract_accept(false, equal.len(), same) {
                                 return Err("PROOF_GAP: success guard differs from contract".into());
