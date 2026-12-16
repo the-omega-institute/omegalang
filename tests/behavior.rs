@@ -464,6 +464,89 @@ fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
 }
 
 #[test]
+fn order_targets_join_success_edges_without_restricting_fallback() {
+    use column::Atom::Param;
+    let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
+    for (requires, guard, failure, inactive) in [
+        ("b<=c && c<=d", "a<=b", "b<a", [7,5,6,6]),
+        ("a<=b && c<=d", "b<=c", "c<b", [5,7,2,3]),
+        ("b<=c && a<=b", "c<=d", "d<c", [5,7,8,3]),
+        ("b<=c && a<=b && b<=a", "c<=d", "d<c", [5,5,7,3]),
+    ] {
+        let src = format!("fn span(a:Nat[8],b:Nat[8],c:Nat[8],d:Nat[8])->(bool,Nat[8])
+            witness(a=2,b=2,c=2,d=2) requires {requires}
+            ensures result.0==true ==> ({guard} && result.1==d-a)
+            ensures result.0==false ==> (exists i in 0..1 => {failure}) && result.1==0
+            {{if {guard} {{return (true,d-a);}} else {{return (false,0);}}}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(proof::order_targets(&f).collect::<Vec<_>>(), [(a,d)]);
+        assert_eq!(proof::order_path(&f, a, d), Some(vec![a,b,c,d]));
+        assert_eq!(proof::order_path(&f, d, a), None);
+        assert!(!f.requires.contains(&(a,d)));
+        proof::validate(&f).unwrap();
+        let bundle = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+        for (args, active, result) in [(inactive,false,0), ([5,5,7,8],true,3), ([2;4],true,0)] {
+            let expected = (active, vec![result]);
+            assert_eq!(native::interpret(&f, &args).unwrap(), expected);
+            assert_eq!(bundle.observe(&args).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn order_targets_include_call_checks_without_arithmetic_and_reject_reversed_edges() {
+    use column::Atom::Param;
+    let src = "fn echo(x:Nat[8],y:Nat[8])->Nat[8] witness(x=3,y=8)
+        requires x<=y ensures result==x {return x;}
+        fn pick(a:Nat[8],b:Nat[8],c:Nat[8])->(bool,Nat[8])
+        witness(a=3,b=5,c=8) requires a<=b
+        ensures result.0==true ==> (b<=c && result.1==a)
+        ensures result.0==false ==> (exists i in 0..1 => c<b) && result.1==0
+        {if b<=c {return (true,echo(a,c));} else {return (false,0);}}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    assert!(f.nodes.is_empty());
+    assert_eq!(proof::order_targets(&f).collect::<Vec<_>>(), [(Param(0),Param(2))]);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (args, expected) in [([3,5,8],(true,vec![3])), ([5,7,3],(false,vec![0]))] {
+        assert_eq!(native::interpret(&f, &args).unwrap(), expected);
+        assert_eq!(b.observe(&args).unwrap(), expected);
+    }
+    assert!(b.observe(&[5,3,8]).is_err());
+    for wrong in [src.replace("b<=c","c<=b").replace("c<b","b<c"),
+                  src.replace("b<=c","c<=c").replace("c<b","c<c")] {
+        let bad = front::parse(&wrong).unwrap().pop().unwrap();
+        assert!(proof::validate(&bad).unwrap_err().contains("call precondition"));
+        assert!(native::interpret(&bad, &[5,7,3]).is_err());
+        assert!(finite::encode(&bad).is_err());
+    }
+}
+
+#[test]
+fn order_targets_exclude_predicate_nodes_limbs_and_unrelated_checks() {
+    use column::{Atom::*, Node, Op, OrderSource::{Check, Guard, Node as Step, Premise}};
+    let (a,b) = (Param(0), Param(2));
+    let eligible = |source| column::order_pair(source, 3, 1, true, false);
+    let sub = Node::Binary(Op::Sub, b, a);
+    assert_eq!(eligible(Step(1,sub)), Some((a,b)));
+    assert_eq!(eligible(Step(0,sub)), None);
+    for high in [true,false] {
+        let limb = Node::Limb { op: Op::Sub, x: b, y: a, carry: Const(0), high };
+        assert_eq!(eligible(Step(1,limb)), None);
+    }
+    assert_eq!(eligible(Check((a,b),false)), None);
+    assert_eq!(eligible(Check((a,b),true)), Some((a,b)));
+    for bound in [(a,Temp(2)), (Const(0),b), (a,Param(3))] {
+        assert_eq!(eligible(Guard(bound)), None);
+        assert_eq!(eligible(Premise(bound)), None);
+    }
+    assert_eq!(column::order_pair(Guard((a,b)), 3, 0, false, false), None);
+    assert_eq!(column::order_pair(Guard((a,b)), 3, 0, true, true), None);
+}
+
+#[test]
 fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
     use column::Atom::{Const, Param};
     let src = "fn span(a:U64,b:U64,c:U64)->U64 witness(a=1,b=2,c=3)

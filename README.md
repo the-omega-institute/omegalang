@@ -117,15 +117,21 @@ bound. An incoming borrow of one requires a strict gap. Without a borrow,
 identical operands, a precondition or the active guard can also establish
 the comparison. Each operand keeps its kind and full value or slot.
 
-For an otherwise unproved single-word subtraction, `first <= tick` and
-`tick <= last` establish that `last - first` cannot borrow. Rust searches
-the original parameter comparisons breadth first, visiting each slot at
-most once even in a cycle. Omega decides whether each edge continues the
-path or reaches the upper endpoint. Verus checks the direction, valid
-slots and preservation of the lower bound at each step. The finite proof
-uses the same path to derive borrow relations bit by bit. The input filter
-keeps the original comparisons. The search cannot chain through literals,
-temporaries or guards, or justify a multiword borrow.
+If direct comparisons and intervals do not suffice, Omega selects
+single-word subtractions in the body and local call preconditions.
+For example, `requires first <= tick` and a successful `tick <= last`
+guard justify both `last - first` and a call requiring `first <= last`.
+The input filter still tests the original preconditions. With inputs
+`(5,7,3)` the guard fails and the fallback remains reachable.
+
+Rust indexes the original parameter comparisons and searches breadth
+first, visiting each slot at most once even in a cycle. Omega selects
+the direction of each goal and permits guard edges only in the success
+body. A guard may occur anywhere along a path. Predicates, loops and
+multiword borrows cannot use this rule. Literals and temporaries cannot
+link two edges. [Verus](src/column.rs) checks operand identity, scope,
+direction and preservation of the lower bound at each step. The finite
+proof uses the same goals and paths to derive borrow relations bit by bit.
 
 Rust intersects literal bounds from preconditions and the success guard,
 stores each intermediate interval and supplies widened and saturating

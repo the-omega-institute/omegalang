@@ -2,7 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, BitStep, Cell, Interval, Record, bit_step, proof_cells, proof_slot},
+    column::{self, BitStep, Cell, Interval, OrderSource, Record, bit_step, proof_cells, proof_slot},
     emit::{expand, omega_bit_term, omega_name_suffix, omega_proof_stmt, omega_row_text},
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
@@ -38,30 +38,44 @@ pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
     }
 }
 
-// verus-boundary 103d7a91c2c06adbf64bd9790b007a63b825c857dc1e3cf38ce800e508f5befe Index the original premises and reconstruct the shortest chain selected by the generated order rule.
+// verus-boundary 5f9b49d55a1ffbe354bb1385aa946c028f8da1f8f39793748111920e4deb59cd Supply the stored input count, predicate boundary and function form to the generated rule.
+fn order_pair(f: &Function, source: OrderSource) -> Option<Bound> {
+    column::order_pair(source, f.inputs, f.predicate_len, !f.fallback.is_empty(), f.countdown.is_some())
+}
+
+// verus-boundary af77a3bcf47ec02851dd38f4d98c9c867ab93ee7c86233bb5aa3c8aad7633b73 Enumerate candidate nodes and checks in the same order as validation for the finite producer.
+pub fn order_targets(f: &Function) -> impl Iterator<Item = Bound> + '_ {
+    f.nodes.iter().enumerate().map(|(i, &n)| OrderSource::Node(i, n))
+        .chain(f.checks.iter().map(|(&pair, &why)| OrderSource::Check(pair, why == "call precondition")))
+        .filter_map(|source| order_pair(f, source))
+}
+
+// verus-boundary 5dca04d19467f3ab8f9b60ad45b85376859114d0799f7f4b6eba82013f0b4bd1 Index the original premises and reconstruct the shortest chain selected by the generated order rule.
 pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     use std::collections::{BTreeMap, VecDeque};
-    if small == large || f.inputs < 3 || f.requires.len() < 2
+    if small == large || f.inputs < 3 || f.requires.len() + f.guard.len() < 2
         || !matches!((small, large), (Atom::Param(_), Atom::Param(_))) {
         return None;
     }
     // The finite producer also queries this function. Preserve its existing
     // proof when a direct comparison or disjoint intervals already suffice.
-    let edges = f.requires.iter().filter(|(a, b)| matches!((a, b), (Atom::Param(_), Atom::Param(_))));
-    if !edges.clone().any(|&(a, _)| a == small) || f.requires.contains(&(small, large))
+    let edges = f.requires.iter().copied().map(OrderSource::Premise)
+        .chain(f.guard.iter().copied().map(OrderSource::Guard))
+        .filter_map(|source| order_pair(f, source));
+    if !edges.clone().any(|(a, _)| a == small) || f.requires.contains(&(small, large))
         || f.guard.contains(&(small, large)) {
         return None;
     }
-    let mut outgoing = BTreeMap::<Atom, Vec<&Bound>>::new();
+    let mut outgoing = BTreeMap::<Atom, Vec<Bound>>::new();
     for edge in edges {
         outgoing.entry(edge.0).or_default().push(edge);
     }
     let mut queue = VecDeque::from([small]);
     let mut parent = BTreeMap::from([(small, small)]);
     while let Some(here) = queue.pop_front() {
-        for &edge in outgoing.remove(&here).unwrap_or_default() {
+        for edge in outgoing.remove(&here).unwrap_or_default() {
             let next = edge.1;
-            match column::order_link(here, large, edge, f.inputs, parent.contains_key(&next)) {
+            match column::order_link(here, large, edge, parent.contains_key(&next)) {
                 1 => {
                     parent.insert(next, here);
                     queue.push_back(next);
@@ -87,7 +101,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary 85671d2048ec1676aeb5da00b6c94c26cfa376030bde6d69eab3a93734a075b1 Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 0dc6a860b1e8165000193f8ba90dde1a949e35c30210c38038cabea65bde0695 Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -124,6 +138,8 @@ pub fn validate(f: &Function) -> Result<()> {
         column::covered((small, top), (large, bottom),
             f.requires.contains(&pair), f.guard.contains(&pair), carry)
     };
+    let chained = |source| order_pair(f, source)
+        .is_some_and(|(small, large)| order_path(f, small, large).is_some());
     let mut limits = Vec::with_capacity(f.nodes.len());
     for (i, &node) in f.nodes.iter().enumerate() {
         let range = |a| interval(a, f, &limits);
@@ -143,7 +159,7 @@ pub fn validate(f: &Function) -> Result<()> {
         };
         let (a, b) = (range(x), range(y));
         let ordered = op == Op::Sub && (covered(y, x, b.hi, a.lo, c)
-            || limb.is_none() && order_path(f, y, x).is_some());
+            || chained(OrderSource::Node(i, node)));
         let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
         match error {
             0 => limits.push(bound),
@@ -153,7 +169,8 @@ pub fn validate(f: &Function) -> Result<()> {
         }
     }
     for (&(a, b), reason) in &f.checks {
-        if !covered(a, b, interval(a, f, &limits).hi, interval(b, f, &limits).lo, 0) {
+        if !covered(a, b, interval(a, f, &limits).hi, interval(b, f, &limits).lo, 0)
+            && !chained(OrderSource::Check((a,b), *reason == "call precondition")) {
             return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
         }
     }

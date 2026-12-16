@@ -189,13 +189,12 @@ impl Circuit {
     fn cmp(&mut self, left: Word, right: Word) -> Result<Wire> {
         Ok(self.lane(left, right, Lane::Ordered)?.1)
     }
-    // verus-boundary 24491ce34d0fd22aa6142d4ee6531ad0d2d6c67559e4bdd69a42215ae7aa4ba8 Resolve the generated path through cached borrow gates without adding filter assumptions.
+    // verus-boundary 433f00050506b9ba56d3092848b40c36eb0d8b329b0ffb0328891c570069e576 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
     fn order_bits(&mut self, f: &Function) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
         let mut done = BTreeSet::new();
         let values = Values::default();
-        for &node in &f.nodes {
-            let Node::Binary(Op::Sub, high, low) = node else { continue };
+        for (low, high) in crate::proof::order_targets(f) {
             let Some(path) = crate::proof::order_path(f, low, high) else { continue };
             let plan = column::ripple_plan(true, true);
             for edge in path.windows(2).skip(1) {
