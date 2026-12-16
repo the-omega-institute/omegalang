@@ -4521,6 +4521,103 @@ fn wide_select_uses_the_highest_differing_word() {
 }
 
 #[test]
+fn selection_contract_matches_nested_layouts_in_both_directions() {
+    for bits in [65, 128] {
+        let group = "select(x<=y,select(x==y,p,[11,22]),q)";
+        let lanes = "[select(x<=y,select(x==y,p[0],11),q[0]),select(x<=y,select(x==y,p[1],22),q[1])]";
+        for (body, post) in [(group,lanes),(lanes,group)] {
+            let program = |contract| format!("fn choose(x:Nat[{bits}],y:Nat[{bits}],p:Reg[2,8],q:Reg[2,8])->Reg[2,8]
+                witness(x=[1,0],y=[0,1],p=[3,4],q=[5,6]) requires 0<=x[0]
+                ensures result=={contract} {{return {body};}}");
+            let f = front::parse(&program(post)).unwrap().remove(0);
+            let base = front::parse(&program(body)).unwrap().remove(0);
+            assert_eq!(f.nodes, base.nodes);
+            assert_eq!(f.checks, base.checks);
+            proof::validate(&f).unwrap();
+            let b = finite::encode(&f).unwrap();
+            omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+            let m = u128::from(u64::MAX);
+            for x in [0, m, m+1, m+2] {
+                for y in [0, m, m+1, m+2] {
+                    let args = [x as u64,(x>>64) as u64,y as u64,(y>>64) as u64,3,4,5,6];
+                    let expected = if x == y { [3,4] } else if x < y { [11,22] } else { [5,6] };
+                    assert_eq!(native::interpret(&f,&args).unwrap().1, expected);
+                    assert_eq!(b.observe(&args).unwrap().1, expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn selection_contract_reconciles_boolean_and_coexisting_outputs() {
+    let group = "select(n==1,[1,2],[0,3])";
+    let lanes = "[select(n==1,1,0),select(n==1,2,3)]";
+    for (body, post) in [(group,lanes),(lanes,group)] {
+        for extra in ["", &format!("let other={post};")] {
+            let src = format!("fn states(n:Nat[1])->Reg[2,2] witness(n=1) requires n<=1
+                ensures result=={post} {{{extra} return {body};}}");
+            let f = front::parse(&src).unwrap().remove(0);
+            proof::validate(&f).unwrap();
+            let b = finite::encode(&f).unwrap();
+            omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+            for (n, want) in [(0,[0,3]),(1,[1,2])] {
+                assert_eq!(b.observe(&[n]).unwrap().1, want);
+            }
+        }
+    }
+    let nested = "fn choose(n:Nat[1])->Reg[2,2] witness(n=0) requires n<=1
+        ensures result==fold(i in 0..1,v:Reg[2,2]=[select(n<=0,1,0),select(n<=0,2,3)]
+            => [select(v[0]<=0,v[1],v[0]),select(v[0]<=0,v[0],v[1])])
+        {let v=select(n<=0,[1,2],[0,3]);return select(v[0]<=0,[v[1],v[0]],v);}";
+    let f = front::parse(nested).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(native::interpret(&f,&[0]).unwrap().1, [1,2]);
+    assert_eq!(native::interpret(&f,&[1]).unwrap().1, [3,0]);
+}
+
+#[test]
+fn selection_contract_only_reuses_the_success_body() {
+    let src = "fn choose(x:Nat[8])->(bool,Reg[2,8]) witness(x=4) requires x<=8
+        ensures result.0==true ==> (x<=4 && result.1==[select(x<=2,x,2),select(x<=2,2,x)])
+        ensures result.0==false ==> (exists i in 0..1 => 4<x) && result.1==[x,0]
+        {if x<=4 {return (true,select(x<=2,[x,2],[2,x]));} else {return (false,[x,0]);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for x in 0..=8 {
+        let lanes = if x <= 4 { vec![x.min(2),x.max(2)] } else { vec![x,0] };
+        assert_eq!(b.observe(&[x]).unwrap(), (x<=4, lanes));
+    }
+    let bad = src.replace("result.1==[x,0]", "result.1==select(x<=2,[x,2],[2,x])");
+    assert!(front::parse(&bad).unwrap_err().contains("fallback contract"));
+}
+
+#[test]
+fn selection_contract_needs_exact_sources_and_keeps_unselected_failures() {
+    let src = "fn states(n:Nat[1],m:Nat[1])->Reg[2,8] witness(n=1,m=1) requires n<=1
+        ensures result==[select(n==1,0,2),select(n==1,2,0)]
+        {let s=select(n==1,0,2);return select(n==1,[0,2],[2,0]);}";
+    for wrong in [
+        "select(m==1,0,2)", "select(n<=1,0,2)", "select(1==n,0,2)",
+        "select(n==1,0,3)", "select(n==1,2,0)", "select(n==1,0,1+1)",
+    ] {
+        let bad = src.replacen("select(n==1,0,2)", wrong, 1);
+        match front::parse(&bad) {
+            Err(e) => assert!(e.contains("PROOF_GAP"), "{wrong}: {e}"),
+            Ok(fs) => assert!(proof::validate(&fs[0]).is_err(), "{wrong}"),
+        }
+    }
+    let bad = "fn bad(x:Nat[8])->Reg[2,8] witness(x=0) requires x<=255
+        ensures result==[select(0<=x,x,0),select(0<=x,0,x+1)]
+        {return select(0<=x,[x,0],[0,x+1]);}";
+    let f = front::parse(bad).unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+    assert_eq!(circuit_flags(&f,&[255]), (true,true,true));
+}
+
+#[test]
 fn register_select_shares_a_wide_decision_across_nested_lanes() {
     let expr = "select(x<=y,select(x==y,p,[11,22]),q)";
     let src = format!("fn choose(x:Nat[128],y:Nat[128],p:Reg[2,8],q:Reg[2,8])->Reg[2,8]
