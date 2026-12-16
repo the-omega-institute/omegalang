@@ -69,7 +69,7 @@ fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
 
 [声明规则](bootstrap/decl.omega) 决定下一步读取什么词元、执行什么声明动作。新模块清空局部别名，重新确定可见函数的起点。同组实例只能看到本模块中先于整组声明的函数。位宽按数值比较，`[8,08]` 会报重复。
 
-[Verus](src/column.rs) 核对声明头的完整拼写、路径和列表的转移、作用域边界、位宽参数用途、实例次序和展开用量。[Omega](bootstrap/terminal.omega) 比较完整名称。[Rust](src/front.rs) 提供词元切片、存储别名和函数、执行选定动作并报错。
+声明规则逐字节比较固定词，要求两边同时结束。例如 `@instantiateX` 会在 `instantiateX` 处报错。[Omega](bootstrap/terminal.omega) 比较先前捕获的位宽名。匹配失败时可见区间保持原样。[Verus](src/column.rs) 核对完整拼写、读取动作、作用域变化、路径和列表的转移、位宽参数用途、实例次序和展开用量。[Rust](src/front.rs) 提供词元、状态和捕获名，存储别名和函数，读取成功后应用作用域变化。只有报错时才构造期望的固定词。
 
 [函数体规则](bootstrap/body.omega) 决定局部绑定、普通返回、带标志返回、`if` 两个分支及其契约的词元顺序，选择比较方向、逐槽配对或多字借位、量词与合取。递减循环在条件、不变式、下降量、更新和返回中引用同一状态名。退出条件 `result == 0` 对应严格上界 `result < 1`。
 

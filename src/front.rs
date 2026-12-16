@@ -518,7 +518,7 @@ impl<'a> Parser<'a> {
             _ => Err("PARSE_ERROR: unexpected end of file".into()),
         }
     }
-    // verus-boundary 2ac39da9a450c7dc2e7954e1a47f31117da54fdc05ebbc5c29df648a15793b84 Supply exact equality for captured names and declaration spellings.
+    // verus-boundary 2ac39da9a450c7dc2e7954e1a47f31117da54fdc05ebbc5c29df648a15793b84 Supply exact equality for captured names.
     fn expect(&mut self, s: &str) -> Result<()> {
         self.consume(1, 1, same_name(self.peek(), s) as u64, Some(s))
     }
@@ -1504,7 +1504,7 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary e1670b16c73f6eea4cbbda1888b33340a1466a5c04e79af02a2f6dbb7750ab41 Read the module stream, resolving aliases and function names.
+// verus-boundary 55687d39757f0d1d57c04f30086611b11b990dc452509bdbd34d4e57dbb513bf Apply accepted declaration reads and scope changes to the module stream.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1526,15 +1526,24 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
         let mut state = 0;
         let mut name = String::new();
         let mut ty = Type::default();
-        let mut key = "";
+        let mut key: &str = "";
         let mut widths = Vec::new();
         let visible = loop {
             let exports = funcs.values.len();
             state = column::declaration(state, p.peek().as_bytes(), exports);
-            match column::declaration_action(state) {
-                0 => p.expect(&crate::emit::expand(column::generated_decl::omega_terminal, state, &[]))?,
+            let (read, action, first, limit) = column::declaration_read(
+                state, p.peek().as_bytes(), key.as_bytes(), module_start, exports,
+            );
+            match read {
+                0 => {
+                    let expected = crate::emit::expand(column::generated_decl::omega_terminal, state, &[]);
+                    return Err(format!("PARSE_ERROR: expected {expected}, got {:?}", p.peek()));
+                }
                 1 => { p.word()?; }
-                2 => { p.ident()?; }
+                2 => {
+                    let part = p.word()?;
+                    p.identifier(part)?;
+                }
                 3 => {
                     if p.type_form(true) != TypeForm::Alias {
                         return Err(format!("TYPE_ERROR: cannot redefine built-in type {}", p.peek()));
@@ -1554,12 +1563,11 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                         _ => return Err(format!("TYPE_ERROR: instance width {width} outside 1..4096")),
                     }
                 }
-                7 => p.expect(key)?,
+                7 => return Err(format!("PARSE_ERROR: expected {key}, got {:?}", p.peek())),
                 8 => return Ok(funcs.values),
                 9 => return Err("PARSE_ERROR: no functions".into()),
                 _ => unreachable!("invalid declaration token"),
             }
-            let (action, first, limit) = column::declaration_scope(state, module_start, exports);
             match action {
                 0 => continue,
                 1 => {

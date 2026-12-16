@@ -217,11 +217,15 @@ interval for unqualified calls. Every instance sees only functions that
 precede the entire group. Widths are compared numerically,
 so `[8,08]` repeats the same width and fails.
 
-[Verus](src/column.rs) checks exact declaration heads, path and list
-transitions, scope boundaries, width use, instance order and expansion
-cost. [Omega](bootstrap/terminal.omega) compares the complete names.
-[Rust](src/front.rs) supplies token slices, stores aliases and exports,
-executes the selected actions and reports errors.
+The declaration rules compare fixed words byte by byte and require both
+ends to coincide. For example, `@instantiateX` fails at `instantiateX`.
+[Omega](bootstrap/terminal.omega) compares the captured width name.
+A mismatch preserves the visible interval. [Verus](src/column.rs) checks
+the complete spellings, the read and scope decisions, path and list
+transitions, width use, instance order and expansion cost.
+[Rust](src/front.rs) supplies the token, state and captured name, stores
+aliases and exports, and applies the scope change after a successful read.
+It builds the expected fixed word only for an error message.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and
