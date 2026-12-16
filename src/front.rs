@@ -3,7 +3,7 @@ use crate::{
     Result,
     column::{self, TypeForm, WordView, omega_intern, omega_kind},
 };
-use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
+use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
@@ -324,11 +324,42 @@ pub struct Countdown {
     pub step: u64,
     pub exit: u64,
 }
-// Storage remains in Rust. The generated rule selects the slot and enforces
-// the visible declaration interval for calls in the current module.
+// verus-boundary 77864f9a1e19b2c7934dbe0406e09f5c2025d76d36ac4b29e26e7c4996c77fe5 Pass both complete UTF-8 spellings to the verified byte comparator.
+fn same_name(a: &str, b: &str) -> bool {
+    column::name_order(a.as_bytes(), b.as_bytes()) == 0
+}
+
+// Bindings own their spelling. A probe borrows the source and uses the same order.
+#[derive(Clone)]
+struct Spelling<'a>(Cow<'a, str>);
+impl PartialEq for Spelling<'_> {
+    // verus-boundary 288114a5c8b8a151fec2a1cdb9621c97744783aee2828d30c9a217664991cc79 Delegate equality to the same spelling rule as direct comparisons.
+    fn eq(&self, other: &Self) -> bool {
+        same_name(&self.0, &other.0)
+    }
+}
+impl Eq for Spelling<'_> {}
+impl PartialOrd for Spelling<'_> {
+    // verus-boundary ab0d7adf061c8351b1487219671f61640e4cad6a051c81007637155dcb2dd3f6 Expose the total order to the standard collection interface.
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Spelling<'_> {
+    // verus-boundary bb447ec61866a46d400794184561435156ea6bcb93319e50f05064314c9ac5b0 Translate the verified order tag to the Rust ordering enum.
+    fn cmp(&self, other: &Self) -> Ordering {
+        match column::name_order(self.0.as_bytes(), other.0.as_bytes()) {
+            0 => Ordering::Equal,
+            1 => Ordering::Less,
+            2 => Ordering::Greater,
+            _ => unreachable!("invalid spelling order"),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Symbols<T> {
-    slots: BTreeMap<String, usize>,
+    slots: BTreeMap<Spelling<'static>, usize>,
     values: Vec<T>,
 }
 impl<T> Symbols<T> {
@@ -339,9 +370,13 @@ impl<T> Symbols<T> {
             values: Vec::new(),
         }
     }
-    // verus-boundary 7a96370c6805163cc82575c5e527874f6daa29ee3ba808afd3aa9260cbb64b33 Pass the exact name lookup and visible interval to the generated decision.
+    // verus-boundary 98f0d1996eb5b1f35851cdad7646497e44000a2e0a2f4e3136453eb9e7bf03c5 Retrieve the one-based slot without allocating a lookup key.
+    fn slot(&self, name: &str) -> Option<usize> {
+        self.slots.get(&Spelling(Cow::Borrowed(name))).copied()
+    }
+    // verus-boundary 5a47e29368e9be26f0795c2f87e64baa22a2964093358705f63f887083d41792 Pass the exact name lookup and visible interval to the generated decision.
     fn visible(&self, name: &str, first: usize, limit: usize) -> Option<&T> {
-        let slot = self.slots.get(name).copied().unwrap_or(0);
+        let slot = self.slot(name).unwrap_or(0);
         let index = crate::column::symbol_slot(slot, first, limit, false)?;
         self.values.get(index)
     }
@@ -349,11 +384,15 @@ impl<T> Symbols<T> {
     fn get(&self, name: &str) -> Option<&T> {
         self.visible(name, 0, self.values.len())
     }
-    // verus-boundary 2b97f3afa7f8cfe052c5512848c67a5cdac5831c3325bd08c7aebfb9ae0bc4f4 Commit only fresh names at the next checked slot and preserve the original on error.
+    // verus-boundary 1eaadb4b9a9708e706b0e25b5ae23c2a25246c88e02158c689d2d5fd8a3efc19 Commit only fresh names at the next checked slot and preserve the original on error.
     fn bind(&mut self, name: String, value: T) -> Option<usize> {
-        let slot = self.slots.get(&name).copied().unwrap_or(0);
+        let entry = self.slots.entry(Spelling(Cow::Owned(name)));
+        let slot = match &entry {
+            Entry::Occupied(existing) => *existing.get(),
+            Entry::Vacant(_) => 0,
+        };
         let i = crate::column::symbol_slot(slot, 0, self.values.len(), true)?;
-        self.slots.insert(name, i + 1);
+        entry.or_insert(i + 1);
         self.values.push(value);
         Some(i)
     }
@@ -532,9 +571,9 @@ impl<'a> Parser<'a> {
             _ => Err("PARSE_ERROR: unexpected end of file".into()),
         }
     }
-    // verus-boundary 5d14eae03808d717926257d98e92b0db1767478f2071e8882e5c48ef26d02d1b Supply exact equality for captured names and declaration spellings.
+    // verus-boundary 2ac39da9a450c7dc2e7954e1a47f31117da54fdc05ebbc5c29df648a15793b84 Supply exact equality for captured names and declaration spellings.
     fn expect(&mut self, s: &str) -> Result<()> {
-        self.consume(1, 1, (self.peek() == s) as u64, Some(s))
+        self.consume(1, 1, same_name(self.peek(), s) as u64, Some(s))
     }
     // verus-boundary c71d92cdd83b8f676bc97a6f7d67e18ccd4e4b891baa3df4d68f1ff9cb5cd83e Borrow a token selected by the grammar only after checking the cursor.
     fn word(&mut self) -> Result<&'a Token<'a>> {
@@ -556,9 +595,9 @@ impl<'a> Parser<'a> {
             _ => Err(format!("PARSE_ERROR: invalid identifier {name}")),
         }
     }
-    // verus-boundary b714e4de011c979ec7d2d35c94c05b4743f4b07eb31d0a613edaecb49f71577f Supply exact spelling equality and the syntactic role to the binding rule.
+    // verus-boundary 6b788f8fa6fb5ea5918d9b87da22884bde01eb45be7136e06f17113f3e2831ed Supply exact spelling equality and the syntactic role to the binding rule.
     fn parameter(&self, name: &str, role: u64) -> (u64, bool) {
-        let same = self.binding.is_some_and(|(key, _)| key == name);
+        let same = self.binding.is_some_and(|(key, _)| same_name(key, name));
         column::parameter(same, role, self.used_width)
     }
     // verus-boundary 7f7f096a8c6a2cd5a32d768b1dc973e106612e4a09984d753923cdb1da7b2893 Read a numeric position outside the type's lane width.
@@ -661,7 +700,7 @@ impl<'a> Parser<'a> {
         let kind = self.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary e3438203d720bccb240ce796eabc0ed7ff7dae3c7c3a8b2435d23baf24bb70cb Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 218be1273b1d77dd9e1044609f79225866d9f8e6d9e4e2fe6db023418f545873 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -733,7 +772,7 @@ impl<'a> Parser<'a> {
         let start = self.tokens;
         let head = self.word()?;
         let name = head.raw;
-        if self.peek() == "::" {
+        if column::declaration(2, self.peek().as_bytes(), 0) == 3 {
             self.identifier(head)?;
             loop {
                 let path = &start[..start.len() - self.tokens.len()];
@@ -810,7 +849,7 @@ impl<'a> Parser<'a> {
                 self.word()?;
             }
         }
-        let local = lane.is_some_and(|(key, _)| key == name);
+        let local = lane.is_some_and(|(key, _)| same_name(key, name));
         let [_, _, source, bracket] = column::suffix(self.mark(0), local);
         let current;
         let value = match source {
@@ -828,7 +867,7 @@ impl<'a> Parser<'a> {
             return Ok(value.clone());
         }
         self.punctuation(bracket)?;
-        let local = lane.is_some_and(|(key, _)| key == self.peek());
+        let local = lane.is_some_and(|(key, _)| same_name(key, self.peek()));
         let index = vars.names.get(self.peek());
         let subscript = |pos| column::subscript(value.ty(), pos, local, index.map(Value::ty),
             vars.prior.is_some(), vars.contract_mode);
@@ -901,7 +940,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 2a23eb8c4692da29f0c8ddad61540f52d0d700fe307cc73197615b4aa0608c8e Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary 57497c9edda7d62bedfa610960d8ff220a6f6438abb6e0f8066c2523a71ae6a4 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -914,9 +953,9 @@ impl<'a> Parser<'a> {
         let callee = vars
             .prior
             .and_then(|s| {
-                let slot = *s.exports.slots.get(name)?;
+                let slot = s.exports.slot(name)?;
                 let exact = !path.is_empty() && s.paths.get(slot - 1).is_some_and(|p| {
-                    p.iter().map(|t| t.raw).eq(path.iter().map(|t| t.raw))
+                    p.len() == path.len() && p.iter().zip(path).all(|(a, b)| same_name(a.raw, b.raw))
                 });
                 let index = column::call_slot(slot, s.first, s.limit, !path.is_empty(), exact)?;
                 s.exports.values.get(index)
@@ -1061,7 +1100,7 @@ impl<'a> Parser<'a> {
             x.lanes = words;
         }
     }
-    // verus-boundary 98a35ea5167317c537940c1f4805de0d6008e1a5eb6eedef61da81c6e079cebe Expand a fixed left fold with typed local bindings into ordinary checked SSA.
+    // verus-boundary 7ac92124647b0dddfdfb84170ca79d989607bd1914d6c61b8ef98857017f3f87 Expand a fixed left fold with typed local bindings into ordinary checked SSA.
     fn fold(&mut self, outer: &Env, nodes: &mut Nodes) -> Result<Value> {
         let mut env = outer.clone();
         env.folding = true;
@@ -1076,7 +1115,7 @@ impl<'a> Parser<'a> {
                 32 => (index, count) = self.indices(outer, false)?,
                 33 => {
                     state = self.ident()?;
-                    if !column::fresh_state(state == index, outer.names.get(&state).is_some()) {
+                    if !column::fresh_state(same_name(&state, &index), outer.names.get(&state).is_some()) {
                         return Err("TYPE_ERROR: fold binding shadows an existing name".into());
                     }
                 }
