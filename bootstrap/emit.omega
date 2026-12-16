@@ -51,20 +51,30 @@ fn proof_stmt(kind: U64, i: U64) -> U64
         byte(i, "  (arithmetic '@ '@ @ @ @)\n"));
 }
 
-fn bit_term(kind: U64, i: U64) -> U64
-    witness(kind=1,i=1)
-    requires kind <= 5 && i <= 128
-    ensures result == select(kind <= 0, byte(i, "( b@ @ )"),
-        select(kind <= 1, byte(i, "( @ @ dead )"),
-        select(kind <= 2, byte(i, "( @ dead @ )"),
-        select(kind == 3, byte(i, "deficit"),
-        select(kind == 4, byte(i, "n0"), byte(i, "( b1 n0 )"))))))
+// ASCII frames "( b0  )" and "( a110  dead )" or "( s010 dead  )".
+// Insert the child between adjacent spaces at 5 and the final slot's offset.
+fn bit_frame(name:Reg[4],layout:U64,digit:U64) -> Reg[22]
+    witness(name=[97,49,49,48],layout=2,digit=0)
+    requires 1<=layout && layout<=2 && digit<=1
+    ensures result==[40,32,98,48+digit,32,32,41,
+        40,32,name[0],name[1],name[2],name[3],32,
+        select(layout==1,32,100),select(layout==1,100,101),select(layout==1,101,97),
+        select(layout==1,97,100),select(layout==1,100,32),32,41,select(layout==1,7,12)]
 {
-    return select(kind <= 0, byte(i, "( b@ @ )"),
-        select(kind <= 1, byte(i, "( @ @ dead )"),
-        select(kind <= 2, byte(i, "( @ dead @ )"),
-        select(kind == 3, byte(i, "deficit"),
-        select(kind == 4, byte(i, "n0"), byte(i, "( b1 n0 )"))))));
+    return [40,32,98,48+digit,32,32,41,
+        40,32,name[0],name[1],name[2],name[3],32,
+        select(layout==1,32,100),select(layout==1,100,101),select(layout==1,101,97),
+        select(layout==1,97,100),select(layout==1,100,32),32,41,select(layout==1,7,12)];
+}
+
+// "deficit", "n0" or "( b1 n0 )", zero padded, followed by length.
+fn bit_tail(layout:U64) -> Reg[10]
+    witness(layout=5) requires 3<=layout && layout<=5
+    ensures result==select(layout==3,[100,101,102,105,99,105,116,0,0,7],
+        select(layout==4,[110,48,0,0,0,0,0,0,0,2],[40,32,98,49,32,110,48,32,41,9]))
+{
+    let natural=select(layout==4,[110,48,0,0,0,0,0,0,0,2],[40,32,98,49,32,110,48,32,41,9]);
+    return select(layout==3,[100,101,102,105,99,105,116,0,0,7],natural);
 }
 
 fn operand(kind: U64, i: U64) -> U64

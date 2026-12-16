@@ -635,7 +635,18 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 [Column arithmetic](bootstrap/column.omega) drives the concrete proof from the low bit up. `bit_route` chooses whether to stop, supplies the MM1 operation tag and names each MM0 cell with the original bits. For subtraction it complements the second input and incoming borrow before calling `total` and `reduce`. A sum of at least two then means no borrow. `bit_branch` chooses the outgoing bit and which branch to keep. When both inputs run out, [the terminal layout](bootstrap/emit.omega) gives `n0` for zero, `( b1 n0 )` for a carry or `deficit` for a borrow. For example, `0 - 1` produces `( s010 dead deficit )`. The borrow is valid. The conversion for `0 + 0` ends immediately.
 
-The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/column.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations. [Rust](src/proof.rs) shifts the words, checks each digit and the signed tail against a separate `i128` calculation, stores the steps and writes the nested terms in reverse order. A mismatch returns `PROOF_GAP`.
+The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/column.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
+
+[Omega](bootstrap/emit.omega) emits the two pieces around each child term.
+`bit_frame` supplies seven bytes for the expected digit and fourteen for
+the cell. The child goes at offset 5 in the first array and at 7 or 12
+in the second, before or after `dead`. `bit_tail` supplies the terminal
+bytes and their length. Verus checks all bytes, lengths and split points.
+[Rust](src/proof.rs) shifts the inputs and checks each digit and the tail
+against a separate `i128` calculation. A mismatch returns `PROOF_GAP`.
+It writes prefixes from the low bit up, appends the terminal to each
+output, then writes suffixes in reverse order. Each output byte is
+appended once, so writing takes linear time in the number of bits.
 
 The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four pairs of input slots. [Verus](src/column.rs) checks every slot bound and all Boolean assignments consistent with constant and shared wires. Equal nonconstant XOR inputs keep all four steps for the OS01 substitution proof.
 
