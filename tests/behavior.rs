@@ -293,8 +293,9 @@ fn all_lanes_and_both_branches() {
     assert_eq!(f.nodes.len(), 16);
     let mut seed = 41;
     let mut covered = [false; 2];
+    let sample = native::sampler(f);
     for k in 0..1000 {
-        let args = native::sample(f, k, &mut seed).unwrap();
+        let args = sample(k, &mut seed).unwrap();
         let (yes, v) = native::interpret(f, &args).unwrap();
         covered[usize::from(yes)] = true;
         let enabled = (0..8).all(|i| args[i] >= args[i + 8]);
@@ -423,6 +424,96 @@ fn word_intervals_follow_the_success_guard_and_exact_operand_identity() {
     let f = front::parse(&src.replace("x<=x", "x<=y")).unwrap().remove(0);
     assert!(proof::validate(&f).unwrap_err().contains("OBL_SUB_EXACT"));
     assert_eq!(circuit_flags(&f, &[1,0]), (true, true, true));
+}
+
+#[test]
+fn input_ranges_follow_directed_chains_without_rewriting_the_filter() {
+    use column::{Atom::*, Interval};
+    let src = "fn pad(x:Nat[8],y:Nat[8])->Nat[8] witness(x=3,y=4)
+        requires x<=y && y<=250 ensures result==x+5 {return x+5;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(proof::input_ranges(&f), [Interval { lo: 0, hi: 250 }; 2]);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(b.observe(&[250,250]).unwrap(), (true, vec![255]));
+    assert!(b.observe(&[249,248]).is_err());
+    assert!(!f.requires.contains(&(Param(0), Const(250))));
+
+    let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
+    let mut chain = front::Function {
+        inputs: 4,
+        requires: vec![(a,b),(c,b),(b,c),(Const(5),a),(c,Const(250)),
+            (d,Temp(0)),(Temp(0),Const(0))],
+        ..Default::default()
+    };
+    let bounded = Interval { lo: 5, hi: 250 };
+    let full = Interval { lo: 0, hi: u64::MAX };
+    for _ in 0..2 {
+        assert_eq!(proof::input_ranges(&chain), [bounded,bounded,bounded,full]);
+        chain.requires.reverse();
+    }
+    let reversed = front::parse(&src.replace("x<=y", "y<=x")).unwrap().remove(0);
+    assert!(proof::validate(&reversed).unwrap_err().contains("bit width"));
+    assert_eq!(native::interpret(&reversed, &[251,250]).unwrap_err(), "INVALID_INPUT: bit width");
+}
+
+#[test]
+fn input_ranges_keep_expired_rows_and_check_both_arithmetic_limits() {
+    use column::{Atom::Param, Interval};
+    let src = "fn margin(first:Nat[8],tick:Nat[8],last:Nat[8])->(bool,Reg[2,8])
+        witness(first=5,tick=7,last=10) requires 5<=first && first<=tick && last<=250
+        ensures result.0==true ==> (last>=tick && result.1[0]==tick-5 && result.1[1]==tick+5)
+        ensures result.0==false ==> (exists i in 0..1 => last<tick) && result.1==[0,0]
+        {if last>=tick {return (true,[tick-5,tick+5]);} else {return (false,[0,0]);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(proof::interval(Param(1), &f, &[]), Interval { lo: 5, hi: 255 });
+    let sample = native::sampler(&f);
+    assert_eq!(sample(2, &mut 17).unwrap(), [255,255,250]);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (args, active, output) in [
+        ([5,5,5], true, [0,10]), ([5,250,250], true, [245,255]),
+        ([5,255,250], false, [0,0]), ([5,5,4], false, [0,0]),
+    ] {
+        let expected = (active, output.to_vec());
+        assert_eq!(native::interpret(&f, &args).unwrap(), expected);
+        assert_eq!(b.observe(&args).unwrap(), expected);
+    }
+    for (bad, args, reason, failure) in [
+        (src.replace("5<=first","4<=first"), [4,4,199], "OBL_SUB_EXACT",
+            "PROOF_GAP: invalid arithmetic in reference evaluator"),
+        (src.replace("last<=250","last<=251"), [127,251,251], "bit width",
+            "INVALID_INPUT: bit width"),
+    ] {
+        let f = front::parse(&bad).unwrap().remove(0);
+        assert!(proof::validate(&f).unwrap_err().contains(reason));
+        assert_eq!(native::interpret(&f, &args).unwrap_err(), failure);
+        assert_eq!(circuit_flags(&f, &args), (true,true,true));
+    }
+}
+
+#[test]
+fn input_ranges_isolate_predicates_and_guard_only_call_checks() {
+    use column::{Atom::*, Node, Op};
+    let mut f = front::Function {
+        inputs: 2, witness: vec![5,5], requires: vec![(Param(1),Const(250))],
+        guard: vec![(Param(0),Param(1))], fallback: vec![Const(0)],
+        ..Default::default()
+    };
+    f.checks.insert((Param(0),Const(250)), "call precondition");
+    proof::validate(&f).unwrap();
+    f.nodes.push(Node::Binary(Op::Add, Param(0), Const(5)));
+    proof::validate(&f).unwrap();
+    f.predicate_len = 1;
+    assert_eq!(proof::validate(&f).unwrap_err(), "PROOF_GAP: OBL_HORIZON_U64 node 0");
+    f.nodes[0] = Node::Binary(Op::Sub, Param(1), Param(0));
+    assert_eq!(proof::validate(&f).unwrap_err(), "PROOF_GAP: OBL_SUB_EXACT node 0");
+    f.predicate_len = 0;
+    f.nodes[0] = Node::Select { left: Param(0), right: Const(0), yes: Const(0), no: Param(0) };
+    f.requires.push((Const(251),Param(0)));
+    assert!(proof::validate(&f).unwrap_err().contains("call precondition"));
 }
 
 #[test]
@@ -560,9 +651,17 @@ fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
         f.requires = vec![(a,b),(b,c)];
         f.requires.extend(premises);
         f.guard = guard;
+        if !f.guard.is_empty() {
+            assert_eq!(proof::order_path(&f, a, c), Some(vec![a,b,c]));
+            f.fallback = vec![Const(0)];
+        }
         assert_eq!(proof::order_path(&f, a, c), None);
         proof::validate(&f).unwrap();
+        f.fallback.clear();
     }
+    f.requires = vec![(a,b),(b,c),(b,Const(2)),(Const(2),b)];
+    assert_eq!(proof::order_path(&f, a, c), Some(vec![a,b,c]));
+    proof::validate(&f).unwrap();
 }
 
 #[test]
@@ -1673,6 +1772,10 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
         ..Function::default()
     };
     let rows = [f.witness.clone(), vec![5, 4, 7]];
+    // Without a fallback the guard cannot justify the subtraction.
+    assert_eq!(single_replay("", &f, &rows, 256).unwrap_err(),
+        "PROOF_GAP: OBL_SUB_EXACT node 0");
+    f.fallback.push(Const(0));
     let (target, script) = single_replay("", &f, &rows, 256).unwrap();
     let instructions: Vec<_> = script.lines().map(str::trim)
         .filter(|s| s.starts_with("(arithmetic ")).collect();
@@ -3939,6 +4042,7 @@ fn spend(budget:Nat[128],cost:Nat[128]) -> (bool,Nat[128])
     let mut seed = 0x6a09e667f3bcc909u64;
     let mut reference = seed;
     let (mut active, mut repaired) = (0, 0);
+    let sample = native::sampler(&f);
     for k in 0..5000 {
         let mut raw = || {
             reference ^= reference << 13;
@@ -3961,7 +4065,7 @@ fn spend(budget:Nat[128],cost:Nat[128]) -> (bool,Nat[128])
                 }
             };
         }
-        let args = native::sample(&f, k, &mut seed).unwrap_or_else(|err| panic!("k={k}: {err}"));
+        let args = sample(k, &mut seed).unwrap_or_else(|err| panic!("k={k}: {err}"));
         assert_eq!(args, expected, "case {k}");
         assert_eq!(seed, reference, "case {k}");
         let (taken, result) = native::interpret(&f, &args).unwrap();
@@ -3984,13 +4088,17 @@ fn sampling_propagates_endpoints_and_refuses_impossible_rows() {
         ..Default::default()
     };
     let mut seed = 17;
-    for (k, value) in [(1, 2), (2, 9), (3, 3), (4, 8)] {
-        let row = native::sample(&f, k, &mut seed).unwrap();
-        assert_eq!(row, [value, value, value, u64::MAX, 0]);
+    {
+        let sample = native::sampler(&f);
+        for (k, value) in [(1, 2), (2, 9), (3, 3), (4, 8)] {
+            let row = sample(k, &mut seed).unwrap();
+            assert_eq!(row, [value, value, value, u64::MAX, 0]);
+        }
     }
     f.requires.push((Const(10), Param(0)));
     let start = seed;
-    assert_eq!(native::sample(&f, 5, &mut seed).unwrap_err(),
+    let sample = native::sampler(&f);
+    assert_eq!(sample(5, &mut seed).unwrap_err(),
         "VACUOUS_PRECONDITION: conflicting bounds");
     assert_eq!(seed, start);
 
@@ -3999,8 +4107,9 @@ fn sampling_propagates_endpoints_and_refuses_impossible_rows() {
         requires 1<=x && x[0]<=0 && x[1]<=0 ensures result==x {return x;}";
     let mut impossible = front::parse(src).unwrap().remove(0);
     impossible.guard = vec![(Param(0), Const(0))];
+    let sample = native::sampler(&impossible);
     for k in [1, 5] {
-        assert_eq!(native::sample(&impossible, k, &mut seed).unwrap_err(),
+        assert_eq!(sample(k, &mut seed).unwrap_err(),
             "PROOF_GAP: sampling failed");
     }
 }
@@ -4017,7 +4126,8 @@ fn sampling_follows_equal_high_words_and_leaves_ordered_tails_alone() {
         requires y<=x && 1<=x[1] && x[1]<=1 && x[0]<=0 && y[1]<=0
         ensures result==x-y {return x-y;}";
     let f = front::parse(src).unwrap().remove(0);
-    assert_eq!(native::sample(&f, 2, &mut 11).unwrap(), [0, 1, u64::MAX, 0]);
+    let sample = native::sampler(&f);
+    assert_eq!(sample(2, &mut 11).unwrap(), [0, 1, u64::MAX, 0]);
 }
 
 #[test]
@@ -4027,8 +4137,9 @@ fn wide_predicates_bind_witness_sampling_and_input_filters() {
         ensures result==x-y {return x-y;}";
     let f = front::parse(src).unwrap().remove(0);
     let mut seed = 7283;
+    let draw = native::sampler(&f);
     for i in 0..128 {
-        let sample = native::sample(&f, i, &mut seed).unwrap();
+        let sample = draw(i, &mut seed).unwrap();
         assert!((sample[3],sample[2]) <= (sample[1],sample[0]));
     }
     let mut bad = front::parse(&src.replace("y<=x", "x<=y")).unwrap().remove(0);

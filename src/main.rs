@@ -151,7 +151,7 @@ fn differential(
     )
 }
 
-// verus-boundary 4f54b4c3cf23a3752296bf1c501d7c1770b179e159a6e8d2a589d43b8635d37c Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 9499a65b388484c7072d011462f624ab07335796dcfa130092df1422a6a30745 Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     functions: &[front::Function],
     n: usize,
@@ -208,8 +208,9 @@ fn compare(
             case = case.checked_add(1).ok_or("CAPACITY: case index overflow")?;
             Ok(taken)
         };
+        let sample = native::sampler(f);
         for k in 0..n {
-            let args = native::sample(f, k, &mut seed)?;
+            let args = sample(k, &mut seed)?;
             active += usize::from(compare_case(&args)?);
         }
         if let Some(file) = replay.take() {

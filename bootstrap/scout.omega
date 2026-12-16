@@ -194,6 +194,40 @@ fn sample_clip(value:U64,limit:U64,floor:U64,raise:U64) -> U64
         select(value<=limit,value,select(limit<=floor,floor,limit)));
 }
 
+// For a <= b only the left high and right low can change. A borrow
+// temporary is a predicate result, never an edge between input words.
+fn tighten(a:U64,b:U64,x:Reg[2],y:Reg[2]) -> Reg[2]
+    witness(a=0,b=0,x=[5,255],y=[0,250]) requires a<=2 && b<=2
+    ensures result==[
+        select(select(a<=0,1,select(a==2,2,0))==1,select(b<=1,sample_clip(x[1],y[1],0,0),x[1]),x[1]),
+        select(select(a<=1,select(b<=0,1,0),0)==1,sample_clip(y[0],x[0],0,1),y[0])]
+{
+    let path=sample_path(a,b);
+    let cap=sample_clip(x[1],y[1],0,0);
+    let floor=sample_clip(y[0],x[0],0,1);
+    return [select(path[0]==1,select(b<=1,cap,x[1]),x[1]),select(path[1]==1,floor,y[0])];
+}
+
+// Split the node stream before the successful body. Its checks run
+// after the split even when the body has no nodes.
+fn input_scope(size:U64,prefix:U64,paired:U64,loops:U64,guards:U64) -> Reg[2]
+    witness(size=5,prefix=2,paired=1,loops=0,guards=1) requires paired<=1 && loops<=1
+    ensures result==[select(select(paired==1,select(loops<=0,select(prefix<=size,guards,0),0),0)<=0,size,prefix),
+        select(paired==1,select(loops<=0,select(prefix<=size,guards,0),0),0)]
+{
+    let count=select(paired==1,select(loops<=0,select(prefix<=size,guards,0),0),0);
+    return [select(count<=0,size,prefix),count];
+}
+
+// Keep contradictory endpoints for sample rejection. Arithmetic on an
+// unreachable path still needs a well-formed conservative input interval.
+fn input_limit(lo:U64,hi:U64) -> Reg[2]
+    witness(lo=5,hi=4) requires 0<=lo
+    ensures result==[select(lo<=hi,lo,0),select(lo<=hi,hi,18446744073709551615)]
+{
+    return [select(lo<=hi,lo,0),select(lo<=hi,hi,18446744073709551615)];
+}
+
 // The borrow node represents y <= x. Literals have identical endpoints.
 // Lower y first, then raise x if necessary. Descend only on equality.
 fn sample_word(x:U64,y:U64,top:U64,bottom:U64) -> Reg[3]

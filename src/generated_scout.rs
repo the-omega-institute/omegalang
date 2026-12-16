@@ -1831,6 +1831,102 @@ pub fn omega_sample_clip(x: [u64; 4]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64 && x[1] <= 2u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (2u64 as int) <= (x[0] as int) { 2u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (2u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[0] as int) <= (0u64 as int) { 1u64 as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 0u64 as int };
+                let t5 = if (x[3] as int) <= (x[5] as int) { x[5] as int } else { x[3] as int };
+                let t6 = if (x[5] as int) <= (0u64 as int) { 0u64 as int } else { x[5] as int };
+                let t7 = if (x[3] as int) <= (x[5] as int) { x[3] as int } else { t6 as int };
+                let t8 = if (1u64 as int) <= (0u64 as int) { t5 as int } else { t7 as int };
+                let t9 = if (0u64 as int) <= (1u64 as int) { t8 as int } else { t7 as int };
+                let t10 = if (x[4] as int) <= (x[2] as int) { x[2] as int } else { x[4] as int };
+                let t11 = if (x[2] as int) <= (0u64 as int) { 0u64 as int } else { x[2] as int };
+                let t12 = if (x[4] as int) <= (x[2] as int) { x[4] as int } else { t11 as int };
+                let t13 = if (1u64 as int) <= (1u64 as int) { t10 as int } else { t12 as int };
+                let t14 = if (1u64 as int) <= (1u64 as int) { t13 as int } else { t12 as int };
+                let t15 = if (x[1] as int) <= (1u64 as int) { t9 as int } else { x[3] as int };
+                let t16 = if (1u64 as int) <= (t2 as int) { t15 as int } else { x[3] as int };
+                let t17 = if (t2 as int) <= (1u64 as int) { t16 as int } else { x[3] as int };
+                let t18 = if (1u64 as int) <= (t4 as int) { t14 as int } else { x[4] as int };
+                let t19 = if (t4 as int) <= (1u64 as int) { t18 as int } else { x[4] as int };
+                r.1[0] == t17 && r.1[1] == t19
+            },
+))]
+pub fn omega_tighten(x: [u64; 6]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 2u64 && x[1] <= 2u64);
+    let t0 = if 2u64 <= x[0] { 2u64 } else { 0u64 };
+    let t1 = if x[0] <= 2u64 { t0 } else { 0u64 };
+    let t2 = if x[0] <= 0u64 { 1u64 } else { t1 };
+    let t3 = if x[1] <= 0u64 { 1u64 } else { 0u64 };
+    let t4 = if x[0] <= 1u64 { t3 } else { 0u64 };
+    let t5 = if x[3] <= x[5] { x[5] } else { x[3] };
+    let t6 = if x[5] <= 0u64 { 0u64 } else { x[5] };
+    let t7 = if x[3] <= x[5] { x[3] } else { t6 };
+    let t8 = if 1u64 <= 0u64 { t5 } else { t7 };
+    let t9 = if 0u64 <= 1u64 { t8 } else { t7 };
+    let t10 = if x[4] <= x[2] { x[2] } else { x[4] };
+    let t11 = if x[2] <= 0u64 { 0u64 } else { x[2] };
+    let t12 = if x[4] <= x[2] { x[4] } else { t11 };
+    let t13 = if 1u64 <= 1u64 { t10 } else { t12 };
+    let t14 = if 1u64 <= 1u64 { t13 } else { t12 };
+    let t15 = if x[1] <= 1u64 { t9 } else { x[3] };
+    let t16 = if 1u64 <= t2 { t15 } else { x[3] };
+    let t17 = if t2 <= 1u64 { t16 } else { x[3] };
+    let t18 = if 1u64 <= t4 { t14 } else { x[4] };
+    let t19 = if t4 <= 1u64 { t18 } else { x[4] };
+    assert!(x[0] <= 2u64);
+    assert!(x[1] <= 2u64);
+    assert!(0u64 <= x[3]);
+    assert!(0u64 <= x[4]);
+    assert!(0u64 <= 1u64);
+    assert!(1u64 <= 1u64);
+    (true, [t17, t19])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[2] <= 1u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (x[0] as int) { x[4] as int } else { 0u64 as int };
+                let t1 = if (x[3] as int) <= (0u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (1u64 as int) <= (x[2] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[2] as int) <= (1u64 as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (t3 as int) <= (0u64 as int) { x[0] as int } else { x[1] as int };
+                r.1[0] == t4 && r.1[1] == t3
+            },
+))]
+pub fn omega_input_scope(x: [u64; 5]) -> (bool, [u64; 2]) {
+    assert!(x[2] <= 1u64 && x[3] <= 1u64);
+    let t0 = if x[1] <= x[0] { x[4] } else { 0u64 };
+    let t1 = if x[3] <= 0u64 { t0 } else { 0u64 };
+    let t2 = if 1u64 <= x[2] { t1 } else { 0u64 };
+    let t3 = if x[2] <= 1u64 { t2 } else { 0u64 };
+    let t4 = if t3 <= 0u64 { x[0] } else { x[1] };
+    (true, [t4, t3])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (x[1] as int) { x[0] as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (x[1] as int) { x[1] as int } else { 18446744073709551615u64 as int };
+                r.1[0] == t0 && r.1[1] == t1
+            },
+))]
+pub fn omega_input_limit(x: [u64; 2]) -> (bool, [u64; 2]) {
+    assert!(0u64 <= x[0]);
+    let t0 = if x[0] <= x[1] { x[0] } else { 0u64 };
+    let t1 = if x[0] <= x[1] { x[1] } else { 18446744073709551615u64 };
+    (true, [t0, t1])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= x[2] && x[3] <= x[1],
     ensures r.0 == (true),
             r.0 ==> {
