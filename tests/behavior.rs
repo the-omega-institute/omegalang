@@ -3362,6 +3362,37 @@ fn lrat_nand_rows_keep_signed_order_and_tied_gate_ids() {
 }
 
 #[test]
+fn signed_queues_keep_initial_units_and_learned_reasons_in_fifo_order() {
+    for wire in [1, 7, 65535] {
+        for assigned in [wire, -wire] {
+            let state = column::assigned(false, assigned);
+            let wake = column::wake(state[0]);
+            assert_eq!(column::occurrence(-assigned), wake);
+            assert_ne!(column::occurrence(assigned), wake);
+            assert_eq!(state[wake], 0);
+            assert_eq!(state[1-wake], 2);
+        }
+    }
+    let mut c = finite::Circuit::default();
+    c.inputs = 3;
+    let mut cnf = finite::Cnf::from(&c, 2, 2);
+    // Simulate the gaps left by child proofs. The two indexed rows are
+    // (-3 or 4) and (-4 or -5). Both can be the first reason.
+    cnf.index_lemma([3,-4], 11);
+    cnf.index_lemma([4,5], 14);
+    let high = [2,0];
+    let low = [0,2];
+    assert_eq!(&cnf.propagate(&[3]).unwrap_err()[3..], &[high,high,low]);
+    assert_eq!(&cnf.propagate(&[5]).unwrap_err()[3..], &[low,low,high]);
+    assert_eq!(cnf.propagate(&[3,5]).unwrap(), [11,14]);
+    assert_eq!(cnf.propagate(&[5,3]).unwrap(), [14,11]);
+    assert_eq!(cnf.propagate(&[3,5,-3]).unwrap_err()[3], low);
+    cnf.index_lemma([-3], 17);
+    assert_eq!(cnf.propagate(&[-3]).unwrap(), [17]);
+    assert_eq!(cnf.propagate(&[5]).unwrap(), [17,14,11]);
+}
+
+#[test]
 fn tied_nands_keep_each_unit_reason_in_propagation_order() {
     let mut c = finite::Circuit::default();
     c.inputs = 1;

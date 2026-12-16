@@ -3060,6 +3060,32 @@ pub fn assigned(padding: bool, value: i32) -> [u8; 2] {
     [literal_state(lit, value) as u8, literal_state(-lit, value) as u8]
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn occurrence_slot(lit: i32) -> int {
+        if lit < 0 { 1 } else { 0 }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == occurrence_slot(lit), r < 2,
+))]
+pub fn occurrence(lit: i32) -> usize {
+    generated_lrat::omega_bucket([literal_state(1, lit), 0]).1[0] as usize
+}
+
+// In a bucket for this variable, every nonzero literal left out of the
+// queue is true. Its clause cannot be a unit or a conflict.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires positive == 0 || positive == 2,
+    ensures r < 2, (r == 1) == (positive == 2),
+        forall|lit: i32| lit != 0 ==>
+            (#[trigger] occurrence_slot(lit) != r) == ((lit > 0) == (positive == 2)),
+))]
+pub fn wake(positive: u8) -> usize {
+    generated_lrat::omega_bucket([positive as u64, 1]).1[0] as usize
+}
+
 /// Two open literals cannot be a reason, even if the third is false.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires states[0] <= 2, states[1] <= 2, states[2] <= 2,

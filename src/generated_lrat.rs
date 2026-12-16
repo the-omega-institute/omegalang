@@ -73,6 +73,26 @@ pub fn omega_literal(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64 && x[1] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (2u64 as int) <= (x[0] as int) { x[1] as int } else { 0u64 as int };
+                let t2 = if (x[0] as int) <= (2u64 as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { t2 as int };
+                r.1[0] == t3
+            },
+))]
+pub fn omega_bucket(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 2u64 && x[1] <= 1u64);
+    let t0 = if x[1] <= 0u64 { 1u64 } else { 0u64 };
+    let t1 = if 2u64 <= x[0] { x[1] } else { 0u64 };
+    let t2 = if x[0] <= 2u64 { t1 } else { 0u64 };
+    let t3 = if x[0] <= 0u64 { t0 } else { t2 };
+    (true, [t3])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 2u64 && x[1] <= 2u64 && x[2] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {
