@@ -1062,7 +1062,7 @@ pub fn relation(op: u64, wide: bool) -> u64 {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires mode <= 4, look <= 33,
     ensures
-        r[0] == (if 2 <= mode <= 3 && look == 5 { 5int } else { 0 }),
+        r[0] == (if look == 5 { 5int } else { 0 }),
         r[1] == (if mode == 4 { 27int } else if look == 30 { 30 } else { 0 }),
         r[2] == (if r[0] == 5 { 9int } else { 0 }),
 ))]
@@ -1071,15 +1071,41 @@ pub fn condition(mode: u64, look: u64) -> [u64; 3] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 4, look <= 33, n <= 64, done <= 64,
+    requires 1 <= remaining <= 64, depth <= 64, look <= 33,
+    ensures
+        r[0] == if remaining < depth { remaining } else { depth },
+        r[1] == (if depth == 0 { 2int }
+            else if depth <= remaining && (15 <= look <= 18 || look == 28) { 1 }
+            else { 0 }),
+        r[1] != 2 ==> 1 <= r[0] <= remaining,
+        r[1] == 1 ==> r[0] == depth,
+))]
+pub fn group_scan(remaining: u64, depth: u64, look: u64) -> [u64; 2] {
+    generated_body::omega_group_scan([remaining, depth, look]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 4, depth <= 64, look <= 33,
+    ensures
+        r == (if depth > 0 && look == 9 { 9int }
+            else if mode != 4 && look == 29 { 29 }
+            else if depth > 0 { 9 } else { 0 }),
+        r == 9 ==> 0 < depth && depth - 1 < 64,
+        mode == 4 ==> r != 29,
+))]
+pub fn group_next(mode: u64, depth: u64, look: u64) -> u64 {
+    generated_body::omega_group_next([mode, depth, look]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 4, n <= 64, done <= 64,
     ensures
         mode == 4 ==> r == (if n != guards { 3int } else if done < n { 2 } else { 0 }),
-        mode != 4 ==> r == (if done > 0 && look == 29 { 29int }
-            else if done < n { 2 } else if n == 0 && done == 0 { 1 } else { 0 }),
+        mode != 4 ==> r == (if done < n { 2int } else if n == 0 && done == 0 { 1 } else { 0 }),
         r == 2 ==> done < n && done + 1 <= 64 && (mode != 4 || done < guards),
 ))]
-pub fn expand(mode: u64, look: u64, n: usize, done: usize, guards: usize) -> u64 {
-    generated_body::omega_expand([mode, look, n as u64, done as u64, guards as u64]).1[0]
+pub fn expand(mode: u64, n: usize, done: usize, guards: usize) -> u64 {
+    generated_body::omega_expand([mode, n as u64, done as u64, guards as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

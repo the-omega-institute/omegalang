@@ -1153,62 +1153,90 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    // verus-boundary f800d746700d25b5f1a7f0c96281ec3e3310f7be814bb07e36fee70e009bf79d Follow token nesting to distinguish a grouped first operand from a wrapped contract.
-    fn condition_frame(&self, mode: u64) -> [u64; 3] {
-        let frame = column::condition(mode, self.look());
-        if frame[0] != 0 {
-            let mut depth = 0;
-            for (i, t) in self.tokens.iter().enumerate() {
-                let Some(next) = column::nesting(depth, t.raw.as_bytes()[0]) else { break };
-                depth = next;
-                if depth == 0 {
-                    let rest = Self { tokens: &self.tokens[i + 1..], ..*self };
-                    if column::comparison(mode, rest.look())[1] != 0
-                        || column::arithmetic(column::expression_action(1, rest.symbol())).is_some()
-                    {
-                        return column::condition(mode, 0);
-                    }
-                    break;
+    // verus-boundary d483050f2412593d9dc9c277d91df2348b94ef788ebf1ae0b1ed8794089da851 Scan a leading run once and consume only the condition groups identified by the generated rule.
+    fn condition_groups(&mut self, mode: u64) -> Result<(u64, u64)> {
+        let [open, _, close] = column::condition(mode, self.look());
+        if open == 0 {
+            return Ok((0, 0));
+        }
+        let count = self.tokens.iter().take_while(|t| t.body == open).count();
+        let mut remaining = count as u64;
+        let mut depth = remaining;
+        // A closed operand may be followed by more arithmetic. A new
+        // delimiter inside it (e.g. select or fold) hides its own relations.
+        for t in &self.tokens[count..] {
+            let [live, action] = column::group_scan(remaining, depth, t.body);
+            match action {
+                1 => {
+                    self.consume(live as usize, open, self.look(), None)?;
+                    return Ok((live, close));
+                }
+                2 => break,
+                _ => {
+                    remaining = live;
+                    depth = column::nesting(depth, t.raw.as_bytes()[0])
+                        .ok_or("CAPACITY: condition nesting")?;
                 }
             }
         }
-        frame
+        Ok((0, 0))
     }
 
-    // verus-boundary 93ac295526c51841ec66d8140e3cf264481be2d3cc5fdc73da044023ef05492d Replay the selected conjunction with each bound index in source order.
+    // verus-boundary 0c48c4674e16d32a397409c0007ee41b5dfb27f9230f930c569f5d1047477bdc Replay the complete grouped conjunction per index and check each strict failure complement.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
-        let [open, _, close] = self.condition_frame(mode);
-        self.fixed(open)?;
+        let (prefix, close) = self.condition_groups(mode)?;
         let quantifier = column::condition(mode, self.look())[1];
         self.fixed(quantifier)?;
-        let (index, n) = if quantifier == 0 { (String::new(), 0) } else { self.indices(vars, true)? };
+        // Groups enclosing a binder close only after the last lane. With
+        // no binder, the leading groups can close before any conjunction.
+        let (index, n, outer, initial) = if quantifier == 0 {
+            (String::new(), 0, 0, prefix)
+        } else {
+            let (index, n) = self.indices(vars, true)?;
+            (index, n, prefix, self.condition_groups(mode)?.0)
+        };
         let start = *self;
         let (mut equal, mut ordered) = (vec![], vec![]);
-        let mut lane = None;
         let mut done = 0;
         loop {
-            match column::expand(mode, self.look(), n, done, guard.len()) {
+            let lane = match column::expand(mode, n, done, guard.len()) {
                 0 => break,
-                1 => done += 1,
+                1 => None,
                 2 => {
                     *self = start;
-                    lane = Some((index.as_str(), done));
-                    done += 1;
+                    Some((index.as_str(), done))
                 }
-                3 => return Err("PROOF_GAP: guard coverage".into()),
-                token => self.fixed(token)?,
-            }
-            self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
-            if mode == 4 {
-                if !column::failure_guard(guard, &ordered, done - 1) {
-                    return Err("PROOF_GAP: failure guard differs from contract".into());
+                _ => return Err("PROOF_GAP: guard coverage".into()),
+            };
+            let mut depth = initial;
+            'lane: loop {
+                self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
+                if mode == 4 {
+                    if !column::failure_guard(guard, &ordered, done) {
+                        return Err("PROOF_GAP: failure guard differs from contract".into());
+                    }
+                    ordered.clear();
                 }
-                ordered.clear();
+                loop {
+                    let next = column::group_next(mode, depth, self.look());
+                    if next == 0 {
+                        break 'lane;
+                    }
+                    self.fixed(next)?;
+                    if next == 29 {
+                        depth += self.condition_groups(mode)?.0;
+                        break;
+                    }
+                    depth -= 1;
+                }
             }
+            done += 1;
         }
-        self.fixed(close)?;
+        for _ in 0..outer {
+            self.fixed(close)?;
+        }
         Ok((equal, ordered))
     }
     // verus-boundary 6c431d7173b73cdbea7e51ff2f4fe77f9608ebc50fc7deb1696240a0b4cf6cd2 Store local values and evaluate the selected return before consuming its terminator.

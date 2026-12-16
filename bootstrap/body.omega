@@ -55,30 +55,54 @@ fn relation(op:U64,wide:U64) -> U64
     return select(op==3,5,select(wide==1,op+2,op));
 }
 
-// Wrapper and binder. The failure clause already has its own parentheses.
+// Every mode can start with a group or a parenthesized expression.
 fn condition(mode:U64,look:U64) -> Reg[3]
     witness(mode=2,look=5) requires mode<=4 && look<=33
-    ensures result==[select(mode<=1,0,select(mode==4,0,select(look==5,5,0))),
-        select(mode==4,27,select(look==30,30,0)),
-        select(mode<=1,0,select(mode==4,0,select(look==5,9,0)))]
+    ensures result==[select(look==5,5,0),select(mode==4,27,select(look==30,30,0)),
+        select(look==5,9,0)]
 {
-    return [select(mode<=1,0,select(mode==4,0,select(look==5,5,0))),
-        select(mode==4,27,select(look==30,30,0)),
-        select(mode<=1,0,select(mode==4,0,select(look==5,9,0)))];
+    return [select(look==5,5,0),select(mode==4,27,select(look==30,30,0)),
+        select(look==5,9,0)];
+}
+
+// The open prefix can only shrink. Comparisons and => inside deeper
+// expressions do not classify it. 0 scans on, 1 groups, 2 parses arithmetic.
+fn group_scan(remaining:U64,depth:U64,look:U64) -> Reg[2]
+    witness(remaining=2,depth=1,look=16)
+    requires 1<=remaining && remaining<=64 && depth<=64 && look<=33
+    ensures result==[select(depth<=remaining,depth,remaining),
+        select(depth<=0,2,select(depth<=remaining,
+            select(look==28,1,select(15<=look,select(look<=18,1,0),0)),0))]
+{
+    let relation=select(15<=look,select(look<=18,1,0),0);
+    let group=select(look==28,1,relation);
+    return [select(depth<=remaining,depth,remaining),
+        select(depth<=0,2,select(depth<=remaining,group,0))];
+}
+
+// Continue a conjunction, require a closing parenthesis or finish the lane.
+fn group_next(mode:U64,depth:U64,look:U64) -> U64
+    witness(mode=3,depth=1,look=29)
+    requires mode<=4 && depth<=64 && look<=33
+    ensures result==select(mode==4,select(depth<=0,0,9),
+        select(look==29,29,select(depth<=0,0,9)))
+{
+    let close=select(depth<=0,0,9);
+    return select(mode==4,close,select(look==29,29,close));
 }
 
 // Zero extent means an unquantified clause. Finish, read once, replay
-// the next lane, reject incomplete coverage, or continue this lane (&&).
+// the next lane or reject incomplete coverage.
 // An existential reads exactly one strict comparison per guard slot.
-fn expand(mode:U64,look:U64,n:U64,done:U64,guards:U64) -> U64
-    witness(mode=4,look=0,n=2,done=1,guards=2)
-    requires mode<=4 && look<=33 && n<=64 && done<=64
+fn expand(mode:U64,n:U64,done:U64,guards:U64) -> U64
+    witness(mode=4,n=2,done=1,guards=2)
+    requires mode<=4 && n<=64 && done<=64
     ensures result==select(mode==4,select(n==guards,select(n<=done,0,2),3),
-        select(done<=0,select(n<=0,1,2),select(look==29,29,select(n<=done,0,2))))
+        select(done<=0,select(n<=0,1,2),select(n<=done,0,2)))
 {
     let next=select(n<=done,0,2);
     let first=select(n<=0,1,2);
-    return select(mode==4,select(n==guards,next,3),select(done<=0,first,select(look==29,29,next)));
+    return select(mode==4,select(n==guards,next,3),select(done<=0,first,next));
 }
 
 // Success consumes the complete list in order. Failure supplies just
