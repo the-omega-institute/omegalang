@@ -515,6 +515,18 @@ Rust visits the positions in order, looks up each pair of operands and
 links it to that decision in SSA. For each single-word selection the
 witness records two arithmetic conversions checked by the MM0 kernel.
 
+An ordinary or guarded success contract can describe
+`select(n==1,[0,2],[2,0])` as `[select(n==1,0,2),select(n==1,2,0)]`,
+or use the two forms in reverse. [Omega](bootstrap/wiring.omega) enables
+reuse only while the body node count is unchanged. Rust looks up every
+comparison step and lane by its full ordered SSA key. When both forms
+exist it records the pair for nested selections and equality checks.
+[Verus](src/column.rs) proves that selecting a lane directly agrees
+with projecting the same arms from the Boolean decision over the same
+sequence of steps. This relies on Rust traversing all words, binding
+each lookup to its original node and storing only proven pairs. Missing
+computations still fail. All body checks and fallback restrictions remain.
+
 For a single word, [select_caps](bootstrap/wiring.omega) checks the
 operand kind and full value or slot. When `a <= b` holds, an arm that
 returns `a` can use the upper bound of `b`. Otherwise an arm returning

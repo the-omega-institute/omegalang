@@ -48,6 +48,34 @@ static WORDS: LazyLock<BTreeMap<&'static str, [u64; 3]>> = LazyLock::new(|| {
 struct Nodes {
     ordered: Vec<Node>,
     index: BTreeMap<crate::column::NodeKey, usize>,
+    body_len: usize,
+    // Success-contract only. Each pair was found by both complete chains.
+    projections: BTreeMap<Atom, Atom>,
+}
+
+impl Nodes {
+    // verus-boundary 6a949145f5e41a2b89a3e2b1017571ef11e1ddac5b486c9b263f4c810e5f32bf Probe the original ordered key first, then at most two proved views per selection operand.
+    fn selection(&self, node: Node) -> Option<Atom> {
+        let find = |n: Node| self.index.get(&n.lookup_key()).copied().map(Atom::Temp);
+        let exact = find(node);
+        if exact.is_some() || self.projections.is_empty() {
+            return exact;
+        }
+        let Node::Select { left, right, yes, no } = node else { return None };
+        let views = |a| std::iter::once(a).chain(self.projections.get(&a).copied());
+        for left in views(left) {
+            for right in views(right) {
+                for yes in views(yes) {
+                    for no in views(no) {
+                        if let Some(word) = find(Node::Select { left, right, yes, no }) {
+                            return Some(word);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +153,47 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
+    // verus-boundary 36795f1ca4b226c1d18bc27618774b36d3d4e20f1020c54a8a3fff8257fe2eb7 Walk the compared words and bind each generated operation to the preceding result.
+    fn chain(
+        &self, equal: bool, on: Atom, off: Atom,
+        mut step: impl FnMut(Node) -> Result<Option<Atom>>,
+    ) -> Result<Option<Atom>> {
+        let mut prior = on;
+        for i in 0..self.count {
+            let (a, b) = self.at(i)?;
+            for outer in [false, true] {
+                if let Some(node) = column::compare_node(equal, i == 0, outer, a, b, prior, on, off) {
+                    let Some(next) = step(node)? else { return Ok(None) };
+                    prior = next;
+                }
+            }
+        }
+        Ok(Some(prior))
+    }
+
+    // verus-boundary 9944ff1caad2773ea2b53ea447d29d446bf7b88f7584ac0f28db80249bc58cf2 Look up complete comparison and output keys without inserting speculative SSA nodes.
+    fn projected(
+        &self, equal: bool, nodes: &mut Nodes, result: &Pair, plan: u64,
+    ) -> Result<Option<Vec<Atom>>> {
+        let flag = self.chain(equal, Atom::Const(1), Atom::Const(0), |n| Ok(nodes.selection(n)))?;
+        if plan == 1 && flag.is_none() { return Ok(None); }
+        let mut lanes = Vec::with_capacity(result.count);
+        for pos in 0..result.count {
+            let (yes, no) = result.at(pos)?;
+            let shared = flag.and_then(|f| nodes.selection(column::result_node(f, yes, no)));
+            if plan == 1 && shared.is_none() { return Ok(None); }
+            let direct = self.chain(equal, yes, no, |n| Ok(nodes.selection(n)))?;
+            let (selected, pair) = column::reuse(plan, shared, direct);
+            if let Some((a, b)) = pair {
+                nodes.projections.insert(a, b);
+                nodes.projections.insert(b, a);
+            }
+            let Some(word) = selected else { return Ok(None) };
+            lanes.push(word);
+        }
+        Ok(Some(lanes))
+    }
+
     // verus-boundary 5d02391f329877346d08c8754e9fa11de7c04f48ff8aa16c4fcfa596091a1480 Fetch one pair in low-word or register index order.
     fn at(&self, pos: usize) -> Result<Bound> {
         if self.wide {
@@ -483,7 +552,7 @@ impl<'a> Parser<'a> {
         let kind = self.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 1bd4323cd350b75b6fb5a94e8a506bf631770944562ae8a224eea9166cd21a9e Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary e3438203d720bccb240ce796eabc0ed7ff7dae3c7c3a8b2435d23baf24bb70cb Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -596,16 +665,20 @@ impl<'a> Parser<'a> {
             let (reg, bits) = (yes.reg, result.bits);
             let (a, b) = result.at(0)?;
             let ty = Type { reg, bits, slots: result.count };
-            let (on, off, count, width) = column::select_seed(ty, a, b);
-            let mut prior = on;
-            for i in 0..condition.count {
-                let (a, b) = condition.at(i)?;
-                for outer in [false, true] {
-                    if let Some(node) = column::compare_node(eq == 1, i == 0, outer, a, b, prior, on, off) {
-                        prior = vars.bounded(self.intern(nodes, node, token)?, width);
-                    }
+            let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
+            if plan != 0 && let Some(lanes) = condition.projected(eq == 1, nodes, &result, plan)? {
+                for &word in &lanes {
+                    vars.bounded(word, bits);
                 }
+                return Ok(Value { reg, bits, lanes });
             }
+            let (on, off, count, width) = column::select_seed(ty, a, b);
+            let prior = condition.chain(eq == 1, on, off, |node| {
+                if plan == 1 && !nodes.projections.is_empty() && let Some(word) = nodes.selection(node) {
+                    return Ok(Some(vars.bounded(word, width)));
+                }
+                Ok(Some(vars.bounded(self.intern(nodes, node, token)?, width)))
+            })?.unwrap();
             if count == 0 {
                 return Ok(Value::scalar(prior, bits));
             }
@@ -952,7 +1025,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary af73e1e3ff47b0d46cfef8b4ec7b92104ab7157addd6f12ba3f0e3f1ba664a7a Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary 016e4641c259948f2d89e374cb0541eedd7e70d18ec6389c98358d8da219fa58 Resolve two expressions and materialize the selected pairs or borrow chain.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -976,7 +1049,7 @@ impl<'a> Parser<'a> {
                     match direction {
                         1 => ordered.push((x, y)),
                         2 => ordered.push((y, x)),
-                        _ => equal.push((x, y)),
+                        _ => equal.push((x, column::bind_view(x, y, nodes.projections.get(&y).copied()))),
                     }
                 }
             }
@@ -1077,7 +1150,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary b74aa2e84df52ae84024749d2129a142fff6076f136124ee3f292636394713d3 Bind parameters and witnesses and materialize the chosen body and contract environments.
+    // verus-boundary 9ab9357cff68181aaa16af90fdea39e87385160d8fba305ba35351510d47dce0 Bind parameters and witnesses and materialize the chosen body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1234,7 +1307,7 @@ impl<'a> Parser<'a> {
             .names
             .bind(OPERANDS[result_name as usize].clone(), v)
             .ok_or("TYPE_ERROR: duplicate result")?;
-        let body_nodes = nodes.ordered.len();
+        nodes.body_len = nodes.ordered.len();
         for op in column::contract(pair) {
             match op {
                 40..=43 => {
@@ -1269,7 +1342,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 44 => {
-                    let unchanged = body_nodes == nodes.ordered.len();
+                    let unchanged = nodes.body_len == nodes.ordered.len();
                     if !column::contract_accept(true, post.tokens.len(), unchanged) {
                         return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
                     }

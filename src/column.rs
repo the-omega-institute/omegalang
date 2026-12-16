@@ -1558,6 +1558,49 @@ pub fn select_seed(ty: Type, yes: Atom, no: Atom) -> (Atom, Atom, usize, u16) {
     (source[on as usize], source[off as usize], slots as usize, width as u16)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 4, ty.bits <= 4096,
+    ensures r <= 2,
+        (r == 1) == (body == used && (mode == 2 || mode == 3) && !ty.reg && ty.bits <= 64),
+        (r == 2) == (body == used && (mode == 2 || mode == 3) && ty.reg && ty.bits <= 64),
+))]
+pub fn project(mode: u64, ty: Type, body: usize, used: usize) -> u64 {
+    generated_wiring::omega_project([mode, ty.reg as u64, ty.bits as u64, body as u64, used as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires plan <= 2,
+    ensures r.0 == (if plan == 2 && shared.is_none() { direct }
+        else if plan == 2 || (plan == 1 && direct.is_none()) { shared }
+        else { None }),
+        r.1 == (if plan != 0 && shared.is_some() && direct.is_some() {
+            Some((shared.unwrap(), direct.unwrap()))
+        } else { None }),
+))]
+pub fn reuse(
+    plan: u64, shared: Option<Atom>, direct: Option<Atom>,
+) -> (Option<Atom>, Option<(Atom, Atom)>) {
+    let (_, [source, both]) = generated_wiring::omega_reuse([
+        plan, shared.is_some() as u64, direct.is_some() as u64,
+    ]);
+    let pair = if both == 1 { Some((shared.unwrap(), direct.unwrap())) } else { None };
+    ([None, shared, direct][source as usize], pair)
+}
+
+// The host supplies a second view only from a complete pair returned by reuse.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if view == Some(left) { left } else { right }),
+        forall|read: spec_fn(Atom) -> u64|
+            (view.is_some() ==> read(view.unwrap()) == read(right)) ==>
+                #[trigger] read(r) == read(right),
+))]
+pub fn bind_view(left: Atom, right: Atom, view: Option<Atom>) -> Atom {
+    if let Some(other) = view {
+        if same_bound((left, right), (other, right)) { return other; }
+    }
+    right
+}
+
 #[derive(Clone, Copy)]
 pub struct Term {
     pub base: Atom,
@@ -1651,12 +1694,78 @@ pub fn select_interval(left: Term, right: Term, yes: Term, no: Term) -> Interval
     Interval { lo, hi }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn selection_step(
+        node: Option<Node>, prior: Atom, read: spec_fn(Atom) -> u64,
+    ) -> u64 {
+        match node {
+            Some(n) => selected_word(n, read),
+            None => read(prior),
+        }
+    }
+
+    pub open spec fn decision(
+        equal: bool, low: bool, outer: bool, a: u64, b: u64, prior: bool,
+    ) -> bool {
+        if outer { a <= b && prior }
+        else if b <= a || (low && !equal) { prior }
+        else { !equal }
+    }
+
+    // The low word starts with the true arm. Higher ties keep the
+    // lower segment's decision, including a false equality test.
+    pub proof fn projected_order(equal: bool, low: bool, a: u64, b: u64, prior: bool)
+        requires low ==> prior,
+        ensures decision(equal, low, true, a, b, decision(equal, low, false, a, b, prior))
+            == (if a == b { prior } else { !equal && a < b }),
+    {}
+
+    // The same half-step decisions apply to the Boolean and direct seeds.
+    pub open spec fn chain_value(
+        steps: Seq<(bool, bool, u64, u64)>, equal: bool, yes: u64, no: u64,
+    ) -> u64
+        decreases steps.len(),
+    {
+        if steps.len() == 0 { yes }
+        else {
+            let (low, outer, a, b) = steps.last();
+            let keep = decision(equal, low, outer, a, b, true);
+            let flip = decision(equal, low, outer, a, b, false);
+            if flip { yes }
+            else if keep { chain_value(steps.drop_last(), equal, yes, no) }
+            else { no }
+        }
+    }
+
+    pub proof fn projection_equivalent(
+        steps: Seq<(bool, bool, u64, u64)>, equal: bool, yes: u64, no: u64,
+    )
+        ensures chain_value(steps, equal, 1, 0) <= 1,
+            chain_value(steps, equal, yes, no)
+                == (if 1 <= chain_value(steps, equal, 1, 0) { yes } else { no }),
+        decreases steps.len(),
+    {
+        if steps.len() != 0 {
+            projection_equivalent(steps.drop_last(), equal, yes, no);
+        }
+    }
+}
+
+// With seeds (1,0) this computes a flag. With any other seeds it
+// computes the corresponding arm of exactly the same Boolean decision.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (if outer {
         Some(Node::Select { left: a, right: b, yes: prior, no: off })
     } else if equal || !low {
         Some(Node::Select { left: b, right: a, yes: prior, no: if equal { off } else { on } })
     } else { None }),
+        forall|read: spec_fn(Atom) -> u64, take: bool|
+            read(prior) == (if take { read(on) } else { read(off) }) ==>
+            #[trigger] selection_step(r, prior, read) ==
+                (if #[trigger] decision(equal, low, outer, read(a), read(b), take) {
+                    read(on)
+                } else { read(off) }),
 ))]
 pub fn compare_node(
     equal: bool, low: bool, outer: bool, a: Atom, b: Atom, prior: Atom, on: Atom, off: Atom,

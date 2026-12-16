@@ -24,6 +24,30 @@ fn seed(reg:U64,bits:U64,slots:U64) -> Reg[4]
         select(shared==1,slots,0),select(shared==1,64,bits)];
 }
 
+// Only ordinary and guarded success contracts can reuse another layout.
+// 1 probes the complete flag followed by a projection. 2 probes one
+// direct comparison chain per lane. Wide scalar results keep their layout.
+fn project(mode:U64,reg:U64,bits:U64,body:U64,used:U64) -> U64
+    witness(mode=2,reg=1,bits=8,body=3,used=3) requires mode<=4 && reg<=1 && bits<=4096
+    ensures result==select(body==used,select(mode<=1,0,select(mode<=3,select(bits<=64,reg+1,0),0)),0)
+{
+    let layout=select(bits<=64,reg+1,0);
+    return select(body==used,select(mode<=1,0,select(mode<=3,layout,0)),0);
+}
+
+// Keep an existing scalar chain on the ordinary path so each intermediate
+// retains its bound. Record an equivalence only for two complete hits.
+fn reuse(plan:U64,shared:U64,direct:U64) -> Reg[2]
+    witness(plan=1,shared=1,direct=1) requires plan<=2 && shared<=1 && direct<=1
+    ensures result==[select(plan<=0,0,select(plan<=1,select(direct<=0,shared,0),
+        select(shared<=0,direct+direct,1))),select(plan<=0,0,select(shared<=0,0,direct))]
+{
+    let scalar=select(direct<=0,shared,0);
+    let lane=select(shared<=0,direct+direct,1);
+    return [select(plan<=0,0,select(plan<=1,scalar,lane)),
+        select(plan<=0,0,select(shared<=0,0,direct))];
+}
+
 // For left <= right, the true arm can cap left at high(right).
 // The false arm can cap right at the saturated predecessor of high(left).
 // Compare both the atom kind and its complete payload before narrowing.
