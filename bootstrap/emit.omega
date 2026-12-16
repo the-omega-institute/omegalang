@@ -1,5 +1,18 @@
 module compiler::emit;
 
+// Emit the low decimal pair backwards. A zero second byte omits a
+// leading zero. The last slot continues (1), stops (0), or prefixes '-'.
+fn decimal_pair(q:Nat[128],tens:U64,ones:U64,negative:U64) -> Reg[3]
+    witness(q=[0,0],tens=3,ones=7,negative=1)
+    requires tens<=9 && ones<=9 && negative<=1
+    ensures result==[48+ones,select(q<=0,select(tens<=0,0,48+tens),48+tens),
+        select(q<=0,select(negative<=0,0,select(tens+ones<=0,0,45)),1)]
+{
+    let sign=select(negative<=0,0,select(tens+ones<=0,0,45));
+    let high=select(q<=0,select(tens<=0,0,48+tens),48+tens);
+    return [48+ones,high,select(q<=0,sign,1)];
+}
+
 // Admission followed by the publication slots: replay, finite, module,
 // driver, target, source proof, compiled proof, implementation, native, report.
 fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[11]

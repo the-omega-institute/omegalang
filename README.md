@@ -724,6 +724,17 @@ results are accurate. Rust stores the entries and reports diagnostics.
 
 [Emission rules](bootstrap/emit.omega) produce the text of Rust and Verus node statements, operand references, MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
+The generated `decimal_pair` writes two digits at a time from right to
+left. It retains both zeros in `100`, emits `0` for either sign of zero
+and chooses the minus sign in an LRAT literal such as `-637`. MM1 keeps
+its own negative expression `{0 - 637}`. Generated code, width instance
+names, SMT queries, theorem and replay numbers use the same decimal digits.
+[Rust](src/column.rs) supplies the quotient and remainders and stores
+the bytes in a 40-byte buffer. Verus reads the suffix from left to right
+to check its full `u128` value, sign, length and absence of leading zeros.
+It also proves the loop terminates. [The writer](src/emit.rs) appends
+the suffix to the destination.
+
 For addition, `return x+y` can satisfy `ensures result==y+x`. The generated [node_key](bootstrap/expr.omega) rule returns nine full words. An operation tag distinguishes binary operations, low and high limb outputs and selection. Four pairs preserve operand origins and values. Only addition sorts its first two operands. The incoming carry stays in place, and subtraction and all four selection operands stay ordered.
 
 [Rust](src/front.rs) packs the typed operands and looks up the complete key in a function-local `BTreeMap`. A hit reuses the first node with its original operand order, even at the 4,096-node limit. Only the ordered nodes reach the backends. [Verus](src/column.rs) proves that keys coincide exactly when the nodes are identical or differ by exchanging the two inputs of an addition. It also checks that reuse preserves the exact sum for every operand valuation. The proof assumes correct map lookup and storage.
@@ -852,7 +863,7 @@ clauses, NAND equivalence, each cached state against the signed literal's
 truth value, propagation positions and values,
 branch decisions, identifiers, signs and bounds. [Rust](src/finite.rs)
 stores the occurrence lists, queue, assignments and trail, walks the
-proof tree and writes decimal fields. Each propagation decision reads
+proof tree and appends generated decimal fields. Each propagation decision reads
 only the current clause and its three assignments. L0 reconstructs the
 initial clauses and checks the complete proof independently.
 

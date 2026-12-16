@@ -3,7 +3,7 @@
 use crate::{
     Result,
     column::{self, BitStep, Cell, Interval, OrderSource, Record, bit_step, proof_cells, proof_slot},
-    emit::{expand, omega_name_suffix, omega_proof_stmt, omega_row_text},
+    emit::{decimal, expand, omega_name_suffix, omega_proof_stmt, omega_row_text},
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
@@ -468,7 +468,7 @@ pub fn read_replay(
         .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
 }
 
-// verus-boundary 7c6c6b32cb026bcb9b835cda2439e43382a2c1880e702a9c700b62c56e22d4cb Bind a single batch to absolute theorem names and one checked function
+// verus-boundary cd2af480395d96b8694dd0c61d580ca6f4fa3e81b12d4dd2ad584f0145a08b4d Bind a single batch to absolute theorem names and one checked function
 pub fn replay(
     genesis: &str,
     f: &Function,
@@ -483,7 +483,7 @@ pub fn replay(
         genesis,
         (start..end)
             .zip(rows)
-            .map(|(i, row)| (f, format!("replay{i}"), row.as_slice())),
+            .map(|(i, row)| (f, format!("replay{}", decimal(i as u128)), row.as_slice())),
         Some(&mut |offset, part| {
             consume(first, part)?;
             first = start + offset;
@@ -577,13 +577,13 @@ fn row_loop(c: Countdown, mut x: u64, cells: &mut Vec<Cell>) -> Result<()> {
     }
 }
 
-// verus-boundary 9d71985cf630812d1ca6e03dcf36c28bd92a2a2d5576ad3c0bfa612d960dd7c1 Expand the selected layouts and append each declaration or instruction within its budget.
+// verus-boundary 67801919bce16b2806a0bb53c84fc7cdcc0e505a49ada9791bef3b43929c17c6 Expand the selected layouts and append each declaration or instruction within its budget.
 fn write_trace(label: &str, cells: &[Cell], target: &mut String, proof: &mut String) -> Result<()> {
     for (i, c) in cells.iter().enumerate() {
         let slot = proof_slot(i, cells.len()).ok_or("PROOF_GAP: invalid trace slot")?;
         let n = c.result();
         let [arity, first, second, sign] = column::row_output(slot, n < 0);
-        let index = i.to_string();
+        let index = decimal(i as u128);
         let suffix = expand(omega_name_suffix, slot, &[index.as_str()][..arity as usize]);
         let name = expand(omega_row_text, 2, &[label, &suffix]);
         let (expected, actual, tag) = c.expressions(n)?;
@@ -591,11 +591,11 @@ fn write_trace(label: &str, cells: &[Cell], target: &mut String, proof: &mut Str
             let (output, text) = match kind {
                 0 => (&mut *target, expand(omega_proof_stmt, kind, &[&name, &expected, &actual])),
                 1 => {
-                    let z = expand(omega_row_text, sign, &[&n.unsigned_abs().to_string()]);
+                    let z = expand(omega_row_text, sign, &[&decimal(n.unsigned_abs())]);
                     let instruction = expand(
                         omega_proof_stmt,
                         kind,
-                        &[&name, &tag.to_string(), &c.x.to_string(), &c.y.to_string(), &z],
+                        &[&name, &tag.to_string(), &decimal(c.x.into()), &decimal(c.y.into()), &z],
                     );
                     (&mut *proof, instruction)
                 }

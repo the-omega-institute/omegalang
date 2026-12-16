@@ -151,7 +151,7 @@ fn differential(
     )
 }
 
-// verus-boundary 9499a65b388484c7072d011462f624ab07335796dcfa130092df1422a6a30745 Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 5d24fc768698029b8f67a4c33798690c1dbe0120973943705129ec4bb79e8931 Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     functions: &[front::Function],
     n: usize,
@@ -221,7 +221,7 @@ fn compare(
                     compare_case(args).map_err(|e| format!("{e} (replay{})", start + offset))?;
                 }
                 proof::replay(prefix, f, rows, start, |first, pair| {
-                    let part = out.join("replay").join(first.to_string());
+                    let part = out.join("replay").join(emit::decimal(first as u128));
                     fs::create_dir_all(&part).map_err(io)?;
                     compile_proof(&part, pair)
                 })
