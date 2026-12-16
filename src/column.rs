@@ -178,12 +178,62 @@ pub fn row_space(kind: u64, used: usize, count: usize) -> u64 {
     generated_emit::omega_row_space([kind, total as u64, count as u64]).1[0]
 }
 
+pub struct ProofOutput {
+    pub index_count: usize,
+    pub wrapper: u64,
+    pub rows: [(u64, usize, [usize; 5]); 2],
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl ProofOutput {
+        pub open spec fn ordered(self) -> bool {
+            self.wrapper <= 1 &&
+            ext_equal(self.rows[0], (0u64, 3usize, [0usize, 1, 2, 0, 0])) &&
+            ext_equal(self.rows[1], (1u64, 5usize, [0usize, 3, 4, 5,
+                if self.wrapper == 1 { 7usize } else { 6usize }]))
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2,
-    ensures ext_equal(r, [if slot == 1 { 1u64 } else { 0 }, 0, 1, if negative { 1 } else { 0 }]),
+    ensures r.ordered(), r.index_count == (if slot == 1 { 1int } else { 0 }),
+        (r.wrapper == 1) == negative,
 ))]
-pub fn row_output(slot: u64, negative: bool) -> [u64; 4] {
-    generated_emit::omega_row_output([slot, negative as u64]).1
+pub fn row_output(slot: u64, negative: bool) -> ProofOutput {
+    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h]) =
+        generated_emit::omega_row_output([slot, negative as u64]);
+    ProofOutput {
+        index_count: index as usize,
+        wrapper,
+        rows: [
+            (t, n as usize, [a as usize, b as usize, c as usize, 0, 0]),
+            (p, m as usize, [d as usize, e as usize, f as usize, g as usize, h as usize]),
+        ],
+    }
+}
+
+impl ProofOutput {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ordered(),
+        ensures r[0].0 == 0 && r[0].1 == 3 && r[1].0 == 1 && r[1].1 == 5,
+            r[0].2[0] == name && r[1].2[0] == name,
+            r[0].2[1] == expected && r[0].2[2] == actual,
+            r[1].2[1] == tag && r[1].2[2] == left && r[1].2[3] == right,
+            r[1].2[4] == (if self.wrapper == 1 { wrapped } else { magnitude }),
+    ))]
+    pub fn bind<'a>(&self, name: &'a str, expected: &'a str, actual: &'a str, tag: &'a str,
+        left: &'a str, right: &'a str, magnitude: &'a str, wrapped: &'a str,
+    ) -> [(u64, usize, [&'a str; 5]); 2] {
+        let fields = [name, expected, actual, tag, left, right, magnitude, wrapped];
+        let (t, n, [a, b, c, _, _]) = self.rows[0];
+        let (p, m, [d, e, f, g, h]) = self.rows[1];
+        [
+            (t, n, [fields[a], fields[b], fields[c], "", ""]),
+            (p, m, [fields[d], fields[e], fields[f], fields[g], fields[h]]),
+        ]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -221,20 +221,24 @@ fn row_space(kind:U64,total:U64,count:U64) -> U64
     return select(kind==3,replay,select(kind<=0,trace,bytes));
 }
 
-// The slot selects the suffix argument count. Write the MM0 statement
-// before the matching MM1 instruction. The latter uses a signed term.
-fn row_output(slot:U64,negative:U64) -> Reg[4]
+// Suffix arity, result wrapper, then two [layout, arity, fields...] records.
+// 0 name, 1 expected, 2 actual, 3 operation, 4 left, 5 right, 6 magnitude,
+// 7 negative term. Both layouts read the same theorem name.
+fn row_output(slot:U64,negative:U64) -> Reg[14]
     witness(slot=1,negative=1) requires slot<=2 && negative<=1
-    ensures result==[select(slot==1,1,0),0,1,select(negative==1,1,0)]
+    ensures result==[select(slot==1,1,0),negative,0,3,0,1,2,1,5,0,3,4,5,select(negative==1,7,6)]
 {
-    return [select(slot==1,1,0),0,1,select(negative==1,1,0)];
+    let result_field=select(negative==1,7,6);
+    return [select(slot==1,1,0),negative,
+        0,3,0,1,2,
+        1,5,0,3,4,5,result_field];
 }
 
 fn row_text(kind:U64,i:U64) -> U64
-    witness(kind=1,i=1) requires kind<=4 && i<=128
-    ensures result==select(kind<=0,byte(i,"@"),select(kind==1,byte(i,"{0 - @}"),
-        select(kind==2,byte(i,"@_@"),select(kind==3,byte(i,"\ndo {\n"),byte(i,"};\n")))))
+    witness(kind=1,i=1) requires 1<=kind && kind<=4 && i<=128
+    ensures result==select(kind==1,byte(i,"{0 - @}"),
+        select(kind==2,byte(i,"@_@"),select(kind==3,byte(i,"\ndo {\n"),byte(i,"};\n"))))
 {
     let frame=select(kind==3,byte(i,"\ndo {\n"),byte(i,"};\n"));
-    return select(kind<=0,byte(i,"@"),select(kind==1,byte(i,"{0 - @}"),select(kind==2,byte(i,"@_@"),frame)));
+    return select(kind==1,byte(i,"{0 - @}"),select(kind==2,byte(i,"@_@"),frame));
 }
