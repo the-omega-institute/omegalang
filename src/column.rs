@@ -228,21 +228,66 @@ verus! {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum OrderSource {
+    Node(usize, Node),
+    Check((Atom, Atom), bool),
+    Premise((Atom, Atom)),
+    Guard((Atom, Atom)),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (if looped { None } else {
+            let pair = match source {
+                OrderSource::Node(i, Node::Binary(Op::Sub, x, y)) if i >= prefix => Some((y,x)),
+                OrderSource::Check(bound, true) | OrderSource::Premise(bound) => Some(bound),
+                OrderSource::Guard(bound) if paired => Some(bound),
+                _ => None,
+            };
+            match pair {
+                Some((x,y)) if input_atom(x,size) && input_atom(y,size) => Some((x,y)),
+                _ => None,
+            }
+        }),
+))]
+pub fn order_pair(source: OrderSource, size: usize, prefix: usize, paired: bool, looped: bool)
+    -> Option<(Atom, Atom)>
+{
+    let (tag, at, a, b) = match source {
+        OrderSource::Node(i, n) => {
+            let (tag, a, b, _, _) = n.ordered();
+            (tag, i, a, b)
+        }
+        OrderSource::Check((a,b), call) => (if call { 7 } else { 8 }, 0, a, b),
+        OrderSource::Premise((a,b)) => (9, 0, a, b),
+        OrderSource::Guard((a,b)) => (10, 0, a, b),
+    };
+    let (x, y) = (key(a), key(b));
+    match generated_word::omega_order_pair([
+        tag, at as u64, prefix as u64, paired as u64, looped as u64,
+        x.0, x.1, y.0, y.1, size as u64,
+    ]).1[0] {
+        1 => Some((a,b)),
+        2 => Some((b,a)),
+        _ => None,
+    }
+}
+
 // A successful step extends any established lower bound on the cursor.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r <= 2,
-        (r != 0) == (!seen && here == edge.0 &&
-            input_atom(edge.0, size) && input_atom(edge.1, size)),
+        (r != 0) == (!seen && here == edge.0),
         r != 0 ==> (r == 2) == (edge.1 == goal),
         r != 0 ==> forall|read: spec_fn(Atom) -> u64, first: Atom|
             #[trigger] read(first) <= read(here) && read(edge.0) <= read(edge.1) ==>
             read(first) <= read(edge.1),
 ))]
-pub fn order_link(here: Atom, goal: Atom, edge: (Atom, Atom), size: usize, seen: bool) -> u64 {
+pub fn order_link(here: Atom, goal: Atom, edge: (Atom, Atom), seen: bool) -> u64 {
     let (x, y, a, b) = (key(here), key(goal), key(edge.0), key(edge.1));
     generated_word::omega_order_link([
-        x.0, x.1, y.0, y.1, a.0, a.1, b.0, b.1, size as u64, seen as u64,
+        x.0, x.1, y.0, y.1, a.0, a.1, b.0, b.1, seen as u64,
     ]).1[0]
 }
 
