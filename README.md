@@ -133,8 +133,26 @@ link two edges. [Verus](src/column.rs) checks operand identity, scope,
 direction and preservation of the lower bound at each step. The finite
 proof uses the same goals and paths to derive borrow relations bit by bit.
 
-Rust intersects literal bounds from preconditions and the success guard,
-stores each intermediate interval and supplies widened and saturating
+The sampler and proof checker share [input bounds](bootstrap/scout.omega).
+Each differential batch computes these bounds once from the function's
+preconditions. All rows use the same bounds, including fallback cases.
+The next function gets its own bounds and continues the same random stream.
+For each `a <= b`, Omega caps the upper bound of input `a` at the upper
+bound of `b` and raises the lower bound of input `b` to that of `a`.
+Constants have a single value. A borrow temporary supplies no such edge.
+Rust visits the comparisons in order until a pass changes nothing or
+it has made one pass per input word. [Verus](src/column.rs) checks that
+each update preserves every pair satisfying the comparison.
+
+Only preconditions contribute to the initial bounds and predicate nodes.
+For example, `5 <= first <= tick` justifies `tick - 5`. With `last <= 250`,
+the guard `tick <= last` makes `tick + 5` fit in eight bits on success.
+The input `(5,255,250)` still takes the fallback. Omega selects the split
+before the success body and its local checks. Conflicting endpoints reject
+a draw. Arithmetic uses the full word range for a conflicting interval.
+Indirect bounds never remove a chain needed for the finite proof.
+
+Rust stores each intermediate interval and supplies widened and saturating
 arithmetic. Omega rejects an overflowing single word or an invalid carry.
 For single words it adds corresponding endpoints and subtracts opposite
 endpoints, flooring differences at zero only after proving order.

@@ -19,23 +19,82 @@ fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
         Atom::Temp(i) => temps[i],
     }
 }
-// verus-boundary 2fe7ae76996003f1069bc2f8922822e22f426497439efd1cb9e75b7e1ecb1eaf Look up a stored interval or intersect literal bounds on the active path.
-pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
+const FULL: Interval = Interval { lo: 0, hi: u64::MAX };
+
+// verus-boundary ddc4ec2e712bec1ba9aa47444b9d17607c1be3a4b7288f717717617c9fdadcba Read a parameter or literal. Predicate temporaries cannot supply input bounds.
+pub(crate) fn input_range(x: Atom, inputs: &[Interval]) -> Interval {
     match x {
         Atom::Const(n) => Interval { lo: n, hi: n },
-        Atom::Temp(i) => limits[i],
-        Atom::Param(_) => {
-            let mut range = Interval { lo: 0, hi: u64::MAX };
-            for &(a, b) in f.requires.iter().chain(&f.guard) {
-                match (a, b) {
-                    (Atom::Const(n), _) if b == x => range.lo = column::sample_clip(range.lo, n, 0, true),
-                    (_, Atom::Const(n)) if a == x => range.hi = column::sample_clip(range.hi, n, 0, false),
-                    _ => {}
-                }
+        Atom::Param(i) => inputs[i],
+        Atom::Temp(_) => FULL,
+    }
+}
+
+// verus-boundary 43d66ec02e14c5dca1cd514eccfdf9da0ae1ab2c31c2779f62667dd7cfd0a056 Visit edges in source order. A simple path from a literal crosses at most one edge per input.
+fn propagate(f: &Function, guards: &[Bound], inputs: &mut [Interval]) {
+    let invalid = |a| matches!(a, Atom::Param(i) if i >= f.inputs);
+    for _ in 0..f.inputs {
+        let mut changed = false;
+        for &(a, b) in f.requires.iter().chain(guards) {
+            if invalid(a) || invalid(b) {
+                continue;
             }
-            range
+            let x = input_range(a, inputs);
+            let y = input_range(b, inputs);
+            let (cap, floor) = column::tighten(a, b, x, y);
+            if let Atom::Param(i) = a {
+                changed |= x.hi != cap;
+                inputs[i].hi = cap;
+            }
+            if let Atom::Param(i) = b {
+                changed |= y.lo != floor;
+                inputs[i].lo = floor;
+            }
+        }
+        if !changed {
+            break;
         }
     }
+}
+
+// verus-boundary b94cc82316f2e10ee35c04bff58850d48d3b0177a62b0829f50c9b1a8516ecc2 Share the unguarded endpoints with sampling, including conflicts for the draw to reject.
+pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
+    let mut inputs = vec![FULL; f.inputs];
+    propagate(f, &[], &mut inputs);
+    inputs
+}
+
+// verus-boundary 2897c36715b20f28c2c133ca92f098fd940e1fc75d6f3ab78309b80a35e85c41 Read a computed node or an input bound in the current phase.
+fn range(x: Atom, inputs: &[Interval], limits: &[Interval]) -> Interval {
+    match x {
+        Atom::Temp(i) => limits[i],
+        _ => column::input_limit(input_range(x, inputs)),
+    }
+}
+
+// verus-boundary 0294dbd4c2a12298f5333cd1a2a439c9ec18aaa4461d0db27ad3145217f51f85 Resolve an initial bound without assuming that the success branch executes.
+pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
+    range(x, &input_ranges(f), limits)
+}
+
+// verus-boundary 0ccf8066fc268b911fedc511a04f527cefc21afa30e31379c643abbb5deb949a Slice the success premises at the generated boundary shared by arithmetic and order proofs.
+fn scope(f: &Function) -> (usize, &[Bound]) {
+    let (split, count) = column::input_scope(f.nodes.len(), f.predicate_len,
+        !f.fallback.is_empty(), f.countdown.is_some(), f.guard.len());
+    (split, &f.guard[..count])
+}
+
+// verus-boundary 224e004d68f18418d4a6409864dc657d087a73b5a477590e3aaca54266b9f9cc Recognize only the original literal certificates before pruning a finite order path.
+fn direct_bounds(f: &Function, active: &[Bound], small: Atom, large: Atom) -> bool {
+    let (mut top, mut bottom) = (u64::MAX, 0);
+    for &(a, b) in f.requires.iter().chain(active) {
+        match (a, b) {
+            (_, Atom::Const(n)) if a == small => top = column::sample_clip(top, n, 0, false),
+            (Atom::Const(n), _) if b == large => bottom = column::sample_clip(bottom, n, 0, true),
+            _ => {}
+        }
+    }
+    column::covered((small, top), (large, bottom), false, false, 0)
 }
 
 // verus-boundary 5f9b49d55a1ffbe354bb1385aa946c028f8da1f8f39793748111920e4deb59cd Supply the stored input count, predicate boundary and function form to the generated rule.
@@ -50,7 +109,7 @@ pub fn order_targets(f: &Function) -> impl Iterator<Item = Bound> + '_ {
         .filter_map(|source| order_pair(f, source))
 }
 
-// verus-boundary 5dca04d19467f3ab8f9b60ad45b85376859114d0799f7f4b6eba82013f0b4bd1 Index the original premises and reconstruct the shortest chain selected by the generated order rule.
+// verus-boundary e2d6bfcb8e934a4f41bd5256c940c3bbd3b0226b2eb506082c6fe4d220781413 Index the original premises and reconstruct the shortest chain selected by the generated order rule.
 pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     use std::collections::{BTreeMap, VecDeque};
     if small == large || f.inputs < 3 || f.requires.len() + f.guard.len() < 2
@@ -59,11 +118,12 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     }
     // The finite producer also queries this function. Preserve its existing
     // proof when a direct comparison or disjoint intervals already suffice.
+    let (_, active) = scope(f);
     let edges = f.requires.iter().copied().map(OrderSource::Premise)
-        .chain(f.guard.iter().copied().map(OrderSource::Guard))
+        .chain(active.iter().copied().map(OrderSource::Guard))
         .filter_map(|source| order_pair(f, source));
     if !edges.clone().any(|(a, _)| a == small) || f.requires.contains(&(small, large))
-        || f.guard.contains(&(small, large)) {
+        || active.contains(&(small, large)) {
         return None;
     }
     let mut outgoing = BTreeMap::<Atom, Vec<Bound>>::new();
@@ -81,8 +141,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
                     queue.push_back(next);
                 }
                 2 => {
-                    if column::covered((small, interval(small, f, &[]).hi),
-                        (large, interval(large, f, &[]).lo), false, false, 0) {
+                    if direct_bounds(f, active, small, large) {
                         return None;
                     }
                     let mut path = vec![next, here];
@@ -101,7 +160,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary 0dc6a860b1e8165000193f8ba90dde1a949e35c30210c38038cabea65bde0695 Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary e92c82ff3080152522a89fc728e779da4f3b8441c6287609bb3f73f5b21a9ed6 Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -133,43 +192,53 @@ pub fn validate(f: &Function) -> Result<()> {
     }) || f.otherwise.iter().any(|(a, b)| a != b) {
         return Err("PROOF_GAP: SSA expression differs from postcondition".into());
     }
-    let covered = |small, large, top, bottom, carry| {
+    let covered = |guards: &[Bound], small, large, top, bottom, carry| {
         let pair = (small, large);
         column::covered((small, top), (large, bottom),
-            f.requires.contains(&pair), f.guard.contains(&pair), carry)
+            f.requires.contains(&pair), guards.contains(&pair), carry)
     };
     let chained = |source| order_pair(f, source)
         .is_some_and(|(small, large)| order_path(f, small, large).is_some());
+    let (split, active) = scope(f);
+    let (prefix, body) = f.nodes.split_at(split);
+    let mut inputs = input_ranges(f);
     let mut limits = Vec::with_capacity(f.nodes.len());
-    for (i, &node) in f.nodes.iter().enumerate() {
-        let range = |a| interval(a, f, &limits);
-        let (op, limb, x, y, c) = match node {
-            Node::Select { left, right, yes, no } => {
-                let bounded = |a| column::term(a, range(a), match a {
-                    Atom::Temp(j) => Some(f.nodes[..i][j]),
-                    _ => None,
-                });
-                limits.push(column::select_interval(
-                    bounded(left), bounded(right), bounded(yes), bounded(no),
-                ));
-                continue;
+    for (nodes, guards) in [(prefix, &[][..]), (body, active)] {
+        if !guards.is_empty() {
+            propagate(f, guards, &mut inputs);
+        }
+        for &node in nodes {
+            let i = limits.len();
+            let range = |a| range(a, &inputs, &limits);
+            let (op, limb, x, y, c) = match node {
+                Node::Select { left, right, yes, no } => {
+                    let bounded = |a| column::term(a, range(a), match a {
+                        Atom::Temp(j) => Some(f.nodes[..i][j]),
+                        _ => None,
+                    });
+                    limits.push(column::select_interval(
+                        bounded(left), bounded(right), bounded(yes), bounded(no),
+                    ));
+                    continue;
+                }
+                Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, range(carry).hi),
+                Node::Binary(op, x, y) => (op, None, x, y, 0),
+            };
+            let (a, b) = (range(x), range(y));
+            let ordered = op == Op::Sub && (covered(guards, y, x, b.hi, a.lo, c)
+                || chained(OrderSource::Node(i, node)));
+            let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
+            match error {
+                0 => limits.push(bound),
+                1 => return Err(format!("PROOF_GAP: OBL_HORIZON_U64 node {i}")),
+                2 => return Err(format!("PROOF_GAP: OBL_SUB_EXACT node {i}")),
+                _ => return Err("PROOF_GAP: invalid carry".into()),
             }
-            Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, range(carry).hi),
-            Node::Binary(op, x, y) => (op, None, x, y, 0),
-        };
-        let (a, b) = (range(x), range(y));
-        let ordered = op == Op::Sub && (covered(y, x, b.hi, a.lo, c)
-            || chained(OrderSource::Node(i, node)));
-        let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
-        match error {
-            0 => limits.push(bound),
-            1 => return Err(format!("PROOF_GAP: OBL_HORIZON_U64 node {i}")),
-            2 => return Err(format!("PROOF_GAP: OBL_SUB_EXACT node {i}")),
-            _ => return Err("PROOF_GAP: invalid carry".into()),
         }
     }
+    let bound = |a| range(a, &inputs, &limits);
     for (&(a, b), reason) in &f.checks {
-        if !covered(a, b, interval(a, f, &limits).hi, interval(b, f, &limits).lo, 0)
+        if !covered(active, a, b, bound(a).hi, bound(b).lo, 0)
             && !chained(OrderSource::Check((a,b), *reason == "call precondition")) {
             return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
         }

@@ -1,12 +1,13 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    column::{self, RustFile, file_plan, function_plan, generated_rust::*},
+    column::{self, Interval, RustFile, file_plan, function_plan, generated_rust::*},
     emit::{
         Layout, expand, omega_native_stmt, omega_operand, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_flag, omega_word_low,
     },
     front::{Atom, Bound, Function, Node, Op},
+    proof::{input_range, input_ranges},
 };
 use std::{path::Path, process::Command};
 
@@ -374,43 +375,15 @@ pub fn driver(functions: &[Function]) -> String {
     file(functions, RustFile::Driver)
 }
 
-// verus-boundary b4fa3c80bc5fd936f5a94a4ff01b4765f22d6ed7cee527c7712197249c53ad8a Read and store the selected endpoints until a pass makes no change.
-fn intervals(f: &Function) -> (Vec<u64>, Vec<u64>) {
-    let mut lo = vec![0; f.inputs];
-    let mut hi = vec![u64::MAX; f.inputs];
-    for _ in 0..f.inputs {
-        let mut changed = false;
-        for &(a, b) in &f.requires {
-            let (path, lower) = column::sample_path(a, b);
-            if path == 1 {
-                let Atom::Param(i) = a else { unreachable!() };
-                let cap = column::sample_clip(hi[i], read(b, &hi, &[]), 0, false);
-                changed |= cap != hi[i];
-                hi[i] = cap;
-            }
-            if lower {
-                let Atom::Param(i) = b else { unreachable!() };
-                let floor = column::sample_clip(lo[i], read(a, &lo, &[]), 0, true);
-                changed |= floor != lo[i];
-                lo[i] = floor;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    (lo, hi)
-}
-
-// verus-boundary c57674e69df2d6c70aa6656e1a0fdae7c3b3a13aaffb2dbb66768a612bdd6f19 Traverse constraints and predicate borrow links, writing only parameter lanes.
-fn constrain(f: &Function, guards: usize, lo: &[u64], hi: &[u64], args: &mut [u64]) {
+// verus-boundary 3b07b15618d9085ec3a3668569dcb65f39afae8df0d6ce74f3ee8ea6e89f7100 Traverse constraints and predicate borrow links, writing only parameter lanes.
+fn constrain(f: &Function, guards: usize, inputs: &[Interval], args: &mut [u64]) {
     for _ in 0..f.inputs {
         let mut changed = false;
         for &(a, b) in f.requires.iter().chain(&f.guard[..guards]) {
             match column::sample_path(a, b).0 {
                 1 => {
                     let Atom::Param(i) = a else { unreachable!() };
-                    let new = column::sample_clip(args[i], read(b, args, &[]), lo[i], false);
+                    let new = column::sample_clip(args[i], read(b, args, &[]), inputs[i].lo, false);
                     changed |= args[i] != new;
                     args[i] = new;
                 }
@@ -419,7 +392,8 @@ fn constrain(f: &Function, guards: usize, lo: &[u64], hi: &[u64], args: &mut [u6
                     while let Atom::Temp(i) = next {
                         let Node::Limb { x, y, carry, .. } = f.nodes[i] else { break };
                         let (left, right, descend) = column::sample_word(
-                            read(x, args, &[]), read(y, args, &[]), read(x, hi, &[]), read(y, lo, &[]),
+                            read(x, args, &[]), read(y, args, &[]),
+                            input_range(x, inputs).hi, input_range(y, inputs).lo,
                         );
                         if let Atom::Param(j) = y {
                             changed |= args[j] != right;
@@ -444,13 +418,18 @@ fn constrain(f: &Function, guards: usize, lo: &[u64], hi: &[u64], args: &mut [u6
     }
 }
 
-// verus-boundary e9c04af07bc1747df9ce04db922a3281b31d699de47bca463b2a851bccef68d2 Advance the fixed stream, reuse the input buffer and independently evaluate the required predicates.
-pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
+// verus-boundary 3089cf607ee33782e83ad69537173b5a75f69b7c02f88f4794e2e5e5c8eb453b Bind the immutable input bounds to this function for a single differential batch.
+pub fn sampler(f: &Function) -> impl Fn(usize, &mut u64) -> Result<Vec<u64>> + '_ {
+    let inputs = input_ranges(f);
+    move |k, seed| sample(f, &inputs, k, seed)
+}
+
+// verus-boundary 9e0358116c263d508c70f543f4d323b5659c98896e8ad3dd55130f7631c94fc8 Advance the fixed stream, reuse the input buffer and independently evaluate the required predicates.
+fn sample(f: &Function, inputs: &[Interval], k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     let (mode, mut guards) = column::sample_plan(k, f.guard.len());
     if mode == 0 {
         return Ok(f.witness.clone());
     }
-    let (lo, hi) = intervals(f);
     let mut args = Vec::with_capacity(f.inputs);
     // Only a failed guarded attempt redraws this row from its starting
     // state. The caller's stream advances exactly once per input lane.
@@ -458,7 +437,7 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     let mut state = seed;
     loop {
         args.clear();
-        for (&l, &h) in lo.iter().zip(&hi) {
+        for &Interval { lo: l, hi: h } in inputs {
             let (random, point) = column::sample_pick(mode, l, h)
                 .ok_or("VACUOUS_PRECONDITION: conflicting bounds")?;
             *state ^= *state << 13;
@@ -466,7 +445,7 @@ pub fn sample(f: &Function, k: usize, seed: &mut u64) -> Result<Vec<u64>> {
             *state ^= *state << 17;
             args.push(if random { crate::limits::choose(l, h, *state) } else { point });
         }
-        constrain(f, guards, &lo, &hi, &mut args);
+        constrain(f, guards, inputs, &mut args);
         let valid = failed_bound(&f.requires, &args, &predicates(f, &args)).is_none();
         match column::sample_result(valid, guards) {
             1 => return Ok(args),

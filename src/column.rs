@@ -2403,6 +2403,50 @@ pub fn sample_clip(value: u64, limit: u64, floor: u64, raise: bool) -> u64 {
     generated_scout::omega_sample_clip([value, limit, floor, raise as u64]).1[0]
 }
 
+// One in-place relaxation of a <= b. The two writes use the same snapshot,
+// even when both operands name the same lane.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 == (if matches!(a, Atom::Param(_)) && !matches!(b, Atom::Temp(_)) &&
+            y.hi < x.hi { y.hi } else { x.hi }),
+        r.1 == (if matches!(b, Atom::Param(_)) && !matches!(a, Atom::Temp(_)) &&
+            y.lo < x.lo { x.lo } else { y.lo }),
+        r.0 <= x.hi, r.1 >= y.lo,
+        forall|read: spec_fn(Atom) -> u64|
+            x.lo <= #[trigger] read(a) <= x.hi && y.lo <= read(b) <= y.hi &&
+            read(a) <= read(b) ==> x.lo <= read(a) <= r.0 && r.1 <= read(b) <= y.hi,
+))]
+pub fn tighten(a: Atom, b: Atom, x: Interval, y: Interval) -> (u64, u64) {
+    let (_, [cap, floor]) = generated_scout::omega_tighten([
+        key(a).0, key(b).0, x.lo, x.hi, y.lo, y.hi,
+    ]);
+    (cap, floor)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 <= size, r.1 <= guards,
+        r.1 == (if paired && !looped && prefix <= size { guards as int } else { 0 }),
+        r.0 == (if r.1 > 0 { prefix } else { size }),
+))]
+pub fn input_scope(size: usize, prefix: usize, paired: bool, looped: bool, guards: usize)
+    -> (usize, usize)
+{
+    let (_, [split, count]) = generated_scout::omega_input_scope([
+        size as u64, prefix as u64, paired as u64, looped as u64, guards as u64,
+    ]);
+    (split as usize, count as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.lo <= r.hi,
+        x.lo <= x.hi ==> r == x,
+        x.lo > x.hi ==> r.lo == 0 && r.hi == u64::MAX,
+))]
+pub fn input_limit(x: Interval) -> Interval {
+    let (_, [lo, hi]) = generated_scout::omega_input_limit([x.lo, x.hi]);
+    Interval { lo, hi }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x <= top, bottom <= y,
     ensures x <= r.0 <= top, bottom <= r.1 <= y,
