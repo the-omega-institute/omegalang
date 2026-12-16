@@ -2523,6 +2523,19 @@ pub fn render_step(pos: usize, slot: usize, count: usize, raw: u8) -> (u8, usize
     (event as u8, next as usize, field as usize)
 }
 
+// The host binds these ten positions to paths in publication order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if replay && (!finite || functions != 1) { None }
+        else { Some([replay, finite, module, module, true, true, true, true, true, true]) }),
+))]
+pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<[bool; 10]> {
+    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report]) =
+        generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
+    if ok == 0 { return None; }
+    Some([rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
+        mm1 == 1, mmb == 1, program == 1, native == 1, report == 1])
+}
+
 #[derive(Clone, Copy)]
 pub enum RustFile {
     Program,
