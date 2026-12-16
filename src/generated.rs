@@ -191,6 +191,114 @@ pub fn omega_gate_plan(x: [u64; 1]) -> (bool, [u64; 8]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 255u64 && x[1] <= 255u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                r.1[0] == x[1] && r.1[1] == x[0]
+            },
+))]
+pub fn omega_wire_record(x: [u64; 2]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 255u64 && x[1] <= 255u64);
+    (true, [x[1], x[0]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                r.1[0] == x[1] && r.1[1] == x[0] && r.1[2] == x[3] && r.1[3] == x[2]
+            },
+))]
+pub fn omega_gate_record(x: [u64; 4]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64);
+    assert!(x[0] <= 255u64);
+    assert!(x[1] <= 255u64);
+    assert!(x[2] <= 255u64);
+    assert!(x[3] <= 255u64);
+    (true, [x[1], x[0], x[3], x[2]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (0u64 as int) { 67u64 as int } else { 83u64 as int };
+                r.1[0] == 79u64 && r.1[1] == t0 && r.1[2] == 48u64 && r.1[3] == 49u64
+            },
+))]
+pub fn omega_magic(x: [u64; 1]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 1u64);
+    let t0 = if x[0] <= 0u64 { 67u64 } else { 83u64 };
+    assert!(t0 <= 255u64);
+    (true, [79u64, t0, 48u64, 49u64])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64 && x[4] <= 255u64 && x[5] <= 255u64 && x[6] <= 255u64 && x[7] <= 255u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (0u64 as int) <= (0u64 as int) { 67u64 as int } else { 83u64 as int };
+                r.1[0] == 79u64 && r.1[1] == t0 && r.1[2] == 48u64 && r.1[3] == 49u64 && r.1[4] == x[1] && r.1[5] == x[0] && r.1[6] == x[3] && r.1[7] == x[2] && r.1[8] == x[5] && r.1[9] == x[4] && r.1[10] == x[7] && r.1[11] == x[6]
+            },
+))]
+pub fn omega_oc_header(x: [u64; 8]) -> (bool, [u64; 12]) {
+    assert!(x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64 && x[4] <= 255u64 && x[5] <= 255u64 && x[6] <= 255u64 && x[7] <= 255u64);
+    let t0 = 67u64;
+    assert!(x[0] <= 255u64);
+    assert!(x[1] <= 255u64);
+    assert!(x[2] <= 255u64);
+    assert!(x[3] <= 255u64);
+    assert!(x[4] <= 255u64);
+    assert!(x[5] <= 255u64);
+    assert!(x[6] <= 255u64);
+    assert!(x[7] <= 255u64);
+    assert!(t0 <= 255u64);
+    (true, [79u64, t0, 48u64, 49u64, x[1], x[0], x[3], x[2], x[5], x[4], x[7], x[6]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64 && x[4] <= 255u64 && x[5] <= 255u64 && x[6] <= 255u64 && x[7] <= 255u64 && x[8] <= 255u64 && x[9] <= 255u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                r.1[0] == x[1] && r.1[1] == x[0] && r.1[2] == x[3] && r.1[3] == x[2] && r.1[4] == x[5] && r.1[5] == x[4] && r.1[6] == x[7] && r.1[7] == x[6] && r.1[8] == x[9] && r.1[9] == x[8]
+            },
+))]
+pub fn omega_site_record(x: [u64; 10]) -> (bool, [u64; 10]) {
+    assert!(x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64 && x[4] <= 255u64 && x[5] <= 255u64 && x[6] <= 255u64 && x[7] <= 255u64 && x[8] <= 255u64 && x[9] <= 255u64);
+    assert!(x[0] <= 255u64);
+    assert!(x[1] <= 255u64);
+    assert!(x[2] <= 255u64);
+    assert!(x[3] <= 255u64);
+    assert!(x[4] <= 255u64);
+    assert!(x[5] <= 255u64);
+    assert!(x[6] <= 255u64);
+    assert!(x[7] <= 255u64);
+    assert!(x[8] <= 255u64);
+    assert!(x[9] <= 255u64);
+    (true, [x[1], x[0], x[3], x[2], x[5], x[4], x[7], x[6], x[9], x[8]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64 && x[4] <= 255u64 && x[5] <= 255u64 && x[6] <= 255u64 && x[7] <= 255u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                r.1[0] == x[7] && r.1[1] == x[6] && r.1[2] == x[5] && r.1[3] == x[4] && r.1[4] == x[3] && r.1[5] == x[2] && r.1[6] == x[1] && r.1[7] == x[0]
+            },
+))]
+pub fn omega_witness_record(x: [u64; 8]) -> (bool, [u64; 8]) {
+    assert!(x[0] <= 255u64 && x[1] <= 255u64 && x[2] <= 255u64 && x[3] <= 255u64 && x[4] <= 255u64 && x[5] <= 255u64 && x[6] <= 255u64 && x[7] <= 255u64);
+    assert!(x[0] <= 255u64);
+    assert!(x[1] <= 255u64);
+    assert!(x[2] <= 255u64);
+    assert!(x[3] <= 255u64);
+    assert!(x[4] <= 255u64);
+    assert!(x[5] <= 255u64);
+    assert!(x[6] <= 255u64);
+    assert!(x[7] <= 255u64);
+    (true, [x[7], x[6], x[5], x[4], x[3], x[2], x[1], x[0]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 3u64 && x[1] <= 6u64,
     ensures r.0 == (true),
             r.0 ==> {

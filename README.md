@@ -653,6 +653,26 @@ The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four
 
 The generated `wire_key` sorts the two NAND inputs. `wire_slot` accepts only existing operands and returns the cached gate or a fresh wire. At wire 65,535 a full table can reuse a gate but cannot append one. Both OC01 emission and OS01 reconstruction use these rules. `inverse` chooses a constant, a cached complement or a new tied NAND. Verus checks these decisions. [Rust](src/finite.rs) stores gates and substitution sites and looks up the entries. The proof assumes each lookup returns the correct entry.
 
+[Record layouts](bootstrap/column.omega) write wire 256 as `00 01`.
+The 12-byte OC01 header contains the tag, input and gate counts, then
+the filter and violation wires. Each NAND adds four bytes in operand
+order. OS01 starts with its tag, then one two-byte image per original
+gate and ten bytes per site (output ID and four bindings). Each witness
+word occupies eight bytes, least significant byte first.
+
+[Verus](src/column.rs) reads the fields back and proves the complete
+OC01 header, length and every gate in order. The caller asserts that
+the gate count fits in a `u16`. Verus also checks the witness length
+and word order, including the second copy of the original inputs for
+a countdown. This proof assumes at most `usize::MAX / 16` words.
+The compiler's input limits keep the word count below that bound.
+
+For OS01, Verus checks the tag and each image and site record.
+[Rust](src/finite.rs) looks up and writes the images in gate order,
+then visits the sites in `BTreeMap` order by output wire. Rust supplies
+quotients and remainders for the record fields. The independent kernel
+checks the resulting artifacts.
+
 If lowering a function with a selection fills the OC01 table and needs another wire, the compiler rebuilds once with [borrow_gates](bootstrap/column.omega). Comparisons in opposite directions share `NAND(x,y)` and both directional tests. Verus checks the outgoing borrow against `x < y + incoming`. Layouts that already fit keep their wire numbers. The 4096-bit `select(x<=y,7,y)` test uses 8,192 input wires and 53,571 gates, or 61,765 wires including the constants. The kernel checks the full circuit, witness and LRAT proof under the same limits.
 
 [OC01 wiring](bootstrap/wiring.omega) chooses the word order, incoming
@@ -684,8 +704,8 @@ visits 3. Verus checks the order, operand sources and branch conditions.
 checks that slots refer only to earlier wires, and relates each arithmetic
 step to signed integer arithmetic. It checks how the incoming flag affects
 equal high words. [Rust](src/finite.rs) traverses SSA nodes and 64-bit
-words, threads the flag, resolves wire slots and caches, and writes the
-circuit and proof. These operations remain outside the gate proofs.
+words, threads the flag, resolves wire slots and caches, and supplies
+the records and proof. These operations remain outside the gate proofs.
 The kernel independently checks each submitted certificate.
 
 [Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail. Four functions in the same module decode decimal literals. For each byte, `decimal_path` chooses rejection, an ordinary digit, or the final digit at prefix 1844674407370955161. The last case permits only 0 through 5. The generated arithmetic computes ten times the prefix plus the digit with checked additions. [Verus](src/column.rs) checks that each step accepts exactly the ASCII digits whose updated value fits in a U64 and returns that value. Rust still traverses the token bytes and reports errors.
@@ -749,7 +769,7 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, source windows, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
+[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, source windows, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of

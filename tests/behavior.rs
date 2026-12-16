@@ -3818,6 +3818,24 @@ fn generated_gate_plans_follow_the_oc01_truth_table() {
 }
 
 #[test]
+fn binary_records_match_little_endian_fields() {
+    use column::{gate_record, oc_header, os_header, site_record, wire_record, witness_record};
+    assert_eq!(oc_header(256, 0x1234, 255, u16::MAX), *b"OC01\x00\x01\x34\x12\xff\x00\xff\xff");
+    assert_eq!(os_header(), *b"OS01");
+    for w in 0..=u16::MAX {
+        let [a, b] = w.to_le_bytes();
+        assert_eq!(wire_record(w), [a, b]);
+        assert_eq!(gate_record(w, w), [a, b, a, b]);
+        assert_eq!(gate_record(w, !w), [a, b, !a, !b]);
+    }
+    assert_eq!(site_record([0x0201, 0x0403, 0x0605, 0x0807, 0x0a09]),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    for w in [0u64, 255, 256, 65535, 65536, 0xfedc_ba98_7654_3210, u64::MAX] {
+        assert_eq!(witness_record(w), w.to_le_bytes());
+    }
+}
+
+#[test]
 fn os01_requires_a_complete_ordered_xor_and_keeps_only_used_inputs() {
     use column::{REBUILD, rewire, xor_site};
     assert_eq!(xor_site(3, 6, 3, 3, 4, 5, u16::MAX), Some([u16::MAX, 3, 4, 5, u16::MAX]));
@@ -3890,6 +3908,14 @@ fn decimal_append_reuses_one_checked_rule_and_preserves_shared_gates() {
     }
     assert!(shared && dropped);
     assert_ne!(s.result, b.result);
+
+    let last = s.plan.split_off(s.plan.len() - 10);
+    assert!(s.checked(&b.ocirc).is_err());
+    s.plan.extend(last);
+    s.plan[start..start + 20].rotate_left(10);
+    assert!(s.checked(&b.ocirc).is_err());
+    s.plan[start..start + 20].rotate_left(10);
+    s.checked(&b.ocirc).unwrap();
 
     let mut damaged = b.ocirc.clone();
     damaged[10..12].copy_from_slice(&1u16.to_le_bytes());
@@ -6942,4 +6968,34 @@ fn decimal_fields_preserve_lrat_signs_and_retry_the_same_line() {
     assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n");
     assert_eq!(proof.append(&[], vec![99, 10]).unwrap(), 100);
     assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n100 0 99 10 0\n");
+}
+
+#[test]
+fn binary_records_preserve_gate_order_and_wide_ids() {
+    let mut circuit = finite::Circuit::default();
+    circuit.inputs = 256;
+    let mut expected = b"OC01\x00\x01\x01\x01\x03\x01\x03\x02".to_vec();
+    for i in 3..=258u16 {
+        assert_eq!(circuit.nand(i, i).unwrap(), i + 256);
+        expected.extend(i.to_le_bytes());
+        expected.extend(i.to_le_bytes());
+    }
+    assert_eq!(circuit.nand(514, 255).unwrap(), 515);
+    assert_eq!(circuit.nand(255, 514).unwrap(), 515);
+    expected.extend([255, 0, 2, 2]);
+    assert_eq!(circuit.bytes(259, 515), expected);
+}
+
+#[test]
+fn binary_records_keep_distinct_witness_bytes_in_input_order() {
+    let x = 0x0807_0605_0403_0201u64;
+    let y = 0x100f_0e0d_0c0b_0a09u64;
+    let src = format!("fn keep(x:U64,y:U64)->U64 witness(x={x},y={y})
+        requires x<={x} && y<={y} ensures result==x {{return x;}}");
+    let f = front::parse(&src).unwrap().remove(0);
+    let mut b = finite::encode(&f).unwrap();
+    assert_eq!(b.witness, (1..=16u8).collect::<Vec<_>>());
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    b.witness.swap(0, 8);
+    assert!(omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).is_err());
 }
