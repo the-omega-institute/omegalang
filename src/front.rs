@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, TypeForm, WordView, omega_intern, omega_kind},
+    column::{self, Intern, Lookup, TypeForm, WordView, omega_kind},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -90,18 +90,18 @@ struct Nodes {
 
 pub(crate) struct Words {
     pub(crate) roots: Vec<Atom>,
-    index: BTreeMap<column::NodeKey, Atom>,
+    index: BTreeMap<column::NodeKey, usize>,
 }
 
 impl Words {
-    // verus-boundary da69d2b527e739c58064ffc348794a8a719f28e62161a0d8a88937af082032db Index the frozen body once in SSA order and keep the first equivalent computation.
+    // verus-boundary 0a515c9f0a6d4bd709b6ee026af09260e995c27642f6731bb4a5b3b05c2393e7 Keep the first local index for each equivalent computation in the frozen body.
     pub(crate) fn build(body: &[Node]) -> Self {
         let mut words = Self { roots: Vec::with_capacity(body.len()), index: BTreeMap::new() };
         for (i, &node) in body.iter().enumerate() {
             let root = match column::word_view(node, &words.roots) {
                 WordView::Exact => Atom::Temp(i),
                 WordView::Source(atom) => column::word_root(atom, &words.roots),
-                WordView::Operation(key) => *words.index.entry(key).or_insert(Atom::Temp(i)),
+                WordView::Operation(key) => Atom::Temp(*words.index.entry(key).or_insert(i)),
             };
             words.roots.push(root);
         }
@@ -599,28 +599,33 @@ impl<'a> Parser<'a> {
         self.checked(nodes, node, token, std::convert::identity)
     }
 
-    // verus-boundary 2ce87764cdaee715eebb445c767650772e9fe27d69218c289f344a5745ef8a26 Apply the local width check to actual operations and preserve the already typed source of a contract identity.
+    // verus-boundary 708de2057584d441b2d48d63a1cbbad087106833b620204d23e72c5edd780941 Supply exact indices and contract context, index new entries and apply the requested width check.
     fn checked(&self, nodes: &mut Nodes, node: Node, token: usize, bound: impl FnOnce(Atom) -> Atom) -> Result<Atom> {
-        let used = nodes.ordered.len();
-        let key = node.lookup_key();
-        let index = nodes.index.get(&key).copied().unwrap_or(used);
-        if index == used && let Some(words) = nodes.words() {
-            match column::word_view(node, &words.roots) {
-                WordView::Source(atom) => return Ok(atom),
-                WordView::Operation(k) => {
-                    if let Some(&atom) = words.index.get(&k) { return Ok(bound(atom)); }
+        let entry = nodes.index.entry(node.lookup_key());
+        let earlier = match &entry {
+            Entry::Occupied(hit) => *hit.get(),
+            Entry::Vacant(_) => nodes.ordered.len(),
+        };
+        let mut lookup = if nodes.words.is_some() { Lookup::Contract } else { Lookup::Direct };
+        loop {
+            match column::intern(&mut nodes.ordered, node, self.node_base, nodes.body_len, earlier, lookup) {
+                Intern::Full => return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
+                Intern::Source(a) => return Ok(a),
+                Intern::Reuse(i) => return Ok(bound(Atom::Temp(i))),
+                Intern::Append(i) => {
+                    entry.or_insert(i);
+                    return Ok(bound(Atom::Temp(i)));
                 }
-                WordView::Exact => {}
+                Intern::Probe => {
+                    let words = nodes.words.as_ref().unwrap().get_or_init(|| Words::build(&nodes.ordered));
+                    lookup = match column::word_view(node, &words.roots) {
+                        WordView::Source(a) => Lookup::Source(a),
+                        WordView::Operation(k) => words.index.get(&k).copied()
+                            .map_or(Lookup::Direct, Lookup::Equivalent),
+                        WordView::Exact => Lookup::Direct,
+                    };
+                }
             }
-        }
-        match omega_intern([self.node_base as u64, used as u64, index as u64]).1[0] {
-            1 => Ok(bound(Atom::Temp(index))),
-            2 => {
-                nodes.index.insert(key, used);
-                nodes.ordered.push(node);
-                Ok(bound(Atom::Temp(used)))
-            }
-            _ => Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
         }
     }
 
