@@ -1199,9 +1199,29 @@ fn bootstrap_cells() {
                     assert_eq!(&name, format!("{tag}{a}{b}{c}").as_bytes());
                     assert_eq!((next, digit), (u64::from(carry), (n & 1) as u64));
                     assert_eq!(layout, if carry { 2 } else { 1 });
+                    let (bits, cell, split) = column::bit_frame(name, layout, digit);
+                    assert_eq!(&bits[..5], format!("( b{} ", n & 1).as_bytes());
+                    assert_eq!(&bits[5..], b" )");
+                    let label = format!("{tag}{a}{b}{c}");
+                    if carry {
+                        assert_eq!(&cell[..split], format!("( {label} dead ").as_bytes());
+                        assert_eq!(&cell[split..], b" )");
+                    } else {
+                        assert_eq!(&cell[..split], format!("( {label} ").as_bytes());
+                        assert_eq!(&cell[split..], b" dead )");
+                    }
                 }
             }
         }
+    }
+}
+
+#[test]
+fn bit_tails_keep_padding_out_of_the_term() {
+    for (layout, text) in [(3, "deficit"), (4, "n0"), (5, "( b1 n0 )")] {
+        let (bytes, len) = column::bit_tail(layout);
+        assert_eq!(&bytes[..len], text.as_bytes());
+        assert!(bytes[len..].iter().all(|&b| b == 0));
     }
 }
 
@@ -3296,8 +3316,8 @@ fn emitted_templates_regenerate_and_keep_operand_order() {
     assert!(proof.contains("(arithmetic 'order_trace3 's 3 5 {0 - 2})"));
     assert!(proof.contains("(arithmetic 'order_sound 'a 3 0 3)"));
     assert_eq!(
-        emit::expand(emit::omega_bit_term, 2, &["s001", "@"]),
-        "( s001 dead @ )"
+        emit::expand(emit::omega_row_text, 2, &["s001", "@"]),
+        "s001_@"
     );
 }
 
@@ -6657,5 +6677,24 @@ fn condition_groups_enforce_the_scanner_limit_and_require_every_delimiter() {
     assert!(front::parse(&src(max+1,max+1)).unwrap_err().contains("CAPACITY: nesting"));
     for (n,m) in [(max,max-1), (max-1,max), (1,0), (0,1)] {
         assert!(front::parse(&src(n,m)).is_err(), "{n} {m}");
+    }
+}
+
+#[test]
+fn bit_proof_nests_alternating_branches_around_the_exact_remainder() {
+    use column::{Cell, Op::*};
+    // The even bits produce a carry or borrow and the odd bits clear it.
+    let even = 0x5555_5555_5555_5555;
+    let odd = 0xaaaa_aaaa_aaaa_aaaa;
+    for (op, x, y, n, open, close, tail) in [
+        (Add, even, even, odd, "( a110 dead ( a001 ", " dead ) )", "( a110 dead ( b1 n0 ) )"),
+        (Sub, odd, even, even, "( s010 dead ( s101 ", " dead ) )", "( s010 dead ( s101 n0 dead ) )"),
+    ] {
+        let cell = Cell { op, x, y };
+        let (_, actual, _) = cell.expressions(n as i128).unwrap();
+        assert_eq!(actual, format!("{}{tail}{}", open.repeat(31), close.repeat(31)));
+        for bit in 0..64 {
+            assert!(cell.expressions((n as i128) ^ (1i128 << bit)).is_err());
+        }
     }
 }

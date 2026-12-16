@@ -220,7 +220,9 @@ Omega 为每次调用计算要经过的阶段。先绑定实参，复制全部�
 
 具体证明从低位开始。[位列程序](bootstrap/column.omega) 的 `bit_route` 决定何时结束，给出 MM1 操作标记，并用原始位生成 MM0 单元名。减法先把第二个输入位和传入借位取反，再交给 `total` 和 `reduce`。此时和达到 2 表示不借位。`bit_branch` 决定传出位和保留的分支。两个输入都耗尽时，[终止项](bootstrap/emit.omega) 用 `n0` 表示零、`( b1 n0 )` 表示进位、`deficit` 表示借位。例如 `0 - 1` 生成 `( s010 dead deficit )`，这个借位合法。`0 + 0` 则直接结束。
 
-[Verus](src/column.rs) 独立检查单元名、分支、每一步的有符号算术关系和终止值。测试覆盖全部 16 种位组合。[Rust](src/proof.rs) 移动输入位，用独立的 `i128` 计算逐位核对结果与末项，保存各步并倒序写出嵌套表达式。不一致时返回 `PROOF_GAP`。
+[Verus](src/column.rs) 独立检查单元名、分支、每一步的有符号算术关系和终止值。测试覆盖全部 16 种位组合。
+
+[Omega](bootstrap/emit.omega) 生成子式两侧的字节。`bit_frame` 为期望数字提供 7 字节，为单元提供 14 字节。第一串在偏移 5 处插入子式，第二串在偏移 7 或 12 处插入，对应 `dead` 之前或之后。`bit_tail` 给出末项字节和有效长度。Verus 核对完整字节、长度和分界。[Rust](src/proof.rs) 移动输入位，用独立的 `i128` 计算逐位核对结果与末项，不一致时返回 `PROOF_GAP`。它从低位起依次写入前缀，在两串中各写一次末项，再倒序写入后缀。每个输出字节只追加一次，写出时间随位数线性增长。
 
 [输出清单规则](bootstrap/emit.omega) 读取三个构建开关和解析后的函数数量。只有恰含一个函数的有限构建才能重放。[Verus](src/column.rs) 核对准入条件和十个槽位的顺序。前四个槽位依次控制 `replay/`、`finite/` 和成对的 `module.rs`、`driver.rs`。其后六项 `target.mm0`、`proof.mm1`、`proof.mmb`、`impl.rs`、`native`、`report.json` 每次构建成功时都要交付。[Rust](src/main.rs) 提供开关和函数数量，把槽位绑定到路径，并负责暂存、验证和发布。
 

@@ -2388,6 +2388,48 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64) -> BitStep {
     }
 }
 
+/// Insert the child at byte 5 of the result and byte r.2 of the cell.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= layout <= 2, digit <= 1,
+    ensures
+        r.0 == [b'(', b' ', b'b', if digit == 0 { b'0' } else { b'1' }, b' ', b' ', b')'],
+        r.1 == (if layout == 1 {
+            [b'(', b' ', name[0], name[1], name[2], name[3], b' ', b' ', b'd', b'e', b'a', b'd', b' ', b')']
+        } else {
+            [b'(', b' ', name[0], name[1], name[2], name[3], b' ', b'd', b'e', b'a', b'd', b' ', b' ', b')']
+        }),
+        r.2 == (if layout == 1 { 7int } else { 12 }),
+        5 < r.0.len() && r.2 < r.1.len(),
+))]
+pub fn bit_frame(name: [u8; 4], layout: u64, digit: u64) -> ([u8; 7], [u8; 14], usize) {
+    let (_, bytes) = generated_emit::omega_bit_frame([
+        name[0] as u64, name[1] as u64, name[2] as u64, name[3] as u64, layout, digit,
+    ]);
+    (
+        [bytes[0] as u8, bytes[1] as u8, bytes[2] as u8, bytes[3] as u8,
+         bytes[4] as u8, bytes[5] as u8, bytes[6] as u8],
+        [bytes[7] as u8, bytes[8] as u8, bytes[9] as u8, bytes[10] as u8,
+         bytes[11] as u8, bytes[12] as u8, bytes[13] as u8, bytes[14] as u8,
+         bytes[15] as u8, bytes[16] as u8, bytes[17] as u8, bytes[18] as u8,
+         bytes[19] as u8, bytes[20] as u8],
+        bytes[21] as usize,
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 3 <= layout <= 5,
+    ensures r.1 <= r.0.len(),
+        r == (match layout {
+            3 => ([b'd', b'e', b'f', b'i', b'c', b'i', b't', 0, 0], 7usize),
+            4 => ([b'n', b'0', 0, 0, 0, 0, 0, 0, 0], 2usize),
+            _ => ([b'(', b' ', b'b', b'1', b' ', b'n', b'0', b' ', b')'], 9usize),
+        }),
+))]
+pub fn bit_tail(layout: u64) -> ([u8; 9], usize) {
+    let (_, [a, b, c, d, e, f, g, h, i, len]) = generated_emit::omega_bit_tail([layout]);
+    ([a as u8, b as u8, c as u8, d as u8, e as u8, f as u8, g as u8, h as u8, i as u8], len as usize)
+}
+
 /// A final word flush consumes no byte. A final comment is already complete.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires mode <= 2,
