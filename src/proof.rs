@@ -580,30 +580,25 @@ fn row_loop(c: Countdown, mut x: u64, cells: &mut Vec<Cell>) -> Result<()> {
     }
 }
 
-// verus-boundary 67801919bce16b2806a0bb53c84fc7cdcc0e505a49ada9791bef3b43929c17c6 Expand the selected layouts and append each declaration or instruction within its budget.
+// verus-boundary 58ba8fa4f1e728d0aa254b80f49d7298de5b56c42714107ba98cec31037d77a7 Supply the conversion strings and append the two bound layouts in order within the byte limits.
 fn write_trace(label: &str, cells: &[Cell], target: &mut String, proof: &mut String) -> Result<()> {
     for (i, c) in cells.iter().enumerate() {
         let slot = proof_slot(i, cells.len()).ok_or("PROOF_GAP: invalid trace slot")?;
         let n = c.result();
-        let [arity, first, second, sign] = column::row_output(slot, n < 0);
+        let plan = column::row_output(slot, n < 0);
         let index = decimal(i as u128);
-        let suffix = expand(omega_name_suffix, slot, &[index.as_str()][..arity as usize]);
+        let suffix = expand(omega_name_suffix, slot, &[index.as_str()][..plan.index_count]);
         let name = expand(omega_row_text, 2, &[label, &suffix]);
         let (expected, actual, tag) = c.expressions(n)?;
-        for kind in [first, second] {
-            let (output, text) = match kind {
-                0 => (&mut *target, expand(omega_proof_stmt, kind, &[&name, &expected, &actual])),
-                1 => {
-                    let z = expand(omega_row_text, sign, &[&decimal(n.unsigned_abs())]);
-                    let instruction = expand(
-                        omega_proof_stmt,
-                        kind,
-                        &[&name, &tag.to_string(), &decimal(c.x.into()), &decimal(c.y.into()), &z],
-                    );
-                    (&mut *proof, instruction)
-                }
-                _ => unreachable!(),
-            };
+        let magnitude = decimal(n.unsigned_abs());
+        let wrapped = if plan.wrapper == 0 { String::new() }
+            else { expand(omega_row_text, plan.wrapper, &[&magnitude]) };
+        for (kind, count, fields) in plan.bind(
+            &name, &expected, &actual, &tag.to_string(),
+            &decimal(c.x.into()), &decimal(c.y.into()), &magnitude, &wrapped,
+        ) {
+            let output = if kind == 0 { &mut *target } else { &mut *proof };
+            let text = expand(omega_proof_stmt, kind, &fields[..count]);
             match column::row_space(kind + 1, output.len(), text.len()) {
                 1 => output.push_str(&text),
                 3 => return Err(format!("CAPACITY: target.mm0 byte {OUTPUT_BYTES} at {name}")),

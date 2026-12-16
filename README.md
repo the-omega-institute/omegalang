@@ -515,6 +515,14 @@ batches. For each conversion the rules check the MM0 declaration before
 the MM1 instruction. Each file has an 8 MiB limit, including the three
 closing bytes of the MM1 script.
 
+[Omega](bootstrap/emit.omega) specifies both field lists for a conversion.
+MM0 reads the name, expected digits and actual bit expression. MM1 reads
+the same name, operation, left operand, right operand and signed result.
+For example, swapping 1 and 2 preserves the sum 3 but changes the bit
+expression and the MM1 call. [Verus](src/column.rs) checks the two lists
+and their bindings. [Rust](src/proof.rs) supplies the strings, invokes the
+templates and appends their output to the selected buffers.
+
 [proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
 operand order, number of conversions and name suffix for the concrete
 witness trace. A selection records the difference of the compared words

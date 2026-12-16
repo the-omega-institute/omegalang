@@ -824,6 +824,19 @@ fn witness_and_contract_are_checked() {
     assert!(front::parse(&format!("{ADD}{ADD}")).is_err());
 }
 #[test]
+fn proof_rows_preserve_order_even_when_the_sum_is_unchanged() {
+    let mut fs = front::parse(ADD).unwrap();
+    for (x, y, bits) in [(1, 2, "a100 ( a010"), (2, 1, "a010 ( a100")] {
+        fs[0].witness = vec![x, y];
+        let (mm0, mm1) = proof::emit("", &fs[..1]).unwrap();
+        let claim = format!(
+            "theorem add_sound: $ claim ( b1 ( b1 n0 ) ) $ > $ claim ( {bits} n0 dead ) dead ) $;");
+        assert_eq!(mm0.lines().last(), Some(claim.as_str()));
+        assert!(mm1.ends_with(&format!("  (arithmetic 'add_sound 'a {x} {y} 3)\n}};\n")));
+    }
+}
+
+#[test]
 fn concrete_cells_record_operand_bits_and_carry() {
     let functions = front::parse(ADD).unwrap();
     let (spec, _) = proof::emit("", &functions).unwrap();
