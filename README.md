@@ -521,6 +521,26 @@ returning an earlier entry with the requested key. Width checks and call
 requirements still apply. Both `(x-x)+0` and `(x+0)-x` can prove zero.
 The original arithmetic is checked and multiword borrows keep their rules.
 
+For a `U64` success equation, `(x+y)+(x+z)` can also match
+`(x+x)+(y+z)`. You can group the first operand in `(y+z)+x==result`
+or enclose the entire condition in `(result==x+(y+z))`.
+[Omega](bootstrap/word.omega) splits only single-word
+additions, drops literal zero and compares each source and its count.
+Two copies of `1` remain distinct from a single `2`. Subtractions,
+selections and limb operations retain their original node identities.
+Every new node must be an addition reached from the contract sum.
+The compiler conservatively rejects regrouping if a width check or
+call precondition needs a new temporary.
+
+[Rust](src/proof.rs) visits each side once in reverse SSA order and
+stores counts in an ordered map. Shared operands receive the combined
+count. A count above `2^64 - 1` stops this match. [Verus](src/column.rs)
+checks the split, count updates and equality of complete terms. With
+nonnegative operands, every reachable partial sum contributes at least
+once and cannot exceed the checked total. The proof relies on Rust
+binding nodes to their operands and visiting, storing and pairing all
+terms faithfully. The executable arithmetic and its checks stay in order.
+
 `select(a <= b, yes, no)` returns `yes` when the unsigned comparison holds.
 The two comparison operands must be scalars. Equality uses both unsigned
 comparisons. The result arms can be matching scalars or registers with

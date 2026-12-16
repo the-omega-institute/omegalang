@@ -516,6 +516,124 @@ impl Node {
     }
 }
 
+pub enum SumNode {
+    Reject,
+    Keep,
+    Split(Atom, Atom),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // read interprets the contract over naturals before any word bound is assumed.
+    pub open spec fn weight(term: (Atom, u64), read: spec_fn(Atom) -> nat) -> nat {
+        read(term.0) * term.1 as nat
+    }
+
+    pub proof fn split_weight(n: u64, x: nat, y: nat)
+        requires n > 0,
+        ensures (x + y) * n == x * n + y * n, x + y <= (x + y) * n,
+    {
+        assert((x + y) * n == x * n + y * n) by(nonlinear_arith);
+        assert(x + y <= (x + y) * n) by(nonlinear_arith)
+            requires n > 0;
+    }
+
+    pub open spec fn split_value(x: Atom, y: Atom, n: u64, read: spec_fn(Atom) -> nat) -> bool {
+        let part = read(x) + read(y);
+        let expanded = weight((x, n), read) + weight((y, n), read);
+        part * n == expanded && part <= expanded
+    }
+
+    // Each complete ordered pair contributes equally. The unprocessed
+    // suffix may be arbitrarily long and the total need not fit a word.
+    pub open spec fn total_weight(terms: Seq<(Atom, u64)>, read: spec_fn(Atom) -> nat) -> nat
+        decreases terms.len(),
+    {
+        if terms.len() == 0 { 0 }
+        else { weight(terms.last(), read) + total_weight(terms.drop_last(), read) }
+    }
+
+    pub proof fn matching_sums(
+        left: Seq<(Atom, u64)>, right: Seq<(Atom, u64)>, read: spec_fn(Atom) -> nat,
+        checked: u64, part: nat, rest: nat, n: u64,
+    )
+        requires left.len() == right.len(),
+            forall|i:int| 0 <= i < left.len() ==> #[trigger] left[i] == right[i],
+            total_weight(left, read) == checked,
+            total_weight(right, read) == part * n + rest, n > 0,
+        ensures total_weight(right, read) == checked, part <= checked <= u64::MAX,
+    {
+        vstd::assert_seqs_equal!(left, right);
+        split_weight(n, part, 0);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (match node {
+        Node::Binary(Op::Add, a, b) if count > 0 => SumNode::Split(a, b),
+        _ if at < body => SumNode::Keep,
+        _ => SumNode::Reject,
+    }),
+        match r {
+            SumNode::Split(x, y) => forall|read: spec_fn(Atom) -> nat|
+                #[trigger] split_value(x, y, count, read),
+            _ => true,
+        },
+))]
+pub fn sum_node(node: Node, at: usize, body: usize, count: u64) -> SumNode {
+    let (tag, a, b, _, _) = node.ordered();
+    match generated_word::omega_sum_node([tag, at as u64, body as u64, count]).1[0] {
+        2 => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read: spec_fn(Atom) -> nat|
+                    #[trigger] split_value(a, b, count, read) by {
+                    split_weight(count, read(a), read(b));
+                }
+            }
+            SumNode::Split(a, b)
+        }
+        1 => SumNode::Keep,
+        _ => SumNode::Reject,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (match atom {
+        Atom::Const(0) => Some(old),
+        Atom::Temp(i) if i >= limit => None,
+        _ if old + count <= u64::MAX => Some((old + count) as u64),
+        _ => None,
+    }),
+        r.is_some() ==> forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 ==>
+            #[trigger] weight((atom, r.unwrap()), read) ==
+                weight((atom, old), read) + weight((atom, count), read),
+))]
+pub fn sum_source(atom: Atom, limit: usize, old: u64, count: u64) -> Option<u64> {
+    let (tag, value) = key(atom);
+    match generated_word::omega_sum_source([tag, value, limit as u64, old, count]).1[0] {
+        1 => Some(old),
+        2 => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|x:nat| #[trigger] (x * (old + count)) == x * old + x * count by {
+                    assert(x * (old + count) == x * old + x * count) by(nonlinear_arith);
+                }
+            }
+            Some(old + count)
+        }
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (left == right),
+))]
+pub fn sum_term(left: (Atom, u64), right: (Atom, u64)) -> bool {
+    let (a, b) = (key(left.0), key(right.0));
+    generated_word::omega_sum_term([a.0, a.1, left.1, b.0, b.1, right.1]).1[0] == 1
+}
+
 pub enum WordView {
     Exact,
     Source(Atom),

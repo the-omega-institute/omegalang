@@ -21,6 +21,76 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn sum_terms_keep_origins_constants_and_multiplicity() {
+    use front::{Atom::*, Node::Binary, Op::Add};
+    let (x, y) = (Param(0), Param(1));
+    let add = |a, b| Binary(Add, a, b);
+    let nodes = [
+        add(x, y), add(Temp(0), Temp(0)), add(x, x), add(y, y), add(Temp(3), Temp(2)),
+    ];
+    assert!(proof::same_sum(&nodes, 2, Temp(1), Temp(4)));
+    assert!(proof::same_sum(&nodes, 5, Temp(4), Temp(1)));
+    for wrong in [add(Temp(0), Temp(2)), add(Temp(3), x), add(Temp(3), Const(1))] {
+        let mut other = nodes;
+        other[4] = wrong;
+        assert!(!proof::same_sum(&other, 5, Temp(1), Temp(4)));
+    }
+    assert!(proof::same_sum(&[add(Const(0), x)], 0, x, Temp(0)));
+    assert!(!proof::same_sum(&[add(Const(1), Const(1))], 0, Const(2), Temp(0)));
+    assert!(!proof::same_sum(&[], 0, Const(1), Param(1)));
+    assert!(!proof::same_sum(&[], 0, Const(0), Param(0)));
+}
+
+#[test]
+fn sum_terms_reject_unreachable_steps_and_keep_non_additions_opaque() {
+    use front::{Atom::*, Node::*, Op::*};
+    let (x, zero) = (Param(0), Const(0));
+    let add = |a, b| Binary(Add, a, b);
+    for node in [
+        Binary(Sub, x, zero),
+        Select { left: x, right: x, yes: x, no: x },
+        Limb { op: Add, x, y: zero, carry: zero, high: false },
+        Limb { op: Add, x, y: zero, carry: zero, high: true },
+    ] {
+        let nodes = [node, add(Temp(0), zero)];
+        assert!(proof::same_sum(&nodes, 1, Temp(0), Temp(1)));
+        assert!(!proof::same_sum(&nodes, 0, x, Temp(1)));
+        assert!(!proof::same_sum(&nodes, 2, x, Temp(1)));
+    }
+    let nodes = [add(x, zero), add(zero, x)];
+    assert!(!proof::same_sum(&nodes, 0, x, Temp(1)));
+    assert!(!proof::same_sum(&nodes, 1, Temp(1), Temp(0)));
+    assert!(!proof::same_sum(&nodes, 3, x, x));
+    assert!(!proof::same_sum(&nodes, 1, x, Temp(2)));
+    assert!(!proof::same_sum(&[add(Temp(0), x)], 0, x, Temp(0)));
+    assert!(!proof::same_sum(&[add(Temp(1), zero), add(x, zero)], 2, x, Temp(0)));
+}
+
+#[test]
+fn sum_terms_count_shared_paths_without_expanding_them() {
+    use front::{Atom::*, Node::Binary, Op::Add};
+    let x = Param(0);
+    let mut nodes = vec![];
+    let mut power = x;
+    for i in 0..63 {
+        nodes.push(Binary(Add, power, power));
+        power = Temp(i);
+    }
+    let mut all = x;
+    for i in 0..63 {
+        nodes.push(Binary(Add, Temp(i), all));
+        all = Temp(nodes.len() - 1);
+    }
+    // The last sum has 1 + 2 + ... + 2^63 copies of x.
+    assert!(proof::same_sum(&nodes, nodes.len(), all, all));
+    assert!(!proof::same_sum(&nodes, nodes.len(), all, power));
+    nodes.push(Binary(Add, all, x));
+    let overflow = Temp(nodes.len() - 1);
+    assert!(!proof::same_sum(&nodes, nodes.len(), overflow, overflow));
+    assert!(!proof::same_sum(&nodes, nodes.len() - 1, Const(0), overflow));
+}
+
+#[test]
 fn zero_difference_keeps_subtractions_and_discharge_of_each_borrow() {
     for (ty, witness, required, count) in [
         ("U64", "7", "x<=7", 1),
@@ -6427,5 +6497,79 @@ fn neutral_operands_keep_subtraction_checks_and_zero_results() {
         let f = parse(expr);
         assert_eq!(native::interpret(&f, &[1, 0]).unwrap(), (true, vec![1]));
         assert!(proof::validate(&f).is_err());
+    }
+}
+
+#[test]
+fn regrouped_contracts_discard_only_the_current_equations_scratch_additions() {
+    use front::Atom::Temp;
+    let source = "fn total(x:U64,y:U64,z:U64)->U64 witness(x=1,y=1,z=1)
+        requires x<=3 && y<=3 && z<=3 ensures CLAIM {return x+y+z;}";
+    for claim in [
+        "(y+z)+x==result",
+        "((y+z)+x)==result",
+        "(result==x+(y+z))",
+        "result==x+(y+z) && (x+z)+y==result && result==x+(y+z)",
+    ] {
+        let f = front::parse(&source.replace("CLAIM", claim)).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        assert_eq!(f.nodes.len(), 2);
+        assert_eq!(f.result, [Temp(1)]);
+        assert_eq!(f.post, vec![(Temp(1), Temp(1)); claim.matches("==").count()]);
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    assert_eq!(b.observe(&[x, y, z]).unwrap(), (true, vec![x+y+z]));
+                }
+            }
+        }
+    }
+    for claim in [
+        "result==x+(y-z)",
+        "result==x+(y+y)",
+        "result==x+(y+z) && result==x+(y+y)",
+        "x+(y+y)==x+(y+y) && result==x+(y+z)",
+        "(result==x+(y+z)",
+    ] {
+        assert!(front::parse(&source.replace("CLAIM", claim)).is_err(), "{claim}");
+    }
+}
+
+#[test]
+fn regrouping_keeps_call_checks_intermediate_widths_and_unused_operations() {
+    let cap = "fn cap(t:U64)->U64 witness(t=1) requires t<=1 ensures result==t {return t;}";
+    let src = "fn total(x:U64,y:U64,z:U64)->U64 witness(x=1,y=1,z=1)
+        requires x<=3 && y<=3 && z<=3 ensures result==x+(y+z) {return x+y+z;}";
+    // An obligation on the grouped temporary cannot survive removal of its definition.
+    let dependent = src.replace("(y+z)", "cap(y+z)");
+    assert!(front::parse(&format!("{cap}{dependent}")).unwrap_err().contains("unmatched"));
+    let direct = src.replace("==x+", "==cap(x)+");
+    let f = front::parse(&format!("{cap}{direct}")).unwrap().remove(1);
+    assert!(proof::validate(&f).unwrap_err().contains("call precondition"));
+    assert!(native::interpret(&f, &[2, 0, 0]).unwrap_err().contains("call precondition"));
+    let dead = src.replace("return", "let bad=x+18446744073709551615; return");
+    let f = front::parse(&dead).unwrap().remove(0);
+    assert!(proof::validate(&f).unwrap_err().contains("OBL_HORIZON_U64 node 0"));
+    assert!(native::interpret(&f, &[1, 1, 1]).is_err());
+    assert!(front::parse(&src.replace("U64", "Nat[8]")).unwrap_err().contains("unmatched"));
+}
+
+#[test]
+fn regrouping_keeps_both_branch_contracts() {
+    let src = "fn positive(x:U64,y:U64,z:U64)->(bool,U64)
+        witness(x=2,y=1,z=1) requires x<=3 && y<=3 && z<=3
+        ensures result.0 == true ==> (x>=y && result.1==x+(y+z))
+        ensures result.0 == false ==> (exists i in 0..1 => x<y) && result.1==0
+        { if x>=y {return (true,x+y+z);} else {return (false,0);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    assert_eq!(b.observe(&[1, 1, 2]).unwrap(), (true, vec![4]));
+    assert_eq!(b.observe(&[0, 1, 2]).unwrap(), (false, vec![0]));
+    for (from, to) in [("x>=y &&", "x>=z &&"), ("x<y)", "x<z)"), ("result.1==0", "result.1==0+0")] {
+        assert!(front::parse(&src.replace(from, to)).is_err());
     }
 }

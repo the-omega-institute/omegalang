@@ -91,6 +91,30 @@ impl Nodes {
         (x, y)
     }
 
+    // verus-boundary ebf74f2940ad2db79e88cd1ea3a2bd637ad8c5aef3c403de7e177b2b556b8e32 Discard only a proven sum's private contract nodes and retain all executable obligations.
+    fn sum_equation(&mut self, vars: &Env, (x, y): Bound) -> Bound {
+        let body = self.body_len;
+        let extra = |a: Atom| matches!(a, Atom::Temp(i) if i >= body);
+        let (checked, written) = if extra(x) { (y, x) } else { (x, y) };
+        if x == y || extra(checked) || self.words.is_none() {
+            return (x, y);
+        }
+        // A narrower intermediate or an inlined call can require a check of
+        // the new grouping itself. Such a node must never be erased.
+        if body < self.ordered.len()
+            && vars.checks.borrow().keys().any(|&(a, b)| extra(a) || extra(b))
+        {
+            return (x, y);
+        }
+        if !crate::proof::same_sum(&self.ordered, body, checked, written) {
+            return (x, y);
+        }
+        for node in self.ordered.drain(body..) {
+            self.index.remove(&node.lookup_key());
+        }
+        (checked, checked)
+    }
+
     // verus-boundary 6a949145f5e41a2b89a3e2b1017571ef11e1ddac5b486c9b263f4c810e5f32bf Probe the original ordered key first, then at most two proved views per selection operand.
     fn selection(&self, node: Node) -> Option<Atom> {
         let find = |n: Node| self.index.get(&n.lookup_key()).copied().map(Atom::Temp);
@@ -1076,11 +1100,12 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary 5bcf0fe959f60c3576608c5d3e928dbdb079e7de639cb7f7fce0aa322f323da1 Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary 7918784ce91d932dd407e4e02db7de90523822b818a66203a821737115eb4e08 Resolve two expressions and materialize the selected pairs or borrow chain.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
     ) -> Result<()> {
+        let before = nodes.ordered.len();
         let a = self.expr(vars, nodes, lane)?;
         let [token, op] = column::comparison(mode, self.look());
         if token == 0 {
@@ -1100,7 +1125,17 @@ impl<'a> Parser<'a> {
                     match direction {
                         1 => ordered.push((x, y)),
                         2 => ordered.push((y, x)),
-                        _ => equal.push(nodes.equation(x, y)),
+                        _ => {
+                            let eq = nodes.equation(x, y);
+                            // Never absorb an earlier unmatched conjunct, another
+                            // output lane, or a multiword carry into this equation.
+                            let single = !a.reg && pair.bits == 64 && pair.count == 1;
+                            equal.push(if single && before == nodes.body_len {
+                                nodes.sum_equation(vars, eq)
+                            } else {
+                                eq
+                            });
+                        }
                     }
                 }
             }
@@ -1118,11 +1153,33 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    // verus-boundary 636fc8177c79cd6c546588a1d6d81beceb03ffb22d879e1e255987f8412e861a Replay the selected conjunction with each bound index in source order.
+    // verus-boundary f800d746700d25b5f1a7f0c96281ec3e3310f7be814bb07e36fee70e009bf79d Follow token nesting to distinguish a grouped first operand from a wrapped contract.
+    fn condition_frame(&self, mode: u64) -> [u64; 3] {
+        let frame = column::condition(mode, self.look());
+        if frame[0] != 0 {
+            let mut depth = 0;
+            for (i, t) in self.tokens.iter().enumerate() {
+                let Some(next) = column::nesting(depth, t.raw.as_bytes()[0]) else { break };
+                depth = next;
+                if depth == 0 {
+                    let rest = Self { tokens: &self.tokens[i + 1..], ..*self };
+                    if column::comparison(mode, rest.look())[1] != 0
+                        || column::arithmetic(column::expression_action(1, rest.symbol())).is_some()
+                    {
+                        return column::condition(mode, 0);
+                    }
+                    break;
+                }
+            }
+        }
+        frame
+    }
+
+    // verus-boundary 93ac295526c51841ec66d8140e3cf264481be2d3cc5fdc73da044023ef05492d Replay the selected conjunction with each bound index in source order.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
-        let [open, _, close] = column::condition(mode, self.look());
+        let [open, _, close] = self.condition_frame(mode);
         self.fixed(open)?;
         let quantifier = column::condition(mode, self.look())[1];
         self.fixed(quantifier)?;
