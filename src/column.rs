@@ -872,6 +872,69 @@ pub fn word_match(raw: &[u8], word: &[u8]) -> bool {
     exact == 1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn precedes_at(a: Seq<u8>, b: Seq<u8>, i: int) -> bool {
+        0 <= i <= a.len() && i < b.len()
+            && (forall|j: int| 0 <= j < i ==> a[j] == b[j])
+            && (i == a.len() || a[i] < b[i])
+    }
+
+    pub open spec fn precedes(a: Seq<u8>, b: Seq<u8>) -> bool {
+        exists|i: int| #[trigger] precedes_at(a, b, i)
+    }
+
+    proof fn name_decided(a: Seq<u8>, b: Seq<u8>, i: int, order: u64)
+        requires 0 <= i <= a.len(), i <= b.len(),
+            forall|j: int| 0 <= j < i ==> a[j] == b[j],
+            order <= 2,
+            order == 0 ==> i == a.len() && i == b.len(),
+            order == 1 ==> precedes_at(a, b, i),
+            order == 2 ==> precedes_at(b, a, i),
+        ensures (order == 0) == (a == b),
+            (order == 1) == precedes(a, b), (order == 2) == precedes(b, a),
+    {
+        if order == 0 { vstd::assert_seqs_equal!(a, b); }
+        assert forall|j: int| #[trigger] precedes_at(a, b, j) implies order == 1 by {
+            if i < j { assert(a[i] == b[i]); }
+        }
+        assert forall|j: int| #[trigger] precedes_at(b, a, j) implies order == 2 by {
+            if i < j { assert(a[i] == b[i]); }
+        }
+    }
+}
+
+/// Scan only the shared prefix. A zero byte is part of the name.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <= 2, (r == 0) == (a@ == b@),
+        (r == 1) == precedes(a@, b@), (r == 2) == precedes(b@, a@),
+))]
+pub fn name_order(a: &[u8], b: &[u8]) -> u64 {
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= a.len(), i <= b.len(),
+            verus_proof_expr!(forall|j: int| 0 <= j < i ==> a@[j] == b@[j]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((a.len() - i,));
+        if i == a.len() || i == b.len() {
+            let order = generated_terminal::omega_name_order([a.len() as u64, b.len() as u64]).1[0];
+            #[cfg(verus_keep_ghost)]
+            proof! { name_decided(a@, b@, i as int, order); }
+            return order;
+        }
+        let order = generated_terminal::omega_name_order([a[i] as u64, b[i] as u64]).1[0];
+        if order != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! { name_decided(a@, b@, i as int, order); }
+            return order;
+        }
+        i += 1;
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] == 0, x[1] <= 128,
     ensures r.0, r.1[0] == (if x[1] < 15 {

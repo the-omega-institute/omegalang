@@ -31,6 +31,15 @@ fn word_match(raw:Reg[10],word:Reg[10]) -> U64
     return select(raw[0]<=0,0,select(raw[0]<=9,exact,0));
 }
 
+// Compare the next byte, or the two lengths after a shared prefix.
+// 0 equal, 1 first precedes second, 2 second precedes first.
+fn name_order(a:U64,b:U64) -> U64
+    witness(a=120,b=121) requires 0<=a
+    ensures result==select(a<=b,select(b<=a,0,1),2)
+{
+    return select(a<=b,select(b<=a,0,1),2);
+}
+
 // Convert exact vocabulary positions into the lookahead expected by
 // expr.type_form, expr.signature, operand.header and expr.projection.
 fn recognize(mark:U64,extra:U64) -> Reg[8]

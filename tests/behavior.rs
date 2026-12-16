@@ -2746,6 +2746,34 @@ fn terminal_slots_require_the_complete_spelling() {
 }
 
 #[test]
+fn name_order_matches_byte_order_for_prefixes_and_first_differences() {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let check = |a: &[u8], b: &[u8]| {
+        let expected = match a.cmp(b) { Equal => 0, Less => 1, Greater => 2 };
+        assert_eq!(column::name_order(a, b), expected);
+    };
+    let short: &[&[u8]] = &[b"", b"\0", b"\0\0", b"a", b"a\0", b"a\0b", b"a\0c", b"a\xff", b"b", b"\xff"];
+    for &a in short {
+        for &b in short {
+            check(a, b);
+        }
+    }
+    for n in [1, 7, 8, 9, 10, 15, 16, 17, 63, 64, 65, 4096, front::SOURCE_BYTES] {
+        let a = vec![b'x'; n];
+        let mut b = a.clone();
+        check(&a, &b);
+        check(&a, &b[..n - 1]);
+        check(&a[..n - 1], &b);
+        b[n - 1] = 0;
+        check(&a, &b);
+        check(&b, &a);
+        b[n / 2] = 255;
+        check(&a, &b);
+        check(&b, &a);
+    }
+}
+
+#[test]
 fn terminal_matches_consume_only_complete_spans() {
     let rules = front::parse(include_str!("../bootstrap/terminal.omega")).unwrap();
     assert_eq!(native::render(&rules, true), include_str!("../src/generated_terminal.rs"));
@@ -6778,4 +6806,37 @@ fn grammar_candidates_keep_distinct_parameter_names() {
         assert!(front::parse(&source.replace(word, near)).is_err());
     }
     assert!(front::parse(&source.replace("resxlt", "result")).is_err());
+}
+
+#[test]
+fn qualified_calls_keep_distinct_slots_after_many_shared_prefixes() {
+    let stem = "binding".repeat(19);
+    let values = (0..24).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let signature = format!("(p:Reg[24,8])->Nat[8] witness(p=[{values}])
+        requires forall i in 0..24 => p[i]<=255 ensures result==p[17]");
+    let mut src = format!("module m::{stem}; fn take{signature} {{");
+    for i in (0..24).rev() {
+        src.push_str(&format!("let {stem}{i}=p[{i}];"));
+    }
+    src.push_str(&format!("return {stem}17;}} module m::{stem}1;
+        fn read{signature} {{return m::{stem}::take(p);}}"));
+    let fs = front::parse(&src).unwrap();
+    let input: Vec<u64> = (0..24).map(|i| 200-i).collect();
+    for f in &fs {
+        assert_eq!(f.result, [front::Atom::Param(17)]);
+        proof::validate(f).unwrap();
+        let cert = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+        assert_eq!(native::interpret(f, &input).unwrap().1, [183]);
+        assert_eq!(cert.observe(&input).unwrap().1, [183]);
+    }
+    for (from, to, reason) in [
+        ("::take(p)", "1::take(p)", "no earlier function"),
+        ("::take(p)", "::extra::take(p)", "no earlier function"),
+        ("17=p[17]", "1=p[17]", "reassignment"),
+        ("17;}", "170;}", "unbound"),
+    ] {
+        let err = front::parse(&src.replace(from, to)).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
 }

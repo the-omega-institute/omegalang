@@ -206,8 +206,9 @@ so `[8,08]` repeats the same width and fails.
 
 [Verus](src/column.rs) checks exact declaration heads, path and list
 transitions, scope boundaries, width use, instance order and expansion
-cost. [Rust](src/front.rs) supplies token slices, compares names, stores
-aliases and exports, executes the selected actions and reports errors.
+cost. [Omega](bootstrap/terminal.omega) compares the complete names.
+[Rust](src/front.rs) supplies token slices, stores aliases and exports,
+executes the selected actions and reports errors.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and
@@ -303,8 +304,9 @@ write its full path, for example `mm3::octarcon::cycle_axes(p)`. A short
 name only searches the current module block. A new `module` declaration
 starts a fresh block even when its name repeats. Type aliases stay local.
 For a width instance, use its exported name, such as `geom::reflect_b8`.
-Rust compares the exact module path tokens. [Omega](bootstrap/decl.omega)
-selects the visible range, and [Verus](src/column.rs) checks that a path
+Rust supplies the tokens for each path component. Omega compares each
+[name](bootstrap/terminal.omega) and selects the [visible range](bootstrap/decl.omega).
+[Verus](src/column.rs) checks that a path
 match cannot expose a later export or another instance of the current group.
 
 ## Differential inputs
@@ -790,6 +792,16 @@ collisions between distinct fixed words and supplies the input bytes.
 It retains the original spelling for name comparisons and diagnostics.
 Verus checks how the indices control declarations, reserved names,
 witness punctuation and cursor bounds.
+
+Binding names use [the same comparison](bootstrap/terminal.omega) for
+symbol table keys, witness names, width parameters, quantifier and fold
+indices, and each component of a qualified call. The first differing byte
+decides the order. If one name is a prefix, the shorter name comes first.
+For example, `axis`, `axis0` and `axis1` occupy distinct slots.
+[Verus](src/column.rs) proves equality and both directions of this order
+for arbitrary byte slices, including empty slices and embedded zeros.
+[Rust](src/front.rs) supplies the original bytes, stores the names and
+maps the result to the ordered table. Source syntax and size limits still apply.
 
 For `z = NAND(x,y)`, the [proof rules](bootstrap/lrat.omega) emit
 `x z` first, followed by `y z` and `-x -y -z`. Equal inputs
