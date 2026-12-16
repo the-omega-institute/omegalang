@@ -222,13 +222,30 @@ For example, if `x >= d` fails and the function returns `d`, the clause
 `result.1 < d` means `d < d` and is rejected. Returning `x` makes the
 clause the exact complement, even if success returns `x - d`.
 
-The body rules advance through conjunctions and quantified indices.
+You can group a condition as `((first <= tick) && (tick <= last))`
+or group an operand as `(last - first) == result`. The body rules track
+which leading parentheses remain open. A comparison or `=>` at one of
+those levels identifies a condition group. Comparisons inside `select`
+and arrows inside `fold` belong to the nested expression. The nesting
+limit stays at 64.
+
+Use one quantifier at the start of a condition. For example,
+`forall i in 0..2 => ((s[i] <= 100) && num[i] <= 100)` checks both
+terms for slot 0, then both for slot 1. Keep the full conjunction inside
+the quantifier's outer parentheses. A closed quantified group cannot
+continue with `&&`. For an existential failure, use one strict comparison
+per guard slot.
+
+[Verus](src/column.rs) checks how the open prefix shrinks, when scanning
+stops and when to require `)`, consume `&&` or advance to the next slot.
+[Rust](src/front.rs) supplies token codes and nesting depth, consumes
+the required delimiters and replays each slot from the saved position.
 Success must reproduce the entire guard in order. Failure must give
 one strict complement per index. Each comparison checks both atom
 kinds and their full payloads. [Verus](src/column.rs) checks the phase
 sequence, range steps, ordered traversal and strict complement.
-Rust saves and replays the cursor, resolves names and types, and stores
-the bindings and SSA nodes. Wide comparisons reuse the original borrow
+Rust resolves names and types and stores the bindings and SSA nodes.
+Wide comparisons reuse the original borrow
 chain. The fallback equality cannot use successful temporaries.
 [Proof validation](src/proof.rs) checks both returned values independently.
 

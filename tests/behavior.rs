@@ -6573,3 +6573,89 @@ fn regrouping_keeps_both_branch_contracts() {
         assert!(front::parse(&src.replace(from, to)).is_err());
     }
 }
+
+#[test]
+fn condition_groups_keep_operand_parentheses_and_nested_operators() {
+    let source = "fn pick(x:U64,y:U64)->U64 witness(x=1,y=2)
+        requires ((x)<=3) && ((y<=3) && (0<=x))
+        ensures ((CLAIM) && ((result==select(x<=y,x,y)+1)))
+        {return select(x<=y,x,y)+1;}";
+    for claim in [
+        "(select(x<=y,x,y))+1==result",
+        "((select(x<=y,x,y))+1)==result",
+        "(fold(i in 0..1,n:U64=select(x<=y,x,y) => n+1))==result",
+    ] {
+        let f = front::parse(&source.replace("CLAIM", claim)).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        assert_eq!(f.post.len(), 2);
+        assert_eq!(f.requires.len(), 3);
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in 0..4 {
+            for y in 0..4 {
+                assert_eq!(b.observe(&[x,y]).unwrap(), (true, vec![x.min(y)+1]));
+            }
+        }
+    }
+    let named = "fn keep(exists:U64,forall:U64)->U64 witness(exists=1,forall=1)
+        requires (forall)<=3 && (exists)<=3
+        ensures ((exists)+(forall)==result) {return exists+forall;}";
+    proof::validate(&front::parse(named).unwrap()[0]).unwrap();
+}
+
+#[test]
+fn condition_groups_preserve_lane_order_scope_and_strict_complements() {
+    use front::Atom::{Const, Param};
+    let source = "fn debit(x:Reg[2],y:Reg[2])->(bool,Reg[2])
+        witness(x=[2,2],y=[1,2])
+        requires ((forall i in 0..2 => ((x[i]<=3) && (y[i]<=2))))
+        ensures result.0==true ==> ((forall i in 0..2 =>
+            ((x[i]>=y[i]) && ((result.1[i]==x[i]-y[i])))))
+        ensures result.0==false ==> (exists i in 0..2 => ((x[i]<y[i]))) && ((result.1==x))
+        {if ((x>=y)) {return (true,x-y);} else {return (false,x);}}";
+    let f = front::parse(source).unwrap().remove(0);
+    assert_eq!(f.requires, [(Param(0),Const(3)), (Param(2),Const(2)),
+                           (Param(1),Const(3)), (Param(3),Const(2))]);
+    assert_eq!(f.guard, [(Param(2),Param(0)), (Param(3),Param(1))]);
+    assert_eq!(f.post.len(), 2);
+    assert_eq!(f.otherwise.len(), 2);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (input, expected) in [
+        ([3,2,1,2], (true, vec![2,0])),
+        ([1,2,2,2], (false, vec![1,2])),
+        ([3,1,1,2], (false, vec![3,1])),
+    ] {
+        assert_eq!(native::interpret(&f, &input).unwrap(), expected);
+        assert_eq!(b.observe(&input).unwrap(), expected);
+    }
+    for invalid in [[3,4,1,1], [3,1,1,3]] {
+        assert!(native::interpret(&f, &invalid).is_err());
+        assert!(b.observe(&invalid).is_err());
+    }
+    for (from, to) in [
+        ("y[i]<=2))))", "y[i]<=2)))) && x[0]<=1"),
+        ("x[i]>=y[i]", "x[0]>=y[0]"),
+        ("x[i]<y[i]", "y[i]<x[i]"),
+        ("x[i]<y[i]", "x[i]<y[i] && x[i]<y[i]"),
+        ("exists i in 0..2", "exists i in 0..1"),
+        ("(x[i]<=3)", "()"),
+        ("(x[i]<=3)", "(x[i]<=3 &&)"),
+    ] {
+        assert!(front::parse(&source.replace(from, to)).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn condition_groups_enforce_the_scanner_limit_and_require_every_delimiter() {
+    let src = |n: usize, m: usize| format!(
+        "fn id(x:U64)->U64 witness(x=1) requires x<=2 ensures {}result==x{} {{return x;}}",
+        "(".repeat(n), ")".repeat(m));
+    let max = front::DEPTH;
+    proof::validate(&front::parse(&src(max,max)).unwrap()[0]).unwrap();
+    assert!(front::parse(&src(max+1,max+1)).unwrap_err().contains("CAPACITY: nesting"));
+    for (n,m) in [(max,max-1), (max-1,max), (1,0), (0,1)] {
+        assert!(front::parse(&src(n,m)).is_err(), "{n} {m}");
+    }
+}
