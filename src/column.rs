@@ -516,6 +516,157 @@ impl Node {
     }
 }
 
+pub enum WordView {
+    Exact,
+    Source(Atom),
+    Operation(NodeKey),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn root_of(a: Atom, roots: Seq<Atom>) -> Atom {
+        match a {
+            Atom::Temp(i) if i < roots.len() => roots[i as int],
+            _ => a,
+        }
+    }
+
+    pub open spec fn rooted(n: Node, roots: Seq<Atom>) -> Node {
+        match n {
+            Node::Binary(op, x, y) => Node::Binary(op, root_of(x, roots), root_of(y, roots)),
+            Node::Select { left, right, yes, no } => Node::Select {
+                left: root_of(left, roots), right: root_of(right, roots),
+                yes: root_of(yes, roots), no: root_of(no, roots),
+            },
+            _ => n,
+        }
+    }
+
+    pub open spec fn word_value(n: Node, read: spec_fn(Atom) -> u64) -> int {
+        match n {
+            Node::Binary(Op::Add, x, y) => read(x) + read(y),
+            Node::Binary(Op::Sub, x, y) => read(x) - read(y),
+            Node::Select { left, right, yes, no } =>
+                if read(left) <= read(right) { read(yes) as int } else { read(no) as int },
+            Node::Limb { .. } => 0, // Excluded from alternate lookups.
+        }
+    }
+
+    // An appended representative may point anywhere in the earlier prefix.
+    pub open spec fn represents(roots: Seq<Atom>, read: spec_fn(Atom) -> u64) -> bool {
+        forall|i: usize| i < roots.len() ==> read(Atom::Temp(i)) == read(#[trigger] roots[i as int])
+    }
+
+    pub proof fn root_value(a: Atom, roots: Seq<Atom>, read: spec_fn(Atom) -> u64)
+        requires represents(roots, read),
+        ensures read(root_of(a, roots)) == read(a),
+    {
+        if let Atom::Temp(i) = a {
+            if i < roots.len() { assert(read(Atom::Temp(i)) == read(roots[i as int])); }
+        }
+    }
+
+    // Two complete keys from different prefixes have the same decoding.
+    // Only addition can have exchanged arguments.
+    pub proof fn keyed_word(n: Node, roots: Seq<Atom>, k: NodeKey, read: spec_fn(Atom) -> u64)
+        requires represents(roots, read), rooted(n, roots).has_key(k),
+        ensures word_value(n, read) == word_value(decode(k), read),
+    {
+        match n {
+            Node::Binary(_, x, y) => { root_value(x, roots, read); root_value(y, roots, read); },
+            Node::Select { left, right, yes, no } => {
+                root_value(left, roots, read); root_value(right, roots, read);
+                root_value(yes, roots, read); root_value(no, roots, read);
+            },
+            _ => {},
+        }
+    }
+
+    // Extend by one body record. For a key hit the host supplies the earlier
+    // record and the prefix at its insertion, never a sample-based equality.
+    pub proof fn extend_words(
+        roots: Seq<Atom>, i: usize, n: Node, next: Atom, read: spec_fn(Atom) -> u64,
+        earlier: Seq<Atom>, prior: Node, k: NodeKey,
+    )
+        requires roots.len() == i, represents(roots, read), read(Atom::Const(0)) == 0,
+            !matches!(n, Node::Limb { .. }) ==> read(Atom::Temp(i)) == word_value(n, read),
+            next == Atom::Temp(i) || (!matches!(n, Node::Limb { .. }) && (
+                match n {
+                    Node::Binary(_, x, Atom::Const(0)) => next == root_of(x, roots),
+                    Node::Binary(Op::Add, Atom::Const(0), y) => next == root_of(y, roots),
+                    _ => rooted(n, roots).has_key(k) && rooted(prior, earlier).has_key(k)
+                        && represents(earlier, read) && read(next) == word_value(prior, read),
+                }
+            )),
+        ensures represents(roots.push(next), read),
+    {
+        if next != Atom::Temp(i) {
+            match n {
+                Node::Binary(_, x, Atom::Const(0)) => root_value(x, roots, read),
+                Node::Binary(Op::Add, Atom::Const(0), y) => root_value(y, roots, read),
+                _ => { keyed_word(n, roots, k, read); keyed_word(prior, earlier, k, read); },
+            }
+        }
+        assert forall|j: usize| j < roots.push(next).len() implies
+            read(Atom::Temp(j)) == read(#[trigger] roots.push(next)[j as int]) by {
+            if j < i { assert(roots.push(next)[j as int] == roots[j as int]); }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == root_of(a, roots@),
+))]
+pub fn word_root(a: Atom, roots: &[Atom]) -> Atom {
+    match a {
+        Atom::Temp(i) if i < roots.len() => roots[i],
+        _ => a,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if root_of(x, roots@) == root_of(y, roots@) {
+        (root_of(x, roots@), root_of(y, roots@))
+    } else { (x, y) }),
+        forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@, read) ==>
+            read(r.0) == read(x) && read(r.1) == read(y),
+))]
+pub fn word_equation(x: Atom, y: Atom, roots: &[Atom]) -> (Atom, Atom) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@, read) implies
+            read(root_of(x, roots@)) == read(x) && read(root_of(y, roots@)) == read(y) by {
+            root_value(x, roots@, read);
+            root_value(y, roots@, read);
+        }
+    }
+    let (a, b) = (word_root(x, roots), word_root(y, roots));
+    if same_bound((a, b), (b, a)) { (a, b) } else { (x, y) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match n {
+        Node::Binary(_, x, Atom::Const(0)) => r == WordView::Source(x),
+        Node::Binary(Op::Add, Atom::Const(0), y) => r == WordView::Source(y),
+        Node::Limb { .. } => r == WordView::Exact,
+        _ => match r {
+            WordView::Operation(k) => rooted(n, roots@).has_key(k),
+            _ => false,
+        },
+    },
+))]
+pub fn word_view(n: Node, roots: &[Atom]) -> WordView {
+    let (tag, x, y, c, d) = n.ordered();
+    let (a, b) = (key(x), key(y));
+    match generated_wiring::omega_neutral([tag, a.0, a.1, b.0, b.1]).1[0] {
+        1 => WordView::Source(x),
+        2 => WordView::Source(y),
+        3 => WordView::Operation(decode_node(tag, word_root(x, roots), word_root(y, roots),
+            word_root(c, roots), word_root(d, roots)).lookup_key()),
+        _ => WordView::Exact,
+    }
+}
+
 /// Convert the generated one-based decision to a zero-based storage index.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

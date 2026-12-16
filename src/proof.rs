@@ -160,7 +160,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary e92c82ff3080152522a89fc728e779da4f3b8441c6287609bb3f73f5b21a9ed6 Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary dac79232564c33411fad7cea69485b8bb719b7ab4a62f3deba21e7bf94c6be15 Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -171,18 +171,34 @@ pub fn validate(f: &Function) -> Result<()> {
             return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into());
         }
     }
-    // Only a success expression can read body temporaries. Follow each
-    // incoming borrow strictly backwards to a literal zero.
+    // Ordinary checks take the exact path first. Only build the word
+    // index if a proof needs to look through a neutral operation.
+    let roots = std::cell::OnceCell::new();
+    let root = |a| match a {
+        Atom::Temp(_) => {
+            let table = roots.get_or_init(|| crate::front::Words::build(&f.nodes).roots);
+            column::word_root(a, table)
+        }
+        _ => a,
+    };
+    let same_word = |x, y| Node::Binary(Op::Sub, root(x), root(y)).zero_source().is_some();
+    // Follow each incoming borrow strictly backwards to a literal zero.
     let zero = |mut a: Atom| {
         let mut end = f.nodes.len();
         while let Atom::Temp(i) = a {
             if i >= end {
                 return false;
             }
-            let Some(source) = f.nodes[i].zero_source() else {
-                return false;
+            a = match f.nodes[i].zero_source() {
+                Some(source) => source,
+                None => {
+                    let source = root(a);
+                    if source == a {
+                        return matches!(f.nodes[i], Node::Binary(Op::Sub, x, y) if same_word(x, y));
+                    }
+                    source
+                }
             };
-            a = source;
             end = i;
         }
         a == Atom::Const(0)
@@ -226,7 +242,8 @@ pub fn validate(f: &Function) -> Result<()> {
             };
             let (a, b) = (range(x), range(y));
             let ordered = op == Op::Sub && (covered(guards, y, x, b.hi, a.lo, c)
-                || chained(OrderSource::Node(i, node)));
+                || chained(OrderSource::Node(i, node))
+                || limb.is_none() && same_word(x, y));
             let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
             match error {
                 0 => limits.push(bound),
