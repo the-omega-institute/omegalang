@@ -516,7 +516,7 @@ pub fn omega_finish(x: [u64; 2]) -> (bool, [u64; 3]) {
     let t2 = if x[1] <= 55295u64 { 1u64 } else { t1 };
     let t3 = if x[1] <= 57343u64 { 3u64 } else { 0u64 };
     let t4 = if x[1] <= 56319u64 { 0u64 } else { t3 };
-    let t5 = if 0u64 <= 0u64 { t2 } else { t4 };
+    let t5 = t2;
     let t6 = if x[1] <= 0u64 { 4u64 } else { t5 };
     let t7 = if 1u64 <= 0u64 { t2 } else { t4 };
     let t8 = if x[0] <= 56319u64 { t7 } else { 0u64 };
@@ -529,7 +529,6 @@ pub fn omega_finish(x: [u64; 2]) -> (bool, [u64; 3]) {
     let t15 = if t5 <= 2u64 { t14 } else { 0u64 };
     let t16 = if x[0] <= 0u64 { t15 } else { 0u64 };
     assert!(x[1] <= 65535u64);
-    assert!(0u64 <= 1u64);
     assert!(1u64 <= 1u64);
     (true, [t10, t13, t16])
 }

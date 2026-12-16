@@ -30,6 +30,34 @@ done
 new_destination "$PWD/verify.sh/../file" && exit 1
 new_destination "$PWD/.unused compiler $$"
 
+# Reject changes to each required output, including the seed's proof.
+(
+    before='/old files'
+    after='/new files'
+    cmp() {
+        [ "$#" = 2 ] && [ "$1" = "$before/${2##*/}" ] && [ "${2%/*}" = "$after" ] || exit 1
+        [ "${2##*/}" != "$change" ]
+    }
+    diff() {
+        [ "$#" = 3 ] && [ "$1" = -qr ] &&
+            [ "$2" = "$before/finite" ] && [ "$3" = "$after/finite" ] || exit 1
+        [ "$change" != finite ]
+    }
+    for pass in initial rebuilt next; do
+        change=none
+        compare_generation "$pass" "$before" "$after"
+        for change in driver.rs target.mm0 proof.mm1 proof.mmb impl.rs module.rs native report.json finite; do
+            case "$pass/$change" in
+                initial/impl.rs|initial/module.rs|initial/native|initial/report.json|initial/finite|rebuilt/native|rebuilt/report.json|rebuilt/finite)
+                    compare_generation "$pass" "$before" "$after" ;;
+                *)
+                    if compare_generation "$pass" "$before" "$after"; then exit 1; fi ;;
+            esac
+        done
+    done
+    if compare_generation unknown "$before" "$after"; then exit 1; fi
+)
+
 first='/fresh one/release/omegalang'
 second='/fresh two/release/omegalang'
 target='/output dir/verify.sh'

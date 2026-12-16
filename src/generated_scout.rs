@@ -1868,7 +1868,7 @@ pub fn omega_tighten(x: [u64; 6]) -> (bool, [u64; 2]) {
     let t6 = if x[5] <= 0u64 { 0u64 } else { x[5] };
     let t7 = if x[3] <= x[5] { x[3] } else { t6 };
     let t8 = if 1u64 <= 0u64 { t5 } else { t7 };
-    let t9 = if 0u64 <= 1u64 { t8 } else { t7 };
+    let t9 = t8;
     let t10 = if x[4] <= x[2] { x[2] } else { x[4] };
     let t11 = if x[2] <= 0u64 { 0u64 } else { x[2] };
     let t12 = if x[4] <= x[2] { x[4] } else { t11 };
@@ -1881,9 +1881,6 @@ pub fn omega_tighten(x: [u64; 6]) -> (bool, [u64; 2]) {
     let t19 = if t4 <= 1u64 { t18 } else { x[4] };
     assert!(x[0] <= 2u64);
     assert!(x[1] <= 2u64);
-    assert!(0u64 <= x[3]);
-    assert!(0u64 <= x[4]);
-    assert!(0u64 <= 1u64);
     assert!(1u64 <= 1u64);
     (true, [t17, t19])
 }
@@ -1920,7 +1917,6 @@ pub fn omega_input_scope(x: [u64; 5]) -> (bool, [u64; 2]) {
             },
 ))]
 pub fn omega_input_limit(x: [u64; 2]) -> (bool, [u64; 2]) {
-    assert!(0u64 <= x[0]);
     let t0 = if x[0] <= x[1] { x[0] } else { 0u64 };
     let t1 = if x[0] <= x[1] { x[1] } else { 18446744073709551615u64 };
     (true, [t0, t1])

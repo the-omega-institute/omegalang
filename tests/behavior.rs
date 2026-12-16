@@ -1184,6 +1184,70 @@ fn rust_layouts_regenerate_their_own_module() {
 }
 
 #[test]
+fn rust_unsigned_endpoints_keep_the_spec_and_adjacent_tests() {
+    let src = "fn edge(x:U64)->Reg[4] witness(x=3)
+            requires 0<=x && 1<=x && x<=18446744073709551615 && x<=18446744073709551614
+            ensures result==[select(0<=x,x,1),select(x<=18446744073709551615,x,2),select(x<=0,3,x),select(18446744073709551615<=x,4,x)]
+        {
+            return [select(0<=x,x,1),select(x<=18446744073709551615,x,2),select(x<=0,3,x),select(18446744073709551615<=x,4,x)];
+        }
+        fn always(x:U64)->(bool,U64) witness(x=0)
+            requires 0<=x
+            ensures result.0==true ==> (x<=18446744073709551615 && result.1==x)
+            ensures result.0==false ==> (exists i in 0..1 => 18446744073709551615<x) && result.1==0
+        {
+            if x<=18446744073709551615 {return (true,x);} else {return (false,0);}
+        }";
+    let fs = front::parse(src).unwrap();
+    let module = native::render(&fs, true);
+    assert!(module.contains("requires 0u64 <= x[0] && 1u64 <= x[0] && x[0] <= 18446744073709551615u64"));
+    assert!(module.contains("if (0u64 as int) <= (x[0] as int)"));
+    assert!(module.contains("ensures r.0 == (x[0] <= 18446744073709551615u64)"));
+    for code in [module, native::source(&fs)] {
+        let edge = code.split_once("pub fn omega_edge").unwrap().1.split_once("\n}").unwrap().0;
+        assert!(edge.contains("assert!(1u64 <= x[0] && x[0] <= 18446744073709551614u64);"));
+        assert!(edge.contains("let t0 = x[0];\n    let t1 = x[0];"));
+        assert!(edge.contains("if x[0] <= 0u64"));
+        assert!(edge.contains("if 18446744073709551615u64 <= x[0]"));
+        let always = code.split_once("pub fn omega_always").unwrap().1.split_once("\n}").unwrap().0;
+        assert_eq!(always.split_once('{').unwrap().1.trim(), "(true, [x[0]])");
+    }
+    for x in [0, 1, u64::MAX-1, u64::MAX] {
+        assert_eq!(native::interpret(&fs[0], &[x]).is_ok(), x > 0 && x < u64::MAX);
+        assert_eq!(native::interpret(&fs[1], &[x]).unwrap(), (true, vec![x]));
+    }
+}
+
+#[test]
+fn rust_unsigned_endpoints_preserve_mixed_guards_and_unselected_calls() {
+    let src = "fn safe(x:U64)->U64 witness(x=1) requires 0<=x && x<=9
+        ensures result==x+1 {return x+1;}
+        fn bound(x:U64)->U64 witness(x=1) requires x<=10
+        ensures result==select(0<=x,x,safe(x)) {return select(0<=x,x,safe(x));}
+        fn guarded(x:U64)->(bool,U64) witness(x=1) requires 0<=x
+        ensures result.0==true ==> (1<=x && result.1==x-1)
+        ensures result.0==false ==> (exists i in 0..1 => x<1) && result.1==0
+        {if 1<=x {return (true,x-1);} else {return (false,0);}}";
+    let mut fs = front::parse(src).unwrap();
+    use front::Atom::{Const, Param, Temp};
+    fs[2].guard = vec![(Const(0),Param(0)),(Const(1),Param(0)),(Param(0),Const(u64::MAX))];
+    fs[2].checks.insert((Temp(0),Const(u64::MAX)), "bit width");
+    for code in [native::render(&fs,true), native::source(&fs)] {
+        let bound = code.split_once("pub fn omega_bound").unwrap().1.split_once("\n}").unwrap().0;
+        assert!(bound.contains("let t0 = x[0].checked_add(1u64).unwrap();\n    let t1 = x[0];"));
+        assert!(bound.contains("assert!(x[0] <= 9u64);"));
+        assert!(!bound.contains("assert!(0u64"));
+        assert!(code.contains("if !(1u64 <= x[0]) { return (false, [0u64]); }"));
+        assert!(!code.contains("assert!(t0 <= 18446744073709551615u64)"));
+    }
+    assert!(proof::validate(&fs[1]).unwrap_err().contains("call precondition"));
+    assert!(native::interpret(&fs[1], &[10]).unwrap_err().contains("call precondition"));
+    assert_eq!(circuit_flags(&fs[1], &[10]), (true,true,true));
+    assert_eq!(native::interpret(&fs[2], &[0]).unwrap(), (false, vec![0]));
+    assert_eq!(native::interpret(&fs[2], &[1]).unwrap(), (true, vec![0]));
+}
+
+#[test]
 fn rust_files_keep_contracts_loops_and_dispatch_in_their_own_modes() {
     let plain = "fn plain(x:U64)->U64 witness(x=1) requires x<=1
         ensures result==x+1 {return x+1;}";

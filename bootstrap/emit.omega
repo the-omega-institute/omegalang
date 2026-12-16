@@ -5,14 +5,16 @@ module compiler::emit;
 
 fn native_stmt(kind: U64, i: U64) -> U64
     witness(kind=1,i=1)
-    requires kind <= 2 && i <= 128
+    requires kind <= 3 && i <= 128
     ensures result == select(kind <= 0, byte(i, "    let t@ = @.checked_add(@).unwrap();\n"),
         select(kind <= 1, byte(i, "    let t@ = @.checked_sub(@).unwrap();\n"),
-        byte(i, "    let t@ = if @ <= @ { @ } else { @ };\n")))
+        select(kind <= 2, byte(i, "    let t@ = if @ <= @ { @ } else { @ };\n"),
+        byte(i, "    let t@ = @;\n"))))
 {
     return select(kind <= 0, byte(i, "    let t@ = @.checked_add(@).unwrap();\n"),
         select(kind <= 1, byte(i, "    let t@ = @.checked_sub(@).unwrap();\n"),
-        byte(i, "    let t@ = if @ <= @ { @ } else { @ };\n")));
+        select(kind <= 2, byte(i, "    let t@ = if @ <= @ { @ } else { @ };\n"),
+        byte(i, "    let t@ = @;\n"))));
 }
 
 fn verus_stmt(kind: U64, i: U64) -> U64

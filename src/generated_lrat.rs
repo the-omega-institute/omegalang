@@ -222,7 +222,6 @@ pub fn omega_split(x: [u64; 6]) -> (bool, [u64; 3]) {
             },
 ))]
 pub fn omega_resume(x: [u64; 3]) -> (bool, [u64; 3]) {
-    assert!(0u64 <= x[0]);
     let t0 = if x[1] <= 0u64 { 1u64 } else { 0u64 };
     let t1 = if x[1] <= 0u64 { 2u64 } else { 3u64 };
     let t2 = if x[0] <= 128u64 { t1 } else { 0u64 };
@@ -302,7 +301,6 @@ pub fn omega_line(x: [u64; 4]) -> (bool, [u64; 2]) {
             },
 ))]
 pub fn omega_check(x: [u64; 3]) -> (bool, [u64; 2]) {
-    assert!(0u64 <= x[0]);
     let t0 = if x[0] <= x[1] { 1u64 } else { 0u64 };
     let t1 = if x[0] <= 0u64 { 0u64 } else { t0 };
     let t2 = if x[2] <= 16777216u64 { 1u64 } else { 0u64 };
