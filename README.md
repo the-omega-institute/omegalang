@@ -324,6 +324,10 @@ target/release/omegalang build examples/fire.omega --diff-test=5000 --out-dir=ta
 
 `--workspace` reads `workspace.omega` in the current directory. The package assembler concatenates modules in dependency order. Function names must be unique. `--genesis=PATH` checks the supplied bytes against the genesis file embedded in the [L0 revision pinned in Cargo.toml](Cargo.toml). The build writes `target.mm0`, `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json` after verification. Default output is `target_universe/`. Only use results from a successful invocation.
 
+For a new path, Rust assembles only the planned outputs and publishes the directory with one rename. In an existing directory, the compiler checks all reserved names first. Regular output files may be replaced. Use a new path if an older build left `finite`, `replay`, or module files omitted by this invocation. Symlinks and other conflicting entries at reserved names cause `OUTPUT_EXISTS`. Unrelated entries stay in place.
+
+Use one writer and wait for it to exit before reading. In an existing directory a failed rename triggers reverse-order restoration. If restoration also fails, the error identifies the retained staging directory. In-place updates cannot guarantee recovery from process termination or power loss.
+
 ## Ordered inputs
 
 Use `build FILE --finite --replay=rows.json` with a single function. Supply a
@@ -442,6 +446,15 @@ With `--finite`, [countdown](examples/countdown.omega) also gets a single-step O
 For these entries, `finite.countdown_bound` in the report gives H. The active wire selects another iteration. The result wires give the next state and the fallback wires give the exit value. The differential check starts at (x,x) and replays the serialized circuit until exit. For example, `drain(11)` visits 11, 8, 5 and 2. Only the first lane must stay equal to 11.
 
 ## Concrete proof records
+
+[The output plan](bootstrap/emit.omega) reads the three build flags and
+the parsed function count. Replay requires a finite build with exactly
+one function. [Verus](src/column.rs) checks admission and all ten slots
+in order. The first four select `replay/`, `finite/` and the pair
+`module.rs`, `driver.rs`. Every accepted plan includes `target.mm0`,
+`proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json`.
+[Rust](src/main.rs) supplies the flags and count, binds each slot to
+its path and handles staging, verification and publication.
 
 [The row rules](bootstrap/emit.omega) drive both witness builds and replay.
 After checking arity, they select predicate nodes, preconditions, any

@@ -70,6 +70,25 @@ fn zero_difference_rejects_lookalikes_and_preserves_intermediate_obligations() {
 }
 
 #[test]
+fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function() {
+    for count in [0, 1, 2, usize::MAX] {
+        for module in [false, true] {
+            for finite in [false, true] {
+                let mut expected = [true; 10];
+                expected[..4].copy_from_slice(&[false, finite, module, module]);
+                assert_eq!(column::outputs(module, finite, false, count), Some(expected));
+                expected[0] = true;
+                assert_eq!(
+                    column::outputs(module, finite, true, count),
+                    (finite && count == 1).then_some(expected),
+                    "module={module}, finite={finite}, functions={count}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn replay_next_checks_batch_size_and_index_overflow() {
     assert_eq!(limits::replay_next(0, 256), Some(256));
     assert_eq!(limits::replay_next(256, 1), Some(257));

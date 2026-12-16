@@ -1,5 +1,17 @@
 module compiler::emit;
 
+// Admission followed by the publication slots: replay, finite, module,
+// driver, target, source proof, compiled proof, implementation, native, report.
+fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[11]
+    witness(lib=1,finite=1,replay=1,functions=1)
+    requires lib<=1 && finite<=1 && replay<=1
+    ensures result==[select(replay<=0,1,select(functions==1,finite,0)),
+        replay,finite,lib,lib,1,1,1,1,1,1]
+{
+    let admitted=select(replay<=0,1,select(functions==1,finite,0));
+    return [admitted,replay,finite,lib,lib,1,1,1,1,1,1];
+}
+
 // Read offset i of the selected layout. Zero terminates the stream.
 // Each @ consumes the next argument, in order, without rescanning it.
 

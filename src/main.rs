@@ -258,7 +258,71 @@ fn compare(
     Ok(report)
 }
 
-// verus-boundary 34f823bc8bd089a5514e6c6b3fc1223b2d9df033bbe185a057e8537bf9e5f1de Read sources, dispatch tools, verify through L0 and publish files.
+// Host names for the slots of column::outputs. Leave private driver checks in staging.
+const OUTPUTS: [&str; 10] = [
+    "replay",
+    "finite",
+    "module.rs",
+    "driver.rs",
+    "target.mm0",
+    "proof.mm1",
+    "proof.mmb",
+    "impl.rs",
+    "native",
+    "report.json",
+];
+
+// verus-boundary 875e3f81df53ea21f9ba2785fbf850a762d35baf3190a7b80f309f9e1363bb1d Move the planned files and restore previous outputs on a failed rename.
+fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()> {
+    let entries = OUTPUTS.into_iter().zip(plan);
+    if !out.try_exists().map_err(io)? {
+        let ready = stage.path().join("ready");
+        fs::create_dir(&ready).map_err(io)?;
+        for (name, enabled) in entries {
+            if enabled {
+                fs::rename(stage.path().join(name), ready.join(name)).map_err(io)?;
+            }
+        }
+        return fs::rename(ready, out).map_err(io);
+    }
+
+    // Retain unrelated entries and directory permissions. Inspect every slot before moving any.
+    let previous = stage.path().join("previous");
+    fs::create_dir(&previous).map_err(io)?;
+    let mut moves = Vec::new();
+    for (name, enabled) in entries {
+        let path = out.join(name);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+            Ok(meta) if enabled && meta.is_file() && !matches!(name, "finite" | "replay") => {
+                moves.push((path.clone(), previous.join(name)));
+            }
+            Ok(_) => return Err(format!("OUTPUT_EXISTS: conflicting output {name}")),
+        }
+        if enabled {
+            moves.push((stage.path().join(name), path));
+        }
+    }
+    for (i, (from, to)) in moves.iter().enumerate() {
+        if let Err(e) = fs::rename(from, to) {
+            for (src, dst) in moves[..i].iter().rev() {
+                if let Err(restore) = fs::rename(dst, src) {
+                    let saved = stage.keep();
+                    return Err(format!(
+                        "IO_ERROR: {e}, restoring {} failed ({restore}), retained {}",
+                        src.display(),
+                        saved.display()
+                    ));
+                }
+            }
+            return Err(io(e));
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary f8dd501c4403615f58778000029a4e15d899852ac3e12d5addcac4a40ed8c1a6 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -285,10 +349,14 @@ fn build(o: Options) -> Result<Value> {
     let text = std::str::from_utf8(&source)
         .map_err(|e| format!("PARSE_ERROR: UTF-8 at byte {}", e.valid_up_to()))?;
     let mut funcs = front::parse(text)?;
-    let replay = match &o.replay {
-        Some(file) if o.finite && funcs.len() == 1 => Some(fs::File::open(file).map_err(io)?),
-        Some(_) => return Err("USAGE: replay requires --finite and one function".into()),
-        None => None,
+    let plan = column::outputs(o.module, o.finite, o.replay.is_some(), funcs.len())
+        .ok_or("USAGE: replay requires --finite and one function")?;
+    let [replay, finite, module, ..] = plan;
+    let replay = if replay {
+        let path = o.replay.ok_or("USAGE: missing replay path")?;
+        Some(fs::File::open(path).map_err(io)?)
+    } else {
+        None
     };
     for f in &mut funcs {
         scout::prepare(f, scout::run).map_err(|err| {
@@ -313,7 +381,7 @@ fn build(o: Options) -> Result<Value> {
         .map_err(io)?;
     let dir = stage.path();
     compile_proof(dir, initial)?;
-    if o.module {
+    if module {
         for (name, body) in [
             ("module.rs", native::render(&funcs, true)),
             ("driver.rs", native::driver(&funcs)),
@@ -324,30 +392,9 @@ fn build(o: Options) -> Result<Value> {
             fs::write(dir.join(name), body).map_err(io)?;
         }
     }
-    let report = differential(&funcs, o.count, dir, o.finite, o.module, replay)?;
+    let report = differential(&funcs, o.count, dir, finite, module, replay)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
-    fs::create_dir_all(&o.out).map_err(io)?;
-    if o.replay.is_some() {
-        fs::rename(dir.join("replay"), o.out.join("replay")).map_err(io)?;
-    }
-    if o.finite {
-        fs::rename(dir.join("finite"), o.out.join("finite")).map_err(io)?;
-    }
-    if o.module {
-        for name in ["module.rs", "driver.rs"] {
-            fs::rename(dir.join(name), o.out.join(name)).map_err(io)?;
-        }
-    }
-    for name in [
-        "target.mm0",
-        "proof.mm1",
-        "proof.mmb",
-        "impl.rs",
-        "native",
-        "report.json",
-    ] {
-        fs::rename(dir.join(name), o.out.join(name)).map_err(io)?;
-    }
+    publish(stage, &o.out, plan)?;
     Ok(report)
 }
 
@@ -389,5 +436,86 @@ fn main() {
             eprintln!("{result}");
             std::process::exit(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod publication {
+    use super::*;
+
+    fn staged(root: &Path) -> tempfile::TempDir {
+        let stage = tempfile::tempdir_in(root).unwrap();
+        for name in OUTPUTS {
+            if matches!(name, "finite" | "replay") {
+                fs::create_dir(stage.path().join(name)).unwrap();
+            } else {
+                fs::write(stage.path().join(name), "new").unwrap();
+            }
+        }
+        fs::write(stage.path().join("consumer.rs"), "private").unwrap();
+        stage
+    }
+
+    #[test]
+    fn late_conflict_leaves_every_target_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("out");
+        fs::create_dir_all(out.join("report.json")).unwrap();
+        fs::write(out.join("impl.rs"), "old").unwrap();
+        let error = publish(staged(root.path()), &out, [true; 10]).unwrap_err();
+        assert!(error.starts_with("OUTPUT_EXISTS"));
+        assert_eq!(fs::read_to_string(out.join("impl.rs")).unwrap(), "old");
+        assert!(out.join("report.json").is_dir());
+        assert_eq!(out.read_dir().unwrap().count(), 2);
+    }
+
+    #[test]
+    fn missing_last_source_rolls_back_files_and_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("out");
+        let default = column::outputs(false, false, false, 1).unwrap();
+        publish(staged(root.path()), &out, default).unwrap();
+        assert_eq!(out.read_dir().unwrap().count(), 6);
+        for name in &OUTPUTS[4..] {
+            fs::write(out.join(name), "old").unwrap();
+        }
+        fs::write(out.join("notes"), "mine").unwrap();
+        let stage = staged(root.path());
+        fs::remove_file(stage.path().join("report.json")).unwrap();
+        assert!(
+            publish(stage, &out, [true; 10])
+                .unwrap_err()
+                .starts_with("IO_ERROR")
+        );
+        assert_eq!(out.read_dir().unwrap().count(), 7);
+        for name in &OUTPUTS[4..] {
+            assert_eq!(fs::read_to_string(out.join(name)).unwrap(), "old");
+        }
+        publish(staged(root.path()), &out, default).unwrap();
+        assert_eq!(fs::read_to_string(out.join("notes")).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(out.join("report.json")).unwrap(), "new");
+        assert_eq!(out.read_dir().unwrap().count(), 7);
+    }
+
+    #[test]
+    fn plain_build_cannot_mix_in_previous_module_files() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("existing");
+        fs::create_dir(&out).unwrap();
+        publish(
+            staged(root.path()),
+            &out,
+            column::outputs(true, false, false, 1).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out.read_dir().unwrap().count(), 8);
+        fs::write(out.join("report.json"), "old").unwrap();
+        let plan = column::outputs(false, false, false, 1).unwrap();
+        assert!(
+            publish(staged(root.path()), &out, plan)
+                .unwrap_err()
+                .starts_with("OUTPUT_EXISTS")
+        );
+        assert_eq!(fs::read_to_string(out.join("report.json")).unwrap(), "old");
     }
 }
