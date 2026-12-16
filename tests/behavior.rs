@@ -5638,6 +5638,27 @@ fn quoted_bytes_preserve_escape_and_capacity_rules() {
 }
 
 #[test]
+fn utf8_windows_and_scalar_bytes_match_rust() {
+    use column::{scalar_bytes, source_scalar};
+    for code in 0..=0x10ffff {
+        let c = u64::from(code);
+        let Some(ch) = char::from_u32(code) else {
+            assert_eq!(scalar_bytes(c), None);
+            continue;
+        };
+        let mut bytes = [0; 4];
+        let width = ch.encode_utf8(&mut bytes).len();
+        assert_eq!(scalar_bytes(c), Some((bytes, width)));
+        assert_eq!(source_scalar(bytes), (code, width as u64));
+        bytes[width..].fill(b'x');
+        assert_eq!(source_scalar(bytes), (code, width as u64));
+    }
+    for c in [0x110000, 0x200000, 1 << 32, u64::MAX] {
+        assert_eq!(scalar_bytes(c), None);
+    }
+}
+
+#[test]
 fn every_nonzero_unicode_scalar_round_trips() {
     use std::fmt::Write;
     let mut encoded = String::with_capacity(16);
@@ -6838,5 +6859,32 @@ fn qualified_calls_keep_distinct_slots_after_many_shared_prefixes() {
     ] {
         let err = front::parse(&src.replace(from, to)).unwrap_err();
         assert!(err.contains(reason), "{err}");
+    }
+}
+
+#[test]
+fn utf8_windows_and_escapes_keep_byte_indices_and_certificates() {
+    let value = "A\u{80}\u{800}\u{10000}\u{10ffff}";
+    let raw = byte_rule(&format!("\"{value}\""));
+    let escaped = byte_rule(r#""\u0041\u0080\u0800\ud800\udc00\udbff\udfff""#);
+    let prefix = "//\u{10ffff}\u{800}\u{80}\n\u{85}\u{3000}";
+    let build = |source: &str| {
+        let f = front::parse(source).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let cert = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+        for (i, b) in value.bytes().chain([0]).enumerate() {
+            let input = [i as u64];
+            let expected = (true, vec![u64::from(b)]);
+            assert_eq!(native::interpret(&f, &input).unwrap(), expected);
+            assert_eq!(cert.observe(&input).unwrap(), expected);
+        }
+        (cert.ocirc, cert.witness, cert.lrat)
+    };
+    assert_eq!(build(&raw), build(&format!("{prefix}{escaped}")));
+    for c in ['\u{80}', '\u{800}', '\u{10000}', '\u{10ffff}'] {
+        let source = format!("{prefix}{c}\"\\uD800");
+        assert_eq!(front::lex(&source).err().unwrap(),
+            format!("PARSE_ERROR: invalid symbol {:?} at byte {}", Some(c), prefix.len()));
     }
 }

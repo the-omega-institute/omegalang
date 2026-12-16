@@ -2694,6 +2694,66 @@ pub fn text_step(state: u64, c: u8) -> [u64; 3] {
     generated_text::omega_text_step([state, c as u64]).1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Constraints on the first character only. Later bytes may start the
+    // next character or be zero padding at the end of the source.
+    pub open spec fn utf8_window(b: [u8; 4]) -> bool {
+        b[0] < 128 || (
+            194 <= b[0] <= 244 && 128 <= b[1] <= 191
+            && (b[0] >= 224 ==> 128 <= b[2] <= 191)
+            && (b[0] >= 240 ==> 128 <= b[3] <= 191)
+            && (b[0] == 224 ==> b[1] >= 160)
+            && (b[0] == 237 ==> b[1] < 160)
+            && (b[0] == 240 ==> b[1] >= 144)
+            && (b[0] == 244 ==> b[1] < 144)
+        )
+    }
+
+    pub open spec fn unicode_scalar(c: int) -> bool {
+        0 <= c <= 0x10ffff && !(0xd800 <= c <= 0xdfff)
+    }
+
+    // Radix weights and byte offsets define both directions independently
+    // of the generated additions and choice of width.
+    pub open spec fn utf8_value(b: [u8; 4], c: int, n: int) -> bool {
+        unicode_scalar(c) && utf8_window(b) && (
+            (n == 1 && c < 128 && c == b[0])
+            || (n == 2 && 128 <= c < 2048 && 194 <= b[0] <= 223
+                && c == (b[0]-192)*64 + (b[1]-128))
+            || (n == 3 && 2048 <= c < 65536 && 224 <= b[0] <= 239
+                && c == (b[0]-224)*4096 + (b[1]-128)*64 + (b[2]-128))
+            || (n == 4 && 65536 <= c && 240 <= b[0] <= 244
+                && c == (b[0]-240)*262144 + (b[1]-128)*4096 + (b[2]-128)*64 + (b[3]-128))
+        )
+    }
+}
+
+/// The scanner supplies a window at a character boundary of a Rust str.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires utf8_window(bytes),
+    ensures utf8_value(bytes, r.0 as int, r.1 as int),
+))]
+pub fn source_scalar(bytes: [u8; 4]) -> (u32, u64) {
+    let a = bytes[0] as u64;
+    let (_, [c, width]) = generated_text::omega_source_scalar([
+        a, a % 32, a % 16, bytes[1] as u64 % 64, bytes[2] as u64 % 64, bytes[3] as u64 % 64,
+    ]);
+    (c as u32, width)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == unicode_scalar(c as int),
+        r.is_some() ==> utf8_value(r.unwrap().0, c as int, r.unwrap().1 as int),
+        r.is_some() ==> forall|i: int| r.unwrap().1 <= i < 4 ==> r.unwrap().0[i] == 0,
+))]
+pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
+    let (_, [b0, b1, b2, b3, width]) = generated_text::omega_scalar_bytes([
+        c, c % 64, c / 64 % 64, c / 4096 % 64, c / 262144 % 8,
+    ]);
+    if width == 0 { None } else { Some(([b0 as u8, b1 as u8, b2 as u8, b3 as u8], width as usize)) }
+}
+
 /// Invalid, scalar, pending high surrogate, or embedded zero.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires high <= 65535, u <= 65535,

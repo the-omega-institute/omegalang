@@ -14,15 +14,14 @@ The generated rules classify Unicode whitespace and check spans, the
 parentheses and brackets count toward the nesting limit of 64.
 Opening a 65th level reports the delimiter's byte offset.
 
-[Text rules](bootstrap/text.omega) recognize quotes, escapes and hexadecimal
-digits, validate UTF-16 surrogate pairs and check the 128-byte limit
-on the decoded UTF-8. For example, 32 four-byte characters fit. One
-more byte causes an error at the opening quote.
-[Verus](src/column.rs) checks the scanner transitions and bounds.
-[Rust](src/front.rs) iterates, provides bytes, scalar values and UTF-8
-widths from the same input, checks slice boundaries, encodes scalars,
-stores tokens and reports errors. Each token borrows its source spelling.
-A string also holds its decoded bytes, so `byte` only reads them.
+[Text rules](bootstrap/text.omega) read the first scalar and its width
+from a four-byte source window. For example, the scanner skips three
+bytes for the space U+3000 before reporting the next invalid symbol.
+Inside quotes the rules recognize escapes and hexadecimal digits,
+validate UTF-16 surrogate pairs and emit the shortest UTF-8 encoding.
+The 128-byte limit admits 32 four-byte characters. One more byte causes
+an error at the opening quote. Each token borrows its source spelling.
+A string also holds its decoded bytes, so `byte` reads them directly.
 
 ## Bit widths
 
@@ -739,7 +738,7 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
+[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, source windows, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of
@@ -765,10 +764,16 @@ Each successful text step takes one byte. Closing the quote delivers a
 token and resumes scanning, or returns immediately for the standalone
 `quoted` entry. This entry uses the given offset and the 128-byte text
 limit even when the surrounding input exceeds the source limit. Invalid
-escapes and decoded zero take precedence over a full buffer. The proofs
-assume [Rust](src/front.rs) supplies the original byte window, UTF-8
-widths and counts. Rust checks slice boundaries, encodes scalars, stores
-tokens and reports errors at the selected offsets.
+escapes and decoded zero take precedence over a full buffer.
+
+[Verus](src/column.rs) checks `source_scalar` and `scalar_bytes` against
+UTF-8 lead and continuation byte ranges, place values and minimum widths.
+The encoder accepts zero and rejects surrogates and values above U+10FFFF.
+The text grammar rejects escaped zero separately. The decoder assumes
+[Rust](src/front.rs) supplies a window at a character boundary of a valid
+`str`, padding missing bytes with zero. Rust provides counts and bit
+groups, checks slice boundaries, stores bytes and tokens and reports
+errors at the selected offsets.
 
 [Terminal rules](bootstrap/terminal.omega) use the complete spelling of
 each token. `result` is reserved and `resultx` is a valid name. The

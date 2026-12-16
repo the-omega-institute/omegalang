@@ -261,6 +261,161 @@ pub fn omega_join(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 4294967295u64 && x[1] <= 63u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) + (x[0] as int);
+                let t1 = (t0 as int) + (t0 as int);
+                let t2 = (t1 as int) + (t1 as int);
+                let t3 = (t2 as int) + (t2 as int);
+                let t4 = (t3 as int) + (t3 as int);
+                let t5 = (t4 as int) + (t4 as int);
+                let t6 = (t5 as int) + (x[1] as int);
+                r.1[0] == t6
+            },
+))]
+pub fn omega_append6(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 4294967295u64 && x[1] <= 63u64);
+    let t0 = x[0].checked_add(x[0]).unwrap();
+    let t1 = t0.checked_add(t0).unwrap();
+    let t2 = t1.checked_add(t1).unwrap();
+    let t3 = t2.checked_add(t2).unwrap();
+    let t4 = t3.checked_add(t3).unwrap();
+    let t5 = t4.checked_add(t4).unwrap();
+    let t6 = t5.checked_add(x[1]).unwrap();
+    assert!(x[0] <= 4294967295u64);
+    (true, [t6])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 255u64 && x[1] <= 31u64 && x[2] <= 15u64 && x[3] <= 63u64 && x[4] <= 63u64 && x[5] <= 63u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (223u64 as int) { x[1] as int } else { x[2] as int };
+                let t1 = (t0 as int) + (t0 as int);
+                let t2 = (t1 as int) + (t1 as int);
+                let t3 = (t2 as int) + (t2 as int);
+                let t4 = (t3 as int) + (t3 as int);
+                let t5 = (t4 as int) + (t4 as int);
+                let t6 = (t5 as int) + (t5 as int);
+                let t7 = (t6 as int) + (x[3] as int);
+                let t8 = (t7 as int) + (t7 as int);
+                let t9 = (t8 as int) + (t8 as int);
+                let t10 = (t9 as int) + (t9 as int);
+                let t11 = (t10 as int) + (t10 as int);
+                let t12 = (t11 as int) + (t11 as int);
+                let t13 = (t12 as int) + (t12 as int);
+                let t14 = (t13 as int) + (x[4] as int);
+                let t15 = (t14 as int) + (t14 as int);
+                let t16 = (t15 as int) + (t15 as int);
+                let t17 = (t16 as int) + (t16 as int);
+                let t18 = (t17 as int) + (t17 as int);
+                let t19 = (t18 as int) + (t18 as int);
+                let t20 = (t19 as int) + (t19 as int);
+                let t21 = (t20 as int) + (x[5] as int);
+                let t22 = if (x[0] as int) <= (239u64 as int) { t14 as int } else { t21 as int };
+                let t23 = if (x[0] as int) <= (223u64 as int) { t7 as int } else { t22 as int };
+                let t24 = if (x[0] as int) <= (127u64 as int) { x[0] as int } else { t23 as int };
+                let t25 = if (x[0] as int) <= (239u64 as int) { 3u64 as int } else { 4u64 as int };
+                let t26 = if (x[0] as int) <= (223u64 as int) { 2u64 as int } else { t25 as int };
+                let t27 = if (x[0] as int) <= (127u64 as int) { 1u64 as int } else { t26 as int };
+                r.1[0] == t24 && r.1[1] == t27
+            },
+))]
+pub fn omega_source_scalar(x: [u64; 6]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 255u64 && x[1] <= 31u64 && x[2] <= 15u64 && x[3] <= 63u64 && x[4] <= 63u64 && x[5] <= 63u64);
+    let t0 = if x[0] <= 223u64 { x[1] } else { x[2] };
+    let t1 = t0.checked_add(t0).unwrap();
+    let t2 = t1.checked_add(t1).unwrap();
+    let t3 = t2.checked_add(t2).unwrap();
+    let t4 = t3.checked_add(t3).unwrap();
+    let t5 = t4.checked_add(t4).unwrap();
+    let t6 = t5.checked_add(t5).unwrap();
+    let t7 = t6.checked_add(x[3]).unwrap();
+    let t8 = t7.checked_add(t7).unwrap();
+    let t9 = t8.checked_add(t8).unwrap();
+    let t10 = t9.checked_add(t9).unwrap();
+    let t11 = t10.checked_add(t10).unwrap();
+    let t12 = t11.checked_add(t11).unwrap();
+    let t13 = t12.checked_add(t12).unwrap();
+    let t14 = t13.checked_add(x[4]).unwrap();
+    let t15 = t14.checked_add(t14).unwrap();
+    let t16 = t15.checked_add(t15).unwrap();
+    let t17 = t16.checked_add(t16).unwrap();
+    let t18 = t17.checked_add(t17).unwrap();
+    let t19 = t18.checked_add(t18).unwrap();
+    let t20 = t19.checked_add(t19).unwrap();
+    let t21 = t20.checked_add(x[5]).unwrap();
+    let t22 = if x[0] <= 239u64 { t14 } else { t21 };
+    let t23 = if x[0] <= 223u64 { t7 } else { t22 };
+    let t24 = if x[0] <= 127u64 { x[0] } else { t23 };
+    let t25 = if x[0] <= 239u64 { 3u64 } else { 4u64 };
+    let t26 = if x[0] <= 223u64 { 2u64 } else { t25 };
+    let t27 = if x[0] <= 127u64 { 1u64 } else { t26 };
+    assert!(x[3] <= 63u64);
+    assert!(x[4] <= 63u64);
+    assert!(x[5] <= 63u64);
+    assert!(t0 <= 4294967295u64);
+    assert!(t7 <= 4294967295u64);
+    assert!(t14 <= 4294967295u64);
+    (true, [t24, t27])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[1] <= 63u64 && x[2] <= 63u64 && x[3] <= 63u64 && x[4] <= 7u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (57343u64 as int) { 0u64 as int } else { 3u64 as int };
+                let t1 = if (x[0] as int) <= (55295u64 as int) { 3u64 as int } else { t0 as int };
+                let t2 = if (x[0] as int) <= (1114111u64 as int) { 4u64 as int } else { 0u64 as int };
+                let t3 = if (x[0] as int) <= (65535u64 as int) { t1 as int } else { t2 as int };
+                let t4 = if (x[0] as int) <= (2047u64 as int) { 2u64 as int } else { t3 as int };
+                let t5 = if (x[0] as int) <= (127u64 as int) { 1u64 as int } else { t4 as int };
+                let t6 = (192u64 as int) + (x[2] as int);
+                let t7 = (224u64 as int) + (x[3] as int);
+                let t8 = (240u64 as int) + (x[4] as int);
+                let t9 = if (x[0] as int) <= (65535u64 as int) { t7 as int } else { t8 as int };
+                let t10 = if (x[0] as int) <= (2047u64 as int) { t6 as int } else { t9 as int };
+                let t11 = if (x[0] as int) <= (127u64 as int) { x[0] as int } else { t10 as int };
+                let t12 = (128u64 as int) + (x[1] as int);
+                let t13 = (128u64 as int) + (x[2] as int);
+                let t14 = (128u64 as int) + (x[3] as int);
+                let t15 = if (x[0] as int) <= (65535u64 as int) { t13 as int } else { t14 as int };
+                let t16 = if (x[0] as int) <= (2047u64 as int) { t12 as int } else { t15 as int };
+                let t17 = if (x[0] as int) <= (127u64 as int) { 0u64 as int } else { t16 as int };
+                let t18 = if (x[0] as int) <= (65535u64 as int) { t12 as int } else { t13 as int };
+                let t19 = if (x[0] as int) <= (2047u64 as int) { 0u64 as int } else { t18 as int };
+                let t20 = if (x[0] as int) <= (65535u64 as int) { 0u64 as int } else { t12 as int };
+                r.1[0] == t11 && r.1[1] == t17 && r.1[2] == t19 && r.1[3] == t20 && r.1[4] == t5
+            },
+))]
+pub fn omega_scalar_bytes(x: [u64; 5]) -> (bool, [u64; 5]) {
+    assert!(x[1] <= 63u64 && x[2] <= 63u64 && x[3] <= 63u64 && x[4] <= 7u64);
+    let t0 = if x[0] <= 57343u64 { 0u64 } else { 3u64 };
+    let t1 = if x[0] <= 55295u64 { 3u64 } else { t0 };
+    let t2 = if x[0] <= 1114111u64 { 4u64 } else { 0u64 };
+    let t3 = if x[0] <= 65535u64 { t1 } else { t2 };
+    let t4 = if x[0] <= 2047u64 { 2u64 } else { t3 };
+    let t5 = if x[0] <= 127u64 { 1u64 } else { t4 };
+    let t6 = 192u64.checked_add(x[2]).unwrap();
+    let t7 = 224u64.checked_add(x[3]).unwrap();
+    let t8 = 240u64.checked_add(x[4]).unwrap();
+    let t9 = if x[0] <= 65535u64 { t7 } else { t8 };
+    let t10 = if x[0] <= 2047u64 { t6 } else { t9 };
+    let t11 = if x[0] <= 127u64 { x[0] } else { t10 };
+    let t12 = 128u64.checked_add(x[1]).unwrap();
+    let t13 = 128u64.checked_add(x[2]).unwrap();
+    let t14 = 128u64.checked_add(x[3]).unwrap();
+    let t15 = if x[0] <= 65535u64 { t13 } else { t14 };
+    let t16 = if x[0] <= 2047u64 { t12 } else { t15 };
+    let t17 = if x[0] <= 127u64 { 0u64 } else { t16 };
+    let t18 = if x[0] <= 65535u64 { t12 } else { t13 };
+    let t19 = if x[0] <= 2047u64 { 0u64 } else { t18 };
+    let t20 = if x[0] <= 65535u64 { 0u64 } else { t12 };
+    (true, [t11, t17, t19, t20, t5])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 8u64 && x[1] <= 255u64,
     ensures r.0 == (true),
             r.0 ==> {

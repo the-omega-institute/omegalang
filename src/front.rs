@@ -476,20 +476,27 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>> {
     Ok(scan(s, 0, 0)?.0)
 }
 
-// verus-boundary 7f23a6ba4f475731180a393cc6e36b54a29f7c8cd30e9b1e0b0e2935cb0e9689 Supply UTF-8 windows, encode scalars, store tokens and report the selected error at its origin.
+// verus-boundary 9a6360b65e78033d17a293d5106f17fa5fbef73af71a8dfb44f8493d1604a255 Supply UTF-8 windows at character boundaries, store decoded bytes and tokens and report the selected error at its origin.
 fn scan(s: &str, mut pos: usize, mut phase: u64) -> Result<(Vec<Token<'_>>, usize, Vec<u8>)> {
     let (mut tokens, mut out) = (Vec::new(), Vec::new());
     let (mut depth, mut mode, mut start) = (0, 0, pos);
     let (mut state, mut high, mut unit) = (8, 0, 0);
     loop {
+        let mut symbol = None;
         let [after, end, origin, action, next_phase, level] = match column::scanner_route(s.len(), pos, mode, phase) {
             1 => {
-                let rest = &s[pos..];
-                let ch = rest.chars().next().unwrap_or('\0');
-                let byte = |i: usize| u64::from(rest.as_bytes().get(i).copied().unwrap_or(0));
+                // The cursor is at a UTF-8 boundary. Only EOF pads the first byte.
+                let rest = &s.as_bytes()[pos..];
+                let byte = |i: usize| rest.get(i).copied().unwrap_or(0);
+                let window = [byte(0), byte(1), byte(2), byte(3)];
+                let (scalar, width) = column::source_scalar(window);
+                if !rest.is_empty() {
+                    symbol = Some(scalar);
+                }
                 column::scanner_step(s.len(), [
-                    mode, byte(0), byte(1), byte(2), u64::from(column::unicode_space(ch as u32)),
-                    ch.len_utf8() as u64, pos as u64, start as u64, tokens.len() as u64,
+                    mode, window[0] as u64, window[1] as u64, window[2] as u64,
+                    u64::from(column::unicode_space(scalar)), width,
+                    pos as u64, start as u64, tokens.len() as u64,
                 ], depth)
             }
             2 => {
@@ -505,11 +512,10 @@ fn scan(s: &str, mut pos: usize, mut phase: u64) -> Result<(Vec<Token<'_>>, usiz
                 let invalid = || format!("PARSE_ERROR: invalid text at byte {start}");
                 let byte = s.as_bytes().get(pos).copied().unwrap_or(0);
                 let [next, pending, prefix, event, value] = column::decode_byte(state, high, unit, byte);
-                let mut buf = [value as u8; 4];
-                let width = if event == 4 {
-                    char::from_u32(value as u32).ok_or_else(invalid)?.encode_utf8(&mut buf).len()
+                let (buf, width) = if event == 4 {
+                    column::scalar_bytes(value).ok_or_else(invalid)?
                 } else {
-                    1
+                    ([value as u8; 4], 1)
                 };
                 let [write, end, resume, decoder] =
                     column::text_output(event, out.len(), width, phase, next, pos, s.len());
@@ -540,7 +546,7 @@ fn scan(s: &str, mut pos: usize, mut phase: u64) -> Result<(Vec<Token<'_>>, usiz
             5 => return Err(span()),
             6 => return Err(format!("CAPACITY: nesting {DEPTH} at byte {start}")),
             _ => return Err(format!(
-                "PARSE_ERROR: invalid symbol {:?} at byte {pos}", s[pos..].chars().next()
+                "PARSE_ERROR: invalid symbol {:?} at byte {pos}", symbol.and_then(char::from_u32)
             )),
         }
     }
