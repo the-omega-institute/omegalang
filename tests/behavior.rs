@@ -4464,6 +4464,29 @@ fn declaration_heads_and_incomplete_paths_preserve_diagnostics() {
 }
 
 #[test]
+fn declaration_reads_require_the_entire_terminal_before_changing_scope() {
+    for (state, spelling, effect) in [
+        (4, ";", 1), (7, "=", 0), (9, ";", 2), (11, "instantiate", 0),
+        (12, "(", 0), (14, "=", 0), (15, "[", 0), (18, "]", 0), (19, ")", 0),
+        (20, "fn", 0), (21, "<", 0), (22, "const", 0), (23, "WidthParameter", 0),
+        (24, ":", 0), (25, "usize", 0), (26, ">", 3), (27, "fn", 3),
+    ] {
+        let read = |w: &[u8]| column::declaration_read(state, w, b"WidthParameter", 2, 5);
+        let word = spelling.as_bytes();
+        assert_eq!(read(word), (1, effect, if effect == 1 { 5 } else { 2 }, 5));
+        let reject = (if state == 23 { 7 } else { 0 }, 0, 2, 5);
+        for i in 0..word.len() {
+            assert_eq!(read(&word[..i]), reject);
+            let mut changed = word.to_vec();
+            changed[i] ^= 1;
+            assert_eq!(read(&changed), reject);
+        }
+        assert_eq!(read(&[word, b"\0"].concat()), reject);
+        assert_eq!(read(&[word, b"x"].concat()), reject);
+    }
+}
+
+#[test]
 fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
     let src = "module a::b; type T=U64;
         fn prior(x:T)->T witness(x=1) requires x<=1 ensures result==x {return x;}
@@ -4472,7 +4495,7 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
     let fs = front::parse(src).unwrap();
     assert_eq!(fs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
                ["prior", "copy_b16", "copy_b8"]);
-    let (_, first, limit) = column::declaration_scope(26, 0, 1);
+    let (_, _, first, limit) = column::declaration_read(26, b">", b"W", 0, 1);
     assert_eq!(column::symbol_slot(1, first, limit, false), Some(0));
     assert_eq!(column::symbol_slot(2, first, limit, false), None);
     let self_call = src.replace("t=prior(x)", "t=copy_b16(x)");

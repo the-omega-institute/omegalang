@@ -1130,7 +1130,7 @@ pub fn layout(delimiter: u8) -> [u64; 6] {
         else if state == 28 { 8 } else if state == 29 { 9 } else { 0 }),
         r == 0 ==> state <= 27,
 ))]
-pub fn declaration_action(state: u64) -> u64 {
+fn declaration_action(state: u64) -> u64 {
     generated_terminal::omega_declaration([state]).1[0]
 }
 
@@ -1163,16 +1163,94 @@ pub fn declaration(state: u64, word: &[u8], exports: usize) -> u64 {
     generated_decl::omega_step([state, look, exports as u64]).1[0]
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn declaration_text(state: u64) -> Seq<u8> {
+        if state == 4 || state == 9 { seq![b';'] }
+        else if state == 7 || state == 14 { seq![b'='] }
+        else if state == 11 { seq![b'i',b'n',b's',b't',b'a',b'n',b't',b'i',b'a',b't',b'e'] }
+        else if state == 12 { seq![b'('] }
+        else if state == 15 { seq![b'['] }
+        else if state == 18 { seq![b']'] }
+        else if state == 19 { seq![b')'] }
+        else if state == 21 { seq![b'<'] }
+        else if state == 22 { seq![b'c',b'o',b'n',b's',b't'] }
+        else if state == 24 { seq![b':'] }
+        else if state == 25 { seq![b'u',b's',b'i',b'z',b'e'] }
+        else if state == 26 { seq![b'>'] }
+        else { seq![b'f',b'n'] }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires state <= 27, first <= exports <= 4096,
-    ensures
-        r.0 == (if state == 4 { 1int } else if state == 9 { 2 }
-                else if state == 26 || state == 27 { 3 } else { 0 }),
-        r.1 == (if state == 4 { exports } else { first }), r.2 == exports,
+    requires state <= 27, i <= 11,
+    ensures r <= 255, (r == 0) == (i >= declaration_text(state).len()),
+        i < declaration_text(state).len() ==> r == declaration_text(state)[i as int],
 ))]
-pub fn declaration_scope(state: u64, first: usize, exports: usize) -> (u64, usize, usize) {
-    let (_, [kind, begin, limit]) = generated_decl::omega_scope([state, first as u64, exports as u64]);
-    (kind, begin as usize, limit as usize)
+fn declaration_byte(state: u64, i: usize) -> u64 {
+    generated_decl::omega_terminal([state, i as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 27,
+    ensures r == (word@ == declaration_text(state)),
+))]
+fn declaration_matches(state: u64, word: &[u8]) -> bool {
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            state <= 27, i <= word.len(),
+            verus_proof_expr!(i <= declaration_text(state).len() <= 11),
+            verus_proof_expr!(forall|j: int| 0 <= j < i ==> word@[j] == declaration_text(state)[j]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((word.len() - i,));
+        let want = declaration_byte(state, i);
+        let (_, [event]) = generated_decl::omega_probe([
+            want, decl_byte(word, i), i as u64, word.len() as u64,
+        ]);
+        if event != 2 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if event == 1 { vstd::assert_seqs_equal!(word@, declaration_text(state)); }
+            }
+            return event == 1;
+        }
+        i += 1;
+    }
+}
+
+/// A mismatched terminal has no scope effect. The caller performs each
+/// selected read before applying the returned scope change.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= state <= 29, first <= exports <= 4096,
+    ensures
+        r.0 == (if state == 1 || state == 3 || state == 5 || state == 10 || state == 17 { 1int }
+            else if state == 2 { 2 } else if state == 6 { 3 } else if state == 8 { 4 }
+            else if state == 13 { 5 } else if state == 16 { 6 }
+            else if state == 28 { 8 } else if state == 29 { 9 }
+            else if state == 23 { if binder.len() > 0 && word@ == binder@ { 1 } else { 7 } }
+            else if word@ == declaration_text(state) { 1 } else { 0 }),
+        r.0 == 0 ==> state <= 27,
+        r.1 == (if r.0 == 0 { 0int } else if state == 4 { 1 } else if state == 9 { 2 }
+                else if state == 26 || state == 27 { 3 } else { 0 }),
+        r.1 != 0 ==> r.0 == 1 && word.len() > 0,
+        r.2 == (if r.1 == 1 { exports } else { first }), r.3 == exports,
+))]
+pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, exports: usize)
+    -> (u64, u64, usize, usize)
+{
+    let action = declaration_action(state);
+    let same = match action {
+        0 => declaration_matches(state, word),
+        7 => !binder.is_empty() && name_order(word, binder) == 0,
+        _ => true,
+    };
+    let (_, [read, kind, begin, limit]) = generated_decl::omega_scope([
+        state, first as u64, exports as u64, action, same as u64,
+    ]);
+    (read, kind, begin as usize, limit as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
