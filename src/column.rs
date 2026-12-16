@@ -2626,6 +2626,7 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
         r[3] == 2 && x[6] == r[1] ==> x[0] == 1 && r[0] == 0,
         r[3] == 3 ==> r[0] == 0 && r[2] == r[1] == x[6] && x[1] == 34 && x[8] < 4096,
         r[3] == 4 ==> x[8] == 4096,
+        r[3] == 0 ==> r[1] == x[6],
         x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
 ))]
 pub fn scanner_step(size: usize, x: [u64; 9], depth: u64) -> [u64; 6] {
@@ -2729,10 +2730,10 @@ verus! {
     }
 }
 
-/// The scanner supplies a window at a character boundary of a Rust str.
+/// Width is bounded even before establishing a UTF-8 character boundary.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires utf8_window(bytes),
-    ensures utf8_value(bytes, r.0 as int, r.1 as int),
+    ensures 1 <= r.1 <= 4, bytes[0] < 128 ==> r.0 == bytes[0],
+        utf8_window(bytes) ==> utf8_value(bytes, r.0 as int, r.1 as int),
 ))]
 pub fn source_scalar(bytes: [u8; 4]) -> (u32, u64) {
     let a = bytes[0] as u64;
@@ -2794,6 +2795,7 @@ pub fn text_room(used: usize, width: usize) -> bool {
     ensures r[0] <= 7, r[1] <= 65535, r[2] <= 4095, r[3] <= 5,
         r[0] == 2 ==> r[2] == 0, r[0] == 3 ==> r[2] <= 15, r[0] == 4 ==> r[2] <= 255,
         c == 0 ==> r[3] == 0, (r[3] == 1) == (state == 0 && c == 34),
+        state == 8 ==> r[3] == (if c == 34 { 3int } else { 0 }),
         r[3] == 2 ==> 1 <= r[4] <= 255,
         r[3] == 4 ==> 1 <= r[4] <= 1114111 && !(55296 <= r[4] <= 57343),
         r[3] == 5 ==> state == 5 && high == 0 && prefix == 0,
@@ -2809,23 +2811,60 @@ pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires event <= 5, used <= 128, 1 <= width <= 4, 2 <= phase <= 3, next <= 7,
-        event != 0 ==> pos < size,
-    ensures r[0] == (if (event == 2 || event == 4) && used + width > 128 { 6int }
-            else if event == 1 && phase == 3 { 7 } else { event as int }),
-        r[1] == (if 1 <= r[0] <= 4 || r[0] == 7 { pos + 1 } else { pos as int }),
-        r[2] == (if event == 1 { 0int } else { phase as int }),
-        r[3] == (if event == 1 { 8int } else { next as int }),
-        1 <= r[0] <= 4 ==> pos < r[1] <= size,
-        r[0] == 2 || r[0] == 4 ==> used + width <= 128,
+    requires event <= 5, used <= 128, 2 <= phase <= 3, next <= 7,
+        event == 2 ==> 1 <= value <= 255, event == 4 ==> unicode_scalar(value as int),
+    ensures ({
+        let width = if event == 2 { 1int } else if event != 4 { 0 }
+            else if value < 128 { 1 } else if value < 2048 { 2 }
+            else if value < 65536 { 3 } else { 4 };
+        let action = if event == 0 || event == 5 { event as int }
+            else if event == 1 { if phase == 2 { 1 } else { 7 } }
+            else if used + width > 128 { 6 } else { 2 };
+        r.0[0] == action && r.0[1] == (if action == 1 || action == 2 || action == 7 { 1int } else { 0 })
+            && r.0[2] == (if event == 1 { 8int } else { next as int })
+            && r.0[3] == (if action == 2 { width } else { 0int })
+            && (event == 2 ==> r.1[0] == value)
+            && (event == 4 ==> utf8_value(r.1, value as int, width))
+    }),
 ))]
-pub fn text_output(event: u64, used: usize, width: usize, phase: u64, next: u64,
-                   pos: usize, size: usize) -> [u64; 4] {
+fn quote_write(event: u64, value: u64, used: usize, phase: u64, next: u64) -> ([u64; 4], [u8; 4]) {
+    let (bytes, width, fits) = if event == 4 {
+        let (buf, n) = scalar_bytes(value).unwrap();
+        (buf, n, text_room(used, n))
+    } else {
+        ([(value % 256) as u8, 0, 0, 0], 0, false)
+    };
+    let (_, step) = generated_scanner::omega_output([
+        event, text_room(used, 1) as u64, fits as u64, width as u64, phase, next,
+    ]);
+    (step, bytes)
+}
+
+/// One quoted input byte. Only a continuing step can append to the buffer.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 8, high <= 65535, prefix <= 4095,
+        state == 2 ==> prefix == 0, state == 3 ==> prefix <= 15, state == 4 ==> prefix <= 255,
+        used <= 128, 2 <= phase <= 3, pos >= size ==> c == 0,
+    ensures
+        r.0[0] <= 2 || 5 <= r.0[0] <= 7,
+        state == 8 && r.0[0] == 2 ==> c == 34 && r.0[5] == 0,
+        c == 0 ==> r.0[0] == 0,
+        (r.0[0] == 1) == (state == 0 && c == 34 && phase == 2),
+        (r.0[0] == 7) == (state == 0 && c == 34 && phase == 3),
+        r.0[0] == 1 || r.0[0] == 2 || r.0[0] == 7 ==> pos < r.0[1] <= size && r.0[1] == pos + 1,
+        r.0[0] == 0 || r.0[0] == 5 || r.0[0] == 6 ==> r.0[1] == pos,
+        r.0[0] != 2 ==> r.0[5] == 0,
+        r.0[5] <= 4, used + r.0[5] <= 128,
+        r.0[0] == 2 ==> r.0[2] <= 7 && r.0[3] <= 65535 && r.0[4] <= 4095
+            && (r.0[2] == 2 ==> r.0[4] == 0) && (r.0[2] == 3 ==> r.0[4] <= 15)
+            && (r.0[2] == 4 ==> r.0[4] <= 255),
+))]
+pub fn quote_step(state: u64, high: u64, prefix: u64, c: u8, used: usize, phase: u64,
+                  pos: usize, size: usize) -> ([u64; 6], [u8; 4]) {
     let _ = size;
-    let room = text_room(used, width);
-    let (_, [write, advance, resume, decoder]) =
-        generated_scanner::omega_output([event, room as u64, phase, next]);
-    [write, pos as u64 + advance, resume, decoder]
+    let [next, pending, digits, event, value] = decode_byte(state, high, prefix, c);
+    let ([action, advance, decoder, count], bytes) = quote_write(event, value, used, phase, next);
+    ([action, pos as u64 + advance, decoder, pending, digits, count], bytes)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4184,5 +4223,161 @@ pub fn witness_bytes(words: &[u64], countdown: bool) -> Vec<u8> {
         let slot = if i < n { i } else { i - n };
         bytes.extend_from_slice(&witness_record(words[slot]));
         i += 1;
+    }
+}
+
+pub enum ScanError {
+    Source,
+    Tokens(usize),
+    Span(usize),
+    Depth(usize),
+    Symbol(usize, u32),
+    Text(usize),
+    Zero(usize),
+    Full(usize),
+}
+
+/// The standalone entry may be outside the source limit or past EOF.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase == 2 || phase == 3,
+    ensures match r {
+        Ok((end, bytes)) => start + 2 <= end <= src.len() && src[start as int] == 34
+            && src[end - 1] == 34 && bytes.len() <= 128,
+        Err(ScanError::Text(at)) | Err(ScanError::Zero(at)) | Err(ScanError::Full(at)) => at == start,
+        _ => false,
+    },
+))]
+pub fn read_quote(src: &[u8], start: usize, phase: u64) -> Result<(usize, Vec<u8>), ScanError> {
+    if start >= src.len() { return Err(ScanError::Text(start)); }
+    let mut pos = start;
+    let mut bytes = Vec::new();
+    let (mut state, mut high, mut unit) = (8, 0, 0);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            start <= pos, pos <= src.len(), bytes.len() <= 128, phase == 2 || phase == 3,
+            verus_proof_expr!(pos == start ==> state == 8),
+            verus_proof_expr!(pos > start ==> src[start as int] == 34),
+            state <= 8, high <= 65535, unit <= 4095,
+            state != 2 || unit == 0, state != 3 || unit <= 15, state != 4 || unit <= 255,
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((src.len() - pos,));
+        let c = if pos < src.len() { src[pos] } else { 0 };
+        let ([action, end, decoder, pending, prefix, count], buf) =
+            quote_step(state, high, unit, c, bytes.len(), phase, pos, src.len());
+        match action {
+            1 | 7 => return Ok((end as usize, bytes)),
+            2 => {
+                let mut i = 0;
+                loop {
+                    #[cfg(verus_keep_ghost)]
+                    verus_builtin::invariant([i <= count as usize, count <= 4,
+                        verus_proof_expr!(bytes.len() + count - i <= 128)]);
+                    #[cfg(verus_keep_ghost)]
+                    verus_builtin::decreases((count as usize - i,));
+                    if i == count as usize { break; }
+                    bytes.push(buf[i]);
+                    i += 1;
+                }
+                pos = end as usize;
+                state = decoder;
+                high = pending;
+                unit = prefix;
+            }
+            5 => return Err(ScanError::Zero(start)),
+            6 => return Err(ScanError::Full(start)),
+            _ => return Err(ScanError::Text(start)),
+        }
+    }
+}
+
+pub struct Lexeme {
+    pub start: usize,
+    pub end: usize,
+    pub depth: u64,
+    pub decoded: Option<Vec<u8>>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos <= src.len() <= 65535, offset <= 3,
+    ensures r == (if pos + offset < src.len() { src[pos + offset] } else { 0u8 }),
+))]
+fn look_byte(src: &[u8], pos: usize, offset: usize) -> u8 {
+    if pos + offset < src.len() { src[pos + offset] } else { 0 }
+}
+
+/// Return one complete token. A pending word ends before its delimiter,
+/// so the caller can re-enter at exactly the byte following that word.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires from <= src.len(), used <= 4096, depth <= 64,
+    ensures match r {
+        Ok(Some(t)) => from <= t.start < t.end <= src.len() <= 65535
+            && used < 4096 && t.depth <= 64
+            && (t.decoded.is_some() ==> t.start + 2 <= t.end && t.decoded.unwrap().len() <= 128
+                && src[t.start as int] == 34 && src[t.end - 1] == 34 && t.depth == depth),
+        Ok(None) => src.len() <= 65535,
+        Err(ScanError::Source) => src.len() > 65535,
+        Err(ScanError::Tokens(_)) => used == 4096,
+        Err(ScanError::Depth(_)) => depth == 64,
+        _ => true,
+    },
+))]
+pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
+    -> Result<Option<Lexeme>, ScanError>
+{
+    let size = src.len();
+    let (mut pos, mut start) = (from, from);
+    let (mut mode, mut phase) = (0, 0);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            size == src.len(), used <= 4096, depth <= 64,
+            from <= start, start <= pos, pos <= size, mode <= 2, phase <= 2,
+            mode != 1 || (start < pos && used < 4096),
+            phase == 0 || size <= 65535,
+            verus_proof_expr!(phase == 2 ==> start == pos && pos < size && used < 4096
+                && src[pos as int] == 34),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((size - pos, verus_proof_expr!(scan_rank(mode, phase))));
+        match scanner_route(size, pos, mode, phase) {
+            1 => {
+                let window = [look_byte(src, pos, 0), look_byte(src, pos, 1),
+                    look_byte(src, pos, 2), look_byte(src, pos, 3)];
+                let (scalar, width) = source_scalar(window);
+                let space = scalar <= 0x10ffff && unicode_space(scalar);
+                let [after, end, origin, action, next, level] = scanner_step(size, [
+                    mode, window[0] as u64, window[1] as u64, window[2] as u64,
+                    space as u64, width, pos as u64, start as u64, used as u64,
+                ], depth);
+                start = origin as usize;
+                match action {
+                    1 | 3 => {
+                        mode = after;
+                        pos = end as usize;
+                        phase = next;
+                    }
+                    2 => return Ok(Some(Lexeme { start, end: end as usize, depth: level, decoded: None })),
+                    4 => return Err(ScanError::Tokens(start)),
+                    5 => return Err(ScanError::Span(start)),
+                    6 => return Err(ScanError::Depth(start)),
+                    _ => return Err(ScanError::Symbol(pos, scalar)),
+                }
+            }
+            2 => {
+                let block = [src[pos], src[pos+1], src[pos+2], src[pos+3],
+                    src[pos+4], src[pos+5], src[pos+6], src[pos+7]];
+                let [_, end, _, _, batch] = scanner_block(size, pos, start, mode, block);
+                pos = end as usize;
+                phase = batch;
+            }
+            3 => return Ok(None),
+            4 => return match read_quote(src, pos, phase) {
+                Ok((end, bytes)) => Ok(Some(Lexeme { start, end, depth, decoded: Some(bytes) })),
+                Err(e) => Err(e),
+            },
+            _ => return Err(ScanError::Source),
+        }
     }
 }

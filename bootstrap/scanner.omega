@@ -60,20 +60,23 @@ fn decode(event:U64,next:U64,high:U64,unit:U64,value:U64,action:U64,
         select(event==4,unit,0),write,select(event==5,scalar,value)];
 }
 
-// Text actions 0 invalid, 1 deliver token, 2 raw byte, 3 continue,
-// 4 scalar, 5 zero, 6 full, 7 return standalone. Only writes need space.
-// Closing advances once, leaves text mode and resets the next decoder.
-fn output(event:U64,room:U64,phase:U64,next:U64) -> Reg[4]
-    witness(event=4,room=1,phase=2,next=0)
-    requires event<=5 && room<=1 && 2<=phase && phase<=3 && next<=7
-    ensures result==[select(event==1,select(phase<=2,1,7),
-        select(event==2,select(room==1,2,6),select(event==4,select(room==1,4,6),event))),
-        select(event<=0,0,select(event==5,0,select(event==2,room,select(event==4,room,1)))),
-        select(event==1,0,phase),select(event==1,8,next)]
+// Action, advance, decoder and byte count. A raw byte and a completed
+// scalar need different amounts of space. Event 3 consumes only input.
+fn output(event:U64,raw:U64,scalar:U64,width:U64,phase:U64,next:U64) -> Reg[4]
+    witness(event=4,raw=1,scalar=1,width=4,phase=2,next=0)
+    requires event<=5 && raw<=1 && scalar<=1 && width<=4 && 2<=phase && phase<=3 && next<=7
+    ensures result==[
+        select(event<=0,0,select(event==1,select(phase<=2,1,7),
+            select(event==2,select(raw<=0,6,2),select(event==3,2,
+                select(event==4,select(scalar<=0,6,2),5))))),
+        select(event<=0,0,select(event==5,0,select(event==2,raw,select(event==4,scalar,1)))),
+        select(event==1,8,next),
+        select(event==2,raw,select(event==4,select(scalar<=0,0,width),0))]
 {
-    let write=select(event==2,select(room==1,2,6),select(event==4,select(room==1,4,6),event));
-    let advance=select(event==2,room,select(event==4,room,1));
-    return [select(event==1,select(phase<=2,1,7),write),
-        select(event<=0,0,select(event==5,0,advance)),
-        select(event==1,0,phase),select(event==1,8,next)];
+    let write=select(event==2,select(raw<=0,6,2),select(event==3,2,
+        select(event==4,select(scalar<=0,6,2),5)));
+    let action=select(event<=0,0,select(event==1,select(phase<=2,1,7),write));
+    let advance=select(event==2,raw,select(event==4,scalar,1));
+    let count=select(event==2,raw,select(event==4,select(scalar<=0,0,width),0));
+    return [action,select(event<=0,0,select(event==5,0,advance)),select(event==1,8,next),count];
 }
