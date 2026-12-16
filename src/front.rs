@@ -483,7 +483,7 @@ impl<'a> Parser<'a> {
         let kind = self.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 6d8095aa34e912e1fab95c261f583c1279dd53b01126d445542225894d390acc Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 1bd4323cd350b75b6fb5a94e8a506bf631770944562ae8a224eea9166cd21a9e Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -578,7 +578,7 @@ impl<'a> Parser<'a> {
         }
         if action == 4 {
             self.word()?;
-            let mut operand = |state| -> Result<(Value, u64)> {
+            let mut scalar = |state| -> Result<(Value, u64)> {
                 let (v, end) = self.part(vars, nodes, lane, state)?;
                 if !column::scalar_operand(v.reg, v.bits, false) {
                     return Err("TYPE_ERROR: select requires scalar operands".into());
@@ -586,36 +586,37 @@ impl<'a> Parser<'a> {
                 Ok((v, end))
             };
             let [lhs, rhs, then_part, else_part, ..] = column::choice(0);
-            let (left, cmp) = operand(lhs)?;
-            let right = operand(rhs)?.0;
-            let yes = operand(then_part)?.0;
-            let no = operand(else_part)?.0;
+            let (left, cmp) = scalar(lhs)?;
+            let right = scalar(rhs)?.0;
+            let yes = self.part(vars, nodes, lane, then_part)?.0;
+            let no = self.part(vars, nodes, lane, else_part)?.0;
             let condition = left.pair(&right, 64)?;
             let result = yes.pair(&no, vars.default_bits)?;
             let [.., eq] = column::choice(cmp);
-            let (bits, count) = (result.bits, result.count);
+            let (reg, bits) = (yes.reg, result.bits);
             let (a, b) = result.at(0)?;
-            let (on, off) = column::select_seed(result.wide, a, b);
+            let ty = Type { reg, bits, slots: result.count };
+            let (on, off, count, width) = column::select_seed(ty, a, b);
             let mut prior = on;
             for i in 0..condition.count {
                 let (a, b) = condition.at(i)?;
                 for outer in [false, true] {
                     if let Some(node) = column::compare_node(eq == 1, i == 0, outer, a, b, prior, on, off) {
-                        prior = vars.bounded(self.intern(nodes, node, token)?, bits);
+                        prior = vars.bounded(self.intern(nodes, node, token)?, width);
                     }
                 }
             }
-            if !result.wide {
+            if count == 0 {
                 return Ok(Value::scalar(prior, bits));
             }
             let mut lanes = Vec::with_capacity(count);
             for i in 0..count {
                 let (a, b) = result.at(i)?;
                 let node = column::result_node(prior, a, b);
-                lanes.push(self.intern(nodes, node, token)?);
+                let width = column::live_width(reg, bits, count, i);
+                lanes.push(vars.bounded(self.intern(nodes, node, token)?, width));
             }
-            vars.bounded(lanes[count - 1], column::live_width(false, bits, count, count - 1));
-            return Ok(Value { reg: false, bits, lanes });
+            return Ok(Value { reg, bits, lanes });
         }
         if form == 1 {
             let dot = column::suffix(self.mark(0), false)[1];

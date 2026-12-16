@@ -10,13 +10,18 @@ fn arithmetic(sub:U64,form:U64,swap:U64) -> Reg[4]
     return [select(sub==1,form+3,form),swap,select(swap==1,0,1),select(form<=0,0,2)];
 }
 
-// Result seeds index [yes,no,one,zero]. Narrow comparisons select
-// their arms directly. Wide outputs share a single Boolean predicate.
-fn seed(wide:U64) -> Reg[2]
-    witness(wide=1) requires wide<=1
-    ensures result==[select(wide==1,2,0),select(wide==1,3,1)]
+// The comparison produces either the final scalar or one shared flag.
+// Return seed slots in [yes,no,one,zero], output count and check width.
+fn seed(reg:U64,bits:U64,slots:U64) -> Reg[4]
+    witness(reg=1,bits=8,slots=3) requires reg<=1 && bits<=4096 && slots<=64
+    ensures result==[select(select(reg==1,1,select(bits<=64,0,1))==1,2,0),
+        select(select(reg==1,1,select(bits<=64,0,1))==1,3,1),
+        select(select(reg==1,1,select(bits<=64,0,1))==1,slots,0),
+        select(select(reg==1,1,select(bits<=64,0,1))==1,64,bits)]
 {
-    return [select(wide==1,2,0),select(wide==1,3,1)];
+    let shared=select(reg==1,1,select(bits<=64,0,1));
+    return [select(shared==1,2,0),select(shared==1,3,1),
+        select(shared==1,slots,0),select(shared==1,64,bits)];
 }
 
 // For left <= right, the true arm can cap left at high(right).

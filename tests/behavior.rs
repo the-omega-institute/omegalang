@@ -4491,7 +4491,85 @@ fn wide_select_uses_the_highest_differing_word() {
 }
 
 #[test]
-fn wide_select_rejects_registers_and_conflicting_widths() {
+fn register_select_shares_a_wide_decision_across_nested_lanes() {
+    let expr = "select(x<=y,select(x==y,p,[11,22]),q)";
+    let src = format!("fn choose(x:Nat[128],y:Nat[128],p:Reg[2,8],q:Reg[2,8])->Reg[2,8]
+        witness(x=[0,1],y=[1,0],p=[1,2],q=[3,4]) requires 0<=x[0]
+        ensures result=={expr} {{return {expr};}}");
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    let m = u128::from(u64::MAX);
+    let values = [0, 1, m, m + 1, m + 2, u128::MAX];
+    for x in values {
+        for y in values {
+            let args = [x as u64, (x >> 64) as u64, y as u64, (y >> 64) as u64, 1, 2, 3, 4];
+            let lanes = if x == y { vec![1,2] } else if x < y { vec![11,22] } else { vec![3,4] };
+            let expected = (true, lanes);
+            assert_eq!(native::interpret(&f, &args).unwrap(), expected);
+            assert_eq!(b.observe(&args).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn register_select_retains_the_shape_and_checks_each_lane_at_both_limits() {
+    use front::Atom::{Const, Temp};
+    for n in [1usize, 64] {
+        let left: Vec<u64> = (0..n as u64).collect();
+        let right: Vec<u64> = left.iter().map(|x| 255-x).collect();
+        let expr = format!("select(bit<=0,{left:?},{right:?})");
+        let src = format!("fn pick(bit:Nat[1])->Reg[{n},8] witness(bit=1) requires bit<=1
+            ensures result=={expr} {{return {expr};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(f.nodes.len(), n+1);
+        for i in 1..=n {
+            assert_eq!(f.checks.get(&(Temp(i), Const(255))), Some(&"bit width"));
+        }
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for (bit, want) in [(0, left), (1, right)] {
+            assert_eq!(native::interpret(&f, &[bit]).unwrap().1, want);
+            assert_eq!(b.observe(&[bit]).unwrap().1, want);
+        }
+    }
+}
+
+#[test]
+fn register_select_rejects_incompatible_layouts_even_when_unused() {
+    for expr in [
+        "select(p<=p,p,q)", "select(i==[0],p,q)", "select(i<=0,[i],i)",
+        "select(i<=0,p,[0])", "select(i<=0,p,r)", "select(i<=0,[0,256],q)",
+        "select(i<=0,p,x)", "select(i<=0,x,p)",
+    ] {
+        let src = format!("fn bad(i:Nat[8],p:Reg[2,8],q:Reg[2,8],r:Reg[2,7],x:Nat[128])->Nat[8]
+            witness(i=0,p=[1,2],q=[3,4],r=[5,6],x=[7,8]) requires i<=1
+            ensures result==i {{let unused={expr}; return i;}}");
+        assert!(front::parse(&src).unwrap_err().contains("TYPE_ERROR"), "{expr}");
+    }
+}
+
+#[test]
+fn register_select_preserves_unselected_arithmetic_and_call_checks() {
+    for (expr, error) in [
+        ("select(0<=x,[x,0],[0,x+1])", "bit width"),
+        ("select(x<=0,[small(x),0],[x,0])", "call precondition"),
+    ] {
+        let src = format!("fn small(x:Nat[8])->Nat[8] witness(x=0) requires x<=9
+            ensures result==x {{return x;}}
+            fn bad(x:Nat[8])->Nat[8] witness(x=0) requires x<=255
+            ensures result==x {{let unused={expr}; return x;}}");
+        let f = front::parse(&src).unwrap().remove(1);
+        assert!(proof::validate(&f).unwrap_err().contains(error), "{expr}");
+        assert!(native::interpret(&f, &[255]).unwrap_err().contains(error), "{expr}");
+        assert_eq!(circuit_flags(&f, &[255]), (true, true, true), "{expr}");
+    }
+}
+
+#[test]
+fn wide_select_rejects_register_conditions_mismatched_results_and_conflicting_widths() {
     for expr in ["select(x<=y,x,x)", "select(x<=x,x,y)", "select(r<=r,x,x)",
                  "select(x<=x,r,r)", "select(x==[1,0],x,x)"] {
         let src = format!("fn bad(x:Nat[128],y:Nat[65],r:Reg[2])->Nat[128]
