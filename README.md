@@ -761,7 +761,23 @@ For addition, `return x+y` can satisfy `ensures result==y+x`. The generated [nod
 
 The generated `symbol` rule checks whether a slot can be read or a name is fresh. Short names see only earlier functions in the current module block. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
 
-The generated `render_step` decides when to copy a byte, insert a field, stop or reject a layout. Verus checks these decisions and the cursor bounds. [Word rules](bootstrap/word.omega) emit the word operations for wide arithmetic. For example, borrowing from the next word leaves a low word of `2^64 - 1` for `0 - 1`. The Rust expression adds `2^64` before subtracting, while the Verus expression uses signed integers.
+Rust, Verus, MM0, MM1 and SMT layouts share the generated `render_step`.
+It checks each raw value before narrowing it to a byte. For example,
+320 is an error even though its low byte is `@`. A zero ends the
+template only after every field has been consumed. The first 128 bytes
+can contain data and position 128 must terminate a full template.
+Expanding `@/@` with `a@` and `水` produces `a@/水`.
+
+[Verus](src/column.rs) checks the entire `column::render` loop for
+termination, exact output bytes, consumption of each field once in
+order, and the position and field of each rejection. The caller supplies
+the fields in order. [Rust](src/emit.rs) selects the fixed layout and
+kind and checks the final UTF-8. The proof assumes that the layout
+accepts every position from 0 through 128 for that kind and returns the
+corresponding raw value. The 129-element sequence used in the proof is
+erased at build time. The loop reads only the requested positions.
+
+[Word rules](bootstrap/word.omega) emit the word operations for wide arithmetic. For example, borrowing from the next word leaves a low word of `2^64 - 1` for `0 - 1`. The Rust expression adds `2^64` before subtracting, while the Verus expression uses signed integers.
 
 [Rust output rules](bootstrap/rust.omega) select the text and order of a standalone program, library or driver. `file_plan` adds the loop feature once for a library containing a countdown. `function_plan` places the Verus contract before the function and the predicate and precondition checks before the early return. For example, a guarded difference of 1 and 2 returns the fallback before attempting subtraction. Only the active path runs the body and checks its local bounds. Long driver templates are split at line boundaries. Short fields and separators use a separate layout.
 

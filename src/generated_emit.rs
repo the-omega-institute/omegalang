@@ -1009,7 +1009,7 @@ pub fn omega_name_suffix(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 128u64 && x[1] <= 128u64 && x[2] <= 128u64 && x[3] <= 255u64,
+    requires x[0] <= 128u64 && x[1] <= 128u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (x[2] as int) <= (x[1] as int) { 0u64 as int } else { 2u64 as int };
@@ -1024,11 +1024,19 @@ pub fn omega_name_suffix(x: [u64; 2]) -> (bool, [u64; 1]) {
                 let t9 = (x[1] as int) + (1u64 as int);
                 let t10 = if (64u64 as int) <= (x[3] as int) { t9 as int } else { x[1] as int };
                 let t11 = if (x[3] as int) <= (64u64 as int) { t10 as int } else { x[1] as int };
-                r.1[0] == t7 && r.1[1] == t8 && r.1[2] == t11
+                let t12 = if (x[2] as int) <= (128u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t13 = if (1u64 as int) <= (t12 as int) { t7 as int } else { 0u64 as int };
+                let t14 = if (1u64 as int) <= (t12 as int) { t8 as int } else { x[0] as int };
+                let t15 = if (1u64 as int) <= (t12 as int) { t11 as int } else { x[1] as int };
+                let t16 = if (x[3] as int) <= (255u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t17 = if (1u64 as int) <= (t16 as int) { t13 as int } else { 4u64 as int };
+                let t18 = if (1u64 as int) <= (t16 as int) { t14 as int } else { x[0] as int };
+                let t19 = if (1u64 as int) <= (t16 as int) { t15 as int } else { x[1] as int };
+                r.1[0] == t17 && r.1[1] == t18 && r.1[2] == t19
             },
 ))]
 pub fn omega_render_step(x: [u64; 4]) -> (bool, [u64; 3]) {
-    assert!(x[0] <= 128u64 && x[1] <= 128u64 && x[2] <= 128u64 && x[3] <= 255u64);
+    assert!(x[0] <= 128u64 && x[1] <= 128u64);
     let t0 = if x[2] <= x[1] { 0u64 } else { 2u64 };
     let t1 = if 64u64 <= x[3] { t0 } else { 1u64 };
     let t2 = if x[3] <= 64u64 { t1 } else { 1u64 };
@@ -1041,7 +1049,15 @@ pub fn omega_render_step(x: [u64; 4]) -> (bool, [u64; 3]) {
     let t9 = x[1].checked_add(1u64).unwrap();
     let t10 = if 64u64 <= x[3] { t9 } else { x[1] };
     let t11 = if x[3] <= 64u64 { t10 } else { x[1] };
-    (true, [t7, t8, t11])
+    let t12 = if x[2] <= 128u64 { 1u64 } else { 0u64 };
+    let t13 = if 1u64 <= t12 { t7 } else { 0u64 };
+    let t14 = if 1u64 <= t12 { t8 } else { x[0] };
+    let t15 = if 1u64 <= t12 { t11 } else { x[1] };
+    let t16 = if x[3] <= 255u64 { 1u64 } else { 0u64 };
+    let t17 = if 1u64 <= t16 { t13 } else { 4u64 };
+    let t18 = if 1u64 <= t16 { t14 } else { x[0] };
+    let t19 = if 1u64 <= t16 { t15 } else { x[1] };
+    (true, [t17, t18, t19])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
