@@ -3265,6 +3265,52 @@ fn finite_branch_faults_reject_each_direction_independently() {
 }
 
 #[test]
+fn finite_debits_keep_observable_tags_out_of_the_split_prefix() {
+    for phase in [false, true] {
+        for live in [false, true] {
+            for state in 0..=2 {
+                let expected = if phase { state != 0 } else { live && state == 1 };
+                assert_eq!(column::focus(phase, live, state), expected);
+            }
+        }
+    }
+    for (filter, result) in [("", "gap"), ("q<=255 && ", "gap"), ("", "[q,gap]")] {
+        let tagged = result.starts_with('[');
+        let ty = if tagged { "Reg[2]" } else { "U64" };
+        let post = result.replace("gap", "x-(y+1)");
+        let src = format!("fn debit(q:U64,x:U64,y:U64)->{ty} witness(q=0,x=5,y=1)
+            requires {filter}5<=x && x<=12 && y<=4 ensures result=={post}
+            {{let gap=x-(y+1);return {result};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        let check = |p:&[u8]| omegamm0_core::verify_finite(&b.ocirc, &b.witness, p);
+        check(&b.lrat).unwrap();
+        // A primary split on any tag bit would put it in a derived clause.
+        for line in std::str::from_utf8(&b.lrat).unwrap().lines() {
+            for lit in line.split_whitespace().skip(1).take_while(|&word| word != "0") {
+                assert!(!(3..67).contains(&lit.parse::<i32>().unwrap().unsigned_abs()));
+            }
+        }
+        for q in [0, 255, 256, 1 << 63, u64::MAX] {
+            for x in 5..=12 {
+                for y in 0..=4 {
+                    let got = b.observe(&[q, x, y]);
+                    if !filter.is_empty() && q>255 {
+                        assert!(got.is_err());
+                    } else {
+                        let gap = x-y-1;
+                        assert_eq!(got.unwrap(), (true, if tagged {vec![q,gap]} else {vec![gap]}));
+                    }
+                }
+            }
+        }
+        let last = b.lrat[..b.lrat.len()-1].iter().rposition(|&x| x==b'\n').unwrap();
+        assert!(check(&b.lrat[..=last]).is_err());
+    }
+}
+
+#[test]
 fn finite_subtraction_uses_unassigned_inputs_after_the_first_word() {
     for (params, reverse) in [("x:U64,y:U64", false), ("y:U64,x:U64", true)] {
         let witness = if reverse { "y=1,x=5" } else { "x=5,y=1" };
@@ -3372,12 +3418,31 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
     assert_eq!(column::reason(false, 7, 10), 0);
     assert_eq!(column::trace(7, 8)[2], 0);
     assert_eq!(column::trace(7, 10)[2], 1);
-    assert_eq!(column::rup_split(false, true, false, false, 127, 35), (4, [35, -35]));
-    assert_eq!(column::rup_split(false, true, false, false, 128, 35).0, 5);
-    assert_eq!(column::rup_split(false, true, true, false, 128, 35).0, 2);
-    assert_eq!(column::rup_split(false, true, false, true, 128, 35).0, 3);
-    assert_eq!(column::rup_split(true, false, false, false, 128, 0).0, 1);
-    assert_eq!(column::rup_split(false, false, false, false, 0, 0).0, 0);
+    assert_eq!(column::rup_split(false, true, false, false, false, 127, 35), (4, [35, -35]));
+    assert_eq!(column::rup_split(false, true, false, false, false, 128, 35).0, 5);
+    assert_eq!(column::rup_split(false, true, false, true, false, 128, 35).0, 2);
+    assert_eq!(column::rup_split(false, true, false, false, true, 128, 35).0, 3);
+    assert_eq!(column::rup_split(true, false, false, false, false, 128, 0).0, 1);
+    assert_eq!(column::rup_split(false, false, false, false, false, 0, 0).0, 0);
+    assert_eq!(column::rup_split(false, false, true, false, false, 128, 0).0, 6);
+    assert_eq!(column::rup_split(true, false, true, false, false, 128, 0).0, 1);
+}
+
+#[test]
+fn lrat_resume_requires_both_children_in_order_and_only_finishes_at_root() {
+    use column::{resume, Resume::*};
+    assert_eq!(resume(0,0,17), Done(17));
+    for depth in [1,2,127,128] {
+        assert_eq!(resume(depth,0,17), Negative(17));
+        assert_eq!(resume(depth,17,21), Merge([17,21]));
+        assert_eq!(resume(depth,17,17), Invalid);
+        assert_eq!(resume(depth,17,16), Invalid);
+        assert_eq!(resume(depth,0,0), Invalid);
+    }
+    assert_eq!(resume(0,1,2), Invalid);
+    assert_eq!(resume(0,0,0), Invalid);
+    assert_eq!(resume(129,0,7), Invalid);
+    assert_eq!(resume(129,5,7), Invalid);
 }
 
 #[test]
