@@ -4081,6 +4081,45 @@ fn inline_full_bound_table_accepts_only_duplicates() {
 }
 
 #[test]
+fn local_bounds_share_capacity_in_either_order() {
+    let params = (0..64).map(|i| format!("x{i}:Reg[64,8]")).collect::<Vec<_>>().join(",");
+    let calls = (0..64).map(|i| format!("let y{i}=sink(x{i});")).collect::<String>();
+    let parse = |body: &str| front::parse(&format!(
+        "fn sink(v:Reg[64,8])->U64 requires v[0]<=255 ensures result==0 {{return 0;}}
+         fn caller({params},a:Nat[128],b:Nat[128])->U64 requires x0[0]<=255 ensures result==0 {{
+            {body} return 0;
+         }}"));
+    for expression in ["x0[0]+x0[0]", "a+b", "a-b"] {
+        let extra = format!("let tail={expression};");
+        for body in [format!("{calls}{extra}"),format!("{extra}{calls}")] {
+            assert!(matches!(parse(&body), Err(e) if e.starts_with("CAPACITY: local bounds at token ")),
+                "accepted an extra local check or reported the wrong error for {expression}");
+        }
+    }
+    let duplicate = format!("{calls} let last=sink(x0);");
+    assert_eq!(parse(&duplicate).unwrap().pop().unwrap().checks.len(),4096);
+}
+
+#[test]
+fn local_bounds_keep_the_first_reason_for_the_same_borrow() {
+    for (body, reason) in [
+        ("return gap(a,b);", "call precondition"),
+        ("let t=gap(a,b); return a-b;", "call precondition"),
+        ("let t=a-b; return gap(a,b);", "multiword underflow"),
+    ] {
+        let src = format!(
+            "fn gap(x:Nat[128],y:Nat[128])->Nat[128] requires y<=x ensures result==x-y {{return x-y;}}
+             fn outer(a:Nat[128],b:Nat[128])->Nat[128] requires 0<=a[0] ensures result==a-b {{ {body} }}");
+        let f = front::parse(&src).unwrap().pop().unwrap();
+        assert_eq!(f.checks.len(),1);
+        assert_eq!(f.checks.values().next(),Some(&reason));
+        assert_eq!(native::interpret(&f, &[0,1,1,0]).unwrap(), (true,vec![u64::MAX,0]));
+        assert!(native::interpret(&f, &[0,0,1,0]).unwrap_err().contains(reason));
+        assert!(proof::validate(&f).is_err());
+    }
+}
+
+#[test]
 fn inline_rejects_loops_and_paired_results_before_reading_arguments() {
     for def in [
         "fn f(x:U64)->U64 requires x<=16 ensures result<5

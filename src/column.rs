@@ -1548,15 +1548,14 @@ pub fn call_plan(looped: bool, paired: bool, nodes: usize, premises: usize, chec
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 3 <= phase <= 4, capacity <= 4096,
-    ensures r <= 3,
+    requires capacity <= 4096,
+    ensures r <= 2,
         (r == 0) == (used + (if known { 0int } else { 1 }) > capacity),
         (r == 1) == (known && used <= capacity),
-        (r == 2) == (!known && used < capacity && phase == 3),
-        (r == 3) == (!known && used < capacity && phase == 4),
+        (r == 2) == (!known && used < capacity),
 ))]
-pub fn merge_bound(phase: u64, known: bool, used: usize, capacity: usize) -> u64 {
-    generated_operand::omega_merge([phase, known as u64, used as u64, capacity as u64]).1[0]
+pub fn merge_bound(known: bool, used: usize, capacity: usize) -> u64 {
+    generated_operand::omega_merge([known as u64, used as u64, capacity as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

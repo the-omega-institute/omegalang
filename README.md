@@ -302,7 +302,9 @@ same module. For example, if `inc(x)` accepts x up to 10 and returns x+1,
 then `inc(inc(x))` needs x at most 9. Arguments are eager and must match
 the declared scalar or register shape. The compiler expands all nodes,
 even for unused results, and interns identical operations. A function may
-accumulate at most 4,096 distinct call bounds.
+accumulate at most 4,096 distinct local bounds. Call preconditions,
+inherited checks, register indices, word widths and final carries or
+borrows all share this table.
 
 Calls work in expressions in a plain body and its result contract, and
 in the success body of a guarded function. Preconditions, guards, fallback
@@ -773,8 +775,10 @@ that rotates three lanes needs no arithmetic nodes. Calling it twice as
 still carries its preconditions and all checked arithmetic.
 
 [Verus](src/column.rs) checks the generated successors, slot indices,
-termination, operand sources and merge decisions. After substitution,
-an existing bound keeps its first reason, even at 4,096 entries. A new
+termination, operand sources and merge decisions. [Omega](bootstrap/operand.omega)
+applies the same rule to every local check. For example, if a call requires
+`y<=x` and a later wide subtraction `x-y` checks the same borrow, a failure
+still reports the call precondition. A duplicate fits even at 4,096 entries. A new
 bound at that limit fails. [Rust](src/front.rs) supplies lengths, scope
 and types, matches tokens, executes accepted shifts and assembles nodes.
 It walks the callee's ordered checks once and looks up each substituted
