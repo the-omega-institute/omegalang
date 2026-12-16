@@ -142,6 +142,23 @@ fn xor_site(op:U64,last:U64,a:U64,b:U64,neg:U64,taut:U64,out:U64) -> Reg[5]
     return [select(3<=op,select(6<=last,same,0),0),a,neg,taut,out];
 }
 
+// Match the last unconsumed site to a descending gate number.
+// Return validity, the new count and the bound input (zero on a miss).
+fn pull_site(z:U64,remaining:U64,last:U64,x:U64) -> Reg[3]
+    witness(z=6,remaining=1,last=6,x=3)
+    requires 1<=z && z<=65535 && remaining<=65535 && last<=65535 && x<=65535
+    ensures result==[select(remaining<=0,1,select(last<=0,0,select(x<=0,0,select(last<=z,1,0)))),
+        select(z<=last,select(remaining<=1,1,remaining)-1,remaining),
+        select(remaining<=0,0,select(z<=last,x,0))]
+{
+    let valid=select(last<=0,0,select(x<=0,0,select(last<=z,1,0)));
+    // Both arms execute. Clamp before decrementing the empty cursor.
+    let previous=select(remaining<=1,1,remaining)-1;
+    // For valid nonempty input last<=z, so z<=last means a match.
+    return [select(remaining<=0,1,valid),select(z<=last,previous,remaining),
+        select(remaining<=0,0,select(z<=last,x,0))];
+}
+
 // The reverse pass chooses the forward image and up to two dependencies.
 // A site needs its bound input even when the original NAND is unused.
 // Zero drops a wire, one maps to false, two requests a translated NAND.

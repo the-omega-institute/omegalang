@@ -412,13 +412,24 @@ In `decimal_append`, three doublings such as `n + n` each use the same wire twic
 [Omega](bootstrap/column.omega) recognizes a complete XOR with equal
 nonconstant inputs and ordered rule wires. For example, calling a two-lane
 mediant with the same pair twice produces 128 sites. Distinct input pairs
-produce none. In reverse gate order, each site retains its rule input and
-maps its output to wire 1 (false). A retained NAND needs both inputs. A
-private gate with no remaining consumer or output gets image 0 (absent).
-[Verus](src/column.rs) checks these decisions and the exact site bindings.
-[Rust](src/finite.rs) marks roots and shared dependencies, stores the
-decisions in the image table and rebuilds requested NANDs in forward order.
-It skips both passes when the site table is empty.
+produce none. Gates run in descending wire order. At each gate, `pull_site`
+compares the largest pending site with the current wire. It consumes an
+exact match, leaves a smaller site for later and rejects a larger site or
+a zero output or input binding. An empty table yields no match. This
+cursor replaces a tree lookup per gate.
+
+Each match retains its rule input and maps its output to wire 1 (false).
+A retained NAND needs both inputs. A private gate with no remaining
+consumer or output gets image 0 (absent).
+
+[Verus](src/column.rs) checks the bindings and the reverse traversal.
+It assumes that site outputs are strictly increasing gate numbers and
+that gate inputs and bound wires precede their outputs. Under these
+conditions the cursor consumes every site and the pass selects wire 1
+exactly at those outputs. [Rust](src/finite.rs) builds the ordered site
+list, supplies valid backward references and marks the initial demand
+for wires, including public outputs and proof goals. It rebuilds requested
+NANDs in forward order and skips both passes when the site table is empty.
 
 L0 checks the one-bit rule with its filter set to true. It replays the OS01 map and each site against both graphs, including the filter and violation wires. The compiler uses the returned wire images for the active branch, both sets of result lanes and proof goals. Missing images stop compilation. The optimized circuit still needs its own witness and LRAT proof.
 
@@ -667,11 +678,12 @@ and word order, including the second copy of the original inputs for
 a countdown. This proof assumes at most `usize::MAX / 16` words.
 The compiler's input limits keep the word count below that bound.
 
-For OS01, Verus checks the tag and each image and site record.
-[Rust](src/finite.rs) looks up and writes the images in gate order,
-then visits the sites in `BTreeMap` order by output wire. Rust supplies
-quotients and remainders for the record fields. The independent kernel
-checks the resulting artifacts.
+For OS01, Verus checks the entire byte sequence against the supplied
+tables, each limited to 65,535 entries. With `g` original gates and `s`
+sites, the length is `4 + 2*g + 10*s`. The proof reads back the tag,
+image `i` at `4 + 2*i` and all five fields of site `j` at `4 + 2*g + 10*j`.
+[Rust](src/finite.rs) supplies the gate images and the sites in increasing
+output order. The independent kernel checks them against the circuits.
 
 If lowering a function with a selection fills the OC01 table and needs another wire, the compiler rebuilds once with [borrow_gates](bootstrap/column.omega). Comparisons in opposite directions share `NAND(x,y)` and both directional tests. Verus checks the outgoing borrow against `x < y + incoming`. Layouts that already fit keep their wire numbers. The 4096-bit `select(x<=y,7,y)` test uses 8,192 input wires and 53,571 gates, or 61,765 wires including the constants. The kernel checks the full circuit, witness and LRAT proof under the same limits.
 
