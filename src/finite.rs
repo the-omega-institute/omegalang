@@ -388,22 +388,15 @@ impl Circuit {
         }
         Ok(bad)
     }
-    // verus-boundary 86fe4238d81ca47639b24993736af6f94f94779d1c5b75c74cce085b11c51823 Serialize header and NAND records as little-endian OC01.
+    // verus-boundary c895fcd8a18f90c78366120f3c761e0e69e9bb819fd601d73bb7965ada2b3390 Check the gate count and supply the ordered NAND list and output wires to the verified OC01 writer.
     pub(crate) fn bytes(&self, filter: Wire, bad: Wire) -> Vec<u8> {
-        let mut out = b"OC01".to_vec();
-        for n in [self.inputs, self.gates.len() as u16, filter, bad] {
-            out.extend(n.to_le_bytes());
-        }
-        for &(a, b) in &self.gates {
-            out.extend(a.to_le_bytes());
-            out.extend(b.to_le_bytes());
-        }
-        out
+        assert!(self.gates.len() <= u16::MAX as usize);
+        column::circuit_bytes(self.inputs, &self.gates, filter, bad)
     }
 
     // Drop internal NANDs only when no retained consumer or public output
     // still uses them. Other gates keep their original operation.
-    // verus-boundary e2539d942d6ca3a3553cc5b9626b0f937b58533f7ce7f45358d95a7a9fb3d88b Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
+    // verus-boundary 353ec6ba9704a4cc516af2c7db111d6e4c699d699f260287f13bf520822bf4ec Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
     fn replace(&self, roots: &[Wire]) -> Result<(Self, Vec<Wire>, Vec<u8>)> {
         let first = self.inputs as usize + 3;
         // A single table holds demand, then the chosen action, then the
@@ -432,18 +425,17 @@ impl Circuit {
         for (i, image) in images[..first].iter_mut().enumerate() {
             *image = i as Wire;
         }
-        let mut plan = b"OS01".to_vec();
+        let mut plan = Vec::with_capacity(4 + 2 * self.gates.len() + 10 * self.sites.len());
+        plan.extend_from_slice(&column::os_header());
         for (i, &(a, b)) in self.gates.iter().enumerate() {
             let z = first + i;
             if images[z] == column::REBUILD {
                 images[z] = dest.nand(images[a as usize], images[b as usize])?;
             }
-            plan.extend(images[z].to_le_bytes());
+            plan.extend_from_slice(&column::wire_record(images[z]));
         }
         for site in self.sites.values() {
-            for word in site {
-                plan.extend(word.to_le_bytes());
-            }
+            plan.extend_from_slice(&column::site_record(*site));
         }
         Ok((dest, images, plan))
     }
@@ -831,10 +823,10 @@ impl Substitution {
     }
 }
 
-// verus-boundary feba9321a869da562676bec5bc093a16f712da6455dfb1b3e10c3d361e7e26d3 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
+// verus-boundary a4d24d60f3980d5461c087709d468f50aef75211097a5b9d5e930916395f86d9 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
-    let mut witness: Vec<_> = f.witness.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let witness = column::witness_bytes(&f.witness, f.countdown.is_some());
     let mut countdown_bound = None;
     let mut split = Vec::new();
     let (mut filter, mut active, mut result, mut fallback) = if let Some(loop_spec) = f.countdown {
@@ -842,7 +834,6 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         let bound = crate::proof::interval(Atom::Param(0), f, &[]).hi;
         let (filter, active, next, state) = c.countdown(f, loop_spec, bound)?;
         countdown_bound = Some(bound);
-        witness.extend_from_within(..);
         // At most 11 state bits for the accepted bound of 1024. The
         // comparator forces all remaining bits to zero during propagation.
         split.extend_from_slice(&state[..(64 - bound.leading_zeros()) as usize]);

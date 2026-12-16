@@ -3465,6 +3465,110 @@ pub fn gate_plan(op: u8, a: u16, b: u16) -> [u64; 8] {
     generated::omega_gate_plan([route]).1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn wire_at(b: Seq<u8>, i: int, v: u16) -> bool {
+        0 <= i && i + 1 < b.len() && b[i] as int + 256 * (b[i+1] as int) == v as int
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == v / 256, r[1] == v % 256,
+))]
+fn parts(v: u16) -> [u64; 2] {
+    [(v / 256) as u64, (v % 256) as u64]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures wire_at(r@, 0, w), r[0] == w % 256, r[1] == w / 256,
+))]
+pub fn wire_record(w: u16) -> [u8; 2] {
+    let (_, [a,b]) = generated::omega_wire_record(parts(w));
+    [a as u8, b as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures wire_at(r@, 0, a), wire_at(r@, 2, b),
+))]
+pub fn gate_record(a: u16, b: u16) -> [u8; 4] {
+    let [ah, al] = parts(a);
+    let [bh, bl] = parts(b);
+    let (_, [w,x,y,z]) = generated::omega_gate_record([ah,al,bh,bl]);
+    [w as u8, x as u8, y as u8, z as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == b'O', r[1] == b'C', r[2] == b'0', r[3] == b'1',
+        wire_at(r@, 4, inputs), wire_at(r@, 6, gates),
+        wire_at(r@, 8, filter), wire_at(r@, 10, bad),
+))]
+pub fn oc_header(inputs: u16, gates: u16, filter: u16, bad: u16) -> [u8; 12] {
+    let [ih, il] = parts(inputs);
+    let [gh, gl] = parts(gates);
+    let [fh, fl] = parts(filter);
+    let [bh, bl] = parts(bad);
+    let (_, [a,b,c,d,e,f,g,h,i,j,k,l]) =
+        generated::omega_oc_header([ih,il,gh,gl,fh,fl,bh,bl]);
+    [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,
+     g as u8,h as u8,i as u8,j as u8,k as u8,l as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == [b'O', b'S', b'0', b'1'],
+))]
+pub fn os_header() -> [u8; 4] {
+    let (_, [a,b,c,d]) = generated::omega_magic([1]);
+    [a as u8, b as u8, c as u8, d as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures wire_at(r@, 0, s[0]), wire_at(r@, 2, s[1]), wire_at(r@, 4, s[2]),
+        wire_at(r@, 6, s[3]), wire_at(r@, 8, s[4]),
+))]
+pub fn site_record(s: [u16; 5]) -> [u8; 10] {
+    let [ih, il] = parts(s[0]);
+    let [xh, xl] = parts(s[1]);
+    let [nh, nl] = parts(s[2]);
+    let [th, tl] = parts(s[3]);
+    let [zh, zl] = parts(s[4]);
+    let (_, [a,b,c,d,e,f,g,h,i,j]) =
+        generated::omega_site_record([ih,il,xh,xl,nh,nl,th,tl,zh,zl]);
+    [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,g as u8,h as u8,i as u8,j as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures w == 256 * r.0 + r.1, r.1 < 256,
+))]
+fn split_byte(w: u64) -> (u64, u64) {
+    (w / 256, w % 256)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn witness_at(b: Seq<u8>, i: int, w: u64) -> bool {
+        let p = 8 * i;
+        0 <= p && p + 7 < b.len() &&
+        w == b[p] + b[p+1]*256 + b[p+2]*65536 + b[p+3]*16777216 +
+            b[p+4]*4294967296 + b[p+5]*1099511627776 +
+            b[p+6]*281474976710656 + b[p+7]*72057594037927936
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures witness_at(r@, 0, w),
+))]
+pub fn witness_record(w: u64) -> [u8; 8] {
+    let (q, b0) = split_byte(w);
+    let (q, b1) = split_byte(q);
+    let (q, b2) = split_byte(q);
+    let (q, b3) = split_byte(q);
+    let (q, b4) = split_byte(q);
+    let (q, b5) = split_byte(q);
+    let (b7, b6) = split_byte(q);
+    let (_, [a,b,c,d,e,f,g,h]) = generated::omega_witness_record([b7,b6,b5,b4,b3,b2,b1,b0]);
+    [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,g as u8,h as u8]
+}
+
 /// OS01 header and bindings for rule wires 3 through 6 of a full XOR.
 #[cfg_attr(verus_keep_ghost, verus_spec(s =>
     requires op <= 3, last <= 6,
@@ -4001,4 +4105,84 @@ pub fn wire_slot(inputs: u16, used: usize, key: (u16, u16), cached: u16) -> Opti
 pub fn inverse(x: u16, cached: u16) -> Option<u16> {
     let (_, [id]) = generated::omega_inverse([x as u64, cached as u64]);
     if id == 0 { None } else { Some(id as u16) }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn gate_at(bytes: Seq<u8>, i: int, gate: (u16, u16)) -> bool {
+        wire_at(bytes, 12 + 4 * i, gate.0) && wire_at(bytes, 14 + 4 * i, gate.1)
+    }
+
+    pub open spec fn oc_prefix(bytes: Seq<u8>, inputs: u16, gates: Seq<(u16, u16)>,
+        filter: u16, bad: u16, done: int) -> bool {
+        0 <= done <= gates.len() && bytes.len() == 12 + 4 * done
+        && bytes[0] == 79 && bytes[1] == 67 && bytes[2] == 48 && bytes[3] == 49
+        && wire_at(bytes, 4, inputs) && wire_at(bytes, 6, gates.len() as u16)
+        && wire_at(bytes, 8, filter) && wire_at(bytes, 10, bad)
+        && forall|i: int| 0 <= i < done ==> gate_at(bytes, i, #[trigger] gates[i])
+    }
+}
+
+/// Write each NAND exactly once in its original wire order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires gates.len() <= u16::MAX,
+    ensures oc_prefix(r@, inputs, gates@, filter, bad, gates.len() as int),
+))]
+pub fn circuit_bytes(inputs: u16, gates: &[(u16, u16)], filter: u16, bad: u16) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(12 + 4 * gates.len());
+    bytes.extend_from_slice(&oc_header(inputs, gates.len() as u16, filter, bad));
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(oc_prefix(bytes@, inputs, gates@, filter, bad, i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((gates.len() - i,));
+        if i == gates.len() { return bytes; }
+        let (a, b) = gates[i];
+        bytes.extend_from_slice(&gate_record(a, b));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j <= i implies
+                gate_at(bytes@, j, #[trigger] gates@[j]) by {
+                if j == i { assert(gates@[j] == (a, b)); }
+            }
+        }
+        i += 1;
+    }
+}
+
+/// A countdown starts its independent state at the same input.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires words.len() <= usize::MAX / 16,
+    ensures
+        r.len() == words.len() * (if countdown { 16int } else { 8int }),
+        forall|j: int| 0 <= j < words.len() ==> witness_at(r@, j, #[trigger] words@[j]),
+        countdown ==> forall|j: int| 0 <= j < words.len() ==>
+            witness_at(r@, j + words.len(), #[trigger] words@[j]),
+))]
+pub fn witness_bytes(words: &[u64], countdown: bool) -> Vec<u8> {
+    let n = words.len();
+    let end = if countdown { 2 * n } else { n };
+    let mut bytes = Vec::with_capacity(8 * end);
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            n == words.len(), i <= end,
+            verus_proof_expr!(end == (if countdown { 2 * n } else { n as int })),
+            verus_proof_expr!(bytes.len() == 8 * i),
+            verus_proof_expr!(forall|j: int| 0 <= j < n && j < i ==>
+                witness_at(bytes@, j, #[trigger] words@[j])),
+            verus_proof_expr!(forall|j: int| 0 <= j < n && j + n < i ==>
+                witness_at(bytes@, j + n, #[trigger] words@[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((end - i,));
+        if i == end { return bytes; }
+        let slot = if i < n { i } else { i - n };
+        bytes.extend_from_slice(&witness_record(words[slot]));
+        i += 1;
+    }
 }

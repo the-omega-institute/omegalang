@@ -73,6 +73,61 @@ fn gate_plan(route:U64) -> Reg[8]
         select(route==7,4,0),select(route==7,5,0)];
 }
 
+// The host supplies quotient then remainder. Records emit low bytes first.
+fn wire_record(w:Reg[2,8]) -> Reg[2,8]
+    witness(w=[1,0]) requires w[0]<=255
+    ensures result==[w[1],w[0]]
+{
+    return [w[1],w[0]];
+}
+
+fn gate_record(a:Reg[2,8],b:Reg[2,8]) -> Reg[4,8]
+    witness(a=[1,0],b=[2,1]) requires a[0]<=255
+    ensures result==[a[1],a[0],b[1],b[0]]
+{
+    let x=wire_record(a);
+    let y=wire_record(b);
+    return [x[0],x[1],y[0],y[1]];
+}
+
+// OC01 for a circuit, OS01 for a substitution.
+fn magic(substitution:U64) -> Reg[4,8]
+    witness(substitution=1) requires substitution<=1
+    ensures result==[79,select(substitution<=0,67,83),48,49]
+{
+    return [79,select(substitution<=0,67,83),48,49];
+}
+
+fn oc_header(inputs:Reg[2,8],gates:Reg[2,8],filter:Reg[2,8],bad:Reg[2,8]) -> Reg[12,8]
+    witness(inputs=[1,0],gates=[0,10],filter=[0,2],bad=[0,1]) requires inputs[0]<=255
+    ensures result==[79,select(0<=0,67,83),48,49,inputs[1],inputs[0],gates[1],gates[0],filter[1],filter[0],bad[1],bad[0]]
+{
+    let m=magic(0);
+    let counts=gate_record(inputs,gates);
+    let outputs=gate_record(filter,bad);
+    return [m[0],m[1],m[2],m[3],counts[0],counts[1],counts[2],counts[3],
+            outputs[0],outputs[1],outputs[2],outputs[3]];
+}
+
+fn site_record(id:Reg[2,8],x:Reg[2,8],neg:Reg[2,8],taut:Reg[2,8],out:Reg[2,8]) -> Reg[10,8]
+    witness(id=[1,3],x=[0,3],neg=[1,1],taut=[1,2],out=[1,3]) requires id[0]<=255
+    ensures result==[id[1],id[0],x[1],x[0],neg[1],neg[0],taut[1],taut[0],out[1],out[0]]
+{
+    let first=gate_record(id,x);
+    let middle=gate_record(neg,taut);
+    let last=wire_record(out);
+    return [first[0],first[1],first[2],first[3],middle[0],middle[1],middle[2],middle[3],last[0],last[1]];
+}
+
+fn witness_record(w:Reg[8,8]) -> Reg[8,8]
+    witness(w=[1,2,3,4,5,6,7,8]) requires w[0]<=255
+    ensures result==[w[7],w[6],w[5],w[4],w[3],w[2],w[1],w[0]]
+{
+    let low=gate_record([w[6],w[7]],[w[4],w[5]]);
+    let high=gate_record([w[2],w[3]],[w[0],w[1]]);
+    return [low[0],low[1],low[2],low[3],high[0],high[1],high[2],high[3]];
+}
+
 // OS01 stores the replaced output followed by rule wires 3 through 6.
 // A zero header rejects the site, including constant-folded XORs.
 fn xor_site(op:U64,last:U64,a:U64,b:U64,neg:U64,taut:U64,out:U64) -> Reg[5]
