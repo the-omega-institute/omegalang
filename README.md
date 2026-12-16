@@ -698,10 +698,16 @@ the declaration action, reserved name, witness punctuation and cursor bounds.
 For `z = NAND(x,y)`, the [proof rules](bootstrap/lrat.omega) emit
 `x z` first, followed by `y z` and `-x -y -z`. Equal inputs
 keep both forward IDs and shorten the last clause to `-x -z`.
-For a sole open literal, Omega reads `ids[pos]` and returns its signed
-value and one-based position. In `[7,-13,0]`, a false first literal and
-an open second literal yield `-13`. Zero pads the clause. Conflict (0)
-and skip (4) both return a zero value. The rules trace reasons from
+Omega's `assigned` selects both literal states as a register, positive
+first and negative second. Padding gives `[0,0]`, an open variable
+`[1,1]`, a positive assignment `[2,0]` and a negative assignment `[0,2]`.
+For example, assigning `-13` makes the second literal of `[7,-13,0]`
+true, so propagation skips that clause.
+
+If only one literal is open and the others are false, `propagate`
+selects `[pos+1,ids[pos]]` as one register. With `7` false and `13` open,
+the same clause yields `[2,-13]`. A conflict returns `[0,0]` and a
+skipped clause returns `[4,0]`. The rules trace reasons from
 the conflict back to their causes and emit hints in propagation order.
 The depth-first search follows known values and reuses propagation when
 switching from a selection to its inputs. Omega orders the positive and
@@ -729,14 +735,15 @@ and at most 16,384 learned clauses. Learned reasons keep their actual
 proof IDs. Search considers both lists when looking for open inputs.
 
 [Verus](src/column.rs) checks the signed word conversion, the exact
-clauses, NAND equivalence, propagation positions and values,
+clauses, NAND equivalence, each cached state against the signed literal's
+truth value, propagation positions and values,
 branch decisions, identifiers, signs and bounds. [Rust](src/finite.rs)
 stores the occurrence lists, queue, assignments and trail, walks the
 proof tree and writes decimal fields. Each propagation decision reads
 only the current clause and its three assignments. L0 reconstructs the
 initial clauses and checks the complete proof independently.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/783ecb04e3fcd391ad2685755362a6522c92fa95). It supports the computed register index that the LRAT generator uses to read the signed literal. It emits fifteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all fifteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The LRAT generator needs this version to select both register slots together. It also uses a computed index to read the signed literal. It emits fifteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all fifteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
 
 ### Deliver the rebuilt compiler
 
@@ -744,6 +751,13 @@ During bootstrap, compiler builds map the Cargo cache path to
 `/omega/cargo` in embedded source locations. A plain `cargo build`
 can retain local paths and has no guarantee of matching the delivered
 compiler's SHA-256 digest.
+
+When comparing the compiler across Linux machines, pin the linker inputs
+as well as Rust and the Cargo lock. Replaying the same Rust objects with
+Debian 12 and Ubuntu 24.04 startup files and glibc reproduced the two
+[observed compiler hashes](https://github.com/the-omega-institute/omegalang/issues/187).
+Compare the generated science files separately. The bootstrap checks
+byte equality of both compilers within each build.
 
 From a fixed omegalang checkout, the [science workspace](https://github.com/the-omega-institute/omegammX/issues/121) can request a compiler in an existing directory. Supply an absolute path to a new file.
 

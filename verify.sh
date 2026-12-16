@@ -121,9 +121,9 @@ if [ -z "$dest" ]; then
     check_examples "$work/target/release/omegalang"
 fi
 
-# LRAT propagation reads the signed literal at a computed register index.
-seed=783ecb04e3fcd391ad2685755362a6522c92fa95
-sha=f4c684eb0dcbed70b81f22029b2c6439e46adaddf2a3be156dc0e7046a99755f
+# LRAT uses a computed index and selects two register slots together.
+seed=ce2852450da52e59f88734a2e379f50c17c8388d
+sha=d6c80e5b744de3e48b0e7f116ee640c5a56530d30b6f2cdee52224cedd74de14
 curl -fsSL "https://codeload.github.com/the-omega-institute/omegalang/tar.gz/$seed" -o "$work/seed.tar.gz"
 printf '%s  %s\n' "$sha" "$work/seed.tar.gz" | sha256sum -c -
 tar -xzf "$work/seed.tar.gz" -C "$work"

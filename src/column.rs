@@ -3061,36 +3061,37 @@ fn polarity(n: i32) -> u64 {
     if n < 0 { 2 } else if n > 0 { 1 } else { 0 }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r <= 2, (r == 1) == (lit != 0 && value == 0),
-        (r == 2) == ((lit > 0 && value > 0) || (lit < 0 && value < 0)),
-))]
-pub fn literal_state(lit: i32, value: i32) -> u64 {
-    generated_lrat::omega_literal([polarity(lit), polarity(value)]).1[0]
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn occurrence_slot(lit: i32) -> int {
+        if lit < 0 { 1 } else { 0 }
+    }
+
+    pub open spec fn literal_state(lit: i32, value: i32) -> int {
+        if lit == 0 { 0 }
+        else if value == 0 { 1 }
+        else if (lit > 0) == (value > 0) { 2 }
+        else { 0 }
+    }
 }
 
 /// Cache both polarities once per assignment. Slot zero is padding.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r[0] == (if padding || value < 0 { 0int } else if value == 0 { 1 } else { 2 }),
         r[1] == (if padding || value > 0 { 0int } else if value == 0 { 1 } else { 2 }),
+        forall|lit: i32| (lit == 0) == padding ==>
+            r[occurrence_slot(lit)] == #[trigger] literal_state(lit, value),
 ))]
 pub fn assigned(padding: bool, value: i32) -> [u8; 2] {
-    let lit = if padding { 0 } else { 1 };
-    [literal_state(lit, value) as u8, literal_state(-lit, value) as u8]
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-    pub open spec fn occurrence_slot(lit: i32) -> int {
-        if lit < 0 { 1 } else { 0 }
-    }
+    let (_, [pos, neg]) = generated_lrat::omega_assigned([padding as u64, polarity(value)]);
+    [pos as u8, neg as u8]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == occurrence_slot(lit), r < 2,
 ))]
 pub fn occurrence(lit: i32) -> usize {
-    generated_lrat::omega_bucket([literal_state(1, lit), 0]).1[0] as usize
+    generated_lrat::omega_bucket([polarity(lit)]).1[0] as usize
 }
 
 // In a bucket for this variable, every nonzero literal left out of the
@@ -3102,7 +3103,7 @@ pub fn occurrence(lit: i32) -> usize {
             (#[trigger] occurrence_slot(lit) != r) == ((lit > 0) == (positive == 2)),
 ))]
 pub fn wake(positive: u8) -> usize {
-    generated_lrat::omega_bucket([positive as u64, 1]).1[0] as usize
+    generated_lrat::omega_bucket([positive as u64]).1[0] as usize
 }
 
 /// Two open literals cannot be a reason, even if the third is false.
