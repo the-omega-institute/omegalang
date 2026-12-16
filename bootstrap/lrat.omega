@@ -26,36 +26,37 @@ fn arity(second:U64,third:U64) -> Reg[2]
     return [select(second<=0,1,0),select(second<=0,1,select(third<=0,2,3))];
 }
 
-// A zero sign denotes padding or an unassigned variable.
-// Literal states are false (0), open (1), true (2).
-fn literal(sign:U64,value:U64) -> U64
-    witness(sign=2,value=0) requires sign<=2 && value<=2
-    ensures result==select(sign<=0,0,select(value<=0,1,select(sign==value,2,0)))
+// Cache [positive,negative] together. Only padding is false on both sides.
+// Assignment tags are open (0), positive (1) and negative (2).
+fn assigned(padding:U64,value:U64) -> Reg[2]
+    witness(padding=0,value=2) requires padding<=1 && value<=2
+    ensures result==select(padding<=0,select(value<=0,[1,1],select(value<=1,[2,0],[0,2])),[0,0])
 {
-    return select(sign<=0,0,select(value<=0,1,select(sign==value,2,0)));
+    let known=select(value<=1,[2,0],[0,2]);
+    return select(padding<=0,select(value<=0,[1,1],known),[0,0]);
 }
 
-// The positive literal's state is false (0) or true (2) once assigned.
-// Store positive occurrences in bucket 0 and negatives in bucket 1.
-// Wake only the opposite sign. Padding reads slot zero.
-fn bucket(state:U64,wake:U64) -> U64
-    witness(state=2,wake=1) requires state<=2 && wake<=1
-    ensures result==select(state<=0,select(wake<=0,1,0),select(state==2,wake,0))
+// A negative occurrence (tag 2) reads slot 1. A true positive literal
+// (state 2) wakes this same negative bucket. Padding reads slot 0.
+fn bucket(tag:U64) -> U64
+    witness(tag=2) requires tag<=2
+    ensures result==select(tag<=1,0,1)
 {
-    return select(state<=0,select(wake<=0,1,0),select(state==2,wake,0));
+    return select(tag<=1,0,1);
 }
 
 // Only a total of one has a sole open literal. Keep one-based positions
 // for propagation, zero for conflicts and four for a skipped clause.
 fn propagate(a:U64,b:U64,c:U64,ids:Reg[3]) -> Reg[2]
     witness(a=0,b=1,c=0,ids=[7,4294967283,0]) requires a<=2 && b<=2 && c<=2
-    ensures result==[select(a+b+c<=0,0,select(a+b+c==1,select(a==1,0,select(b==1,1,2))+1,4)),
-        select(a+b+c==1,select(select(a==1,0,select(b==1,1,2))<=0,ids[0],
-            select(select(a==1,0,select(b==1,1,2))<=1,ids[1],ids[2])),0)]
+    ensures result==select(a+b+c==1,[select(a==1,0,select(b==1,1,2))+1,
+        select(select(a==1,0,select(b==1,1,2))<=0,ids[0],
+            select(select(a==1,0,select(b==1,1,2))<=1,ids[1],ids[2]))],
+        [select(a+b+c<=0,0,4),0])
 {
     let total=a+b+c;
     let pos=select(a==1,0,select(b==1,1,2));
-    return [select(total<=0,0,select(total==1,pos+1,4)),select(total==1,ids[pos],0)];
+    return select(total==1,[pos+1,ids[pos]],[select(total<=0,0,4),0]);
 }
 
 // Zero drops a reason. Learned IDs can skip unindexed child clauses.

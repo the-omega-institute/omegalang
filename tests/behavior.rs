@@ -3412,6 +3412,33 @@ fn tied_nands_keep_each_unit_reason_in_propagation_order() {
 }
 
 #[test]
+fn lrat_assignment_pairs_distinguish_negative_units_from_padding() {
+    use column::assigned;
+    for (value, pair) in [
+        (0, [1,1]), (1, [2,0]), (-1, [0,2]), (65535, [2,0]), (-65535, [0,2]),
+        (i32::MAX, [2,0]), (i32::MIN, [0,2]),
+    ] {
+        assert_eq!(assigned(false, value), pair);
+        assert_eq!(assigned(true, value), [0,0]);
+    }
+    let mut c = finite::Circuit::default();
+    c.inputs = 1;
+    assert_eq!(c.nand(3,3).unwrap(), 4);
+    let cnf = finite::Cnf::from(&c, 2, 2);
+    // For z = !x, either negative assumption satisfies (-x or -z).
+    for (input, expected) in [
+        (-3, [[0,2],[2,0]]), (4, [[0,2],[2,0]]),
+        (3, [[2,0],[0,2]]), (-4, [[2,0],[0,2]]),
+    ] {
+        let values = cnf.propagate(&[input]).unwrap_err();
+        assert_eq!(values[0], [0,0]);
+        assert_eq!(&values[3..], &expected);
+    }
+    assert_eq!(cnf.propagate(&[-3,-4]).unwrap(), [3]);
+    assert_eq!(cnf.propagate(&[3,4]).unwrap(), [5]);
+}
+
+#[test]
 fn lrat_decisions_match_partial_assignments_and_learned_ids() {
     let rules = front::parse(include_str!("../bootstrap/lrat.omega")).unwrap();
     assert_eq!(native::render(&rules, true), include_str!("../src/generated_lrat.rs"));
@@ -3428,7 +3455,8 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
                     let mut open = vec![];
                     let mut satisfied = false;
                     for (i, value) in [a,b,c].into_iter().enumerate() {
-                        states[i] = column::literal_state(clause[i], value);
+                        let pair = column::assigned(clause[i] == 0, value);
+                        states[i] = pair[column::occurrence(clause[i])] as u64;
                         let truth = if clause[i] == 0 { 0 } else if value == 0 { 1 }
                             else if clause[i] * value > 0 { 2 } else { 0 };
                         assert_eq!(states[i], truth);
@@ -3444,6 +3472,8 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
         }
     }
     assert_eq!(column::propagation([7,-13,0], [0,1,0]), (2,-13));
+    assert_eq!(column::propagation([i32::MIN,0,0], [1,0,0]), (1,i32::MIN));
+    assert_eq!(column::propagation([-1,-2,i32::MAX], [0,0,1]), (3,i32::MAX));
     assert_eq!(column::reason(true, 7, 0), 8);
     assert_eq!(column::reason(true, 7, 10), 10);
     assert_eq!(column::reason(false, 7, 10), 0);
