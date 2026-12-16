@@ -769,7 +769,7 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, source windows, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
+[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains token collection, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of
@@ -783,28 +783,35 @@ subtraction borrows. Fallbacks read inputs or constants.
 branch restrictions. [Rust](src/front.rs) traverses words and source
 nodes, looks up names, interns nodes, stores results and reports errors.
 
-[Scanner transitions](bootstrap/scanner.omega) schedule one driver for
-source and quoted text. In `abc"water"` a block can stop before the quote,
-then the scanner delivers `abc` and enters text mode at the same byte.
-[Verus](src/column.rs) checks that every continuing step advances the
-cursor or strictly lowers its rank at that byte. The ranks are batch (3),
-pending word (2), ordinary scan (1) and text (0). EOF delivers a pending
-word once. Nesting changes only when consuming a bracket or parenthesis.
+[Scanner transitions](bootstrap/scanner.omega) guide `next_token` and
+`read_quote`. In `abc"water"` a batch can read zero bytes at the quote.
+The scanner delivers `abc` and starts the next token at that same quote.
+[Verus](src/column.rs) checks the loops and the nonempty span returned
+for each token. Within a token each continuing step consumes input or
+lowers the rank at the current byte. The ranks are batch (3), pending
+word (2), ordinary scan (1) and text (0).
 
-Each successful text step takes one byte. Closing the quote delivers a
-token and resumes scanning, or returns immediately for the standalone
-`quoted` entry. This entry uses the given offset and the 128-byte text
-limit even when the surrounding input exceeds the source limit. Invalid
-escapes and decoded zero take precedence over a full buffer.
+Each successful `quote_step` consumes one input byte. Omega chooses
+whether to continue and write zero to four bytes, deliver a token or
+return a standalone string. For example, `\u6c34` writes nothing until
+the last digit, then appends three UTF-8 bytes. Verus checks that the
+write fits the 128-byte buffer and the next decoder state is valid.
+An invalid escape or escaped zero still takes precedence over a full
+buffer. The standalone `quoted` entry starts at the given byte offset
+and permits surrounding input beyond the source limit.
 
 [Verus](src/column.rs) checks `source_scalar` and `scalar_bytes` against
 UTF-8 lead and continuation byte ranges, place values and minimum widths.
 The encoder accepts zero and rejects surrogates and values above U+10FFFF.
-The text grammar rejects escaped zero separately. The decoder assumes
-[Rust](src/front.rs) supplies a window at a character boundary of a valid
-`str`, padding missing bytes with zero. Rust provides counts and bit
-groups, checks slice boundaries, stores bytes and tokens and reports
-errors at the selected offsets.
+The text grammar rejects escaped zero separately. The scalar and width
+agree with UTF-8 when the window starts with a valid character. The
+scanner pads missing bytes with zero. [Rust](src/front.rs) supplies a
+valid `str`, resumes at each returned end with the current token count
+and depth, checks slice boundaries, collects tokens and reports the
+first error at the selected offset. The loop proofs cover progress to
+the next token or end of input, reading a quote through closure or
+failure, and the write bounds. Equivalence of the complete token stream
+to the full language specification remains unproved.
 
 [Terminal rules](bootstrap/terminal.omega) use the complete spelling of
 each token. `result` is reserved and `resultx` is a valid name. The

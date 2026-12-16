@@ -465,91 +465,36 @@ impl<'a> Token<'a> {
     }
 }
 
-// verus-boundary 3b686ce2831c85daaebd56b42027378b9d3716127e2d9cfa624731bfe0e20f35 Enter the shared scanner at the given byte and return the first complete quoted value.
-pub(crate) fn quoted(s: &str, start: usize) -> Result<(usize, Vec<u8>)> {
-    let (_, end, bytes) = scan(s, start, 3)?;
-    Ok((end, bytes))
-}
-
-// verus-boundary 194cb027c25b1d6c2077f35198d45f56e5710bf0941a965369aa5c85e7ff54fd Enter the shared scanner in source mode and collect complete tokens.
-pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>> {
-    Ok(scan(s, 0, 0)?.0)
-}
-
-// verus-boundary 9a6360b65e78033d17a293d5106f17fa5fbef73af71a8dfb44f8493d1604a255 Supply UTF-8 windows at character boundaries, store decoded bytes and tokens and report the selected error at its origin.
-fn scan(s: &str, mut pos: usize, mut phase: u64) -> Result<(Vec<Token<'_>>, usize, Vec<u8>)> {
-    let (mut tokens, mut out) = (Vec::new(), Vec::new());
-    let (mut depth, mut mode, mut start) = (0, 0, pos);
-    let (mut state, mut high, mut unit) = (8, 0, 0);
-    loop {
-        let mut symbol = None;
-        let [after, end, origin, action, next_phase, level] = match column::scanner_route(s.len(), pos, mode, phase) {
-            1 => {
-                // The cursor is at a UTF-8 boundary. Only EOF pads the first byte.
-                let rest = &s.as_bytes()[pos..];
-                let byte = |i: usize| rest.get(i).copied().unwrap_or(0);
-                let window = [byte(0), byte(1), byte(2), byte(3)];
-                let (scalar, width) = column::source_scalar(window);
-                if !rest.is_empty() {
-                    symbol = Some(scalar);
-                }
-                column::scanner_step(s.len(), [
-                    mode, window[0] as u64, window[1] as u64, window[2] as u64,
-                    u64::from(column::unicode_space(scalar)), width,
-                    pos as u64, start as u64, tokens.len() as u64,
-                ], depth)
-            }
-            2 => {
-                let block = s.as_bytes()[pos..].first_chunk::<8>()
-                    .ok_or_else(|| format!("CAPACITY: token span at byte {start}"))?;
-                let [m, end, origin, event, batch] = column::scanner_block(s.len(), pos, start, mode, *block);
-                [m, end, origin, event, batch, depth]
-            }
-            3 => return Ok((tokens, pos, out)),
-            4 => {
-                // Raw text bytes may be inside a multi-byte scalar. Only
-                // take a str slice after consuming the closing quote.
-                let invalid = || format!("PARSE_ERROR: invalid text at byte {start}");
-                let byte = s.as_bytes().get(pos).copied().unwrap_or(0);
-                let [next, pending, prefix, event, value] = column::decode_byte(state, high, unit, byte);
-                let (buf, width) = if event == 4 {
-                    column::scalar_bytes(value).ok_or_else(invalid)?
-                } else {
-                    ([value as u8; 4], 1)
-                };
-                let [write, end, resume, decoder] =
-                    column::text_output(event, out.len(), width, phase, next, pos, s.len());
-                pos = end as usize;
-                (phase, state, high, unit) = (resume, decoder, pending, prefix);
-                match write {
-                    1 => tokens.push(Token::new(&s[start..pos], Some(std::mem::take(&mut out)))),
-                    2 | 4 => out.extend_from_slice(&buf[..width]),
-                    3 => {}
-                    5 => return Err(format!("PARSE_ERROR: embedded zero at byte {start}")),
-                    6 => return Err(format!("CAPACITY: text exceeds 128 bytes at byte {start}")),
-                    7 => return Ok((tokens, pos, out)),
-                    _ => return Err(invalid()),
-                }
-                continue;
-            }
-            _ => return Err(format!("CAPACITY: source byte {SOURCE_BYTES}")),
-        };
-        (mode, pos, start, phase, depth) = (after, end as usize, origin as usize, next_phase, level);
-        let span = || format!("CAPACITY: token span at byte {start}");
-        if !s.is_char_boundary(pos) {
-            return Err(span());
-        }
-        match action {
-            1 | 3 => {}
-            2 => tokens.push(Token::new(s.get(start..pos).ok_or_else(span)?, None)),
-            4 => return Err(format!("CAPACITY: token {TOKENS} at byte {start}")),
-            5 => return Err(span()),
-            6 => return Err(format!("CAPACITY: nesting {DEPTH} at byte {start}")),
-            _ => return Err(format!(
-                "PARSE_ERROR: invalid symbol {:?} at byte {pos}", symbol.and_then(char::from_u32)
-            )),
-        }
+// verus-boundary 2c784ed25b5b374ce6a4aff04a817e52ed9cf28c2e51679490909a4f51166a2d Format the first failure selected by the scanner at its byte offset.
+fn scan_error(e: column::ScanError) -> String {
+    use column::ScanError::*;
+    match e {
+        Source => format!("CAPACITY: source byte {SOURCE_BYTES}"),
+        Tokens(at) => format!("CAPACITY: token {TOKENS} at byte {at}"),
+        Span(at) => format!("CAPACITY: token span at byte {at}"),
+        Depth(at) => format!("CAPACITY: nesting {DEPTH} at byte {at}"),
+        Symbol(at, c) => format!("PARSE_ERROR: invalid symbol {:?} at byte {at}", char::from_u32(c)),
+        Text(at) => format!("PARSE_ERROR: invalid text at byte {at}"),
+        Zero(at) => format!("PARSE_ERROR: embedded zero at byte {at}"),
+        Full(at) => format!("CAPACITY: text exceeds 128 bytes at byte {at}"),
     }
+}
+
+// verus-boundary 3a4ad75b670cb9e52e9d9c83ae755b5891939b877ddf3ecd486d9913cca53d71 Read a standalone quoted value from a byte offset.
+pub(crate) fn quoted(s: &str, start: usize) -> Result<(usize, Vec<u8>)> {
+    column::read_quote(s.as_bytes(), start, 3).map_err(scan_error)
+}
+
+// verus-boundary 5b35872c82f6511c457026b1ca4c75f9cdcc380e45294892cabdb1d9d7855231 Bind complete nonempty UTF-8 slices and pass the actual token count and nesting level.
+pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>> {
+    let mut tokens = Vec::new();
+    let (mut pos, mut depth) = (0, 0);
+    while let Some(t) = column::next_token(s.as_bytes(), pos, tokens.len(), depth).map_err(scan_error)? {
+        let raw = s.get(t.start..t.end).ok_or_else(|| scan_error(column::ScanError::Span(t.start)))?;
+        tokens.push(Token::new(raw, t.decoded));
+        (pos, depth) = (t.end, t.depth);
+    }
+    Ok(tokens)
 }
 #[derive(Clone, Copy)]
 struct Parser<'a> {

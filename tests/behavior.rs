@@ -5737,6 +5737,45 @@ fn every_nonzero_unicode_scalar_round_trips() {
 }
 
 #[test]
+fn quote_step_keeps_writes_progress_and_delivery_together() {
+    use column::quote_step;
+    for phase in [2, 3] {
+        let step = |state, high, prefix, c, used| {
+            quote_step(state, high, prefix, c, used, phase, 71, 72)
+        };
+        let close = if phase == 2 { 1 } else { 7 };
+        assert_eq!(step(0, 0, 0, b'"', 128).0, [close, 72, 8, 0, 0, 0]);
+        assert_eq!(step(8, 0, 0, b'"', 128).0, [2, 72, 0, 0, 0, 0]);
+        assert_eq!(step(1, 0, 0, b'u', 128).0, [2, 72, 2, 0, 0, 0]);
+        assert_eq!(step(5, 0, 0xd83, b'D', 128).0, [2, 72, 6, 0xd83d, 0, 0]);
+        for (state, c, expected) in [(0, 0x80, 0x80), (1, b'n', b'\n'), (1, b'"', b'"')] {
+            let (plan, bytes) = step(state, 0, 0, c, 127);
+            assert_eq!(plan, [2, 72, 0, 0, 0, 1]);
+            assert_eq!(bytes[0], expected);
+            assert_eq!(step(state, 0, 0, c, 128).0, [6, 71, 0, 0, 0, 0]);
+        }
+        for (high, prefix, last, ch) in [
+            (0, 4, b'1', 'A'), (0, 8, b'0', '\u{80}'),
+            (0, 0x6c3, b'4', '\u{6c34}'), (0xd83d, 0xde0, b'0', '\u{1f600}'),
+        ] {
+            let mut expected = [0; 4];
+            let n = ch.encode_utf8(&mut expected).len();
+            assert_eq!(step(5, high, prefix, last, 128 - n),
+                ([2, 72, 0, 0, 0, n as u64], expected));
+            assert_eq!(step(5, high, prefix, last, 129 - n).0, [6, 71, 0, 0, 0, 0]);
+        }
+        assert_eq!(step(5, 0, 0, b'0', 128).0, [5, 71, 0, 0, 0, 0]);
+        assert_eq!(step(5, 0, 0xdc0, b'0', 128).0[0], 0);
+        for pos in [72, 73, usize::MAX] {
+            for state in 0..=8 {
+                let ([action, end, _, _, _, count], _) = quote_step(state, 0, 0, 0, 128, phase, pos, 72);
+                assert_eq!((action, end, count), (0, pos as u64, 0));
+            }
+        }
+    }
+}
+
+#[test]
 fn generated_string_steps_match_the_byte_grammar() {
     use column::generated_text::{omega_escape, omega_hex, omega_text_step};
     let fs = front::parse(include_str!("../bootstrap/text.omega")).unwrap();
@@ -6998,4 +7037,37 @@ fn binary_records_keep_distinct_witness_bytes_in_input_order() {
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
     b.witness.swap(0, 8);
     assert!(omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).is_err());
+}
+
+#[test]
+fn continuous_scan_last_word_and_last_quote_use_separate_slots() {
+    let full = ",".repeat(4094);
+    for n in 1..=17 {
+        let word = "x".repeat(n);
+        let prefix = format!("{full}{word}");
+        let src = format!("{prefix}\"水\"// skipped");
+        let tokens = front::lex(&src).unwrap();
+        assert_eq!(tokens.len(), 4096);
+        assert_eq!(tokens[4094].raw, word);
+        assert_eq!(tokens[4095].decoded.as_deref(), Some("水".as_bytes()));
+        let bad = format!("{prefix}\"水\"\"\\u0000\"");
+        assert_eq!(front::lex(&bad).err().unwrap(),
+                   format!("CAPACITY: token 4096 at byte {}", prefix.len() + 5));
+    }
+}
+
+#[test]
+fn continuous_scan_capacity_after_a_surrogate_and_next_token() {
+    let prefix = "//\u{3000}\nabcdefghij";
+    let pair = r"\uD83D\uDE00";
+    for n in 122..=125 {
+        let s = format!("{prefix}\"{}{pair}\"#","x".repeat(n));
+        let err = front::lex(&s).err().unwrap();
+        if n <= 124 {
+            assert_eq!(front::quoted(&s, prefix.len()).unwrap().1.len(), n + 4);
+            assert_eq!(err, format!("PARSE_ERROR: invalid symbol Some('#') at byte {}", s.len()-1));
+        } else {
+            assert_eq!(err, format!("CAPACITY: text exceeds 128 bytes at byte {}", prefix.len()));
+        }
+    }
 }
