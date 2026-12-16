@@ -3098,18 +3098,48 @@ pub fn trace(index: usize, id: usize) -> [u64;3] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == (if conflict { 1int } else if !available { 0 } else if yes { 2 }
+    ensures r.0 == (if conflict { 1int } else if !available { if choice { 6 } else { 0 } } else if yes { 2 }
         else if no { 3 } else if width >= 128 { 5 } else { 4 }),
+        r.0 == 4 ==> width + 1 <= 128 && !yes && !no,
         r.1[0] == wire, r.1[1] == -(wire as int),
 ))]
-pub fn rup_split(conflict: bool, available: bool, yes: bool, no: bool, width: usize, wire: u16)
+pub fn rup_split(conflict: bool, available: bool, choice: bool, yes: bool, no: bool, width: usize, wire: u16)
     -> (u64, [i32; 2])
 {
     let (_, [action, a, b]) = generated_lrat::omega_split([
-        conflict as u64, available as u64, yes as u64, no as u64, width as u64,
+        conflict as u64, available as u64, choice as u64, yes as u64, no as u64, width as u64,
     ]);
     let signs = [wire as i32, -(wire as i32)];
     (action, [signs[a as usize], signs[b as usize]])
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Resume {
+    Invalid,
+    Done(usize),
+    Negative(usize),
+    Merge([usize; 2]),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r {
+        Resume::Invalid => depth > 128 || prior >= child || (depth == 0 && prior != 0),
+        Resume::Done(id) => depth == 0 && prior == 0 && id == child && child > 0,
+        Resume::Negative(id) => 1 <= depth <= 128 && prior == 0 && id == child && child > 0,
+        Resume::Merge(ids) => 1 <= depth <= 128 && ids[0] == prior && ids[1] == child
+            && 0 < prior < child,
+    },
+))]
+pub fn resume(depth: usize, prior: usize, child: usize) -> Resume {
+    let (_, [action, first, second]) = generated_lrat::omega_resume([
+        depth as u64, prior as u64, child as u64,
+    ]);
+    match action {
+        1 => Resume::Done(first as usize),
+        2 => Resume::Negative(first as usize),
+        3 => Resume::Merge([first as usize, second as usize]),
+        _ => Resume::Invalid,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3138,6 +3168,14 @@ pub fn lrat_line(base: usize, last: usize, width: usize, hints: usize) -> [u64; 
 pub fn lrat_check(hint: usize, last: usize, bytes: usize) -> (bool, bool) {
     let (_, [valid, fits]) = generated_lrat::omega_check([hint as u64, last as u64, bytes as u64]);
     (valid == 1, fits == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 2,
+    ensures r == (if fault { state != 0 } else { live && state == 1 }),
+))]
+pub fn focus(fault: bool, live: bool, state: u8) -> bool {
+    generated_lrat::omega_focus([fault as u64, live as u64, state as u64]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

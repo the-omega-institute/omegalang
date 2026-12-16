@@ -466,7 +466,15 @@ impl Values {
 #[derive(Clone, Copy)]
 enum Split<'a> {
     Inputs(&'a [Wire], usize),
+    Comparison(usize, usize),
     Choice(&'a Circuit, Atom),
+}
+
+struct Branch<'a> {
+    negative: Split<'a>,
+    lit: i32,
+    first: usize,
+    comparisons: usize,
 }
 
 // A fixed clause order lets L0 rederive IDs without accepting a compiler CNF.
@@ -562,68 +570,96 @@ impl Cnf {
         Err(values)
     }
 
-    // verus-boundary bf26f5d8ba2f9289b24205d858b5533ed50062a1d7af10e81fd444c15efed6cc Traverse split sources and remaining open inputs, restoring assumptions after each child.
-    fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
-        loop {
-            let conflict = self.propagate(assumed);
-            let item = match source {
-                Split::Inputs(bits, end) => match bits.split_last() {
-                    Some((&bit, rest)) => Some((bit, [Split::Inputs(rest, end); 2])),
-                    None => conflict.as_ref().err().and_then(|states| {
-                        (3..end).rev()
-                            .find(|&i| states[i] == [1, 1] && !self.incident[i].is_empty())
-                            .map(|i| (i as Wire, [Split::Inputs(&[], i); 2]))
-                    }),
-                },
-                Split::Choice(c, atom) => match c.choices.get(&atom) {
-                    Some(&(bit, yes, no)) => Some((bit, [Split::Choice(c, yes), Split::Choice(c, no)])),
-                    None => {
-                        if let Err(states) = &conflict {
-                            // Prioritize the comparison inputs. The first assumption
-                            // is the entire fault, which also includes unrelated guards.
-                            let end = 3 + c.inputs as usize;
-                            let mut live = vec![false; states.len()];
-                            for &lit in &assumed[1..] {
-                                live[lit.unsigned_abs() as usize] = true;
-                            }
-                            for (i, &(a, b)) in c.gates.iter().enumerate().rev() {
-                                if live[end + i] {
-                                    live[a as usize] = true;
-                                    live[b as usize] = true;
-                                }
-                            }
-                            let bits: Vec<_> = (3..end).filter(|&i| live[i] && states[i] == [1, 1])
-                                .map(|i| i as Wire).collect();
-                            return self.derive(assumed, Split::Inputs(&bits, end), proof);
-                        }
-                        None
-                    }
-                },
-            };
-            let bit = item.map_or(0, |(wire, _)| wire);
-            let known = |lit| matches!(source, Split::Choice(..)) && assumed.contains(&lit);
-            let (action, signs) = column::rup_split(conflict.is_ok(), item.is_some(),
-                known(bit as i32), known(-(bit as i32)), assumed.len(), bit);
-            match action {
-                0 => return Err(match source {
-                    Split::Inputs(..) => "PROOF_GAP: no RUP conflict",
-                    Split::Choice(..) => "PROOF_GAP: call argument is not bounded by propagation",
-                }.into()),
-                1 => return proof.append(assumed, conflict.unwrap()),
-                2 | 3 => source = item.unwrap().1[action as usize - 2],
-                4 => {
-                    let mut hints = Vec::with_capacity(2);
-                    for (lit, child) in signs.into_iter().zip(item.unwrap().1) {
-                        assumed.push(lit);
-                        let id = self.derive(assumed, child, proof);
-                        assumed.pop();
-                        hints.push(id?);
-                    }
-                    return proof.append(assumed, hints);
-                }
-                _ => return Err("PROOF_GAP: RUP clause width".into()),
+    // verus-boundary acafc5ea605edab7c13d63d49eecbad775594f1849c6091bd4ce9fdd36f04f91 Trace the supplied goal wires backwards and retain only open input dependencies.
+    fn live_inputs(c: &Circuit, states: &[[u8; 2]], roots: impl Iterator<Item = Wire>) -> Vec<Wire> {
+        let end = 3 + c.inputs as usize;
+        let mut live = vec![false; states.len()];
+        for wire in roots {
+            live[wire as usize] = true;
+        }
+        for (i, &(a, b)) in c.gates.iter().enumerate().rev() {
+            if live[end + i] {
+                live[a as usize] = true;
+                live[b as usize] = true;
             }
         }
+        (3..end).filter(|&i| column::focus(false, live[i], states[i][0]))
+            .map(|i| i as Wire).collect()
+    }
+
+    // verus-boundary de0dec588f43107c56f2429db4f96c3ec619952540ebe0b88e04d0a05b272910 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
+    fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
+        use column::Resume;
+        let base = assumed.len();
+        let mut stack = Vec::<Branch>::new();
+        // A known comparison can come from propagation, without a branch
+        // assumption. Keep its dependencies until we leave this path.
+        let mut comparisons = Vec::new();
+        // Only one choice leaf is active at a time. Comparison frames
+        // retain a prefix length, so siblings share the same input list.
+        let mut priority = Vec::new();
+        let result = (|| 'visit: loop {
+            let outcome = self.propagate(assumed);
+            let mut id = loop {
+                let states = outcome.as_ref().err();
+                let item = match source {
+                    Split::Choice(c, atom) => c.choices.get(&atom).map(|&(bit, yes, no)| {
+                        comparisons.push(bit);
+                        (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
+                    }),
+                    Split::Inputs([rest @ .., bit], end) => Some((*bit, [Split::Inputs(rest, end); 2])),
+                    Split::Comparison(n, end) if n != 0 =>
+                        Some((priority[n-1], [Split::Comparison(n-1, end); 2])),
+                    Split::Inputs([], end) | Split::Comparison(_, end) => states.and_then(|values|
+                        (3..end).rev().find(|&i| column::focus(false, !self.incident[i].is_empty(), values[i][0]))
+                            .map(|i| (i as Wire, [Split::Inputs(&[], i); 2]))),
+                };
+                let bit = item.map_or(0, |(wire, _)| wire);
+                let value = states.map_or(1, |values| values[bit as usize][0]);
+                let (action, signs) = column::rup_split(outcome.is_ok(), item.is_some(),
+                    matches!(source, Split::Choice(..)), value == 2, value == 0, assumed.len(), bit);
+                match action {
+                    0 => return Err("PROOF_GAP: no RUP conflict".into()),
+                    1 => break proof.append(assumed, outcome.unwrap())?,
+                    2 | 3 => source = item.unwrap().1[action as usize - 2],
+                    4 => {
+                        let [positive, negative] = item.unwrap().1;
+                        stack.push(Branch { negative, lit: signs[1], first: 0, comparisons: comparisons.len() });
+                        assumed.push(signs[0]);
+                        source = positive;
+                        continue 'visit;
+                    }
+                    6 => {
+                        let Split::Choice(c, _) = source else { unreachable!() };
+                        priority = Self::live_inputs(c, states.unwrap(), comparisons.iter().copied());
+                        source = Split::Comparison(priority.len(), 3 + c.inputs as usize);
+                    }
+                    _ => return Err("PROOF_GAP: RUP clause width".into()),
+                }
+            };
+            loop {
+                let prior = stack.last().map_or(0, |frame| frame.first);
+                match column::resume(stack.len(), prior, id) {
+                    Resume::Done(root) => return Ok(root),
+                    Resume::Negative(first) => {
+                        let frame = stack.last_mut().unwrap();
+                        frame.first = first;
+                        comparisons.truncate(frame.comparisons);
+                        *assumed.last_mut().unwrap() = frame.lit;
+                        source = frame.negative;
+                        continue 'visit;
+                    }
+                    Resume::Merge(hints) => {
+                        stack.pop();
+                        assumed.pop();
+                        id = proof.append(assumed, hints.to_vec())?;
+                    }
+                    Resume::Invalid => return Err("PROOF_GAP: invalid RUP reason".into()),
+                }
+            }
+        })();
+        assumed.truncate(base);
+        result
     }
 
     // verus-boundary ad4f69744fb2ad4051f8b9c2fa3bf333798bbab74b47c1d6b36cac391f7b2a24 Index the checked parent clause with its proof ID after any child derivations.
@@ -637,10 +673,10 @@ impl Cnf {
         self.push(row);
     }
 
-    // verus-boundary f1157f2f1fcaf5d0d37b280040cca9b592010dca51470b18096f3b1f91e47a8e Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+    // verus-boundary 64421fb3631007d22173a0b020c97a2924ee797e23a1e17cc600819608be009d Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
-        let first = Values::default().word(Atom::Param(0));
+        let mut priority;
         let split = if column::learn(0, false, false, bits.len()) == 4 {
             // Each prefix must satisfy borrow(c-a) -> borrow(b-a) or borrow(c-b).
             // Split only on this bit. The previous prefix is already indexed.
@@ -682,7 +718,25 @@ impl Cnf {
                     }
                 }
             }
-            Split::Inputs(&first, 3 + c.inputs as usize)
+            let states = match self.propagate(&[]) {
+                Ok(hints) => {
+                    proof.append(&[], hints)?;
+                    return Ok(proof.text.into_bytes());
+                }
+                Err(states) => states,
+            };
+            // An input can be observable without affecting any unresolved
+            // fault. Keep the full CNF and the fallback over all input bits.
+            let roots = c.faults.iter().copied()
+                .filter(|&w| column::focus(true, false, states[w as usize][0]));
+            priority = Self::live_inputs(c, &states, roots);
+            // Inputs are consumed from the back. Split the earliest relevant
+            // word first, most significant open bit first within that word.
+            if let Some(&first) = priority.first() {
+                let count = priority.partition_point(|&w| (w - 3) / 64 == (first - 3) / 64);
+                priority.rotate_left(count);
+            }
+            Split::Inputs(&priority, 3 + c.inputs as usize)
         } else {
             Split::Inputs(bits, 0)
         };

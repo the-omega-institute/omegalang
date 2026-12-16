@@ -361,12 +361,15 @@ omegamm0-cli finite --circuit target/checked/finite/add.ocirc \
 
 For example, `add` has 128 input bits. The filter accepts exactly the pairs with each argument at most 100. The circuit reports a violation if an enabled operation overflows, a subtraction borrows, the branch disagrees with its guard contract, or a returned bit violates an equality. The compiler checks every executed intermediate, including unused temporaries and both values evaluated before a `select`. A guarded fallback skips the body. Each lane is 64 bits in parameter order, least significant bit first. The packed witness is the concatenation of the lanes in little-endian order.
 
-[The emitter](src/finite.rs) uses reverse unit propagation. It retains directly proven unit clauses. If the remaining violation does not yield an immediate conflict, it splits the first input lane from high bit to low bit, or the bounded state bits for a loop. It derives each parent clause from both cases. Every unresolved fault remains in the violation circuit. The same budget of 16,384 derived clauses and 16 MiB covers the whole proof. L0 checks the witness, reconstructs the clauses from OC01 and replays the positive LRAT hints in memory before publication. A checked proof excludes every input satisfying both the filter and the violation circuit. Unsupported loop forms or contracts, exhausted 16-bit wire IDs and failed derivations stop the build. This producer can fail to find a proof for a valid circuit. It never accepts a solver verdict alone.
+[The emitter](src/finite.rs) uses reverse unit propagation. It retains directly proven unit clauses. If the remaining violation does not yield an immediate conflict, it traces unresolved faults back to open input bits. Loop proofs split only the supplied state bits. It derives each parent clause from both cases. Every unresolved fault remains in the violation circuit. The same budget of 16,384 derived clauses and 16 MiB covers the whole proof. L0 checks the witness, reconstructs the clauses from OC01 and replays the positive LRAT hints in memory before publication. A checked proof excludes every input satisfying both the filter and the violation circuit. Unsupported loop forms or contracts, exhausted 16-bit wire IDs and failed derivations stop the build. This producer can fail to find a proof for a valid circuit. It never accepts a solver verdict alone.
 
-After the first word, straight-line proofs can split on remaining input wires that occur in the clauses and are still open after propagation. For example, knowing `x` alone may leave several possible values of `y` in `x-(y+1)`. Rust visits the remaining wires in descending order. Omega controls the split, both signs and the existing clause limits. Loop proofs stay within the supplied state bits.
+For `x-(y+1)`, an unrelated tag can appear first or be returned unchanged.
+The search starts with the first relevant word, high bit first. It then
+visits other relevant words in descending wire order and can still use
+any remaining open input in the clauses. The full filter stays in force.
 
 At a leaf of a nested selection, an unresolved call obligation can still
-depend on the comparison inputs. Rust follows the assumed choice wires
+depend on the comparison inputs. Rust follows the comparison wires
 back through the NAND gates and splits open inputs on those paths first.
 For `select(x<=x+1,0,1)` this prioritizes `x` even when other parameters
 come first. The same proof limits and independent LRAT check apply.
@@ -692,7 +695,12 @@ value and one-based position. In `[7,-13,0]`, a false first literal and
 an open second literal yield `-13`. Zero pads the clause. Conflict (0)
 and skip (4) both return a zero value. The rules trace reasons from
 the conflict back to their causes and emit hints in propagation order.
-They follow known selection conditions or split positive then negative.
+The depth-first search follows known values and reuses propagation when
+switching from a selection to its inputs. Omega orders the positive and
+negative branches. Rust saves one pending sibling per added assumption,
+within the 128-literal limit. Omega's `resume` schedules that sibling,
+combines the two child IDs in order or returns the root. [Verus](src/column.rs)
+checks these decisions and rejects missing or out-of-order child IDs.
 Only proved units enter the index, with the actual LRAT ID after any
 child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including
