@@ -193,7 +193,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary dac79232564c33411fad7cea69485b8bb719b7ab4a62f3deba21e7bf94c6be15 Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 4515407bff8631042aaf3c65e7e3ec7118d77cf376d6dd62c0e5432a250603db Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -276,6 +276,9 @@ pub fn validate(f: &Function) -> Result<()> {
             let (a, b) = (range(x), range(y));
             let ordered = op == Op::Sub && (covered(guards, y, x, b.hi, a.lo, c)
                 || chained(OrderSource::Node(i, node))
+                || matches!(node, Node::Limb { carry, high: false, .. } if
+                    column::cleared_borrow(prefix, &f.requires, x, y, carry)
+                    || column::cleared_borrow(prefix, guards, x, y, carry))
                 || limb.is_none() && same_word(x, y));
             let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
             match error {

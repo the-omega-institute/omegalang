@@ -142,7 +142,7 @@ fn query(f: &Function, bug: bool) -> String {
     text
 }
 
-// verus-boundary cfb990e4909dde74f2b54dc98d633744473d051260b13d40d38c186b4e6f55a1 Match generated model delimiters and store exactly one checked word per input.
+// verus-boundary 023abeb0d12bdb219cfaae66005dab38b9200ba34f6b2c7f8030da9559aa875a Match generated model delimiters and store exactly one checked word per input.
 fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
     let bad = "SOLVER_MODEL: malformed or incomplete output";
     let tokens = [1, 2, 3, 4, 5, 6, 7].map(|k| expand(omega_model_text, k, &[]));
@@ -165,7 +165,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
             3 => {
                 let (name, bits) = field.and_then(|s| s.strip_suffix(&tokens[4]))
                     .and_then(|s| s.split_once(&tokens[6])).ok_or(bad)?;
-                let number = name.bytes().try_fold(0, column::decimal_step).ok_or(bad)?;
+                let number = column::read_decimal(name.as_bytes()).ok_or(bad)?;
                 let first = name.as_bytes().first().copied().unwrap_or_default();
                 let index = column::model_slot(name.len(), first, number, inputs).ok_or(bad)?;
                 let slot = &mut values[index];
