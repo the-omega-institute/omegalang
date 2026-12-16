@@ -776,11 +776,20 @@ A misspelling such as `boolean` rejects that form. Empty grammar slots
 consume nothing, even at EOF. A mismatch or a short span leaves the cursor
 unchanged.
 
-[Rust](src/front.rs) performs one exact dictionary lookup per token and
-caches its operand, body and header information. It compares captured
-names in full, slices the input and reports the original spelling on error.
-[Verus](src/column.rs) checks the decisions given these indices, including
-the declaration action, reserved name, witness punctuation and cursor bounds.
+For the three fixed word lists, [Omega](bootstrap/terminal.omega) picks
+a candidate slot using `first + 3 * last + 7 * length` in bytes. Empty
+tokens and tokens longer than nine bytes miss the table. This limit
+applies only to the fixed words. Longer identifiers remain valid.
+`result` and `resxlt` share a slot, so Omega compares the length and
+every byte before accepting a candidate.
+
+[Verus](src/column.rs) proves the slot formula, its range of 7 to 1083
+and exact spelling equality for lengths 1 to 9. [Rust](src/front.rs)
+stores the operand, body and header indices for each spelling, detects
+collisions between distinct fixed words and supplies the input bytes.
+It retains the original spelling for name comparisons and diagnostics.
+Verus checks how the indices control declarations, reserved names,
+witness punctuation and cursor bounds.
 
 For `z = NAND(x,y)`, the [proof rules](bootstrap/lrat.omega) emit
 `x z` first, followed by `y z` and `-x -y -z`. Equal inputs

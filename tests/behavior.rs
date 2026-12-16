@@ -2717,6 +2717,35 @@ fn generated_scanner_actions() {
 }
 
 #[test]
+fn terminal_slots_require_the_complete_spelling() {
+    use column::{word_match, word_slot};
+    assert_eq!(word_slot(&[0]), 7);
+    assert_eq!(word_slot(&[255; 9]), 1083);
+    assert_eq!(word_slot(b"result"), word_slot(b"resxlt"));
+    assert!(!word_match(b"resxlt", b"result"));
+    for raw in [&b""[..], b"invariants", &[255; 256]] {
+        assert_eq!(word_slot(raw), 0);
+        assert!(!word_match(raw, raw));
+    }
+    let word = b"invariant";
+    for len in 1..=word.len() {
+        let raw = &word[..len];
+        assert_eq!(word_slot(raw), raw[0] as usize + 3 * raw[len - 1] as usize + 7 * len);
+        assert!(word_match(raw, raw));
+        for i in 0..len {
+            let mut changed = raw.to_vec();
+            changed[i] ^= 1;
+            assert!(!word_match(raw, &changed));
+        }
+    }
+    assert!(word_match(b"a\0b", b"a\0b"));
+    assert!(!word_match(b"a", b"a\0"));
+    assert!(!word_match(b"a\0", b"a"));
+    assert!(!word_match(word, b"invariant\0"));
+    assert!(!word_match(b"invariant\0", word));
+}
+
+#[test]
 fn terminal_matches_consume_only_complete_spans() {
     let rules = front::parse(include_str!("../bootstrap/terminal.omega")).unwrap();
     assert_eq!(native::render(&rules, true), include_str!("../src/generated_terminal.rs"));
@@ -6697,4 +6726,56 @@ fn bit_proof_nests_alternating_branches_around_the_exact_remainder() {
             assert!(cell.expressions((n as i128) ^ (1i128 << bit)).is_err());
         }
     }
+}
+
+#[test]
+fn grammar_marks_require_exact_spelling_across_all_three_tables() {
+    let mut words = std::collections::BTreeMap::new();
+    for (group, table) in [
+        "( select + - ) <= == , [ ] << fold byte result . 1 in : = =>",
+        "let = ; return ( true false , ) } if { else while >= <= == < invariant decreases - ensures result . 0 ==> exists => && forall in .. requires",
+        "-> bool witness",
+    ].iter().enumerate() {
+        for (i, word) in table.split_ascii_whitespace().enumerate() {
+            words.entry(word.as_bytes()).or_insert([0; 3])[group] = (i + 1) as u64;
+        }
+    }
+    let check = |raw: &[u8]| {
+        let expected = words.get(raw).copied().unwrap_or_default();
+        assert_eq!(front::grammar_marks(raw), expected, "{raw:?}");
+    };
+    for &word in words.keys() {
+        check(word);
+        let mut changed = word.to_vec();
+        for (i, &original) in word.iter().enumerate() {
+            check(&word[..i]);
+            for b in 0..=u8::MAX {
+                changed[i] = b;
+                check(&changed);
+            }
+            changed[i] = original;
+        }
+        changed.push(0);
+        check(&changed);
+    }
+    check(&[b'x'; front::SOURCE_BYTES]);
+}
+
+#[test]
+fn grammar_candidates_keep_distinct_parameter_names() {
+    let source = "fn choose(resxlt:U64,sexect:U64)->U64 witness(resxlt=2,sexect=3)
+        requires resxlt<=3 && sexect<=3
+        ensures result==select(resxlt<=sexect,resxlt,sexect)
+        {return select(resxlt<=sexect,resxlt,sexect);}";
+    let f = front::parse(source).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    for x in 0..4 {
+        for y in 0..4 {
+            assert_eq!(native::interpret(&f, &[x, y]).unwrap(), (true, vec![x.min(y)]));
+        }
+    }
+    for (word, near) in [("witness", "witxess"), ("requires", "reqxires"), ("ensures", "ensxres")] {
+        assert!(front::parse(&source.replace(word, near)).is_err());
+    }
+    assert!(front::parse(&source.replace("resxlt", "result")).is_err());
 }

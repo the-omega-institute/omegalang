@@ -45,6 +45,97 @@ pub fn omega_extra(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[1] <= 255u64 && x[2] <= 255u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (9u64 as int) { x[0] as int } else { 0u64 as int };
+                let t1 = (x[1] as int) + (x[2] as int);
+                let t2 = (t1 as int) + (x[2] as int);
+                let t3 = (t2 as int) + (x[2] as int);
+                let t4 = (t3 as int) + (t0 as int);
+                let t5 = (t4 as int) + (t0 as int);
+                let t6 = (t5 as int) + (t0 as int);
+                let t7 = (t6 as int) + (t0 as int);
+                let t8 = (t7 as int) + (t0 as int);
+                let t9 = (t8 as int) + (t0 as int);
+                let t10 = (t9 as int) + (t0 as int);
+                let t11 = if (t0 as int) <= (0u64 as int) { 0u64 as int } else { t10 as int };
+                r.1[0] == t11
+            },
+))]
+pub fn omega_word_slot(x: [u64; 3]) -> (bool, [u64; 1]) {
+    assert!(x[1] <= 255u64 && x[2] <= 255u64);
+    let t0 = if x[0] <= 9u64 { x[0] } else { 0u64 };
+    let t1 = x[1].checked_add(x[2]).unwrap();
+    let t2 = t1.checked_add(x[2]).unwrap();
+    let t3 = t2.checked_add(x[2]).unwrap();
+    let t4 = t3.checked_add(t0).unwrap();
+    let t5 = t4.checked_add(t0).unwrap();
+    let t6 = t5.checked_add(t0).unwrap();
+    let t7 = t6.checked_add(t0).unwrap();
+    let t8 = t7.checked_add(t0).unwrap();
+    let t9 = t8.checked_add(t0).unwrap();
+    let t10 = t9.checked_add(t0).unwrap();
+    let t11 = if t0 <= 0u64 { 0u64 } else { t10 };
+    (true, [t11])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[10] as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (x[10] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[11] as int) <= (x[1] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[1] as int) <= (x[11] as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[12] as int) <= (x[2] as int) { t3 as int } else { 0u64 as int };
+                let t5 = if (x[2] as int) <= (x[12] as int) { t4 as int } else { 0u64 as int };
+                let t6 = if (x[13] as int) <= (x[3] as int) { t5 as int } else { 0u64 as int };
+                let t7 = if (x[3] as int) <= (x[13] as int) { t6 as int } else { 0u64 as int };
+                let t8 = if (x[14] as int) <= (x[4] as int) { t7 as int } else { 0u64 as int };
+                let t9 = if (x[4] as int) <= (x[14] as int) { t8 as int } else { 0u64 as int };
+                let t10 = if (x[15] as int) <= (x[5] as int) { t9 as int } else { 0u64 as int };
+                let t11 = if (x[5] as int) <= (x[15] as int) { t10 as int } else { 0u64 as int };
+                let t12 = if (x[16] as int) <= (x[6] as int) { t11 as int } else { 0u64 as int };
+                let t13 = if (x[6] as int) <= (x[16] as int) { t12 as int } else { 0u64 as int };
+                let t14 = if (x[17] as int) <= (x[7] as int) { t13 as int } else { 0u64 as int };
+                let t15 = if (x[7] as int) <= (x[17] as int) { t14 as int } else { 0u64 as int };
+                let t16 = if (x[18] as int) <= (x[8] as int) { t15 as int } else { 0u64 as int };
+                let t17 = if (x[8] as int) <= (x[18] as int) { t16 as int } else { 0u64 as int };
+                let t18 = if (x[19] as int) <= (x[9] as int) { t17 as int } else { 0u64 as int };
+                let t19 = if (x[9] as int) <= (x[19] as int) { t18 as int } else { 0u64 as int };
+                let t20 = if (x[0] as int) <= (9u64 as int) { t19 as int } else { 0u64 as int };
+                let t21 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { t20 as int };
+                r.1[0] == t21
+            },
+))]
+pub fn omega_word_match(x: [u64; 20]) -> (bool, [u64; 1]) {
+    let t0 = if x[10] <= x[0] { 1u64 } else { 0u64 };
+    let t1 = if x[0] <= x[10] { t0 } else { 0u64 };
+    let t2 = if x[11] <= x[1] { t1 } else { 0u64 };
+    let t3 = if x[1] <= x[11] { t2 } else { 0u64 };
+    let t4 = if x[12] <= x[2] { t3 } else { 0u64 };
+    let t5 = if x[2] <= x[12] { t4 } else { 0u64 };
+    let t6 = if x[13] <= x[3] { t5 } else { 0u64 };
+    let t7 = if x[3] <= x[13] { t6 } else { 0u64 };
+    let t8 = if x[14] <= x[4] { t7 } else { 0u64 };
+    let t9 = if x[4] <= x[14] { t8 } else { 0u64 };
+    let t10 = if x[15] <= x[5] { t9 } else { 0u64 };
+    let t11 = if x[5] <= x[15] { t10 } else { 0u64 };
+    let t12 = if x[16] <= x[6] { t11 } else { 0u64 };
+    let t13 = if x[6] <= x[16] { t12 } else { 0u64 };
+    let t14 = if x[17] <= x[7] { t13 } else { 0u64 };
+    let t15 = if x[7] <= x[17] { t14 } else { 0u64 };
+    let t16 = if x[18] <= x[8] { t15 } else { 0u64 };
+    let t17 = if x[8] <= x[18] { t16 } else { 0u64 };
+    let t18 = if x[19] <= x[9] { t17 } else { 0u64 };
+    let t19 = if x[9] <= x[19] { t18 } else { 0u64 };
+    let t20 = if x[0] <= 9u64 { t19 } else { 0u64 };
+    let t21 = if x[0] <= 0u64 { 0u64 } else { t20 };
+    (true, [t21])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 20u64 && x[1] <= 3u64,
     ensures r.0 == (true),
             r.0 ==> {
