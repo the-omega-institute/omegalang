@@ -167,16 +167,13 @@ fn room(count:U64,capacity:U64) -> U64
     return select(count<=capacity,1,0);
 }
 
-// After substitution keep the first reason (1), insert a precondition (2)
-// or inherited check (3), or reject (0). A duplicate needs no new slot.
-fn merge(phase:U64,known:U64,used:U64,capacity:U64) -> U64
-    witness(phase=3,known=1,used=4096,capacity=4096)
-    requires 3<=phase && phase<=4 && known<=1 && capacity<=4096
-    ensures result==select(1<=known,select(used<=capacity,1,0),
-        select(capacity<=used,0,select(phase<=3,2,3)))
+// Every local check keeps the first reason (1), inserts (2), or fails (0).
+fn merge(known:U64,used:U64,capacity:U64) -> U64
+    witness(known=1,used=4096,capacity=4096)
+    requires known<=1 && capacity<=4096
+    ensures result==select(1<=known,select(used<=capacity,1,0),select(capacity<=used,0,2))
 {
-    let insert=select(capacity<=used,0,select(phase<=3,2,3));
-    return select(1<=known,room(used,capacity),insert);
+    return select(1<=known,room(used,capacity),select(capacity<=used,0,2));
 }
 
 // A non-operator terminates a part. The shared layout selects the word path.

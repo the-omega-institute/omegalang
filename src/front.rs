@@ -419,30 +419,26 @@ struct Env<'a> {
 use crate::limits::limit;
 
 impl Env<'_> {
-    // verus-boundary fb8af8465070fd5fc50e761f52eafeb9a5a47a6b8919f1be7d3aa271fdce4937 Intern a local obligation once, preserving the first diagnostic and the existing capacity.
-    fn obligation(&self, phase: u64, key: Bound, reason: Option<&'static str>, token: usize) -> Result<()> {
-        use std::collections::btree_map::Entry;
+    // verus-boundary f136f8541a9b8f83da633596b5cc2a9ef0adc885a7397f41febbd7a3efb000fd Intern a local obligation once, preserving the first diagnostic and the existing capacity.
+    fn obligation(&self, key: Bound, reason: &'static str, token: usize) -> Result<()> {
         let mut checks = self.checks.borrow_mut();
         let used = checks.len();
         let entry = checks.entry(key);
         let known = matches!(entry, Entry::Occupied(_));
-        match (column::merge_bound(phase, known, used, SSA_NODES), entry, reason) {
-            (1, Entry::Occupied(_), _) => {}
-            (2, Entry::Vacant(slot), None) => { slot.insert("call precondition"); }
-            (3, Entry::Vacant(slot), Some(why)) => { slot.insert(why); }
+        match (column::merge_bound(known, used, SSA_NODES), entry) {
+            (1, Entry::Occupied(_)) => {}
+            (2, Entry::Vacant(slot)) => { slot.insert(reason); }
             _ => return Err(format!("CAPACITY: local bounds at token {token}")),
         }
         Ok(())
     }
 
-    // verus-boundary cd33f27ca46550afd5159af0025cfd747b9c921f06ef7d58e6135e5d11fd1f17 Record a horizon check even for an unused temporary.
-    fn bounded(&self, a: Atom, bits: u16) -> Atom {
+    // verus-boundary 1f664eec20becb266e61625e23a0fab15eda2ec4f703f1beafe3c645db46d0bb Record a horizon check even for an unused temporary.
+    fn bounded(&self, a: Atom, bits: u16, token: usize) -> Result<Atom> {
         if column::needs_bound(bits, false) {
-            self.checks
-                .borrow_mut()
-                .insert((a, Atom::Const(limit(bits as u8))), "bit width");
+            self.obligation((a, Atom::Const(limit(bits as u8))), "bit width", token)?;
         }
-        a
+        Ok(a)
     }
 }
 type Types = Symbols<Type>;
@@ -594,13 +590,13 @@ impl<'a> Parser<'a> {
         self.used_width = used;
         Ok(ty)
     }
-    // verus-boundary cd18c1b547874353132cf54465ffc4e84b162a96a45bc744c44fb8b48ad8f0a8 Intern a typed operation or report the source token at the bounded table limit.
+    // verus-boundary e5054cd1986e142c973aeb06bf8810eb6146e1c849299ccbb951a2b0e7a16904 Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Nodes, node: Node, token: usize) -> Result<Atom> {
-        self.checked(nodes, node, token, std::convert::identity)
+        self.checked(nodes, node, token, Ok)
     }
 
-    // verus-boundary 708de2057584d441b2d48d63a1cbbad087106833b620204d23e72c5edd780941 Supply exact indices and contract context, index new entries and apply the requested width check.
-    fn checked(&self, nodes: &mut Nodes, node: Node, token: usize, bound: impl FnOnce(Atom) -> Atom) -> Result<Atom> {
+    // verus-boundary cc5cec5f7b8d81a4b1ee3a4998685b952be1414539ef42978bb5082c7110eaca Supply exact indices and contract context, index new entries and apply the requested width check.
+    fn checked(&self, nodes: &mut Nodes, node: Node, token: usize, bound: impl FnOnce(Atom) -> Result<Atom>) -> Result<Atom> {
         let entry = nodes.index.entry(node.lookup_key());
         let earlier = match &entry {
             Entry::Occupied(hit) => *hit.get(),
@@ -611,10 +607,10 @@ impl<'a> Parser<'a> {
             match column::intern(&mut nodes.ordered, node, self.node_base, nodes.body_len, earlier, lookup) {
                 Intern::Full => return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
                 Intern::Source(a) => return Ok(a),
-                Intern::Reuse(i) => return Ok(bound(Atom::Temp(i))),
+                Intern::Reuse(i) => return bound(Atom::Temp(i)),
                 Intern::Append(i) => {
                     entry.or_insert(i);
-                    return Ok(bound(Atom::Temp(i)));
+                    return bound(Atom::Temp(i));
                 }
                 Intern::Probe => {
                     let words = nodes.words.as_ref().unwrap().get_or_init(|| Words::build(&nodes.ordered));
@@ -642,7 +638,7 @@ impl<'a> Parser<'a> {
         let kind = self.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 218be1273b1d77dd9e1044609f79225866d9f8e6d9e4e2fe6db023418f545873 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 36d9da48835d6d526435a1b6d74d4ff5201859eb55dc2777a83e09155d139a73 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -758,16 +754,16 @@ impl<'a> Parser<'a> {
             let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
             if plan != 0 && let Some(lanes) = condition.projected(eq == 1, nodes, &result, plan)? {
                 for &word in &lanes {
-                    vars.bounded(word, bits);
+                    vars.bounded(word, bits, token)?;
                 }
                 return Ok(Value { reg, bits, lanes });
             }
             let (on, off, count, width) = column::select_seed(ty, a, b);
             let prior = condition.chain(eq == 1, on, off, |node| {
                 if plan == 1 && !nodes.projections.is_empty() && let Some(word) = nodes.selection(node) {
-                    return Ok(Some(vars.bounded(word, width)));
+                    return vars.bounded(word, width, token).map(Some);
                 }
-                Ok(Some(vars.bounded(self.intern(nodes, node, token)?, width)))
+                vars.bounded(self.intern(nodes, node, token)?, width, token).map(Some)
             })?.unwrap();
             if count == 0 {
                 return Ok(Value::scalar(prior, bits));
@@ -777,7 +773,7 @@ impl<'a> Parser<'a> {
                 let (a, b) = result.at(i)?;
                 let node = column::result_node(prior, a, b);
                 let width = column::live_width(reg, bits, count, i);
-                lanes.push(vars.bounded(self.intern(nodes, node, token)?, width));
+                lanes.push(vars.bounded(self.intern(nodes, node, token)?, width, token)?);
             }
             return Ok(Value { reg, bits, lanes });
         }
@@ -828,14 +824,14 @@ impl<'a> Parser<'a> {
                 self.punctuation(column::layout(0)[4])?;
                 let axis = index.unwrap().lanes[0];
                 let (mut out, bound) = column::index_start(axis, &value.lanes);
-                vars.obligation(4, bound, Some("register index"), token)?;
+                vars.obligation(bound, "register index", token)?;
                 let width = column::common_width(value.bits, 0, vars.default_bits.min(64));
                 if !Value::literals_fit(value.bits, width, &value.lanes) {
                     return Err("TYPE_ERROR: literal exceeds register lane width".into());
                 }
                 let mut done = 1;
                 while let Some(node) = column::index_node(axis, &value.lanes, done, out) {
-                    out = vars.bounded(self.intern(nodes, node, token)?, width);
+                    out = vars.bounded(self.intern(nodes, node, token)?, width, token)?;
                     done += 1;
                 }
                 return Ok(Value::scalar(out, width));
@@ -882,7 +878,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 57497c9edda7d62bedfa610960d8ff220a6f6438abb6e0f8066c2523a71ae6a4 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary dab4cac07b63496f6bef29c2e54c0dfe49ed2d6d8634fbfe03e3f5ff6720c84b Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -951,15 +947,15 @@ impl<'a> Parser<'a> {
                 3 | 4 => {
                     let merge = |&(a, b): &Bound, reason| -> Result<()> {
                         let key = (bind(a, &args, &temps)?, bind(b, &args, &temps)?);
-                        vars.obligation(phase, key, reason, token)
+                        vars.obligation(key, reason, token)
                     };
                     if phase == 3 {
                         for i in slots(callee.requires.len()) {
-                            merge(&callee.requires[i], None)?;
+                            merge(&callee.requires[i], "call precondition")?;
                         }
                     } else {
                         for (_, (bound, &reason)) in slots(callee.checks.len()).zip(&callee.checks) {
-                            merge(bound, Some(reason))?;
+                            merge(bound, reason)?;
                         }
                     }
                 }
@@ -984,7 +980,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 103922b7d9ce459a4506fef5a816c384aee9df3155247c3059f6f55df0336f3b Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary e54e3b9c2c329d0a14208e61baa2110873c3b2bb7312e04f5ff1fe14a356d6cf Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -1026,16 +1022,16 @@ impl<'a> Parser<'a> {
                             Op::Add => "multiword overflow",
                             Op::Sub => "multiword underflow",
                         };
-                        vars.checks.borrow_mut().insert((high, Atom::Const(0)), reason);
+                        vars.obligation((high, Atom::Const(0)), reason, token)?;
                     } else {
                         previous = Some(high);
                     }
                     if let Some(width) = plan.partial {
-                        vars.bounded(low, width);
+                        vars.bounded(low, width, token)?;
                     }
                 } else {
                     let node = column::arithmetic_node(op, 0, false, a, b, Atom::Const(0));
-                    words.push(self.checked(nodes, node, token, |v| vars.bounded(v, bits))?);
+                    words.push(self.checked(nodes, node, token, |v| vars.bounded(v, bits, token))?);
                 }
             }
             x.bits = bits;
