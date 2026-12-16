@@ -18,20 +18,11 @@ pub fn decimal(value: u128) -> String {
     out
 }
 
-// verus-boundary c7497e1becdc002ff733176e1497f4c10d0b1246db293de7ef73b01891c756d9 Copy the linked layout's byte stream and checked argument slots into UTF-8 output.
+// verus-boundary 9fe634cc0b73836c59aea8c1756c17a7ad92ec565ff993540b9580a1d9d8f1f6 Supply the linked byte layout and ordered arguments and check the rendered UTF-8.
 pub fn expand(layout: Layout, kind: u64, args: &[&str]) -> String {
-    let mut out = Vec::new();
-    let (mut pos, mut slot) = (0, 0);
-    loop {
-        let (_, [raw]) = layout([kind, pos as u64]);
-        let byte = u8::try_from(raw).expect("non-byte in compiler layout");
-        let (event, next, field) = crate::column::render_step(pos, slot, args.len(), byte);
-        match event {
-            1 => out.push(byte),
-            2 => out.extend_from_slice(args[slot].as_bytes()),
-            3 => return String::from_utf8(out).expect("invalid compiler layout"),
-            _ => panic!("invalid compiler layout at byte {pos}, field {slot}"),
-        }
-        (pos, slot) = (next, field);
+    match crate::column::render(layout, kind, args) {
+        Ok(out) => String::from_utf8(out).expect("invalid compiler layout"),
+        Err((_, _, true)) => panic!("non-byte in compiler layout"),
+        Err((pos, slot, false)) => panic!("invalid compiler layout at byte {pos}, field {slot}"),
     }
 }

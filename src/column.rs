@@ -2981,21 +2981,23 @@ pub fn decimal_step(prefix: u64, c: u8) -> Option<u64> {
     Some(value)
 }
 
-/// Return event, next byte and next field. Events 1 and 2 advance, 3 finishes.
+/// Events 1 and 2 advance, 3 finishes, 4 reports a non-byte before any field error.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r.0 <= 3,
-        (r.0 == 1) == (pos < 128 && slot <= 128 && count <= 128 && raw != 0 && raw != 64),
+        r.0 <= 4,
+        (r.0 == 1) == (pos < 128 && slot <= 128 && count <= 128 && 1 <= raw <= 255 && raw != 64),
         (r.0 == 2) == (pos < 128 && slot < count <= 128 && raw == 64),
         (r.0 == 3) == (pos <= 128 && count <= 128 && slot == count && raw == 0),
+        (r.0 == 4) == (pos <= 128 && slot <= 128 && raw > 255),
+        raw > 255 || count > 128 ==> r.1 == pos && r.2 == slot,
         r.0 == 1 || r.0 == 2 ==> r.1 == pos + 1 && r.1 <= 128,
         r.0 == 1 ==> r.2 == slot,
         r.0 == 2 ==> r.2 == slot + 1 && r.2 <= count,
 ))]
-pub fn render_step(pos: usize, slot: usize, count: usize, raw: u8) -> (u8, usize, usize) {
-    if pos > 128 || slot > 128 || count > 128 { return (0, pos, slot); }
+pub fn render_step(pos: usize, slot: usize, count: usize, raw: u64) -> (u8, usize, usize) {
+    if pos > 128 || slot > 128 { return (0, pos, slot); }
     let (_, [event, next, field]) = generated_emit::omega_render_step([
-        pos as u64, slot as u64, count as u64, raw as u64,
+        pos as u64, slot as u64, count as u64, raw,
     ]);
     (event as u8, next as usize, field as usize)
 }
@@ -4379,5 +4381,86 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
             },
             _ => return Err(ScanError::Source),
         }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // A prefix stops before the terminating zero. Only a template byte
+    // consumes a field, so a literal '@' in the inserted bytes is opaque.
+    pub open spec fn rendered(t: Seq<u64>, args: Seq<&str>, n: int) -> Option<(int, Seq<u8>)>
+        decreases n,
+    {
+        if n <= 0 { Some((0, Seq::empty())) }
+        else {
+            match rendered(t, args, n - 1) {
+                None => None,
+                Some((slot, bytes)) => {
+                    let b = t[n - 1];
+                    if b == 0 || b > 255 { None }
+                    else if b != 64 { Some((slot, bytes.push(b as u8))) }
+                    else if slot >= args.len() { None }
+                    else { Some((slot + 1, bytes + args[slot].spec_bytes())) }
+                },
+            }
+        }
+    }
+
+    #[verifier::prophetic]
+    pub open spec fn supplies<F: Fn([u64; 2]) -> (bool, [u64; 1])>(
+        layout: F, kind: u64, t: Seq<u64>
+    ) -> bool {
+        t.len() == 129
+        && (forall|x: [u64; 2]| x[0] == kind && x[1] <= 128 ==> #[trigger] layout.requires((x,)))
+        && (forall|x: [u64; 2], v: (bool, [u64; 1])| x[0] == kind && x[1] <= 128
+            && #[trigger] layout.ensures((x,), v) ==> v.1[0] == t[x[1] as int])
+    }
+}
+
+/// Read only the requested layout positions. The host supplies the
+/// selected layout and the ordered fields and checks final UTF-8.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires supplies(layout, kind, template@),
+    ensures match r {
+        Ok(bytes) => args.len() <= 128 && exists|n: int| 0 <= n <= 128 && template@[n] == 0
+            && #[trigger] rendered(template@, args@, n) == Some((args.len() as int, bytes@)),
+        Err((pos, slot, nonbyte)) => pos <= 128 && slot <= args.len()
+            && rendered(template@, args@, pos as int).is_some()
+            && rendered(template@, args@, pos as int).unwrap().0 == slot
+            && nonbyte == (template@[pos as int] > 255)
+            && (nonbyte || args.len() > 128
+                || (template@[pos as int] == 0 && slot != args.len())
+                || (template@[pos as int] != 0 && pos == 128)
+                || (template@[pos as int] == 64 && slot == args.len())),
+    },
+))]
+pub fn render<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
+    layout: F, kind: u64, args: &[&str],
+    #[cfg(verus_keep_ghost)] template: Ghost<Seq<u64>>,
+) -> Result<Vec<u8>, (usize, usize, bool)> {
+    let mut out = Vec::new();
+    let (mut pos, mut slot) = (0usize, 0usize);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(supplies(layout, kind, template@)),
+            pos <= 128, slot <= pos, slot <= args.len(),
+            verus_proof_expr!(rendered(template@, args@, pos as int) == Some((slot as int, out@))),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((128 - pos,));
+        let (_, [raw]) = layout([kind, pos as u64]);
+        let (event, next, field) = render_step(pos, slot, args.len(), raw);
+        match event {
+            1 => out.push(raw as u8),
+            2 => out.extend_from_slice(args[slot].as_bytes()),
+            3 => return Ok(out),
+            _ => return Err((pos, slot, event == 4)),
+        }
+        pos = next;
+        slot = field;
     }
 }

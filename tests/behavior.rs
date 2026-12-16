@@ -6612,11 +6612,37 @@ fn expansion_consumes_fields_once_and_stops_at_the_template_bound() {
             b'@' => (2, 9, 1),
             _ => (1, 9, 0),
         };
-        assert_eq!(column::render_step(8, 0, 1, ch), want);
+        assert_eq!(column::render_step(8, 0, 1, ch.into()), want);
     }
     assert_eq!(column::render_step(128, 128, 128, 0).0, 3);
     assert_eq!(column::render_step(129, 0, 0, 0).0, 0);
     assert_eq!(column::render_step(0, 0, 129, 0).0, 0);
+}
+
+#[test]
+fn expansion_checks_the_raw_value_before_fields_and_termination() {
+    use column::render_step;
+    for raw in [256, 320, 511, 1 << 32, u64::MAX] {
+        for (pos, slot, count) in [(0, 0, 0), (1, 1, 2), (128, 128, 128), (128, 0, usize::MAX)] {
+            assert_eq!(render_step(pos, slot, count, raw), (4, pos, slot));
+        }
+        assert_eq!(render_step(129, 0, 0, raw), (0, 129, 0));
+        assert_eq!(render_step(0, 129, 129, raw), (0, 0, 129));
+    }
+    for raw in [0, 64, 255] {
+        assert_eq!(render_step(0, 0, usize::MAX, raw), (0, 0, 0));
+    }
+    assert_eq!(render_step(127, 127, 128, 64), (2, 128, 128));
+    assert_eq!(render_step(128, 127, 128, 64).0, 0);
+    assert_eq!(render_step(128, 128, 128, 255).0, 0);
+
+    fn invalid([raw, pos]: [u64; 2]) -> (bool, [u64; 1]) {
+        (true, [if pos == 0 { raw } else { 0 }])
+    }
+    for raw in [256, 320] {
+        let failure = std::panic::catch_unwind(|| emit::expand(invalid, raw, &[""; 129])).unwrap_err();
+        assert_eq!(failure.downcast_ref::<&str>(), Some(&"non-byte in compiler layout"));
+    }
 }
 
 #[test]
@@ -7070,4 +7096,25 @@ fn continuous_scan_capacity_after_a_surrogate_and_next_token() {
             assert_eq!(err, format!("CAPACITY: text exceeds 128 bytes at byte {}", prefix.len()));
         }
     }
+}
+
+#[test]
+fn layout_stream_keeps_opaque_fields_and_rejects_nonbytes() {
+    fn layout([kind, i]: [u64; 2]) -> (bool, [u64; 1]) {
+        let template: &[u8] = match kind {
+            0 => b"@/@",
+            1 => b"@@<@>@@",
+            2 => b"@\0@",
+            _ => return (true, [if i == 0 { kind } else { 0 }]),
+        };
+        (true, [template.get(i as usize).copied().unwrap_or_default() as u64])
+    }
+    assert_eq!(emit::expand(layout, 0, &["a@", "水"]), "a@/水");
+    assert_eq!(emit::expand(layout, 1, &["", "a", "@\0", "😀", ""]), "a<@\0>😀");
+    assert_eq!(emit::expand(layout, 2, &["a"]), "a");
+    for raw in [256, 320, u64::MAX] {
+        assert!(std::panic::catch_unwind(|| emit::expand(layout, raw, &[])).is_err());
+    }
+    assert!(std::panic::catch_unwind(|| emit::expand(layout, 0, &["a"])).is_err());
+    assert!(std::panic::catch_unwind(|| emit::expand(layout, 2, &["a", "b"])).is_err());
 }
