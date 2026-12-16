@@ -97,6 +97,23 @@ fit that width. You can bind the value, pass it to a function, or return
 it. For example `return [p[1], p[0]];` exchanges two slots. Every
 element is evaluated even when the caller reads only the first slot.
 
+For `p: Reg[3,8]`, use `p[axis]` with a named single-word scalar such as
+`axis: Nat[8]`. Bind a computed index first with `let axis = x + 1;`.
+The body and its result contract can use this form in straight-line
+functions and on success. Preconditions, guards and fallback expressions
+cannot use it. Literal, width parameter and expanded loop or quantifier
+indices still read fixed slots. Multiword scalars keep fixed word indices.
+
+The [index rule](bootstrap/operand.omega) selects the source. Each named
+read requires proof of `axis <= K-1`, including unused reads, inlined calls
+and singletons. This local check leaves the input filter unchanged.
+For three slots the [SSA wiring](bootstrap/wiring.omega) produces
+`select(axis<=0,p[0],select(axis<=1,p[1],p[2]))`. It needs at most
+`K-1` new selections and retains the checks on all lanes.
+[Verus](src/column.rs) proves the final slot, each step and projection
+for every in-range index by induction. The proof relies on Rust visiting
+the slots in reverse and binding each prior node through the SSA table.
+
 Arithmetic on typed operands requires matching bit widths. Literals use
 the other operand's width, or the declared return width for literal-only
 arithmetic. Each active operation must fit, including unused temporary

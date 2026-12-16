@@ -51,18 +51,6 @@ fn shift(value:U64,amount:U64,cap:U64) -> U64
     return select(amount<=63,select(value<=cap,1,0),0);
 }
 
-// Check scalar use before reading an index. Check the slot after the
-// closing bracket. Wide scalar words are full U64 values.
-fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64) -> Reg[3]
-    witness(reg=1,bits=8,slots=2,pos=1,local=0)
-    requires reg<=1 && local<=1
-    ensures result==[select(reg==1,select(local==1,2,1),select(bits<=64,0,select(local==1,2,1))),
-        select(slots<=pos,0,1),select(bits<=64,bits,64)]
-{
-    let source=select(local==1,2,1);
-    return [select(reg==1,source,select(bits<=64,0,source)),select(slots<=pos,0,1),select(bits<=64,bits,64)];
-}
-
 // next is expr.common's width. Keep the largest unsized constant
 // until the closing bracket, when the lane width is known.
 fn item(reg:U64,bits:U64,next:U64,mark:U64,largest:U64,value:U64) -> Reg[4]
@@ -103,6 +91,25 @@ fn scalar(reg:U64,bits:U64,byte_index:U64) -> U64
     ensures result==select(reg==1,0,select(byte_index==1,select(bits<=64,1,0),1))
 {
     return select(reg==1,0,select(byte_index==1,select(bits<=64,1,0),1));
+}
+
+// Sources 1 and 2 are literals (including width parameters) and expanded
+// lanes. Only a register can use a named one-word index (3). Reject the
+// shape (4) or a read outside the checked body and its contract (5).
+fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64,named:U64,
+         vector:U64,width:U64,calls:U64,mode:U64) -> Reg[3]
+    witness(reg=1,bits=8,slots=3,pos=1,local=0,named=1,vector=0,width=8,calls=1,mode=0)
+    requires reg<=1 && local<=1 && named<=1 && vector<=1 && calls<=1
+    ensures result==[select(select(reg==1,1,select(bits<=64,0,1))==1,
+        select(local==1,2,select(named==1,select(reg==1,
+            select(scalar(vector,width,1)==1,select(calls==1,3,select(mode==3,3,5)),4),4),1)),0),
+        select(slots<=pos,0,1),select(bits<=64,bits,64)]
+{
+    let checked=select(calls==1,3,select(mode==3,3,5));
+    let dynamic=select(reg==1,select(scalar(vector,width,1)==1,checked,4),4);
+    let source=select(local==1,2,select(named==1,dynamic,1));
+    let valid=select(reg==1,1,select(bits<=64,0,1));
+    return [select(valid==1,source,0),select(slots<=pos,0,1),select(bits<=64,bits,64)];
 }
 
 fn fresh(alias:U64,known:U64) -> U64

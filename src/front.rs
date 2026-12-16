@@ -209,12 +209,29 @@ struct Env<'a> {
     types: &'a Types,
     folding: bool,
     pair_result: bool,
+    contract_mode: u64,
     checks: &'a RefCell<BTreeMap<Bound, &'static str>>,
 }
 
 use crate::limits::limit;
 
 impl Env<'_> {
+    // verus-boundary fb8af8465070fd5fc50e761f52eafeb9a5a47a6b8919f1be7d3aa271fdce4937 Intern a local obligation once, preserving the first diagnostic and the existing capacity.
+    fn obligation(&self, phase: u64, key: Bound, reason: Option<&'static str>, token: usize) -> Result<()> {
+        use std::collections::btree_map::Entry;
+        let mut checks = self.checks.borrow_mut();
+        let used = checks.len();
+        let entry = checks.entry(key);
+        let known = matches!(entry, Entry::Occupied(_));
+        match (column::merge_bound(phase, known, used, SSA_NODES), entry, reason) {
+            (1, Entry::Occupied(_), _) => {}
+            (2, Entry::Vacant(slot), None) => { slot.insert("call precondition"); }
+            (3, Entry::Vacant(slot), Some(why)) => { slot.insert(why); }
+            _ => return Err(format!("CAPACITY: local bounds at token {token}")),
+        }
+        Ok(())
+    }
+
     // verus-boundary cd33f27ca46550afd5159af0025cfd747b9c921f06ef7d58e6135e5d11fd1f17 Record a horizon check even for an unused temporary.
     fn bounded(&self, a: Atom, bits: u16) -> Atom {
         if column::needs_bound(bits, false) {
@@ -466,7 +483,7 @@ impl<'a> Parser<'a> {
         let kind = self.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary d7069fb72dad13ca686ced35fa2b0664748cd8bb8f0265a8356a52cb578a2624 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 6d8095aa34e912e1fab95c261f583c1279dd53b01126d445542225894d390acc Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -629,13 +646,38 @@ impl<'a> Parser<'a> {
         }
         self.punctuation(bracket)?;
         let local = lane.is_some_and(|(key, _)| key == self.peek());
-        let subscript = |pos| column::subscript(value.reg, value.bits, value.lanes.len(), pos, local);
+        let index = vars.names.get(self.peek());
+        let subscript = |pos| column::subscript(value.ty(), pos, local, index.map(Value::ty),
+            vars.prior.is_some(), vars.contract_mode);
         let i = match subscript(0)[0] {
             0 => return Err("TYPE_ERROR: indexing a scalar".into()),
             2 => {
                 self.word()?;
                 lane.unwrap().1
             }
+            3 => {
+                if self.mark(0) == column::layout(0)[3]
+                    && !column::projection(vars.pair_result, false, false) {
+                    return Err("TYPE_ERROR: use result for a single value or result.1 for a pair".into());
+                }
+                self.word()?;
+                self.punctuation(column::layout(0)[4])?;
+                let axis = index.unwrap().lanes[0];
+                let (mut out, bound) = column::index_start(axis, &value.lanes);
+                vars.obligation(4, bound, Some("register index"), token)?;
+                let width = column::common_width(value.bits, 0, vars.default_bits.min(64));
+                if !Value::literals_fit(value.bits, width, &value.lanes) {
+                    return Err("TYPE_ERROR: literal exceeds register lane width".into());
+                }
+                let mut done = 1;
+                while let Some(node) = column::index_node(axis, &value.lanes, done, out) {
+                    out = vars.bounded(self.intern(nodes, node, token)?, width);
+                    done += 1;
+                }
+                return Ok(Value::scalar(out, width));
+            }
+            4 => return Err("TYPE_ERROR: register lookup requires a single-word scalar index".into()),
+            5 => return Err("PROOF_GAP: register lookup needs a checked expression".into()),
             _ => usize::try_from(self.number()?).map_err(|_| "TYPE_ERROR: index overflow")?,
         };
         self.punctuation(column::layout(0)[4])?;
@@ -645,7 +687,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary 238d1df6aa8b3564ff1963d02d5f93d23072a9466d2a4d2d8868f1f3bd5033f7 Read the decoded literal and intern its reverse-ordered selection chain.
+    // verus-boundary 943a6ce1f104a518026ccba8c122bbf0c8fda3b316c055e5d50777e2426c3218 Read the decoded literal and intern its reverse-ordered selection chain.
     fn byte(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, token: usize,
     ) -> Result<Value> {
@@ -670,12 +712,13 @@ impl<'a> Parser<'a> {
         let mut out = Atom::Const(0);
         let mut done = 0;
         while let Some(i) = column::operand_step(text.len(), done, true) {
-            out = self.intern(nodes, column::byte_node(index, i as u64, text[i], out), token)?;
+            let node = column::lookup_node(index, i as u64, Atom::Const(text[i] as u64), out);
+            out = self.intern(nodes, node, token)?;
             done += 1;
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 6d95a40f81d98c8d01c6c9b1611db06019b3a6d4f86027da53bb4ec2faf79415 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary 2a23eb8c4692da29f0c8ddad61540f52d0d700fe307cc73197615b4aa0608c8e Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -742,20 +785,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 3 | 4 => {
-                    use std::collections::btree_map::Entry;
-                    let mut checks = vars.checks.borrow_mut();
-                    let mut merge = |&(a, b): &Bound, reason| -> Result<()> {
+                    let merge = |&(a, b): &Bound, reason| -> Result<()> {
                         let key = (bind(a, &args, &temps)?, bind(b, &args, &temps)?);
-                        let used = checks.len();
-                        let entry = checks.entry(key);
-                        let known = matches!(entry, Entry::Occupied(_));
-                        match (column::merge_bound(phase, known, used, SSA_NODES), entry, reason) {
-                            (1, Entry::Occupied(_), _) => {}
-                            (2, Entry::Vacant(slot), None) => { slot.insert("call precondition"); }
-                            (3, Entry::Vacant(slot), Some(why)) => { slot.insert(why); }
-                            _ => return Err(format!("CAPACITY: local bounds at token {token}")),
-                        }
-                        Ok(())
+                        vars.obligation(phase, key, reason, token)
                     };
                     if phase == 3 {
                         for i in slots(callee.requires.len()) {
@@ -1044,7 +1076,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary a0295b315b86ca2acd977270eb93068e01bb6baf273136b3c1f63eef8ad4d38d Bind parameters and witnesses and materialize the chosen body and contract environments.
+    // verus-boundary b74aa2e84df52ae84024749d2129a142fff6076f136124ee3f292636394713d3 Bind parameters and witnesses and materialize the chosen body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1054,6 +1086,7 @@ impl<'a> Parser<'a> {
         let mut env = Env {
             names: Symbols::new(),
             prior: None,
+            contract_mode: 0,
             default_bits: 64,
             types,
             folding: false,
@@ -1206,6 +1239,7 @@ impl<'a> Parser<'a> {
                 40..=43 => {
                     let (calls, mode, source) = column::branch(true, op);
                     env.prior = calls.then_some(scope);
+                    env.contract_mode = mode;
                     match source {
                         0 => {
                             let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;

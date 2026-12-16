@@ -2635,6 +2635,152 @@ fn total(x:Reg[2])->U64 witness(x=[1,2]) requires forall i in 0..2 => x[i]<=2
 }
 
 #[test]
+fn indexed_register_uses_the_explicit_select_chain_and_a_separate_bound() {
+    use front::Atom::*;
+    let src = "fn coordinate(p:Reg[3,8],axis:Nat[8])->Nat[8] witness(p=[3,5,8],axis=1)
+        requires axis<=2 ensures result==p[axis] {return p[axis];}";
+    let explicit = "select(axis<=0,p[0],select(axis<=1,p[1],p[2]))";
+    let direct = front::parse(&src.replace("p[axis]", explicit)).unwrap().remove(0);
+    for code in [src.to_owned(), src.replacen("p[axis]", explicit, 1),
+        src.replace("return p[axis]", &format!("return {explicit}"))] {
+        let f = front::parse(&code).unwrap().remove(0);
+        assert_eq!(f.nodes, direct.nodes);
+        assert_eq!(f.result, direct.result);
+        assert_eq!(f.requires, direct.requires);
+        assert_eq!(f.checks.get(&(Param(3),Const(2))), Some(&"register index"));
+        proof::validate(&f).unwrap();
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for (i, want) in [255,0,17].into_iter().enumerate() {
+            let args = [255,0,17,i as u64];
+            let expected = (true, vec![want]);
+            assert_eq!(native::interpret(&f, &args).unwrap(), expected);
+            assert_eq!(b.observe(&args).unwrap(), expected);
+        }
+        assert!(b.observe(&[255,0,17,3]).is_err());
+    }
+    let wrong = front::parse(&src.replace("result==p[axis]", "result==p[1]")).unwrap();
+    assert!(proof::validate(&wrong[0]).unwrap_err().contains("postcondition"));
+}
+
+#[test]
+fn indexed_register_checks_unused_singletons_and_calls_without_filtering() {
+    use front::Atom::*;
+    for n in [1,3] {
+        let src = format!("fn read(p:Reg[{n}],i:U64)->U64 witness(p=[{}],i=0)
+            requires i<=0 ensures result==p[0] {{let unused=p[i]; return p[0];}}",
+            vec!["5";n].join(","));
+        let good = front::parse(&src).unwrap().remove(0);
+        assert_eq!(good.nodes.len(), n-1);
+        assert!(good.checks.contains_key(&(Param(n),Const(n as u64-1))));
+        proof::validate(&good).unwrap();
+        let bad = front::parse(&src.replace("i<=0", "0<=i")).unwrap().remove(0);
+        assert_eq!(bad.requires, [(Const(0),Param(n))]);
+        assert!(proof::validate(&bad).unwrap_err().contains("register index"));
+        for i in [n as u64, u64::MAX] {
+            let mut args = vec![5;n];
+            args.push(i);
+            assert_eq!(native::interpret(&bad,&args).unwrap_err(), "INVALID_INPUT: register index");
+            assert_eq!(circuit_flags(&bad,&args), (true,true,true));
+        }
+    }
+    let src = "fn read(p:Reg[3],i:U64)->U64 witness(p=[3,5,8],i=0)
+        requires i<=1 ensures result==p[i] {return p[i];}
+        fn caller(j:U64,p:Reg[3])->U64 witness(j=1,p=[3,5,8])
+        requires j<=1 ensures result==p[0] {let unused=read(p,j);return p[0];}";
+    let f = front::parse(src).unwrap().remove(1);
+    assert_eq!(f.checks.get(&(Param(0),Const(2))), Some(&"register index"));
+    assert_eq!(f.checks.get(&(Param(0),Const(1))), Some(&"call precondition"));
+    proof::validate(&f).unwrap();
+    let bad = front::parse(&src.replace("j<=1","j<=2")).unwrap().remove(1);
+    assert!(proof::validate(&bad).unwrap_err().contains("call precondition"));
+}
+
+#[test]
+fn indexed_register_is_confined_to_the_checked_branch() {
+    let src = "fn pick(p:Reg[2],i:U64)->(bool,U64) witness(p=[11,22],i=1)
+        requires 0<=i
+        ensures result.0==true ==> (i<=1 && result.1==p[i])
+        ensures result.0==false ==> (exists k in 0..1 => 1<i) && result.1==p[0]
+        {if i<=1 {return (true,p[i]);} else {return (false,p[0]);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc,&b.witness,&b.lrat).unwrap();
+    for (i,want) in [(0,11),(1,22),(2,11),(u64::MAX,11)] {
+        let args = [11,22,i];
+        let expected = (i<=1,vec![want]);
+        assert_eq!(b.observe(&args).unwrap(), expected);
+        assert_eq!(native::interpret(&f,&args).unwrap(), expected);
+    }
+    let single = src.replace("Reg[2]","Reg[1]").replace("[11,22]","[11]");
+    assert!(front::parse(&single.replace("result.1==p[i]", "result.1==p[result]"))
+        .unwrap_err().contains("result.1"));
+    for bad in [
+        single.replace("0<=i","0<=p[i]"), single.replace("if i<=1","if p[i]<=1"),
+        single.replace("false,p[0]","false,p[i]"), single.replace("result.1==p[0]","result.1==p[i]"),
+        single.replace("1<i","1<p[i]"),
+    ] {
+        assert!(front::parse(&bad).unwrap_err().contains("checked expression"), "{bad}");
+    }
+}
+
+#[test]
+fn indexed_register_preserves_computed_indices_literals_and_all_lanes() {
+    let src = "fn pick(x:Nat[8])->Nat[8] witness(x=1) requires x<=1
+        ensures result==select(x+1<=0,3,select(x+1<=1,5,8))
+        {let p=[3,5,8];let j=x+1;return p[j];}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    for (x,want) in [(0,5),(1,8)] {
+        assert_eq!(native::interpret(&f,&[x]).unwrap(), (true,vec![want]));
+    }
+    let bad = front::parse(&src.replace("x<=1","x<=2")).unwrap().remove(0);
+    assert!(proof::validate(&bad).unwrap_err().contains("register index"));
+    assert_eq!(circuit_flags(&bad,&[2]), (true,true,true));
+    assert!(front::parse(&src.replace("[3,5,8]","[256,5,8]")).unwrap_err().contains("literal exceeds"));
+    let dead = front::parse("fn f(x:Nat[8])->Nat[8] witness(x=1) requires x<=255
+        ensures result==x {let p=[x,x+1];let i=0;let dead=p[i];return x;}").unwrap().remove(0);
+    assert!(proof::validate(&dead).unwrap_err().contains("bit width"));
+    assert!(native::interpret(&dead,&[255]).is_err());
+    for (ty,index) in [("Nat[65]","U64"),("Reg[2]","Reg[1]"),("Reg[2]","Nat[65]")] {
+        let bad = format!("fn f(p:{ty},i:{index})->U64 requires 0<=p[0] ensures result==0 {{return p[i];}}");
+        assert!(front::parse(&bad).unwrap_err().contains("single-word scalar"), "{bad}");
+    }
+    for bad in ["p[unknown]", "p[x+1]", "p[1+x]"] {
+        assert!(front::parse(&src.replace("p[j]",bad)).is_err());
+    }
+}
+
+#[test]
+fn indexed_register_keeps_expanded_slots_and_visits_every_lane_at_capacity() {
+    let src = "@instantiate(B=[1,2]) fn<const B:usize> slot(p:Reg[3,B])->Nat[B]
+        witness(p=[0,1,0]) requires forall i in 0..3 => p[i]<=1
+        ensures result==p[B] {return p[B];}";
+    for (f, expected) in front::parse(src).unwrap().iter().zip([1,0]) {
+        assert!(f.nodes.is_empty() && f.checks.is_empty());
+        assert_eq!(native::interpret(f,&[0,1,0]).unwrap().1, [expected]);
+    }
+    let fold = "fn carry(p:Reg[3],x:U64)->U64 witness(p=[1,2,0],x=0)
+        requires x<=2 && p[0]<=2 && p[1]<=2 && p[2]<=2
+        ensures result==fold(i in 0..2,n:U64=x=>p[n])
+        {return fold(i in 0..2,n:U64=x=>p[n]);}";
+    let f = front::parse(fold).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(native::interpret(&f,&[1,2,0,0]).unwrap().1,[2]);
+    let src = format!("fn read(p:Reg[64],i:U64)->U64 witness(p=[{}],i=63)
+        requires i<=63 ensures result==p[i] {{return p[i];}}", vec!["0";64].join(","));
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(f.nodes.len(),63);
+    let mut args = (0..=64).collect::<Vec<u64>>();
+    for i in 0..64 {
+        args[64] = i;
+        assert_eq!(native::interpret(&f,&args).unwrap().1,[i]);
+    }
+}
+
+#[test]
 fn operand_slots_distinguish_registers_and_wide_words() {
     for (ty, out, inputs) in [
         ("Reg[2,8]", "Nat[8]", [11, 255]),
