@@ -240,8 +240,8 @@ fn fill<const N: usize, S: AsRef<str> + Default>(
     expand(layout, variant, &args[..count])
 }
 
-// verus-boundary 3016167c79a5914c7abd623e01997db8f5950cb2952bc23311ae55a335b5ed99 Walk the selected input list and bind individual fields, separators and wrapper sources.
-fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>) -> String {
+// verus-boundary 01ac2fa6dabb8196ff67fc02d048caf97a60804212166c6bccbf0272e9fc75cb Walk the selected input list and bind individual fields, separators and wrapper sources.
+fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: bool) -> String {
     let [data, separator, item, x, y, wrapper, a, b] = column::list_fields(field);
     let mut text = String::new();
     let sep = expand(omega_fields, separator, &[]);
@@ -261,7 +261,8 @@ fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>) -> Strin
     match data {
         0 | 1 => {
             let bounds = [&f.requires, &f.guard][data as usize];
-            for (i, &(left, right)) in bounds.iter().enumerate() {
+            let kept = bounds.iter().filter(|&&(l, r)| !column::always_le(native, l, r));
+            for (i, &(left, right)) in kept.enumerate() {
                 append(i, left, Some(right));
             }
         }
@@ -288,7 +289,7 @@ fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>) -> Strin
     })
 }
 
-// verus-boundary 526a421dc0669493b3e4483fd01218950e9a8352dd8185d74cab403cf894a9b3 Resolve function values and traverse the generated node ranges and local checks.
+// verus-boundary 0995ed6ee3a4675943ecfd58a849eadf17660b444523244ab3a22530cef6302f Resolve function values and traverse the generated node ranges and local checks.
 fn function(code: &mut String, f: &Function, module: bool) {
     const TEMPLATES: [Layout; 6] = [
         omega_precondition, omega_guarantee, omega_postamble,
@@ -310,7 +311,7 @@ fn function(code: &mut String, f: &Function, module: bool) {
                 7 => f.countdown.unwrap().step.to_string(),
                 8 => rust(bound.unwrap().0),
                 9 => rust(bound.unwrap().1),
-                10..=17 => list(f, slot, &prefix),
+                10..=17 => list(f, slot, &prefix, false),
                 _ => unreachable!(),
             })
         };
@@ -318,12 +319,24 @@ fn function(code: &mut String, f: &Function, module: bool) {
             0 => code.push_str(&piece(None)),
             1 => {
                 for &bound in f.checks.keys() {
-                    code.push_str(&piece(Some(bound)));
+                    if !column::always_le(true, bound.0, bound.1) {
+                        code.push_str(&piece(Some(bound)));
+                    }
                 }
             }
             2 => {
                 let start = cuts[variant as usize];
                 statements(code, &f.nodes[start..cuts[a as usize]], start, template != 0);
+            }
+            3 => {
+                let condition = list(f, a, &prefix, true);
+                if !condition.is_empty() {
+                    let fallback = std::cell::OnceCell::new();
+                    code.push_str(&fill(TEMPLATES[template as usize], variant, [a, b], |slot| {
+                        if slot == a { condition.as_str() }
+                        else { fallback.get_or_init(|| list(f, slot, &prefix, false)).as_str() }
+                    }));
+                }
             }
             _ => unreachable!(),
         }

@@ -330,7 +330,6 @@ pub fn omega_branch(x: [u64; 2]) -> (bool, [u64; 3]) {
             },
 ))]
 pub fn omega_obligations(x: [u64; 4]) -> (bool, [u64; 31]) {
-    assert!(0u64 <= x[0]);
     let t0 = if x[1] <= x[2] { x[0] } else { 0u64 };
     let t1 = if x[0] <= 1023u64 { t0 } else { 0u64 };
     let t2 = if x[1] <= 0u64 { 0u64 } else { 1u64 };
@@ -436,7 +435,6 @@ pub fn omega_collect(x: [u64; 3]) -> (bool, [u64; 1]) {
             },
 ))]
 pub fn omega_induction(x: [u64; 2]) -> (bool, [u64; 36]) {
-    assert!(0u64 <= x[0]);
     let t0 = if x[0] <= x[1] { x[0] } else { x[1] };
     (true, [128u64, t0, 6u64, 1u64, 1u64, 1u64, 2u64, 0u64, 4u64, 0u64, 2u64, 0u64, 2u64, 3u64, 1u64, 1u64, 5u64, 1u64, 4u64, 1u64, 3u64, 1u64, 6u64, 1u64, 4u64, 6u64, 2u64, 1u64, 6u64, 1u64, 2u64, 0u64, 3u64, 5u64, 1u64, 2u64])
 }

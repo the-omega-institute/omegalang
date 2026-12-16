@@ -45,6 +45,19 @@ fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[16]
         select(looped==1,16,0),select(guard==1,17,0),18,19,20];
 }
 
+// Only native unsigned comparisons can drop an endpoint. Source 1 is
+// a literal. Source 0 or 2 carries an index, even when the index is zero.
+fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
+    witness(native=1,left=[0,0],right=[1,18446744073709551615])
+    requires native<=1 && left[0]<=2 && right[0]<=2
+    ensures result==select(native<=0,0,select(select(left[0]==1,select(left[1]<=0,1,0),0)==1,1,
+        select(right[0]==1,select(18446744073709551615<=right[1],1,0),0)))
+{
+    let zero=select(left[0]==1,select(left[1]<=0,1,0),0);
+    let maximum=select(right[0]==1,select(18446744073709551615<=right[1],1,0),0);
+    return select(native<=0,0,select(zero==1,1,maximum));
+}
+
 // Repeat once (0), over program/module definitions (1/2), or over
 // dispatch entries (3). Fields 1 and 2 are the function index and name.
 fn file_fields(a:U64,lib:U64) -> Reg[5]
@@ -61,13 +74,14 @@ fn file_fields(a:U64,lib:U64) -> Reg[5]
 
 // Repeat once (0) or per local check (1), with template, variant and
 // up to three fields. A statement range (2) carries spec, begin, end
-// using cuts 0, predicate length, node count.
+// using cuts 0, predicate length, node count. A native condition (3)
+// emits the whole row only if at least one comparison remains.
 // Fields 1..3: name, inputs, outputs. 4..7: exit, invariant, guard,
 // step. 8..9: local operands. 10..17 refer to list_fields below.
 fn function_fields(a:U64) -> Reg[6]
     witness(a=17) requires 1<=a && a<=20
     ensures result==[
-        select(a==7,2,select(a==12,2,select(a==18,2,select(a==19,1,0)))),
+        select(a==7,2,select(a==12,2,select(a==18,2,select(a==19,1,select(a==13,3,select(a==17,3,0)))))),
         select(a<=2,0,select(a<=7,1,select(a<=10,2,select(a<=14,
             select(a==12,0,3),select(a<=16,4,select(a==18,0,5)))))),
         select(a<=2,0,select(a==6,5,select(a==7,0,select(a==12,0,select(a==18,1,a))))),
@@ -78,7 +92,8 @@ fn function_fields(a:U64) -> Reg[6]
         select(a==11,2,select(a==16,7,select(a==17,17,select(a==19,9,0)))),
         select(a==11,3,0)]
 {
-    let repeat=select(a==7,2,select(a==12,2,select(a==18,2,select(a==19,1,0))));
+    let conditional=select(a==13,3,select(a==17,3,0));
+    let repeat=select(a==7,2,select(a==12,2,select(a==18,2,select(a==19,1,conditional))));
     let signature=select(a==12,0,3);
     let tail=select(a<=14,signature,select(a<=16,4,select(a==18,0,5)));
     let layout=select(a<=2,0,select(a<=7,1,select(a<=10,2,tail)));
@@ -117,25 +132,25 @@ fn list_fields(field:U64) -> Reg[8]
 // A half-open slice of three rows: optional check, operation, word result.
 // Each row gives template, variant and a slice of the final source table.
 // Four copies of the node number (0) precede the ordered SSA operands (1..4).
-fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64) -> Reg[22]
-    witness(stmt=3,mode=1,check=1,spec=0)
-    requires stmt<=4 && mode<=3 && check<=1 && spec<=1
+fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,fixed:U64) -> Reg[22]
+    witness(stmt=3,mode=1,check=1,spec=0,fixed=0)
+    requires stmt<=4 && mode<=3 && check<=1 && spec<=1 && fixed<=1
     ensures result==[
         select(check==1,0,1),select(stmt<=2,2,3),
         2,0,6,7,
-        select(stmt<=2,spec,3),select(stmt<=2,stmt,mode),3,
-        select(stmt<=1,6,select(stmt==2,8,7)),
+        select(stmt<=2,spec,3),select(fixed==1,3,select(stmt<=2,stmt,mode)),3,
+        select(fixed==1,5,select(stmt<=1,6,select(stmt==2,8,7))),
         select(stmt==4,5,4),mode,0,select(stmt==4,2,4),
-        0,0,0,0,1,2,3,4]
+        0,0,0,0,select(fixed==1,3,1),2,3,4]
 {
     let template=select(stmt<=2,spec,3);
     let variant=select(stmt<=2,stmt,mode);
     let end=select(stmt<=1,6,select(stmt==2,8,7));
     return [select(check==1,0,1),select(stmt<=2,2,3),
         2,0,6,7,
-        template,variant,3,end,
+        template,select(fixed==1,3,variant),3,select(fixed==1,5,end),
         select(stmt==4,5,4),mode,0,select(stmt==4,2,4),
-        0,0,0,0,1,2,3,4];
+        0,0,0,0,select(fixed==1,3,1),2,3,4];
 }
 
 // Short, repeated fields never read the long file and driver layouts.

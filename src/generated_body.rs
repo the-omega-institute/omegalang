@@ -328,7 +328,6 @@ pub fn omega_frame(x: [u64; 1]) -> (bool, [u64; 5]) {
             },
 ))]
 pub fn omega_extent(x: [u64; 1]) -> (bool, [u64; 1]) {
-    assert!(0u64 <= x[0]);
     let t0 = if x[0] <= 64u64 { x[0] } else { 0u64 };
     let t1 = if x[0] <= 0u64 { 0u64 } else { t0 };
     (true, [t1])
@@ -528,7 +527,6 @@ pub fn omega_slot(x: [u64; 4]) -> (bool, [u64; 1]) {
             },
 ))]
 pub fn omega_matches(x: [u64; 8]) -> (bool, [u64; 1]) {
-    assert!(0u64 <= x[0]);
     let t0 = if x[7] <= x[3] { 1u64 } else { 0u64 };
     let t1 = if x[3] <= x[7] { t0 } else { 0u64 };
     let t2 = if x[6] <= x[2] { t1 } else { 0u64 };

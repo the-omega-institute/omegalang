@@ -662,6 +662,8 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 
 `file_fields`, `function_fields` and `list_fields` select templates, repetitions and argument order. For example, the failure contract and early return read the same fallback vector. Rust fetches the named operands, traverses lists and caches the predicate text when both contract clauses use it.
 
+For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
+
 [Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the scan loop, UTF-8 decoding, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage and serialization.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
@@ -755,7 +757,9 @@ proof tree and writes decimal fields. Each propagation decision reads
 only the current clause and its three assignments. L0 reconstructs the
 initial clauses and checks the complete proof independently.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The LRAT generator needs this version to select both register slots together. It also uses a computed index to read the signed literal. It emits fifteen modules from Omega source. Two independent Cargo builds then use the same hand-written files and the preceding compiler's generated Rust. Each rebuilt compiler translates all fifteen modules with `--finite` and 5,000 differential cases per function. The check compares Rust, MM0, MM1 and stripped MMB outputs against the previous pass and runs mm0-c. It compares the two rebuilds' native executables, finite circuits, witnesses, LRAT proofs and reports byte for byte. Both rebuilds use the same toolchain. Each passes its own temporary source file to rustc and maps its embedded name to `/omega/impl.rs`. In the default check the final modules must also match the checked-in sources used for a normal Cargo build. Matching outputs can still share the same bug.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The seed translates fifteen Omega modules. Together with the hand-written files they build compiler A. The old emitter still writes tautologies such as `0u64 <= x[0]`. A uses the current emitter, so the standalone and library Rust may change at this step. The driver and the MM0, MM1 and stripped MMB outputs must match the seed byte for byte. The script also runs mm0-c on each new MMB.
+
+A generates the modules for B, then B generates them for C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 
 ### Deliver the rebuilt compiler
 
@@ -777,7 +781,7 @@ From a fixed omegalang checkout, the [science workspace](https://github.com/the-
 sh verify.sh --bootstrap "$dest"
 ```
 
-Both modes snapshot the hand-written Rust, Cargo manifest and lockfile, proof tactic and Omega inputs once. Compiler B uses the seed's modules. Compiler C uses B's modules. The script prints both compiler SHA-256 digests and compares the entire executables with `cmp`. This checks a fixed point under the same toolchain, dependencies and host code. It does not establish correctness of the seed or the hand-written code.
+Both modes snapshot the hand-written Rust, Cargo manifest and lockfile, proof tactic and Omega inputs once. The script compares B and C with `cmp` in the same build. This checks a fixed point under the same toolchain, dependencies and host code. It does not establish correctness of the seed or the hand-written code.
 
 Delivery runs both rebuilds, their module and proof checks, the external library comparison and the examples with C. Only the default check also builds and tests the checkout and compares the checked-in generated files. Delivery needs none of those generated files. After all checks pass, the script copies C to a temporary directory beside the destination, compares the copy and publishes it by hard link. Existing names, including dangling symlinks, are rejected. A failure leaves no new compiler at the requested path.
 

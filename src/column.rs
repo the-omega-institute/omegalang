@@ -2445,10 +2445,10 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -
         8 => [0u64,2,8,14,0,0], 9 => [0u64,2,9,15,0,0], // result and fallback
         10 => [0u64,2,10,0,0,0],
         11 => [0u64,3,11,1,2,3],                        // name and both widths
-        12 => [2u64,0,0,1,0,0], 13 => [0u64,3,13,10,0,0],
+        12 => [2u64,0,0,1,0,0], 13 => [3u64,3,13,10,0,0],
         14 => [0u64,3,14,0,0,0], 15 => [0u64,4,15,5,0,0],
         16 => [0u64,4,16,6,7,0],                        // loop guard then step
-        17 => [0u64,5,17,12,17,0],                      // guard then fallback
+        17 => [3u64,5,17,12,17,0],                      // guard then fallback
         18 => [2u64,0,1,2,0,0],                         // body after the prefix
         19 => [1u64,5,19,8,9,0],                        // each local inequality
         _ => [0u64,5,20,16,0,0],
@@ -2456,6 +2456,17 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -
 ))]
 pub fn function_fields(action: u64) -> [u64; 6] {
     generated_rust::omega_function_fields([action]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (native && (left == Atom::Const(0) || right == Atom::Const(u64::MAX))),
+        r ==> forall|read: spec_fn(Atom) -> u64|
+            read(Atom::Const(0)) == 0 && read(Atom::Const(u64::MAX)) == u64::MAX ==>
+                #[trigger] read(left) <= read(right),
+))]
+pub fn always_le(native: bool, left: Atom, right: Atom) -> bool {
+    let (a, b) = (key(left), key(right));
+    generated_rust::omega_always_le([native as u64, a.0, a.1, b.0, b.1]).1[0] == 1
 }
 
 // For each list, fix the data source, separator, element and wrapper
@@ -2737,7 +2748,9 @@ impl Node {
                     p.emits(1, spec as int, (op == Op::Sub) as int, seq![0u64,1,2]),
                 Node::Select { left, right, yes, no } =>
                     p.first == 1 && p.end == 2 && p.args == [left, right, yes, no] &&
-                    p.emits(1, spec as int, 2, seq![0u64,1,2,3,4]),
+                    (if !spec && (left == Atom::Const(0) || right == Atom::Const(u64::MAX)) {
+                        p.emits(1, 0, 3, seq![0u64,3])
+                    } else { p.emits(1, spec as int, 2, seq![0u64,1,2,3,4]) }),
                 Node::Limb { op, x, y, carry, high } => {
                     let variant = (if spec { 2int } else { 0int }) + (op == Op::Sub) as int;
                     p.args[0] == x && p.args[1] == y && p.args[2] == carry &&
@@ -2751,8 +2764,9 @@ impl Node {
     ))]
     pub fn statements(self, spec: bool) -> Statements {
         let p = self.emission(spec);
+        let fixed = p.statement == 2 && always_le(!spec, p.args[0], p.args[1]);
         let (_, [first, end, c0,c1,c2,c3, m0,m1,m2,m3, r0,r1,r2,r3, a,b,c,d,e,f,g,h]) =
-            generated_rust::omega_statement_plan([p.statement, p.mode, p.check as u64, spec as u64]);
+            generated_rust::omega_statement_plan([p.statement, p.mode, p.check as u64, spec as u64, fixed as u64]);
         Statements {
             args: p.args,
             first: first as usize,

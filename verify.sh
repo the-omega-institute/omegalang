@@ -26,6 +26,27 @@ finish_bootstrap() {
     ln "$staged" "$parent"
 }
 
+# The pinned seed uses an older Rust emitter. Keep its proof and driver
+# comparisons. All three compilers built from the host use the new emitter.
+compare_generation() {
+    case "$1" in
+        initial|rebuilt|next) ;;
+        *) return 1 ;;
+    esac
+    for name in driver.rs target.mm0 proof.mm1 proof.mmb; do
+        cmp "$2/$name" "$3/$name" || return 1
+    done
+    if [ "$1" != initial ]; then
+        cmp "$2/impl.rs" "$3/impl.rs" || return 1
+        cmp "$2/module.rs" "$3/module.rs" || return 1
+    fi
+    if [ "$1" = next ]; then
+        cmp "$2/native" "$3/native" || return 1
+        cmp "$2/report.json" "$3/report.json" || return 1
+        diff -qr "$2/finite" "$3/finite" || return 1
+    fi
+}
+
 # Cargo dependencies can embed absolute source paths in panic locations.
 # Encode the mapping as one argument, even when the cache path has spaces.
 compiler_cargo() (
@@ -132,7 +153,7 @@ for program in $programs; do
     "$work/seed/release/omegalang" build "$work/bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
 done
 previous=seed
-for stage in rebuilt next; do
+for stage in initial rebuilt next; do
     root="$work/$stage-src"
     cp -R "$host" "$root"
     for program in $programs; do
@@ -143,15 +164,12 @@ for stage in rebuilt next; do
     for program in $programs; do
         out="$work/$stage-$program"
         prior="$work/$previous-$program"
-        "$work/$stage/release/omegalang" build "$work/bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
-        for name in impl.rs module.rs driver.rs target.mm0 proof.mm1 proof.mmb; do
-            cmp "$prior/$name" "$out/$name"
-        done
-        if [ "$previous" = rebuilt ]; then
-            cmp "$prior/native" "$out/native"
-            cmp "$prior/report.json" "$out/report.json"
-            diff -qr "$prior/finite" "$out/finite"
+        if [ "$stage" = initial ]; then
+            "$work/$stage/release/omegalang" build "$work/bootstrap/$program.omega" --emit-module --out-dir="$out"
+        else
+            "$work/$stage/release/omegalang" build "$work/bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
         fi
+        compare_generation "$stage" "$prior" "$out"
         "$work/mm0-c" "$out/proof.mmb" < "$out/target.mm0"
     done
     previous=$stage
