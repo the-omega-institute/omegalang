@@ -490,22 +490,30 @@ operands, maintains record history and writes the selected layouts
 correctly. Rust still validates the SSA, checks every loop decrease and
 exit independently, and invokes the proof tools.
 
-## Scalar selection
+## Scalar and register selection
 
 Use a fresh index in `forall`, `exists` and `fold`. In `forall j in 0..2 => x[j] <= j` both uses of `j` refer to the current position. The bounds are zero and one. Reusing an outer parameter as the index is a type error. The index expires with the range.
 
 `fold(i in 0..3, n:U64=0 => n+n+x[i])` visits three lanes in order. For `[1,2,3]`, `n` takes the values 1, 4 and 11. Use a fixed count from 1 to 64 and a scalar or register state. The two local names must be fresh. Each step is expanded into the same checked SSA and counts toward its limits, including overwritten computations. Folds cannot nest or appear inside a quantified range.
 
 `select(a <= b, yes, no)` returns `yes` when the unsigned comparison holds.
-Equality uses both unsigned comparisons. All four operands must be scalar.
-Both values are evaluated before selection, so even an unselected
-expression must fit its declared width. The compiler uses
-[order_plan](bootstrap/expr.omega) from the lowest word up. A higher
-unequal word overrides the lower comparison. All words of a wide result
-share one decision. For each single-word selection the witness records
-two arithmetic conversions checked by the MM0 kernel. The producer picks
-the branch. Verus checks the single-word decision rule, while Rust
-assembles the sequence of SSA nodes.
+The two comparison operands must be scalars. Equality uses both unsigned
+comparisons. The result arms can be matching scalars or registers with
+the same lane count and width. A single lane still forms a register.
+For example, with `p:Reg[2,8]`, `select(bit == 0, p, [11,22])` returns
+both lanes of `p` or the pair `[11,22]`. Each literal must fit its lane.
+Both arms keep their arithmetic, width and call checks even when the
+result is unused.
+
+[order_plan](bootstrap/expr.omega) compares from the lowest word up.
+A higher unequal word overrides the lower comparison. For a single-word
+scalar result, [seed](bootstrap/wiring.omega) selects the arms directly.
+For a register or wide scalar it requests one Boolean decision shared by
+all output positions. [Verus](src/column.rs) checks the layout, the seed
+values and which operand each output node reads for either Boolean value.
+Rust visits the positions in order, looks up each pair of operands and
+links it to that decision in SSA. For each single-word selection the
+witness records two arithmetic conversions checked by the MM0 kernel.
 
 For a single word, [select_caps](bootstrap/wiring.omega) checks the
 operand kind and full value or slot. When `a <= b` holds, an arm that
@@ -647,8 +655,8 @@ The generated `render_step` decides when to copy a byte, insert a field, stop or
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of
 the lower words. Otherwise the high words decide, so `[0,1]` exceeds
-`[18446744073709551615,0]`. A wide result uses the same predicate for
-every output word. Inlining substitutes each live operand in its original
+`[18446744073709551615,0]`. Wide scalars and registers use the same predicate
+for every output word. Inlining substitutes each live operand in its original
 order, even when the lookup key sorts a sum. Guards can compute only
 subtraction borrows. Fallbacks read inputs or constants.
 

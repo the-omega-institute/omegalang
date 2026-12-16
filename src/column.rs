@@ -1544,12 +1544,18 @@ pub fn arithmetic_node(op: Op, form: u64, swap: bool, a: Atom, b: Atom, carry: A
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if wide { (Atom::Const(1), Atom::Const(0)) } else { (yes, no) }),
+    requires 1 <= ty.slots <= 64, 1 <= ty.bits <= 4096,
+    ensures r == (if ty.reg || ty.bits > 64 {
+            (Atom::Const(1), Atom::Const(0), ty.slots, 64u16)
+        } else { (yes, no, 0usize, ty.bits) }),
+        (r.2 == 0) == (!ty.reg && ty.bits <= 64),
 ))]
-pub fn select_seed(wide: bool, yes: Atom, no: Atom) -> (Atom, Atom) {
-    let (_, [on, off]) = generated_wiring::omega_seed([wide as u64]);
+pub fn select_seed(ty: Type, yes: Atom, no: Atom) -> (Atom, Atom, usize, u16) {
+    let (_, [on, off, slots, width]) = generated_wiring::omega_seed([
+        ty.reg as u64, ty.bits as u64, ty.slots as u64,
+    ]);
     let source = [yes, no, Atom::Const(1), Atom::Const(0)];
-    (source[on as usize], source[off as usize])
+    (source[on as usize], source[off as usize], slots as usize, width as u16)
 }
 
 #[derive(Clone, Copy)]
@@ -1759,8 +1765,21 @@ pub fn index_node(index: Atom, lanes: &[Atom], done: usize, next: Atom) -> Optio
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn selected_word(node: Node, read: spec_fn(Atom) -> u64) -> u64 {
+        match node {
+            Node::Select { left, right, yes, no } =>
+                if read(left) <= read(right) { read(yes) } else { read(no) },
+            _ => 0,
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (Node::Select { left: Atom::Const(1), right: predicate, yes, no }),
+        forall|read: spec_fn(Atom) -> u64| read(Atom::Const(1)) == 1 && read(predicate) <= 1 ==>
+            #[trigger] selected_word(r, read) == (if read(predicate) == 1 { read(yes) } else { read(no) }),
 ))]
 pub fn result_node(predicate: Atom, yes: Atom, no: Atom) -> Node {
     let pad = Atom::Const(0);
