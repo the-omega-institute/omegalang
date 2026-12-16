@@ -35,6 +35,16 @@ fn literal(sign:U64,value:U64) -> U64
     return select(sign<=0,0,select(value<=0,1,select(sign==value,2,0)));
 }
 
+// The positive literal's state is false (0) or true (2) once assigned.
+// Store positive occurrences in bucket 0 and negatives in bucket 1.
+// Wake only the opposite sign. Padding reads slot zero.
+fn bucket(state:U64,wake:U64) -> U64
+    witness(state=2,wake=1) requires state<=2 && wake<=1
+    ensures result==select(state<=0,select(wake<=0,1,0),select(state==2,wake,0))
+{
+    return select(state<=0,select(wake<=0,1,0),select(state==2,wake,0));
+}
+
 // Only a total of one has a sole open literal. Keep one-based positions
 // for propagation, zero for conflicts and four for a skipped clause.
 fn propagate(a:U64,b:U64,c:U64,ids:Reg[3]) -> Reg[2]

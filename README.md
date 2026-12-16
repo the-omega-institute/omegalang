@@ -706,6 +706,20 @@ child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including
 the last newline.
 
+Omega puts each occurrence in a positive or negative list. Rust keeps
+clause order within both lists and queues the initial units first.
+All assumptions take effect before processing the queue. For each
+assumption and each derived unit, Omega wakes the opposite sign.
+For example, setting `x` true wakes `-x -y -z` and skips `x z`.
+[Verus](src/column.rs) checks that the omitted literal is true. No
+assigned value changes during that propagation pass. An exhausted queue
+still returns the partial assignment for search.
+
+The lists and queue store local indices as `u32`. The wire limit allows
+at most 65,533 gates, with three clauses per gate, four initial units
+and at most 16,384 learned clauses. Learned reasons keep their actual
+proof IDs. Search considers both lists when looking for open inputs.
+
 [Verus](src/column.rs) checks the signed word conversion, the exact
 clauses, NAND equivalence, propagation positions and values,
 branch decisions, identifiers, signs and bounds. [Rust](src/finite.rs)

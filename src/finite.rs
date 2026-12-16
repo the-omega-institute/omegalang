@@ -480,28 +480,29 @@ struct Branch<'a> {
 // A fixed clause order lets L0 rederive IDs without accepting a compiler CNF.
 pub(crate) struct Cnf {
     clauses: Vec<[i32; 3]>,
-    incident: Vec<Vec<usize>>,
-    units: Vec<usize>,
+    incident: Vec<[Vec<u32>; 2]>,
+    units: Vec<u32>,
     learned: BTreeMap<usize, usize>,
 }
 impl Cnf {
-    // verus-boundary 7ed5ffeea9487a21a96a4f0cea91c9ebc20faec95a66de0279ecd92bbe5fa414 Index outgoing proof clauses by occurrence and clause number.
+    // verus-boundary 836a8df1bd1f76c5f0791aba0675597ab306867d49bc742e278e6cf61441a451 Index outgoing proof clauses by occurrence and clause number.
     fn push(&mut self, clause: [i32; 3]) {
-        let id = self.clauses.len();
+        // Three clauses per gate plus four units and at most 16384 learned rows.
+        let id = self.clauses.len() as u32;
         let (unit, width) = column::clause_arity(clause[1], clause[2]);
         if unit {
             self.units.push(id);
         }
         for &lit in &clause[..width] {
-            self.incident[lit.unsigned_abs() as usize].push(id);
+            self.incident[lit.unsigned_abs() as usize][column::occurrence(lit)].push(id);
         }
         self.clauses.push(clause);
     }
-    // verus-boundary dd64584bb786c1a0ec5729cb160da35661d78c9294debd75b4e35898db1ba3c4 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
+    // verus-boundary f35a14cd386efae41710ed6162e060c057d0f217150520494bc1ee83611c3781 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
     pub(crate) fn from(c: &Circuit, filter: Wire, bad: Wire) -> Self {
         let mut cnf = Self {
             clauses: vec![],
-            incident: vec![vec![]; 3 + c.inputs as usize + c.gates.len()],
+            incident: vec![[vec![], vec![]]; 3 + c.inputs as usize + c.gates.len()],
             units: vec![],
             learned: BTreeMap::new(),
         };
@@ -518,23 +519,30 @@ impl Cnf {
         cnf.push([bad, 0, 0]);
         cnf
     }
-    // verus-boundary 3bea3f0e9caee0cd6d9572f7b58b42cef17cc99e2abcbc92adae2c88a6e169bf Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
+    // verus-boundary 66df5c390559b703510060b6fe39b41465128f00b72c934cb1b41b7ee6a0f884 Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
     pub(crate) fn propagate(&self, assumed: &[i32]) -> std::result::Result<Vec<usize>, Vec<[u8; 2]>> {
         let mut values = vec![column::assigned(false, 0); self.incident.len()];
         values[0] = column::assigned(true, 0);
         let mut queue = self.units.clone();
+        let enqueue = |queue: &mut Vec<u32>, i: usize, state: [u8; 2]| {
+            queue.extend_from_slice(&self.incident[i][column::wake(state[0])]);
+        };
         for &lit in assumed {
             let i = lit.unsigned_abs() as usize;
             values[i] = column::assigned(false, lit);
-            queue.extend_from_slice(&self.incident[i]);
+        }
+        // All assumptions take effect before the first queued clause is read.
+        for &lit in assumed {
+            let i = lit.unsigned_abs() as usize;
+            enqueue(&mut queue, i, values[i]);
         }
         let mut trail = Vec::new();
         let mut cursor = 0;
         while cursor < queue.len() {
-            let id = queue[cursor];
+            let id = queue[cursor] as usize;
             cursor += 1;
             let clause = self.clauses[id];
-            let state = |lit: i32| values[lit.unsigned_abs() as usize][(lit < 0) as usize] as u64;
+            let state = |lit: i32| values[lit.unsigned_abs() as usize][column::occurrence(lit)] as u64;
             let (position, unit) = column::propagation(clause, clause.map(state));
             if position == 4 {
                 continue;
@@ -565,7 +573,7 @@ impl Cnf {
                 return Ok(hints);
             }
             values[v] = column::assigned(false, unit);
-            queue.extend_from_slice(&self.incident[v]);
+            enqueue(&mut queue, v, values[v]);
         }
         Err(values)
     }
@@ -587,7 +595,7 @@ impl Cnf {
             .map(|i| i as Wire).collect()
     }
 
-    // verus-boundary de0dec588f43107c56f2429db4f96c3ec619952540ebe0b88e04d0a05b272910 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
+    // verus-boundary d1afed31eb82c24b9a3bf5caf516e12c8f8eb794261fd4794f752d07fd1726b6 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
     fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
         use column::Resume;
         let base = assumed.len();
@@ -611,7 +619,8 @@ impl Cnf {
                     Split::Comparison(n, end) if n != 0 =>
                         Some((priority[n-1], [Split::Comparison(n-1, end); 2])),
                     Split::Inputs([], end) | Split::Comparison(_, end) => states.and_then(|values|
-                        (3..end).rev().find(|&i| column::focus(false, !self.incident[i].is_empty(), values[i][0]))
+                        (3..end).rev().find(|&i| column::focus(false,
+                            self.incident[i].iter().any(|list| !list.is_empty()), values[i][0]))
                             .map(|i| (i as Wire, [Split::Inputs(&[], i); 2]))),
                 };
                 let bit = item.map_or(0, |(wire, _)| wire);
@@ -662,8 +671,8 @@ impl Cnf {
         result
     }
 
-    // verus-boundary ad4f69744fb2ad4051f8b9c2fa3bf333798bbab74b47c1d6b36cac391f7b2a24 Index the checked parent clause with its proof ID after any child derivations.
-    fn index_lemma<const N: usize>(&mut self, assumed: [i32; N], id: usize) {
+    // verus-boundary 4132e2a94f243e10e2d0c1e410fd3123591eb60f7437275faf6648c4101dcb0f Index the checked parent clause with its proof ID after any child derivations.
+    pub(crate) fn index_lemma<const N: usize>(&mut self, assumed: [i32; N], id: usize) {
         let index = self.clauses.len();
         if column::trace(index, id)[2] == 1 {
             self.learned.insert(index, id);
