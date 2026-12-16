@@ -3379,6 +3379,31 @@ fn emitted_templates_regenerate_and_keep_operand_order() {
 }
 
 #[test]
+fn decimal_suffix_matches_signed_magnitudes_through_u128() {
+    let check = |n: u128| {
+        for negative in [false, true] {
+            let (bytes, start) = column::decimal(n, negative);
+            let expected = if negative && n != 0 { format!("-{n}") } else { n.to_string() };
+            assert_eq!(start, 40 - expected.len());
+            assert_eq!(&bytes[start..], expected.as_bytes());
+        }
+    };
+    for n in 0..10_000 {
+        check(n);
+    }
+    for power in 4..=38 {
+        let p = 10u128.pow(power);
+        check(p - 1);
+        check(p);
+        check(p + 1);
+    }
+    let high = 1u128 << 64;
+    for n in [high - 1, high, high + 1, 100 * high, 100 * high + 1, 1 << 127, u128::MAX] {
+        check(n);
+    }
+}
+
+#[test]
 fn decimal_step_matches_wide_arithmetic() {
     let last = u64::MAX / 10;
     for prefix in [0, 1, 47, last - 1, last, last + 1, u64::MAX] {
@@ -6887,4 +6912,34 @@ fn utf8_windows_and_escapes_keep_byte_indices_and_certificates() {
         assert_eq!(front::lex(&source).err().unwrap(),
             format!("PARSE_ERROR: invalid symbol {:?} at byte {}", Some(c), prefix.len()));
     }
+}
+
+#[test]
+fn decimal_fields_keep_unsigned_bounds_and_absolute_row_numbers() {
+    let mut f = front::parse(
+        "fn keep(x:U64)->U64 requires 100<=x && x<=18446744073709551615 ensures result==x {return x;}"
+    ).unwrap().remove(0);
+    scout::prepare(&mut f, |_, _, query, _| {
+        assert_eq!(query, concat!(
+            "(set-logic QF_BV)\n(declare-fun x0 () (_ BitVec 64))\n",
+            "(assert (bvule (_ bv100 64) x0))\n",
+            "(assert (bvule x0 (_ bv18446744073709551615 64)))\n(check-sat)\n",
+        ));
+        Ok(model(100))
+    }).unwrap();
+    let (_, script) = single_replay("", &f, &[vec![100], vec![u64::MAX]], 99).unwrap();
+    assert!(script.contains("(arithmetic 'replay99_witness 's 100 100 0)"));
+    assert!(script.contains("(arithmetic 'replay100_witness 's 18446744073709551615 100 18446744073709551515)"));
+}
+
+#[test]
+fn decimal_fields_preserve_lrat_signs_and_retry_the_same_line() {
+    let mut proof = finite::Lrat::new(98);
+    let assumptions = [637, -65535];
+    assert_eq!(proof.append(&assumptions, vec![9, 10]).unwrap(), 99);
+    assert_eq!(proof.append(&assumptions, vec![99, 100]).unwrap_err(),
+        "PROOF_GAP: invalid RUP reason");
+    assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n");
+    assert_eq!(proof.append(&[], vec![99, 10]).unwrap(), 100);
+    assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n100 0 99 10 0\n");
 }

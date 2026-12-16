@@ -2828,6 +2828,97 @@ pub fn text_output(event: u64, used: usize, width: usize, phase: u64, next: u64,
     [write, pos as u64 + advance, resume, decoder]
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Read left to right, independently of the writer's two-digit groups.
+    pub open spec fn decimal_read(s: Seq<u8>, acc: int, value: int) -> bool
+        decreases s.len(),
+    {
+        if s.len() == 0 { acc == value }
+        else { 48 <= s[0] <= 57 && decimal_read(s.drop_first(), 10 * acc + s[0] - 48, value) }
+    }
+
+    pub open spec fn decimal_text(b: [u8; 40], start: int, value: int, negative: bool) -> bool {
+        let sign = negative && value != 0;
+        let first = if sign { start + 1 } else { start };
+        0 <= start < 40 && 1 <= first < 40
+            && (sign ==> b[start] == 45)
+            && (value == 0 ==> first == 39 && b[first] == 48)
+            && (value > 0 ==> 49 <= b[first] <= 57)
+            && decimal_read(b@.subrange(first, 40), 0, value)
+    }
+
+    pub open spec fn decimal_limit(k: int) -> int
+        decreases k,
+    {
+        if k <= 0 { 1 } else { 10 * decimal_limit(k - 1) }
+    }
+}
+
+/// Write a signed magnitude into the suffix of a fixed buffer.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures decimal_text(r.0, r.1 as int, magnitude as int, negative),
+))]
+pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
+    let mut out = [0u8; 40];
+    let mut at = 40usize;
+    let mut n = magnitude;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(u128::MAX < decimal_limit(39)) by(compute); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            2 <= at && at <= 40,
+            verus_proof_expr!(n < decimal_limit(at - 1)),
+            (n == 0) == (magnitude == 0),
+            verus_proof_expr!(n == 0 ==> at == 40),
+            verus_proof_expr!(decimal_read(out@.subrange(at as int, 40), n as int, magnitude as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((at,));
+        let pair = (n % 100) as u64;
+        let q = n / 100;
+        let (_, [lo, hi, action]) = generated_emit::omega_decimal_pair([
+            (q % 18446744073709551616u128) as u64, (q / 18446744073709551616u128) as u64,
+            pair / 10, pair % 10, negative as u64,
+        ]);
+        #[cfg(verus_keep_ghost)]
+        let before = out;
+        out[at - 1] = lo as u8;
+        out[at - 2] = hi as u8;
+        let first = if hi == 0 { at - 1 } else { at - 2 };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal_with_fuel(decimal_limit, 3);
+            assert(at == 2 ==> n < 10);
+            assert(at == 3 ==> n < 100);
+            assert((hi == 0) == (n < 10));
+            assert((action == 1) == (q > 0));
+        }
+        let mut start = first;
+        if action > 1 {
+            start -= 1;
+            out[start] = action as u8;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal_with_fuel(decimal_limit, 3);
+            reveal_with_fuel(decimal_read, 3);
+            let suffix = out@.subrange(first as int, 40);
+            let rest = before@.subrange(at as int, 40);
+            if hi == 0 {
+                vstd::assert_seqs_equal!(suffix.drop_first(), rest);
+            } else {
+                vstd::assert_seqs_equal!(suffix.drop_first().drop_first(), rest);
+            }
+            assert(decimal_read(suffix, q as int, magnitude as int));
+        }
+        if action != 1 { return (out, start); }
+        at = first;
+        n = q;
+    }
+}
+
 /// Append one ASCII digit exactly when the whole decimal value fits.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

@@ -3,12 +3,10 @@
 use crate::{
     Result,
     column::{self, BitPlan},
+    emit::push_decimal,
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 type Wire = u16;
 type Word = [Wire; 64];
@@ -765,7 +763,7 @@ impl Lrat {
     pub(crate) fn new(base: usize) -> Self {
         Self { text: String::new(), last: base, base }
     }
-    // verus-boundary e012d578a72e4773e1a1e467b1668ba9b3c47fb85291308f812896776b8fa3ca Number all derived clauses against the original CNF and enforce the L0 resource limits.
+    // verus-boundary f3a6bbb21756f0acef663d35a4cb18ce2fdfba883593778ff4a97220abba641f Number all derived clauses against the original CNF and enforce the L0 resource limits.
     pub(crate) fn append(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize> {
         let [status, number] = column::lrat_line(self.base, self.last, assumed.len(), hints.len());
         match status {
@@ -780,17 +778,19 @@ impl Lrat {
         let space = layout[8] as u8 as char;
         for &field in &layout[..8] {
             match field {
-                1 => write!(out, "{number}").unwrap(),
+                1 => push_decimal(out, number.into(), false),
                 2 => for &lit in assumed {
                     let value = column::learned_literal(lit);
-                    write!(out, "{value}{space}").unwrap();
+                    push_decimal(out, value.unsigned_abs().into(), value < 0);
+                    out.push(space);
                 },
                 3 => for &id in &hints {
                     if !column::lrat_check(id, self.last, 0).0 {
                         out.truncate(start);
                         return Err("PROOF_GAP: invalid RUP reason".into());
                     }
-                    write!(out, "{space}{id}").unwrap();
+                    out.push(space);
+                    push_decimal(out, id as u128, false);
                 },
                 byte => out.push(byte as u8 as char),
             }

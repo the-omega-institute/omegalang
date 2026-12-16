@@ -2,7 +2,7 @@
 use crate::{
     Result,
     column::{self, generated_scout::*},
-    emit::expand,
+    emit::{decimal, expand},
     front::{Atom, Function, Node, Op},
     limits, proof,
 };
@@ -63,10 +63,10 @@ pub fn run(program: &str, args: &[&str], text: &str, limit: Duration) -> Result<
     Ok(reply)
 }
 
-// verus-boundary 61c566c4c70f7724f882788fbbfdfebec47be64fb6599fbb5914376890e8be20 Render the typed operand using the shared tag and exact decimal value.
+// verus-boundary cab2d973a7f506e4203366c094a19995e335d29074217aebfa9920cd734b08be Render the typed operand using the shared tag and exact decimal value.
 fn term(a: Atom) -> String {
     let (kind, value) = column::key(a);
-    expand(omega_smt_atom, kind, &[&value.to_string()])
+    expand(omega_smt_atom, kind, &[&decimal(value.into())])
 }
 
 // verus-boundary e7534f1a6c8aa7ab93354749ff73390f03988e546d7a4ea792f59940c86852ca Read ordered SSA arguments and expand the selected bit-vector definition and failure.

@@ -1572,7 +1572,7 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary 1fa4ca50af2875f4df2b75c6bfeebad1e76702a156ca28af2d92c7c5b27cd2f3 Read the module stream, resolving aliases and function names.
+// verus-boundary e1670b16c73f6eea4cbbda1888b33340a1466a5c04e79af02a2f6dbb7750ab41 Read the module stream, resolving aliases and function names.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1666,7 +1666,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                 2 => {}
                 3 => f.name = crate::emit::expand(
                     column::generated_decl::omega_export_name, 0,
-                    &[&f.name, &binding.unwrap().1.to_string()],
+                    &[&f.name, &crate::emit::decimal(binding.unwrap().1 as u128)],
                 ),
                 _ => unreachable!("invalid export action"),
             }
