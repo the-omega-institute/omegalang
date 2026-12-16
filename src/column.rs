@@ -27,7 +27,6 @@ mod generated_scanner;
 mod generated_terminal;
 #[path = "generated_expr.rs"]
 mod generated_expr;
-pub use self::generated_expr::omega_intern;
 #[path = "generated_text.rs"]
 pub mod generated_text;
 #[path = "generated_tokens.rs"]
@@ -370,6 +369,76 @@ pub fn arithmetic_bound(
 }
 
 pub type NodeKey = [u64; 9];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lookup {
+    Direct,
+    Contract,
+    Source(Atom),
+    Equivalent(usize),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Intern {
+    Full,
+    Probe,
+    Source(Atom),
+    Reuse(usize),
+    Append(usize),
+}
+
+// The index supplies a full-key hit or the local length on a miss. The
+// contract lookup may only use representatives of the frozen body.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base + old(nodes).len() <= 4096, body <= 4096, earlier <= old(nodes).len(),
+        match lookup {
+            Lookup::Equivalent(i) => i < body,
+            _ => true,
+        },
+    ensures ({
+        let n = old(nodes).len();
+        let fresh = if base + n < 4096 { Intern::Append(n as usize) } else { Intern::Full };
+        r == if earlier < n { Intern::Reuse(earlier) }
+            else if n != body { fresh }
+            else { match lookup {
+                Lookup::Direct => fresh,
+                Lookup::Contract => Intern::Probe,
+                Lookup::Source(a) => Intern::Source(a),
+                Lookup::Equivalent(i) => Intern::Reuse(i),
+            } }
+    }),
+        match r {
+            Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
+            Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
+            _ => final(nodes)@ == old(nodes)@,
+        },
+        base + final(nodes).len() <= 4096,
+))]
+pub fn intern(nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
+    earlier: usize, lookup: Lookup) -> Intern
+{
+    let used = nodes.len();
+    let mode = match lookup {
+        Lookup::Direct => 0u64,
+        Lookup::Contract => 1,
+        Lookup::Source(_) => 2,
+        Lookup::Equivalent(_) => 3,
+    };
+    let action = generated_expr::omega_intern([
+        base as u64, used as u64, earlier as u64, body as u64, mode,
+    ]).1[0];
+    match (action, lookup) {
+        (1, _) => Intern::Reuse(earlier),
+        (2, _) => {
+            nodes.push(node);
+            Intern::Append(used)
+        }
+        (3, _) => Intern::Probe,
+        (4, Lookup::Source(a)) => Intern::Source(a),
+        (5, Lookup::Equivalent(i)) => Intern::Reuse(i),
+        _ => Intern::Full,
+    }
+}
 
 #[cfg(verus_keep_ghost)]
 verus! {

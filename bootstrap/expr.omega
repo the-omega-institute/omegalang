@@ -84,16 +84,19 @@ fn sub_zero(tag:U64,ta:U64,a:U64,tb:U64,b:U64) -> U64
     return select(ta==tb,select(a==b,proof,0),0);
 }
 
-// A repeated node can still be referenced when the table is full.
-// earlier is the local index of a match, or used if the operation is new.
-// 0 full, 1 reuse, 2 append.
-fn intern(base: U64, used: U64, earlier: U64) -> U64
-    witness(base=4095,used=1,earlier=0)
-    requires base <= 4096 && used <= 4096 && earlier <= 4096
-    ensures result == select(used <= earlier, select(base + used <= 4095, 2, 0), 1)
+// An exact hit always wins. Only an unextended success contract may
+// request a second lookup (3), return a typed source (4) or reuse an
+// equivalent operation with its width check (5). Only appends spend space.
+fn intern(base:U64,used:U64,earlier:U64,body:U64,view:U64) -> U64
+    witness(base=4095,used=1,earlier=0,body=1,view=1)
+    requires base<=4096 && used<=4096 && earlier<=used && body<=4096 && view<=3
+    ensures result == select(earlier==used,
+        select(body==used,select(view==0,select(base+used<=4095,2,0),view+2),
+            select(base+used<=4095,2,0)),1)
 {
-    let append = select(base + used <= 4095, 2, 0);
-    return select(used <= earlier, append, 1);
+    let fresh=select(base+used<=4095,2,0);
+    let lookup=select(view==0,fresh,view+2);
+    return select(earlier==used,select(body==used,lookup,fresh),1);
 }
 
 // Check the original U64 values before the host narrows storage indices.

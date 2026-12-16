@@ -1924,6 +1924,13 @@ fn ssa_budget_counts_actual_register_lanes() {
     let parsed = front::parse(&full).unwrap();
     assert_eq!(parsed[0].nodes.len(), 4096);
     assert_eq!(parsed[0].post[0].1, front::Atom::Temp(0));
+    let identity = "fn keep(x:Nat[8])->Nat[8] requires x<=255 ensures result==x+0 {return x;}";
+    let two = front::parse(&format!("{full}\n{identity}")).unwrap();
+    assert!(two[1].nodes.is_empty());
+    assert_eq!(two[1].post, [(front::Atom::Param(0), front::Atom::Param(0))]);
+    let miss = identity.replace("x+0", "x+1");
+    assert!(front::parse(&format!("{full}\n{miss}")).unwrap_err()
+        .starts_with("CAPACITY: SSA node 4096 at token "));
     let err = front::parse(&f(65)).unwrap_err();
     assert!(
         err.starts_with("CAPACITY: SSA node 4096 at token "),
@@ -3274,17 +3281,41 @@ fn expression_table_and_type_boundaries() {
             }
         }
     }
+}
+
+#[test]
+fn ssa_intern_accounts_for_the_preceding_functions_at_every_split() {
+    use column::{Atom::*, Intern::*, Lookup, Node, Op, intern};
+    let prior = Node::Binary(Op::Add, Param(0), Const(1));
+    let next = Node::Binary(Op::Sub, Param(0), Const(1));
+    let mut nodes = vec![prior; 4096];
     for base in 0..=4096 {
-        let used = 4096 - base;
-        assert_eq!(column::omega_intern([base, used, used]), (true, [0]));
-        if used != 0 {
-            assert_eq!(column::omega_intern([base, used, used - 1]), (true, [1]));
-            assert_eq!(
-                column::omega_intern([base, used - 1, used - 1]),
-                (true, [2])
-            );
-        }
+        let n = nodes.len();
+        assert_eq!(base + n, 4096);
+        assert_eq!(intern(&mut nodes, next, base, n, n, Lookup::Direct), Full);
+        assert_eq!(intern(&mut nodes, next, base, n, n, Lookup::Contract), Probe);
+        if n == 0 { break; }
+        assert_eq!(intern(&mut nodes, prior, base, n, n-1, Lookup::Contract), Reuse(n-1));
+        assert_eq!(nodes.len(), n);
+        assert_eq!(nodes.pop(), Some(prior));
+        assert_eq!(intern(&mut nodes, next, base, 0, n-1, Lookup::Direct), Append(n-1));
+        assert_eq!(nodes.pop(), Some(next));
     }
+}
+
+#[test]
+fn ssa_intern_probes_only_the_unextended_contract_and_preserves_bounds() {
+    use column::{Atom::*, Intern::*, Lookup, Node, Op, intern};
+    let op = Node::Binary(Op::Add, Param(0), Const(0));
+    let mut table = vec![op, Node::Binary(Op::Sub, Param(0), Const(1))];
+    for view in [Lookup::Direct, Lookup::Contract, Lookup::Source(Param(0)), Lookup::Equivalent(0)] {
+        assert_eq!(intern(&mut table, op, 4094, 2, 0, view), Reuse(0));
+        assert_eq!(intern(&mut table, op, 4094, 1, 2, view), Full);
+    }
+    table.pop();
+    assert_eq!(intern(&mut table, op, 4095, 1, 1, Lookup::Source(Param(0))), Source(Param(0)));
+    assert_eq!(intern(&mut table, op, 4095, 1, 1, Lookup::Equivalent(0)), Reuse(0));
+    assert_eq!(table, vec![op]);
 }
 
 #[test]

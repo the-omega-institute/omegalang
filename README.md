@@ -552,6 +552,15 @@ Use a fresh index in `forall`, `exists` and `fold`. In `forall j in 0..2 => x[j]
 
 `fold(i in 0..3, n:U64=0 => n+n+x[i])` visits three lanes in order. For `[1,2,3]`, `n` takes the values 1, 4 and 11. Use a fixed count from 1 to 64 and a scalar or register state. The two local names must be fresh. Each step is expanded into the same checked SSA and counts toward its limits, including overwritten computations. Folds cannot nest or appear inside a quantified range.
 
+The [Omega node table rule](bootstrap/expr.omega) gives an exact hit
+priority. A miss can try an equivalent expression only in a success
+contract that has added no nodes to the body. A typed identity returns
+its source. Reused operations still undergo the requested width check.
+Only appending a node spends one of the 4,096 slots shared by all
+functions. [Verus](src/column.rs) checks the resulting vector, including
+the new index and unchanged prefix. Rust supplies the previous functions'
+node count, the body boundary, the contract phase and exact index entries.
+
 A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
 Successful contracts try the original SSA keys first. On a mismatch,
 [Omega](bootstrap/wiring.omega) identifies the source of a single-word
