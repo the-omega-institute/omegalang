@@ -7,6 +7,37 @@ fn same_key(a:Reg[2],b:Reg[2]) -> U64
     return select(a[0]==b[0],select(a[1]==b[1],1,0),0);
 }
 
+// Walk SSA backwards. Split each live word addition (2), retain other
+// body terms (1). Every extra node must be a live addition.
+fn sum_node(tag:U64,at:U64,body:U64,count:U64) -> U64
+    witness(tag=0,at=2,body=2,count=1) requires tag<=6
+    ensures result==select(count<=0,select(body<=at,0,1),
+        select(tag<=0,2,select(body<=at,0,1)))
+{
+    let keep=select(body<=at,0,1);
+    return select(count<=0,keep,select(tag<=0,2,keep));
+}
+
+// Ignore literal zero (1). Count a source (2) only if it predates
+// its use and its new multiplicity fits in a word.
+fn sum_source(a:Reg[2],limit:U64,old:U64,count:U64) -> U64
+    witness(a=[2,1],limit=2,old=1,count=2) requires a[0]<=2
+    ensures result==select(same_key(a,[1,0])==1,1,
+        select(select(a[0]==2,select(limit<=a[1],1,0),0)==1,0,
+        select(old<=18446744073709551615-count,2,0)))
+{
+    let late=select(a[0]==2,select(limit<=a[1],1,0),0);
+    let add=select(old<=18446744073709551615-count,2,0);
+    return select(same_key(a,[1,0])==1,1,select(late==1,0,add));
+}
+
+fn sum_term(a:Reg[2],n:U64,b:Reg[2],m:U64) -> U64
+    witness(a=[0,2],n=3,b=[0,2],m=3) requires a[0]<=2 && b[0]<=2
+    ensures result==select(same_key(a,b)==1,select(n==m,1,0),0)
+{
+    return select(same_key(a,b)==1,select(n==m,1,0),0);
+}
+
 // Tags 0..6 are the ordered SSA forms. A call check (7) keeps its
 // direction, other checks (8) are excluded. A body subtraction (3)
 // needs its second operand bounded by its first. Tags 9 and 10 are

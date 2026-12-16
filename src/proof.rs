@@ -7,6 +7,7 @@ use crate::{
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
+use std::collections::BTreeMap;
 // The L0 name table already contains eight primitive terms and sixteen definitions.
 pub const TRACE_CELLS: usize = 4096 - 24;
 pub const OUTPUT_BYTES: usize = 4096 * 2048;
@@ -20,6 +21,38 @@ fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
     }
 }
 const FULL: Interval = Interval { lo: 0, hi: u64::MAX };
+
+// verus-boundary d8ad751886ad308ea528b2b2c24a0aba7a729214a680c6e1fd1f78d42e1f2f68 Visit the SSA prefix backwards and store full source counts for each side.
+fn sum_terms(nodes: &[Node], body: usize, root: Atom) -> Option<BTreeMap<Atom, u64>> {
+    let mut terms = BTreeMap::new();
+    let count = column::sum_source(root, nodes.len(), 0, 1)?;
+    if count != 0 { terms.insert(root, count); }
+    for (i, &node) in nodes.iter().enumerate().rev() {
+        let here = Atom::Temp(i);
+        let count = terms.get(&here).copied().unwrap_or(0);
+        match column::sum_node(node, i, body, count) {
+            column::SumNode::Reject => return None,
+            column::SumNode::Keep => {}
+            column::SumNode::Split(x, y) => {
+                terms.remove(&here);
+                for source in [x, y] {
+                    let old = terms.get(&source).copied().unwrap_or(0);
+                    let total = column::sum_source(source, i, old, count)?;
+                    if total != 0 { terms.insert(source, total); }
+                }
+            }
+        }
+    }
+    Some(terms)
+}
+
+// verus-boundary b6cd68d6903266d400256eed06cbdbf705e0f7299a4a06edadfb24b7b0334233 Compare complete ordered term tables, limiting the checked result to the original body.
+pub(crate) fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom) -> bool {
+    let Some(prefix) = nodes.get(..body) else { return false; };
+    let Some(left) = sum_terms(prefix, body, checked) else { return false; };
+    let Some(right) = sum_terms(nodes, body, written) else { return false; };
+    left.len() == right.len() && left.into_iter().zip(right).all(|(a, b)| column::sum_term(a, b))
+}
 
 // verus-boundary ddc4ec2e712bec1ba9aa47444b9d17607c1be3a4b7288f717717617c9fdadcba Read a parameter or literal. Predicate temporaries cannot supply input bounds.
 pub(crate) fn input_range(x: Atom, inputs: &[Interval]) -> Interval {
