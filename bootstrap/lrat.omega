@@ -1,12 +1,13 @@
 module compiler::lrat;
 
-// Signed source slots: padding, a, b, z, -a, -b, -z. The two
-// forward clauses keep separate IDs even when the inputs coincide.
-fn nand(tied:U64) -> Reg[9]
-    witness(tied=1) requires tied<=1
-    ensures result==[1,3,0,2,3,0,4,select(tied==1,6,5),select(tied==1,0,6)]
+// The caller supplies each wire and its signed negative as word bits.
+// Equal inputs still have two forward clause IDs.
+fn nand(a:U64,b:U64,z:U64,na:U64,nb:U64,nz:U64) -> Reg[9]
+    witness(a=1,b=1,z=3,na=4294967295,nb=4294967295,nz=4294967293)
+    requires a<=65535 && b<=65535 && z<=65535
+    ensures result==[a,z,0,b,z,0,na,select(a==b,nz,nb),select(a==b,0,nz)]
 {
-    return [1,3,0,2,3,0,4,select(tied==1,6,5),select(tied==1,0,6)];
+    return [a,z,0,b,z,0,na,select(a==b,nz,nb),select(a==b,0,nz)];
 }
 
 // Constant units precede the gates. Filter and violation follow them.
@@ -34,12 +35,17 @@ fn literal(sign:U64,value:U64) -> U64
     return select(sign<=0,0,select(value<=0,1,select(sign==value,2,0)));
 }
 
-// Conflict, sole open position 1..3, or ignore (satisfied or undecided).
-fn propagate(a:U64,b:U64,c:U64) -> U64
-    witness(a=0,b=1,c=0) requires a<=2 && b<=2 && c<=2
-    ensures result==select(a+b+c<=1,select(a==1,1,select(b==1,2,select(c==1,3,0))),4)
+// Only a total of one has a sole open literal. Keep one-based positions
+// for propagation, zero for conflicts and four for a skipped clause.
+fn propagate(a:U64,b:U64,c:U64,ids:Reg[3]) -> Reg[2]
+    witness(a=0,b=1,c=0,ids=[7,4294967283,0]) requires a<=2 && b<=2 && c<=2
+    ensures result==[select(a+b+c<=0,0,select(a+b+c==1,select(a==1,0,select(b==1,1,2))+1,4)),
+        select(a+b+c==1,select(select(a==1,0,select(b==1,1,2))<=0,ids[0],
+            select(select(a==1,0,select(b==1,1,2))<=1,ids[1],ids[2])),0)]
 {
-    return select(a+b+c<=1,select(a==1,1,select(b==1,2,select(c==1,3,0))),4);
+    let total=a+b+c;
+    let pos=select(a==1,0,select(b==1,1,2));
+    return [select(total<=0,0,select(total==1,pos+1,4)),select(total==1,ids[pos],0)];
 }
 
 // Zero drops a reason. Learned IDs can skip unindexed child clauses.

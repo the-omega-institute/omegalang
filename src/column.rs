@@ -2976,21 +2976,46 @@ pub fn branch_plan(post: bool) -> BitPlan {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn nand_cnf(p: [u64;9], x:bool, y:bool, z:bool) -> bool {
-        let s = seq![false, x, y, z, !x, !y, !z];
-        (s[p[0] as int] || s[p[1] as int] || s[p[2] as int]) &&
-        (s[p[3] as int] || s[p[4] as int] || s[p[5] as int]) &&
-        (s[p[6] as int] || s[p[7] as int] || s[p[8] as int])
+    pub open spec fn literal_true(lit: i32, read: spec_fn(int) -> bool) -> bool {
+        if lit < 0 { !read(-lit) } else { lit > 0 && read(lit as int) }
+    }
+
+    pub open spec fn clause_true(row: [i32;3], read: spec_fn(int) -> bool) -> bool {
+        literal_true(row[0], read) || literal_true(row[1], read) || literal_true(row[2], read)
+    }
+
+    pub open spec fn nand_cnf(p: [[i32;3];3], read: spec_fn(int) -> bool) -> bool {
+        clause_true(p[0],read) && clause_true(p[1],read) && clause_true(p[2],read)
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(p =>
-    ensures ext_equal(p, [1u64,3,0,2,3,0,4,if tied {6u64} else {5},if tied {0u64} else {6}]),
-        forall|x:bool,y:bool,z:bool| (tied ==> x == y) ==>
-            (#[trigger] nand_cnf(p,x,y,z) == (z == !(x && y))),
+// Carry the exact i32 bit pattern through the unsigned Omega interface.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r as i32 == lit,
 ))]
-pub fn nand_clauses(tied: bool) -> [u64; 9] {
-    generated_lrat::omega_nand([tied as u64]).1
+fn literal_word(lit: i32) -> u64 {
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(lit as u32 as u64 as i32 == lit) by(bit_vector); }
+    lit as u32 as u64
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    requires a > 0, b > 0, z > 0,
+    ensures p[0][0] == a && p[0][1] == z && p[0][2] == 0,
+        p[1][0] == b && p[1][1] == z && p[1][2] == 0,
+        p[2][0] == -(a as int),
+        p[2][1] == (if a == b { -(z as int) } else { -(b as int) }),
+        p[2][2] == (if a == b { 0int } else { -(z as int) }),
+        forall|read: spec_fn(int) -> bool| #[trigger] nand_cnf(p,read) ==
+            (read(z as int) == !(read(a as int) && read(b as int))),
+))]
+pub fn nand_clauses(a: u16, b: u16, z: u16) -> [[i32; 3]; 3] {
+    let (_, [p,q,r,s,t,u,v,w,x]) = generated_lrat::omega_nand([
+        a as u64, b as u64, z as u64,
+        literal_word(-(a as i32)), literal_word(-(b as i32)), literal_word(-(z as i32)),
+    ]);
+    [[p as i32, q as i32, r as i32], [s as i32, t as i32, u as i32],
+        [v as i32, w as i32, x as i32]]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3037,17 +3062,23 @@ pub fn assigned(padding: bool, value: i32) -> [u8; 2] {
 
 /// Two open literals cannot be a reason, even if the third is false.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires a <= 2, b <= 2, c <= 2,
-    ensures r <= 4,
-        (r == 0) == (a == 0 && b == 0 && c == 0),
-        (r == 1) == (a == 1 && b == 0 && c == 0),
-        (r == 2) == (a == 0 && b == 1 && c == 0),
-        (r == 3) == (a == 0 && b == 0 && c == 1),
-        (r == 4) == (a == 2 || b == 2 || c == 2 || (a == 1 && b == 1)
-            || (a == 1 && c == 1) || (b == 1 && c == 1)),
+    requires states[0] <= 2, states[1] <= 2, states[2] <= 2,
+    ensures r.0 <= 4,
+        (r.0 == 0) == (states[0] == 0 && states[1] == 0 && states[2] == 0),
+        (r.0 == 1) == (states[0] == 1 && states[1] == 0 && states[2] == 0),
+        (r.0 == 2) == (states[0] == 0 && states[1] == 1 && states[2] == 0),
+        (r.0 == 3) == (states[0] == 0 && states[1] == 0 && states[2] == 1),
+        (r.0 == 4) == (states[0] == 2 || states[1] == 2 || states[2] == 2 ||
+            (states[0] == 1 && states[1] == 1) || (states[0] == 1 && states[2] == 1) ||
+            (states[1] == 1 && states[2] == 1)),
+        r.1 == (if 1 <= r.0 <= 3 { ids[r.0 - 1] as int } else { 0int }),
 ))]
-pub fn propagation(a: u64, b: u64, c: u64) -> u64 {
-    generated_lrat::omega_propagate([a, b, c]).1[0]
+pub fn propagation(ids: [i32; 3], states: [u64; 3]) -> (u64, i32) {
+    let (_, [pos, unit]) = generated_lrat::omega_propagate([
+        states[0], states[1], states[2],
+        literal_word(ids[0]), literal_word(ids[1]), literal_word(ids[2]),
+    ]);
+    (pos, unit as i32)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

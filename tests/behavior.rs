@@ -3288,6 +3288,34 @@ fn finite_subtraction_uses_unassigned_inputs_after_the_first_word() {
 }
 
 #[test]
+fn lrat_nand_rows_keep_signed_order_and_tied_gate_ids() {
+    for (a,b,z) in [(1,2,3),(1,1,3),(65533,65534,65535),(65534,65534,65535)] {
+        let rows = column::nand_clauses(a,b,z);
+        let (x,y,out) = (i32::from(a),i32::from(b),i32::from(z));
+        assert_eq!(rows[0], [x,out,0]);
+        assert_eq!(rows[1], [y,out,0]);
+        assert_eq!(rows[2], if a == b { [-x,-out,0] } else { [-x,-y,-out] });
+        for bits in 0..8 {
+            let (left,right,result) = (bits & 1 != 0,bits & 2 != 0,bits & 4 != 0);
+            if a == b && left != right { continue; }
+            let holds = rows.iter().all(|row| row.iter().any(|&lit| {
+                let wire = lit.abs();
+                let value = if wire == x { left } else if wire == y { right } else { result };
+                lit != 0 && value == (lit > 0)
+            }));
+            assert_eq!(holds, result == !(left && right));
+        }
+    }
+    let mut c = finite::Circuit::default();
+    c.inputs = 2;
+    let z = c.nand(3,4).unwrap();
+    let cnf = finite::Cnf::from(&c,3,z);
+    // z and x force the negative literal of y. Making y true conflicts.
+    assert_eq!(cnf.propagate(&[]).unwrap_err()[4], [0,2]);
+    assert_eq!(cnf.propagate(&[4]).unwrap(), [6,7,5]);
+}
+
+#[test]
 fn tied_nands_keep_each_unit_reason_in_propagation_order() {
     let mut c = finite::Circuit::default();
     c.inputs = 1;
@@ -3313,22 +3341,32 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
     for a in -1..=1 {
         for b in -1..=1 {
             for c in -1..=1 {
-                for clause in [[1, -2, 3], [-1, -2, 0], [1, 0, 0]] {
+                let signed = (0..8).map(|mask| [
+                    if mask & 1 == 0 { 1 } else { -1 },
+                    if mask & 2 == 0 { 13 } else { -13 },
+                    if mask & 4 == 0 { 65535 } else { -65535 },
+                ]);
+                for clause in signed.chain([[7,-13,0],[-1,-2,0],[1,0,0],[0;3]]) {
                     let mut states = [0; 3];
                     let mut open = vec![];
                     let mut satisfied = false;
                     for (i, value) in [a,b,c].into_iter().enumerate() {
                         states[i] = column::literal_state(clause[i], value);
+                        let truth = if clause[i] == 0 { 0 } else if value == 0 { 1 }
+                            else if clause[i] * value > 0 { 2 } else { 0 };
+                        assert_eq!(states[i], truth);
                         if clause[i] != 0 && value == 0 { open.push(i + 1); }
                         satisfied |= clause[i] * value > 0;
                     }
                     let expected = if satisfied || open.len() > 1 { 4 }
                         else { open.first().copied().unwrap_or(0) };
-                    assert_eq!(column::propagation(states[0], states[1], states[2]), expected as u64);
+                    let literal = if (1..=3).contains(&expected) { clause[expected-1] } else { 0 };
+                    assert_eq!(column::propagation(clause, states), (expected as u64, literal));
                 }
             }
         }
     }
+    assert_eq!(column::propagation([7,-13,0], [0,1,0]), (2,-13));
     assert_eq!(column::reason(true, 7, 0), 8);
     assert_eq!(column::reason(true, 7, 10), 10);
     assert_eq!(column::reason(false, 7, 10), 0);
