@@ -261,7 +261,7 @@ The Omega rules decide which closes surround the binder and when to
 read a comparison, consume `)` or `&&`, replay a slot or finish. Verus
 checks each transition and the slot used for the strict complement.
 This assumes nonempty tokens with correctly assigned grammar codes.
-[Rust](src/front.rs) consumes the delimiters, reads comparisons and
+[Rust](src/front.rs) requests delimiter reads, parses comparisons and
 restores the saved cursor. The proof does not cover that whole parser.
 Success must reproduce the entire guard in order. Failure must give
 one strict complement per index. Each comparison checks both atom
@@ -283,7 +283,7 @@ limits. Each proof covers its own declared domain.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
-The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. Rust advances the slice by the selected count, resolves names and constructs the function.
+The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. The verified cursor advances by the selected count. Rust resolves names and constructs the function.
 
 [Signature rules](bootstrap/operand.omega) preserve each parameter boundary.
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
@@ -913,6 +913,16 @@ only before `(`. The signature consumes five tokens for `) -> ( bool ,`.
 A misspelling such as `boolean` rejects that form. Empty grammar slots
 consume nothing, even at EOF. A mismatch or a short span leaves the cursor
 unchanged.
+
+[Verus](src/column.rs) checks the consumed prefix, the remaining suffix
+and the absolute token position against each read. The deferred contract
+ends before the first `{` and the body starts just after it. For a module
+declaration the cursor drops `module` and the semicolon. At a qualified
+call it takes the path before the last `::`. Comparison checks the length
+and each token's complete spelling. Rust supplies nonempty tokens, grammar
+codes and bounded spans, pairs offsets from the same stream, selects
+the read operation and restores checkpoints. Verification of these cursor
+operations assumes those inputs and leaves the full parse unproved.
 
 For the three fixed word lists, [Omega](bootstrap/terminal.omega) picks
 a candidate slot using `first + 3 * last + 7 * length` in bytes. Empty

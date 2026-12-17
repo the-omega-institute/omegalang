@@ -2839,13 +2839,60 @@ fn name_order_matches_byte_order_for_prefixes_and_first_differences() {
 fn terminal_matches_consume_only_complete_spans() {
     let rules = front::parse(include_str!("../bootstrap/terminal.omega")).unwrap();
     assert_eq!(native::render(&rules, true), include_str!("../src/generated_terminal.rs"));
-    assert_eq!(column::consume(0, 1, 0, 0), (1, 0));
-    assert_eq!(column::consume(0, 1, 1, 0), (2, 0));
-    assert_eq!(column::consume(4, 5, 1, 1), (2, 0));
-    assert_eq!(column::consume(5, 5, 1, 1), (1, 5));
-    assert_eq!(column::consume(4096, 4096, 1, 1), (1, 4096));
-    assert_eq!(column::consume(1, 1, 9, 10), (0, 0));
-    assert_eq!(column::consume(1, 1, 9, 0), (0, 0));
+    use column::{Cursor, Slot};
+    let ts = front::lex(") -> ( bool ,").unwrap();
+    let mut at = Cursor { tokens: &ts, position: 4091 };
+    for (span, slot, code) in [(1, Slot::Name("boolean"), 0), (6, Slot::Span, 2),
+                               (1, Slot::Body(ts[0].body + 1), 0)] {
+        assert_eq!(at.take(span, slot).err(), Some(code));
+        assert!(std::ptr::eq(at.tokens, ts.as_slice()));
+        assert_eq!(at.position, 4091);
+    }
+    assert!(std::ptr::eq(at.take(5, Slot::Span).unwrap(), ts.as_slice()));
+    for slot in [Slot::Body(0), Slot::Operand(0)] {
+        assert!(at.take(1, slot).unwrap().is_empty());
+    }
+    assert_eq!(at.take(1, Slot::Name("")).err(), Some(2));
+    assert!(at.tokens.is_empty());
+    assert_eq!(at.position, 4096);
+
+    let full = "x ".repeat(front::TOKENS);
+    let ts = front::lex(&full).unwrap();
+    let mut at = Cursor { tokens: &ts, position: 0 };
+    assert_eq!(at.take(4096, Slot::Span).unwrap().len(), 4096);
+    assert!(at.tokens.is_empty());
+    assert_eq!(at.position, 4096);
+}
+
+#[test]
+fn delayed_contract_and_qualified_call_keep_original_token_ranges() {
+    use column::{Cursor, Slot};
+    let ts = front::lex("ensures result == x { return x; } { }").unwrap();
+    let mut at = Cursor { tokens: &ts, position: 17 };
+    let open = ts[4].body;
+    assert_ne!(open, 0);
+    let mut post = at.defer(open).unwrap();
+    assert_eq!((post.position, at.position), (17, 22));
+    assert!(std::ptr::eq(post.tokens, &ts[..4]));
+    assert!(std::ptr::eq(at.tokens, &ts[5..]));
+    assert!(post.defer(open).is_none());
+    assert!(std::ptr::eq(post.tokens, &ts[..4]));
+    assert_eq!(post.take(1, Slot::Name("ensures")).unwrap()[0].raw, "ensures");
+    assert_eq!((post.position, at.position), (18, 22));
+
+    let decl = front::lex("module top::math; fn").unwrap();
+    let start = Cursor { tokens: &decl, position: 7 };
+    let path = start.path(12, true).unwrap();
+    assert!(std::ptr::eq(path, &decl[1..4]));
+    for end in [6, 7, 9, 14] { assert!(start.path(end, true).is_none()); }
+    let call = front::lex("top::math::add(").unwrap();
+    let mut ci = Cursor { tokens: &call, position: 20 };
+    assert!(column::same_path(path, ci.path(23, false).unwrap()));
+    assert!(!column::same_path(path, ci.path(21, false).unwrap()));
+    assert!(!column::same_path(path, &front::lex("top::mathx").unwrap()));
+    ci.take(5, Slot::Span).unwrap();
+    assert_eq!(ci.take(1, Slot::Operand(1)).unwrap()[0].raw, "(");
+    assert_eq!(ci.position, 26);
 }
 
 #[test]
