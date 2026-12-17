@@ -3,7 +3,7 @@ use crate::{
     Result,
     column::{self, Interval, RustFile, file_plan, function_plan, generated_rust::*},
     emit::{
-        Layout, decimal, expand, omega_native_stmt, omega_operand, omega_verus_stmt, omega_word_check,
+        Layout, append, decimal, expand, omega_native_stmt, omega_operand, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_flag, omega_word_low,
     },
     front::{Atom, Bound, Function, Node, Op},
@@ -204,8 +204,8 @@ fn rust(a: Atom) -> String {
     expand(omega_operand, kind, &[&decimal(value.into())])
 }
 
-// verus-boundary 18da50f14ae3f8caa9074adafe4d92ceb58391b6a118fd8499aec0fee40e630a Bind generated template numbers to byte layouts and write the selected fields in order.
-fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
+// verus-boundary 558b76544fa478c280419a77521b71fe40c6d0fc8ef5424a26c39f844f04ab61 Bind generated template numbers to byte layouts and write the selected fields in order.
+fn statements(code: &mut Vec<u8>, nodes: &[Node], start: usize, spec: bool) {
     const TEMPLATES: [Layout; 6] = [
         omega_native_stmt, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_low, omega_word_flag,
@@ -226,71 +226,73 @@ fn statements(code: &mut String, nodes: &[Node], start: usize, spec: bool) {
                     operands[i].get_or_init(|| rust(plan.args[i]))
                 };
             }
-            code.push_str(&expand(TEMPLATES[template as usize], variant, args));
+            append(code, TEMPLATES[template as usize], variant, args);
         }
     }
 }
-// verus-boundary 20a80b9c791e1ebb548294aec96fa9fa913969beba6a1fe5c40d522fcc985878 Resolve the nonzero argument slots of a generated template.
+// verus-boundary 1576385f5e8d254dfe4c542195a7f3998c59419cd6ae4db3eef46d2bc3e24495 Resolve the nonzero argument slots of a generated template.
 fn fill<const N: usize, S: AsRef<str> + Default>(
-    layout: Layout, variant: u64, sources: [u64; N], read: impl Fn(u64) -> S,
-) -> String {
+    out: &mut Vec<u8>, layout: Layout, variant: u64, sources: [u64; N], read: impl Fn(u64) -> S,
+) {
     let count = sources.iter().position(|&s| s == 0).unwrap_or(N);
     let values = sources.map(|s| if s == 0 { S::default() } else { read(s) });
     let args = values.each_ref().map(AsRef::as_ref);
-    expand(layout, variant, &args[..count])
+    append(out, layout, variant, &args[..count]);
 }
 
-// verus-boundary 55cc84654ffb13ff4f72c0e1de459f65236b69ca8117ca5468b10d16bc03b70f Walk the selected input list and bind individual fields, separators and wrapper sources.
-fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: bool) -> String {
+// verus-boundary b2f4caa793513054e6f50afa62327e0f05c6579f608ae7d93872f747327793b9 Walk the selected input list and bind individual fields, separators and wrapper sources.
+fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: bool) -> Option<String> {
     let [data, separator, item, x, y, wrapper, a, b] = column::list_fields(field);
-    let mut text = String::new();
+    let (bounds, values): (&[Bound], &[Atom]) = match data {
+        0 => (&f.requires, &[]),
+        1 => (&f.guard, &[]),
+        2 => (&[], &f.result),
+        3 => (&[], &f.fallback),
+        _ => unreachable!(),
+    };
+    let mut text = Vec::new();
     let sep = expand(omega_fields, separator, &[]);
-    let mut append = |i: usize, left, right: Option<Atom>| {
-        if i != 0 {
-            text.push_str(&sep);
-        }
+    let mut cursor = 0;
+    let size = bounds.len() + values.len();
+    loop {
+        let (i, separate) = match column::list_next(bounds, size, &mut cursor, native) {
+            column::ListRow::Item(i, separate) => (i, separate),
+            column::ListRow::Done => break,
+            column::ListRow::Omit => return None,
+        };
+        if separate { text.extend_from_slice(sep.as_bytes()); }
         let read = |slot| match slot {
-            1 => rust(left),
-            2 => rust(right.unwrap()),
+            1 => rust(if bounds.is_empty() { values[i] } else { bounds[i].0 }),
+            2 => rust(bounds[i].1),
             3 => decimal(i as u128),
             _ => unreachable!(),
         };
-        let value = if item == 0 { read(x) } else { fill(omega_fields, item, [x, y], read) };
-        text.push_str(&value);
-    };
-    match data {
-        0 | 1 => {
-            let bounds = [&f.requires, &f.guard][data as usize];
-            let kept = bounds.iter().filter(|&&(l, r)| !column::always_le(native, l, r));
-            for (i, &(left, right)) in kept.enumerate() {
-                append(i, left, Some(right));
-            }
+        if item == 0 {
+            text.extend_from_slice(read(x).as_bytes());
+        } else {
+            fill(&mut text, omega_fields, item, [x, y], read);
         }
-        2 | 3 => {
-            let values = [&f.result, &f.fallback][data as usize - 2];
-            for (i, &value) in values.iter().enumerate() {
-                append(i, value, None);
-            }
-        }
-        _ => unreachable!(),
     }
+    let text = String::from_utf8(text).expect("invalid list");
     if wrapper == 0 {
-        return text;
+        return Some(text);
     }
     let layouts: [Layout; 2] = [omega_precondition, omega_fields];
-    fill(layouts[wrapper as usize - 1], wrapper, [a, b], |slot| match slot {
+    let mut wrapped = Vec::new();
+    fill(&mut wrapped, layouts[wrapper as usize - 1], wrapper, [a, b], |slot| match slot {
         1 => text.as_str(),
         2 => prefix.get_or_init(|| {
-            let mut code = String::new();
+            let mut code = Vec::new();
             statements(&mut code, &f.nodes[..f.predicate_len], 0, true);
-            code
+            String::from_utf8(code).expect("invalid predicate")
         }).as_str(),
         _ => unreachable!(),
-    })
+    });
+    Some(String::from_utf8(wrapped).expect("invalid wrapper"))
 }
 
-// verus-boundary 338f467006daae2d3181fc6d0282633ebec0e9a2ff9908f8b4ed277f4cb33f7d Resolve function values and traverse the generated node ranges and local checks.
-fn function(code: &mut String, f: &Function, module: bool) {
+// verus-boundary 603087f2ad296f7aba15dd4ddf086db70eb0a9a1b2e24ed683c55c258e204b77 Resolve function values and traverse the generated node ranges and local checks.
+fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
     const TEMPLATES: [Layout; 6] = [
         omega_precondition, omega_guarantee, omega_postamble,
         omega_signature, omega_countdown, omega_outcome,
@@ -300,8 +302,8 @@ fn function(code: &mut String, f: &Function, module: bool) {
     let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), f.predicate_len != 0);
     for action in plan.into_iter().filter(|&a| a != 0) {
         let [repeat, template, variant, a, b, c] = column::function_fields(action);
-        let piece = |bound: Option<Bound>| {
-            fill(TEMPLATES[template as usize], variant, [a, b, c], |slot| match slot {
+        let piece = |out: &mut Vec<u8>, bound: Option<Bound>| {
+            fill(out, TEMPLATES[template as usize], variant, [a, b, c], |slot| match slot {
                 1 => f.name.clone(),
                 2 => decimal(f.inputs as u128),
                 3 => decimal(f.result.len() as u128),
@@ -311,16 +313,16 @@ fn function(code: &mut String, f: &Function, module: bool) {
                 7 => decimal(f.countdown.unwrap().step.into()),
                 8 => rust(bound.unwrap().0),
                 9 => rust(bound.unwrap().1),
-                10..=17 => list(f, slot, &prefix, false),
+                10..=17 => list(f, slot, &prefix, false).unwrap(),
                 _ => unreachable!(),
             })
         };
         match repeat {
-            0 => code.push_str(&piece(None)),
+            0 => piece(code, None),
             1 => {
                 for &bound in f.checks.keys() {
                     if !column::always_le(true, bound.0, bound.1) {
-                        code.push_str(&piece(Some(bound)));
+                        piece(code, Some(bound));
                     }
                 }
             }
@@ -329,13 +331,12 @@ fn function(code: &mut String, f: &Function, module: bool) {
                 statements(code, &f.nodes[start..cuts[a as usize]], start, template != 0);
             }
             3 => {
-                let condition = list(f, a, &prefix, true);
-                if !condition.is_empty() {
+                if let Some(condition) = list(f, a, &prefix, true) {
                     let fallback = std::cell::OnceCell::new();
-                    code.push_str(&fill(TEMPLATES[template as usize], variant, [a, b], |slot| {
+                    fill(code, TEMPLATES[template as usize], variant, [a, b], |slot| {
                         if slot == a { condition.as_str() }
-                        else { fallback.get_or_init(|| list(f, slot, &prefix, false)).as_str() }
-                    }));
+                        else { fallback.get_or_init(|| list(f, slot, &prefix, false).unwrap()).as_str() }
+                    });
                 }
             }
             _ => unreachable!(),
@@ -343,16 +344,16 @@ fn function(code: &mut String, f: &Function, module: bool) {
     }
 }
 
-// verus-boundary fe44254b9ae4ee914a02e4189cb541638a46740d5eeb8c96c520f66e3fa58b6c Bind file templates and traverse definitions or driver entries in source order.
+// verus-boundary 11da80a99719230067329ba4663da41b129abbf08f4ae7eb8347f35e57249e03 Bind file templates and traverse definitions or driver entries in source order.
 fn file(functions: &[Function], mode: RustFile) -> String {
     const TEMPLATES: [Layout; 4] = [omega_heading, omega_input_line, omega_numbers, omega_dispatch];
-    let mut code = String::new();
+    let mut code = Vec::new();
     let loops = functions.iter().any(|f| f.countdown.is_some());
     for action in file_plan(mode, loops).into_iter().filter(|&a| a != 0) {
         let [repeat, template, variant, a, b] = column::file_fields(action, mode);
         let layout = TEMPLATES[template as usize];
         match repeat {
-            0 => code.push_str(&expand(layout, variant, &[])),
+            0 => append(&mut code, layout, variant, &[]),
             1 | 2 => {
                 for f in functions {
                     function(&mut code, f, repeat == 2);
@@ -360,17 +361,17 @@ fn file(functions: &[Function], mode: RustFile) -> String {
             }
             3 => {
                 for (i, f) in functions.iter().enumerate() {
-                    code.push_str(&fill(layout, variant, [a, b], |slot| match slot {
+                    fill(&mut code, layout, variant, [a, b], |slot| match slot {
                         1 => decimal(i as u128),
                         2 => f.name.clone(),
                         _ => unreachable!(),
-                    }));
+                    });
                 }
             }
             _ => unreachable!(),
         }
     }
-    code
+    String::from_utf8(code).expect("invalid Rust file")
 }
 
 // verus-boundary e583488ddf63f1882424af626e8c96101c1528477decc3e67679235f136248e5 Emit an executable Rust source for the native differential protocol.

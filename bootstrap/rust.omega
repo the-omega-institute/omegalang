@@ -129,6 +129,19 @@ fn list_fields(field:U64) -> Reg[8]
         select(prefix==1,2,1),prefix];
 }
 
+// Finish (0), skip (1), first item (2), separated item (3), or omit
+// an empty native condition (4). Only a written item starts a list.
+fn list_step(pos:U64,size:U64,start:U64,native:U64,skip:U64) -> U64
+    witness(pos=1,size=3,start=0,native=1,skip=0)
+    requires start<=pos && pos<=size && native<=1 && skip<=1
+    ensures result==select(pos==size,select(native==1,select(start==0,4,0),0),
+        select(skip==1,1,select(start==0,2,3)))
+{
+    let end=select(native==1,select(start==0,4,0),0);
+    let item=select(skip==1,1,select(start==0,2,3));
+    return select(pos==size,end,item);
+}
+
 // A half-open slice of three rows: optional check, operation, word result.
 // Each row gives template, variant and a slice of the final source table.
 // Four copies of the node number (0) precede the ordered SSA operands (1..4).

@@ -18,11 +18,18 @@ pub fn decimal(value: u128) -> String {
     out
 }
 
-// verus-boundary 9fe634cc0b73836c59aea8c1756c17a7ad92ec565ff993540b9580a1d9d8f1f6 Supply the linked byte layout and ordered arguments and check the rendered UTF-8.
-pub fn expand(layout: Layout, kind: u64, args: &[&str]) -> String {
-    match crate::column::render(layout, kind, args) {
-        Ok(out) => String::from_utf8(out).expect("invalid compiler layout"),
+// verus-boundary 87aaa05327242c9356a6c073259b6f72343837b15ca6eb8f4746aecc63ffbe6d Bind the selected template and fields to the verified output cursor.
+pub fn append(out: &mut Vec<u8>, layout: Layout, kind: u64, args: &[&str]) {
+    match crate::column::render(out, layout, kind, args) {
+        Ok(()) => {}
         Err((_, _, true)) => panic!("non-byte in compiler layout"),
         Err((pos, slot, false)) => panic!("invalid compiler layout at byte {pos}, field {slot}"),
     }
+}
+
+// verus-boundary db99d22e7fb7eea2147165280014b5dc9c3b89060452bf54b07d9e4becdb3338 Check the rendered UTF-8 of a standalone field.
+pub fn expand(layout: Layout, kind: u64, args: &[&str]) -> String {
+    let mut out = Vec::new();
+    append(&mut out, layout, kind, args);
+    String::from_utf8(out).expect("invalid compiler layout")
 }
