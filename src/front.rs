@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Intern, Lookup, Pair, Slot, TypeError, TypeUse, Vocabulary, WordView},
+    column::{self, DeclError, Heading, Intern, Lookup, Pair, Slot, TypeError, TypeUse, Vocabulary, Words},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -54,27 +54,6 @@ struct Nodes {
     words: Option<std::cell::OnceCell<Words>>,
 }
 
-pub(crate) struct Words {
-    pub(crate) roots: Vec<Atom>,
-    index: column::NodeIndex,
-}
-
-impl Words {
-    // verus-boundary aea3ccebb2ba9f06ed00cbba4d6593573d53323de91651928d0214e1d5b6eb0b Keep the first local index for each equivalent computation in the frozen body.
-    pub(crate) fn build(body: &[Node]) -> Self {
-        let mut words = Self { roots: Vec::with_capacity(body.len()), index: column::node_index() };
-        for (i, &node) in body.iter().enumerate() {
-            let root = match column::word_view(node, &words.roots) {
-                WordView::Exact => Atom::Temp(i),
-                WordView::Source(atom) => column::word_root(atom, &words.roots),
-                WordView::Operation(key) => Atom::Temp(words.index.first(key, i)),
-            };
-            words.roots.push(root);
-        }
-        words
-    }
-}
-
 impl Nodes {
     // verus-boundary 19bd40443e10246903bacf43ae8bad38cb2412f22137c1b8df3c0e0001f45bca Initialize each body with its own empty SSA index.
     fn new() -> Self {
@@ -84,10 +63,10 @@ impl Nodes {
         }
     }
 
-    // verus-boundary 2cb0331225e2114a144850fab009150369af36b257f56a50fe5746932f02fdee Enable read-only alternate lookups only before a contract has introduced new nodes.
+    // verus-boundary bd9e4702b65c4301fabb4b18cb47c93978aac97caaafb953bf7f0365d13c7f40 Enable read-only alternate lookups only before a contract has introduced new nodes.
     fn words(&self) -> Option<&Words> {
         if self.body_len != self.ordered.len() { return None; }
-        Some(self.words.as_ref()?.get_or_init(|| Words::build(&self.ordered)))
+        Some(self.words.as_ref()?.get_or_init(|| column::words(&self.ordered)))
     }
 
     // verus-boundary 1903d771817e7d05437d57ecb520c9206ccc590f0f76959847ead068a9f04589 Preserve exact and projected matches before resolving equivalent arithmetic operands.
@@ -444,7 +423,7 @@ impl<'a> Parser<'a> {
         self.checked(nodes, node, token, Ok)
     }
 
-    // verus-boundary c20829b5f27383df9829a53c4e30442f475162383c57b15a19d2f0cddec9c268 Supply contract context, probe the frozen body on request and apply the width check.
+    // verus-boundary d0422de3bad65bbc816d52bbaf829bb24a7f18b62d83742b311b60ad42d63f9c Supply contract context, probe the frozen body on request and apply the width check.
     fn checked(&self, nodes: &mut Nodes, node: Node, token: usize, bound: impl FnOnce(Atom) -> Result<Atom>) -> Result<Atom> {
         let mut lookup = if nodes.words.is_some() { Lookup::Contract } else { Lookup::Direct };
         loop {
@@ -453,13 +432,8 @@ impl<'a> Parser<'a> {
                 Intern::Source(a) => return Ok(a),
                 Intern::Reuse(i) | Intern::Append(i) => return bound(Atom::Temp(i)),
                 Intern::Probe => {
-                    let words = nodes.words.as_ref().unwrap().get_or_init(|| Words::build(&nodes.ordered));
-                    lookup = match column::word_view(node, &words.roots) {
-                        WordView::Source(a) => Lookup::Source(a),
-                        WordView::Operation(k) => words.index.get(&k)
-                            .map_or(Lookup::Direct, Lookup::Equivalent),
-                        WordView::Exact => Lookup::Direct,
-                    };
+                    let words = nodes.words.as_ref().unwrap().get_or_init(|| column::words(&nodes.ordered));
+                    lookup = words.lookup(node);
                 }
             }
         }

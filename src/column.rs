@@ -2134,34 +2134,54 @@ verus! {
         }
     }
 
-    // Extend by one body record. For a key hit the host supplies the earlier
-    // record and the prefix at its insertion, never a sample-based equality.
-    pub proof fn extend_words(
-        roots: Seq<Atom>, i: usize, n: Node, next: Atom, read: spec_fn(Atom) -> u64,
-        earlier: Seq<Atom>, prior: Node, k: NodeKey,
-    )
-        requires roots.len() == i, represents(roots, read), read(Atom::Const(0)) == 0,
-            !matches!(n, Node::Limb { .. }) ==> read(Atom::Temp(i)) == word_value(n, read),
-            next == Atom::Temp(i) || (!matches!(n, Node::Limb { .. }) && (
-                match n {
-                    Node::Binary(_, x, Atom::Const(0)) => next == root_of(x, roots),
-                    Node::Binary(Op::Add, Atom::Const(0), y) => next == root_of(y, roots),
-                    _ => rooted(n, roots).has_key(k) && rooted(prior, earlier).has_key(k)
-                        && represents(earlier, read) && read(next) == word_value(prior, read),
-                }
-            )),
-        ensures represents(roots.push(next), read),
-    {
-        if next != Atom::Temp(i) {
-            match n {
-                Node::Binary(_, x, Atom::Const(0)) => root_value(x, roots, read),
-                Node::Binary(Op::Add, Atom::Const(0), y) => root_value(y, roots, read),
-                _ => { keyed_word(n, roots, k, read); keyed_word(prior, earlier, k, read); },
-            }
+    // The same interpretation is used for every prefix. Arithmetic obligations
+    // are discharged by validate, including computations with a zero result.
+    pub open spec fn reads_body(body: Seq<Node>, count: int, read: spec_fn(Atom) -> u64) -> bool {
+        0 <= count <= body.len() && read(Atom::Const(0)) == 0 &&
+        forall|i:usize| i < count && !(body[i as int] is Limb) ==>
+            read(Atom::Temp(i)) == word_value(#[trigger] body[i as int],read)
+    }
+
+    pub open spec fn indexed(rows: Seq<(NodeKey,usize)>, read: spec_fn(Atom) -> u64) -> bool {
+        forall|j:int| 0 <= j < rows.len() ==>
+            read(Atom::Temp(#[trigger] rows[j].1)) == word_value(decode(rows[j].0),read)
+    }
+
+    impl Words {
+        pub closed spec fn representatives(&self) -> Seq<Atom> { self.roots@ }
+        pub closed spec fn faithful(&self, body: Seq<Node>) -> bool {
+            forall|p:int,read: spec_fn(Atom) -> u64| #[trigger] reads_body(body,p,read) ==>
+                if p < self.roots.len() { represents(self.roots@.take(p),read) }
+                else { self.reflects(read) }
         }
-        assert forall|j: usize| j < roots.push(next).len() implies
-            read(Atom::Temp(j)) == read(#[trigger] roots.push(next)[j as int]) by {
-            if j < i { assert(roots.push(next)[j as int] == roots[j as int]); }
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.index.valid()
+            &&& self.index.entries().len() <= self.roots.len()
+            &&& forall|j:int| 0 <= j < self.index.entries().len() ==>
+                self.index.entries()[j].1 < self.roots.len()
+        }
+        pub closed spec fn reflects(&self, read: spec_fn(Atom) -> u64) -> bool {
+            represents(self.roots@,read) && indexed(self.index.entries(),read)
+        }
+    }
+
+    proof fn extend_index(
+        old_rows: Seq<(NodeKey,usize)>, rows: Seq<(NodeKey,usize)>, k: NodeKey,
+        i: usize, slot: usize, read: spec_fn(Atom) -> u64,
+    )
+        requires indexed(old_rows,read), read(Atom::Temp(i)) == word_value(decode(k),read),
+            (rows == old_rows && exists|j:int| 0 <= j < old_rows.len() && old_rows[j] == (k,slot))
+                || (rows == old_rows.push((k,i)) && slot == i),
+        ensures indexed(rows,read), read(Atom::Temp(slot)) == read(Atom::Temp(i)),
+    {
+        if rows == old_rows {
+            let j = choose|j:int| 0 <= j < old_rows.len() && old_rows[j] == (k,slot);
+            assert(read(Atom::Temp(old_rows[j].1)) == word_value(decode(old_rows[j].0),read));
+        } else {
+            assert forall|j:int| 0 <= j < rows.len() implies
+                read(Atom::Temp(#[trigger] rows[j].1)) == word_value(decode(rows[j].0),read) by {
+                if j < old_rows.len() { assert(old_rows[j] == rows[j]); }
+            }
         }
     }
 }
@@ -2197,25 +2217,159 @@ pub fn word_equation(x: Atom, y: Atom, roots: &[Atom]) -> (Atom, Atom) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures match n {
-        Node::Binary(_, x, Atom::Const(0)) => r == WordView::Source(x),
-        Node::Binary(Op::Add, Atom::Const(0), y) => r == WordView::Source(y),
-        Node::Limb { .. } => r == WordView::Exact,
-        _ => match r {
-            WordView::Operation(k) => rooted(n, roots@).has_key(k),
-            _ => false,
-        },
+    ensures match r {
+        WordView::Source(a) => !matches!(n, Node::Limb { .. }) &&
+            forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@,read)
+                && read(Atom::Const(0)) == 0 ==> read(a) == word_value(n,read),
+        WordView::Exact => matches!(n, Node::Limb { .. }),
+        WordView::Operation(k) => !matches!(n, Node::Limb { .. }) && rooted(n,roots@).has_key(k),
     },
 ))]
-pub fn word_view(n: Node, roots: &[Atom]) -> WordView {
+fn word_view(n: Node, roots: &[Atom]) -> WordView {
     let (tag, x, y, c, d) = n.ordered();
-    let (a, b) = (key(x), key(y));
-    match generated_wiring::omega_neutral([tag, a.0, a.1, b.0, b.1]).1[0] {
-        1 => WordView::Source(x),
-        2 => WordView::Source(y),
-        3 => WordView::Operation(decode_node(tag, word_root(x, roots), word_root(y, roots),
+    let (left, right) = (word_root(x, roots), word_root(y, roots));
+    let (a, b) = (key(left), key(right));
+    let action = generated_wiring::omega_neutral([tag, a.0, a.1, b.0, b.1]).1[0];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@,read)
+            implies read(left) == read(x) && read(right) == read(y) by {
+            root_value(x,roots@,read);
+            root_value(y,roots@,read);
+        }
+    }
+    match action {
+        1 => WordView::Source(left),
+        2 => WordView::Source(right),
+        3 => WordView::Operation(decode_node(tag, left, right,
             word_root(c, roots), word_root(d, roots)).lookup_key()),
+        4 => WordView::Source(Atom::Const(0)),
         _ => WordView::Exact,
+    }
+}
+
+pub struct Words {
+    pub(crate) roots: Vec<Atom>,
+    index: NodeIndex,
+}
+
+impl Words {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).roots.len() < 4096,
+        ensures final(self).valid(), final(self).roots.len() == old(self).roots.len()+1,
+            final(self).roots@.drop_last() == old(self).roots@,
+            forall|read: spec_fn(Atom) -> u64| #[trigger] old(self).reflects(read)
+                && read(Atom::Const(0)) == 0 && (!matches!(n, Node::Limb { .. }) ==>
+                    read(Atom::Temp(old(self).roots.len())) == word_value(n,read))
+                ==> final(self).reflects(read),
+    ))]
+    fn push(&mut self, n: Node) {
+        let i = self.roots.len();
+        let view = word_view(n, &self.roots);
+        let next = match view {
+            WordView::Exact => Atom::Temp(i),
+            WordView::Source(a) => a,
+            WordView::Operation(k) => Atom::Temp(self.index.first(k,i)),
+        };
+        self.roots.push(next);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let rows = self.index.entries();
+            let before = old(self).index.entries();
+            assert forall|j:int| 0 <= j < rows.len() implies rows[j].1 < self.roots.len() by {
+                if j < before.len() { assert(rows[j] == before[j]); }
+            }
+            assert forall|read: spec_fn(Atom) -> u64| #[trigger] old(self).reflects(read)
+                && read(Atom::Const(0)) == 0 && (!matches!(n, Node::Limb { .. }) ==>
+                    read(Atom::Temp(i)) == word_value(n,read)) implies self.reflects(read) by {
+                if let WordView::Operation(k) = view {
+                    keyed_word(n,old(self).roots@,k,read);
+                    let slot = match next { Atom::Temp(j) => j, _ => i };
+                    extend_index(before,rows,k,i,slot,read);
+                }
+                assert forall|j:usize| j < self.roots.len() implies
+                    read(Atom::Temp(j)) == read(#[trigger] self.roots@[j as int]) by {
+                    if j < i { assert(self.roots@[j as int] == old(self).roots@[j as int]); }
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires body.len() <= 4096,
+    ensures r.valid(), r.representatives().len() == body.len(),
+        forall|p:int,read: spec_fn(Atom) -> u64| #[trigger] reads_body(body@,p,read) ==>
+            represents(r.representatives().take(p),read) && (p == body.len() ==> r.reflects(read)),
+))]
+pub fn words(body: &[Node]) -> Words {
+    let mut words = Words { roots: Vec::with_capacity(body.len()), index: node_index() };
+    while words.roots.len() < body.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            words.roots.len() <= body.len(), body.len() <= 4096,
+            verus_proof_expr!(words.valid()),
+            verus_proof_expr!(words.faithful(body@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((body.len()-words.roots.len(),));
+        let i = words.roots.len();
+        let node = body[i];
+        words.push(node);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|p:int,read: spec_fn(Atom) -> u64| #[trigger] reads_body(body@,p,read)
+                implies if p < words.roots.len() { represents(words.roots@.take(p),read) }
+                else { words.reflects(read) } by {
+                if p <= i {
+                    let before = words.roots@.drop_last();
+                    assert(ext_equal(words.roots@.take(p), before.take(p)));
+                    if p == i { assert(ext_equal(before.take(p), before)); }
+                } else if !matches!(node, Node::Limb { .. }) {
+                    assert(read(Atom::Temp(i)) == word_value(body@[i as int],read));
+                }
+            }
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(words.roots@.take(body.len() as int), words.roots@)); }
+    words
+}
+
+impl Words {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Lookup::Direct => true,
+            Lookup::Source(a) => forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
+                && read(Atom::Const(0)) == 0 ==> read(a) == word_value(n,read),
+            Lookup::Equivalent(i) => i < self.representatives().len() &&
+                forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
+                    ==> read(Atom::Temp(i)) == word_value(n,read),
+            _ => false,
+        },
+    ))]
+    pub fn lookup(&self, n: Node) -> Lookup {
+        match word_view(n,&self.roots) {
+            WordView::Exact => Lookup::Direct,
+            WordView::Source(a) => Lookup::Source(a),
+            WordView::Operation(k) => match self.index.get(&k) {
+                None => Lookup::Direct,
+                Some(i) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let rows = self.index.entries();
+                        let j = choose|j:int| 0 <= j < rows.len() && rows[j] == (k,i);
+                        assert forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
+                            implies read(Atom::Temp(i)) == word_value(n,read) by {
+                            keyed_word(n,self.roots@,k,read);
+                            assert(read(Atom::Temp(rows[j].1)) == word_value(decode(rows[j].0),read));
+                        }
+                    }
+                    Lookup::Equivalent(i)
+                }
+            },
+        }
     }
 }
 

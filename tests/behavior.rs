@@ -8173,6 +8173,76 @@ fn adjacent_guards_prove_distant_borrows_through_the_real_circuit() {
 }
 
 #[test]
+fn computed_zero_reaches_the_next_word_without_erasing_the_actual_operations() {
+    for (ty, max) in [("Nat[8]", 255), ("U64", u64::MAX)] {
+        let src = format!("fn keep(x:{ty},y:{ty})->{ty} witness(x=1,y=1)
+            requires x<={max} && y<={max} ensures result==x {{return x+(y-y);}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        assert_eq!(f.nodes.len(), 2);
+        assert_eq!(f.result, [front::Atom::Temp(1)]);
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in [0, 1, max - 1, max] {
+            for y in [0, 1, max - 1, max] {
+                assert_eq!(b.observe(&[x, y]).unwrap(), (true, vec![x]));
+                assert_eq!(native::interpret(&f, &[x, y]).unwrap(), (true, vec![x]));
+            }
+        }
+        if max < u64::MAX {
+            assert!(b.observe(&[max, max + 1]).is_err());
+        }
+    }
+}
+
+#[test]
+fn word_representatives_resolve_nested_operations_and_contract_lookups() {
+    let parse = |body: &str, claim: &str| {
+        let src = format!("fn keep(x:U64,y:U64,z:U64)->U64 witness(x=1,y=1,z=1)
+            requires x<=3 && y<=3 && z<=3 ensures result=={claim} {{return {body};}}");
+        front::parse(&src).unwrap().remove(0)
+    };
+    for (body, claim, n, sum) in [
+        ("x-((0+y)-(y-0))", "x", 4, false),
+        ("x-(0+0)", "x", 2, false),
+        ("x", "x+(y-y)", 0, false),
+        ("(x+(y-y))+z", "z+x", 3, true),
+        ("(y+z)-((0+z)+y)", "0", 4, false),
+    ] {
+        let f = parse(body, claim);
+        proof::validate(&f).unwrap();
+        assert_eq!(f.nodes.len(), n, "{body}");
+        let b = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    let expected = if sum { x + z } else if claim == "0" { 0 } else { x };
+                    assert_eq!(b.observe(&[x, y, z]).unwrap(), (true, vec![expected]));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_in_a_later_word_does_not_hide_different_sources_or_an_invalid_input() {
+    for (body, why, row) in [
+        ("x+(y-z)", "postcondition", [0, 1, 0]),
+        ("x+((y+1)-(y+1))", "bit width", [1, 255, 1]),
+        ("x+(small(y)-small(y))", "call precondition", [0, 2, 0]),
+    ] {
+        let src = format!("fn small(q:Nat[8])->Nat[8] witness(q=1)
+            requires q<=1 ensures result==q {{return q;}}
+            fn keep(x:Nat[8],y:Nat[8],z:Nat[8])->Nat[8] witness(x=1,y=1,z=1)
+            requires x<=255 && y<=255 && z<=y ensures result==x {{return {body};}}");
+        let f = front::parse(&src).unwrap().remove(1);
+        assert!(proof::validate(&f).unwrap_err().contains(why), "{why}");
+        assert_eq!(circuit_flags(&f, &row), (true, true, true));
+    }
+}
+
+#[test]
 fn neutral_operands_keep_subtraction_checks_and_zero_results() {
     let parse = |expr: &str| {
         let source = format!("fn delta(x:U64,y:U64)->U64 witness(x=0,y=0)
