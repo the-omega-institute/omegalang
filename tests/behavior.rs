@@ -6109,6 +6109,55 @@ fn zero_contract_rejects_wrong_sources_and_preserves_call_and_overflow_checks() 
 }
 
 #[test]
+fn selection_lookup_visits_only_available_views_in_source_order() {
+    use column::{Atom::Temp, Intern, Lookup, Node::Select};
+    let query = [Temp(0), Temp(1), Temp(2), Temp(3)];
+    let node = |mask: usize| {
+        let [left, right, yes, no] = std::array::from_fn(|i| {
+            if mask & (8 >> i) == 0 { query[i] } else { Temp(4+i) }
+        });
+        Select { left, right, yes, no }
+    };
+    for available in 0usize..16 {
+        let mut views = column::projections();
+        for i in 0..4 {
+            if available & (8 >> i) != 0 { views.remember(i, 4+i); }
+        }
+        // Insert in reverse order. A later key may have to win, and a key
+        // already present may be unusable because its pair is missing.
+        let mut index = column::node_index();
+        let mut nodes = Vec::new();
+        assert_eq!(views.selection(&index, query), None);
+        for mask in (0..16).rev() {
+            let slot = nodes.len();
+            assert_eq!(index.record(&mut nodes,node(mask),0,0,Lookup::Direct), Intern::Append(slot));
+            let want = (mask..16).find(|m| m & !available == 0).map(|m| Temp(15-m));
+            assert_eq!(views.selection(&index,query), want, "{available} {mask}");
+            assert_eq!(nodes.len(), slot+1);
+        }
+        index.rewind(0);
+        assert_eq!(views.selection(&index,query), None);
+    }
+}
+
+#[test]
+fn selection_pairs_keep_temp_zero_and_the_latest_partner() {
+    use column::Atom::*;
+    let mut views = column::projections();
+    assert!(views.is_empty());
+    views.remember(4095,0);
+    assert_eq!(views.get(Temp(0)),Some(Temp(4095)));
+    assert_eq!(views.get(Temp(4095)),Some(Temp(0)));
+    for a in [Const(0),Param(0),Temp(1),Temp(4096),Temp(usize::MAX)] {
+        assert_eq!(views.get(a),None);
+    }
+    views.remember(0,11);
+    assert_eq!(views.get(Temp(0)),Some(Temp(11)));
+    assert_eq!(views.get(Temp(11)),Some(Temp(0)));
+    assert_eq!(views.get(Temp(4095)),Some(Temp(0)));
+}
+
+#[test]
 fn selection_contract_matches_nested_layouts_in_both_directions() {
     for bits in [65, 128] {
         let group = "select(x<=y,select(x==y,p,[11,22]),q)";

@@ -50,16 +50,16 @@ struct Nodes {
     index: column::NodeIndex,
     body_len: usize,
     // Success-contract only. Each pair was found by both complete chains.
-    projections: BTreeMap<Atom, Atom>,
+    projections: column::Projections,
     words: Option<std::cell::OnceCell<Words>>,
 }
 
 impl Nodes {
-    // verus-boundary 19bd40443e10246903bacf43ae8bad38cb2412f22137c1b8df3c0e0001f45bca Initialize each body with its own empty SSA index.
+    // verus-boundary 675135f0290f55887c22ef093652fdc33cc75faacbaca11a2dbaf795dc99a6d3 Initialize each body with its own empty SSA index.
     fn new() -> Self {
         Self {
             ordered: Vec::new(), index: column::node_index(), body_len: 0,
-            projections: BTreeMap::new(), words: None,
+            projections: column::projections(), words: None,
         }
     }
 
@@ -69,9 +69,9 @@ impl Nodes {
         Some(self.words.as_ref()?.get_or_init(|| column::words(&self.ordered)))
     }
 
-    // verus-boundary 1903d771817e7d05437d57ecb520c9206ccc590f0f76959847ead068a9f04589 Preserve exact and projected matches before resolving equivalent arithmetic operands.
+    // verus-boundary 7799573ca89613fa2b67ea2b74ff560a768e2880411be748fab190566d142ac7 Preserve exact and projected matches before resolving equivalent arithmetic operands.
     fn equation(&self, x: Atom, y: Atom) -> Bound {
-        let y = column::bind_view(x, y, self.projections.get(&y).copied());
+        let y = column::bind_view(x, y, self.projections.get(y));
         if x != y && let Some(words) = self.words() {
             return column::word_equation(x, y, &words.roots);
         }
@@ -101,27 +101,10 @@ impl Nodes {
         (checked, checked)
     }
 
-    // verus-boundary cdd3a4fc6cf205ed0de644a1ae0a9a5ab9c1de0ecf90a495ebf7a30749b9a2d7 Probe the original ordered key first, then at most two proved views per selection operand.
+    // verus-boundary c88c065a85f419686a9d487881ef9ac817c7e8474413298c865a3fdcb8eb91dc Supply the four selection operands and the current body index in their original order.
     fn selection(&self, node: Node) -> Option<Atom> {
-        let find = |n: Node| self.index.get(&n.lookup_key()).map(Atom::Temp);
-        let exact = find(node);
-        if exact.is_some() || self.projections.is_empty() {
-            return exact;
-        }
         let Node::Select { left, right, yes, no } = node else { return None };
-        let views = |a| std::iter::once(a).chain(self.projections.get(&a).copied());
-        for left in views(left) {
-            for right in views(right) {
-                for yes in views(yes) {
-                    for no in views(no) {
-                        if let Some(word) = find(Node::Select { left, right, yes, no }) {
-                            return Some(word);
-                        }
-                    }
-                }
-            }
-        }
-        None
+        self.projections.selection(&self.index, [left, right, yes, no])
     }
 }
 
@@ -159,7 +142,7 @@ impl Pair<'_> {
         Ok(Some(prior))
     }
 
-    // verus-boundary c097bef75460c6c37f4f90992f673141804cdcefbf0b8cee834dfcb534f486f3 Look up complete comparison and output keys without inserting speculative SSA nodes.
+    // verus-boundary 50f0cc9b7d4f2312c9f857256814f38c2fea677336720ab7c505401648584d60 Look up complete comparison and output keys without inserting speculative SSA nodes.
     fn projected(
         &self, equal: bool, nodes: &mut Nodes, result: &Pair, plan: u64,
     ) -> Result<Option<Vec<Atom>>> {
@@ -171,9 +154,8 @@ impl Pair<'_> {
             if plan == 1 && shared.is_none() { return Ok(None); }
             let direct = self.chain(equal, yes, no, |n| Ok(nodes.selection(n)))?;
             let (selected, pair) = column::reuse(plan, shared, direct);
-            if let Some((a, b)) = pair {
-                nodes.projections.insert(a, b);
-                nodes.projections.insert(b, a);
+            if let Some((Atom::Temp(i), Atom::Temp(j))) = pair {
+                nodes.projections.remember(i, j);
             }
             let Some(word) = selected else { return Ok(None) };
             lanes.push(word);

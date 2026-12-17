@@ -752,14 +752,19 @@ arithmetic conversions for MM0 verification on the witness.
 An ordinary or guarded success contract can describe
 `select(n==1,[0,2],[2,0])` as `[select(n==1,0,2),select(n==1,2,0)]`,
 or use the two forms in reverse. [Omega](bootstrap/wiring.omega) enables
-reuse only while the body node count is unchanged. Rust looks up every
-comparison step and lane by its full ordered SSA key. When both forms
-exist it records the pair for nested selections and equality checks.
-[Verus](src/column.rs) proves that selecting a lane directly agrees
-with projecting the same arms from the Boolean decision over the same
-sequence of steps. This relies on Rust traversing all words, binding
-each lookup to its original node and storing only proven pairs. Missing
-computations still fail. All body checks and fallback restrictions remain.
+reuse only while the body node count is unchanged. When both forms
+exist, the compiler records a pair for nested selections and equality
+checks. [Omega](bootstrap/terminal.omega) tries the original operands
+first. After a miss it advances the last operand with an unused
+alternative, in the order left, right, true arm, false arm. At most
+16 complete keys can be tried. No lookup creates a node.
+
+[Verus](src/column.rs) proves that a direct selection agrees with
+projecting the same arms from the same comparison. It checks both
+directions of pair registration, search order, the first hit or exhaustion
+and the returned value. Rust supplies the ordered operands and the body
+index, traverses all words and binds the two equivalent temporary values.
+Missing computations still fail. Body checks and fallback restrictions remain.
 
 For a single word, [select_caps](bootstrap/wiring.omega) checks the
 operand kind and full value or slot. When `a <= b` holds, an arm that

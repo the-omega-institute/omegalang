@@ -60,6 +60,30 @@ fn probe(low:U64,mid:U64,high:U64,order:U64) -> Reg[3]
     return [select(order==2,mid+1,low),select(order==1,mid,high),select(order==0,1,0)];
 }
 
+// The original ordered key is first. Advance the rightmost operand
+// with an unused alternative, resetting only the following operands.
+fn next_view(p:Reg[4],last:Reg[4]) -> Reg[5]
+    witness(p=[0,0,0,1],last=[1,1,0,1])
+    requires forall i in 0..4 => p[i]<=last[i] && last[i]<=1
+    ensures result==[
+        select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],
+            select(p[0]==last[0],1,0),0),0),0),
+        select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],1,p[0]),p[0]),p[0]),
+        select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],0,1),p[1]),p[1]),
+        select(p[3]==last[3],select(p[2]==last[2],0,1),p[2]),
+        select(p[3]==last[3],0,1)]
+{
+    let full=select(p[0]==last[0],1,0);
+    let a=select(p[1]==last[1],1,p[0]);
+    let b=select(p[1]==last[1],0,1);
+    let c=select(p[2]==last[2],0,1);
+    let d=select(p[3]==last[3],0,1);
+    let end=select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],full,0),0),0);
+    return [end,select(p[3]==last[3],select(p[2]==last[2],a,p[0]),p[0]),
+        select(p[3]==last[3],select(p[2]==last[2],b,p[1]),p[1]),
+        select(p[3]==last[3],c,p[2]),d];
+}
+
 // Add one position without overwriting a prior definition in that table.
 // Failure returns the previous row unchanged.
 fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
