@@ -18,9 +18,14 @@ pub fn decimal(value: u128) -> String {
     out
 }
 
-// verus-boundary 87aaa05327242c9356a6c073259b6f72343837b15ca6eb8f4746aecc63ffbe6d Bind the selected template and fields to the verified output cursor.
+// verus-boundary e3dd2a9d63aeacfe9e0fd44b4f7af44a4d9f045118879680fdd5dfeabd8c27fa Bind the selected template and fields to the verified output cursor.
 pub fn append(out: &mut Vec<u8>, layout: Layout, kind: u64, args: &[&str]) {
-    match crate::column::render(out, layout, kind, args) {
+    check_layout(crate::column::render(out, layout, kind, crate::column::Fields::Text(args)));
+}
+
+// verus-boundary 62ca24c6f899e12f14e9aebb3c42eb3bbdaf64e76bc1a8f342c24fc8a32a308f Report invalid compiler templates at the byte and field selected by the renderer.
+pub fn check_layout(result: Result<(), (usize, usize, bool)>) {
+    match result {
         Ok(()) => {}
         Err((_, _, true)) => panic!("non-byte in compiler layout"),
         Err((pos, slot, false)) => panic!("invalid compiler layout at byte {pos}, field {slot}"),
