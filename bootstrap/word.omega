@@ -108,6 +108,17 @@ fn arithmetic_bound(sub:U64,form:U64,first:U64,carry:U64,ordered:U64,sum:U64,upp
     return [select(carry<=1,select(form<=0,exact,0),3),low,select(form==2,flag,word)];
 }
 
+// Only an exact sum in the checked prefix can supply the other addend.
+// Slot 0 means that ordinary subtraction checks still apply.
+fn remainder(tag:U64,a:Reg[2],b:Reg[2],debit:Reg[2]) -> U64
+    witness(tag=0,a=[0,0],b=[0,1],debit=[0,1])
+    requires tag<=6 && a[0]<=2 && b[0]<=2 && debit[0]<=2
+    ensures result==select(tag<=0,select(same_key(b,debit)==1,1,select(same_key(a,debit)==1,2,0)),0)
+{
+    let slot=select(same_key(b,debit)==1,1,select(same_key(a,debit)==1,2,0));
+    return select(tag<=0,slot,0);
+}
+
 // Only a checked exact sum with a literal can expose a base operand.
 // Slot 0 keeps the original atom, 1 and 2 name the two addends.
 fn offset_source(tag:U64,a:U64,b:U64) -> U64

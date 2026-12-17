@@ -63,6 +63,8 @@ pub(crate) struct Circuit {
     choices: BTreeMap<Atom, (Wire, Atom, Atom)>,
     call_goals: BTreeMap<Wire, Atom>,
     reflexive: BTreeMap<Wire, Word>,
+    // Outgoing carry and borrow followed by the three local split wires.
+    debits: Vec<[Wire; 5]>,
     sites: BTreeMap<Wire, [Wire; 5]>,
 }
 impl Circuit {
@@ -212,6 +214,32 @@ impl Circuit {
             }
         }
         Ok(steps)
+    }
+    // verus-boundary 9b0cf935cae97b8add9d942db60d932803641c0378f4576638a36a79044b4697 Resolve the existing ripple wires for each checked sum and matching subtraction.
+    fn debit_bits(&mut self, f: &Function, values: &Values) -> Result<()> {
+        let inputs = std::cell::OnceCell::new();
+        for (i, &node) in f.nodes.iter().enumerate() {
+            let Some(other) = column::remainder(&f.nodes[..i], node) else { continue };
+            let Node::Binary(_, sum, paid) = node else { return Err(BAD_PLAN.into()) };
+            // Keep the ordinary proof when the unguarded bounds already suffice.
+            let limits = inputs.get_or_init(|| crate::proof::input_ranges(f));
+            let [a, b] = [other, paid].map(|x| crate::proof::input_range(x, limits));
+            let (_, total) = column::arithmetic_bound(Op::Add, None, a, b, 0, false);
+            if column::covered((paid, b.hi), (sum, total.lo), false, false, 0) {
+                continue;
+            }
+            let (x, y) = (values.word(other), values.word(paid));
+            let (add, sub) = column::debit_plans();
+            let (mut carry, mut borrow) = (F, F);
+            for (a, b) in x.into_iter().zip(y) {
+                let incoming = carry;
+                let (sum, next) = self.bits(&add, a, b, incoming)?;
+                carry = next;
+                borrow = self.bits(&sub, sum, b, borrow)?.1;
+                self.debits.push([carry, borrow, a, b, incoming]);
+            }
+        }
+        Ok(())
     }
     // verus-boundary 1af738d145b7c87df454d79127af411d6e700d7ed69e292638e004e2accf7962 Translate a list of input comparisons to a conjunction wire.
     fn guard(&mut self, tests: &[Bound], values: &Values) -> Result<Wire> {
@@ -660,7 +688,7 @@ impl Cnf {
         self.push(row);
     }
 
-    // verus-boundary 64421fb3631007d22173a0b020c97a2924ee797e23a1e17cc600819608be009d Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+    // verus-boundary d5ac0ba7a92184b9e46704f083d19df85a2f3dbc7059fc424006d8f3406828a4 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
         let mut priority;
@@ -672,6 +700,12 @@ impl Cnf {
                 let assumed = [-ab, -bc, ac];
                 let id = self.derive(&mut assumed.to_vec(), Split::Inputs(&step.inputs, 0), &mut proof)?;
                 self.index_lemma(assumed, id);
+            }
+            for &[carry, borrow, x, y, incoming] in &c.debits {
+                let Some(pair) = column::debit_assumptions(carry, borrow) else { continue };
+                let split = [x, y, incoming];
+                let id = self.derive(&mut pair.to_vec(), Split::Inputs(&split, 0), &mut proof)?;
+                self.index_lemma(pair, id);
             }
             // A fault without an immediate conflict stays in the violation
             // circuit. Never assume it false without a checked derivation.
@@ -811,7 +845,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary a7c47bda1f4aa24f8be292b820fd7803c5fceab483dfcd6e5e37a729b42a6035 Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
+// verus-boundary eb2ef9f73aa24226c1ae0d14e98eaffdf72cb74c9e9b8f11c57bea5e574d8e8d Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(&f.witness, f.countdown.is_some());
@@ -837,6 +871,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
             }
             other => other?,
         };
+        c.debit_bits(f, &values)?;
         let lanes = |args: &[Atom]| args.iter().map(|&a| values.word(a).to_vec()).collect();
         (filter, active, lanes(&f.result), lanes(&f.fallback))
     };
@@ -848,6 +883,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         roots.extend(result.iter().chain(&fallback).flatten().copied());
         roots.extend(c.choices.values().map(|&(w, _, _)| w));
         roots.extend(order.iter().flat_map(|s| s.borrow));
+        roots.extend(c.debits.iter().flatten().copied());
         // Recognition keys each site by its output. Keep that order for both passes.
         let sites: Vec<_> = std::mem::take(&mut c.sites).into_values().collect();
         let (mut dest, images, plan) = c.replace(&roots, &sites)?;
@@ -876,6 +912,10 @@ pub fn encode(f: &Function) -> Result<Bundle> {
             .chain(&mut split)
             .chain(order.iter_mut().flat_map(|s| &mut s.borrow))
         {
+            *wire = image(*wire)?;
+        }
+        dest.debits = c.debits;
+        for wire in dest.debits.iter_mut().flatten() {
             *wire = image(*wire)?;
         }
         for &fault in &c.faults {

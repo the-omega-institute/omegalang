@@ -169,6 +169,15 @@ bound. An incoming borrow of one requires a strict gap. Without a borrow,
 identical operands, a precondition or the active guard can also establish
 the comparison. Each operand keeps its kind and full value or slot.
 
+For a checked single-word sum, `(a+b)-b` inherits the range of `a`.
+Omega matches either addend by its complete identity. Both operations
+and their width checks stay in the program. This rule excludes wrapping
+limbs. When the input bounds alone do not establish the subtraction,
+the finite proof uses the fact that each prefix borrow implies the
+corresponding carry. Verus checks this step on the ripple plans. Rust
+supplies earlier SSA definitions and binds the wires in bit order.
+L0 checks the resulting LRAT proof against the emitted circuit.
+
 If direct comparisons and intervals do not suffice, Omega selects
 single-word subtractions in the body and local call preconditions.
 For example, `requires first <= tick` and a successful `tick <= last`

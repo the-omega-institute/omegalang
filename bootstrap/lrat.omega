@@ -103,6 +103,17 @@ fn resume(depth:U64,prior:U64,child:U64) -> Reg[3]
     return [select(child<=prior,0,next),select(prior<=0,child,prior),select(prior<=0,0,child)];
 }
 
+// Only borrow=true and carry=false could violate the prefix inequality.
+// OC01 wires 1 and 2 denote false and true. Never split on a tautology.
+fn debit(carry:U64,borrow:U64) -> Reg[2]
+    witness(carry=5,borrow=7) requires 1<=carry && carry<=65535 && 1<=borrow && borrow<=65535
+    ensures result==[select(carry==borrow,0,select(carry==2,0,select(borrow==1,0,carry))),
+        select(carry==borrow,0,select(carry==2,0,select(borrow==1,0,borrow)))]
+{
+    return [select(carry==borrow,0,select(carry==2,0,select(borrow==1,0,carry))),
+        select(carry==borrow,0,select(carry==2,0,select(borrow==1,0,borrow)))];
+}
+
 // Root mode 0, fault 1, reflexive goal 2, complementary NAND 3.
 // Learn a unit only from a proof. Loop states skip the fault pass.
 fn learn(mode:U64,conflict:U64,choice:U64,bits:U64) -> U64
