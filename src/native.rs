@@ -3,7 +3,7 @@ use crate::{
     Result,
     column::{self, Interval, RustFile, file_plan, function_plan, generated_rust::*},
     emit::{
-        Layout, append, decimal, expand, omega_native_stmt, omega_operand, omega_verus_stmt, omega_word_check,
+        Layout, append, decimal, expand, omega_native_stmt, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_flag, omega_word_low,
     },
     front::{Atom, Bound, Function, Node, Op},
@@ -198,33 +198,28 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
         output.iter().map(|&v| read(v, args, &vals)).collect(),
     ))
 }
-// verus-boundary 0f6ca03803f8b876513e52ece6fb49b4e90906a6a8b6704fda6a0d0834d65a79 Render an SSA atom in Rust syntax.
+// verus-boundary 907ddddeb698bdf594c9683c551b00186c45ae4c50ddac36aa59d23438d440ae Convert the verified operand bytes to an owned Rust field.
 fn rust(a: Atom) -> String {
-    let (kind, value) = column::key(a);
-    expand(omega_operand, kind, &[&decimal(value.into())])
+    String::from_utf8(column::rust_operand(a)).expect("invalid operand")
 }
 
-// verus-boundary 558b76544fa478c280419a77521b71fe40c6d0fc8ef5424a26c39f844f04ab61 Bind generated template numbers to byte layouts and write the selected fields in order.
+// verus-boundary 259d4d365cf16e09d96df68626c8fd0706a9c4f63dda040dada8d01c67c788b0 Traverse the node slice from the supplied base and pass each bound row to its template.
 fn statements(code: &mut Vec<u8>, nodes: &[Node], start: usize, spec: bool) {
     const TEMPLATES: [Layout; 6] = [
         omega_native_stmt, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_low, omega_word_flag,
     ];
+    let mut text = Vec::new();
     for (k, node) in nodes.iter().copied().enumerate() {
         let plan = node.statements(spec);
-        let id = decimal((k + start) as u128);
-        let operands: [std::cell::OnceCell<String>; 4] = Default::default();
+        let spans = plan.bind(start + k, &mut text);
+        let bound = std::str::from_utf8(&text).expect("invalid statement fields");
         for &[template, variant, first, end] in &plan.rows[plan.first..plan.end] {
-            let sources = &plan.sources[first as usize..end as usize];
+            let row = &spans[first as usize..end as usize];
             let mut fields = [""; 5];
-            let args = &mut fields[..sources.len()];
-            for (field, &source) in args.iter_mut().zip(sources) {
-                *field = if source == 0 {
-                    &id
-                } else {
-                    let i = source as usize - 1;
-                    operands[i].get_or_init(|| rust(plan.args[i]))
-                };
+            let args = &mut fields[..row.len()];
+            for (field, &(a, b)) in args.iter_mut().zip(row) {
+                *field = &bound[a..b];
             }
             append(code, TEMPLATES[template as usize], variant, args);
         }

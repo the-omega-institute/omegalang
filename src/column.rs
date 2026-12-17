@@ -731,11 +731,24 @@ pub fn sum_node(node: Node, at: usize, body: usize, count: u64) -> SumNode {
 pub fn sum_source(atom: Atom, limit: usize, old: u64, count: u64) -> Option<u64> {
     let (tag, value) = key(atom);
     match generated_word::omega_sum_source([tag, value, limit as u64, old, count]).1[0] {
-        1 => Some(old),
+        1 => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(atom == Atom::Const(0));
+                assert forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 implies
+                    #[trigger] weight((atom, count), read) == 0 by {
+                    assert(read(atom) == 0);
+                }
+            }
+            Some(old)
+        }
         2 => {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|x:nat| #[trigger] (x * (old + count)) == x * old + x * count by {
+                assert forall|read: spec_fn(Atom) -> nat|
+                    #[trigger] weight((atom, (old + count) as u64), read) ==
+                        weight((atom, old), read) + weight((atom, count), read) by {
+                    let x = read(atom);
                     assert(x * (old + count) == x * old + x * count) by(nonlinear_arith);
                 }
             }
@@ -5149,6 +5162,18 @@ pub struct Statements {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl Statements {
+        pub open spec fn ready(&self) -> bool {
+            &&& 5 <= self.rows[1][3] <= 8
+            &&& forall|j: int| 0 <= j < 4 ==> #[trigger] self.sources[j] == 0
+            &&& forall|j: int| 4 <= j < self.rows[1][3] ==> #[trigger] self.sources[j] <= 4
+            &&& forall|i: int| self.first <= i < self.end ==> {
+                let r = #[trigger] self.rows[i];
+                &&& r[0] < 6
+                &&& r[2] <= r[3] <= self.rows[1][3]
+                &&& r[3] - r[2] <= 5
+            }
+        }
+
         pub open spec fn emits(self, index: int, template: int, variant: int, fields: Seq<u64>) -> bool {
             let row = self.rows[index];
             row[0] == template && row[1] == variant && row[2] <= row[3] <= 8 &&
@@ -5187,7 +5212,7 @@ impl Node {
     // index the ordered operands, including the guard and both arms.
     #[cfg_attr(verus_keep_ghost, verus_spec(p =>
         ensures
-            p.first <= 1 && 2 <= p.end <= 3,
+            p.first <= 1 && 2 <= p.end <= 3, p.ready(),
             match self {
                 Node::Binary(op, a, b) =>
                     p.first == 1 && p.end == 2 && p.args[0] == a && p.args[1] == b &&
@@ -5220,6 +5245,146 @@ impl Node {
             rows: [[c0,c1,c2,c3], [m0,m1,m2,m3], [r0,r1,r2,r3]],
             sources: [a,b,c,d,e,f,g,h],
         }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn rust_key(a: Atom) -> (int, int) {
+        match a {
+            Atom::Param(i) => (0, i as int),
+            Atom::Const(n) => (1, n as int),
+            Atom::Temp(i) => (2, i as int),
+        }
+    }
+
+    pub open spec fn field_key(args: [Atom; 4], id: usize, source: u64) -> (int, int)
+        recommends source <= 4
+    {
+        if source == 0 { (3, id as int) } else { rust_key(args[source - 1]) }
+    }
+
+    // Read the decimal digits independently of the writer, excluding the
+    // brackets, type suffix or temporary prefix for this exact source.
+    pub open spec fn spells(s: Seq<u8>, key: (int, int)) -> bool {
+        let (kind, value) = key;
+        let prefix = if kind == 0 { seq![b'x', b'['] }
+            else if kind == 2 { seq![b't'] } else { Seq::empty() };
+        let suffix = if kind == 0 { seq![b']'] }
+            else if kind == 1 { seq![b'u', b'6', b'4'] } else { Seq::empty() };
+        let i = prefix.len() as int;
+        let j = s.len() - suffix.len();
+        &&& i < j
+        &&& ext_equal(s.take(i), prefix)
+        &&& ext_equal(s.skip(j), suffix)
+        &&& (i + 1 < j ==> s[i] != b'0')
+        &&& decimal_read(s.subrange(i, j), 0, value)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires source <= 4,
+    ensures r.0 <= 3, (r.0 as int, r.1 as int) == field_key(args, id, source),
+))]
+fn statement_field(args: [Atom; 4], id: usize, source: u64) -> (u64, u64) {
+    let (a, b, c, d) = (key(args[0]), key(args[1]), key(args[2]), key(args[3]));
+    let (_, [kind, value]) = generated_emit::omega_field([
+        source, id as u64, a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1,
+    ]);
+    (kind, value)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires kind <= 3,
+    ensures final(out)@.take(old(out)@.len() as int) == old(out)@,
+        old(out)@.len() < final(out)@.len(),
+        spells(final(out)@.skip(old(out)@.len() as int), (kind as int, value as int)),
+))]
+fn write_field(out: &mut Vec<u8>, kind: u64, value: u64) {
+    let (_, [p, a, b, q, c, d, e]) = generated_emit::omega_operand([kind]);
+    let left = [a as u8, b as u8];
+    let right = [c as u8, d as u8, e as u8];
+    let (digits, at) = decimal(value as u128, false);
+    out.extend_from_slice(&left[..p as usize]);
+    out.extend_from_slice(&digits[at..]);
+    out.extend_from_slice(&right[..q as usize]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let s = out@.skip(old(out)@.len() as int);
+        assert(ext_equal(out@.take(old(out)@.len() as int), old(out)@));
+        assert(ext_equal(s.subrange(p as int, s.len() - q), digits@.skip(at as int)));
+        assert(s[p as int] == digits[at as int]);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures spells(r@, rust_key(a)),
+))]
+pub fn rust_operand(a: Atom) -> Vec<u8> {
+    let (kind, n) = key(a);
+    let mut out = Vec::new();
+    write_field(&mut out, kind, n);
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(out@.skip(0), out@)); }
+    out
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Statements {
+        pub open spec fn bound(&self, id: usize, j: int, text: Seq<u8>, span: (usize, usize)) -> bool {
+            &&& span.0 < span.1 <= text.len()
+            &&& spells(text.subrange(span.0 as int, span.1 as int),
+                       field_key(self.args, id, self.sources[j]))
+        }
+    }
+}
+
+impl Statements {
+    // The low-word row uses the same ID four times. The optional carry
+    // check reuses the last operand of the main expression.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(),
+        ensures
+            forall|j: int| 0 <= j < self.rows[1][3] ==>
+                self.bound(id, j, final(text)@, #[trigger] r[j]),
+            forall|j: int| 0 <= j < 4 ==> #[trigger] r[j] == r[0],
+    ))]
+    pub fn bind(&self, id: usize, text: &mut Vec<u8>) -> [(usize, usize); 8] {
+        text.clear();
+        let (kind, value) = statement_field(self.args, id, self.sources[0]);
+        write_field(text, kind, value);
+        let mut spans = [(0, text.len()); 8];
+        let mut i = 4;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(text@.subrange(0, text@.len() as int), text@.skip(0))); }
+        while i < self.rows[1][3] as usize {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.ready()),
+                verus_proof_expr!(4 <= i <= self.rows[1][3] <= 8),
+                verus_proof_expr!(forall|j: int| 0 <= j < i ==>
+                    self.bound(id, j, text@, #[trigger] spans[j])),
+                verus_proof_expr!(forall|j: int| 0 <= j < 4 ==> #[trigger] spans[j] == spans[0]),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((8 - i,));
+            let (kind, value) = statement_field(self.args, id, self.sources[i]);
+            let start = text.len();
+            write_field(text, kind, value);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|j: int| 0 <= j < i implies
+                    self.bound(id, j, text@, #[trigger] spans[j]) by {
+                    let (a, b) = spans[j];
+                    assert(ext_equal(text@.subrange(a as int, b as int), text@.take(start as int).subrange(a as int, b as int)));
+                }
+                assert(ext_equal(text@.subrange(start as int, text@.len() as int), text@.skip(start as int)));
+            }
+            spans[i] = (start, text.len());
+            i += 1;
+        }
+        spans
     }
 }
 

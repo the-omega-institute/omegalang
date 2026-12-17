@@ -1377,6 +1377,54 @@ fn rust_layouts_regenerate_their_own_module() {
 }
 
 #[test]
+fn statement_fields_preserve_kind_and_full_decimal_value() {
+    use column::{Atom::*, Node};
+    let mut bytes = vec![255; 2048];
+    for i in [0, 1, 9, 10, 99, 100, 4095, usize::MAX] {
+        let node = Node::Select { left: Param(i), right: Temp(i), yes: Const(i as u64), no: Const(u64::MAX) };
+        for spec in [false, true] {
+            let plan = node.statements(spec);
+            let spans = plan.bind(i, &mut bytes);
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(text, format!("{i}x[{i}]t{i}{i}u6418446744073709551615u64"));
+            let fields = spans.map(|(a,b)| &text[a..b]);
+            assert_eq!(fields[..4], [i.to_string().as_str(); 4]);
+            assert_eq!(fields[4..], [format!("x[{i}]"), format!("t{i}"),
+                format!("{i}u64"), format!("{}u64", u64::MAX)]);
+        }
+    }
+    for n in [0, 127, 1 << 63, u64::MAX] {
+        assert_eq!(column::rust_operand(Const(n)), format!("{n}u64").as_bytes());
+    }
+}
+
+#[test]
+fn statement_fields_use_the_selected_arm_and_share_the_limb_number() {
+    use column::{Atom::*, Node, Op};
+    let mut bytes = Vec::new();
+    let mut rows = |node: Node, spec| {
+        let plan = node.statements(spec);
+        let spans = plan.bind(123, &mut bytes);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        plan.rows[plan.first..plan.end].iter().map(|&[_, _, start, end]| {
+            spans[start as usize..end as usize].iter().map(|&(a,b)| &text[a..b])
+                .collect::<Vec<_>>().join(" ")
+        }).collect::<Vec<_>>()
+    };
+    let select = Node::Select { left: Const(0), right: Param(0), yes: Temp(0), no: Const(1) };
+    assert_eq!(rows(select, false), ["123 t0"]);
+    assert_eq!(rows(select, true), ["123 0u64 x[0] t0 1u64"]);
+    for op in [Op::Add, Op::Sub] {
+        for high in [true, false] {
+            let limb = Node::Limb { op, x: Temp(98), y: Const(9), carry: Param(2), high };
+            let last = if high { "123 123" } else { "123 123 123 123" };
+            assert_eq!(rows(limb, false), ["x[2]", "123 t98 9u64 x[2]", last]);
+            assert_eq!(rows(limb, true), ["123 t98 9u64 x[2]", last]);
+        }
+    }
+}
+
+#[test]
 fn rust_lists_keep_order_and_separate_only_retained_items() {
     use column::{Atom::{Const, Param}, ListRow};
     for size in 0..=8 {
