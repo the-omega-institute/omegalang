@@ -788,14 +788,18 @@ pub fn omega_live(x: [u64; 5]) -> (bool, [u64; 1]) {
                 let t0 = if (1u64 as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
                 let t1 = if (x[1] as int) <= (1u64 as int) { t0 as int } else { 1u64 as int };
                 let t2 = if (x[0] as int) <= (63u64 as int) { t1 as int } else { 0u64 as int };
-                r.1[0] == t2
+                let t3 = if (x[0] as int) <= (64u64 as int) { x[0] as int } else { 0u64 as int };
+                let t4 = (64u64 as int) - (t3 as int);
+                r.1[0] == t2 && r.1[1] == t4
             },
 ))]
-pub fn omega_bound(x: [u64; 2]) -> (bool, [u64; 1]) {
+pub fn omega_bound(x: [u64; 2]) -> (bool, [u64; 2]) {
     assert!(x[0] <= 4096u64 && x[1] <= 1u64);
     let t0 = if 1u64 <= x[1] { 0u64 } else { 1u64 };
     let t1 = if x[1] <= 1u64 { t0 } else { 1u64 };
     let t2 = if x[0] <= 63u64 { t1 } else { 0u64 };
-    (true, [t2])
+    let t3 = if x[0] <= 64u64 { x[0] } else { 0u64 };
+    let t4 = 64u64.checked_sub(t3).unwrap();
+    (true, [t2, t4])
 }
 

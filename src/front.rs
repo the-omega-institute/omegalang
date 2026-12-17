@@ -186,20 +186,11 @@ impl Value {
     fn ty(&self) -> Type {
         Type { reg: self.reg, bits: self.bits, slots: self.lanes.len() }
     }
-    // verus-boundary d26a4ac291bfd59400a8597f31aa90e094c01f7165251547a89ccb5003bbd2dc Visit the unsized atoms selected for checking against a word limit.
-    fn literals_fit(source: u16, bits: u16, lanes: &[Atom]) -> bool {
-        let width = column::literal_width(source, bits);
-        if width == 0 {
-            return true;
-        }
-        let cap = limit(width);
-        lanes.iter().all(|&a| column::literal_fits(a, cap))
-    }
-    // verus-boundary 250eb6c24c0784e0094d77c5ef4659218fcfe14291b0017eb530780efef6f51e Use the declaration as the fixed left type and materialize only the requested extension.
+    // verus-boundary f4c39c61e59b31d94e9081a832c10ca9d661a04457180afb8376bba0d9f7814c Use the declaration as the fixed left type and materialize only the requested extension.
     fn typed(mut self, ty: Type) -> Option<Self> {
         let source = self.ty();
         let target = column::expression_type(ty, source, ty.bits);
-        let fits = Self::literals_fit(self.bits, target.bits, &self.lanes);
+        let fits = column::literals_fit(self.bits, target.bits, &self.lanes);
         let (path, count, plan) = column::resolve(ty, source, target, fits);
         match (path, plan) {
             (4 | 5, 1) => {}
@@ -211,12 +202,12 @@ impl Value {
         self.bits = target.bits;
         Some(self)
     }
-    // verus-boundary be0322b1704bf42334ba17a738591d0036d713ac4bbbbddfe7a15a9ac5034cda Report the selected diagnostic before exposing paired storage to SSA construction.
+    // verus-boundary 0250008a6f095049f918e7e0143d37ba7e77a7eb3b2dad023dd6a3d959515222 Report the selected diagnostic before exposing paired storage to SSA construction.
     fn pair<'a>(&'a self, rhs: &'a Self, default: u16) -> Result<Pair<'a>> {
         let (left, right) = (self.ty(), rhs.ty());
         let target = column::expression_type(left, right, default);
-        let fits = Self::literals_fit(self.bits, target.bits, &self.lanes)
-            && Self::literals_fit(rhs.bits, target.bits, &rhs.lanes);
+        let fits = column::literals_fit(self.bits, target.bits, &self.lanes)
+            && column::literals_fit(rhs.bits, target.bits, &rhs.lanes);
         let (path, count, _) = column::resolve(left, right, target, fits);
         match path {
             0 => Err("TYPE_ERROR: incompatible bit widths".into()),
@@ -410,8 +401,6 @@ struct Env<'a> {
     checks: &'a RefCell<BTreeMap<Bound, &'static str>>,
 }
 
-use crate::limits::limit;
-
 impl Env<'_> {
     // verus-boundary f136f8541a9b8f83da633596b5cc2a9ef0adc885a7397f41febbd7a3efb000fd Intern a local obligation once, preserving the first diagnostic and the existing capacity.
     fn obligation(&self, key: Bound, reason: &'static str, token: usize) -> Result<()> {
@@ -427,10 +416,10 @@ impl Env<'_> {
         Ok(())
     }
 
-    // verus-boundary 1f664eec20becb266e61625e23a0fab15eda2ec4f703f1beafe3c645db46d0bb Record a horizon check even for an unused temporary.
+    // verus-boundary 625b0138368ec16bdc8691d284c831eab383674716642721772008b0cab02ddf Record a horizon check even for an unused temporary.
     fn bounded(&self, a: Atom, bits: u16, token: usize) -> Result<Atom> {
-        if column::needs_bound(bits, false) {
-            self.obligation((a, Atom::Const(limit(bits as u8))), "bit width", token)?;
+        if let Some(pair) = column::local_bound(a, bits) {
+            self.obligation(pair, "bit width", token)?;
         }
         Ok(a)
     }
@@ -606,7 +595,7 @@ impl<'a> Parser<'a> {
         let kind = self.cursor.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 7b8c68cd527985bf606d3f7fcf06e2cd88a2c4c2e76bdee8dd342ca05bd5b5bd Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 2cab49e57e9812ec91dd757b3613f35b90205e082f14764ada7db9e8173dc236 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -648,7 +637,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            if !Value::literals_fit(0, bits, &[Atom::Const(literal)]) {
+            if !column::literals_fit(0, bits, &[Atom::Const(literal)]) {
                 return Err("TYPE_ERROR: literal exceeds register lane width".into());
             }
             return Ok(Value {
@@ -795,7 +784,7 @@ impl<'a> Parser<'a> {
                 let (mut out, bound) = column::index_start(axis, &value.lanes);
                 vars.obligation(bound, "register index", token)?;
                 let width = column::common_width(value.bits, 0, vars.default_bits.min(64));
-                if !Value::literals_fit(value.bits, width, &value.lanes) {
+                if !column::literals_fit(value.bits, width, &value.lanes) {
                     return Err("TYPE_ERROR: literal exceeds register lane width".into());
                 }
                 let mut done = 1;
@@ -1241,7 +1230,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary e986d30b73f3fa33685f2e0f83eb2b163212360127d9ac0f0265a839ebfefe12 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
+    // verus-boundary ea140a78992d745787f79b5a656c15d6eba588ab3cf4a0911935018d4d28abd7 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1305,13 +1294,7 @@ impl<'a> Parser<'a> {
         self.fixed(requires)?;
         let mut nodes = Nodes::default();
         f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
-        let explicit = f.requires.len();
-        for (index, width) in implicit {
-            let bound = (Atom::Param(index), Atom::Const(limit(width)));
-            if column::needs_bound(width.into(), f.requires[..explicit].contains(&bound)) {
-                f.requires.push(bound);
-            }
-        }
+        column::append_limits(&mut f.requires, &implicit);
         if !nodes.ordered.iter().all(Node::input_borrow) {
             return Err("PROOF_GAP: preconditions require scalar comparisons".into());
         }

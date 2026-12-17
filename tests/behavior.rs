@@ -4424,7 +4424,7 @@ fn register_bit_horizon_preserves_the_two_lanes() {
 #[test]
 fn bit_width_boundaries_and_explicit_input_domain() {
     for n in 1..=64u8 {
-        assert_eq!(limits::limit(n), ((1u128 << n) - 1) as u64);
+        assert_eq!(column::limit(n.into()), ((1u128 << n) - 1) as u64);
         assert_eq!(column::declared_width(true, 64, n.into()), n as u16);
     }
     for x in [0, 65, u64::MAX] {
@@ -4453,10 +4453,35 @@ fn bit_width_boundaries_and_explicit_input_domain() {
     for n in [1, 64] {
         let text = src
             .replace("Nat[8]", &format!("Nat[{n}]"))
-            .replace("255", &limits::limit(n).to_string());
+            .replace("255", &column::limit(n).to_string());
         let fs = front::parse(&text).unwrap();
         proof::emit("", &fs).unwrap();
     }
+}
+
+#[test]
+fn implicit_bounds_compare_both_operands_and_keep_explicit_order() {
+    use column::Atom::{Const, Param, Temp};
+    let src = "fn keep(x:Nat[8],y:Nat[8],z:Nat[8])->Nat[8]
+        witness(x=255,y=254,z=1)
+        requires 255<=x && y<=254 && z<=255 && z<=255
+        ensures result==x {return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.requires, [
+        (Const(255), Param(0)), (Param(1), Const(254)),
+        (Param(2), Const(255)), (Param(2), Const(255)),
+        (Param(0), Const(255)), (Param(1), Const(255)),
+    ]);
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for input in [[255,254,255], [254,0,0], [256,0,0], [255,255,0], [255,0,256]] {
+        let ok = input == [255,254,255];
+        assert_eq!(native::interpret(&f, &input).is_ok(), ok);
+        assert_eq!(b.observe(&input).is_ok(), ok);
+    }
+    let mut rows = vec![(Temp(0), Const(255)), (Param(0), Param(255))];
+    column::append_limits(&mut rows, &[(0,8), (1,64)]);
+    assert_eq!(rows[2..], [(Param(0), Const(255))]);
 }
 
 #[test]
