@@ -80,6 +80,22 @@ fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,fixed:U64) -> Reg[19]
         0,0,0,0,select(fixed==1,3,1),2,3,4];
 }
 
+// Sources 0, 1 and 2 are the name and the two row values. The first
+// result is the arity. An empty value still occupies its own field.
+fn arguments(row:U64) -> Reg[4]
+    witness(row=6) requires row<=23
+    ensures result==select(row==6,[2,1,0,0],
+        select(row==16,[3,0,1,2],
+        select(select(row<=7,1,select(row==11,1,select(row==15,1,select(row==18,1,0))))==1,[0,0,0,0],
+        select(select(row==9,1,select(20<=row,select(row<=22,1,0),0))==1,[2,1,2,0],[1,1,0,0]))))
+{
+    let fixed=select(row<=7,1,select(row==11,1,select(row==15,1,select(row==18,1,0))));
+    let pair=select(row==9,1,select(20<=row,select(row<=22,1,0),0));
+    let values=select(pair==1,[2,1,2,0],[1,1,0,0]);
+    let plain=select(fixed==1,[0,0,0,0],values);
+    return select(row==6,[2,1,0,0],select(row==16,[3,0,1,2],plain));
+}
+
 // Rows 8..23. Row 9 wraps a predicate prefix and its condition.
 fn contract_rows(i:U64) -> Reg[8]
     witness(i=7) requires i<=128

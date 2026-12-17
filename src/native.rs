@@ -1,8 +1,7 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    column::{self, Interval, RustFile, file_plan, function_plan},
-    emit::decimal,
+    column::{self, Interval, RustFile, RustFunction},
     front::{Atom, Bound, Function, Node, Op},
     proof::{input_range, input_ranges},
 };
@@ -195,10 +194,6 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
         output.iter().map(|&v| read(v, args, &vals)).collect(),
     ))
 }
-// verus-boundary 907ddddeb698bdf594c9683c551b00186c45ae4c50ddac36aa59d23438d440ae Convert the verified operand bytes to an owned Rust field.
-fn rust(a: Atom) -> String {
-    String::from_utf8(column::rust_operand(a)).expect("invalid operand")
-}
 
 // verus-boundary 435bb38f7485b9b3414c15805869b1f657a42608473d4fc2f40eb56bbc46387b Cache the immutable rows produced and transposed in column.
 pub(crate) fn templates() -> &'static column::RustTemplates {
@@ -206,88 +201,26 @@ pub(crate) fn templates() -> &'static column::RustTemplates {
     TABLE.get_or_init(column::rust_templates)
 }
 
-// verus-boundary cb2f5054648bda09c0b090147ce55c76718037ba9ee8d5176e379574ca114445 Bind borrowed text to the selected row and report invalid layouts.
-fn append(out: &mut Vec<u8>, row: usize, args: &[&str]) {
-    crate::emit::check_layout(column::render_rust(out, &templates()[row], column::Fields::Text(args)));
-}
-
-// verus-boundary e2287c3b236d7e3f17b5603b09014fb8dd5d9ced8654dd0cb51bc5fa04beb996 Supply the cached rows and report any statement error.
-fn statements(code: &mut Vec<u8>, nodes: &[Node], start: usize, spec: bool) {
-    crate::emit::check_layout(column::write_statements(code, nodes, start, spec, templates()));
-}
-
-// verus-boundary c6301a864005fc54c537f1f9d24e9e36d7bfeebff3d230293b1ca1cbab6e0cda Supply the four SSA lists, cache predicate statements and check the resulting UTF-8.
-fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: bool) -> Option<String> {
-    let (bytes, wrapper) = column::list_text(
-        field, native, &f.requires, &f.guard, &f.result, &f.fallback,
-    )?;
-    let text = String::from_utf8(bytes).expect("invalid list");
-    let Some(row) = wrapper else { return Some(text) };
-    let code = prefix.get_or_init(|| {
-        let mut code = Vec::new();
-        statements(&mut code, &f.nodes[..f.predicate_len], 0, true);
-        String::from_utf8(code).expect("invalid predicate")
-    });
-    let mut out = Vec::new();
-    append(&mut out, row, &[code, &text]);
-    Some(String::from_utf8(out).expect("invalid predicate wrapper"))
-}
-
-// verus-boundary 3fcc23abb2e92e2a8d35efe90d364928ec7e392eaf29697a2e0330e2349ee42e Supply the checked function and ordered local bounds, then render each typed row.
-fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
-    use column::FunctionFields::*;
-    let prefix = std::cell::OnceCell::new();
-    let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), f.predicate_len != 0);
-    let mut rows = column::visits(&plan, false, f.checks.len());
-    let mut checks = f.checks.keys();
-    while let Some((action, _)) = rows.next() {
-        let (template, fields) = column::function_fields(
-            action, &f.name, f.inputs, f.result.len(), &f.nodes, f.predicate_len, f.countdown,
-        );
-        let mut write = |args: &[&str]| append(code, template, args);
-        match fields {
-            Fixed => write(&[]),
-            Signature(name, inputs, outputs) => {
-                write(&[name, &decimal(inputs.into()), &decimal(outputs.into())]);
-            }
-            Number(x) => write(&[&decimal(x.into())]),
-            Pair(x, y) => write(&[&decimal(x.into()), &decimal(y.into())]),
-            List(field) => write(&[&list(f, field, &prefix, false).unwrap()]),
-            Checks => {
-                let &(a, b) = checks.next().expect("local check");
-                if !column::always_le(true, a, b) {
-                    write(&[&rust(a), &rust(b)]);
-                }
-            }
-            Statements(spec, start, nodes) => statements(code, nodes, start, spec),
-            Condition(field, fallback) => {
-                if let Some(condition) = list(f, field, &prefix, true) {
-                    match fallback {
-                        Some(slot) => write(&[&condition, &list(f, slot, &prefix, false).unwrap()]),
-                        None => write(&[&condition]),
-                    }
-                }
-            }
-        }
-    }
-}
-
-// verus-boundary d3c9c90fffa9973646e1a34b365a483a780113f8ddafb52232eec5c813cf2625 Bind file templates and use the selected function index for both dispatch fields.
+// verus-boundary 99db8b5b3777ff7de45743f5139576888b92670d70a45478b500d715085530f9 Borrow the checked SSA in declaration order, collect the ordered check keys and validate final UTF-8.
 fn file(functions: &[Function], mode: RustFile) -> String {
+    let fs: Vec<_> = functions.iter().map(|f| RustFunction {
+        name: &f.name,
+        inputs: f.inputs,
+        nodes: &f.nodes,
+        predicate_len: f.predicate_len,
+        pre: &f.requires,
+        guard: &f.guard,
+        result: &f.result,
+        fallback: &f.fallback,
+        countdown: f.countdown,
+        checks: if matches!(mode, RustFile::Driver) {
+            Vec::new()
+        } else {
+            f.checks.keys().copied().collect()
+        },
+    }).collect();
     let mut code = Vec::new();
-    let loops = functions.iter().any(|f| f.countdown.is_some());
-    let plan = file_plan(mode, loops);
-    let mut rows = column::visits(&plan, true, functions.len());
-    while let Some((action, i)) = rows.next() {
-        let (template, fields) = column::file_fields(action, mode, i, functions);
-        match fields {
-            column::FileFields::Fixed => append(&mut code, template, &[]),
-            column::FileFields::Define(module, f) => function(&mut code, f, module),
-            column::FileFields::Dispatch(number, f) => {
-                append(&mut code, template, &[&decimal(number as u128), &f.name]);
-            }
-        }
-    }
+    crate::emit::check_layout(column::write_file(&mut code, templates(), &fs, mode));
     String::from_utf8(code).expect("invalid Rust file")
 }
 

@@ -4891,13 +4891,20 @@ impl<'a> Visits<'a> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn file_sequence(file: RustFile, loops: bool) -> Seq<u64> {
+        match file {
+            RustFile::Program => seq![0u64,3,4,5,6,7,8,9],
+            RustFile::Module => seq![if loops { 1u64 } else { 0 },2,4,0,0,0,0,0],
+            RustFile::Driver => seq![0u64,0,0,5,6,7,8,9],
+        }
+    }
+}
+
 /// A module never emits main. Only a module with a loop needs the feature.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (match file {
-        RustFile::Program => [0u64, 3, 4, 5, 6, 7, 8, 9],
-        RustFile::Module => [if loops { 1u64 } else { 0 }, 2, 4, 0, 0, 0, 0, 0],
-        RustFile::Driver => [0u64, 0, 0, 5, 6, 7, 8, 9],
-    }),
+    ensures r@ == file_sequence(file,loops),
 ))]
 pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
     let mode = match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 };
@@ -4933,23 +4940,26 @@ pub fn file_fields<T>(action: u64, file: RustFile, i: usize, functions: &[T])
     (layout as usize, fields)
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn function_order(module: bool, looped: bool, guard: bool, pred: bool) -> Seq<u64> {
+        seq![
+            if !module { 0u64 } else if pred { 2 } else { 1 },
+            if !module { 0u64 } else if looped { 3 } else if !guard { 4 } else if pred { 6 } else { 5 },
+            if module && !looped { 7u64 } else { 0 },
+            if module && !looped { 8u64 } else { 0 },
+            if module && !looped && guard { 9u64 } else { 0 },
+            if module { 10u64 } else { 0 }, 11u64, if pred { 12u64 } else { 0 }, 13u64,
+            if looped { 14u64 } else { 0 }, if module && looped { 15u64 } else { 0 },
+            if looped { 16u64 } else { 0 }, if guard { 17u64 } else { 0 }, 18u64,19u64,20u64
+        ]
+    }
+}
+
 /// The first six slots carry the contract. Predicate statements and
 /// preconditions precede a possible early return, then body and local checks.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r[0] == (if !module { 0int } else if prefix { 2 } else { 1 }),
-        r[1] == (if !module { 0int } else if countdown { 3 } else if !guard { 4 }
-                 else if prefix { 6 } else { 5 }),
-        r[2] == (if module && !countdown { 7int } else { 0 }),
-        r[3] == (if module && !countdown { 8int } else { 0 }),
-        r[4] == (if module && !countdown && guard { 9int } else { 0 }),
-        r[5] == (if module { 10int } else { 0 }),
-        r[6] == 11, r[7] == (if prefix { 12int } else { 0 }), r[8] == 13,
-        r[9] == (if countdown { 14int } else { 0 }),
-        r[10] == (if countdown && module { 15int } else { 0 }),
-        r[11] == (if countdown { 16int } else { 0 }),
-        r[12] == (if guard { 17int } else { 0 }),
-        r[13] == 18, r[14] == 19, r[15] == 20,
+    ensures r@ == function_order(module, countdown, guard, prefix),
 ))]
 pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -> [u64; 16] {
     generated_program::omega_function_plan([
@@ -7390,11 +7400,540 @@ pub fn write_statements(
     Ok(())
 }
 
-// Statements use byte spans in a shared scratch buffer. Other templates
-// take borrowed strings. Both pass their fields to the same renderer.
+type LayoutResult = Result<(), (usize, usize, bool)>;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn row_args(row: int, name: Seq<u8>, first: Seq<u8>, second: Seq<u8>)
+        -> Seq<Seq<u8>>
+    {
+        if row == 6 { seq![first, name] }
+        else if row == 16 { seq![name, first, second] }
+        else if row == 9 || 20 <= row <= 22 { seq![first, second] }
+        else if row <= 7 || row == 11 || row == 15 || row == 18 { Seq::empty() }
+        else { seq![first] }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn row_text(t: Templates, row: int, fields: Seq<Seq<u8>>,
+                              before: Seq<u8>, after: Seq<u8>) -> bool {
+        let template = t[row]@;
+        exists|n: int| 0 <= n <= 128 && template[n] == 0
+            && #[trigger] rendered(template, fields, n).is_some()
+            && rendered(template, fields, n).unwrap().0 == fields.len()
+            && after == before + rendered(template, fields, n).unwrap().1
+    }
+}
+
+// The row selects both the length and the order, even for empty arguments.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row < 24,
+    ensures r.is_ok() ==> row_text(t@, row as int,
+        row_args(row as int, name.spec_bytes(), first@, second@), old(out)@, final(out)@),
+        r.is_err() ==> final(out)@ == old(out)@,
+))]
+fn write_frame(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+               name: &str, first: &[u8], second: &[u8]) -> LayoutResult {
+    let [n,a,b,c] = generated_rust::omega_arguments([row as u64]).1;
+    let sources = [name.as_bytes(), first, second];
+    let ordered = [sources[a as usize], sources[b as usize], sources[c as usize]];
+    let args = Fields::Parts(&ordered[..n as usize]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(args.values(),row_args(row as int,name.spec_bytes(),first@,second@)));
+        reveal(row_text);
+    }
+    render_rust(out, &t[row], args)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn numbers(row: int, name: Seq<u8>, a: int, b: int, args: Seq<Seq<u8>>) -> bool {
+        if row == 6 {
+            args.len() == 2 && spells(args[0], (3,a)) && args[1] == name
+        } else if row == 16 {
+            args.len() == 3 && args[0] == name && spells(args[1], (3,a)) && spells(args[2], (3,b))
+        } else if row == 20 {
+            args.len() == 2 && spells(args[0], (3,a)) && spells(args[1], (3,b))
+        } else {
+            args.len() == 1 && spells(args[0], (3,a))
+        }
+    }
+
+    pub open spec fn numeric_row(t: Templates, row: int, name: Seq<u8>, a: int, b: int,
+                                 before: Seq<u8>, after: Seq<u8>) -> bool {
+        exists|fields| numbers(row, name, a, b, fields)
+            && #[trigger] row_text(t, row, fields, before, after)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row == 6 || row == 10 || row == 16 || row == 19 || row == 20,
+    ensures r.is_ok() ==> numeric_row(t@, row as int, name.spec_bytes(), a as int, b as int,
+                                      old(out)@, final(out)@),
+        r.is_err() ==> final(out)@ == old(out)@,
+))]
+fn write_numbers(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+                 name: &str, a: u64, b: u64) -> LayoutResult {
+    let (x,i) = decimal(a as u128, false);
+    let (y,j) = if row == 16 || row == 20 { decimal(b as u128, false) } else { ([0u8;40],40usize) };
+    let first = &x[i..];
+    let second = &y[j..];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(first@.subrange(0,first@.len() as int), x@.subrange(i as int,40)));
+        assert(first@[0] == x[i as int]);
+        assert(spells(first@, (3,a as int)));
+        if row == 16 || row == 20 {
+            assert(ext_equal(second@.subrange(0,second@.len() as int), y@.subrange(j as int,40)));
+            assert(second@[0] == y[j as int]);
+            assert(spells(second@, (3,b as int)));
+        }
+        assert(numbers(row as int, name.spec_bytes(), a as int, b as int,
+            row_args(row as int, name.spec_bytes(), first@, second@)));
+    }
+    write_frame(out, t, row, name, first, second)
+}
+
+// A borrowed projection of the checked SSA. The host supplies local
+// comparisons in key order, without their diagnostic strings.
+pub struct RustFunction<'a> {
+    pub name: &'a str,
+    pub inputs: usize,
+    pub nodes: &'a [Node],
+    pub predicate_len: usize,
+    pub pre: &'a [(Atom, Atom)],
+    pub guard: &'a [(Atom, Atom)],
+    pub result: &'a [Atom],
+    pub fallback: &'a [Atom],
+    pub countdown: Option<Countdown>,
+    pub checks: Vec<(Atom, Atom)>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn one_value(t: Templates, row: int, value: Seq<u8>,
+                               before: Seq<u8>, after: Seq<u8>) -> bool {
+        row_text(t, row, seq![value], before, after)
+    }
+
+    pub open spec fn local_text(t: Templates, check: (Atom, Atom), before: Seq<u8>, after: Seq<u8>) -> bool {
+        if check.0 == Atom::Const(0) || check.1 == Atom::Const(u64::MAX) { after == before }
+        else { exists|left,right| #[trigger] spells(left, rust_key(check.0)) && #[trigger] spells(right, rust_key(check.1))
+                && row_text(t, 22, seq![left,right], before, after) }
+    }
+
+    impl<'a> RustFunction<'a> {
+        pub open spec fn list_ok(&self, id: u64, native: bool, list: Option<Vec<u8>>) -> bool {
+            list_result(id, native, if id <= 11 { self.pre@ } else { self.guard@ },
+                        if id == 14 || id == 16 { self.result@ } else { self.fallback@ }, list)
+        }
+
+        pub open spec fn list_output(&self, t: Templates, row: int, field: u64, prefix: Seq<u8>,
+                                     before: Seq<u8>, after: Seq<u8>) -> bool {
+            exists|text: Vec<u8>, value: Seq<u8>| {
+                &&& #[trigger] self.list_ok(field, false, Some(text))
+                &&& (if field == 11 || field == 13 {
+                    row_text(t, 9, seq![prefix, text@], Seq::empty(), value)
+                } else { value == text@ })
+                &&& #[trigger] one_value(t, row, value, before, after)
+            }
+        }
+
+        pub open spec fn condition_output(&self, t: Templates, row: int, field: u64,
+                                         before: Seq<u8>, after: Seq<u8>) -> bool {
+            (self.list_ok(field, true, None) && before == after) ||
+                exists|cond: Vec<u8>| #[trigger] self.list_ok(field, true, Some(cond)) &&
+                    (if field == 10 { row_text(t, row, seq![cond@], before, after) }
+                     else { exists|fallback: Vec<u8>| #[trigger] self.list_ok(17, false, Some(fallback))
+                         && row_text(t, row, seq![cond@,fallback@], before, after) })
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row == 22,
+    ensures r.is_ok() ==> local_text(t@, check, old(out)@, final(out)@),
+        r.is_err() ==> final(out)@ == old(out)@,
+))]
+fn write_check(out: &mut Vec<u8>, t: &RustTemplates, row: usize, check: (Atom, Atom)) -> LayoutResult {
+    let (a,b) = check;
+    if always_le(true,a,b) { return Ok(()); }
+    let left = rust_operand(a);
+    let right = rust_operand(b);
+    write_frame(out, t, row, "", &left, &right)
+}
+
+impl<'a> RustFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires 10 <= field <= 16, row == 8 || row == 12 || row == 13 || row == 14 || row == 23,
+        ensures r.is_ok() ==> self.list_output(t@, row as int, field, prefix@, old(out)@, final(out)@),
+            r.is_err() ==> final(out)@ == old(out)@,
+    ))]
+    fn write_list_row(&self, out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+                      field: u64, prefix: &[u8]) -> LayoutResult {
+        let (text, wrapper) = list_text(field, false, self.pre, self.guard, self.result, self.fallback).unwrap();
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(self.list_ok(field, false, Some(text))); }
+        match wrapper {
+            Some(k) => {
+                let mut wrapped = Vec::new();
+                write_frame(&mut wrapped, t, k, "", prefix, &text)?;
+                write_frame(out, t, row, "", &wrapped, &[])?;
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(one_value(t@, row as int, wrapped@, old(out)@, out@)); }
+            }
+            None => {
+                write_frame(out, t, row, "", &text, &[])?;
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(one_value(t@, row as int, text@, old(out)@, out@)); }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires (row == 17 && field == 10 && fallback.is_none()) ||
+                 (row == 21 && field == 12 && fallback == Some(17u64)),
+        ensures r.is_ok() ==> self.condition_output(t@, row as int, field, old(out)@, final(out)@),
+            r.is_err() ==> final(out)@ == old(out)@,
+    ))]
+    fn write_condition(&self, out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+                       field: u64, fallback: Option<u64>) -> LayoutResult {
+        let Some((cond, _)) = list_text(field, true, self.pre, self.guard, self.result, self.fallback)
+            else { return Ok(()) };
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(self.list_ok(field, true, Some(cond))); }
+        if let Some(id) = fallback {
+            let (other, _) = list_text(id, false, self.pre, self.guard, self.result, self.fallback).unwrap();
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(self.list_ok(17, false, Some(other))); }
+            write_frame(out, t, row, "", &cond, &other)
+        } else {
+            write_frame(out, t, row, "", &cond, &[])
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> RustFunction<'a> {
+        pub open spec fn valid(&self) -> bool {
+            self.predicate_len <= self.nodes.len()
+        }
+
+        pub open spec fn accepts(&self, action: u64, item: usize) -> bool {
+            &&& 1 <= action <= 20
+            &&& action == 3 || action == 15 || action == 16 ==> self.countdown.is_some()
+            &&& action == 19 ==> item < self.checks.len()
+        }
+
+        pub open spec fn action_text(&self, t: Templates, a: u64, i: usize, prefix: Seq<u8>,
+                                    before: Seq<u8>, after: Seq<u8>) -> bool {
+            let end = self.nodes.len() as int;
+            let p = self.predicate_len as int;
+            match a {
+                1 | 2 => self.list_output(t, 8, (a+9) as u64, prefix, before, after),
+                3 => numeric_row(t, 10, Seq::empty(), self.countdown.unwrap().exit as int, 0, before, after),
+                4 => row_text(t, 11, Seq::empty(), before, after),
+                5 | 6 => self.list_output(t, 12, (a+7) as u64, prefix, before, after),
+                7 => nodes_output(self.nodes@, 0, true, end, t, before, after),
+                8 | 9 => self.list_output(t, a+5, (a+6) as u64, prefix, before, after),
+                10 => row_text(t, 15, Seq::empty(), before, after),
+                11 => numeric_row(t, 16, self.name.spec_bytes(), self.inputs as int,
+                                  self.result.len() as int, before, after),
+                12 => nodes_output(self.nodes@.take(p), 0, false, p, t, before, after),
+                13 => self.condition_output(t, 17, 10, before, after),
+                14 => row_text(t, 18, Seq::empty(), before, after),
+                15 => numeric_row(t, 19, Seq::empty(), self.countdown.unwrap().invariant as int, 0, before, after),
+                16 => numeric_row(t, 20, Seq::empty(), self.countdown.unwrap().guard as int,
+                                  self.countdown.unwrap().step as int, before, after),
+                17 => self.condition_output(t, 21, 12, before, after),
+                18 => nodes_output(self.nodes@.skip(p), self.predicate_len, false, end-p, t, before, after),
+                19 => local_text(t, self.checks@[i as int], before, after),
+                _ => self.list_output(t, 23, 16, prefix, before, after),
+            }
+        }
+    }
+}
+
+impl<'a> RustFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), self.accepts(action, i),
+        ensures r.is_ok() ==> self.action_text(t@, action, i, prefix@, old(out)@, final(out)@),
+    ))]
+    fn write_action(&self, out: &mut Vec<u8>, t: &RustTemplates, action: u64,
+                    i: usize, prefix: &[u8]) -> LayoutResult {
+        let (row, fields) = function_fields(action, self.name, self.inputs, self.result.len(),
+                                            self.nodes, self.predicate_len, self.countdown);
+        match fields {
+            FunctionFields::Fixed => write_frame(out, t, row, "", &[], &[]),
+            FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, y),
+            FunctionFields::Number(x) => write_numbers(out, t, row, "", x, 0),
+            FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, y),
+            FunctionFields::List(field) => self.write_list_row(out, t, row, field, prefix),
+            FunctionFields::Checks => write_check(out, t, row, self.checks[i]),
+            FunctionFields::Statements(spec, start, nodes) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let p = self.predicate_len as int;
+                    if action == 7 { assert(ext_equal(nodes@, self.nodes@)); }
+                    if action == 12 { assert(ext_equal(nodes@, self.nodes@.take(p))); }
+                    if action == 18 { assert(ext_equal(nodes@, self.nodes@.skip(p))); }
+                }
+                write_statements(out, nodes, start, spec, t)
+            }
+            FunctionFields::Condition(field, fallback) => self.write_condition(out, t, row, field, fallback),
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> RustFunction<'a> {
+        pub open spec fn valid_plan(&self, plan: Seq<u64>) -> bool {
+            forall|p:int| 0 <= p < plan.len() && #[trigger] plan[p] != 0 ==>
+                1 <= plan[p] <= 20 && (plan[p] == 3 || plan[p] == 15 || plan[p] == 16
+                                       ==> self.countdown.is_some())
+        }
+    }
+}
+
+impl<'a> RustFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r.is_ok() ==> self.definition_text(module,t@,old(out)@,final(out)@),
+    ))]
+    fn definition(&self, out: &mut Vec<u8>, t: &RustTemplates, module: bool) -> LayoutResult {
+        let plan = function_plan(module, self.countdown.is_some(), !self.guard.is_empty(), self.predicate_len != 0);
+        let mut prefix = Vec::new();
+        if plan[0] == 2 {
+            write_statements(&mut prefix, &self.nodes[..self.predicate_len], 0, true, t)?;
+        }
+        let mut rows = visits(&plan, false, self.checks.len());
+        #[cfg(verus_keep_ghost)]
+        let effect: Ghost<Effect> = verus_exec_expr!(Ghost(self.actions(t@,prefix@)));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.valid_plan(plan@));
+            assert(ext_equal(plan@,self.plan(module)));
+            assert(self.prefix_text(module,t@,prefix@));
+            begin_walk(rows,effect@,out@);
+        }
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && self.valid_plan(plan@)),
+                verus_proof_expr!(plan@ == self.plan(module) && self.prefix_text(module,t@,prefix@)),
+                verus_proof_expr!(effect@ == self.actions(t@,prefix@)),
+                verus_proof_expr!(rows.written(effect@,old(out)@,out@)),
+                verus_proof_expr!(rows.valid() && !rows.file && rows.plan@ == plan@ &&
+                    rows.count == self.checks.len() && rows.item <= rows.count),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item));
+            #[cfg(verus_keep_ghost)]
+            let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
+            let Some((action, i)) = rows.next() else {
+                #[cfg(verus_keep_ghost)]
+                proof! { finish_walk(prior@.0, rows, effect@, old(out)@, out@); }
+                return Ok(());
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
+                assert(plan@[p] == action && action != 0);
+            }
+            self.write_action(out, t, action, i, &prefix)?;
+            #[cfg(verus_keep_ghost)]
+            proof! { extend_walk(prior@.0, rows, action, i, effect@, old(out)@, prior@.1, out@); }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn valid_functions(fs: &[RustFunction]) -> bool {
+        forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].valid()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid_functions(fs), 1 <= action <= 9,
+        action == 4 || action == 8 ==> i < fs.len(),
+    ensures r.is_ok() && action == 4 ==> fs[i as int].definition_text(mode == RustFile::Module,t@,old(out)@,final(out)@),
+        r.is_ok() && action == 8 ==> numeric_row(t@, 6, fs[i as int].name.spec_bytes(),
+        i as int, 0, old(out)@, final(out)@),
+        r.is_ok() && action != 4 && action != 8 ==> row_text(t@,
+            if action <= 3 { action - 1 } else { action - 2 }, Seq::empty(), old(out)@, final(out)@),
+))]
+fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[RustFunction<'_>],
+               mode: RustFile, action: u64, i: usize) -> LayoutResult {
+    let (row, fields) = file_fields(action, mode, i, fs);
+    match fields {
+        FileFields::Fixed => write_frame(out, t, row, "", &[], &[]),
+        FileFields::Define(module, f) => f.definition(out, t, module),
+        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.name, number as u64, 0),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid_functions(fs),
+    ensures r.is_ok() ==> finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t@),old(out)@,final(out)@),
+))]
+pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[RustFunction<'_>], mode: RustFile) -> LayoutResult {
+    let mut i = 0;
+    while i < fs.len() && fs[i].countdown.is_none() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= fs.len(),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] fs[k].countdown.is_none()),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((fs.len() - i,));
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if i < fs.len() {
+            assert(fs[i as int].countdown.is_some());
+        } else {
+            assert forall|k:int| 0 <= k < fs.len() implies !(#[trigger] fs[k].countdown.is_some()) by {
+                assert(fs[k].countdown.is_none());
+            }
+        }
+        assert((i < fs.len()) == (exists|k:int| 0 <= k < fs.len() && #[trigger] fs[k].countdown.is_some()));
+    }
+    let plan = file_plan(mode, i < fs.len());
+    let mut rows = visits(&plan, true, fs.len());
+    #[cfg(verus_keep_ghost)]
+    let effect: Ghost<Effect> = verus_exec_expr!(Ghost(file_effect(fs,mode,t@)));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(plan@,file_order(fs,mode)));
+        begin_walk(rows,effect@,out@);
+    }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(valid_functions(fs)),
+            verus_proof_expr!(plan@ == file_order(fs,mode) && effect@ == file_effect(fs,mode,t@)),
+            verus_proof_expr!(rows.written(effect@,old(out)@,out@)),
+            verus_proof_expr!(forall|k:int| 0 <= k < plan.len() ==> #[trigger] plan[k] <= 9),
+            verus_proof_expr!(rows.valid() && rows.file && rows.plan@ == plan@ &&
+                rows.count == fs.len() && rows.item <= rows.count),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item));
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
+        let Some((action, item)) = rows.next() else {
+            #[cfg(verus_keep_ghost)]
+            proof! { finish_walk(prior@.0, rows, effect@, old(out)@, out@); }
+            return Ok(());
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
+            assert(plan@[p] == action && action != 0);
+        }
+        file_action(out, t, fs, mode, action, item)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { extend_walk(prior@.0, rows, action, item, effect@, old(out)@, prior@.1, out@); }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    type Effect = spec_fn(u64, usize, Seq<u8>, Seq<u8>) -> bool;
+
+    // Each step explains exactly the bytes between successive visits.
+    // Empty and disabled rows can be crossed only by the visit relation.
+    impl<'a> Visits<'a> {
+        pub closed spec fn cursor(&self) -> (int,int) { (self.pos as int,self.item as int) }
+
+        #[verifier::opaque]
+        pub closed spec fn written(&self, effect: Effect, start: Seq<u8>, end: Seq<u8>) -> bool
+            decreases self.cursor().0, self.cursor().1,
+        {
+            (self.pos == 0 && self.item == 0 && start == end) ||
+            exists|prev: Visits<'a>, a: u64, i: usize, middle: Seq<u8>| {
+                &&& prev.valid()
+                &&& #[trigger] prev.progress(self, Some((a,i)))
+                &&& #[trigger] effect(a,i,middle,end)
+                &&& prev.written(effect,start,middle)
+            }
+        }
+    }
+
+    pub closed spec fn finished(plan: Seq<u64>, file: bool, count: usize,
+                                effect: Effect, start: Seq<u8>, end: Seq<u8>) -> bool {
+        exists|v: Visits| v.valid() && v.plan@ == plan && v.file == file && v.count == count
+            && #[trigger] v.written(effect,start,end)
+            && forall|k:int| v.pos <= k < plan.len() ==> #[trigger] v.width(k) == 0
+    }
+
+    proof fn begin_walk(v: Visits, effect: Effect, start: Seq<u8>)
+        requires v.pos == 0, v.item == 0,
+        ensures v.written(effect,start,start),
+    { reveal(Visits::written); }
+
+    proof fn extend_walk(v: Visits, next: Visits, a: u64, i: usize,
+                         effect: Effect, start: Seq<u8>, middle: Seq<u8>, end: Seq<u8>)
+        requires v.valid(), v.progress(&next, Some((a,i))), v.written(effect,start,middle),
+                 effect(a,i,middle,end),
+        ensures next.written(effect,start,end),
+    { reveal(Visits::written); }
+
+    proof fn finish_walk(v: Visits, next: Visits, effect: Effect, start: Seq<u8>, end: Seq<u8>)
+        requires v.valid(), v.progress(&next,None), v.written(effect,start,end),
+        ensures finished(v.plan@,v.file,v.count,effect,start,end),
+    {
+        assert forall|k:int| v.pos <= k < v.plan.len() implies #[trigger] v.width(k) == 0 by {}
+    }
+
+    impl<'a> RustFunction<'a> {
+        pub closed spec fn actions(&self, t: Templates, prefix: Seq<u8>) -> Effect {
+            |a,i,b,c| self.action_text(t,a,i,prefix,b,c)
+        }
+
+        pub closed spec fn plan(&self, module: bool) -> Seq<u64> {
+            function_order(module,self.countdown.is_some(),self.guard.len() != 0,self.predicate_len != 0)
+        }
+
+        pub closed spec fn prefix_text(&self, module: bool, t: Templates, text: Seq<u8>) -> bool {
+            if module && self.predicate_len > 0 {
+                let p = self.predicate_len as int;
+                nodes_output(self.nodes@.take(p), 0, true, p, t, Seq::empty(), text)
+            } else { text.len() == 0 }
+        }
+
+        pub closed spec fn definition_text(&self, module: bool, t: Templates,
+                                           start: Seq<u8>, end: Seq<u8>) -> bool {
+            exists|prefix| #[trigger] self.prefix_text(module,t,prefix)
+                && finished(self.plan(module),false,self.checks.len(),self.actions(t,prefix),start,end)
+        }
+    }
+
+    pub closed spec fn file_effect(fs: &[RustFunction], mode: RustFile, t: Templates) -> Effect {
+        |a:u64,i:usize,b:Seq<u8>,c:Seq<u8>| match a {
+            4 => i < fs.len() && fs[i as int].definition_text(mode == RustFile::Module,t,b,c),
+            8 => i < fs.len() && numeric_row(t,6,fs[i as int].name.spec_bytes(),i as int,0,b,c),
+            _ => row_text(t,if a <= 3 { a-1 } else { a-2 },Seq::empty(),b,c),
+        }
+    }
+
+    pub closed spec fn file_order(fs: &[RustFunction], mode: RustFile) -> Seq<u64> {
+        let loops = exists|k:int| 0 <= k < fs.len() && #[trigger] fs[k].countdown.is_some();
+        file_sequence(mode,loops)
+    }
+}
+
+// Statements use a shared buffer. Other rows borrow fields directly.
 #[derive(Clone, Copy)]
 pub enum Fields<'a> {
     Text(&'a [&'a str]),
+    Parts(&'a [&'a [u8]]),
     Bound(&'a [u8], &'a [(usize, usize)]),
 }
 
@@ -7403,7 +7942,7 @@ verus! {
     impl<'a> Fields<'a> {
         pub open spec fn valid(self) -> bool {
             match self {
-                Fields::Text(_) => true,
+                Fields::Text(_) | Fields::Parts(_) => true,
                 Fields::Bound(b, spans) => forall|j: int| 0 <= j < spans.len() ==>
                     (#[trigger] spans[j]).0 <= spans[j].1 <= b.len(),
             }
@@ -7412,6 +7951,7 @@ verus! {
         pub open spec fn values(self) -> Seq<Seq<u8>> {
             match self {
                 Fields::Text(t) => Seq::new(t@.len(), |j: int| t[j].spec_bytes()),
+                Fields::Parts(p) => Seq::new(p@.len(), |j: int| p[j]@),
                 Fields::Bound(b, spans) => Seq::new(spans@.len(), |j: int|
                     b@.subrange(spans[j].0 as int, spans[j].1 as int)),
             }
@@ -7426,6 +7966,7 @@ impl<'a> Fields<'a> {
     fn len(&self) -> usize {
         match self {
             Fields::Text(t) => t.len(),
+            Fields::Parts(p) => p.len(),
             Fields::Bound(_, spans) => spans.len(),
         }
     }
@@ -7437,6 +7978,7 @@ impl<'a> Fields<'a> {
     fn get(&self, slot: usize) -> &'a [u8] {
         match self {
             Fields::Text(t) => t[slot].as_bytes(),
+            Fields::Parts(p) => p[slot],
             Fields::Bound(b, spans) => {
                 let (a, z) = spans[slot];
                 &b[a..z]

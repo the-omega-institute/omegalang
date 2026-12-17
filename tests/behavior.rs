@@ -1644,6 +1644,68 @@ fn rust_files_keep_contracts_loops_and_dispatch_in_their_own_modes() {
 }
 
 #[test]
+fn rust_dispatch_keeps_name_and_ordinal_even_for_equal_signatures() {
+    use front::{Atom::*, Function};
+    let functions = (0..=16).map(|i| Function {
+        name: match i {
+            14 => "spend".into(),
+            16 => "clipped_gap".into(),
+            _ => format!("case_{i}"),
+        },
+        inputs: 4, result: vec![Param(0), Param(1)], ..Function::default()
+    }).collect::<Vec<_>>();
+    let driver = native::driver(&functions);
+    let program = native::source(&functions);
+    let module = native::render(&functions, true);
+    assert!(program.ends_with(&driver));
+    for (i, f) in functions.iter().enumerate() {
+        let arm = format!("            {i} => {{ let (b,v) = omega_{}(args.try_into().unwrap());", f.name);
+        assert_eq!(driver.matches(&arm).count(), 1);
+        let signature = format!("pub fn omega_{}(x: [u64; 4]) -> (bool, [u64; 2])", f.name);
+        assert!(program.contains(&signature) && module.contains(&signature));
+        assert!(!module.contains(&arm));
+    }
+}
+
+#[test]
+fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
+    use column::{Atom::*, RustFile::*, RustFunction, write_file};
+    let mut fs = [RustFunction {
+        name: "opaque@text", inputs: 12, nodes: &[], predicate_len: 0,
+        pre: &[(Const(0), Param(1))], guard: &[(Param(0), Const(0))],
+        result: &[Param(9)], fallback: &[Const(7)], countdown: None,
+        checks: vec![(Param(1), Const(9)), (Const(0), Param(2)), (Param(3), Const(u64::MAX-1))],
+    }];
+    let mut t = *native::templates();
+    let mut out = Vec::new();
+    write_file(&mut out, &t, &fs, Program).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("omega_opaque@text(x: [u64; 12]) -> (bool, [u64; 1])"));
+    assert!(text.contains("if !(x[0] <= 0u64) { return (false, [7u64]); }\n    assert!(x[1] <= 9u64);\n    assert!(x[3] <= 18446744073709551614u64);\n    (true, [x[9]])"));
+    assert!(text.contains("0 => { let (b,v) = omega_opaque@text("));
+    for (row, prefix, bad, failure) in [
+        (16, "pub fn", [64,64,0], (2,2,false)),
+        (21, "    if !", [64,64,64], (2,2,false)),
+        (22, "    assert!", [64,64,256], (2,2,true)),
+        (6, "            0 =>", [64,0,0], (1,1,false)),
+    ] {
+        let mut bytes = Vec::new();
+        t[row][..3].copy_from_slice(&bad);
+        assert_eq!(write_file(&mut bytes, &t, &fs, Program), Err(failure));
+        assert_eq!(bytes, text.as_bytes()[..text.find(prefix).unwrap()]);
+        t[row] = native::templates()[row];
+    }
+    t[6][..4].copy_from_slice(&[64,58,64,0]);
+    let mut bytes = Vec::new();
+    write_file(&mut bytes, &t, &fs, Driver).unwrap();
+    assert!(String::from_utf8(bytes).unwrap().contains("0:opaque@text"));
+    fs[0].name = "";
+    let mut empty = Vec::new();
+    write_file(&mut empty, &t, &fs, Driver).unwrap();
+    assert!(String::from_utf8(empty).unwrap().contains("0:            _ =>"));
+}
+
+#[test]
 fn rust_visits_each_definition_and_its_matching_driver_ordinal() {
     use column::{FileFields::*, RustFile::*};
     let names = ["add", "spend", "clipped_gap", "sum"];
