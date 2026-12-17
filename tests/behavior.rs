@@ -5460,16 +5460,42 @@ fn literal_bindings_reject_out_of_range_and_mixed_shapes() {
 
 #[test]
 fn wide_sources_reject_malformed_shapes_and_extend_only_literals() {
-    use column::{Atom::*, limb_source};
-    let one = [Const(7)];
-    let pair = [Param(0), Param(1)];
-    assert_eq!(limb_source(false, true, &one, 2, 0), Some(Const(7)));
-    assert_eq!(limb_source(false, true, &one, 2, 1), Some(Const(0)));
-    assert_eq!(limb_source(false, false, &pair, 2, 1), Some(Param(1)));
-    assert_eq!(limb_source(false, false, &one, 2, 0), None);
-    assert_eq!(limb_source(false, true, &pair, 2, 0), None);
-    assert_eq!(limb_source(false, false, &pair, 2, 2), None);
-    assert_eq!(limb_source(true, false, &pair, 2, 0), None);
+    use column::{Atom::*, Type, Value, pair};
+    let literal = Value { reg: false, bits: 0, lanes: vec![Const(7)] };
+    for bits in [1u16, 3, 8, 63, 64, 65, 127, 128, 129, 255, 4095, 4096] {
+        let slots = usize::from(bits).div_ceil(64);
+        let ty = Type { reg: false, slots, bits };
+        let x = Value { reg: false, bits, lanes: (0..slots).map(Param).collect() };
+        if bits == 1 {
+            assert!(literal.clone().typed(ty).is_none());
+            assert!(matches!(pair(&literal, &x, 64), Err(1)));
+            continue;
+        }
+        let l = pair(&literal, &x, 64).unwrap();
+        let r = pair(&x, &literal, 64).unwrap();
+        let bound = literal.clone().typed(ty).unwrap();
+        assert_eq!(bound.lanes.len(), slots);
+        assert_eq!((l.count, r.count, l.wide, r.wide), (slots, slots, bits > 64, bits > 64));
+        for pos in 0..slots {
+            let expected = Const(if pos == 0 { 7 } else { 0 });
+            assert_eq!(bound.lanes[pos], expected);
+            assert_eq!(l.at(pos), (expected, Param(pos)));
+            assert_eq!(r.at(pos), (Param(pos), expected));
+        }
+        let mut short = x.clone();
+        short.lanes.pop();
+        assert!(short.clone().typed(ty).is_none());
+        assert!(matches!(pair(&short, &x, 64), Err(2 | 3)));
+        assert!(matches!(pair(&x, &short, 64), Err(2 | 3)));
+    }
+    let extra = Value { reg: false, bits: 0, lanes: vec![Const(7), Const(0)] };
+    assert!(matches!(pair(&literal, &extra, 128), Err(3)));
+    let reg = Value { reg: true, bits: 8, lanes: vec![Param(0), Param(1)] };
+    assert!(literal.clone().typed(reg.ty()).is_none());
+    assert!(matches!(pair(&reg, &literal, 8), Err(2)));
+    let lanes = Value { reg: true, bits: 0, lanes: vec![Const(7), Const(3)] };
+    assert_eq!(pair(&lanes, &reg, 8).unwrap().at(1), (Const(3), Param(1)));
+    assert_eq!(lanes.clone().typed(reg.ty()).unwrap().lanes, lanes.lanes);
     let src = "fn bad(x:Nat[65])->Nat[65] witness(x=[1,0]) requires x[1]<=0
         ensures result==x {let unused=x+[1,2]; return x;}";
     assert!(front::parse(src).unwrap_err().contains("different multiword shapes"));

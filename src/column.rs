@@ -2872,15 +2872,16 @@ fn binding(source: Type, target: Type) -> u64 {
             && (!target.reg || target.bits <= 64)
             && left.slots == (if left.bits == 0 && !left.reg { 1usize } else { target.slots })
             && right.slots == (if right.bits == 0 && !right.reg { 1usize } else { target.slots })),
-        r.0 >= 4 ==> (r.2 == 2) == (!right.reg && right.bits == 0),
+        r.0 >= 4 ==> r.2 == (if left.bits == 0 && !left.reg { 2int } else { 1int }),
+        r.0 >= 4 ==> r.3 == (if right.bits == 0 && !right.reg { 2int } else { 1int }),
 ))]
-pub fn resolve(left: Type, right: Type, target: Type, fits: bool) -> (u64, usize, u64) {
+pub fn resolve(left: Type, right: Type, target: Type, fits: bool) -> (u64, usize, u64, u64) {
     let a = binding(left, target);
     let b = binding(right, target);
     let (_, [path, slots]) = generated_operand::omega_resolve([
         target.bits as u64, fits as u64, a, b, target.slots as u64,
     ]);
-    (path, slots as usize, b)
+    (path, slots as usize, a, b)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2922,21 +2923,157 @@ pub fn literals_fit(source: u16, bits: u16, lanes: &[Atom]) -> bool {
     true
 }
 
-/// Resolve one word without resizing or truncating either operand.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn scalar_literal(v: Value) -> bool {
+        !v.reg && v.bits == 0
+    }
+
+    pub open spec fn constants_fit(v: Value, bits: u16) -> bool {
+        v.bits != 0 || bits == 0 ||
+            forall|j: int| 0 <= j < v.lanes.len() ==> match #[trigger] v.lanes@[j] {
+                Atom::Const(n) => n <= word_cap(if bits > 64 { 64u16 } else { bits }),
+                _ => false,
+            }
+    }
+
+    pub open spec fn has_storage(v: Value, ty: Type) -> bool {
+        v.reg == ty.reg && v.lanes.len() == (if scalar_literal(v) { 1int } else { ty.slots as int })
+    }
+
+    pub open spec fn word_at(v: Value, i: int) -> Atom {
+        if i < v.lanes.len() { v.lanes@[i] } else { Atom::Const(0) }
+    }
+
+    pub open spec fn bound_plan(v: Value, count: usize, plan: u64) -> bool {
+        if scalar_literal(v) { plan == 2 && v.lanes.len() == 1 }
+        else { plan == 1 && v.lanes.len() == count }
+    }
+}
+
+// Plan 1 reads exact storage. Plan 2 reads the low literal and supplies
+// zero above it. Shape and width have already been checked by resolve.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= words <= 64, pos < 64,
-    ensures
-        r.is_some() == (!reg && pos < words && lanes.len() == (if literal { 1 } else { words as int })),
-        r.is_some() ==> r.unwrap() == (if pos < lanes.len() { lanes[pos as int] } else { Atom::Const(0) }),
+    requires 1 <= plan <= 2, pos < 64, lanes.len() > 0,
+        plan == 1 ==> pos < lanes.len(),
+    ensures r == (if plan == 2 && pos > 0 { Atom::Const(0) } else { lanes@[pos as int] }),
 ))]
-pub fn limb_source(reg: bool, literal: bool, lanes: &[Atom], words: usize, pos: usize) -> Option<Atom> {
-    let (_, [source]) = generated_expr::omega_limb_source([
-        reg as u64, literal as u64, lanes.len() as u64, words as u64, pos as u64,
-    ]);
-    match source {
-        1 => Some(lanes[pos]),
-        2 => Some(Atom::Const(0)),
-        _ => None,
+fn limb_source(plan: u64, lanes: &[Atom], pos: usize) -> Atom {
+    match generated_expr::omega_limb_source([plan, pos as u64]).1[0] {
+        1 => lanes[pos],
+        _ => Atom::Const(0),
+    }
+}
+
+impl Value {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.reg == self.reg, r.slots == self.lanes.len(), r.bits == self.bits,
+    ))]
+    pub fn ty(&self) -> Type {
+        Type { reg: self.reg, bits: self.bits, slots: self.lanes.len() }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires input_type(ty), self.bits <= 4096,
+        ensures
+            r.is_some() == ((self.bits == 0 || self.bits == ty.bits)
+                && constants_fit(self, ty.bits) && has_storage(self, ty)),
+            r.is_some() ==> {
+                let v = r.unwrap();
+                &&& v.reg == ty.reg && v.bits == ty.bits && v.lanes.len() == ty.slots
+                &&& forall|i: int| 0 <= i < ty.slots ==> v.lanes@[i] == word_at(self, i)
+            },
+    ))]
+    pub fn typed(self, ty: Type) -> Option<Self> {
+        let target = expression_type(ty, self.ty(), ty.bits);
+        let fits = literals_fit(self.bits, target.bits, &self.lanes);
+        let (path, count, _, plan) = resolve(ty, self.ty(), target, fits);
+        if path < 4 { return None; }
+        let mut lanes = self.lanes;
+        if plan == 2 {
+            #[cfg(verus_keep_ghost)]
+            let low = lanes[0];
+            while lanes.len() < count {
+                #[cfg(verus_keep_ghost)]
+                verus_builtin::invariant([
+                    plan == 2, count <= 64, 1 <= lanes.len(), lanes.len() <= count,
+                    verus_proof_expr!(lanes@[0] == low),
+                    verus_proof_expr!(forall|j: int| 1 <= j < lanes.len() ==> lanes@[j] == Atom::Const(0)),
+                ]);
+                #[cfg(verus_keep_ghost)]
+                verus_builtin::decreases(count - lanes.len());
+                let zero = limb_source(plan, &lanes, lanes.len());
+                lanes.push(zero);
+            }
+        }
+        Some(Value { reg: ty.reg, bits: ty.bits, lanes })
+    }
+}
+
+pub(crate) struct Pair<'a> {
+    pub(crate) left: &'a Value,
+    pub(crate) right: &'a Value,
+    pub(crate) plans: (u64, u64),
+    pub(crate) bits: u16,
+    pub(crate) count: usize,
+    pub(crate) wide: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Pair<'_> {
+        pub(crate) closed spec fn valid(&self) -> bool {
+            &&& 1 <= self.count <= 64 && 1 <= self.bits <= 4096
+            &&& self.wide == (self.bits > 64)
+            &&& self.left.reg == self.right.reg
+            &&& self.left.reg ==> !self.wide
+            &&& !self.left.reg ==> 64 * (self.count - 1) < self.bits <= 64 * self.count
+            &&& bound_plan(*self.left, self.count, self.plans.0)
+            &&& bound_plan(*self.right, self.count, self.plans.1)
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires left.lanes.len() <= 64, left.bits <= 4096, right.bits <= 4096,
+        1 <= default <= 4096,
+    ensures {
+        let bits = if left.bits != 0 { left.bits } else if right.bits != 0 { right.bits } else { default };
+        let conflict = left.bits != 0 && right.bits != 0 && left.bits != right.bits;
+        let fits = constants_fit(*left, bits) && constants_fit(*right, bits);
+        let slots = if left.reg { left.lanes.len() as int } else { (bits + 63) / 64 };
+        let ty = Type { reg: left.reg, bits, slots: slots as usize };
+        let shape = slots > 0 && (!left.reg || bits <= 64)
+            && has_storage(*left, ty) && has_storage(*right, ty);
+        if conflict { r == Err(0u64) }
+        else if !fits { r == Err(1u64) }
+        else if !shape { r == Err(if bits <= 64 { 2u64 } else { 3u64 }) }
+        else {
+            &&& r.is_ok()
+            &&& r.unwrap().valid()
+            &&& r.unwrap().bits == bits && r.unwrap().count == slots
+            &&& r.unwrap().left == left && r.unwrap().right == right
+        }
+    },
+))]
+pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Result<Pair<'a>, u64> {
+    let target = expression_type(left.ty(), right.ty(), default);
+    let fits = literals_fit(left.bits, target.bits, &left.lanes)
+        && literals_fit(right.bits, target.bits, &right.lanes);
+    let (path, count, a, b) = resolve(left.ty(), right.ty(), target, fits);
+    if path < 4 { return Err(path); }
+    Ok(Pair { left, right, plans: (a, b), bits: target.bits, count, wide: path == 5 })
+}
+
+impl Pair<'_> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), pos < self.count,
+        ensures r == (word_at(*self.left, pos as int), word_at(*self.right, pos as int)),
+    ))]
+    pub(crate) fn at(&self, pos: usize) -> (Atom, Atom) {
+        (limb_source(self.plans.0, &self.left.lanes, pos),
+         limb_source(self.plans.1, &self.right.lanes, pos))
     }
 }
 

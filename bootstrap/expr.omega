@@ -230,17 +230,13 @@ fn order_plan(equal:U64, low:U64) -> Reg[2]
     return [reverse,select(equal==1,0,1)];
 }
 
-// A scalar supplies its word at pos (1), zero (2), or rejects (0).
-// Only an unsized scalar literal can occupy fewer slots than the result.
-fn limb_source(reg:U64, literal:U64, slots:U64, words:U64, pos:U64) -> U64
-    witness(reg=0,literal=1,slots=1,words=2,pos=1)
-    requires reg<=1 && literal<=1 && 1<=words && words<=64 && pos<=63
-    ensures result==select(reg==1,0,select(words<=pos,0,select(literal==1,
-        select(slots==1,select(pos<=0,1,2),0),select(slots==words,1,0))))
+// binding has checked shape and width. Read the original word (1)
+// or supply a zero (2) above an unsized scalar's low word.
+fn limb_source(plan:U64,pos:U64) -> U64
+    witness(plan=2,pos=1) requires 1<=plan && plan<=2 && pos<=63
+    ensures result==select(plan==1,1,select(pos<=0,1,2))
 {
-    let extend=select(slots==1,select(pos<=0,1,2),0);
-    let source=select(literal==1,extend,select(slots==words,1,0));
-    return select(reg==1,0,select(words<=pos,0,source));
+    return select(plan==1,1,select(pos<=0,1,2));
 }
 
 // base is the offset in bits. Choose the incoming bit (zero or previous),
