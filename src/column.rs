@@ -7,6 +7,8 @@ mod generated;
 pub mod generated_emit;
 #[path = "generated_word.rs"]
 pub mod generated_word;
+#[path = "generated_program.rs"]
+mod generated_program;
 #[path = "generated_rust.rs"]
 pub mod generated_rust;
 #[path = "generated_decl.rs"]
@@ -4792,6 +4794,103 @@ pub enum RustFile {
     Driver,
 }
 
+/// A position in the file or function plan. Only definition, dispatch
+/// and check rows can contain more than one item.
+pub struct Visits<'a> {
+    plan: &'a [u64],
+    file: bool,
+    count: usize,
+    pos: usize,
+    item: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> Visits<'a> {
+        pub closed spec fn width(&self, p: int) -> int {
+            let a = self.plan[p];
+            if a == 0 { 0 }
+            else if (if self.file { a == 4 || a == 8 } else { a == 19 }) { self.count as int }
+            else { 1 }
+        }
+
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.pos <= self.plan.len() <= 16
+            &&& self.item == 0 || (self.pos < self.plan.len() && self.item < self.width(self.pos as int))
+        }
+
+        pub closed spec fn first(&self, plan: &[u64], file: bool, count: usize) -> bool {
+            self.plan == plan && self.file == file && self.count == count && self.pos == 0 && self.item == 0
+        }
+
+        pub closed spec fn hit(&self, next: &Self, p: int, a: u64, i: usize) -> bool {
+            &&& self.pos <= p < self.plan.len()
+            &&& forall|k: int| self.pos <= k < p ==> #[trigger] self.width(k) == 0
+            &&& a == self.plan[p] && i == self.item && i < self.width(p)
+            &&& if i+1 == self.width(p) { next.pos == p+1 && next.item == 0 }
+                else { next.pos == p && next.item == i+1 }
+        }
+
+        pub closed spec fn progress(&self, next: &Self, r: Option<(u64,usize)>) -> bool {
+            &&& next.plan == self.plan && next.file == self.file && next.count == self.count
+            &&& match r {
+                None => next.pos == self.plan.len() &&
+                    forall|k: int| self.pos <= k < self.plan.len() ==> #[trigger] self.width(k) == 0,
+                Some((a,i)) => {
+                    &&& next.pos > self.pos || (next.pos == self.pos && next.item > self.item)
+                    &&& self.hit(next, if next.item == 0 { next.pos - 1 } else { next.pos as int }, a, i)
+                },
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires plan.len() <= 16,
+    ensures r.valid(), r.first(plan, file, count),
+))]
+pub fn visits(plan: &[u64], file: bool, count: usize) -> Visits<'_> {
+    Visits { plan, file, count, pos: 0, item: 0 }
+}
+
+impl<'a> Visits<'a> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(), old(self).progress(final(self), r),
+    ))]
+    pub fn next(&mut self) -> Option<(u64, usize)> {
+        while self.pos < self.plan.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && self.plan == old(self).plan),
+                verus_proof_expr!(self.file == old(self).file && self.count == old(self).count),
+                verus_proof_expr!(old(self).pos <= self.pos && self.item == old(self).item),
+                verus_proof_expr!(forall|k: int| old(self).pos <= k < self.pos ==>
+                    #[trigger] old(self).width(k) == 0),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.plan.len() - self.pos,));
+            let p = self.pos;
+            let a = self.plan[p];
+            let i = self.item;
+            let [emit, pos, item] = generated_program::omega_visit([
+                self.file as u64, a, p as u64, i as u64, self.count as u64,
+            ]).1;
+            self.pos = pos as usize;
+            self.item = item as usize;
+            if emit != 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(old(self).hit(self, p as int, a, i)); }
+                return Some((a, i));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(old(self).width(p as int) == 0); }
+        }
+        None
+    }
+}
+
 /// A module never emits main. Only a module with a loop needs the feature.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (match file {
@@ -4802,24 +4901,39 @@ pub enum RustFile {
 ))]
 pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
     let mode = match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 };
-    generated_emit::omega_file_plan([mode, loops as u64]).1
+    generated_program::omega_file_plan([mode, loops as u64]).1
 }
 
-// File rows select a traversal, byte template, variant and driver fields.
+pub enum FileFields<'a, T> {
+    Fixed,
+    Define(bool, &'a T),
+    Dispatch(usize, &'a T),
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= action <= 9,
-    ensures r == match action {
-        1..=3 => [0u64, 0, action, 0, 0],
-        4 => [if file == RustFile::Module { 2u64 } else { 1 }, 0, 4, 0, 0],
-        5 => [0u64, 1, 5, 0, 0],
-        6 | 7 => [0u64, 2, action, 0, 0],
-        8 => [3u64, 3, 8, 1, 2],
-        _ => [0u64, 3, 9, 0, 0],
-    },
+    requires 1 <= action <= 9, action == 4 || action == 8 ==> i < functions.len(),
+    ensures r.0 < 4, r.1 == action,
+        match action {
+            1..=3 => r.0 == 0 && r.2 == FileFields::Fixed,
+            4 => r.2 == FileFields::Define(file == RustFile::Module, &functions[i as int]),
+            5 => r.0 == 1 && r.2 == FileFields::Fixed,
+            6 | 7 => r.0 == 2 && r.2 == FileFields::Fixed,
+            8 => r.0 == 3 && r.2 == FileFields::Dispatch(i, &functions[i as int]),
+            _ => r.0 == 3 && r.2 == FileFields::Fixed,
+        },
 ))]
-pub fn file_fields(action: u64, file: RustFile) -> [u64; 5] {
+pub fn file_fields<T>(action: u64, file: RustFile, i: usize, functions: &[T])
+    -> (usize, u64, FileFields<'_, T>)
+{
     let lib = match file { RustFile::Module => 1, _ => 0 };
-    generated_rust::omega_file_fields([action, lib]).1
+    let [kind, layout, variant, number, index] =
+        generated_program::omega_file_fields([action, lib, i as u64]).1;
+    let fields = match kind {
+        0 => FileFields::Fixed,
+        3 => FileFields::Dispatch(number as usize, &functions[index as usize]),
+        _ => FileFields::Define(kind == 2, &functions[index as usize]),
+    };
+    (layout as usize, variant, fields)
 }
 
 /// The first six slots carry the contract. Predicate statements and
@@ -4841,7 +4955,7 @@ pub fn file_fields(action: u64, file: RustFile) -> [u64; 5] {
         r[13] == 18, r[14] == 19, r[15] == 20,
 ))]
 pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -> [u64; 16] {
-    generated_rust::omega_function_plan([
+    generated_program::omega_function_plan([
         module as u64, countdown as u64, guard as u64, prefix as u64,
     ]).1
 }
@@ -4897,7 +5011,7 @@ pub fn function_fields<'a>(
         Some(d) => d,
         None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
     };
-    let [form, template, variant, x, y] = generated_rust::omega_function_fields([
+    let [form, template, variant, x, y] = generated_program::omega_function_fields([
         action, inputs as u64, outputs as u64, prefix as u64, nodes.len() as u64,
         d.exit, d.invariant, d.guard, d.step,
     ]).1;
