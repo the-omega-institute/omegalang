@@ -1377,28 +1377,61 @@ fn rust_layouts_regenerate_their_own_module() {
 }
 
 #[test]
+fn rust_templates_expand_all_rows_and_reject_wrong_field_counts() {
+    let arity = [
+        0,0,0,0,0,0,2,0, 1,2,1,0,1,1,1,0,3,1,0,1,2,2,2,1,
+        3,3,5,2,3,3,5, 1,4,4,4,4,4,4,4,2,2,2,2,
+    ];
+    let args = ["one@", "two", "three", "four", "five", "six"];
+    for (i, row) in native::templates().iter().enumerate() {
+        let n = row.iter().position(|&b| b == 0).unwrap();
+        assert!(n > 0 && row[n..].iter().all(|&b| b == 0));
+        let mut expected = Vec::from(b"prefix".as_slice());
+        let mut slot = 0;
+        for &b in &row[..n] {
+            if b == 64 {
+                expected.extend_from_slice(args[slot].as_bytes());
+                slot += 1;
+            } else {
+                expected.push(u8::try_from(b).unwrap());
+            }
+        }
+        assert_eq!(slot, arity[i], "row {i}");
+        for count in 0..=args.len() {
+            let mut out = b"prefix".to_vec();
+            let result = column::render_rust(&mut out, row, column::Fields::Text(&args[..count]));
+            if count == slot {
+                result.unwrap();
+                assert_eq!(out, expected);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(out, b"prefix");
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for row in &native::templates()[24..26] {
+        column::render_rust(&mut out, row, column::Fields::Text(&["3", "a", "b"])).unwrap();
+    }
+    assert_eq!(out, b"    let t3 = a.checked_add(b).unwrap();\n    let t3 = a.checked_sub(b).unwrap();\n");
+}
+
+#[test]
 fn statement_stream_numbers_slices_and_rolls_back_only_the_failing_row() {
     use column::{Atom::*, Node::*, Op::*};
     let nodes = [
         Binary(Sub, Temp(98), Const(8)),
         Select { left: Const(0), right: Param(2), yes: Temp(99), no: Const(1) },
     ];
-    let layouts: [emit::Layout; 6] = [
-        emit::omega_native_stmt, emit::omega_verus_stmt, emit::omega_word_check,
-        emit::omega_word_expr, emit::omega_word_low, emit::omega_word_flag,
-    ];
+    let layouts = native::templates();
     let mut out = b"prefix\n".to_vec();
     column::write_statements(&mut out, &[], usize::MAX, false, layouts).unwrap();
     column::write_statements(&mut out, &nodes, 99, false, layouts).unwrap();
     assert_eq!(out, b"prefix\n    let t99 = t98.checked_sub(8u64).unwrap();\n    let t100 = t99;\n");
-    let mut broken = layouts;
-    broken[0] = |[kind, pos]| if kind == 3 {
-        (true, [if pos == 2 { 256 } else { 64 }])
-    } else {
-        emit::omega_native_stmt([kind, pos])
-    };
+    let mut broken = *layouts;
+    broken[27][..3].copy_from_slice(&[64,64,256]);
     out.truncate(7);
-    assert_eq!(column::write_statements(&mut out, &nodes, 99, false, broken), Err((2, 2, true)));
+    assert_eq!(column::write_statements(&mut out, &nodes, 99, false, &broken), Err((2, 2, true)));
     assert_eq!(out, b"prefix\n    let t99 = t98.checked_sub(8u64).unwrap();\n");
 }
 
@@ -1432,7 +1465,7 @@ fn statement_fields_use_the_selected_arm_and_share_the_limb_number() {
         let plan = node.statements(spec);
         let spans = plan.bind(123, &mut bytes);
         let text = std::str::from_utf8(&bytes).unwrap();
-        plan.rows[plan.first..plan.end].iter().map(|&[_, _, start, end]| {
+        plan.rows[plan.first..plan.end].iter().map(|&[_, start, end]| {
             spans[start as usize..end as usize].iter().map(|&(a,b)| &text[a..b])
                 .collect::<Vec<_>>().join(" ")
         }).collect::<Vec<_>>()
@@ -1468,7 +1501,7 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                     else if i%2 == 0 { Some(format!("0u64 <= x[{i}]")) }
                     else { Some(format!("x[{i}] <= {}u64", u64::MAX)) }
                 }).collect::<Vec<_>>();
-                let wanted = (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),false));
+                let wanted = (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),None));
                 assert_eq!(column::list_text(10, native, &bounds, &[], &[], &[]), wanted);
                 assert_eq!(column::list_text(12, native, &[], &bounds, &[], &[]), wanted);
                 let mut next = || column::list_next(&bounds, size, &mut cursor, native);
@@ -1491,7 +1524,7 @@ fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
     let list = |field| {
         let (bytes, prefix) = column::list_text(field, false, &[(Const(0), Param(2))],
             &[(Temp(4), Const(17))], &result, &[Temp(2), Param(3)]).unwrap();
-        assert_eq!(prefix, field == 11 || field == 13);
+        assert_eq!(prefix, (field == 11 || field == 13).then_some(9));
         String::from_utf8(bytes).unwrap()
     };
     for field in [10,11] { assert_eq!(list(field), "0u64 <= x[2]"); }
@@ -1621,7 +1654,7 @@ fn rust_visits_each_definition_and_its_matching_driver_ordinal() {
             let mut events = Vec::new();
             for _ in 0..=plan.len() + 2 * functions.len() {
                 let Some((a, i)) = visit.next() else { break };
-                match column::file_fields(a, mode, i, functions).2 {
+                match column::file_fields(a, mode, i, functions).1 {
                     Define(lib, f) => events.push((if lib { 2 } else { 1 }, 0, *f)),
                     Dispatch(id, f) => events.push((3, id, *f)),
                     Fixed => {}
@@ -1673,7 +1706,7 @@ fn rust_rows_bind_zero_values_and_split_at_both_ends() {
     use front::{Atom::*, Node::Binary, Op::Add};
     let nodes = [Binary(Add, Param(0), Const(1)), Binary(Add, Temp(0), Param(1))];
     let limits = Countdown { exit: 0, invariant: u64::MAX, guard: 4, step: 2 };
-    let row = |a, prefix| function_fields(a, "split", 3, 1, &nodes, prefix, Some(limits)).2;
+    let row = |a, prefix| function_fields(a, "split", 3, 1, &nodes, prefix, Some(limits)).1;
     assert!(matches!(row(3, 0), Number(0)));
     assert!(matches!(row(15, 0), Number(u64::MAX)));
     assert!(matches!(row(16, 0), Pair(4, 2)));

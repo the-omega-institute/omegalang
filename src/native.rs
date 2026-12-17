@@ -1,11 +1,8 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    column::{self, Interval, RustFile, file_plan, function_plan, generated_rust::*},
-    emit::{
-        Layout, append, decimal, expand, omega_native_stmt, omega_verus_stmt, omega_word_check,
-        omega_word_expr, omega_word_flag, omega_word_low,
-    },
+    column::{self, Interval, RustFile, file_plan, function_plan},
+    emit::decimal,
     front::{Atom, Bound, Function, Node, Op},
     proof::{input_range, input_ranges},
 };
@@ -203,45 +200,51 @@ fn rust(a: Atom) -> String {
     String::from_utf8(column::rust_operand(a)).expect("invalid operand")
 }
 
-// verus-boundary 5566b0441aa70b669e26f262939749673d5262369a6c91ecca4840f9bd1ee26d Supply the six statement layouts in plan order and report template errors.
-fn statements(code: &mut Vec<u8>, nodes: &[Node], start: usize, spec: bool) {
-    const TEMPLATES: [Layout; 6] = [
-        omega_native_stmt, omega_verus_stmt, omega_word_check,
-        omega_word_expr, omega_word_low, omega_word_flag,
-    ];
-    crate::emit::check_layout(column::write_statements(code, nodes, start, spec, TEMPLATES));
+// verus-boundary 435bb38f7485b9b3414c15805869b1f657a42608473d4fc2f40eb56bbc46387b Cache the immutable rows produced and transposed in column.
+pub(crate) fn templates() -> &'static column::RustTemplates {
+    static TABLE: std::sync::OnceLock<column::RustTemplates> = std::sync::OnceLock::new();
+    TABLE.get_or_init(column::rust_templates)
 }
-// verus-boundary 4fc9190531a2a945b309ff3c090a3f3b20858344c54e0fb488a14b577ae6d721 Supply the four SSA lists, cache predicate statements and check the resulting UTF-8.
+
+// verus-boundary cb2f5054648bda09c0b090147ce55c76718037ba9ee8d5176e379574ca114445 Bind borrowed text to the selected row and report invalid layouts.
+fn append(out: &mut Vec<u8>, row: usize, args: &[&str]) {
+    crate::emit::check_layout(column::render_rust(out, &templates()[row], column::Fields::Text(args)));
+}
+
+// verus-boundary e2287c3b236d7e3f17b5603b09014fb8dd5d9ced8654dd0cb51bc5fa04beb996 Supply the cached rows and report any statement error.
+fn statements(code: &mut Vec<u8>, nodes: &[Node], start: usize, spec: bool) {
+    crate::emit::check_layout(column::write_statements(code, nodes, start, spec, templates()));
+}
+
+// verus-boundary c6301a864005fc54c537f1f9d24e9e36d7bfeebff3d230293b1ca1cbab6e0cda Supply the four SSA lists, cache predicate statements and check the resulting UTF-8.
 fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: bool) -> Option<String> {
-    let (bytes, needs_prefix) = column::list_text(
+    let (bytes, wrapper) = column::list_text(
         field, native, &f.requires, &f.guard, &f.result, &f.fallback,
     )?;
     let text = String::from_utf8(bytes).expect("invalid list");
-    if !needs_prefix { return Some(text); }
+    let Some(row) = wrapper else { return Some(text) };
     let code = prefix.get_or_init(|| {
         let mut code = Vec::new();
         statements(&mut code, &f.nodes[..f.predicate_len], 0, true);
         String::from_utf8(code).expect("invalid predicate")
     });
-    Some(expand(omega_precondition, 1, &[code, &text]))
+    let mut out = Vec::new();
+    append(&mut out, row, &[code, &text]);
+    Some(String::from_utf8(out).expect("invalid predicate wrapper"))
 }
 
-// verus-boundary d4edb8baa52e646a95688492e13481cc323de3cd633d7b230b72ca8385e063ef Supply the checked function and ordered local bounds, then render each typed row.
+// verus-boundary 3fcc23abb2e92e2a8d35efe90d364928ec7e392eaf29697a2e0330e2349ee42e Supply the checked function and ordered local bounds, then render each typed row.
 fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
-    const TEMPLATES: [Layout; 6] = [
-        omega_precondition, omega_guarantee, omega_postamble,
-        omega_signature, omega_countdown, omega_outcome,
-    ];
     use column::FunctionFields::*;
     let prefix = std::cell::OnceCell::new();
     let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), f.predicate_len != 0);
     let mut rows = column::visits(&plan, false, f.checks.len());
     let mut checks = f.checks.keys();
     while let Some((action, _)) = rows.next() {
-        let (template, variant, fields) = column::function_fields(
+        let (template, fields) = column::function_fields(
             action, &f.name, f.inputs, f.result.len(), &f.nodes, f.predicate_len, f.countdown,
         );
-        let mut write = |args: &[&str]| append(code, TEMPLATES[template], variant, args);
+        let mut write = |args: &[&str]| append(code, template, args);
         match fields {
             Fixed => write(&[]),
             Signature(name, inputs, outputs) => {
@@ -269,21 +272,19 @@ fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
     }
 }
 
-// verus-boundary 13f101df3acc3ceaac2817433d57ba054a7b361241817f5a35cb700c84f2b85a Bind file templates and use the selected function index for both dispatch fields.
+// verus-boundary d3c9c90fffa9973646e1a34b365a483a780113f8ddafb52232eec5c813cf2625 Bind file templates and use the selected function index for both dispatch fields.
 fn file(functions: &[Function], mode: RustFile) -> String {
-    const TEMPLATES: [Layout; 4] = [omega_heading, omega_input_line, omega_numbers, omega_dispatch];
     let mut code = Vec::new();
     let loops = functions.iter().any(|f| f.countdown.is_some());
     let plan = file_plan(mode, loops);
     let mut rows = column::visits(&plan, true, functions.len());
     while let Some((action, i)) = rows.next() {
-        let (template, variant, fields) = column::file_fields(action, mode, i, functions);
-        let layout = TEMPLATES[template];
+        let (template, fields) = column::file_fields(action, mode, i, functions);
         match fields {
-            column::FileFields::Fixed => append(&mut code, layout, variant, &[]),
+            column::FileFields::Fixed => append(&mut code, template, &[]),
             column::FileFields::Define(module, f) => function(&mut code, f, module),
             column::FileFields::Dispatch(number, f) => {
-                append(&mut code, layout, variant, &[&decimal(number as u128), &f.name]);
+                append(&mut code, template, &[&decimal(number as u128), &f.name]);
             }
         }
     }

@@ -593,7 +593,7 @@ conversions and temporary values in order.
 
 [statement_plan](bootstrap/rust.omega) uses that decision once per node
 and output mode. It selects an ordered range of fragments and gives each
-one a template, a variant and a slice of operand sources. For a subtraction
+one a template number and a slice of operand sources. For a subtraction
 with an incoming borrow `t1`, executable Rust first checks `t1 <= 1`,
 then computes the widened difference and writes the low word or the
 outgoing flag. The contract uses signed integers and skips the bit check.
@@ -926,7 +926,7 @@ The generated `visit` step skips disabled actions and empty ranges. Definitions 
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies the flags, traverses functions and bounds, binds file and function fields and invokes external tools. The statement proof assumes the caller supplies the correct node slice, mode, base with room for the slice and six layout functions in plan order. Each layout must supply the corresponding template at every position through 128 for its supported variants. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
+[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies the flags, traverses functions and bounds, binds file and function fields and invokes external tools. The plans use one row number for each of 43 templates. For example, rows 24 and 25 both take three fields but emit `checked_add` and `checked_sub` respectively. [rust_cell](bootstrap/program.omega) selects the value for that row from nine groups of Omega functions. Verus checks all positions from 0 through 128 against the generated functions' contracts, including the transpose into complete rows. The statement proof assumes Rust passes this immutable cached table, the correct node slice and mode, and a starting number with room for all nodes. Template text and the meaning of the resulting Rust still need separate checks. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of

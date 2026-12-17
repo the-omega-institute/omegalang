@@ -4912,28 +4912,25 @@ pub enum FileFields<'a, T> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= action <= 9, action == 4 || action == 8 ==> i < functions.len(),
-    ensures r.0 < 4, r.1 == action,
+    ensures r.0 < 8, r.0 == (if action <= 4 { action - 1 } else { action - 2 }),
         match action {
-            1..=3 => r.0 == 0 && r.2 == FileFields::Fixed,
-            4 => r.2 == FileFields::Define(file == RustFile::Module, &functions[i as int]),
-            5 => r.0 == 1 && r.2 == FileFields::Fixed,
-            6 | 7 => r.0 == 2 && r.2 == FileFields::Fixed,
-            8 => r.0 == 3 && r.2 == FileFields::Dispatch(i, &functions[i as int]),
-            _ => r.0 == 3 && r.2 == FileFields::Fixed,
+            4 => r.1 == FileFields::Define(file == RustFile::Module, &functions[i as int]),
+            8 => r.1 == FileFields::Dispatch(i, &functions[i as int]),
+            _ => r.1 == FileFields::Fixed,
         },
 ))]
 pub fn file_fields<T>(action: u64, file: RustFile, i: usize, functions: &[T])
-    -> (usize, u64, FileFields<'_, T>)
+    -> (usize, FileFields<'_, T>)
 {
     let lib = match file { RustFile::Module => 1, _ => 0 };
-    let [kind, layout, variant, number, index] =
+    let [kind, layout, number, index] =
         generated_program::omega_file_fields([action, lib, i as u64]).1;
     let fields = match kind {
         0 => FileFields::Fixed,
         3 => FileFields::Dispatch(number as usize, &functions[index as usize]),
         _ => FileFields::Define(kind == 2, &functions[index as usize]),
     };
-    (layout as usize, variant, fields)
+    (layout as usize, fields)
 }
 
 /// The first six slots carry the contract. Predicate statements and
@@ -4975,15 +4972,15 @@ pub enum FunctionFields<'a> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= action <= 20, prefix <= nodes.len(),
         action == 3 || action == 15 || action == 16 ==> countdown.is_some(),
-    ensures r.0 < 6,
+    ensures r.0 < 24,
         match action {
-            1 | 2 => r == (0usize, 0u64, FunctionFields::List((9 + action) as u64)),
-            3 => r == (1usize, 3u64, FunctionFields::Number(countdown.unwrap().exit)),
-            4 => r == (1usize, 4u64, FunctionFields::Fixed),
-            5 | 6 => r == (1usize, 5u64, FunctionFields::List((7 + action) as u64)),
-            7 | 12 | 18 => match r.2 {
+            1 | 2 => r == (8usize, FunctionFields::List((9 + action) as u64)),
+            3 => r == (10usize, FunctionFields::Number(countdown.unwrap().exit)),
+            4 => r == (11usize, FunctionFields::Fixed),
+            5 | 6 => r == (12usize, FunctionFields::List((7 + action) as u64)),
+            7 | 12 | 18 => match r.1 {
                 FunctionFields::Statements(spec, start, body) => {
-                    &&& r.0 == (if action == 7 { 1int } else { 0 }) && r.1 == 0
+                    &&& r.0 == (if action == 7 { 1int } else { 0 })
                     &&& spec == (action == 7)
                     &&& start == (if action == 18 { prefix as int } else { 0 })
                     &&& body@ == nodes@.subrange(start as int,
@@ -4991,27 +4988,27 @@ pub enum FunctionFields<'a> {
                 },
                 _ => false,
             },
-            8 | 9 => r == (2usize, action, FunctionFields::List((6 + action) as u64)),
-            10 => r == (2usize, 10u64, FunctionFields::Fixed),
-            11 => r == (3usize, 11u64, FunctionFields::Signature(name, inputs as u64, outputs as u64)),
-            13 => r == (3usize, 13u64, FunctionFields::Condition(10, None)),
-            14 => r == (3usize, 14u64, FunctionFields::Fixed),
-            15 => r == (4usize, 15u64, FunctionFields::Number(countdown.unwrap().invariant)),
-            16 => r == (4usize, 16u64, FunctionFields::Pair(countdown.unwrap().guard, countdown.unwrap().step)),
-            17 => r == (5usize, 17u64, FunctionFields::Condition(12, Some(17))),
-            19 => r == (5usize, 19u64, FunctionFields::Checks),
-            _ => r == (5usize, 20u64, FunctionFields::List(16)),
+            8 | 9 => r == ((action + 5) as usize, FunctionFields::List((6 + action) as u64)),
+            10 => r == (15usize, FunctionFields::Fixed),
+            11 => r == (16usize, FunctionFields::Signature(name, inputs as u64, outputs as u64)),
+            13 => r == (17usize, FunctionFields::Condition(10, None)),
+            14 => r == (18usize, FunctionFields::Fixed),
+            15 => r == (19usize, FunctionFields::Number(countdown.unwrap().invariant)),
+            16 => r == (20usize, FunctionFields::Pair(countdown.unwrap().guard, countdown.unwrap().step)),
+            17 => r == (21usize, FunctionFields::Condition(12, Some(17))),
+            19 => r == (22usize, FunctionFields::Checks),
+            _ => r == (23usize, FunctionFields::List(16)),
         },
 ))]
 pub fn function_fields<'a>(
     action: u64, name: &'a str, inputs: usize, outputs: usize,
     nodes: &'a [Node], prefix: usize, countdown: Option<Countdown>,
-) -> (usize, u64, FunctionFields<'a>) {
+) -> (usize, FunctionFields<'a>) {
     let d = match countdown {
         Some(d) => d,
         None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
     };
-    let [form, template, variant, x, y] = generated_program::omega_function_fields([
+    let [form, template, x, y] = generated_program::omega_function_fields([
         action, inputs as u64, outputs as u64, prefix as u64, nodes.len() as u64,
         d.exit, d.invariant, d.guard, d.step,
     ]).1;
@@ -5025,7 +5022,7 @@ pub fn function_fields<'a>(
         6 => FunctionFields::Pair(x, y),
         _ => FunctionFields::List(x),
     };
-    (template as usize, variant, fields)
+    (template as usize, fields)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5044,7 +5041,7 @@ pub fn always_le(native: bool, left: Atom, right: Atom) -> bool {
 #[derive(Clone, Copy)]
 struct ListPlan {
     data: u64,
-    prefix: bool,
+    prefix: Option<usize>,
     open: u8,
     close: u8,
     sep: [u8; 4],
@@ -5062,7 +5059,7 @@ verus! {
             &&& 10 <= field <= 17
             &&& self.data == (if field <= 11 { 0int } else if field <= 13 { 1 }
                 else if field == 14 || field == 16 { 2 } else { 3 })
-            &&& self.prefix == (field == 11 || field == 13)
+            &&& self.prefix == (if field == 11 || field == 13 { Some(9usize) } else { None })
             &&& self.open == (if field >= 16 { b'[' } else { 0u8 })
             &&& self.close == (if field >= 16 { b']' } else { 0u8 })
             &&& self.ns <= 4 && self.nh <= 4 && self.ng <= 5
@@ -5103,7 +5100,7 @@ fn list_fields(field: u64) -> ListPlan {
     let [data, p, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
         generated_rust::omega_list_fields([field]).1;
     let plan = ListPlan {
-        data, prefix: p == 1, open: l as u8, close: r as u8,
+        data, prefix: if p == 0 { None } else { Some(p as usize) }, open: l as u8, close: r as u8,
         sep: [a as u8,b as u8,c as u8,d as u8], ns: ns as usize,
         head: [e as u8,f as u8,g as u8,h as u8], nh: nh as usize,
         gap: [i as u8,j as u8,k as u8,m as u8,n as u8], ng: ng as usize,
@@ -5394,13 +5391,13 @@ fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 10 <= field <= 17, native ==> field == 10 || field == 12,
     ensures
-        r.is_some() ==> r.unwrap().1 == (field == 11 || field == 13),
+        r.is_some() ==> r.unwrap().1 == (if field == 11 || field == 13 { Some(9usize) } else { None }),
         list_result(field, native, if field <= 11 { pre@ } else { guard@ },
             if field == 14 || field == 16 { result@ } else { fallback@ },
             match r { None => None, Some((bytes,_)) => Some(bytes) }),
 ))]
 pub fn list_text(field: u64, native: bool, pre: &[(Atom,Atom)], guard: &[(Atom,Atom)],
-                 result: &[Atom], fallback: &[Atom]) -> Option<(Vec<u8>,bool)> {
+                 result: &[Atom], fallback: &[Atom]) -> Option<(Vec<u8>,Option<usize>)> {
     let plan = list_fields(field);
     let bounds = if plan.data == 0 { pre } else { guard };
     let values = if plan.data == 2 { result } else { fallback };
@@ -5623,7 +5620,7 @@ pub struct Statements {
     pub args: [Atom; 4],
     pub first: usize,
     pub end: usize,
-    pub rows: [[u64; 4]; 3],
+    pub rows: [[u64; 3]; 3],
     pub sources: [u64; 8],
 }
 
@@ -5634,43 +5631,41 @@ verus! {
             match node {
                 Node::Binary(op, a, b) =>
                     self.first == 1 && self.end == 2 && self.args[0] == a && self.args[1] == b &&
-                    self.emits(1, spec as int, (op == Op::Sub) as int, seq![0u64,1,2]),
+                    self.emits(1, (if spec { 28int } else { 24int }) + (op == Op::Sub) as int, seq![0u64,1,2]),
                 Node::Select { left, right, yes, no } =>
                     self.first == 1 && self.end == 2 && self.args == [left, right, yes, no] &&
                     (if !spec && (left == Atom::Const(0) || right == Atom::Const(u64::MAX)) {
-                        self.emits(1, 0, 3, seq![0u64,3])
-                    } else { self.emits(1, spec as int, 2, seq![0u64,1,2,3,4]) }),
+                        self.emits(1, 27, seq![0u64,3])
+                    } else { self.emits(1, if spec { 30int } else { 26int }, seq![0u64,1,2,3,4]) }),
                 Node::Limb { op, x, y, carry, high } => {
                     let variant = (if spec { 2int } else { 0int }) + (op == Op::Sub) as int;
                     self.args[0] == x && self.args[1] == y && self.args[2] == carry &&
                     (self.first == 0) == (!spec && carry != Atom::Const(0) && carry != Atom::Const(1)) &&
-                    self.end == 3 && self.emits(0, 2, 0, seq![3u64]) &&
-                    self.emits(1, 3, variant, seq![0u64,1,2,3]) &&
-                    if high { self.emits(2, 5, variant, seq![0u64,0]) }
-                    else { self.emits(2, 4, variant, seq![0u64,0,0,0]) }
+                    self.end == 3 && self.emits(0, 31, seq![3u64]) &&
+                    self.emits(1, 32 + variant, seq![0u64,1,2,3]) &&
+                    if high { self.emits(2, 39 + variant, seq![0u64,0]) }
+                    else { self.emits(2, if spec { 35 + variant } else { 36int }, seq![0u64,0,0,0]) }
                 },
             }
         }
 
         pub open spec fn ready(&self) -> bool {
             &&& self.first <= 1 && 2 <= self.end <= 3
-            &&& 5 <= self.rows[1][3] <= 8
+            &&& 5 <= self.rows[1][2] <= 8
             &&& forall|j: int| 0 <= j < 4 ==> #[trigger] self.sources[j] == 0
-            &&& forall|j: int| 4 <= j < self.rows[1][3] ==> #[trigger] self.sources[j] <= 4
+            &&& forall|j: int| 4 <= j < self.rows[1][2] ==> #[trigger] self.sources[j] <= 4
             &&& forall|i: int| self.first <= i < self.end ==> {
                 let r = #[trigger] self.rows[i];
-                &&& r[0] < 6 && r[1] < 4
-                &&& r[0] == 1 ==> r[1] <= 2
-                &&& r[0] == 2 ==> r[1] == 0
-                &&& r[2] <= r[3] <= self.rows[1][3]
-                &&& r[3] - r[2] <= 5
+                &&& 24 <= r[0] < 43
+                &&& r[1] <= r[2] <= self.rows[1][2]
+                &&& r[2] - r[1] <= 5
             }
         }
 
-        pub open spec fn emits(self, index: int, template: int, variant: int, fields: Seq<u64>) -> bool {
+        pub open spec fn emits(self, index: int, template: int, fields: Seq<u64>) -> bool {
             let row = self.rows[index];
-            row[0] == template && row[1] == variant && row[2] <= row[3] <= 8 &&
-                ext_equal(self.sources@.subrange(row[2] as int, row[3] as int), fields)
+            row[0] == template && row[1] <= row[2] <= 8 &&
+                ext_equal(self.sources@.subrange(row[1] as int, row[2] as int), fields)
         }
     }
 }
@@ -5710,13 +5705,13 @@ impl Node {
     pub fn statements(self, spec: bool) -> Statements {
         let p = self.emission(spec);
         let fixed = p.statement == 2 && always_le(!spec, p.args[0], p.args[1]);
-        let (_, [first, end, c0,c1,c2,c3, m0,m1,m2,m3, r0,r1,r2,r3, a,b,c,d,e,f,g,h]) =
+        let (_, [first, end, c0,c1,c2, m0,m1,m2, r0,r1,r2, a,b,c,d,e,f,g,h]) =
             generated_rust::omega_statement_plan([p.statement, p.mode, p.check as u64, spec as u64, fixed as u64]);
         Statements {
             args: p.args,
             first: first as usize,
             end: end as usize,
-            rows: [[c0,c1,c2,c3], [m0,m1,m2,m3], [r0,r1,r2,r3]],
+            rows: [[c0,c1,c2], [m0,m1,m2], [r0,r1,r2]],
             sources: [a,b,c,d,e,f,g,h],
         }
     }
@@ -5819,11 +5814,11 @@ impl Statements {
         requires i < 3,
         ensures r == self.rows[i as int],
     ))]
-    fn row(&self, i: usize) -> [u64; 4] {
-        let [a,b,c,d] = self.rows[0];
-        let [e,f,g,h] = self.rows[1];
-        let [j,k,l,m] = self.rows[2];
-        generated_emit::omega_statement_row([i as u64, a,b,c,d, e,f,g,h, j,k,l,m]).1
+    fn row(&self, i: usize) -> [u64; 3] {
+        let [a,b,c] = self.rows[0];
+        let [e,f,g] = self.rows[1];
+        let [j,k,l] = self.rows[2];
+        generated_emit::omega_statement_row([i as u64, a,b,c, e,f,g, j,k,l]).1
     }
 
     // The low-word row uses the same ID four times. The optional carry
@@ -5831,7 +5826,7 @@ impl Statements {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(),
         ensures
-            forall|j: int| 0 <= j < self.rows[1][3] ==>
+            forall|j: int| 0 <= j < self.rows[1][2] ==>
                 self.bound(id, j, final(text)@, #[trigger] r[j]),
             forall|j: int| 0 <= j < 4 ==> #[trigger] r[j] == r[0],
     ))]
@@ -5843,11 +5838,11 @@ impl Statements {
         let mut i = 4;
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(text@.subrange(0, text@.len() as int), text@.skip(0))); }
-        while i < self.rows[1][3] as usize {
+        while i < self.rows[1][2] as usize {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
-                verus_proof_expr!(4 <= i <= self.rows[1][3] <= 8),
+                verus_proof_expr!(4 <= i <= self.rows[1][2] <= 8),
                 verus_proof_expr!(forall|j: int| 0 <= j < i ==>
                     self.bound(id, j, text@, #[trigger] spans[j])),
                 verus_proof_expr!(forall|j: int| 0 <= j < 4 ==> #[trigger] spans[j] == spans[0]),
@@ -7029,18 +7024,167 @@ pub fn lex<'a>(src: &'a str, words: &Vocabulary) -> Result<Vec<Token<'a>>, ScanE
     }
 }
 
+// Each Omega producer returns one column for a contiguous set of rows.
+// Transpose once so that rendering reads each row in order.
+pub type RustTemplates = [[u64; 129]; 43];
+
+struct RustColumn {
+    heading: [u64; 4],
+    input: [u64; 2],
+    dispatch: [u64; 2],
+    contract: [u64; 8],
+    body: [u64; 8],
+    statement: [u64; 7],
+    wide: [u64; 5],
+    low: [u64; 3],
+    flag: [u64; 4],
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub type Templates = Seq<Seq<Seq<u64>>>;
+    pub type Templates = Seq<[u64; 129]>;
+    impl RustColumn {
+        pub closed spec fn at(&self, k: int) -> u64 {
+            if k < 4 { self.heading[k] }
+            else if k < 6 { self.input[k - 4] }
+            else if k < 8 { self.dispatch[k - 6] }
+            else if k < 16 { self.contract[k - 8] }
+            else if k < 24 { self.body[k - 16] }
+            else if k < 31 { self.statement[k - 24] }
+            else if k < 36 { self.wide[k - 31] }
+            else if k < 39 { self.low[k - 36] }
+            else { self.flag[k - 39] }
+        }
+
+        #[verifier::prophetic]
+        pub closed spec fn generated(&self, i: int) -> bool {
+            let args = ([i as u64],);
+            &&& generated_program::omega_heading_rows.ensures(args, (true, self.heading))
+            &&& generated_program::omega_input_rows.ensures(args, (true, self.input))
+            &&& generated_program::omega_dispatch_rows.ensures(args, (true, self.dispatch))
+            &&& generated_rust::omega_contract_rows.ensures(args, (true, self.contract))
+            &&& generated_rust::omega_body_rows.ensures(args, (true, self.body))
+            &&& generated_emit::omega_statement_rows.ensures(args, (true, self.statement))
+            &&& generated_word::omega_wide_rows.ensures(args, (true, self.wide))
+            &&& generated_word::omega_low_rows.ensures(args, (true, self.low))
+            &&& generated_word::omega_flag_rows.ensures(args, (true, self.flag))
+        }
+    }
 
     #[verifier::prophetic]
-    pub open spec fn layouts_ok<F: Fn([u64; 2]) -> (bool, [u64; 1])>(
-        layouts: [F; 6], table: Templates,
-    ) -> bool {
-        table.len() == 6 &&
-        forall|k: int, v: u64| 0 <= k < 6 && v < 4 && (k == 1 ==> v <= 2) && (k == 2 ==> v == 0)
-            ==> v < table[k].len() && #[trigger] supplies(layouts[k], v, table[k][v as int])
+    pub closed spec fn generated_at(t: Templates, i: int) -> bool {
+        exists|c: RustColumn| #[trigger] c.generated(i)
+            && forall|k:int| 0 <= k < 43 ==> #[trigger] t[k][i] == c.at(k)
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i <= 128,
+    ensures r.generated(i as int),
+))]
+fn read_column(i: u64) -> RustColumn {
+    RustColumn {
+        heading: generated_program::omega_heading_rows([i]).1,
+        input: generated_program::omega_input_rows([i]).1,
+        dispatch: generated_program::omega_dispatch_rows([i]).1,
+        contract: generated_rust::omega_contract_rows([i]).1,
+        body: generated_rust::omega_body_rows([i]).1,
+        statement: generated_emit::omega_statement_rows([i]).1,
+        wide: generated_word::omega_wide_rows([i]).1,
+        low: generated_word::omega_low_rows([i]).1,
+        flag: generated_word::omega_flag_rows([i]).1,
+    }
+}
+
+impl RustColumn {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires k < 43,
+        ensures r == self.at(k as int),
+    ))]
+    fn value(&self, k: usize) -> u64 {
+        let [h0, h1, h2, h3] = self.heading;
+        let [i4, i5] = self.input;
+        let [d6, d7] = self.dispatch;
+        let [c8, c9, c10, c11, c12, c13, c14, c15] = self.contract;
+        let [b16, b17, b18, b19, b20, b21, b22, b23] = self.body;
+        let [s24, s25, s26, s27, s28, s29, s30] = self.statement;
+        let [w31, w32, w33, w34, w35] = self.wide;
+        let [l36, l37, l38] = self.low;
+        let [f39, f40, f41, f42] = self.flag;
+        generated_program::omega_rust_cell([
+            k as u64,
+            h0, h1, h2, h3,
+            i4, i5,
+            d6, d7,
+            c8, c9, c10, c11, c12, c13, c14, c15,
+            b16, b17, b18, b19, b20, b21, b22, b23,
+            s24, s25, s26, s27, s28, s29, s30,
+            w31, w32, w33, w34, w35,
+            l36, l37, l38,
+            f39, f40, f41, f42,
+        ]).1[0]
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires i < 129,
+    ensures forall|k:int, j:int| 0 <= k < 43 && 0 <= j < 129 ==>
+        #[trigger] final(t)[k][j] == (if j == i { col.at(k) } else { old(t)[k][j] }),
+))]
+fn set_column(t: &mut RustTemplates, i: usize, col: &RustColumn) {
+    let mut k = 0;
+    while k < 43 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            k <= 43, i < 129,
+            verus_proof_expr!(forall|r:int, j:int| 0 <= r < 43 && 0 <= j < 129 ==>
+                #[trigger] t[r][j] == (if r < k && j == i { col.at(r) } else { old(t)[r][j] })),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((43-k,));
+        t[k][i] = col.value(k);
+        k += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(t =>
+    ensures forall|i:int| 0 <= i < 129 ==> #[trigger] generated_at(t@, i),
+))]
+pub fn rust_templates() -> RustTemplates {
+    let mut t = [[0u64; 129]; 43];
+    let mut i = 0;
+    while i < 129 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 129,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] generated_at(t@, j)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((129-i,));
+        let col = read_column(i as u64);
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<Templates> = verus_exec_expr!(Ghost(t@));
+        set_column(&mut t, i, &col);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j:int| 0 <= j < i implies #[trigger] generated_at(t@, j) by {
+                assert(generated_at(prev@, j));
+                let old_col = choose|c: RustColumn| #[trigger] c.generated(j)
+                    && forall|k:int| 0 <= k < 43 ==> #[trigger] prev@[k][j] == c.at(k);
+                assert forall|k:int| 0 <= k < 43 implies #[trigger] t[k][j] == old_col.at(k) by {
+                    assert(prev@[k][j] == old_col.at(k));
+                }
+            }
+            assert(col.generated(i as int));
+            assert(generated_at(t@, i as int));
+        }
+        i += 1;
+    }
+    t
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
 
     // Every placeholder must receive the complete spelling of the
     // corresponding source, including repeated temporary numbers.
@@ -7048,10 +7192,10 @@ verus! {
     pub open spec fn statement_output(p: Statements, id: usize, row: int, t: Templates,
                                 before: Seq<u8>, after: Seq<u8>, args: Seq<Seq<u8>>) -> bool {
         let r = p.rows[row];
-        let template = t[r[0] as int][r[1] as int];
-        &&& args.len() == r[3] - r[2]
+        let template = t[r[0] as int]@;
+        &&& args.len() == r[2] - r[1]
         &&& forall|j: int| 0 <= j < args.len() ==> spells(#[trigger] args[j],
-                field_key(p.args, id, p.sources[r[2] + j]))
+                field_key(p.args, id, p.sources[r[1] + j]))
         &&& exists|n: int| 0 <= n <= 128 && template[n] == 0
             && #[trigger] rendered(template, args, n).is_some()
             && rendered(template, args, n).unwrap().0 == args.len()
@@ -7158,30 +7302,28 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    requires p.ready(), layouts_ok(layouts, table@),
-        forall|j: int| 0 <= j < p.rows[1][3] ==> p.bound(id, j, text@, #[trigger] spans[j]),
-    ensures result.is_ok() ==> rows_output(*p, id, p.end as int, table@, old(out)@, final(out)@),
+    requires p.ready(),
+        forall|j: int| 0 <= j < p.rows[1][2] ==> p.bound(id, j, text@, #[trigger] spans[j]),
+    ensures result.is_ok() ==> rows_output(*p, id, p.end as int, layouts@, old(out)@, final(out)@),
 ))]
-fn write_rows<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
-    out: &mut Vec<u8>, layouts: [F; 6], p: &Statements, id: usize,
+fn write_rows(
+    out: &mut Vec<u8>, layouts: &RustTemplates, p: &Statements, id: usize,
     text: &[u8], spans: &[(usize, usize); 8],
-    #[cfg(verus_keep_ghost)] table: Ghost<Templates>,
 ) -> Result<(), (usize, usize, bool)> {
     let mut i = p.first;
     #[cfg(verus_keep_ghost)]
-    proof! { empty_rows(*p, id, table@, out@); }
+    proof! { empty_rows(*p, id, layouts@, out@); }
     while i < p.end {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(p.ready() && p.first <= i <= p.end),
-            verus_proof_expr!(layouts_ok(layouts, table@)),
-            verus_proof_expr!(forall|j: int| 0 <= j < p.rows[1][3] ==>
+            verus_proof_expr!(forall|j: int| 0 <= j < p.rows[1][2] ==>
                 p.bound(id, j, text@, #[trigger] spans[j])),
-            verus_proof_expr!(rows_output(*p, id, i as int, table@, old(out)@, out@)),
+            verus_proof_expr!(rows_output(*p, id, i as int, layouts@, old(out)@, out@)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((3 - i,));
-        let [k, v, a, z] = p.row(i);
+        let [k, a, z] = p.row(i);
         let fields = Fields::Bound(text, &spans[a as usize..z as usize]);
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
@@ -7189,25 +7331,21 @@ fn write_rows<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
         proof! {
             assert forall|j: int| 0 <= j < z - a implies
                 p.bound(id, a + j, text@, #[trigger] spans[a + j]) by {}
-            assert(v < table@[k as int].len()) by {
-                assert(supplies(layouts[k as int], v, table@[k as int][v as int]));
-            }
             assert(fields.valid());
             assert forall|j: int| 0 <= j < fields.values().len() implies
                 spells(#[trigger] fields.values()[j], field_key(p.args, id, p.sources[a + j])) by {
                 assert(p.bound(id, a + j, text@, spans[a + j]));
             }
         }
-        match render(out, layouts[k as usize], v, fields,
-                     #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(table@[k as int][v as int]))) {
+        match render_rust(out, &layouts[k as usize], fields) {
             Err(e) => return Err(e),
             Ok(()) => {}
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             reveal(statement_output);
-            assert(statement_output(*p, id, i as int, table@, prior@, out@, fields.values()));
-            append_row(*p, id, i as int, table@, old(out)@, prior@, out@, fields.values());
+            assert(statement_output(*p, id, i as int, layouts@, prior@, out@, fields.values()));
+            append_row(*p, id, i as int, layouts@, old(out)@, prior@, out@, fields.values());
         }
         i += 1;
     }
@@ -7215,23 +7353,21 @@ fn write_rows<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    requires base + nodes.len() <= usize::MAX, layouts_ok(layouts, table@),
-    ensures result.is_ok() ==> nodes_output(nodes@, base, spec, nodes.len() as int, table@, old(out)@, final(out)@),
+    requires base + nodes.len() <= usize::MAX,
+    ensures result.is_ok() ==> nodes_output(nodes@, base, spec, nodes.len() as int, layouts@, old(out)@, final(out)@),
 ))]
-pub fn write_statements<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
-    out: &mut Vec<u8>, nodes: &[Node], base: usize, spec: bool, layouts: [F; 6],
-    #[cfg(verus_keep_ghost)] table: Ghost<Templates>,
+pub fn write_statements(
+    out: &mut Vec<u8>, nodes: &[Node], base: usize, spec: bool, layouts: &RustTemplates,
 ) -> Result<(), (usize, usize, bool)> {
     let mut text = Vec::new();
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
-    proof! { empty_nodes(nodes@, base, spec, table@, out@); }
+    proof! { empty_nodes(nodes@, base, spec, layouts@, out@); }
     while i < nodes.len() {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(i <= nodes.len() && base + nodes.len() <= usize::MAX),
-            verus_proof_expr!(layouts_ok(layouts, table@)),
-            verus_proof_expr!(nodes_output(nodes@, base, spec, i as int, table@, old(out)@, out@)),
+            verus_proof_expr!(nodes_output(nodes@, base, spec, i as int, layouts@, old(out)@, out@)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((nodes.len() - i,));
@@ -7240,14 +7376,14 @@ pub fn write_statements<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
         let spans = p.bind(id, &mut text);
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
-        match write_rows(out, layouts, &p, id, &text, &spans, #[cfg(verus_keep_ghost)] table) {
+        match write_rows(out, layouts, &p, id, &text, &spans) {
             Err(e) => return Err(e),
             Ok(()) => {}
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(rows_output(p, id, p.end as int, table@, prior@, out@));
-            append_node(nodes@, base, spec, i as int, table@, old(out)@, prior@, out@, p);
+            assert(rows_output(p, id, p.end as int, layouts@, prior@, out@));
+            append_node(nodes@, base, spec, i as int, layouts@, old(out)@, prior@, out@, p);
         }
         i += 1;
     }
@@ -7340,6 +7476,36 @@ verus! {
         && (forall|x: [u64; 2], v: (bool, [u64; 1])| x[0] == kind && x[1] <= 128
             && #[trigger] layout.ensures((x,), v) ==> v.1[0] == t[x[1] as int])
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires args.valid(),
+    ensures match r {
+        Ok(()) => args.values().len() <= 128 && exists|n: int| 0 <= n <= 128 && row@[n] == 0
+            && #[trigger] rendered(row@, args.values(), n).is_some()
+            && rendered(row@, args.values(), n).unwrap().0 == args.values().len()
+            && final(out)@ == old(out)@ + rendered(row@, args.values(), n).unwrap().1,
+        Err((pos, slot, nonbyte)) => final(out)@ == old(out)@ && pos <= 128 && slot <= args.values().len()
+            && rendered(row@, args.values(), pos as int).is_some()
+            && rendered(row@, args.values(), pos as int).unwrap().0 == slot
+            && nonbyte == (row@[pos as int] > 255)
+            && (nonbyte || args.values().len() > 128
+                || (row@[pos as int] == 0 && slot != args.values().len())
+                || (row@[pos as int] != 0 && pos == 128)
+                || (row@[pos as int] == 64 && slot == args.values().len())),
+    },
+))]
+pub fn render_rust(out: &mut Vec<u8>, row: &[u64; 129], args: Fields<'_>)
+    -> Result<(), (usize, usize, bool)>
+{
+    let read = |x: [u64; 2]| {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures(|r: (bool, [u64; 1])| [
+            verus_proof_expr!(x[1] <= 128 ==> r.1[0] == row[x[1] as int])
+        ]);
+        (true, [if x[1] < 129 { row[x[1] as usize] } else { 0 }])
+    };
+    render(out, read, 0, args, #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(row@)))
 }
 
 /// Read only the requested layout positions. The host supplies the
