@@ -185,7 +185,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary 51497e091ff7a6496791b37157938e89e49e0be43a2863da6a8830b439f5650a Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary a857a70596cbacbc3d48162e6df339ac54ffb7aa75f6df88e0527677b5f03501 Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -201,7 +201,7 @@ pub fn validate(f: &Function) -> Result<()> {
     let roots = std::cell::OnceCell::new();
     let root = |a| match a {
         Atom::Temp(_) => {
-            let table = roots.get_or_init(|| crate::front::Words::build(&f.nodes).roots);
+            let table = roots.get_or_init(|| column::words(&f.nodes).roots);
             column::word_root(a, table)
         }
         _ => a,
@@ -265,6 +265,10 @@ pub fn validate(f: &Function) -> Result<()> {
                 Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, range(carry).hi),
                 Node::Binary(op, x, y) => (op, None, x, y, 0),
             };
+            if op == Op::Sub && limb.is_none() && same_word(x, y) {
+                limits.push(Interval { lo: 0, hi: 0 });
+                continue;
+            }
             if let Some(source) = column::remainder(&f.nodes[..i], node) {
                 limits.push(range(source));
                 continue;
@@ -274,8 +278,7 @@ pub fn validate(f: &Function) -> Result<()> {
                 || chained(OrderSource::Node(i, node))
                 || matches!(node, Node::Limb { carry, high: false, .. } if
                     column::cleared_borrow(prefix, &f.requires, x, y, carry)
-                    || column::cleared_borrow(prefix, guards, x, y, carry))
-                || limb.is_none() && same_word(x, y));
+                    || column::cleared_borrow(prefix, guards, x, y, carry)));
             let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
             match error {
                 0 => limits.push(bound),

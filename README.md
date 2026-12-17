@@ -689,19 +689,20 @@ its source. Reused operations still undergo the requested width check.
 Only appending a node spends one of the 4,096 slots shared by all
 functions. [Verus](src/column.rs) checks the resulting vector, including
 the new index and unchanged prefix. Rust supplies the previous functions'
-node count, the body boundary, the contract phase and exact index entries.
+node count, the body boundary and the contract phase.
 
 A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
-Successful contracts try the original SSA keys first. On a mismatch,
-[Omega](bootstrap/wiring.omega) identifies the source of a single-word
-`0+x`, `x+0` or `x-0` in either spelling. Rust visits the body once
-in order. The same SSA index looks up the complete keys of operations
-on representative operands. [Verus](src/column.rs) checks that extending
-this table preserves values and that matching keys give the same result.
-This relies on Rust binding each temporary to its defining node and
-supplying representatives in body order. Width checks and call
-requirements still apply. Both `(x-x)+0` and `(x+0)-x` can prove zero.
-The original arithmetic is checked and multiword borrows keep their rules.
+Successful contracts try the original SSA keys first. On a miss,
+[Omega](bootstrap/wiring.omega) uses single-word representatives to
+recognize `x+0`, `0+x`, `x-0` and same-source subtraction. For example,
+`x+(y-y)` retains both operations and the difference has bounds `[0,0]`.
+Equal witness values alone cannot justify replacing `y-z` with zero.
+[Verus](src/column.rs) checks the actual table construction for each
+prefix, the complete operation keys and the values returned by lookup.
+Rust supplies the ordered body and binds temporaries to their definitions.
+Width, overflow and call checks remain active. Each same-wire subtraction
+can reuse the per-bit reflexive borrow proof. The kernel checks the
+derived clauses. Multiword borrows keep their original rules.
 
 For a `U64` success equation, `(x+y)+(x+z)` can also match
 `(x+x)+(y+z)`. You can group the first operand in `(y+z)+x==result`

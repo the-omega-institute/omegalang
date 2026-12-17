@@ -283,7 +283,7 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 85e51d6a4a3e77faa0824c3aa3f4ba50d159590002bd36b90db7d9cde304b602 Execute one ordered SSA operation and store the selected output and proof inputs.
+    // verus-boundary 38499d33ebd3892e3cc30923c084372f457edbe70660f6779f92eb825564aa91 Execute one ordered SSA operation and store the selected output and proof inputs.
     fn node(
         &mut self, node: Node, predicate: bool, checks: usize, wires: &[Wire; 4], values: &mut Values,
     ) -> Result<()> {
@@ -310,7 +310,9 @@ impl Circuit {
             _ => return Err(GAP.into()),
         };
         if branch != 0 {
-            self.fault(wires[branch as usize], flag)?;
+            // A same-source subtraction has the same borrow chain as x <= x.
+            let goal = self.and(wires[branch as usize], flag)?;
+            self.record(goal, node.zero_source().map(|_| ((x, y), &*values)));
         }
         values.0.push(out);
         Ok(())
