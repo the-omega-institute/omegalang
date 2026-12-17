@@ -254,10 +254,15 @@ the quantifier's outer parentheses. A closed quantified group cannot
 continue with `&&`. For an existential failure, use one strict comparison
 per guard slot.
 
-[Verus](src/column.rs) checks how the open prefix shrinks, when scanning
-stops and when to require `)`, consume `&&` or advance to the next slot.
-[Rust](src/front.rs) supplies token codes and nesting depth, consumes
-the required delimiters and replays each slot from the saved position.
+[Verus](src/column.rs) checks the complete lookahead on the parser's
+token slice against a recursive definition. Only consecutive opening
+parentheses can enter the prefix. A closed level cannot rejoin it.
+The Omega rules decide which closes surround the binder and when to
+read a comparison, consume `)` or `&&`, replay a slot or finish. Verus
+checks each transition and the slot used for the strict complement.
+This assumes nonempty tokens with correctly assigned grammar codes.
+[Rust](src/front.rs) consumes the delimiters, reads comparisons and
+restores the saved cursor. The proof does not cover that whole parser.
 Success must reproduce the entire guard in order. Failure must give
 one strict complement per index. Each comparison checks both atom
 kinds and their full payloads. [Verus](src/column.rs) checks the phase
