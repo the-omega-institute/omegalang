@@ -653,15 +653,21 @@ both lanes of `p` or the pair `[11,22]`. Each literal must fit its lane.
 Both arms keep their arithmetic, width and call checks even when the
 result is unused.
 
-[order_plan](bootstrap/expr.omega) compares from the lowest word up.
-A higher unequal word overrides the lower comparison. For a single-word
-scalar result, [seed](bootstrap/wiring.omega) selects the arms directly.
-For a register or wide scalar it requests one Boolean decision shared by
-all output positions. [Verus](src/column.rs) checks the layout, the seed
-values and which operand each output node reads for either Boolean value.
-Rust visits the positions in order, looks up each pair of operands and
-links it to that decision in SSA. For each single-word selection the
-witness records two arithmetic conversions checked by the MM0 kernel.
+[order_plan](bootstrap/expr.omega) starts at the lowest word and selects
+the operands and next position for each comparison node. A tie keeps the
+previous decision. For example, with the low word first, `[0,1]` exceeds
+`[MAX,0]` but precedes `[1,1]`. The low word of `<=` needs only one test.
+Equality and all higher words also need the reverse test.
+[seed](bootstrap/wiring.omega) selects a scalar arm directly or shares a
+single Boolean result across the words of a wide scalar or register.
+
+[Verus](src/column.rs) checks advancement, the effect of each emitted node
+on the selected arm, and the complete comparison against unsigned integers
+with up to 64 words. Both construction and contract lookup use the same
+output positions and operand pairs. Rust starts at word zero with the true
+arm, binds the preceding result to its SSA reference and supplies that
+reference to the next step. Each single-word selection still records two
+arithmetic conversions for MM0 verification on the witness.
 
 An ordinary or guarded success contract can describe
 `select(n==1,[0,2],[2,0])` as `[select(n==1,0,2),select(n==1,2,0)]`,

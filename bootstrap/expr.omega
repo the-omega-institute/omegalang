@@ -217,17 +217,25 @@ fn projection(pair:U64, dot:U64, one:U64) -> U64
     return select(pair<=0,select(dot<=0,1,0),field);
 }
 
-// Compare the next more significant word. The outer test is left <= right.
-// When that passes, right <= left means a tie and keeps the previous result.
-// On the lowest word, <= needs only the outer test.
-// Output: [need reverse test, choose true on strict less].
-fn order_plan(equal:U64, low:U64) -> Reg[2]
-    witness(equal=0,low=0)
-    requires equal<=1 && low<=1
-    ensures result==[select(low==1,equal,1),select(equal==1,0,1)]
+// One select node per step. Reverse (b <= a) holds the position for
+// the forward test. Only the low word of <= can go straight to a <= b.
+// Result: next word, pending forward test, then four operand slots
+// in [a,b,prior,on,off].
+fn order_plan(equal:U64,pos:U64,pending:U64) -> Reg[6]
+    witness(equal=0,pos=1,pending=0)
+    requires equal<=1 && pos<=63 && pending<=1
+    ensures result==[
+        select(select(pending==1,0,select(pos<=0,equal,1))==1,pos,pos+1),
+        select(pending==1,0,select(pos<=0,equal,1)),
+        select(pending==1,0,select(pos<=0,equal,1)),
+        select(select(pending==1,0,select(pos<=0,equal,1))==1,0,1),2,
+        select(equal==1,4,select(select(pending==1,0,select(pos<=0,equal,1))==1,3,4))]
 {
-    let reverse=select(low==1,equal,1);
-    return [reverse,select(equal==1,0,1)];
+    let reverse=select(pending==1,0,select(pos<=0,equal,1));
+    let next=select(reverse==1,pos,pos+1);
+    let right=select(reverse==1,0,1);
+    let other=select(equal==1,4,select(reverse==1,3,4));
+    return [next,reverse,reverse,right,2,other];
 }
 
 // binding has checked shape and width. Read the original word (1)
