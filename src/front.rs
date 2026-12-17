@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, Intern, Lookup, Slot, TypeForm, WordView, omega_kind},
+    column::{self, DeclError, Heading, Intern, Lookup, Slot, TypeForm, WordView, omega_kind},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -547,14 +547,14 @@ impl<'a> Parser<'a> {
     fn at(&self, offset: usize) -> column::Look {
         self.cursor.tokens.get(offset).map(|t| t.look).unwrap_or_default()
     }
-    // verus-boundary 455b4d51a9f72d95bea85d1d61b0bcc4668a76da005e81aaa917f204f4db2636 Pass the cached delimiter slots to the generated type grammar.
-    fn type_form(&self, bind: bool) -> TypeForm {
-        column::type_form(self.peek().as_bytes(), bind, self.at(1).sep, self.at(3).sep, self.at(5).sep)
+    // verus-boundary 1e57f73efdd4eda11cfe396d74bf0bad38e09870cabf28bacc5968b32a321976 Pass the cached delimiter slots to the generated type grammar.
+    fn type_form(&self) -> TypeForm {
+        column::type_form(self.peek().as_bytes(), false, self.at(1).sep, self.at(3).sep, self.at(5).sep)
     }
 
-    // verus-boundary 18f2d3752bdd8f58e24bccba2366d08503a10a212f875cb0be6591e573a2e9a0 Consume the selected form and resolve numeric arguments or the module-local alias.
+    // verus-boundary 965e3d18754c0cf1e04422bb02857f0e95140518b12d1a3b013e1b5e0a9dee0f Consume the selected form and resolve numeric arguments or the module-local alias.
     fn ty(&mut self, types: &Types) -> Result<Type> {
-        let form = self.type_form(false);
+        let form = self.type_form();
         match form {
             TypeForm::Alias => {
                 return types
@@ -1465,7 +1465,27 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary cdd67053f12419dda3d458c052c546455f85d3b35c94ba7c741eaf90cf6ed988 Apply accepted declaration reads and scope changes to the module stream.
+
+// verus-boundary 8d1f884b698f345d85a761b4cb0bf211824c844244f7f36d08c71b977bbcfb43 Format the first rejected declaration using the original spelling.
+fn declaration_error(e: DeclError<'_>) -> String {
+    match e {
+        DeclError::Terminal(state, got) => {
+            let expected = crate::emit::expand(column::generated_decl::omega_terminal, state, &[]);
+            format!("PARSE_ERROR: expected {expected}, got {got:?}")
+        }
+        DeclError::Binder(key, got) => format!("PARSE_ERROR: expected {key}, got {got:?}"),
+        DeclError::Builtin(name) => format!("TYPE_ERROR: cannot redefine built-in type {name}"),
+        DeclError::Identifier(name) => format!("PARSE_ERROR: invalid identifier {name}"),
+        DeclError::MissingBinder => "PARSE_ERROR: missing width name".into(),
+        DeclError::Number => "TYPE_ERROR: expected U64 literal".into(),
+        DeclError::Duplicate(w) => format!("TYPE_ERROR: duplicate instance width {w}"),
+        DeclError::Range(w) => format!("TYPE_ERROR: instance width {w} outside 1..4096"),
+        DeclError::Eof => "PARSE_ERROR: unexpected end of file".into(),
+        DeclError::Empty => "PARSE_ERROR: no functions".into(),
+    }
+}
+
+// verus-boundary a02aab8124752eb26e3d2608e4f1f5d618e5f4e346e8a0eb20eab47be7f3e2af Apply accepted declaration reads and scope changes to the module stream.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1482,69 +1502,24 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
     let mut module = &tokens[..0];
     let mut module_start = 0;
     loop {
-        let declaration = p.cursor;
-        let mut state = 0;
-        let mut name = String::new();
-        let mut ty = Type::default();
-        let mut key: &str = "";
-        let mut widths = Vec::new();
-        let visible = loop {
-            let exports = funcs.values.len();
-            state = column::declaration(state, p.peek().as_bytes(), exports);
-            let (read, action, first, limit) = column::declaration_read(
-                state, p.peek().as_bytes(), key.as_bytes(), module_start, exports,
-            );
-            match read {
-                0 => {
-                    let expected = crate::emit::expand(column::generated_decl::omega_terminal, state, &[]);
-                    return Err(format!("PARSE_ERROR: expected {expected}, got {:?}", p.peek()));
-                }
-                1 => { p.word()?; }
-                2 => {
-                    let part = p.word()?;
-                    p.identifier(part)?;
-                }
-                3 => {
-                    if p.type_form(true) != TypeForm::Alias {
-                        return Err(format!("TYPE_ERROR: cannot redefine built-in type {}", p.peek()));
-                    }
-                    name = p.ident()?;
-                }
-                4 => ty = p.ty(&types)?,
-                5 => {
-                    let binder = p.word().map_err(|_| "PARSE_ERROR: missing width name")?;
-                    key = p.identifier(binder)?;
-                }
-                6 => {
-                    let width = p.number()?;
-                    match column::instance_width(width, widths.contains(&width)) {
-                        1 => widths.push(width),
-                        2 => return Err(format!("TYPE_ERROR: duplicate instance width {width}")),
-                        _ => return Err(format!("TYPE_ERROR: instance width {width} outside 1..4096")),
-                    }
-                }
-                7 => return Err(format!("PARSE_ERROR: expected {key}, got {:?}", p.peek())),
-                8 => return Ok(funcs.values),
-                9 => return Err("PARSE_ERROR: no functions".into()),
-                _ => unreachable!("invalid declaration token"),
+        let (key, widths, first, limit) = match p.cursor.heading(module_start, funcs.values.len())
+            .map_err(declaration_error)?
+        {
+            Heading::End => return Ok(funcs.values),
+            Heading::Module(path, begin) => {
+                types = Types::new();
+                module = path;
+                module_start = begin;
+                continue;
             }
-            match action {
-                0 => continue,
-                1 => {
-                    types = Types::new();
-                    module = declaration.path(p.cursor.position, true)
-                        .ok_or("PARSE_ERROR: missing module path")?;
-                    module_start = first;
-                }
-                2 => {
-                    types.bind(name, ty).ok_or("TYPE_ERROR: duplicate type")?;
-                }
-                3 => break Some((first, limit)),
-                _ => unreachable!("invalid declaration action"),
+            Heading::Alias(name) => {
+                let ty = p.ty(&types)?;
+                p.cursor.end_alias().map_err(declaration_error)?;
+                types.bind(name.to_owned(), ty).ok_or("TYPE_ERROR: duplicate type")?;
+                continue;
             }
-            break None;
+            Heading::Group(key, widths, first, limit) => (key, widths, first, limit),
         };
-        let Some((first, limit)) = visible else { continue };
         let start = p;
         for index in 0.. {
             let binding = match column::instance(widths.len(), index) {

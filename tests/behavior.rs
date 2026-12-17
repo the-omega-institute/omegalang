@@ -4562,8 +4562,9 @@ fn declaration_reads_require_the_entire_terminal_before_changing_scope() {
     ] {
         let read = |w: &[u8]| column::declaration_read(state, w, b"WidthParameter", 2, 5);
         let word = spelling.as_bytes();
-        assert_eq!(read(word), (1, effect, if effect == 1 { 5 } else { 2 }, 5));
-        let reject = (if state == 23 { 7 } else { 0 }, 0, 2, 5);
+        let op = match effect { 1 => 10, 2 => 11, 3 => 12, _ => 1 };
+        assert_eq!(read(word), (op, if effect == 1 { 5 } else { 2 }, 5));
+        let reject = (if state == 23 { 7 } else { 0 }, 2, 5);
         for i in 0..word.len() {
             assert_eq!(read(&word[..i]), reject);
             let mut changed = word.to_vec();
@@ -4576,6 +4577,53 @@ fn declaration_reads_require_the_entire_terminal_before_changing_scope() {
 }
 
 #[test]
+fn declaration_cursor_returns_exact_paths_aliases_and_ordered_instances() {
+    use column::{Cursor, Heading};
+    let ts = front::lex("module a::b::c; type T=U64; @instantiate(W=[4096,01,8]) fn<const W:usize> f").unwrap();
+    let mut at = Cursor { tokens: &ts, position: 33 };
+    let Heading::Module(path, first) = at.heading(1, 4).unwrap() else { panic!() };
+    assert!(std::ptr::eq(path, &ts[1..6]));
+    assert_eq!((first, at.position), (4, 40));
+    let Heading::Alias(name) = at.heading(first, 4).unwrap() else { panic!() };
+    assert_eq!((name, at.tokens[0].raw), ("T", "U64"));
+    assert!(at.end_alias().is_err());
+    assert_eq!(at.take(1, column::Slot::Span).unwrap()[0].raw, "U64");
+    at.end_alias().unwrap();
+    let Heading::Group(key, widths, begin, limit) = at.heading(first, 7).unwrap() else { panic!() };
+    assert_eq!((key, begin, limit), ("W", 4, 7));
+    assert_eq!(widths, [4096, 1, 8]);
+    assert_eq!((at.tokens.len(), at.tokens[0].raw), (1, "f"));
+    assert_eq!(at.position, 33 + ts.len() - 1);
+}
+
+#[test]
+fn rejected_declarations_keep_the_cursor_and_the_first_error() {
+    use column::Cursor;
+    for (text, error) in [
+        ("module a::", "PARSE_ERROR: unexpected end of file"),
+        ("type Nat", "TYPE_ERROR: cannot redefine built-in type Nat"),
+        ("@instantiate(B=[8,08]) fn<const C:", "TYPE_ERROR: duplicate instance width 8"),
+        ("@instantiate(B=[1,0,01])", "TYPE_ERROR: instance width 0 outside 1..4096"),
+        ("@instantiate(B=[1,18446744073709551616])", "TYPE_ERROR: expected U64 literal"),
+        ("@instantiate(B=[1,2]) fn<const BB", "PARSE_ERROR: expected B, got \"BB\""),
+    ] {
+        let ts = front::lex(text).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 21 };
+        assert!(at.heading(1, 3).is_err());
+        assert_eq!(at.position, 21);
+        assert!(std::ptr::eq(at.tokens, ts.as_slice()));
+        assert_eq!(front::parse(text).unwrap_err(), error);
+    }
+    for (text, error) in [
+        ("type T=Unknown", "TYPE_ERROR: unknown type"),
+        ("type T=U64", "PARSE_ERROR: expected ;, got \"\""),
+        ("type T=U64; type T=U64 fn", "PARSE_ERROR: expected ;, got \"fn\""),
+    ] {
+        assert_eq!(front::parse(text).unwrap_err(), error);
+    }
+}
+
+#[test]
 fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
     let src = "module a::b; type T=U64;
         fn prior(x:T)->T witness(x=1) requires x<=1 ensures result==x {return x;}
@@ -4584,7 +4632,8 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
     let fs = front::parse(src).unwrap();
     assert_eq!(fs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
                ["prior", "copy_b16", "copy_b8"]);
-    let (_, _, first, limit) = column::declaration_read(26, b">", b"W", 0, 1);
+    let (op, first, limit) = column::declaration_read(26, b">", b"W", 0, 1);
+    assert_eq!(op, 12);
     assert_eq!(column::symbol_slot(1, first, limit, false), Some(0));
     assert_eq!(column::symbol_slot(2, first, limit, false), None);
     let self_call = src.replace("t=prior(x)", "t=copy_b16(x)");
