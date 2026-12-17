@@ -4987,6 +4987,241 @@ pub fn reuse(
     ([None, shared, direct][source as usize], pair)
 }
 
+// Only two complete selection hits can supply a pair. The zero sentinel
+// leaves every slot (including temporary 0) available to the SSA.
+pub struct Projections {
+    slots: Vec<u16>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Projections {
+        pub closed spec fn other(&self, a: Atom) -> Option<Atom> {
+            match a {
+                Atom::Temp(i) if i < self.slots.len() && self.slots@[i as int] > 0 =>
+                    Some(Atom::Temp((self.slots@[i as int]-1) as usize)),
+                _ => None,
+            }
+        }
+
+        pub open spec fn sound(&self, read: spec_fn(Atom) -> u64) -> bool {
+            forall|a:Atom| #[trigger] self.other(a).is_some() ==>
+                read(self.other(a).unwrap()) == read(a)
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures forall|a:Atom| r.other(a).is_none(),
+))]
+pub fn projections() -> Projections {
+    Projections { slots: Vec::new() }
+}
+
+impl Projections {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r ==> forall|a:Atom| self.other(a).is_none(),
+    ))]
+    pub fn is_empty(&self) -> bool { self.slots.is_empty() }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == self.other(a),
+    ))]
+    pub fn get(&self, a: Atom) -> Option<Atom> {
+        if let Atom::Temp(i) = a {
+            if i < self.slots.len() && self.slots[i] != 0 {
+                return Some(Atom::Temp((self.slots[i]-1) as usize));
+            }
+        }
+        None
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires i < 4096, j < 4096,
+        ensures final(self).other(Atom::Temp(i)) == Some(Atom::Temp(j)),
+            final(self).other(Atom::Temp(j)) == Some(Atom::Temp(i)),
+            forall|a:Atom| a != Atom::Temp(i) && a != Atom::Temp(j) ==>
+                #[trigger] final(self).other(a) == old(self).other(a),
+            forall|read:spec_fn(Atom) -> u64| old(self).sound(read)
+                && read(Atom::Temp(i)) == read(Atom::Temp(j)) ==> #[trigger] final(self).sound(read),
+    ))]
+    pub fn remember(&mut self, i: usize, j: usize) {
+        let end = if i < j { j } else { i };
+        while self.slots.len() <= end {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                end < 4096, i <= end, j <= end,
+                verus_proof_expr!(old(self).slots.len() <= self.slots.len()),
+                verus_proof_expr!(forall|k:int| 0 <= k < self.slots.len() ==>
+                    self.slots@[k] == (if k < old(self).slots.len() { old(self).slots@[k] } else { 0u16 })),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((end + 1 - self.slots.len(),));
+            self.slots.push(0);
+        }
+        self.slots[i] = (j+1) as u16;
+        self.slots[j] = (i+1) as u16;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|a:Atom| a != Atom::Temp(i) && a != Atom::Temp(j) implies
+                #[trigger] self.other(a) == old(self).other(a) by {
+                if let Atom::Temp(k) = a {
+                    if k < self.slots.len() { let value = self.slots@[k as int]; }
+                }
+            }
+        }
+    }
+}
+
+type ViewPos = [u64; 4];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn view_rank(p: ViewPos) -> int {
+        8*p[0] + 4*p[1] + 2*p[2] + p[3]
+    }
+
+    pub open spec fn within_view(p: ViewPos, last: ViewPos) -> bool {
+        p[0] <= last[0] <= 1 && p[1] <= last[1] <= 1 &&
+        p[2] <= last[2] <= 1 && p[3] <= last[3] <= 1
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires within_view(p,last),
+    ensures r.is_none() == (p == last),
+        r.is_some() ==> within_view(r.unwrap(),last) && view_rank(r.unwrap()) > view_rank(p),
+        forall|q:ViewPos| #[trigger] within_view(q,last) && view_rank(q) > view_rank(p) ==>
+            r.is_some() && view_rank(q) >= view_rank(r.unwrap()),
+))]
+fn next_view(p: ViewPos, last: ViewPos) -> Option<ViewPos> {
+    let [end,a,b,c,d] = generated_terminal::omega_next_view([
+        p[0],p[1],p[2],p[3],last[0],last[1],last[2],last[3],
+    ]).1;
+    if end == 1 {
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(p,last)); }
+        None
+    } else {
+        Some([a,b,c,d])
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Projections {
+        pub open spec fn limits(&self, a: [Atom;4]) -> ViewPos {
+            [self.other(a[0]).is_some() as u64, self.other(a[1]).is_some() as u64,
+             self.other(a[2]).is_some() as u64, self.other(a[3]).is_some() as u64]
+        }
+
+        pub open spec fn operand(&self, a: Atom, pos: u64) -> Atom {
+            if pos == 0 { a } else { self.other(a).unwrap() }
+        }
+
+        pub open spec fn candidate(&self, a: [Atom;4], p: ViewPos) -> Node {
+            Node::Select {
+                left: self.operand(a[0],p[0]), right: self.operand(a[1],p[1]),
+                yes: self.operand(a[2],p[2]), no: self.operand(a[3],p[3]),
+            }
+        }
+
+        pub open spec fn hit(&self, idx: &NodeIndex, a: [Atom;4], p: ViewPos, i: int) -> bool {
+            0 <= i < idx.entries().len() && self.candidate(a,p).has_key(idx.entries()[i].0)
+        }
+
+        pub open spec fn skipped(&self, idx: &NodeIndex, a: [Atom;4], end: int) -> bool {
+            forall|p:ViewPos,i:int| within_view(p,self.limits(a)) && view_rank(p) < end ==>
+                !#[trigger] self.hit(idx,a,p,i)
+        }
+
+        proof fn skip(&self, idx: &NodeIndex, a: [Atom;4], p: ViewPos, k: NodeKey, end: int)
+            requires
+                within_view(p,self.limits(a)), self.skipped(idx,a,view_rank(p)),
+                self.candidate(a,p).has_key(k),
+                forall|i:int| 0 <= i < idx.entries().len() ==> idx.entries()[i].0 != k,
+                forall|q:ViewPos| #[trigger] within_view(q,self.limits(a)) &&
+                    view_rank(q) > view_rank(p) ==> view_rank(q) >= end,
+            ensures self.skipped(idx,a,end),
+        {
+            assert forall|q:ViewPos,i:int| within_view(q,self.limits(a)) && view_rank(q) < end
+                implies !#[trigger] self.hit(idx,a,q,i) by {
+                if view_rank(q) == view_rank(p) && self.hit(idx,a,q,i) {
+                    assert(ext_equal(q,p));
+                    let n = self.candidate(a,p);
+                    node_key_iff(n,n,k,idx.entries()[i].0);
+                }
+            }
+        }
+    }
+}
+
+impl Projections {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires pos <= self.other(a).is_some() as u64,
+        ensures r == self.operand(a,pos),
+    ))]
+    fn at(&self, a: Atom, pos: u64) -> Atom {
+        if pos == 0 { a } else { self.get(a).unwrap() }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires idx.valid(),
+        ensures match r {
+            None => self.skipped(idx,a,16),
+            Some(t) => exists|p:ViewPos,i:int| within_view(p,self.limits(a))
+                && #[trigger] self.hit(idx,a,p,i) && t == Atom::Temp(idx.entries()[i].1)
+                && self.skipped(idx,a,view_rank(p)),
+        },
+        forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
+            && #[trigger] indexed(idx.entries(),read) ==> read(r.unwrap()) ==
+                (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }),
+    ))]
+    pub fn selection(&self, idx: &NodeIndex, a: [Atom;4]) -> Option<Atom> {
+        let last = [self.get(a[0]).is_some() as u64, self.get(a[1]).is_some() as u64,
+                    self.get(a[2]).is_some() as u64, self.get(a[3]).is_some() as u64];
+        let mut p = [0u64;4];
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(idx.valid()),
+                verus_proof_expr!(last == self.limits(a)),
+                verus_proof_expr!(within_view(p,last)),
+                verus_proof_expr!(self.skipped(idx,a,view_rank(p))),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(15 - view_rank(p)),));
+            let node = Node::Select {
+                left: self.at(a[0],p[0]), right: self.at(a[1],p[1]),
+                yes: self.at(a[2],p[2]), no: self.at(a[3],p[3]),
+            };
+            let key = node.lookup_key();
+            if let Some(slot) = idx.get(&key) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let i = choose|i:int| 0 <= i < idx.entries().len() && idx.entries()[i] == (key,slot);
+                    assert(self.hit(idx,a,p,i));
+                    assert forall|read:spec_fn(Atom) -> u64| self.sound(read)
+                        && #[trigger] indexed(idx.entries(),read) implies read(Atom::Temp(slot)) ==
+                        (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }) by {
+                        assert(read(Atom::Temp(idx.entries()[i].1)) == word_value(decode(key),read));
+                    }
+                }
+                return Some(Atom::Temp(slot));
+            }
+            let Some(next) = next_view(p,last) else {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.skip(idx,a,p,key,16); }
+                return None;
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! { self.skip(idx,a,p,key,view_rank(next)); }
+            p = next;
+        }
+    }
+}
+
 // The host supplies a second view only from a complete pair returned by reuse.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (if view == Some(left) { left } else { right }),
