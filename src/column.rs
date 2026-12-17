@@ -4454,6 +4454,36 @@ pub struct Term {
     pub range: Interval,
 }
 
+// A checked exact sum still has both of its original operands. Limb
+// outputs can wrap and therefore cannot supply this equality.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == match node {
+            Node::Binary(Op::Sub, Atom::Temp(i), y) if i < prefix.len() =>
+                match prefix@[i as int] {
+                    Node::Binary(Op::Add, a, b) =>
+                        if y == b { Some(a) } else if y == a { Some(b) } else { None },
+                    _ => None,
+                },
+            _ => None,
+        },
+        r.is_some() ==> match node {
+            Node::Binary(Op::Sub, Atom::Temp(i), y) => i < prefix.len()
+                && forall|read: spec_fn(Atom) -> u64|
+                    read(Atom::Temp(i)) == word_value(prefix@[i as int], read) ==>
+                        read(Atom::Temp(i)) >= read(y) && word_value(node, read) == #[trigger] read(r.unwrap()),
+            _ => false,
+        },
+))]
+pub fn remainder(prefix: &[Node], node: Node) -> Option<Atom> {
+    let Node::Binary(Op::Sub, Atom::Temp(i), y) = node else { return None; };
+    if i >= prefix.len() { return None; }
+    let (tag, a, b, _, _) = prefix[i].ordered();
+    let (x, z, d) = (key(a), key(b), key(y));
+    let slot = generated_word::omega_remainder([tag, x.0, x.1, z.0, z.1, d.0, d.1]).1[0];
+    [None, Some(a), Some(b)][slot as usize]
+}
+
 // The caller supplies the defining node only for a checked earlier temporary.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.range == range,
@@ -7481,6 +7511,31 @@ pub fn finite_lane(mode: u64, sub: bool, high: bool, compact: bool) -> [u64; 7] 
 ))]
 pub fn ripple_plan(sub: bool, high: bool) -> BitPlan {
     generated_wiring::omega_ripple([sub as u64, high as u64]).1
+}
+
+// Prefix induction on the actual ripple plans. If the incoming borrow
+// is bounded by the carry, subtracting a summand preserves that order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        ordered_gates(r.0), ordered_gates(r.1),
+        forall|x:bool,y:bool,c:bool,b:bool| (b ==> c) ==> {
+            let add = bit_outputs(r.0,x,y,c);
+            (#[trigger] bit_outputs(r.1,bit_outputs(r.0,x,y,c).0,y,b)).1 ==> add.1
+        },
+))]
+pub fn debit_plans() -> (BitPlan, BitPlan) {
+    (ripple_plan(false, false), ripple_plan(true, true))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires carry > 0, borrow > 0,
+    ensures r == (if carry == borrow || carry == 2 || borrow == 1 {
+        None
+    } else { Some([(-(carry as int)) as i32, borrow as i32]) }),
+))]
+pub fn debit_assumptions(carry: u16, borrow: u16) -> Option<[i32; 2]> {
+    let (_, [off, on]) = generated_lrat::omega_debit([carry as u64, borrow as u64]);
+    if off == 0 { None } else { Some([-(off as i32), on as i32]) }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(p =>

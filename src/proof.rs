@@ -185,7 +185,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary 4515407bff8631042aaf3c65e7e3ec7118d77cf376d6dd62c0e5432a250603db Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 51497e091ff7a6496791b37157938e89e49e0be43a2863da6a8830b439f5650a Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -265,6 +265,10 @@ pub fn validate(f: &Function) -> Result<()> {
                 Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, range(carry).hi),
                 Node::Binary(op, x, y) => (op, None, x, y, 0),
             };
+            if let Some(source) = column::remainder(&f.nodes[..i], node) {
+                limits.push(range(source));
+                continue;
+            }
             let (a, b) = (range(x), range(y));
             let ordered = op == Op::Sub && (covered(guards, y, x, b.hi, a.lo, c)
                 || chained(OrderSource::Node(i, node))

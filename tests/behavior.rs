@@ -401,6 +401,69 @@ fn all_lanes_and_both_branches() {
     assert_eq!(covered, [true, true]);
 }
 #[test]
+fn exact_sum_debits_keep_checks_and_follow_the_actual_operand() {
+    use front::{Atom::*, Node, Op};
+    let left = Node::Binary(Op::Add, Param(0), Temp(0));
+    let sub = |a| Node::Binary(Op::Sub, Temp(1), a);
+    let prefix = [Node::Binary(Op::Add, Param(1), Const(1)), left];
+    assert_eq!(column::remainder(&prefix, sub(Param(0))), Some(Temp(0)));
+    assert_eq!(column::remainder(&prefix, sub(Temp(0))), Some(Param(0)));
+    assert_eq!(column::remainder(&prefix, sub(Const(0))), None);
+    assert_eq!(column::remainder(&prefix[..1], sub(Param(0))), None);
+    for high in [true, false] {
+        let limb = Node::Limb {op: Op::Add, x: Param(0), y: Temp(0), carry: Const(0), high};
+        assert_eq!(column::remainder(&[left,limb], sub(Param(0))), None);
+    }
+    for (ty, limit, expression, args, reason) in [
+        ("U64", u64::MAX, "a+b-b", [u64::MAX,1,0], "OBL_HORIZON_U64"),
+        ("U64", 9, "a+b-c", [0,0,1], "OBL_SUB_EXACT"),
+        ("Nat[8]", 252, "a+b-b", [252,4,0], "bit width"),
+    ] {
+        let src = format!("fn f(a:{ty},b:{ty},c:{ty})->{ty}
+            witness(a=3,b=2,c=2) requires a<={limit} && b<=4 && c<=4
+            ensures result==a {{let dead={expression};return a;}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert!(proof::validate(&f).unwrap_err().contains(reason));
+        assert!(native::interpret(&f,&args).is_err());
+        assert_eq!(circuit_flags(&f,&args), (true,true,true));
+    }
+}
+
+#[test]
+fn exact_sum_debits_prove_the_full_chain_and_reuse_the_remaining_range() {
+    let max = u64::MAX / 2;
+    for (expr, low, cap) in [
+        ("a+b-b", 0, max), ("b+a-b", 0, max), ("b+b-b", 0, max),
+        ("10-(a+b-b)", 0, 9), ("(b+a-b)-2", 2, 9),
+    ] {
+        let src = format!("fn f(a:U64,b:U64)->U64 witness(a=3,b=2)
+            requires {low}<=a && a<={cap} && b<={cap}
+            ensures result=={expr} {{return {expr};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let bundle = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+        for a in [low,3,cap-1,cap] {
+            for b in [0,1,cap-1,cap] {
+                let y = match expr {
+                    "b+b-b" => b, "10-(a+b-b)" => 10-a, "(b+a-b)-2" => a-2, _ => a,
+                };
+                let expected = (true,vec![y]);
+                assert_eq!(native::interpret(&f,&[a,b]).unwrap(),expected);
+                assert_eq!(bundle.observe(&[a,b]).unwrap(),expected);
+            }
+        }
+        assert!(bundle.observe(&[cap+1,1]).is_err());
+        if expr == "a+b-b" {
+            let mut invalid = bundle.lrat.clone();
+            let minus = invalid.iter().position(|&c| c == b'-').unwrap();
+            invalid.remove(minus);
+            assert!(omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &invalid).is_err());
+        }
+    }
+}
+
+#[test]
 fn interval_debits_cover_touching_bounds_and_computed_subtrahends() {
     for (lo, hi, cap, rhs, offset) in [(5,12,5,"y",0), (8,15,8,"y",0), (5,12,4,"(y+1)",1)] {
         let src = format!("fn debit(x:U64,y:U64)->U64 witness(x={lo},y={cap})
@@ -4051,6 +4114,7 @@ fn generated_expression_parsing() {
         ensures result==E { return E; }";
     let expr = "select((a+b)==(1<<2), select(a<=b,b,a), a+b-b)";
     let f = front::parse(&program.replace('E', expr)).unwrap().remove(0);
+    proof::validate(&f).unwrap();
     for a in 0..=9 {
         for b in 0..=4 {
             let expected = if a + b == 4 { a.max(b) } else { a };
