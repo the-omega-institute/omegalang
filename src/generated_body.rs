@@ -789,39 +789,46 @@ pub fn omega_contract(x: [u64; 1]) -> (bool, [u64; 21]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 0u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                r.1[0] == 14u64 && r.1[1] == 40u64 && r.1[2] == 15u64 && r.1[3] == 41u64 && r.1[4] == 19u64 && r.1[5] == 40u64 && r.1[6] == 16u64 && r.1[7] == 42u64 && r.1[8] == 20u64 && r.1[9] == 40u64 && r.1[10] == 12u64 && r.1[11] == 40u64 && r.1[12] == 2u64 && r.1[13] == 40u64 && r.1[14] == 21u64 && r.1[15] == 43u64 && r.1[16] == 3u64 && r.1[17] == 10u64 && r.1[18] == 4u64 && r.1[19] == 40u64 && r.1[20] == 3u64 && r.1[21] == 10u64 && r.1[22] == 44u64 && r.1[23] == 22u64 && r.1[24] == 23u64
-            },
-))]
-pub fn omega_countdown(x: [u64; 1]) -> (bool, [u64; 25]) {
-    assert!(x[0] <= 0u64);
-    (true, [14u64, 40u64, 15u64, 41u64, 19u64, 40u64, 16u64, 42u64, 20u64, 40u64, 12u64, 40u64, 2u64, 40u64, 21u64, 43u64, 3u64, 10u64, 4u64, 40u64, 3u64, 10u64, 44u64, 22u64, 23u64])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 33u64,
+    requires 0u64 <= x[0],
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (17u64 as int) <= (x[0] as int) { 17u64 as int } else { 18u64 as int };
                 let t1 = if (x[0] as int) <= (17u64 as int) { t0 as int } else { 18u64 as int };
-                let t2 = if (17u64 as int) <= (x[0] as int) { 25u64 as int } else { 0u64 as int };
-                let t3 = if (x[0] as int) <= (17u64 as int) { t2 as int } else { 0u64 as int };
-                let t4 = if (17u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
-                let t5 = if (x[0] as int) <= (17u64 as int) { t4 as int } else { 0u64 as int };
-                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == t5
+                let t2 = if (17u64 as int) <= (x[0] as int) { 25u64 as int } else { 44u64 as int };
+                let t3 = if (x[0] as int) <= (17u64 as int) { t2 as int } else { 44u64 as int };
+                r.1[0] == 14u64 && r.1[1] == 40u64 && r.1[2] == 15u64 && r.1[3] == 41u64 && r.1[4] == 19u64 && r.1[5] == 40u64 && r.1[6] == 16u64 && r.1[7] == 42u64 && r.1[8] == 20u64 && r.1[9] == 40u64 && r.1[10] == 12u64 && r.1[11] == 40u64 && r.1[12] == 2u64 && r.1[13] == 40u64 && r.1[14] == 21u64 && r.1[15] == 43u64 && r.1[16] == 3u64 && r.1[17] == 10u64 && r.1[18] == 4u64 && r.1[19] == 40u64 && r.1[20] == 3u64 && r.1[21] == 10u64 && r.1[22] == 22u64 && r.1[23] == 23u64 && r.1[24] == t1 && r.1[25] == t3
             },
 ))]
-pub fn omega_exit_bound(x: [u64; 1]) -> (bool, [u64; 3]) {
-    assert!(x[0] <= 33u64);
+pub fn omega_countdown(x: [u64; 1]) -> (bool, [u64; 26]) {
     let t0 = if 17u64 <= x[0] { 17u64 } else { 18u64 };
     let t1 = if x[0] <= 17u64 { t0 } else { 18u64 };
-    let t2 = if 17u64 <= x[0] { 25u64 } else { 0u64 };
-    let t3 = if x[0] <= 17u64 { t2 } else { 0u64 };
-    let t4 = if 17u64 <= x[0] { 1u64 } else { 0u64 };
-    let t5 = if x[0] <= 17u64 { t4 } else { 0u64 };
-    (true, [t1, t3, t5])
+    let t2 = if 17u64 <= x[0] { 25u64 } else { 44u64 };
+    let t3 = if x[0] <= 17u64 { t2 } else { 44u64 };
+    (true, [14u64, 40u64, 15u64, 41u64, 19u64, 40u64, 16u64, 42u64, 20u64, 40u64, 12u64, 40u64, 2u64, 40u64, 21u64, 43u64, 3u64, 10u64, 4u64, 40u64, 3u64, 10u64, 22u64, 23u64, t1, t3])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 25u64 && x[1] <= 44u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (21u64 as int) { 0u64 as int } else { 1u64 as int };
+                let t1 = if (40u64 as int) <= (x[1] as int) { 1u64 as int } else { 2u64 as int };
+                let t2 = if (x[1] as int) <= (40u64 as int) { t1 as int } else { 2u64 as int };
+                let t3 = if (x[1] as int) <= (39u64 as int) { 0u64 as int } else { t2 as int };
+                let t4 = if (x[1] as int) <= (40u64 as int) { 41u64 as int } else { x[1] as int };
+                let t5 = (t4 as int) - (41u64 as int);
+                r.1[0] == t0 && r.1[1] == t3 && r.1[2] == t5
+            },
+))]
+pub fn omega_loop_slot(x: [u64; 2]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= 25u64 && x[1] <= 44u64);
+    let t0 = if x[0] <= 21u64 { 0u64 } else { 1u64 };
+    let t1 = if 40u64 <= x[1] { 1u64 } else { 2u64 };
+    let t2 = if x[1] <= 40u64 { t1 } else { 2u64 };
+    let t3 = if x[1] <= 39u64 { 0u64 } else { t2 };
+    let t4 = if x[1] <= 40u64 { 41u64 } else { x[1] };
+    let t5 = t4.checked_sub(41u64).unwrap();
+    (true, [t0, t3, t5])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

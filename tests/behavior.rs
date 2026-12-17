@@ -1706,6 +1706,63 @@ fn body_plans_quantify_every_slot_and_preserve_guard_orientation() {
 }
 
 #[test]
+fn countdown_reads_exactly_one_body_and_four_contract_tokens() {
+    use column::Cursor;
+    let state = "state_0123456789";
+    let source = "while state_0123456789 >= 03 invariant state_0123456789 <= 18446744073709551615 \
+        decreases state_0123456789 { state_0123456789 = state_0123456789 - B ; } \
+        return state_0123456789 ; } fn next";
+    let body = front::lex(source).unwrap();
+    let post = front::lex("ensures result < 0005").unwrap();
+    let binding = Some((b"B".as_slice(), 2));
+    let mut at = Cursor { tokens: &body, position: 4096 - body.len() };
+    let c = at.read_countdown(&post, state, binding).unwrap();
+    assert_eq!((c.guard, c.invariant, c.step, c.exit), (3, u64::MAX, 2, 5));
+    assert_eq!(at.position, 4094);
+    assert_eq!(at.tokens.iter().map(|t| t.raw).collect::<Vec<_>>(), ["fn", "next"]);
+
+    let rejected = |ts: &[front::Token<'_>], saved: &[front::Token<'_>]| {
+        let mut at = Cursor { tokens: ts, position: 8 };
+        assert!(at.read_countdown(saved, state, binding).is_err());
+        assert_eq!(at.position, 8);
+        assert!(std::ptr::eq(at.tokens, ts));
+    };
+    for n in 0..22 {
+        rejected(&body[..n], &post);
+        let mut parts: Vec<_> = body.iter().map(|t| t.raw).collect();
+        parts[n] = "state_012345678x";
+        let changed = parts.join(" ");
+        rejected(&front::lex(&changed).unwrap(), &post);
+    }
+    for n in 0..4 {
+        rejected(&body, &post[..n]);
+        let mut parts: Vec<_> = post.iter().map(|t| t.raw).collect();
+        parts[n] = "bad";
+        let changed = parts.join(" ");
+        rejected(&body, &front::lex(&changed).unwrap());
+    }
+    for text in ["ensures result == 00", "ensures result < 18446744073709551616",
+                 "ensures result < 2 && x <= 1"] {
+        rejected(&body, &front::lex(text).unwrap());
+    }
+}
+
+#[test]
+fn countdown_checks_the_body_before_the_saved_contract() {
+    let bad_post = COUNTDOWN.replace("result < 3", "result <= nope");
+    for (old, new, error) in [
+        ("while x", "while xx", "PARSE_ERROR: expected x, got \"xx\""),
+        ("x - 3", "x - bad", "TYPE_ERROR: expected U64 literal"),
+        ("return x;", "return x", "PARSE_ERROR: expected ;, got \"}\""),
+    ] {
+        assert_eq!(front::parse(&bad_post.replace(old, new)).unwrap_err(), error);
+    }
+    assert_eq!(front::parse(&bad_post).unwrap_err(), "PARSE_ERROR: expected <, got \"<=\"");
+    let short = COUNTDOWN.split_once("x - 3").unwrap().0;
+    assert_eq!(front::parse(&format!("{short}x -")).unwrap_err(), "PARSE_ERROR: unexpected end of file");
+}
+
+#[test]
 fn body_plans_read_the_same_state_and_an_exact_loop_exit() {
     let fs = front::parse(COUNTDOWN).unwrap();
     for (f, expected) in fs.iter().zip([(3, 11, 3, 3), (1, 64, 1, 1)]) {

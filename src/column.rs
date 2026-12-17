@@ -2025,19 +2025,136 @@ pub fn contract(pair: bool) -> [u64; 21] {
     generated_body::omega_contract([pair as u64]).1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures ext_equal(r, [14u64,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,44,22,23]),
-))]
-pub fn countdown() -> [u64; 25] {
-    generated_body::omega_countdown([0]).1
+#[derive(Clone, Copy, Debug)]
+pub struct Countdown {
+    pub guard: u64,
+    pub invariant: u64,
+    pub step: u64,
+    pub exit: u64,
+}
+
+#[derive(Debug)]
+pub enum LoopError<'a> {
+    Expected(u64, &'a str),
+    Eof,
+    Literal,
+    Suffix,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn loop_codes(post: Seq<Token<'_>>) -> [u64; 26] {
+        let eq = post.len() > 2 && post[2].body == 17;
+        [14u64,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,
+            22,23,if eq { 17u64 } else { 18u64 },if eq { 25u64 } else { 44u64 }]
+    }
+
+    pub open spec fn loop_at(body: Seq<Token<'_>>, post: Seq<Token<'_>>, i: int,
+        name: Seq<u8>, binding: Option<(&[u8], u64)>) -> Option<u64>
+        recommends 0 <= i < 26
+    {
+        let ts = if i < 22 { body } else { post };
+        let j = if i < 22 { i } else { i-22 };
+        let code = loop_codes(post)[i];
+        if j >= ts.len() { None }
+        else if code > 40 { argument_value(ts[j].raw.spec_bytes(), binding) }
+        else if (if code == 40 { ts[j].raw.spec_bytes() == name } else { ts[j].body == code }) {
+            Some(0u64)
+        } else { None }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires look <= 33,
-    ensures look == 17 ==> ext_equal(r, [17u64,25,1]), look != 17 ==> ext_equal(r, [18u64,0,0]),
+    ensures ext_equal(r, loop_codes(post@)),
 ))]
-pub fn exit_bound(look: u64) -> [u64; 3] {
-    generated_body::omega_exit_bound([look]).1
+fn countdown(post: &[Token<'_>]) -> [u64; 26] {
+    let look = if post.len() > 2 { post[2].body } else { 0 };
+    generated_body::omega_countdown([look]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i < 26, code <= 44,
+    ensures r.0 == (i >= 22), r.1 == (if code < 40 { 0int } else if code == 40 { 1 } else { 2 }),
+        r.2 < 4, code > 40 ==> r.2 == code - 41,
+))]
+fn loop_slot(i: usize, code: u64) -> (bool, u64, usize) {
+    let (_, [post, kind, field]) = generated_body::omega_loop_slot([i as u64, code]);
+    (post == 1, kind, field as usize)
+}
+
+impl<'a> Cursor<'a> {
+    // Validate against both original slices before committing the body cursor.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+        ensures
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() == (post.len() == 4 && (forall|i: int| 0 <= i < 26 ==>
+                #[trigger] loop_at(old(self).tokens@, post@, i, name.spec_bytes(), binding).is_some())),
+            r.is_ok() ==> {
+                let body = old(self).tokens@;
+                let c = r.unwrap();
+                &&& final(self).position == old(self).position + 22
+                &&& final(self).tokens@ == body.skip(22)
+                &&& Some(c.guard) == loop_at(body, post@, 3, name.spec_bytes(), binding)
+                &&& Some(c.invariant) == loop_at(body, post@, 7, name.spec_bytes(), binding)
+                &&& Some(c.step) == loop_at(body, post@, 15, name.spec_bytes(), binding)
+                &&& if post[2].body == 17 { c.exit == 1 }
+                    else { Some(c.exit) == loop_at(body, post@, 25, name.spec_bytes(), binding) }
+            },
+    ))]
+    pub fn read_countdown(&mut self, post: &[Token<'a>], name: &str, binding: Option<(&[u8], u64)>)
+        -> Result<Countdown, LoopError<'a>>
+    {
+        let body = self.tokens;
+        let codes = countdown(post);
+        let mut values = [0, 0, 0, 1];
+        let mut i = 0;
+        while i < 26 {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(*self == *old(self)), verus_proof_expr!(body == self.tokens),
+                verus_proof_expr!(self.position + body.len() <= 4096),
+                verus_proof_expr!(ext_equal(codes, loop_codes(post@))),
+                i <= 26, verus_proof_expr!(i <= 22 ==> i <= body.len()),
+                verus_proof_expr!(i >= 22 ==> body.len() >= 22 && i <= 22 + post.len()),
+                verus_proof_expr!(forall|k: int| 0 <= k < i ==>
+                    #[trigger] loop_at(body@, post@, k, name.spec_bytes(), binding).is_some()),
+                verus_proof_expr!(i > 3 ==> Some(values[0]) == loop_at(body@, post@, 3, name.spec_bytes(), binding)),
+                verus_proof_expr!(i > 7 ==> Some(values[1]) == loop_at(body@, post@, 7, name.spec_bytes(), binding)),
+                verus_proof_expr!(i > 15 ==> Some(values[2]) == loop_at(body@, post@, 15, name.spec_bytes(), binding)),
+                verus_proof_expr!(i <= 25 || post[2].body == 17 ==> values[3] == 1),
+                verus_proof_expr!(i > 25 && post[2].body != 17 ==>
+                    Some(values[3]) == loop_at(body@, post@, 25, name.spec_bytes(), binding)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((26 - i,));
+            let code = codes[i];
+            let (saved, kind, field) = loop_slot(i, code);
+            let (ts, j) = if saved { (post, i - 22) } else { (body, i) };
+            if j >= ts.len() {
+                return Err(if kind == 2 { LoopError::Eof } else { LoopError::Expected(code, "") });
+            }
+            let raw = ts[j].raw;
+            if kind == 2 {
+                let Some(n) = number_argument(raw.as_bytes(), binding, false, false).0
+                    else { return Err(LoopError::Literal); };
+                values[field] = n;
+            } else {
+                let ok = if kind == 1 { name_order(raw.as_bytes(), name.as_bytes()) == 0 }
+                    else { ts[j].body == code };
+                if !ok { return Err(LoopError::Expected(code, raw)); }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(loop_at(body@, post@, i as int, name.spec_bytes(), binding).is_some());
+            }
+            i += 1;
+        }
+        if !contract_accept(true, post.len() - 4, true) { return Err(LoopError::Suffix); }
+        self.tokens = &body[22..];
+        self.position += 22;
+        Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] })
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

@@ -186,21 +186,26 @@ fn contract(pair:U64) -> Reg[21]
         select(pair==1,43,0),44];
 }
 
-// 40 repeats the same state name, 41..43 capture numeric fields.
-// 44 switches to the saved postcondition stream.
-fn countdown(kind:U64) -> Reg[25]
-    witness(kind=0) requires kind<=0
-    ensures result==[14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,44,22,23]
+// Read the 22 body tokens before the four saved contract tokens.
+// 40 repeats the state name. 41..44 capture guard, invariant, step and exit.
+// The literal zero after == leaves the strict exit bound at one.
+fn countdown(look:U64) -> Reg[26]
+    witness(look=17) requires 0<=look
+    ensures result==[14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,
+        22,23,select(look==17,17,18),select(look==17,25,44)]
 {
-    return [14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,44,22,23];
+    return [14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,
+        22,23,select(look==17,17,18),select(look==17,25,44)];
 }
 
-// result == 0 and result < 1 share the same strict upper bound.
-fn exit_bound(look:U64) -> Reg[3]
-    witness(look=17) requires look<=33
-    ensures result==[select(look==17,17,18),select(look==17,25,0),select(look==17,1,0)]
+// Source, read kind and numeric destination.
+fn loop_slot(pos:U64,code:U64) -> Reg[3]
+    witness(pos=25,code=44) requires pos<=25 && code<=44
+    ensures result==[select(pos<=21,0,1),select(code<=39,0,select(code==40,1,2)),
+        select(code<=40,41,code)-41]
 {
-    return [select(look==17,17,18),select(look==17,25,0),select(look==17,1,0)];
+    return [select(pos<=21,0,1),select(code<=39,0,select(code==40,1,2)),
+        select(code<=40,41,code)-41];
 }
 
 // Success needs at least one equality and exactly the operational
