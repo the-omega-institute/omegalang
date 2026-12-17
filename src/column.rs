@@ -2161,18 +2161,25 @@ pub fn arithmetic(action: u64) -> Option<Op> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn parsed_form(word: Seq<u8>, bind: bool, open: u8, sep: u8, close: u8) -> TypeForm {
+        if word.len() == 3 && word[0] == b'U' && word[1] == b'6' && word[2] == b'4' {
+            if bind { TypeForm::Invalid } else { TypeForm::U64 }
+        } else if word.len() == 3 && word[0] == b'N' && word[1] == b'a' && word[2] == b't' {
+            if !bind && open == 91 && sep == 93 { TypeForm::Natural } else { TypeForm::Invalid }
+        } else if word.len() == 3 && word[0] == b'R' && word[1] == b'e' && word[2] == b'g' {
+            if bind || open != 91 { TypeForm::Invalid }
+            else if sep == 93 { TypeForm::Register }
+            else if sep == 44 && close == 93 { TypeForm::SizedRegister }
+            else { TypeForm::Invalid }
+        } else { TypeForm::Alias }
+    }
+}
+
 /// The same byte spelling selects the type constructor or forbids its redeclaration.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if word.len() == 3 && word@[0] == b'U' && word@[1] == b'6' && word@[2] == b'4' {
-        if bind { TypeForm::Invalid } else { TypeForm::U64 }
-    } else if word.len() == 3 && word@[0] == b'N' && word@[1] == b'a' && word@[2] == b't' {
-        if !bind && open == 91 && sep == 93 { TypeForm::Natural } else { TypeForm::Invalid }
-    } else if word.len() == 3 && word@[0] == b'R' && word@[1] == b'e' && word@[2] == b'g' {
-        if bind || open != 91 { TypeForm::Invalid }
-        else if sep == 93 { TypeForm::Register }
-        else if sep == 44 && close == 93 { TypeForm::SizedRegister }
-        else { TypeForm::Invalid }
-    } else { TypeForm::Alias }),
+    ensures r == parsed_form(word@, bind, open, sep, close),
 ))]
 pub fn type_form(word: &[u8], bind: bool, open: u8, sep: u8, close: u8) -> TypeForm {
     let (a, b, c) = if word.len() == 3 { (word[0], word[1], word[2]) } else { (0, 0, 0) };
@@ -2288,12 +2295,73 @@ pub fn header(fresh: bool, sep: u8, arrow: bool, open: bool, flag: bool, comma: 
     (action, span)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r[0] == (if pair { 5int } else { 0 }),
-        r[1] == (if pair { after as int } else { here as int }),
-))]
-pub fn result_header(pair: bool, here: bool, after: bool) -> [u64; 2] {
-    generated_operand::omega_result_header([pair as u64, here as u64, after as u64]).1
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn parameter_action(ts: Seq<Token<'_>>, fresh: bool) -> u64 {
+        if !fresh { 4 }
+        else if ts.len() > 0 && ts[0].look.sep == b',' { 1 }
+        else if ts.len() < 2 || ts[0].look.sep != b')' || !ts[1].look.arrow { 0 }
+        else if ts.len() < 3 || !ts[2].look.open { 2 }
+        else if ts.len() >= 5 && ts[3].look.flag && ts[4].look.comma { 3 }
+        else { 0 }
+    }
+
+    pub open spec fn witness_entry(ts: Seq<Token<'_>>, pair: bool) -> Result<bool, (u64, usize)> {
+        let at = pair as int;
+        if pair && (ts.len() == 0 || ts[0].operand != 5) { Err((5, 0)) }
+        else if ts.len() <= at || !ts[at].look.witness { Ok(false) }
+        else if ts.len() <= at + 1 || ts[at + 1].operand != 1 { Err((1, (at + 1) as usize)) }
+        else { Ok(true) }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+        ensures
+            r == parameter_action(old(self).tokens@, fresh),
+            r == 0 || r == 4 ==> *final(self) == *old(self),
+            1 <= r <= 3 ==> {
+                let span = if r == 3 { 5int } else { r as int };
+                &&& span <= old(self).tokens.len()
+                &&& final(self).tokens@ == old(self).tokens@.skip(span)
+                &&& final(self).position == old(self).position + span
+            },
+    ))]
+    pub fn after_parameter(&mut self, fresh: bool) -> u64 {
+        let ts = self.tokens;
+        let (action, span) = header(fresh, if ts.is_empty() { 0 } else { ts[0].look.sep },
+            ts.len() >= 2 && ts[1].look.arrow, ts.len() >= 3 && ts[2].look.open,
+            ts.len() >= 4 && ts[3].look.flag, ts.len() >= 5 && ts[4].look.comma);
+        if 1 <= action && action <= 3 { self.take(span, Slot::Span).unwrap(); }
+        action
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+        ensures
+            r == witness_entry(old(self).tokens@, pair),
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> {
+                let span = pair as int + 2 * (r.unwrap() as int);
+                &&& span <= old(self).tokens.len()
+                &&& final(self).tokens@ == old(self).tokens@.skip(span)
+                &&& final(self).position == old(self).position + span
+            },
+    ))]
+    pub fn after_result(&mut self, pair: bool) -> Result<bool, (u64, usize)> {
+        let ts = self.tokens;
+        let at = pair as usize;
+        let closed = !ts.is_empty() && ts[0].operand == 5;
+        let given = at < ts.len() && ts[at].look.witness;
+        let opened = at + 1 < ts.len() && ts[at + 1].operand == 1;
+        let (_, [mark, offset, span]) = generated_operand::omega_result_header([
+            pair as u64, closed as u64, given as u64, opened as u64,
+        ]);
+        if mark != 0 { return Err((mark, offset as usize)); }
+        if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
+        Ok(given)
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5565,7 +5633,10 @@ pub fn number_argument(s: &[u8], binding: Option<(&[u8], u64)>, width: bool, use
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TypeError { Literal, Extent }
+pub enum TypeError { Eof, Malformed, Identifier, Shadow, Literal, Extent }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeUse<'a> { Alias(&'a str), Builtin(Type) }
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -5598,24 +5669,110 @@ verus! {
     }
 }
 
-/// The caller supplies the original spelling at offsets 2 and 4.
+/// The cursor supplies the original token slice. The generated offsets
+/// distinguish a slot count from a lane width even when both use a binder.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires !matches!(form, TypeForm::Alias | TypeForm::Invalid),
-    ensures type_result(form, a@, b@, binding, used, r),
+        ts.len() >= (if form == TypeForm::U64 { 1int } else if form == TypeForm::SizedRegister { 6 } else { 4 }),
+    ensures type_result(form, type_arg(ts@, 2), type_arg(ts@, 4), binding, used, r),
 ))]
-pub fn builtin_type(form: TypeForm, a: &[u8], b: &[u8], binding: Option<(&[u8], u64)>, used: bool)
+fn builtin_type(form: TypeForm, ts: &[Token<'_>], binding: Option<(&[u8], u64)>, used: bool)
     -> Result<(usize, Type, bool), TypeError>
 {
     let [tag, span, len_at, width_at] = builtin(form);
     let reg = tag == 1;
-    let length = if len_at == 0 { Some(1) } else { number_argument(a, binding, false, used).0 };
+    let length = if len_at == 0 { Some(1) } else {
+        number_argument(ts[len_at as usize].raw.as_bytes(), binding, false, used).0
+    };
     let (width, seen) = if width_at == 0 { (Some(64), used) } else {
-        number_argument(if width_at == 2 { a } else { b }, binding, true, used)
+        number_argument(ts[width_at as usize].raw.as_bytes(), binding, true, used)
     };
     let (Some(n), Some(w)) = (length, width) else { return Err(TypeError::Literal); };
     match storage(reg, n, w) {
         Some((slots, bits)) => Ok((span as usize, Type { reg, slots, bits }, seen)),
         None => Err(TypeError::Extent),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn type_arg(ts: Seq<Token<'_>>, i: int) -> Seq<u8> {
+        if 0 <= i < ts.len() { ts[i].raw.spec_bytes() } else { Seq::empty() }
+    }
+
+    pub open spec fn source_form(ts: Seq<Token<'_>>) -> TypeForm {
+        parsed_form(type_arg(ts, 0), false,
+            if ts.len() > 1 { ts[1].look.sep } else { 0 },
+            if ts.len() > 3 { ts[3].look.sep } else { 0 },
+            if ts.len() > 5 { ts[5].look.sep } else { 0 })
+    }
+
+    pub open spec fn type_read(ts: Seq<Token<'_>>, binding: Option<(&[u8], u64)>,
+        used: bool, span: int, r: Result<(TypeUse<'_>, bool), TypeError>) -> bool {
+        let form = source_form(ts);
+        if ts.len() == 0 { r == Err(TypeError::Eof) }
+        else if form == TypeForm::Invalid { r == Err(TypeError::Malformed) }
+        else if form == TypeForm::Alias {
+            if names_width(ts[0].raw.spec_bytes(), binding) { r == Err(TypeError::Shadow) }
+            else if ts[0].kind != 1 || ts[0].operand == 14 { r == Err(TypeError::Identifier) }
+            else { span == 1 && r == Ok((TypeUse::Alias(ts[0].raw), used)) }
+        } else {
+            let a = type_arg(ts, 2);
+            let b = type_arg(ts, 4);
+            match r {
+                Ok((TypeUse::Builtin(t), seen)) =>
+                    type_result(form, a, b, binding, used, Ok((span as usize, t, seen))),
+                Err(e) => type_result(form, a, b, binding, used, Err(e)),
+                _ => false,
+            }
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+            old(self).tokens.len() > 0 ==> old(self).tokens[0].operand <= 20,
+        ensures
+            type_read(old(self).tokens@, binding, used, final(self).position - old(self).position, r),
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> {
+                let n = final(self).position - old(self).position;
+                &&& 1 <= n <= old(self).tokens.len()
+                &&& final(self).tokens@ == old(self).tokens@.skip(n)
+            },
+    ))]
+    pub fn read_type(&mut self, binding: Option<(&[u8], u64)>, used: bool)
+        -> Result<(TypeUse<'a>, bool), TypeError>
+    {
+        let ts = self.tokens;
+        if ts.is_empty() { return Err(TypeError::Eof); }
+        let word = ts[0].raw;
+        let form = type_form(word.as_bytes(), false,
+            if ts.len() > 1 { ts[1].look.sep } else { 0 },
+            if ts.len() > 3 { ts[3].look.sep } else { 0 },
+            if ts.len() > 5 { ts[5].look.sep } else { 0 });
+        let (span, item, seen) = match form {
+            TypeForm::Invalid => return Err(TypeError::Malformed),
+            TypeForm::Alias => {
+                let same = match binding {
+                    Some((key, _)) => name_order(word.as_bytes(), key) == 0,
+                    None => false,
+                };
+                let shadow = parameter(same, 0, used).0 == 1;
+                match identifier(ts[0].kind, ts[0].operand, shadow) {
+                    1 => (1, TypeUse::Alias(word), used),
+                    2 => return Err(TypeError::Shadow),
+                    _ => return Err(TypeError::Identifier),
+                }
+            }
+            _ => {
+                let (span, ty, seen) = builtin_type(form, ts, binding, used)?;
+                (span, TypeUse::Builtin(ty), seen)
+            }
+        };
+        self.take(span, Slot::Span).unwrap();
+        Ok((item, seen))
     }
 }
 

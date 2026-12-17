@@ -241,12 +241,20 @@ fn header(span:U64,fresh:U64) -> U64
     return select(fresh<=0,4,next);
 }
 
-// Read the witness keyword only after closing a pair result.
-fn result_header(pair:U64,here:U64,after:U64) -> Reg[2]
-    witness(pair=1,here=0,after=1) requires pair<=1 && here<=1 && after<=1
-    ensures result==[select(pair==1,5,0),select(pair==1,after,here)]
+// A missing pair close takes priority over a malformed witness.
+// Return the expected terminal (zero on success), its offset and
+// the consumed span. A pair closes before the optional witness.
+fn result_header(pair:U64,closed:U64,given:U64,opened:U64) -> Reg[3]
+    witness(pair=1,closed=1,given=1,opened=1)
+    requires pair<=1 && closed<=1 && given<=1 && opened<=1
+    ensures result==[select(pair<=closed,select(given<=opened,0,1),5),
+        select(pair<=closed,select(given<=opened,0,pair+1),0),
+        select(pair<=closed,select(given<=opened,pair+given+given,0),0)]
 {
-    return [select(pair==1,5,0),select(pair==1,after,here)];
+    let mark=select(given<=opened,0,1);
+    let offset=select(given<=opened,0,pair+1);
+    let span=select(given<=opened,pair+given+given,0);
+    return [select(pair<=closed,mark,5),select(pair<=closed,offset,0),select(pair<=closed,span,0)];
 }
 
 // Fields are absolute input slot, next word, action. At the end (0)

@@ -6601,6 +6601,70 @@ fn aliases_cannot_hide_builtin_types_or_widen_results() {
 }
 
 #[test]
+fn type_cursor_binds_only_the_selected_width_and_returns_the_suffix() {
+    use column::{Cursor, TypeUse, TypeError};
+    use front::Type;
+    for (text, n, reg, slots, bits, used) in [
+        ("U64", 1, false, 1, 64, false),
+        ("Nat[00065]", 4, false, 2, 65, false),
+        ("Nat[B]", 4, false, 1, 7, true),
+        ("Reg[B]", 4, true, 7, 64, false),
+        ("Reg[B,8]", 6, true, 7, 8, false),
+        ("Reg[2,B]", 6, true, 2, 7, true),
+        ("Reg[B,B]", 6, true, 7, 7, true),
+    ] {
+        let src = format!("{text}, tail");
+        let ts = front::lex(&src).unwrap();
+        for prior in [false, true] {
+            let mut at = Cursor { tokens: &ts, position: 80 };
+            assert_eq!(at.read_type(Some((b"B",7)), prior),
+                Ok((TypeUse::Builtin(Type { reg, slots, bits }), prior || used)));
+            assert_eq!(at.position, 80 + n);
+            assert!(std::ptr::eq(at.tokens, &ts[n..]));
+        }
+        for end in 0..n {
+            let mut at = Cursor { tokens: &ts[..end], position: 80 };
+            let error = if end == 0 { TypeError::Eof } else { TypeError::Malformed };
+            assert_eq!(at.read_type(Some((b"B",7)), false), Err(error));
+            assert!(std::ptr::eq(at.tokens, &ts[..end]));
+            assert_eq!(at.position, 80);
+        }
+    }
+    let ts = front::lex("Bx B").unwrap();
+    let mut at = Cursor { tokens: &ts, position: 4094 };
+    assert_eq!(at.read_type(Some((b"B",7)), true), Ok((TypeUse::Alias("Bx"), true)));
+    assert_eq!(at.read_type(Some((b"B",7)), true), Err(TypeError::Shadow));
+    assert_eq!((at.position, at.tokens[0].raw), (4095,"B"));
+}
+
+#[test]
+fn signature_cursor_checks_arity_and_reports_the_first_wrong_delimiter() {
+    use column::Cursor;
+    let ts = front::lex(") -> ( bool , U64 ) witness ( x = 1 )").unwrap();
+    for (n, action) in [(0,0),(1,0),(2,2),(3,0),(4,0),(5,3)] {
+        let mut at = Cursor { tokens: &ts[..n], position: 5 };
+        assert_eq!(at.after_parameter(false), 4);
+        assert_eq!(at.position, 5);
+        assert_eq!(at.after_parameter(true), action);
+        assert_eq!(at.position, if action == 0 { 5 } else { 5+n });
+    }
+    for (n, expected) in [(0, Err((5,0))), (1, Ok(false)), (2, Err((1,2))), (3, Ok(true))] {
+        let mut at = Cursor { tokens: &ts[6..6+n], position: 70 };
+        assert_eq!(at.after_result(true), expected);
+        assert_eq!(at.position, if expected.is_ok() { 70+n } else { 70 });
+    }
+    for (pair, text, error) in [
+        (true, "witness x", "PARSE_ERROR: expected ), got \"witness\""),
+        (true, ") witness x", "PARSE_ERROR: expected (, got \"x\""),
+        (false, "witness x", "PARSE_ERROR: expected (, got \"x\""),
+    ] {
+        let ret = if pair { "(bool,U64" } else { "U64" };
+        let src = format!("fn f(x:U64)->{ret} {text}");
+        assert_eq!(front::parse(&src).unwrap_err(), error);
+    }
+}
+
+#[test]
 fn type_arguments_keep_aliases_defaults_and_bound_dimensions() {
     use front::Type;
     let src = "type Word=Nat[00064]; type Pair=Reg[2]; type Duo=Pair;
