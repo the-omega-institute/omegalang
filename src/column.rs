@@ -448,19 +448,21 @@ pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Resu
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires kind <= 3,
-    ensures r == match kind {
+    ensures r.0 == match kind {
         0 => if count < 2 { 0int } else if used + count <= 4072 { 1 } else { 2 },
         1 => if used + count <= 8388608 { 1 } else { 3 },
         2 => if used + count + 3 <= 8388608 { 1 } else { 4 },
         _ => if count < 2 { 0int } else if count > 4072 { 2 }
              else if used + count <= 4072 { 1 } else { 5 },
     },
-        r == 5 ==> kind == 3 && used > 0 && 2 <= count <= 4072 && used + count > 4072,
+        r.1 == (if (kind == 0 || kind == 3) && r.0 == 1 { used + count } else { 0int }),
+        r.0 == 5 ==> kind == 3 && used > 0 && 2 <= count <= 4072 && used + count > 4072,
 ))]
-pub fn row_space(kind: u64, used: usize, count: usize) -> u64 {
+pub fn row_space(kind: u64, used: usize, count: usize) -> (u64, usize) {
     // Even a saturated total exceeds every output budget.
     let total = used.saturating_add(count);
-    generated_emit::omega_row_space([kind, total as u64, count as u64]).1[0]
+    let (_, [action, next]) = generated_emit::omega_row_space([kind, total as u64, count as u64]);
+    (action, next as usize)
 }
 
 struct ProofOutput {
@@ -521,12 +523,12 @@ impl ProofOutput {
     }
 }
 
-pub type ProofTemplates = [[u64; 129]; 9];
+pub type ProofTemplates = [[u64; 129]; 10];
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn proof_at(t: Templates, i: int) -> [u64; 9] {
-        [t[0][i], t[1][i], t[2][i], t[3][i], t[4][i], t[5][i], t[6][i], t[7][i], t[8][i]]
+    pub open spec fn proof_at(t: Templates, i: int) -> [u64; 10] {
+        [t[0][i], t[1][i], t[2][i], t[3][i], t[4][i], t[5][i], t[6][i], t[7][i], t[8][i], t[9][i]]
     }
 
     #[verifier::prophetic]
@@ -539,7 +541,7 @@ verus! {
     ensures forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(t@,i),
 ))]
 pub fn proof_templates() -> ProofTemplates {
-    let mut t = [[0; 129]; 9];
+    let mut t = [[0; 129]; 10];
     let mut i = 0;
     while i < 129 {
         #[cfg(verus_keep_ghost)]
@@ -561,6 +563,7 @@ pub fn proof_templates() -> ProofTemplates {
         t[6][i] = col[6];
         t[7][i] = col[7];
         t[8][i] = col[8];
+        t[9][i] = col[9];
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(proof_at(t@, i as int),col));
@@ -658,7 +661,7 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires row < 9,
+    requires row < 10,
     ensures preserves(old(out)@,final(out)@),
         r.is_ok() ==> row_text(t@, row as int, Fields::Parts(fields).values(),
                                     old(out)@, final(out)@),
@@ -781,13 +784,13 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
     let before = target.len();
     let mm0 = &fields[..l];
     proof_line(target,t,5+a as usize,mm0)?;
-    if row_space(a+1,before,target.len()-before) != 1 {
+    if row_space(a+1,before,target.len()-before).0 != 1 {
         return Err(PairError::Capacity(a,name));
     }
     let start = proof.len();
     let mm1 = &args[..r];
     proof_line(proof,t,5+b as usize,mm1)?;
-    if row_space(b+1,start,proof.len()-start) != 1 {
+    if row_space(b+1,start,proof.len()-start).0 != 1 {
         return Err(PairError::Capacity(b,name));
     }
     #[cfg(verus_keep_ghost)]
@@ -868,6 +871,269 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
         i += 1;
     }
     Ok(())
+}
+
+pub struct ProofBlock {
+    pub target: Vec<u8>,
+    pub script: Vec<u8>,
+    pub used: usize,
+}
+
+#[derive(Debug)]
+pub enum BlockError {
+    Missing,
+    Capacity(usize),
+    Pair(PairError),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> r.unwrap().used == 0 && r.unwrap().target@ == genesis@
+        && row_text(t@, 7, seq![genesis@, tactic@], seq![], r.unwrap().script@),
+))]
+pub fn proof_block(t: &ProofTemplates, genesis: &[u8], tactic: &[u8]) -> Result<ProofBlock, PairError> {
+    let mut target = Vec::new();
+    target.extend_from_slice(genesis);
+    let mut script = Vec::new();
+    let args = [genesis, tactic];
+    proof_line(&mut script, t, 7, &args)?;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(Fields::Parts(&args).values(), seq![genesis@, tactic@])); }
+    Ok(ProofBlock { target, script, used: 0 })
+}
+
+impl ProofBlock {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> r.unwrap().0@ == self.target@
+            && row_text(t@, 8, seq![], self.script@, r.unwrap().1@),
+    ))]
+    pub fn finish(self, t: &ProofTemplates) -> Result<(Vec<u8>, Vec<u8>), PairError> {
+        let mut script = self.script;
+        let args: [&[u8]; 0] = [];
+        proof_line(&mut script, t, 8, &args)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(Fields::Parts(&args).values(), seq![])); }
+        Ok((self.target, script))
+    }
+
+    // False leaves the entire row for the next block. No ordinary
+    // witness can roll over into another proof.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).used <= 4072,
+        ensures final(self).used <= 4072,
+            (r == Ok(false)) == (replay && 2 <= cells.len() <= 4072
+                                  && old(self).used + cells.len() > 4072),
+            r == Ok(false) ==> old(self).used > 0,
+            r == Ok(true) ==> {
+                &&& 2 <= cells.len()
+                &&& final(self).used == old(self).used + cells.len()
+                &&& pairs(t@, cells@, label@, cells.len() as int,
+                    old(self).target@, final(self).target@, old(self).script@, final(self).script@)
+            },
+            r != Ok(true) ==> final(self).target@ == old(self).target@
+                && final(self).script@ == old(self).script@ && final(self).used == old(self).used,
+            (r == Err(BlockError::Missing)) == (cells.len() < 2),
+            (r == Err(BlockError::Capacity((4072 - old(self).used) as usize))) ==
+                (cells.len() >= 2 && old(self).used + cells.len() > 4072
+                                  && (!replay || cells.len() > 4072)),
+    ))]
+    fn append(&mut self, t: &ProofTemplates, label: &[u8], cells: &[Cell], replay: bool)
+        -> Result<bool, BlockError>
+    {
+        let (action, next) = row_space(if replay { 3 } else { 0 }, self.used, cells.len());
+        match action {
+            0 => Err(BlockError::Missing),
+            1 => match write_trace(t, label, cells, &mut self.target, &mut self.script) {
+                Ok(()) => { self.used = next; Ok(true) }
+                Err(e) => Err(BlockError::Pair(e)),
+            },
+            5 => Ok(false),
+            _ => Err(BlockError::Capacity(4072 - self.used)),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).used <= 4072,
+        ensures final(self).used <= 4072,
+            r.is_ok() ==> final(self).used == old(self).used + cells.len()
+                && pairs(t@, cells@, label@, cells.len() as int,
+                    old(self).target@, final(self).target@, old(self).script@, final(self).script@),
+    ))]
+    pub fn witness(&mut self, t: &ProofTemplates, label: &[u8], cells: &[Cell]) -> Result<(), BlockError> {
+        self.append(t, label, cells, false)?;
+        Ok(())
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn replay_label(t: Templates, index: int, name: Seq<u8>) -> bool {
+        exists|ds: Seq<u8>| #[trigger] digits(ds,index) && row_text(t,9,seq![ds],seq![],name)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> replay_label(t@, index as int, final(name)@),
+))]
+fn replay_name(t: &ProofTemplates, index: usize, name: &mut Vec<u8>) -> Result<(), PairError> {
+    name.clear();
+    let (decimal, at) = decimal(index as u128, false);
+    let fields = [&decimal[at..]];
+    proof_line(name, t, 9, &fields)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(digits(fields[0]@,index as int));
+        assert(ext_equal(Fields::Parts(&fields).values(),seq![fields[0]@]));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub enum ReplayError {
+    Pair(PairError),
+    Row(Vec<u8>, RowError),
+    Block(Vec<u8>, BlockError),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Fold the paired row proofs into one consecutive interval. If a
+    // split carried a row over, the first pair must use those very cells.
+    #[verifier::opaque]
+    pub open spec fn packed(t: Templates, first: int, end: int, pending: Seq<Cell>,
+                            used: int, a: Seq<u8>, b: Seq<u8>, p: Seq<u8>, q: Seq<u8>) -> bool
+        decreases end - first
+    {
+        if end <= first {
+            first == end && used == 0 && a == b && p == q
+        } else {
+            exists|cs: Seq<Cell>, name: Seq<u8>, m: Seq<u8>, s: Seq<u8>| {
+                &&& 2 <= cs.len() <= used
+                &&& end == first + 1 && pending.len() > 0 ==> cs == pending
+                &&& replay_label(t,end - 1,name)
+                &&& #[trigger] pairs(t,cs,name,cs.len() as int,m,b,s,q)
+                &&& packed(t,first,end - 1,pending,used - cs.len(),a,m,p,s)
+            }
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn closed_part(t: Templates, genesis: Seq<u8>, tactic: Seq<u8>,
+                                 first: int, end: int, prior: Seq<Cell>, waiting: int,
+                                 target: Seq<u8>, script: Seq<u8>) -> bool {
+        exists|open: Seq<u8>, body: Seq<u8>, used: int| {
+            &&& 2 <= used <= 4072
+            &&& waiting > 0 ==> used + waiting > 4072
+            &&& row_text(t,7,seq![genesis,tactic],seq![],open)
+            &&& #[trigger] packed(t,first,end,prior,used,genesis,target,open,body)
+            &&& row_text(t,8,seq![],body,script)
+        }
+    }
+
+    proof fn pack_one(t: Templates, first: int, i: int, pending: Seq<Cell>, used: int,
+                      a: Seq<u8>, m: Seq<u8>, b: Seq<u8>, p: Seq<u8>, s: Seq<u8>, q: Seq<u8>,
+                      cs: Seq<Cell>, name: Seq<u8>)
+        requires first <= i, used >= 0, cs.len() >= 2,
+            i == first && pending.len() > 0 ==> cs == pending,
+            packed(t,first,i,pending,used,a,m,p,s), replay_label(t,i,name),
+            pairs(t,cs,name,cs.len() as int,m,b,s,q),
+        ensures packed(t,first,i+1,pending,used+cs.len(),a,b,p,q),
+    {
+        reveal_with_fuel(packed,2);
+        assert(exists|x: Seq<Cell>, y: Seq<u8>, u: Seq<u8>, v: Seq<u8>| {
+            &&& 2 <= x.len() <= used + cs.len()
+            &&& i == first && pending.len() > 0 ==> x == pending
+            &&& replay_label(t,i,y)
+            &&& #[trigger] pairs(t,x,y,x.len() as int,u,b,v,q)
+            &&& packed(t,first,i,pending,used+cs.len()-x.len(),a,u,p,v)
+        });
+    }
+}
+
+// The caller validates and consumes one completed part before requesting
+// another. A pending row has already passed all its comparisons.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires *old(next) < rows.len(), start + rows.len() <= usize::MAX,
+        old(pending).len() == 0 || 2 <= old(pending).len() <= 4072,
+    ensures r.is_ok() ==> *old(next) < *final(next) <= rows.len(),
+        r.is_ok() ==> (*final(next) == rows.len()) == (final(pending).len() == 0),
+        r.is_ok() && *final(next) < rows.len() ==> 2 <= final(pending).len() <= 4072,
+        r.is_ok() ==> closed_part(t@,genesis@,tactic@,start + *old(next),start + *final(next),
+                         old(pending)@,final(pending).len() as int,r.unwrap().0@,r.unwrap().1@),
+))]
+pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &TraceProgram<'_>,
+                   start: usize, rows: &[Vec<u64>], next: &mut usize, pending: &mut Vec<Cell>)
+    -> Result<(Vec<u8>,Vec<u8>), ReplayError>
+{
+    let mut block = match proof_block(t, genesis, tactic) {
+        Ok(b) => b,
+        Err(e) => return Err(ReplayError::Pair(e)),
+    };
+    let mut temps = Vec::new();
+    let mut name = Vec::new();
+    #[cfg(verus_keep_ghost)]
+    let opening: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(block.script@));
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(packed); }
+    let mut full = false;
+    while *next < rows.len() && !full {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(*old(next) <= *next <= rows.len() && *old(next) < rows.len()),
+            verus_proof_expr!(start + rows.len() <= usize::MAX),
+            verus_proof_expr!(if *next == *old(next) {
+                block.used == 0 && pending@ == old(pending)@
+                    && (pending.len() == 0 || 2 <= pending.len() <= 4072)
+            } else { 2 <= block.used <= 4072 && (full || pending.len() == 0) }),
+            verus_proof_expr!(full ==> *old(next) < *next < rows.len()
+                && 2 <= pending.len() <= 4072 && block.used + pending.len() > 4072),
+            verus_proof_expr!(row_text(t@,7,seq![genesis@,tactic@],seq![],opening@)),
+            verus_proof_expr!(packed(t@,start + *old(next),start + *next,old(pending)@,
+                block.used as int,genesis@,block.target@,opening@,block.script@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((rows.len() - *next, !full as u64));
+        if let Err(e) = replay_name(t, start + *next, &mut name) {
+            return Err(ReplayError::Pair(e));
+        }
+        if pending.is_empty() {
+            temps.clear();
+            if let Err(e) = program.collect(&rows[*next], &mut temps, pending) {
+                return Err(ReplayError::Row(name, e));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<(usize, Seq<u8>, Seq<u8>)> =
+            verus_exec_expr!(Ghost((block.used, block.target@, block.script@)));
+        match block.append(t, &name, pending, true) {
+            Err(e) => return Err(ReplayError::Block(name, e)),
+            Ok(false) => { full = true; continue; },
+            Ok(true) => {}
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            pack_one(t@,start + *old(next),start + *next,old(pending)@,prev@.0 as int,
+                genesis@,prev@.1,block.target@,opening@,prev@.2,block.script@,pending@,name@);
+        }
+        pending.clear();
+        *next += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    let body: Ghost<(usize, Seq<u8>)> = verus_exec_expr!(Ghost((block.used, block.script@)));
+    match block.finish(t) {
+        Err(e) => Err(ReplayError::Pair(e)),
+        Ok(files) => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                reveal(closed_part);
+                assert(packed(t@,start + *old(next),start + *next,old(pending)@,
+                    body@.0 as int,genesis@,files.0@,opening@,body@.1));
+                assert(closed_part(t@,genesis@,tactic@,start + *old(next),start + *next,
+                    old(pending)@,pending.len() as int,files.0@,files.1@));
+            }
+            Ok(files)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

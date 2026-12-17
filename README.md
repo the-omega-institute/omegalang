@@ -575,17 +575,26 @@ closing bytes of the MM1 script.
 MM0 reads the name, expected digits and actual bit expression. MM1 reads
 the same name, operation, left operand, right operand and signed result.
 For example, swapping 1 and 2 preserves the sum 3 but changes the bit
-expression and the MM1 call. The generated `proof_rows` supplies nine
-layouts. `row_output` wraps the magnitude in `{0 - @}` exactly when a
+expression and the MM1 call. The generated `proof_rows` supplies ten
+layouts, including the opening frame, closing line and `replay@` name. `row_output` wraps the magnitude in `{0 - @}` exactly when a
 subtraction has a smaller left operand.
 
 [Verus](src/column.rs) checks the template columns and the entire
 `write_trace` loop. Every successful pair uses the same theorem name
 at the same position, both original operands and the exact signed result.
 An error restores both buffers to their contents before this trace.
-The proof starts with the supplied label and cells. [Rust](src/proof.rs)
-binds the label to the row, provides the cached layouts,
-opens and closes each segment and checks the final UTF-8.
+The proof of each pair starts with the supplied label and cells.
+
+For each complete row, `row_space` returns an action and the new count.
+[Verus](src/column.rs) proves that a successful append commits exactly
+that many conversions in total. A split or error leaves the count and
+both byte buffers unchanged. The `replay_part` proof links the generated
+opening and closing layouts to all the paired rows in between. Their
+absolute numbers are consecutive. A part ends at the batch boundary
+or before a complete row that fits only in a fresh part. The next part
+uses those same pending cells first. For example, countdown inputs
+1024 and 1010 take 2050 and 2022 slots. Input 0 then opens a new part
+with two conversions.
 
 [proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
 operand order, number of conversions and name suffix for the concrete
@@ -646,7 +655,9 @@ On success there is one temporary per node. On fallback only the predicate
 prefix has run and the last conversion records a failed guard. This assumes
 the supplied SSA, predicate boundary, comparison lists, full word keys
 and loop parameters faithfully describe the function. Rust also handles
-the proof tools and segment boundaries.
+the cached templates, genesis, tactic, ordered witness names and final
+UTF-8 checks. It passes the original batch, cursor and pending cells back
+unchanged between calls, only after the consumer accepts each part.
 
 ## Scalar and register selection
 

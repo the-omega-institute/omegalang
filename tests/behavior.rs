@@ -2711,11 +2711,11 @@ fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
     use front::{Atom::Const, Function};
     use proof::{OUTPUT_BYTES, TRACE_CELLS};
     for (kind, limit, error) in [(0, TRACE_CELLS, 2), (1, OUTPUT_BYTES, 3), (2, OUTPUT_BYTES - 3, 4)] {
-        assert_eq!(column::row_space(kind, limit - 2, 2), 1);
-        assert_eq!(column::row_space(kind, limit - 1, 2), error);
-        assert_eq!(column::row_space(kind, usize::MAX, 2), error);
+        assert_eq!(column::row_space(kind, limit - 2, 2).0, 1);
+        assert_eq!(column::row_space(kind, limit - 1, 2).0, error);
+        assert_eq!(column::row_space(kind, usize::MAX, 2).0, error);
     }
-    assert_eq!(column::row_space(0, TRACE_CELLS, 1), 0);
+    assert_eq!(column::row_space(0, TRACE_CELLS, 1).0, 0);
     assert_eq!(column::record_bounds(6, &[(Const(3), Const(2))], &[], &[], &mut vec![]),
         Err(column::BoundError::Local));
     let mut f = Function {
@@ -2779,6 +2779,60 @@ fn replay_cuts_before_a_whole_row_and_stops_on_the_first_failed_part() {
     f.requires.resize(TRACE_CELLS + 1, (Const(0), Const(0)));
     assert_eq!(proof::replay("", &f, &rows, 512, |_, _| panic!("oversized row"))
         .unwrap_err(), "CAPACITY: trace replay512 cell 4072 (global 4072)");
+}
+
+#[test]
+fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
+    let f = front::parse("fn clear(x:U64)->U64 witness(x=5) requires x<=1024 ensures result==0 {
+        while x>=1 invariant x<=1024 decreases x { x=x-1; } return x;
+    }").unwrap().remove(0);
+    let mut rows = vec![vec![1024], vec![1010], vec![0], vec![1024], vec![1011]];
+    let start = usize::MAX - rows.len();
+    let mut seen = vec![];
+    proof::replay("prefix@", &f, &rows, start, |first, (target, script)| {
+        assert!(target.starts_with(&format!("prefix@theorem replay{first}_witness:")));
+        assert!(script.starts_with("prefix@\n"));
+        assert!(script.ends_with("};\n"));
+        let mut lines = script.lines().filter(|l| l.starts_with("  (arithmetic "));
+        let count = match first - start { 0 | 2 => 2, 4 => 1, _ => panic!("wrong part") };
+        for i in first..first + count {
+            let x = rows[i - start][0];
+            assert_eq!(lines.next().unwrap(), format!(
+                "  (arithmetic 'replay{i}_witness 's 1024 {x} {})", 1024 - x));
+            assert_eq!(lines.nth(2 * x as usize).unwrap(),
+                format!("  (arithmetic 'replay{i}_sound 's 0 1 {{0 - 1}})"));
+        }
+        assert!(lines.next().is_none());
+        seen.push((first - start, target.lines().count()));
+        Ok(())
+    }).unwrap();
+    assert_eq!(seen, [(0, 4072), (2, 2052), (4, 2024)]);
+    // The third row is ready when the first part is returned. Never
+    // evaluate the invalid fourth row if the consumer rejects that part.
+    rows[3].clear();
+    let e = proof::replay("", &f, &rows, start, |first, _| {
+        assert_eq!(first, start);
+        Err("consumer failed".into())
+    }).unwrap_err();
+    assert_eq!(e, "consumer failed");
+}
+
+#[test]
+fn witness_limit_keeps_the_first_pair_and_reports_the_local_slot() {
+    use column::{BlockError, Cell, Op};
+    let t = column::proof_templates();
+    let mut block = column::proof_block(&t, b"g@", b"t@").unwrap();
+    let cell = Cell { op: Op::Add, x: 2, y: 1 };
+    block.witness(&t, b"first", &[cell, cell]).unwrap();
+    let prior = (block.target.clone(), block.script.clone());
+    assert!(matches!(block.witness(&t, b"short", &[cell]), Err(BlockError::Missing)));
+    assert!(matches!(block.witness(&t, b"long", &vec![cell; 4071]), Err(BlockError::Capacity(4070))));
+    assert_eq!(block.used, 2);
+    assert_eq!((&block.target, &block.script), (&prior.0, &prior.1));
+    let (target, script) = block.finish(&t).unwrap();
+    assert_eq!(target, prior.0);
+    assert!(script.starts_with(b"g@\nt@\ndo {\n"));
+    assert!(script.ends_with(b"  (arithmetic 'first_sound 'a 2 1 3)\n};\n"));
 }
 
 #[test]
