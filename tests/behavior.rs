@@ -7559,6 +7559,55 @@ fn bit_proof_nests_alternating_branches_around_the_exact_remainder() {
 }
 
 #[test]
+fn grammar_registration_preserves_prior_marks_on_rejection() {
+    let mut words = column::vocabulary(0);
+    assert!(words.register("result", 0, 14));
+    assert!(words.register("result", 1, 23));
+    assert_eq!(column::word_slot(b"result"), column::word_slot(b"resxlt"));
+    for (word, table, pos) in [
+        ("resxlt", 2, 2), ("result", 0, 1), ("result", 1, 22),
+        ("result", 2, 4), ("x", 0, 21), ("x", 1, 34), ("x", 2, 0),
+        ("x", 3, 1), ("x", usize::MAX, usize::MAX), ("", 2, 1), ("0123456789", 2, 1),
+    ] {
+        assert!(!words.register(word, table, pos));
+        assert_eq!(words.recognize(b"result").0, [14, 23, 0]);
+        assert_eq!(words.recognize(b"resxlt").0, [0; 3]);
+        assert_eq!(words.recognize(b"x").0, [0; 3]);
+    }
+    assert!(words.register("x", 0, 20));
+    assert!(words.register("x", 1, 33));
+    assert!(words.register("x", 2, 3));
+    let (m, look) = words.recognize(b"x");
+    assert_eq!(m, [20, 33, 3]);
+    assert!(look.witness);
+}
+
+#[test]
+fn grammar_collection_keeps_original_slices_and_decoded_text_in_order() {
+    let source = "result\u{3000}resxlt\"水\"// skip\n\"\\u6c34\"result -> (bool, witness wxtness";
+    let tokens = front::lex(source).unwrap();
+    let expected = [
+        ("result", 14, 23), ("resxlt", 0, 0), ("\"水\"", 0, 0), ("\"\\u6c34\"", 0, 0),
+        ("result", 14, 23), ("->", 0, 0), ("(", 1, 5), ("bool", 0, 0),
+        (",", 8, 8), ("witness", 0, 0), ("wxtness", 0, 0),
+    ];
+    assert_eq!(tokens.len(), expected.len());
+    let mut start = 0;
+    for (i, (t, (raw, operand, body))) in tokens.iter().zip(expected).enumerate() {
+        let offset = start + source[start..].find(raw).unwrap();
+        assert_eq!(t.raw.as_ptr(), source[offset..].as_ptr());
+        assert_eq!((t.raw, t.operand, t.body), (raw, operand, body));
+        start = offset + raw.len();
+        assert_eq!(t.decoded.as_deref(), matches!(i, 2 | 3).then_some("水".as_bytes()));
+        assert_eq!(t.look.arrow, i == 5);
+        assert_eq!(t.look.open, i == 6);
+        assert_eq!(t.look.flag, i == 7);
+        assert_eq!(t.look.comma, i == 8);
+        assert_eq!(t.look.witness, i == 9);
+    }
+}
+
+#[test]
 fn grammar_marks_require_exact_spelling_across_all_three_tables() {
     let mut words = std::collections::BTreeMap::new();
     for (group, table) in [
@@ -7572,7 +7621,7 @@ fn grammar_marks_require_exact_spelling_across_all_three_tables() {
     }
     let check = |raw: &[u8]| {
         let expected = words.get(raw).copied().unwrap_or_default();
-        assert_eq!(front::grammar_marks(raw), expected, "{raw:?}");
+        assert_eq!(front::WORDS.recognize(raw).0, expected, "{raw:?}");
     };
     for &word in words.keys() {
         check(word);

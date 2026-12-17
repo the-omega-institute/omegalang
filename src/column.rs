@@ -1077,20 +1077,114 @@ pub struct Look {
     pub close_index: bool,
 }
 
-/// The host supplies the exact indices, with zero for an absent spelling.
+const WORD_SLOTS: usize = 1084;
+
+pub struct Vocabulary {
+    slots: [u8; WORD_SLOTS],
+    entries: Vec<(&'static str, [u8; 3])>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Vocabulary {
+        pub closed spec fn valid(&self) -> bool {
+            &&& 1 <= self.entries.len() <= 256
+            &&& self.slots[0] == 0
+            &&& forall|i: int| 0 <= i < 1084 ==> (#[trigger] self.slots[i]) < self.entries.len()
+            &&& forall|i: int| 0 <= i < self.entries.len() ==> {
+                let m = (#[trigger] self.entries@[i]).1;
+                m[0] <= 20 && m[1] <= 33 && m[2] <= 3
+            }
+        }
+
+        pub closed spec fn marks(&self, raw: Seq<u8>) -> [u64; 3] {
+            let slot = if 1 <= raw.len() <= 9 {
+                raw[0] + 3 * raw[raw.len()-1] + 7 * raw.len()
+            } else { 0int };
+            let id = self.slots[slot];
+            let (word, m) = self.entries@[id as int];
+            if id != 0 && 1 <= raw.len() <= 9 && raw == word.spec_bytes() {
+                [m[0] as u64, m[1] as u64, m[2] as u64]
+            } else { [0u64,0,0] }
+        }
+    }
+
+    pub open spec fn looks_like(t: Look, mark: u64, extra: u64) -> bool {
+        &&& t.sep == (if mark == 5 { b')' } else if mark == 8 { b',' }
+            else if mark == 9 { b'[' } else if mark == 10 { b']' } else { 0u8 })
+        &&& t.arrow == (extra == 1)
+        &&& t.open == (mark == 1)
+        &&& t.flag == (extra == 2)
+        &&& t.witness == (extra == 3)
+        &&& t.one == (mark == 16)
+        &&& t.comma == (mark == 8)
+        &&& t.close_index == (mark == 10)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mark <= 20, extra <= 3,
-    ensures r.sep == (if mark == 5 { b')' } else if mark == 8 { b',' }
-        else if mark == 9 { b'[' } else if mark == 10 { b']' } else { 0u8 }),
-        r.arrow == (extra == 1), r.open == (mark == 1), r.flag == (extra == 2),
-        r.witness == (extra == 3), r.one == (mark == 16), r.comma == (mark == 8),
-        r.close_index == (mark == 10),
+    ensures r.valid(), forall|raw: Seq<u8>| #[trigger] r.marks(raw) == [0u64,0,0],
 ))]
-pub fn recognize(mark: u64, extra: u64) -> Look {
-    let (_, [sep, arrow, open, flag, witness, one, comma, close]) =
-        generated_terminal::omega_recognize([mark, extra]);
-    Look { sep: sep as u8, arrow: arrow == 1, open: open == 1, flag: flag == 1,
-        witness: witness == 1, one: one == 1, comma: comma == 1, close_index: close == 1 }
+pub fn vocabulary(capacity: usize) -> Vocabulary {
+    let mut entries = Vec::with_capacity(capacity);
+    entries.push(("", [0u8; 3]));
+    Vocabulary { slots: [0; WORD_SLOTS], entries }
+}
+
+impl Vocabulary {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+        requires old(self).valid(),
+        ensures
+            final(self).valid(),
+            !ok ==> *final(self) == *old(self),
+            ok ==> table < 3 && 0 < pos <= 33 &&
+                final(self).marks(word.spec_bytes())[table as int] == pos,
+            ok ==> forall|k: int| 0 <= k < 3 && k != table ==>
+                #[trigger] final(self).marks(word.spec_bytes())[k] == old(self).marks(word.spec_bytes())[k],
+    ))]
+    pub fn register(&mut self, word: &'static str, table: usize, pos: usize) -> bool {
+        let raw = word.as_bytes();
+        let slot = word_slot(raw);
+        if slot == 0 { return false; }
+        let id = self.slots[slot] as usize;
+        let current = if id == 0 {
+            if self.entries.len() >= 256 { return false; }
+            [0u8; 3]
+        } else {
+            let (prior, marks) = self.entries[id];
+            if !word_match(raw, prior.as_bytes()) { return false; }
+            marks
+        };
+        let (_, [ok, a, b, c]) = generated_terminal::omega_register([
+            table as u64, pos as u64, current[0] as u64, current[1] as u64, current[2] as u64,
+        ]);
+        if ok == 0 { return false; }
+        let entry = (word, [a as u8, b as u8, c as u8]);
+        if id == 0 {
+            let next = self.entries.len();
+            self.entries.push(entry);
+            self.slots[slot] = next as u8;
+        } else {
+            self.entries[id] = entry;
+        }
+        true
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r.0 == self.marks(raw@), r.0[0] <= 20, r.0[1] <= 33, r.0[2] <= 3,
+            looks_like(r.1, r.0[0], r.0[2]),
+    ))]
+    pub fn recognize(&self, raw: &[u8]) -> ([u64; 3], Look) {
+        let id = self.slots[word_slot(raw)];
+        let (word, m) = self.entries[id as usize];
+        let hit = id != 0 && word_match(raw, word.as_bytes());
+        let (_, [operand, body, extra, sep, arrow, open, flag, witness, one, comma, close]) =
+            generated_terminal::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]);
+        ([operand, body, extra], Look { sep: sep as u8, arrow: arrow == 1, open: open == 1,
+            flag: flag == 1, witness: witness == 1, one: one == 1, comma: comma == 1, close_index: close == 1 })
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1697,8 +1791,7 @@ pub fn comparison(mode: u64, look: u64) -> [u64; 2] {
     generated_body::omega_comparison([mode, look]).1
 }
 
-// Share the parser's exact slice. The host supplies nonempty spellings
-// and the matching grammar codes from the vocabulary.
+// Parser cursors share the original source slices collected by lex.
 pub struct Token<'a> {
     pub raw: &'a str,
     pub decoded: Option<Vec<u8>>,
@@ -4269,7 +4362,23 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
         assert(v == 64 * (v / 64) + v % 64);
         assert(v / 64 == 64 * (v / 4096) + v / 64 % 64);
         assert(v / 4096 == 64 * (v / 262144) + v / 4096 % 64);
-        if width == 4 { assert(v / 262144 % 8 == v / 262144); }
+        if width == 4 {
+            assert(65536 <= v <= 1114111);
+            assert(v / 262144 % 8 == v / 262144);
+            assert(b0 == 240 + v / 262144);
+            assert(b0 == 240 ==> b1 >= 144);
+            assert(b0 == 244 ==> b1 < 144);
+        } else if width == 3 {
+            assert(2048 <= v < 65536);
+            assert(v / 4096 % 64 == v / 4096);
+            assert(b0 == 224 + v / 4096);
+            assert(b0 == 224 ==> b1 >= 160);
+            assert(b0 == 237 ==> b1 < 160);
+        } else if width == 2 {
+            assert(128 <= v < 2048);
+            assert(v / 64 % 64 == v / 64);
+            assert(b0 == 192 + v / 64);
+        }
     }
     if width == 0 { None } else { Some(([b0 as u8, b1 as u8, b2 as u8, b3 as u8], width as usize)) }
 }
@@ -6058,6 +6167,100 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
 
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn token_at(t: Token<'_>, src: Seq<u8>, start: int, end: int, words: &Vocabulary) -> bool {
+        let raw = t.raw.spec_bytes();
+        let m = words.marks(raw);
+        &&& 0 <= start < end <= src.len()
+        &&& raw == src.subrange(start, end)
+        &&& raw.len() > 0
+        &&& t.operand == m[0] <= 20 && t.body == m[1] <= 33
+        &&& looks_like(t.look, m[0], m[2])
+        &&& t.kind <= 5
+        &&& (t.kind == 1) == (65 <= raw[0] <= 90 || 97 <= raw[0] <= 122)
+        &&& (t.kind == 2) == (48 <= raw[0] <= 57)
+        &&& t.decoded.is_some() ==> raw.len() >= 2 && raw[0] == 34 && raw.last() == 34
+            && t.decoded.unwrap().len() <= 128
+    }
+
+    pub open spec fn in_order(ts: Seq<Token<'_>>, src: Seq<u8>, pos: int, words: &Vocabulary) -> bool
+        decreases ts.len(),
+    {
+        ts.len() == 0 || exists|a: int, b: int|
+            b <= pos && #[trigger] token_at(ts.last(), src, a, b, words)
+            && in_order(ts.drop_last(), src, a, words)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires token_at(item, src.spec_bytes(), start as int, end as int, words),
+        in_order(old(tokens)@, src.spec_bytes(), start as int, words),
+    ensures final(tokens)@ == old(tokens)@.push(item),
+        in_order(final(tokens)@, src.spec_bytes(), end as int, words),
+))]
+fn push_token<'a>(tokens: &mut Vec<Token<'a>>, item: Token<'a>, src: &str, start: usize, end: usize,
+                  words: &Vocabulary) {
+    let _ = (src, start, end, words);
+    tokens.push(item);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        vstd::assert_seqs_equal!(tokens@.drop_last(), old(tokens)@);
+        assert(token_at(tokens@.last(), src.spec_bytes(), start as int, end as int, words));
+        reveal_with_fuel(in_order, 2);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires words.valid(),
+    ensures match r {
+        Ok(ts) => src.spec_bytes().len() <= 65535 && ts.len() <= 4096
+            && in_order(ts@, src.spec_bytes(), src.spec_bytes().len() as int, words),
+        Err(ScanError::Source) => src.spec_bytes().len() > 65535,
+        _ => true,
+    },
+))]
+pub fn lex<'a>(src: &'a str, words: &Vocabulary) -> Result<Vec<Token<'a>>, ScanError> {
+    let mut tokens = Vec::new();
+    let (mut pos, mut depth) = (0usize, 0u64);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            pos <= src.len(), depth <= 64, tokens.len() <= 4096,
+            verus_proof_expr!(words.valid()),
+            verus_proof_expr!(in_order(tokens@, src.spec_bytes(), pos as int, words)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((src.len() - pos,));
+        let t = match next_token(src.as_bytes(), pos, tokens.len(), depth) {
+            Err(e) => return Err(e),
+            Ok(None) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { reveal_with_fuel(in_order, 2); }
+                return Ok(tokens);
+            }
+            Ok(Some(t)) => t,
+        };
+        if !src.is_char_boundary(t.end) { return Err(ScanError::Span(t.start)); }
+        let (prefix, _) = src.split_at(t.end);
+        if !prefix.is_char_boundary(t.start) { return Err(ScanError::Span(t.start)); }
+        let (_, raw) = prefix.split_at(t.start);
+        let bytes = raw.as_bytes();
+        let ([operand, body, _], look) = words.recognize(bytes);
+        let kind = omega_kind([bytes[0] as u64]).1[0];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::assert_seqs_equal!(bytes@, src.spec_bytes().subrange(t.start as int,t.end as int));
+            reveal_with_fuel(in_order, 2);
+            assert(in_order(tokens@, src.spec_bytes(), t.start as int, words));
+        }
+        let item = Token { raw, decoded: t.decoded, operand, body, kind, look };
+        push_token(&mut tokens, item, src, t.start, t.end, words);
+        pos = t.end;
+        depth = t.depth;
+    }
+}
 
 #[cfg(verus_keep_ghost)]
 verus! {
