@@ -694,12 +694,12 @@ node count, the body boundary, the contract phase and exact index entries.
 A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
 Successful contracts try the original SSA keys first. On a mismatch,
 [Omega](bootstrap/wiring.omega) identifies the source of a single-word
-`0+x`, `x+0` or `x-0` in either spelling. Rust indexes the body once,
-in order, and looks up later operations by the complete keys of their
-representative operands. [Verus](src/column.rs) proves that extending
+`0+x`, `x+0` or `x-0` in either spelling. Rust visits the body once
+in order. The same SSA index looks up the complete keys of operations
+on representative operands. [Verus](src/column.rs) checks that extending
 this table preserves values and that matching keys give the same result.
 This relies on Rust binding each temporary to its defining node and
-returning an earlier entry with the requested key. Width checks and call
+supplying representatives in body order. Width checks and call
 requirements still apply. Both `(x-x)+0` and `(x+0)-x` can prove zero.
 The original arithmetic is checked and multiword borrows keep their rules.
 
@@ -950,7 +950,19 @@ the suffix to the destination.
 
 For addition, `return x+y` can satisfy `ensures result==y+x`. The generated [node_key](bootstrap/expr.omega) rule returns nine full words. An operation tag distinguishes binary operations, low and high limb outputs and selection. Four pairs preserve operand origins and values. Only addition sorts its first two operands. The incoming carry stays in place, and subtraction and all four selection operands stay ordered.
 
-[Rust](src/front.rs) packs the typed operands and looks up the complete key in a function-local `BTreeMap`. A hit reuses the first node with its original operand order, even at the 4,096-node limit. Only the ordered nodes reach the backends. [Verus](src/column.rs) proves that keys coincide exactly when the nodes are identical or differ by exchanging the two inputs of an addition. It also checks that reuse preserves the exact sum for every operand valuation. The proof assumes correct map lookup and storage.
+[Omega](bootstrap/terminal.omega) compares the nine words in order. A first
+difference narrows the binary search. Only a match through the ninth word
+can reuse an entry. The directory sorts 16-bit row numbers, so the
+backends still receive the original node order. A hit reuses the first
+slot even at the 4,096-node limit. Rewinding a temporary sum removes the
+corresponding rows and directory entries.
+
+[Verus](src/column.rs) checks the order, coverage, exact hits, misses,
+insertion, suffix removal and reuse of the first representative. It also
+checks that exchanging the two inputs of an addition preserves its key
+and exact sum. [Rust](src/front.rs) supplies the local body, binds each
+temporary to its definition and chooses when to rewind both tables.
+The directory can move up to 4,095 row numbers on a single insertion.
 
 The generated `symbol` rule checks whether a slot can be read or a name is fresh. Short names see only earlier functions in the current module block. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
 

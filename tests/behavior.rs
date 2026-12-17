@@ -4188,6 +4188,58 @@ fn expression_table_and_type_boundaries() {
 }
 
 #[test]
+fn ssa_directory_compares_all_fields_and_preserves_the_first_slot() {
+    use std::collections::BTreeMap;
+    let mut directory = column::node_index();
+    let mut expected = BTreeMap::new();
+    let base = [1u64; 9];
+    for pass in 0..2 {
+        for i in (0..9).rev() {
+            for v in [u64::MAX, 2, 0, 1, 1 << 63] {
+                let mut key = base;
+                key[i] = v;
+                let slot = pass * 100 + i * 5 + (v % 5) as usize;
+                assert_eq!(directory.get(&key), expected.get(&key).copied());
+                assert_eq!(directory.first(key, slot), *expected.entry(key).or_insert(slot));
+            }
+        }
+    }
+    for (key, slot) in expected {
+        assert_eq!(directory.get(&key), Some(slot));
+    }
+}
+
+#[test]
+fn ssa_directory_rolls_back_only_the_temporary_suffix() {
+    use column::{Atom::*, Intern::*, Lookup, Node::Binary, Op::Add};
+    let mut index = column::node_index();
+    let mut nodes = Vec::new();
+    let item = |i: usize| Binary(Add, Param(1), Const((i * 4079 % 4096) as u64));
+    for i in 0..4096 {
+        let node = item(i);
+        assert_eq!(index.record(&mut nodes, node, 0, 0, Lookup::Direct), Append(i));
+    }
+    for i in 0..4096 {
+        let flipped = Binary(Add, Const((i * 4079 % 4096) as u64), Param(1));
+        assert_eq!(index.record(&mut nodes, flipped, 0, 4096, Lookup::Contract), Reuse(i));
+        assert_eq!(nodes[i], item(i));
+    }
+    let other = Binary(Add, Const(1), Param(0));
+    assert_eq!(index.record(&mut nodes, other, 0, 4096, Lookup::Direct), Full);
+    for keep in [4096, 2047, 1, 0] {
+        index.rewind(keep);
+        nodes.truncate(keep);
+        for i in 0..4096 {
+            assert_eq!(index.get(&item(i).lookup_key()), (i < keep).then_some(i));
+        }
+    }
+    assert_eq!(index.record(&mut nodes, other, 0, 0, Lookup::Contract), Probe);
+    assert_eq!(index.record(&mut nodes, other, 0, 0, Lookup::Direct), Append(0));
+    assert_eq!(index.get(&item(0).lookup_key()), None);
+    assert_eq!(index.get(&other.lookup_key()), Some(0));
+}
+
+#[test]
 fn ssa_intern_accounts_for_the_preceding_functions_at_every_split() {
     use column::{Atom::*, Intern::*, Lookup, Node, Op, intern};
     let prior = Node::Binary(Op::Add, Param(0), Const(1));
