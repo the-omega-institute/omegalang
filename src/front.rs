@@ -10,7 +10,7 @@ pub const TOKENS: usize = 4096;
 pub const SSA_NODES: usize = 4096;
 pub const DEPTH: usize = 64;
 
-pub use crate::column::{Atom, Node, Op, Type, Value};
+pub use crate::column::{Atom, Countdown, Node, Op, Type, Value};
 pub type Bound = (Atom, Atom);
 
 static OPERANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -215,13 +215,6 @@ pub struct Function {
     pub otherwise: Vec<Bound>,
     pub countdown: Option<Countdown>,
 }
-#[derive(Clone, Copy, Debug)]
-pub struct Countdown {
-    pub guard: u64,
-    pub invariant: u64,
-    pub step: u64,
-    pub exit: u64,
-}
 // verus-boundary 77864f9a1e19b2c7934dbe0406e09f5c2025d76d36ac4b29e26e7c4996c77fe5 Pass both complete UTF-8 spellings to the verified byte comparator.
 fn same_name(a: &str, b: &str) -> bool {
     column::name_order(a.as_bytes(), b.as_bytes()) == 0
@@ -388,10 +381,6 @@ impl<'a> Parser<'a> {
             };
             format!("PARSE_ERROR: expected {expected}, got {:?}", self.peek())
         })
-    }
-    // verus-boundary aeca37c318a146aa7283d81b5b97920bdb80ab39ea049edbd5b2cec33c776c62 Pass the captured spelling to the verified name comparison.
-    fn expect(&mut self, s: &str) -> Result<()> {
-        self.consume(1, Slot::Name(s)).map(|_| ())
     }
     // verus-boundary fe5752b8136ea1c5e1b6bd792d6aa5128fcc9638bdbfc8181d7411e1e43c1a78 Borrow a token selected by the grammar only after checking the cursor.
     fn word(&mut self) -> Result<&'a Token<'a>> {
@@ -1088,28 +1077,19 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    // verus-boundary 90e235fc6ceb9a493b7905393aeaa5be6d49512404498dab40e9be1dbf2a1aed Capture loop fields and switch from the body to the saved postcondition cursor.
-    fn countdown(&mut self, mut post: Self, name: &str) -> Result<Countdown> {
-        let mut stream = self;
-        let (mut guard, mut invariant, mut step) = (0, 0, 0);
-        for op in column::countdown() {
-            match op {
-                40 => stream.expect(name)?,
-                41 => guard = stream.number()?,
-                42 => invariant = stream.number()?,
-                43 => step = stream.number()?,
-                44 => stream = &mut post,
-                _ => stream.fixed(op)?,
+    // verus-boundary df6aea09c412014faadc8f158b284906b958dfeacbd792f6fe483e7e7e3cf919 Supply the saved contract, state spelling and current width binding, then format the first error.
+    fn countdown(&mut self, post: Self, name: &str) -> Result<Countdown> {
+        use column::LoopError::*;
+        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
+        self.cursor.read_countdown(post.cursor.tokens, name, binding).map_err(|e| match e {
+            Expected(code, raw) => {
+                let expected = if code == 40 { name } else { &TERMINALS[code as usize] };
+                format!("PARSE_ERROR: expected {expected}, got {raw:?}")
             }
-        }
-        let [cmp, literal, bound] = column::exit_bound(post.look());
-        post.fixed(cmp)?;
-        post.fixed(literal)?;
-        let exit = if bound == 0 { post.number()? } else { bound };
-        if !column::contract_accept(true, post.cursor.tokens.len(), true) {
-            return Err("PROOF_GAP: unsupported loop postcondition".into());
-        }
-        Ok(Countdown { guard, invariant, step, exit })
+            Eof => "PARSE_ERROR: unexpected end of file".into(),
+            Literal => "TYPE_ERROR: expected U64 literal".into(),
+            Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
+        })
     }
     // verus-boundary ea140a78992d745787f79b5a656c15d6eba588ab3cf4a0911935018d4d28abd7 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {

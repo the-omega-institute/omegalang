@@ -255,6 +255,13 @@ their contracts. They select comparison direction, lane pairs or a
 multiword borrow, quantifiers and conjunctions. A countdown repeats
 one state name through the guard, invariant, decrease, update and
 return. Its exit `result == 0` means the strict bound `result < 1`.
+The generated rules choose the input stream, read kind and numeric
+destination for each token. Verus checks the Rust cursor loop against
+the grammar for the 22 body tokens and four saved contract tokens.
+It verifies the four captured values and that a failed read leaves
+the cursor unchanged. The caller supplies token codes, the parameter
+name and width binding, and formats errors. Arithmetic checks follow
+parsing.
 
 [Branch rules](bootstrap/wiring.omega) bind `result.1` to the fallback
 before the existential comparison and keep that binding for the equality.
