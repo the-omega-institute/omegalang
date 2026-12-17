@@ -575,9 +575,14 @@ body. An inlined condition with no low result still records both operations.
 [emit_plan](bootstrap/word.omega) reads the original SSA node before any
 sorting for lookup. It chooses the executable Rust and Verus statements,
 the incoming bit check and the concrete proof operation. `trace_kind`
-uses the record history to suppress a second conversion in the body.
-A comparison in the predicate prefix must record its outgoing borrow
-even when no low word is emitted.
+chooses how many operands to read and which result to store. A binary
+operation uses the first conversion and a selection uses the second.
+For MAX + 1 the carry is 1 and the low word is 0. Either can come first.
+Each gets its own SSA value even though the body records the pair once.
+A predicate borrow always has its own record. Verus checks operand lookup,
+conversion order and the result choice. Rust supplies the exact history
+of operand identities, calls the arithmetic routines and appends the
+conversions and temporary values in order.
 
 [statement_plan](bootstrap/rust.omega) uses that decision once per node
 and output mode. It selects an ordered range of fragments and gives each

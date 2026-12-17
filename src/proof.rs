@@ -2,7 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, Cell, Interval, OrderSource, Record, TermError, proof_cells, proof_slot},
+    column::{self, Cell, Interval, OrderSource, Record, TermError, TraceError, Writeback, concrete, proof_cells, proof_slot},
     emit::{decimal, expand, omega_name_suffix, omega_proof_stmt, omega_row_text},
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
@@ -12,14 +12,6 @@ use std::collections::BTreeMap;
 pub const TRACE_CELLS: usize = 4096 - 24;
 pub const OUTPUT_BYTES: usize = 4096 * 2048;
 
-// verus-boundary 94c8012b78859a0aba5d39d53fe3c94822cc4c74dc1c230f81ad4fe191f059f5 Resolve a lane operand in a witness trace.
-fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> u64 {
-    match a {
-        Atom::Const(c) => c,
-        Atom::Param(i) => inputs[i],
-        Atom::Temp(i) => temps[i],
-    }
-}
 const FULL: Interval = Interval { lo: 0, hi: u64::MAX };
 
 // verus-boundary d8ad751886ad308ea528b2b2c24a0aba7a729214a680c6e1fd1f78d42e1f2f68 Visit the SSA prefix backwards and store full source counts for each side.
@@ -299,13 +291,10 @@ pub fn validate(f: &Function) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary bfad0fd4a5a7c0244fbd5fb920f1943e330c1355999ff44501dceadaf1df0f42 Append the checked prefix of the generated record and return the last conversion.
-fn record(cells: &mut Vec<Cell>, kind: Record, x: u64, y: u64, a: u64, b: u64) -> Option<i128> {
-    let (count, first, second) = proof_cells(kind, x, y, a, b);
-    let pair = [first, second];
-    let used = &pair[..count];
-    cells.extend_from_slice(used);
-    used.last().map(|c| c.result())
+// verus-boundary 9548d01bfe98200049beaef8338477a5c3f7fcb8203431d0f4d12a8ae46addd2 Append the generated conversions for a bound, loop step or identity.
+fn record(cells: &mut Vec<Cell>, kind: Record, x: u64, y: u64) {
+    let (count, first, second) = proof_cells(kind, x, y, 0, 0);
+    cells.extend_from_slice(&[first, second][..count]);
 }
 impl Cell {
     // verus-boundary dab8bac7192cc912519e79c0b8155817dfb2fe6dc3da8f651fc9806c0f052a64 Map a circuit opcode to signed reference arithmetic.
@@ -469,7 +458,7 @@ pub fn replay(
 type Recorded = std::collections::BTreeSet<(bool, Atom, Atom, Atom)>;
 
 // Predicate borrows precede the body and have their own conversions.
-// verus-boundary 2666c44aee4def3a7cecd004297207191a84c4c393a2da1adee08ff22ab9b4bc Read witness values and store the generated conversion and selected SSA result.
+// verus-boundary 6818bbe5bffa5f7206ec51b645c1f84583be04dd91f4a655f61eafe0f72f2647 Maintain exact word history and write the chosen arithmetic result and conversion prefix.
 fn record_node(
     node: Node,
     witness: &[u64],
@@ -478,30 +467,29 @@ fn record_node(
     recorded: Option<&mut Recorded>,
 ) -> Result<()> {
     let plan = node.emission(false);
-    let [x, y, a, b] = plan.args;
-    let word = plan.word();
     let predicate = recorded.is_none();
-    let seen = match (word, recorded) {
-        (Some((add, _)), Some(entries)) => !entries.insert((add, x, y, a)),
+    let seen = match (plan.word_key(), recorded) {
+        (Some(key), Some(entries)) => !entries.insert(key),
         _ => false,
     };
-    let kind = plan.trace(predicate, seen).ok_or("PROOF_GAP: invalid predicate")?;
-    let read = |atom| concrete(atom, witness, temps);
-    let (x, y) = (read(x), read(y));
-    let result = if let Some((add, high)) = word {
-        let carry = read(a);
-        record(cells, kind, x, y, carry, 0);
-        crate::limits::limb(add, x, y, carry, high)
-    } else {
-        let (a, b) = if plan.statement == 2 { (read(a), read(b)) } else { (0, 0) };
-        let value = record(cells, kind, x, y, a, b).ok_or("PROOF_GAP: missing conversion")?;
-        u64::try_from(value).map_err(|_| "PROOF_GAP: witness overflow")?
+    let (count, pair, write) = plan.trace(predicate, seen, witness, temps).map_err(|e| match e {
+        TraceError::Predicate => "PROOF_GAP: invalid predicate",
+        TraceError::Operand => "PROOF_GAP: invalid witness operand",
+    })?;
+    let result = match write {
+        Writeback::Conversion(i) => u64::try_from(pair[i].result())
+            .map_err(|_| "PROOF_GAP: witness overflow")?,
+        Writeback::Limb { add, x, y, carry, high } => {
+            if carry > 1 { return Err("PROOF_GAP: invalid carry".into()); }
+            crate::limits::limb(add, x, y, carry, high)
+        }
     };
+    cells.extend_from_slice(&pair[..count]);
     temps.push(result);
     Ok(())
 }
 
-// verus-boundary 7bb95ccad9ad1fb3b84122234819bd2973009bef6a04cc13051795c59336d59e Read bound operands in source order and record the selected comparisons or diagnostic.
+// verus-boundary 0600958c90352e9727f4771627b23cceb0cf693a50dbfdecc538b626d1ad5d18 Read bound operands in source order and record the selected comparisons or diagnostic.
 fn row_tests(
     role: u64,
     bounds: impl Iterator<Item = Bound>,
@@ -511,12 +499,13 @@ fn row_tests(
     cells: &mut Vec<Cell>,
 ) -> Result<bool> {
     for (a, b) in bounds {
-        let (x, y) = (concrete(a, witness, temps), concrete(b, witness, temps));
+        let x = concrete(a, witness, temps).ok_or("PROOF_GAP: invalid witness operand")?;
+        let y = concrete(b, witness, temps).ok_or("PROOF_GAP: invalid witness operand")?;
         match column::row_test(role, x, y) {
             0 => return Err(format!("INVALID_INPUT: {label} witness violates requires ({x} > {y})")),
-            1 => { record(cells, Record::Bound, x, y, 0, 0); }
+            1 => { record(cells, Record::Bound, x, y); }
             2 => {
-                record(cells, Record::Bound, x, y, 0, 0);
+                record(cells, Record::Bound, x, y);
                 return Ok(false);
             }
             3 => return Err("PROOF_GAP: witness violates local bound".into()),
@@ -526,14 +515,14 @@ fn row_tests(
     Ok(true)
 }
 
-// verus-boundary 6a5b9d1c2310463bc5c0d40a68aa0d4749fa0b1292c64cc7d510fe89f96d8940 Store the loop conversions and independently check each decrease and the final exit.
+// verus-boundary d34cc0394b668bb8e063429a64a994067b25e5e0ceb4b85c35aa0cced7b9fd29 Store the loop conversions and independently check each decrease and the final exit.
 fn row_loop(c: Countdown, mut x: u64, cells: &mut Vec<Cell>) -> Result<()> {
     loop {
         for action in column::row_loop(c.guard, x) {
             match action {
                 0 => {}
-                1 => { record(cells, Record::Bound, c.guard, x, 0, 0); }
-                2 => { record(cells, Record::Binary(Op::Sub), x, c.step, 0, 0); }
+                1 => { record(cells, Record::Bound, c.guard, x); }
+                2 => { record(cells, Record::Binary(Op::Sub), x, c.step); }
                 3 => {
                     x = crate::limits::countdown_step(x, c.invariant, c.guard, c.step)
                         .ok_or("PROOF_GAP: non-decreasing loop or failed invariant")?;
@@ -580,7 +569,7 @@ fn write_trace(label: &str, cells: &[Cell], target: &mut String, proof: &mut Str
     Ok(())
 }
 
-// verus-boundary 0621a746a5d2c913f1ba70711dcf6e45a0ab431c1030bdf7eca0b63e35accaa3 Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
+// verus-boundary a57f6c42721460377a33c114c08a4caa4f0b56bc8a2de1c04fb2adc97f06d8f1 Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -630,9 +619,9 @@ fn emit_rows<'a>(
                 }
                 7 => {
                     for &(a, b) in &f.post {
-                        let x = concrete(a, witness, &temps);
-                        let y = concrete(b, witness, &temps);
-                        record(&mut cells, Record::Binary(Op::Sub), x, y, 0, 0);
+                        let x = concrete(a, witness, &temps).ok_or("PROOF_GAP: invalid witness operand")?;
+                        let y = concrete(b, witness, &temps).ok_or("PROOF_GAP: invalid witness operand")?;
+                        record(&mut cells, Record::Binary(Op::Sub), x, y);
                     }
                 }
                 8 => match column::row_space(space, emitted, cells.len()) {

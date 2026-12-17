@@ -165,17 +165,26 @@ fn emit_plan(tag:U64, spec:U64, origin:U64, value:U64) -> Reg[4]
     return [stmt,mode,check,record];
 }
 
-// Predicate borrows record independently. In the body, either output of
-// a word operation can appear first. 6 means covered and 7 rejects.
-fn trace_kind(kind:U64, high:U64, predicate:U64, seen:U64) -> U64
+// Operation to record (6 covered, 7 invalid), live operand count, result.
+// A covered limb still needs all three sources and its own result.
+// 0/1 read the first/second conversion. 2/3 compute the low sum/difference,
+// 4/5 the outgoing carry/borrow.
+fn trace_kind(kind:U64, high:U64, predicate:U64, seen:U64) -> Reg[3]
     witness(kind=3,high=1,predicate=0,seen=1)
     requires kind<=4 && high<=1 && predicate<=1 && seen<=1
-    ensures result==select(predicate==1,select(kind==3,select(high==1,3,7),7),
-        select(seen==1,select(kind==2,6,select(kind==3,6,kind)),kind))
+    ensures result==[
+        select(predicate==1,select(kind==3,select(high==1,3,7),7),
+            select(seen==1,select(kind==2,6,select(kind==3,6,kind)),kind)),
+        select(kind<=1,2,select(kind==4,4,3)),
+        select(kind<=1,0,select(kind==4,1,select(high==1,select(kind==2,4,5),kind)))]
 {
     let prefix=select(kind==3,select(high==1,3,7),7);
     let repeat=select(kind==2,6,select(kind==3,6,kind));
-    return select(predicate==1,prefix,select(seen==1,repeat,kind));
+    let record=select(predicate==1,prefix,select(seen==1,repeat,kind));
+    let count=select(kind<=1,2,select(kind==4,4,3));
+    let word=select(high==1,select(kind==2,4,5),kind);
+    let output=select(kind<=1,0,select(kind==4,1,word));
+    return [record,count,output];
 }
 
 fn word_expr(kind:U64, i:U64) -> U64

@@ -1018,6 +1018,59 @@ fn emission_preserves_unsorted_inputs_and_records_each_word_once() {
 }
 
 #[test]
+fn trace_writes_both_limb_results_and_keeps_equal_sources_distinct() {
+    use front::{Atom::*, Function, Node::*, Op::*};
+    let word = |x, high| Limb { op: Add, x, y: Const(1), carry: Const(0), high };
+    let f = Function {
+        name: "carry".into(),
+        inputs: 2,
+        witness: vec![u64::MAX, u64::MAX],
+        nodes: vec![
+            word(Param(0), true), word(Param(1), false),
+            word(Param(0), false), word(Param(1), true),
+            Select { left: Temp(0), right: Temp(1), yes: Const(8), no: Temp(3) },
+            Select { left: Temp(4), right: Temp(2), yes: Const(3), no: Temp(4) },
+        ],
+        result: vec![Temp(5)],
+        ..Function::default()
+    };
+    let (_, script) = proof::emit("", &[f]).unwrap();
+    let rows: Vec<_> = script.lines()
+        .filter_map(|line| line.trim().strip_prefix("(arithmetic 'carry_"))
+        .collect();
+    assert_eq!(rows, [
+        "witness 'a 18446744073709551615 1 18446744073709551616)",
+        "trace1 'a 0 0 0)",
+        "trace2 'a 18446744073709551615 1 18446744073709551616)",
+        "trace3 'a 0 0 0)",
+        "trace4 's 0 1 {0 - 1})",
+        "trace5 'a 1 0 1)",
+        "trace6 's 0 1 {0 - 1})",
+        "sound 'a 1 0 1)",
+    ]);
+}
+
+#[test]
+fn trace_reads_live_sources_even_without_a_new_record() {
+    use column::{TraceError, Writeback};
+    use front::{Atom::*, Node::*, Op::*};
+    let scalar = Binary(Add, Const(7), Const(5)).emission(false);
+    let (count, cells, write) = scalar.trace(false, false, &[], &[]).unwrap();
+    assert_eq!((count, cells[0].x, cells[0].y, write), (1, 7, 5, Writeback::Conversion(0)));
+    let limb = Limb { op: Sub, x: Const(0), y: Const(1), carry: Temp(0), high: true }
+        .emission(false);
+    assert_eq!(limb.trace(false, true, &[], &[]), Err(TraceError::Operand));
+    let (count, _, write) = limb.trace(false, true, &[], &[1]).unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(write, Writeback::Limb { add: false, x: 0, y: 1, carry: 1, high: true });
+    assert_eq!(limb.trace(true, true, &[], &[1]).unwrap().0, 2);
+    let select = Select { left: Const(0), right: Const(1), yes: Const(3), no: Param(0) }
+        .emission(false);
+    assert_eq!(select.trace(false, false, &[], &[]), Err(TraceError::Operand));
+    assert_eq!(select.trace(true, false, &[], &[]), Err(TraceError::Predicate));
+}
+
+#[test]
 fn statement_fragments_bind_dynamic_bits_before_their_uses() {
     use front::{Atom::*, Function, Node::*, Op::*};
     let f = Function {
