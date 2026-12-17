@@ -81,19 +81,6 @@ fn select_caps(left:Reg[2],right:Reg[2],yes:Reg[2],no:Reg[2],
         select(no[0]==right[0],select(no[1]==right[1],b,off),off)];
 }
 
-// Source slots: left, right, previous, on, off. Reverse tests settle
-// strict less or preserve a tie. The outer test rejects strict greater.
-// The first slot indicates whether this node is emitted.
-fn compare(reverse:U64,less:U64,outer:U64) -> Reg[5]
-    witness(reverse=1,less=1,outer=0)
-    requires reverse<=1 && less<=1 && outer<=1
-    ensures result==[select(outer==1,1,reverse),select(outer==1,0,1),outer,2,
-        select(outer==1,4,select(less==1,3,4))]
-{
-    return [select(outer==1,1,reverse),select(outer==1,0,1),outer,2,
-        select(outer==1,4,select(less==1,3,4))];
-}
-
 // Slots: index, byte position, byte value, next, one, predicate, yes, no.
 // A byte query falls through to the previously built suffix.
 fn select_word(byte_lookup:U64) -> Reg[4]

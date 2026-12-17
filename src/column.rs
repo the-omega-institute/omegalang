@@ -3280,90 +3280,166 @@ pub fn select_interval(left: Term, right: Term, yes: Term, no: Term) -> Interval
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn selection_step(
-        node: Option<Node>, prior: Atom, read: spec_fn(Atom) -> u64,
-    ) -> u64 {
-        match node {
-            Some(n) => selected_word(n, read),
-            None => read(prior),
-        }
-    }
-
-    pub open spec fn decision(
-        equal: bool, low: bool, outer: bool, a: u64, b: u64, prior: bool,
-    ) -> bool {
-        if outer { a <= b && prior }
-        else if b <= a || (low && !equal) { prior }
-        else { !equal }
-    }
-
-    // The low word starts with the true arm. Higher ties keep the
-    // lower segment's decision, including a false equality test.
-    pub proof fn projected_order(equal: bool, low: bool, a: u64, b: u64, prior: bool)
-        requires low ==> prior,
-        ensures decision(equal, low, true, a, b, decision(equal, low, false, a, b, prior))
-            == (if a == b { prior } else { !equal && a < b }),
-    {}
-
-    // The same half-step decisions apply to the Boolean and direct seeds.
-    pub open spec fn chain_value(
-        steps: Seq<(bool, bool, u64, u64)>, equal: bool, yes: u64, no: u64,
-    ) -> u64
-        decreases steps.len(),
+    // Interpret the completed words by their highest differing position.
+    pub open spec fn prefix_choice(left: Value, right: Value, read: spec_fn(Atom) -> u64,
+        equal: bool, n: int) -> bool
+        decreases n,
     {
-        if steps.len() == 0 { yes }
+        if n <= 0 { true }
         else {
-            let (low, outer, a, b) = steps.last();
-            let keep = decision(equal, low, outer, a, b, true);
-            let flip = decision(equal, low, outer, a, b, false);
-            if flip { yes }
-            else if keep { chain_value(steps.drop_last(), equal, yes, no) }
-            else { no }
+            let a = read(word_at(left, n-1));
+            let b = read(word_at(right, n-1));
+            if a == b { prefix_choice(left, right, read, equal, n-1) }
+            else { !equal && a < b }
         }
     }
 
-    pub proof fn projection_equivalent(
-        steps: Seq<(bool, bool, u64, u64)>, equal: bool, yes: u64, no: u64,
-    )
-        ensures chain_value(steps, equal, 1, 0) <= 1,
-            chain_value(steps, equal, yes, no)
-                == (if 1 <= chain_value(steps, equal, 1, 0) { yes } else { no }),
-        decreases steps.len(),
+    pub open spec fn word_scale(n: int) -> int
+        decreases n,
     {
-        if steps.len() != 0 {
-            projection_equivalent(steps.drop_last(), equal, yes, no);
+        if n <= 0 { 1 } else { 18446744073709551616 * word_scale(n-1) }
+    }
+
+    pub open spec fn unsigned(v: Value, read: spec_fn(Atom) -> u64, n: int) -> int
+        decreases n,
+    {
+        if n <= 0 { 0 }
+        else { unsigned(v, read, n-1) + read(word_at(v, n-1)) * word_scale(n-1) }
+    }
+
+    proof fn higher_word(lo: int, hi: int, scale: int, a: u64, b: u64)
+        requires 0 <= lo < scale, 0 <= hi < scale,
+        ensures 0 <= lo + a * scale < 18446744073709551616 * scale,
+            (lo + a * scale == hi + b * scale) == (a == b && lo == hi),
+            (lo + a * scale <= hi + b * scale) == (if a == b { lo <= hi } else { a < b }),
+    {
+        assert(0 <= a * scale && (a + 1) * scale <= 18446744073709551616 * scale)
+            by(nonlinear_arith) requires 0 < scale, 0 <= a < 18446744073709551616;
+        assert((a + 1) * scale == a * scale + scale) by(nonlinear_arith);
+        assert(a < b ==> a * scale + scale <= b * scale) by(nonlinear_arith) requires 0 < scale;
+        assert(b < a ==> b * scale + scale <= a * scale) by(nonlinear_arith) requires 0 < scale;
+    }
+
+    pub proof fn whole_choice(left: Value, right: Value, read: spec_fn(Atom) -> u64,
+        equal: bool, n: int)
+        requires 0 <= n <= 64,
+        ensures 0 <= unsigned(left, read, n) < word_scale(n),
+            0 <= unsigned(right, read, n) < word_scale(n),
+            prefix_choice(left, right, read, equal, n) == (if equal {
+                unsigned(left, read, n) == unsigned(right, read, n)
+            } else { unsigned(left, read, n) <= unsigned(right, read, n) }),
+        decreases n,
+    {
+        if n > 0 {
+            whole_choice(left, right, read, equal, n-1);
+            let a = read(word_at(left, n-1));
+            let b = read(word_at(right, n-1));
+            let lo = unsigned(left, read, n-1);
+            let hi = unsigned(right, read, n-1);
+            higher_word(lo, hi, word_scale(n-1), a, b);
+            higher_word(hi, lo, word_scale(n-1), b, a);
         }
+    }
+
+    // A pending forward test still needs to reject strict greater.
+    pub open spec fn chosen(left: Value, right: Value, read: spec_fn(Atom) -> u64,
+        equal: bool, done: int, pending: bool, on: Atom, off: Atom) -> u64
+    {
+        let take = if pending && read(word_at(left, done)) < read(word_at(right, done)) {
+            !equal
+        } else { prefix_choice(left, right, read, equal, done) };
+        if take { read(on) } else { read(off) }
+    }
+
+    pub proof fn projection_equivalent(left: Value, right: Value, read: spec_fn(Atom) -> u64,
+        equal: bool, count: int, yes: Atom, no: Atom)
+        requires read(Atom::Const(1)) == 1, read(Atom::Const(0)) == 0, 1 <= count <= 64,
+        ensures ({
+            let flag = chosen(left, right, read, equal, count, false, Atom::Const(1), Atom::Const(0));
+            &&& flag <= 1
+            &&& (flag == 1) == (if equal {
+                unsigned(left, read, count) == unsigned(right, read, count)
+            } else { unsigned(left, read, count) <= unsigned(right, read, count) })
+            &&& chosen(left, right, read, equal, count, false, yes, no)
+                == (if flag == 1 { read(yes) } else { read(no) })
+        }),
+    {
+        whole_choice(left, right, read, equal, count);
     }
 }
 
-// With seeds (1,0) this computes a flag. With any other seeds it
-// computes the corresponding arm of exactly the same Boolean decision.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if outer {
-        Some(Node::Select { left: a, right: b, yes: prior, no: off })
-    } else if equal || !low {
-        Some(Node::Select { left: b, right: a, yes: prior, no: if equal { off } else { on } })
-    } else { None }),
-        forall|read: spec_fn(Atom) -> u64, take: bool|
-            read(prior) == (if take { read(on) } else { read(off) }) ==>
-            #[trigger] selection_step(r, prior, read) ==
-                (if #[trigger] decision(equal, low, outer, read(a), read(b), take) {
-                    read(on)
-                } else { read(off) }),
-))]
-pub fn compare_node(
-    equal: bool, low: bool, outer: bool, a: Atom, b: Atom, prior: Atom, on: Atom, off: Atom,
-) -> Option<Node> {
-    let (reverse, less) = order_plan(equal, low);
-    let (_, [emit, x, y, t, f]) = generated_wiring::omega_compare([
-        reverse as u64, less as u64, outer as u64,
-    ]);
-    if emit == 0 { return None; }
-    let source = [a, b, prior, on, off];
-    Some(Node::Select {
-        left: source[x as usize], right: source[y as usize],
-        yes: source[t as usize], no: source[f as usize],
-    })
+impl Pair<'_> {
+    // Every emitted node advances a word or consumes its reverse test.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), done <= self.count, pending ==> done < self.count,
+        ensures r.is_none() == (done == self.count),
+            r.is_some() ==> {
+                let (next, wait, node) = r.unwrap();
+                let a = word_at(*self.left, done as int);
+                let b = word_at(*self.right, done as int);
+                &&& next <= self.count
+                &&& wait ==> next < self.count
+                &&& 2 * next + (wait as int) > 2 * done + (pending as int)
+                &&& wait == (!pending && (equal || done != 0))
+                &&& next == (if wait { done as int } else { done + 1 })
+                &&& node == (if wait {
+                    Node::Select { left: b, right: a, yes: prior, no: if equal { off } else { on } }
+                } else { Node::Select { left: a, right: b, yes: prior, no: off } })
+                &&& forall|read: spec_fn(Atom) -> u64|
+                    read(prior) == chosen(*self.left, *self.right, read, equal, done as int, pending, on, off)
+                    ==> #[trigger] selected_word(node, read)
+                        == chosen(*self.left, *self.right, read, equal, next as int, wait, on, off)
+            },
+    ))]
+    pub(crate) fn select_step(&self, equal: bool, done: usize, pending: bool,
+        prior: Atom, on: Atom, off: Atom) -> Option<(usize, bool, Node)>
+    {
+        let pos = match operand_step(self.count, done, false) {
+            Some(i) => i,
+            None => return None,
+        };
+        let (a, b) = self.at(pos);
+        let (_, [next, wait, x, y, t, f]) = generated_expr::omega_order_plan([
+            equal as u64, pos as u64, pending as u64,
+        ]);
+        let source = [a, b, prior, on, off];
+        let node = Node::Select {
+            left: source[x as usize], right: source[y as usize],
+            yes: source[t as usize], no: source[f as usize],
+        };
+        Some((next as usize, wait == 1, node))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), done <= self.count,
+        ensures r.is_none() == (done == self.count),
+            r.is_some() ==> {
+                let (a, b, node, width) = r.unwrap();
+                &&& a == word_at(*self.left, done as int) && b == word_at(*self.right, done as int)
+                &&& 1 <= width <= 64
+                &&& self.left.reg ==> width == self.bits
+                &&& !self.left.reg && done+1 < self.count ==> width == 64
+                &&& !self.left.reg && done+1 == self.count ==> 64 * done + width == self.bits
+                &&& node.is_some() == flag.is_some()
+                &&& node.is_some() ==> node.unwrap() == (Node::Select {
+                    left: Atom::Const(1), right: flag.unwrap(), yes: a, no: b })
+                &&& forall|read: spec_fn(Atom) -> u64| node.is_some() && read(Atom::Const(1)) == 1
+                    && read(flag.unwrap()) <= 1 ==> #[trigger] selected_word(node.unwrap(), read)
+                        == (if read(flag.unwrap()) == 1 { read(a) } else { read(b) })
+            },
+    ))]
+    pub(crate) fn select_lane(&self, done: usize, flag: Option<Atom>)
+        -> Option<(Atom, Atom, Option<Node>, u16)>
+    {
+        let pos = match operand_step(self.count, done, false) {
+            Some(i) => i,
+            None => return None,
+        };
+        let (a, b) = self.at(pos);
+        let width = live_width(self.left.reg, self.bits, self.count, pos);
+        let node = match flag { Some(f) => Some(result_node(f, a, b)), None => None };
+        Some((a, b, node, width))
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3570,10 +3646,6 @@ pub fn limb_plan(
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn order_step(plan: (bool, bool), a: u64, b: u64, prior: bool) -> bool {
-        a <= b && (!plan.0 || (if b <= a { prior } else { plan.1 }))
-    }
-
     // lo_a and lo_b denote the complete, equally wide lower segments.
     pub open spec fn segments_ordered(ge: bool, a: u64, b: u64, lo_a: int, lo_b: int) -> bool {
         if a == b { if ge { lo_a >= lo_b } else { lo_a <= lo_b } }
@@ -3736,21 +3808,7 @@ impl Pair<'_> {
     }
 }
 
-/// A more significant unequal word overrides all less significant words.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.0 == (equal || !low), r.1 == !equal,
-        forall|a: u64, b: u64, prior: bool|
-            (low ==> prior) ==>
-            (#[trigger] order_step(r, a, b, prior)
-                == (if a == b { prior } else { !equal && a < b })),
-))]
-pub fn order_plan(equal: bool, low: bool) -> (bool, bool) {
-    let (_, [reverse, less]) = generated_expr::omega_order_plan([
-        if equal {1} else {0}, if low {1} else {0},
-    ]);
-    (reverse == 1, less == 1)
-}
+
 
 pub enum BitStep {
     More { name: [u8; 4], layout: u64, digit: u64, next: u64 },

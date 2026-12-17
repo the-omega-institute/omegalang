@@ -5056,6 +5056,32 @@ fn wide_solver_replays_the_full_predicate_before_accepting_a_model() {
 }
 
 #[test]
+fn select_full_width_keeps_the_highest_difference_for_every_result_lane() {
+    for (op, equal) in [("<=", false), ("==", true)] {
+        let expr = format!("select(x{op}y,[1,2,3],[4,5,6])");
+        let src = format!("fn pick(x:Nat[4096],y:Nat[4096])->Reg[3,8]
+            requires 0<=x[0] ensures result=={expr} {{return {expr};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        let mut input = [0u64; 128];
+        let yes = (true, vec![1, 2, 3]);
+        let no = (true, vec![4, 5, 6]);
+        assert_eq!(native::interpret(&f, &input).unwrap(), yes);
+        for i in 0..64 {
+            input[..i].fill(u64::MAX);
+            input[64..64+i].fill(0);
+            input[i] = 0;
+            input[64+i] = 1;
+            assert_eq!(&native::interpret(&f, &input).unwrap(), if equal { &no } else { &yes });
+            input[..i].fill(0);
+            input[64..64+i].fill(u64::MAX);
+            input[i] = 1;
+            input[64+i] = 0;
+            assert_eq!(native::interpret(&f, &input).unwrap(), no);
+        }
+    }
+}
+
+#[test]
 fn wide_select_uses_the_highest_differing_word() {
     for bits in [65, 128] {
         for (expr, ty) in [

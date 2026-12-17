@@ -194,34 +194,28 @@ impl Value {
 }
 
 impl Pair<'_> {
-    // verus-boundary 1602c13bc25ae18d9619d2050c82c7745e677460d5e134a7c7959dfc6b084f28 Walk the compared words and bind each generated operation to the preceding result.
+    // verus-boundary 9668f0f4912f74d9c0a17621efb3b45c29bec0ff12f1ac99665a2cee731c46af Walk the compared words and bind each generated operation to the preceding result.
     fn chain(
         &self, equal: bool, on: Atom, off: Atom,
         mut step: impl FnMut(Node) -> Result<Option<Atom>>,
     ) -> Result<Option<Atom>> {
-        let mut prior = on;
-        for i in 0..self.count {
-            let (a, b) = self.at(i);
-            for outer in [false, true] {
-                if let Some(node) = column::compare_node(equal, i == 0, outer, a, b, prior, on, off) {
-                    let Some(next) = step(node)? else { return Ok(None) };
-                    prior = next;
-                }
-            }
+        let (mut done, mut pending, mut prior) = (0, false, on);
+        while let Some((next, wait, node)) = self.select_step(equal, done, pending, prior, on, off) {
+            let Some(bound) = step(node)? else { return Ok(None) };
+            (done, pending, prior) = (next, wait, bound);
         }
         Ok(Some(prior))
     }
 
-    // verus-boundary 1b3a909d19a2ca408a019ca7b1496bf1b31a7f23dfd1ac0621106857bb651e5d Look up complete comparison and output keys without inserting speculative SSA nodes.
+    // verus-boundary c097bef75460c6c37f4f90992f673141804cdcefbf0b8cee834dfcb534f486f3 Look up complete comparison and output keys without inserting speculative SSA nodes.
     fn projected(
         &self, equal: bool, nodes: &mut Nodes, result: &Pair, plan: u64,
     ) -> Result<Option<Vec<Atom>>> {
         let flag = self.chain(equal, Atom::Const(1), Atom::Const(0), |n| Ok(nodes.selection(n)))?;
         if plan == 1 && flag.is_none() { return Ok(None); }
         let mut lanes = Vec::with_capacity(result.count);
-        for pos in 0..result.count {
-            let (yes, no) = result.at(pos);
-            let shared = flag.and_then(|f| nodes.selection(column::result_node(f, yes, no)));
+        while let Some((yes, no, node, _)) = result.select_lane(lanes.len(), flag) {
+            let shared = node.and_then(|n| nodes.selection(n));
             if plan == 1 && shared.is_none() { return Ok(None); }
             let direct = self.chain(equal, yes, no, |n| Ok(nodes.selection(n)))?;
             let (selected, pair) = column::reuse(plan, shared, direct);
@@ -547,7 +541,7 @@ impl<'a> Parser<'a> {
         let kind = self.cursor.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 922b30801b9002de3b281682040495f0541fd149d4f37d35566e1a2a8a7cdfb5 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 8c77f57c309c9b5f217299e2db29e2adf2287adadf869f9a44234ec4d3975f5c Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -679,10 +673,7 @@ impl<'a> Parser<'a> {
                 return Ok(Value::scalar(prior, bits));
             }
             let mut lanes = Vec::with_capacity(count);
-            for i in 0..count {
-                let (a, b) = result.at(i);
-                let node = column::result_node(prior, a, b);
-                let width = column::live_width(reg, bits, count, i);
+            while let Some((_, _, Some(node), width)) = result.select_lane(lanes.len(), Some(prior)) {
                 lanes.push(vars.bounded(self.intern(nodes, node, token)?, width, token)?);
             }
             return Ok(Value { reg, bits, lanes });
