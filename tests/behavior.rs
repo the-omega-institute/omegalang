@@ -7008,6 +7008,53 @@ fn regrouping_keeps_both_branch_contracts() {
 }
 
 #[test]
+fn condition_groups_consume_only_the_open_prefix_around_the_relation() {
+    for total in 1..=front::DEPTH {
+        for groups in 0..=total {
+            let operand = total - groups;
+            let text = format!("{}x{}+(select(1<=y,y,0))==result{}",
+                "(".repeat(total), ")".repeat(operand), ")".repeat(groups));
+            if groups + 2 > front::DEPTH {
+                assert!(front::lex(&text).is_err());
+            } else {
+                let tokens = front::lex(&text).unwrap();
+                assert_eq!(column::condition_groups(&tokens), Some(groups as u64), "{text}");
+            }
+        }
+    }
+    for (text, n) in [
+        ("((x)+(y))==result", 0), ("((x)+(y)==result)", 1),
+        ("(((x)+(y))==result)", 1), ("((x[i]<=1))", 2),
+        ("(fold(i in 0..2,n:U64=x => n+i))", 0),
+        ("((forall i in 0..2 => ((x[i])<=1)))", 2),
+        ("(select(x<=y,x,y)", 0), ("(", 0), ("", 0),
+    ] {
+        assert_eq!(column::condition_groups(&front::lex(text).unwrap()), Some(n), "{text}");
+    }
+}
+
+#[test]
+fn condition_groups_replay_all_slots_and_close_the_binder_once() {
+    use front::Atom::{Const, Param};
+    for n in 1..=64 {
+        let witness = vec!["1"; n].join(",");
+        let src = format!("fn keep(x:Reg[{n}])->Reg[{n}] witness(x=[{witness}])
+            requires ((forall i in 0..{n} => ((1<=x[i]) && ((x[i])<=7))))
+            ensures (forall i in 0..{n} => ((result[i])==x[i]))
+            {{return x;}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(f.requires.len(), 2 * n);
+        assert_eq!(f.post.len(), n);
+        for i in 0..n {
+            assert_eq!(f.requires[2*i], (Const(1), Param(i)));
+            assert_eq!(f.requires[2*i+1], (Param(i), Const(7)));
+            assert_eq!(f.post[i], (Param(i), Param(i)));
+        }
+        proof::validate(&f).unwrap();
+    }
+}
+
+#[test]
 fn condition_groups_keep_operand_parentheses_and_nested_operators() {
     let source = "fn pick(x:U64,y:U64)->U64 witness(x=1,y=2)
         requires ((x)<=3) && ((y<=3) && (0<=x))

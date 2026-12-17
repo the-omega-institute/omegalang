@@ -443,14 +443,7 @@ impl Env<'_> {
 }
 type Types = Symbols<Type>;
 
-pub(crate) struct Token<'a> {
-    pub(crate) raw: &'a str,
-    pub(crate) decoded: Option<Vec<u8>>,
-    operand: u64,
-    body: u64,
-    kind: u64,
-    look: column::Look,
-}
+pub(crate) use crate::column::Token;
 
 impl<'a> Token<'a> {
     // verus-boundary c7f8644648b5d61b843779c8b8b076e1a7ea58e045afdf45c83fda2b4a9d0a0d Index each complete nonempty spelling once and cache the generated lookahead.
@@ -1164,89 +1157,65 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    // verus-boundary d483050f2412593d9dc9c277d91df2348b94ef788ebf1ae0b1ed8794089da851 Scan a leading run once and consume only the condition groups identified by the generated rule.
-    fn condition_groups(&mut self, mode: u64) -> Result<(u64, u64)> {
-        let [open, _, close] = column::condition(mode, self.look());
-        if open == 0 {
-            return Ok((0, 0));
+    // verus-boundary 8221fae89de1e57ccc9fc873103d252fe7e65d17a03b5be7e81b90f4f80de2c9 Consume the verified prefix of the current token slice.
+    fn condition_groups(&mut self) -> Result<u64> {
+        let count = column::condition_groups(self.tokens).ok_or("CAPACITY: condition nesting")?;
+        if count > 0 {
+            self.consume(count as usize, 5, self.look(), None)?;
         }
-        let count = self.tokens.iter().take_while(|t| t.body == open).count();
-        let mut remaining = count as u64;
-        let mut depth = remaining;
-        // A closed operand may be followed by more arithmetic. A new
-        // delimiter inside it (e.g. select or fold) hides its own relations.
-        for t in &self.tokens[count..] {
-            let [live, action] = column::group_scan(remaining, depth, t.body);
-            match action {
-                1 => {
-                    self.consume(live as usize, open, self.look(), None)?;
-                    return Ok((live, close));
-                }
-                2 => break,
-                _ => {
-                    remaining = live;
-                    depth = column::nesting(depth, t.raw.as_bytes()[0])
-                        .ok_or("CAPACITY: condition nesting")?;
-                }
-            }
-        }
-        Ok((0, 0))
+        Ok(count)
     }
 
-    // verus-boundary 0c48c4674e16d32a397409c0007ee41b5dfb27f9230f930c569f5d1047477bdc Replay the complete grouped conjunction per index and check each strict failure complement.
+    // verus-boundary b9c36e8dba5d5f509910a5fb4d42b5e8f3b96b20738744a33a135309c59f7c94 Supply comparisons and restore the binder cursor for each selected lane.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
-        let (prefix, close) = self.condition_groups(mode)?;
-        let quantifier = column::condition(mode, self.look())[1];
+        use column::Clause;
+        let prefix = self.condition_groups()?;
+        let [quantifier, outer, mut initial] = column::condition(mode, self.look(), prefix);
         self.fixed(quantifier)?;
-        // Groups enclosing a binder close only after the last lane. With
-        // no binder, the leading groups can close before any conjunction.
-        let (index, n, outer, initial) = if quantifier == 0 {
-            (String::new(), 0, 0, prefix)
+        let (index, n) = if quantifier == 0 {
+            (String::new(), 0)
         } else {
-            let (index, n) = self.indices(vars, true)?;
-            (index, n, prefix, self.condition_groups(mode)?.0)
+            let binder = self.indices(vars, true)?;
+            initial = self.condition_groups()?;
+            binder
         };
         let start = *self;
         let (mut equal, mut ordered) = (vec![], vec![]);
-        let mut done = 0;
+        let (mut done, mut depth, mut lane) = (0, 0, None);
         loop {
-            let lane = match column::expand(mode, n, done, guard.len()) {
-                0 => break,
-                1 => None,
-                2 => {
+            let strict = match column::next_clause(mode, n, done, guard.len(), depth, self.look()) {
+                Clause::Finish => break,
+                Clause::Coverage => return Err("PROOF_GAP: guard coverage".into()),
+                Clause::Close(next) => {
+                    self.fixed(9)?;
+                    depth = next;
+                    continue;
+                }
+                Clause::More => {
+                    self.fixed(29)?;
+                    depth += self.condition_groups()?;
+                    None
+                }
+                Clause::Read { index: slot, next, strict } => {
+                    lane = slot.map(|i| (index.as_str(), i));
                     *self = start;
-                    Some((index.as_str(), done))
+                    depth = initial;
+                    done = next;
+                    strict
                 }
-                _ => return Err("PROOF_GAP: guard coverage".into()),
             };
-            let mut depth = initial;
-            'lane: loop {
-                self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
-                if mode == 4 {
-                    if !column::failure_guard(guard, &ordered, done) {
-                        return Err("PROOF_GAP: failure guard differs from contract".into());
-                    }
-                    ordered.clear();
+            self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
+            if let Some(slot) = strict {
+                if !column::failure_guard(guard, &ordered, slot) {
+                    return Err("PROOF_GAP: failure guard differs from contract".into());
                 }
-                loop {
-                    let next = column::group_next(mode, depth, self.look());
-                    if next == 0 {
-                        break 'lane;
-                    }
-                    self.fixed(next)?;
-                    if next == 29 {
-                        depth += self.condition_groups(mode)?.0;
-                        break;
-                    }
-                    depth -= 1;
-                }
+                ordered.clear();
             }
-            done += 1;
         }
         for _ in 0..outer {
-            self.fixed(close)?;
+            self.fixed(9)?;
         }
         Ok((equal, ordered))
     }

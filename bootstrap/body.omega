@@ -55,54 +55,50 @@ fn relation(op:U64,wide:U64) -> U64
     return select(op==3,5,select(wide==1,op+2,op));
 }
 
-// Every mode can start with a group or a parenthesized expression.
-fn condition(mode:U64,look:U64) -> Reg[3]
-    witness(mode=2,look=5) requires mode<=4 && look<=33
-    ensures result==[select(look==5,5,0),select(mode==4,27,select(look==30,30,0)),
-        select(look==5,9,0)]
+// Only a binder postpones the prefix closes until after all lanes.
+fn condition(mode:U64,look:U64,prefix:U64) -> Reg[3]
+    witness(mode=2,look=5,prefix=1) requires mode<=4 && look<=33 && prefix<=64
+    ensures result==[select(mode==4,27,select(look==30,30,0)),
+        select(select(mode==4,27,select(look==30,30,0))<=0,0,prefix),
+        select(select(mode==4,27,select(look==30,30,0))<=0,prefix,0)]
 {
-    return [select(look==5,5,0),select(mode==4,27,select(look==30,30,0)),
-        select(look==5,9,0)];
+    let binder=select(mode==4,27,select(look==30,30,0));
+    return [binder,select(binder<=0,0,prefix),select(binder<=0,prefix,0)];
 }
 
-// The open prefix can only shrink. Comparisons and => inside deeper
-// expressions do not classify it. 0 scans on, 1 groups, 2 parses arithmetic.
-fn group_scan(remaining:U64,depth:U64,look:U64) -> Reg[2]
-    witness(remaining=2,depth=1,look=16)
-    requires 1<=remaining && remaining<=64 && depth<=64 && look<=33
-    ensures result==[select(depth<=remaining,depth,remaining),
-        select(depth<=0,2,select(depth<=remaining,
-            select(look==28,1,select(15<=look,select(look<=18,1,0),0)),0))]
+// Grow only the leading run. After it, closed groups cannot be reopened.
+// Action 1 claims the live prefix, 2 leaves it for arithmetic, 3 grows it.
+fn group_scan(leading:U64,live:U64,depth:U64,look:U64) -> Reg[2]
+    witness(leading=0,live=2,depth=1,look=16)
+    requires leading<=1 && live<=64 && depth<=64 && look<=33
+    ensures result==[select(select(leading==1,select(look==5,1,0),0)==1,depth+1,select(depth<=live,depth,live)),
+        select(select(leading==1,select(look==5,1,0),0)==1,3,select(depth<=0,2,select(depth<=live,
+            select(look==28,1,select(15<=look,select(look<=18,1,0),0)),0)))]
 {
     let relation=select(15<=look,select(look<=18,1,0),0);
     let group=select(look==28,1,relation);
-    return [select(depth<=remaining,depth,remaining),
-        select(depth<=0,2,select(depth<=remaining,group,0))];
+    let action=select(depth<=0,2,select(depth<=live,group,0));
+    let grow=select(leading==1,select(look==5,1,0),0);
+    return [select(grow==1,depth+1,select(depth<=live,depth,live)),select(grow==1,3,action)];
 }
 
-// Continue a conjunction, require a closing parenthesis or finish the lane.
-fn group_next(mode:U64,depth:U64,look:U64) -> U64
-    witness(mode=3,depth=1,look=29)
-    requires mode<=4 && depth<=64 && look<=33
-    ensures result==select(mode==4,select(depth<=0,0,9),
-        select(look==29,29,select(depth<=0,0,9)))
+// done counts lanes already started. First dispatch has no preceding term.
+// 0 finish, 1 single, 2 indexed, 3 coverage error, 9 close, 29 conjunction.
+fn advance(mode:U64,n:U64,done:U64,guards:U64,depth:U64,look:U64) -> Reg[2]
+    witness(mode=4,n=2,done=1,guards=2,depth=1,look=9)
+    requires mode<=4 && n<=64 && done<=64 && depth<=64 && look<=33
+    ensures result==[select(done<=0,
+        select(mode==4,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),select(n<=0,1,2)),
+        select(mode==4,select(depth<=0,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),9),
+            select(look==29,29,select(depth<=0,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),9)))),
+        select(mode==4,1,0)]
 {
-    let close=select(depth<=0,0,9);
-    return select(mode==4,close,select(look==29,29,close));
-}
-
-// Zero extent means an unquantified clause. Finish, read once, replay
-// the next lane or reject incomplete coverage.
-// An existential reads exactly one strict comparison per guard slot.
-fn expand(mode:U64,n:U64,done:U64,guards:U64) -> U64
-    witness(mode=4,n=2,done=1,guards=2)
-    requires mode<=4 && n<=64 && done<=64
-    ensures result==select(mode==4,select(n==guards,select(n<=done,0,2),3),
-        select(done<=0,select(n<=0,1,2),select(n<=done,0,2)))
-{
-    let next=select(n<=done,0,2);
-    let first=select(n<=0,1,2);
-    return select(mode==4,select(n==guards,next,3),select(done<=0,first,next));
+    let lane=select(n<=done,0,2);
+    let next=select(mode==4,select(n==guards,lane,3),lane);
+    let first=select(mode==4,next,select(n<=0,1,2));
+    let close=select(depth<=0,next,9);
+    let after=select(mode==4,close,select(look==29,29,close));
+    return [select(done<=0,first,after),select(mode==4,1,0)];
 }
 
 // Success consumes the complete list in order. Failure supplies just
