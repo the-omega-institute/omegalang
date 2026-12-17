@@ -226,7 +226,7 @@ fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: 
     Some(expand(omega_precondition, 1, &[code, &text]))
 }
 
-// verus-boundary 99faa53b510c5c939a86d848c29f7f7b94ca89df844056ddb5fd0782bbcc4871 Supply the checked function and ordered local bounds, then render each typed row.
+// verus-boundary d4edb8baa52e646a95688492e13481cc323de3cd633d7b230b72ca8385e063ef Supply the checked function and ordered local bounds, then render each typed row.
 fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
     const TEMPLATES: [Layout; 6] = [
         omega_precondition, omega_guarantee, omega_postamble,
@@ -235,7 +235,9 @@ fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
     use column::FunctionFields::*;
     let prefix = std::cell::OnceCell::new();
     let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), f.predicate_len != 0);
-    for action in plan.into_iter().filter(|&a| a != 0) {
+    let mut rows = column::visits(&plan, false, f.checks.len());
+    let mut checks = f.checks.keys();
+    while let Some((action, _)) = rows.next() {
         let (template, variant, fields) = column::function_fields(
             action, &f.name, f.inputs, f.result.len(), &f.nodes, f.predicate_len, f.countdown,
         );
@@ -249,10 +251,9 @@ fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
             Pair(x, y) => write(&[&decimal(x.into()), &decimal(y.into())]),
             List(field) => write(&[&list(f, field, &prefix, false).unwrap()]),
             Checks => {
-                for &(a, b) in f.checks.keys() {
-                    if !column::always_le(true, a, b) {
-                        write(&[&rust(a), &rust(b)]);
-                    }
+                let &(a, b) = checks.next().expect("local check");
+                if !column::always_le(true, a, b) {
+                    write(&[&rust(a), &rust(b)]);
                 }
             }
             Statements(spec, start, nodes) => statements(code, nodes, start, spec),
@@ -268,29 +269,22 @@ fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
     }
 }
 
-// verus-boundary a227f6b192cb0311caaaaa18b95ee1ba2ea82b4a05b4d7151e1584bc33fa55ff Bind file templates and traverse definitions or driver entries in source order.
+// verus-boundary 13f101df3acc3ceaac2817433d57ba054a7b361241817f5a35cb700c84f2b85a Bind file templates and use the selected function index for both dispatch fields.
 fn file(functions: &[Function], mode: RustFile) -> String {
     const TEMPLATES: [Layout; 4] = [omega_heading, omega_input_line, omega_numbers, omega_dispatch];
     let mut code = Vec::new();
     let loops = functions.iter().any(|f| f.countdown.is_some());
-    for action in file_plan(mode, loops).into_iter().filter(|&a| a != 0) {
-        let [repeat, template, variant, a, b] = column::file_fields(action, mode);
-        let layout = TEMPLATES[template as usize];
-        match repeat {
-            0 => append(&mut code, layout, variant, &[]),
-            1 | 2 => {
-                for f in functions {
-                    function(&mut code, f, repeat == 2);
-                }
+    let plan = file_plan(mode, loops);
+    let mut rows = column::visits(&plan, true, functions.len());
+    while let Some((action, i)) = rows.next() {
+        let (template, variant, fields) = column::file_fields(action, mode, i, functions);
+        let layout = TEMPLATES[template];
+        match fields {
+            column::FileFields::Fixed => append(&mut code, layout, variant, &[]),
+            column::FileFields::Define(module, f) => function(&mut code, f, module),
+            column::FileFields::Dispatch(number, f) => {
+                append(&mut code, layout, variant, &[&decimal(number as u128), &f.name]);
             }
-            3 => {
-                for (i, f) in functions.iter().enumerate() {
-                    let index = decimal(i as u128);
-                    let values = [index.as_str(), f.name.as_str()];
-                    append(&mut code, layout, variant, &[values[a as usize - 1], values[b as usize - 1]]);
-                }
-            }
-            _ => unreachable!(),
         }
     }
     String::from_utf8(code).expect("invalid Rust file")

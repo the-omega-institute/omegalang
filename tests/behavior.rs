@@ -1611,6 +1611,63 @@ fn rust_files_keep_contracts_loops_and_dispatch_in_their_own_modes() {
 }
 
 #[test]
+fn rust_visits_each_definition_and_its_matching_driver_ordinal() {
+    use column::{FileFields::*, RustFile::*};
+    let names = ["add", "spend", "clipped_gap", "sum"];
+    for functions in (0..=names.len()).map(|n| &names[..n]) {
+        for mode in [Program, Module, Driver] {
+            let plan = column::file_plan(mode, true);
+            let mut visit = column::visits(&plan, true, functions.len());
+            let mut events = Vec::new();
+            for _ in 0..=plan.len() + 2 * functions.len() {
+                let Some((a, i)) = visit.next() else { break };
+                match column::file_fields(a, mode, i, functions).2 {
+                    Define(lib, f) => events.push((if lib { 2 } else { 1 }, 0, *f)),
+                    Dispatch(id, f) => events.push((3, id, *f)),
+                    Fixed => {}
+                }
+            }
+            let mut expected = Vec::new();
+            if !matches!(mode, Driver) {
+                let define = if matches!(mode, Module) { 2 } else { 1 };
+                expected.extend(functions.iter().map(|&name| (define, 0, name)));
+            }
+            if !matches!(mode, Module) {
+                expected.extend(functions.iter().enumerate().map(|(i, &name)| (3, i, name)));
+            }
+            assert_eq!(events, expected);
+            assert_eq!(visit.next(), None);
+        }
+    }
+    assert_eq!(native::source(&[]), format!("#![forbid(unsafe_code)]\n{}", native::driver(&[])));
+    assert!(!native::render(&[], true).contains("fn main"));
+}
+
+#[test]
+fn rust_visits_all_checks_between_body_and_return() {
+    for bits in 0..16 {
+        let flags = |mask: u8| bits & mask != 0;
+        let plan = column::function_plan(flags(1), flags(2), flags(4), flags(8));
+        for checks in [0, 1, 3, 4096] {
+            let mut rows = column::visits(&plan, false, checks);
+            for action in plan {
+                match action {
+                    0 => {}
+                    19 => {
+                        for i in 0..checks {
+                            assert_eq!(rows.next(), Some((19, i)));
+                        }
+                    }
+                    a => assert_eq!(rows.next(), Some((a, 0))),
+                }
+            }
+            assert_eq!(rows.next(), None);
+            assert_eq!(rows.next(), None);
+        }
+    }
+}
+
+#[test]
 fn rust_rows_bind_zero_values_and_split_at_both_ends() {
     use column::{Countdown, FunctionFields::*, function_fields};
     use front::{Atom::*, Node::Binary, Op::Add};

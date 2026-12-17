@@ -1,22 +1,5 @@
 module compiler::emit;
 
-// Mode 0 emits the standalone program, 1 the library, 2 the driver.
-// Zero skips a slot. The driver reads a row before dispatching by index.
-fn file_plan(mode:U64,loops:U64) -> Reg[8]
-    witness(mode=1,loops=1)
-    requires mode<=2 && loops<=1
-    ensures result==[select(mode==1,select(loops==1,1,0),0),
-        select(mode<=0,3,select(mode==1,2,0)),select(mode<=1,4,0),
-        select(mode==1,0,5),select(mode==1,0,6),select(mode==1,0,7),
-        select(mode==1,0,8),select(mode==1,0,9)]
-{
-    let feature=select(mode==1,select(loops==1,1,0),0);
-    let header=select(mode<=0,3,select(mode==1,2,0));
-    return [feature,header,select(mode<=1,4,0),
-        select(mode==1,0,5),select(mode==1,0,6),select(mode==1,0,7),
-        select(mode==1,0,8),select(mode==1,0,9)];
-}
-
 // Emit the low decimal pair backwards. A zero second byte omits a
 // leading zero. The last slot continues (1), stops (0), or prefixes '-'.
 fn decimal_pair(q:Nat[128],tens:U64,ones:U64,negative:U64) -> Reg[3]

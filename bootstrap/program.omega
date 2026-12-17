@@ -1,0 +1,122 @@
+module compiler::program;
+
+// Mode 0 emits the standalone program, 1 the library, 2 the driver.
+// Zero skips a slot. The driver reads a row before dispatching by index.
+fn file_plan(mode:U64,loops:U64) -> Reg[8]
+    witness(mode=1,loops=1)
+    requires mode<=2 && loops<=1
+    ensures result==[select(mode==1,select(loops==1,1,0),0),
+        select(mode<=0,3,select(mode==1,2,0)),select(mode<=1,4,0),
+        select(mode==1,0,5),select(mode==1,0,6),select(mode==1,0,7),
+        select(mode==1,0,8),select(mode==1,0,9)]
+{
+    let feature=select(mode==1,select(loops==1,1,0),0);
+    let header=select(mode<=0,3,select(mode==1,2,0));
+    return [feature,header,select(mode<=1,4,0),
+        select(mode==1,0,5),select(mode==1,0,6),select(mode==1,0,7),
+        select(mode==1,0,8),select(mode==1,0,9)];
+}
+
+// Contract: requires (1/2), exit or active flag (3..6), SSA and
+// equalities (7..9), close (10). Executable: signature (11), predicate
+// and precondition (12/13), loop (14..16), early return (17), then
+// body, local bounds and result (18..20).
+fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[16]
+    witness(lib=1,looped=0,guard=1,prefix=1)
+    requires lib<=1 && looped<=1 && guard<=1 && prefix<=1
+    ensures result==[
+        select(lib==1,1+prefix,0),
+        select(lib==1,select(looped==1,3,select(guard==1,5+prefix,4)),0),
+        select(lib==1,select(looped==1,0,7),0),
+        select(lib==1,select(looped==1,0,8),0),
+        select(lib==1,select(looped==1,0,select(guard==1,9,0)),0),
+        select(lib==1,10,0),11,select(prefix==1,12,0),13,
+        select(looped==1,14,0),select(looped==1,select(lib==1,15,0),0),
+        select(looped==1,16,0),select(guard==1,17,0),18,19,20]
+{
+    let active=select(guard==1,5+prefix,4);
+    let post=select(looped==1,3,active);
+    return [select(lib==1,1+prefix,0),select(lib==1,post,0),
+        select(lib==1,select(looped==1,0,7),0),
+        select(lib==1,select(looped==1,0,8),0),
+        select(lib==1,select(looped==1,0,select(guard==1,9,0)),0),
+        select(lib==1,10,0),11,select(prefix==1,12,0),13,
+        select(looped==1,14,0),select(looped==1,select(lib==1,15,0),0),
+        select(looped==1,16,0),select(guard==1,17,0),18,19,20];
+}
+
+// File rows 4 and 8 repeat over all functions. Within a definition
+// only row 19 repeats, over its ordered local bounds. Zero skips the row.
+// Return whether to emit, the next row position and its item number.
+fn visit(file:U64,a:U64,pos:U64,i:U64,size:U64) -> Reg[3]
+    witness(file=1,a=8,pos=6,i=14,size=25)
+    requires file<=1 && pos<=15 && i<=18446744073709551614
+    ensures result==[
+        select(a<=0,0,select(size<=i,select(select(file==1,select(a==4,1,select(a==8,1,0)),select(a==19,1,0))==1,0,1),1)),
+        select(select(size<=i+1,0,select(file==1,select(a==4,1,select(a==8,1,0)),select(a==19,1,0)))==1,pos,pos+1),
+        select(select(size<=i+1,0,select(file==1,select(a==4,1,select(a==8,1,0)),select(a==19,1,0)))==1,i+1,0)]
+{
+    let many=select(file==1,select(a==4,1,select(a==8,1,0)),select(a==19,1,0));
+    let emit=select(a<=0,0,select(size<=i,select(many==1,0,1),1));
+    let next=i+1;
+    let more=select(size<=next,0,many);
+    return [emit,select(more==1,pos,pos+1),select(more==1,next,0)];
+}
+
+// Definition (1/2) selects an implementation or module function.
+// Dispatch (3) must bind the same ordinal to its number and name.
+fn file_fields(a:U64,lib:U64,i:U64) -> Reg[5]
+    witness(a=8,lib=0,i=14) requires 1<=a && a<=9 && lib<=1
+    ensures result==[
+        select(a==4,1+lib,select(a==8,3,0)),
+        select(a<=4,0,select(a<=5,1,select(a<=7,2,3))),a,
+        select(a==8,i,0),select(a==4,i,select(a==8,i,0))]
+{
+    let kind=select(a==4,1+lib,select(a==8,3,0));
+    let layout=select(a<=4,0,select(a<=5,1,select(a<=7,2,3)));
+    let number=select(a==8,i,0);
+    return [kind,layout,a,number,select(a==4,i,number)];
+}
+
+// The row carries its form, template, variant and two operands.
+// Forms 0..3 are fixed text, local checks, a statement slice (spec,
+// begin, end) and a native condition with an optional fallback list.
+// Forms 4..7 are a signature, one number, two numbers and a list.
+// Numeric zero is data. Only the form determines how many values to read.
+fn function_fields(a:U64,inputs:U64,outputs:U64,prefix:U64,total:U64,
+    exit:U64,invariant:U64,guard:U64,step:U64) -> Reg[5]
+    witness(a=16,inputs=3,outputs=2,prefix=1,total=4,exit=5,invariant=17,guard=4,step=2)
+    requires 1<=a && a<=20 && prefix<=total
+    ensures result==[
+        select(a<=6,select(a==3,5,select(a==4,0,7)),
+            select(a<=12,select(a==7,2,select(a<=9,7,select(a==10,0,select(a==11,4,2)))),
+                select(a<=17,select(a==14,0,select(a==15,5,select(a==16,6,3))),
+                    select(a==18,2,select(a==19,1,7))))),
+        select(a<=2,0,select(a<=7,1,select(a<=10,2,select(a<=14,
+            select(a==12,0,3),select(a<=16,4,select(a==18,0,5)))))),
+        select(a<=2,0,select(a==6,5,select(a==7,0,select(a==12,0,select(a==18,0,a))))),
+        select(a<=6,select(a<=2,9+a,select(a==3,exit,select(a==4,0,7+a))),
+            select(a<=12,select(a==7,0,select(a<=9,6+a,select(a==11,inputs,0))),
+                select(a<=16,select(a==13,10,select(a==14,0,select(a==15,invariant,guard))),
+                    select(a==17,12,select(a==18,prefix,select(a==19,0,16)))))),
+        select(a==7,total,select(a==11,outputs,select(a==12,prefix,
+            select(a==16,step,select(a==17,17,select(a==18,total,0))))))]
+{
+    let pre=select(a==3,5,select(a==4,0,7));
+    let head=select(a==7,2,select(a<=9,7,select(a==10,0,select(a==11,4,2))));
+    let middle=select(a==14,0,select(a==15,5,select(a==16,6,3)));
+    let end=select(a==18,2,select(a==19,1,7));
+    let form=select(a<=6,pre,select(a<=12,head,select(a<=17,middle,end)));
+    let signature=select(a==12,0,3);
+    let tail=select(a<=14,signature,select(a<=16,4,select(a==18,0,5)));
+    let layout=select(a<=2,0,select(a<=7,1,select(a<=10,2,tail)));
+    let variant=select(a<=2,0,select(a==6,5,select(a==7,0,select(a==12,0,select(a==18,0,a)))));
+    let contract=select(a<=2,9+a,select(a==3,exit,select(a==4,0,7+a)));
+    let width=select(a==7,0,select(a<=9,6+a,select(a==11,inputs,0)));
+    let loop_field=select(a==13,10,select(a==14,0,select(a==15,invariant,guard)));
+    let result_field=select(a==17,12,select(a==18,prefix,select(a==19,0,16)));
+    let first=select(a<=6,contract,select(a<=12,width,select(a<=16,loop_field,result_field)));
+    let second=select(a==7,total,select(a==11,outputs,select(a==12,prefix,
+        select(a==16,step,select(a==17,17,select(a==18,total,0))))));
+    return [form,layout,variant,first,second];
+}

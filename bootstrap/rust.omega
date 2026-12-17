@@ -1,33 +1,5 @@
 module compiler::rust;
 
-// Contract: requires (1/2), exit or active flag (3..6), SSA and
-// equalities (7..9), close (10). Executable: signature (11), predicate
-// and precondition (12/13), loop (14..16), early return (17), then
-// body, local bounds and result (18..20).
-fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[16]
-    witness(lib=1,looped=0,guard=1,prefix=1)
-    requires lib<=1 && looped<=1 && guard<=1 && prefix<=1
-    ensures result==[
-        select(lib==1,1+prefix,0),
-        select(lib==1,select(looped==1,3,select(guard==1,5+prefix,4)),0),
-        select(lib==1,select(looped==1,0,7),0),
-        select(lib==1,select(looped==1,0,8),0),
-        select(lib==1,select(looped==1,0,select(guard==1,9,0)),0),
-        select(lib==1,10,0),11,select(prefix==1,12,0),13,
-        select(looped==1,14,0),select(looped==1,select(lib==1,15,0),0),
-        select(looped==1,16,0),select(guard==1,17,0),18,19,20]
-{
-    let active=select(guard==1,5+prefix,4);
-    let post=select(looped==1,3,active);
-    return [select(lib==1,1+prefix,0),select(lib==1,post,0),
-        select(lib==1,select(looped==1,0,7),0),
-        select(lib==1,select(looped==1,0,8),0),
-        select(lib==1,select(looped==1,0,select(guard==1,9,0)),0),
-        select(lib==1,10,0),11,select(prefix==1,12,0),13,
-        select(looped==1,14,0),select(looped==1,select(lib==1,15,0),0),
-        select(looped==1,16,0),select(guard==1,17,0),18,19,20];
-}
-
 // Only native unsigned comparisons can drop an endpoint. Source 1 is
 // a literal. Source 0 or 2 carries an index, even when the index is zero.
 fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
@@ -39,63 +11,6 @@ fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
     let zero=select(left[0]==1,select(left[1]<=0,1,0),0);
     let maximum=select(right[0]==1,select(18446744073709551615<=right[1],1,0),0);
     return select(native<=0,0,select(zero==1,1,maximum));
-}
-
-// Repeat once (0), over program/module definitions (1/2), or over
-// dispatch entries (3). Fields 1 and 2 are the function index and name.
-fn file_fields(a:U64,lib:U64) -> Reg[5]
-    witness(a=8,lib=0) requires 1<=a && a<=9 && lib<=1
-    ensures result==[
-        select(a==4,1+lib,select(a==8,3,0)),
-        select(a<=4,0,select(a<=5,1,select(a<=7,2,3))),a,
-        select(a==8,1,0),select(a==8,2,0)]
-{
-    let repeat=select(a==4,1+lib,select(a==8,3,0));
-    let layout=select(a<=4,0,select(a<=5,1,select(a<=7,2,3)));
-    return [repeat,layout,a,select(a==8,1,0),select(a==8,2,0)];
-}
-
-// The row carries its form, template, variant and two operands.
-// Forms 0..3 are fixed text, local checks, a statement slice (spec,
-// begin, end) and a native condition with an optional fallback list.
-// Forms 4..7 are a signature, one number, two numbers and a list.
-// Numeric zero is data. Only the form determines how many values to read.
-fn function_fields(a:U64,inputs:U64,outputs:U64,prefix:U64,total:U64,
-    exit:U64,invariant:U64,guard:U64,step:U64) -> Reg[5]
-    witness(a=16,inputs=3,outputs=2,prefix=1,total=4,exit=5,invariant=17,guard=4,step=2)
-    requires 1<=a && a<=20 && prefix<=total
-    ensures result==[
-        select(a<=6,select(a==3,5,select(a==4,0,7)),
-            select(a<=12,select(a==7,2,select(a<=9,7,select(a==10,0,select(a==11,4,2)))),
-                select(a<=17,select(a==14,0,select(a==15,5,select(a==16,6,3))),
-                    select(a==18,2,select(a==19,1,7))))),
-        select(a<=2,0,select(a<=7,1,select(a<=10,2,select(a<=14,
-            select(a==12,0,3),select(a<=16,4,select(a==18,0,5)))))),
-        select(a<=2,0,select(a==6,5,select(a==7,0,select(a==12,0,select(a==18,0,a))))),
-        select(a<=6,select(a<=2,9+a,select(a==3,exit,select(a==4,0,7+a))),
-            select(a<=12,select(a==7,0,select(a<=9,6+a,select(a==11,inputs,0))),
-                select(a<=16,select(a==13,10,select(a==14,0,select(a==15,invariant,guard))),
-                    select(a==17,12,select(a==18,prefix,select(a==19,0,16)))))),
-        select(a==7,total,select(a==11,outputs,select(a==12,prefix,
-            select(a==16,step,select(a==17,17,select(a==18,total,0))))))]
-{
-    let pre=select(a==3,5,select(a==4,0,7));
-    let head=select(a==7,2,select(a<=9,7,select(a==10,0,select(a==11,4,2))));
-    let middle=select(a==14,0,select(a==15,5,select(a==16,6,3)));
-    let end=select(a==18,2,select(a==19,1,7));
-    let form=select(a<=6,pre,select(a<=12,head,select(a<=17,middle,end)));
-    let signature=select(a==12,0,3);
-    let tail=select(a<=14,signature,select(a<=16,4,select(a==18,0,5)));
-    let layout=select(a<=2,0,select(a<=7,1,select(a<=10,2,tail)));
-    let variant=select(a<=2,0,select(a==6,5,select(a==7,0,select(a==12,0,select(a==18,0,a)))));
-    let contract=select(a<=2,9+a,select(a==3,exit,select(a==4,0,7+a)));
-    let width=select(a==7,0,select(a<=9,6+a,select(a==11,inputs,0)));
-    let loop_field=select(a==13,10,select(a==14,0,select(a==15,invariant,guard)));
-    let result_field=select(a==17,12,select(a==18,prefix,select(a==19,0,16)));
-    let first=select(a<=6,contract,select(a<=12,width,select(a<=16,loop_field,result_field)));
-    let second=select(a==7,total,select(a==11,outputs,select(a==12,prefix,
-        select(a==16,step,select(a==17,17,select(a==18,total,0))))));
-    return [form,layout,variant,first,second];
 }
 
 // Lists: preconditions (10/11), guards (12/13), output/fallback
