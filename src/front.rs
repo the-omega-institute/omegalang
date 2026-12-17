@@ -45,10 +45,9 @@ pub(crate) static WORDS: LazyLock<Vocabulary> = LazyLock::new(|| {
 });
 
 // Each parsed body owns its index. Only insertion order reaches the backends.
-#[derive(Default)]
 struct Nodes {
     ordered: Vec<Node>,
-    index: BTreeMap<crate::column::NodeKey, usize>,
+    index: column::NodeIndex,
     body_len: usize,
     // Success-contract only. Each pair was found by both complete chains.
     projections: BTreeMap<Atom, Atom>,
@@ -57,18 +56,18 @@ struct Nodes {
 
 pub(crate) struct Words {
     pub(crate) roots: Vec<Atom>,
-    index: BTreeMap<column::NodeKey, usize>,
+    index: column::NodeIndex,
 }
 
 impl Words {
-    // verus-boundary 0a515c9f0a6d4bd709b6ee026af09260e995c27642f6731bb4a5b3b05c2393e7 Keep the first local index for each equivalent computation in the frozen body.
+    // verus-boundary aea3ccebb2ba9f06ed00cbba4d6593573d53323de91651928d0214e1d5b6eb0b Keep the first local index for each equivalent computation in the frozen body.
     pub(crate) fn build(body: &[Node]) -> Self {
-        let mut words = Self { roots: Vec::with_capacity(body.len()), index: BTreeMap::new() };
+        let mut words = Self { roots: Vec::with_capacity(body.len()), index: column::node_index() };
         for (i, &node) in body.iter().enumerate() {
             let root = match column::word_view(node, &words.roots) {
                 WordView::Exact => Atom::Temp(i),
                 WordView::Source(atom) => column::word_root(atom, &words.roots),
-                WordView::Operation(key) => Atom::Temp(*words.index.entry(key).or_insert(i)),
+                WordView::Operation(key) => Atom::Temp(words.index.first(key, i)),
             };
             words.roots.push(root);
         }
@@ -77,6 +76,14 @@ impl Words {
 }
 
 impl Nodes {
+    // verus-boundary 19bd40443e10246903bacf43ae8bad38cb2412f22137c1b8df3c0e0001f45bca Initialize each body with its own empty SSA index.
+    fn new() -> Self {
+        Self {
+            ordered: Vec::new(), index: column::node_index(), body_len: 0,
+            projections: BTreeMap::new(), words: None,
+        }
+    }
+
     // verus-boundary 2cb0331225e2114a144850fab009150369af36b257f56a50fe5746932f02fdee Enable read-only alternate lookups only before a contract has introduced new nodes.
     fn words(&self) -> Option<&Words> {
         if self.body_len != self.ordered.len() { return None; }
@@ -92,7 +99,7 @@ impl Nodes {
         (x, y)
     }
 
-    // verus-boundary ebf74f2940ad2db79e88cd1ea3a2bd637ad8c5aef3c403de7e177b2b556b8e32 Discard only a proven sum's private contract nodes and retain all executable obligations.
+    // verus-boundary f2018518dc71e0769983cc51b881f4a1a96998e74368d123a8d62ea085f9a200 Discard only a proven sum's private contract nodes and retain all executable obligations.
     fn sum_equation(&mut self, vars: &Env, (x, y): Bound) -> Bound {
         let body = self.body_len;
         let extra = |a: Atom| matches!(a, Atom::Temp(i) if i >= body);
@@ -110,15 +117,14 @@ impl Nodes {
         if !crate::proof::same_sum(&self.ordered, body, checked, written) {
             return (x, y);
         }
-        for node in self.ordered.drain(body..) {
-            self.index.remove(&node.lookup_key());
-        }
+        self.index.rewind(body);
+        self.ordered.truncate(body);
         (checked, checked)
     }
 
-    // verus-boundary 6a949145f5e41a2b89a3e2b1017571ef11e1ddac5b486c9b263f4c810e5f32bf Probe the original ordered key first, then at most two proved views per selection operand.
+    // verus-boundary cdd3a4fc6cf205ed0de644a1ae0a9a5ab9c1de0ecf90a495ebf7a30749b9a2d7 Probe the original ordered key first, then at most two proved views per selection operand.
     fn selection(&self, node: Node) -> Option<Atom> {
-        let find = |n: Node| self.index.get(&n.lookup_key()).copied().map(Atom::Temp);
+        let find = |n: Node| self.index.get(&n.lookup_key()).map(Atom::Temp);
         let exact = find(node);
         if exact.is_some() || self.projections.is_empty() {
             return exact;
@@ -438,28 +444,19 @@ impl<'a> Parser<'a> {
         self.checked(nodes, node, token, Ok)
     }
 
-    // verus-boundary cc5cec5f7b8d81a4b1ee3a4998685b952be1414539ef42978bb5082c7110eaca Supply exact indices and contract context, index new entries and apply the requested width check.
+    // verus-boundary c20829b5f27383df9829a53c4e30442f475162383c57b15a19d2f0cddec9c268 Supply contract context, probe the frozen body on request and apply the width check.
     fn checked(&self, nodes: &mut Nodes, node: Node, token: usize, bound: impl FnOnce(Atom) -> Result<Atom>) -> Result<Atom> {
-        let entry = nodes.index.entry(node.lookup_key());
-        let earlier = match &entry {
-            Entry::Occupied(hit) => *hit.get(),
-            Entry::Vacant(_) => nodes.ordered.len(),
-        };
         let mut lookup = if nodes.words.is_some() { Lookup::Contract } else { Lookup::Direct };
         loop {
-            match column::intern(&mut nodes.ordered, node, self.node_base, nodes.body_len, earlier, lookup) {
+            match nodes.index.record(&mut nodes.ordered, node, self.node_base, nodes.body_len, lookup) {
                 Intern::Full => return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
                 Intern::Source(a) => return Ok(a),
-                Intern::Reuse(i) => return bound(Atom::Temp(i)),
-                Intern::Append(i) => {
-                    entry.or_insert(i);
-                    return bound(Atom::Temp(i));
-                }
+                Intern::Reuse(i) | Intern::Append(i) => return bound(Atom::Temp(i)),
                 Intern::Probe => {
                     let words = nodes.words.as_ref().unwrap().get_or_init(|| Words::build(&nodes.ordered));
                     lookup = match column::word_view(node, &words.roots) {
                         WordView::Source(a) => Lookup::Source(a),
-                        WordView::Operation(k) => words.index.get(&k).copied()
+                        WordView::Operation(k) => words.index.get(&k)
                             .map_or(Lookup::Direct, Lookup::Equivalent),
                         WordView::Exact => Lookup::Direct,
                     };
@@ -1057,7 +1054,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary ea140a78992d745787f79b5a656c15d6eba588ab3cf4a0911935018d4d28abd7 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
+    // verus-boundary e52306ce792fff6c44d1c724c8ddcbd259d23fe5d18cf1113ff49c6ac42ce8b5 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1119,7 +1116,7 @@ impl<'a> Parser<'a> {
             })?;
         let [requires, open, ..] = column::body_frame(0);
         self.fixed(requires)?;
-        let mut nodes = Nodes::default();
+        let mut nodes = Nodes::new();
         f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
         column::append_limits(&mut f.requires, &implicit);
         if !nodes.ordered.iter().all(Node::input_borrow) {
@@ -1146,7 +1143,7 @@ impl<'a> Parser<'a> {
                     result = Some(self.block(local, &mut nodes, branch)?);
                 }
                 42 => {
-                    let mut detached = Nodes::default();
+                    let mut detached = Nodes::new();
                     let (calls, branch, _) = column::branch(false, op);
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };
                     let fallback = self.block(local, &mut detached, branch)?;
@@ -1201,7 +1198,7 @@ impl<'a> Parser<'a> {
                             post.conditions(&env, &mut nodes, mode, &f.guard)?;
                         }
                         _ => {
-                            let mut detached = Nodes::default();
+                            let mut detached = Nodes::new();
                             f.otherwise = post.conditions(&env, &mut detached, mode, &[])?.0;
                             if !column::fallback_path(detached.ordered.len()) {
                                 return Err("PROOF_GAP: fallback contract requires inputs or constants".into());

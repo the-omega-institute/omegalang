@@ -1320,6 +1320,406 @@ pub fn arithmetic_bound(
 
 pub type NodeKey = [u64; 9];
 
+// Rows follow insertion order. Only the small directory moves on insert.
+// A representative can point to an earlier SSA slot, so keep its value
+// separate from the row number.
+pub struct NodeIndex {
+    rows: Vec<(NodeKey, usize)>,
+    order: Vec<u16>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn less_at(a: NodeKey, b: NodeKey, i: int) -> bool {
+        0 <= i < 9 && a[i] < b[i] && forall|j: int| 0 <= j < i ==> a[j] == b[j]
+    }
+
+    pub open spec fn key_lt(a: NodeKey, b: NodeKey) -> bool {
+        exists|i: int| #[trigger] less_at(a,b,i)
+    }
+
+    proof fn key_transitive(a: NodeKey, b: NodeKey, c: NodeKey)
+        requires key_lt(a,b), key_lt(b,c),
+        ensures key_lt(a,c),
+    {
+        let i = choose|i: int| less_at(a,b,i);
+        let j = choose|j: int| less_at(b,c,j);
+        if i <= j {
+            assert(less_at(a,c,i));
+        } else {
+            assert(less_at(a,c,j));
+        }
+    }
+
+    impl NodeIndex {
+        pub closed spec fn entries(&self) -> Seq<(NodeKey,usize)> { self.rows@ }
+        pub closed spec fn at(&self, i: int) -> NodeKey { self.rows@[self.order@[i] as int].0 }
+        closed spec fn listed(&self, i: int) -> bool {
+            exists|j: int| 0 <= j < self.order.len() && #[trigger] self.order@[j] == i
+        }
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.rows.len() == self.order.len() <= 4096
+            &&& forall|i: int| 0 <= i < self.order.len() ==>
+                self.order@[i] < self.rows.len()
+            &&& forall|i: int| 0 <= i < self.rows.len() ==> self.listed(i)
+            &&& forall|i: int, j: int| 0 <= i < j < self.order.len() ==>
+                key_lt(#[trigger] self.at(i), #[trigger] self.at(j))
+        }
+
+        closed spec fn gap(&self, key: NodeKey, p: int) -> bool {
+            &&& 0 <= p <= self.order.len()
+            &&& forall|i:int| 0 <= i < p ==> key_lt(self.at(i), key)
+            &&& forall|i:int| p <= i < self.order.len() ==> key_lt(key, self.at(i))
+        }
+
+        proof fn locate(&self, n: int) -> (p: int)
+            requires self.valid(), 0 <= n < self.rows.len(),
+            ensures 0 <= p < self.order.len(), self.order@[p] == n,
+        {
+            assert(self.listed(n));
+            choose|p:int| 0 <= p < self.order.len() && self.order@[p] == n
+        }
+
+        proof fn unique(&self, p: int, i: int)
+            requires self.valid(), 0 <= p < self.order.len(), 0 <= i < self.order.len(),
+                self.at(i) == self.at(p),
+            ensures i == p,
+        {
+            if i != p {
+                assert(key_lt(self.at(i), self.at(i)));
+                let k = choose|k:int| less_at(self.at(i),self.at(i),k);
+            }
+        }
+
+        proof fn absent(&self, key: NodeKey, p: int)
+            requires self.valid(), self.gap(key,p),
+            ensures forall|i:int| 0 <= i < self.rows.len() ==> self.rows@[i].0 != key,
+        {
+            assert forall|i:int| 0 <= i < self.rows.len() implies self.rows@[i].0 != key by {
+                let j = self.locate(i);
+                if self.at(j) == key {
+                    assert(key_lt(key,key));
+                    let k = choose|k:int| less_at(key,key,k);
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <= 2, (r == 0) == (*a == *b), (r == 1) == key_lt(*a,*b),
+        (r == 2) == key_lt(*b,*a),
+))]
+fn key_order(a: &NodeKey, b: &NodeKey) -> u64 {
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i < 9, verus_proof_expr!(forall|j:int| 0 <= j < i ==> a[j] == b[j]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((9usize-i,));
+        let cmp = generated_terminal::omega_key_order([i as u64, a[i], b[i]]).1[0];
+        if cmp != 3 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if cmp == 0 { assert(ext_equal(*a,*b)); }
+                if cmp == 1 { assert(less_at(*a,*b,i as int)); }
+                if cmp == 2 { assert(less_at(*b,*a,i as int)); }
+                assert forall|j:int| less_at(*a,*b,j) implies cmp == 1 by {
+                    if i < j { assert(a[i as int] == b[i as int]); }
+                }
+                assert forall|j:int| less_at(*b,*a,j) implies cmp == 2 by {
+                    if i < j { assert(a[i as int] == b[i as int]); }
+                }
+            }
+            return cmp;
+        }
+        i += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.valid(), r.entries().len() == 0,
+))]
+pub fn node_index() -> NodeIndex {
+    NodeIndex { rows: Vec::new(), order: Vec::new() }
+}
+
+impl NodeIndex {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Ok(i) => i < self.order.len() && self.at(i as int) == *key,
+            Err(p) => self.gap(*key, p as int),
+        },
+    ))]
+    fn find(&self, key: &NodeKey) -> Result<usize, usize> {
+        let (mut lo, mut hi) = (0usize, self.order.len());
+        while lo < hi {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                lo <= hi, hi <= self.order.len(),
+                verus_proof_expr!(self.valid()),
+                verus_proof_expr!(forall|i:int| 0 <= i < lo ==> key_lt(self.at(i), *key)),
+                verus_proof_expr!(forall|i:int| hi <= i < self.order.len() ==> key_lt(*key, self.at(i))),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((hi-lo,));
+            let mid = (lo+hi)/2;
+            let row = self.order[mid] as usize;
+            let cmp = key_order(key, &self.rows[row].0);
+            let [a,b,hit] = generated_terminal::omega_probe([
+                lo as u64,mid as u64,hi as u64,cmp,
+            ]).1;
+            if hit == 1 { return Ok(mid); }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|i:int| 0 <= i < a implies key_lt(self.at(i), *key) by {
+                    if cmp == 2 && i < mid { key_transitive(self.at(i), self.at(mid as int), *key); }
+                }
+                assert forall|i:int| b <= i < self.order.len() implies key_lt(*key, self.at(i)) by {
+                    if cmp == 1 && mid < i { key_transitive(*key, self.at(mid as int), self.at(i)); }
+                }
+            }
+            lo = a as usize;
+            hi = b as usize;
+        }
+        Err(lo)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).rows.len() < 4096, old(self).gap(key, p as int),
+        ensures final(self).valid(), final(self).entries() == old(self).entries().push((key,slot)),
+    ))]
+    fn insert(&mut self, p: usize, key: NodeKey, slot: usize) {
+        let n = self.rows.len();
+        self.rows.push((key, slot));
+        self.order.insert(p, n as u16);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                self.order@[i] < self.rows.len() && self.at(i) == (
+                    if i == p { key } else { old(self).at(if i < p { i } else { i-1 }) }
+                ) by {
+                if i != p {
+                    let j = if i < p { i } else { i-1 };
+                    assert(self.order@[i] == old(self).order@[j]);
+                }
+            }
+            assert forall|i:int| 0 <= i < self.rows.len() implies self.listed(i) by {
+                if i == n {
+                    assert(self.order@[p as int] == i);
+                } else {
+                    let j = old(self).locate(i);
+                    assert(self.order@[if j < p {j} else {j+1}] == i);
+                }
+            }
+            assert forall|i:int,j:int| 0 <= i < j < self.order.len() implies
+                key_lt(#[trigger] self.at(i), #[trigger] self.at(j)) by {
+                if i != p && j != p {
+                    assert(key_lt(old(self).at(if i < p { i } else { i-1 }),
+                        old(self).at(if j < p { j } else { j-1 })));
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).rows.len() > 0,
+        ensures final(self).valid(), final(self).entries() == old(self).entries().drop_last(),
+    ))]
+    fn pop(&mut self) {
+        let n = self.rows.len()-1;
+        let key = self.rows[n].0;
+        let p = match self.find(&key) {
+            Ok(p) => p,
+            Err(_gap) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.absent(key, _gap as int); }
+                unreachable!()
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let j = self.locate(n as int);
+            self.unique(p as int, j);
+            assert(self.order@[p as int] == n);
+        }
+        self.order.remove(p);
+        self.rows.pop();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                self.order@[i] < self.rows.len() && self.at(i) ==
+                    old(self).at(if i < p { i } else { i+1 }) by {
+                let j = if i < p { i } else { i+1 };
+                assert(self.order@[i] == old(self).order@[j]);
+                if self.order@[i] == n { old(self).unique(p as int,j); }
+            }
+            assert(self.order.len() == self.rows.len() <= 4096);
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                self.order@[i] < self.rows.len() by {
+                let j = if i < p { i } else { i+1 };
+                assert(self.at(i) == old(self).at(j));
+            }
+            assert forall|i:int| 0 <= i < self.rows.len() implies self.listed(i) by {
+                let j = old(self).locate(i);
+                assert(j != p);
+                assert(self.order@[if j < p {j} else {j-1}] == i);
+            }
+            assert forall|i:int,j:int| 0 <= i < j < self.order.len() implies
+                key_lt(#[trigger] self.at(i), #[trigger] self.at(j)) by {
+                assert(key_lt(old(self).at(if i < p { i } else { i+1 }),
+                    old(self).at(if j < p { j } else { j+1 })));
+            }
+            assert(self.valid());
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Ok(slot) => exists|i:int| 0 <= i < self.rows.len() && #[trigger] self.rows@[i] == (*key,slot),
+            Err(p) => self.gap(*key,p as int)
+                && forall|i:int| 0 <= i < self.rows.len() ==> self.rows@[i].0 != *key,
+        },
+    ))]
+    fn lookup(&self, key: &NodeKey) -> Result<usize,usize> {
+        match self.find(key) {
+            Ok(p) => {
+                let i = self.order[p] as usize;
+                let slot = self.rows[i].1;
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(self.rows@[i as int] == (*key,slot)); }
+                Ok(slot)
+            }
+            Err(p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.absent(*key,p as int); }
+                Err(p)
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Some(slot) => exists|i:int| 0 <= i < self.entries().len() && #[trigger] self.entries()[i] == (*key,slot),
+            None => forall|i:int| 0 <= i < self.entries().len() ==> self.entries()[i].0 != *key,
+        },
+    ))]
+    pub fn get(&self, key: &NodeKey) -> Option<usize> {
+        match self.lookup(key) {
+            Ok(slot) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let i = choose|i:int| 0 <= i < self.rows.len() && self.rows@[i] == (*key,slot);
+                    assert(self.entries()[i] == (*key,slot));
+                }
+                Some(slot)
+            }
+            Err(_) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|i:int| 0 <= i < self.entries().len() implies
+                        self.entries()[i].0 != *key by { assert(self.rows@[i].0 != *key); }
+                }
+                None
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), old(self).entries().len() < 4096,
+        ensures final(self).valid(),
+            if exists|i:int| 0 <= i < old(self).entries().len() && old(self).entries()[i].0 == key {
+                final(self).entries() == old(self).entries()
+                && exists|i:int| 0 <= i < old(self).entries().len() && old(self).entries()[i] == (key,r)
+            } else {
+                r == slot && final(self).entries() == old(self).entries().push((key,slot))
+            },
+    ))]
+    pub fn first(&mut self, key: NodeKey, slot: usize) -> usize {
+        match self.lookup(&key) {
+            Ok(first) => first,
+            Err(p) => {
+                self.insert(p, key, slot);
+                slot
+            }
+        }
+    }
+
+    // The ordinary table records the local SSA position. An equivalent
+    // representative is only considered when the exact key is absent.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
+            forall|i:int| 0 <= i < old(nodes).len() ==>
+                old(self).entries()[i].1 == i && old(nodes)@[i].has_key(old(self).entries()[i].0),
+            base + old(nodes).len() <= 4096, body <= 4096,
+            match lookup { Lookup::Equivalent(i) => i < body, _ => true },
+        ensures final(self).valid(), final(self).entries().len() == final(nodes).len(),
+            forall|i:int| 0 <= i < final(nodes).len() ==>
+                final(self).entries()[i].1 == i && final(nodes)@[i].has_key(final(self).entries()[i].0),
+            base + final(nodes).len() <= 4096,
+            match r {
+                Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
+                Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
+                _ => final(nodes)@ == old(nodes)@,
+            },
+            forall|i:int| 0 <= i < old(nodes).len()
+                && (old(nodes)@[i] == node || old(nodes)@[i] == node.exchanged())
+                ==> r == Intern::Reuse(i as usize),
+    ))]
+    pub fn record(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
+                  lookup: Lookup) -> Intern {
+        let key = node.lookup_key();
+        let found = self.lookup(&key);
+        let earlier = match found { Ok(slot) => slot, Err(_) => nodes.len() };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Ok(slot) = found {
+                let j = choose|j:int| 0 <= j < self.rows.len() && self.rows@[j] == (key,slot);
+                assert(j == slot);
+            }
+            assert forall|i:int| 0 <= i < nodes.len()
+                && (nodes@[i] == node || nodes@[i] == node.exchanged()) implies earlier == i by {
+                node_key_iff(node,nodes@[i],key,self.rows@[i].0);
+                if let Ok(slot) = found {
+                    let x = self.locate(i);
+                    let y = self.locate(slot as int);
+                    self.unique(x, y);
+                }
+            }
+        }
+        let action = intern(nodes, node, base, body, earlier, lookup);
+        if let (Intern::Append(i), Err(p)) = (&action, found) {
+            self.insert(p, key, *i);
+        }
+        action
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), count <= old(self).entries().len(),
+        ensures final(self).valid(), final(self).entries() == old(self).entries().take(count as int),
+    ))]
+    pub fn rewind(&mut self, count: usize) {
+        while self.rows.len() > count {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid()),
+                count <= self.rows.len(),
+                verus_proof_expr!(self.rows.len() <= old(self).entries().len()),
+                verus_proof_expr!(self.entries() == old(self).entries().take(self.rows.len() as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.rows.len(),));
+            self.pop();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lookup {
     Direct,

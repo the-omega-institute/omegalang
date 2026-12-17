@@ -40,6 +40,26 @@ fn name_order(a:U64,b:U64) -> U64
     return select(a<=b,select(b<=a,0,1),2);
 }
 
+// Compare SSA keys from the first word to the ninth. A match on
+// a proper prefix requests the next word (3), never an exact hit.
+fn key_order(i:U64,a:U64,b:U64) -> U64
+    witness(i=0,a=6,b=6) requires i<=8
+    ensures result==select(name_order(a,b)==0,select(i<=7,3,0),name_order(a,b))
+{
+    let cmp=name_order(a,b);
+    return select(cmp==0,select(i<=7,3,0),cmp);
+}
+
+// A hit selects the existing entry. A miss keeps only the half that
+// can contain the query, including the gap at the end of that half.
+fn probe(low:U64,mid:U64,high:U64,order:U64) -> Reg[3]
+    witness(low=0,mid=1,high=2,order=1)
+    requires low<=mid && mid<=4095 && high<=4096 && order<=2
+    ensures result==[select(order==2,mid+1,low),select(order==1,mid,high),select(order==0,1,0)]
+{
+    return [select(order==2,mid+1,low),select(order==1,mid,high),select(order==0,1,0)];
+}
+
 // Add one position without overwriting a prior definition in that table.
 // Failure returns the previous row unchanged.
 fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
