@@ -34,10 +34,12 @@ count and positions of the length and width relative to the type name.
 In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
 
-[Rust](src/front.rs) looks up module-local aliases, supplies the original
-tokens at offsets 2 and 4 and the current binding, then advances by the
-selected count. [Verus](src/column.rs) checks argument selection, defaults,
-width use and storage layout for each recognized form. A malformed form
+The cursor reads the original tokens at the offsets selected by Omega.
+[Verus](src/column.rs) checks argument selection, defaults, width use,
+storage layout and the exact suffix left by each read. [Rust](src/front.rs)
+provides the current binding and resolves module-local aliases by their
+complete spelling. The proof assumes correctly classified tokens, a
+bounded cursor and a faithful alias table. A malformed form
 fails before numeric decoding. An invalid number takes precedence over a
 dimension outside its range.
 
@@ -291,7 +293,7 @@ limits. Each proof covers its own declared domain.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
-The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. The verified cursor advances by the selected count. Rust resolves names and constructs the function.
+The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. The cursor checks the actual parameter suffix and reads a pair's closing parenthesis before an optional `witness(`. On an error the cursor stays in place and reports the offset of the first missing delimiter. Rust supplies name freshness, formats errors and constructs the function.
 
 [Signature rules](bootstrap/operand.omega) preserve each parameter boundary.
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take

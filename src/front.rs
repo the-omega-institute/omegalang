@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Intern, Lookup, Slot, TypeForm, WordView, omega_kind},
+    column::{self, DeclError, Heading, Intern, Lookup, Slot, TypeError, TypeUse, WordView, omega_kind},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -547,37 +547,22 @@ impl<'a> Parser<'a> {
     fn at(&self, offset: usize) -> column::Look {
         self.cursor.tokens.get(offset).map(|t| t.look).unwrap_or_default()
     }
-    // verus-boundary 1e57f73efdd4eda11cfe396d74bf0bad38e09870cabf28bacc5968b32a321976 Pass the cached delimiter slots to the generated type grammar.
-    fn type_form(&self) -> TypeForm {
-        column::type_form(self.peek().as_bytes(), false, self.at(1).sep, self.at(3).sep, self.at(5).sep)
-    }
-
-    // verus-boundary 965e3d18754c0cf1e04422bb02857f0e95140518b12d1a3b013e1b5e0a9dee0f Consume the selected form and resolve numeric arguments or the module-local alias.
+    // verus-boundary 76feffb515e264881ba00061cd647693fb35ff32845298d9f433436a693a66ef Resolve local alias spellings and render diagnostics from the original cursor.
     fn ty(&mut self, types: &Types) -> Result<Type> {
-        let form = self.type_form();
-        match form {
-            TypeForm::Alias => {
-                return types
-                    .get(&self.ident()?)
-                    .copied()
-                    .ok_or_else(|| "TYPE_ERROR: unknown type".into());
-            }
-            TypeForm::Invalid => {
-                return Err(format!("PARSE_ERROR: malformed {} type", self.peek()));
-            }
-            _ => {}
-        }
-        // type_form already checked the delimiters around these argument slots.
-        let arg = |i: usize| self.cursor.tokens.get(i).map_or(&[][..], |t| t.raw.as_bytes());
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let (span, ty, used) = column::builtin_type(form, arg(2), arg(4), binding, self.used_width)
-            .map_err(|error| match error {
-                column::TypeError::Literal => "TYPE_ERROR: expected U64 literal",
-                column::TypeError::Extent => "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits",
-            })?;
-        self.consume(span, Slot::Span)?;
+        let (item, used) = self.cursor.read_type(binding, self.used_width).map_err(|e| match e {
+            TypeError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
+            TypeError::Malformed => format!("PARSE_ERROR: malformed {} type", self.peek()),
+            TypeError::Shadow => format!("TYPE_ERROR: cannot shadow width parameter {}", self.peek()),
+            TypeError::Identifier => format!("PARSE_ERROR: invalid identifier {}", self.peek()),
+            TypeError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
+            TypeError::Extent => "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits".to_owned(),
+        })?;
         self.used_width = used;
-        Ok(ty)
+        match item {
+            TypeUse::Builtin(ty) => Ok(ty),
+            TypeUse::Alias(name) => types.get(name).copied().ok_or_else(|| "TYPE_ERROR: unknown type".into()),
+        }
     }
     // verus-boundary e5054cd1986e142c973aeb06bf8810eb6146e1c849299ccbb951a2b0e7a16904 Intern a typed operation or report the source token at the bounded table limit.
     fn intern(&self, nodes: &mut Nodes, node: Node, token: usize) -> Result<Atom> {
@@ -1262,7 +1247,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary 080c5c2321068bb0ae69b1312447992eaaacd00017ce4b5a900c5b6e160d25f7 Bind parameters and witnesses and materialize the chosen body and contract environments.
+    // verus-boundary 16292540a0902c6102dce834cba61c42d9fb9883a5e0c0ab25b5f9deefbfba7d Bind parameters and witnesses and materialize the chosen body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1288,9 +1273,7 @@ impl<'a> Parser<'a> {
             let ty = self.ty(types)?;
             let value = Value { reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots) };
             let fresh = env.names.bind(name.clone(), value).is_some();
-            let (action, span) = column::header(
-                fresh, self.at(0).sep, self.at(1).arrow, self.at(2).open, self.at(3).flag, self.at(4).comma,
-            );
+            let action = self.cursor.after_parameter(fresh);
             match action {
                 4 => return Err("TYPE_ERROR: duplicate parameter".into()),
                 0 => return Err("PARSE_ERROR: expected another parameter or a return type".into()),
@@ -1298,7 +1281,6 @@ impl<'a> Parser<'a> {
             }
             names.push(name);
             f.params.push(ty);
-            self.consume(span, Slot::Span).map_err(|_| "PARSE_ERROR: incomplete signature")?;
             if action != 1 {
                 break action == 3;
             }
@@ -1307,13 +1289,10 @@ impl<'a> Parser<'a> {
         let ret = self.ty(types)?;
         f.output = ret;
         env.default_bits = ret.bits;
-        let [close, witness] = column::result_header(pair, self.at(0).witness, self.at(1).witness);
-        self.punctuation(close)?;
-        let given = witness != 0;
-        if given {
-            self.word()?;
-            self.punctuation(witness)?;
-        }
+        let given = self.cursor.after_result(pair).map_err(|(mark, offset)| {
+            let got = self.cursor.tokens.get(offset).map_or("", |t| t.raw);
+            format!("PARSE_ERROR: expected {}, got {got:?}", OPERANDS[mark as usize])
+        })?;
 
         // Bind one input and its optional witness at the same cursor.
         // Delay narrow bounds so explicit conditions keep their order.
