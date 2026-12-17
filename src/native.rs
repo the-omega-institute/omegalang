@@ -221,55 +221,19 @@ fn fill<const N: usize, S: AsRef<str> + Default>(
     append(out, layout, variant, &args[..count]);
 }
 
-// verus-boundary b2f4caa793513054e6f50afa62327e0f05c6579f608ae7d93872f747327793b9 Walk the selected input list and bind individual fields, separators and wrapper sources.
+// verus-boundary 4fc9190531a2a945b309ff3c090a3f3b20858344c54e0fb488a14b577ae6d721 Supply the four SSA lists, cache predicate statements and check the resulting UTF-8.
 fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: bool) -> Option<String> {
-    let [data, separator, item, x, y, wrapper, a, b] = column::list_fields(field);
-    let (bounds, values): (&[Bound], &[Atom]) = match data {
-        0 => (&f.requires, &[]),
-        1 => (&f.guard, &[]),
-        2 => (&[], &f.result),
-        3 => (&[], &f.fallback),
-        _ => unreachable!(),
-    };
-    let mut text = Vec::new();
-    let sep = expand(omega_fields, separator, &[]);
-    let mut cursor = 0;
-    let size = bounds.len() + values.len();
-    loop {
-        let (i, separate) = match column::list_next(bounds, size, &mut cursor, native) {
-            column::ListRow::Item(i, separate) => (i, separate),
-            column::ListRow::Done => break,
-            column::ListRow::Omit => return None,
-        };
-        if separate { text.extend_from_slice(sep.as_bytes()); }
-        let read = |slot| match slot {
-            1 => rust(if bounds.is_empty() { values[i] } else { bounds[i].0 }),
-            2 => rust(bounds[i].1),
-            3 => decimal(i as u128),
-            _ => unreachable!(),
-        };
-        if item == 0 {
-            text.extend_from_slice(read(x).as_bytes());
-        } else {
-            fill(&mut text, omega_fields, item, [x, y], read);
-        }
-    }
-    let text = String::from_utf8(text).expect("invalid list");
-    if wrapper == 0 {
-        return Some(text);
-    }
-    let layouts: [Layout; 2] = [omega_precondition, omega_fields];
-    let mut wrapped = Vec::new();
-    fill(&mut wrapped, layouts[wrapper as usize - 1], wrapper, [a, b], |slot| match slot {
-        1 => text.as_str(),
-        2 => prefix.get_or_init(|| {
-            let mut code = Vec::new();
-            statements(&mut code, &f.nodes[..f.predicate_len], 0, true);
-            String::from_utf8(code).expect("invalid predicate")
-        }).as_str(),
-        _ => unreachable!(),
+    let (bytes, needs_prefix) = column::list_text(
+        field, native, &f.requires, &f.guard, &f.result, &f.fallback,
+    )?;
+    let text = String::from_utf8(bytes).expect("invalid list");
+    if !needs_prefix { return Some(text); }
+    let code = prefix.get_or_init(|| {
+        let mut code = Vec::new();
+        statements(&mut code, &f.nodes[..f.predicate_len], 0, true);
+        String::from_utf8(code).expect("invalid predicate")
     });
-    Some(String::from_utf8(wrapped).expect("invalid wrapper"))
+    Some(expand(omega_precondition, 1, &[code, &text]))
 }
 
 // verus-boundary 603087f2ad296f7aba15dd4ddf086db70eb0a9a1b2e24ed683c55c258e204b77 Resolve function values and traverse the generated node ranges and local checks.
