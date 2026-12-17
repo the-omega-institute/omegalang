@@ -2577,6 +2577,42 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
 }
 
 #[test]
+fn replay_restarts_word_conversions_after_each_guard_outcome() {
+    let f = front::parse(CLIPPED).unwrap().remove(0);
+    let rows = [vec![3, 1, 7, 0], vec![2, 0, 3, 0], vec![8, 0, 4, 0], vec![3, 1, 7, 0]];
+    let (target, script) = single_replay("", &f, &rows, 255).unwrap();
+    let mut declarations = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let (single, commands) = single_replay("", &f, std::slice::from_ref(row), 255 + i).unwrap();
+        declarations.push_str(&single);
+        let prefix = format!("(arithmetic 'replay{}_", 255 + i);
+        let actual: Vec<_> = script.lines().map(str::trim).filter(|l| l.starts_with(&prefix)).collect();
+        assert_eq!(actual, commands.lines().map(str::trim)
+            .filter(|l| l.starts_with(&prefix)).collect::<Vec<_>>());
+        let op = ["3 7 {0 - 4}", "2 3 {0 - 1}", "8 4 4", "3 7 {0 - 4}"][i];
+        // One subtraction in the predicate, another in the body only on success.
+        let needle = format!("'s {op})");
+        let positions: Vec<_> = actual.iter().enumerate()
+            .filter_map(|(j, l)| l.ends_with(&needle).then_some(j)).collect();
+        assert_eq!(positions, if i == 1 { vec![4] } else { vec![4, 10] });
+    }
+    assert_eq!(target, declarations);
+}
+
+#[test]
+fn replay_preserves_the_first_bad_row_after_valid_rows() {
+    let f = front::parse(ADD).unwrap().remove(0);
+    let mut rows = vec![vec![1, 2]; 256];
+    rows[254] = vec![101, 2];
+    rows[255] = vec![3];
+    let err = |rows: &[Vec<u64>]| proof::replay("", &f, rows, 512, |_, _| panic!("partial batch"))
+        .unwrap_err();
+    assert_eq!(err(&rows), "INVALID_INPUT: replay766 witness violates requires (101 > 100)");
+    rows[254] = vec![1, 2];
+    assert_eq!(err(&rows), "INVALID_INPUT: wrong arity for replay767");
+}
+
+#[test]
 fn proof_rows_include_the_last_loop_guard_and_only_supplement_active_identities() {
     use front::{Atom::*, Function};
     let fs = front::parse(COUNTDOWN).unwrap();

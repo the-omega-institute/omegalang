@@ -192,22 +192,26 @@ fn proof_slot(i:U64, count:U64) -> U64
     return select(count<=1,3,select(count<=i,3,slot));
 }
 
-// Row phases: 0 start or arity error, 1 predicates, 2 requires,
-// 3 countdown, 4 guards, 5 body, 6 local bounds, 7 identity,
-// 8 trace budget, 9 serialize, 10 done. A failed guard goes straight
-// to the budget with its conversion already recorded.
-fn row(state:U64,inputs:U64,width:U64,loops:U64,active:U64,cells:U64,nodes:U64) -> U64
-    witness(state=4,inputs=3,width=3,loops=0,active=0,cells=2,nodes=4)
-    requires state<=9 && loops<=1 && active<=1
-    ensures result==select(state<=0,select(inputs==width,1,0),
+// One step selects the next phase and its half-open SSA interval.
+// 0 rejects arity, 1 predicates, 2 premises, 3 countdown, 4 guards,
+// 5 body, 6 locals, 7 identity. 8 hands the whole row to the writer.
+fn row(state:U64,inputs:U64,width:U64,loops:U64,active:U64,cells:U64,nodes:U64,prefix:U64) -> Reg[3]
+    witness(state=4,inputs=3,width=3,loops=0,active=1,cells=2,nodes=4,prefix=1)
+    requires state<=7 && loops<=1 && active<=1 && prefix<=nodes
+    ensures result==[select(state<=0,select(inputs==width,1,0),
         select(state==2,select(loops==1,3,4),select(state==4,select(active==1,5,8),
         select(state==6,select(cells==1,select(nodes<=0,select(loops<=0,
-        select(active==1,7,8),8),8),8),state+1))))
+        select(active==1,7,8),8),8),8),state+1)))),
+        select(state==4,select(active==1,prefix,0),0),
+        select(state<=0,select(inputs==width,prefix,0),select(state==4,select(active==1,nodes,0),0))]
 {
     let identity=select(cells==1,select(nodes<=0,select(loops<=0,select(active==1,7,8),8),8),8);
     let tail=select(state==6,identity,state+1);
     let guard=select(state==4,select(active==1,5,8),tail);
-    return select(state<=0,select(inputs==width,1,0),select(state==2,select(loops==1,3,4),guard));
+    let phase=select(state<=0,select(inputs==width,1,0),select(state==2,select(loops==1,3,4),guard));
+    let first=select(state==4,select(active==1,prefix,0),0);
+    let end=select(state<=0,select(inputs==width,prefix,0),select(state==4,select(active==1,nodes,0),0));
+    return [phase,first,end];
 }
 
 // Phases 2, 4 and 6 test left <= right by subtracting left from right.
