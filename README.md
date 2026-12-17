@@ -690,12 +690,14 @@ The compiler emits [the Rust module](src/generated.rs) and its contracts from th
 `bit_frame` supplies seven bytes for the expected digit and fourteen for
 the cell. The child goes at offset 5 in the first array and at 7 or 12
 in the second, before or after `dead`. `bit_tail` supplies the terminal
-bytes and their length. Verus checks all bytes, lengths and split points.
-[Rust](src/proof.rs) shifts the inputs and checks each digit and the tail
-against a separate `i128` calculation. A mismatch returns `PROOF_GAP`.
-It writes prefixes from the low bit up, appends the terminal to each
-output, then writes suffixes in reverse order. Each output byte is
-appended once, so writing takes linear time in the number of bits.
+bytes and their length. `bit_check` compares each low digit and the
+signed terminal with a separate `i128` result. A mismatch returns
+`PROOF_GAP`. [Verus](src/column.rs) proves that `write_terms` succeeds
+exactly for the arithmetic result, appends both complete MM0 expressions
+in order and returns the MM1 operation tag. Halving the two inputs takes
+at most 64 frames before the terminal. [Rust](src/proof.rs) supplies the
+operands and reference value, checks UTF-8 and discards both private
+buffers on error. This proof covers one conversion given those inputs.
 
 The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four pairs of input slots. [Verus](src/column.rs) checks every slot bound and all Boolean assignments consistent with constant and shared wires. Equal nonconstant XOR inputs keep all four steps for the OS01 substitution proof.
 

@@ -2,7 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, BitStep, Cell, Interval, OrderSource, Record, bit_step, proof_cells, proof_slot},
+    column::{self, Cell, Interval, OrderSource, Record, TermError, proof_cells, proof_slot},
     emit::{decimal, expand, omega_name_suffix, omega_proof_stmt, omega_row_text},
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
@@ -312,48 +312,18 @@ impl Cell {
     fn result(self) -> i128 {
         crate::limits::signed(self.op == Op::Add, self.x, self.y)
     }
-    // verus-boundary 0fff7de20f21c75593f57a9cca4a11e955f3e79cdf2bd98ac43b681a1f419fb1 Check the signed reference and nest generated MM0 frames around their shared terminal.
-    pub(crate) fn expressions(self, mut n: i128) -> Result<(String, String, char)> {
-        let mut carry = 0u64;
-        let (mut x, mut y) = (self.x, self.y);
-        // Each input bit contributes exactly 7 and 14 bytes. Only the
-        // terminal varies in length, up to the nine bytes of "( b1 n0 )".
-        let width = (u64::BITS - (x | y).leading_zeros()) as usize;
+    // verus-boundary 0d301b7845127b4248ffba1a50c734a7a583dfdd432a0636c75fe37a5e613877 Allocate private term buffers and publish only the verified pair and operation.
+    pub(crate) fn expressions(self, n: i128) -> Result<(String, String, char)> {
+        let width = (u64::BITS - (self.x | self.y).leading_zeros()) as usize;
         let mut expected = Vec::with_capacity(7 * width + 9);
         let mut actual = Vec::with_capacity(14 * width + 9);
-        let mut frames = Vec::with_capacity(width);
-        let tag = loop {
-            match bit_step(self.op, x, y, carry) {
-                BitStep::End { tag, layout } => {
-                    if n != i128::from(layout) - 4 {
-                        return Err("PROOF_GAP: terminal mismatch".into());
-                    }
-                    let (tail, len) = column::bit_tail(layout);
-                    expected.extend_from_slice(&tail[..len]);
-                    actual.extend_from_slice(&tail[..len]);
-                    break char::from(tag);
-                }
-                BitStep::More { name, layout, digit, next } => {
-                    if digit != (n & 1) as u64 {
-                        return Err("PROOF_GAP: digit mismatch".into());
-                    }
-                    let (bits, cell, split) = column::bit_frame(name, layout, digit);
-                    expected.extend_from_slice(&bits[..5]);
-                    actual.extend_from_slice(&cell[..split]);
-                    frames.push((bits, cell, split));
-                    carry = next;
-                    x >>= 1;
-                    y >>= 1;
-                    n >>= 1;
-                }
-            }
-        };
-        for (bits, cell, split) in frames.into_iter().rev() {
-            expected.extend_from_slice(&bits[5..]);
-            actual.extend_from_slice(&cell[split..]);
-        }
+        let tag = column::write_terms(self.op, self.x, self.y, 0, n, &mut expected, &mut actual)
+            .map_err(|e| match e {
+                TermError::Digit => "PROOF_GAP: digit mismatch",
+                TermError::Terminal => "PROOF_GAP: terminal mismatch",
+            })?;
         let text = |bytes| String::from_utf8(bytes).map_err(|_| "PROOF_GAP: invalid cell name");
-        Ok((text(expected)?, text(actual)?, tag))
+        Ok((text(expected)?, text(actual)?, char::from(tag)))
     }
 }
 
