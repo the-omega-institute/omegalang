@@ -158,19 +158,19 @@ fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
 // The result starts with the number of cells, then two triples
 // [subtract, left, right]. 0/1 are add/subtract, 2/3 include the incoming
 // carry/borrow, 4 is select(x <= y, a, b), 5 checks x <= y.
-// 6 is a high word whose arithmetic was already recorded by its low word.
+// 5 is a limb whose arithmetic was already recorded by its other projection.
 // low is the reduced first result for a two-cell limb operation.
 fn proof_cells(kind:U64, x:U64, y:U64, a:U64, b:U64, low:U64) -> Reg[7]
     witness(kind=4,x=2,y=1,a=3,b=4,low=0)
-    requires kind<=6
+    requires kind<=5
     ensures result==[
-        select(kind<=1,1,select(kind<=4,2,select(kind==5,1,0))),
+        select(kind<=1,1,select(kind<=4,2,0)),
         select(kind==0,0,select(kind==2,0,1)),
         select(kind<=3,x,y),select(kind<=3,y,x),
         select(kind==3,1,0),select(kind==4,select(x<=y,a,b),low),
         select(kind==4,0,a)]
 {
-    let count=select(kind<=1,1,select(kind<=4,2,select(kind==5,1,0)));
+    let count=select(kind<=1,1,select(kind<=4,2,0));
     let sub=select(kind==0,0,select(kind==2,0,1));
     let left=select(kind<=3,x,y);
     let right=select(kind<=3,y,x);
@@ -224,13 +224,13 @@ fn row_test(phase:U64,left:U64,right:U64) -> Reg[3]
     return [select(phase==7,1,test),select(phase==7,left,right),select(phase==7,right,left)];
 }
 
-// Always emit the comparison, including the final deficit. Then either
-// record the subtraction and check the step, or check the exit.
-fn row_loop(guard:U64,x:U64) -> Reg[3]
-    witness(guard=3,x=2) requires 1<=guard
-    ensures result==[1,select(guard<=x,2,0),select(guard<=x,3,4)]
+// Guard subtraction is unconditional. An active step also subtracts
+// the decrement. The exit record has no step, even at the initial state.
+fn row_loop(guard:U64,x:U64,step:U64) -> Reg[4]
+    witness(guard=3,x=2,step=2) requires 1<=guard
+    ensures result==[select(guard<=x,2,1),x,guard,select(guard<=x,step,0)]
 {
-    return [1,select(guard<=x,2,0),select(guard<=x,3,4)];
+    return [select(guard<=x,2,1),x,guard,select(guard<=x,step,0)];
 }
 
 // Resource order: at least two conversions, shared declaration slots,

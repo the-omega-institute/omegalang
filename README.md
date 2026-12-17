@@ -598,14 +598,22 @@ body. An inlined condition with no low result still records both operations.
 [emit_plan](bootstrap/word.omega) reads the original SSA node before any
 sorting for lookup. It chooses the executable Rust and Verus statements,
 the incoming bit check and the concrete proof operation. `trace_kind`
-chooses how many operands to read and which result to store. A binary
-operation uses the first conversion and a selection uses the second.
-For MAX + 1 the carry is 1 and the low word is 0. Either can come first.
-Each gets its own SSA value even though the body records the pair once.
-A predicate borrow always has its own record. Verus checks operand lookup,
-conversion order and the result choice. Rust supplies the exact history
-of operand identities, calls the arithmetic routines and appends the
-conversions and temporary values in order.
+selects live sources and a result mode. `trace_value` detects a wrap in
+either operation on the low words. An exact sum or difference rejects a
+wrap. A selection uses the second conversion. For MAX + 1 the carry is 1
+and the low word is 0. Each gets a temporary even though the body records
+the pair once. A predicate borrow always has its own record.
+[Verus](src/column.rs) checks operand lookup, arithmetic, error priority
+and the exact additions to both buffers. A rejected node changes neither.
+[Rust](src/proof.rs) supplies the nodes and their exact word history.
+
+For a countdown, `row_loop` supplies the comparison and any decrement.
+Starting at 2 with guard 3 produces just the failed test. Starting at 5
+with guard 3 and step 2 records two tests with their subtractions and a
+final test at 1. Verus proves that `record_countdown` visits those states
+in order, decreases at each step and ends with exactly one failed test.
+The driver supplies the checked loop parameters. Independent arithmetic
+rechecks each transition and exit.
 
 [statement_plan](bootstrap/rust.omega) uses that decision once per node
 and output mode. It selects an ordered range of fragments and gives each

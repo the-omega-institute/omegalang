@@ -100,28 +100,6 @@ pub fn countdown_valid(high: u64, invariant: u64, guard: u64, step: u64, exit: u
     high <= invariant && high <= 1024 && step > 0 && step <= guard && guard <= exit
 }
 
-/// Each accepted iteration preserves the invariant and decreases the measure.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.is_some() == (x <= invariant && 0 < step <= guard <= x),
-        r.is_some() ==> r.unwrap() < x && r.unwrap() <= invariant,
-        r.is_some() ==> r.unwrap() + step == x,
-))]
-pub fn countdown_step(x: u64, invariant: u64, guard: u64, step: u64) -> Option<u64> {
-    if x <= invariant && step > 0 && step <= guard && guard <= x {
-        Some(x - step)
-    } else {
-        None
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (x <= invariant && x < guard && x < exit),
-))]
-pub fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
-    x <= invariant && x < guard && x < exit
-}
-
 /// Check an offset and length without overflowing the exclusive end.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok == (used + extra <= limit),
