@@ -143,15 +143,84 @@ pub fn row_phase(
     next
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum BoundError {
+    Operand,
+    Premise(u64, u64),
+    Local,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // A failed guard is itself the last recorded comparison.
+    pub open spec fn recorded_comparison(phase: u64, b: (Atom, Atom), inputs: &[u64], temps: &[u64],
+                               cell: Cell, pass: bool) -> bool {
+        let l = source_value(b.0, inputs, temps);
+        let r = source_value(b.1, inputs, temps);
+        let (x, y) = (l.unwrap(), r.unwrap());
+        &&& l.is_some() && r.is_some()
+        &&& pass == (phase == 7 || x <= y)
+        &&& cell == if phase == 7 { Cell { op: Op::Sub, x, y } }
+                    else { Cell { op: Op::Sub, x: y, y: x } }
+    }
+
+    pub open spec fn tested(phase: u64, bs: Seq<(Atom,Atom)>, inputs: &[u64], temps: &[u64],
+                            before: Seq<Cell>, after: Seq<Cell>, n: int) -> bool {
+        &&& 0 <= n <= bs.len()
+        &&& before.len() + n <= after.len()
+        &&& forall|j: int| 0 <= j < before.len() ==> #[trigger] after[j] == before[j]
+        &&& forall|j: int| 0 <= j < n ==>
+            recorded_comparison(phase, bs[j], inputs, temps, #[trigger] after[before.len()+j], true)
+    }
+}
+
+// Phase numbers come directly from row_phase. Only the first failing guard
+// contributes a deficit. Invalid inputs and local violations stop before it.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires role <= 2,
-    ensures (r == 1) == (left <= right),
-        (r == 0) == (left > right && role == 0),
-        (r == 2) == (left > right && role == 1),
-        (r == 3) == (left > right && role == 2),
+    requires phase == 2 || phase == 4 || phase == 6 || phase == 7,
+    ensures ({
+        let n = final(cells)@.len() - old(cells)@.len();
+        let k = if r == Ok(false) { n - 1 } else { n };
+        &&& tested(phase, bounds@, inputs, temps, old(cells)@, final(cells)@, k)
+        &&& if r == Ok(true) { k == bounds.len() } else {
+            let b = bounds@[k];
+            let l = source_value(b.0, inputs, temps);
+            let h = source_value(b.1, inputs, temps);
+            &&& k < bounds.len()
+            &&& match r {
+                Ok(_) => phase == 4 && recorded_comparison(phase,b,inputs,temps,final(cells)@.last(),false),
+                Err(BoundError::Operand) => l.is_none() || h.is_none(),
+                Err(e) => l.is_some() && h.is_some() && l.unwrap() > h.unwrap() &&
+                    ((phase == 2 && e == BoundError::Premise(l.unwrap(), h.unwrap()))
+                     || (phase == 6 && e == BoundError::Local)),
+            }
+        }
+    }),
 ))]
-pub fn row_test(role: u64, left: u64, right: u64) -> u64 {
-    generated_emit::omega_row_test([role, left, right]).1[0]
+pub fn record_bounds(phase: u64, bounds: &[(Atom,Atom)], inputs: &[u64], temps: &[u64],
+                     cells: &mut Vec<Cell>) -> Result<bool, BoundError> {
+    let mut i = 0;
+    while i < bounds.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase == 2 || phase == 4 || phase == 6 || phase == 7,
+            i <= bounds.len(),
+            verus_proof_expr!(cells@.len() == old(cells)@.len() + i),
+            verus_proof_expr!(tested(phase,bounds@,inputs,temps,old(cells)@,cells@,i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((bounds.len()-i,));
+        let (a,b) = bounds[i];
+        let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
+        let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
+        let (_, [action,x,y]) = generated_emit::omega_row_test([phase,left,right]);
+        if action == 0 { return Err(BoundError::Premise(left, right)); }
+        if action == 3 { return Err(BoundError::Local); }
+        cells.push(Cell { op: Op::Sub, x, y });
+        if action == 2 { return Ok(false); }
+        i += 1;
+    }
+    Ok(true)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

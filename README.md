@@ -557,6 +557,14 @@ guard comparisons and skips the third, the body and local bounds. On
 success, local bounds follow the body. An active identity with no loop,
 no nodes and just one conversion also records its output comparisons.
 
+For each comparison, `row_test` supplies the action and both operands.
+A test of `x <= y` records `y - x`, including the first guard deficit.
+A failed precondition or local bound stops before the offending pair.
+The supplementary identity uses `x - y`. [Verus](src/column.rs) proves
+that `record_bounds` reads each operand from the supplied inputs, constants
+or temporaries and appends exactly the indicated prefix, preserving all
+earlier cells. An invalid reference stops at the first unreadable pair.
+
 Each row needs at least two conversions. Rows in one build or replay batch
 share 4,072 slots. Replay names keep their absolute input numbers across
 batches. For each conversion the rules check the MM0 declaration before
@@ -622,10 +630,10 @@ prior output do not exist at runtime.
 
 [Verus](src/column.rs) independently checks node decisions, phase order
 and progress, branch actions and capacity arithmetic. It assumes the
-[Rust driver](src/proof.rs) traverses the selected ranges, resolves
-operands, maintains record history and writes the selected layouts
-correctly. Rust still validates the SSA, checks every loop decrease and
-exit independently, and invokes the proof tools.
+[Rust driver](src/proof.rs) supplies the right sequence for each phase,
+including local keys in map order, and maintains temporary values and
+word history. Rust validates the SSA, checks every loop decrease and exit
+independently, and invokes the proof tools.
 
 ## Scalar and register selection
 
