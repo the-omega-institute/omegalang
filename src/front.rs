@@ -796,7 +796,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary 0562cbf1a7c7d538ada5f6f2ba1db001932c7874ba4b724ac25dfb5571a78243 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary 2bc6aed116a02f50398a9029baa97410da40fb431e37a51f0098ef367fd220d3 Bind the requested SSA nodes and bounds and return their references in low, high order.
     fn part(
         &mut self,
         vars: &Env,
@@ -807,51 +807,41 @@ impl<'a> Parser<'a> {
         let mut x = self.primary(vars, nodes, lane)?;
         loop {
             let token = self.cursor.position;
-            let action = column::expression_action(state, self.symbol());
-            if action == 11 {
-                return Ok((x, action));
-            }
-            if action == 0 {
-                return Err(format!(
-                    "PARSE_ERROR: unexpected {:?} in expression",
-                    self.peek()
-                ));
-            }
-            self.word()?;
-            let Some(op) = column::arithmetic(action) else {
-                return Ok((x, action));
+            let op = match self.cursor.infix(state) {
+                column::Infix::Reject => return Err(format!(
+                    "PARSE_ERROR: unexpected {:?} in expression", self.peek()
+                )),
+                column::Infix::Return(end) => return Ok((x, end)),
+                column::Infix::Extend(op) => op,
             };
             let y = self.primary(vars, nodes, lane)?;
             let pair = x.pair(&y, vars.default_bits)?;
-            let bits = pair.bits;
-            let mut previous = None;
             let mut words = Vec::with_capacity(pair.count);
-            while let Some(step) = pair.arithmetic(op, words.len(), previous) {
-                match step {
+            let mut bound = None;
+            while let Some(step) = pair.arithmetic(op, &mut words, bound) {
+                bound = Some(match step {
                     column::Arithmetic::Lane(node, width) => {
-                        words.push(self.checked(nodes, node, token, |v| vars.bounded(v, width, token))?);
+                        let value = self.checked(nodes, node, token, |v| vars.bounded(v, width, token))?;
+                        (value, None)
                     }
                     column::Arithmetic::Wide(plan) => {
                         let low = self.intern(nodes, plan.low, token)?;
                         let high = self.intern(nodes, plan.high, token)?;
-                        words.push(low);
                         if let Some(check) = plan.terminal {
                             let reason = match check {
                                 Op::Add => "multiword overflow",
                                 Op::Sub => "multiword underflow",
                             };
                             vars.obligation((high, Atom::Const(0)), reason, token)?;
-                        } else {
-                            previous = Some(high);
                         }
                         if let Some(width) = plan.partial {
                             vars.bounded(low, width, token)?;
                         }
+                        (low, Some(high))
                     }
-                }
+                });
             }
-            x.bits = bits;
-            x.lanes = words;
+            x = Value { reg: x.reg, bits: pair.bits, lanes: words };
         }
     }
     // verus-boundary 7ac92124647b0dddfdfb84170ca79d989607bd1914d6c61b8ef98857017f3f87 Expand a fixed left fold with typed local bindings into ordinary checked SSA.

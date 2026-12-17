@@ -175,12 +175,15 @@ fn merge(known:U64,used:U64,capacity:U64) -> U64
     return select(1<=known,room(used,capacity),select(capacity<=used,0,2));
 }
 
-// A non-operator terminates a part. The shared layout selects the word path.
-fn arithmetic(action:U64) -> U64
-    witness(action=6) requires action<=12
-    ensures result==select(action==5,1,select(action==6,2,0))
+// After a primary, reject (0), extend the left side (1/2) or return (3).
+// The outer expression leaves its delimiter for the enclosing production.
+fn continuation(action:U64) -> Reg[2]
+    witness(action=6) requires action<=11
+    ensures result==[select(action<=0,0,select(action==5,1,select(action==6,2,3))),
+        select(action<=0,0,select(action==11,0,1))]
 {
-    return select(action==5,1,select(action==6,2,0));
+    let route=select(action==5,1,select(action==6,2,3));
+    return [select(action<=0,0,route),select(action<=0,0,select(action==11,0,1))];
 }
 
 // Only unsized lanes need a literal check. A wide scalar starts with
