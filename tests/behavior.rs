@@ -1377,6 +1377,32 @@ fn rust_layouts_regenerate_their_own_module() {
 }
 
 #[test]
+fn statement_stream_numbers_slices_and_rolls_back_only_the_failing_row() {
+    use column::{Atom::*, Node::*, Op::*};
+    let nodes = [
+        Binary(Sub, Temp(98), Const(8)),
+        Select { left: Const(0), right: Param(2), yes: Temp(99), no: Const(1) },
+    ];
+    let layouts: [emit::Layout; 6] = [
+        emit::omega_native_stmt, emit::omega_verus_stmt, emit::omega_word_check,
+        emit::omega_word_expr, emit::omega_word_low, emit::omega_word_flag,
+    ];
+    let mut out = b"prefix\n".to_vec();
+    column::write_statements(&mut out, &[], usize::MAX, false, layouts).unwrap();
+    column::write_statements(&mut out, &nodes, 99, false, layouts).unwrap();
+    assert_eq!(out, b"prefix\n    let t99 = t98.checked_sub(8u64).unwrap();\n    let t100 = t99;\n");
+    let mut broken = layouts;
+    broken[0] = |[kind, pos]| if kind == 3 {
+        (true, [if pos == 2 { 256 } else { 64 }])
+    } else {
+        emit::omega_native_stmt([kind, pos])
+    };
+    out.truncate(7);
+    assert_eq!(column::write_statements(&mut out, &nodes, 99, false, broken), Err((2, 2, true)));
+    assert_eq!(out, b"prefix\n    let t99 = t98.checked_sub(8u64).unwrap();\n");
+}
+
+#[test]
 fn statement_fields_preserve_kind_and_full_decimal_value() {
     use column::{Atom::*, Node};
     let mut bytes = vec![255; 2048];
@@ -7923,16 +7949,16 @@ fn layout_append_keeps_the_prefix_even_after_partial_failure() {
         (true, [match i { 0 => 64, 1 => 33, 2 => kind, _ => 0 }])
     };
     let mut out = b"earlier;".to_vec();
-    column::render(&mut out, layout, 0, &["a@"]).unwrap();
+    column::render(&mut out, layout, 0, column::Fields::Text(&["a@"])).unwrap();
     assert_eq!(out, b"earlier;a@!");
     let initial = out.clone();
-    assert_eq!(column::render(&mut out, layout, 64, &["x"]), Err((2, 1, false)));
+    assert_eq!(column::render(&mut out, layout, 64, column::Fields::Text(&["x"])), Err((2, 1, false)));
     assert_eq!(out, initial);
-    assert_eq!(column::render(&mut out, layout, 256, &["x"]), Err((2, 1, true)));
+    assert_eq!(column::render(&mut out, layout, 256, column::Fields::Text(&["x"])), Err((2, 1, true)));
     assert_eq!(out, initial);
-    assert_eq!(column::render(&mut out, |_| (true, [33]), 0, &[]), Err((128, 0, false)));
+    assert_eq!(column::render(&mut out, |_| (true, [33]), 0, column::Fields::Text(&[])), Err((128, 0, false)));
     assert_eq!(out, initial);
-    column::render(&mut out, layout, 64, &["b", "c"]).unwrap();
+    column::render(&mut out, layout, 64, column::Fields::Text(&["b", "c"])).unwrap();
     assert_eq!(out, b"earlier;a@!b!c");
 }
 

@@ -102,6 +102,15 @@ fn bit_tail(layout:U64) -> Reg[10]
     return select(layout==3,[100,101,102,105,99,105,116,0,0,7],natural);
 }
 
+// Each active row binds a template, its variant and a field range.
+fn statement_row(i:U64,check:Reg[4],main:Reg[4],word:Reg[4]) -> Reg[4]
+    witness(i=1,check=[2,0,6,7],main=[3,1,3,7],word=[4,1,0,4])
+    requires i<=2
+    ensures result==select(i==0,check,select(i==1,main,word))
+{
+    return select(i==0,check,select(i==1,main,word));
+}
+
 // Source zero is the bare statement number. Sources 1..4 carry
 // complete (kind, value) pairs in SSA order.
 fn field(source:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[2]

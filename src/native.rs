@@ -203,27 +203,13 @@ fn rust(a: Atom) -> String {
     String::from_utf8(column::rust_operand(a)).expect("invalid operand")
 }
 
-// verus-boundary 259d4d365cf16e09d96df68626c8fd0706a9c4f63dda040dada8d01c67c788b0 Traverse the node slice from the supplied base and pass each bound row to its template.
+// verus-boundary 5566b0441aa70b669e26f262939749673d5262369a6c91ecca4840f9bd1ee26d Supply the six statement layouts in plan order and report template errors.
 fn statements(code: &mut Vec<u8>, nodes: &[Node], start: usize, spec: bool) {
     const TEMPLATES: [Layout; 6] = [
         omega_native_stmt, omega_verus_stmt, omega_word_check,
         omega_word_expr, omega_word_low, omega_word_flag,
     ];
-    let mut text = Vec::new();
-    for (k, node) in nodes.iter().copied().enumerate() {
-        let plan = node.statements(spec);
-        let spans = plan.bind(start + k, &mut text);
-        let bound = std::str::from_utf8(&text).expect("invalid statement fields");
-        for &[template, variant, first, end] in &plan.rows[plan.first..plan.end] {
-            let row = &spans[first as usize..end as usize];
-            let mut fields = [""; 5];
-            let args = &mut fields[..row.len()];
-            for (field, &(a, b)) in args.iter_mut().zip(row) {
-                *field = &bound[a..b];
-            }
-            append(code, TEMPLATES[template as usize], variant, args);
-        }
-    }
+    crate::emit::check_layout(column::write_statements(code, nodes, start, spec, TEMPLATES));
 }
 // verus-boundary 1576385f5e8d254dfe4c542195a7f3998c59419cd6ae4db3eef46d2bc3e24495 Resolve the nonzero argument slots of a generated template.
 fn fill<const N: usize, S: AsRef<str> + Default>(

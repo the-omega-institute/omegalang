@@ -604,8 +604,13 @@ number or one complete operand and supplies its prefix and suffix.
 For example, the same number can give `0`, `x[0]`, `0u64` or `t0`.
 Verus checks the byte ranges of all fields used by the plan, including
 their decimal values. Repeated statement numbers share one range.
-[Rust](src/native.rs) supplies the statement number, maps templates
-to byte generators and passes the slices in order.
+[statement_row](bootstrap/emit.omega) selects the check, operation or
+word result. The shared renderer reads the byte ranges directly at each
+placeholder. On success Verus checks the entire append from the first
+node through the last row, including numbering from the supplied base.
+For example, a slice starting at 99 writes `t99` and then `t100`. A
+template error rolls back just the failing row. The proof records of
+prior output do not exist at runtime.
 
 [Verus](src/column.rs) independently checks node decisions, phase order
 and progress, branch actions and capacity arithmetic. It assumes the
@@ -917,8 +922,7 @@ Verus checks that each read selects the first remaining item and advances past i
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct traversal, file and function field binding,
-and transfer of the selected statement slices to the renderer. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
+[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies the flags, traverses functions and bounds, binds file and function fields and invokes external tools. The statement proof assumes the caller supplies the correct node slice, mode, base with room for the slice and six layout functions in plan order. Each layout must supply the corresponding template at every position through 128 for its supported variants. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of
