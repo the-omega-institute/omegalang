@@ -886,15 +886,16 @@ in reverse order. The rules also select register lanes and wide scalar
 words, check shift bounds and choose single-word or multiword arithmetic.
 For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
 
-For each call, Omega computes which stages to visit. It binds the arguments,
-copies every node, transfers preconditions and then inherited checks, and
-reads the result slots in order. Empty stages take no steps. A function
-that rotates three lanes needs no arithmetic nodes. Calling it twice as
-`cycle_axes(cycle_axes(p))` maps `[1,2,3]` to `[3,1,2]`. An unused call
-still carries its preconditions and all checked arithmetic.
+For each straight-line call, [Omega](bootstrap/operand.omega) orders
+the arguments, closing parenthesis, SSA nodes, preconditions, inherited
+checks and result words. An empty stage emits no items. For example,
+`cycle_axes(cycle_axes(p))` maps `[1,2,3]` to `[3,1,2]` without arithmetic
+nodes. An unused call still carries its preconditions and all checked arithmetic.
 
-[Verus](src/column.rs) checks the generated successors, slot indices,
-termination, operand sources and merge decisions. [Omega](bootstrap/operand.omega)
+[Verus](src/column.rs) independently numbers this sequence from zero.
+Each item has the required kind and index, advances the number by one
+and leaves the lengths unchanged. The walk ends at the total count.
+It also checks operand sources and merge decisions. [Omega](bootstrap/operand.omega)
 applies the same rule to every local check. For example, if a call requires
 `y<=x` and a later wide subtraction `x-y` checks the same borrow, a failure
 still reports the call precondition. A duplicate fits even at 4,096 entries. A new

@@ -3224,25 +3224,107 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
              else { r.unwrap() == done && count - (r.unwrap() + 1) < count - done }),
 ))]
 pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<usize> {
-    let (_, [_, slot, _]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0]);
+    let (_, [_, slot, _, _, _]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0, 0]);
     if slot == 0 { None } else { Some((slot - 1) as usize) }
 }
 
-// Each successor is the first remaining nonempty phase, or the result.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CallItem {
+    Argument(u64, usize), Close(u64), Node(usize), Premise(usize), Check(usize), Result(usize),
+}
+
+pub struct Call {
+    sizes: [usize; 5],
+    phase: u64,
+    done: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Call {
+        pub closed spec fn lengths(&self) -> [usize; 5] { self.sizes }
+
+        pub closed spec fn valid(&self) -> bool {
+            &&& 1 <= self.phase <= 5
+            &&& forall|k:int| 0 <= k < 5 ==> #[trigger] self.sizes[k] < usize::MAX
+            &&& self.done <= self.sizes[self.phase - 1]
+        }
+
+        // The independent schedule counts the closing parenthesis as one event.
+        pub closed spec fn rank(&self) -> int {
+            let n = self.sizes;
+            self.done as int + (if self.phase > 1 { n[0]+1 } else { 0 })
+                + (if self.phase > 2 { n[1] as int } else { 0 })
+                + (if self.phase > 3 { n[2] as int } else { 0 })
+                + (if self.phase > 4 { n[3] as int } else { 0 })
+        }
+
+        pub closed spec fn event(&self, e: Option<CallItem>) -> bool {
+            let n = self.sizes;
+            let p = self.rank();
+            let nodes = n[0]+1;
+            let premises = nodes+n[1];
+            let checks = premises+n[2];
+            let results = checks+n[3];
+            match e {
+                Some(CallItem::Argument(mark,i)) =>
+                    i == p && i < n[0] && mark == (if i == 0 { 0int } else { 8 }),
+                Some(CallItem::Close(mark)) => p == n[0] && mark == 5,
+                Some(CallItem::Node(i)) => p == nodes+i && i < n[1],
+                Some(CallItem::Premise(i)) => p == premises+i && i < n[2],
+                Some(CallItem::Check(i)) => p == checks+i && i < n[3],
+                Some(CallItem::Result(i)) => p == results+i && i < n[4],
+                None => p == results+n[4],
+            }
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r[0] == (if looped || paired { 0int } else { 1 }),
-        forall|i: int| 1 <= i < 5 ==> i < #[trigger] r[i] <= 5,
-        (r[1] == 2) == (nodes > 0),
-        forall|i: int| 1 <= i <= 2 ==>
-            (#[trigger] r[i] == 3) == (premises > 0 && (i >= 2 || nodes == 0)),
-        forall|i: int| 1 <= i <= 3 ==>
-            (#[trigger] r[i] == 4) == (checks > 0 && (i >= 3 || premises == 0)
-                && (i >= 2 || nodes == 0)),
+    requires forall|k:int| 0 <= k < 5 ==> #[trigger] sizes[k] < usize::MAX,
+    ensures r.is_some() == (!looped && !paired),
+        r.is_some() ==> r.unwrap().valid() && r.unwrap().lengths() == sizes && r.unwrap().rank() == 0,
 ))]
-pub fn call_plan(looped: bool, paired: bool, nodes: usize, premises: usize, checks: usize) -> [u64; 5] {
-    generated_operand::omega_call([
-        looped as u64, paired as u64, nodes as u64, premises as u64, checks as u64,
-    ]).1
+pub fn start_call(looped: bool, paired: bool, sizes: [usize; 5]) -> Option<Call> {
+    let phase = generated_operand::omega_call([looped as u64, paired as u64]).1[0];
+    if phase == 0 { None } else { Some(Call { phase, sizes, done: 0 }) }
+}
+
+impl Call {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(), final(self).lengths() == old(self).lengths(), old(self).event(r),
+            final(self).rank() == old(self).rank() + if r.is_some() { 1int } else { 0 },
+    ))]
+    pub fn next(&mut self) -> Option<CallItem> {
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && self.sizes == old(self).sizes),
+                verus_proof_expr!(self.rank() == old(self).rank()),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((6 - self.phase,));
+            let count = self.sizes[(self.phase-1) as usize];
+            let i = self.done;
+            let (_, [mark, slot, _, action, next]) = generated_operand::omega_step([
+                count as u64, i as u64, 0, 1, self.phase,
+            ]);
+            if action == 7 { return None; }
+            self.phase = next;
+            self.done = slot as usize;
+            return Some(match action {
+                0 => continue,
+                1 => CallItem::Argument(mark, i),
+                2 => CallItem::Node(i),
+                3 => CallItem::Premise(i),
+                4 => CallItem::Check(i),
+                5 => CallItem::Result(i),
+                _ => CallItem::Close(mark),
+            });
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3506,7 +3588,7 @@ impl<'a> Cursor<'a> {
         done < count ==> r.1 == done + 1 && r.1 <= count && count - r.1 < count - done,
 ))]
 pub fn formal(count: usize, done: usize, mode: u64) -> (u64, usize, bool) {
-    let (_, [sep, next, named]) = generated_operand::omega_step([count as u64, done as u64, 0, mode]);
+    let (_, [sep, next, named, _, _]) = generated_operand::omega_step([count as u64, done as u64, 0, mode, 0]);
     (sep, next as usize, named == 1)
 }
 

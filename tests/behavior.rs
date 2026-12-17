@@ -4813,6 +4813,61 @@ fn xor_rewrite_checks_both_exits_and_skips_distinct_inputs() {
 }
 
 #[test]
+fn inline_events_cover_empty_phases_and_the_last_check() {
+    use column::CallItem::*;
+    for args in 0..=3 {
+        for nodes in 0..=2 {
+            for pre in 0..=2 {
+                for local in [0, 1, 3, 4096] {
+                    for lanes in [1, 3, 64] {
+                        let mut call = column::start_call(false, false, [args,nodes,pre,local,lanes]).unwrap();
+                        for i in 0..args {
+                            assert_eq!(call.next(), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
+                        }
+                        assert_eq!(call.next(), Some(Close(5)));
+                        for i in 0..nodes { assert_eq!(call.next(), Some(Node(i))); }
+                        for i in 0..pre { assert_eq!(call.next(), Some(Premise(i))); }
+                        for i in 0..local { assert_eq!(call.next(), Some(Check(i))); }
+                        for i in 0..lanes { assert_eq!(call.next(), Some(Result(i))); }
+                        assert_eq!(call.next(), None);
+                        assert_eq!(call.next(), None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inline_binds_nested_inputs_before_unused_checks_and_outputs() {
+    let src = "fn advance(x:Nat[8])->Nat[8] requires x<=254
+        ensures result==x+1 {return x+1;}
+        fn pair(x:Nat[8],y:Nat[8])->Reg[2,8] requires x<=253 && y<=254
+        ensures result==[y,x] {let ignored=advance(advance(x)); return [y,x];}
+        fn outer(p:Reg[2,8])->Reg[2,8] witness(p=[10,11])
+        requires p[1]<=253 && p[0]<=254 ensures result==p
+        {return pair(p[1],p[0]);}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    use front::Atom::{Const, Param, Temp};
+    assert_eq!(f.result, [Param(0), Param(1)]);
+    assert_eq!(f.nodes.len(), 2);
+    assert_eq!(f.checks.get(&(Temp(0), Const(254))), Some(&"call precondition"));
+    assert_eq!(f.checks.get(&(Temp(1), Const(255))), Some(&"bit width"));
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for p in [[0,0], [10,11], [254,253]] {
+        let expected = (true, p.to_vec());
+        assert_eq!(native::interpret(&f, &p).unwrap(), expected);
+        assert_eq!(circuit.observe(&p).unwrap(), expected);
+    }
+    for p in [[255,0], [0,254]] {
+        assert!(native::interpret(&f, &p).is_err());
+        assert!(circuit.observe(&p).is_err());
+    }
+}
+
+#[test]
 fn inline_permutations_keep_zero_node_results_and_repeated_arguments_in_order() {
     use front::Atom::Param;
     let src = "fn cycle_axes(p:Reg[3])->Reg[3]
