@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Intern, Lookup, Slot, TypeError, TypeUse, WordView, omega_kind},
+    column::{self, DeclError, Heading, Intern, Lookup, Pair, Slot, TypeError, TypeUse, WordView, omega_kind},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -182,65 +182,26 @@ impl Value {
             lanes: vec![a],
         }
     }
-    // verus-boundary e0581ca082115f8c2270197ec728ba8bcaf8ec06edfafc6866f3fe60cfda4b86 Pack the stored shape and width for the generated expression rules.
-    fn ty(&self) -> Type {
-        Type { reg: self.reg, bits: self.bits, slots: self.lanes.len() }
-    }
-    // verus-boundary f4c39c61e59b31d94e9081a832c10ca9d661a04457180afb8376bba0d9f7814c Use the declaration as the fixed left type and materialize only the requested extension.
-    fn typed(mut self, ty: Type) -> Option<Self> {
-        let source = self.ty();
-        let target = column::expression_type(ty, source, ty.bits);
-        let fits = column::literals_fit(self.bits, target.bits, &self.lanes);
-        let (path, count, plan) = column::resolve(ty, source, target, fits);
-        match (path, plan) {
-            (4 | 5, 1) => {}
-            (4 | 5, 2) => {
-                self.lanes = (0..count).map(|pos| self.word(count, pos)).collect::<Result<_>>().ok()?;
-            }
-            _ => return None,
-        }
-        self.bits = target.bits;
-        Some(self)
-    }
-    // verus-boundary 0250008a6f095049f918e7e0143d37ba7e77a7eb3b2dad023dd6a3d959515222 Report the selected diagnostic before exposing paired storage to SSA construction.
+    // verus-boundary 3ea5b9ce2606d75d556e003c4b37700b6dac56f583cf9635dc6498a6cd05786d Render the first diagnostic selected by the verified operand rules.
     fn pair<'a>(&'a self, rhs: &'a Self, default: u16) -> Result<Pair<'a>> {
-        let (left, right) = (self.ty(), rhs.ty());
-        let target = column::expression_type(left, right, default);
-        let fits = column::literals_fit(self.bits, target.bits, &self.lanes)
-            && column::literals_fit(rhs.bits, target.bits, &rhs.lanes);
-        let (path, count, _) = column::resolve(left, right, target, fits);
-        match path {
-            0 => Err("TYPE_ERROR: incompatible bit widths".into()),
-            1 => Err("TYPE_ERROR: literal exceeds bit width".into()),
-            2 => Err("TYPE_ERROR: incompatible lane types".into()),
-            3 => Err("TYPE_ERROR: different multiword shapes".into()),
-            _ => Ok(Pair { left: self, right: rhs, bits: target.bits, count, wide: path == 5 }),
-        }
+        column::pair(self, rhs, default).map_err(|path| match path {
+            0 => "TYPE_ERROR: incompatible bit widths".into(),
+            1 => "TYPE_ERROR: literal exceeds bit width".into(),
+            2 => "TYPE_ERROR: incompatible lane types".into(),
+            _ => "TYPE_ERROR: different multiword shapes".into(),
+        })
     }
-    // verus-boundary c0d625cd8859e7945181c3a10a49871f98fdb1f78a026c56a8fcb3038653b84f Read a scalar word or a generated zero without changing the original storage.
-    fn word(&self, count: usize, pos: usize) -> Result<Atom> {
-        column::limb_source(self.reg, self.bits == 0, &self.lanes, count, pos)
-            .ok_or_else(|| "TYPE_ERROR: different multiword shapes".into())
-    }
-}
-
-struct Pair<'a> {
-    left: &'a Value,
-    right: &'a Value,
-    bits: u16,
-    count: usize,
-    wide: bool,
 }
 
 impl Pair<'_> {
-    // verus-boundary 36795f1ca4b226c1d18bc27618774b36d3d4e20f1020c54a8a3fff8257fe2eb7 Walk the compared words and bind each generated operation to the preceding result.
+    // verus-boundary 1602c13bc25ae18d9619d2050c82c7745e677460d5e134a7c7959dfc6b084f28 Walk the compared words and bind each generated operation to the preceding result.
     fn chain(
         &self, equal: bool, on: Atom, off: Atom,
         mut step: impl FnMut(Node) -> Result<Option<Atom>>,
     ) -> Result<Option<Atom>> {
         let mut prior = on;
         for i in 0..self.count {
-            let (a, b) = self.at(i)?;
+            let (a, b) = self.at(i);
             for outer in [false, true] {
                 if let Some(node) = column::compare_node(equal, i == 0, outer, a, b, prior, on, off) {
                     let Some(next) = step(node)? else { return Ok(None) };
@@ -251,7 +212,7 @@ impl Pair<'_> {
         Ok(Some(prior))
     }
 
-    // verus-boundary 9944ff1caad2773ea2b53ea447d29d446bf7b88f7584ac0f28db80249bc58cf2 Look up complete comparison and output keys without inserting speculative SSA nodes.
+    // verus-boundary 1b3a909d19a2ca408a019ca7b1496bf1b31a7f23dfd1ac0621106857bb651e5d Look up complete comparison and output keys without inserting speculative SSA nodes.
     fn projected(
         &self, equal: bool, nodes: &mut Nodes, result: &Pair, plan: u64,
     ) -> Result<Option<Vec<Atom>>> {
@@ -259,7 +220,7 @@ impl Pair<'_> {
         if plan == 1 && flag.is_none() { return Ok(None); }
         let mut lanes = Vec::with_capacity(result.count);
         for pos in 0..result.count {
-            let (yes, no) = result.at(pos)?;
+            let (yes, no) = result.at(pos);
             let shared = flag.and_then(|f| nodes.selection(column::result_node(f, yes, no)));
             if plan == 1 && shared.is_none() { return Ok(None); }
             let direct = self.chain(equal, yes, no, |n| Ok(nodes.selection(n)))?;
@@ -272,15 +233,6 @@ impl Pair<'_> {
             lanes.push(word);
         }
         Ok(Some(lanes))
-    }
-
-    // verus-boundary 5d02391f329877346d08c8754e9fa11de7c04f48ff8aa16c4fcfa596091a1480 Fetch one pair in low-word or register index order.
-    fn at(&self, pos: usize) -> Result<Bound> {
-        if self.wide {
-            Ok((self.left.word(self.count, pos)?, self.right.word(self.count, pos)?))
-        } else {
-            Ok((self.left.lanes[pos], self.right.lanes[pos]))
-        }
     }
 }
 #[derive(Default, Debug)]
@@ -595,7 +547,7 @@ impl<'a> Parser<'a> {
         let kind = self.cursor.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 2cab49e57e9812ec91dd757b3613f35b90205e082f14764ada7db9e8173dc236 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 922b30801b9002de3b281682040495f0541fd149d4f37d35566e1a2a8a7cdfb5 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -707,7 +659,7 @@ impl<'a> Parser<'a> {
             let result = yes.pair(&no, vars.default_bits)?;
             let [.., eq] = column::choice(cmp);
             let (reg, bits) = (yes.reg, result.bits);
-            let (a, b) = result.at(0)?;
+            let (a, b) = result.at(0);
             let ty = Type { reg, bits, slots: result.count };
             let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
             if plan != 0 && let Some(lanes) = condition.projected(eq == 1, nodes, &result, plan)? {
@@ -728,7 +680,7 @@ impl<'a> Parser<'a> {
             }
             let mut lanes = Vec::with_capacity(count);
             for i in 0..count {
-                let (a, b) = result.at(i)?;
+                let (a, b) = result.at(i);
                 let node = column::result_node(prior, a, b);
                 let width = column::live_width(reg, bits, count, i);
                 lanes.push(vars.bounded(self.intern(nodes, node, token)?, width, token)?);
@@ -937,7 +889,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary b446bd85d9f41e0fcc3fdff0845c5c5bb3e814cdc62b6d098b7f864d056b7e5a Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary c4abfeeec7f7e395ae62dce5e30fdcf037e506b3fdd9cebd4ad05448dd075b0d Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -968,7 +920,7 @@ impl<'a> Parser<'a> {
             let mut previous = None;
             let mut words = Vec::with_capacity(pair.count);
             for pos in 0..pair.count {
-                let (a, b) = pair.at(pos)?;
+                let (a, b) = pair.at(pos);
                 if pair.wide {
                     let plan = column::limb_plan(op, bits, pos, a, b, previous);
                     let low = self.intern(nodes, plan.low, token)?;
@@ -1068,7 +1020,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary a2b8484818a5632836c78abccf1659f1a4033181a0fef9bfb9a6093e5be42f51 Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary 114bd2e39e5d50304c28f6a986645c4dd07be800784d89561cc69b414e25f684 Resolve two expressions and materialize the selected pairs or borrow chain.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -1089,7 +1041,7 @@ impl<'a> Parser<'a> {
         match column::relation(op, pair.wide) {
             direction @ (1 | 2 | 5) => {
                 for pos in 0..pair.count {
-                    let (x, y) = pair.at(pos)?;
+                    let (x, y) = pair.at(pos);
                     match direction {
                         1 => ordered.push((x, y)),
                         2 => ordered.push((y, x)),
@@ -1110,7 +1062,7 @@ impl<'a> Parser<'a> {
             direction @ (3 | 4) => {
                 let mut previous = None;
                 for pos in 0..pair.count {
-                    let (x, y) = pair.at(pos)?;
+                    let (x, y) = pair.at(pos);
                     let step = column::borrow_plan(direction == 4, pos, x, y, previous)
                         .ok_or("PROOF_GAP: computed predicate operand")?;
                     previous = Some(self.intern(nodes, step, self.cursor.position)?);

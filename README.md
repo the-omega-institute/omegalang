@@ -98,10 +98,13 @@ largest unsized constant until its lane width is known.
 
 Adding `[1,0]` to `[18446744073709551615,0]` gives `[0,1]` for
 `Nat[128]`. With `Reg[2,64]` the first lane overflows. [Verus](src/column.rs)
-checks the layout, error order and the choice between keeping a value
-and extending a scalar literal. [Rust](src/front.rs) supplies the type
-and numeric limit, walks the lanes and stores the SSA nodes. The live
-width of the final word still applies to unused results.
+checks the order of errors, every word of a typed binding and both
+operands at any valid position. Each side gets its own storage plan
+from Omega. Binding `7` to `Nat[65]` extends the low word to `[7,0]`.
+Binding it to `Reg[2,8]` fails because a register needs two lanes.
+[Rust](src/front.rs) supplies well-formed declarations and bounded
+values, visits the positions in range and stores the SSA nodes.
+The live width of the final word still applies to unused results.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
@@ -824,7 +827,7 @@ It walks the callee's ordered checks once and looks up each substituted
 pair in the caller's map. The proofs assume those lengths, keys and lookup
 results are accurate. Rust stores the entries and reports diagnostics.
 
-[For multiword addition and subtraction](bootstrap/expr.omega), `limb_source` selects an operand word, supplies zero above an unsized literal, or rejects a shape mismatch. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
+[For multiword addition and subtraction](bootstrap/expr.omega), `binding` rejects incompatible storage before `limb_source` reads a word or supplies zero above an unsized literal. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
 
 For `x <= span`, the final borrow of `span - x` is zero. This also bounds
 the top result word by the top word of `span`. For example, subtracting
