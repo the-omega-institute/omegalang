@@ -119,18 +119,19 @@ fn fresh(alias:U64,known:U64) -> U64
     return select(alias==1,0,select(known==1,0,1));
 }
 
-// Delimiter and one-based slot. Only calls and explicit witnesses consume
-// punctuation. Byte selects nest in reverse. Bounds can outnumber nodes,
-// so only reserve headroom for the eager increment.
-fn step(count:U64,done:U64,reverse:U64,delimited:U64) -> Reg[2]
-    witness(count=2,done=1,reverse=0,delimited=1)
-    requires done<=count && done<=18446744073709551614 && reverse<=1 && delimited<=1
-    ensures result==[select(1<=delimited,select(count<=done,5,select(done<=0,0,8)),0),
-        select(1<=reverse,count-done,select(count<=done,0,done+1))]
+// Mode 0 walks slots, 1 reads call arguments, 2 reads a named witness.
+// Only a live entry in mode 2 consumes the name and assignment.
+fn step(count:U64,done:U64,reverse:U64,mode:U64) -> Reg[3]
+    witness(count=2,done=1,reverse=0,mode=2)
+    requires done<=count && done<=18446744073709551614 && reverse<=1 && mode<=2
+    ensures result==[select(1<=mode,select(count<=done,5,select(done<=0,0,8)),0),
+        select(1<=reverse,count-done,select(count<=done,0,done+1)),
+        select(mode==2,select(count<=done,0,1),0)]
 {
     let sep=select(count<=done,5,select(done<=0,0,8));
     let next=select(count<=done,0,done+1);
-    return [select(1<=delimited,sep,0),select(1<=reverse,count-done,next)];
+    let label=select(count<=done,0,1);
+    return [select(1<=mode,sep,0),select(1<=reverse,count-done,next),select(mode==2,label,0)];
 }
 
 // Compute successors once per call. Reject (0) before parsing arguments

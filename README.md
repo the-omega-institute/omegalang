@@ -299,7 +299,12 @@ The [generated rules](bootstrap/expr.omega) choose the next parameter or return 
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
 `witness(x=2,y=3)`. After reading the return type, one pass assigns each
 input word, reads its optional witness and records its width limit.
-The solver uses the same layout when the witness is omitted. Implicit
+The generated step distinguishes ordinary calls, named witnesses and
+undelimited walks. [Verus](src/column.rs) checks each name and assignment,
+the words read for each parameter, their narrow limits, and consecutive
+SSA input slots across all parameters. [Rust](src/front.rs) supplies names,
+types and empty lane buffers in declaration order and renders diagnostics.
+Omitting the witness consumes no tokens and preserves the solver's layout. Implicit
 limits follow explicit requirements in word order, skipping exact duplicates.
 Narrow local results retain their checks even when unused.
 

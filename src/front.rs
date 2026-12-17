@@ -10,7 +10,7 @@ pub const TOKENS: usize = 4096;
 pub const SSA_NODES: usize = 4096;
 pub const DEPTH: usize = 64;
 
-pub use crate::column::{Atom, Node, Op, Type};
+pub use crate::column::{Atom, Node, Op, Type, Value};
 pub type Bound = (Atom, Atom);
 
 static OPERANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -173,12 +173,6 @@ impl Nodes {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Value {
-    pub reg: bool,
-    bits: u16,
-    pub lanes: Vec<Atom>,
-}
 impl Value {
     // verus-boundary 38fb5d0a32e423060858c2f2c93c9835b18d0f0eba4e040e077c80a07f09f0dd Lower an external scalar token to a one-lane SSA operand.
     fn scalar(a: Atom, bits: u16) -> Self {
@@ -853,7 +847,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 51ba5036a5ae50d71e4bae41324d636834f9e863074960475c56a2cedc8af1e7 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary 252c4d1cef5de6b37067a7fe5b201927fba062b8e258ef37d19d626cd75cf39d Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -899,7 +893,7 @@ impl<'a> Parser<'a> {
                     args.reserve(callee.inputs);
                     let mut done = 0;
                     loop {
-                        let (sep, next) = column::formal(callee.params.len(), done, true);
+                        let (sep, next, _) = column::formal(callee.params.len(), done, 1);
                         self.punctuation(sep)?;
                         if next == 0 {
                             break;
@@ -1247,7 +1241,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary 16292540a0902c6102dce834cba61c42d9fb9883a5e0c0ab25b5f9deefbfba7d Bind parameters and witnesses and materialize the chosen body and contract environments.
+    // verus-boundary e986d30b73f3fa33685f2e0f83eb2b163212360127d9ac0f0265a839ebfefe12 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1265,14 +1259,15 @@ impl<'a> Parser<'a> {
             checks: &checks,
         };
         let mut names = vec![];
-        let [start, colon, assign, result_name, ..] = column::layout(0);
+        let [start, colon, _, result_name, ..] = column::layout(0);
         self.punctuation(start)?;
         let pair = loop {
-            let name = self.ident()?;
+            let word = self.word()?;
+            let name = self.identifier(word)?;
             self.punctuation(colon)?;
             let ty = self.ty(types)?;
             let value = Value { reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots) };
-            let fresh = env.names.bind(name.clone(), value).is_some();
+            let fresh = env.names.bind(name.to_owned(), value).is_some();
             let action = self.cursor.after_parameter(fresh);
             match action {
                 4 => return Err("TYPE_ERROR: duplicate parameter".into()),
@@ -1294,44 +1289,18 @@ impl<'a> Parser<'a> {
             format!("PARSE_ERROR: expected {}, got {got:?}", OPERANDS[mark as usize])
         })?;
 
-        // Bind one input and its optional witness at the same cursor.
-        // Delay narrow bounds so explicit conditions keep their order.
+        // Keep explicit conditions ahead of the narrow input limits.
         let mut implicit = Vec::new();
-        let mut k = 0;
-        loop {
-            let (sep, next_param) = column::formal(names.len(), k, given);
-            self.punctuation(sep)?;
-            if next_param == 0 {
-                break;
-            }
-            if given {
-                self.expect(&names[k])?;
-                self.punctuation(assign)?;
-            }
-            let mut pos = 0;
-            loop {
-                let (mark, step) = column::input_step(f.params[k], f.inputs, pos, given, f.witness.len());
-                self.punctuation(mark)?;
-                match step {
-                    column::InputStep::Invalid => return Err("TYPE_ERROR: invalid witness shape".into()),
-                    column::InputStep::End(end) => {
-                        f.inputs = end;
-                        break;
-                    }
-                    column::InputStep::Word { index, next, read, narrow } => {
-                        env.names.values[k].lanes.push(Atom::Param(index));
-                        if read {
-                            f.witness.push(self.number()?);
-                        }
-                        if let Some(width) = narrow {
-                            implicit.push((index, width));
-                        }
-                        pos = next;
-                    }
-                }
-            }
-            k = next_param;
-        }
+        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
+        f.inputs = self.cursor.bind_inputs(&f.params, &names, given, binding,
+            &mut env.names.values, &mut f.witness, &mut implicit)
+            .map_err(|(k, e)| match e {
+                column::InputError::Name => format!("PARSE_ERROR: expected {}, got {:?}", names[k], self.peek()),
+                column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[n as usize], self.peek()),
+                column::InputError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
+                column::InputError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
+                column::InputError::Shape => "TYPE_ERROR: invalid witness shape".to_owned(),
+            })?;
         let [requires, open, ..] = column::body_frame(0);
         self.fixed(requires)?;
         let mut nodes = Nodes::default();
@@ -1379,7 +1348,7 @@ impl<'a> Parser<'a> {
                         .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
                 }
                 44 => {
-                    f.countdown = Some(self.countdown(post, &names[0])?);
+                    f.countdown = Some(self.countdown(post, names[0])?);
                     f.result = vec![Atom::Param(0)];
                     f.nodes = nodes.ordered;
                     return Ok(f);
