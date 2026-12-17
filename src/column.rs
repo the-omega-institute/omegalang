@@ -2091,7 +2091,7 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
              else { r.unwrap() == done && count - (r.unwrap() + 1) < count - done }),
 ))]
 pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<usize> {
-    let (_, [_, slot]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0]);
+    let (_, [_, slot, _]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0]);
     if slot == 0 { None } else { Some((slot - 1) as usize) }
 }
 
@@ -2365,15 +2365,252 @@ impl<'a> Cursor<'a> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= count <= 4096,
+    requires done <= count <= 4096, mode <= 2,
     ensures
-        r.0 == (if !given { 0int } else if done == count { 5 } else if done == 0 { 0 } else { 8 }),
+        r.0 == (if mode == 0 { 0int } else if done == count { 5 } else if done == 0 { 0 } else { 8 }),
         (r.1 == 0) == (done == count),
+        r.2 == (mode == 2 && done < count),
         done < count ==> r.1 == done + 1 && r.1 <= count && count - r.1 < count - done,
 ))]
-pub fn formal(count: usize, done: usize, given: bool) -> (u64, usize) {
-    let (_, [sep, next]) = generated_operand::omega_step([count as u64, done as u64, 0, given as u64]);
-    (sep, next as usize)
+pub fn formal(count: usize, done: usize, mode: u64) -> (u64, usize, bool) {
+    let (_, [sep, next, named]) = generated_operand::omega_step([count as u64, done as u64, 0, mode]);
+    (sep, next as usize, named == 1)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InputError { Mark(u64), Name, Literal, Eof, Shape }
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096, done <= count <= 4096,
+        ensures
+            final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
+            r.is_ok() ==> {
+                let ts = old(self).tokens@;
+                let start = if done == 0 { 0int } else { 1 };
+                let n = if !given { 0int } else if done == count { 1 } else { start + 2 };
+                &&& n <= ts.len()
+                &&& final(self).position == old(self).position + n
+                &&& final(self).tokens@ == ts.skip(n)
+                &&& r.unwrap() == (if done == count { 0int } else { done + 1 })
+                &&& given && done == count ==> ts[0].operand == 5
+                &&& given && done < count ==> {
+                    &&& done > 0 ==> ts[0].operand == 8
+                    &&& ts[start].raw.spec_bytes() == name.spec_bytes()
+                    &&& ts[start+1].operand == 19
+                }
+            },
+    ))]
+    pub fn input_header(&mut self, count: usize, done: usize, given: bool, name: &str)
+        -> Result<usize, InputError>
+    {
+        let (sep, next, named) = formal(count, done, if given { 2 } else { 0 });
+        if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
+        if named {
+            if self.take(1, Slot::Name(name)).is_err() { return Err(InputError::Name); }
+            let assign = layout(0)[2];
+            if self.take(1, Slot::Operand(assign)).is_err() { return Err(InputError::Mark(assign)); }
+        }
+        Ok(next)
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn input_width(ty: Type, j: int) -> int {
+        if ty.reg { ty.bits as int }
+        else if j + 1 == ty.slots { ty.bits - 64*j }
+        else { 64 }
+    }
+
+    pub open spec fn bounds_written(ty: Type, n: int) -> int {
+        if ty.reg { if ty.bits < 64 { n } else { 0 } }
+        else if n == ty.slots && ty.bits < 64*n { 1 } else { 0 }
+    }
+
+    pub open spec fn word_span(ty: Type, given: bool, n: int) -> int {
+        if !given { 0 } else if ty.reg || ty.slots > 1 { 2*n } else { n }
+    }
+
+    pub open spec fn bound_words(ty: Type, first: int, given: bool, binding: Option<(&[u8], u64)>,
+        ts: Seq<Token<'_>>, lanes: Seq<Atom>, words: Seq<u64>, limits: Seq<(usize,u8)>,
+        start: int, n: int) -> bool
+    {
+        &&& lanes.len() == n
+        &&& words.len() == (if given { first+n } else { 0int })
+        &&& limits.len() == start + bounds_written(ty,n)
+        &&& word_span(ty,given,n) <= ts.len()
+        &&& forall|j: int| 0 <= j < n ==> {
+            let width = input_width(ty,j);
+            let list = ty.reg || ty.slots > 1;
+            let at = if list { 2*j + 1 } else { j };
+            &&& #[trigger] lanes[j] == Atom::Param((first+j) as usize)
+            &&& given ==> argument_value(ts[at].raw.spec_bytes(),binding) == Some(words[first+j])
+            &&& given && list ==> ts[at-1].operand == (if j == 0 { 9int } else { 8 })
+            &&& width < 64 ==> {
+                let k = start + (if ty.reg { j } else { 0int });
+                &&& k < limits.len()
+                &&& limits[k] == ((first+j) as usize, width as u8)
+            }
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+            first <= 4096*64, 1 <= ty.slots <= 64, 1 <= ty.bits <= 4096,
+            ty.reg ==> ty.bits <= 64,
+            !ty.reg ==> 64*(ty.slots-1) < ty.bits <= 64*ty.slots,
+            old(lanes).len() == 0, old(words).len() == (if given { first as int } else { 0int }),
+        ensures r.is_ok() ==> {
+            let ts = old(self).tokens@;
+            let list = given && (ty.reg || ty.slots > 1);
+            let used = word_span(ty,given,ty.slots as int) + list as int;
+            &&& r.unwrap() == first + ty.slots
+            &&& used <= ts.len()
+            &&& list ==> ts[used-1].operand == 10
+            &&& final(self).position == old(self).position + used
+            &&& final(self).tokens@ == ts.skip(used)
+            &&& final(words)@.take(old(words)@.len() as int) == old(words)@
+            &&& final(limits)@.take(old(limits)@.len() as int) == old(limits)@
+            &&& bound_words(ty, first as int, given, binding, ts, final(lanes)@,
+                final(words)@, final(limits)@, old(limits)@.len() as int, ty.slots as int)
+        },
+    ))]
+    pub fn bind_words(&mut self, ty: Type, first: usize, given: bool, binding: Option<(&[u8], u64)>,
+        lanes: &mut Vec<Atom>, words: &mut Vec<u64>, limits: &mut Vec<(usize,u8)>)
+        -> Result<usize, InputError>
+    {
+        let mut pos = 0;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                first <= 4096*64, 1 <= ty.slots, ty.slots <= 64, pos <= ty.slots,
+                1 <= ty.bits, ty.bits <= 4096,
+                verus_proof_expr!(ty.reg ==> ty.bits <= 64),
+                verus_proof_expr!(!ty.reg ==> 64*(ty.slots-1) < ty.bits <= 64*ty.slots),
+                verus_proof_expr!(old(self).position + old(self).tokens.len() <= 4096),
+                verus_proof_expr!(self.position == old(self).position + word_span(ty,given,pos as int)),
+                verus_proof_expr!(self.tokens@ == old(self).tokens@.skip(word_span(ty,given,pos as int))),
+                verus_proof_expr!(old(words)@.len() == (if given { first as int } else { 0int })),
+                verus_proof_expr!(words@.take(old(words)@.len() as int) == old(words)@),
+                verus_proof_expr!(limits@.take(old(limits)@.len() as int) == old(limits)@),
+                verus_proof_expr!(bound_words(ty, first as int, given, binding, old(self).tokens@,
+                    lanes@, words@, limits@, old(limits)@.len() as int, pos as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(ty.slots - pos);
+            let (mark, step) = input_step(ty, first, pos, given, words.len());
+            if self.take(1, Slot::Operand(mark)).is_err() { return Err(InputError::Mark(mark)); }
+            match step {
+                InputStep::Invalid => return Err(InputError::Shape),
+                InputStep::End(end) => return Ok(end),
+                InputStep::Word { index, next, read, narrow } => {
+                    lanes.push(Atom::Param(index));
+                    if read {
+                        let Ok(word) = self.take(1, Slot::Span) else { return Err(InputError::Eof); };
+                        let Some(v) = number_argument(word[0].raw.as_bytes(), binding, false, false).0
+                            else { return Err(InputError::Literal); };
+                        words.push(v);
+                    }
+                    if let Some(width) = narrow { limits.push((index,width)); }
+                    pos = next;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Value {
+    pub reg: bool,
+    pub bits: u16,
+    pub lanes: Vec<Atom>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn parameter_base(params: Seq<Type>, i: int) -> int
+        decreases i
+    {
+        if i <= 0 { 0 } else { parameter_base(params,i-1) + params[i-1].slots }
+    }
+
+    pub open spec fn input_type(ty: Type) -> bool {
+        &&& 1 <= ty.slots <= 64 && 1 <= ty.bits <= 4096
+        &&& ty.reg ==> ty.bits <= 64
+        &&& !ty.reg ==> 64*(ty.slots-1) < ty.bits <= 64*ty.slots
+    }
+
+    pub open spec fn input_row(params: Seq<Type>, i: int, v: Value, ready: bool) -> bool {
+        &&& v.reg == params[i].reg && v.bits == params[i].bits
+        &&& v.lanes.len() == if ready { params[i].slots as int } else { 0int }
+        &&& forall|j: int| 0 <= j < v.lanes.len() ==> {
+            let p = parameter_base(params,i)+j;
+            &&& 0 <= p < 4096*64
+            &&& #[trigger] v.lanes[j] == Atom::Param(p as usize)
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+            params.len() == names.len() == old(values).len() <= 4096,
+            old(words).len() == 0, old(limits).len() == 0,
+            forall|i: int| 0 <= i < params.len() ==> input_type(#[trigger] params[i]),
+            forall|i: int| 0 <= i < params.len() ==> input_row(params@,i,#[trigger] old(values)[i],false),
+        ensures r.is_ok() ==> {
+            &&& r.unwrap() == parameter_base(params@,params.len() as int)
+            &&& final(words).len() == (if given { r.unwrap() as int } else { 0int })
+            &&& !given ==> final(self).position == old(self).position && final(self).tokens@ == old(self).tokens@
+            &&& final(values).len() == params.len()
+            &&& forall|i: int| 0 <= i < params.len()
+                ==> input_row(params@,i,#[trigger] final(values)[i],true)
+        },
+    ))]
+    pub fn bind_inputs(&mut self, params: &[Type], names: &[&str], given: bool,
+        binding: Option<(&[u8], u64)>, values: &mut [Value], words: &mut Vec<u64>,
+        limits: &mut Vec<(usize,u8)>) -> Result<usize, (usize, InputError)>
+    {
+        let mut k = 0;
+        let mut first = 0;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                params.len() == values.len(), names.len() == params.len(),
+                k <= params.len(), params.len() <= 4096,
+                verus_proof_expr!(first <= 64*k),
+                verus_proof_expr!(first == parameter_base(params@,k as int)),
+                verus_proof_expr!(self.position + self.tokens.len() <= 4096),
+                verus_proof_expr!(!given ==> self.position == old(self).position && self.tokens@ == old(self).tokens@),
+                verus_proof_expr!(words.len() == (if given { first as int } else { 0int })),
+                verus_proof_expr!(forall|i: int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])),
+                verus_proof_expr!(forall|i: int| 0 <= i < params.len()
+                    ==> input_row(params@,i,#[trigger] values[i],i < k)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(params.len() - k);
+            let name = if k < names.len() { names[k] } else { "" };
+            let next = match self.input_header(params.len(),k,given,name) {
+                Err(e) => return Err((k,e)),
+                Ok(0) => return Ok(first),
+                Ok(next) => next,
+            };
+            first = match self.bind_words(params[k],first,given,binding,
+                &mut values[k].lanes,words,limits) {
+                Err(e) => return Err((k,e)),
+                Ok(end) => end,
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(input_row(params@, k as int, values[k as int], true));
+                assert(parameter_base(params@,next as int) == first);
+            }
+            k = next;
+        }
+    }
 }
 
 pub enum InputStep {
@@ -3599,6 +3836,15 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
     let (_, [b0, b1, b2, b3, width]) = generated_text::omega_scalar_bytes([
         c, c % 64, c / 64 % 64, c / 4096 % 64, c / 262144 % 8,
     ]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        // Recompose the base-64 payload before reasoning about UTF-8 tags.
+        let v = c as int;
+        assert(v == 64 * (v / 64) + v % 64);
+        assert(v / 64 == 64 * (v / 4096) + v / 64 % 64);
+        assert(v / 4096 == 64 * (v / 262144) + v / 4096 % 64);
+        if width == 4 { assert(v / 262144 % 8 == v / 262144); }
+    }
     if width == 0 { None } else { Some(([b0 as u8, b1 as u8, b2 as u8, b3 as u8], width as usize)) }
 }
 

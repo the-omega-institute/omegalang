@@ -6792,6 +6792,65 @@ fn result_projection_must_match_the_declared_return_shape() {
 }
 
 #[test]
+fn mixed_witness_consumes_exactly_the_named_entries_or_none() {
+    use column::{Atom::Param, Cursor, Type, Value};
+    let ts = front::lex("x=[256,1],xr=[B],z=0,w=[3,4]) requires").unwrap();
+    let types = [
+        Type { reg: false, bits: 65, slots: 2 },
+        Type { reg: true, bits: 7, slots: 1 },
+        Type { reg: false, bits: 64, slots: 1 },
+        Type { reg: false, bits: 127, slots: 2 },
+    ];
+    for given in [true, false] {
+        let mut values = types.map(|t| Value { reg: t.reg, bits: t.bits, lanes: vec![] });
+        let (mut words, mut limits) = (vec![], vec![]);
+        let mut at = Cursor { tokens: &ts, position: 4096-ts.len() };
+        assert_eq!(at.bind_inputs(&types, &["x","xr","z","w"], given, Some((b"B",7)),
+            &mut values, &mut words, &mut limits), Ok(6));
+        assert_eq!(values.map(|v| v.lanes), [
+            vec![Param(0),Param(1)], vec![Param(2)], vec![Param(3)], vec![Param(4),Param(5)]
+        ]);
+        assert_eq!(limits, [(1,1),(2,7),(5,63)]);
+        assert_eq!(words, if given { vec![256,1,7,0,3,4] } else { vec![] });
+        let used = if given { ts.len()-1 } else { 0 };
+        assert_eq!(at.position, 4096-ts.len()+used);
+        assert!(std::ptr::eq(at.tokens, &ts[used..]));
+    }
+}
+
+#[test]
+fn witness_rejects_every_truncation_and_reports_the_displaced_token() {
+    use column::{Cursor, InputError, Type, Value};
+    let types = [
+        Type { reg: true, bits: 8, slots: 2 },
+        Type { reg: false, bits: 64, slots: 1 },
+    ];
+    let ts = front::lex("x=[2,3],xx=9)").unwrap();
+    for end in 0..ts.len() {
+        let mut at = Cursor { tokens: &ts[..end], position: 17 };
+        let mut values = types.map(|t| Value { reg: t.reg, bits: t.bits, lanes: vec![] });
+        let err = at.bind_inputs(&types, &["x","xx"], true, None,
+            &mut values, &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(at.position, 17 + end);
+        assert_eq!(err.0, if end < 7 { 0 } else if end < 11 { 1 } else { 2 });
+        assert_eq!(err.1, match end {
+            0 | 8 => InputError::Name,
+            3 | 5 | 10 => InputError::Eof,
+            _ => InputError::Mark(ts[end].operand),
+        });
+    }
+    for (text, msg) in [
+        ("x=[2,3],x=9)", "PARSE_ERROR: expected xx, got \"x\""),
+        ("x=[2,3],xx 9)", "PARSE_ERROR: expected =, got \"9\""),
+        ("x=[2,3],xx=18446744073709551616)", "TYPE_ERROR: expected U64 literal"),
+        ("x=[2,3],xx=9,xx=1)", "PARSE_ERROR: expected ), got \",\""),
+    ] {
+        let s = format!("fn pair(x:Reg[2,8],xx:U64)->U64 witness({text}");
+        assert_eq!(front::parse(&s).unwrap_err(), msg);
+    }
+}
+
+#[test]
 fn signature_preserves_parameter_boundaries_with_the_same_word_count() {
     let src = "fn wide(x:Nat[128])->U64 witness(x=[2,3]) requires x[1]<=5
             ensures result==x[1] {return x[1];}
