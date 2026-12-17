@@ -223,9 +223,17 @@ ends to coincide. For example, `@instantiateX` fails at `instantiateX`.
 A mismatch preserves the visible interval. [Verus](src/column.rs) checks
 the complete spellings, the read and scope decisions, path and list
 transitions, width use, instance order and expansion cost.
-[Rust](src/front.rs) supplies the token, state and captured name, stores
-aliases and exports, and applies the scope change after a successful read.
-It builds the expected fixed word only for an error message.
+The cursor reads the declaration head on the actual token slice. Omega
+combines the last match with the scope decision. Verus checks the exact
+path span, the original interval visible to every instance, the repeated
+binder and the ordered list of distinct numeric widths against their
+source tokens. A rejected head leaves the cursor unchanged.
+For `type T=Unknown`, the head ends after `=`. [Rust](src/front.rs)
+resolves the type before requesting the semicolon, so the unknown type
+is reported first. A missing semicolon prevents binding. The proof
+assumes nonempty spellings and correct token codes, cursor bounds and
+scope inputs. Rust owns the alias and export tables, body parsing and
+error formatting.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and

@@ -62,18 +62,20 @@ fn probe(want:U64,seen:U64,i:U64,size:U64) -> U64
     return select(want==0,select(i==size,1,0),more);
 }
 
-// Fixed terminals (0) and captured names (7) either fail or consume one
-// word. Commit a module, alias or group only on a matching last token.
-fn scope(state:U64,first:U64,exports:U64,action:U64,same:U64) -> Reg[4]
+// The last matched token also selects the scope operation. A failed
+// match cannot publish a module (10), alias (11) or function group (12).
+fn scope(state:U64,first:U64,exports:U64,action:U64,same:U64) -> Reg[3]
     witness(state=4,first=1,exports=2,action=0,same=1)
     requires state<=29 && first<=exports && exports<=4096 && action<=9 && same<=1
-    ensures result==[select(action==0,same,select(action==7,select(same==1,1,7),action)),
-        select(same==1,select(state==4,1,select(state==9,2,select(state==26,3,select(state==27,3,0)))),0),
-        select(same==1,select(state==4,exports,first),first),exports]
+    ensures result==[select(action==0,select(same==1,
+        select(state==4,10,select(state==9,11,select(state==26,12,select(state==27,12,1)))),0),
+        select(action==7,select(same==1,1,7),action)),
+        select(action==0,select(same==1,select(state==4,exports,first),first),first),exports]
 {
-    let read=select(action==0,same,select(action==7,select(same==1,1,7),action));
-    let commit=select(state==4,1,select(state==9,2,select(state==26,3,select(state==27,3,0))));
-    return [read,select(same==1,commit,0),select(same==1,select(state==4,exports,first),first),exports];
+    let end=select(state==4,10,select(state==9,11,select(state==26,12,select(state==27,12,1))));
+    let read=select(action==0,select(same==1,end,0),select(action==7,select(same==1,1,7),action));
+    let begin=select(action==0,select(same==1,select(state==4,exports,first),first),first);
+    return [read,begin,exports];
 }
 
 // For a qualified call, the full path must match. A mismatched path

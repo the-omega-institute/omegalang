@@ -1370,8 +1370,8 @@ fn declaration_matches(state: u64, word: &[u8]) -> bool {
     }
 }
 
-/// A mismatched terminal has no scope effect. The caller performs each
-/// selected read before applying the returned scope change.
+/// A scope operation includes its last terminal. Only a complete
+/// terminal match may request a module, alias or function group.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= state <= 29, first <= exports <= 4096,
     ensures
@@ -1380,15 +1380,15 @@ fn declaration_matches(state: u64, word: &[u8]) -> bool {
             else if state == 13 { 5 } else if state == 16 { 6 }
             else if state == 28 { 8 } else if state == 29 { 9 }
             else if state == 23 { if binder.len() > 0 && word@ == binder@ { 1 } else { 7 } }
-            else if word@ == declaration_text(state) { 1 } else { 0 }),
+            else if word@ != declaration_text(state) { 0 }
+            else if state == 4 { 10 } else if state == 9 { 11 }
+            else if state == 26 || state == 27 { 12 } else { 1 }),
         r.0 == 0 ==> state <= 27,
-        r.1 == (if r.0 == 0 { 0int } else if state == 4 { 1 } else if state == 9 { 2 }
-                else if state == 26 || state == 27 { 3 } else { 0 }),
-        r.1 != 0 ==> r.0 == 1 && word.len() > 0,
-        r.2 == (if r.1 == 1 { exports } else { first }), r.3 == exports,
+        r.0 >= 10 ==> word.len() > 0,
+        r.1 == (if r.0 == 10 { exports } else { first }), r.2 == exports,
 ))]
 pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, exports: usize)
-    -> (u64, u64, usize, usize)
+    -> (u64, usize, usize)
 {
     let action = declaration_action(state);
     let same = match action {
@@ -1396,10 +1396,10 @@ pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, ex
         7 => !binder.is_empty() && name_order(word, binder) == 0,
         _ => true,
     };
-    let (_, [read, kind, begin, limit]) = generated_decl::omega_scope([
+    let (_, [read, begin, limit]) = generated_decl::omega_scope([
         state, first as u64, exports as u64, action, same as u64,
     ]);
-    (read, kind, begin as usize, limit as usize)
+    (read, begin as usize, limit as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1417,6 +1417,199 @@ pub fn instance_width(width: u64, duplicate: bool) -> u64 {
 pub fn parameter(same: bool, role: u64, used: bool) -> (u64, bool) {
     let (_, [action, seen]) = generated_decl::omega_parameter([same as u64, role, used as u64]);
     (action, seen == 1)
+}
+
+pub enum Heading<'a> {
+    End,
+    Module(&'a [Token<'a>], usize),
+    Alias(&'a str),
+    Group(&'a str, Vec<u64>, usize, usize),
+}
+
+#[derive(Debug)]
+pub enum DeclError<'a> {
+    Terminal(u64, &'a str),
+    Binder(&'a str, &'a str),
+    Builtin(&'a str),
+    Identifier(&'a str),
+    MissingBinder,
+    Number,
+    Duplicate(u64),
+    Range(u64),
+    Eof,
+    Empty,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn extended_widths(list: Seq<u64>, w: u64)
+        ensures forall|x: u64| #[trigger] list.push(w).contains(x) == (x == w || list.contains(x)),
+    {
+        let entries = list.push(w);
+        assert forall|x: u64| #[trigger] entries.contains(x) == (x == w || list.contains(x)) by {
+            if x == w {
+                assert(entries[list.len() as int] == x);
+            } else if list.contains(x) {
+                let k = choose|k: int| 0 <= k < list.len() && list[k] == x;
+                assert(entries[k] == x);
+            } else if entries.contains(x) {
+                let k = choose|k: int| 0 <= k < entries.len() && entries[k] == x;
+                assert(k < list.len() && list[k] == x);
+            }
+        }
+    }
+
+    pub open spec fn declared_widths(ts: Seq<Token<'_>>, ws: Seq<u64>) -> bool {
+        &&& ws.no_duplicates()
+        &&& forall|j: int| 0 <= j < ws.len() ==> {
+            &&& 6 + 2*j < ts.len()
+            &&& 1 <= #[trigger] ws[j] <= 4096
+            &&& decimal_read(ts[6 + 2*j].raw.spec_bytes(), 0, ws[j] as int)
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    // Scan without publishing intermediates. An alias stops before its
+    // type so a bad type still takes priority over a missing semicolon.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires first <= exports <= 4096,
+            old(self).position + old(self).tokens.len() <= 4096,
+            forall|k: int| 0 <= k < old(self).tokens.len() ==>
+                #[trigger] old(self).tokens[k].operand <= 20
+                && old(self).tokens[k].raw.spec_bytes().len() > 0,
+        ensures
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> {
+                let n = final(self).position - old(self).position;
+                let ts = old(self).tokens@;
+                &&& 0 <= n <= ts.len()
+                &&& final(self).tokens@ == ts.skip(n)
+                &&& match r.unwrap() {
+                    Heading::End => n == 0 && ts.len() == 0 && exports > 0,
+                    Heading::Module(path, begin) => n >= 3 && begin == exports
+                        && path@ == ts.subrange(1, n - 1)
+                        && ts[n - 1].raw.spec_bytes() == seq![b';'],
+                    Heading::Alias(name) => n == 3 && name == ts[1].raw
+                        && ts[2].raw.spec_bytes() == seq![b'='],
+                    Heading::Group(key, widths, start, limit) => start == first && limit == exports
+                        && if widths.len() == 0 { n == 1 && ts[0].raw.spec_bytes() == seq![b'f',b'n'] }
+                        else {
+                            &&& n == 14 + 2 * widths.len()
+                            &&& key == ts[3].raw
+                            &&& ts[n-4].raw.spec_bytes() == key.spec_bytes()
+                            &&& ts[n-1].raw.spec_bytes() == seq![b'>']
+                            &&& declared_widths(ts, widths@)
+                        },
+                }
+            },
+    ))]
+    pub fn heading(&mut self, first: usize, exports: usize) -> Result<Heading<'a>, DeclError<'a>> {
+        let ts = self.tokens;
+        let mut state = 0u64;
+        let mut i = 0usize;
+        let mut key = "";
+        let mut widths = Vec::new();
+        let mut seen = [false; 4096];
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                first <= exports, exports <= 4096, i <= ts.len(),
+                verus_proof_expr!(*self == *old(self) && ts == self.tokens),
+                verus_proof_expr!(self.position + ts.len() <= 4096),
+                verus_proof_expr!(forall|k: int| 0 <= k < ts.len() ==>
+                    #[trigger] ts[k].operand <= 20 && ts[k].raw.spec_bytes().len() > 0),
+                verus_proof_expr!(state == 0 && i == 0 || 1 <= state <= 3 && i >= state
+                    || 5 <= state <= 7 && i == state - 4
+                    || 10 <= state <= 15 && i == state - 9
+                    || 16 <= state <= 17 && i == state - 11 + 2 * widths.len()
+                    || 18 <= state <= 25 && i == state - 12 + 2 * widths.len()),
+                verus_proof_expr!(state == 7 ==> ts[2].raw.spec_bytes() == seq![b'=']),
+                verus_proof_expr!(state >= 13 ==> key == ts[3].raw),
+                verus_proof_expr!(state >= 23 ==> ts[10 + 2*widths.len()].raw.spec_bytes() == key.spec_bytes()),
+                verus_proof_expr!((state >= 16) == (widths.len() > 0)),
+                verus_proof_expr!(declared_widths(ts@, widths@)),
+                verus_proof_expr!(forall|j: int| 0 <= j < 4096 ==>
+                    #[trigger] seen[j] == widths@.contains((j + 1) as u64)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(ts.len() - i);
+            let word = if i == ts.len() { "" } else { ts[i].raw };
+            state = declaration(state, word.as_bytes(), exports);
+            let (op, begin, limit) = declaration_read(state, word.as_bytes(), key.as_bytes(), first, exports);
+            match op {
+                0 => return Err(DeclError::Terminal(state, word)),
+                4 => {
+                    self.take(i, Slot::Span).unwrap();
+                    return Ok(Heading::Alias(ts[1].raw));
+                }
+                7 => return Err(DeclError::Binder(key, word)),
+                8 => return Ok(Heading::End),
+                9 => return Err(DeclError::Empty),
+                _ => {}
+            }
+            if i == ts.len() {
+                return Err(if op == 5 { DeclError::MissingBinder } else { DeclError::Eof });
+            }
+            match op {
+                2 | 3 | 5 => {
+                    if op == 3 && matches!(type_form(word.as_bytes(), true, 0, 0, 0), TypeForm::Invalid) {
+                        return Err(DeclError::Builtin(word));
+                    }
+                    if identifier(ts[i].kind, ts[i].operand, false) != 1 {
+                        return Err(DeclError::Identifier(word));
+                    }
+                    if op == 5 { key = word; }
+                }
+                6 => {
+                    let Some(w) = read_decimal(word.as_bytes()) else { return Err(DeclError::Number) };
+                    let duplicate = w > 0 && w <= 4096 && seen[w as usize - 1];
+                    match instance_width(w, duplicate) {
+                        1 => {
+                            #[cfg(verus_keep_ghost)]
+                            proof! {
+                                assert(!widths@.contains(w));
+                                extended_widths(widths@, w);
+                            }
+                            seen[w as usize - 1] = true;
+                            widths.push(w);
+                        }
+                        2 => return Err(DeclError::Duplicate(w)),
+                        _ => return Err(DeclError::Range(w)),
+                    }
+                }
+                10 => {
+                    let path = self.path(self.position + i + 1, true).unwrap();
+                    self.take(i + 1, Slot::Span).unwrap();
+                    return Ok(Heading::Module(path, begin));
+                }
+                12 => {
+                    self.take(i + 1, Slot::Span).unwrap();
+                    return Ok(Heading::Group(key, widths, begin, limit));
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+        ensures
+            r.is_ok() == (old(self).tokens.len() > 0 && old(self).tokens[0].raw.spec_bytes() == seq![b';']),
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> final(self).position == old(self).position + 1
+                && final(self).tokens@ == old(self).tokens@.skip(1),
+    ))]
+    pub fn end_alias(&mut self) -> Result<(), DeclError<'a>> {
+        if self.tokens.is_empty() { return Err(DeclError::Terminal(9, "")); }
+        let word = self.tokens[0].raw;
+        if declaration_read(9, word.as_bytes(), &[], 0, 0).0 != 11 {
+            return Err(DeclError::Terminal(9, word));
+        }
+        self.take(1, Slot::Span).unwrap();
+        Ok(())
+    }
 }
 
 pub enum Instance {
