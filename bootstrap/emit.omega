@@ -64,6 +64,18 @@ fn proof_stmt(kind: U64, i: U64) -> U64
         byte(i, "  (arithmetic '@ '@ @ @ @)\n"));
 }
 
+// For a frame compare the independent low digit. At the leaf compare
+// the signed remainder code (3 deficit, 4 zero, 5 carry, 0 otherwise).
+// 0 bad digit, 1 descend, 2 finish, 3 bad remainder.
+fn bit_check(layout:U64,digit:U64,seen:U64,rest:U64) -> U64
+    witness(layout=2,digit=0,seen=0,rest=0)
+    requires 1<=layout && layout<=5 && digit<=1 && seen<=1 && rest<=5
+    ensures result==select(layout<=2,select(digit==seen,1,0),select(layout==rest,2,3))
+{
+    let leaf=select(layout==rest,2,3);
+    return select(layout<=2,select(digit==seen,1,0),leaf);
+}
+
 // ASCII frames "( b0  )" and "( a110  dead )" or "( s010 dead  )".
 // Insert the child between adjacent spaces at 5 and the final slot's offset.
 fn bit_frame(name:Reg[4],layout:U64,digit:U64) -> Reg[22]

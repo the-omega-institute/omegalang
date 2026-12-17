@@ -1271,6 +1271,24 @@ fn bit_proof_propagates_through_64_columns() {
 }
 
 #[test]
+fn bit_terms_preserve_both_prefixes_and_the_signed_remainder() {
+    use column::{Op::*, TermError, write_terms};
+    let mut digits = b"left ".to_vec();
+    let mut cells = b"right ".to_vec();
+    assert!(matches!(write_terms(Sub, 0, 1, 0, -1, &mut digits, &mut cells), Ok(b's')));
+    assert!(matches!(write_terms(Add, 1, 1, 0, 2, &mut digits, &mut cells), Ok(b'a')));
+    assert_eq!(digits, b"left ( b1 deficit )( b0 ( b1 n0 ) )");
+    assert_eq!(cells, b"right ( s010 dead deficit )( a110 dead ( b1 n0 ) )");
+    for (x, n) in [(0, i128::MIN), (u64::MAX, i128::MAX)] {
+        let check = |value| write_terms(Add, x, 0, 0, value, &mut Vec::new(), &mut Vec::new());
+        assert!(matches!(check(n), Err(TermError::Terminal)));
+        if x != 0 {
+            assert!(matches!(check(n ^ (1i128 << 63)), Err(TermError::Digit)));
+        }
+    }
+}
+
+#[test]
 fn bit_proof_rejects_wrong_digits_and_signed_tails() {
     use column::{Cell, Op::*};
     let sum = Cell { op: Add, x: 1, y: 1 };

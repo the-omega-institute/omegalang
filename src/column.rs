@@ -2727,6 +2727,152 @@ pub fn bit_tail(layout: u64) -> ([u8; 9], usize) {
     ([a as u8, b as u8, c as u8, d as u8, e as u8, f as u8, g as u8, h as u8, i as u8], len as usize)
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn conversion(op: Op, x: int, y: int, c: int) -> int {
+        if op == Op::Sub { x - y - c } else { x + y + c }
+    }
+
+    // The arithmetic definition fixes both child positions independently
+    // of the generated layouts. The digit of a negative difference is mod 2.
+    #[verifier::opaque]
+    pub open spec fn mm0_term(op: Op, x: int, y: int, c: int, number: bool) -> Seq<u8>
+        decreases x + y,
+    {
+        if x <= 0 && y <= 0 {
+            if c == 0 { seq![b'n',b'0'] }
+            else if op == Op::Sub { seq![b'd',b'e',b'f',b'i',b'c',b'i',b't'] }
+            else { seq![b'(',b' ',b'b',b'1',b' ',b'n',b'0',b' ',b')'] }
+        } else if x < 0 || y < 0 { Seq::empty() }
+        else {
+            let t = conversion(op, x % 2, y % 2, c);
+            let high = t < 0 || t >= 2;
+            let child = mm0_term(op, x / 2, y / 2, if high { 1 } else { 0 }, number);
+            let close = seq![b' ',b')'];
+            if number { seq![b'(',b' ',b'b',(48 + t % 2) as u8,b' '] + child + close }
+            else {
+                let open = seq![b'(',b' ',if op == Op::Sub { b's' } else { b'a' },
+                    (48 + x % 2) as u8,(48 + y % 2) as u8,(48 + c) as u8,b' '];
+                if high { open + seq![b'd',b'e',b'a',b'd',b' '] + child + close }
+                else { open + child + seq![b' ',b'd',b'e',b'a',b'd'] + close }
+            }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn leaf_text(op: Op, carry: u64, layout: u64, tail: [u8; 9], len: usize)
+        requires carry <= 1,
+            layout == (if op == Op::Sub { 4 - carry } else { 4 + carry }),
+            (tail, len) == match layout {
+                3 => ([b'd',b'e',b'f',b'i',b'c',b'i',b't',0,0], 7usize),
+                4 => ([b'n',b'0',0,0,0,0,0,0,0], 2usize),
+                _ => ([b'(',b' ',b'b',b'1',b' ',b'n',b'0',b' ',b')'], 9usize),
+            },
+        ensures
+            tail@.take(len as int) == mm0_term(op, 0, 0, carry as int, true),
+            tail@.take(len as int) == mm0_term(op, 0, 0, carry as int, false),
+    {
+        reveal(mm0_term);
+        vstd::assert_seqs_equal!(tail@.take(len as int), mm0_term(op, 0, 0, carry as int, true));
+    }
+
+    proof fn frame_text(op: Op, x: int, y: int, c: int, next: int, digit: int,
+        bits: [u8; 7], cell: [u8; 14], split: int)
+        requires x >= 0, y >= 0, x + y > 0, 0 <= c <= 1, 0 <= next <= 1, 0 <= digit <= 1,
+            conversion(op,x % 2,y % 2,c) == digit + (if op == Op::Sub { -2 * next } else { 2 * next }),
+            bits == [b'(',b' ',b'b',(48 + digit) as u8,b' ',b' ',b')'],
+            cell[0] == 40, cell[1] == 32, cell[2] == (if op == Op::Sub { 115int } else { 97 }),
+            cell[3] == 48 + x%2, cell[4] == 48 + y%2, cell[5] == 48 + c, cell[6] == 32,
+            cell[7] == (if next == 0 { 32int } else { 100 }),
+            cell[8] == (if next == 0 { 100int } else { 101 }),
+            cell[9] == (if next == 0 { 101int } else { 97 }),
+            cell[10] == (if next == 0 { 97int } else { 100 }),
+            cell[11] == (if next == 0 { 100int } else { 32 }),
+            cell[12] == 32, cell[13] == 41, split == (if next == 0 { 7int } else { 12 }),
+        ensures
+            mm0_term(op,x,y,c,true) == bits@.take(5) + mm0_term(op,x/2,y/2,next,true) + bits@.skip(5),
+            mm0_term(op,x,y,c,false) == cell@.take(split) + mm0_term(op,x/2,y/2,next,false) + cell@.skip(split),
+    {
+        reveal(mm0_term);
+        let t = conversion(op,x%2,y%2,c);
+        assert(t%2 == digit);
+        assert((t < 0 || t >= 2) == (next == 1));
+        vstd::assert_seqs_equal!(bits@.take(5), seq![b'(',b' ',b'b',(48+digit) as u8,b' ']);
+        vstd::assert_seqs_equal!(bits@.skip(5), seq![b' ',b')']);
+        let open = seq![b'(',b' ',cell[2],cell[3],cell[4],cell[5],b' '];
+        if next == 1 {
+            vstd::assert_seqs_equal!(cell@.take(12), open + seq![b'd',b'e',b'a',b'd',b' ']);
+            vstd::assert_seqs_equal!(cell@.skip(12), seq![b' ',b')']);
+        } else {
+            vstd::assert_seqs_equal!(cell@.take(7), open);
+            vstd::assert_seqs_equal!(cell@.skip(7), seq![b' ',b'd',b'e',b'a',b'd',b' ',b')']);
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 <= 1, n == r.0 + 2 * r.1,
+))]
+fn signed_half(n: i128) -> (u64, i128) {
+    if n < 0 {
+        let m = (-(n + 1)) as u128;
+        (1 - (m % 2) as u64, -1 - (m / 2) as i128)
+    } else {
+        ((n as u128 % 2) as u64, (n as u128 / 2) as i128)
+    }
+}
+
+pub enum TermError { Digit, Terminal }
+
+/// Only the caller's private buffers can contain a rejected prefix.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires carry <= 1,
+    ensures
+        r.is_ok() == (n == conversion(op, x as int, y as int, carry as int)),
+        r.is_ok() ==> r == Ok(if op == Op::Sub { b's' } else { b'a' }),
+        r.is_ok() ==> final(expected)@ == old(expected)@ + mm0_term(op, x as int, y as int, carry as int, true),
+        r.is_ok() ==> final(actual)@ == old(actual)@ + mm0_term(op, x as int, y as int, carry as int, false),
+    decreases x as int + y,
+))]
+pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
+    expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<u8, TermError>
+{
+    match bit_step(op, x, y, carry) {
+        BitStep::End { tag, layout } => {
+            let rest = match n { -1 => 3, 0 => 4, 1 => 5, _ => 0 };
+            if generated_emit::omega_bit_check([layout, 0, 0, rest]).1[0] != 2 {
+                return Err(TermError::Terminal);
+            }
+            let (tail, len) = bit_tail(layout);
+            #[cfg(verus_keep_ghost)]
+            proof! { leaf_text(op, carry, layout, tail, len); }
+            expected.extend_from_slice(&tail[..len]);
+            actual.extend_from_slice(&tail[..len]);
+            Ok(tag)
+        }
+        BitStep::More { name, layout, digit, next } => {
+            let (seen, rest) = signed_half(n);
+            if generated_emit::omega_bit_check([layout, digit, seen, 0]).1[0] != 1 {
+                return Err(TermError::Digit);
+            }
+            let (bits, cell, split) = bit_frame(name, layout, digit);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                frame_text(op, x as int, y as int, carry as int, next as int, digit as int,
+                    bits, cell, split as int);
+            }
+            expected.extend_from_slice(&bits[..5]);
+            actual.extend_from_slice(&cell[..split]);
+            let tag = write_terms(op, x / 2, y / 2, next, rest, expected, actual)?;
+            expected.extend_from_slice(&bits[5..]);
+            actual.extend_from_slice(&cell[split..]);
+            Ok(tag)
+        }
+    }
+}
+
 /// A final word flush consumes no byte. A final comment is already complete.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires mode <= 2,
