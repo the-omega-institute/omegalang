@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Intern, Lookup, Pair, Slot, TypeError, TypeUse, WordView, omega_kind},
+    column::{self, DeclError, Heading, Intern, Lookup, Pair, Slot, TypeError, TypeUse, Vocabulary, WordView},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -30,52 +30,19 @@ static TERMINALS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 static HEADER: LazyLock<String> = LazyLock::new(|| crate::emit::expand(column::header_words, 0, &[]));
 
-// One byte per possible slot, with zero for empty. Only spellings from the
-// generated tables get an entry. A spelling may occur in several grammars.
-const WORD_SLOTS: usize = 1084; // word_slot gives 0..=1083 for every byte slice.
-struct Vocabulary {
-    slots: [u8; WORD_SLOTS],
-    entries: Vec<(&'static str, [u8; 3])>,
-}
-
-static WORDS: LazyLock<Vocabulary> = LazyLock::new(|| {
-    let mut slots = [0u8; WORD_SLOTS];
-    let mut entries = Vec::with_capacity(OPERANDS.len() + TERMINALS.len() + 3);
-    entries.push(("", [0u8; 3]));
-    let mut bind = |word: &'static str, table: usize, pos: usize| {
-        let slot = column::word_slot(word.as_bytes());
-        assert_ne!(slot, 0, "unsupported grammar word {word}");
-        if slots[slot] == 0 {
-            slots[slot] = u8::try_from(entries.len()).expect("too many grammar words");
-            entries.push((word, [0; 3]));
-        }
-        let (prior, marks) = &mut entries[slots[slot] as usize];
-        assert_eq!(*prior, word, "grammar word collision");
-        assert_eq!(marks[table], 0, "duplicate grammar word {word}");
-        marks[table] = u8::try_from(pos).expect("too many grammar positions");
-    };
+// Slot zero and entry zero denote an absent spelling.
+pub(crate) static WORDS: LazyLock<Vocabulary> = LazyLock::new(|| {
+    let mut words = column::vocabulary(OPERANDS.len() + TERMINALS.len() + 3);
     for (slot, table) in [&*OPERANDS, &*TERMINALS].into_iter().enumerate() {
         for (i, word) in table.iter().enumerate().skip(1) {
-            bind(word, slot, i);
+            assert!(words.register(word, slot, i), "invalid grammar entry {word}");
         }
     }
     for (i, word) in HEADER.split_ascii_whitespace().enumerate() {
-        bind(word, 2, i + 1);
+        assert!(words.register(word, 2, i + 1), "invalid header entry {word}");
     }
-    Vocabulary { slots, entries }
+    words
 });
-
-// verus-boundary 99b362e09ff948337151cfcf55def4c06e3e2e5376ab74dbb82f1fcf733205fb Read the candidate from the generated vocabulary and return its registered positions only on a full match.
-pub(crate) fn grammar_marks(raw: &[u8]) -> [u64; 3] {
-    let words = &*WORDS;
-    let id = words.slots[column::word_slot(raw)];
-    let (word, marks) = words.entries[id as usize];
-    if id != 0 && column::word_match(raw, word.as_bytes()) {
-        marks.map(u64::from)
-    } else {
-        [0; 3]
-    }
-}
 
 // Each parsed body owns its index. Only insertion order reaches the backends.
 #[derive(Default)]
@@ -374,15 +341,6 @@ type Types = Symbols<Type>;
 
 pub(crate) use crate::column::Token;
 
-impl<'a> Token<'a> {
-    // verus-boundary c7f8644648b5d61b843779c8b8b076e1a7ea58e045afdf45c83fda2b4a9d0a0d Index each complete nonempty spelling once and cache the generated lookahead.
-    fn new(raw: &'a str, decoded: Option<Vec<u8>>) -> Self {
-        let [operand, body, extra] = grammar_marks(raw.as_bytes());
-        let kind = omega_kind([raw.as_bytes()[0] as u64]).1[0];
-        Self { raw, decoded, operand, body, kind, look: column::recognize(operand, extra) }
-    }
-}
-
 // verus-boundary 2c784ed25b5b374ce6a4aff04a817e52ed9cf28c2e51679490909a4f51166a2d Format the first failure selected by the scanner at its byte offset.
 fn scan_error(e: column::ScanError) -> String {
     use column::ScanError::*;
@@ -403,16 +361,9 @@ pub(crate) fn quoted(s: &str, start: usize) -> Result<(usize, Vec<u8>)> {
     column::read_quote(s.as_bytes(), start, 3).map_err(scan_error)
 }
 
-// verus-boundary 5b35872c82f6511c457026b1ca4c75f9cdcc380e45294892cabdb1d9d7855231 Bind complete nonempty UTF-8 slices and pass the actual token count and nesting level.
+// verus-boundary 4cb62230ea76e4292874480054c312edaca134cddd5379dd21e491556a099b60 Supply the registered vocabulary and format the first scan failure.
 pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>> {
-    let mut tokens = Vec::new();
-    let (mut pos, mut depth) = (0, 0);
-    while let Some(t) = column::next_token(s.as_bytes(), pos, tokens.len(), depth).map_err(scan_error)? {
-        let raw = s.get(t.start..t.end).ok_or_else(|| scan_error(column::ScanError::Span(t.start)))?;
-        tokens.push(Token::new(raw, t.decoded));
-        (pos, depth) = (t.end, t.depth);
-    }
-    Ok(tokens)
+    column::lex(s, &WORDS).map_err(scan_error)
 }
 #[derive(Clone, Copy)]
 struct Parser<'a> {

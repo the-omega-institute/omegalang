@@ -905,7 +905,7 @@ Verus checks that each read selects the first remaining item and advances past i
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains token collection, token spelling, recursion, node storage and lookup, source grammar, some type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
+[Verus](src/column.rs) checks the two plans against the file mode and function flags. [Rust](src/native.rs) supplies those flags, looks up operands, traverses functions, SSA nodes and bounds, fills the selected templates and invokes external tools. The proof assumes correct field binding and traversal. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of
@@ -942,12 +942,13 @@ The encoder accepts zero and rejects surrogates and values above U+10FFFF.
 The text grammar rejects escaped zero separately. The scalar and width
 agree with UTF-8 when the window starts with a valid character. The
 scanner pads missing bytes with zero. [Rust](src/front.rs) supplies a
-valid `str`, resumes at each returned end with the current token count
-and depth, checks slice boundaries, collects tokens and reports the
-first error at the selected offset. The loop proofs cover progress to
-the next token or end of input, reading a quote through closure or
-failure, and the write bounds. Equivalence of the complete token stream
-to the full language specification remains unproved.
+valid `str` and formats the first error. The verified collection loop
+resumes at each returned end with the actual count and depth. It checks
+UTF-8 boundaries and appends at most 4,096 tokens. Their original
+spellings match nonempty, ordered, disjoint source slices. A decoded
+value belongs to a quoted slice and occupies at most 128 bytes. This
+does not prove that the scanner finds every token required by the
+language specification or that every decoded value is correct.
 
 [Terminal rules](bootstrap/terminal.omega) use the complete spelling of
 each token. `result` is reserved and `resultx` is a valid name. The
@@ -962,10 +963,10 @@ and the absolute token position against each read. The deferred contract
 ends before the first `{` and the body starts just after it. For a module
 declaration the cursor drops `module` and the semicolon. At a qualified
 call it takes the path before the last `::`. Comparison checks the length
-and each token's complete spelling. Rust supplies nonempty tokens, grammar
-codes and bounded spans, pairs offsets from the same stream, selects
-the read operation and restores checkpoints. Verification of these cursor
-operations assumes those inputs and leaves the full parse unproved.
+and each token's complete spelling. The parser assumes the collected
+tokens and a bounded span. Rust pairs offsets from the same stream,
+selects the read operation and restores checkpoints. These proofs
+leave the full parse unproved.
 
 For the three fixed word lists, [Omega](bootstrap/terminal.omega) picks
 a candidate slot using `first + 3 * last + 7 * length` in bytes. Empty
@@ -974,13 +975,14 @@ applies only to the fixed words. Longer identifiers remain valid.
 `result` and `resxlt` share a slot, so Omega compares the length and
 every byte before accepting a candidate.
 
-[Verus](src/column.rs) proves the slot formula, its range of 7 to 1083
-and exact spelling equality for lengths 1 to 9. [Rust](src/front.rs)
-stores the operand, body and header indices for each spelling, detects
-collisions between distinct fixed words and supplies the input bytes.
-It retains the original spelling for name comparisons and diagnostics.
-Verus checks how the indices control declarations, reserved names,
-witness punctuation and cursor bounds.
+[Rust](src/front.rs) loads the three generated lists in order. The
+registration proof assumes those lists supply the intended words and
+positions. Omega chooses the updated row. Registering `result` in the
+body table preserves its operand mark. A duplicate, an out-of-range
+position or a collision leaves the vocabulary unchanged. [Verus](src/column.rs)
+checks table bounds from initialization through insertion, the slot
+formula, exact spelling for lengths 1 to 9 and the three marks and
+lookahead on every collected token. A miss clears all marks.
 
 Binding names use [the same comparison](bootstrap/terminal.omega) for
 symbol table keys, witness names, width parameters, quantifier and fold

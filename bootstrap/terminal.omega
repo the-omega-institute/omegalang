@@ -40,18 +40,50 @@ fn name_order(a:U64,b:U64) -> U64
     return select(a<=b,select(b<=a,0,1),2);
 }
 
-// Convert exact vocabulary positions into the lookahead expected by
-// expr.type_form, expr.signature, operand.header and expr.projection.
-fn recognize(mark:U64,extra:U64) -> Reg[8]
-    witness(mark=8,extra=0) requires mark<=20 && extra<=3
-    ensures result==[select(mark==5,41,select(mark==8,44,select(mark==9,91,select(mark==10,93,0)))),
-        select(extra==1,1,0),select(mark==1,1,0),select(extra==2,1,0),
-        select(extra==3,1,0),select(mark==16,1,0),select(mark==8,1,0),select(mark==10,1,0)]
+// Add one position without overwriting a prior definition in that table.
+// Failure returns the previous row unchanged.
+fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
+    witness(table=1,pos=23,old=[14,0,0])
+    requires old[0]<=20 && old[1]<=33 && old[2]<=3
+    ensures result==[
+        select(pos<=0,0,select(table<=0,select(pos<=20,select(old[0]<=0,1,0),0),
+            select(table==1,select(pos<=33,select(old[1]<=0,1,0),0),
+            select(table==2,select(pos<=3,select(old[2]<=0,1,0),0),0)))),
+        select(table<=0,select(old[0]<=0,select(pos<=20,pos,0),old[0]),old[0]),
+        select(table==1,select(old[1]<=0,select(pos<=33,pos,0),old[1]),old[1]),
+        select(table==2,select(old[2]<=0,select(pos<=3,pos,0),old[2]),old[2])]
 {
+    let a=select(pos<=20,select(old[0]<=0,1,0),0);
+    let b=select(pos<=33,select(old[1]<=0,1,0),0);
+    let c=select(pos<=3,select(old[2]<=0,1,0),0);
+    let ok=select(pos<=0,0,select(table<=0,a,select(table==1,b,select(table==2,c,0))));
+    return [ok,
+        select(table<=0,select(old[0]<=0,select(pos<=20,pos,0),old[0]),old[0]),
+        select(table==1,select(old[1]<=0,select(pos<=33,pos,0),old[1]),old[1]),
+        select(table==2,select(old[2]<=0,select(pos<=3,pos,0),old[2]),old[2])];
+}
+
+// A colliding slot cannot supply any mark or lookahead bit.
+// Apply the same whole-word match to all three vocabularies.
+fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[11]
+    witness(hit=1,operand=8,body=8,header=0)
+    requires hit<=1 && operand<=20 && body<=33 && header<=3
+    ensures result==[select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0),
+        select(select(hit==1,operand,0)==5,41,select(select(hit==1,operand,0)==8,44,
+            select(select(hit==1,operand,0)==9,91,select(select(hit==1,operand,0)==10,93,0)))),
+        select(select(hit==1,header,0)==1,1,0),select(select(hit==1,operand,0)==1,1,0),
+        select(select(hit==1,header,0)==2,1,0),select(select(hit==1,header,0)==3,1,0),
+        select(select(hit==1,operand,0)==16,1,0),select(select(hit==1,operand,0)==8,1,0),
+        select(select(hit==1,operand,0)==10,1,0)]
+{
+    let mark=select(hit==1,operand,0);
+    let command=select(hit==1,body,0);
+    let extra=select(hit==1,header,0);
     let bracket=select(mark==9,91,select(mark==10,93,0));
     let sep=select(mark==5,41,select(mark==8,44,bracket));
-    return [sep,select(extra==1,1,0),select(mark==1,1,0),select(extra==2,1,0),
-        select(extra==3,1,0),select(mark==16,1,0),select(mark==8,1,0),select(mark==10,1,0)];
+    return [mark,command,extra,sep,select(extra==1,1,0),select(mark==1,1,0),
+        select(extra==2,1,0),select(extra==3,1,0),select(mark==16,1,0),
+        select(mark==8,1,0),select(mark==10,1,0)];
 }
 
 // Binding errors take precedence over the lexical class and reserved name.
