@@ -941,7 +941,10 @@ fn proof_rows_record_only_the_ordered_conversions() {
     check(Select, [0, max, 7, 9], &[cell(Sub, max, 0), cell(Add, 7, 0)]);
     check(Select, [max, 0, 7, 9], &[cell(Sub, 0, max), cell(Add, 9, 0)]);
     check(Select, [max, max, 7, 9], &[cell(Sub, max, max), cell(Add, 7, 0)]);
-    check(Bound, [0, max, 7, 9], &[cell(Sub, max, 0)]);
+    let mut bounds = Vec::new();
+    column::record_bounds(2, &[(column::Atom::Const(0), column::Atom::Const(max))],
+        &[], &[], &mut bounds).unwrap();
+    assert_eq!(bounds, [cell(Sub, max, 0)]);
     check(Covered, [max, 0, 7, 9], &[]);
 }
 
@@ -1052,22 +1055,104 @@ fn trace_writes_both_limb_results_and_keeps_equal_sources_distinct() {
 
 #[test]
 fn trace_reads_live_sources_even_without_a_new_record() {
-    use column::{TraceError, Writeback};
+    use column::{Cell, TraceError};
     use front::{Atom::*, Node::*, Op::*};
     let scalar = Binary(Add, Const(7), Const(5)).emission(false);
-    let (count, cells, write) = scalar.trace(false, false, &[], &[]).unwrap();
-    assert_eq!((count, cells[0].x, cells[0].y, write), (1, 7, 5, Writeback::Conversion(0)));
-    let limb = Limb { op: Sub, x: Const(0), y: Const(1), carry: Temp(0), high: true }
+    let (mut values, mut cells) = (vec![], vec![]);
+    scalar.trace(false, false, &[], &mut values, &mut cells).unwrap();
+    assert_eq!(values, [12]);
+    assert_eq!(cells, [Cell { op: Add, x: 7, y: 5 }]);
+    let limb = Limb { op: Sub, x: Const(0), y: Const(1), carry: Temp(1), high: true }
         .emission(false);
-    assert_eq!(limb.trace(false, true, &[], &[]), Err(TraceError::Operand));
-    let (count, _, write) = limb.trace(false, true, &[], &[1]).unwrap();
-    assert_eq!(count, 0);
-    assert_eq!(write, Writeback::Limb { add: false, x: 0, y: 1, carry: 1, high: true });
-    assert_eq!(limb.trace(true, true, &[], &[1]).unwrap().0, 2);
+    assert_eq!(limb.trace(false, true, &[], &mut values, &mut cells), Err(TraceError::Operand));
+    values.push(1);
+    limb.trace(false, true, &[], &mut values, &mut cells).unwrap();
+    assert_eq!(values, [12, 1, 1]);
+    assert_eq!(cells.len(), 1);
+    limb.trace(true, true, &[], &mut values, &mut cells).unwrap();
     let select = Select { left: Const(0), right: Const(1), yes: Const(3), no: Param(0) }
         .emission(false);
-    assert_eq!(select.trace(false, false, &[], &[]), Err(TraceError::Operand));
-    assert_eq!(select.trace(true, false, &[], &[]), Err(TraceError::Predicate));
+    assert_eq!(select.trace(false, false, &[], &mut values, &mut cells), Err(TraceError::Operand));
+    assert_eq!(select.trace(true, false, &[], &mut values, &mut cells), Err(TraceError::Predicate));
+    assert_eq!(cells.len(), 3);
+    assert_eq!(values, [12, 1, 1, 1]);
+}
+
+#[test]
+fn trace_writes_back_both_word_projections_and_preserves_rejected_rows() {
+    use column::{Cell, TraceError};
+    use front::{Atom::*, Node::*, Op::*};
+    let words = [0, 1, 2, 1 << 63, u64::MAX - 1, u64::MAX];
+    for op in [Add, Sub] {
+        for x in words {
+            for y in words {
+                let raw = if op == Add { x as i128 + y as i128 } else { x as i128 - y as i128 };
+                let prev = Cell { op, x: 9, y: 7 };
+                let (mut values, mut cells) = (vec![7], vec![prev]);
+                let scalar = Binary(op, Param(0), Param(1)).emission(false);
+                let got = scalar.trace(false, false, &[x, y], &mut values, &mut cells);
+                if let Ok(exact) = u64::try_from(raw) {
+                    assert_eq!(got, Ok(()));
+                    assert_eq!(values, [7, exact]);
+                    assert_eq!(cells, [prev, Cell { op, x, y }]);
+                } else {
+                    assert_eq!(got, Err(TraceError::Overflow));
+                    assert_eq!(values, [7]);
+                    assert_eq!(cells, [prev]);
+                }
+                for bit in [0, 1, 2, u64::MAX] {
+                    for first_high in [true, false] {
+                        let (mut values, mut cells) = (vec![bit], vec![prev]);
+                        let mut expected = vec![bit];
+                        for (seen, high) in [(false, first_high), (true, !first_high)] {
+                            let node = Limb { op, x: Param(0), y: Param(1), carry: Temp(0), high };
+                            let got = node.emission(false).trace(false, seen, &[x,y], &mut values, &mut cells);
+                            if bit > 1 {
+                                assert_eq!(got, Err(TraceError::Carry));
+                                assert_eq!(cells, [prev]);
+                            } else {
+                                let n = if op == Add { raw + bit as i128 } else { raw - bit as i128 };
+                                expected.push(if high { u64::from(u64::try_from(n).is_err()) } else { n as u64 });
+                                assert_eq!(got, Ok(()));
+                                assert_eq!(cells, [prev, Cell { op, x, y }, Cell { op, x: raw as u64, y: bit }]);
+                            }
+                            assert_eq!(values, expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn countdown_records_every_step_and_exactly_one_final_test() {
+    use column::{Cell, Countdown, CountdownError, Op::Sub, record_countdown};
+    let seed = Cell { op: Sub, x: 8, y: 1 };
+    for (guard, step) in [(1, 1), (3, 2), (7, 7), (u64::MAX, 1)] {
+        let c = Countdown { guard, step, invariant: 1024, exit: guard };
+        for start in 0..=1024 {
+            let steps = if start < guard { 0 } else { (start - guard) / step + 1 };
+            let mut cells = vec![seed];
+            record_countdown(c, start, &mut cells).unwrap();
+            assert_eq!(cells.len(), 2 * steps as usize + 2);
+            assert_eq!(cells[0], seed);
+            for (i, pair) in cells[1..].chunks(2).enumerate() {
+                let x = start - step * i as u64;
+                assert_eq!(pair[0], Cell { op: Sub, x, y: guard });
+                if x >= guard {
+                    assert_eq!(pair[1], Cell { op: Sub, x, y: step });
+                } else {
+                    assert_eq!(pair.len(), 1);
+                }
+            }
+        }
+    }
+    let c = Countdown { guard: 3, step: 2, invariant: 8, exit: 3 };
+    for (bad, start) in [(Countdown { step: 0, ..c }, 3), (Countdown { step: 4, ..c }, 5), (c, 9)] {
+        assert_eq!(record_countdown(bad, start, &mut vec![]), Err(CountdownError::Step));
+    }
+    assert_eq!(record_countdown(Countdown { exit: 2, ..c }, 8, &mut vec![]), Err(CountdownError::Exit));
 }
 
 #[test]

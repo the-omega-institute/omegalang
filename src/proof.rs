@@ -2,9 +2,9 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, BoundError, Cell, Interval, OrderSource, Record, TermError, TraceError, Writeback, proof_cells, PairError},
+    column::{self, BoundError, Cell, CountdownError, Interval, OrderSource, PairError, TermError, TraceError},
     emit::decimal,
-    front::{Atom, Bound, Countdown, Function, Node, Op},
+    front::{Atom, Bound, Function, Node, Op},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
 use std::collections::BTreeMap;
@@ -291,18 +291,6 @@ pub fn validate(f: &Function) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 9548d01bfe98200049beaef8338477a5c3f7fcb8203431d0f4d12a8ae46addd2 Append the generated loop comparison or subtraction.
-fn record(cells: &mut Vec<Cell>, kind: Record, x: u64, y: u64) {
-    let (count, first, second) = proof_cells(kind, x, y, 0, 0);
-    cells.extend_from_slice(&[first, second][..count]);
-}
-impl Cell {
-    // verus-boundary dab8bac7192cc912519e79c0b8155817dfb2fe6dc3da8f651fc9806c0f052a64 Map a circuit opcode to signed reference arithmetic.
-    fn result(self) -> i128 {
-        crate::limits::signed(self.op == Op::Add, self.x, self.y)
-    }
-}
-
 // verus-boundary 872bdbbe7b6450557e9c78dfba042a7a8ac297941648041a2049156ee782d754 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
     emit_rows(
@@ -445,7 +433,7 @@ pub fn replay(
 type Recorded = std::collections::BTreeSet<(bool, Atom, Atom, Atom)>;
 
 // Predicate borrows precede the body and have their own conversions.
-// verus-boundary 6818bbe5bffa5f7206ec51b645c1f84583be04dd91f4a655f61eafe0f72f2647 Maintain exact word history and write the chosen arithmetic result and conversion prefix.
+// verus-boundary 8db6ed13fa4298447ad68a7509aa47e0736ece88c9ef25af894af7407704e7c2 Supply the exact word history and translate trace errors.
 fn record_node(
     node: Node,
     witness: &[u64],
@@ -459,45 +447,12 @@ fn record_node(
         (Some(key), Some(entries)) => !entries.insert(key),
         _ => false,
     };
-    let (count, pair, write) = plan.trace(predicate, seen, witness, temps).map_err(|e| match e {
-        TraceError::Predicate => "PROOF_GAP: invalid predicate",
-        TraceError::Operand => "PROOF_GAP: invalid witness operand",
-    })?;
-    let result = match write {
-        Writeback::Conversion(i) => u64::try_from(pair[i].result())
-            .map_err(|_| "PROOF_GAP: witness overflow")?,
-        Writeback::Limb { add, x, y, carry, high } => {
-            if carry > 1 { return Err("PROOF_GAP: invalid carry".into()); }
-            crate::limits::limb(add, x, y, carry, high)
-        }
-    };
-    cells.extend_from_slice(&pair[..count]);
-    temps.push(result);
-    Ok(())
-}
-
-// verus-boundary d34cc0394b668bb8e063429a64a994067b25e5e0ceb4b85c35aa0cced7b9fd29 Store the loop conversions and independently check each decrease and the final exit.
-fn row_loop(c: Countdown, mut x: u64, cells: &mut Vec<Cell>) -> Result<()> {
-    loop {
-        for action in column::row_loop(c.guard, x) {
-            match action {
-                0 => {}
-                1 => { record(cells, Record::Bound, c.guard, x); }
-                2 => { record(cells, Record::Binary(Op::Sub), x, c.step); }
-                3 => {
-                    x = crate::limits::countdown_step(x, c.invariant, c.guard, c.step)
-                        .ok_or("PROOF_GAP: non-decreasing loop or failed invariant")?;
-                }
-                4 => {
-                    if !crate::limits::countdown_exit(x, c.invariant, c.guard, c.exit) {
-                        return Err("PROOF_GAP: invalid loop exit".into());
-                    }
-                    return Ok(());
-                }
-                _ => unreachable!(),
-            }
-        }
-    }
+    plan.trace(predicate, seen, witness, temps, cells).map_err(|e| match e {
+        TraceError::Predicate => "PROOF_GAP: invalid predicate".into(),
+        TraceError::Operand => "PROOF_GAP: invalid witness operand".into(),
+        TraceError::Overflow => "PROOF_GAP: witness overflow".into(),
+        TraceError::Carry => "PROOF_GAP: invalid carry".into(),
+    })
 }
 
 // verus-boundary 11589e4a0ed53e73ac77bc3ca7519c92cac2e67e50b3e79621e134ae6dbcdf21 Keep the original byte limit and first failing theorem in the CLI diagnostic.
@@ -515,7 +470,7 @@ pub(crate) fn pair_error(error: PairError) -> String {
     }
 }
 
-// verus-boundary de08b5bd50c264a395c52141b6d144687c2cd29bb45bcbe28ada6f97c06136e6 Supply the selected SSA ranges, ordered local keys, row storage and diagnostics.
+// verus-boundary f271421e667d6779ec2c3e025c4a1e196c8ad519fa383168998e1afbf5c45dba Supply the selected SSA ranges, ordered local keys, row storage and diagnostics.
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -574,7 +529,11 @@ fn emit_rows<'a>(
                             BoundError::Local => "PROOF_GAP: witness violates local bound".into(),
                         })?;
                 }
-                3 => row_loop(f.countdown.unwrap(), witness[0], &mut cells)?,
+                3 => column::record_countdown(f.countdown.unwrap(), witness[0], &mut cells)
+                    .map_err(|e| match e {
+                        CountdownError::Step => "PROOF_GAP: non-decreasing loop or failed invariant",
+                        CountdownError::Exit => "PROOF_GAP: invalid loop exit",
+                    })?,
                 5 => {
                     let mut recorded = Recorded::new();
                     for &node in &f.nodes[f.predicate_len..] {

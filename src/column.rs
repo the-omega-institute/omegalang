@@ -66,7 +66,6 @@ pub enum Record {
     Binary(Op),
     Word(Op),
     Select,
-    Bound,
     Covered,
 }
 
@@ -80,7 +79,6 @@ pub enum Record {
                              else { (x - y) % 18446744073709551616int }),
             Record::Select => r.0 == 2 && r.1 == (Cell { op: Op::Sub, x: y, y: x })
                 && r.2 == (Cell { op: Op::Add, x: if x <= y { a } else { b }, y: 0 }),
-            Record::Bound => r.0 == 1 && r.1 == (Cell { op: Op::Sub, x: y, y: x }),
             Record::Covered => r.0 == 0,
         },
 ))]
@@ -92,8 +90,7 @@ pub fn proof_cells(kind: Record, x: u64, y: u64, a: u64, b: u64) -> (usize, Cell
         Record::Word(Op::Add) => (2, x.wrapping_add(y)),
         Record::Word(Op::Sub) => (3, x.wrapping_sub(y)),
         Record::Select => (4, 0),
-        Record::Bound => (5, 0),
-        Record::Covered => (6, 0),
+        Record::Covered => (5, 0),
     };
     let (_, [n, s, l, r, t, p, q]) =
         generated_emit::omega_proof_cells([tag, x, y, a, b, low]);
@@ -155,8 +152,8 @@ verus! {
     // A failed guard is itself the last recorded comparison.
     pub open spec fn recorded_comparison(phase: u64, b: (Atom, Atom), inputs: &[u64], temps: &[u64],
                                cell: Cell, pass: bool) -> bool {
-        let l = source_value(b.0, inputs, temps);
-        let r = source_value(b.1, inputs, temps);
+        let l = source_value(b.0, inputs, temps@);
+        let r = source_value(b.1, inputs, temps@);
         let (x, y) = (l.unwrap(), r.unwrap());
         &&& l.is_some() && r.is_some()
         &&& pass == (phase == 7 || x <= y)
@@ -184,8 +181,8 @@ verus! {
         &&& tested(phase, bounds@, inputs, temps, old(cells)@, final(cells)@, k)
         &&& if r == Ok(true) { k == bounds.len() } else {
             let b = bounds@[k];
-            let l = source_value(b.0, inputs, temps);
-            let h = source_value(b.1, inputs, temps);
+            let l = source_value(b.0, inputs, temps@);
+            let h = source_value(b.1, inputs, temps@);
             &&& k < bounds.len()
             &&& match r {
                 Ok(_) => phase == 4 && recorded_comparison(phase,b,inputs,temps,final(cells)@.last(),false),
@@ -223,13 +220,102 @@ pub fn record_bounds(phase: u64, bounds: &[(Atom,Atom)], inputs: &[u64], temps: 
     Ok(true)
 }
 
+/// Each accepted iteration preserves the invariant and decreases the measure.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= guard,
-    ensures x >= guard ==> ext_equal(r, [1u64, 2, 3]),
-        x < guard ==> ext_equal(r, [1u64, 0, 4]),
+    ensures
+        r.is_some() == (x <= invariant && 0 < step <= guard <= x),
+        r.is_some() ==> r.unwrap() < x && r.unwrap() <= invariant,
+        r.is_some() ==> r.unwrap() + step == x,
 ))]
-pub fn row_loop(guard: u64, x: u64) -> [u64; 3] {
-    generated_emit::omega_row_loop([guard, x]).1
+fn countdown_step(x: u64, invariant: u64, guard: u64, step: u64) -> Option<u64> {
+    if x <= invariant && step > 0 && step <= guard && guard <= x {
+        Some(x - step)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (x <= invariant && x < guard && x < exit),
+))]
+fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
+    x <= invariant && x < guard && x < exit
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CountdownError {
+    Step,
+    Exit,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn loop_prefix(c: Countdown, start: u64, before: Seq<Cell>,
+                                 after: Seq<Cell>, n: int) -> bool {
+        &&& n >= 0
+        &&& before.len() + 2*n <= after.len()
+        &&& forall|i: int| 0 <= i < before.len() ==> #[trigger] after[i] == before[i]
+        &&& forall|i: int| 0 <= i < n ==> {
+            let x = start - i * c.step;
+            let a = #[trigger] after[before.len()+2*i];
+            let b = after[before.len()+2*i+1];
+            &&& c.guard <= x <= c.invariant
+            &&& a.op == Op::Sub && a.x == x && a.y == c.guard
+            &&& b.op == Op::Sub && b.x == x && b.y == c.step
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires c.guard > 0,
+    ensures
+        start <= c.invariant && 0 < c.step <= c.guard <= c.exit ==> r.is_ok(),
+        r.is_ok() ==> {
+            let cs = final(cells)@;
+            let n = (cs.len() - old(cells)@.len() - 1) / 2;
+            let x = start - n * c.step;
+            &&& cs.len() == old(cells)@.len() + 2*n + 1
+            &&& loop_prefix(c,start,old(cells)@,cs,n)
+            &&& n > 0 ==> 0 < c.step <= c.guard
+            &&& x <= c.invariant && x < c.guard && x < c.exit
+            &&& cs.last().op == Op::Sub && cs.last().x == x && cs.last().y == c.guard
+        },
+))]
+pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Result<(), CountdownError> {
+    let mut x = start;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            c.guard > 0,
+            x <= start,
+            verus_proof_expr!({
+                let n = (cells@.len() - old(cells)@.len()) / 2;
+                &&& cells@.len() == old(cells)@.len() + 2*n
+                &&& x == start - n*c.step
+                &&& n > 0 ==> 0 < c.step <= c.guard
+                &&& loop_prefix(c,start,old(cells)@,cells@,n)
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((x,));
+        let (_, [count, value, guard, step]) = generated_emit::omega_row_loop([c.guard, x, c.step]);
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
+        cells.push(Cell { op: Op::Sub, x: value, y: guard });
+        if count == 1 {
+            return if countdown_exit(x, c.invariant, c.guard, c.exit) { Ok(()) }
+                else { Err(CountdownError::Exit) };
+        }
+        let Some(next) = countdown_step(x, c.invariant, c.guard, c.step)
+            else { return Err(CountdownError::Step) };
+        cells.push(Cell { op: Op::Sub, x: value, y: step });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = (prior@.len() - old(cells)@.len()) / 2;
+            assert((n + 1) * c.step == n * c.step + c.step) by(nonlinear_arith);
+        }
+        x = next;
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6294,31 +6380,54 @@ impl Statements {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Writeback {
-    Conversion(usize),
-    Limb { add: bool, x: u64, y: u64, carry: u64, high: bool },
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum TraceError {
     Predicate,
     Operand,
+    Overflow,
+    Carry,
+}
+
+// Only low words are computed by the host. Omega distinguishes an exact
+// result, a chosen arm and the two possible limb projections.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 3, mode == 0 ==> a == 0,
+    ensures ({
+        let op = if sub { Op::Sub } else { Op::Add };
+        let n = if sub { x - y } else { x + y };
+        &&& (r == Err(TraceError::Carry)) == (mode >= 2 && a > 1)
+        &&& (r == Err(TraceError::Overflow)) == (mode == 0 && !(0 <= n <= u64::MAX))
+        &&& r.is_ok() == (if mode == 0 { 0 <= n <= u64::MAX } else { mode == 1 || a <= 1 })
+        &&& r.is_ok() ==> r.unwrap() == if mode == 0 { n } else if mode == 1 { pick as int }
+            else { word_output(op, Some(mode == 3), x, y, a) }
+    }),
+))]
+fn trace_value(mode: u64, sub: bool, x: u64, y: u64, a: u64, pick: u64) -> Result<u64, TraceError> {
+    let base = if sub { x.wrapping_sub(y) } else { x.wrapping_add(y) };
+    let low = if sub { base.wrapping_sub(a) } else { base.wrapping_add(a) };
+    let (_, [code, value]) = generated_word::omega_trace_value([
+        mode, sub as u64, x, base, low, a, pick,
+    ]);
+    match code {
+        0 => Ok(value),
+        1 => Err(TraceError::Overflow),
+        _ => Err(TraceError::Carry),
+    }
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn source_value(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
+    pub open spec fn source_value(a: Atom, inputs: &[u64], temps: Seq<u64>) -> Option<u64> {
         match a {
             Atom::Const(v) => Some(v),
             Atom::Param(i) => if i < inputs.len() { Some(inputs@[i as int]) } else { None },
-            Atom::Temp(i) => if i < temps.len() { Some(temps@[i as int]) } else { None },
+            Atom::Temp(i) => if i < temps.len() { Some(temps[i as int]) } else { None },
         }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == source_value(a, inputs, temps),
+    ensures r == source_value(a, inputs, temps@),
 ))]
 pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
     match a {
@@ -6345,42 +6454,51 @@ impl Emission {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.kind <= 4,
         ensures ({
-            let x = source_value(self.args[0], inputs, temps);
-            let y = source_value(self.args[1], inputs, temps);
-            let a = source_value(self.args[2], inputs, temps);
-            let b = source_value(self.args[3], inputs, temps);
+            let x = source_value(self.args[0], inputs, old(temps)@);
+            let y = source_value(self.args[1], inputs, old(temps)@);
+            let a = source_value(self.args[2], inputs, old(temps)@);
+            let b = source_value(self.args[3], inputs, old(temps)@);
             let valid = !predicate || (self.kind == 3 && self.statement == 4);
             let bound = x.is_some() && y.is_some() && (self.kind <= 1 || a.is_some())
                 && (self.kind != 4 || b.is_some());
+            let op = if self.kind == 0 || self.kind == 2 { Op::Add } else { Op::Sub };
+            let (l, h) = (x.unwrap(), y.unwrap());
+            let exact = if op == Op::Add { l + h } else { l - h };
+            let limb = self.kind == 2 || self.kind == 3;
+            let bad = self.kind <= 1 && !(0 <= exact <= u64::MAX);
+            let carry = limb && a.unwrap() > 1;
             &&& (r == Err(TraceError::Predicate)) == !valid
             &&& (r == Err(TraceError::Operand)) == (valid && !bound)
-            &&& r.is_ok() == (valid && bound)
+            &&& (r == Err(TraceError::Carry)) == (valid && bound && carry)
+            &&& (r == Err(TraceError::Overflow)) == (valid && bound && bad)
+            &&& r.is_ok() == (valid && bound && !bad && !carry)
+            &&& r.is_err() ==> final(temps)@ == old(temps)@ && final(cells)@ == old(cells)@
             &&& r.is_ok() ==> {
-                let (n, cells, write) = r.unwrap();
-                let (l, h) = (x.unwrap(), y.unwrap());
-                let op = if self.kind == 0 || self.kind == 2 { Op::Add } else { Op::Sub };
-                &&& n <= 2
-                &&& match write { Writeback::Conversion(i) => i < n, _ => true }
+                let write = final(temps)@.last();
+                let k = old(cells)@.len() as int;
+                let n = final(cells)@.len() - k;
+                let pair = final(cells)@.skip(k);
+                &&& final(temps)@ == old(temps)@.push(write)
+                &&& final(cells)@.take(k) == old(cells)@
                 &&& if self.kind <= 1 {
-                    n == 1 && write == Writeback::Conversion(0) && cells[0] == (Cell { op, x: l, y: h })
+                    n == 1 && write == exact && pair[0] == (Cell { op, x: l, y: h })
                 } else if self.kind == 4 {
-                    n == 2 && write == Writeback::Conversion(1)
-                    && cells[0] == (Cell { op: Op::Sub, x: h, y: l })
-                    && cells[1] == (Cell { op: Op::Add, x: if l <= h { a.unwrap() } else { b.unwrap() }, y: 0 })
+                    n == 2 && write == pair[1].x
+                    && pair[0] == (Cell { op: Op::Sub, x: h, y: l })
+                    && pair[1] == (Cell { op: Op::Add, x: if l <= h { a.unwrap() } else { b.unwrap() }, y: 0 })
                 } else {
-                    &&& write == (Writeback::Limb { add: op == Op::Add, x: l, y: h, carry: a.unwrap(),
-                                                    high: self.statement == 4 })
+                    &&& write == word_output(op, Some(self.statement == 4), l, h, a.unwrap())
                     &&& if seen && !predicate { n == 0 } else {
-                        n == 2 && cells[0] == (Cell { op, x: l, y: h })
-                        && cells[1].op == op && cells[1].y == a.unwrap()
-                        && cells[1].x == (if op == Op::Add { l + h } else { l - h }) % 18446744073709551616int
+                        n == 2 && pair[0] == (Cell { op, x: l, y: h })
+                        && pair[1].op == op && pair[1].y == a.unwrap()
+                        && pair[1].x == (if op == Op::Add { l + h } else { l - h }) % 18446744073709551616int
                     }
                 }
             }
         }),
     ))]
-    pub fn trace(&self, predicate: bool, seen: bool, inputs: &[u64], temps: &[u64])
-        -> Result<(usize, [Cell; 2], Writeback), TraceError>
+    pub fn trace(&self, predicate: bool, seen: bool, inputs: &[u64],
+                 temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(), TraceError>
     {
         let (_, [kind, count, output]) = generated_word::omega_trace_kind([
             self.kind, (self.statement == 4) as u64, predicate as u64, seen as u64,
@@ -6391,7 +6509,7 @@ impl Emission {
             2 => Record::Word(Op::Add),
             3 => Record::Word(Op::Sub),
             4 => Record::Select,
-            6 => Record::Covered,
+            5 => Record::Covered,
             _ => return Err(TraceError::Predicate),
         };
         let [left, right, third, fourth] = self.args;
@@ -6402,12 +6520,14 @@ impl Emission {
         let Some(b) = (if count == 4 { concrete(fourth, inputs, temps) } else { Some(0) })
             else { return Err(TraceError::Operand) };
         let (n, first, second) = proof_cells(record, x, y, a, b);
-        let write = if output <= 1 {
-            Writeback::Conversion(output as usize)
-        } else {
-            Writeback::Limb { add: output == 2 || output == 4, x, y, carry: a, high: output >= 4 }
+        let write = match trace_value(output, self.kind == 1 || self.kind == 3, x, y, a, second.x) {
+            Ok(value) => value,
+            Err(e) => return Err(e),
         };
-        Ok((n, [first, second], write))
+        if n > 0 { cells.push(first); }
+        if n > 1 { cells.push(second); }
+        temps.push(write);
+        Ok(())
     }
 }
 
