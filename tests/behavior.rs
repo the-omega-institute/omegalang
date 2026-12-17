@@ -1462,6 +1462,15 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
             }).collect::<Vec<_>>();
             for native in [false, true] {
                 let mut cursor = 0;
+                let pieces = (0..size).filter_map(|i| {
+                    if mask & (1<<i) != 0 { Some(format!("x[{i}] <= 7u64")) }
+                    else if native { None }
+                    else if i%2 == 0 { Some(format!("0u64 <= x[{i}]")) }
+                    else { Some(format!("x[{i}] <= {}u64", u64::MAX)) }
+                }).collect::<Vec<_>>();
+                let wanted = (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),false));
+                assert_eq!(column::list_text(10, native, &bounds, &[], &[], &[]), wanted);
+                assert_eq!(column::list_text(12, native, &[], &bounds, &[], &[]), wanted);
                 let mut next = || column::list_next(&bounds, size, &mut cursor, native);
                 for (n, index) in (0..size).filter(|i| !native || mask & (1<<i) != 0).enumerate() {
                     let ListRow::Item(i, sep) = next() else { panic!("missing item") };
@@ -1471,6 +1480,31 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                     (ListRow::Done, false) | (ListRow::Omit, true)));
             }
         }
+    }
+}
+
+#[test]
+fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
+    use column::Atom::*;
+    let result = [Param(3), Temp(2), Temp(2), Const(9), Param(7), Temp(5), Const(6),
+        Param(0), Const(0), Temp(10), Const(u64::MAX)];
+    let list = |field| {
+        let (bytes, prefix) = column::list_text(field, false, &[(Const(0), Param(2))],
+            &[(Temp(4), Const(17))], &result, &[Temp(2), Param(3)]).unwrap();
+        assert_eq!(prefix, field == 11 || field == 13);
+        String::from_utf8(bytes).unwrap()
+    };
+    for field in [10,11] { assert_eq!(list(field), "0u64 <= x[2]"); }
+    for field in [12,13] { assert_eq!(list(field), "t4 <= 17u64"); }
+    assert_eq!(list(14), concat!("r.1[0] == x[3] && r.1[1] == t2 && r.1[2] == t2 && r.1[3] == 9u64",
+        " && r.1[4] == x[7] && r.1[5] == t5 && r.1[6] == 6u64 && r.1[7] == x[0]",
+        " && r.1[8] == 0u64 && r.1[9] == t10 && r.1[10] == 18446744073709551615u64"));
+    assert_eq!(list(15), "r.1[0] == t2 && r.1[1] == x[3]");
+    assert_eq!(list(16), "[x[3], t2, t2, 9u64, x[7], t5, 6u64, x[0], 0u64, t10, 18446744073709551615u64]");
+    assert_eq!(list(17), "[t2, x[3]]");
+    for field in 14..=17 {
+        let empty = column::list_text(field, false, &[], &[], &[], &[]).unwrap();
+        assert_eq!(empty.0, if field < 16 { "" } else { "[]" }.as_bytes());
     }
 }
 

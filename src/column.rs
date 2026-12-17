@@ -4882,19 +4882,157 @@ pub fn always_le(native: bool, left: Atom, right: Atom) -> bool {
     generated_rust::omega_always_le([native as u64, a.0, a.1, b.0, b.1]).1[0] == 1
 }
 
-// For each list, fix the data source, separator, element and wrapper
-// layouts, including the argument order inside both nested templates.
+// A list has one set of punctuation, even when there are many lanes.
+// Only the field keys vary per item.
+#[derive(Clone, Copy)]
+struct ListPlan {
+    data: u64,
+    prefix: bool,
+    open: u8,
+    close: u8,
+    sep: [u8; 4],
+    ns: usize,
+    head: [u8; 4],
+    nh: usize,
+    gap: [u8; 5],
+    ng: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl ListPlan {
+        pub closed spec fn fits(self, field: u64) -> bool {
+            &&& 10 <= field <= 17
+            &&& self.data == (if field <= 11 { 0int } else if field <= 13 { 1 }
+                else if field == 14 || field == 16 { 2 } else { 3 })
+            &&& self.prefix == (field == 11 || field == 13)
+            &&& self.open == (if field >= 16 { b'[' } else { 0u8 })
+            &&& self.close == (if field >= 16 { b']' } else { 0u8 })
+            &&& self.ns <= 4 && self.nh <= 4 && self.ng <= 5
+            &&& self.sep@.take(self.ns as int) == list_separator(field)
+            &&& self.head@.take(self.nh as int) == list_head(field)
+            &&& self.gap@.take(self.ng as int) == list_gap(field)
+        }
+    }
+
+    pub open spec fn list_separator(field: u64) -> Seq<u8> {
+        if field >= 16 { seq![b',',b' '] } else { seq![b' ',b'&',b'&',b' '] }
+    }
+
+    pub open spec fn list_head(field: u64) -> Seq<u8> {
+        if field == 14 || field == 15 { seq![b'r',b'.',b'1',b'['] } else { Seq::empty() }
+    }
+
+    pub open spec fn list_gap(field: u64) -> Seq<u8> {
+        if field <= 13 { seq![b' ',b'<',b'=',b' '] }
+        else if field <= 15 { seq![b']',b' ',b'=',b'=',b' '] }
+        else { Seq::empty() }
+    }
+
+    pub open spec fn list_keys(field: u64, i: int, x: Atom, y: Atom)
+        -> ((int,int), (int,int))
+    {
+        if field <= 13 { (rust_key(x), rust_key(y)) }
+        else if field <= 15 { ((3, i), rust_key(x)) }
+        else { (rust_key(x), (0,0)) }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 10 <= field <= 17,
-    ensures r == match field {
-        10 => [0u64,1,3,1,2,0,1,0], 11 => [0u64,1,3,1,2,1,2,1],
-        12 => [1u64,1,3,1,2,0,1,0], 13 => [1u64,1,3,1,2,1,2,1],
-        14 => [2u64,1,4,3,1,0,1,0], 15 => [3u64,1,4,3,1,0,1,0],
-        16 => [2u64,0,0,1,0,2,1,0], _ => [3u64,0,0,1,0,2,1,0],
-    },
+    ensures r.fits(field),
 ))]
-pub fn list_fields(field: u64) -> [u64; 8] {
-    generated_rust::omega_list_fields([field]).1
+fn list_fields(field: u64) -> ListPlan {
+    let [data, p, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
+        generated_rust::omega_list_fields([field]).1;
+    let plan = ListPlan {
+        data, prefix: p == 1, open: l as u8, close: r as u8,
+        sep: [a as u8,b as u8,c as u8,d as u8], ns: ns as usize,
+        head: [e as u8,f as u8,g as u8,h as u8], nh: nh as usize,
+        gap: [i as u8,j as u8,k as u8,m as u8,n as u8], ng: ng as usize,
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(plan.sep@.take(plan.ns as int), list_separator(field)));
+        assert(ext_equal(plan.head@.take(plan.nh as int), list_head(field)));
+        assert(ext_equal(plan.gap@.take(plan.ng as int), list_gap(field)));
+    }
+    plan
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 10 <= field <= 17,
+    ensures r[0] <= 3, r[2] <= 2,
+        ((r[0] as int, r[1] as int), (r[2] as int, r[3] as int))
+            == list_keys(field, i as int, x, y),
+))]
+fn list_item(field: u64, i: usize, x: Atom, y: Atom) -> [u64; 4] {
+    let (a, b) = (key(x), key(y));
+    generated_rust::omega_list_item([field, i as u64, a.0, a.1, b.0, b.1]).1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn entry_parts(field: u64, i: int, x: Atom, y: Atom, more: bool,
+                                 before: Seq<u8>, after: Seq<u8>, first: Seq<u8>, second: Seq<u8>) -> bool {
+        let (a, b) = list_keys(field, i, x, y);
+        let head = (if more { before + list_separator(field) } else { before }) + list_head(field);
+        &&& spells(first, a)
+        &&& if field <= 15 { spells(second, b) } else { second.len() == 0 }
+        &&& after == head + first + list_gap(field) + second
+    }
+
+    #[verifier::opaque]
+    pub open spec fn list_entry(field: u64, i: int, x: Atom, y: Atom, more: bool,
+                                before: Seq<u8>, after: Seq<u8>) -> bool {
+        exists|a, b| entry_parts(field, i, x, y, more, before, after, a, b)
+    }
+}
+
+impl ListPlan {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires self.fits(field),
+        ensures list_entry(field, i as int, x, y, more, old(out)@, final(out)@),
+    ))]
+    fn append(&self, out: &mut Vec<u8>, field: u64, i: usize, x: Atom, y: Atom, more: bool) {
+        let [first, a, second, b] = list_item(field, i, x, y);
+        if more { out.extend_from_slice(&self.sep[..self.ns]); }
+        out.extend_from_slice(&self.head[..self.nh]);
+        #[cfg(verus_keep_ghost)]
+        let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+        write_field(out, first, a);
+        #[cfg(verus_keep_ghost)]
+        let left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@.skip(head@.len() as int)));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let pre = if more { old(out)@ + list_separator(field) } else { old(out)@ };
+            assert(ext_equal(head@, pre + list_head(field)));
+            assert(ext_equal(out@, head@ + left@));
+        }
+        if self.ng != 0 {
+            out.extend_from_slice(&self.gap[..self.ng]);
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(out@, head@ + left@ + list_gap(field))); }
+            write_field(out, second, b);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal(list_entry);
+            let pre = head@ + left@ + list_gap(field);
+            let right = out@.skip(pre.len() as int);
+            if field <= 15 {
+                assert(self.ng != 0);
+                assert(out@.take(pre.len() as int) == pre);
+                assert(spells(right, (second as int, b as int)));
+            } else {
+                assert(self.ng == 0);
+                assert(ext_equal(out@, pre));
+                assert(right.len() == 0);
+            }
+            assert(ext_equal(out@, pre + right));
+            assert(entry_parts(field, i as int, x, y, more, old(out)@, out@, left@, right));
+        }
+    }
 }
 
 pub enum ListRow {
@@ -4952,6 +5090,162 @@ pub fn list_next(bounds: &[(Atom, Atom)], size: usize, cursor: &mut usize, nativ
                 return ListRow::Item(i, event == 3);
             }
         }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // A record stores the input index and the output immediately before
+    // that entry. The gaps must contain exactly the omitted comparisons.
+    pub open spec fn list_history(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                  cursor: int, text: Seq<u8>, log: Seq<(int,Seq<u8>)>) -> bool {
+        let initial = if field >= 16 { seq![b'['] } else { Seq::empty() };
+        &&& if log.len() == 0 { cursor == 0 && text == initial }
+            else { log[0].1 == initial && log.last().0 + 1 == cursor }
+        &&& forall|k: int| 0 <= k < log.len() ==> {
+            let (i, prior) = #[trigger] log[k];
+            let from = if k == 0 { 0int } else { log[k-1].0 + 1 };
+            let next = if k+1 == log.len() { text } else { log[k+1].1 };
+            let (x,y) = if field <= 13 { bs[i] } else { (vs[i],Atom::Const(0)) };
+            &&& 0 <= from <= i < (if field <= 13 { bs.len() } else { vs.len() })
+            &&& !omitted(bs, i, native)
+            &&& forall|j: int| from <= j < i ==> #[trigger] omitted(bs, j, native)
+            &&& list_entry(field, i, x, y, k > 0, prior, next)
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn list_prefix(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                 cursor: int, text: Seq<u8>) -> bool {
+        exists|log| list_history(field, native, bs, vs, cursor, text, log)
+    }
+
+    proof fn start_list(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>, text: Seq<u8>)
+        requires text == (if field >= 16 { seq![b'['] } else { Seq::empty() }),
+        ensures list_prefix(field, native, bs, vs, 0, text),
+    {
+        reveal(list_prefix);
+        assert(list_history(field, native, bs, vs, 0, text, Seq::empty()));
+    }
+
+    proof fn extend_list(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                         cursor: int, i: int, before: Seq<u8>, after: Seq<u8>, x: Atom, y: Atom)
+        requires
+            list_prefix(field, native, bs, vs, cursor, before),
+            0 <= cursor <= i < (if field <= 13 { bs.len() } else { vs.len() }),
+            (x,y) == (if field <= 13 { bs[i] } else { (vs[i],Atom::Const(0)) }),
+            !omitted(bs, i, native),
+            forall|j: int| cursor <= j < i ==> #[trigger] omitted(bs, j, native),
+            list_entry(field, i, x, y, cursor > 0, before, after),
+        ensures list_prefix(field, native, bs, vs, i + 1, after),
+    {
+        reveal(list_prefix);
+        let prev = choose|l| list_history(field, native, bs, vs, cursor, before, l);
+        let log = prev.push((i,before));
+        if prev.len() > 0 {
+            assert(prev[prev.len()-1].0 >= 0);
+            assert(log[0] == prev[0]);
+        }
+        assert(log.last() == (i,before));
+        assert forall|k: int| 0 <= k < log.len() implies {
+            let (index, prior) = #[trigger] log[k];
+            let from = if k == 0 { 0int } else { log[k-1].0 + 1 };
+            let next = if k+1 == log.len() { after } else { log[k+1].1 };
+            let (a,b) = if field <= 13 { bs[index] } else { (vs[index],Atom::Const(0)) };
+            &&& 0 <= from <= index < (if field <= 13 { bs.len() } else { vs.len() })
+            &&& !omitted(bs, index, native)
+            &&& forall|j: int| from <= j < index ==> #[trigger] omitted(bs, j, native)
+            &&& list_entry(field, index, a, b, k > 0, prior, next)
+        } by {
+            if k > 0 { assert(log[k-1] == prev[k-1]); }
+            if k < prev.len() {
+                assert(log[k] == prev[k]);
+                if k+1 < prev.len() { assert(log[k+1] == prev[k+1]); }
+                else { assert(log[k+1].1 == before); }
+            } else {
+                assert(log[k] == (i,before));
+                assert((cursor > 0) == (k > 0));
+            }
+        }
+        assert(list_history(field, native, bs, vs, i+1, after, log));
+    }
+
+    pub open spec fn list_result(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                 r: Option<Vec<u8>>) -> bool {
+        let size = if field <= 13 { bs.len() } else { vs.len() };
+        match r {
+            None => native && forall|j: int| 0 <= j < size ==> #[trigger] omitted(bs, j, native),
+            Some(bytes) => exists|cursor: int, text: Seq<u8>|
+                0 <= cursor <= size && (!native || cursor > 0) &&
+                (forall|j: int| cursor <= j < size ==> #[trigger] omitted(bs, j, native)) &&
+                #[trigger] list_prefix(field, native, bs, vs, cursor, text) &&
+                bytes@ == (if field >= 16 { text.push(b']') } else { text }),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires plan.fits(field), native ==> field <= 13,
+    ensures list_result(field, native, bounds@, values@, r),
+))]
+fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], values: &[Atom])
+    -> Option<Vec<u8>>
+{
+    let mut text = Vec::new();
+    if plan.open != 0 { text.push(plan.open); }
+    let size = if plan.data < 2 { bounds.len() } else { values.len() };
+    let mut cursor = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! { start_list(field, native, bounds@, values@, text@); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(plan.fits(field)),
+            verus_proof_expr!(native ==> field <= 13),
+            verus_proof_expr!(size == (if field <= 13 { bounds.len() } else { values.len() })),
+            cursor <= size,
+            verus_proof_expr!(list_prefix(field, native, bounds@, values@, cursor as int, text@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((size - cursor,));
+        #[cfg(verus_keep_ghost)]
+        let from = cursor;
+        match list_next(bounds, size, &mut cursor, native) {
+            ListRow::Item(i, more) => {
+                let (x,y) = if plan.data < 2 { bounds[i] } else { (values[i],Atom::Const(0)) };
+                #[cfg(verus_keep_ghost)]
+                let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(text@));
+                plan.append(&mut text, field, i, x, y, more);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    extend_list(field, native, bounds@, values@, from as int, i as int, prior@, text@, x, y);
+                }
+            }
+            ListRow::Done => {
+                if plan.close != 0 { text.push(plan.close); }
+                return Some(text);
+            }
+            ListRow::Omit => return None,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 10 <= field <= 17, native ==> field == 10 || field == 12,
+    ensures
+        r.is_some() ==> r.unwrap().1 == (field == 11 || field == 13),
+        list_result(field, native, if field <= 11 { pre@ } else { guard@ },
+            if field == 14 || field == 16 { result@ } else { fallback@ },
+            match r { None => None, Some((bytes,_)) => Some(bytes) }),
+))]
+pub fn list_text(field: u64, native: bool, pre: &[(Atom,Atom)], guard: &[(Atom,Atom)],
+                 result: &[Atom], fallback: &[Atom]) -> Option<(Vec<u8>,bool)> {
+    let plan = list_fields(field);
+    let bounds = if plan.data == 0 { pre } else { guard };
+    let values = if plan.data == 2 { result } else { fallback };
+    match write_list(plan, field, native, bounds, values) {
+        None => None,
+        Some(text) => Some((text,plan.prefix)),
     }
 }
 
