@@ -2521,6 +2521,71 @@ fn proof_rows_include_the_last_loop_guard_and_only_supplement_active_identities(
 }
 
 #[test]
+fn bound_records_append_the_exact_prefix_for_each_phase() {
+    use column::{Atom::*, BoundError::*, Cell, Op, record_bounds};
+    let seed = Cell { op: Op::Add, x: 13, y: 29 };
+    let bounds = [(Param(1), Temp(0)), (Temp(2), Param(0)), (Param(2), Temp(1))];
+    for phase in [2, 4, 6, 7] {
+        for mut code in 0..729 {
+            let [a,b,c,d,e,f] = std::array::from_fn(|_| {
+                let v = [0, 1, u64::MAX][code % 3];
+                code /= 3;
+                v
+            });
+            let mut got = vec![seed];
+            let actual = record_bounds(phase, &bounds, &[d,a,e], &[b,f,c], &mut got);
+            let mut want = vec![seed];
+            let mut outcome = Ok(true);
+            for (l,r) in [(a,b), (c,d), (e,f)] {
+                if phase == 7 {
+                    want.push(Cell { op: Op::Sub, x: l, y: r });
+                    continue;
+                }
+                if l <= r || phase == 4 {
+                    want.push(Cell { op: Op::Sub, x: r, y: l });
+                }
+                if l > r {
+                    outcome = match phase {
+                        2 => Err(Premise(l,r)),
+                        4 => Ok(false),
+                        _ => Err(Local),
+                    };
+                    break;
+                }
+            }
+            assert_eq!((actual, got), (outcome, want));
+        }
+    }
+}
+
+#[test]
+fn bound_records_never_read_past_a_failure() {
+    use column::{Atom::*, BoundError::*, Cell, Op, record_bounds};
+    let pass = (Const(1), Const(2));
+    let fail = (Const(8), Const(3));
+    let prefix = Cell { op: Op::Sub, x: 2, y: 1 };
+    let deficit = Cell { op: Op::Sub, x: 3, y: 8 };
+    for missing in [(Param(0), Const(0)), (Const(0), Temp(0))] {
+        for phase in [2, 4, 6, 7] {
+            let mut cells = vec![];
+            assert_eq!(record_bounds(phase, &[], &[], &[], &mut cells), Ok(true));
+            assert!(cells.is_empty());
+            assert_eq!(record_bounds(phase, &[missing, fail], &[], &[], &mut cells), Err(Operand));
+            assert!(cells.is_empty());
+            let got = record_bounds(phase, &[pass, fail, missing], &[], &[], &mut cells);
+            match phase {
+                2 => assert_eq!((got, cells), (Err(Premise(8,3)), vec![prefix])),
+                4 => assert_eq!((got, cells), (Ok(false), vec![prefix, deficit])),
+                6 => assert_eq!((got, cells), (Err(Local), vec![prefix])),
+                _ => assert_eq!((got, cells), (Err(Operand), vec![
+                    Cell { op: Op::Sub, x: 1, y: 2 }, Cell { op: Op::Sub, x: 8, y: 3 },
+                ])),
+            }
+        }
+    }
+}
+
+#[test]
 fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
     use front::{Atom::Const, Function};
     use proof::{OUTPUT_BYTES, TRACE_CELLS};
@@ -2530,7 +2595,8 @@ fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
         assert_eq!(column::row_space(kind, usize::MAX, 2), error);
     }
     assert_eq!(column::row_space(0, TRACE_CELLS, 1), 0);
-    assert_eq!(column::row_test(2, 3, 2), 3);
+    assert_eq!(column::record_bounds(6, &[(Const(3), Const(2))], &[], &[], &mut vec![]),
+        Err(column::BoundError::Local));
     let mut f = Function {
         requires: vec![(Const(0), Const(0)); TRACE_CELLS / 2 + 1],
         ..Function::default()

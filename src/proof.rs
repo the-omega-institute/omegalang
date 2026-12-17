@@ -2,7 +2,7 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, Cell, Interval, OrderSource, Record, TermError, TraceError, Writeback, concrete, proof_cells, PairError},
+    column::{self, BoundError, Cell, Interval, OrderSource, Record, TermError, TraceError, Writeback, proof_cells, PairError},
     emit::decimal,
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
@@ -291,7 +291,7 @@ pub fn validate(f: &Function) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 9548d01bfe98200049beaef8338477a5c3f7fcb8203431d0f4d12a8ae46addd2 Append the generated conversions for a bound, loop step or identity.
+// verus-boundary 9548d01bfe98200049beaef8338477a5c3f7fcb8203431d0f4d12a8ae46addd2 Append the generated loop comparison or subtraction.
 fn record(cells: &mut Vec<Cell>, kind: Record, x: u64, y: u64) {
     let (count, first, second) = proof_cells(kind, x, y, 0, 0);
     cells.extend_from_slice(&[first, second][..count]);
@@ -476,32 +476,6 @@ fn record_node(
     Ok(())
 }
 
-// verus-boundary 0600958c90352e9727f4771627b23cceb0cf693a50dbfdecc538b626d1ad5d18 Read bound operands in source order and record the selected comparisons or diagnostic.
-fn row_tests(
-    role: u64,
-    bounds: impl Iterator<Item = Bound>,
-    label: &str,
-    witness: &[u64],
-    temps: &[u64],
-    cells: &mut Vec<Cell>,
-) -> Result<bool> {
-    for (a, b) in bounds {
-        let x = concrete(a, witness, temps).ok_or("PROOF_GAP: invalid witness operand")?;
-        let y = concrete(b, witness, temps).ok_or("PROOF_GAP: invalid witness operand")?;
-        match column::row_test(role, x, y) {
-            0 => return Err(format!("INVALID_INPUT: {label} witness violates requires ({x} > {y})")),
-            1 => { record(cells, Record::Bound, x, y); }
-            2 => {
-                record(cells, Record::Bound, x, y);
-                return Ok(false);
-            }
-            3 => return Err("PROOF_GAP: witness violates local bound".into()),
-            _ => unreachable!(),
-        }
-    }
-    Ok(true)
-}
-
 // verus-boundary d34cc0394b668bb8e063429a64a994067b25e5e0ceb4b85c35aa0cced7b9fd29 Store the loop conversions and independently check each decrease and the final exit.
 fn row_loop(c: Countdown, mut x: u64, cells: &mut Vec<Cell>) -> Result<()> {
     loop {
@@ -541,7 +515,7 @@ pub(crate) fn pair_error(error: PairError) -> String {
     }
 }
 
-// verus-boundary 01e2883f003bee96e9c49b47fc4ff244a3b617a7ffb59a20add0a444270b2d7b Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
+// verus-boundary de08b5bd50c264a395c52141b6d144687c2cd29bb45bcbe28ada6f97c06136e6 Supply the selected SSA ranges, ordered local keys, row storage and diagnostics.
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
@@ -562,6 +536,7 @@ fn emit_rows<'a>(
     let space = if split.is_some() { 3 } else { 0 };
     let (mut target, mut proof) = begin();
     let mut emitted = 0usize;
+    let mut checks = Vec::new();
     for (offset, (f, label, witness)) in rows.enumerate() {
         validate(f)?;
         let mut cells = vec![];
@@ -579,27 +554,31 @@ fn emit_rows<'a>(
                         record_node(node, witness, &mut temps, &mut cells, None)?;
                     }
                 }
-                2 => {
-                    row_tests(0, f.requires.iter().copied(), &label, witness, &temps, &mut cells)?;
+                2 | 4 | 6 | 7 => {
+                    let bounds = match state {
+                        2 => &f.requires,
+                        4 => &f.guard,
+                        6 => {
+                            checks.clear();
+                            checks.extend(f.checks.keys().copied());
+                            &checks
+                        }
+                        _ => &f.post,
+                    };
+                    active = column::record_bounds(state, bounds, witness, &temps, &mut cells)
+                        .map_err(|e| match e {
+                            BoundError::Operand => "PROOF_GAP: invalid witness operand".into(),
+                            BoundError::Premise(x, y) => format!(
+                                "INVALID_INPUT: {label} witness violates requires ({x} > {y})"
+                            ),
+                            BoundError::Local => "PROOF_GAP: witness violates local bound".into(),
+                        })?;
                 }
                 3 => row_loop(f.countdown.unwrap(), witness[0], &mut cells)?,
-                4 => {
-                    active = row_tests(1, f.guard.iter().copied(), &label, witness, &temps, &mut cells)?;
-                }
                 5 => {
                     let mut recorded = Recorded::new();
                     for &node in &f.nodes[f.predicate_len..] {
                         record_node(node, witness, &mut temps, &mut cells, Some(&mut recorded))?;
-                    }
-                }
-                6 => {
-                    row_tests(2, f.checks.keys().copied(), &label, witness, &temps, &mut cells)?;
-                }
-                7 => {
-                    for &(a, b) in &f.post {
-                        let x = concrete(a, witness, &temps).ok_or("PROOF_GAP: invalid witness operand")?;
-                        let y = concrete(b, witness, &temps).ok_or("PROOF_GAP: invalid witness operand")?;
-                        record(&mut cells, Record::Binary(Op::Sub), x, y);
                     }
                 }
                 8 => match column::row_space(space, emitted, cells.len()) {
