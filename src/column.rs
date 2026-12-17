@@ -4802,7 +4802,7 @@ pub enum RustFile {
 ))]
 pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
     let mode = match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 };
-    generated_rust::omega_file_plan([mode, loops as u64]).1
+    generated_emit::omega_file_plan([mode, loops as u64]).1
 }
 
 // File rows select a traversal, byte template, variant and driver fields.
@@ -4846,29 +4846,72 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -
     ]).1
 }
 
-// Template rows carry up to three source slots. Statement rows select
-// the output mode and the begin/end positions in [0, prefix, total].
+// Each form has a fixed arity, independent of the values it carries.
+pub enum FunctionFields<'a> {
+    Fixed,
+    Checks,
+    Statements(bool, usize, &'a [Node]),
+    Condition(u64, Option<u64>),
+    Signature(&'a str, u64, u64),
+    Number(u64),
+    Pair(u64, u64),
+    List(u64),
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= action <= 20,
-    ensures r == match action {
-        1 => [0u64,0,0,10,0,0], 2 => [0u64,0,0,11,0,0], // requires
-        3 => [0u64,1,3,4,0,0],  4 => [0u64,1,4,0,0,0],  // exit or unconditional
-        5 => [0u64,1,5,12,0,0], 6 => [0u64,1,5,13,0,0], // guard
-        7 => [2u64,1,0,2,0,0],                          // all specification nodes
-        8 => [0u64,2,8,14,0,0], 9 => [0u64,2,9,15,0,0], // result and fallback
-        10 => [0u64,2,10,0,0,0],
-        11 => [0u64,3,11,1,2,3],                        // name and both widths
-        12 => [2u64,0,0,1,0,0], 13 => [3u64,3,13,10,0,0],
-        14 => [0u64,3,14,0,0,0], 15 => [0u64,4,15,5,0,0],
-        16 => [0u64,4,16,6,7,0],                        // loop guard then step
-        17 => [3u64,5,17,12,17,0],                      // guard then fallback
-        18 => [2u64,0,1,2,0,0],                         // body after the prefix
-        19 => [1u64,5,19,8,9,0],                        // each local inequality
-        _ => [0u64,5,20,16,0,0],
-    },
+    requires 1 <= action <= 20, prefix <= nodes.len(),
+        action == 3 || action == 15 || action == 16 ==> countdown.is_some(),
+    ensures r.0 < 6,
+        match action {
+            1 | 2 => r == (0usize, 0u64, FunctionFields::List((9 + action) as u64)),
+            3 => r == (1usize, 3u64, FunctionFields::Number(countdown.unwrap().exit)),
+            4 => r == (1usize, 4u64, FunctionFields::Fixed),
+            5 | 6 => r == (1usize, 5u64, FunctionFields::List((7 + action) as u64)),
+            7 | 12 | 18 => match r.2 {
+                FunctionFields::Statements(spec, start, body) => {
+                    &&& r.0 == (if action == 7 { 1int } else { 0 }) && r.1 == 0
+                    &&& spec == (action == 7)
+                    &&& start == (if action == 18 { prefix as int } else { 0 })
+                    &&& body@ == nodes@.subrange(start as int,
+                        if action == 12 { prefix as int } else { nodes.len() as int })
+                },
+                _ => false,
+            },
+            8 | 9 => r == (2usize, action, FunctionFields::List((6 + action) as u64)),
+            10 => r == (2usize, 10u64, FunctionFields::Fixed),
+            11 => r == (3usize, 11u64, FunctionFields::Signature(name, inputs as u64, outputs as u64)),
+            13 => r == (3usize, 13u64, FunctionFields::Condition(10, None)),
+            14 => r == (3usize, 14u64, FunctionFields::Fixed),
+            15 => r == (4usize, 15u64, FunctionFields::Number(countdown.unwrap().invariant)),
+            16 => r == (4usize, 16u64, FunctionFields::Pair(countdown.unwrap().guard, countdown.unwrap().step)),
+            17 => r == (5usize, 17u64, FunctionFields::Condition(12, Some(17))),
+            19 => r == (5usize, 19u64, FunctionFields::Checks),
+            _ => r == (5usize, 20u64, FunctionFields::List(16)),
+        },
 ))]
-pub fn function_fields(action: u64) -> [u64; 6] {
-    generated_rust::omega_function_fields([action]).1
+pub fn function_fields<'a>(
+    action: u64, name: &'a str, inputs: usize, outputs: usize,
+    nodes: &'a [Node], prefix: usize, countdown: Option<Countdown>,
+) -> (usize, u64, FunctionFields<'a>) {
+    let d = match countdown {
+        Some(d) => d,
+        None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
+    };
+    let [form, template, variant, x, y] = generated_rust::omega_function_fields([
+        action, inputs as u64, outputs as u64, prefix as u64, nodes.len() as u64,
+        d.exit, d.invariant, d.guard, d.step,
+    ]).1;
+    let fields = match form {
+        0 => FunctionFields::Fixed,
+        1 => FunctionFields::Checks,
+        2 => FunctionFields::Statements(template != 0, x as usize, &nodes[x as usize..y as usize]),
+        3 => FunctionFields::Condition(x, if y == 0 { None } else { Some(y) }),
+        4 => FunctionFields::Signature(name, x, y),
+        5 => FunctionFields::Number(x),
+        6 => FunctionFields::Pair(x, y),
+        _ => FunctionFields::List(x),
+    };
+    (template as usize, variant, fields)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5095,6 +5138,16 @@ pub fn list_next(bounds: &[(Atom, Atom)], size: usize, cursor: &mut usize, nativ
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    #[verifier::opaque]
+    pub open spec fn list_record(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                  from: int, i: int, more: bool, prior: Seq<u8>, next: Seq<u8>) -> bool {
+        let (x,y) = if field <= 13 { bs[i] } else { (vs[i],Atom::Const(0)) };
+        &&& 0 <= from <= i < (if field <= 13 { bs.len() } else { vs.len() })
+        &&& !omitted(bs, i, native)
+        &&& forall|j: int| from <= j < i ==> #[trigger] omitted(bs, j, native)
+        &&& list_entry(field, i, x, y, more, prior, next)
+    }
+
     // A record stores the input index and the output immediately before
     // that entry. The gaps must contain exactly the omitted comparisons.
     pub open spec fn list_history(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
@@ -5106,11 +5159,7 @@ verus! {
             let (i, prior) = #[trigger] log[k];
             let from = if k == 0 { 0int } else { log[k-1].0 + 1 };
             let next = if k+1 == log.len() { text } else { log[k+1].1 };
-            let (x,y) = if field <= 13 { bs[i] } else { (vs[i],Atom::Const(0)) };
-            &&& 0 <= from <= i < (if field <= 13 { bs.len() } else { vs.len() })
-            &&& !omitted(bs, i, native)
-            &&& forall|j: int| from <= j < i ==> #[trigger] omitted(bs, j, native)
-            &&& list_entry(field, i, x, y, k > 0, prior, next)
+            &&& list_record(field, native, bs, vs, from, i, k > 0, prior, next)
         }
     }
 
@@ -5143,7 +5192,7 @@ verus! {
         let prev = choose|l| list_history(field, native, bs, vs, cursor, before, l);
         let log = prev.push((i,before));
         if prev.len() > 0 {
-            assert(prev[prev.len()-1].0 >= 0);
+            assert(prev[prev.len()-1].0 >= 0) by { reveal(list_record); }
             assert(log[0] == prev[0]);
         }
         assert(log.last() == (i,before));
@@ -5151,11 +5200,7 @@ verus! {
             let (index, prior) = #[trigger] log[k];
             let from = if k == 0 { 0int } else { log[k-1].0 + 1 };
             let next = if k+1 == log.len() { after } else { log[k+1].1 };
-            let (a,b) = if field <= 13 { bs[index] } else { (vs[index],Atom::Const(0)) };
-            &&& 0 <= from <= index < (if field <= 13 { bs.len() } else { vs.len() })
-            &&& !omitted(bs, index, native)
-            &&& forall|j: int| from <= j < index ==> #[trigger] omitted(bs, j, native)
-            &&& list_entry(field, index, a, b, k > 0, prior, next)
+            &&& list_record(field, native, bs, vs, from, index, k > 0, prior, next)
         } by {
             if k > 0 { assert(log[k-1] == prev[k-1]); }
             if k < prev.len() {
@@ -5165,6 +5210,8 @@ verus! {
             } else {
                 assert(log[k] == (i,before));
                 assert((cursor > 0) == (k > 0));
+                assert(list_record(field, native, bs, vs, cursor, i, k > 0, before, after))
+                    by { reveal(list_record); }
             }
         }
         assert(list_history(field, native, bs, vs, i+1, after, log));

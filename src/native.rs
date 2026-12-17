@@ -211,16 +211,6 @@ fn statements(code: &mut Vec<u8>, nodes: &[Node], start: usize, spec: bool) {
     ];
     crate::emit::check_layout(column::write_statements(code, nodes, start, spec, TEMPLATES));
 }
-// verus-boundary 1576385f5e8d254dfe4c542195a7f3998c59419cd6ae4db3eef46d2bc3e24495 Resolve the nonzero argument slots of a generated template.
-fn fill<const N: usize, S: AsRef<str> + Default>(
-    out: &mut Vec<u8>, layout: Layout, variant: u64, sources: [u64; N], read: impl Fn(u64) -> S,
-) {
-    let count = sources.iter().position(|&s| s == 0).unwrap_or(N);
-    let values = sources.map(|s| if s == 0 { S::default() } else { read(s) });
-    let args = values.each_ref().map(AsRef::as_ref);
-    append(out, layout, variant, &args[..count]);
-}
-
 // verus-boundary 4fc9190531a2a945b309ff3c090a3f3b20858344c54e0fb488a14b577ae6d721 Supply the four SSA lists, cache predicate statements and check the resulting UTF-8.
 fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: bool) -> Option<String> {
     let (bytes, needs_prefix) = column::list_text(
@@ -236,60 +226,49 @@ fn list(f: &Function, field: u64, prefix: &std::cell::OnceCell<String>, native: 
     Some(expand(omega_precondition, 1, &[code, &text]))
 }
 
-// verus-boundary 603087f2ad296f7aba15dd4ddf086db70eb0a9a1b2e24ed683c55c258e204b77 Resolve function values and traverse the generated node ranges and local checks.
+// verus-boundary 99faa53b510c5c939a86d848c29f7f7b94ca89df844056ddb5fd0782bbcc4871 Supply the checked function and ordered local bounds, then render each typed row.
 fn function(code: &mut Vec<u8>, f: &Function, module: bool) {
     const TEMPLATES: [Layout; 6] = [
         omega_precondition, omega_guarantee, omega_postamble,
         omega_signature, omega_countdown, omega_outcome,
     ];
-    let cuts = [0, f.predicate_len, f.nodes.len()];
+    use column::FunctionFields::*;
     let prefix = std::cell::OnceCell::new();
     let plan = function_plan(module, f.countdown.is_some(), !f.guard.is_empty(), f.predicate_len != 0);
     for action in plan.into_iter().filter(|&a| a != 0) {
-        let [repeat, template, variant, a, b, c] = column::function_fields(action);
-        let piece = |out: &mut Vec<u8>, bound: Option<Bound>| {
-            fill(out, TEMPLATES[template as usize], variant, [a, b, c], |slot| match slot {
-                1 => f.name.clone(),
-                2 => decimal(f.inputs as u128),
-                3 => decimal(f.result.len() as u128),
-                4 => decimal(f.countdown.unwrap().exit.into()),
-                5 => decimal(f.countdown.unwrap().invariant.into()),
-                6 => decimal(f.countdown.unwrap().guard.into()),
-                7 => decimal(f.countdown.unwrap().step.into()),
-                8 => rust(bound.unwrap().0),
-                9 => rust(bound.unwrap().1),
-                10..=17 => list(f, slot, &prefix, false).unwrap(),
-                _ => unreachable!(),
-            })
-        };
-        match repeat {
-            0 => piece(code, None),
-            1 => {
-                for &bound in f.checks.keys() {
-                    if !column::always_le(true, bound.0, bound.1) {
-                        piece(code, Some(bound));
+        let (template, variant, fields) = column::function_fields(
+            action, &f.name, f.inputs, f.result.len(), &f.nodes, f.predicate_len, f.countdown,
+        );
+        let mut write = |args: &[&str]| append(code, TEMPLATES[template], variant, args);
+        match fields {
+            Fixed => write(&[]),
+            Signature(name, inputs, outputs) => {
+                write(&[name, &decimal(inputs.into()), &decimal(outputs.into())]);
+            }
+            Number(x) => write(&[&decimal(x.into())]),
+            Pair(x, y) => write(&[&decimal(x.into()), &decimal(y.into())]),
+            List(field) => write(&[&list(f, field, &prefix, false).unwrap()]),
+            Checks => {
+                for &(a, b) in f.checks.keys() {
+                    if !column::always_le(true, a, b) {
+                        write(&[&rust(a), &rust(b)]);
                     }
                 }
             }
-            2 => {
-                let start = cuts[variant as usize];
-                statements(code, &f.nodes[start..cuts[a as usize]], start, template != 0);
-            }
-            3 => {
-                if let Some(condition) = list(f, a, &prefix, true) {
-                    let fallback = std::cell::OnceCell::new();
-                    fill(code, TEMPLATES[template as usize], variant, [a, b], |slot| {
-                        if slot == a { condition.as_str() }
-                        else { fallback.get_or_init(|| list(f, slot, &prefix, false).unwrap()).as_str() }
-                    });
+            Statements(spec, start, nodes) => statements(code, nodes, start, spec),
+            Condition(field, fallback) => {
+                if let Some(condition) = list(f, field, &prefix, true) {
+                    match fallback {
+                        Some(slot) => write(&[&condition, &list(f, slot, &prefix, false).unwrap()]),
+                        None => write(&[&condition]),
+                    }
                 }
             }
-            _ => unreachable!(),
         }
     }
 }
 
-// verus-boundary 11da80a99719230067329ba4663da41b129abbf08f4ae7eb8347f35e57249e03 Bind file templates and traverse definitions or driver entries in source order.
+// verus-boundary a227f6b192cb0311caaaaa18b95ee1ba2ea82b4a05b4d7151e1584bc33fa55ff Bind file templates and traverse definitions or driver entries in source order.
 fn file(functions: &[Function], mode: RustFile) -> String {
     const TEMPLATES: [Layout; 4] = [omega_heading, omega_input_line, omega_numbers, omega_dispatch];
     let mut code = Vec::new();
@@ -306,11 +285,9 @@ fn file(functions: &[Function], mode: RustFile) -> String {
             }
             3 => {
                 for (i, f) in functions.iter().enumerate() {
-                    fill(&mut code, layout, variant, [a, b], |slot| match slot {
-                        1 => decimal(i as u128),
-                        2 => f.name.clone(),
-                        _ => unreachable!(),
-                    });
+                    let index = decimal(i as u128);
+                    let values = [index.as_str(), f.name.as_str()];
+                    append(&mut code, layout, variant, &[values[a as usize - 1], values[b as usize - 1]]);
                 }
             }
             _ => unreachable!(),

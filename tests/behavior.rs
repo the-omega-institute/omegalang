@@ -1611,6 +1611,24 @@ fn rust_files_keep_contracts_loops_and_dispatch_in_their_own_modes() {
 }
 
 #[test]
+fn rust_rows_bind_zero_values_and_split_at_both_ends() {
+    use column::{Countdown, FunctionFields::*, function_fields};
+    use front::{Atom::*, Node::Binary, Op::Add};
+    let nodes = [Binary(Add, Param(0), Const(1)), Binary(Add, Temp(0), Param(1))];
+    let limits = Countdown { exit: 0, invariant: u64::MAX, guard: 4, step: 2 };
+    let row = |a, prefix| function_fields(a, "split", 3, 1, &nodes, prefix, Some(limits)).2;
+    assert!(matches!(row(3, 0), Number(0)));
+    assert!(matches!(row(15, 0), Number(u64::MAX)));
+    assert!(matches!(row(16, 0), Pair(4, 2)));
+    assert!(matches!(row(11, 0), Signature("split", 3, 1)));
+    for prefix in 0..=nodes.len() {
+        assert!(matches!(row(7, prefix), Statements(true, 0, s) if s == nodes));
+        assert!(matches!(row(12, prefix), Statements(false, 0, s) if s == &nodes[..prefix]));
+        assert!(matches!(row(18, prefix), Statements(false, i, s) if i == prefix && s == &nodes[i..]));
+    }
+}
+
+#[test]
 fn rust_fields_distinguish_both_results_local_bounds_and_loop_literals() {
     let src = "fn choose(x:U64,y:U64)->(bool,Reg[2])
         witness(x=3,y=2) requires x<=7 && y<=8
