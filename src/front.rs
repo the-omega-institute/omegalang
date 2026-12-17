@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, Intern, Lookup, TypeForm, WordView, omega_kind},
+    column::{self, Intern, Lookup, Slot, TypeForm, WordView, omega_kind},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -487,39 +487,35 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>> {
 }
 #[derive(Clone, Copy)]
 struct Parser<'a> {
-    tokens: &'a [Token<'a>],
-    position: usize,
+    cursor: column::Cursor<'a>,
     node_base: usize,
     binding: Option<(&'a str, u64)>,
     used_width: bool,
 }
 impl<'a> Parser<'a> {
-    // verus-boundary dfb980dc6030ccf1575d52006ed3940aeadcf3d230c9a9e934fda17498680d0d Read the next .omega token without consuming it.
+    // verus-boundary b7c247a3c7a3a9bab43ca7b0196c47b3ce3bd6b35a920708858a1154e3cca1df Read the next .omega token without consuming it.
     fn peek(&self) -> &'a str {
-        self.tokens.first().map_or("", |t| t.raw)
+        self.cursor.tokens.first().map_or("", |t| t.raw)
     }
-    // verus-boundary be20878d503bb2e9a298e02b7309954a1b2df5c61e6abcb3f773b68446cee924 Slice only the generated span and keep the absolute token position.
-    fn consume(&mut self, span: usize, want: u64, seen: u64, expected: Option<&str>) -> Result<()> {
-        let (event, step) = column::consume(self.tokens.len(), span, want, seen);
-        match (event, expected) {
-            (1, _) => {
-                self.tokens = &self.tokens[step..];
-                self.position += step;
-                Ok(())
-            }
-            (_, Some(s)) => Err(format!("PARSE_ERROR: expected {s}, got {:?}", self.peek())),
-            _ => Err("PARSE_ERROR: unexpected end of file".into()),
-        }
+    // verus-boundary 03bea9f919d04b0181a73a7a08718d81b3403986fd0748cfbd2e77963b910455 Render parse errors from the original cursor after a rejected read.
+    fn consume(&mut self, span: usize, slot: Slot<'_>) -> Result<&'a [Token<'a>]> {
+        self.cursor.take(span, slot).map_err(|_| {
+            let expected: &str = match slot {
+                Slot::Span => return "PARSE_ERROR: unexpected end of file".to_owned(),
+                Slot::Body(code) => &TERMINALS[code as usize],
+                Slot::Operand(code) => &OPERANDS[code as usize],
+                Slot::Name(s) => s,
+            };
+            format!("PARSE_ERROR: expected {expected}, got {:?}", self.peek())
+        })
     }
-    // verus-boundary 2ac39da9a450c7dc2e7954e1a47f31117da54fdc05ebbc5c29df648a15793b84 Supply exact equality for captured names.
+    // verus-boundary aeca37c318a146aa7283d81b5b97920bdb80ab39ea049edbd5b2cec33c776c62 Pass the captured spelling to the verified name comparison.
     fn expect(&mut self, s: &str) -> Result<()> {
-        self.consume(1, 1, same_name(self.peek(), s) as u64, Some(s))
+        self.consume(1, Slot::Name(s)).map(|_| ())
     }
-    // verus-boundary c71d92cdd83b8f676bc97a6f7d67e18ccd4e4b891baa3df4d68f1ff9cb5cd83e Borrow a token selected by the grammar only after checking the cursor.
+    // verus-boundary fe5752b8136ea1c5e1b6bd792d6aa5128fcc9638bdbfc8181d7411e1e43c1a78 Borrow a token selected by the grammar only after checking the cursor.
     fn word(&mut self) -> Result<&'a Token<'a>> {
-        let stream = self.tokens;
-        self.consume(1, 1, 1, None)?;
-        Ok(&stream[0])
+        Ok(&self.consume(1, Slot::Span)?[0])
     }
     // verus-boundary 8422f59f2cd10a1e0f54ebc9717f33feaed5faaa5bb49051de093fddb195655b Report the generated shadowing or reserved-name decision after checking EOF.
     fn ident(&mut self) -> Result<String> {
@@ -547,16 +543,16 @@ impl<'a> Parser<'a> {
             .0.ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
 
-    // verus-boundary d516d0e6f5b8f283930f7055503686e3d702ffbc243976c484a6777883dfc59a Absent lookahead slots carry no punctuation or keyword flags.
+    // verus-boundary 2232e0990de1e4dbd920d0cadac2be980805fbf697b172ce2597c38fc5fdabb9 Absent lookahead slots carry no punctuation or keyword flags.
     fn at(&self, offset: usize) -> column::Look {
-        self.tokens.get(offset).map(|t| t.look).unwrap_or_default()
+        self.cursor.tokens.get(offset).map(|t| t.look).unwrap_or_default()
     }
     // verus-boundary 455b4d51a9f72d95bea85d1d61b0bcc4668a76da005e81aaa917f204f4db2636 Pass the cached delimiter slots to the generated type grammar.
     fn type_form(&self, bind: bool) -> TypeForm {
         column::type_form(self.peek().as_bytes(), bind, self.at(1).sep, self.at(3).sep, self.at(5).sep)
     }
 
-    // verus-boundary fbec49be43a882469145eebf4ea29bab703d7554416be2d9e0da8b60b126abd1 Consume the selected form and resolve numeric arguments or the module-local alias.
+    // verus-boundary 18f2d3752bdd8f58e24bccba2366d08503a10a212f875cb0be6591e573a2e9a0 Consume the selected form and resolve numeric arguments or the module-local alias.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         let form = self.type_form(false);
         match form {
@@ -572,14 +568,14 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         // type_form already checked the delimiters around these argument slots.
-        let arg = |i: usize| self.tokens.get(i).map_or(&[][..], |t| t.raw.as_bytes());
+        let arg = |i: usize| self.cursor.tokens.get(i).map_or(&[][..], |t| t.raw.as_bytes());
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
         let (span, ty, used) = column::builtin_type(form, arg(2), arg(4), binding, self.used_width)
             .map_err(|error| match error {
                 column::TypeError::Literal => "TYPE_ERROR: expected U64 literal",
                 column::TypeError::Extent => "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits",
             })?;
-        self.consume(span, 1, 1, None)?;
+        self.consume(span, Slot::Span)?;
         self.used_width = used;
         Ok(ty)
     }
@@ -618,20 +614,20 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 84ff90c77f95b164c7917d2ddcb0c8a544f2419eada81a11408d2845db15f484 Match the entire lexeme at a lookahead offset against the generated vocabulary.
+    // verus-boundary 917c48a08a37b18c3a080597274cde4776fc50e8eece16f7bd17a10548e07226 Match the entire lexeme at a lookahead offset against the generated vocabulary.
     fn mark(&self, offset: usize) -> u64 {
-        self.tokens.get(offset).map_or(0, |t| t.operand)
+        self.cursor.tokens.get(offset).map_or(0, |t| t.operand)
     }
-    // verus-boundary e2228b5afbee08cbc42887d9c2e3001d955d35f6f2e57ce28e0d01cf83a59ba6 Consume an operand terminal or a generated empty slot.
+    // verus-boundary baa447c4d85b42576c090fa6f200fca7e55e2b27bc4ac96f21004ff91a82cb03 Consume an operand terminal or a generated empty slot.
     fn punctuation(&mut self, mark: u64) -> Result<()> {
-        self.consume(1, mark, self.mark(0), Some(&OPERANDS[mark as usize]))
+        self.consume(1, Slot::Operand(mark)).map(|_| ())
     }
-    // verus-boundary f73f1a661e913f8ef550261fe2bc446aa02ef5e2f0f36cef0a7b643f670212d2 Pass lexical class, parameter binding and exact marks to the generated symbol rule.
+    // verus-boundary 32f01475652aaeabd890afa892561e144ad23cf7d56382110fc76f1a8f381e01 Pass lexical class, parameter binding and exact marks to the generated symbol rule.
     fn symbol(&self) -> u64 {
-        let kind = self.tokens.first().map_or(0, |t| t.kind);
+        let kind = self.cursor.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 36d9da48835d6d526435a1b6d74d4ff5201859eb55dc2777a83e09155d139a73 Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 7b8c68cd527985bf606d3f7fcf06e2cd88a2c4c2e76bdee8dd342ca05bd5b5bd Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -699,19 +695,20 @@ impl<'a> Parser<'a> {
             }
             return Ok(Value::scalar(Atom::Const(n), 0));
         }
-        let token = self.position;
-        let start = self.tokens;
+        let token = self.cursor.position;
+        let start = self.cursor;
         let head = self.word()?;
         let name = head.raw;
         if column::declaration(2, self.peek().as_bytes(), 0) == 3 {
             self.identifier(head)?;
             loop {
-                let path = &start[..start.len() - self.tokens.len()];
+                let end = self.cursor.position;
                 self.word()?;
                 let component = self.word()?;
                 let export = self.identifier(component)?;
                 if column::declaration(2, self.peek().as_bytes(), 0) != 3 {
                     self.punctuation(1)?;
+                    let path = start.path(end, false).ok_or("PARSE_ERROR: missing call path")?;
                     return self.call(export, path, vars, nodes, lane, token);
                 }
             }
@@ -871,7 +868,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary dab4cac07b63496f6bef29c2e54c0dfe49ed2d6d8634fbfe03e3f5ff6720c84b Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary 51ba5036a5ae50d71e4bae41324d636834f9e863074960475c56a2cedc8af1e7 Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -885,9 +882,8 @@ impl<'a> Parser<'a> {
             .prior
             .and_then(|s| {
                 let slot = s.exports.slot(name)?;
-                let exact = !path.is_empty() && s.paths.get(slot - 1).is_some_and(|p| {
-                    p.len() == path.len() && p.iter().zip(path).all(|(a, b)| same_name(a.raw, b.raw))
-                });
+                let exact = !path.is_empty()
+                    && s.paths.get(slot - 1).is_some_and(|p| column::same_path(p, path));
                 let index = column::call_slot(slot, s.first, s.limit, !path.is_empty(), exact)?;
                 s.exports.values.get(index)
             })
@@ -973,7 +969,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary e54e3b9c2c329d0a14208e61baa2110873c3b2bb7312e04f5ff1fe14a356d6cf Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary b446bd85d9f41e0fcc3fdff0845c5c5bb3e814cdc62b6d098b7f864d056b7e5a Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -983,7 +979,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(Value, u64)> {
         let mut x = self.primary(vars, nodes, lane)?;
         loop {
-            let token = self.position;
+            let token = self.cursor.position;
             let action = column::expression_action(state, self.symbol());
             if action == 11 {
                 return Ok((x, action));
@@ -1075,13 +1071,13 @@ impl<'a> Parser<'a> {
         }
         Ok(value)
     }
-    // verus-boundary 0a6e224ef1de799c5a5d2e94a24d7fd155747d0d8cd21b62cdfb79d4fbde9bfb Look up the complete token in the generated terminal vocabulary.
+    // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.
     fn look(&self) -> u64 {
-        self.tokens.first().map_or(0, |t| t.body)
+        self.cursor.tokens.first().map_or(0, |t| t.body)
     }
-    // verus-boundary 40b485bb407b11a02377e9d687b8207c9eccbaf5c6c86ab7511507c3a54e6c1e Consume a nonempty slot using the original mismatch diagnostic.
+    // verus-boundary ad43980b22779894b77da525e694da1b8edf1b6c4a9b62ce8ae3cc21e383f2c3 Consume a nonempty slot using the original mismatch diagnostic.
     fn fixed(&mut self, code: u64) -> Result<()> {
-        self.consume(1, code, self.look(), Some(&TERMINALS[code as usize]))
+        self.consume(1, Slot::Body(code)).map(|_| ())
     }
     // verus-boundary 8d03ade69b97cdb67cc73e935e19cc59488001843cc83186e3ffbfc7c147cace Bind the index and read the numeric extent at the generated range action.
     fn indices(&mut self, vars: &Env, quantified: bool) -> Result<(String, usize)> {
@@ -1104,7 +1100,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary 7918784ce91d932dd407e4e02db7de90523822b818a66203a821737115eb4e08 Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary a2b8484818a5632836c78abccf1659f1a4033181a0fef9bfb9a6093e5be42f51 Resolve two expressions and materialize the selected pairs or borrow chain.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -1149,7 +1145,7 @@ impl<'a> Parser<'a> {
                     let (x, y) = pair.at(pos)?;
                     let step = column::borrow_plan(direction == 4, pos, x, y, previous)
                         .ok_or("PROOF_GAP: computed predicate operand")?;
-                    previous = Some(self.intern(nodes, step, self.position)?);
+                    previous = Some(self.intern(nodes, step, self.cursor.position)?);
                 }
                 ordered.push((previous.ok_or("TYPE_ERROR: empty comparison")?, Atom::Const(0)));
             }
@@ -1157,11 +1153,11 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    // verus-boundary 8221fae89de1e57ccc9fc873103d252fe7e65d17a03b5be7e81b90f4f80de2c9 Consume the verified prefix of the current token slice.
+    // verus-boundary 1ee2dd683ee401f187dd05fc86385e79c5cd5140b9194f0a48b5dbdffab9076f Consume the verified prefix of the current token slice.
     fn condition_groups(&mut self) -> Result<u64> {
-        let count = column::condition_groups(self.tokens).ok_or("CAPACITY: condition nesting")?;
+        let count = column::condition_groups(self.cursor.tokens).ok_or("CAPACITY: condition nesting")?;
         if count > 0 {
-            self.consume(count as usize, 5, self.look(), None)?;
+            self.consume(count as usize, Slot::Body(5))?;
         }
         Ok(count)
     }
@@ -1243,7 +1239,7 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    // verus-boundary b10b353f1b5915ee3bcf6c6b771da01af0ea4652aa09619c750bdf761bfb475a Capture loop fields and switch from the body to the saved postcondition cursor.
+    // verus-boundary 90e235fc6ceb9a493b7905393aeaa5be6d49512404498dab40e9be1dbf2a1aed Capture loop fields and switch from the body to the saved postcondition cursor.
     fn countdown(&mut self, mut post: Self, name: &str) -> Result<Countdown> {
         let mut stream = self;
         let (mut guard, mut invariant, mut step) = (0, 0, 0);
@@ -1261,12 +1257,12 @@ impl<'a> Parser<'a> {
         post.fixed(cmp)?;
         post.fixed(literal)?;
         let exit = if bound == 0 { post.number()? } else { bound };
-        if !column::contract_accept(true, post.tokens.len(), true) {
+        if !column::contract_accept(true, post.cursor.tokens.len(), true) {
             return Err("PROOF_GAP: unsupported loop postcondition".into());
         }
         Ok(Countdown { guard, invariant, step, exit })
     }
-    // verus-boundary a7d75c29a8ea64d71d1e7fe559bd9754b2bfcd07978fc319f1debf0ba4449079 Bind parameters and witnesses and materialize the chosen body and contract environments.
+    // verus-boundary 080c5c2321068bb0ae69b1312447992eaaacd00017ce4b5a900c5b6e160d25f7 Bind parameters and witnesses and materialize the chosen body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1302,7 +1298,7 @@ impl<'a> Parser<'a> {
             }
             names.push(name);
             f.params.push(ty);
-            self.consume(span, 1, 1, None).map_err(|_| "PARSE_ERROR: incomplete signature")?;
+            self.consume(span, Slot::Span).map_err(|_| "PARSE_ERROR: incomplete signature")?;
             if action != 1 {
                 break action == 3;
             }
@@ -1372,14 +1368,10 @@ impl<'a> Parser<'a> {
             return Err("PROOF_GAP: preconditions require scalar comparisons".into());
         }
         f.predicate_len = nodes.ordered.len();
-        let mut post = *self;
-        let body = self
-            .tokens
-            .iter()
-            .position(|x| column::consume(1, 1, open, x.body).0 == 1)
-            .ok_or("PARSE_ERROR: missing body")?;
-        post.tokens = &self.tokens[..body];
-        self.consume(body + 1, 1, 1, None)?;
+        let mut post = Self {
+            cursor: self.cursor.defer(open).ok_or("PARSE_ERROR: missing body")?,
+            ..*self
+        };
         let mut result = None;
         for op in column::body(self.look(), pair, f.inputs, ret.reg, f.params == [ret]) {
             match op {
@@ -1461,7 +1453,7 @@ impl<'a> Parser<'a> {
                 }
                 44 => {
                     let unchanged = nodes.body_len == nodes.ordered.len();
-                    if !column::contract_accept(true, post.tokens.len(), unchanged) {
+                    if !column::contract_accept(true, post.cursor.tokens.len(), unchanged) {
                         return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
                     }
                 }
@@ -1473,12 +1465,11 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 }
-// verus-boundary 55687d39757f0d1d57c04f30086611b11b990dc452509bdbd34d4e57dbb513bf Apply accepted declaration reads and scope changes to the module stream.
+// verus-boundary cdd67053f12419dda3d458c052c546455f85d3b35c94ba7c741eaf90cf6ed988 Apply accepted declaration reads and scope changes to the module stream.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
-        tokens: &tokens,
-        position: 0,
+        cursor: column::Cursor { tokens: &tokens, position: 0 },
         node_base: 0,
         binding: None,
         used_width: false,
@@ -1491,7 +1482,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
     let mut module = &tokens[..0];
     let mut module_start = 0;
     loop {
-        let declaration = p.tokens;
+        let declaration = p.cursor;
         let mut state = 0;
         let mut name = String::new();
         let mut ty = Type::default();
@@ -1541,7 +1532,8 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                 0 => continue,
                 1 => {
                     types = Types::new();
-                    module = &declaration[1..declaration.len() - p.tokens.len() - 1];
+                    module = declaration.path(p.cursor.position, true)
+                        .ok_or("PARSE_ERROR: missing module path")?;
                     module_start = first;
                 }
                 2 => {
@@ -1567,7 +1559,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
                 None => e,
             })?;
             let (action, total) = column::publish(
-                widths.len(), index, instance.used_width, expanded, instance.position - start.position,
+                widths.len(), index, instance.used_width, expanded, instance.cursor.position - start.cursor.position,
             );
             match action {
                 0 => return Err(format!("TYPE_ERROR: {key} must specify a lane width")),
@@ -1585,8 +1577,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             funcs.bind(name.clone(), f)
                 .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
             paths.push(module);
-            p.tokens = instance.tokens;
-            p.position = instance.position;
+            p.cursor = instance.cursor;
             p.node_base += node_count;
         }
     }

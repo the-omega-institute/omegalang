@@ -1103,15 +1103,164 @@ pub fn identifier(kind: u64, mark: u64, shadow: bool) -> u64 {
 
 /// Padded slots succeed even at EOF. A failed match never moves the cursor.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires left <= 4096, span <= 4096,
+    requires pos + left <= 4096, span <= 4096,
     ensures r.0 == (if want == 0 { 1int } else if left < span { 2 }
         else if seen != want { 0 } else { 1 }),
         r.1 == (if want != 0 && r.0 == 1 { span as int } else { 0 }),
-        r.1 <= left,
+        r.1 <= left, r.2 == pos + r.1, r.2 <= 4096,
 ))]
-pub fn consume(left: usize, span: usize, want: u64, seen: u64) -> (u64, usize) {
-    let (_, [event, step]) = generated_terminal::omega_consume([left as u64, span as u64, want, seen]);
-    (event, step as usize)
+fn consume(pos: usize, left: usize, span: usize, want: u64, seen: u64) -> (u64, usize, usize) {
+    let (_, [event, step, next]) = generated_terminal::omega_consume([
+        pos as u64, left as u64, span as u64, want, seen,
+    ]);
+    (event, step as usize, next as usize)
+}
+
+#[derive(Clone, Copy)]
+pub struct Cursor<'a> {
+    pub tokens: &'a [Token<'a>],
+    pub position: usize,
+}
+
+#[derive(Clone, Copy)]
+pub enum Slot<'a> {
+    Span,
+    Body(u64),
+    Operand(u64),
+    Name(&'a str),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn padding(s: Slot<'_>) -> bool {
+        match s { Slot::Body(n) | Slot::Operand(n) => n == 0, _ => false }
+    }
+
+    pub open spec fn slot_matches(s: Slot<'_>, t: Seq<Token<'_>>) -> bool {
+        match s {
+            Slot::Span => true,
+            Slot::Body(n) => t.len() > 0 && t[0].body == n,
+            Slot::Operand(n) => t.len() > 0 && t[0].operand == n,
+            Slot::Name(name) => t.len() > 0 && t[0].raw.spec_bytes() == name.spec_bytes(),
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+            1 <= span <= 4096,
+        ensures
+            r.is_ok() == (padding(slot) || (span <= old(self).tokens.len()
+                && slot_matches(slot, old(self).tokens@))),
+            r.is_err() ==> *final(self) == *old(self)
+                && r == Err(if span > old(self).tokens.len() { 2u64 } else { 0 }),
+            r.is_ok() ==> {
+                let n = if padding(slot) { 0int } else { span as int };
+                &&& r.unwrap()@ == old(self).tokens@.take(n)
+                &&& final(self).tokens@ == old(self).tokens@.skip(n)
+                &&& final(self).position == old(self).position + n
+            },
+            final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
+    ))]
+    pub fn take(&mut self, span: usize, slot: Slot<'_>) -> Result<&'a [Token<'a>], u64> {
+        let ts = self.tokens;
+        let (want, seen) = match slot {
+            Slot::Span => (1, 1),
+            Slot::Body(n) => (n, if ts.is_empty() { 0 } else { ts[0].body }),
+            Slot::Operand(n) => (n, if ts.is_empty() { 0 } else { ts[0].operand }),
+            Slot::Name(name) => (1, (!ts.is_empty() &&
+                name_order(ts[0].raw.as_bytes(), name.as_bytes()) == 0) as u64),
+        };
+        let (event, step, next) = consume(self.position, ts.len(), span, want, seen);
+        if event != 1 { return Err(event); }
+        self.tokens = &ts[step..];
+        self.position = next;
+        Ok(&ts[..step])
+    }
+
+    // The delayed contract excludes the first opening brace. The main
+    // cursor starts just past it and keeps the original absolute offset.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096, open > 0,
+        ensures match r {
+            None => *final(self) == *old(self) && (forall|i: int| 0 <= i < old(self).tokens.len()
+                ==> #[trigger] old(self).tokens[i].body != open),
+            Some(post) => {
+                let i = post.tokens.len() as int;
+                &&& i < old(self).tokens.len()
+                &&& post.position == old(self).position
+                &&& post.tokens@ == old(self).tokens@.take(i)
+                &&& old(self).tokens[i].body == open
+                &&& (forall|k: int| 0 <= k < i ==> #[trigger] post.tokens[k].body != open)
+                &&& final(self).tokens@ == old(self).tokens@.skip(i + 1)
+                &&& final(self).position == post.position + i + 1
+            },
+        },
+    ))]
+    pub fn defer(&mut self, open: u64) -> Option<Self> {
+        let ts = self.tokens;
+        let mut i = 0;
+        while i < ts.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(*self == *old(self)), verus_proof_expr!(ts == self.tokens),
+                verus_proof_expr!(self.position + ts.len() <= 4096),
+                open > 0, i <= ts.len(),
+                verus_proof_expr!(forall|k: int| 0 <= k < i ==> #[trigger] ts[k].body != open),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(ts.len() - i);
+            let (event, step, next) = consume(self.position, ts.len(), i + 1, open, ts[i].body);
+            if event == 1 {
+                let post = Self { tokens: &ts[..i], position: self.position };
+                self.tokens = &ts[step..];
+                self.position = next;
+                return Some(post);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.position + self.tokens.len() <= 4096,
+        ensures ({
+            let start = if declaration { 1int } else { 0 };
+            let n = end - self.position;
+            &&& r.is_some() == (2 * start < n <= self.tokens.len())
+            &&& r.is_some() ==> r.unwrap()@ == self.tokens@.subrange(start, n - start)
+        }),
+    ))]
+    pub fn path(&self, end: usize, declaration: bool) -> Option<&'a [Token<'a>]> {
+        if end <= self.position { return None; }
+        let count = end - self.position;
+        if count > self.tokens.len() { return None; }
+        let (_, [ok, lo, hi]) = generated_terminal::omega_capture([count as u64, declaration as u64]);
+        if ok == 0 { None } else { Some(&self.tokens[lo as usize..hi as usize]) }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (a.len() == b.len() && forall|k: int| 0 <= k < a.len()
+        ==> #[trigger] a[k].raw.spec_bytes() == b[k].raw.spec_bytes()),
+))]
+pub fn same_path(a: &[Token<'_>], b: &[Token<'_>]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            a.len() == b.len(), i <= a.len(),
+            verus_proof_expr!(forall|k: int| 0 <= k < i
+                ==> #[trigger] a[k].raw.spec_bytes() == b[k].raw.spec_bytes()),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(a.len() - i);
+        if name_order(a[i].raw.as_bytes(), b[i].raw.as_bytes()) != 0 { return false; }
+        i += 1;
+    }
+    true
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

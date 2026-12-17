@@ -62,15 +62,27 @@ fn identifier(kind:U64,mark:U64,shadow:U64) -> U64
     return select(shadow==1,2,select(kind==1,select(mark==14,0,1),0));
 }
 
-// Zero is a padding slot. A real slot consumes its entire span or nothing.
-// A short stream (2) is distinct from a mismatched terminal (0).
-fn consume(left:U64,span:U64,want:U64,seen:U64) -> Reg[2]
-    witness(left=5,span=5,want=1,seen=1) requires left<=4096 && span<=4096
+// Empty slots never consume a token. A mismatch (0) or short stream
+// (2) keeps both the input and its absolute position.
+fn consume(pos:U64,left:U64,span:U64,want:U64,seen:U64) -> Reg[3]
+    witness(pos=7,left=5,span=5,want=1,seen=1)
+    requires pos<=4096 && left<=4096 && span<=4096
     ensures result==[select(want<=0,1,select(span<=left,select(want==seen,1,0),2)),
-        select(want<=0,0,select(span<=left,select(want==seen,span,0),0))]
+        select(want<=0,0,select(span<=left,select(want==seen,span,0),0)),
+        pos+select(want<=0,0,select(span<=left,select(want==seen,span,0),0))]
 {
     let event=select(want<=0,1,select(span<=left,select(want==seen,1,0),2));
-    return [event,select(want<=0,0,select(span<=left,select(want==seen,span,0),0))];
+    let step=select(want<=0,0,select(span<=left,select(want==seen,span,0),0));
+    return [event,step,pos+step];
+}
+
+// A declaration drops 'module' and ';'. A qualified call records the
+// full path before the final separator. Neither path can be empty.
+fn capture(count:U64,decl:U64) -> Reg[3]
+    witness(count=5,decl=1) requires decl<=1 && decl<=count && count<=4096
+    ensures result==[select(count<=decl+decl,0,1),decl,count-decl]
+{
+    return [select(count<=decl+decl,0,1),decl,count-decl];
 }
 
 // Signature start, type annotation, witness assignment and result binding.
