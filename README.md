@@ -304,9 +304,14 @@ undelimited walks. [Verus](src/column.rs) checks each name and assignment,
 the words read for each parameter, their narrow limits, and consecutive
 SSA input slots across all parameters. [Rust](src/front.rs) supplies names,
 types and empty lane buffers in declaration order and renders diagnostics.
-Omitting the witness consumes no tokens and preserves the solver's layout. Implicit
-limits follow explicit requirements in word order, skipping exact duplicates.
-Narrow local results retain their checks even when unused.
+Omitting the witness consumes no tokens and preserves the solver's layout.
+Omega selects the shift for each word's maximum and decides whether to add
+a bound. Verus checks the mask, every unsized literal and the complete
+sequence of requirements against the supplied word layout. The explicit
+prefix keeps its order and duplicates. For an 8-bit input, only an exact
+`x <= 255` in that prefix suppresses the implicit bound. Both `255 <= x`
+and `x <= 254` keep their own meaning. Missing bounds follow in input
+order. Narrow local results retain their checks even when unused.
 
 For `Nat[65]`, only the high word is limited to one bit. The witness
 `[256,1]` fits. For `Reg[2,8]` the same input exceeds the first lane's

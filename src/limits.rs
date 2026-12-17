@@ -138,17 +138,3 @@ pub fn fits(used: usize, extra: usize, limit: usize) -> bool {
 pub fn select(left: u64, right: u64, yes: u64, no: u64) -> u64 {
     if left <= right { yes } else { no }
 }
-
-/// Maximum legal value in a lane. Zero marks an invalid bit count.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        (bits == 0 || bits > 64) ==> r == 0,
-        1 <= bits <= 64 ==> r == u64::MAX >> (64u8 - bits),
-))]
-pub fn limit(bits: u8) -> u64 {
-    if bits == 0 || bits > 64 {
-        0
-    } else {
-        u64::MAX >> (64 - bits)
-    }
-}

@@ -1544,7 +1544,15 @@ impl<'a> Cursor<'a> {
                     return Ok(Heading::Alias(ts[1].raw));
                 }
                 7 => return Err(DeclError::Binder(key, word)),
-                8 => return Ok(Heading::End),
+                8 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(i == 0 && exports > 0);
+                        if i < ts.len() { assert(ts[i as int].operand <= 20); }
+                        assert(ext_equal(ts@.skip(0), ts@));
+                    }
+                    return Ok(Heading::End);
+                }
                 9 => return Err(DeclError::Empty),
                 _ => {}
             }
@@ -2685,6 +2693,91 @@ pub fn needs_bound(bits: u16, known: bool) -> bool {
     generated_operand::omega_bound([bits as u64, known as u64]).1[0] == 1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn word_cap(bits: u16) -> u64 {
+        if bits == 0 || bits > 64 { 0 } else { u64::MAX >> (64u16 - bits) }
+    }
+
+    pub open spec fn with_limits(prefix: Seq<(Atom, Atom)>, widths: Seq<(usize, u8)>, n: int)
+        -> Seq<(Atom, Atom)>
+        decreases n
+    {
+        if n <= 0 { prefix }
+        else {
+            let before = with_limits(prefix, widths, n - 1);
+            let (index, bits) = widths[n - 1];
+            let pair = (Atom::Param(index), Atom::Const(word_cap(bits as u16)));
+            if bits >= 64 || prefix.contains(pair) { before } else { before.push(pair) }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires bits <= 4096,
+    ensures r == word_cap(bits),
+))]
+pub fn limit(bits: u16) -> u64 {
+    let (_, [_, shift]) = generated_operand::omega_bound([bits as u64, 0]);
+    if shift == 64 { 0 } else { u64::MAX >> shift }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires bits <= 4096,
+    ensures r == if bits < 64 { Some((a, Atom::Const(word_cap(bits)))) } else { None },
+))]
+pub fn local_bound(a: Atom, bits: u16) -> Option<(Atom, Atom)> {
+    if needs_bound(bits, false) { Some((a, Atom::Const(limit(bits)))) } else { None }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == prefix@.contains(pair),
+))]
+fn has_bound(prefix: &[(Atom, Atom)], pair: (Atom, Atom)) -> bool {
+    let mut i = 0;
+    while i < prefix.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= prefix.len(),
+            verus_proof_expr!(forall|j: int| 0 <= j < i ==> prefix@[j] != pair),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(prefix.len() - i);
+        if same_bound(prefix[i], pair) { return true; }
+        i += 1;
+    }
+    false
+}
+
+// Only the original conditions participate in lookup. The layout pass
+// supplies narrow word indices in input order, once per input word.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(rows)@.take(old(rows)@.len() as int) == old(rows)@,
+        final(rows)@ == with_limits(old(rows)@, widths@, widths@.len() as int),
+))]
+pub fn append_limits(rows: &mut Vec<(Atom, Atom)>, widths: &[(usize, u8)]) {
+    let explicit = rows.len();
+    let mut i = 0;
+    while i < widths.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= widths.len(), explicit <= rows.len(),
+            verus_proof_expr!(explicit == old(rows)@.len()),
+            verus_proof_expr!(rows@.take(explicit as int) == old(rows)@),
+            verus_proof_expr!(rows@ == with_limits(old(rows)@, widths@, i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(widths.len() - i);
+        let (index, width) = widths[i];
+        let pair = (Atom::Param(index), Atom::Const(limit(width as u16)));
+        let known = has_bound(&rows[..explicit], pair);
+        if needs_bound(width as u16, known) {
+            rows.push(pair);
+        }
+        i += 1;
+    }
+}
+
 /// Two known widths must agree. An unsized literal inherits the other width.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
@@ -2797,6 +2890,36 @@ pub fn literal_fits(a: Atom, cap: u64) -> bool {
     let (origin, value) = key(a);
     let (_, [ok]) = generated_expr::omega_literal_fits([origin, value, cap]);
     ok == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires bits <= 4096,
+    ensures r == (source != 0 || bits == 0 ||
+        forall|j: int| 0 <= j < lanes@.len() ==> match #[trigger] lanes@[j] {
+            Atom::Const(n) => n <= word_cap(if bits > 64 { 64u16 } else { bits }),
+            _ => false,
+        }),
+))]
+pub fn literals_fit(source: u16, bits: u16, lanes: &[Atom]) -> bool {
+    let width = literal_width(source, bits);
+    if width == 0 { return true; }
+    let cap = limit(width as u16);
+    let mut i = 0;
+    while i < lanes.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= lanes.len(), source == 0, bits != 0,
+            verus_proof_expr!(cap == word_cap(if bits > 64 { 64u16 } else { bits })),
+            verus_proof_expr!(forall|j: int| 0 <= j < i ==> match #[trigger] lanes@[j] {
+                Atom::Const(n) => n <= cap, _ => false,
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(lanes.len() - i);
+        if !literal_fits(lanes[i], cap) { return false; }
+        i += 1;
+    }
+    true
 }
 
 /// Resolve one word without resizing or truncating either operand.
