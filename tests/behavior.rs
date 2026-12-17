@@ -1291,6 +1291,70 @@ fn bit_tails_keep_padding_out_of_the_term() {
     }
 }
 
+impl column::Cell {
+    fn expressions(self, n: i128) -> Result<(String, String, char)> {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let tag = column::write_terms(self.op, self.x, self.y, 0, n, &mut a, &mut b)
+            .map_err(|e| proof::pair_error(column::PairError::Term(e)))?;
+        Ok((String::from_utf8(a).unwrap(), String::from_utf8(b).unwrap(), char::from(tag)))
+    }
+}
+
+#[test]
+fn paired_trace_uses_the_same_name_and_actual_operands_on_both_sides() {
+    use column::{Cell, Op::*};
+    let table = column::proof_templates();
+    let rows = [
+        Cell { op: Add, x: 1, y: 2 },
+        Cell { op: Add, x: 2, y: 1 },
+        Cell { op: Sub, x: 0, y: u64::MAX },
+        Cell { op: Add, x: u64::MAX, y: 1 },
+        Cell { op: Sub, x: u64::MAX, y: u64::MAX },
+    ];
+    let (mut target, mut script) = (Vec::new(), Vec::new());
+    column::write_trace(&table, b"replay256", &rows, &mut target, &mut script).unwrap();
+    let target = String::from_utf8(target).unwrap();
+    let lines: Vec<_> = target.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0], "theorem replay256_witness: $ claim ( b1 ( b1 n0 ) ) $ > $ claim ( a100 ( a010 n0 dead ) dead ) $;");
+    assert_eq!(lines[1], "theorem replay256_trace1: $ claim ( b1 ( b1 n0 ) ) $ > $ claim ( a010 ( a100 n0 dead ) dead ) $;");
+    for (line, suffix) in lines.iter().zip(["witness","trace1","trace2","trace3","sound"]) {
+        assert!(line.starts_with(&format!("theorem replay256_{suffix}: ")));
+    }
+    assert_eq!(String::from_utf8(script).unwrap(), concat!(
+        "  (arithmetic 'replay256_witness 'a 1 2 3)\n",
+        "  (arithmetic 'replay256_trace1 'a 2 1 3)\n",
+        "  (arithmetic 'replay256_trace2 's 0 18446744073709551615 {0 - 18446744073709551615})\n",
+        "  (arithmetic 'replay256_trace3 'a 18446744073709551615 1 18446744073709551616)\n",
+        "  (arithmetic 'replay256_sound 's 18446744073709551615 18446744073709551615 0)\n",
+    ));
+}
+
+#[test]
+fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
+    use column::{Cell, Op, PairError, proof_templates, write_trace};
+    let cells = [Cell { op: Op::Add, x: 1, y: 2 }, Cell { op: Op::Sub, x: 1, y: 2 }];
+    let table = proof_templates();
+    let mut target = b"prefix".to_vec();
+    let mut script = b"body".to_vec();
+    for (row, pos, byte) in [(3, 0, 256), (2, 0, 64), (6, 2, 0), (5, 0, 0)] {
+        let mut broken = table;
+        broken[row][pos] = byte;
+        assert!(matches!(write_trace(&broken,b"x",&cells,&mut target,&mut script),
+            Err(PairError::Layout(_,_,bad)) if bad == (byte > 255)));
+        assert_eq!(target, b"prefix");
+        assert_eq!(script, b"body");
+    }
+    let mut valid = Vec::new();
+    write_trace(&table,b"x",&cells,&mut Vec::new(),&mut valid).unwrap();
+    script.resize(proof::OUTPUT_BYTES - 3 - valid.len() + 1, b' ');
+    let prior = script.clone();
+    assert!(matches!(write_trace(&table,b"x",&cells,&mut target,&mut script),
+        Err(PairError::Capacity(1,name)) if name == b"x_sound"));
+    assert_eq!(target, b"prefix");
+    assert_eq!(script, prior);
+}
+
 #[test]
 fn bit_proof_ends_at_zero_carry_or_deficit() {
     use column::{Cell, Op::*};
@@ -1399,7 +1463,7 @@ fn rust_templates_expand_all_rows_and_reject_wrong_field_counts() {
         assert_eq!(slot, arity[i], "row {i}");
         for count in 0..=args.len() {
             let mut out = b"prefix".to_vec();
-            let result = column::render_rust(&mut out, row, column::Fields::Text(&args[..count]));
+            let result = column::render_row(&mut out, row, column::Fields::Text(&args[..count]));
             if count == slot {
                 result.unwrap();
                 assert_eq!(out, expected);
@@ -1411,7 +1475,7 @@ fn rust_templates_expand_all_rows_and_reject_wrong_field_counts() {
     }
     let mut out = Vec::new();
     for row in &native::templates()[24..26] {
-        column::render_rust(&mut out, row, column::Fields::Text(&["3", "a", "b"])).unwrap();
+        column::render_row(&mut out, row, column::Fields::Text(&["3", "a", "b"])).unwrap();
     }
     assert_eq!(out, b"    let t3 = a.checked_add(b).unwrap();\n    let t3 = a.checked_sub(b).unwrap();\n");
 }
@@ -3893,10 +3957,10 @@ fn emitted_templates_regenerate_and_keep_operand_order() {
     assert!(target.contains("theorem order_sound: $ claim "));
     assert!(proof.contains("(arithmetic 'order_trace3 's 3 5 {0 - 2})"));
     assert!(proof.contains("(arithmetic 'order_sound 'a 3 0 3)"));
-    assert_eq!(
-        emit::expand(emit::omega_row_text, 2, &["s001", "@"]),
-        "s001_@"
-    );
+    let mut text = Vec::new();
+    column::render_row(&mut text, &column::proof_templates()[4],
+        column::Fields::Text(&["s001", "@"])).unwrap();
+    assert_eq!(text, b"s001_@");
 }
 
 #[test]

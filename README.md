@@ -567,9 +567,17 @@ closing bytes of the MM1 script.
 MM0 reads the name, expected digits and actual bit expression. MM1 reads
 the same name, operation, left operand, right operand and signed result.
 For example, swapping 1 and 2 preserves the sum 3 but changes the bit
-expression and the MM1 call. [Verus](src/column.rs) checks the two lists
-and their bindings. [Rust](src/proof.rs) supplies the strings, invokes the
-templates and appends their output to the selected buffers.
+expression and the MM1 call. The generated `proof_rows` supplies nine
+layouts. `row_output` wraps the magnitude in `{0 - @}` exactly when a
+subtraction has a smaller left operand.
+
+[Verus](src/column.rs) checks the template columns and the entire
+`write_trace` loop. Every successful pair uses the same theorem name
+at the same position, both original operands and the exact signed result.
+An error restores both buffers to their contents before this trace.
+The proof starts with the supplied label and cells. [Rust](src/proof.rs)
+collects them from the SSA and witness, provides the cached layouts,
+opens and closes each segment and checks the final UTF-8.
 
 [proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
 operand order, number of conversions and name suffix for the concrete
@@ -906,8 +914,8 @@ Expanding `@/@` with `a@` and `水` produces `a@/水`.
 [Verus](src/column.rs) checks the entire `column::render` loop for
 termination, exact output bytes, consumption of each field once in
 order, and the position and field of each rejection. The caller supplies
-the fields in order. [Rust](src/emit.rs) selects the fixed layout and
-kind and checks the final UTF-8. The proof assumes that the layout
+the fields in order. The proof and Rust writers use cached rows.
+[Rust](src/emit.rs) selects layouts for queries and checks UTF-8. The proof assumes that the layout
 accepts every position from 0 through 128 for that kind and returns the
 corresponding raw value. The 129-element sequence used in the proof is
 erased at build time. The loop reads only the requested positions.

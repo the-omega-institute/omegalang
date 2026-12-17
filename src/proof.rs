@@ -2,8 +2,8 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, Cell, Interval, OrderSource, Record, TermError, TraceError, Writeback, concrete, proof_cells, proof_slot},
-    emit::{decimal, expand, omega_name_suffix, omega_proof_stmt, omega_row_text},
+    column::{self, Cell, Interval, OrderSource, Record, TermError, TraceError, Writeback, concrete, proof_cells, PairError},
+    emit::decimal,
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
@@ -301,19 +301,6 @@ impl Cell {
     fn result(self) -> i128 {
         crate::limits::signed(self.op == Op::Add, self.x, self.y)
     }
-    // verus-boundary 0d301b7845127b4248ffba1a50c734a7a583dfdd432a0636c75fe37a5e613877 Allocate private term buffers and publish only the verified pair and operation.
-    pub(crate) fn expressions(self, n: i128) -> Result<(String, String, char)> {
-        let width = (u64::BITS - (self.x | self.y).leading_zeros()) as usize;
-        let mut expected = Vec::with_capacity(7 * width + 9);
-        let mut actual = Vec::with_capacity(14 * width + 9);
-        let tag = column::write_terms(self.op, self.x, self.y, 0, n, &mut expected, &mut actual)
-            .map_err(|e| match e {
-                TermError::Digit => "PROOF_GAP: digit mismatch",
-                TermError::Terminal => "PROOF_GAP: terminal mismatch",
-            })?;
-        let text = |bytes| String::from_utf8(bytes).map_err(|_| "PROOF_GAP: invalid cell name");
-        Ok((text(expected)?, text(actual)?, char::from(tag)))
-    }
 }
 
 // verus-boundary 872bdbbe7b6450557e9c78dfba042a7a8ac297941648041a2049156ee782d754 Write MM0 declarations and MM1 macro invocations from the witness trace.
@@ -539,48 +526,39 @@ fn row_loop(c: Countdown, mut x: u64, cells: &mut Vec<Cell>) -> Result<()> {
     }
 }
 
-// verus-boundary 58ba8fa4f1e728d0aa254b80f49d7298de5b56c42714107ba98cec31037d77a7 Supply the conversion strings and append the two bound layouts in order within the byte limits.
-fn write_trace(label: &str, cells: &[Cell], target: &mut String, proof: &mut String) -> Result<()> {
-    for (i, c) in cells.iter().enumerate() {
-        let slot = proof_slot(i, cells.len()).ok_or("PROOF_GAP: invalid trace slot")?;
-        let n = c.result();
-        let plan = column::row_output(slot, n < 0);
-        let index = decimal(i as u128);
-        let suffix = expand(omega_name_suffix, slot, &[index.as_str()][..plan.index_count]);
-        let name = expand(omega_row_text, 2, &[label, &suffix]);
-        let (expected, actual, tag) = c.expressions(n)?;
-        let magnitude = decimal(n.unsigned_abs());
-        let wrapped = if plan.wrapper == 0 { String::new() }
-            else { expand(omega_row_text, plan.wrapper, &[&magnitude]) };
-        for (kind, count, fields) in plan.bind(
-            &name, &expected, &actual, &tag.to_string(),
-            &decimal(c.x.into()), &decimal(c.y.into()), &magnitude, &wrapped,
-        ) {
-            let output = if kind == 0 { &mut *target } else { &mut *proof };
-            let text = expand(omega_proof_stmt, kind, &fields[..count]);
-            match column::row_space(kind + 1, output.len(), text.len()) {
-                1 => output.push_str(&text),
-                3 => return Err(format!("CAPACITY: target.mm0 byte {OUTPUT_BYTES} at {name}")),
-                4 => return Err(format!("CAPACITY: proof.mm1 byte {OUTPUT_BYTES} at {name}")),
-                _ => unreachable!(),
-            }
+// verus-boundary 11589e4a0ed53e73ac77bc3ca7519c92cac2e67e50b3e79621e134ae6dbcdf21 Keep the original byte limit and first failing theorem in the CLI diagnostic.
+pub(crate) fn pair_error(error: PairError) -> String {
+    match error {
+        PairError::Slot => "PROOF_GAP: invalid trace slot".into(),
+        PairError::Term(TermError::Digit) => "PROOF_GAP: digit mismatch".into(),
+        PairError::Term(TermError::Terminal) => "PROOF_GAP: terminal mismatch".into(),
+        PairError::Layout(_, _, true) => "PROOF_GAP: non-byte in compiler layout".into(),
+        PairError::Layout(pos, field, false) => format!("PROOF_GAP: invalid compiler layout at byte {pos}, field {field}"),
+        PairError::Capacity(kind, name) => {
+            let file = if kind == 0 { "target.mm0" } else { "proof.mm1" };
+            format!("CAPACITY: {file} byte {OUTPUT_BYTES} at {}", String::from_utf8_lossy(&name))
         }
     }
-    Ok(())
 }
 
-// verus-boundary a57f6c42721460377a33c114c08a4caa4f0b56bc8a2de1c04fb2adc97f06d8f1 Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
+// verus-boundary 01e2883f003bee96e9c49b47fc4ff244a3b617a7ffb59a20add0a444270b2d7b Traverse the selected SSA ranges, retain row storage and dispatch the generated phases.
 fn emit_rows<'a>(
     genesis: &str,
     rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
     mut split: Option<&mut dyn FnMut(usize, (String, String)) -> Result<()>>,
 ) -> Result<(String, String)> {
+    static TABLE: std::sync::OnceLock<column::ProofTemplates> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(column::proof_templates);
     let begin = || {
-        let mut proof = format!("{genesis}\n{}", include_str!("../tactics/omega_norm.mm1"));
-        proof.push_str(&expand(omega_row_text, 3, &[]));
-        (genesis.to_owned(), proof)
+        let mut proof = format!("{genesis}\n{}", include_str!("../tactics/omega_norm.mm1")).into_bytes();
+        crate::emit::check_layout(column::render_row(&mut proof, &table[7], column::Fields::Parts(&[])));
+        (genesis.as_bytes().to_vec(), proof)
     };
-    let close = expand(omega_row_text, 4, &[]);
+    let finish = |target: Vec<u8>, mut proof: Vec<u8>| -> Result<(String, String)> {
+        crate::emit::check_layout(column::render_row(&mut proof, &table[8], column::Fields::Parts(&[])));
+        let text = |bytes| String::from_utf8(bytes).map_err(|_| "PROOF_GAP: invalid cell name");
+        Ok((text(target)?, text(proof)?))
+    };
     let space = if split.is_some() { 3 } else { 0 };
     let (mut target, mut proof) = begin();
     let mut emitted = 0usize;
@@ -633,21 +611,20 @@ fn emit_rows<'a>(
                     )),
                     5 => {
                         // The current row is complete, but none of it was written yet.
-                        proof.push_str(&close);
                         split.as_mut().ok_or("PROOF_GAP: unexpected replay part")?(
-                            offset, (target, proof),
+                            offset, finish(target, proof)?,
                         )?;
                         (target, proof) = begin();
                         emitted = cells.len();
                     }
                     _ => unreachable!(),
                 },
-                9 => write_trace(&label, &cells, &mut target, &mut proof)?,
+                9 => column::write_trace(table, label.as_bytes(), &cells, &mut target, &mut proof)
+                    .map_err(pair_error)?,
                 10 => break,
                 _ => unreachable!(),
             }
         }
     }
-    proof.push_str(&close);
-    Ok((target, proof))
+    finish(target, proof)
 }
