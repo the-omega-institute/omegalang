@@ -120,33 +120,31 @@ fn fresh(alias:U64,known:U64) -> U64
 }
 
 // Mode 0 walks slots, 1 reads call arguments, 2 reads a named witness.
-// Only a live entry in mode 2 consumes the name and assignment.
-fn step(count:U64,done:U64,reverse:U64,mode:U64) -> Reg[3]
-    witness(count=2,done=1,reverse=0,mode=2)
-    requires done<=count && done<=18446744073709551614 && reverse<=1 && mode<=2
+// Phase 0 is a standalone walk. In a call, 1..5 visit arguments, nodes,
+// premises, inherited checks and results. Close arguments (6), stop after results (7).
+fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[5]
+    witness(count=2,done=1,reverse=0,mode=2,phase=0)
+    requires done<=count && done<=18446744073709551614 && reverse<=1 && mode<=2 && phase<=5
     ensures result==[select(1<=mode,select(count<=done,5,select(done<=0,0,8)),0),
         select(1<=reverse,count-done,select(count<=done,0,done+1)),
-        select(mode==2,select(count<=done,0,1),0)]
+        select(mode==2,select(count<=done,0,1),0),
+        select(count<=done,select(phase==1,6,select(phase==5,7,0)),phase),
+        select(count<=done,phase+1,phase)]
 {
     let sep=select(count<=done,5,select(done<=0,0,8));
     let next=select(count<=done,0,done+1);
     let label=select(count<=done,0,1);
-    return [select(1<=mode,sep,0),select(1<=reverse,count-done,next),select(mode==2,label,0)];
+    let end=select(phase==1,6,select(phase==5,7,0));
+    return [select(1<=mode,sep,0),select(1<=reverse,count-done,next),select(mode==2,label,0),
+        select(count<=done,end,phase),select(count<=done,phase+1,phase)];
 }
 
-// Compute successors once per call. Reject (0) before parsing arguments
-// (1), then visit nonempty nodes (2), premises (3), checks (4), results (5).
-fn call(looped:U64,paired:U64,nodes:U64,premises:U64,checks:U64) -> Reg[5]
-    witness(looped=0,paired=0,nodes=0,premises=1,checks=0)
-    requires looped<=1 && paired<=1
-    ensures result==[select(1<=looped,0,select(1<=paired,0,1)),
-        select(nodes<=0,select(premises<=0,select(checks<=0,5,4),3),2),
-        select(premises<=0,select(checks<=0,5,4),3),select(checks<=0,5,4),5]
+// Reject loops and paired exits before consuming any argument.
+fn call(looped:U64,paired:U64) -> U64
+    witness(looped=0,paired=0) requires looped<=1 && paired<=1
+    ensures result==select(1<=looped,0,select(1<=paired,0,1))
 {
-    let inherit=select(checks<=0,5,4);
-    let require=select(premises<=0,inherit,3);
-    return [select(1<=looped,0,select(1<=paired,0,1)),
-        select(nodes<=0,require,2),require,inherit,5];
+    return select(1<=looped,0,select(1<=paired,0,1));
 }
 
 // Node operands, both ends of a bound and every result use the same

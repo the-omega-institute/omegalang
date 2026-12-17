@@ -719,7 +719,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 252c4d1cef5de6b37067a7fe5b201927fba062b8e258ef37d19d626cd75cf39d Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
+    // verus-boundary d7cba345fff0e810d22d99c967b3a3a465cb3dc3e64d6de5ad2c9cdaec4d96da Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
     fn call(
         &mut self,
         name: &str,
@@ -741,75 +741,51 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| {
                 format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
             })?;
-        let mut args = Vec::new();
+        use column::CallItem;
+        let sizes = [callee.params.len(), callee.nodes.len(), callee.requires.len(),
+            callee.checks.len(), callee.result.len()];
+        let mut call = column::start_call(callee.countdown.is_some(), !callee.fallback.is_empty(), sizes)
+            .ok_or_else(|| format!("TYPE_ERROR: {name} is not a straight-line function"))?;
+        let mut args = Vec::with_capacity(callee.inputs);
         let mut temps = Vec::new();
-        let bind = |a: Atom, args: &[Atom], t: &[Atom]| {
-            column::call_source(a, args, t).ok_or("TYPE_ERROR: invalid call operand")
-        };
-        let plan = column::call_plan(
-            callee.countdown.is_some(), !callee.fallback.is_empty(),
-            callee.nodes.len(), callee.requires.len(), callee.checks.len(),
-        );
-        let slots = |count| {
-            let mut done = 0;
-            std::iter::from_fn(move || {
-                let i = column::operand_step(count, done, false)?;
-                done = i + 1;
-                Some(i)
-            })
-        };
-        let mut phase = plan[0];
-        loop {
-            match phase {
-                1 => {
-                    args.reserve(callee.inputs);
-                    let mut done = 0;
-                    loop {
-                        let (sep, next, _) = column::formal(callee.params.len(), done, 1);
-                        self.punctuation(sep)?;
-                        if next == 0 {
-                            break;
-                        }
-                        let actual = self.expr(vars, nodes, lane)?.typed(callee.params[next - 1])
-                            .ok_or_else(|| format!("TYPE_ERROR: argument {next} of {name} at token {token}"))?;
-                        args.extend(actual.lanes);
-                        done = next;
-                    }
+        let mut checks = callee.checks.iter();
+        let mut lanes = Vec::new();
+        const INVALID: &str = "TYPE_ERROR: invalid call operand";
+        while let Some(step) = call.next() {
+            match step {
+                CallItem::Argument(mark, i) => {
+                    self.punctuation(mark)?;
+                    let value = self.expr(vars, nodes, lane)?.typed(callee.params[i])
+                        .ok_or_else(|| format!("TYPE_ERROR: argument {} of {name} at token {token}", i+1))?;
+                    args.extend(value.lanes);
                 }
-                2 => {
+                CallItem::Close(mark) => {
+                    self.punctuation(mark)?;
                     temps.reserve(callee.nodes.len());
-                    for i in slots(callee.nodes.len()) {
-                        let mapped = column::inline_node(callee.nodes[i], &args, &temps)
-                            .ok_or("TYPE_ERROR: invalid call operand")?;
-                        temps.push(self.intern(nodes, mapped, token)?);
-                    }
+                    lanes.reserve(callee.result.len());
                 }
-                3 | 4 => {
-                    let merge = |&(a, b): &Bound, reason| -> Result<()> {
-                        let key = (bind(a, &args, &temps)?, bind(b, &args, &temps)?);
-                        vars.obligation(key, reason, token)
+                CallItem::Node(i) => {
+                    let node = column::inline_node(callee.nodes[i], &args, &temps).ok_or(INVALID)?;
+                    temps.push(self.intern(nodes, node, token)?);
+                }
+                CallItem::Premise(_) | CallItem::Check(_) => {
+                    let (&(a, b), reason) = match step {
+                        CallItem::Premise(i) => (&callee.requires[i], "call precondition"),
+                        _ => {
+                            let (key, &reason) = checks.next().ok_or(INVALID)?;
+                            (key, reason)
+                        }
                     };
-                    if phase == 3 {
-                        for i in slots(callee.requires.len()) {
-                            merge(&callee.requires[i], "call precondition")?;
-                        }
-                    } else {
-                        for (_, (bound, &reason)) in slots(callee.checks.len()).zip(&callee.checks) {
-                            merge(bound, reason)?;
-                        }
-                    }
+                    let left = column::call_source(a, &args, &temps).ok_or(INVALID)?;
+                    let right = column::call_source(b, &args, &temps).ok_or(INVALID)?;
+                    vars.obligation((left, right), reason, token)?;
                 }
-                5 => {
-                    let mut lanes = Vec::with_capacity(callee.result.len());
-                    for i in slots(callee.result.len()) {
-                        lanes.push(bind(callee.result[i], &args, &temps)?);
-                    }
-                    return Ok(Value { reg: callee.output.reg, bits: callee.output.bits, lanes });
+                CallItem::Result(i) => {
+                    lanes.push(column::call_source(callee.result[i], &args, &temps).ok_or(INVALID)?);
                 }
-                _ => return Err(format!("TYPE_ERROR: {name} is not a straight-line function")),
             }
-            phase = plan[phase as usize];
         }
+        Ok(Value { reg: callee.output.reg, bits: callee.output.bits, lanes })
     }
     // verus-boundary 762ce0e70b0d6a942076365865ca16721efefac7572a0e0f2f4fd39ef76317aa Translate left-associated source expressions to a typed SSA graph.
     fn expr(
