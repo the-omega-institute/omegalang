@@ -566,23 +566,31 @@ pub fn omega_merge(x: [u64; 3]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 12u64,
+    requires x[0] <= 11u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (6u64 as int) <= (x[0] as int) { 2u64 as int } else { 0u64 as int };
-                let t1 = if (x[0] as int) <= (6u64 as int) { t0 as int } else { 0u64 as int };
+                let t0 = if (6u64 as int) <= (x[0] as int) { 2u64 as int } else { 3u64 as int };
+                let t1 = if (x[0] as int) <= (6u64 as int) { t0 as int } else { 3u64 as int };
                 let t2 = if (5u64 as int) <= (x[0] as int) { 1u64 as int } else { t1 as int };
                 let t3 = if (x[0] as int) <= (5u64 as int) { t2 as int } else { t1 as int };
-                r.1[0] == t3
+                let t4 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { t3 as int };
+                let t5 = if (11u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
+                let t6 = if (x[0] as int) <= (11u64 as int) { t5 as int } else { 1u64 as int };
+                let t7 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { t6 as int };
+                r.1[0] == t4 && r.1[1] == t7
             },
 ))]
-pub fn omega_arithmetic(x: [u64; 1]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 12u64);
-    let t0 = if 6u64 <= x[0] { 2u64 } else { 0u64 };
-    let t1 = if x[0] <= 6u64 { t0 } else { 0u64 };
+pub fn omega_continuation(x: [u64; 1]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 11u64);
+    let t0 = if 6u64 <= x[0] { 2u64 } else { 3u64 };
+    let t1 = if x[0] <= 6u64 { t0 } else { 3u64 };
     let t2 = if 5u64 <= x[0] { 1u64 } else { t1 };
     let t3 = if x[0] <= 5u64 { t2 } else { t1 };
-    (true, [t3])
+    let t4 = if x[0] <= 0u64 { 0u64 } else { t3 };
+    let t5 = if 11u64 <= x[0] { 0u64 } else { 1u64 };
+    let t6 = if x[0] <= 11u64 { t5 } else { 1u64 };
+    let t7 = if x[0] <= 0u64 { 0u64 } else { t6 };
+    (true, [t4, t7])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

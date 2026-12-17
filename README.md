@@ -111,9 +111,17 @@ to schedule each word and stop at the end. Its `row` rule chooses independent
 lane arithmetic or a carry or borrow chain. For wide `x <= y` it tests
 the final borrow of `y - x` against zero. For `x >= y` the inputs swap.
 Only a 64-bit scalar equality starting at the original body boundary
-can try sum regrouping. Verus checks one step at a time. Rust supplies
-the number of completed words, the actual body boundary and the SSA
-reference to the preceding carry or borrow.
+can try sum regrouping.
+
+After each operand, `parse` and `continuation` select the operator or exit
+and how many tokens to consume. Only punctuation matters at that point.
+The outer expression leaves its delimiter in place. Groups and `select`
+consume their own separators. Verus checks the cursor against the token marks.
+Each arithmetic step appends the preceding low word to the result and uses
+the returned high bit in both nodes of the next wide word. The proof checks
+that order, the final carry or borrow check and the partial width requested.
+Rust still parses the next primary, supplies the body boundary, binds the
+requested SSA nodes, records checks and returns their references in order.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

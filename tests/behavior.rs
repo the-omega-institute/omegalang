@@ -4001,6 +4001,51 @@ fn wiring_rejects_computation_without_a_branch_path() {
 }
 
 #[test]
+fn infix_cursor_consumes_only_its_own_separator() {
+    use column::{Cursor, Infix::*, Op};
+    for text in ["+", "-", ")", "<=", "==", ",", "=>", "(", "select", "1", "B", "[", "]", ";", ""] {
+        let source = if text.is_empty() { String::new() } else { format!("{text} rest") };
+        let tokens = front::lex(&source).unwrap();
+        for state in 1..=6 {
+            let mut c = Cursor { tokens: &tokens, position: 4096 - tokens.len() };
+            let (expected, taken) = match (text, state) {
+                ("+", _) => (Extend(Op::Add), 1),
+                ("-", _) => (Extend(Op::Sub), 1),
+                (_, 1) => (Return(11), 0),
+                (")", 2 | 6) => (Return(7), 1),
+                ("<=", 3) => (Return(8), 1),
+                ("==", 3) => (Return(9), 1),
+                (",", 4 | 5) => (Return(10), 1),
+                _ => (Reject, 0),
+            };
+            assert_eq!(c.infix(state), expected, "{text} in {state}");
+            assert_eq!(c.position, 4096 - tokens.len() + taken);
+            assert!(std::ptr::eq(c.tokens, &tokens[taken..]));
+        }
+    }
+}
+
+#[test]
+fn infix_left_association_restarts_each_wide_chain() {
+    let source = "fn delta(x:Nat[65],y:Nat[65])->Nat[65]
+        witness(x=[0,1],y=[1,0]) requires x>=y
+        ensures result==(x-y)+y { return x-y+y; }";
+    let f = front::parse(source).unwrap().remove(0);
+    let max = (1u128 << 65) - 1;
+    for x in [0, 1, 1 << 64, max] {
+        for y in [0, 1, (1 << 64)-1, 1 << 64, max] {
+            let input = [x as u64, (x >> 64) as u64, y as u64, (y >> 64) as u64];
+            let result = native::interpret(&f, &input);
+            if y > x {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().1, input[..2]);
+            }
+        }
+    }
+}
+
+#[test]
 fn generated_expression_parsing() {
     let program = "fn calc(a:U64,b:U64)->U64 witness(a=3,b=2) requires a<=9 && b<=4
         ensures result==E { return E; }";
@@ -6452,6 +6497,7 @@ fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
         let left = Value { reg, bits, lanes: (0..count).map(Param).collect() };
         let right = Value { reg, bits, lanes: (count..2*count).map(Param).collect() };
         let p = pair(&left, &right, 64).unwrap();
+        let mut outputs = [Vec::new(), Vec::new()];
         let mut prior = None;
         for pos in 0..count {
             let (a, b) = (Param(pos), Param(count+pos));
@@ -6474,8 +6520,11 @@ fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
                 assert_eq!((u, v), (a, b));
                 assert_eq!(sum, !reg && bits == 64 && before == 8);
             }
-            for op in [Op::Add, Op::Sub] {
-                match p.arithmetic(op, pos, prior).unwrap() {
+            for (words, op) in outputs.iter_mut().zip([Op::Add, Op::Sub]) {
+                let binding = pos.checked_sub(1).map(|i| (Temp(2*i), prior.filter(|_| bits > 64)));
+                let step = p.arithmetic(op, words, binding).unwrap();
+                assert_eq!(*words, (0..pos).map(|i| Temp(2*i)).collect::<Vec<_>>());
+                match step {
                     Arithmetic::Lane(n, w) if bits <= 64 => assert_eq!((n, w), (Node::Binary(op, a, b), bits)),
                     Arithmetic::Wide(plan) if bits > 64 => {
                         assert_eq!(plan.low, Node::Limb { op, x: a, y: b, carry, high: false });
@@ -6488,7 +6537,11 @@ fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
             }
             prior = Some(Temp(2*pos+1));
         }
-        assert!(p.arithmetic(Op::Add, count, prior).is_none());
+        for (words, op) in outputs.iter_mut().zip([Op::Add, Op::Sub]) {
+            let last = (Temp(2*count-2), prior.filter(|_| bits > 64));
+            assert!(p.arithmetic(op, words, Some(last)).is_none());
+            assert_eq!(*words, (0..count).map(|i| Temp(2*i)).collect::<Vec<_>>());
+        }
         for op in 1..=3 { assert!(p.comparison(op, 0, 0, count, prior).is_none()); }
     }
 }

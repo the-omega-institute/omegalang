@@ -3366,13 +3366,58 @@ pub fn check_room(count: usize, capacity: usize) -> bool {
     generated_operand::omega_room([count as u64, capacity as u64]).1[0] == 1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires action <= 12,
-    ensures r == (if action == 5 { Some(Op::Add) } else if action == 6 { Some(Op::Sub) } else { None }),
-))]
-pub fn arithmetic(action: u64) -> Option<Op> {
-    match generated_operand::omega_arithmetic([action]).1[0] {
-        1 => Some(Op::Add), 2 => Some(Op::Sub), _ => None,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Infix {
+    Reject,
+    Extend(Op),
+    Return(u64),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // After a completed value, only the six punctuation marks can be consumed.
+    pub(crate) closed spec fn infix_at(state: u64, t: Seq<Token<'_>>) -> Infix {
+        let m = if t.len() == 0 { 0u64 } else { t[0].operand };
+        if m == 3 { Infix::Extend(Op::Add) }
+        else if m == 4 { Infix::Extend(Op::Sub) }
+        else if state == 1 { Infix::Return(11) }
+        else if (state == 2 || state == 6) && m == 5 { Infix::Return(7) }
+        else if state == 3 && m == 6 { Infix::Return(8) }
+        else if state == 3 && m == 7 { Infix::Return(9) }
+        else if (state == 4 || state == 5) && m == 8 { Infix::Return(10) }
+        else { Infix::Reject }
+    }
+}
+
+impl Cursor<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires 1 <= state <= 6, old(self).position + old(self).tokens.len() <= 4096,
+            old(self).tokens.len() > 0 ==> old(self).tokens[0].operand <= 20,
+        ensures
+            r == infix_at(state, old(self).tokens@),
+            if r == Infix::Reject || r == Infix::Return(11) {
+                *final(self) == *old(self)
+            } else {
+                &&& old(self).tokens.len() > 0
+                &&& final(self).position == old(self).position + 1
+                &&& final(self).tokens@ == old(self).tokens@.skip(1)
+            },
+    ))]
+    pub(crate) fn infix(&mut self, state: u64) -> Infix {
+        let ts = self.tokens;
+        let mark = if ts.is_empty() { 0 } else { ts[0].operand };
+        let action = expression_action(state, operand_symbol(mark, 0, false, 0));
+        let (_, [route, count]) = generated_operand::omega_continuation([action]);
+        if count != 0 {
+            self.tokens = &ts[count as usize..];
+            self.position += count as usize;
+        }
+        match route {
+            0 => Infix::Reject,
+            1 => Infix::Extend(Op::Add),
+            2 => Infix::Extend(Op::Sub),
+            _ => Infix::Return(action),
+        }
     }
 }
 
@@ -4944,15 +4989,22 @@ impl Pair<'_> {
         (next, action, last == 1)
     }
 
+    // Start with no binding. Each later call commits just the preceding
+    // low word and feeds its sibling high bit into both new limb nodes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), done <= self.count,
-            self.wide && 0 < done < self.count ==> prior.is_some(),
+        requires self.valid(), old(words).len() < self.count,
+            bound.is_none() ==> old(words).len() == 0,
+            bound.is_some() ==> bound.unwrap().1.is_some() == self.wide,
         ensures
-            r.is_none() == (done == self.count),
+            final(words)@ == (if bound.is_some() { old(words)@.push(bound.unwrap().0) } else { old(words)@ }),
+            final(words).len() <= self.count,
+            bound.is_some() ==> self.count - final(words).len() < self.count - old(words).len(),
+            r.is_none() == (final(words).len() == self.count),
             r.is_some() ==> {
+                let done = final(words).len();
                 let a = word_at(*self.left, done as int);
                 let b = word_at(*self.right, done as int);
-                let carry = if done == 0 { Atom::Const(0) } else { prior.unwrap() };
+                let carry = if done == 0 { Atom::Const(0) } else { bound.unwrap().1.unwrap() };
                 match r.unwrap() {
                     Arithmetic::Lane(n, w) => w == self.bits && w <= 64 && n == Node::Binary(op, a, b),
                     Arithmetic::Wide(p) => {
@@ -4967,8 +5019,17 @@ impl Pair<'_> {
                 }
             },
     ))]
-    pub(crate) fn arithmetic(&self, op: Op, done: usize, prior: Option<Atom>) -> Option<Arithmetic> {
-        let (next, action, _) = self.schedule(0, 0, 0, done);
+    pub(crate) fn arithmetic(&self, op: Op, words: &mut Vec<Atom>,
+        bound: Option<(Atom, Option<Atom>)>) -> Option<Arithmetic>
+    {
+        let prior = match bound {
+            None => None,
+            Some((low, high)) => {
+                words.push(low);
+                high
+            }
+        };
+        let (next, action, _) = self.schedule(0, 0, 0, words.len());
         if action == 0 { return None; }
         let pos = next - 1;
         let (a, b) = self.at(pos);
@@ -9259,6 +9320,12 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
         }
         remaining = next;
         let [mode, x, y] = rewire(a, b, site, images[z] == REBUILD);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(a < z && b < z && site < z);
+            assert(x < z && y < z);
+            assert((mode == 1) == replaced(sites@, z as int));
+        }
         images[z] = mode;
         images[x as usize] = REBUILD;
         images[y as usize] = REBUILD;
