@@ -102,16 +102,30 @@ fn bit_tail(layout:U64) -> Reg[10]
     return select(layout==3,[100,101,102,105,99,105,116,0,0,7],natural);
 }
 
-fn operand(kind: U64, i: U64) -> U64
-    witness(kind=1,i=1)
-    requires kind <= 2 && i <= 128
-    ensures result == select(kind <= 0, byte(i, "x[@]"),
-        select(kind <= 1, byte(i, "@u64"),
-        byte(i, "t@")))
+// Source zero is the bare statement number. Sources 1..4 carry
+// complete (kind, value) pairs in SSA order.
+fn field(source:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[2]
+    witness(source=3,id=5,a=[0,1],b=[1,7],c=[2,0],d=[2,1])
+    requires source<=4
+    ensures result==select(source==0,[3,id],select(source==1,a,
+        select(source==2,b,select(source==3,c,d))))
 {
-    return select(kind <= 0, byte(i, "x[@]"),
-        select(kind <= 1, byte(i, "@u64"),
-        byte(i, "t@")));
+    let tail=select(source==3,c,d);
+    let arg=select(source==1,a,select(source==2,b,tail));
+    return select(source==0,[3,id],arg);
+}
+
+// Prefix length and two bytes, suffix length and three bytes.
+// x[digits], digitsu64, tdigits or the digits alone.
+fn operand(kind:U64) -> Reg[7]
+    witness(kind=1) requires kind<=3
+    ensures result==select(kind==0,[2,120,91,1,93,0,0],
+        select(kind==1,[0,0,0,3,117,54,52],
+        select(kind==2,[1,116,0,0,0,0,0],[0,0,0,0,0,0,0])))
+{
+    let temp=select(kind==2,[1,116,0,0,0,0,0],[0,0,0,0,0,0,0]);
+    return select(kind==0,[2,120,91,1,93,0,0],
+        select(kind==1,[0,0,0,3,117,54,52],temp));
 }
 
 fn name_suffix(kind: U64, i: U64) -> U64
