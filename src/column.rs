@@ -4997,43 +4997,120 @@ impl Node {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writeback {
+    Conversion(usize),
+    Limb { add: bool, x: u64, y: u64, carry: u64, high: bool },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TraceError {
+    Predicate,
+    Operand,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn source_value(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
+        match a {
+            Atom::Const(v) => Some(v),
+            Atom::Param(i) => if i < inputs.len() { Some(inputs@[i as int]) } else { None },
+            Atom::Temp(i) => if i < temps.len() { Some(temps@[i as int]) } else { None },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == source_value(a, inputs, temps),
+))]
+pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
+    match a {
+        Atom::Const(v) => Some(v),
+        Atom::Param(i) => if i < inputs.len() { Some(inputs[i]) } else { None },
+        Atom::Temp(i) => if i < temps.len() { Some(temps[i]) } else { None },
+    }
+}
+
 impl Emission {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_some() == (self.kind == 2 || self.kind == 3),
-            r.is_some() ==> r.unwrap().0 == (self.kind == 2) && r.unwrap().1 == (self.statement == 4),
+        ensures r == (if self.kind == 2 || self.kind == 3 {
+            Some((self.kind == 2, self.args[0], self.args[1], self.args[2]))
+        } else { None }),
     ))]
-    pub fn word(&self) -> Option<(bool, bool)> {
+    pub fn word_key(&self) -> Option<(bool, Atom, Atom, Atom)> {
         match self.kind {
-            2 | 3 => Some((self.kind == 2, self.statement == 4)),
+            2 | 3 => Some((self.kind == 2, self.args[0], self.args[1], self.args[2])),
             _ => None,
         }
     }
 
+    // The unused slots in ordered() need not denote valid inputs.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.kind <= 4,
-        ensures
-            r.is_some() == (!predicate || (self.kind == 3 && self.statement == 4)),
-            r.is_some() ==> r.unwrap() == (match self.kind {
-                0 => Record::Binary(Op::Add),
-                1 => Record::Binary(Op::Sub),
-                2 => if seen { Record::Covered } else { Record::Word(Op::Add) },
-                3 => if seen && !predicate { Record::Covered } else { Record::Word(Op::Sub) },
-                _ => Record::Select,
-            }),
+        ensures ({
+            let x = source_value(self.args[0], inputs, temps);
+            let y = source_value(self.args[1], inputs, temps);
+            let a = source_value(self.args[2], inputs, temps);
+            let b = source_value(self.args[3], inputs, temps);
+            let valid = !predicate || (self.kind == 3 && self.statement == 4);
+            let bound = x.is_some() && y.is_some() && (self.kind <= 1 || a.is_some())
+                && (self.kind != 4 || b.is_some());
+            &&& (r == Err(TraceError::Predicate)) == !valid
+            &&& (r == Err(TraceError::Operand)) == (valid && !bound)
+            &&& r.is_ok() == (valid && bound)
+            &&& r.is_ok() ==> {
+                let (n, cells, write) = r.unwrap();
+                let (l, h) = (x.unwrap(), y.unwrap());
+                let op = if self.kind == 0 || self.kind == 2 { Op::Add } else { Op::Sub };
+                &&& n <= 2
+                &&& match write { Writeback::Conversion(i) => i < n, _ => true }
+                &&& if self.kind <= 1 {
+                    n == 1 && write == Writeback::Conversion(0) && cells[0] == (Cell { op, x: l, y: h })
+                } else if self.kind == 4 {
+                    n == 2 && write == Writeback::Conversion(1)
+                    && cells[0] == (Cell { op: Op::Sub, x: h, y: l })
+                    && cells[1] == (Cell { op: Op::Add, x: if l <= h { a.unwrap() } else { b.unwrap() }, y: 0 })
+                } else {
+                    &&& write == (Writeback::Limb { add: op == Op::Add, x: l, y: h, carry: a.unwrap(),
+                                                    high: self.statement == 4 })
+                    &&& if seen && !predicate { n == 0 } else {
+                        n == 2 && cells[0] == (Cell { op, x: l, y: h })
+                        && cells[1].op == op && cells[1].y == a.unwrap()
+                        && cells[1].x == (if op == Op::Add { l + h } else { l - h }) % 18446744073709551616int
+                    }
+                }
+            }
+        }),
     ))]
-    pub fn trace(&self, predicate: bool, seen: bool) -> Option<Record> {
-        let (_, [kind]) = generated_word::omega_trace_kind([
+    pub fn trace(&self, predicate: bool, seen: bool, inputs: &[u64], temps: &[u64])
+        -> Result<(usize, [Cell; 2], Writeback), TraceError>
+    {
+        let (_, [kind, count, output]) = generated_word::omega_trace_kind([
             self.kind, (self.statement == 4) as u64, predicate as u64, seen as u64,
         ]);
-        match kind {
-            0 => Some(Record::Binary(Op::Add)),
-            1 => Some(Record::Binary(Op::Sub)),
-            2 => Some(Record::Word(Op::Add)),
-            3 => Some(Record::Word(Op::Sub)),
-            4 => Some(Record::Select),
-            6 => Some(Record::Covered),
-            _ => None,
-        }
+        let record = match kind {
+            0 => Record::Binary(Op::Add),
+            1 => Record::Binary(Op::Sub),
+            2 => Record::Word(Op::Add),
+            3 => Record::Word(Op::Sub),
+            4 => Record::Select,
+            6 => Record::Covered,
+            _ => return Err(TraceError::Predicate),
+        };
+        let [left, right, third, fourth] = self.args;
+        let Some(x) = concrete(left, inputs, temps) else { return Err(TraceError::Operand) };
+        let Some(y) = concrete(right, inputs, temps) else { return Err(TraceError::Operand) };
+        let Some(a) = (if count >= 3 { concrete(third, inputs, temps) } else { Some(0) })
+            else { return Err(TraceError::Operand) };
+        let Some(b) = (if count == 4 { concrete(fourth, inputs, temps) } else { Some(0) })
+            else { return Err(TraceError::Operand) };
+        let (n, first, second) = proof_cells(record, x, y, a, b);
+        let write = if output <= 1 {
+            Writeback::Conversion(output as usize)
+        } else {
+            Writeback::Limb { add: output == 2 || output == 4, x, y, carry: a, high: output >= 4 }
+        };
+        Ok((n, [first, second], write))
     }
 }
 
