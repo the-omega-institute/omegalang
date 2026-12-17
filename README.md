@@ -584,7 +584,7 @@ subtraction has a smaller left operand.
 at the same position, both original operands and the exact signed result.
 An error restores both buffers to their contents before this trace.
 The proof starts with the supplied label and cells. [Rust](src/proof.rs)
-collects them from the SSA and witness, provides the cached layouts,
+binds the label to the row, provides the cached layouts,
 opens and closes each segment and checks the final UTF-8.
 
 [proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
@@ -636,12 +636,17 @@ For example, a slice starting at 99 writes `t99` and then `t100`. A
 template error rolls back just the failing row. The proof records of
 prior output do not exist at runtime.
 
-[Verus](src/column.rs) independently checks node decisions, phase order
-and progress, branch actions and capacity arithmetic. It assumes the
-[Rust driver](src/proof.rs) supplies the right sequence for each phase,
-including local keys in map order, and maintains temporary values and
-word history. Rust validates the SSA, checks every loop decrease and exit
-independently, and invokes the proof tools.
+For each witness or batch of up to 256 replay inputs, [Rust](src/proof.rs)
+validates the function once. It prepares the ordered checks and records
+which body limbs share the same operation, operands and incoming bit.
+Each row starts with empty temporary and conversion buffers. The generated
+`row` supplies the next phase and the exact SSA range to visit.
+[Verus](src/column.rs) checks the production traversal and its progress.
+On success there is one temporary per node. On fallback only the predicate
+prefix has run and the last conversion records a failed guard. This assumes
+the supplied SSA, predicate boundary, comparison lists, full word keys
+and loop parameters faithfully describe the function. Rust also handles
+the proof tools and segment boundaries.
 
 ## Scalar and register selection
 

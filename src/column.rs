@@ -113,12 +113,12 @@ pub fn proof_slot(i: usize, count: usize) -> Option<u64> {
     if slot == 3 { None } else { Some(slot) }
 }
 
-// A valid phase advances strictly. Phase 10 is terminal and 0 rejects arity.
+// Intervals are half open. Only phases 1 and 5 visit SSA nodes.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires state <= 9,
-    ensures (r == 0) == (state == 0 && width != inputs),
-        r != 0 ==> state < r <= 10,
-        r == match state {
+    requires state <= 7, prefix <= nodes,
+    ensures (r.0 == 0) == (state == 0 && width != inputs),
+        r.0 != 0 ==> state < r.0 <= 8,
+        r.0 == match state {
             0 => if width == inputs { 1int } else { 0 },
             1 => 2,
             2 => if loops { 3 } else { 4 },
@@ -126,18 +126,146 @@ pub fn proof_slot(i: usize, count: usize) -> Option<u64> {
             4 => if active { 5 } else { 8 },
             5 => 6,
             6 => if active && !loops && nodes == 0 && cells == 1 { 7 } else { 8 },
-            7 => 8,
-            8 => 9,
-            _ => 10,
+            _ => 8,
         },
+        r.1 == (if r.0 == 5 { prefix as int } else { 0 }),
+        r.2 == (if r.0 == 5 { nodes as int } else if r.0 == 1 { prefix as int } else { 0 }),
 ))]
-pub fn row_phase(
-    state: u64, inputs: usize, width: usize, loops: bool, active: bool, cells: usize, nodes: usize,
-) -> u64 {
-    let (_, [next]) = generated_emit::omega_row([
-        state, inputs as u64, width as u64, loops as u64, active as u64, cells as u64, nodes as u64,
+fn row_phase(state: u64, inputs: usize, width: usize, loops: bool, active: bool,
+             cells: usize, nodes: usize, prefix: usize) -> (u64, usize, usize) {
+    let (_, [next, first, end]) = generated_emit::omega_row([
+        state, inputs as u64, width as u64, loops as u64, active as u64, cells as u64,
+        nodes as u64, prefix as u64,
     ]);
-    next
+    (next, first as usize, end as usize)
+}
+
+pub struct TraceProgram<'a> {
+    pub inputs: usize,
+    pub prefix: usize,
+    pub nodes: Vec<(Emission, bool)>,
+    pub countdown: Option<Countdown>,
+    pub premises: &'a [(Atom, Atom)],
+    pub guards: &'a [(Atom, Atom)],
+    pub checks: Vec<(Atom, Atom)>,
+    pub post: &'a [(Atom, Atom)],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RowError {
+    Shape,
+    Arity,
+    Node(TraceError),
+    Bound(BoundError),
+    Loop(CountdownError),
+}
+
+impl TraceProgram<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires first <= end <= self.nodes.len(), old(temps).len() == first,
+        ensures r != Err(RowError::Arity),
+            r.is_ok() ==> final(temps).len() == end,
+            first <= final(temps).len() <= end,
+            forall|j:int| 0 <= j < first ==> #[trigger] final(temps)@[j] == old(temps)@[j],
+            old(cells).len() <= final(cells).len(),
+            forall|j:int| 0 <= j < old(cells).len() ==> #[trigger] final(cells)@[j] == old(cells)@[j],
+    ))]
+    fn visit(&self, first: usize, end: usize, witness: &[u64],
+             temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(), RowError> {
+        let mut i = first;
+        while i < end {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                first <= i, i <= end, end <= self.nodes.len(), temps.len() == i,
+                verus_proof_expr!(forall|j:int| 0 <= j < first ==> #[trigger] temps@[j] == old(temps)@[j]),
+                verus_proof_expr!(old(cells).len() <= cells.len()),
+                verus_proof_expr!(forall|j:int| 0 <= j < old(cells).len() ==> #[trigger] cells@[j] == old(cells)@[j]),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((end - i,));
+            let (plan, seen) = &self.nodes[i];
+            if plan.kind > 4 { return Err(RowError::Shape); }
+            #[cfg(verus_keep_ghost)]
+            let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
+            if let Err(e) = plan.trace(i < self.prefix, *seen, witness, temps, cells) {
+                return Err(RowError::Node(e));
+            }
+            #[cfg(verus_keep_ghost)]
+            verus_exec_expr!(proof {
+                assert forall|j:int| 0 <= j < prior@.len() implies #[trigger] cells@[j] == prior@[j] by {
+                    assert(cells@.take(prior@.len() as int)[j] == cells@[j]);
+                }
+            });
+            i += 1;
+        }
+        Ok(())
+    }
+
+    // No previous row supplies a temporary or a comparison.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(temps).len() == 0, old(cells).len() == 0,
+        ensures r.is_ok() ==> witness.len() == self.inputs,
+            self.prefix <= self.nodes.len() ==> (r == Err(RowError::Arity)) == (witness.len() != self.inputs),
+            r == Ok(true) ==> final(temps).len() == self.nodes.len(),
+            r == Ok(false) ==> {
+                &&& final(temps).len() == self.prefix
+                &&& final(cells).len() > 0
+                &&& exists|k:int| 0 <= k < self.guards.len() &&
+                    recorded_comparison(4, #[trigger] self.guards@[k], witness,
+                        final(temps)@, final(cells)@.last(), false)
+            },
+    ))]
+    pub fn collect(&self, witness: &[u64], temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
+        -> Result<bool, RowError>
+    {
+        let n = self.nodes.len();
+        if self.prefix > n { return Err(RowError::Shape); }
+        let mut state = 0u64;
+        let mut active = true;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                n == self.nodes.len(), self.prefix <= n, state <= 7,
+                state == 0 || witness.len() == self.inputs,
+                state != 3 || self.countdown.is_some(),
+                verus_proof_expr!(temps.len() == if state == 0 { 0int }
+                    else if state <= 4 { self.prefix as int } else { n as int }),
+                verus_proof_expr!(!active ==> state == 4 && cells.len() > 0 &&
+                    exists|k:int| 0 <= k < self.guards.len() &&
+                    recorded_comparison(4, #[trigger] self.guards@[k], witness,
+                        temps@, cells@.last(), false)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((8 - state,));
+            let (next, first, end) = row_phase(state, self.inputs, witness.len(),
+                self.countdown.is_some(), active, cells.len(), n, self.prefix);
+            match next {
+                0 => return Err(RowError::Arity),
+                1 | 5 => self.visit(first, end, witness, temps, cells)?,
+                2 | 4 | 6 | 7 => {
+                    let bounds = match next {
+                        2 => self.premises,
+                        4 => self.guards,
+                        6 => self.checks.as_slice(),
+                        _ => self.post,
+                    };
+                    match record_bounds(next, bounds, witness, temps, cells) {
+                        Ok(pass) => active = pass,
+                        Err(e) => return Err(RowError::Bound(e)),
+                    }
+                }
+                3 => {
+                    let c = self.countdown.unwrap();
+                    if c.guard == 0 || witness.is_empty() { return Err(RowError::Shape); }
+                    if let Err(e) = record_countdown(c, witness[0], cells) {
+                        return Err(RowError::Loop(e));
+                    }
+                }
+                _ => return Ok(active),
+            }
+            state = next;
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -150,10 +278,10 @@ pub enum BoundError {
 #[cfg(verus_keep_ghost)]
 verus! {
     // A failed guard is itself the last recorded comparison.
-    pub open spec fn recorded_comparison(phase: u64, b: (Atom, Atom), inputs: &[u64], temps: &[u64],
+    pub open spec fn recorded_comparison(phase: u64, b: (Atom, Atom), inputs: &[u64], temps: Seq<u64>,
                                cell: Cell, pass: bool) -> bool {
-        let l = source_value(b.0, inputs, temps@);
-        let r = source_value(b.1, inputs, temps@);
+        let l = source_value(b.0, inputs, temps);
+        let r = source_value(b.1, inputs, temps);
         let (x, y) = (l.unwrap(), r.unwrap());
         &&& l.is_some() && r.is_some()
         &&& pass == (phase == 7 || x <= y)
@@ -167,7 +295,7 @@ verus! {
         &&& before.len() + n <= after.len()
         &&& forall|j: int| 0 <= j < before.len() ==> #[trigger] after[j] == before[j]
         &&& forall|j: int| 0 <= j < n ==>
-            recorded_comparison(phase, bs[j], inputs, temps, #[trigger] after[before.len()+j], true)
+            recorded_comparison(phase, bs[j], inputs, temps@, #[trigger] after[before.len()+j], true)
     }
 }
 
@@ -185,7 +313,7 @@ verus! {
             let h = source_value(b.1, inputs, temps@);
             &&& k < bounds.len()
             &&& match r {
-                Ok(_) => phase == 4 && recorded_comparison(phase,b,inputs,temps,final(cells)@.last(),false),
+                Ok(_) => phase == 4 && recorded_comparison(phase,b,inputs,temps@,final(cells)@.last(),false),
                 Err(BoundError::Operand) => l.is_none() || h.is_none(),
                 Err(e) => l.is_some() && h.is_some() && l.unwrap() > h.unwrap() &&
                     ((phase == 2 && e == BoundError::Premise(l.unwrap(), h.unwrap()))
@@ -618,7 +746,8 @@ verus! {
             old(target)@,final(target)@,old(proof)@,final(proof)@),
 ))]
 fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
-              target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<(), PairError> {
+              target: &mut Vec<u8>, proof: &mut Vec<u8>,
+              expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<(), PairError> {
     let Some(slot) = proof_slot(i,len) else { return Err(PairError::Slot) };
     let plan = row_output(slot,c);
     let name = trace_name(t,&plan,slot,i,label)?;
@@ -626,10 +755,9 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
         Op::Add => c.x as i128 + c.y as i128,
         Op::Sub => c.x as i128 - c.y as i128,
     };
-    // At most 64 binary frames plus a nine-byte terminal.
-    let mut expected = Vec::with_capacity(64 * 7 + 9);
-    let mut actual = Vec::with_capacity(64 * 14 + 9);
-    let tag = [match write_terms(c.op,c.x,c.y,0,n,&mut expected,&mut actual) {
+    expected.clear();
+    actual.clear();
+    let tag = [match write_terms(c.op,c.x,c.y,0,n,expected,actual) {
         Ok(tag) => tag,
         Err(e) => return Err(PairError::Term(e)),
     }];
@@ -648,7 +776,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
         }
     }
     let [(a,l,fields),(b,r,args)] = plan.bind(
-        &name,&expected,&actual,&tag,&x[left..],&y[right..],mag,&wrapped,
+        &name,expected,actual,&tag,&x[left..],&y[right..],mag,&wrapped,
     );
     let before = target.len();
     let mm0 = &fields[..l];
@@ -704,6 +832,9 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
                    target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<(), PairError> {
     if cells.len() < 2 || cells.len() > 4072 { return Err(PairError::Slot); }
     let (a,p) = (target.len(),proof.len());
+    // At most 64 binary frames plus a nine-byte terminal per conversion.
+    let mut expected = Vec::with_capacity(64 * 7 + 9);
+    let mut actual = Vec::with_capacity(64 * 14 + 9);
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
     proof! { reveal(pairs); }
@@ -719,7 +850,7 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
         verus_builtin::decreases((cells.len()-i,));
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
-        let r = write_pair(t,label,cells[i],i,cells.len(),target,proof);
+        let r = write_pair(t,label,cells[i],i,cells.len(),target,proof,&mut expected,&mut actual);
         #[cfg(verus_keep_ghost)]
         proof! {
             still_present(old(target)@,prev@.0,target@);

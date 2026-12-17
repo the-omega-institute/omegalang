@@ -2,8 +2,8 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, BoundError, Cell, CountdownError, Interval, OrderSource, PairError, TermError, TraceError},
-    emit::decimal,
+    column::{self, BoundError, CountdownError, Interval, OrderSource, PairError, RowError, TermError, TraceError},
+    emit::push_decimal,
     front::{Atom, Bound, Function, Node, Op},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
@@ -291,15 +291,9 @@ pub fn validate(f: &Function) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 872bdbbe7b6450557e9c78dfba042a7a8ac297941648041a2049156ee782d754 Write MM0 declarations and MM1 macro invocations from the witness trace.
+// verus-boundary 6565271eac3dedef4da1ea1b4f2d1ee3daefdb100ddd4bd5c7bd16554650df84 Write MM0 declarations and MM1 macro invocations from the witness trace.
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
-    emit_rows(
-        genesis,
-        funcs
-            .iter()
-            .map(|f| (f, f.name.clone(), f.witness.as_slice())),
-        None,
-    )
+    emit_rows(genesis, funcs, None)
 }
 
 // Read exactly the function's arity. Decoding a Vec first would let one
@@ -405,7 +399,7 @@ pub fn read_replay(
         .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
 }
 
-// verus-boundary cd2af480395d96b8694dd0c61d580ca6f4fa3e81b12d4dd2ad584f0145a08b4d Bind a single batch to absolute theorem names and one checked function
+// verus-boundary 9c1d14ae9720e42bd95c20f00cbef9de6900e4dc881f36f454f5f51d73b42d93 Bind a single batch to absolute theorem names and one checked function
 pub fn replay(
     genesis: &str,
     f: &Function,
@@ -413,46 +407,50 @@ pub fn replay(
     start: usize,
     mut consume: impl FnMut(usize, (String, String)) -> Result<()>,
 ) -> Result<()> {
-    let end = crate::limits::replay_next(start, rows.len())
-        .ok_or("INVALID_INPUT: invalid replay range")?;
+    crate::limits::replay_next(start, rows.len()).ok_or("INVALID_INPUT: invalid replay range")?;
     let mut first = start;
-    let last = emit_rows(
-        genesis,
-        (start..end)
-            .zip(rows)
-            .map(|(i, row)| (f, format!("replay{}", decimal(i as u128)), row.as_slice())),
-        Some(&mut |offset, part| {
-            consume(first, part)?;
-            first = start + offset;
-            Ok(())
-        }),
-    )?;
+    let last = emit_rows(genesis, std::slice::from_ref(f), Some((start, rows, &mut |offset, part| {
+        consume(first, part)?;
+        first = start + offset;
+        Ok(())
+    })))?;
     consume(first, last)
 }
 
-type Recorded = std::collections::BTreeSet<(bool, Atom, Atom, Atom)>;
-
-// Predicate borrows precede the body and have their own conversions.
-// verus-boundary 8db6ed13fa4298447ad68a7509aa47e0736ece88c9ef25af894af7407704e7c2 Supply the exact word history and translate trace errors.
-fn record_node(
-    node: Node,
-    witness: &[u64],
-    temps: &mut Vec<u64>,
-    cells: &mut Vec<Cell>,
-    recorded: Option<&mut Recorded>,
-) -> Result<()> {
-    let plan = node.emission(false);
-    let predicate = recorded.is_none();
-    let seen = match (plan.word_key(), recorded) {
-        (Some(key), Some(entries)) => !entries.insert(key),
-        _ => false,
-    };
-    plan.trace(predicate, seen, witness, temps, cells).map_err(|e| match e {
-        TraceError::Predicate => "PROOF_GAP: invalid predicate".into(),
-        TraceError::Operand => "PROOF_GAP: invalid witness operand".into(),
-        TraceError::Overflow => "PROOF_GAP: witness overflow".into(),
-        TraceError::Carry => "PROOF_GAP: invalid carry".into(),
+// verus-boundary 24bdb8027edf756fb695a71f571e3f4127c31bac9565a79a1a57cf42674b943b Bind immutable SSA nodes, body word keys and ordered checks once per function.
+fn prepare(f: &Function) -> Result<column::TraceProgram<'_>> {
+    validate(f)?;
+    let mut recorded = std::collections::BTreeSet::new();
+    let nodes = f.nodes.iter().enumerate().map(|(i, node)| {
+        let plan = node.emission(false);
+        // Predicate borrows never cover a later body conversion.
+        let seen = i >= f.predicate_len && plan.word_key().is_some_and(|key| !recorded.insert(key));
+        (plan, seen)
+    }).collect();
+    Ok(column::TraceProgram {
+        inputs: f.inputs, prefix: f.predicate_len, nodes, countdown: f.countdown,
+        premises: &f.requires, guards: &f.guard, checks: f.checks.keys().copied().collect(),
+        post: &f.post,
     })
+}
+
+// verus-boundary 98d9bb138c52fa3d26395c07e06a4b2181f38f9723d1fb1304f201e82842cf08 Keep the first diagnostic and the original absolute replay number.
+fn row_error(label: &str, error: RowError) -> String {
+    match error {
+        RowError::Shape => "PROOF_GAP: invalid trace program".into(),
+        RowError::Arity => format!("INVALID_INPUT: wrong arity for {label}"),
+        RowError::Node(TraceError::Predicate) => "PROOF_GAP: invalid predicate".into(),
+        RowError::Node(TraceError::Operand) | RowError::Bound(BoundError::Operand) =>
+            "PROOF_GAP: invalid witness operand".into(),
+        RowError::Node(TraceError::Overflow) => "PROOF_GAP: witness overflow".into(),
+        RowError::Node(TraceError::Carry) => "PROOF_GAP: invalid carry".into(),
+        RowError::Bound(BoundError::Premise(x, y)) =>
+            format!("INVALID_INPUT: {label} witness violates requires ({x} > {y})"),
+        RowError::Bound(BoundError::Local) => "PROOF_GAP: witness violates local bound".into(),
+        RowError::Loop(CountdownError::Step) =>
+            "PROOF_GAP: non-decreasing loop or failed invariant".into(),
+        RowError::Loop(CountdownError::Exit) => "PROOF_GAP: invalid loop exit".into(),
+    }
 }
 
 // verus-boundary 11589e4a0ed53e73ac77bc3ca7519c92cac2e67e50b3e79621e134ae6dbcdf21 Keep the original byte limit and first failing theorem in the CLI diagnostic.
@@ -470,11 +468,13 @@ pub(crate) fn pair_error(error: PairError) -> String {
     }
 }
 
-// verus-boundary f271421e667d6779ec2c3e025c4a1e196c8ad519fa383168998e1afbf5c45dba Supply the selected SSA ranges, ordered local keys, row storage and diagnostics.
-fn emit_rows<'a>(
+type Replay<'a> = (usize, &'a [Vec<u64>], &'a mut dyn FnMut(usize, (String, String)) -> Result<()>);
+
+// verus-boundary ec37c483febdf49152182ea7b15160b218658bbda091155b5682a85829caa00e Bind rows to their function and split between complete traces.
+fn emit_rows(
     genesis: &str,
-    rows: impl Iterator<Item = (&'a Function, String, &'a [u64])>,
-    mut split: Option<&mut dyn FnMut(usize, (String, String)) -> Result<()>>,
+    funcs: &[Function],
+    mut replay: Option<Replay<'_>>,
 ) -> Result<(String, String)> {
     static TABLE: std::sync::OnceLock<column::ProofTemplates> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(column::proof_templates);
@@ -488,80 +488,47 @@ fn emit_rows<'a>(
         let text = |bytes| String::from_utf8(bytes).map_err(|_| "PROOF_GAP: invalid cell name");
         Ok((text(target)?, text(proof)?))
     };
-    let space = if split.is_some() { 3 } else { 0 };
+    let space = if replay.is_some() { 3 } else { 0 };
     let (mut target, mut proof) = begin();
     let mut emitted = 0usize;
-    let mut checks = Vec::new();
-    for (offset, (f, label, witness)) in rows.enumerate() {
-        validate(f)?;
-        let mut cells = vec![];
-        let mut temps = vec![];
-        let mut active = true;
-        let mut state = 0;
-        loop {
-            state = column::row_phase(
-                state, f.inputs, witness.len(), f.countdown.is_some(), active, cells.len(), f.nodes.len(),
-            );
-            match state {
-                0 => return Err(format!("INVALID_INPUT: wrong arity for {label}")),
-                1 => {
-                    for &node in &f.nodes[..f.predicate_len] {
-                        record_node(node, witness, &mut temps, &mut cells, None)?;
-                    }
-                }
-                2 | 4 | 6 | 7 => {
-                    let bounds = match state {
-                        2 => &f.requires,
-                        4 => &f.guard,
-                        6 => {
-                            checks.clear();
-                            checks.extend(f.checks.keys().copied());
-                            &checks
-                        }
-                        _ => &f.post,
-                    };
-                    active = column::record_bounds(state, bounds, witness, &temps, &mut cells)
-                        .map_err(|e| match e {
-                            BoundError::Operand => "PROOF_GAP: invalid witness operand".into(),
-                            BoundError::Premise(x, y) => format!(
-                                "INVALID_INPUT: {label} witness violates requires ({x} > {y})"
-                            ),
-                            BoundError::Local => "PROOF_GAP: witness violates local bound".into(),
-                        })?;
-                }
-                3 => column::record_countdown(f.countdown.unwrap(), witness[0], &mut cells)
-                    .map_err(|e| match e {
-                        CountdownError::Step => "PROOF_GAP: non-decreasing loop or failed invariant",
-                        CountdownError::Exit => "PROOF_GAP: invalid loop exit",
-                    })?,
+    let mut cells = Vec::new();
+    let mut temps = Vec::new();
+    let mut name = String::new();
+    for f in funcs {
+        let program = prepare(f)?;
+        let rows = match &replay {
+            Some((_, batch, _)) => *batch,
+            None => std::slice::from_ref(&f.witness),
+        };
+        for (offset, witness) in rows.iter().enumerate() {
+            let label = if let Some((start, _, _)) = &replay {
+                name.clear();
+                name.push_str("replay");
+                push_decimal(&mut name, (start + offset) as u128, false);
+                &name
+            } else {
+                &f.name
+            };
+            cells.clear();
+            temps.clear();
+            program.collect(witness, &mut temps, &mut cells).map_err(|e| row_error(label, e))?;
+            match column::row_space(space, emitted, cells.len()) {
+                0 => return Err("PROOF_GAP: missing arithmetic witness trace".into()),
+                1 => emitted += cells.len(),
+                2 => return Err(format!(
+                    "CAPACITY: trace {label} cell {} (global {TRACE_CELLS})",
+                    TRACE_CELLS - emitted
+                )),
                 5 => {
-                    let mut recorded = Recorded::new();
-                    for &node in &f.nodes[f.predicate_len..] {
-                        record_node(node, witness, &mut temps, &mut cells, Some(&mut recorded))?;
-                    }
+                    let (_, _, split) = replay.as_mut().ok_or("PROOF_GAP: unexpected replay part")?;
+                    split(offset, finish(target, proof)?)?;
+                    (target, proof) = begin();
+                    emitted = cells.len();
                 }
-                8 => match column::row_space(space, emitted, cells.len()) {
-                    0 => return Err("PROOF_GAP: missing arithmetic witness trace".into()),
-                    1 => emitted += cells.len(),
-                    2 => return Err(format!(
-                        "CAPACITY: trace {label} cell {} (global {TRACE_CELLS})",
-                        TRACE_CELLS - emitted
-                    )),
-                    5 => {
-                        // The current row is complete, but none of it was written yet.
-                        split.as_mut().ok_or("PROOF_GAP: unexpected replay part")?(
-                            offset, finish(target, proof)?,
-                        )?;
-                        (target, proof) = begin();
-                        emitted = cells.len();
-                    }
-                    _ => unreachable!(),
-                },
-                9 => column::write_trace(table, label.as_bytes(), &cells, &mut target, &mut proof)
-                    .map_err(pair_error)?,
-                10 => break,
                 _ => unreachable!(),
             }
+            column::write_trace(table, label.as_bytes(), &cells, &mut target, &mut proof)
+                .map_err(pair_error)?;
         }
     }
     finish(target, proof)
