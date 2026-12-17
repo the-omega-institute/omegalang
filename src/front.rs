@@ -889,7 +889,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         Ok(self.part(vars, nodes, lane, 1)?.0)
     }
-    // verus-boundary c4abfeeec7f7e395ae62dce5e30fdcf037e506b3fdd9cebd4ad05448dd075b0d Execute generated expression and limb plans, intern the selected nodes and store their bounds.
+    // verus-boundary 0562cbf1a7c7d538ada5f6f2ba1db001932c7874ba4b724ac25dfb5571a78243 Execute generated expression and limb plans, intern the selected nodes and store their bounds.
     fn part(
         &mut self,
         vars: &Env,
@@ -919,28 +919,28 @@ impl<'a> Parser<'a> {
             let bits = pair.bits;
             let mut previous = None;
             let mut words = Vec::with_capacity(pair.count);
-            for pos in 0..pair.count {
-                let (a, b) = pair.at(pos);
-                if pair.wide {
-                    let plan = column::limb_plan(op, bits, pos, a, b, previous);
-                    let low = self.intern(nodes, plan.low, token)?;
-                    let high = self.intern(nodes, plan.high, token)?;
-                    words.push(low);
-                    if let Some(check) = plan.terminal {
-                        let reason = match check {
-                            Op::Add => "multiword overflow",
-                            Op::Sub => "multiword underflow",
-                        };
-                        vars.obligation((high, Atom::Const(0)), reason, token)?;
-                    } else {
-                        previous = Some(high);
+            while let Some(step) = pair.arithmetic(op, words.len(), previous) {
+                match step {
+                    column::Arithmetic::Lane(node, width) => {
+                        words.push(self.checked(nodes, node, token, |v| vars.bounded(v, width, token))?);
                     }
-                    if let Some(width) = plan.partial {
-                        vars.bounded(low, width, token)?;
+                    column::Arithmetic::Wide(plan) => {
+                        let low = self.intern(nodes, plan.low, token)?;
+                        let high = self.intern(nodes, plan.high, token)?;
+                        words.push(low);
+                        if let Some(check) = plan.terminal {
+                            let reason = match check {
+                                Op::Add => "multiword overflow",
+                                Op::Sub => "multiword underflow",
+                            };
+                            vars.obligation((high, Atom::Const(0)), reason, token)?;
+                        } else {
+                            previous = Some(high);
+                        }
+                        if let Some(width) = plan.partial {
+                            vars.bounded(low, width, token)?;
+                        }
                     }
-                } else {
-                    let node = column::arithmetic_node(op, 0, false, a, b, Atom::Const(0));
-                    words.push(self.checked(nodes, node, token, |v| vars.bounded(v, bits, token))?);
                 }
             }
             x.bits = bits;
@@ -1020,7 +1020,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary 114bd2e39e5d50304c28f6a986645c4dd07be800784d89561cc69b414e25f684 Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary d355475d24878beb0ff52e1b6889304092d4e0fe57b968a2d7e2d28f355b073e Resolve two expressions and materialize the selected pairs or borrow chain.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -1038,38 +1038,25 @@ impl<'a> Parser<'a> {
             return Err("PROOF_GAP: unsupported postcondition".into());
         }
         let pair = a.pair(&b, 64)?;
-        match column::relation(op, pair.wide) {
-            direction @ (1 | 2 | 5) => {
-                for pos in 0..pair.count {
-                    let (x, y) = pair.at(pos);
-                    match direction {
-                        1 => ordered.push((x, y)),
-                        2 => ordered.push((y, x)),
-                        _ => {
-                            let eq = nodes.equation(x, y);
-                            // Never absorb an earlier unmatched conjunct, another
-                            // output lane, or a multiword carry into this equation.
-                            let single = !a.reg && pair.bits == 64 && pair.count == 1;
-                            equal.push(if single && before == nodes.body_len {
-                                nodes.sum_equation(vars, eq)
-                            } else {
-                                eq
-                            });
-                        }
-                    }
+        let mut done = 0;
+        let mut previous = None;
+        while let Some((next, step)) = pair.comparison(op, before, nodes.body_len, done, previous) {
+            match step {
+                column::Comparison::Order(x, y) => ordered.push((x, y)),
+                column::Comparison::Equation(x, y, sum) => {
+                    let eq = nodes.equation(x, y);
+                    equal.push(if sum { nodes.sum_equation(vars, eq) } else { eq });
+                }
+                column::Comparison::Borrow(node, last) => {
+                    let borrow = self.intern(nodes, node, self.cursor.position)?;
+                    if last { ordered.push((borrow, Atom::Const(0))); }
+                    previous = Some(borrow);
+                }
+                column::Comparison::Computed => {
+                    return Err("PROOF_GAP: computed predicate operand".into());
                 }
             }
-            direction @ (3 | 4) => {
-                let mut previous = None;
-                for pos in 0..pair.count {
-                    let (x, y) = pair.at(pos);
-                    let step = column::borrow_plan(direction == 4, pos, x, y, previous)
-                        .ok_or("PROOF_GAP: computed predicate operand")?;
-                    previous = Some(self.intern(nodes, step, self.cursor.position)?);
-                }
-                ordered.push((previous.ok_or("TYPE_ERROR: empty comparison")?, Atom::Const(0)));
-            }
-            _ => unreachable!(),
+            done = next;
         }
         Ok(())
     }

@@ -5670,6 +5670,56 @@ fn register_values_preserve_order_and_operand_proofs() {
 }
 
 #[test]
+fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
+    use column::{Arithmetic, Atom::*, Comparison, Node, Op, Value, pair};
+    for (bits, reg, count) in [(8, true, 3), (64, true, 1), (64, false, 1),
+        (65, false, 2), (128, false, 2), (4095, false, 64), (4096, false, 64)]
+    {
+        let left = Value { reg, bits, lanes: (0..count).map(Param).collect() };
+        let right = Value { reg, bits, lanes: (count..2*count).map(Param).collect() };
+        let p = pair(&left, &right, 64).unwrap();
+        let mut prior = None;
+        for pos in 0..count {
+            let (a, b) = (Param(pos), Param(count+pos));
+            let carry = prior.unwrap_or(Const(0));
+            for (op, x, y) in [(1, a, b), (2, b, a)] {
+                let (next, step) = p.comparison(op, 0, 0, pos, prior).unwrap();
+                assert_eq!(next, pos + 1);
+                match step {
+                    Comparison::Order(u, v) if bits <= 64 => assert_eq!((u, v), (x, y)),
+                    Comparison::Borrow(n, last) if bits > 64 => {
+                        assert_eq!(n, Node::Limb { op: Op::Sub, x: y, y: x, carry, high: true });
+                        assert_eq!(last, next == count);
+                    }
+                    _ => panic!("unexpected comparison"),
+                }
+            }
+            for before in [8, 9] {
+                let (_, Comparison::Equation(u, v, sum)) = p.comparison(3, before, 8, pos, None).unwrap()
+                    else { panic!("missing equation") };
+                assert_eq!((u, v), (a, b));
+                assert_eq!(sum, !reg && bits == 64 && before == 8);
+            }
+            for op in [Op::Add, Op::Sub] {
+                match p.arithmetic(op, pos, prior).unwrap() {
+                    Arithmetic::Lane(n, w) if bits <= 64 => assert_eq!((n, w), (Node::Binary(op, a, b), bits)),
+                    Arithmetic::Wide(plan) if bits > 64 => {
+                        assert_eq!(plan.low, Node::Limb { op, x: a, y: b, carry, high: false });
+                        assert_eq!(plan.high, Node::Limb { op, x: a, y: b, carry, high: true });
+                        assert_eq!(plan.terminal, (pos + 1 == count).then_some(op));
+                        assert_eq!(plan.partial, (pos + 1 == count && bits % 64 != 0).then_some(bits % 64));
+                    }
+                    _ => panic!("unexpected arithmetic"),
+                }
+            }
+            prior = Some(Temp(2*pos+1));
+        }
+        assert!(p.arithmetic(Op::Add, count, prior).is_none());
+        for op in 1..=3 { assert!(p.comparison(op, 0, 0, count, prior).is_none()); }
+    }
+}
+
+#[test]
 fn expression_layout_keeps_carry_out_of_register_lanes_and_checks_unused_words() {
     let add = |ty| {
         let source = format!("fn add(x:{ty},y:{ty})->{ty}

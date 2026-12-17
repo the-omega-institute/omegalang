@@ -106,6 +106,15 @@ Binding it to `Reg[2,8]` fails because a register needs two lanes.
 values, visits the positions in range and stores the SSA nodes.
 The live width of the final word still applies to unused results.
 
+[Omega](bootstrap/body.omega) uses the [slot step](bootstrap/operand.omega)
+to schedule each word and stop at the end. Its `row` rule chooses independent
+lane arithmetic or a carry or borrow chain. For wide `x <= y` it tests
+the final borrow of `y - x` against zero. For `x >= y` the inputs swap.
+Only a 64-bit scalar equality starting at the original body boundary
+can try sum regrouping. Verus checks one step at a time. Rust supplies
+the number of completed words, the actual body boundary and the SSA
+reference to the preceding carry or borrow.
+
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
 

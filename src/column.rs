@@ -1697,16 +1697,6 @@ pub fn comparison(mode: u64, look: u64) -> [u64; 2] {
     generated_body::omega_comparison([mode, look]).1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= op <= 3,
-    ensures r == (if op == 3 { 5int }
-        else if wide { if op == 1 { 3 } else { 4 } }
-        else if op == 1 { 1 } else { 2 }),
-))]
-pub fn relation(op: u64, wide: bool) -> u64 {
-    generated_body::omega_relation([op, wide as u64]).1[0]
-}
-
 // Share the parser's exact slice. The host supplies nonempty spellings
 // and the matching grammar codes from the vocabulary.
 pub struct Token<'a> {
@@ -3626,6 +3616,124 @@ pub fn borrow_plan(
     if direction == 0 { return None; }
     let carry = if incoming == 0 { Atom::Const(0) } else { previous.unwrap() };
     Some(arithmetic_node(Op::Sub, 2, direction == 2, left, right, carry))
+}
+
+pub(crate) enum Arithmetic {
+    Lane(Node, u16),
+    Wide(LimbPlan),
+}
+
+pub(crate) enum Comparison {
+    Order(Atom, Atom),
+    Equation(Atom, Atom, bool),
+    Borrow(Node, bool),
+    Computed,
+}
+
+impl Pair<'_> {
+    // Use the same forward position as a slot walk. A zero position
+    // ends the operation before either input is read.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), op <= 3, done <= self.count,
+        ensures
+            (r.0 == 0) == (done == self.count),
+            (r.1 == 0) == (done == self.count),
+            done < self.count ==> r.0 == done + 1 && r.0 <= self.count
+                && self.count - r.0 < self.count - done
+                && r.2 == (done + 1 == self.count)
+                && r.1 == (if op == 0 { if self.bits > 64 { 8int } else { 7 } }
+                    else if op == 3 {
+                        if !self.left.reg && self.bits == 64 && self.count == 1 && before == body { 6 } else { 5 }
+                    } else if self.bits > 64 { op + 2 } else { op as int }),
+    ))]
+    fn schedule(&self, op: u64, before: usize, body: usize, done: usize) -> (usize, u64, bool) {
+        let (_, next, _) = formal(self.count, done, 0);
+        let (_, [action, last]) = generated_body::omega_row([
+            op, self.wide as u64, self.left.reg as u64, self.bits as u64,
+            before as u64, body as u64, next as u64, self.count as u64,
+        ]);
+        (next, action, last == 1)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), done <= self.count,
+            self.wide && 0 < done < self.count ==> prior.is_some(),
+        ensures
+            r.is_none() == (done == self.count),
+            r.is_some() ==> {
+                let a = word_at(*self.left, done as int);
+                let b = word_at(*self.right, done as int);
+                let carry = if done == 0 { Atom::Const(0) } else { prior.unwrap() };
+                match r.unwrap() {
+                    Arithmetic::Lane(n, w) => w == self.bits && w <= 64 && n == Node::Binary(op, a, b),
+                    Arithmetic::Wide(p) => {
+                        &&& self.bits > 64
+                        &&& p.low == (Node::Limb { op, x: a, y: b, carry, high: false })
+                        &&& p.high == (Node::Limb { op, x: a, y: b, carry, high: true })
+                        &&& p.terminal == (if done + 1 == self.count { Some(op) } else { None })
+                        &&& p.partial.is_some() == (64 * (done + 1) > self.bits)
+                        &&& p.partial.is_some() ==> 1 <= p.partial.unwrap() < 64
+                            && 64 * done + p.partial.unwrap() == self.bits
+                    },
+                }
+            },
+    ))]
+    pub(crate) fn arithmetic(&self, op: Op, done: usize, prior: Option<Atom>) -> Option<Arithmetic> {
+        let (next, action, _) = self.schedule(0, 0, 0, done);
+        if action == 0 { return None; }
+        let pos = next - 1;
+        let (a, b) = self.at(pos);
+        Some(if action == 7 {
+            Arithmetic::Lane(arithmetic_node(op, 0, false, a, b, Atom::Const(0)), self.bits)
+        } else {
+            Arithmetic::Wide(limb_plan(op, self.bits, pos, a, b, prior))
+        })
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), 1 <= op <= 3, done <= self.count,
+            op != 3 && self.wide && 0 < done < self.count ==> prior.is_some(),
+        ensures
+            r.is_none() == (done == self.count),
+            r.is_some() ==> {
+                let (next, step) = r.unwrap();
+                let a = word_at(*self.left, done as int);
+                let b = word_at(*self.right, done as int);
+                let x = if op == 1 { a } else { b };
+                let y = if op == 1 { b } else { a };
+                let computed = matches!(a, Atom::Temp(_)) || matches!(b, Atom::Temp(_));
+                &&& next == done + 1 && next <= self.count
+                &&& self.count - next < self.count - done
+                &&& match step {
+                    Comparison::Order(l, h) => op != 3 && self.bits <= 64 && l == x && h == y,
+                    Comparison::Equation(l, h, sum) => op == 3 && l == a && h == b
+                        && sum == (!self.left.reg && self.bits == 64 && self.count == 1 && before == body),
+                    Comparison::Computed => op != 3 && self.bits > 64 && computed,
+                    Comparison::Borrow(n, last) => op != 3 && self.bits > 64 && !computed
+                        && last == (next == self.count)
+                        && n == (Node::Limb { op: Op::Sub, high: true, x: y, y: x,
+                            carry: if done == 0 { Atom::Const(0) } else { prior.unwrap() } }),
+                }
+            },
+    ))]
+    pub(crate) fn comparison(&self, op: u64, before: usize, body: usize, done: usize,
+        prior: Option<Atom>) -> Option<(usize, Comparison)>
+    {
+        let (next, action, last) = self.schedule(op, before, body, done);
+        if action == 0 { return None; }
+        let pos = next - 1;
+        let (a, b) = self.at(pos);
+        let step = match action {
+            1 => Comparison::Order(a, b),
+            2 => Comparison::Order(b, a),
+            3 | 4 => match borrow_plan(action == 4, pos, a, b, prior) {
+                Some(node) => Comparison::Borrow(node, last),
+                None => Comparison::Computed,
+            },
+            _ => Comparison::Equation(a, b, action == 6),
+        };
+        Some((next, step))
+    }
 }
 
 /// A more significant unequal word overrides all less significant words.
