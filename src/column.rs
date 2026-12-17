@@ -3323,6 +3323,64 @@ pub fn list_fields(field: u64) -> [u64; 8] {
     generated_rust::omega_list_fields([field]).1
 }
 
+pub enum ListRow {
+    Item(usize, bool),
+    Done,
+    Omit,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn omitted(bounds: Seq<(Atom, Atom)>, i: int, native: bool) -> bool {
+        native && (bounds[i].0 == Atom::Const(0) || bounds[i].1 == Atom::Const(u64::MAX))
+    }
+}
+
+/// Find exactly the first retained slot. Only native bounds may be skipped.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires *old(cursor) <= size, native ==> size == bounds.len(),
+    ensures match r {
+        ListRow::Item(i, sep) => *old(cursor) <= i < size && sep == (*old(cursor) > 0)
+            && *final(cursor) == i + 1
+            && !omitted(bounds@, i as int, native)
+            && (forall|j:int| *old(cursor) <= j < i ==> omitted(bounds@, j, native))
+            && (!native ==> i == *old(cursor)),
+        ListRow::Done => (!native || *old(cursor) > 0) && *final(cursor) == *old(cursor)
+            && (forall|j:int| *old(cursor) <= j < size ==> omitted(bounds@, j, native)),
+        ListRow::Omit => native && *old(cursor) == 0 && *final(cursor) == 0
+            && (forall|j:int| 0 <= j < size ==> omitted(bounds@, j, native)),
+    },
+))]
+pub fn list_next(bounds: &[(Atom, Atom)], size: usize, cursor: &mut usize, native: bool)
+    -> ListRow
+{
+    let from = *cursor;
+    let mut i = from;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            from <= i, i <= size, !native || size == bounds.len(), native || i == from,
+            verus_proof_expr!(from == *old(cursor) && from == *cursor),
+            verus_proof_expr!(forall|j:int| from <= j < i ==> omitted(bounds@, j, native)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((size - i,));
+        let skip = native && i < size && always_le(true, bounds[i].0, bounds[i].1);
+        let (_, [event]) = generated_rust::omega_list_step([
+            i as u64, size as u64, from as u64, native as u64, skip as u64,
+        ]);
+        match event {
+            0 => return ListRow::Done,
+            1 => i += 1,
+            4 => return ListRow::Omit,
+            _ => {
+                *cursor = i + 1;
+                return ListRow::Item(i, event == 3);
+            }
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures bug ==> ext_equal(r, [1u64,2,3,4,5,6,7,8,9,10]),
         !bug ==> ext_equal(r, [1u64,2,3,0,0,0,0,0,0,10]),
@@ -4639,9 +4697,11 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires supplies(layout, kind, template@),
     ensures match r {
-        Ok(bytes) => args.len() <= 128 && exists|n: int| 0 <= n <= 128 && template@[n] == 0
-            && #[trigger] rendered(template@, args@, n) == Some((args.len() as int, bytes@)),
-        Err((pos, slot, nonbyte)) => pos <= 128 && slot <= args.len()
+        Ok(()) => args.len() <= 128 && exists|n: int| 0 <= n <= 128 && template@[n] == 0
+            && #[trigger] rendered(template@, args@, n).is_some()
+            && rendered(template@, args@, n).unwrap().0 == args.len()
+            && final(out)@ == old(out)@ + rendered(template@, args@, n).unwrap().1,
+        Err((pos, slot, nonbyte)) => final(out)@ == old(out)@ && pos <= 128 && slot <= args.len()
             && rendered(template@, args@, pos as int).is_some()
             && rendered(template@, args@, pos as int).unwrap().0 == slot
             && nonbyte == (template@[pos as int] > 255)
@@ -4652,17 +4712,20 @@ verus! {
     },
 ))]
 pub fn render<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
-    layout: F, kind: u64, args: &[&str],
+    out: &mut Vec<u8>, layout: F, kind: u64, args: &[&str],
     #[cfg(verus_keep_ghost)] template: Ghost<Seq<u64>>,
-) -> Result<Vec<u8>, (usize, usize, bool)> {
-    let mut out = Vec::new();
+) -> Result<(), (usize, usize, bool)> {
+    let start = out.len();
     let (mut pos, mut slot) = (0usize, 0usize);
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(supplies(layout, kind, template@)),
             pos <= 128, slot <= pos, slot <= args.len(),
-            verus_proof_expr!(rendered(template@, args@, pos as int) == Some((slot as int, out@))),
+            verus_proof_expr!(start == old(out)@.len()),
+            verus_proof_expr!(rendered(template@, args@, pos as int).is_some()),
+            verus_proof_expr!(rendered(template@, args@, pos as int).unwrap().0 == slot),
+            verus_proof_expr!(out@ == old(out)@ + rendered(template@, args@, pos as int).unwrap().1),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((128 - pos,));
@@ -4671,8 +4734,11 @@ pub fn render<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
         match event {
             1 => out.push(raw as u8),
             2 => out.extend_from_slice(args[slot].as_bytes()),
-            3 => return Ok(out),
-            _ => return Err((pos, slot, event == 4)),
+            3 => return Ok(()),
+            _ => {
+                out.truncate(start);
+                return Err((pos, slot, event == 4));
+            }
         }
         pos = next;
         slot = field;

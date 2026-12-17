@@ -1306,6 +1306,30 @@ fn rust_layouts_regenerate_their_own_module() {
 }
 
 #[test]
+fn rust_lists_keep_order_and_separate_only_retained_items() {
+    use column::{Atom::{Const, Param}, ListRow};
+    for size in 0..=8 {
+        for mask in 0..1usize << size {
+            let bounds = (0..size).map(|i| {
+                if mask & (1<<i) != 0 { (Param(i), Const(7)) }
+                else if i%2 == 0 { (Const(0), Param(i)) }
+                else { (Param(i), Const(u64::MAX)) }
+            }).collect::<Vec<_>>();
+            for native in [false, true] {
+                let mut cursor = 0;
+                let mut next = || column::list_next(&bounds, size, &mut cursor, native);
+                for (n, index) in (0..size).filter(|i| !native || mask & (1<<i) != 0).enumerate() {
+                    let ListRow::Item(i, sep) = next() else { panic!("missing item") };
+                    assert_eq!((i, sep), (index, n != 0));
+                }
+                assert!(matches!((next(), native && mask == 0),
+                    (ListRow::Done, false) | (ListRow::Omit, true)));
+            }
+        }
+    }
+}
+
+#[test]
 fn rust_unsigned_endpoints_keep_the_spec_and_adjacent_tests() {
     let src = "fn edge(x:U64)->Reg[4] witness(x=3)
             requires 0<=x && 1<=x && x<=18446744073709551615 && x<=18446744073709551614
@@ -7273,6 +7297,25 @@ fn continuous_scan_capacity_after_a_surrogate_and_next_token() {
             assert_eq!(err, format!("CAPACITY: text exceeds 128 bytes at byte {}", prefix.len()));
         }
     }
+}
+
+#[test]
+fn layout_append_keeps_the_prefix_even_after_partial_failure() {
+    let layout = |[kind, i]: [u64; 2]| {
+        (true, [match i { 0 => 64, 1 => 33, 2 => kind, _ => 0 }])
+    };
+    let mut out = b"earlier;".to_vec();
+    column::render(&mut out, layout, 0, &["a@"]).unwrap();
+    assert_eq!(out, b"earlier;a@!");
+    let initial = out.clone();
+    assert_eq!(column::render(&mut out, layout, 64, &["x"]), Err((2, 1, false)));
+    assert_eq!(out, initial);
+    assert_eq!(column::render(&mut out, layout, 256, &["x"]), Err((2, 1, true)));
+    assert_eq!(out, initial);
+    assert_eq!(column::render(&mut out, |_| (true, [33]), 0, &[]), Err((128, 0, false)));
+    assert_eq!(out, initial);
+    column::render(&mut out, layout, 64, &["b", "c"]).unwrap();
+    assert_eq!(out, b"earlier;a@!b!c");
 }
 
 #[test]

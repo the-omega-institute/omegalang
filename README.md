@@ -849,7 +849,9 @@ erased at build time. The loop reads only the requested positions.
 
 [Rust output rules](bootstrap/rust.omega) select the text and order of a standalone program, library or driver. `file_plan` adds the loop feature once for a library containing a countdown. `function_plan` places the Verus contract before the function and the predicate and precondition checks before the early return. For example, a guarded difference of 1 and 2 returns the fallback before attempting subtraction. Only the active path runs the body and checks its local bounds. Long driver templates are split at line boundaries. Short fields and separators use a separate layout.
 
-`file_fields`, `function_fields` and `list_fields` select templates, repetitions and argument order. For example, the failure contract and early return read the same fallback vector. Rust fetches the named operands, traverses lists and caches the predicate text when both contract clauses use it.
+`file_fields`, `function_fields` and `list_fields` select templates, repetitions and argument order. The failure contract and early return read the same fallback vector. `list_step` skips tautologies in native conditions, separates only retained items and omits an empty condition. For example, `0 <= x && x <= 7` keeps both terms in the specification and emits just `x <= 7` in the executable check.
+
+Verus checks that each read selects the first remaining item and advances past it. Template expansion appends to a byte buffer. On a template error it restores the previous bytes. Rust supplies the selected list and its length, binds operands, caches predicate text and checks the final UTF-8.
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
