@@ -3956,6 +3956,32 @@ fn total(x:Reg[2])->U64 witness(x=[1,2]) requires forall i in 0..2 => x[i]<=2
 }
 
 #[test]
+fn local_register_and_axis_resolve_before_the_closing_bracket() {
+    let src = "fn coord(p:Reg[3,8],axis:Nat[8])->Nat[8] witness(p=[3,5,8],axis=1)
+        requires axis<=2 ensures result==p[axis] {let q=p; let k=axis; return q[k];}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for (i, value) in [(0,3), (1,5), (2,8)] {
+        let args = [3,5,8,i];
+        let wanted = (true, vec![value]);
+        assert_eq!(native::interpret(&f, &args).unwrap(), wanted);
+        assert_eq!(circuit.observe(&args).unwrap(), wanted);
+    }
+    for (term, message) in [
+        ("u[3", "TYPE_ERROR: unbound u"),
+        ("k[99", "TYPE_ERROR: indexing a scalar"),
+        ("q[q", "TYPE_ERROR: register lookup requires a single-word scalar index"),
+        ("q[miss", "TYPE_ERROR: expected U64 literal"),
+        ("q[3", "PARSE_ERROR: expected ], got \";\""),
+        ("q[k+0]", "PARSE_ERROR: expected ], got \"+\""),
+        ("q[3]", "TYPE_ERROR: index out of range"),
+    ] {
+        assert_eq!(front::parse(&src.replace("q[k]",term)).unwrap_err(), message, "{term}");
+    }
+}
+
+#[test]
 fn indexed_register_uses_the_explicit_select_chain_and_a_separate_bound() {
     use front::Atom::*;
     let src = "fn coordinate(p:Reg[3,8],axis:Nat[8])->Nat[8] witness(p=[3,5,8],axis=1)

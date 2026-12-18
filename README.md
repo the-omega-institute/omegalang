@@ -343,6 +343,14 @@ the value returned by a successful block, including the flag and closing
 tokens. This assumes [Rust](src/front.rs) evaluates one expression per
 request, advances over that expression and returns the scope unmodified.
 
+For `let q=p; let k=axis; return q[k];`, [Omega](bootstrap/operand.omega)
+chooses the index source and the first error. An invalid operand takes
+priority over a missing `]`, which in turn precedes a fixed index outside
+the register. [Verus](src/column.rs) checks the exact bindings and the
+consumed tokens on success. A failed reference leaves the cursor just
+after the name. The caller supplies the current scope, expansion index,
+width binding and branch mode, and builds the dynamic selection in SSA.
+
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
 takes five steps. A flag and value take 30, including the fallback

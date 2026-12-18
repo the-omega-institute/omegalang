@@ -4948,14 +4948,181 @@ pub fn can_shift(value: u64, amount: u64) -> bool {
         (r[1] == 1) == (pos < value.slots), r[1] <= 1,
         r[2] == (if value.bits > 64 { 64int } else { value.bits as int }),
 ))]
-pub fn subscript(value: Type, pos: usize, local: bool, index: Option<Type>, calls: bool, mode: u64)
+fn subscript(value: Type, pos: u64, local: bool, index: Option<Type>, calls: bool, mode: u64)
     -> [u64; 3]
 {
     let (vector, width) = match index { Some(i) => (i.reg, i.bits), None => (false, 0) };
     generated_operand::omega_index([
-        value.reg as u64, value.bits as u64, value.slots as u64, pos as u64, local as u64,
+        value.reg as u64, value.bits as u64, value.slots as u64, pos, local as u64,
         index.is_some() as u64, vector as u64, width as u64, calls as u64, mode,
     ]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires source <= 5,
+    ensures r == match source {
+        1 if !number => 6int,
+        3 if !project => 7,
+        _ if 1 <= source <= 3 && !closed => 8,
+        _ if 1 <= source <= 2 && !valid => 9,
+        _ => source as int,
+    },
+))]
+fn finish_index(source: u64, valid: bool, number: bool, project: bool, closed: bool) -> u64 {
+    generated_operand::omega_finish_index([
+        source, valid as u64, number as u64, project as u64, closed as u64,
+    ]).1[0]
+}
+
+pub(crate) enum Reference<'v> {
+    Call,
+    Whole(&'v Value),
+    Word(Atom, u16),
+    Dynamic(&'v Value, Atom),
+}
+
+#[derive(Debug)]
+pub(crate) enum ReferenceError<'a> {
+    Unbound, Scalar, Shape, Unchecked, Eof, Literal, Overflow, Projection, Close(&'a str), Range,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Symbols<Value> {
+        closed spec fn binding(&self, key: Seq<u8>) -> Option<Value> {
+            if self.contains(key) {
+                let i = choose|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == key;
+                Some(self.values@[i])
+            } else { None }
+        }
+    }
+
+    closed spec fn indexed_value(ts: Seq<Token<'_>>, names: Symbols<Value>, v: Value,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, checked: bool,
+        result: Reference<'_>) -> bool
+    {
+        let key = ts[1].raw.spec_bytes();
+        let local = names_width(key,lane);
+        let index = names.binding(key);
+        let pos = if local { Some(lane.unwrap().1) } else { argument_value(key,binding) };
+        &&& ts.len() >= 3 && ts[0].operand == 9 && ts[2].operand == 10
+        &&& v.reg || v.bits > 64
+        &&& match result {
+            Reference::Word(a,bits) => {
+                &&& local || index.is_none()
+                &&& pos.is_some() && pos.unwrap() < v.lanes.len()
+                &&& a == v.lanes@[pos.unwrap() as int]
+                &&& bits == if v.bits > 64 { 64int } else { v.bits as int }
+            },
+            Reference::Dynamic(table,axis) => {
+                &&& !local && index.is_some() && checked && v.reg && *table == v
+                &&& !index.unwrap().reg && index.unwrap().bits <= 64
+                &&& index.unwrap().lanes.len() == 1 && index.unwrap().lanes@[0] == axis
+                &&& !pair || ts[1].operand != 14
+            },
+            _ => false,
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), names.valid(),
+            old(self).tokens.len() > 0, old(self).tokens[0].operand == 9,
+        ensures r.is_err() ==> *old(self) == *final(self),
+            r.is_ok() ==> suffix_of(*old(self),*final(self))
+                && final(self).position == old(self).position + 3
+                && indexed_value(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3,r.unwrap()),
+    ))]
+    fn read_index<'v>(&mut self, names: &Symbols<Value>, v: &'v Value,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
+        -> Result<Reference<'v>,ReferenceError<'a>>
+    {
+        use ReferenceError::*;
+        let ts = self.tokens;
+        let raw = if ts.len() > 1 { ts[1].raw } else { "" };
+        let local = bound_spelling(raw,lane);
+        let index = if !local && ts.len() > 1 { names.get(raw) } else { None };
+        let number = if local { Some(lane.unwrap().1) } else if index.is_none() && ts.len() > 1 {
+            number_argument(raw.as_bytes(),binding,false,false).0
+        } else { None };
+        let i = match number { Some(n) => n, None => 0 };
+        let shape = match index { Some(t) => Some(t.ty()), None => None };
+        let [source,valid,width] = subscript(v.ty(),i,local,shape,calls,mode);
+        let marks = layout(0);
+        let project = ts.len() <= 1 || ts[1].operand != marks[3] || projection(pair,false,false);
+        let closed = ts.len() >= 3 && ts[2].operand == marks[4];
+        let result = match finish_index(source,valid == 1,number.is_some() && i <= usize::MAX as u64,
+            project,closed)
+        {
+            0 => return Err(Scalar),
+            1 | 2 => Reference::Word(v.lanes[i as usize],width as u16),
+            3 => {
+                let axis = index.unwrap();
+                if axis.lanes.len() != 1 { return Err(Shape); }
+                Reference::Dynamic(v,axis.lanes[0])
+            }
+            4 => return Err(Shape),
+            5 => return Err(Unchecked),
+            6 => return Err(if ts.len() <= 1 { Eof } else if number.is_none() { Literal } else { Overflow }),
+            7 => return Err(Projection),
+            8 => return Err(Close(if ts.len() > 2 { ts[2].raw } else { "" })),
+            _ => return Err(Range),
+        };
+        self.take(3,Slot::Span).unwrap();
+        Ok(result)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), names.valid(),
+        ensures r.is_err() ==> *old(self) == *final(self),
+            r.is_ok() ==> {
+                let ts = old(self).tokens@;
+                let mark = if ts.len() > 0 { ts[0].operand as int } else { 0int };
+                let base = names.binding(name.spec_bytes());
+                let local = names_width(name.spec_bytes(),lane);
+                &&& suffix_of(*old(self),*final(self))
+                &&& if mark == 1 {
+                    &&& r.unwrap() == Reference::Call
+                    &&& final(self).position == old(self).position + 1
+                } else if local {
+                    &&& mark != 9 && *final(self) == *old(self)
+                    &&& r.unwrap() == Reference::Word(Atom::Const(lane.unwrap().1),0)
+                } else {
+                    &&& base.is_some()
+                    &&& if mark == 9 {
+                        &&& final(self).position == old(self).position + 3
+                        &&& indexed_value(ts,*names,base.unwrap(),lane,binding,pair,calls || mode == 3,r.unwrap())
+                    } else {
+                        &&& *final(self) == *old(self)
+                        &&& match r.unwrap() {
+                            Reference::Whole(v) => *v == base.unwrap(),
+                            _ => false,
+                        }
+                    }
+                }
+            },
+    ))]
+    pub(crate) fn read_reference<'v>(&mut self, name: &str, names: &'v Symbols<Value>,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
+        -> Result<Reference<'v>,ReferenceError<'a>>
+    {
+        let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
+        let [_,_,source,bracket] = suffix(mark,bound_spelling(name,lane));
+        if source == 1 {
+            self.take(1,Slot::Operand(source)).unwrap();
+            return Ok(Reference::Call);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(suffix_of(*self,*self)); }
+        if source == 2 {
+            if bracket != 0 { return Err(ReferenceError::Scalar); }
+            return Ok(Reference::Word(Atom::Const(lane.unwrap().1),0));
+        }
+        let Some(v) = names.get(name) else { return Err(ReferenceError::Unbound); };
+        if bracket == 0 { return Ok(Reference::Whole(v)); }
+        self.read_index(names,v,lane,binding,pair,calls,mode)
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -13662,9 +13829,15 @@ verus! {
             &&& 1 <= s.names.len() == s.params.len() == t.values.len() <= 4096
             &&& t.valid() && self.count == parameter_base(s.params@,s.params.len() as int)
             &&& self.witness.len() == if s.given { self.count as int } else { 0int }
-            &&& forall|i:int| 0 <= i < s.params.len() ==> input_type(#[trigger] s.params[i])
-                && t.keys@[i]@ == s.names[i].spec_bytes()
-                && input_row(s.params@,i,t.values@[i],true)
+            &&& t.formal_rows(s.names@,s.params@,true)
+        }
+    }
+
+    impl Symbols<Value> {
+        pub closed spec fn formal_rows(&self, names: Seq<&str>, params: Seq<Type>, ready: bool) -> bool {
+            forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])
+                && self.keys@[i]@ == names[i].spec_bytes()
+                && input_row(params,i,self.values@[i],ready)
         }
     }
 
@@ -13672,9 +13845,7 @@ verus! {
         spec fn aligned(&self, table: Symbols<Value>) -> bool {
             &&& 1 <= self.names.len() == self.params.len() == table.values.len() <= 4096
             &&& table.valid()
-            &&& forall|i:int| 0 <= i < self.params.len() ==> input_type(#[trigger] self.params[i])
-                && table.keys@[i]@ == self.names[i].spec_bytes()
-                && input_row(self.params@,i,table.values@[i],false)
+            &&& table.formal_rows(self.names@,self.params@,false)
         }
 
         spec fn complete(&self, start: Cursor<'a>, end: Cursor<'a>,
@@ -13694,18 +13865,15 @@ verus! {
 impl Symbols<Value> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).valid(), input_type(ty), old(names).len() == old(params).len() == old(self).values.len(),
-            forall|i:int| 0 <= i < old(params).len() ==>
-                input_type(#[trigger] old(params)[i]) && old(self).keys@[i]@ == old(names)[i].spec_bytes()
-                && input_row(old(params)@,i,old(self).values@[i],false),
-        ensures r ==> {
-            &&& final(self).valid()
-            &&& final(names)@ == old(names)@.push(name) && final(params)@ == old(params)@.push(ty)
-            &&& final(names)@.drop_last() == old(names)@ && final(params)@.drop_last() == old(params)@
-            &&& final(self).values.len() == final(params).len()
-            &&& forall|i:int| 0 <= i < final(params).len() ==>
-                input_type(#[trigger] final(params)[i]) && final(self).keys@[i]@ == final(names)[i].spec_bytes()
-                && input_row(final(params)@,i,final(self).values@[i],false)
-        },
+            old(self).formal_rows(old(names)@,old(params)@,false),
+        ensures
+            r ==> final(self).valid(),
+            r ==> final(names)@ == old(names)@.push(name),
+            r ==> final(params)@ == old(params)@.push(ty),
+            r ==> final(names)@.drop_last() == old(names)@,
+            r ==> final(params)@.drop_last() == old(params)@,
+            r ==> final(self).values.len() == final(params).len(),
+            r ==> final(self).formal_rows(final(names)@,final(params)@,false),
     ))]
     fn formal<'a>(&mut self, names: &mut Vec<&'a str>, params: &mut Vec<Type>, name: &'a str, ty: Type) -> bool {
         let mut key = Vec::new();
@@ -13718,11 +13886,12 @@ impl Symbols<Value> {
         proof! {
             assert(ext_equal(names@.drop_last(),old(names)@));
             assert(ext_equal(params@.drop_last(),old(params)@));
-            assert forall|i:int| 0 <= i < params.len() implies
-                input_type(#[trigger] params[i]) && self.keys@[i]@ == names[i].spec_bytes()
+            assert forall|i:int| 0 <= i < params@.len() implies
+                input_type(#[trigger] params@[i]) && self.keys@[i]@ == names@[i].spec_bytes()
                 && input_row(params@,i,self.values@[i],false) by {
-                if i < old(params).len() { assert(params[i] == old(params)[i]); }
+                if i < old(params).len() { assert(params@[i] == old(params)@[i]); }
             }
+            assert(self.formal_rows(names@,params@,false));
         }
         true
     }
@@ -13976,9 +14145,7 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(types.checked_types() && table.valid()),
                 verus_proof_expr!((names.len() == 0 && prior == 0) || (names.len() > 0 && 1 <= prior <= 3)),
                 verus_proof_expr!(signature_prefix(*old(self),*self,binding,types,initial,used,names@,params@,prior)),
-                verus_proof_expr!(forall|i:int| 0 <= i < params.len() ==>
-                    input_type(#[trigger] params[i]) && table.keys@[i]@ == names[i].spec_bytes()
-                    && input_row(params@,i,table.values@[i],false)),
+                verus_proof_expr!(table.formal_rows(names@,params@,false)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(self.tokens.len());
@@ -14028,11 +14195,7 @@ impl<'a> Cursor<'a> {
                         assert(sig.complete(*old(self),*self,binding,*types,initial));
                         assert(table.valid());
                         assert(1 <= sig.names.len() == sig.params.len() == table.values.len() <= 4096);
-                        assert forall|i:int| 0 <= i < sig.params.len() implies
-                            input_type(#[trigger] sig.params[i]) && table.keys@[i]@ == sig.names[i].spec_bytes()
-                            && input_row(sig.params@,i,table.values@[i],false) by {
-                            assert(sig.params[i] == params[i]);
-                        }
+                        assert(table.formal_rows(sig.names@,sig.params@,false));
                         assert(sig.aligned(*table));
                         assert(suffix_of(*old(self),*self));
                         assert(marked_types(*self));
@@ -14079,11 +14242,13 @@ impl<'a> Cursor<'a> {
                 assert(precedes(prior@.at(i),prior@.at(j)));
             }
             assert(symbols.valid());
-            assert forall|i:int| 0 <= i < sig.params.len() implies input_type(#[trigger] sig.params[i])
-                && symbols.keys@[i]@ == sig.names[i].spec_bytes()
+            assert forall|i:int| 0 <= i < sig.params@.len() implies input_type(#[trigger] sig.params@[i])
+                && symbols.keys@[i]@ == sig.names@[i].spec_bytes()
                 && input_row(sig.params@,i,symbols.values@[i],true) by {
                 assert(input_row(sig.params@,i,symbols.values@[i],true));
             }
+            assert(symbols.formal_rows(sig.names@,sig.params@,true));
+            assert(input_list(split,*self,sig.names@,sig.params@,sig.given,binding,witness@,implicit@));
         }
         Ok(Inputs { sig, symbols, count, witness, implicit })
     }

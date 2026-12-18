@@ -421,10 +421,6 @@ impl<'a> Parser<'a> {
         Ok(a)
     }
 
-    // verus-boundary 917c48a08a37b18c3a080597274cde4776fc50e8eece16f7bd17a10548e07226 Match the entire lexeme at a lookahead offset against the generated vocabulary.
-    fn mark(&self, offset: usize) -> u64 {
-        self.cursor.tokens.get(offset).map_or(0, |t| t.operand)
-    }
     // verus-boundary baa447c4d85b42576c090fa6f200fca7e55e2b27bc4ac96f21004ff91a82cb03 Consume an operand terminal or a generated empty slot.
     fn punctuation(&mut self, mark: u64) -> Result<()> {
         self.consume(1, Slot::Operand(mark)).map(|_| ())
@@ -446,54 +442,21 @@ impl<'a> Parser<'a> {
         condition.choose(eq, &result, cached, &mut Bindings { parser: self, vars, nodes, token, retry })
     }
 
-    // verus-boundary 3c921612ce7cfdd77decb6e161ce9e0cf39738cb79104f6f5493a85befe0077e Bind an expanded index or value name and its optional subscript.
-    fn named(
-        &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>,
-        token: usize, name: &'a str, source: u64, bracket: u64,
-    ) -> Result<Value> {
-        let current;
-        let value = match source {
-            2 => {
-                current = Value::scalar(Atom::Const(lane.unwrap().1 as u64), 0);
-                &current
-            }
-            _ => vars.names.get(name).ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?,
-        };
-        if bracket == 0 {
-            return Ok(value.clone());
+    // verus-boundary 7faa66dc93002ee196a996f767f90904d4aba6b6bb6fafe85dce0553ad3293b0 Render the first failed name, subscript or terminator selected by the operand reader.
+    fn reference_error(name: &str, error: column::ReferenceError<'_>) -> String {
+        use column::ReferenceError::*;
+        match error {
+            Unbound => format!("TYPE_ERROR: unbound {name}"),
+            Scalar => "TYPE_ERROR: indexing a scalar".into(),
+            Shape => "TYPE_ERROR: register lookup requires a single-word scalar index".into(),
+            Unchecked => "PROOF_GAP: register lookup needs a checked expression".into(),
+            Eof => "PARSE_ERROR: unexpected end of file".into(),
+            Literal => "TYPE_ERROR: expected U64 literal".into(),
+            Overflow => "TYPE_ERROR: index overflow".into(),
+            Projection => "TYPE_ERROR: use result for a single value or result.1 for a pair".into(),
+            Close(got) => format!("PARSE_ERROR: expected ], got {got:?}"),
+            Range => "TYPE_ERROR: index out of range".into(),
         }
-        self.punctuation(bracket)?;
-        let local = lane.is_some_and(|(key, _)| same_name(key, self.peek()));
-        let index = vars.names.get(self.peek());
-        let subscript = |pos| column::subscript(value.ty(), pos, local, index.map(Value::ty),
-            vars.prior.is_some(), vars.contract_mode);
-        let i = match subscript(0)[0] {
-            0 => return Err("TYPE_ERROR: indexing a scalar".into()),
-            2 => {
-                self.word()?;
-                lane.unwrap().1
-            }
-            3 => {
-                if self.mark(0) == column::layout(0)[3]
-                    && !column::projection(vars.pair_result, false, false) {
-                    return Err("TYPE_ERROR: use result for a single value or result.1 for a pair".into());
-                }
-                self.word()?;
-                self.punctuation(column::layout(0)[4])?;
-                let axis = index.unwrap().lanes[0];
-                return Bindings { parser: self, vars, nodes, token, retry: false }
-                    .lookup(column::Table::Register(&value.lanes, value.bits), axis);
-            }
-            4 => return Err("TYPE_ERROR: register lookup requires a single-word scalar index".into()),
-            5 => return Err("PROOF_GAP: register lookup needs a checked expression".into()),
-            _ => usize::try_from(self.number()?).map_err(|_| "TYPE_ERROR: index overflow")?,
-        };
-        self.punctuation(column::layout(0)[4])?;
-        let [_, valid, width] = subscript(i);
-        if valid == 0 {
-            return Err("TYPE_ERROR: index out of range".into());
-        }
-        Ok(Value::scalar(value.lanes[i], width as u16))
     }
     // verus-boundary c4223b5519f5d24a05ccc08e764c1a78bfe5c59cd45215aedaf47245c4640ac7 Finish a checked byte index and bind the reverse-ordered selection chain.
     fn byte(&mut self, vars: &Env, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
@@ -556,7 +519,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary 0644796b7155795f1d35d41472a241d877f52b4b5507ee6842e8054cd8ed34f4 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary b113afb4cecc187e89eba00d25052b94e96911e61ea2c857c30ca2933fbe33de Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -593,24 +556,29 @@ impl<'a> Parser<'a> {
                 }
                 P::Literal(n) => Value::scalar(Atom::Const(n), 0),
                 P::Name(name) | P::Qualified(name, _) => {
-                    let local = lane.is_some_and(|(key, _)| same_name(key, name));
-                    let [_, _, source, bracket] = column::suffix(self.mark(0), local);
-                    let path = match head {
-                        P::Qualified(_, path) => Some(path),
-                        _ if source == 1 => {
-                            self.punctuation(source)?;
-                            Some(&[][..])
+                    use column::Reference::*;
+                    let (reference, path) = match head {
+                        P::Qualified(_, path) => (Call, path),
+                        _ => {
+                            let index = lane.map(|(key, i)| (key.as_bytes(), i as u64));
+                            let value = self.cursor.read_reference(name, &vars.names, index, binding,
+                                vars.pair_result, vars.prior.is_some(), vars.contract_mode)
+                                .map_err(|e| Self::reference_error(name, e))?;
+                            (value, &[][..])
                         }
-                        _ => None,
                     };
-                    if let Some(path) = path {
-                        let (callee, schedule) = self.open_call(name, path, vars, token)?;
-                        let (mark, closed) = expr.enter_call(callee, &callee.params, callee.inputs, schedule, token);
-                        self.punctuation(mark)?;
-                        let Some(call) = closed else { continue };
-                        self.inline(*call, vars, nodes, token)?
-                    } else {
-                        self.named(vars, nodes, lane, token, name, source, bracket)?
+                    match reference {
+                        Call => {
+                            let (callee, schedule) = self.open_call(name, path, vars, token)?;
+                            let (mark, closed) = expr.enter_call(callee, &callee.params, callee.inputs, schedule, token);
+                            self.punctuation(mark)?;
+                            let Some(call) = closed else { continue };
+                            self.inline(*call, vars, nodes, token)?
+                        }
+                        Whole(v) => v.clone(),
+                        Word(atom,bits) => Value::scalar(atom,bits),
+                        Dynamic(v,axis) => Bindings { parser: self, vars, nodes, token, retry: false }
+                            .lookup(column::Table::Register(&v.lanes, v.bits), axis)?,
                     }
                 }
                 P::Byte => {
