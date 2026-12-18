@@ -400,16 +400,23 @@ Use `result` for a single return value. For `(bool, T)`, use `result.0` for the 
 
 [Omega](bootstrap/decl.omega) reads the opening parenthesis, each name and colon, and selects the return form after the last parameter. The [type reader](src/column.rs) resolves a type before checking for a duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64` in both positions the duplicate wins even when the final delimiter is missing. A pair closes before the optional `witness(`.
 
-Verus links every accepted field from the opening token to the witness entry, including each name, resolved type, use of a width parameter and the return form. It checks each parameter's stored name and initial empty lanes against its declared type and position. [Rust](src/front.rs) supplies the marked tokens, a valid table of aliases in scope and an empty parameter table. It formats the first error.
+[Verus](src/column.rs) checks the complete read from the opening parenthesis
+through the optional witness. The proof assumes correctly marked tokens
+and a valid table of aliases in scope. The reader creates the parameter
+table and returns each name with its resolved type and assigned input slots.
+[Rust](src/front.rs) formats the first error.
 
 [Signature rules](bootstrap/operand.omega) preserve each parameter boundary.
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
 `witness(x=2,y=3)`. After reading the return type, one pass assigns each
 input word, reads its optional witness and records its width limit.
 The generated step distinguishes ordinary calls, named witnesses and
-undelimited walks. [Verus](src/column.rs) checks each name and assignment,
-the words read for each parameter, their narrow limits, and consecutive
-SSA input slots across all parameters.
+undelimited walks. The [declaration rules](bootstrap/decl.omega) select
+each delimiter, absolute slot, read action and narrow width. For
+`z:Nat[65],a:Reg[1,8]`, reading `z=[3,1],a=[5]` produces words
+`[3,1,5]` and widths 1 and 8 at slots 1 and 2. Verus checks the original
+names and values, preservation of prior words and limits at each step,
+consecutive SSA slots and the exact remaining tokens.
 Omitting the witness consumes no tokens and preserves the solver's layout.
 Omega selects the shift for each word's maximum and decides whether to add
 a bound. Verus checks the mask, every unsized literal and the complete

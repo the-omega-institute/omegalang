@@ -8639,6 +8639,55 @@ fn result_projection_must_match_the_declared_return_shape() {
 }
 
 #[test]
+fn signature_witness_preserves_inputs_across_every_natural_width() {
+    use column::{Atom::Param, Cursor};
+    for bits in 1usize..=4096 {
+        let n = bits.div_ceil(64);
+        let tail = (bits - 1) % 64 + 1;
+        let mut xs: Vec<_> = (1..=n as u64).collect();
+        xs[n - 1] = 1;
+        let body = if n == 1 { "1".to_owned() } else { format!("{xs:?}") };
+        let source = format!("(z:Nat[{bits}],a:Reg[1,8],m:U64)->U64 witness(z={body},a=[5],m=7) requires");
+        let tokens = front::lex(&source).unwrap();
+        let mut at = Cursor { tokens: &tokens, position: 4096 - tokens.len() };
+        let input = at.read_inputs(&column::symbols(), None, false).unwrap();
+        assert_eq!(input.sig.names, ["z","a","m"]);
+        assert_eq!(input.count, n + 2);
+        xs.extend([5,7]);
+        assert_eq!(input.witness, xs);
+        assert_eq!(input.symbols.get("z").unwrap().lanes, (0..n).map(Param).collect::<Vec<_>>());
+        assert_eq!(input.symbols.get("a").unwrap().lanes, [Param(n)]);
+        assert_eq!(input.symbols.get("m").unwrap().lanes, [Param(n + 1)]);
+        let mut limits = Vec::new();
+        if tail < 64 { limits.push((n - 1, tail as u8)); }
+        limits.push((n,8));
+        assert_eq!(input.implicit, limits);
+        assert_eq!(at.position, 4095);
+        assert_eq!(at.tokens[0].raw, "requires");
+    }
+}
+
+#[test]
+fn signature_witness_binds_aliases_without_consuming_the_next_clause() {
+    use column::{Atom::Param, Cursor, Type};
+    let mut types = column::symbols();
+    types.bind(b"Z".to_vec(),Type { reg: true, slots: 3, bits: 8 }).unwrap();
+    for given in ["", " witness(z=[5,4,3],a=[1,0])"] {
+        let source = format!("(z:Z,a:Nat[B])->(bool,Z){given} requires z[0]<=5");
+        let ts = front::lex(&source).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 0 };
+        let input = at.read_inputs(&types, Some((b"B",65)), false).unwrap();
+        assert!(input.sig.used && input.sig.pair);
+        assert_eq!(input.sig.given, !given.is_empty());
+        assert_eq!(input.witness, if given.is_empty() { vec![] } else { vec![5,4,3,1,0] });
+        assert_eq!(input.implicit, [(0,8),(1,8),(2,8),(4,1)]);
+        assert_eq!(input.symbols.get("a").unwrap().lanes, [Param(3),Param(4)]);
+        assert_eq!(at.tokens[0].raw, "requires");
+        assert!(std::ptr::eq(at.tokens, &ts[at.position..]));
+    }
+}
+
+#[test]
 fn mixed_witness_consumes_exactly_the_named_entries_or_none() {
     use column::{Atom::Param, Cursor, Type, Value};
     let ts = front::lex("x=[256,1],xr=[B],z=0,w=[3,4]) requires").unwrap();
