@@ -5504,6 +5504,22 @@ fn inline_inherited_pair_tracks_caller_temporaries_in_reverse_order() {
 }
 
 #[test]
+fn local_word_obligations_preserve_the_operand_and_exact_limit() {
+    use column::{Atom::{Const, Param, Temp}, Op, WordLimit::*};
+    for a in [Param(3), Temp(4095), Const(u64::MAX)] {
+        for bits in 0..=4096 {
+            let expected = (bits < 64).then(|| ((a, Const((1u64 << bits) - 1)), 1));
+            assert_eq!(column::obligation(a, Bits(bits)), expected);
+        }
+        for n in [0, 1, 63, 255, u64::MAX] {
+            assert_eq!(column::obligation(a, Index(n)), Some(((a, Const(n)), 2)));
+        }
+        assert_eq!(column::obligation(a, Exact(Op::Add)), Some(((a, Const(0)), 3)));
+        assert_eq!(column::obligation(a, Exact(Op::Sub)), Some(((a, Const(0)), 4)));
+    }
+}
+
+#[test]
 fn inline_unused_narrow_sum_keeps_the_first_bound_reason() {
     use front::Atom::{Const, Temp};
     let src = "fn sink(x:Nat[8])->U64 requires x<=255 ensures result==0 {return 0;}

@@ -135,6 +135,12 @@ the whole-number equation by induction. A failed binding or check ends
 the loop with that error and no further requests. Rust looks up complete keys,
 binds the actual atoms, checks materialized lane widths and submits bounds
 at the original position, keeping the first reason for a repeated bound.
+
+[obligation](bootstrap/decl.omega) selects the local width mask, index
+limit or final carry or borrow check. A full word needs no width check.
+`keep` retains the prefix needed by both sides of every new bound.
+Verus checks both rules. Rust supplies the original key, stores the
+first reason in the bound table and reports a full table at the operator.
 The [Omega prefix rules](bootstrap/terminal.omega) choose the operand
 and its span. An opening parenthesis makes `select(x` a choice, while
 `m::select(x` calls an exported function and `select +` reads a name.

@@ -7029,11 +7029,36 @@ pub fn limit(bits: u16) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires match request { WordLimit::Bits(bits) => bits <= 4096, _ => true },
+    ensures r == match request {
+        WordLimit::Bits(bits) => if bits < 64 { Some(((a, Atom::Const(word_cap(bits))),1u64)) } else { None },
+        WordLimit::Index(n) => Some(((a, Atom::Const(n)),2u64)),
+        WordLimit::Exact(Op::Add) => Some(((a, Atom::Const(0)),3u64)),
+        WordLimit::Exact(Op::Sub) => Some(((a, Atom::Const(0)),4u64)),
+    },
+))]
+pub fn obligation(a: Atom, request: WordLimit) -> Option<((Atom, Atom), u64)> {
+    let args = match request {
+        WordLimit::Bits(bits) => [0, bits as u64, 0],
+        WordLimit::Index(n) => [1, 0, n],
+        WordLimit::Exact(Op::Add) => [2, 0, 0],
+        WordLimit::Exact(Op::Sub) => [3, 0, 0],
+    };
+    let (_, [reason, bound, shift]) = generated_decl::omega_obligation(args);
+    if reason == 0 { return None; }
+    let rhs = if shift < 64 { u64::MAX >> shift } else { bound };
+    Some(((a, Atom::Const(rhs)), reason))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires bits <= 4096,
     ensures r == if bits < 64 { Some((a, Atom::Const(word_cap(bits)))) } else { None },
 ))]
 pub fn local_bound(a: Atom, bits: u16) -> Option<(Atom, Atom)> {
-    if needs_bound(bits, false) { Some((a, Atom::Const(limit(bits)))) } else { None }
+    match obligation(a, WordLimit::Bits(bits)) {
+        Some((pair,_)) => Some(pair),
+        None => None,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -8137,8 +8162,7 @@ fn needed(a: Atom) -> usize {
 pub fn check_prefix(prior: usize, pair: (Atom,Atom)) -> usize {
     let x = needed(pair.0);
     let y = needed(pair.1);
-    let end = if x > y { x } else { y };
-    if prior > end { prior } else { end }
+    generated_decl::omega_keep([prior as u64, x as u64, y as u64]).1[0] as usize
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -14366,6 +14390,19 @@ verus! {
         }
     }
 
+    proof fn finish_signature<'a>(s: Signature<'a>, start: Cursor<'a>, a: Cursor<'a>,
+        b: Cursor<'a>, end: Cursor<'a>, binding: Option<(&[u8],u64)>, aliases: Symbols<Type>,
+        initial: bool, used: bool)
+        requires signature_prefix(start,a,binding,&aliases,initial,used,s.names@,s.params@,
+                if s.pair { 3u64 } else { 2u64 }),
+            reads(a,b,binding,aliases,used,s.output,s.used),
+            witness_entry(b.tokens@,s.pair) == Ok(s.given),
+            suffix_of(b,end), end.position - b.position == s.pair as int + 2 * s.given as int,
+        ensures s.complete(start,end,binding,aliases,initial),
+    {
+        reveal(Signature::complete);
+    }
+
     impl<'a> Signature<'a> {
         spec fn aligned(&self, table: Symbols<Value>) -> bool {
             &&& 1 <= self.names.len() == self.params.len() == table.values.len() <= 4096
@@ -14373,6 +14410,7 @@ verus! {
             &&& table.formal_rows(self.names@,self.params@,false)
         }
 
+        #[verifier::opaque]
         spec fn complete(&self, start: Cursor<'a>, end: Cursor<'a>,
             binding: Option<(&[u8],u64)>, aliases: Symbols<Type>, initial: bool) -> bool
         {
@@ -14715,9 +14753,7 @@ impl<'a> Cursor<'a> {
                     let sig = Signature { names, params, output: ty, pair, given, used: seen };
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        assert(reads(before,tail,binding,*types,used,sig.output,sig.used));
-                        assert(witness_entry(tail.tokens@,sig.pair) == Ok(sig.given));
-                        assert(sig.complete(*old(self),*self,binding,*types,initial));
+                        finish_signature(sig,*old(self),before,tail,*self,binding,*types,initial,used);
                         assert(table.valid());
                         assert(1 <= sig.names.len() == sig.params.len() == table.values.len() <= 4096);
                         assert(table.formal_rows(sig.names@,sig.params@,false));

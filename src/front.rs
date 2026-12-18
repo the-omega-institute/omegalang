@@ -151,13 +151,6 @@ impl Env<'_> {
         Ok(())
     }
 
-    // verus-boundary 625b0138368ec16bdc8691d284c831eab383674716642721772008b0cab02ddf Record a horizon check even for an unused temporary.
-    fn bounded(&self, a: Atom, bits: u16, token: usize) -> Result<Atom> {
-        if let Some(pair) = column::local_bound(a, bits) {
-            self.obligation(pair, "bit width", token)?;
-        }
-        Ok(a)
-    }
 }
 type Types = Symbols<Type>;
 
@@ -224,20 +217,11 @@ impl column::WordHost for Bindings<'_, '_, '_> {
         self.parser.intern(self.vars, self.nodes, node, self.token, width)
     }
 
-    // verus-boundary c829e82971db1a77e5fa246bc59069bfec43d02c8e1eaa254ceb06e4281c558f Submit the requested index, exactness or width check at the original operator.
+    // verus-boundary 0d30c9abb2b9e6714ed341728832bb264a85af21e27d06cc3a45c3061145f107 Submit the requested index, exactness or width check at the original operator.
     fn check(&mut self, value: Atom, limit: column::WordLimit) -> Result<()> {
-        match limit {
-            column::WordLimit::Index(max) =>
-                self.vars.obligation((value, Atom::Const(max)), "register index", self.token),
-            column::WordLimit::Exact(op) => {
-                let reason = match op {
-                    Op::Add => "multiword overflow",
-                    Op::Sub => "multiword underflow",
-                };
-                self.vars.obligation((value, Atom::Const(0)), reason, self.token)
-            }
-            column::WordLimit::Bits(bits) => self.vars.bounded(value, bits, self.token).map(|_| ()),
-        }
+        let Some((key, reason)) = column::obligation(value, limit) else { return Ok(()) };
+        let message = ["", "bit width", "register index", "multiword overflow", "multiword underflow"];
+        self.vars.obligation(key, message[reason as usize], self.token)
     }
 }
 
