@@ -1,5 +1,30 @@
 module compiler::body;
 
+// Node operands, both ends of a bound and every result use the same
+// substitution. Constants keep all 64 bits. Reject missing slots.
+fn source(tag:U64,value:U64,inputs:U64,prior:U64) -> U64
+    witness(tag=2,value=0,inputs=1,prior=1) requires tag<=2
+    ensures result==select(tag<=0,select(inputs<=value,0,1),
+        select(tag==1,2,select(prior<=value,0,3)))
+{
+    return select(tag<=0,select(inputs<=value,0,1),
+        select(tag==1,2,select(prior<=value,0,3)));
+}
+
+// Substitute both ends together. Reason 1 belongs to a premise and
+// reason 2 travels with the inherited check. Zero rejects either bad end.
+fn obligation(lt:U64,l:U64,rt:U64,r:U64,inputs:U64,prior:U64,local:U64) -> Reg[3]
+    witness(lt=2,l=0,rt=1,r=255,inputs=1,prior=1,local=1)
+    requires lt<=2 && rt<=2 && local<=1
+    ensures result==[source(lt,l,inputs,prior),source(rt,r,inputs,prior),
+        select(source(lt,l,inputs,prior)<=0,0,
+          select(source(rt,r,inputs,prior)<=0,0,select(local==1,2,1)))]
+{
+    let x=source(lt,l,inputs,prior);
+    let y=source(rt,r,inputs,prior);
+    return [x,y,select(x<=0,0,select(y<=0,0,select(local==1,2,1)))];
+}
+
 // Terminals 1..21 and 22..33. Zero pads a production. Actions from
 // 40 up are local to each production and consume typed parser values.
 fn terminal(group:U64,i:U64) -> U64

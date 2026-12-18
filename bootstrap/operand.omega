@@ -150,17 +150,6 @@ fn call(looped:U64,paired:U64) -> U64
     return select(1<=looped,0,select(1<=paired,0,1));
 }
 
-// Node operands, both ends of a bound and every result use the same
-// substitution. Constants keep all 64 bits. Reject missing slots.
-fn source(tag:U64,value:U64,inputs:U64,prior:U64) -> U64
-    witness(tag=2,value=0,inputs=1,prior=1) requires tag<=2
-    ensures result==select(tag<=0,select(inputs<=value,0,1),
-        select(tag==1,2,select(prior<=value,0,3)))
-{
-    return select(tag<=0,select(inputs<=value,0,1),
-        select(tag==1,2,select(prior<=value,0,3)));
-}
-
 // Local premises and propagated checks share the existing bound table.
 fn room(count:U64,capacity:U64) -> U64
     witness(count=4096,capacity=4096) requires capacity<=4096
