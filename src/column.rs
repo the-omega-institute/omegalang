@@ -3986,13 +3986,11 @@ pub fn operand_form(fold: bool) -> [u64; 9] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Child {
     Complete, InvalidComparison, Save(u64, bool), Select, Lane,
-    Byte, Argument, Start(u64), Repeat(usize), Finish,
+    Byte, Argument, Start(u64), Update,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= state <= 11,
-        state == 10 ==> done == 0 && count > 0,
-        state == 11 ==> 1 <= done <= count,
     ensures r == (if state <= 2 { Child::Complete }
         else if state <= 4 && reg { Child::InvalidComparison }
         else if state == 3 { Child::Save(4, end == 9) }
@@ -4003,14 +4001,10 @@ enum Child {
         else if state == 8 { Child::Byte }
         else if state == 9 { Child::Argument }
         else if state == 10 { Child::Start(11) }
-        else if done < count { Child::Repeat(done) }
-        else { Child::Finish }),
-        r is Start ==> count > 0 && done == 0,
-        r is Repeat ==> done < count && count-(done+1) < count-done,
-        (r == Child::Finish) == (state == 11 && done == count),
+        else { Child::Update }),
 ))]
-fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, count: usize) -> Child {
-    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end, done as u64, count as u64]);
+fn child(state: u64, reg: bool, end: u64, equal: bool) -> Child {
+    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end]);
     match action {
         0 => Child::InvalidComparison,
         1 => Child::Complete,
@@ -4021,8 +4015,7 @@ fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, count: usize
         9 => Child::Byte,
         10 => Child::Argument,
         11 => Child::Start(action),
-        12 => Child::Repeat(done),
-        _ => Child::Finish,
+        _ => Child::Update,
     }
 }
 
@@ -4033,6 +4026,18 @@ struct Frame {
     token: usize,
     pending: Option<(Value, Op, usize)>,
     equal: bool,
+    work: Work,
+}
+
+// A suspended call owns its actual schedule, including the remaining phases.
+enum Work {
+    Plain,
+    Register(Register),
+    Argument(Call),
+    Fold(usize, usize),
+}
+
+struct Register {
     bits: u16,
     literal: u64,
     lanes: Vec<Atom>,
@@ -4052,7 +4057,8 @@ pub(crate) struct Expression {
 pub(crate) enum ExprStep {
     Read, Apply(usize, Value, Op, Value), Resume(Value), Return(Value),
     Select(usize, bool, (Value, Value, Value, Value)),
-    Byte(usize, Value), Argument(usize, Value), Seed(Value), Update(Option<usize>, Value),
+    Byte(usize, Value), Argument(usize, usize, Value, u64, Option<Call>),
+    Seed(usize, Value), Update(usize, Option<usize>, Value),
 }
 
 #[derive(Debug)]
@@ -4083,6 +4089,18 @@ verus! {
         }
     }
 
+    impl Work {
+        spec fn fits(self, state: u64) -> bool {
+            match self {
+                Work::Plain => state <= 6 || state == 8,
+                Work::Register(r) => state == 7 && r.bits <= 64 && r.lanes.len() < 64,
+                Work::Argument(c) => state == 9 && c.valid() && c.phase == 1 && c.done > 0,
+                Work::Fold(d,n) => 1 <= n <= 64 && d <= n
+                    && (if d == 0 { state == 10 } else { state == 11 }),
+            }
+        }
+    }
+
     impl Frame {
         spec fn held(self) -> int {
             if 4 <= self.state <= 6 { self.state - 3 } else { 0 }
@@ -4091,7 +4109,7 @@ verus! {
         spec fn valid(self, depth: int) -> bool {
             &&& 1 <= self.state <= 11
             &&& (self.state == 1) == (depth == 0)
-            &&& self.bits <= 64 && self.lanes.len() < 64
+            &&& self.work.fits(self.state)
         }
 
         closed spec fn fresh(self, state: u64, token: usize) -> bool {
@@ -4099,20 +4117,22 @@ verus! {
             &&& self.token == token
             &&& self.pending.is_none()
             &&& !self.equal
-            &&& self.bits == 0 && self.literal == 0 && self.lanes.len() == 0
+            &&& self.work.fits(state)
         }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires kind <= 12,
-    ensures r.fresh(if kind == 0 { 1 } else if kind == 3 { 2 }
+    requires kind == 0 || 3 <= kind <= 7 || kind == 12,
+        work.fits(if kind == 0 { 1 } else if kind == 3 { 2 } else if kind == 4 { 3 }
+            else if kind == 12 { 7 } else if kind == 6 { 8 } else if kind == 7 { 10 } else { 9 }),
+    ensures r.work == work, r.fresh(if kind == 0 { 1 } else if kind == 3 { 2 }
         else if kind == 4 { 3 } else if kind == 12 { 7 } else if kind == 6 { 8 }
         else if kind == 7 { 10 } else { 9 }, token),
 ))]
-fn new_frame(kind: u64, token: usize) -> Frame {
+fn new_frame(kind: u64, token: usize, work: Work) -> Frame {
     let state = generated_terminal::omega_frame([kind]).1[0];
-    Frame { state, token, pending: None, equal: false, bits: 0, literal: 0, lanes: Vec::new() }
+    Frame { state, token, pending: None, equal: false, work }
 }
 
 impl Frame {
@@ -4130,8 +4150,7 @@ impl Frame {
         ensures final(saved)@ == old(saved)@.push(value),
             final(self).state == next, final(self).equal == equal,
             final(self).token == old(self).token, final(self).pending == old(self).pending,
-            final(self).bits == old(self).bits, final(self).literal == old(self).literal,
-            final(self).lanes == old(self).lanes,
+            final(self).work == old(self).work,
     ))]
     fn save(&mut self, saved: &mut Vec<Value>, value: Value, next: u64, equal: bool) {
         self.state = next;
@@ -4158,13 +4177,12 @@ fn select_parts(saved: &mut Vec<Value>, no: Value) -> (Value, Value, Value, Valu
 }
 
 
-impl Frame {
+impl Register {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).state == 7, old(self).lanes.len() < 64, old(self).bits <= 64,
+        requires old(self).lanes.len() < 64, old(self).bits <= 64,
             v.lanes.len() > 0, old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
-        ensures final(self).state == 7, final(self).token == old(self).token,
-            r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
+        ensures r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
             r.is_ok() ==> final(c).position == old(c).position + 1
                 && final(c).tokens@ == old(c).tokens@.skip(1),
             r.is_ok() && r.unwrap().is_none() ==> final(self).lanes@ == old(self).lanes@.push(v.lanes[0])
@@ -4210,25 +4228,16 @@ impl Frame {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.valid(), r.frame.fresh(1,0)))]
 pub(crate) fn expression() -> Expression {
-    Expression { frame: new_frame(0, 0), parents: Vec::new(), saved: Vec::new() }
+    Expression { frame: new_frame(0, 0, Work::Plain), parents: Vec::new(), saved: Vec::new() }
 }
 
 impl Expression {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), !(head is Literal),
+        requires old(self).valid(), frame.valid(old(self).parents.len() as int + 1), frame.held() == 0,
         ensures final(self).valid(), final(self).parents@ == old(self).parents@.push(old(self).frame),
-            final(self).saved == old(self).saved,
-            final(self).frame.fresh(match head {
-                Primary::Group => 2, Primary::Select => 3, Primary::Register => 7,
-                Primary::Byte => 8, Primary::Fold => 10, _ => 9,
-            }, token),
+            final(self).saved == old(self).saved, final(self).frame == frame,
     ))]
-    pub(crate) fn enter(&mut self, head: Primary<'_>, token: usize) {
-        let kind = match head {
-            Primary::Group => 3, Primary::Select => 4, Primary::Byte => 6,
-            Primary::Fold => 7, Primary::Register => 12, _ => 5,
-        };
-        let mut frame = new_frame(kind, token);
+    fn push(&mut self, mut frame: Frame) {
         std::mem::swap(&mut self.frame, &mut frame);
         self.parents.push(frame);
         #[cfg(verus_keep_ghost)]
@@ -4250,41 +4259,138 @@ impl Expression {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), old(self).frame.state == 9,
-        ensures final(self).valid(), final(self).frame == old(self).parents@.last(),
-            final(self).parents@ == old(self).parents@.drop_last(), final(self).saved == old(self).saved,
+        requires old(self).valid(), head is Group || head is Select || head is Register || head is Byte,
+        ensures final(self).valid(), final(self).parents@ == old(self).parents@.push(old(self).frame),
+            final(self).saved == old(self).saved,
+            final(self).frame.fresh(match head {
+                Primary::Group => 2, Primary::Select => 3, Primary::Register => 7, _ => 8,
+            }, token),
+            head is Register ==> match final(self).frame.work {
+                Work::Register(v) => v.bits == 0 && v.literal == 0 && v.lanes.len() == 0,
+                _ => false,
+            },
     ))]
-    pub(crate) fn finish_call(&mut self) {
-        self.restore();
+    pub(crate) fn enter(&mut self, head: Primary<'_>, token: usize) {
+        let (kind, work) = match head {
+            Primary::Group => (3, Work::Plain),
+            Primary::Select => (4, Work::Plain),
+            Primary::Register => (12, Work::Register(Register { bits: 0, literal: 0, lanes: Vec::new() })),
+            _ => (6, Work::Plain),
+        };
+        self.push(new_frame(kind, token, work));
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), 1 <= count <= 64,
+        ensures final(self).valid(), final(self).parents@ == old(self).parents@.push(old(self).frame),
+            final(self).saved == old(self).saved, final(self).frame.fresh(10, token),
+            final(self).frame.work == Work::Fold(0, count),
+    ))]
+    pub(crate) fn enter_fold(&mut self, count: usize, token: usize) {
+        self.push(new_frame(7, token, Work::Fold(0, count)));
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), call.valid(), call.rank() == 0,
+        ensures final(self).valid(), final(self).saved == old(self).saved,
+            r.1.is_some() == (call.sizes[0] == 0),
+            match r.1 {
+                Some(done) => r.0 == 5 && done.valid() && done.sizes == call.sizes
+                    && done.rank() == 1 && *final(self) == *old(self),
+                None => r.0 == 0 && final(self).parents@ == old(self).parents@.push(old(self).frame)
+                    && final(self).frame.fresh(9, token)
+                    && match final(self).frame.work {
+                        Work::Argument(a) => a.sizes == call.sizes && a.done == 1,
+                        _ => false,
+                    },
+            },
+    ))]
+    pub(crate) fn enter_call(&mut self, mut call: Call, token: usize) -> (u64, Option<Call>) {
+        match call.next() {
+            Some(CallItem::Argument(mark, _)) => {
+                self.push(new_frame(5, token, Work::Argument(call)));
+                (mark, None)
+            }
+            Some(CallItem::Close(mark)) => (mark, Some(call)),
+            _ => unreachable!(),
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).valid(), value.lanes.len() > 0,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
-            old(self).frame.state == 10 ==> done == 0 && count > 0,
-            old(self).frame.state == 11 ==> 1 <= done <= count,
         ensures r.is_ok() ==> final(self).valid(),
             r.is_ok() ==> match r.unwrap() {
                 ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
                 ExprStep::Apply(pos,x,op,y) => old(self).frame.pending == Some((x,op,pos))
-                    && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c),
-                ExprStep::Argument(token,v) => final(self).frame.state == 9 && token == old(self).frame.token && v == value,
+                    && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c)
+                    && final(self).parents == old(self).parents && final(self).saved == old(self).saved
+                    && final(self).frame.work == old(self).frame.work
+                    && final(self).frame.token == old(self).frame.token,
+                ExprStep::Argument(token,i,v,mark,next) => {
+                    &&& token == old(self).frame.token && v == value && final(self).saved == old(self).saved
+                    &&& match old(self).frame.work {
+                        Work::Argument(call) => {
+                            &&& i + 1 == call.done && i < call.sizes[0]
+                            &&& next.is_some() == (i + 1 == call.sizes[0])
+                            &&& match next {
+                                Some(after) => mark == 5 && after.valid() && after.sizes == call.sizes
+                                    && after.rank() == call.sizes[0] + 1
+                                    && final(self).frame == old(self).parents@.last()
+                                    && final(self).parents@ == old(self).parents@.drop_last(),
+                                None => mark == 8 && final(self).parents == old(self).parents
+                                    && final(self).frame.token == token
+                                    && match final(self).frame.work {
+                                        Work::Argument(a) => a.done == call.done+1 && a.sizes == call.sizes,
+                                        _ => false,
+                                    },
+                            }
+                        },
+                        _ => false,
+                    }
+                },
+                ExprStep::Seed(i,v) => {
+                    &&& i == 0 && v == value && final(self).parents == old(self).parents
+                    &&& final(self).saved == old(self).saved
+                    &&& match old(self).frame.work {
+                        Work::Fold(d,n) => d == 0 && final(self).frame.work == Work::Fold(1,n),
+                        _ => false,
+                    }
+                },
+                ExprStep::Update(i,next,v) => {
+                    &&& v == value && final(self).saved == old(self).saved
+                    &&& match old(self).frame.work {
+                        Work::Fold(d,n) => {
+                            &&& i+1 == d && i < n && next.is_some() == (d < n)
+                            &&& match next {
+                                Some(j) => j == d && j < n && final(self).parents == old(self).parents
+                                    && final(self).frame.work == Work::Fold((d+1) as usize,n),
+                                None => final(self).frame == old(self).parents@.last()
+                                    && final(self).parents@ == old(self).parents@.drop_last(),
+                            }
+                        },
+                        _ => false,
+                    }
+                },
                 ExprStep::Select(token,eq,p) => {
                     let s = old(self).saved@;
                     &&& token == old(self).frame.token && eq == old(self).frame.equal
                     &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
                     &&& p == (s[s.len()-3],s[s.len()-2],s[s.len()-1],value)
                     &&& final(self).frame == old(self).parents@.last()
+                    &&& final(self).parents@ == old(self).parents@.drop_last()
                 },
-                ExprStep::Byte(_,_) | ExprStep::Update(None, _) | ExprStep::Resume(_) =>
+                ExprStep::Byte(_,_) | ExprStep::Resume(_) =>
                     final(self).frame == old(self).parents@.last()
+                    && final(self).parents@ == old(self).parents@.drop_last()
                     && final(self).saved == old(self).saved,
-                ExprStep::Read | ExprStep::Update(Some(_),_) | ExprStep::Seed(_) =>
-                    final(self).parents == old(self).parents,
+                ExprStep::Read => final(self).parents == old(self).parents
+                    && final(self).frame.token == old(self).frame.token
+                    && (old(self).frame.state >= 9 ==> final(self).frame.work == old(self).frame.work),
             },
     ))]
-    pub(crate) fn advance(&mut self, c: &mut Cursor<'_>, value: Value, done: usize, count: usize)
+    pub(crate) fn advance(&mut self, c: &mut Cursor<'_>, value: Value)
         -> Result<ExprStep, ExprError>
     {
         let f = &mut self.frame;
@@ -4302,7 +4408,8 @@ impl Expression {
             }
             Infix::Return(end) => end,
         };
-        let step = match child(f.state, value.reg, end, f.equal, done, count) {
+        let action = child(f.state, value.reg, end, f.equal);
+        let step = match action {
             Child::Complete => {
                 if !reduction.parent { return Ok(ExprStep::Return(value)); }
                 ExprStep::Resume(value)
@@ -4313,18 +4420,44 @@ impl Expression {
                 return Ok(ExprStep::Read);
             }
             Child::Select => ExprStep::Select(f.token, f.equal, select_parts(&mut self.saved, value)),
-            Child::Lane => match f.lane(c, value)? {
-                Some(register) => ExprStep::Resume(register),
-                None => return Ok(ExprStep::Read),
-            },
-            Child::Byte => ExprStep::Byte(f.token, value),
-            Child::Argument => return Ok(ExprStep::Argument(f.token, value)),
-            Child::Start(next) => {
-                f.state = next;
-                return Ok(ExprStep::Seed(value));
+            Child::Lane => {
+                let Work::Register(reg) = &mut f.work else { unreachable!() };
+                match reg.lane(c, value)? {
+                    Some(register) => ExprStep::Resume(register),
+                    None => return Ok(ExprStep::Read),
+                }
             }
-            Child::Repeat(i) => return Ok(ExprStep::Update(Some(i), value)),
-            Child::Finish => ExprStep::Update(None, value),
+            Child::Byte => ExprStep::Byte(f.token, value),
+            Child::Argument => {
+                let mut work = Work::Plain;
+                std::mem::swap(&mut f.work, &mut work);
+                let Work::Argument(mut call) = work else { unreachable!() };
+                let i = call.done - 1;
+                match call.next() {
+                    Some(CallItem::Argument(mark,_)) => {
+                        f.work = Work::Argument(call);
+                        return Ok(ExprStep::Argument(f.token, i, value, mark, None));
+                    }
+                    Some(CallItem::Close(mark)) => ExprStep::Argument(f.token, i, value, mark, Some(call)),
+                    _ => unreachable!(),
+                }
+            }
+            Child::Start(_) | Child::Update => {
+                let Work::Fold(done, count) = f.work else { unreachable!() };
+                let (_, [_, slot, _, _, _]) = generated_operand::omega_step([
+                    count as u64, done as u64, 0, 0, 0,
+                ]);
+                if slot != 0 {
+                    f.work = Work::Fold(slot as usize, count);
+                    let index = (slot-1) as usize;
+                    if let Child::Start(next) = action {
+                        f.state = next;
+                        return Ok(ExprStep::Seed(index, value));
+                    }
+                    return Ok(ExprStep::Update(done-1, Some(index), value));
+                }
+                ExprStep::Update(done-1, None, value)
+            }
         };
         self.restore();
         Ok(step)

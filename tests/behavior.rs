@@ -7489,6 +7489,32 @@ fn child_calls_resume_in_the_right_frame_across_fold_updates() {
 }
 
 #[test]
+fn call_and_fold_progress_survive_inner_calls_and_the_last_lane() {
+    let src = "fn take(a:U64,b:U64)->U64 witness(a=1,b=2)
+        requires a<=255 && b<=255 ensures result==a {return a;}
+        fn both(x:U64)->Reg[3] witness(x=1) requires x<=3
+        ensures result==[
+            take(fold(i in 0..4,n:U64=x=>n+take(i,0)),3),
+            take(fold(i in 0..64,n:U64=take(x,0)=>take(i,n)),x),
+            take(fold(i in 0..3,n:U64=x=>take(n+1,i)),fold(j in 0..2,m:U64=x=>take(m+j,j)))
+        ]
+        {return [
+            take(fold(i in 0..4,n:U64=x=>n+take(i,0)),3),
+            take(fold(i in 0..64,n:U64=take(x,0)=>take(i,n)),x),
+            take(fold(i in 0..3,n:U64=x=>take(n+1,i)),fold(j in 0..2,m:U64=x=>take(m+j,j)))
+        ];}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for x in 0..=3 {
+        let expected = (true, vec![x + 6, 63, x + 3]);
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(cert.observe(&[x]).unwrap(), expected);
+    }
+}
+
+#[test]
 fn operand_suspension_keeps_first_errors_and_the_scanner_depth_limit() {
     let program = |expr: &str| format!(
         "fn take(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=3 && b<=3
@@ -7498,6 +7524,9 @@ fn operand_suspension_keeps_first_errors_and_the_scanner_depth_limit() {
     for (expr, first) in [
         ("take([x],unknown)", "TYPE_ERROR: argument 1 of take at token "),
         ("take(take(x,x))", "PARSE_ERROR: expected ,, got"),
+        ("take(x,take(3,[x],x))", "TYPE_ERROR: argument 2 of take at token "),
+        ("take(fold(i in 0..1,n:U64=x=>take(n,i)) x)", "PARSE_ERROR: expected ,, got"),
+        ("take(fold(i in 0..1,n:U64=x=>take(n,i)),i)", "TYPE_ERROR: unbound i"),
         ("byte([x],unknown)", "TYPE_ERROR: byte index must be scalar"),
         ("take(fold(i in 0..1,n:U64=x=>n),n)", "TYPE_ERROR: unbound n"),
         ("fold(i in 0..2,n:U64=n=>n)", "TYPE_ERROR: unbound n"),

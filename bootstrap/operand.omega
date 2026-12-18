@@ -77,18 +77,16 @@ fn form(folding:U64) -> Reg[9]
         select(folding==1,20,0),select(folding==1,5,0)];
 }
 
-// Complete a root or group, select, lane, byte, argument, initial state and update.
-// Only the last fold update returns to the parent (13).
-fn child(state:U64,reg:U64,end:U64,done:U64,count:U64) -> Reg[2]
-    witness(state=11,reg=0,end=11,done=1,count=2)
+// Arguments (10), fold seeds (11) and updates (12) use step for progress.
+fn child(state:U64,reg:U64,end:U64) -> Reg[2]
+    witness(state=11,reg=0,end=11)
     requires 1<=state && state<=11 && reg<=1
-    ensures result==[select(state==11,select(done==count,13,12),
-        select(state<=2,1,select(state<=4,select(reg==1,0,state+1),state+1))),
+    ensures result==[select(state<=2,1,select(state<=4,select(reg==1,0,state+1),state+1)),
         select(end==9,1,0)]
 {
     let step=state+1;
     let action=select(state<=2,1,select(state<=4,select(reg==1,0,step),step));
-    return [select(state==11,select(done==count,13,12),action),select(end==9,1,0)];
+    return [action,select(end==9,1,0)];
 }
 
 fn scalar(reg:U64,bits:U64) -> U64
