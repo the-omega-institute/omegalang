@@ -163,3 +163,18 @@ fn regroup(enabled:U64,body:U64,size:U64,checks:U64,left:U64,right:U64) -> U64
     let side=select(left<=body,1,select(right<=body,2,0));
     return select(enabled==1,select(needed_checks<=body,side,0),0);
 }
+
+// From the start (0) or the previous header (1 comma, 2 single,
+// 3 pair), choose the field before reading its type. Codes 0..4 reject
+// the opening, EOF, shadow, identifier or colon. Only 5 binds a name.
+fn field(prior:U64,opened:U64,present:U64,id:U64,colon:U64) -> U64
+    witness(prior=0,opened=1,present=1,id=1,colon=1)
+    requires prior<=3 && opened<=1 && present<=1 && id<=2 && colon<=1
+    ensures result==select(prior<=1,select(prior==0,select(opened==1,
+        select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5)))),0),
+        select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5))))),prior+4)
+{
+    let head=select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5))));
+    let arg=select(prior==0,select(opened==1,head,0),head);
+    return select(prior<=1,arg,prior+4);
+}

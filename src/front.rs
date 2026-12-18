@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Pair, Slot, TypeError, TypeUse, Vocabulary, WordCache},
+    column::{self, DeclError, Heading, Pair, SignatureError, Slot, TypeError, Vocabulary, WordCache},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -229,6 +229,22 @@ impl Env<'_> {
 }
 type Types = Symbols<Type>;
 
+impl column::TypeTable for Types {
+    // verus-boundary 377af523de8f0894d7f10154dd1b73436ecf54beca0903ca489b11ff95dcc8bb Look up the previously checked type in the current alias scope.
+    fn alias(&self, name: &str) -> Option<Type> {
+        self.get(name).copied()
+    }
+}
+
+impl column::FormalTable for Symbols<Value> {
+    // verus-boundary 64b0207b4beb3d4e0ce44405366af8a34e85d5486e1ca7e732d5de2228150d1f Insert a fresh parameter with its exact spelling and reserve its lane storage.
+    fn formal(&mut self, name: &str, ty: Type) -> bool {
+        self.bind(name.to_owned(), Value {
+            reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots),
+        }).is_some()
+    }
+}
+
 pub(crate) use crate::column::Token;
 
 // verus-boundary 2c784ed25b5b374ce6a4aff04a817e52ed9cf28c2e51679490909a4f51166a2d Format the first failure selected by the scanner at its byte offset.
@@ -424,22 +440,32 @@ impl<'a> Parser<'a> {
             .0.ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
 
-    // verus-boundary 76feffb515e264881ba00061cd647693fb35ff32845298d9f433436a693a66ef Resolve local alias spellings and render diagnostics from the original cursor.
+    // verus-boundary 9702d7214b3541dc79e127a36b89e305019e63dacf51c48a316d125ffae1e30f Render the first rejected signature field or type at the supplied cursor.
+    fn signature_error(&self, e: SignatureError<'_>) -> String {
+        match e {
+            SignatureError::Mark(n, got) => format!("PARSE_ERROR: expected {}, got {got:?}", OPERANDS[n as usize]),
+            SignatureError::Identifier(s) => format!("PARSE_ERROR: invalid identifier {s}"),
+            SignatureError::Shadow(s) => format!("TYPE_ERROR: cannot shadow width parameter {s}"),
+            SignatureError::Unknown => "TYPE_ERROR: unknown type".into(),
+            SignatureError::Duplicate => "TYPE_ERROR: duplicate parameter".into(),
+            SignatureError::Continuation => "PARSE_ERROR: expected another parameter or a return type".into(),
+            SignatureError::Type(error) => match error {
+                TypeError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
+                TypeError::Malformed => format!("PARSE_ERROR: malformed {} type", self.peek()),
+                TypeError::Shadow => format!("TYPE_ERROR: cannot shadow width parameter {}", self.peek()),
+                TypeError::Identifier => format!("PARSE_ERROR: invalid identifier {}", self.peek()),
+                TypeError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
+                TypeError::Extent => "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits".to_owned(),
+            },
+        }
+    }
+    // verus-boundary 5278da80719d04cbb1d4e955b9c4baf1ab74784f9b0a286f122e955ae403421a Share the checked type reader for aliases and local annotations.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let (item, used) = self.cursor.read_type(binding, self.used_width).map_err(|e| match e {
-            TypeError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
-            TypeError::Malformed => format!("PARSE_ERROR: malformed {} type", self.peek()),
-            TypeError::Shadow => format!("TYPE_ERROR: cannot shadow width parameter {}", self.peek()),
-            TypeError::Identifier => format!("PARSE_ERROR: invalid identifier {}", self.peek()),
-            TypeError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
-            TypeError::Extent => "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits".to_owned(),
-        })?;
+        let (ty, used) = self.cursor.resolved_type(types, binding, self.used_width)
+            .map_err(|e| self.signature_error(e))?;
         self.used_width = used;
-        match item {
-            TypeUse::Builtin(ty) => Ok(ty),
-            TypeUse::Alias(name) => types.get(name).copied().ok_or_else(|| "TYPE_ERROR: unknown type".into()),
-        }
+        Ok(ty)
     }
     // verus-boundary 729abb9260210b171425a2a51e9758f41a89f0a8868c65468e6b6b921f098982 Submit the verified binding's width check or report capacity at the original token.
     fn intern(&self, vars: &Env, nodes: &mut Nodes, node: Node, token: usize, width: Option<u16>) -> Result<Atom> {
@@ -856,57 +882,35 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary 9f697b2b26847e88fbf76b1ad358642be35756ba548eadb09c2ae26bc7346775 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
+    // verus-boundary b5bc66c052a1134f1eceed7b3b385d20d916118dab656a3dff24a6fe2d1743c3 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
             ..Function::default()
         };
         let checks = RefCell::new(Checks::default());
+        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
+        let mut symbols = Symbols::new();
+        let column::Signature { names, params, output: ret, pair, given, used } =
+            self.cursor.read_signature(types, &mut symbols, binding, self.used_width)
+                .map_err(|e| self.signature_error(e))?;
+        self.used_width = used;
+        f.params = params;
+        f.output = ret;
         let mut env = Env {
-            names: Symbols::new(),
+            names: symbols,
             prior: None,
             contract_mode: 0,
-            default_bits: 64,
+            default_bits: ret.bits,
             types,
             folding: false,
-            pair_result: false,
+            pair_result: pair,
             checks: &checks,
         };
-        let mut names = vec![];
-        let [start, colon, _, result_name, ..] = column::layout(0);
-        self.punctuation(start)?;
-        let pair = loop {
-            let word = self.word()?;
-            let name = self.identifier(word)?;
-            self.punctuation(colon)?;
-            let ty = self.ty(types)?;
-            let value = Value { reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots) };
-            let fresh = env.names.bind(name.to_owned(), value).is_some();
-            let action = self.cursor.after_parameter(fresh);
-            match action {
-                4 => return Err("TYPE_ERROR: duplicate parameter".into()),
-                0 => return Err("PARSE_ERROR: expected another parameter or a return type".into()),
-                _ => {}
-            }
-            names.push(name);
-            f.params.push(ty);
-            if action != 1 {
-                break action == 3;
-            }
-        };
-        env.pair_result = pair;
-        let ret = self.ty(types)?;
-        f.output = ret;
-        env.default_bits = ret.bits;
-        let given = self.cursor.after_result(pair).map_err(|(mark, offset)| {
-            let got = self.cursor.tokens.get(offset).map_or("", |t| t.raw);
-            format!("PARSE_ERROR: expected {}, got {got:?}", OPERANDS[mark as usize])
-        })?;
+        let result_name = column::layout(0)[3];
 
         // Keep explicit conditions ahead of the narrow input limits.
         let mut implicit = Vec::new();
-        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
         f.inputs = self.cursor.bind_inputs(&f.params, &names, given, binding,
             &mut env.names.values, &mut f.witness, &mut implicit)
             .map_err(|(k, e)| match e {
