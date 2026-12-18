@@ -361,10 +361,6 @@ impl<'a> Parser<'a> {
             .0.ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
 
-    // verus-boundary 2232e0990de1e4dbd920d0cadac2be980805fbf697b172ce2597c38fc5fdabb9 Absent lookahead slots carry no punctuation or keyword flags.
-    fn at(&self, offset: usize) -> column::Look {
-        self.cursor.tokens.get(offset).map(|t| t.look).unwrap_or_default()
-    }
     // verus-boundary 76feffb515e264881ba00061cd647693fb35ff32845298d9f433436a693a66ef Resolve local alias spellings and render diagnostics from the original cursor.
     fn ty(&mut self, types: &Types) -> Result<Type> {
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
@@ -640,17 +636,15 @@ impl<'a> Parser<'a> {
         Ok(Value { reg: x.reg, bits: pair.bits, lanes: words })
     }
 
-    // verus-boundary 48af702aa90ce273c86714f3c8de8aaaeb645ef4f9c4a59c72e9bd98e041b54c Supply resolved calls, scope and fold progress to frame transitions, resuming only completed values.
+    // verus-boundary 74e2807143863d8946c27765e9e40ca3ac5dd9a8d6927d17ffd14468e6a4211f Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
         nodes: &mut Nodes,
         outer_lane: Option<(&str, usize)>,
     ) -> Result<Value> {
-        use column::{Child, Infix, PrefixError as E, Primary as P};
-        let mut current = column::root_frame();
-        let mut parents = Vec::new();
-        let mut saved = Vec::new();
+        use column::{ExprError as Error, ExprStep as Step, PrefixError as E, Primary as P};
+        let mut expr = column::expression();
         let mut calls = Vec::new();
         let mut folding: Option<Folding> = None;
         'operand: loop {
@@ -675,7 +669,7 @@ impl<'a> Parser<'a> {
                 })?;
             let mut value = match head {
                 P::Group | P::Select | P::Register => {
-                    current = current.enter(&mut parents, head, token);
+                    expr.enter(head, token);
                     continue;
                 }
                 P::Literal(n) => Value::scalar(Atom::Const(n), 0),
@@ -696,7 +690,7 @@ impl<'a> Parser<'a> {
                             result
                         } else {
                             calls.push(call);
-                            current = current.enter(&mut parents, head, token);
+                            expr.enter(head, token);
                             continue;
                         }
                     } else {
@@ -706,115 +700,74 @@ impl<'a> Parser<'a> {
                 P::Byte => {
                     let plan = column::operand_form(false);
                     self.punctuation(plan[0])?;
-                    current = current.enter(&mut parents, head, token);
+                    expr.enter(head, token);
                     continue;
                 }
                 P::Fold => {
                     folding = Some(self.open_fold(vars)?);
-                    current = current.enter(&mut parents, head, token);
+                    expr.enter(head, token);
                     continue;
                 }
             };
             loop {
                 let vars = folding.as_ref().map_or(outer, |f| &f.env);
-                // Finish the pending operation before asking for another infix.
-                if let Some((x, op, at)) = current.pending.take() {
-                    value = self.binary(vars, nodes, at, x, op, value)?;
-                }
-                let at = self.cursor.position;
-                let reduction = current.reduction();
-                let end = match self.cursor.infix(reduction.mode) {
-                    Infix::Reject => return Err(format!(
-                        "PARSE_ERROR: unexpected {:?} in expression", self.peek()
-                    )),
-                    Infix::Extend(op) => {
-                        current.pending = Some((value, op, at));
-                        continue 'operand;
-                    }
-                    Infix::Return(end) => end,
-                };
                 let (done, count) = folding.as_ref().map_or((0, 0), |f| (f.done, f.count));
-                let action = column::child(current.state, value.reg, end, current.equal, done, count);
-                match action {
-                    Child::Complete => {}
-                    Child::InvalidComparison => return Err("TYPE_ERROR: select requires scalar operands".into()),
-                    Child::Save(next, equal) => {
-                        current.save(&mut saved, value, next, equal);
-                        continue 'operand;
-                    }
-                    Child::Select => {
-                        let parts = column::select_parts(&mut saved, value);
-                        value = self.select(vars, nodes, current.token, current.equal, parts)?;
-                    }
-                    Child::Lane => {
-                        let item = value.lanes[0];
-                        let n = match item { Atom::Const(n) => n, _ => 0 };
-                        let [action, sep, next, high] = column::register_item(
-                            value.reg, value.bits, current.bits, self.mark(0), current.literal, n,
-                        );
-                        match action {
-                            1 | 3 => {}
-                            2 => return Err("TYPE_ERROR: incompatible register lane widths".into()),
-                            _ => return Err("TYPE_ERROR: register lanes must be single-word scalars".into()),
-                        }
-                        current.bits = next as u16;
-                        current.literal = high;
-                        current.lanes.push(item);
-                        let close = self.at(0).close_index;
-                        self.punctuation(sep)?;
-                        if !close {
-                            if !column::check_room(current.lanes.len() + 1, 64) {
-                                return Err("TYPE_ERROR: register literal exceeds 64 lanes".into());
-                            }
-                            continue 'operand;
-                        }
-                        if !column::literals_fit(0, current.bits, &[Atom::Const(high)]) {
-                            return Err("TYPE_ERROR: literal exceeds register lane width".into());
-                        }
-                        value = Value { reg: true, bits: current.bits, lanes: current.lanes };
-                    }
-                    Child::Byte => value = self.byte(nodes, current.token, value)?,
-                    Child::Argument => {
+                let step = expr.advance(&mut self.cursor, value, done, count).map_err(|err| match err {
+                    Error::Delimiter => format!("PARSE_ERROR: unexpected {:?} in expression", self.peek()),
+                    Error::Comparison => "TYPE_ERROR: select requires scalar operands".into(),
+                    Error::Scalar => "TYPE_ERROR: register lanes must be single-word scalars".into(),
+                    Error::Width => "TYPE_ERROR: incompatible register lane widths".into(),
+                    Error::Comma => format!("PARSE_ERROR: expected ,, got {:?}", self.peek()),
+                    Error::Capacity => "TYPE_ERROR: register literal exceeds 64 lanes".into(),
+                    Error::Literal => "TYPE_ERROR: literal exceeds register lane width".into(),
+                })?;
+                value = match step {
+                    Step::Read => continue 'operand,
+                    Step::Return(v) => return Ok(v),
+                    Step::Resume(v) => v,
+                    Step::Apply(at, x, op, y) => self.binary(vars, nodes, at, x, op, y)?,
+                    Step::Select(at, eq, parts) => self.select(vars, nodes, at, eq, parts)?,
+                    Step::Byte(at, index) => self.byte(nodes, at, index)?,
+                    Step::Argument(at, v) => {
                         let call = calls.last_mut().unwrap();
                         let i = call.argument;
-                        let arg = value.typed(call.callee.params[i]).ok_or_else(|| format!(
-                            "TYPE_ERROR: argument {} of {} at token {}", i+1, call.callee.name, current.token
+                        let arg = v.typed(call.callee.params[i]).ok_or_else(|| format!(
+                            "TYPE_ERROR: argument {} of {} at token {}", i+1, call.callee.name, at
                         ))?;
                         call.args.extend(arg.lanes);
-                        let Some(result) = self.advance_call(call, vars, nodes, current.token)? else {
+                        let Some(result) = self.advance_call(call, vars, nodes, at)? else {
                             continue 'operand;
                         };
                         calls.pop();
-                        value = result;
+                        expr.finish_call();
+                        result
                     }
-                    Child::Start(next) => {
+                    Step::Seed(v) => {
                         let f = folding.as_mut().unwrap();
-                        let seed = value.typed(f.ty).ok_or("TYPE_ERROR: fold initial state")?;
+                        let seed = v.typed(f.ty).ok_or("TYPE_ERROR: fold initial state")?;
                         self.punctuation(f.arrow)?;
                         f.slot = f.env.names.bind(std::mem::take(&mut f.state), seed)
                             .ok_or("TYPE_ERROR: duplicate fold state")?;
                         f.body = *self;
                         f.done = 1;
-                        current.state = next;
                         continue 'operand;
                     }
-                    Child::Repeat(_) | Child::Finish => {
+                    Step::Update(next, v) => {
                         let f = folding.as_mut().unwrap();
-                        value = value.typed(f.ty).ok_or_else(|| format!(
+                        let update = v.typed(f.ty).ok_or_else(|| format!(
                             "TYPE_ERROR: fold state at iteration {}", f.done-1
                         ))?;
                         self.punctuation(f.close)?;
-                        if let Child::Repeat(i) = action {
-                            f.env.names.values[f.slot] = value;
+                        if let Some(i) = next {
+                            f.env.names.values[f.slot] = update;
                             *self = f.body;
                             f.done = i+1;
                             continue 'operand;
                         }
                         folding = None;
+                        update
                     }
-                }
-                let Some(parent) = reduction.restore(&mut parents) else { return Ok(value); };
-                current = parent;
+                };
             }
         }
     }

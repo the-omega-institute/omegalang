@@ -133,16 +133,18 @@ a group, bind a register lane or advance a `select`. Both comparison
 operands must be scalar. The selection consumes both arms in source order.
 Each level finishes its pending addition or subtraction before reading the
 next operator. Thus `20-(7-3)-2` yields 14 and `20-7-3-2` yields 8.
-[Omega](bootstrap/terminal.omega) chooses the initial state, the infix
-mode and whether to restore a parent after the value is complete.
-[Verus](src/column.rs) checks that entering a child saves the entire
-parent and starts a fresh frame. Returning takes exactly the last frame,
-including the pending operation, comparison flag and partial register.
-Saving an operand appends one value. Reducing a selection preserves all
-earlier values and binds its four operands in order. These local proofs
-assume Rust pairs entries with completed children, supplies the correct
-stack depths and resolves calls before suspending. Rust also resolves
-names, supplies the body boundary, binds SSA nodes and records checks.
+[Omega](bootstrap/terminal.omega) selects the entry state, gives pending
+arithmetic priority over the next token and chooses when to restore a
+parent. A register uses the consumed separator once. At lane 64 a comma
+rejects another lane, while the closing bracket checks the largest unsized
+literal against the inferred width.
+
+[Verus](src/column.rs) relates the stack of saved operands to all enclosing
+frames. Each selection owns zero to three operands. Reducing it takes the
+innermost three in order and appends the false arm. Only the root can
+return with both stacks empty. The proof assumes a valid token stream,
+nonempty operand values, correct call completion and fold progress from
+Rust. Rust resolves names, binds SSA nodes and records checks.
 
 Function arguments, `byte` indices, fold seeds and updates share the same
 expression loop. A nested call preserves the arguments already collected
