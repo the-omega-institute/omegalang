@@ -510,24 +510,6 @@ impl<'a> Parser<'a> {
             Range => "TYPE_ERROR: index out of range".into(),
         }
     }
-    // verus-boundary c4223b5519f5d24a05ccc08e764c1a78bfe5c59cd45215aedaf47245c4640ac7 Finish a checked byte index and bind the reverse-ordered selection chain.
-    fn byte(&mut self, vars: &Env, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
-        if !column::scalar_operand(value.reg, value.bits) {
-            return Err("TYPE_ERROR: byte index must be scalar".into());
-        }
-        let index = value.lanes[0];
-        let plan = column::operand_form(false);
-        let mut text = &[][..];
-        for &op in &plan[1..4] {
-            if op == 31 {
-                text = self.word().ok().and_then(|t| t.decoded.as_deref())
-                    .ok_or("PARSE_ERROR: byte needs a text literal")?;
-            } else {
-                self.punctuation(op)?;
-            }
-        }
-        Bindings { parser: self, vars, nodes, token, retry: false }.lookup(column::Table::Text(text), index)
-    }
     // verus-boundary 90ce1830af18283171d837408e7c262f923e9d6843496400d86d33846f4e136b Bind an existing export before reading any arguments.
     fn open_call<'s>(
         &self, name: &str, path: &[Token<'_>], vars: &Env<'s>, token: usize,
@@ -571,7 +553,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary b113afb4cecc187e89eba00d25052b94e96911e61ea2c857c30ca2933fbe33de Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary ebf1342b4e9e7b3e1ee99a6c167920a1b37772887cfe06fe636b9a9c3d2d5d53 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -622,8 +604,9 @@ impl<'a> Parser<'a> {
                     match reference {
                         Call => {
                             let (callee, schedule) = self.open_call(name, path, vars, token)?;
-                            let (mark, closed) = expr.enter_call(callee, &callee.params, callee.inputs, schedule, token);
-                            self.punctuation(mark)?;
+                            let closed = expr.enter_call(&mut self.cursor, callee, &callee.params,
+                                callee.inputs, schedule, token).map_err(|mark|
+                                format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[mark as usize], self.peek()))?;
                             let Some(call) = closed else { continue };
                             self.inline(*call, vars, nodes, token)?
                         }
@@ -661,6 +644,10 @@ impl<'a> Parser<'a> {
                     Error::Comma => format!("PARSE_ERROR: expected ,, got {:?}", self.peek()),
                     Error::Capacity => "TYPE_ERROR: register literal exceeds 64 lanes".into(),
                     Error::Literal => "TYPE_ERROR: literal exceeds register lane width".into(),
+                    Error::Index => "TYPE_ERROR: byte index must be scalar".into(),
+                    Error::Text => "PARSE_ERROR: byte needs a text literal".into(),
+                    Error::Mark(mark, offset) => format!("PARSE_ERROR: expected {}, got {:?}",
+                        OPERANDS[mark as usize], self.cursor.tokens.get(offset).map_or("", |t| t.raw)),
                 })?;
                 value = match step {
                     Step::Read => continue 'operand,
@@ -668,9 +655,9 @@ impl<'a> Parser<'a> {
                     Step::Resume(v) => v,
                     Step::Apply(at, x, op, y) => self.binary(vars, nodes, at, x, op, y)?,
                     Step::Select(at, eq, parts) => self.select(vars, nodes, at, eq, parts)?,
-                    Step::Byte(at, index) => self.byte(vars, nodes, at, index)?,
-                    Step::Argument(at, mark, closed) => {
-                        self.punctuation(mark)?;
+                    Step::Byte(token, index, text) => Bindings { parser: self, vars, nodes, token, retry: false }
+                        .lookup(column::Table::Text(text), index)?,
+                    Step::Argument(at, closed) => {
                         let Some(call) = closed else { continue 'operand };
                         self.inline(*call, vars, nodes, at)?
                     }

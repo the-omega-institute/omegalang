@@ -174,11 +174,18 @@ unsized literal fills the low word and the high word is zero. A typed
 
 [Verus](src/column.rs) checks that each argument preserves the previous
 words, appends the right words in order and closes at the exact total
-width. It checks fold indices and restoration of the enclosing frame.
+width. The first argument starts at the current cursor. Later arguments
+consume a comma and the last one consumes the closing parenthesis.
+For `byte(x,"abc")`, [text_end](bootstrap/operand.omega) checks the index
+shape, comma, decoded text and closing parenthesis in that order.
+Verus checks the slice and the three consumed tokens. A bad suffix
+leaves the cursor in place and identifies the first failing slot.
+
+Verus also checks fold indices and restoration of the enclosing frame.
 The proof assumes valid tokens, nonempty operands, the correct callee,
 signature and fold extent, and faithful use of the returned positions.
-Rust resolves names, consumes separators, restores scopes and the update
-cursor, binds SSA nodes and records checks.
+Rust resolves names, restores scopes and the fold cursor, binds SSA
+nodes and records checks.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

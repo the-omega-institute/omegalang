@@ -373,6 +373,41 @@ pub fn omega_scalar(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[7] as int) <= (x[4] as int) { 1u64 as int } else { x[7] as int };
+                let t1 = if (x[4] as int) <= (x[7] as int) { t0 as int } else { x[7] as int };
+                let t2 = if (1u64 as int) <= (x[3] as int) { t1 as int } else { x[6] as int };
+                let t3 = if (x[3] as int) <= (1u64 as int) { t2 as int } else { x[6] as int };
+                let t4 = if (x[5] as int) <= (x[2] as int) { t3 as int } else { x[5] as int };
+                let t5 = if (x[2] as int) <= (x[5] as int) { t4 as int } else { x[5] as int };
+                let t6 = if (x[1] as int) <= (64u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t7 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { t6 as int };
+                let t8 = if (x[0] as int) <= (1u64 as int) { t7 as int } else { t6 as int };
+                let t9 = if (1u64 as int) <= (t8 as int) { t5 as int } else { 0u64 as int };
+                let t10 = if (t8 as int) <= (1u64 as int) { t9 as int } else { 0u64 as int };
+                r.1[0] == t10
+            },
+))]
+pub fn omega_text_end(x: [u64; 8]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1u64 && x[3] <= 1u64);
+    let t0 = if x[7] <= x[4] { 1u64 } else { x[7] };
+    let t1 = if x[4] <= x[7] { t0 } else { x[7] };
+    let t2 = if 1u64 <= x[3] { t1 } else { x[6] };
+    let t3 = if x[3] <= 1u64 { t2 } else { x[6] };
+    let t4 = if x[5] <= x[2] { t3 } else { x[5] };
+    let t5 = if x[2] <= x[5] { t4 } else { x[5] };
+    let t6 = if x[1] <= 64u64 { 1u64 } else { 0u64 };
+    let t7 = if 1u64 <= x[0] { 0u64 } else { t6 };
+    let t8 = if x[0] <= 1u64 { t7 } else { t6 };
+    let t9 = if 1u64 <= t8 { t5 } else { 0u64 };
+    let t10 = if t8 <= 1u64 { t9 } else { 0u64 };
+    assert!(x[0] <= 1u64);
+    (true, [t10])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[4] <= 1u64 && x[5] <= 1u64 && x[6] <= 1u64 && x[8] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

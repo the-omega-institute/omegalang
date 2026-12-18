@@ -7870,6 +7870,29 @@ const FOLD: &str = "fn digits(x:Reg[3])->U64
     {return fold(i in 0..3, n:U64=0 => n+n+x[i]);}";
 
 #[test]
+fn expression_suffix_checks_the_child_before_the_delimiter() {
+    let parse = |body: &str| front::parse(&format!(
+        "fn take(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=255 && b<=255
+             ensures result==a {{return a;}}
+         fn f(x:U64)->U64 witness(x=1) requires x<=3 ensures result==x {{return {body};}}"
+    )).unwrap_err();
+    for (body, expected) in [
+        ("byte([x],x)", "TYPE_ERROR: byte index must be scalar"),
+        ("byte(x x)", r#"PARSE_ERROR: expected ,, got "x""#),
+        ("byte(x,x)", "PARSE_ERROR: byte needs a text literal"),
+        ("byte(x,)", "PARSE_ERROR: byte needs a text literal"),
+        (r#"take(byte(x,"a" x),1)"#, r#"PARSE_ERROR: expected ), got "x""#),
+        ("take(x 1)", r#"PARSE_ERROR: expected ,, got "1""#),
+        ("take(x,1 x)", r#"PARSE_ERROR: expected ), got "x""#),
+    ] {
+        assert_eq!(parse(body), expected, "{body}");
+    }
+    for (body, n) in [("take([x] 1)", 1), ("take(x,[1] x)", 2)] {
+        assert!(parse(body).starts_with(&format!("TYPE_ERROR: argument {n} of take at token ")), "{body}");
+    }
+}
+
+#[test]
 fn child_calls_resume_in_the_right_frame_across_fold_updates() {
     let src = r#"
         fn take(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=255 && b<=255

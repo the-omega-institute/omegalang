@@ -96,6 +96,20 @@ fn scalar(reg:U64,bits:U64) -> U64
     return select(reg==1,0,select(bits<=64,1,0));
 }
 
+// Complete byte(index,text) in grammar order. The first failing slot
+// selects its own diagnostic. Only a complete suffix advances the cursor.
+fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> U64
+    witness(reg=0,bits=8,comma=8,text=1,close=5,plan=[8,31,5])
+    requires reg<=1 && text<=1
+    ensures result==select(scalar(reg,bits)==1,select(comma==plan[0],
+        select(text==1,select(close==plan[2],1,plan[2]),plan[1]),plan[0]),0)
+{
+    let end=select(close==plan[2],1,plan[2]);
+    let literal=select(text==1,end,plan[1]);
+    let suffix=select(comma==plan[0],literal,plan[0]);
+    return select(scalar(reg,bits)==1,suffix,0);
+}
+
 // Sources 1 and 2 are literals (including width parameters) and expanded
 // lanes. Only a register can use a named one-word index (3). Reject the
 // shape (4) or a read outside the checked body and its contract (5).
