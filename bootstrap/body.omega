@@ -162,21 +162,20 @@ fn matches(a:Reg[4],b:Reg[4]) -> U64
     return select(a[0]==b[0],select(a[1]==b[1],right,0),0);
 }
 
-// Bind a name and expression, reject a misplaced loop, or return an
-// expression in the shape prescribed by the enclosing branch.
-fn statement(look:U64,branch:U64) -> Reg[8]
+// Action (reject, bind, return), prefix/suffix lengths and their tokens.
+// Slot 40 captures a name. Run the action after evaluating the expression.
+fn statement(look:U64,branch:U64) -> Reg[10]
     witness(look=4,branch=1) requires look<=33 && branch<=2
-    ensures result==[select(look==1,1,select(look==14,42,4)),
-        select(look==1,40,select(branch<=0,0,5)),
-        select(look==1,2,select(branch<=0,0,select(branch==1,6,7))),
-        select(look==1,41,select(branch<=0,0,8)),select(look==1,3,43),
-        select(look==1,0,select(branch<=0,0,9)),select(look==1,0,3),select(look==1,0,10)]
+    ensures result==[select(look==14,0,select(look==1,1,2)),
+        select(look==1,3,select(branch<=0,1,4)),select(look==1,1,select(branch<=0,2,3)),
+        select(look==1,1,4),select(look==1,40,5),select(look==1,2,select(branch==1,6,7)),8,
+        select(look==1,3,select(branch<=0,3,9)),select(branch<=0,10,3),10]
 {
-    let flag=select(branch<=0,0,select(branch==1,6,7));
-    return [select(look==1,1,select(look==14,42,4)),
-        select(look==1,40,select(branch<=0,0,5)),select(look==1,2,flag),
-        select(look==1,41,select(branch<=0,0,8)),select(look==1,3,43),
-        select(look==1,0,select(branch<=0,0,9)),select(look==1,0,3),select(look==1,0,10)];
+    let flag=select(branch==1,6,7);
+    return [select(look==14,0,select(look==1,1,2)),
+        select(look==1,3,select(branch<=0,1,4)),select(look==1,1,select(branch<=0,2,3)),
+        select(look==1,1,4),select(look==1,40,5),select(look==1,2,flag),8,
+        select(look==1,3,select(branch<=0,3,9)),select(branch<=0,10,3),10];
 }
 
 // Slots 0 and 1 give the exclusive end and first saved-contract slot.
@@ -221,6 +220,19 @@ fn loop_slot(pos:U64,code:U64) -> Reg[3]
 {
     return [select(pos<=21,0,1),select(code<=39,0,select(code==40,1,2)),
         select(code<=40,41,code)-41];
+}
+
+// Return a shaped value (1), reject a detached computation (2),
+// reject a fallback value (3), or reject an ordinary shape (4).
+fn returned(fail:U64,nodes:U64,shape:U64,ready:U64) -> U64
+    witness(fail=1,nodes=0,shape=1,ready=1)
+    requires fail<=1 && shape<=1 && ready<=1
+    ensures result==select(fail==1,select(nodes==0,select(shape==1,select(ready==1,1,3),3),2),
+        select(shape==1,1,4))
+{
+    let ordinary=select(shape==1,1,4);
+    let fallback=select(shape==1,select(ready==1,1,3),3);
+    return select(fail==1,select(nodes==0,fallback,2),ordinary);
 }
 
 // Success needs at least one equality and exactly the operational

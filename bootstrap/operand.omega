@@ -115,6 +115,21 @@ fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64,named:U64,
     return [select(valid==1,source,0),select(slots<=pos,0,1),select(bits<=64,bits,64)];
 }
 
+// Preserve the first failure. An invalid operand precedes a missing
+// closing bracket, which in turn precedes a fixed index out of range.
+fn finish_index(source:U64,valid:U64,number:U64,project:U64,closed:U64) -> U64
+    witness(source=2,valid=1,number=0,project=1,closed=1)
+    requires source<=5 && valid<=1 && number<=1 && project<=1 && closed<=1
+    ensures result==select(source==1,select(number==0,6,select(closed==0,8,select(valid==0,9,source))),
+        select(source==2,select(closed==0,8,select(valid==0,9,source)),
+        select(source==3,select(project==0,7,select(closed==0,8,3)),source)))
+{
+    let fixed=select(closed==0,8,select(valid==0,9,source));
+    let dynamic=select(project==0,7,select(closed==0,8,3));
+    return select(source==1,select(number==0,6,fixed),
+        select(source==2,fixed,select(source==3,dynamic,source)));
+}
+
 // A register starts at its last slot and checks that inclusive bound.
 // Text covers every byte and falls back to zero. Return the number of
 // tests, whether to seed and constrain a register, and the result width.

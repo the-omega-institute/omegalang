@@ -332,6 +332,25 @@ assumes nonempty spellings and correct token codes, cursor bounds and
 scope inputs. Rust chooses the alias and export tables in scope, parses
 the body and formats errors.
 
+Within a block, [Omega](bootstrap/body.omega) selects the action and
+the exact tokens before and after each expression. A `let` evaluates
+its right side in the current scope, tries to bind the name and then
+checks the semicolon. Thus `let x=missing;` reports the unbound name
+even when `x` already exists. Each branch has its own locals.
+
+[Verus](src/column.rs) checks the consumed spans, binding order and
+the value returned by a successful block, including the flag and closing
+tokens. This assumes [Rust](src/front.rs) evaluates one expression per
+request, advances over that expression and returns the scope unmodified.
+
+For `let q=p; let k=axis; return q[k];`, [Omega](bootstrap/operand.omega)
+chooses the index source and the first error. An invalid operand takes
+priority over a missing `]`, which in turn precedes a fixed index outside
+the register. [Verus](src/column.rs) checks the exact bindings and the
+consumed tokens on success. A failed reference leaves the cursor just
+after the name. The caller supplies the current scope, expansion index,
+width binding and branch mode, and builds the dynamic selection in SSA.
+
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
 takes five steps. A flag and value take 30, including the fallback
@@ -341,10 +360,19 @@ even though the contract appears first in the file.
 
 [Verus](src/column.rs) checks the schedule and each advance. A fixed
 token consumes one match from the selected stream. A mismatch leaves
-both cursors and the step unchanged. Other steps request work without
-consuming tokens. [Rust](src/front.rs) supplies the signature and
-token codes, processes each request in order, binds the returned value
-and reports the first error. These host actions remain assumptions.
+both cursors and the step unchanged. [Omega](bootstrap/body.omega)
+selects the first return error from the type, source and number of new
+operations. Verus checks the width and each output word, including zero
+extension. A fallback can use only inputs and constants.
+
+For a flagged return, the success contract sees the success value. The
+reader then replaces that last binding before reading both the failure
+guard and the fallback equality. Verus checks this order, preservation
+of the earlier bindings and the values and equations passed to SSA.
+The proof assumes [Rust](src/front.rs) supplies the signature, token
+codes, scope and result name, enters at the binding step, and reads
+each requested clause without changing the name table. The host also
+reports how many operations each clause added and formats errors.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and

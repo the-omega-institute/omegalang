@@ -250,6 +250,24 @@ impl column::RelationHost for Bindings<'_, '_, '_> {
     }
 }
 
+struct Locals<'a, 'src, 'env> {
+    parser: Parser<'src>,
+    env: Env<'env>,
+    nodes: &'a mut Nodes,
+}
+
+impl<'src> column::LocalHost<'src> for Locals<'_, 'src, '_> {
+    // verus-boundary b3cd73848b22dab6ef63cbddf1d46376f0a74025c44bb8bdf27b173a180b30d9 Lend the current scope to one expression without cloning or inserting its destination.
+    fn expression(&mut self, at: &mut column::Cursor<'src>, names: &mut Symbols<Value>) -> Result<Value> {
+        self.parser.cursor = *at;
+        std::mem::swap(&mut self.env.names, names);
+        let value = self.parser.expr(&self.env, self.nodes, None);
+        std::mem::swap(&mut self.env.names, names);
+        *at = self.parser.cursor;
+        value
+    }
+}
+
 struct Clauses<'a, 'src, 'env> {
     parser: Parser<'src>,
     vars: &'a Env<'env>,
@@ -269,6 +287,58 @@ impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
         *width = parser.used_width;
         result
     }
+}
+
+struct Saved<'a, 'src, 'env> {
+    parser: Parser<'src>,
+    env: Env<'env>,
+    scope: Scope<'env>,
+    nodes: &'a mut Nodes,
+}
+
+impl<'src> column::ContractHost<'src> for Saved<'_, 'src, '_> {
+    // verus-boundary d900782cc9796bafc0b6c26f2eb61411755a5bfab699035ce97220486d2a9919 Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
+    fn clause(&mut self, phase: column::Phase, at: &mut column::Cursor<'src>,
+        names: &mut Symbols<Value>, guard: &[Bound],
+    ) -> Result<(Vec<Bound>, Vec<Bound>, usize)> {
+        use column::Phase::*;
+        let (calls, mode) = match phase {
+            Equal(calls, mode) => (calls, mode),
+            Complement(mode) | Otherwise(mode) => (false, mode),
+            _ => return Err("PROOF_GAP: unsupported contract or unmatched expression".into()),
+        };
+        self.parser.cursor = *at;
+        self.env.prior = calls.then_some(self.scope);
+        self.env.contract_mode = mode;
+        std::mem::swap(&mut self.env.names, names);
+        let (conditions, extra) = if matches!(phase, Otherwise(_)) {
+            let mut detached = Nodes::new();
+            let rows = self.parser.conditions(&self.env, &mut detached, mode, guard);
+            (rows, detached.ordered.len())
+        } else {
+            if matches!(phase, Equal(_, _)) { self.nodes.words = WordCache::Pending; }
+            let rows = self.parser.conditions(&self.env, self.nodes, mode, guard);
+            self.nodes.words = WordCache::Off;
+            (rows, self.nodes.ordered.len().abs_diff(self.nodes.body_len))
+        };
+        std::mem::swap(&mut self.env.names, names);
+        *at = self.parser.cursor;
+        conditions.map(|(equal, ordered)| (equal, ordered, extra))
+    }
+}
+
+// verus-boundary 1d2c889f42099077de57e7e30c71a14c18405d507a694a899f6702edd9771790 Keep the original diagnostics for rejected returns and contracts.
+fn return_error(e: column::ReturnError) -> String {
+    use column::ReturnError::*;
+    match e {
+        Shape => "TYPE_ERROR: return shape",
+        Computation => "PROOF_GAP: fallback arithmetic has no execution path",
+        Source => "PROOF_GAP: fallback must be an input or constant",
+        Duplicate => "TYPE_ERROR: duplicate result",
+        Guard => "PROOF_GAP: success guard differs from contract",
+        Otherwise => "PROOF_GAP: fallback contract requires inputs or constants",
+        Suffix => "PROOF_GAP: unsupported contract or unmatched expression",
+    }.into()
 }
 
 struct Caller<'a, 'src, 'env> {
@@ -403,10 +473,6 @@ impl<'a> Parser<'a> {
         Ok(a)
     }
 
-    // verus-boundary 917c48a08a37b18c3a080597274cde4776fc50e8eece16f7bd17a10548e07226 Match the entire lexeme at a lookahead offset against the generated vocabulary.
-    fn mark(&self, offset: usize) -> u64 {
-        self.cursor.tokens.get(offset).map_or(0, |t| t.operand)
-    }
     // verus-boundary baa447c4d85b42576c090fa6f200fca7e55e2b27bc4ac96f21004ff91a82cb03 Consume an operand terminal or a generated empty slot.
     fn punctuation(&mut self, mark: u64) -> Result<()> {
         self.consume(1, Slot::Operand(mark)).map(|_| ())
@@ -428,54 +494,21 @@ impl<'a> Parser<'a> {
         condition.choose(eq, &result, cached, &mut Bindings { parser: self, vars, nodes, token, retry })
     }
 
-    // verus-boundary 3c921612ce7cfdd77decb6e161ce9e0cf39738cb79104f6f5493a85befe0077e Bind an expanded index or value name and its optional subscript.
-    fn named(
-        &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>,
-        token: usize, name: &'a str, source: u64, bracket: u64,
-    ) -> Result<Value> {
-        let current;
-        let value = match source {
-            2 => {
-                current = Value::scalar(Atom::Const(lane.unwrap().1 as u64), 0);
-                &current
-            }
-            _ => vars.names.get(name).ok_or_else(|| format!("TYPE_ERROR: unbound {name}"))?,
-        };
-        if bracket == 0 {
-            return Ok(value.clone());
+    // verus-boundary 7faa66dc93002ee196a996f767f90904d4aba6b6bb6fafe85dce0553ad3293b0 Render the first failed name, subscript or terminator selected by the operand reader.
+    fn reference_error(name: &str, error: column::ReferenceError<'_>) -> String {
+        use column::ReferenceError::*;
+        match error {
+            Unbound => format!("TYPE_ERROR: unbound {name}"),
+            Scalar => "TYPE_ERROR: indexing a scalar".into(),
+            Shape => "TYPE_ERROR: register lookup requires a single-word scalar index".into(),
+            Unchecked => "PROOF_GAP: register lookup needs a checked expression".into(),
+            Eof => "PARSE_ERROR: unexpected end of file".into(),
+            Literal => "TYPE_ERROR: expected U64 literal".into(),
+            Overflow => "TYPE_ERROR: index overflow".into(),
+            Projection => "TYPE_ERROR: use result for a single value or result.1 for a pair".into(),
+            Close(got) => format!("PARSE_ERROR: expected ], got {got:?}"),
+            Range => "TYPE_ERROR: index out of range".into(),
         }
-        self.punctuation(bracket)?;
-        let local = lane.is_some_and(|(key, _)| same_name(key, self.peek()));
-        let index = vars.names.get(self.peek());
-        let subscript = |pos| column::subscript(value.ty(), pos, local, index.map(Value::ty),
-            vars.prior.is_some(), vars.contract_mode);
-        let i = match subscript(0)[0] {
-            0 => return Err("TYPE_ERROR: indexing a scalar".into()),
-            2 => {
-                self.word()?;
-                lane.unwrap().1
-            }
-            3 => {
-                if self.mark(0) == column::layout(0)[3]
-                    && !column::projection(vars.pair_result, false, false) {
-                    return Err("TYPE_ERROR: use result for a single value or result.1 for a pair".into());
-                }
-                self.word()?;
-                self.punctuation(column::layout(0)[4])?;
-                let axis = index.unwrap().lanes[0];
-                return Bindings { parser: self, vars, nodes, token, retry: false }
-                    .lookup(column::Table::Register(&value.lanes, value.bits), axis);
-            }
-            4 => return Err("TYPE_ERROR: register lookup requires a single-word scalar index".into()),
-            5 => return Err("PROOF_GAP: register lookup needs a checked expression".into()),
-            _ => usize::try_from(self.number()?).map_err(|_| "TYPE_ERROR: index overflow")?,
-        };
-        self.punctuation(column::layout(0)[4])?;
-        let [_, valid, width] = subscript(i);
-        if valid == 0 {
-            return Err("TYPE_ERROR: index out of range".into());
-        }
-        Ok(Value::scalar(value.lanes[i], width as u16))
     }
     // verus-boundary c4223b5519f5d24a05ccc08e764c1a78bfe5c59cd45215aedaf47245c4640ac7 Finish a checked byte index and bind the reverse-ordered selection chain.
     fn byte(&mut self, vars: &Env, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
@@ -538,7 +571,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary 0644796b7155795f1d35d41472a241d877f52b4b5507ee6842e8054cd8ed34f4 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary b113afb4cecc187e89eba00d25052b94e96911e61ea2c857c30ca2933fbe33de Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -575,24 +608,29 @@ impl<'a> Parser<'a> {
                 }
                 P::Literal(n) => Value::scalar(Atom::Const(n), 0),
                 P::Name(name) | P::Qualified(name, _) => {
-                    let local = lane.is_some_and(|(key, _)| same_name(key, name));
-                    let [_, _, source, bracket] = column::suffix(self.mark(0), local);
-                    let path = match head {
-                        P::Qualified(_, path) => Some(path),
-                        _ if source == 1 => {
-                            self.punctuation(source)?;
-                            Some(&[][..])
+                    use column::Reference::*;
+                    let (reference, path) = match head {
+                        P::Qualified(_, path) => (Call, path),
+                        _ => {
+                            let index = lane.map(|(key, i)| (key.as_bytes(), i as u64));
+                            let value = self.cursor.read_reference(name, &vars.names, index, binding,
+                                vars.pair_result, vars.prior.is_some(), vars.contract_mode)
+                                .map_err(|e| Self::reference_error(name, e))?;
+                            (value, &[][..])
                         }
-                        _ => None,
                     };
-                    if let Some(path) = path {
-                        let (callee, schedule) = self.open_call(name, path, vars, token)?;
-                        let (mark, closed) = expr.enter_call(callee, &callee.params, callee.inputs, schedule, token);
-                        self.punctuation(mark)?;
-                        let Some(call) = closed else { continue };
-                        self.inline(*call, vars, nodes, token)?
-                    } else {
-                        self.named(vars, nodes, lane, token, name, source, bracket)?
+                    match reference {
+                        Call => {
+                            let (callee, schedule) = self.open_call(name, path, vars, token)?;
+                            let (mark, closed) = expr.enter_call(callee, &callee.params, callee.inputs, schedule, token);
+                            self.punctuation(mark)?;
+                            let Some(call) = closed else { continue };
+                            self.inline(*call, vars, nodes, token)?
+                        }
+                        Whole(v) => v.clone(),
+                        Word(atom,bits) => Value::scalar(atom,bits),
+                        Dynamic(v,axis) => Bindings { parser: self, vars, nodes, token, retry: false }
+                            .lookup(column::Table::Register(&v.lanes, v.bits), axis)?,
                     }
                 }
                 P::Byte => {
@@ -768,29 +806,23 @@ impl<'a> Parser<'a> {
                 Depth => "CAPACITY: condition nesting".into(),
             })
     }
-    // verus-boundary 7221734458d82f6f8a61994b9bf5bbf3b5ac23c7acb0c32185a09e7a53030d9c Store local values and evaluate the selected return before consuming its terminator.
+    // verus-boundary ed23bcec9fcc1fa58996a21fe77d4fad9d221000180aa91aa8b52a2bbc440fd7 Hand off the branch-local table and report the first failed expression or statement.
     fn block(&mut self, mut env: Env, nodes: &mut Nodes, branch: u64) -> Result<Value> {
-        loop {
-            let mut name = String::new();
-            let mut result = None;
-            for op in column::statement(self.look(), branch) {
-                match op {
-                    40 => name = self.ident()?,
-                    41 => {
-                        let value = self.expr(&env, nodes, None)?;
-                        if env.names.bind(std::mem::take(&mut name).into_bytes(), value).is_none() {
-                            return Err("TYPE_ERROR: reassignment".into());
-                        }
-                    }
-                    42 => return Err("PROOF_GAP: loop must be the first statement of a scalar function".into()),
-                    43 => result = Some(self.expr(&env, nodes, None)?),
-                    _ => self.fixed(op)?,
-                }
-            }
-            if let Some(v) = result {
-                return Ok(v);
-            }
-        }
+        use column::StatementError::*;
+        let binding = self.binding.map(|(key, width)| (key.as_bytes(), width));
+        let mut names = std::mem::replace(&mut env.names, column::symbols());
+        let mut host = Locals { parser: *self, env, nodes };
+        let result = self.cursor.read_block(&mut names, &mut host, branch, binding);
+        self.used_width = host.parser.used_width;
+        result.map_err(|e| match e {
+            Mark(mark, got) => format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[mark as usize]),
+            Eof => "PARSE_ERROR: unexpected end of file".into(),
+            Invalid(name) => format!("PARSE_ERROR: invalid identifier {name}"),
+            Shadow(name) => format!("TYPE_ERROR: cannot shadow width parameter {name}"),
+            Reassignment => "TYPE_ERROR: reassignment".into(),
+            Loop => "PROOF_GAP: loop must be the first statement of a scalar function".into(),
+            Host(message) => message,
+        })
     }
     // verus-boundary df6aea09c412014faadc8f158b284906b958dfeacbd792f6fe483e7e7e3cf919 Supply the saved contract, state spelling and current width binding, then format the first error.
     fn countdown(&mut self, post: Self, name: &str) -> Result<Countdown> {
@@ -806,7 +838,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary eb8b9511c8401c9746778afc1d9d815504d3719b13e0208f99584948a235bfee Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary 9e1edc86bf0fc52b07cc9132ec5aa839c7cc5469766ba6ad12cbae177b724d35 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -851,7 +883,7 @@ impl<'a> Parser<'a> {
         use column::Phase;
         let mut plan = column::procedure(self.look(), pair, f.inputs, ret.reg, f.params == [ret]);
         let mut result = None;
-        let mut result_slot = None;
+        let mut fallback = None;
         while let Some(phase) = plan.next(&mut self.cursor, &mut post.cursor)
             .map_err(|(code, got)| format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]))?
         {
@@ -871,13 +903,8 @@ impl<'a> Parser<'a> {
                 Phase::Fallback(calls, branch) => {
                     let mut detached = Nodes::new();
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };
-                    let fallback = self.block(local, &mut detached, branch)?;
-                    if !column::fallback_path(detached.ordered.len()) {
-                        return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
-                    }
-                    f.fallback = fallback.typed(ret)
-                        .filter(|v| v.lanes.iter().copied().all(column::fallback_source))
-                        .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
+                    let value = self.block(local, &mut detached, branch)?;
+                    fallback = Some(value.returned(ret, true, detached.ordered.len()).map_err(return_error)?);
                 }
                 Phase::Countdown => {
                     f.countdown = Some(self.countdown(post, names[0])?);
@@ -885,50 +912,27 @@ impl<'a> Parser<'a> {
                 }
                 Phase::BadCountdown => return Err("PROOF_GAP: countdown needs one scalar input and output".into()),
                 Phase::Bind => {
-                    let v = result.take().and_then(|v| v.typed(ret)).ok_or("TYPE_ERROR: return shape")?;
-                    f.result = v.lanes.clone();
-                    result_slot = Some(env.names.bind(OPERANDS[result_name as usize].as_bytes().to_vec(), v)
-                        .ok_or("TYPE_ERROR: duplicate result")?);
+                    let success = result.take().ok_or("TYPE_ERROR: return shape")?
+                        .returned(ret, false, 0).map_err(return_error)?;
                     nodes.body_len = nodes.ordered.len();
-                }
-                Phase::Equal(calls, mode) => {
-                    env.prior = calls.then_some(scope);
-                    env.contract_mode = mode;
-                    nodes.words = WordCache::Pending;
-                    let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;
-                    nodes.words = WordCache::Off;
-                    let same = column::success_guard(&f.guard, &enabled);
-                    if !column::contract_accept(false, equal.len(), same) {
-                        return Err("PROOF_GAP: success guard differs from contract".into());
-                    }
-                    f.post = equal;
-                }
-                Phase::Complement(mode) => {
-                    env.contract_mode = mode;
-                    let slot = result_slot.ok_or("TYPE_ERROR: return shape")?;
-                    env.names.values[slot] = Value {
-                        reg: ret.reg,
-                        bits: ret.bits,
-                        lanes: f.fallback.clone(),
-                    };
-                    // Wide comparisons must reuse the original predicate nodes.
-                    post.conditions(&env, &mut nodes, mode, &f.guard)?;
-                }
-                Phase::Otherwise(mode) => {
-                    env.contract_mode = mode;
-                    let mut detached = Nodes::new();
-                    f.otherwise = post.conditions(&env, &mut detached, mode, &[])?.0;
-                    if !column::fallback_path(detached.ordered.len()) {
-                        return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
-                    }
-                }
-                Phase::Finish => {
-                    let unchanged = nodes.body_len == nodes.ordered.len();
-                    if !column::contract_accept(true, post.cursor.tokens.len(), unchanged) {
-                        return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
-                    }
+                    let symbols = std::mem::replace(&mut env.names, column::symbols());
+                    let mut saved = Saved { parser: post, env, scope, nodes: &mut nodes };
+                    let key = OPERANDS[result_name as usize].as_bytes().to_vec();
+                    let out = plan.contract(&mut self.cursor, &mut post.cursor, symbols,
+                        key, success, fallback, &f.guard, &mut saved).map_err(|e| match e {
+                            column::ContractError::Mark(code, got) =>
+                                format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]),
+                            column::ContractError::Return(reason) => return_error(reason),
+                            column::ContractError::Host(message) => message,
+                        })?;
+                    f.result = out.result;
+                    f.fallback = out.fallback;
+                    f.post = out.post;
+                    f.otherwise = out.otherwise;
                     f.checks = checks.take().reasons;
+                    break;
                 }
+                _ => return Err(return_error(column::ReturnError::Suffix)),
             }
         }
         f.nodes = nodes.ordered;

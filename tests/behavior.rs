@@ -21,6 +21,56 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn block_locals_are_private_to_each_return() {
+    let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
+        requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        { if x>=y {let v=x-y; return (true,v);} else {let v=x; return (false,v);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = if x >= y { (true, vec![x-y]) } else { (false, vec![x]) };
+            assert_eq!(native::interpret(&f, &[x,y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x,y]).unwrap(), expected);
+        }
+    }
+    for (from, to, error) in [
+        ("let v=x;", "", "TYPE_ERROR: unbound v"),
+        ("false,v", "true,v", r#"PARSE_ERROR: expected false, got "true""#),
+        ("false,v", "false v", r#"PARSE_ERROR: expected ,, got "v""#),
+        ("true,v)", "true,v", r#"PARSE_ERROR: expected ), got ";""#),
+    ] {
+        assert_eq!(front::parse(&src.replace(from,to)).err().unwrap(), error);
+    }
+}
+
+#[test]
+fn block_checks_rhs_before_binding_and_then_checks_terminator() {
+    let head = "fn f(x:U64)->U64 witness(x=3) requires x<=4 ensures result==x {";
+    for (stmt, error) in [
+        ("let x=missing;", "TYPE_ERROR: unbound missing"),
+        ("let copy=copy;", "TYPE_ERROR: unbound copy"),
+        ("let x=x", "TYPE_ERROR: reassignment"),
+        ("let copy=x", r#"PARSE_ERROR: expected ;, got "return""#),
+        ("let result=x;", "PARSE_ERROR: invalid identifier result"),
+        ("let copy=x; while x>=1", "PROOF_GAP: loop must be the first statement of a scalar function"),
+    ] {
+        assert_eq!(front::parse(&format!("{head}{stmt} return x;}}")).err().unwrap(), error);
+    }
+    let mut src = format!("{head}let m0=x;");
+    for i in 1..800 {
+        src.push_str(&format!("let m{i}=m{};",i-1));
+    }
+    src.push_str("return m799;}");
+    let f = front::parse(&src).unwrap().remove(0);
+    assert_eq!(f.result, [front::Atom::Param(0)]);
+    assert!(f.nodes.is_empty());
+}
+
+#[test]
 fn procedure_keeps_each_body_with_its_own_contract() {
     let source = "fn straight(x:U64)->U64 witness(x=5) requires x<=9 ensures result==x {return x;}
         fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
@@ -63,6 +113,57 @@ fn procedure_reports_the_first_failure_in_execution_order() {
     assert_eq!(message(plain), "TYPE_ERROR: return shape");
     assert_eq!(message(&plain.replace("return x;", "while x")),
         "PROOF_GAP: countdown needs one scalar input and output");
+}
+
+#[test]
+fn returned_alias_is_visible_to_both_failure_clauses() {
+    use front::Atom::{Param, Temp};
+    let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
+        requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => result.1<y) && result.1==x
+        { if x>=y {let v=x-y; return (true,v);} else {let v=x; let w=v; return (false,w);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.result, [Temp(0)]);
+    assert_eq!(f.post, [(Temp(0), Temp(0))]);
+    assert_eq!(f.fallback, [Param(0)]);
+    assert_eq!(f.otherwise, [(Param(0), Param(0))]);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = if x >= y { (true, vec![x - y]) } else { (false, vec![x]) };
+            assert_eq!(native::interpret(&f, &[x, y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x, y]).unwrap(), expected);
+        }
+    }
+    assert_eq!(front::parse(&src.replace("let v=x;", "let v=y;")).unwrap_err(),
+        "PROOF_GAP: failure guard differs from contract");
+    let both = src.replace("true,v", "true,[v]").replace("false,w", "false,w+0");
+    assert_eq!(front::parse(&both).unwrap_err(),
+        "PROOF_GAP: fallback arithmetic has no execution path");
+}
+
+#[test]
+fn returned_words_keep_width_and_reject_a_hidden_temporary() {
+    use column::{ReturnError, Type, Value};
+    use front::Atom::{Const, Param, Temp};
+    let ty = Type { reg: true, bits: 8, slots: 2 };
+    let v = Value { reg: true, bits: 8, lanes: vec![Param(0), Temp(0)] };
+    assert_eq!(v.clone().returned(ty, false, 1).unwrap(), v);
+    assert!(matches!(v.clone().returned(ty, true, 0), Err(ReturnError::Source)));
+    assert!(matches!(v.returned(ty, true, 1), Err(ReturnError::Computation)));
+
+    let src = "fn f(x:Nat[8])->Nat[128] witness(x=1) requires x<=9 ensures result==7 {return 7;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.result, [Const(7), Const(0)]);
+    assert!(f.fallback.is_empty() && f.otherwise.is_empty());
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), (true, vec![7, 0]));
+        assert_eq!(circuit.observe(&[x]).unwrap(), (true, vec![7, 0]));
+    }
 }
 
 #[test]
@@ -3902,6 +4003,32 @@ fn total(x:Reg[2])->U64 witness(x=[1,2]) requires forall i in 0..2 => x[i]<=2
         let src = format!("fn f({name}:U64)->U64 requires {name}<=1 ensures result=={name} {{return {name};}}");
         let f = front::parse(&src).unwrap().remove(0);
         assert_eq!(native::interpret(&f, &[1]).unwrap(), (true, vec![1]));
+    }
+}
+
+#[test]
+fn local_register_and_axis_resolve_before_the_closing_bracket() {
+    let src = "fn coord(p:Reg[3,8],axis:Nat[8])->Nat[8] witness(p=[3,5,8],axis=1)
+        requires axis<=2 ensures result==p[axis] {let q=p; let k=axis; return q[k];}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for (i, value) in [(0,3), (1,5), (2,8)] {
+        let args = [3,5,8,i];
+        let wanted = (true, vec![value]);
+        assert_eq!(native::interpret(&f, &args).unwrap(), wanted);
+        assert_eq!(circuit.observe(&args).unwrap(), wanted);
+    }
+    for (term, message) in [
+        ("u[3", "TYPE_ERROR: unbound u"),
+        ("k[99", "TYPE_ERROR: indexing a scalar"),
+        ("q[q", "TYPE_ERROR: register lookup requires a single-word scalar index"),
+        ("q[miss", "TYPE_ERROR: expected U64 literal"),
+        ("q[3", "PARSE_ERROR: expected ], got \";\""),
+        ("q[k+0]", "PARSE_ERROR: expected ], got \"+\""),
+        ("q[3]", "TYPE_ERROR: index out of range"),
+    ] {
+        assert_eq!(front::parse(&src.replace("q[k]",term)).unwrap_err(), message, "{term}");
     }
 }
 
