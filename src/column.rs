@@ -1657,12 +1657,22 @@ impl NodeIndex {
         requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
             forall|i:int| 0 <= i < old(nodes).len() ==>
                 old(self).entries()[i].1 == i && old(nodes)@[i].has_key(old(self).entries()[i].0),
-            base + old(nodes).len() <= 4096, body <= 4096,
-            match lookup { Lookup::Equivalent(i) => i < body, _ => true },
+            base + old(nodes).len() <= 4096, body <= old(nodes).len(),
+            old(cache).aligned(old(nodes)@.take(body as int)),
         ensures final(self).valid(), final(self).entries().len() == final(nodes).len(),
             forall|i:int| 0 <= i < final(nodes).len() ==>
                 final(self).entries()[i].1 == i && final(nodes)@[i].has_key(final(self).entries()[i].0),
             base + final(nodes).len() <= 4096,
+            final(cache).aligned(final(nodes)@.take(body as int)),
+            final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+            (*old(cache) is Off || old(nodes).len() != body) ==> *final(cache) == *old(cache),
+            match r {
+                Intern::Source(_) => *final(cache) is Ready && old(nodes).len() == body && alternate(r,node,old(nodes)@),
+                Intern::Reuse(i) => old(nodes)@[i as int] == node || old(nodes)@[i as int] == node.exchanged()
+                    || alternate(r,node,old(nodes)@),
+                Intern::Full => base + old(nodes).len() == 4096,
+                _ => true,
+            },
             match r {
                 Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
                 Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
@@ -1673,7 +1683,7 @@ impl NodeIndex {
                 ==> r == Intern::Reuse(i as usize),
     ))]
     pub fn record(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
-                  lookup: Lookup) -> Intern {
+                  cache: &mut WordCache) -> Intern {
         let key = node.lookup_key();
         let found = self.lookup(&key);
         let earlier = match found { Ok(slot) => slot, Err(_) => nodes.len() };
@@ -1682,6 +1692,7 @@ impl NodeIndex {
             if let Ok(slot) = found {
                 let j = choose|j:int| 0 <= j < self.rows.len() && self.rows@[j] == (key,slot);
                 assert(j == slot);
+                node_key_iff(node,nodes@[j],key,self.rows@[j].0);
             }
             assert forall|i:int| 0 <= i < nodes.len()
                 && (nodes@[i] == node || nodes@[i] == node.exchanged()) implies earlier == i by {
@@ -1693,7 +1704,7 @@ impl NodeIndex {
                 }
             }
         }
-        let action = intern(nodes, node, base, body, earlier, lookup);
+        let action = intern(nodes, node, base, body, earlier, cache);
         if let (Intern::Append(i), Err(p)) = (&action, found) {
             self.insert(p, key, *i);
         }
@@ -1721,7 +1732,7 @@ impl NodeIndex {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Lookup {
+enum Lookup {
     Direct,
     Contract,
     Source(Atom),
@@ -1731,32 +1742,124 @@ pub enum Lookup {
 #[derive(Debug, PartialEq)]
 pub enum Intern {
     Full,
-    Probe,
     Source(Atom),
     Reuse(usize),
     Append(usize),
 }
 
-// The index supplies a full-key hit or the local length on a miss. The
-// contract lookup may only use representatives of the frozen body.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires base + old(nodes).len() <= 4096, body <= 4096, earlier <= old(nodes).len(),
-        match lookup {
-            Lookup::Equivalent(i) => i < body,
-            _ => true,
+impl Intern {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires match width { Some(bits) => bits <= 4096, None => true },
+        ensures match self {
+            Self::Full => r == None,
+            Self::Source(a) => r == Some((a,None)),
+            Self::Reuse(i) | Self::Append(i) => {
+                let a = Atom::Temp(i);
+                r == Some((a, match width {
+                    Some(bits) if bits < 64 => Some((a,Atom::Const(word_cap(bits)))),
+                    _ => None,
+                }))
+            },
         },
+    ))]
+    pub fn binding(self, width: Option<u16>) -> Option<(Atom, Option<(Atom, Atom)>)> {
+        match self {
+            Self::Full => None,
+            Self::Source(a) => Some((a,None)),
+            Self::Reuse(i) | Self::Append(i) => {
+                let a = Atom::Temp(i);
+                Some((a, match width {
+                    Some(bits) => local_bound(a,bits),
+                    None => None,
+                }))
+            }
+        }
+    }
+}
+
+pub enum WordCache {
+    Off,
+    Pending,
+    Ready(Words),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl WordCache {
+        pub open spec fn aligned(&self, body: Seq<Node>) -> bool {
+            match self {
+                Self::Ready(w) => w.valid() && w.representatives().len() == body.len()
+                    && forall|read: spec_fn(Atom) -> u64| #[trigger] reads_body(body,body.len() as int,read)
+                        ==> w.reflects(read),
+                _ => true,
+            }
+        }
+    }
+
+    pub open spec fn alternate(r: Intern, n: Node, body: Seq<Node>) -> bool {
+        !matches!(n, Node::Limb { .. }) && match r {
+            Intern::Source(a) => forall|read: spec_fn(Atom) -> u64|
+                #[trigger] reads_body(body,body.len() as int,read) ==> read(a) == word_value(n,read),
+            Intern::Reuse(i) => i < body.len() && forall|read: spec_fn(Atom) -> u64|
+                #[trigger] reads_body(body,body.len() as int,read) ==> read(Atom::Temp(i)) == word_value(n,read),
+            _ => false,
+        }
+    }
+}
+
+impl WordCache {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires body.len() <= 4096, old(self).aligned(body@),
+        ensures final(self).aligned(body@),
+            if *old(self) is Pending { *final(self) is Ready } else { *final(self) == *old(self) },
+    ))]
+    pub fn prepare(&mut self, body: &[Node]) {
+        if matches!(self, Self::Pending) {
+            *self = Self::Ready(words(body));
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base + used <= 4096, earlier <= used, body <= used,
+        match lookup { Lookup::Equivalent(i) => i < body, _ => true },
     ensures ({
-        let n = old(nodes).len();
-        let fresh = if base + n < 4096 { Intern::Append(n as usize) } else { Intern::Full };
-        r == if earlier < n { Intern::Reuse(earlier) }
-            else if n != body { fresh }
+        let fresh = if base + used < 4096 { used } else { 4096usize };
+        r == if earlier < used { earlier } else if used != body { fresh }
             else { match lookup {
                 Lookup::Direct => fresh,
-                Lookup::Contract => Intern::Probe,
-                Lookup::Source(a) => Intern::Source(a),
-                Lookup::Equivalent(i) => Intern::Reuse(i),
+                Lookup::Contract => 4097,
+                Lookup::Source(_) => 4098,
+                Lookup::Equivalent(i) => i,
             } }
     }),
+))]
+fn position(base: usize, used: usize, earlier: usize, body: usize, lookup: Lookup) -> usize {
+    let (mode, other) = match lookup {
+        Lookup::Direct => (0u64, 0usize),
+        Lookup::Contract => (1, 0),
+        Lookup::Source(_) => (2, 0),
+        Lookup::Equivalent(i) => (3, i),
+    };
+    generated_expr::omega_intern([
+        base as u64, used as u64, earlier as u64, body as u64, mode, other as u64,
+    ]).1[0] as usize
+}
+
+// Retain the exact search result across the one optional read of the
+// frozen body's representatives. The directory is unchanged until append.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base + old(nodes).len() <= 4096, body <= old(nodes).len(), earlier <= old(nodes).len(),
+        old(cache).aligned(old(nodes)@.take(body as int)),
+    ensures final(cache).aligned(final(nodes)@.take(body as int)),
+        final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+        ({
+            let n = old(nodes).len();
+            let fresh = if base + n < 4096 { Intern::Append(n as usize) } else { Intern::Full };
+            if earlier < n { r == Intern::Reuse(earlier) && *final(cache) == *old(cache) }
+            else if n != body || *old(cache) is Off { r == fresh && *final(cache) == *old(cache) }
+            else { *final(cache) is Ready && (r == fresh || alternate(r,node,old(nodes)@)) }
+        }),
         match r {
             Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
             Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
@@ -1765,29 +1868,29 @@ pub enum Intern {
         base + final(nodes).len() <= 4096,
 ))]
 pub fn intern(nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
-    earlier: usize, lookup: Lookup) -> Intern
+    earlier: usize, cache: &mut WordCache) -> Intern
 {
     let used = nodes.len();
-    let mode = match lookup {
-        Lookup::Direct => 0u64,
-        Lookup::Contract => 1,
-        Lookup::Source(_) => 2,
-        Lookup::Equivalent(_) => 3,
-    };
-    let action = generated_expr::omega_intern([
-        base as u64, used as u64, earlier as u64, body as u64, mode,
-    ]).1[0];
-    match (action, lookup) {
-        (1, _) => Intern::Reuse(earlier),
-        (2, _) => {
-            nodes.push(node);
-            Intern::Append(used)
-        }
-        (3, _) => Intern::Probe,
-        (4, Lookup::Source(a)) => Intern::Source(a),
-        (5, Lookup::Equivalent(i)) => Intern::Reuse(i),
-        _ => Intern::Full,
+    let mut view = if matches!(cache, WordCache::Off) { Lookup::Direct } else { Lookup::Contract };
+    let mut slot = position(base, used, earlier, body, view);
+    if slot == 4097 {
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(nodes@.take(body as int), nodes@)); }
+        cache.prepare(nodes);
+        let WordCache::Ready(w) = cache else { unreachable!() };
+        view = w.lookup(node);
+        slot = position(base, used, earlier, body, view);
     }
+    if slot == 4096 { return Intern::Full; }
+    if slot == 4098 {
+        let Lookup::Source(a) = view else { unreachable!() };
+        return Intern::Source(a);
+    }
+    if slot < used { return Intern::Reuse(slot); }
+    nodes.push(node);
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(nodes@.take(body as int), old(nodes)@.take(body as int))); }
+    Intern::Append(slot)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -2590,15 +2693,16 @@ impl Words {
         requires self.valid(),
         ensures match r {
             Lookup::Direct => true,
-            Lookup::Source(a) => forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
+            Lookup::Source(a) => !matches!(n, Node::Limb { .. }) &&
+                forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
                 && reads_literals(read) ==> read(a) == word_value(n,read),
-            Lookup::Equivalent(i) => i < self.representatives().len() &&
+            Lookup::Equivalent(i) => !matches!(n, Node::Limb { .. }) && i < self.representatives().len() &&
                 forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
                     ==> read(Atom::Temp(i)) == word_value(n,read),
             _ => false,
         },
     ))]
-    pub fn lookup(&self, n: Node) -> Lookup {
+    fn lookup(&self, n: Node) -> Lookup {
         match word_view(n,&self.roots) {
             WordView::Exact => Lookup::Direct,
             WordView::Source(a) => Lookup::Source(a),

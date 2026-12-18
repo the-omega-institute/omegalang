@@ -4413,21 +4413,21 @@ fn ssa_directory_compares_all_fields_and_preserves_the_first_slot() {
 
 #[test]
 fn ssa_directory_rolls_back_only_the_temporary_suffix() {
-    use column::{Atom::*, Intern::*, Lookup, Node::Binary, Op::Add};
+    use column::{Atom::*, Intern::*, WordCache, Node::Binary, Op::Add};
     let mut index = column::node_index();
     let mut nodes = Vec::new();
     let item = |i: usize| Binary(Add, Param(1), Const((i * 4079 % 4096) as u64));
     for i in 0..4096 {
         let node = item(i);
-        assert_eq!(index.record(&mut nodes, node, 0, 0, Lookup::Direct), Append(i));
+        assert_eq!(index.record(&mut nodes, node, 0, 0, &mut WordCache::Off), Append(i));
     }
     for i in 0..4096 {
         let flipped = Binary(Add, Const((i * 4079 % 4096) as u64), Param(1));
-        assert_eq!(index.record(&mut nodes, flipped, 0, 4096, Lookup::Contract), Reuse(i));
+        assert_eq!(index.record(&mut nodes, flipped, 0, 4096, &mut WordCache::Pending), Reuse(i));
         assert_eq!(nodes[i], item(i));
     }
     let other = Binary(Add, Const(1), Param(0));
-    assert_eq!(index.record(&mut nodes, other, 0, 4096, Lookup::Direct), Full);
+    assert_eq!(index.record(&mut nodes, other, 0, 4096, &mut WordCache::Off), Full);
     for keep in [4096, 2047, 1, 0] {
         index.rewind(keep);
         nodes.truncate(keep);
@@ -4435,45 +4435,80 @@ fn ssa_directory_rolls_back_only_the_temporary_suffix() {
             assert_eq!(index.get(&item(i).lookup_key()), (i < keep).then_some(i));
         }
     }
-    assert_eq!(index.record(&mut nodes, other, 0, 0, Lookup::Contract), Probe);
-    assert_eq!(index.record(&mut nodes, other, 0, 0, Lookup::Direct), Append(0));
+    let mut cache = WordCache::Pending;
+    assert_eq!(index.record(&mut nodes, other, 0, 0, &mut cache), Append(0));
+    assert!(matches!(cache, WordCache::Ready(_)));
     assert_eq!(index.get(&item(0).lookup_key()), None);
     assert_eq!(index.get(&other.lookup_key()), Some(0));
 }
 
 #[test]
 fn ssa_intern_accounts_for_the_preceding_functions_at_every_split() {
-    use column::{Atom::*, Intern::*, Lookup, Node, Op, intern};
+    use column::{Atom::*, Intern::*, WordCache, Node, Op, intern};
     let prior = Node::Binary(Op::Add, Param(0), Const(1));
     let next = Node::Binary(Op::Sub, Param(0), Const(1));
     let mut nodes = vec![prior; 4096];
     for base in 0..=4096 {
         let n = nodes.len();
         assert_eq!(base + n, 4096);
-        assert_eq!(intern(&mut nodes, next, base, n, n, Lookup::Direct), Full);
-        assert_eq!(intern(&mut nodes, next, base, n, n, Lookup::Contract), Probe);
+        assert_eq!(intern(&mut nodes, next, base, n, n, &mut WordCache::Off), Full);
+        let mut cache = WordCache::Pending;
+        assert_eq!(intern(&mut nodes, next, base, n, n, &mut cache), Full);
+        assert!(matches!(cache, WordCache::Ready(_)));
         if n == 0 { break; }
-        assert_eq!(intern(&mut nodes, prior, base, n, n-1, Lookup::Contract), Reuse(n-1));
+        assert_eq!(intern(&mut nodes, prior, base, n, n-1, &mut WordCache::Pending), Reuse(n-1));
         assert_eq!(nodes.len(), n);
         assert_eq!(nodes.pop(), Some(prior));
-        assert_eq!(intern(&mut nodes, next, base, 0, n-1, Lookup::Direct), Append(n-1));
+        assert_eq!(intern(&mut nodes, next, base, 0, n-1, &mut WordCache::Off), Append(n-1));
         assert_eq!(nodes.pop(), Some(next));
     }
 }
 
 #[test]
 fn ssa_intern_probes_only_the_unextended_contract_and_preserves_bounds() {
-    use column::{Atom::*, Intern::*, Lookup, Node, Op, intern};
-    let op = Node::Binary(Op::Add, Param(0), Const(0));
-    let mut table = vec![op, Node::Binary(Op::Sub, Param(0), Const(1))];
-    for view in [Lookup::Direct, Lookup::Contract, Lookup::Source(Param(0)), Lookup::Equivalent(0)] {
-        assert_eq!(intern(&mut table, op, 4094, 2, 0, view), Reuse(0));
-        assert_eq!(intern(&mut table, op, 4094, 1, 2, view), Full);
+    use column::{Atom::*, Intern::*, WordCache, Node::Binary, Op::*};
+    let mut idx = column::node_index();
+    let mut nodes = Vec::new();
+    let add = Binary(Add, Param(1), Const(0));
+    let sum = Binary(Add, Temp(0), Param(0));
+    let other = Binary(Add, Param(0), Param(1));
+    let zero = Binary(Sub, Param(0), Param(0));
+    for (i,n) in [add,sum].into_iter().enumerate() {
+        assert_eq!(idx.record(&mut nodes,n,4094,0,&mut WordCache::Off),Append(i));
     }
-    table.pop();
-    assert_eq!(intern(&mut table, op, 4095, 1, 1, Lookup::Source(Param(0))), Source(Param(0)));
-    assert_eq!(intern(&mut table, op, 4095, 1, 1, Lookup::Equivalent(0)), Reuse(0));
-    assert_eq!(table, vec![op]);
+    let mut cache = WordCache::Pending;
+    assert_eq!(idx.record(&mut nodes,add,4094,2,&mut cache),Reuse(0));
+    assert!(matches!(cache,WordCache::Pending));
+    let reused = idx.record(&mut nodes,other,4094,2,&mut cache);
+    assert_eq!(reused,Reuse(1));
+    assert_eq!(reused.binding(Some(8)),Some((Temp(1),Some((Temp(1),Const(255))))));
+    assert!(matches!(cache,WordCache::Ready(_)));
+    assert_eq!(idx.record(&mut nodes,zero,4094,2,&mut cache),Source(Const(0)));
+    let source = idx.record(&mut nodes,Binary(Sub,Temp(0),Const(0)),4094,2,&mut cache);
+    assert_eq!(source,Source(Param(1)));
+    assert_eq!(source.binding(Some(8)),Some((Param(1),None)));
+    assert_eq!(idx.record(&mut nodes,other,4094,2,&mut WordCache::Off),Full);
+    assert_eq!(idx.record(&mut nodes,Binary(Sub,Param(0),Param(1)),4094,2,&mut cache),Full);
+    assert_eq!(nodes,[add,sum]);
+}
+
+#[test]
+fn ssa_contract_suffix_never_enters_the_frozen_index() {
+    use column::{Atom::*, Intern::*, WordCache, Node::Binary, Op::*};
+    let mut idx = column::node_index();
+    let mut nodes = Vec::new();
+    let mut cache = WordCache::Pending;
+    let a = Binary(Add, Param(0), Const(1));
+    let b = Binary(Add, Param(1), Const(0));
+    assert_eq!(idx.record(&mut nodes,a,4094,0,&mut cache),Append(0));
+    assert_eq!(idx.record(&mut nodes,b,4094,0,&mut cache),Append(1));
+    assert_eq!(idx.record(&mut nodes,b,4094,0,&mut cache),Reuse(1));
+    assert_eq!(nodes,[a,b]);
+    idx.rewind(0);
+    nodes.clear();
+    assert_eq!(idx.record(&mut nodes,b,4094,0,&mut cache),Source(Param(1)));
+    assert!(nodes.is_empty());
+    assert_eq!(idx.get(&b.lookup_key()),None);
 }
 
 #[test]
@@ -6348,7 +6383,7 @@ fn zero_contract_rejects_wrong_sources_and_preserves_call_and_overflow_checks() 
 
 #[test]
 fn selection_lookup_visits_only_available_views_in_source_order() {
-    use column::{Atom::Temp, Intern, Lookup, Node::Select};
+    use column::{Atom::Temp, Intern, WordCache, Node::Select};
     let query = [Temp(0), Temp(1), Temp(2), Temp(3)];
     let node = |mask: usize| {
         let [left, right, yes, no] = std::array::from_fn(|i| {
@@ -6368,7 +6403,7 @@ fn selection_lookup_visits_only_available_views_in_source_order() {
         assert_eq!(views.selection(&index, query), None);
         for mask in (0..16).rev() {
             let slot = nodes.len();
-            assert_eq!(index.record(&mut nodes,node(mask),0,0,Lookup::Direct), Intern::Append(slot));
+            assert_eq!(index.record(&mut nodes,node(mask),0,0,&mut WordCache::Off), Intern::Append(slot));
             let want = (mask..16).find(|m| m & !available == 0).map(|m| Temp(15-m));
             assert_eq!(views.selection(&index,query), want, "{available} {mask}");
             assert_eq!(nodes.len(), slot+1);
@@ -6425,7 +6460,7 @@ fn selection_chains_read_nonzero_limbs_and_real_carries() {
 
 #[test]
 fn selection_partial_match_keeps_only_complete_pairs() {
-    use column::{Atom::*, Intern, Lookup, Node::Select, Value};
+    use column::{Atom::*, Intern, WordCache, Node::Select, Value};
     let v = |reg,lanes| Value { reg, bits:8, lanes };
     let (left,right) = (v(false,vec![Param(0)]),v(false,vec![Const(7)]));
     let (yes,no) = (v(true,vec![Const(2),Const(3)]),v(true,vec![Const(4),Const(5)]));
@@ -6437,13 +6472,13 @@ fn selection_partial_match_keeps_only_complete_pairs() {
     let cmp = |yes,no| Select { left:Param(0),right:Const(7),yes:Const(yes),no:Const(no) };
     for n in [cmp(1,0),cmp(2,4),Select { left:Const(1),right:Temp(0),yes:Const(2),no:Const(4) }] {
         let slot = nodes.len();
-        assert_eq!(idx.record(&mut nodes,n,0,0,Lookup::Direct),Intern::Append(slot));
+        assert_eq!(idx.record(&mut nodes,n,0,0,&mut WordCache::Off),Intern::Append(slot));
     }
     assert_eq!(cond.projected(&idx,&mut views,false,&out,2),None);
     assert_eq!(views.get(Temp(1)),Some(Temp(2)));
     assert_eq!(views.get(Temp(2)),Some(Temp(1)));
     assert_eq!(views.get(Temp(0)),None);
-    assert_eq!(idx.record(&mut nodes,cmp(3,5),0,0,Lookup::Direct),Intern::Append(3));
+    assert_eq!(idx.record(&mut nodes,cmp(3,5),0,0,&mut WordCache::Off),Intern::Append(3));
     assert_eq!(cond.projected(&idx,&mut views,false,&out,2),Some(vec![Temp(2),Temp(3)]));
     assert_eq!(views.get(Temp(3)),None);
 }
