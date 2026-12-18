@@ -214,3 +214,24 @@ fn component(check:U64,more:U64,opened:U64) -> U64
 {
     return select(check==1,select(more==1,1,select(opened==1,3,4)),check);
 }
+
+// Prefix tags from opening. A name enters only after call resolution.
+// The empty prefix denotes the outermost expression.
+fn frame(kind:U64) -> U64
+    witness(kind=4) requires kind<=12
+    ensures result==select(kind==0,1,select(kind==3,2,select(kind==4,3,
+        select(kind==12,7,select(kind==6,8,select(kind==7,10,9))))))
+{
+    let call=select(kind==6,8,select(kind==7,10,9));
+    let item=select(kind==4,3,select(kind==12,7,call));
+    return select(kind==0,1,select(kind==3,2,item));
+}
+
+// Lanes, arguments, byte and fold own their delimiters. Only a completed
+// root value may leave the expression loop without restoring a parent.
+fn reduction(state:U64) -> Reg[2]
+    witness(state=9) requires 1<=state && state<=11
+    ensures result==[select(state<=6,state,1),select(state==1,0,1)]
+{
+    return [select(state<=6,state,1),select(state==1,0,1)];
+}

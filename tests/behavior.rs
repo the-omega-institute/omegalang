@@ -4239,6 +4239,28 @@ fn nested_operands_restore_pending_arithmetic_and_each_selection() {
 }
 
 #[test]
+fn resume_register_after_nested_comparisons_and_byte_lookup() {
+    let expr = r#"[x,30-(select(x==1,7-(4-1),select(x<=2,5,6)))-2,byte(x,"ABCD")]"#;
+    let src = format!("fn mixed(x:U64)->Reg[3] witness(x=1) requires x<=3
+        ensures result=={expr} {{ return {expr}; }}");
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for (x, middle) in [(0,23), (1,24), (2,23), (3,22)] {
+        let expected = [x, middle, 65+x];
+        assert_eq!(native::interpret(&f, &[x]).unwrap().1, expected);
+        assert_eq!(cert.observe(&[x]).unwrap().1, expected);
+    }
+    for (bad, message) in [
+        ("[x]", "TYPE_ERROR: incompatible lane types"),
+        ("(4-1]", "PARSE_ERROR: unexpected \"]\" in expression"),
+    ] {
+        assert_eq!(front::parse(&src.replace("(4-1)", bad)).unwrap_err(), message);
+    }
+}
+
+#[test]
 fn child_errors_precede_later_operands_only_after_their_delimiter() {
     for (term, error) in [
         ("select([x]<=unknown,x,x)", "TYPE_ERROR: select requires scalar operands"),

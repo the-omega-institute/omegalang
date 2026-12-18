@@ -64,30 +64,30 @@ fn item(reg:U64,bits:U64,next:U64,mark:U64,largest:U64,value:U64) -> Reg[4]
     return [select(reg==1,0,select(bits<=0,1,typed)),select(mark==10,10,8),next,high];
 }
 
-// Suspend at slot 1 for byte's index (state 8), slot 7 for a fold seed
-// (state 10). Slots after the suspension consume the tail of the form.
-fn form(folding:U64) -> Reg[10]
+// Consume slot 0 before the byte index or slots 0..6 before the fold seed.
+// terminal.frame supplies the child state for both.
+fn form(folding:U64) -> Reg[9]
     witness(folding=1) requires folding<=1
-    ensures result==[1,select(folding==1,32,8),8,select(folding==1,33,31),
-        select(folding==1,18,5),select(folding==1,34,0),select(folding==1,19,0),
-        select(folding==1,10,0),select(folding==1,20,0),select(folding==1,5,0)]
+    ensures result==[1,select(folding==1,32,8),select(folding==1,8,31),select(folding==1,33,5),
+        select(folding==1,18,0),select(folding==1,34,0),select(folding==1,19,0),
+        select(folding==1,20,0),select(folding==1,5,0)]
 {
-    return [1,select(folding==1,32,8),8,select(folding==1,33,31),
-        select(folding==1,18,5),select(folding==1,34,0),select(folding==1,19,0),
-        select(folding==1,10,0),select(folding==1,20,0),select(folding==1,5,0)];
+    return [1,select(folding==1,32,8),select(folding==1,8,31),select(folding==1,33,5),
+        select(folding==1,18,0),select(folding==1,34,0),select(folding==1,19,0),
+        select(folding==1,20,0),select(folding==1,5,0)];
 }
 
-// Return, group, select, lane, byte, argument, initial state and update.
+// Complete a root or group, select, lane, byte, argument, initial state and update.
 // Only the last fold update returns to the parent (13).
 fn child(state:U64,reg:U64,end:U64,done:U64,count:U64) -> Reg[2]
     witness(state=11,reg=0,end=11,done=1,count=2)
     requires 1<=state && state<=11 && reg<=1
     ensures result==[select(state==11,select(done==count,13,12),
-        select(state<=2,state,select(state<=4,select(reg==1,0,state+1),state+1))),
+        select(state<=2,1,select(state<=4,select(reg==1,0,state+1),state+1))),
         select(end==9,1,0)]
 {
     let step=state+1;
-    let action=select(state<=2,state,select(state<=4,select(reg==1,0,step),step));
+    let action=select(state<=2,1,select(state<=4,select(reg==1,0,step),step));
     return [select(state==11,select(done==count,13,12),action),select(end==9,1,0)];
 }
 

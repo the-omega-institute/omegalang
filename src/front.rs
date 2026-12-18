@@ -513,7 +513,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary 4bd72f0ce57ac6828288b2d82668a0740f762a2660a1dc6c6ab0aef083f2cdcd Finish a checked byte index and bind the reverse-ordered selection chain.
+    // verus-boundary 4e0423988107633db0a0866db29a418b77daa48d049b64bb364d11f4f1073d2a Finish a checked byte index and bind the reverse-ordered selection chain.
     fn byte(&mut self, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
         if !column::scalar_operand(value.reg, value.bits) {
             return Err("TYPE_ERROR: byte index must be scalar".into());
@@ -521,7 +521,7 @@ impl<'a> Parser<'a> {
         let index = value.lanes[0];
         let plan = column::operand_form(false);
         let mut text = &[][..];
-        for &op in &plan[2..5] {
+        for &op in &plan[1..4] {
             if op == 31 {
                 text = self.word().ok().and_then(|t| t.decoded.as_deref())
                     .ok_or("PARSE_ERROR: byte needs a text literal")?;
@@ -640,7 +640,7 @@ impl<'a> Parser<'a> {
         Ok(Value { reg: x.reg, bits: pair.bits, lanes: words })
     }
 
-    // verus-boundary 94ba601814f7ae1936e71909508b51f8fe1b9b41a1eaccddb441be03ed7803cb Store outer frames and bindings while following the child and argument schedules.
+    // verus-boundary 48af702aa90ce273c86714f3c8de8aaaeb645ef4f9c4a59c72e9bd98e041b54c Supply resolved calls, scope and fold progress to frame transitions, resuming only completed values.
     fn expr(
         &mut self,
         outer: &Env,
@@ -648,19 +648,7 @@ impl<'a> Parser<'a> {
         outer_lane: Option<(&str, usize)>,
     ) -> Result<Value> {
         use column::{Child, Infix, PrefixError as E, Primary as P};
-        struct Frame {
-            state: u64,
-            token: usize,
-            pending: Option<(Value, Op, usize)>,
-            equal: bool,
-            bits: u16,
-            literal: u64,
-            lanes: Vec<Atom>,
-        }
-        let frame = |state, token| Frame {
-            state, token, pending: None, equal: false, bits: 0, literal: 0, lanes: Vec::new(),
-        };
-        let mut current = frame(1, 0);
+        let mut current = column::root_frame();
         let mut parents = Vec::new();
         let mut saved = Vec::new();
         let mut calls = Vec::new();
@@ -687,9 +675,7 @@ impl<'a> Parser<'a> {
                 })?;
             let mut value = match head {
                 P::Group | P::Select | P::Register => {
-                    let state = match head { P::Group => 2, P::Select => 3, _ => 7 };
-                    parents.push(current);
-                    current = frame(state, token);
+                    current = current.enter(&mut parents, head, token);
                     continue;
                 }
                 P::Literal(n) => Value::scalar(Atom::Const(n), 0),
@@ -710,8 +696,7 @@ impl<'a> Parser<'a> {
                             result
                         } else {
                             calls.push(call);
-                            parents.push(current);
-                            current = frame(9, token);
+                            current = current.enter(&mut parents, head, token);
                             continue;
                         }
                     } else {
@@ -721,15 +706,12 @@ impl<'a> Parser<'a> {
                 P::Byte => {
                     let plan = column::operand_form(false);
                     self.punctuation(plan[0])?;
-                    parents.push(current);
-                    current = frame(plan[1], token);
+                    current = current.enter(&mut parents, head, token);
                     continue;
                 }
                 P::Fold => {
-                    let (state, fold) = self.open_fold(vars)?;
-                    folding = Some(fold);
-                    parents.push(current);
-                    current = frame(state, token);
+                    folding = Some(self.open_fold(vars)?);
+                    current = current.enter(&mut parents, head, token);
                     continue;
                 }
             };
@@ -740,9 +722,8 @@ impl<'a> Parser<'a> {
                     value = self.binary(vars, nodes, at, x, op, value)?;
                 }
                 let at = self.cursor.position;
-                // Lanes, calls, byte and fold consume their own trailing punctuation.
-                let state = if current.state >= 7 { 1 } else { current.state };
-                let end = match self.cursor.infix(state) {
+                let reduction = current.reduction();
+                let end = match self.cursor.infix(reduction.mode) {
                     Infix::Reject => return Err(format!(
                         "PARSE_ERROR: unexpected {:?} in expression", self.peek()
                     )),
@@ -755,13 +736,10 @@ impl<'a> Parser<'a> {
                 let (done, count) = folding.as_ref().map_or((0, 0), |f| (f.done, f.count));
                 let action = column::child(current.state, value.reg, end, current.equal, done, count);
                 match action {
-                    Child::Done => return Ok(value),
-                    Child::Grouped => {}
+                    Child::Complete => {}
                     Child::InvalidComparison => return Err("TYPE_ERROR: select requires scalar operands".into()),
                     Child::Save(next, equal) => {
-                        current.state = next;
-                        current.equal = equal;
-                        saved.push(value);
+                        current.save(&mut saved, value, next, equal);
                         continue 'operand;
                     }
                     Child::Select => {
@@ -835,12 +813,13 @@ impl<'a> Parser<'a> {
                         folding = None;
                     }
                 }
-                current = parents.pop().unwrap();
+                let Some(parent) = reduction.restore(&mut parents) else { return Ok(value); };
+                current = parent;
             }
         }
     }
-    // verus-boundary 8a3c39d32bfd1f7dadabb29da8e24dbcfbe7a9ccf2793af69f60d8ed21909947 Read the bounded fold header and isolate the accumulator environment before the seed.
-    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(u64, Folding<'a, 's>)> {
+    // verus-boundary 08f62e514ebf1ba2c9f294247338bb79a675c690cfc2c213e220e32c1a24f86c Read the bounded fold header and isolate the accumulator environment before the seed.
+    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<Folding<'a, 's>> {
         let mut env = outer.clone();
         env.folding = true;
         let (mut index, mut count) = (String::new(), 0);
@@ -863,9 +842,9 @@ impl<'a> Parser<'a> {
                 _ => self.punctuation(op)?,
             }
         }
-        Ok((plan[7], Folding {
-            env, index, state, slot: 0, ty, body: *self, done: 0, count, arrow: plan[8], close: plan[9],
-        }))
+        Ok(Folding {
+            env, index, state, slot: 0, ty, body: *self, done: 0, count, arrow: plan[7], close: plan[8],
+        })
     }
     // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.
     fn look(&self) -> u64 {
