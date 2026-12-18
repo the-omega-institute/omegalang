@@ -261,39 +261,3 @@ fn result_header(pair:U64,closed:U64,given:U64,opened:U64) -> Reg[3]
     let span=select(given<=opened,pair+given+given,0);
     return [select(pair<=closed,mark,5),select(pair<=closed,offset,0),select(pair<=closed,span,0)];
 }
-
-// Fields are absolute input slot, next word, action. At the end (0)
-// the absolute slot starts the next parameter. Allocate (1), allocate
-// and read (2), or reject a witness cursor mismatch (3), even at end.
-fn position(first:U64,words:U64,pos:U64,given:U64,written:U64) -> Reg[3]
-    witness(first=3,words=2,pos=1,given=1,written=4)
-    requires first<=262144 && words<=64 && pos<=64 && pos<=words && given<=1
-    ensures result==[first+pos,select(pos==words,0,pos+1),
-        select(given==1,select(first+pos==written,select(pos==words,0,2),3),select(pos==words,0,1))]
-{
-    let index=first+pos;
-    let read=select(index==written,select(pos==words,0,2),3);
-    return [index,select(pos==words,0,pos+1),select(given==1,read,select(pos==words,0,1))];
-}
-
-// The tail of a scalar constrains only its final word. Every register
-// lane uses the declared width, including a single-lane register.
-fn live(reg:U64,bits:U64,tail:U64,words:U64,pos:U64) -> U64
-    witness(reg=0,bits=65,tail=1,words=2,pos=1)
-    requires reg<=1 && bits<=4096 && tail<=63 && words<=64 && pos<=63
-    ensures result==select(reg==1,bits,select(pos+1==words,select(tail<=0,64,tail),64))
-{
-    return select(reg==1,bits,select(pos+1==words,select(tail<=0,64,tail),64));
-}
-
-// Skip full words and implicit input bounds already present in requires.
-// Local results must still be checked when their values go unused.
-// The second field is the right shift of an all-ones word. A shift
-// of 64 denotes an empty mask, including a non-word declaration.
-fn bound(bits:U64,known:U64) -> Reg[2]
-    witness(bits=8,known=0) requires bits<=4096 && known<=1
-    ensures result[0]==select(bits<=63,select(known==1,0,1),0)
-        && result[1]==64-select(bits<=64,bits,0)
-{
-    return [select(bits<=63,select(known==1,0,1),0),64-select(bits<=64,bits,0)];
-}

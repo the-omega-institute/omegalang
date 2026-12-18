@@ -357,7 +357,7 @@ impl<'a> Parser<'a> {
             .0.ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
     }
 
-    // verus-boundary 9702d7214b3541dc79e127a36b89e305019e63dacf51c48a316d125ffae1e30f Render the first rejected signature field or type at the supplied cursor.
+    // verus-boundary 4c16695e0d166d2c017037568c432245de938f2b700c63b7c660d816ef2d3efc Render the first rejected signature field or type at the supplied cursor.
     fn signature_error(&self, e: SignatureError<'_>) -> String {
         match e {
             SignatureError::Mark(n, got) => format!("PARSE_ERROR: expected {}, got {got:?}", OPERANDS[n as usize]),
@@ -366,6 +366,13 @@ impl<'a> Parser<'a> {
             SignatureError::Unknown => "TYPE_ERROR: unknown type".into(),
             SignatureError::Duplicate => "TYPE_ERROR: duplicate parameter".into(),
             SignatureError::Continuation => "PARSE_ERROR: expected another parameter or a return type".into(),
+            SignatureError::Witness(name, error) => match error {
+                column::InputError::Name => format!("PARSE_ERROR: expected {}, got {:?}", name, self.peek()),
+                column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[n as usize], self.peek()),
+                column::InputError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
+                column::InputError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
+                column::InputError::Shape => "TYPE_ERROR: invalid witness shape".to_owned(),
+            },
             SignatureError::Type(error) => match error {
                 TypeError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
                 TypeError::Malformed => format!("PARSE_ERROR: malformed {} type", self.peek()),
@@ -799,7 +806,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary bfe8c6f29ee8efbc108473bb7075ad4a411685b55c19c635e15d66783f2ff14a Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
+    // verus-boundary 18d66f1d212d73adc013b3eff9689de82e4ad7e50df3a0d43342b59ed0cef4d8 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -807,10 +814,12 @@ impl<'a> Parser<'a> {
         };
         let checks = RefCell::new(Checks::default());
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let mut symbols = column::symbols();
-        let column::Signature { names, params, output: ret, pair, given, used } =
-            self.cursor.read_signature(types, &mut symbols, binding, self.used_width)
+        let column::Inputs { sig, symbols, count, witness, implicit } =
+            self.cursor.read_inputs(types, binding, self.used_width)
                 .map_err(|e| self.signature_error(e))?;
+        let column::Signature { names, params, output: ret, pair, used, .. } = sig;
+        f.inputs = count;
+        f.witness = witness;
         self.used_width = used;
         f.params = params;
         f.output = ret;
@@ -826,17 +835,6 @@ impl<'a> Parser<'a> {
         };
         let result_name = column::layout(0)[3];
 
-        // Keep explicit conditions ahead of the narrow input limits.
-        let mut implicit = Vec::new();
-        f.inputs = self.cursor.bind_inputs(&f.params, &names, given, binding,
-            &mut env.names.values, &mut f.witness, &mut implicit)
-            .map_err(|(k, e)| match e {
-                column::InputError::Name => format!("PARSE_ERROR: expected {}, got {:?}", names[k], self.peek()),
-                column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[n as usize], self.peek()),
-                column::InputError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
-                column::InputError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
-                column::InputError::Shape => "TYPE_ERROR: invalid witness shape".to_owned(),
-            })?;
         let [requires, open, ..] = column::body_frame(0);
         self.fixed(requires)?;
         let mut nodes = Nodes::new();

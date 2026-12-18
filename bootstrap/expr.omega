@@ -205,19 +205,6 @@ fn signature(sep:U64, arrow:U64, open:U64, flag:U64, comma:U64) -> U64
     return select(sep==44,1,select(sep==41,ret,0));
 }
 
-// Delimiter before a witness word or after its last word.
-// 0 means none. Registers always use brackets, including Reg[1].
-fn delimiter(reg:U64, words:U64, pos:U64) -> U64
-    witness(reg=1,words=1,pos=0)
-    requires reg<=1 && 1<=words && words<=64 && pos<=words
-    ensures result==select(reg<=0,select(words==1,0,
-        select(pos<=0,91,select(pos==words,93,44))),
-        select(pos<=0,91,select(pos==words,93,44)))
-{
-    let mark=select(pos<=0,91,select(pos==words,93,44));
-    return select(reg<=0,select(words==1,0,mark),mark);
-}
-
 // In an expression a pair requires .1. Its .0 flag is read by the guard.
 fn projection(pair:U64, dot:U64, one:U64) -> U64
     witness(pair=1,dot=1,one=1)

@@ -5679,19 +5679,6 @@ pub fn signature(sep: u8, arrow: bool, open: bool, flag: bool, comma: bool) -> u
     tokens as usize
 }
 
-/// Every register and each multiword scalar needs a list, even for Reg[1].
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.is_some() == (1 <= words <= 64 && pos <= words),
-        r.is_some() ==> r.unwrap() == (if !reg && words == 1 { 0int }
-            else if pos == 0 { 9 } else if pos == words { 10 } else { 8 }),
-))]
-pub fn delimiter(reg: bool, words: usize, pos: usize) -> Option<u64> {
-    if words == 0 || words > 64 || pos > words { return None; }
-    let (_, [mark]) = generated_expr::omega_delimiter([reg as u64, words as u64, pos as u64]);
-    Some(layout(mark as u8)[5])
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (if pair { dot && one } else { !dot }),
 ))]
@@ -5852,19 +5839,8 @@ impl<'a> Cursor<'a> {
         ensures
             final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
             r.is_ok() ==> {
-                let ts = old(self).tokens@;
-                let start = if done == 0 { 0int } else { 1 };
-                let n = if !given { 0int } else if done == count { 1 } else { start + 2 };
-                &&& n <= ts.len()
-                &&& final(self).position == old(self).position + n
-                &&& final(self).tokens@ == ts.skip(n)
+                &&& input_head(*old(self),*final(self),count as int,done as int,given,name)
                 &&& r.unwrap() == (if done == count { 0int } else { done + 1 })
-                &&& given && done == count ==> ts[0].operand == 5
-                &&& given && done < count ==> {
-                    &&& done > 0 ==> ts[0].operand == 8
-                    &&& ts[start].raw.spec_bytes() == name.spec_bytes()
-                    &&& ts[start+1].operand == 19
-                }
             },
     ))]
     pub fn input_header(&mut self, count: usize, done: usize, given: bool, name: &str)
@@ -5883,6 +5859,19 @@ impl<'a> Cursor<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub open spec fn input_head(a: Cursor<'_>, b: Cursor<'_>, count: int, k: int, given: bool, name: &str) -> bool {
+        let ts = a.tokens@;
+        let start = if k == 0 { 0int } else { 1 };
+        let n = if !given { 0int } else if k == count { 1 } else { start + 2 };
+        &&& suffix_of(a,b) && b.position == a.position + n
+        &&& given && k == count ==> ts[0].operand == 5
+        &&& given && k < count ==> {
+            &&& k > 0 ==> ts[0].operand == 8
+            &&& ts[start].raw.spec_bytes() == name.spec_bytes()
+            &&& ts[start+1].operand == 19
+        }
+    }
+
     pub open spec fn input_width(ty: Type, j: int) -> int {
         if ty.reg { ty.bits as int }
         else if j + 1 == ty.slots { ty.bits - 64*j }
@@ -6003,6 +5992,67 @@ verus! {
         if i <= 0 { 0 } else { parameter_base(params,i-1) + params[i-1].slots }
     }
 
+    // Relate a whole argument to its exact input span. Preserve both
+    // earlier vectors so later arguments cannot rewrite an earlier word.
+    pub open spec fn input_field(a: Cursor<'_>, b: Cursor<'_>, end: Cursor<'_>,
+        names: Seq<&str>, params: Seq<Type>, k: int, given: bool, binding: Option<(&[u8], u64)>,
+        prior: Seq<u64>, bounds: Seq<(usize,u8)>, words: Seq<u64>, limits: Seq<(usize,u8)>,
+        lanes: Seq<Atom>) -> bool
+    {
+        let ty = params[k];
+        let list = given && (ty.reg || ty.slots > 1);
+        let used = word_span(ty,given,ty.slots as int) + list as int;
+        &&& input_head(a,b,params.len() as int,k,given,names[k])
+        &&& suffix_of(b,end) && end.position == b.position + used
+        &&& list ==> b.tokens[used-1].operand == 10
+        &&& words.take(prior.len() as int) == prior
+        &&& limits.take(bounds.len() as int) == bounds
+        &&& bound_words(ty,parameter_base(params,k),given,binding,b.tokens@,lanes,
+                words,limits,bounds.len() as int,ty.slots as int)
+    }
+
+    #[verifier::opaque]
+    pub open spec fn input_prefix<'a>(start: Cursor<'a>, end: Cursor<'a>,
+        names: Seq<&'a str>, params: Seq<Type>, k: int, given: bool, binding: Option<(&[u8], u64)>,
+        words: Seq<u64>, limits: Seq<(usize,u8)>) -> bool
+        decreases k
+    {
+        if k <= 0 {
+            start == end && words.len() == 0 && limits.len() == 0
+        } else {
+            exists|a:Cursor<'a>,b:Cursor<'a>,previous:Seq<u64>,bounds:Seq<(usize,u8)>,lanes:Seq<Atom>| {
+                &&& input_prefix(start,a,names,params,k-1,given,binding,previous,bounds)
+                &&& #[trigger] input_field(a,b,end,names,params,k-1,given,binding,previous,bounds,words,limits,lanes)
+            }
+        }
+    }
+
+    proof fn extend_inputs<'a>(start: Cursor<'a>, a: Cursor<'a>, b: Cursor<'a>, end: Cursor<'a>,
+        names: Seq<&'a str>, params: Seq<Type>, k: int, given: bool, binding: Option<(&[u8], u64)>,
+        old_words: Seq<u64>, old_limits: Seq<(usize,u8)>, words: Seq<u64>, limits: Seq<(usize,u8)>,
+        lanes: Seq<Atom>)
+        requires 0 <= k < params.len(), suffix_of(start,a),
+            input_prefix(start,a,names,params,k,given,binding,old_words,old_limits),
+            input_field(a,b,end,names,params,k,given,binding,old_words,old_limits,words,limits,lanes),
+        ensures input_prefix(start,end,names,params,k+1,given,binding,words,limits), suffix_of(start,end)
+    {
+        assert(ext_equal(b.tokens@,start.tokens@.skip(b.position-start.position)));
+        assert(ext_equal(end.tokens@,start.tokens@.skip(end.position-start.position)));
+        reveal_with_fuel(input_prefix,2);
+        assert(input_prefix(start,a,names,params,k+1-1,given,binding,old_words,old_limits));
+        assert(input_field(a,b,end,names,params,k+1-1,given,binding,old_words,old_limits,words,limits,lanes));
+        assert(input_prefix(start,end,names,params,k+1,given,binding,words,limits));
+    }
+
+    pub open spec fn input_list<'a>(start: Cursor<'a>, end: Cursor<'a>,
+        names: Seq<&'a str>, params: Seq<Type>, given: bool, binding: Option<(&[u8], u64)>,
+        words: Seq<u64>, limits: Seq<(usize,u8)>) -> bool
+    {
+        let n = params.len() as int;
+        exists|a:Cursor<'a>| #[trigger] input_prefix(start,a,names,params,n,given,binding,words,limits)
+            && input_head(a,end,n,n,given,"")
+    }
+
     pub open spec fn input_type(ty: Type) -> bool {
         &&& 1 <= ty.slots <= 64 && 1 <= ty.bits <= 4096
         &&& ty.reg ==> ty.bits <= 64
@@ -6028,6 +6078,8 @@ impl<'a> Cursor<'a> {
             forall|i: int| 0 <= i < params.len() ==> input_type(#[trigger] params[i]),
             forall|i: int| 0 <= i < params.len() ==> input_row(params@,i,#[trigger] old(values)[i],false),
         ensures r.is_ok() ==> {
+            &&& input_list(*old(self),*final(self),names@,params@,given,binding,final(words)@,final(limits)@)
+            &&& suffix_of(*old(self),*final(self))
             &&& r.unwrap() == parameter_base(params@,params.len() as int)
             &&& final(words).len() == (if given { r.unwrap() as int } else { 0int })
             &&& !given ==> final(self).position == old(self).position && final(self).tokens@ == old(self).tokens@
@@ -6042,6 +6094,8 @@ impl<'a> Cursor<'a> {
     {
         let mut k = 0;
         let mut first = 0;
+        #[cfg(verus_keep_ghost)]
+        proof! { reveal(input_prefix); }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -6049,6 +6103,8 @@ impl<'a> Cursor<'a> {
                 k <= params.len(), params.len() <= 4096,
                 verus_proof_expr!(first <= 64*k),
                 verus_proof_expr!(first == parameter_base(params@,k as int)),
+                verus_proof_expr!(suffix_of(*old(self),*self)),
+                verus_proof_expr!(input_prefix(*old(self),*self,names@,params@,k as int,given,binding,words@,limits@)),
                 verus_proof_expr!(self.position + self.tokens.len() <= 4096),
                 verus_proof_expr!(!given ==> self.position == old(self).position && self.tokens@ == old(self).tokens@),
                 verus_proof_expr!(words.len() == (if given { first as int } else { 0int })),
@@ -6058,12 +6114,26 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(params.len() - k);
+            #[cfg(verus_keep_ghost)]
+            let before = *self;
             let name = if k < names.len() { names[k] } else { "" };
             let next = match self.input_header(params.len(),k,given,name) {
                 Err(e) => return Err((k,e)),
-                Ok(0) => return Ok(first),
+                Ok(0) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(input_head(before,*self,params.len() as int,k as int,given,""));
+                        assert(ext_equal(self.tokens@,old(self).tokens@.skip(self.position-old(self).position)));
+                        assert(input_list(*old(self),*self,names@,params@,given,binding,words@,limits@));
+                    }
+                    return Ok(first);
+                }
                 Ok(next) => next,
             };
+            #[cfg(verus_keep_ghost)]
+            let start = *self;
+            #[cfg(verus_keep_ghost)]
+            let snapshot: Ghost<(Seq<u64>, Seq<(usize,u8)>)> = verus_exec_expr!(Ghost((words@,limits@)));
             first = match self.bind_words(params[k],first,given,binding,
                 &mut values[k].lanes,words,limits) {
                 Err(e) => return Err((k,e)),
@@ -6073,6 +6143,8 @@ impl<'a> Cursor<'a> {
             proof! {
                 assert(input_row(params@, k as int, values[k as int], true));
                 assert(parameter_base(params@,next as int) == first);
+                extend_inputs(*old(self),before,start,*self,names@,params@,k as int,given,binding,
+                    snapshot@.0,snapshot@.1,words@,limits@,values[k as int].lanes@);
             }
             k = next;
         }
@@ -6111,15 +6183,15 @@ pub enum InputStep {
         },
 ))]
 pub fn input_step(ty: Type, first: usize, pos: usize, given: bool, written: usize) -> (u64, InputStep) {
-    let mark = if given { delimiter(ty.reg, ty.slots, pos).unwrap() } else { 0 };
-    let (_, [index, next, action]) = generated_operand::omega_position([
+    let (_, [raw, index, next, action, bits]) = generated_decl::omega_position([
         first as u64, ty.slots as u64, pos as u64, given as u64, written as u64,
+        ty.reg as u64, ty.bits as u64, (ty.bits % 64) as u64,
     ]);
+    let mark = layout(raw as u8)[5];
     let step = match action {
         0 => InputStep::End(index as usize),
         1 | 2 => {
-            let width = live_width(ty.reg, ty.bits, ty.slots, pos);
-            let narrow = if needs_bound(width, false) { Some(width as u8) } else { None };
+            let narrow = if bits == 0 { None } else { Some(bits as u8) };
             InputStep::Word { index: index as usize, next: next as usize, read: action == 2, narrow }
         }
         _ => InputStep::Invalid,
@@ -6137,7 +6209,7 @@ pub fn input_step(ty: Type, first: usize, pos: usize, given: bool, written: usiz
         !reg && pos + 1 == words ==> 64 * pos + r == bits,
 ))]
 pub fn live_width(reg: bool, bits: u16, words: usize, pos: usize) -> u16 {
-    let (_, [width]) = generated_operand::omega_live([
+    let (_, [width]) = generated_decl::omega_live([
         reg as u64, bits as u64, (bits % 64) as u64, words as u64, pos as u64,
     ]);
     width as u16
@@ -6148,7 +6220,7 @@ pub fn live_width(reg: bool, bits: u16, words: usize, pos: usize) -> u16 {
     ensures r == (bits < 64 && !known),
 ))]
 pub fn needs_bound(bits: u16, known: bool) -> bool {
-    generated_operand::omega_bound([bits as u64, known as u64]).1[0] == 1
+    generated_decl::omega_bound([bits as u64, known as u64]).1[0] == 1
 }
 
 #[cfg(verus_keep_ghost)]
@@ -6176,7 +6248,7 @@ verus! {
     ensures r == word_cap(bits),
 ))]
 pub fn limit(bits: u16) -> u64 {
-    let (_, [_, shift]) = generated_operand::omega_bound([bits as u64, 0]);
+    let (_, [_, shift]) = generated_decl::omega_bound([bits as u64, 0]);
     if shift == 64 { 0 } else { u64::MAX >> shift }
 }
 
@@ -13027,6 +13099,7 @@ pub enum TypeUse<'a> { Alias(&'a str), Builtin(Type) }
 
 #[derive(Debug)]
 pub(crate) enum SignatureError<'a> {
+    Witness(&'a str, InputError),
     Mark(u64, &'a str),
     Identifier(&'a str),
     Shadow(&'a str),
@@ -13034,6 +13107,14 @@ pub(crate) enum SignatureError<'a> {
     Unknown,
     Duplicate,
     Continuation,
+}
+
+pub(crate) struct Inputs<'a> {
+    pub sig: Signature<'a>,
+    pub symbols: Symbols<Value>,
+    pub count: usize,
+    pub witness: Vec<u64>,
+    pub implicit: Vec<(usize,u8)>,
 }
 
 pub(crate) struct Signature<'a> {
@@ -13148,6 +13229,27 @@ verus! {
         assert(ext_equal(params.push(ty).drop_last(),params));
         assert(field_edge(a,b,c,binding,aliases,params.push(ty).len(),names.push(name).last(),used,params.push(ty).last(),seen));
         reveal_with_fuel(signature_prefix, 2);
+    }
+
+    impl<'a> Inputs<'a> {
+        spec fn complete(&self, start: Cursor<'a>, end: Cursor<'a>,
+            binding: Option<(&[u8],u64)>, aliases: Symbols<Type>, initial: bool) -> bool
+        {
+            let s = self.sig;
+            let t = self.symbols;
+            &&& suffix_of(start,end) && marked_types(end)
+            &&& exists|split:Cursor<'a>| {
+                &&& #[trigger] s.complete(start,split,binding,aliases,initial)
+                &&& input_list(split,end,s.names@,s.params@,s.given,binding,self.witness@,self.implicit@)
+                &&& !s.given ==> split.position == end.position && split.tokens@ == end.tokens@
+            }
+            &&& 1 <= s.names.len() == s.params.len() == t.values.len() <= 4096
+            &&& t.valid() && self.count == parameter_base(s.params@,s.params.len() as int)
+            &&& self.witness.len() == if s.given { self.count as int } else { 0int }
+            &&& forall|i:int| 0 <= i < s.params.len() ==> input_type(#[trigger] s.params[i])
+                && t.keys@[i]@ == s.names[i].spec_bytes()
+                && input_row(s.params@,i,t.values@[i],true)
+        }
     }
 
     impl<'a> Signature<'a> {
@@ -13443,7 +13545,7 @@ impl<'a> Cursor<'a> {
             &&& s.aligned(*final(table))
         },
     ))]
-    pub(crate) fn read_signature(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
+    fn read_signature(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
         binding: Option<(&[u8],u64)>, initial: bool) -> Result<Signature<'a>,SignatureError<'a>>
     {
         let mut names: Vec<&str> = Vec::new();
@@ -13523,6 +13625,51 @@ impl<'a> Cursor<'a> {
                 }
             }
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), types.checked_types(),
+        ensures r.is_ok() ==> r.unwrap().complete(*old(self),*final(self),binding,*types,initial),
+    ))]
+    pub(crate) fn read_inputs(&mut self, types: &Symbols<Type>, binding: Option<(&[u8],u64)>, initial: bool)
+        -> Result<Inputs<'a>,SignatureError<'a>>
+    {
+        let mut symbols = symbols();
+        let sig = self.read_signature(types,&mut symbols,binding,initial)?;
+        #[cfg(verus_keep_ghost)]
+        let split = *self;
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(symbols));
+        let mut witness = Vec::new();
+        let mut implicit = Vec::new();
+        let count = match self.bind_inputs(&sig.params,&sig.names,sig.given,binding,
+            &mut symbols.values,&mut witness,&mut implicit) {
+            Ok(n) => n,
+            Err((i,e)) => {
+                let name = if i < sig.names.len() { sig.names[i] } else { "" };
+                return Err(SignatureError::Witness(name,e));
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            type_suffix(*old(self),split,*self);
+            assert(sig.complete(*old(self),split,binding,*types,initial));
+            assert(symbols.keys == prior@.keys && symbols.order == prior@.order);
+            assert forall|i:int| 0 <= i < symbols.keys.len() implies symbols.listed(i) by {
+                assert(prior@.listed(i));
+            }
+            assert forall|i:int,j:int| 0 <= i < j < symbols.order.len() implies
+                precedes(#[trigger] symbols.at(i), #[trigger] symbols.at(j)) by {
+                assert(precedes(prior@.at(i),prior@.at(j)));
+            }
+            assert(symbols.valid());
+            assert forall|i:int| 0 <= i < sig.params.len() implies input_type(#[trigger] sig.params[i])
+                && symbols.keys@[i]@ == sig.names[i].spec_bytes()
+                && input_row(sig.params@,i,symbols.values@[i],true) by {
+                assert(input_row(sig.params@,i,symbols.values@[i],true));
+            }
+        }
+        Ok(Inputs { sig, symbols, count, witness, implicit })
     }
 }
 
