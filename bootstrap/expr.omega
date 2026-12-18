@@ -62,6 +62,19 @@ fn binding(bits:U64,width:U64,exact:U64,reg:U64,target:U64,slots:U64) -> U64
     return select(width<=0,0,select(bits<=0,literal,exact));
 }
 
+// A declared destination has a fixed width and shape. Bind one value.
+fn materialize(bits:U64,reg:U64,n:U64,width:U64,target:U64,count:U64,fits:U64) -> U64
+    witness(bits=0,reg=0,n=1,width=128,target=0,count=2,fits=1)
+    requires bits<=4096 && reg<=1 && n<=n && 1<=width && width<=4096 &&
+        target<=1 && count<=64 && fits<=1
+    ensures result==select(fits==1,binding(bits,common(bits,width,width),
+        select(lanes(reg,n,target,count,select(width<=64,0,1))==0,0,1),reg,target,n),0)
+{
+    let exact=select(lanes(reg,n,target,count,select(width<=64,0,1))==0,0,1);
+    let plan=binding(bits,common(bits,width,width),exact,reg,target,n);
+    return select(fits==1,plan,0);
+}
+
 // Unsized lanes must be constants and fit before any word is copied.
 fn literal_fits(origin:U64,value:U64,cap:U64) -> U64
     witness(origin=1,value=255,cap=255)
