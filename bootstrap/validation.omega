@@ -1,0 +1,34 @@
+// Witness mismatch (1) takes priority over the countdown bounds (2).
+fn admission(got:U64,inputs:U64,looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
+    witness(got=1,inputs=1,looped=1,high=11,inv=11,guard=3,step=3,exit=3)
+    requires looped<=1
+    ensures result==select(got==inputs,select(looped==1,
+        select(high<=inv,select(high<=1024,select(step==0,2,select(step<=guard,select(guard<=exit,0,2),2)),2),2),0),1)
+{
+    let progress=select(step==0,2,select(step<=guard,select(guard<=exit,0,2),2));
+    let bounded=select(high<=inv,select(high<=1024,progress,2),2);
+    return select(got==inputs,select(looped==1,bounded,0),1);
+}
+
+// Only the success contract can ask for a zero derivation. Codes 2 and 3
+// request the left and right operand respectively.
+fn equality(failed:U64,a:Reg[2],b:Reg[2]) -> U64
+    witness(failed=0,a=[2,0],b=[1,0])
+    requires failed<=1 && a[0]<=2 && b[0]<=2
+    ensures result==select(select(a[0]==b[0],select(a[1]==b[1],1,0),0)==1,1,
+        select(failed==1,0,select(select(a[0]==1,select(a[1]==0,1,0),0)==1,3,
+        select(b[0]==1,select(b[1]==0,2,0),0))))
+{
+    let same=select(a[0]==b[0],select(a[1]==b[1],1,0),0);
+    let left=select(a[0]==1,select(a[1]==0,1,0),0);
+    let right=select(b[0]==1,select(b[1]==0,2,0),0);
+    return select(same==1,1,select(failed==1,0,select(left==1,3,right)));
+}
+
+// Stop with a Boolean or follow a strictly earlier definition.
+fn zero_link(kind:U64,value:U64,end:U64) -> U64
+    witness(kind=2,value=1,end=2) requires kind<=2
+    ensures result==select(kind==2,select(end<=value,0,2),select(kind==1,select(value==0,1,0),0))
+{
+    return select(kind==2,select(end<=value,0,2),select(kind==1,select(value==0,1,0),0));
+}

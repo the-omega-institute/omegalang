@@ -118,53 +118,36 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary 075810486833198b2e48e212387e365064d9ae40d38abc989a7f1697a4505b7c Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 4aa47198acf5abad7f263c15c621683d33fc53af20970519484ee0c7e2d8aa6f Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
-    if f.witness.len() != f.inputs {
-        return Err("PROOF_GAP: missing complete witness".into());
+    let high = f.countdown.map_or(0, |_| interval(Atom::Param(0), f, &[]).hi);
+    match column::admission(f.witness.len(), f.inputs, f.countdown, high) {
+        1 => return Err("PROOF_GAP: missing complete witness".into()),
+        2 => return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into()),
+        _ => {}
     }
-    if let Some(c) = f.countdown {
-        let high = interval(Atom::Param(0), f, &[]).hi;
-        if !crate::limits::countdown_valid(high, c.invariant, c.guard, c.step, c.exit) {
-            return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into());
-        }
-    }
-    // Ordinary checks take the exact path first. Only build the word
-    // index if a proof needs to look through a neutral operation.
-    let roots = std::cell::OnceCell::new();
+    let roots = std::cell::OnceCell::<Vec<Atom>>::new();
+    let table = || roots.get_or_init(|| column::words(&f.nodes).roots);
     let root = |a| match a {
-        Atom::Temp(_) => {
-            let table = roots.get_or_init(|| column::words(&f.nodes).roots);
-            column::word_root(a, table)
-        }
+        Atom::Temp(_) => column::word_root(a, table()),
         _ => a,
     };
-    let same_word = |x, y| Node::Binary(Op::Sub, root(x), root(y)).zero_source().is_some();
-    // Follow each incoming borrow strictly backwards to a literal zero.
-    let zero = |mut a: Atom| {
-        let mut end = f.nodes.len();
-        while let Atom::Temp(i) = a {
-            if i >= end {
-                return false;
-            }
-            a = match f.nodes[i].zero_source() {
-                Some(source) => source,
-                None => {
-                    let source = root(a);
-                    if source == a {
-                        return matches!(f.nodes[i], Node::Binary(Op::Sub, x, y) if same_word(x, y));
+    let same_word = |x,y| Node::Binary(Op::Sub,root(x),root(y)).zero_source().is_some();
+    for (rows,failed) in [(&f.post,false),(&f.otherwise,true)] {
+        for &(a,b) in rows {
+            match column::equality(a,b,failed) {
+                Ok(None) => continue,
+                Ok(Some(source)) => {
+                    let known = roots.get().map_or(&[][..], Vec::as_slice);
+                    if column::zero_chain(&f.nodes,source,known)
+                        .or_else(|| column::zero_chain(&f.nodes,source,table())) == Some(true) {
+                        continue;
                     }
-                    source
                 }
-            };
-            end = i;
+                Err(()) => {}
+            }
+            return Err("PROOF_GAP: SSA expression differs from postcondition".into());
         }
-        a == Atom::Const(0)
-    };
-    if f.post.iter().any(|&(a, b)| {
-        a != b && !(a == Atom::Const(0) && zero(b) || b == Atom::Const(0) && zero(a))
-    }) || f.otherwise.iter().any(|(a, b)| a != b) {
-        return Err("PROOF_GAP: SSA expression differs from postcondition".into());
     }
     let covered = |guards: &[Bound], small, large, top, bottom, carry| {
         let pair = (small, large);

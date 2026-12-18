@@ -291,6 +291,30 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
 }
 
 #[test]
+fn admission_and_zero_links_preserve_first_failure_and_fallback_identity() {
+    use column::{Atom::*, Node::*, Op::Sub, Countdown};
+    let mut f = front::Function {
+        inputs: 1, countdown: Some(Countdown { guard: 1, step: 0, exit: 1, invariant: 10 }),
+        post: vec![(Param(0),Const(0))], ..Default::default()
+    };
+    assert_eq!(proof::validate(&f).unwrap_err(),"PROOF_GAP: missing complete witness");
+    f.witness.push(0);
+    assert!(proof::validate(&f).unwrap_err().contains("loop needs"));
+    f.countdown = None;
+    assert!(proof::validate(&f).unwrap_err().contains("postcondition"));
+    let a = Binary(Sub,Param(0),Param(0));
+    let high = |carry| Limb { op: Sub, x: Param(0), y: Param(0), carry, high: true };
+    for bad in [Temp(1),Temp(2),Temp(usize::MAX),Const(1),Param(0)] {
+        assert_eq!(column::zero_chain(&[a,high(bad)],Temp(1),&[]),Some(false));
+    }
+    f.nodes = vec![a,high(Temp(0))];
+    f.post = vec![(Const(0),Temp(1))];
+    proof::validate(&f).unwrap();
+    f.otherwise = f.post.clone();
+    assert!(proof::validate(&f).unwrap_err().contains("postcondition"));
+}
+
+#[test]
 fn zero_difference_keeps_subtractions_and_discharge_of_each_borrow() {
     for (ty, witness, required, count) in [
         ("U64", "7", "x<=7", 1),
