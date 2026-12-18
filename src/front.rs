@@ -372,12 +372,7 @@ impl column::CallHost for Caller<'_, '_, '_> {
 struct Folding<'a, 's> {
     env: Env<'s>,
     index: String,
-    state: String,
-    slot: usize,
-    body: Parser<'a>,
-    lane: Option<usize>,
-    arrow: u64,
-    close: u64,
+    replay: column::FoldReplay<'a>,
 }
 
 impl<'a> Parser<'a> {
@@ -553,7 +548,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary ebf1342b4e9e7b3e1ee99a6c167920a1b37772887cfe06fe636b9a9c3d2d5d53 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary 93683ce83cc9ab3bba7848474de77bd982173968789e91a58a8d2861051b5aa8 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -566,7 +561,7 @@ impl<'a> Parser<'a> {
         'operand: loop {
             let (vars, lane) = match &folding {
                 None => (outer, outer_lane),
-                Some(f) => (&f.env, f.lane.map(|i| (f.index.as_str(), i))),
+                Some(f) => (&f.env, f.replay.lane.map(|i| (f.index.as_str(), i))),
             };
             let token = self.cursor.position;
             let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
@@ -661,32 +656,21 @@ impl<'a> Parser<'a> {
                         let Some(call) = closed else { continue 'operand };
                         self.inline(*call, vars, nodes, at)?
                     }
-                    Step::Seed(first, seed) => {
+                    Step::Fold(Some(i), value) => {
                         let f = folding.as_mut().unwrap();
-                        self.punctuation(f.arrow)?;
-                        f.slot = f.env.names.bind(std::mem::take(&mut f.state).into_bytes(), seed)
+                        f.replay.replay(&mut f.env.names, &mut self.cursor, i, value)
                             .ok_or("TYPE_ERROR: duplicate fold state")?;
-                        f.body = *self;
-                        f.lane = Some(first);
                         continue 'operand;
                     }
-                    Step::Update(next, update) => {
-                        let f = folding.as_mut().unwrap();
-                        self.punctuation(f.close)?;
-                        if let Some(i) = next {
-                            f.env.names.values[f.slot] = update;
-                            *self = f.body;
-                            f.lane = Some(i);
-                            continue 'operand;
-                        }
+                    Step::Fold(None, value) => {
                         folding = None;
-                        update
+                        value
                     }
                 };
             }
         }
     }
-    // verus-boundary 851c00d004edc99a9e90c50f8f57ece6926d91be73c77cbc846ccefeffe6ad56 Read the bounded fold header and isolate the accumulator environment before the seed.
+    // verus-boundary 345427c3fafa0f3e4d60f9db410a77117be33c066f0b5173407fdd4ba5d0aea2 Read the bounded fold header and isolate the accumulator environment before the seed.
     fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(usize, Type, Folding<'a, 's>)> {
         let mut env = outer.clone();
         env.folding = true;
@@ -694,7 +678,7 @@ impl<'a> Parser<'a> {
         let mut state = String::new();
         let mut ty = Type::default();
         let plan = column::operand_form(true);
-        for &op in &plan[..7] {
+        for &op in &plan {
             match op {
                 32 => (index, count) = self.indices(outer, false)?,
                 33 => {
@@ -711,7 +695,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok((count, ty, Folding {
-            env, index, state, slot: 0, body: *self, lane: None, arrow: plan[7], close: plan[8],
+            env, index, replay: column::fold_replay(state.into_bytes(), self.cursor),
         }))
     }
     // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.

@@ -5157,10 +5157,10 @@ fn register_item(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19,20,5]),
-        !fold ==> ext_equal(r, [1u64,8,31,5,0,0,0,0,0]),
+    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19]),
+        !fold ==> ext_equal(r, [1u64,8,31,5,0,0,0]),
 ))]
-pub fn operand_form(fold: bool) -> [u64; 9] {
+pub fn operand_form(fold: bool) -> [u64; 7] {
     generated_operand::omega_form([fold as u64]).1
 }
 
@@ -5244,11 +5244,66 @@ pub(crate) struct Expression<'s,T> {
     saved: Vec<Value>,
 }
 
+// The accumulator is the last row in a private copy of the outer names.
+// Only the seed can append it. The body itself cannot declare another name.
+pub(crate) struct FoldReplay<'a> {
+    key: Option<Vec<u8>>,
+    body: Cursor<'a>,
+    pub(crate) lane: Option<usize>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.key == Some(key), r.lane.is_none(),
+))]
+pub(crate) fn fold_replay<'a>(key: Vec<u8>, start: Cursor<'a>) -> FoldReplay<'a> {
+    FoldReplay { key: Some(key), body: start, lane: None }
+}
+
+impl<'a> FoldReplay<'a> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(names).valid(),
+            old(self).key.is_some() == (i == 0),
+            i > 0 ==> old(names).values.len() > 0 && old(self).lane == Some((i-1) as usize),
+        ensures final(names).valid(),
+            match old(self).key {
+                Some(k) => {
+                    &&& r.is_some() == (!old(names).contains(k@) && old(names).values.len() < 4096)
+                    &&& *final(c) == *old(c)
+                    &&& r.is_some() ==> final(self).body == *old(c)
+                        && final(names).keys@ == old(names).keys@.push(k)
+                        && final(names).values@ == old(names).values@.push(value)
+                },
+                None => {
+                    &&& r.is_some() && final(self).body == old(self).body
+                    &&& *final(c) == old(self).body
+                    &&& final(names).keys == old(names).keys && final(names).order == old(names).order
+                    &&& final(names).values@ == old(names).values@.drop_last().push(value)
+                },
+            },
+            r.is_some() ==> final(self).lane == Some(i) && final(self).key.is_none()
+                && final(names).values.len() > 0 && final(names).values@.last() == value,
+    ))]
+    pub(crate) fn replay(&mut self, names: &mut Symbols<Value>, c: &mut Cursor<'a>, i: usize, value: Value)
+        -> Option<()>
+    {
+        if let Some(key) = self.key.take() {
+            names.bind(key, value)?;
+            self.body = *c;
+        } else {
+            names.switch_result(value);
+            *c = self.body;
+        }
+        self.lane = Some(i);
+        Some(())
+    }
+}
+
 pub(crate) enum ExprStep<'a,'s,T> {
     Read, Apply(usize, Value, Op, Value), Resume(Value), Return(Value),
     Select(usize, bool, (Value, Value, Value, Value)),
     Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s,T>>>),
-    Seed(usize, Value), Update(Option<usize>, Value),
+    Fold(Option<usize>, Value),
 }
 
 #[derive(Debug)]
@@ -5618,20 +5673,15 @@ impl<'s,T> Expression<'s,T> {
                             _ => false,
                         }
                     },
-                    ExprStep::Seed(i,v) => {
-                        &&& i == 0 && final(self).parents == old(self).parents
+                    ExprStep::Fold(next,v) => {
+                        let ts = old(c).tokens@;
                         &&& final(self).saved == old(self).saved
-                        &&& match old(self).frame.work {
-                            Work::Fold(d,n,ty) => d == 0 && final(self).frame.work == Work::Fold(1,n,ty)
-                                && bound_value(value,ty,v),
-                            _ => false,
-                        }
-                    },
-                    ExprStep::Update(next,v) => {
-                        &&& final(self).saved == old(self).saved
+                        &&& ts.len() > 0 && final(c).position == old(c).position + 1
+                        &&& final(c).tokens@ == ts.skip(1)
                         &&& match old(self).frame.work {
                             Work::Fold(d,n,ty) => {
-                                &&& bound_value(value,ty,v) && 1 <= d <= n && next.is_some() == (d < n)
+                                &&& ts[0].operand == if d == 0 { 20int } else { 5 }
+                                &&& bound_value(value,ty,v) && d <= n && next.is_some() == (d < n)
                                 &&& match next {
                                     Some(j) => j == d && j < n && final(self).parents == old(self).parents
                                         && final(self).frame.work == Work::Fold((d+1) as usize,n,ty),
@@ -5748,19 +5798,18 @@ impl<'s,T> Expression<'s,T> {
                 let Some(value) = value.typed(ty) else {
                     return Err(if done == 0 { ExprError::Seed } else { ExprError::Update(done-1) });
                 };
-                let (_, [_, slot, _, _, _]) = generated_operand::omega_step([
-                    count as u64, done as u64, 0, 0, 0,
+                let (_, [mark, slot, _, _, _]) = generated_operand::omega_step([
+                    count as u64, done as u64, 0, 3, 0,
                 ]);
+                if c.take(1, Slot::Operand(mark)).is_err() {
+                    return Err(ExprError::Mark(mark,0));
+                }
                 if slot != 0 {
                     f.work = Work::Fold(slot as usize, count, ty);
-                    let index = (slot-1) as usize;
-                    if let Child::Start(next) = action {
-                        f.state = next;
-                        return Ok(ExprStep::Seed(index, value));
-                    }
-                    return Ok(ExprStep::Update(Some(index), value));
+                    if let Child::Start(next) = action { f.state = next; }
+                    return Ok(ExprStep::Fold(Some((slot-1) as usize), value));
                 }
-                ExprStep::Update(None, value)
+                ExprStep::Fold(None, value)
             }
         };
         self.restore();

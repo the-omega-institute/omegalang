@@ -181,11 +181,15 @@ shape, comma, decoded text and closing parenthesis in that order.
 Verus checks the slice and the three consumed tokens. A bad suffix
 leaves the cursor in place and identifies the first failing slot.
 
-Verus also checks fold indices and restoration of the enclosing frame.
+For a fold, [step](bootstrap/operand.omega) selects `=>` after the
+seed and `)` after each update. Slot zero returns the final value to
+the enclosing frame. Verus checks that the seed appends a private row,
+each replay replaces only the last value and resumes at the first body
+token, and the last update consumes the closing mark without rewinding.
 The proof assumes valid tokens, nonempty operands, the correct callee,
-signature and fold extent, and faithful use of the returned positions.
-Rust resolves names, restores scopes and the fold cursor, binds SSA
-nodes and records checks.
+signature and fold extent. Rust gives each fold its own scope, passes
+the returned indices to that same scope without adding names during
+replay, resolves names, binds SSA nodes and records checks.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

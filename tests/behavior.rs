@@ -8019,6 +8019,10 @@ fn operand_suspension_keeps_first_errors_and_the_scanner_depth_limit() {
         ("take(fold(i in 0..1,n:U64=x=>n),n)", "TYPE_ERROR: unbound n"),
         ("fold(i in 0..2,n:U64=n=>n)", "TYPE_ERROR: unbound n"),
         ("fold(i in 0..2,n:U64=x=>[i])", "TYPE_ERROR: fold state at iteration 0"),
+        ("fold(i in 0..2,n:U64=[x] x)", "TYPE_ERROR: fold initial state"),
+        ("fold(i in 0..2,n:U64=x x)", "PARSE_ERROR: expected =>, got"),
+        ("fold(i in 0..2,n:U64=x=>[n] x)", "TYPE_ERROR: fold state at iteration 0"),
+        ("fold(i in 0..2,n:U64=x=>n x)", "PARSE_ERROR: expected ), got"),
     ] {
         let error = front::parse(&program(expr)).unwrap_err();
         assert!(error.starts_with(first), "{expr}: {error}");
