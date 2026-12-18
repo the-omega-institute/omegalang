@@ -151,13 +151,6 @@ impl Env<'_> {
         Ok(())
     }
 
-    // verus-boundary 625b0138368ec16bdc8691d284c831eab383674716642721772008b0cab02ddf Record a horizon check even for an unused temporary.
-    fn bounded(&self, a: Atom, bits: u16, token: usize) -> Result<Atom> {
-        if let Some(pair) = column::local_bound(a, bits) {
-            self.obligation(pair, "bit width", token)?;
-        }
-        Ok(a)
-    }
 }
 type Types = Symbols<Type>;
 
@@ -216,28 +209,16 @@ impl Bindings<'_, '_, '_> {
 }
 
 impl column::WordHost for Bindings<'_, '_, '_> {
-    // verus-boundary 7df2cc3d1358941e705ef085fd496d2fae3c52ad22260195b441cd1e05a9d95e Intern the requested SSA node and bound materialized lanes only.
+    // verus-boundary a3ce7cc66c2b1d96ef2ef51193a914c4160edbe217b9f5e2d18261392cb8a7a4 Intern the requested SSA node and bound materialized lanes only.
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
-        if self.retry && let Some(t) = self.nodes.projections.probe(&self.nodes.index, node) {
-            return Ok(t);
-        }
-        self.parser.intern(self.vars, self.nodes, node, self.token, width)
+        self.parser.intern(self.vars, self.nodes, node, self.token, self.retry, width)
     }
 
-    // verus-boundary c829e82971db1a77e5fa246bc59069bfec43d02c8e1eaa254ceb06e4281c558f Submit the requested index, exactness or width check at the original operator.
+    // verus-boundary 0d30c9abb2b9e6714ed341728832bb264a85af21e27d06cc3a45c3061145f107 Submit the requested index, exactness or width check at the original operator.
     fn check(&mut self, value: Atom, limit: column::WordLimit) -> Result<()> {
-        match limit {
-            column::WordLimit::Index(max) =>
-                self.vars.obligation((value, Atom::Const(max)), "register index", self.token),
-            column::WordLimit::Exact(op) => {
-                let reason = match op {
-                    Op::Add => "multiword overflow",
-                    Op::Sub => "multiword underflow",
-                };
-                self.vars.obligation((value, Atom::Const(0)), reason, self.token)
-            }
-            column::WordLimit::Bits(bits) => self.vars.bounded(value, bits, self.token).map(|_| ()),
-        }
+        let Some((key, reason)) = column::obligation(value, limit) else { return Ok(()) };
+        let message = ["", "bit width", "register index", "multiword overflow", "multiword underflow"];
+        self.vars.obligation(key, message[reason as usize], self.token)
     }
 }
 
@@ -350,9 +331,9 @@ struct Caller<'a, 'src, 'env> {
 }
 
 impl column::CallHost for Caller<'_, '_, '_> {
-    // verus-boundary 89b6b0d76833a0f454b03fe40a42caa741d441d3f95662f5b246f08c2fa81d23 Record each substituted node and return the caller's actual SSA binding.
+    // verus-boundary a737d18580cecc7568aaa89b7c73f7e6d5ae35dbb9f2dee5e3b88a819030b7f6 Record each substituted node and return the caller's actual SSA binding.
     fn intern(&mut self, node: Node) -> std::result::Result<Atom, column::InlineError> {
-        self.parser.intern(self.vars, self.nodes, node, self.token, None).map_err(column::InlineError::Host)
+        self.parser.intern(self.vars, self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
     }
 
     // verus-boundary 3adc63c484cd50321b00c9e469758c0d5f84cfaa1e40d99a39d4fc2111a2a0d0 Read each ordered local check with its original reason.
@@ -456,10 +437,10 @@ impl<'a> Parser<'a> {
         self.used_width = used;
         Ok(ty)
     }
-    // verus-boundary 729abb9260210b171425a2a51e9758f41a89f0a8868c65468e6b6b921f098982 Submit the verified binding's width check or report capacity at the original token.
-    fn intern(&self, vars: &Env, nodes: &mut Nodes, node: Node, token: usize, width: Option<u16>) -> Result<Atom> {
-        let action = nodes.index.record(&mut nodes.ordered, node, self.node_base, nodes.body_len, &mut nodes.words);
-        let Some((a, check)) = action.binding(width) else {
+    // verus-boundary 8344ebb1c7146e5b3e536e7e94fcfec258f89170888da4e2d37aa1cdeafe02e5 Submit the verified binding's width check or report capacity at the original token.
+    fn intern(&self, vars: &Env, nodes: &mut Nodes, node: Node, token: usize, retry: bool, width: Option<u16>) -> Result<Atom> {
+        let Some((a, check)) = nodes.index.bind_ssa(&mut nodes.ordered, node, self.node_base,
+            nodes.body_len, &mut nodes.words, &nodes.projections, retry, width) else {
             return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}"));
         };
         if let Some(key) = check {
@@ -808,7 +789,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary 9e1edc86bf0fc52b07cc9132ec5aa839c7cc5469766ba6ad12cbae177b724d35 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary e97dc29a565016edf282e640aba557d1cb2c046244f8ca6bbacbe9b7c08bb77d Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -842,10 +823,11 @@ impl<'a> Parser<'a> {
         let mut nodes = Nodes::new();
         f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
         column::append_limits(&mut f.requires, &implicit);
-        if !nodes.ordered.iter().all(Node::input_borrow) {
-            return Err("PROOF_GAP: preconditions require scalar comparisons".into());
-        }
-        f.predicate_len = nodes.ordered.len();
+        let predicate_error = |code| match code {
+            2 => "PROOF_GAP: preconditions require scalar comparisons",
+            _ => "PROOF_GAP: guard arithmetic",
+        };
+        f.predicate_len = column::predicate_end(&nodes.ordered, 0, false).map_err(predicate_error)?;
         let mut post = Self {
             cursor: self.cursor.defer(open).ok_or("PARSE_ERROR: missing body")?,
             ..*self
@@ -861,10 +843,8 @@ impl<'a> Parser<'a> {
                 Phase::Matched => {}
                 Phase::Guard => {
                     f.guard = self.conditions(&env, &mut nodes, 0, &[])?.1;
-                    if !nodes.ordered.iter().all(Node::input_borrow) {
-                        return Err("PROOF_GAP: guard arithmetic".into());
-                    }
-                    f.predicate_len = nodes.ordered.len();
+                    f.predicate_len = column::predicate_end(&nodes.ordered, f.predicate_len, true)
+                        .map_err(predicate_error)?;
                 }
                 Phase::Block(calls, branch) => {
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };

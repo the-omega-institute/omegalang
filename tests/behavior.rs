@@ -98,6 +98,34 @@ fn procedure_keeps_each_body_with_its_own_contract() {
 }
 
 #[test]
+fn guard_extends_the_precondition_prefix_without_evaluating_success_on_failure() {
+    let src = "fn take(x:Nat[128],y:Nat[128])->(bool,Nat[128])
+        witness(x=[0,1],y=[1,0]) requires y<=y
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        {if x>=y {return (true,x-y);} else {return (false,x);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.predicate_len, 4);
+    assert!(f.nodes.len() > f.predicate_len);
+    assert_eq!(column::predicate_end(&f.nodes[..2],0,false),Ok(2));
+    assert_eq!(column::predicate_end(&f.nodes[..4],2,true),Ok(4));
+    assert_eq!(column::predicate_end(&f.nodes,0,false),Err(2));
+    assert_eq!(column::predicate_end(&f.nodes,2,true),Err(3));
+    let circuit = finite::encode(&f).unwrap();
+    for (input,want) in [
+        ([0,1,1,0],(true,vec![u64::MAX,0])),
+        ([1,0,0,1],(false,vec![1,0])),
+        ([0,1,0,1],(true,vec![0,0])),
+    ] {
+        assert_eq!(native::interpret(&f,&input).unwrap(),want);
+        assert_eq!(circuit.observe(&input).unwrap(),want);
+    }
+    let changed = src.replace("(false,x)", "(false,x-y)");
+    assert_eq!(front::parse(&changed).unwrap_err(),
+        "PROOF_GAP: fallback arithmetic has no execution path");
+}
+
+#[test]
 fn procedure_reports_the_first_failure_in_execution_order() {
     let pair = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
         ensures result.0==true ==> (x>=y && result.1==x-y)
@@ -4584,6 +4612,38 @@ fn ssa_directory_compares_all_fields_and_preserves_the_first_slot() {
 }
 
 #[test]
+fn ssa_binding_keeps_existing_checks_and_projected_sources_at_capacity() {
+    use column::{Atom::*, Node::*, Op::Add, WordCache};
+    let mut index = column::node_index();
+    let mut views = column::projections();
+    let mut nodes = Vec::new();
+    let mut cache = WordCache::Off;
+    let add = Binary(Add, Param(0), Const(1));
+    let key = Some((Temp(0),Const(255)));
+    assert_eq!(index.bind_ssa(&mut nodes,add,4095,0,&mut cache,&views,false,Some(8)),Some((Temp(0),key)));
+    let flip = Binary(Add, Const(1), Param(0));
+    assert_eq!(index.bind_ssa(&mut nodes,flip,4095,1,&mut cache,&views,false,Some(8)),Some((Temp(0),key)));
+    let miss = Binary(Add, Param(1), Const(1));
+    assert_eq!(index.bind_ssa(&mut nodes,miss,4095,1,&mut cache,&views,false,Some(8)),None);
+    assert_eq!(nodes,[add]);
+
+    let mut index = column::node_index();
+    let mut nodes = Vec::new();
+    let choose = |left| Select { left, right: Param(1), yes: Param(0), no: Const(0) };
+    let plus = Binary(Add, Param(0), Const(0));
+    let minus = Binary(column::Op::Sub, Param(0), Const(0));
+    for (i,n) in [plus,minus,choose(Temp(0))].into_iter().enumerate() {
+        assert_eq!(index.bind_ssa(&mut nodes,n,4093,0,&mut cache,&views,false,None),Some((Temp(i),None)));
+    }
+    let query = choose(Temp(1));
+    assert_eq!(index.bind_ssa(&mut nodes,query,4093,3,&mut cache,&views,true,None),None);
+    views.remember(0,1);
+    assert_eq!(index.bind_ssa(&mut nodes,query,4093,3,&mut cache,&views,false,None),None);
+    assert_eq!(index.bind_ssa(&mut nodes,query,4093,3,&mut cache,&views,true,None),Some((Temp(2),None)));
+    assert_eq!(nodes,[plus,minus,choose(Temp(0))]);
+}
+
+#[test]
 fn ssa_directory_rolls_back_only_the_temporary_suffix() {
     use column::{Atom::*, Intern::*, WordCache, Node::Binary, Op::Add};
     let mut index = column::node_index();
@@ -5501,6 +5561,22 @@ fn inline_inherited_pair_tracks_caller_temporaries_in_reverse_order() {
     assert!(native::interpret(&wrong, &[7,1]).unwrap_err().contains("call precondition"));
     assert!(proof::validate(&wrong).is_err());
     assert!(finite::encode(&wrong).is_err());
+}
+
+#[test]
+fn local_word_obligations_preserve_the_operand_and_exact_limit() {
+    use column::{Atom::{Const, Param, Temp}, Op, WordLimit::*};
+    for a in [Param(3), Temp(4095), Const(u64::MAX)] {
+        for bits in 0..=4096 {
+            let expected = (bits < 64).then(|| ((a, Const((1u64 << bits) - 1)), 1));
+            assert_eq!(column::obligation(a, Bits(bits)), expected);
+        }
+        for n in [0, 1, 63, 255, u64::MAX] {
+            assert_eq!(column::obligation(a, Index(n)), Some(((a, Const(n)), 2)));
+        }
+        assert_eq!(column::obligation(a, Exact(Op::Add)), Some(((a, Const(0)), 3)));
+        assert_eq!(column::obligation(a, Exact(Op::Sub)), Some(((a, Const(0)), 4)));
+    }
 }
 
 #[test]

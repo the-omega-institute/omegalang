@@ -1968,12 +1968,51 @@ verus! {
     }
 }
 
-impl Node {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (match *self {
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn predicate_node(n: Node) -> bool {
+        match n {
             Node::Limb { op, high, .. } => op == Op::Sub && high,
             _ => false,
-        }),
+        }
+    }
+}
+
+// A guard extends the accepted precondition prefix. The caller keeps the
+// earlier nodes intact and passes the first position that still needs a check.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start <= nodes.len(), nodes.len() <= 4096,
+        forall|j:int| 0 <= j < start ==> predicate_node(#[trigger] nodes@[j]),
+    ensures
+        r.is_ok() == (forall|j:int| 0 <= j < nodes.len() ==> predicate_node(#[trigger] nodes@[j])),
+        r.is_ok() ==> r.unwrap() == nodes.len(),
+        r.is_err() ==> r == Err(if guard { 3u64 } else { 2u64 }),
+))]
+pub(crate) fn predicate_end(nodes: &[Node], start: usize, guard: bool) -> Result<usize,u64> {
+    let mut pos = start;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            pos <= nodes.len(), nodes.len() <= 4096,
+            verus_proof_expr!(forall|j:int| 0 <= j < pos ==> predicate_node(#[trigger] nodes@[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(nodes.len() - pos);
+        let valid = pos < nodes.len() && nodes[pos].input_borrow();
+        let [action,next] = generated_decl::omega_predicate_step([
+            guard as u64, pos as u64, nodes.len() as u64, valid as u64,
+        ]).1;
+        match action {
+            0 => return Ok(next as usize),
+            1 => pos = next as usize,
+            _ => return Err(action),
+        }
+    }
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == predicate_node(*self),
     ))]
     pub fn input_borrow(&self) -> bool {
         generated_wiring::omega_input_borrow([self.ordered().0]).1[0] == 1
@@ -7029,11 +7068,36 @@ pub fn limit(bits: u16) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires match request { WordLimit::Bits(bits) => bits <= 4096, _ => true },
+    ensures r == match request {
+        WordLimit::Bits(bits) => if bits < 64 { Some(((a, Atom::Const(word_cap(bits))),1u64)) } else { None },
+        WordLimit::Index(n) => Some(((a, Atom::Const(n)),2u64)),
+        WordLimit::Exact(Op::Add) => Some(((a, Atom::Const(0)),3u64)),
+        WordLimit::Exact(Op::Sub) => Some(((a, Atom::Const(0)),4u64)),
+    },
+))]
+pub fn obligation(a: Atom, request: WordLimit) -> Option<((Atom, Atom), u64)> {
+    let args = match request {
+        WordLimit::Bits(bits) => [0, bits as u64, 0],
+        WordLimit::Index(n) => [1, 0, n],
+        WordLimit::Exact(Op::Add) => [2, 0, 0],
+        WordLimit::Exact(Op::Sub) => [3, 0, 0],
+    };
+    let (_, [reason, bound, shift]) = generated_decl::omega_obligation(args);
+    if reason == 0 { return None; }
+    let rhs = if shift < 64 { u64::MAX >> shift } else { bound };
+    Some(((a, Atom::Const(rhs)), reason))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires bits <= 4096,
     ensures r == if bits < 64 { Some((a, Atom::Const(word_cap(bits)))) } else { None },
 ))]
 pub fn local_bound(a: Atom, bits: u16) -> Option<(Atom, Atom)> {
-    if needs_bound(bits, false) { Some((a, Atom::Const(limit(bits)))) } else { None }
+    match obligation(a, WordLimit::Bits(bits)) {
+        Some((pair,_)) => Some(pair),
+        None => None,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -8026,7 +8090,8 @@ impl Projections {
                 && #[trigger] self.hit(idx,a,p,i) && t == Atom::Temp(idx.entries()[i].1)
                 && self.skipped(idx,a,view_rank(p)),
         },
-        body_slots(idx) && r.is_some() ==> local_temp(r.unwrap()),
+        body_slots(idx) && r.is_some() ==> local_temp(r.unwrap()) &&
+            (match r.unwrap() { Atom::Temp(i) => i < idx.entries().len(), _ => false }),
         forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
             && #[trigger] selection_rows(idx.entries(),read) ==> read(r.unwrap()) ==
                 (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }),
@@ -8088,7 +8153,8 @@ pub(crate) fn seek(plan: u64, hit: bool) -> (bool, bool) {
 impl Projections {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires body_slots(idx),
-        ensures r.is_some() ==> local_temp(r.unwrap()),
+        ensures r.is_some() ==> node is Select && local_temp(r.unwrap())
+                && (match r.unwrap() { Atom::Temp(i) => i < idx.entries().len(), _ => false }),
             forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
                 && #[trigger] selection_rows(idx.entries(),read) ==>
                     read(r.unwrap()) == selected_word(node,read),
@@ -8096,6 +8162,81 @@ impl Projections {
     pub(crate) fn probe(&self, idx: &NodeIndex, node: Node) -> Option<Atom> {
         let Node::Select { left, right, yes, no } = node else { return None };
         self.selection(idx,[left,right,yes,no])
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn ssa_indexed(idx: &NodeIndex, nodes: Seq<Node>) -> bool {
+        body_slots(idx) && idx.entries().len() == nodes.len() &&
+            forall|i:int| 0 <= i < nodes.len() ==> nodes[i].has_key(idx.entries()[i].0)
+    }
+
+    pub open spec fn width_key(a: Atom, width: Option<u16>) -> Option<(Atom,Atom)> {
+        match width {
+            Some(bits) if bits < 64 => Some((a,Atom::Const(word_cap(bits)))),
+            _ => None,
+        }
+    }
+}
+
+impl NodeIndex {
+    // Probing an equivalent selection borrows its existing value. Ordinary
+    // materialization (even a direct hit) keeps the requested lane check.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires ssa_indexed(old(self),old(nodes)@), body <= old(nodes).len(),
+            base + old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
+            match width { Some(bits) => bits <= 4096, None => true },
+        ensures ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
+            final(cache).aligned(final(nodes)@.take(body as int)),
+            final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+            (forall|i:int| 0 <= i < old(nodes).len() && !retry
+                && (old(nodes)@[i] == node || old(nodes)@[i] == node.exchanged())
+                ==> r == Some((Atom::Temp(i as usize),width_key(Atom::Temp(i as usize),width)))),
+            match r {
+                None => final(nodes)@ == old(nodes)@ && base + old(nodes).len() == 4096 &&
+                    forall|i:int| 0 <= i < old(nodes).len() ==>
+                        old(nodes)@[i] != node && old(nodes)@[i] != node.exchanged(),
+                Some((a,key)) => if final(nodes)@ != old(nodes)@ {
+                    final(nodes)@ == old(nodes)@.push(node) && a == Atom::Temp(old(nodes).len())
+                        && key == width_key(a,width)
+                } else {
+                    (key == None && old(nodes).len() == body &&
+                        alternate(Intern::Source(a),node,old(nodes)@)) ||
+                    match a {
+                        Atom::Temp(i) => i < old(nodes).len() && (
+                            (key == width_key(a,width) && (old(nodes)@[i as int] == node
+                                || old(nodes)@[i as int] == node.exchanged()
+                                || alternate(Intern::Reuse(i),node,old(nodes)@))) ||
+                            (retry && node is Select && key == None &&
+                                forall|read: spec_fn(Atom) -> u64| views.sound(read)
+                                    && #[trigger] reads_body(old(nodes)@,old(nodes).len() as int,read)
+                                    ==> read(a) == word_value(node,read))
+                        ),
+                        _ => false,
+                    }
+                },
+            },
+    ))]
+    pub(crate) fn bind_ssa(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize,
+        body: usize, cache: &mut WordCache, views: &Projections, retry: bool, width: Option<u16>)
+        -> Option<(Atom,Option<(Atom,Atom)>)>
+    {
+        if retry {
+            if let Some(t) = views.probe(self,node) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read: spec_fn(Atom) -> u64| views.sound(read)
+                        && #[trigger] reads_body(nodes@,nodes.len() as int,read)
+                        implies read(t) == word_value(node,read) by {
+                        selections_from_body(self,nodes@,read);
+                        assert(read(t) == selected_word(node,read));
+                    }
+                }
+                return Some((t,None));
+            }
+        }
+        self.record(nodes,node,base,body,cache).binding(width)
     }
 }
 
@@ -8137,8 +8278,7 @@ fn needed(a: Atom) -> usize {
 pub fn check_prefix(prior: usize, pair: (Atom,Atom)) -> usize {
     let x = needed(pair.0);
     let y = needed(pair.1);
-    let end = if x > y { x } else { y };
-    if prior > end { prior } else { end }
+    generated_decl::omega_keep([prior as u64, x as u64, y as u64]).1[0] as usize
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -14366,6 +14506,19 @@ verus! {
         }
     }
 
+    proof fn finish_signature<'a>(s: Signature<'a>, start: Cursor<'a>, a: Cursor<'a>,
+        b: Cursor<'a>, end: Cursor<'a>, binding: Option<(&[u8],u64)>, aliases: Symbols<Type>,
+        initial: bool, used: bool)
+        requires signature_prefix(start,a,binding,&aliases,initial,used,s.names@,s.params@,
+                if s.pair { 3u64 } else { 2u64 }),
+            reads(a,b,binding,aliases,used,s.output,s.used),
+            witness_entry(b.tokens@,s.pair) == Ok(s.given),
+            suffix_of(b,end), end.position - b.position == s.pair as int + 2 * s.given as int,
+        ensures s.complete(start,end,binding,aliases,initial),
+    {
+        reveal(Signature::complete);
+    }
+
     impl<'a> Signature<'a> {
         spec fn aligned(&self, table: Symbols<Value>) -> bool {
             &&& 1 <= self.names.len() == self.params.len() == table.values.len() <= 4096
@@ -14373,6 +14526,7 @@ verus! {
             &&& table.formal_rows(self.names@,self.params@,false)
         }
 
+        #[verifier::opaque]
         spec fn complete(&self, start: Cursor<'a>, end: Cursor<'a>,
             binding: Option<(&[u8],u64)>, aliases: Symbols<Type>, initial: bool) -> bool
         {
@@ -14414,7 +14568,19 @@ impl Symbols<Value> {
             assert forall|i:int| 0 <= i < params@.len() implies
                 input_type(#[trigger] params@[i]) && self.keys@[i]@ == names@[i].spec_bytes()
                 && input_row(params@,i,self.values@[i],false) by {
-                if i < old(params).len() { assert(params@[i] == old(params)@[i]); }
+                if i < old(params).len() {
+                    assert(params@[i] == old(params)@[i]);
+                    assert(names@[i] == old(names)@[i]);
+                    assert(self.keys@[i] == old(self).keys@[i]);
+                    assert(self.values@[i] == old(self).values@[i]);
+                    assert(input_row(old(params)@,i,old(self).values@[i],false));
+                } else {
+                    assert(i == old(params).len());
+                    assert(names@[i] == name && params@[i] == ty);
+                    assert(self.keys@[i]@ == name.spec_bytes());
+                    assert(self.values@[i].lanes.len() == 0);
+                }
+                assert(input_row(params@,i,self.values@[i],false));
             }
             assert(self.formal_rows(names@,params@,false));
         }
@@ -14715,9 +14881,7 @@ impl<'a> Cursor<'a> {
                     let sig = Signature { names, params, output: ty, pair, given, used: seen };
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        assert(reads(before,tail,binding,*types,used,sig.output,sig.used));
-                        assert(witness_entry(tail.tokens@,sig.pair) == Ok(sig.given));
-                        assert(sig.complete(*old(self),*self,binding,*types,initial));
+                        finish_signature(sig,*old(self),before,tail,*self,binding,*types,initial,used);
                         assert(table.valid());
                         assert(1 <= sig.names.len() == sig.params.len() == table.values.len() <= 4096);
                         assert(table.formal_rows(sig.names@,sig.params@,false));

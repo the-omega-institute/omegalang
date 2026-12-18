@@ -201,6 +201,39 @@ fn bound(bits:U64,known:U64) -> Reg[2]
     return [select(bits<=63,select(known==1,0,1),0),64-select(bits<=64,bits,0)];
 }
 
+// Local limits use the same narrow-word mask as inputs. Codes 1..4
+// request a width, index, carry or borrow check. Zero omits the check.
+fn obligation(kind:U64,bits:U64,index:U64) -> Reg[3]
+    witness(kind=0,bits=8,index=0)
+    requires kind<=3 && bits<=4096
+    ensures result==[select(kind==0,select(bits<=63,select(0==1,0,1),0),kind+1),
+        select(kind==1,index,0),64-select(bits<=64,bits,0)]
+{
+    let mask=bound(bits,0);
+    return [select(kind==0,mask[0],kind+1),select(kind==1,index,0),mask[1]];
+}
+
+// Close a predicate at its exact SSA boundary. Only borrow nodes advance.
+// Codes 2 and 3 retain the distinct precondition and guard diagnostics.
+fn predicate_step(guard:U64,pos:U64,end:U64,valid:U64) -> Reg[2]
+    witness(guard=1,pos=1,end=2,valid=1)
+    requires guard<=1 && pos<=end && end<=4096 && valid<=1
+    ensures result==[select(pos==end,0,select(valid==1,1,2+guard)),
+        select(pos==end,pos,select(valid==1,pos+1,pos))]
+{
+    return [select(pos==end,0,select(valid==1,1,2+guard)),
+        select(pos==end,pos,select(valid==1,pos+1,pos))];
+}
+
+// Keep both sides of each check alive when a contract suffix is discarded.
+fn keep(prior:U64,left:U64,right:U64) -> U64
+    witness(prior=1,left=0,right=2) requires left<=4097 && right<=4097
+    ensures result==select(prior<=select(left<=right,right,left),select(left<=right,right,left),prior)
+{
+    let last=select(left<=right,right,left);
+    return select(prior<=last,last,prior);
+}
+
 // A single decision covers the optional delimiter, absolute slot,
 // next position, word action (end, allocate, read, reject) and limit.
 fn position(first:U64,words:U64,pos:U64,given:U64,written:U64,
