@@ -7878,6 +7878,57 @@ fn aliases_cannot_hide_builtin_types_or_widen_results() {
 }
 
 #[test]
+fn primary_prefix_consumes_only_the_requested_tokens() {
+    use column::{Cursor, Primary::*};
+    for (expr, n) in [
+        ("select +", 1), ("select(x", 2), ("m::select(x", 4),
+        ("byte(x", 1), ("fold(x)", 1), ("fold(i in", 1),
+        ("[x", 1), ("(x", 1), ("result.1[0]", 3), ("1<<B+", 3), ("B<<60)", 3),
+    ] {
+        let ts = front::lex(expr).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 17 };
+        let result = at.read_primary(Some((b"B", 8)), true, false, false).unwrap();
+        match (expr, result) {
+            ("select +", Name("select")) | ("select(x", Select) |
+            ("byte(x", Byte) | ("fold(x)", Name("fold")) | ("fold(i in", Fold) |
+            ("[x", Register) | ("(x", Group) | ("result.1[0]", Name("result")) |
+            ("1<<B+", Literal(256)) | ("B<<60)", Literal(0x8000_0000_0000_0000)) => {}
+            ("m::select(x", Qualified("select", path)) => assert!(std::ptr::eq(path, &ts[..1])),
+            _ => panic!("unexpected prefix for {expr}"),
+        }
+        assert_eq!(at.position, 17 + n);
+        assert!(std::ptr::eq(at.tokens, &ts[n..]));
+    }
+    let text = format!("{}byte(", "fold::".repeat(2047));
+    let ts = front::lex(&text).unwrap();
+    assert_eq!(ts.len(), 4096);
+    let mut at = Cursor { tokens: &ts, position: 0 };
+    let Qualified("byte", path) = at.read_primary(None, false, false, false).unwrap() else { panic!() };
+    assert!(std::ptr::eq(path, &ts[..4093]));
+    assert!(at.tokens.is_empty());
+    assert_eq!(at.position, 4096);
+}
+
+#[test]
+fn primary_prefix_rejects_the_first_error_without_advancing() {
+    use column::{Cursor, PrefixError::*};
+    for (expr, expected) in [
+        ("", Operand), ("+", Operand), ("result", Projection), ("result.01", Projection),
+        ("m::", Eof), ("m::1(", Identifier("1")), ("result::x(", Identifier("result")),
+        ("m::B(", Shadow("B")), ("m::f", Open("")), ("a::b::f[0]", Open("[")),
+        ("a::::f(", Identifier("::")), ("a::result::f(", Identifier("result")),
+        ("1<<", Eof), ("1<<x", Literal), ("18446744073709551616<<", Literal),
+        ("1<<64", Shift), ("B<<61", Shift), ("fold(i in", Range),
+    ] {
+        let ts = front::lex(expr).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 13 };
+        assert_eq!(at.read_primary(Some((b"B", 8)), true, true, true).err(), Some(expected), "{expr}");
+        assert_eq!(at.position, 13);
+        assert!(std::ptr::eq(at.tokens, ts.as_slice()));
+    }
+}
+
+#[test]
 fn type_cursor_binds_only_the_selected_width_and_returns_the_suffix() {
     use column::{Cursor, TypeUse, TypeError};
     use front::Type;

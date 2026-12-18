@@ -2752,7 +2752,6 @@ pub struct Look {
     pub open: bool,
     pub flag: bool,
     pub witness: bool,
-    pub one: bool,
     pub comma: bool,
     pub close_index: bool,
 }
@@ -2796,7 +2795,6 @@ verus! {
         &&& t.open == (mark == 1)
         &&& t.flag == (extra == 2)
         &&& t.witness == (extra == 3)
-        &&& t.one == (mark == 16)
         &&& t.comma == (mark == 8)
         &&& t.close_index == (mark == 10)
     }
@@ -2860,10 +2858,10 @@ impl Vocabulary {
         let id = self.slots[word_slot(raw)];
         let (word, m) = self.entries[id as usize];
         let hit = id != 0 && word_match(raw, word.as_bytes());
-        let (_, [operand, body, extra, sep, arrow, open, flag, witness, one, comma, close]) =
+        let (_, [operand, body, extra, sep, arrow, open, flag, witness, comma, close]) =
             generated_terminal::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]);
         ([operand, body, extra], Look { sep: sep as u8, arrow: arrow == 1, open: open == 1,
-            flag: flag == 1, witness: witness == 1, one: one == 1, comma: comma == 1, close_index: close == 1 })
+            flag: flag == 1, witness: witness == 1, comma: comma == 1, close_index: close == 1 })
     }
 }
 
@@ -4129,6 +4127,237 @@ pub fn call_source(atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
 ))]
 pub fn check_room(count: usize, capacity: usize) -> bool {
     generated_operand::omega_room([count as u64, capacity as u64]).1[0] == 1
+}
+
+#[derive(Clone, Copy)]
+pub enum Primary<'a> {
+    Register,
+    Group,
+    Select,
+    Literal(u64),
+    Qualified(&'a str, &'a [Token<'a>]),
+    Byte,
+    Fold,
+    Name(&'a str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrefixError<'a> {
+    Operand, Eof, Literal, Shift, Range, Fold, Projection,
+    Identifier(&'a str), Shadow(&'a str), Open(&'a str),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn head_mark(ts: Seq<Token<'_>>, i: int) -> u64 {
+        if 0 <= i < ts.len() { ts[i].operand } else { 0 }
+    }
+
+    pub open spec fn colon_pair(ts: Seq<Token<'_>>, i: int) -> bool {
+        0 <= i < ts.len() && ts[i].raw.spec_bytes().len() == 2
+            && ts[i].raw.spec_bytes()[0] == b':' && ts[i].raw.spec_bytes()[1] == b':'
+    }
+
+    // Classify directly from the source tokens, independently of the intermediate actions.
+    pub open spec fn prefix_at(ts: Seq<Token<'_>>, binding: Option<(&[u8], u64)>,
+        pair: bool, lane: bool, folding: bool) -> (int, int)
+    recommends ts.len() > 0
+    {
+        let a = ts[0].operand;
+        let b = head_mark(ts, 1);
+        if names_width(ts[0].raw.spec_bytes(), binding) { (2, if b == 11 { 3 } else { 1 }) }
+        else if a == 1 { (3, 1) }
+        else if a == 2 && b == 1 { (4, 2) }
+        else if a == 9 { (12, 1) }
+        else if 3 <= a <= 8 { (0, 1) }
+        else if a != 2 && ts[0].kind == 2 { (2, if b == 11 { 3 } else { 1 }) }
+        else if a != 2 && ts[0].kind != 1 { (0, 1) }
+        else if colon_pair(ts, 1) { (5, 1) }
+        else if a == 14 {
+            let correct = if pair { b == 15 && head_mark(ts, 2) == 16 } else { b != 15 };
+            (if correct { 1 } else { 10 }, if b == 15 { 3 } else { 1 })
+        }
+        else if a == 13 && b == 1 { (6, 1) }
+        else if a == 12 && b == 1 && head_mark(ts, 3) == 17 {
+            (if lane { 8 } else if folding { 9 } else { 7 }, 1)
+        }
+        else { (1, 1) }
+    }
+
+    pub open spec fn well_named(t: Token<'_>, binding: Option<(&[u8], u64)>) -> bool {
+        t.kind == 1 && t.operand != 14 && !names_width(t.raw.spec_bytes(), binding)
+    }
+
+    pub open spec fn path_prefix(ts: Seq<Token<'_>>, binding: Option<(&[u8], u64)>, i: int) -> bool {
+        forall|j:int| 0 <= j < i ==> (if j % 2 == 0 { well_named(#[trigger] ts[j], binding) }
+            else { colon_pair(ts,j) })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == names_width(s.spec_bytes(), binding),
+))]
+fn bound_spelling(s: &str, binding: Option<(&[u8], u64)>) -> bool {
+    match binding {
+        Some((key, _)) => name_order(s.as_bytes(), key) == 0,
+        None => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires ts.len() > 0, forall|j:int| 0 <= j < ts.len() ==> #[trigger] ts[j].operand <= 20,
+    ensures (r.0 as int, r.1 as int) == prefix_at(ts@, binding, pair, lane, folding),
+))]
+fn opening(ts: &[Token<'_>], binding: Option<(&[u8], u64)>, pair: bool, lane: bool, folding: bool)
+    -> (u64, usize)
+{
+    let a = ts[0].operand;
+    let b = if ts.len() > 1 { ts[1].operand } else { 0 };
+    let param = parameter(bound_spelling(ts[0].raw, binding), 1, false).0 == 2;
+    let action = expression_action(0, operand_symbol(a, ts[0].kind, param, b));
+    let path = ts.len() > 1 && declaration(2, ts[1].raw.as_bytes(), 0) == 3;
+    let third = if ts.len() > 3 { ts[3].operand } else { 0 };
+    let form = named(a, b, third, lane, folding);
+    let [shift, dot, _, _] = suffix(b, false);
+    let valid = projection(pair, dot != 0, ts.len() > 2 && ts[2].operand == 16);
+    let (_, [kind, span]) = generated_terminal::omega_opening([
+        action, path as u64, form, (shift != 0) as u64, (dot != 0) as u64, valid as u64,
+    ]);
+    (kind, span as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires ts.len() <= 4096, colon_pair(ts@,1),
+        forall|j:int| 0 <= j < ts.len() ==> #[trigger] ts[j].operand <= 20,
+    ensures r.is_ok() ==> {
+        let i = r.unwrap() as int;
+        &&& 2 <= i && i + 1 < ts.len() && i % 2 == 0
+        &&& path_prefix(ts@, binding, i)
+        &&& well_named(ts[i], binding) && ts[i+1].operand == 1
+    },
+))]
+fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
+    -> Result<usize, PrefixError<'a>>
+{
+    let mut i = 0usize;
+    while i < ts.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            ts.len() <= 4096, i % 2 == 0, i <= ts.len(),
+            verus_proof_expr!(colon_pair(ts@,1) && path_prefix(ts@, binding, i as int)),
+            verus_proof_expr!(forall|j:int| 0 <= j < ts.len() ==> #[trigger] ts[j].operand <= 20),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(ts.len() - i);
+        let name = ts[i].raw;
+        let shadow = parameter(bound_spelling(name, binding), 0, false).0 == 1;
+        let check = identifier(ts[i].kind, ts[i].operand, shadow);
+        let next = if i+1 < ts.len() { ts[i+1].raw } else { "" };
+        let more = i+1 < ts.len() && declaration(2, next.as_bytes(), 0) == 3;
+        let open = i+1 < ts.len() && ts[i+1].operand == 1;
+        match generated_terminal::omega_component([check, more as u64, open as u64]).1[0] {
+            0 => return Err(PrefixError::Identifier(name)),
+            2 => return Err(PrefixError::Shadow(name)),
+            3 => return Ok(i),
+            1 => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(colon_pair(ts@,i+1));
+                    assert(path_prefix(ts@, binding, i+2));
+                }
+                i += 2;
+            }
+            _ => return Err(PrefixError::Open(next)),
+        }
+    }
+    Err(PrefixError::Eof)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn primary_read(ts: Seq<Token<'_>>, binding: Option<(&[u8], u64)>,
+        pair: bool, lane: bool, folding: bool, n: int, v: Primary<'_>) -> bool {
+        let (tag, span) = prefix_at(ts, binding, pair, lane, folding);
+        &&& ts.len() > 0
+        &&& 1 <= n <= ts.len()
+        &&& tag != 5 ==> span == n
+        &&& match v {
+            Primary::Name(name) => tag == 1 && name == ts[0].raw,
+            Primary::Literal(x) => {
+                let value = argument_value(type_arg(ts,0), binding);
+                let amount = argument_value(type_arg(ts,2), binding);
+                &&& tag == 2 && value.is_some()
+                &&& if n == 1 { x == value.unwrap() } else {
+                    &&& n == 3 && amount.is_some() && amount.unwrap() < 64
+                    &&& value.unwrap() <= (u64::MAX >> amount.unwrap())
+                    &&& x == (value.unwrap() << amount.unwrap())
+                }
+            },
+            Primary::Group => tag == 3,
+            Primary::Select => tag == 4,
+            Primary::Qualified(name, path) => {
+                &&& tag == 5 && n >= 4 && n % 2 == 0
+                &&& name == ts[n-2].raw && ts[n-1].operand == 1
+                &&& path@ == ts.take(n-3) && path_prefix(ts,binding,n-2)
+                &&& well_named(ts[n-2],binding)
+            },
+            Primary::Byte => tag == 6,
+            Primary::Fold => tag == 7,
+            Primary::Register => tag == 12,
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+            forall|i:int| 0 <= i < old(self).tokens.len() ==> #[trigger] old(self).tokens[i].operand <= 20,
+        ensures match r {
+            Err(_) => *final(self) == *old(self),
+            Ok(v) => {
+                let n = final(self).position - old(self).position;
+                &&& primary_read(old(self).tokens@, binding, pair, lane, folding, n, v)
+                &&& final(self).tokens@ == old(self).tokens@.skip(n)
+            },
+        },
+    ))]
+    pub fn read_primary(&mut self, binding: Option<(&[u8], u64)>, pair: bool, lane: bool, folding: bool)
+        -> Result<Primary<'a>, PrefixError<'a>>
+    {
+        let ts = self.tokens;
+        if ts.is_empty() { return Err(PrefixError::Operand); }
+        let (kind, mut span) = opening(ts, binding, pair, lane, folding);
+        let value = match kind {
+            1 => Primary::Name(ts[0].raw),
+            2 => {
+                let Some(value) = number_argument(ts[0].raw.as_bytes(), binding, false, false).0
+                    else { return Err(PrefixError::Literal); };
+                if span == 1 { Primary::Literal(value) } else {
+                    if ts.len() < 3 { return Err(PrefixError::Eof); }
+                    let Some(amount) = number_argument(ts[2].raw.as_bytes(), binding, false, false).0
+                        else { return Err(PrefixError::Literal); };
+                    if !can_shift(value, amount) { return Err(PrefixError::Shift); }
+                    Primary::Literal(value << amount)
+                }
+            }
+            3 => Primary::Group,
+            4 => Primary::Select,
+            5 => {
+                let i = call_head(ts, binding)?;
+                span = i + 2;
+                Primary::Qualified(ts[i].raw, &ts[..i-1])
+            }
+            6 => Primary::Byte,
+            7 => Primary::Fold,
+            8 => return Err(PrefixError::Range),
+            9 => return Err(PrefixError::Fold),
+            10 => return Err(PrefixError::Projection),
+            12 => Primary::Register,
+            _ => return Err(PrefixError::Operand),
+        };
+        self.take(span, Slot::Span).unwrap();
+        Ok(value)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

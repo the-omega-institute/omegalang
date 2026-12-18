@@ -109,7 +109,7 @@ fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
 
 // A colliding slot cannot supply any mark or lookahead bit.
 // Apply the same whole-word match to all three vocabularies.
-fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[11]
+fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[10]
     witness(hit=1,operand=8,body=8,header=0)
     requires hit<=1 && operand<=20 && body<=33 && header<=3
     ensures result==[select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0),
@@ -117,7 +117,7 @@ fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[11]
             select(select(hit==1,operand,0)==9,91,select(select(hit==1,operand,0)==10,93,0)))),
         select(select(hit==1,header,0)==1,1,0),select(select(hit==1,operand,0)==1,1,0),
         select(select(hit==1,header,0)==2,1,0),select(select(hit==1,header,0)==3,1,0),
-        select(select(hit==1,operand,0)==16,1,0),select(select(hit==1,operand,0)==8,1,0),
+        select(select(hit==1,operand,0)==8,1,0),
         select(select(hit==1,operand,0)==10,1,0)]
 {
     let mark=select(hit==1,operand,0);
@@ -126,7 +126,7 @@ fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[11]
     let bracket=select(mark==9,91,select(mark==10,93,0));
     let sep=select(mark==5,41,select(mark==8,44,bracket));
     return [mark,command,extra,sep,select(extra==1,1,0),select(mark==1,1,0),
-        select(extra==2,1,0),select(extra==3,1,0),select(mark==16,1,0),
+        select(extra==2,1,0),select(extra==3,1,0),
         select(mark==8,1,0),select(mark==10,1,0)];
 }
 
@@ -184,4 +184,33 @@ fn declaration(state:U64) -> U64
     let action=select(state==1,1,select(state==3,1,select(state==5,1,
         select(state==10,1,select(state==17,1,value)))));
     return action;
+}
+
+// Classify the prefix before parsing any child. 1 name, 2 number,
+// 3 group, 4 select, 5 qualified, 6 byte, 7 fold, 8..10 errors,
+// 12 register. The second field covers only the prefix.
+fn opening(action:U64,path:U64,form:U64,shifted:U64,dot:U64,valid:U64) -> Reg[2]
+    witness(action=1,path=0,form=1,shifted=0,dot=1,valid=1)
+    requires action<=12 && path<=1 && form<=5 && shifted<=1 && dot<=1 && valid<=1
+    ensures result==[
+        select(action==1,select(path==1,5,select(form==0,1,
+            select(form==1,select(valid==1,1,10),form+4))),action),
+        select(action==1,select(path==1,1,select(form==1,select(dot==1,3,1),1)),
+            select(action==2,select(shifted==1,3,1),select(action==4,2,1)))]
+{
+    let view=select(form==1,select(valid==1,1,10),form+4);
+    let use_name=select(path==1,5,select(form==0,1,view));
+    let name_size=select(path==1,1,select(form==1,select(dot==1,3,1),1));
+    let size=select(action==2,select(shifted==1,3,1),select(action==4,2,1));
+    return [select(action==1,use_name,action),select(action==1,name_size,size)];
+}
+
+// At a qualified name, validate each component before looking beyond it.
+// 0 bad identifier, 2 shadow, 1 another component, 3 call, 4 missing '('.
+fn component(check:U64,more:U64,opened:U64) -> U64
+    witness(check=1,more=1,opened=0)
+    requires check<=2 && more<=1 && opened<=1
+    ensures result==select(check==1,select(more==1,1,select(opened==1,3,4)),check)
+{
+    return select(check==1,select(more==1,1,select(opened==1,3,4)),check);
 }
