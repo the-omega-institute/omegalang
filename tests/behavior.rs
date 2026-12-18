@@ -8003,6 +8003,23 @@ fn call_and_fold_progress_survive_inner_calls_and_the_last_lane() {
 }
 
 #[test]
+fn closed_groups_and_registers_resume_before_the_next_operation() {
+    let src = "fn diff(p:Reg[2])->U64 witness(p=[1,2])
+        requires p[0]<=255 && p[1]<=255 ensures result==p[0] {return p[0];}
+        fn test(x:U64)->U64 witness(x=2) requires x<=3
+        ensures result==x+1+2 {return ((diff(([(x+1),(x)]))))+2;}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for x in 0..=3 {
+        let expected = (true, vec![x + 3]);
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(cert.observe(&[x]).unwrap(), expected);
+    }
+}
+
+#[test]
 fn operand_suspension_keeps_first_errors_and_the_scanner_depth_limit() {
     let program = |expr: &str| format!(
         "fn take(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=3 && b<=3

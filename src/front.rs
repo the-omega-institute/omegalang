@@ -548,7 +548,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary 93683ce83cc9ab3bba7848474de77bd982173968789e91a58a8d2861051b5aa8 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary 2bd09af2e35a6e8ee6d578bb86d497be746933505fbeeb01cf9a7127c77fb03c Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -647,7 +647,6 @@ impl<'a> Parser<'a> {
                 value = match step {
                     Step::Read => continue 'operand,
                     Step::Return(v) => return Ok(v),
-                    Step::Resume(v) => v,
                     Step::Apply(at, x, op, y) => self.binary(vars, nodes, at, x, op, y)?,
                     Step::Select(at, eq, parts) => self.select(vars, nodes, at, eq, parts)?,
                     Step::Byte(token, index, text) => Bindings { parser: self, vars, nodes, token, retry: false }

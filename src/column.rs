@@ -5299,8 +5299,13 @@ impl<'a> FoldReplay<'a> {
     }
 }
 
+enum Delivery<'a,'s,T> {
+    Resume(Value),
+    Emit(ExprStep<'a,'s,T>),
+}
+
 pub(crate) enum ExprStep<'a,'s,T> {
-    Read, Apply(usize, Value, Op, Value), Resume(Value), Return(Value),
+    Read, Apply(usize, Value, Op, Value), Return(Value),
     Select(usize, bool, (Value, Value, Value, Value)),
     Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s,T>>>),
     Fold(Option<usize>, Value),
@@ -5369,7 +5374,7 @@ verus! {
     }
 
     impl<'s,T> Expression<'s,T> {
-        closed spec fn valid(self) -> bool {
+        pub closed spec fn valid(&self) -> bool {
             &&& self.frame.valid(self.parents.len() as int)
             &&& self.frame.held() <= self.saved.len()
             &&& stacked(self.parents@, self.saved.len() - self.frame.held())
@@ -5470,7 +5475,7 @@ impl Register {
             v.lanes.len() > 0, old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
         ensures r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
-            r.is_ok() ==> final(c).position == old(c).position + 1
+            r.is_ok() ==> old(c).tokens.len() > 0 && final(c).position == old(c).position + 1
                 && final(c).tokens@ == old(c).tokens@.skip(1),
             match r {
                 Err(e) => e is Scalar || e is Width || e is Comma || e is Literal || e is Capacity,
@@ -5624,7 +5629,8 @@ impl<'s,T> Expression<'s,T> {
         requires old(self).valid(), value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
-        ensures r.is_ok() ==> final(self).valid(),
+        ensures r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
+                && final(self).parents.len() <= old(self).parents.len(),
             match r {
                 Err(ExprError::Argument(token,i,callee)) => {
                     &&& token == old(self).frame.token && *final(c) == *old(c)
@@ -5643,7 +5649,24 @@ impl<'s,T> Expression<'s,T> {
                     _ => false,
                 },
                 Err(_) => true,
-                Ok(step) => match step {
+                Ok(Delivery::Resume(v)) => {
+                    &&& old(self).parents.len() > 0
+                    &&& final(self).frame == old(self).parents@.last()
+                    &&& final(self).parents@ == old(self).parents@.drop_last()
+                    &&& final(self).saved == old(self).saved
+                    &&& final(c).position == old(c).position + 1
+                    &&& v.lanes.len() > 0 && v.bits <= 4096
+                    &&& if old(self).frame.state == 2 {
+                        old(c).tokens[0].operand == 5 && v == value
+                    } else {
+                        &&& old(c).tokens[0].operand == 10 && v.reg
+                        &&& match old(self).frame.work {
+                            Work::Register(reg) => v.lanes@ == reg.lanes@.push(value.lanes[0]),
+                            _ => false,
+                        }
+                    }
+                },
+                Ok(Delivery::Emit(step)) => match step {
                     ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
                     ExprStep::Apply(pos,x,op,y) => old(self).frame.pending == Some((x,op,pos))
                         && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c)
@@ -5711,54 +5734,50 @@ impl<'s,T> Expression<'s,T> {
                         &&& final(self).parents@ == old(self).parents@.drop_last()
                         &&& final(self).saved == old(self).saved
                     },
-                    ExprStep::Resume(_) =>
-                        final(self).frame == old(self).parents@.last()
-                        && final(self).parents@ == old(self).parents@.drop_last()
-                        && final(self).saved == old(self).saved,
                     ExprStep::Read => final(self).parents == old(self).parents
                         && final(self).frame.token == old(self).frame.token
                         && (old(self).frame.state >= 9 ==> final(self).frame.work == old(self).frame.work),
                 },
             },
     ))]
-    pub(crate) fn advance<'a>(&mut self, c: &mut Cursor<'a>, value: Value)
-        -> Result<ExprStep<'a,'s,T>, ExprError<'s,T>>
+    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value)
+        -> Result<Delivery<'a,'s,T>, ExprError<'s,T>>
     {
         let f = &mut self.frame;
         let reduction = f.reduction();
         if reduction.mode == 0 {
             let (x, op, at) = f.pending.take().unwrap();
-            return Ok(ExprStep::Apply(at, x, op, value));
+            return Ok(Delivery::Emit(ExprStep::Apply(at, x, op, value)));
         }
         let at = c.position;
         let end = match c.infix(reduction.mode) {
             Infix::Reject => return Err(ExprError::Delimiter),
             Infix::Extend(op) => {
                 f.pending = Some((value, op, at));
-                return Ok(ExprStep::Read);
+                return Ok(Delivery::Emit(ExprStep::Read));
             }
             Infix::Return(end) => end,
         };
         let action = child(f.state, value.reg, end, f.equal);
         let step = match action {
             Child::Complete => {
-                if !reduction.parent { return Ok(ExprStep::Return(value)); }
-                ExprStep::Resume(value)
+                if !reduction.parent { return Ok(Delivery::Emit(ExprStep::Return(value))); }
+                Delivery::Resume(value)
             }
             Child::InvalidComparison => return Err(ExprError::Comparison),
             Child::Save(next, eq) => {
                 f.save(&mut self.saved, value, next, eq);
-                return Ok(ExprStep::Read);
+                return Ok(Delivery::Emit(ExprStep::Read));
             }
-            Child::Select => ExprStep::Select(f.token, f.equal, select_parts(&mut self.saved, value)),
+            Child::Select => Delivery::Emit(ExprStep::Select(f.token, f.equal, select_parts(&mut self.saved, value))),
             Child::Lane => {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };
                 match reg.lane(c, value)? {
-                    Some(register) => ExprStep::Resume(register),
-                    None => return Ok(ExprStep::Read),
+                    Some(register) => Delivery::Resume(register),
+                    None => return Ok(Delivery::Emit(ExprStep::Read)),
                 }
             }
-            Child::Byte => ExprStep::Byte(f.token, value.lanes[0], c.byte_tail(value.reg,value.bits)?),
+            Child::Byte => Delivery::Emit(ExprStep::Byte(f.token, value.lanes[0], c.byte_tail(value.reg,value.bits)?)),
             Child::Argument => {
                 let mut work = Work::Plain;
                 std::mem::swap(&mut f.work, &mut work);
@@ -5784,11 +5803,11 @@ impl<'s,T> Expression<'s,T> {
                     Some(CallItem::Argument(mark,_)) => {
                         f.work = Work::Argument(call);
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        return Ok(ExprStep::Argument(f.token, None));
+                        return Ok(Delivery::Emit(ExprStep::Argument(f.token, None)));
                     }
                     Some(CallItem::Close(mark)) => {
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        ExprStep::Argument(f.token, Some(call))
+                        Delivery::Emit(ExprStep::Argument(f.token, Some(call)))
                     }
                     _ => unreachable!(),
                 }
@@ -5807,13 +5826,60 @@ impl<'s,T> Expression<'s,T> {
                 if slot != 0 {
                     f.work = Work::Fold(slot as usize, count, ty);
                     if let Child::Start(next) = action { f.state = next; }
-                    return Ok(ExprStep::Fold(Some((slot-1) as usize), value));
+                    return Ok(Delivery::Emit(ExprStep::Fold(Some((slot-1) as usize), value)));
                 }
-                ExprStep::Fold(None, value)
+                Delivery::Emit(ExprStep::Fold(None, value))
             }
         };
         self.restore();
         Ok(step)
+    }
+
+    // Drain closed groups and register literals before handing control to the host.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), value.lanes.len() > 0, value.bits <= 4096,
+            old(c).position + old(c).tokens.len() <= 4096,
+            forall|i:int| 0 <= i < old(c).tokens.len() ==> #[trigger] old(c).tokens[i].operand <= 20,
+        ensures r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
+            && final(self).parents.len() <= old(self).parents.len(),
+    ))]
+    pub(crate) fn advance<'a>(&mut self, c: &mut Cursor<'a>, value: Value)
+        -> Result<ExprStep<'a,'s,T>, ExprError<'s,T>>
+    {
+        let mut child = value;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && child.lanes.len() > 0 && child.bits <= 4096),
+                verus_proof_expr!(suffix_of(*old(c),*c) && old(c).position + old(c).tokens.len() <= 4096),
+                verus_proof_expr!(forall|i:int| 0 <= i < old(c).tokens.len() ==>
+                    #[trigger] old(c).tokens[i].operand <= 20),
+                verus_proof_expr!(self.saved@ == old(self).saved@),
+                verus_proof_expr!(self.parents.len() + c.position == old(self).parents.len() + old(c).position),
+                verus_proof_expr!(self.parents.len() <= old(self).parents.len()),
+                verus_proof_expr!(self.parents@ == old(self).parents@.take(self.parents.len() as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.parents.len(),));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if c.tokens.len() > 0 {
+                    assert(c.tokens[0] == old(c).tokens[c.position - old(c).position]);
+                }
+            }
+            let result = self.reduce_child(c, child)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(c.tokens@,old(c).tokens@.skip(c.position - old(c).position)));
+                if result is Resume {
+                    assert(ext_equal(self.parents@,old(self).parents@.take(self.parents.len() as int)));
+                }
+            }
+            match result {
+                Delivery::Resume(next) => child = next,
+                Delivery::Emit(step) => return Ok(step),
+            }
+        }
     }
 }
 

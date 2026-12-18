@@ -181,6 +181,13 @@ shape, comma, decoded text and closing parenthesis in that order.
 Verus checks the slice and the three consumed tokens. A bad suffix
 leaves the cursor in place and identifies the first failing slot.
 
+The [expression stack](src/column.rs) drains completed groups and
+registers. Each step consumes one closing token and restores one parent
+with the grouped value or the register built in lane order. Verus checks
+these steps, the remaining tokens, the stack prefix and termination.
+Rust performs arithmetic, selection, lookup and calls, then returns
+their results to the stack.
+
 For a fold, [step](bootstrap/operand.omega) selects `=>` after the
 seed and `)` after each update. Slot zero returns the final value to
 the enclosing frame. Verus checks that the seed appends a private row,
