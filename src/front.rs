@@ -100,12 +100,6 @@ impl Nodes {
         self.ordered.truncate(body);
         (checked, checked)
     }
-
-    // verus-boundary c88c065a85f419686a9d487881ef9ac817c7e8474413298c865a3fdcb8eb91dc Supply the four selection operands and the current body index in their original order.
-    fn selection(&self, node: Node) -> Option<Atom> {
-        let Node::Select { left, right, yes, no } = node else { return None };
-        self.projections.selection(&self.index, [left, right, yes, no])
-    }
 }
 
 impl Value {
@@ -128,41 +122,6 @@ impl Value {
     }
 }
 
-impl Pair<'_> {
-    // verus-boundary 9668f0f4912f74d9c0a17621efb3b45c29bec0ff12f1ac99665a2cee731c46af Walk the compared words and bind each generated operation to the preceding result.
-    fn chain(
-        &self, equal: bool, on: Atom, off: Atom,
-        mut step: impl FnMut(Node) -> Result<Option<Atom>>,
-    ) -> Result<Option<Atom>> {
-        let (mut done, mut pending, mut prior) = (0, false, on);
-        while let Some((next, wait, node)) = self.select_step(equal, done, pending, prior, on, off) {
-            let Some(bound) = step(node)? else { return Ok(None) };
-            (done, pending, prior) = (next, wait, bound);
-        }
-        Ok(Some(prior))
-    }
-
-    // verus-boundary 50f0cc9b7d4f2312c9f857256814f38c2fea677336720ab7c505401648584d60 Look up complete comparison and output keys without inserting speculative SSA nodes.
-    fn projected(
-        &self, equal: bool, nodes: &mut Nodes, result: &Pair, plan: u64,
-    ) -> Result<Option<Vec<Atom>>> {
-        let flag = self.chain(equal, Atom::Const(1), Atom::Const(0), |n| Ok(nodes.selection(n)))?;
-        if plan == 1 && flag.is_none() { return Ok(None); }
-        let mut lanes = Vec::with_capacity(result.count);
-        while let Some((yes, no, node, _)) = result.select_lane(lanes.len(), flag) {
-            let shared = node.and_then(|n| nodes.selection(n));
-            if plan == 1 && shared.is_none() { return Ok(None); }
-            let direct = self.chain(equal, yes, no, |n| Ok(nodes.selection(n)))?;
-            let (selected, pair) = column::reuse(plan, shared, direct);
-            if let Some((Atom::Temp(i), Atom::Temp(j))) = pair {
-                nodes.projections.remember(i, j);
-            }
-            let Some(word) = selected else { return Ok(None) };
-            lanes.push(word);
-        }
-        Ok(Some(lanes))
-    }
-}
 #[derive(Default, Debug)]
 pub struct Function {
     pub name: String,
@@ -434,7 +393,7 @@ impl<'a> Parser<'a> {
         let kind = self.cursor.tokens.first().map_or(0, |t| t.kind);
         column::operand_symbol(self.mark(0), kind, self.parameter(self.peek(), 1).0 == 2, self.mark(1))
     }
-    // verus-boundary 8c77f57c309c9b5f217299e2db29e2adf2287adadf869f9a44234ec4d3975f5c Resolve source operands and wire the generated comparison plan to SSA inputs.
+    // verus-boundary 9cc64c33946c959b4c420d5a192bc2b14ee73ae120a7005ddef0356f4fc36aa8 Resolve source operands and wire the generated comparison plan to SSA inputs.
     fn primary(
         &mut self,
         vars: &Env,
@@ -549,19 +508,28 @@ impl<'a> Parser<'a> {
             let (a, b) = result.at(0);
             let ty = Type { reg, bits, slots: result.count };
             let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
-            if plan != 0 && let Some(lanes) = condition.projected(eq == 1, nodes, &result, plan)? {
+            if plan != 0 && let Some(lanes) = condition.projected(
+                &nodes.index, &mut nodes.projections, eq == 1, &result, plan,
+            ) {
                 for &word in &lanes {
                     vars.bounded(word, bits, token)?;
                 }
                 return Ok(Value { reg, bits, lanes });
             }
             let (on, off, count, width) = column::select_seed(ty, a, b);
-            let prior = condition.chain(eq == 1, on, off, |node| {
-                if plan == 1 && !nodes.projections.is_empty() && let Some(word) = nodes.selection(node) {
-                    return vars.bounded(word, width, token).map(Some);
-                }
-                vars.bounded(self.intern(nodes, node, token)?, width, token).map(Some)
-            })?.unwrap();
+            let retry = column::seek(plan, !nodes.projections.is_empty()).1;
+            let (mut done, mut pending, mut prior) = (0, false, on);
+            while let Some((next, wait, node)) =
+                condition.select_step(eq == 1, done, pending, prior, on, off)
+            {
+                let word = if retry && let Some(t) = nodes.projections.probe(&nodes.index, node) {
+                    t
+                } else {
+                    self.intern(nodes, node, token)?
+                };
+                prior = vars.bounded(word, width, token)?;
+                (done, pending) = (next, wait);
+            }
             if count == 0 {
                 return Ok(Value::scalar(prior, bits));
             }

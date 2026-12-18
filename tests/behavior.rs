@@ -6158,6 +6158,59 @@ fn selection_pairs_keep_temp_zero_and_the_latest_partner() {
 }
 
 #[test]
+fn selection_chains_read_nonzero_limbs_and_real_carries() {
+    let shared = "select(q<=limit,[3,4],[5,6])";
+    let direct = "[select(q<=limit,3,5),select(q<=limit,4,6)]";
+    for (post, body) in [(shared,direct), (direct,shared)] {
+        for equal in [false,true] {
+            let src = format!("fn sum_pick(x:Nat[128],y:Nat[128],limit:Nat[128])->Reg[2,8]
+                witness(x=[1,0],y=[2,0],limit=[4,0])
+                requires x[1]<=1 && y[1]<=1 && limit[1]<=4
+                ensures result=={} {{let q=x+y;return {body};}}",post.replace("q","x+y"));
+            let src = if equal { src.replace("<=limit","==limit") } else { src };
+            let f = front::parse(&src).unwrap().remove(0);
+            proof::validate(&f).unwrap();
+            let bundle = finite::encode(&f).unwrap();
+            omegamm0_core::verify_finite(&bundle.ocirc,&bundle.witness,&bundle.lrat).unwrap();
+            let base = 1u128 << 64;
+            for (x,y) in [(1,2), (base-1,1), (base+1,base-1), (2*base-1,2*base-1)] {
+                for limit in [x+y-1,x+y,x+y+1] {
+                    let args = [x,y,limit].map(|v| [v as u64,(v>>64) as u64]);
+                    let want = if x+y == limit || (!equal && x+y < limit) { [3,4] } else { [5,6] };
+                    assert_eq!(native::interpret(&f,args.as_flattened()).unwrap().1,want);
+                    assert_eq!(bundle.observe(args.as_flattened()).unwrap().1,want);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn selection_partial_match_keeps_only_complete_pairs() {
+    use column::{Atom::*, Intern, Lookup, Node::Select, Value};
+    let v = |reg,lanes| Value { reg, bits:8, lanes };
+    let (left,right) = (v(false,vec![Param(0)]),v(false,vec![Const(7)]));
+    let (yes,no) = (v(true,vec![Const(2),Const(3)]),v(true,vec![Const(4),Const(5)]));
+    let cond = column::pair(&left,&right,8).unwrap();
+    let out = column::pair(&yes,&no,8).unwrap();
+    let mut idx = column::node_index();
+    let mut nodes = Vec::new();
+    let mut views = column::projections();
+    let cmp = |yes,no| Select { left:Param(0),right:Const(7),yes:Const(yes),no:Const(no) };
+    for n in [cmp(1,0),cmp(2,4),Select { left:Const(1),right:Temp(0),yes:Const(2),no:Const(4) }] {
+        let slot = nodes.len();
+        assert_eq!(idx.record(&mut nodes,n,0,0,Lookup::Direct),Intern::Append(slot));
+    }
+    assert_eq!(cond.projected(&idx,&mut views,false,&out,2),None);
+    assert_eq!(views.get(Temp(1)),Some(Temp(2)));
+    assert_eq!(views.get(Temp(2)),Some(Temp(1)));
+    assert_eq!(views.get(Temp(0)),None);
+    assert_eq!(idx.record(&mut nodes,cmp(3,5),0,0,Lookup::Direct),Intern::Append(3));
+    assert_eq!(cond.projected(&idx,&mut views,false,&out,2),Some(vec![Temp(2),Temp(3)]));
+    assert_eq!(views.get(Temp(3)),None);
+}
+
+#[test]
 fn selection_contract_matches_nested_layouts_in_both_directions() {
     for bits in [65, 128] {
         let group = "select(x<=y,select(x==y,p,[11,22]),q)";

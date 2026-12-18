@@ -759,12 +759,20 @@ first. After a miss it advances the last operand with an unused
 alternative, in the order left, right, true arm, false arm. At most
 16 complete keys can be tried. No lookup creates a node.
 
-[Verus](src/column.rs) proves that a direct selection agrees with
-projecting the same arms from the same comparison. It checks both
-directions of pair registration, search order, the first hit or exhaustion
-and the returned value. Rust supplies the ordered operands and the body
-index, traverses all words and binds the two equivalent temporary values.
-Missing computations still fail. Body checks and fallback restrictions remain.
+[Omega](bootstrap/wiring.omega) permits a register contract to try direct
+comparisons even without a shared flag. A missing scalar projection
+resumes ordinary elaboration with all intermediate width checks.
+[Verus](src/column.rs) checks the whole comparison from low to high
+words, the selected value of every returned lane, and preservation of
+equivalent pairs even when a later lane is missing. For example, if
+`x + y` is a 128-bit addition, the low word of `1 + 2` is 3. The
+selection proof uses only selection rows in the actual index. It
+leaves the low word and carry to the arithmetic semantics.
+
+Rust supplies the ordered operands, the index for the current body and
+the initial bindings. The proof assumes correct reads of zero, one and
+the indexed selections. Construction of missing nodes, width checks
+and fallback restrictions remain on the ordinary path.
 
 For a single word, [select_caps](bootstrap/wiring.omega) checks the
 operand kind and full value or slot. When `a <= b` holds, an arm that
