@@ -372,12 +372,7 @@ impl column::CallHost for Caller<'_, '_, '_> {
 struct Folding<'a, 's> {
     env: Env<'s>,
     index: String,
-    state: String,
-    slot: usize,
-    body: Parser<'a>,
-    lane: Option<usize>,
-    arrow: u64,
-    close: u64,
+    replay: column::FoldReplay<'a>,
 }
 
 impl<'a> Parser<'a> {
@@ -510,24 +505,6 @@ impl<'a> Parser<'a> {
             Range => "TYPE_ERROR: index out of range".into(),
         }
     }
-    // verus-boundary c4223b5519f5d24a05ccc08e764c1a78bfe5c59cd45215aedaf47245c4640ac7 Finish a checked byte index and bind the reverse-ordered selection chain.
-    fn byte(&mut self, vars: &Env, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
-        if !column::scalar_operand(value.reg, value.bits) {
-            return Err("TYPE_ERROR: byte index must be scalar".into());
-        }
-        let index = value.lanes[0];
-        let plan = column::operand_form(false);
-        let mut text = &[][..];
-        for &op in &plan[1..4] {
-            if op == 31 {
-                text = self.word().ok().and_then(|t| t.decoded.as_deref())
-                    .ok_or("PARSE_ERROR: byte needs a text literal")?;
-            } else {
-                self.punctuation(op)?;
-            }
-        }
-        Bindings { parser: self, vars, nodes, token, retry: false }.lookup(column::Table::Text(text), index)
-    }
     // verus-boundary 90ce1830af18283171d837408e7c262f923e9d6843496400d86d33846f4e136b Bind an existing export before reading any arguments.
     fn open_call<'s>(
         &self, name: &str, path: &[Token<'_>], vars: &Env<'s>, token: usize,
@@ -571,7 +548,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary b113afb4cecc187e89eba00d25052b94e96911e61ea2c857c30ca2933fbe33de Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary 2bd09af2e35a6e8ee6d578bb86d497be746933505fbeeb01cf9a7127c77fb03c Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -584,7 +561,7 @@ impl<'a> Parser<'a> {
         'operand: loop {
             let (vars, lane) = match &folding {
                 None => (outer, outer_lane),
-                Some(f) => (&f.env, f.lane.map(|i| (f.index.as_str(), i))),
+                Some(f) => (&f.env, f.replay.lane.map(|i| (f.index.as_str(), i))),
             };
             let token = self.cursor.position;
             let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
@@ -622,8 +599,9 @@ impl<'a> Parser<'a> {
                     match reference {
                         Call => {
                             let (callee, schedule) = self.open_call(name, path, vars, token)?;
-                            let (mark, closed) = expr.enter_call(callee, &callee.params, callee.inputs, schedule, token);
-                            self.punctuation(mark)?;
+                            let closed = expr.enter_call(&mut self.cursor, callee, &callee.params,
+                                callee.inputs, schedule, token).map_err(|mark|
+                                format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[mark as usize], self.peek()))?;
                             let Some(call) = closed else { continue };
                             self.inline(*call, vars, nodes, token)?
                         }
@@ -661,45 +639,37 @@ impl<'a> Parser<'a> {
                     Error::Comma => format!("PARSE_ERROR: expected ,, got {:?}", self.peek()),
                     Error::Capacity => "TYPE_ERROR: register literal exceeds 64 lanes".into(),
                     Error::Literal => "TYPE_ERROR: literal exceeds register lane width".into(),
+                    Error::Index => "TYPE_ERROR: byte index must be scalar".into(),
+                    Error::Text => "PARSE_ERROR: byte needs a text literal".into(),
+                    Error::Mark(mark, offset) => format!("PARSE_ERROR: expected {}, got {:?}",
+                        OPERANDS[mark as usize], self.cursor.tokens.get(offset).map_or("", |t| t.raw)),
                 })?;
                 value = match step {
                     Step::Read => continue 'operand,
                     Step::Return(v) => return Ok(v),
-                    Step::Resume(v) => v,
                     Step::Apply(at, x, op, y) => self.binary(vars, nodes, at, x, op, y)?,
                     Step::Select(at, eq, parts) => self.select(vars, nodes, at, eq, parts)?,
-                    Step::Byte(at, index) => self.byte(vars, nodes, at, index)?,
-                    Step::Argument(at, mark, closed) => {
-                        self.punctuation(mark)?;
+                    Step::Byte(token, index, text) => Bindings { parser: self, vars, nodes, token, retry: false }
+                        .lookup(column::Table::Text(text), index)?,
+                    Step::Argument(at, closed) => {
                         let Some(call) = closed else { continue 'operand };
                         self.inline(*call, vars, nodes, at)?
                     }
-                    Step::Seed(first, seed) => {
+                    Step::Fold(Some(i), value) => {
                         let f = folding.as_mut().unwrap();
-                        self.punctuation(f.arrow)?;
-                        f.slot = f.env.names.bind(std::mem::take(&mut f.state).into_bytes(), seed)
+                        f.replay.replay(&mut f.env.names, &mut self.cursor, i, value)
                             .ok_or("TYPE_ERROR: duplicate fold state")?;
-                        f.body = *self;
-                        f.lane = Some(first);
                         continue 'operand;
                     }
-                    Step::Update(next, update) => {
-                        let f = folding.as_mut().unwrap();
-                        self.punctuation(f.close)?;
-                        if let Some(i) = next {
-                            f.env.names.values[f.slot] = update;
-                            *self = f.body;
-                            f.lane = Some(i);
-                            continue 'operand;
-                        }
+                    Step::Fold(None, value) => {
                         folding = None;
-                        update
+                        value
                     }
                 };
             }
         }
     }
-    // verus-boundary 851c00d004edc99a9e90c50f8f57ece6926d91be73c77cbc846ccefeffe6ad56 Read the bounded fold header and isolate the accumulator environment before the seed.
+    // verus-boundary 345427c3fafa0f3e4d60f9db410a77117be33c066f0b5173407fdd4ba5d0aea2 Read the bounded fold header and isolate the accumulator environment before the seed.
     fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(usize, Type, Folding<'a, 's>)> {
         let mut env = outer.clone();
         env.folding = true;
@@ -707,7 +677,7 @@ impl<'a> Parser<'a> {
         let mut state = String::new();
         let mut ty = Type::default();
         let plan = column::operand_form(true);
-        for &op in &plan[..7] {
+        for &op in &plan {
             match op {
                 32 => (index, count) = self.indices(outer, false)?,
                 33 => {
@@ -724,7 +694,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok((count, ty, Folding {
-            env, index, state, slot: 0, body: *self, lane: None, arrow: plan[7], close: plan[8],
+            env, index, replay: column::fold_replay(state.into_bytes(), self.cursor),
         }))
     }
     // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.

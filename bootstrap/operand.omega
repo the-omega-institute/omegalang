@@ -66,15 +66,13 @@ fn item(reg:U64,bits:U64,next:U64,mark:U64,largest:U64,value:U64) -> Reg[4]
 
 // Consume slot 0 before the byte index or slots 0..6 before the fold seed.
 // terminal.frame supplies the child state for both.
-fn form(folding:U64) -> Reg[9]
+fn form(folding:U64) -> Reg[7]
     witness(folding=1) requires folding<=1
     ensures result==[1,select(folding==1,32,8),select(folding==1,8,31),select(folding==1,33,5),
-        select(folding==1,18,0),select(folding==1,34,0),select(folding==1,19,0),
-        select(folding==1,20,0),select(folding==1,5,0)]
+        select(folding==1,18,0),select(folding==1,34,0),select(folding==1,19,0)]
 {
     return [1,select(folding==1,32,8),select(folding==1,8,31),select(folding==1,33,5),
-        select(folding==1,18,0),select(folding==1,34,0),select(folding==1,19,0),
-        select(folding==1,20,0),select(folding==1,5,0)];
+        select(folding==1,18,0),select(folding==1,34,0),select(folding==1,19,0)];
 }
 
 // Arguments (10), fold seeds (11) and updates (12) use step for progress.
@@ -94,6 +92,20 @@ fn scalar(reg:U64,bits:U64) -> U64
     ensures result==select(reg==1,0,select(bits<=64,1,0))
 {
     return select(reg==1,0,select(bits<=64,1,0));
+}
+
+// Complete byte(index,text) in grammar order. The first failing slot
+// selects its own diagnostic. Only a complete suffix advances the cursor.
+fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> U64
+    witness(reg=0,bits=8,comma=8,text=1,close=5,plan=[8,31,5])
+    requires reg<=1 && text<=1
+    ensures result==select(scalar(reg,bits)==1,select(comma==plan[0],
+        select(text==1,select(close==plan[2],1,plan[2]),plan[1]),plan[0]),0)
+{
+    let end=select(close==plan[2],1,plan[2]);
+    let literal=select(text==1,end,plan[1]);
+    let suffix=select(comma==plan[0],literal,plan[0]);
+    return select(scalar(reg,bits)==1,suffix,0);
 }
 
 // Sources 1 and 2 are literals (including width parameters) and expanded
@@ -149,12 +161,13 @@ fn fresh(alias:U64,known:U64) -> U64
 }
 
 // Mode 0 walks slots, 1 reads call arguments, 2 reads a named witness.
+// Mode 3 consumes => after the seed, then ) after each body. Slot zero ends replay.
 // Phase 0 is a standalone walk. In a call, 1..5 visit arguments, nodes,
 // premises, inherited checks and results. Close arguments (6), stop after results (7).
 fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[5]
     witness(count=2,done=1,reverse=0,mode=2,phase=0)
-    requires done<=count && done<=18446744073709551614 && reverse<=1 && mode<=2 && phase<=5
-    ensures result==[select(1<=mode,select(count<=done,5,select(done<=0,0,8)),0),
+    requires done<=count && done<=18446744073709551614 && reverse<=1 && mode<=3 && phase<=5
+    ensures result==[select(mode==3,select(done==0,20,5),select(1<=mode,select(count<=done,5,select(done<=0,0,8)),0)),
         select(1<=reverse,count-done,select(count<=done,0,done+1)),
         select(mode==2,select(count<=done,0,1),0),
         select(count<=done,select(phase==1,6,select(phase==5,7,0)),phase),
@@ -164,7 +177,8 @@ fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[5]
     let next=select(count<=done,0,done+1);
     let label=select(count<=done,0,1);
     let end=select(phase==1,6,select(phase==5,7,0));
-    return [select(1<=mode,sep,0),select(1<=reverse,count-done,next),select(mode==2,label,0),
+    let mark=select(mode==3,select(done==0,20,5),select(1<=mode,sep,0));
+    return [mark,select(1<=reverse,count-done,next),select(mode==2,label,0),
         select(count<=done,end,phase),select(count<=done,phase+1,phase)];
 }
 

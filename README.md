@@ -174,11 +174,29 @@ unsized literal fills the low word and the high word is zero. A typed
 
 [Verus](src/column.rs) checks that each argument preserves the previous
 words, appends the right words in order and closes at the exact total
-width. It checks fold indices and restoration of the enclosing frame.
+width. The first argument starts at the current cursor. Later arguments
+consume a comma and the last one consumes the closing parenthesis.
+For `byte(x,"abc")`, [text_end](bootstrap/operand.omega) checks the index
+shape, comma, decoded text and closing parenthesis in that order.
+Verus checks the slice and the three consumed tokens. A bad suffix
+leaves the cursor in place and identifies the first failing slot.
+
+The [expression stack](src/column.rs) drains completed groups and
+registers. Each step consumes one closing token and restores one parent
+with the grouped value or the register built in lane order. Verus checks
+these steps, the remaining tokens, the stack prefix and termination.
+Rust performs arithmetic, selection, lookup and calls, then returns
+their results to the stack.
+
+For a fold, [step](bootstrap/operand.omega) selects `=>` after the
+seed and `)` after each update. Slot zero returns the final value to
+the enclosing frame. Verus checks that the seed appends a private row,
+each replay replaces only the last value and resumes at the first body
+token, and the last update consumes the closing mark without rewinding.
 The proof assumes valid tokens, nonempty operands, the correct callee,
-signature and fold extent, and faithful use of the returned positions.
-Rust resolves names, consumes separators, restores scopes and the update
-cursor, binds SSA nodes and records checks.
+signature and fold extent. Rust gives each fold its own scope, passes
+the returned indices to that same scope without adding names during
+replay, resolves names, binds SSA nodes and records checks.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
