@@ -7052,70 +7052,185 @@ pub fn lookup_node(index: Atom, pos: u64, lane: Atom, next: Atom) -> Node {
     select_word(true, index, pos, lane, next, pad, pad, pad)
 }
 
+#[derive(Clone, Copy)]
+pub enum Table<'a> {
+    Register(&'a [Atom], u16),
+    Text(&'a [u8]),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum TableError {
+    Literal,
+    Host(String),
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
-    // A suffix contains the last 'done' lanes. Its first comparison wins
-    // for any smaller index, until the remaining lanes are prepended.
-    pub open spec fn suffix_value(
-        lanes: Seq<Atom>, read: spec_fn(Atom) -> u64, i: u64, done: int,
-    ) -> u64
-        decreases done
-    {
-        let pos = lanes.len() - done;
-        if done <= 1 || i <= pos { read(lanes[pos]) }
-        else { suffix_value(lanes, read, i, done - 1) }
-    }
+    impl Table<'_> {
+        pub open spec fn register(self) -> bool { matches!(self, Table::Register(..)) }
 
-    pub open spec fn lookup_value(node: Node, read: spec_fn(Atom) -> u64) -> u64 {
-        match node {
-            Node::Select { left, right: Atom::Const(limit), yes, no } =>
-                if read(left) <= limit { read(yes) } else { read(no) },
-            _ => 0,
+        pub open spec fn elements(self) -> Seq<Atom> {
+            match self {
+                Table::Register(a, _) => a@,
+                Table::Text(s) => Seq::new(s.len() as nat, |i:int| Atom::Const(s[i] as u64)),
+            }
         }
-    }
 
-    pub proof fn index_projection(lanes: Seq<Atom>, read: spec_fn(Atom) -> u64, i: u64, done: int)
-        requires 1 <= done <= lanes.len() <= 64, lanes.len() - done <= i < lanes.len(),
-        ensures suffix_value(lanes, read, i, done) == read(lanes[i as int]),
-        decreases done
-    {
-        if i > lanes.len() - done {
-            index_projection(lanes, read, i, done - 1);
+        pub open spec fn valid(self) -> bool {
+            match self {
+                Table::Register(a, bits) => 1 <= a.len() <= 64 && bits <= 64,
+                Table::Text(s) => s.len() <= 128,
+            }
+        }
+
+        pub open spec fn tests(self) -> int {
+            self.elements().len() - (self.register() as int)
+        }
+
+        pub open spec fn base(self) -> Atom {
+            if self.register() { self.elements().last() } else { Atom::Const(0) }
+        }
+
+        pub open spec fn output(self, t: Seq<(Node, Option<u16>, Atom)>, done: int) -> Atom {
+            if done == 0 { self.base() } else { t[done-1].2 }
+        }
+
+        pub open spec fn prefix(self, axis: Atom, width: u16,
+            t: Seq<(Node, Option<u16>, Atom)>, limits: Seq<(int, Atom, WordLimit)>) -> bool {
+            &&& t.len() <= self.tests()
+            &&& forall|i:int| 0 <= i < t.len() ==> {
+                let pos = self.tests() - i - 1;
+                &&& #[trigger] t[i].0 == (Node::Select {
+                    left: axis, right: Atom::Const(pos as u64),
+                    yes: self.elements()[pos], no: self.output(t,i) })
+                &&& t[i].1.is_none()
+            }
+            &&& if self.register() {
+                &&& limits.len() == t.len() + 1
+                &&& limits[0] == (0int, axis, WordLimit::Index(self.tests() as u64))
+                &&& forall|i:int| 0 <= i < t.len() ==>
+                    #[trigger] limits[i+1] == (i+1, t[i].2, WordLimit::Bits(width))
+            } else { limits.len() == 0 && width == 64 }
+        }
+
+        // The next test prepends one position. A text miss keeps zero.
+        pub proof fn projection(self, axis: Atom, width: u16,
+            t: Seq<(Node, Option<u16>, Atom)>, limits: Seq<(int, Atom, WordLimit)>,
+            read: spec_fn(Atom) -> u64, done: int)
+            requires self.valid(), self.prefix(axis,width,t,limits), 0 <= done <= t.len(),
+                self.tests() - done <= read(axis),
+                self.register() ==> read(axis) < self.elements().len(),
+                forall|n:u64| #[trigger] read(Atom::Const(n)) == n,
+                forall|i:int| 0 <= i < t.len() ==>
+                    read(#[trigger] t[i].2) == selected_word(t[i].0, read),
+            ensures read(self.output(t,done)) == if read(axis) < self.elements().len() {
+                read(self.elements()[read(axis) as int])
+            } else { 0u64 },
+            decreases done,
+        {
+            let pos = self.tests() - done;
+            if done > 0 {
+                let node = t[done-1].0;
+                assert(node == (Node::Select { left: axis, right: Atom::Const(pos as u64),
+                    yes: self.elements()[pos], no: self.output(t,done-1) }));
+                assert(read(t[done-1].2) == selected_word(node,read));
+                if read(axis) > pos { self.projection(axis,width,t,limits,read,done-1); }
+            }
         }
     }
 }
 
-// The last lane seeds the chain even for a singleton. Its position is
-// also the upper bound checked independently of any uses of the result.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= lanes.len() <= 64,
-    ensures r.0 == lanes@[lanes.len()-1],
-        r.1 == (index, Atom::Const((lanes.len()-1) as u64)),
-        forall|read: spec_fn(Atom) -> u64| read(r.0) ==
-            #[trigger] suffix_value(lanes@, read, read(index), 1),
-))]
-pub fn index_start(index: Atom, lanes: &[Atom]) -> (Atom, (Atom, Atom)) {
-    let last = operand_step(lanes.len(), 0, true).unwrap();
-    (lanes[last], (index, Atom::Const(last as u64)))
-}
+impl Table<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), pos < self.elements().len(),
+        ensures r == self.elements()[pos as int],
+    ))]
+    fn at(self, pos: usize) -> Atom {
+        match self {
+            Self::Register(lanes, _) => lanes[pos],
+            Self::Text(s) => Atom::Const(s[pos] as u64),
+        }
+    }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= done <= lanes.len() <= 64,
-    ensures r.is_none() == (done == lanes.len()),
-        r.is_some() ==> {
-            let pos = lanes.len() - done - 1;
-            r.unwrap() == (Node::Select { left: index, right: Atom::Const(pos as u64),
-                yes: lanes@[pos], no: next }) &&
-            forall|read: spec_fn(Atom) -> u64|
-                read(next) == suffix_value(lanes@, read, read(index), done as int) ==>
-                    #[trigger] lookup_value(r.unwrap(), read) ==
-                        suffix_value(lanes@, read, read(index), done + 1)
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), fallback <= 64,
+        ensures r.0 == self.tests(), r.1 == self.register(), r.2 <= 64,
+            r.2 == match self {
+                Table::Register(_, bits) => if bits == 0 { fallback } else { bits },
+                Table::Text(_) => 64u16,
+            },
+    ))]
+    fn plan(self, fallback: u16) -> (usize, bool, u16) {
+        let (reg, n, width) = match self {
+            Self::Register(a, bits) => (1u64, a.len(), common_width(bits, 0, fallback)),
+            Self::Text(s) => (0, s.len(), 0),
+        };
+        let (_, [count, check, bits]) = generated_operand::omega_lookup([reg, n as u64, width as u64]);
+        (count as usize, check == 1, bits as u16)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), fallback <= 64, old(host).failure().is_none(),
+            old(host).bindings().len() == 0, old(host).limits().len() == 0,
+        ensures match r {
+            Err(TableError::Host(e)) => final(host).failure() == Some(e),
+            Err(TableError::Literal) => self.register() && final(host).bindings().len() == 0,
+            Ok((word,bits)) => {
+                let t = final(host).bindings();
+                &&& final(host).failure().is_none()
+                &&& self.prefix(axis,bits,t,final(host).limits())
+                &&& t.len() == self.tests() && word == self.output(t,t.len() as int)
+                &&& bits == match self {
+                    Table::Register(_, source) => if source == 0 { fallback } else { source },
+                    Table::Text(_) => 64u16,
+                }
+            }
         },
-))]
-pub fn index_node(index: Atom, lanes: &[Atom], done: usize, next: Atom) -> Option<Node> {
-    match operand_step(lanes.len(), done, true) {
-        Some(pos) => Some(lookup_node(index, pos as u64, lanes[pos], next)),
-        None => None,
+    ))]
+    pub(crate) fn read<H: WordHost>(self, axis: Atom, fallback: u16, host: &mut H)
+        -> Result<(Atom,u16), TableError>
+    {
+        let (count, check, bits) = self.plan(fallback);
+        let mut word = if check {
+            if let Err(e) = host.check(axis, WordLimit::Index(count as u64)) {
+                return Err(TableError::Host(e));
+            }
+            if let Self::Register(lanes, source) = self {
+                if !literals_fit(source, bits, lanes) { return Err(TableError::Literal); }
+            }
+            self.at(count)
+        } else {
+            Atom::Const(0)
+        };
+        let mut done = 0usize;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && bits <= 64 && count == self.tests()
+                    && check == self.register() && done <= count),
+                verus_proof_expr!(bits == match self {
+                    Table::Register(_, source) => if source == 0 { fallback } else { source },
+                    Table::Text(_) => 64u16,
+                }),
+                verus_proof_expr!(host.failure().is_none() && host.bindings().len() == done
+                    && self.prefix(axis,bits,host.bindings(),host.limits())
+                    && word == self.output(host.bindings(),done as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(count - done + 1),));
+            let Some(pos) = operand_step(count, done, true) else { return Ok((word, bits)); };
+            let node = lookup_node(axis, pos as u64, self.at(pos), word);
+            word = match host.bind(node, None) {
+                Ok(a) => a,
+                Err(e) => return Err(TableError::Host(e)),
+            };
+            if check {
+                if let Err(e) = host.check(word, WordLimit::Bits(bits)) {
+                    return Err(TableError::Host(e));
+                }
+            }
+            done += 1;
+        }
     }
 }
 
@@ -7360,6 +7475,7 @@ impl<'s,T> Invocation<'s,T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WordLimit {
+    Index(u64),
     Exact(Op),
     Bits(u16),
 }
