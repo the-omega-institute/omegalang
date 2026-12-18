@@ -202,9 +202,13 @@ and singletons. This local check leaves the input filter unchanged.
 For three slots the [SSA wiring](bootstrap/wiring.omega) produces
 `select(axis<=0,p[0],select(axis<=1,p[1],p[2]))`. It needs at most
 `K-1` new selections and retains the checks on all lanes.
-[Verus](src/column.rs) proves the final slot, each step and projection
-for every in-range index by induction. The proof relies on Rust visiting
-the slots in reverse and binding each prior node through the SSA table.
+The same loop builds `byte(i, text)` with a zero default and one test
+per decoded byte. [Verus](src/column.rs) checks the initial value,
+reverse order, binding of each prior result and the sequence of local
+checks. Induction gives the requested register lane or the byte at the
+index, with zero past the end of the text. This relies on the host
+supplying valid operands, interning each requested node faithfully and
+enforcing checks, and on constants and selections evaluating as specified.
 
 Arithmetic on typed operands requires matching bit widths. Literals use
 the other operand's width, or the declared return width for literal-only

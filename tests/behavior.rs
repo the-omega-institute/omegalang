@@ -6944,14 +6944,14 @@ fn register_values_preserve_order_and_operand_proofs() {
     assert!(native::interpret(&unused[0], &[255]).is_err());
 }
 
-#[test]
-fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
-    use column::{Atom, Atom::*, RelationHost, RelationError, Node, Op, Value, WordHost, WordLimit, pair};
+mod binding_traces {
+    use super::*;
+    use column::{Atom, Atom::*, RelationHost, Node, WordHost, WordLimit};
 
     #[derive(Debug, PartialEq)]
-    enum Request { Bind(Node, Option<u16>), Check(Atom, WordLimit), View(Atom, Atom, bool) }
+    pub(super) enum Request { Bind(Node, Option<u16>), Check(Atom, WordLimit), View(Atom, Atom, bool) }
     use Request::*;
-    struct Log { sent: Vec<Request>, stop: usize }
+    pub(super) struct Log { pub(super) sent: Vec<Request>, pub(super) stop: usize }
     impl Log {
         fn send(&mut self, request: Request) -> Result<()> {
             self.sent.push(request);
@@ -6973,6 +6973,55 @@ fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
             (x,x)
         }
     }
+    #[test]
+    fn lookups_check_register_bounds_and_stop_on_the_first_failure() {
+        use column::{Table, TableError};
+        let lanes: Vec<_> = (0..64).map(Param).collect();
+        let bytes: Vec<_> = (1..=128).collect();
+        let axis = Param(64);
+        for source in [
+            Table::Register(&lanes[..1], 8), Table::Register(&lanes[..3], 16),
+            Table::Register(&lanes, 64), Table::Register(&[Const(3), Const(5)], 0),
+            Table::Text(&[]), Table::Text(b"a"), Table::Text("水".as_bytes()), Table::Text(&bytes),
+        ] {
+            let mut expected = vec![];
+            let (items, mut word, bits) = match source {
+                Table::Register(a, width) => {
+                    let (&last, first) = a.split_last().unwrap();
+                    expected.push(Check(axis, WordLimit::Index(first.len() as u64)));
+                    (first.to_vec(), last, if width == 0 { 8 } else { width })
+                }
+                Table::Text(s) => (s.iter().map(|&b| Const(b as u64)).collect(), Const(0), 64),
+            };
+            for (i, &yes) in items.iter().enumerate().rev() {
+                expected.push(Bind(Node::Select {
+                    left: axis, right: Const(i as u64), yes, no: word,
+                }, None));
+                word = Temp(200 - expected.len());
+                if matches!(source, Table::Register(..)) {
+                    expected.push(Check(word, WordLimit::Bits(bits)));
+                }
+            }
+            let mut log = Log { sent: vec![], stop: 0 };
+            assert_eq!(source.read(axis, 8, &mut log), Ok((word, bits)));
+            assert_eq!(log.sent, expected);
+            for stop in 1..=expected.len() {
+                let mut log = Log { sent: vec![], stop };
+                assert_eq!(source.read(axis, 8, &mut log), Err(TableError::Host("first failure".into())));
+                assert_eq!(log.sent, expected[..stop]);
+            }
+        }
+        let mut log = Log { sent: vec![], stop: 0 };
+        let too_large = Table::Register(&[Const(256)], 0);
+        assert_eq!(too_large.read(axis, 8, &mut log), Err(TableError::Literal));
+        assert_eq!(log.sent, [Check(axis, WordLimit::Index(0))]);
+    }
+}
+
+#[test]
+fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
+    use binding_traces::{Log, Request::*};
+    use column::{Atom::*, RelationError, Node, Op, Value, WordLimit, pair};
     for (bits, reg, count) in [(8, true, 3), (64, true, 1), (64, false, 1),
         (65, false, 2), (128, false, 2), (4095, false, 64), (4096, false, 64)]
     {

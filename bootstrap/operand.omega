@@ -115,6 +115,17 @@ fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64,named:U64,
     return [select(valid==1,source,0),select(slots<=pos,0,1),select(bits<=64,bits,64)];
 }
 
+// A register starts at its last slot and checks that inclusive bound.
+// Text covers every byte and falls back to zero. Return the number of
+// tests, whether to seed and constrain a register, and the result width.
+fn lookup(reg:U64,n:U64,width:U64) -> Reg[3]
+    witness(reg=1,n=3,width=8)
+    requires reg<=1 && reg<=n && n<=128 && width<=64
+    ensures result==[n-reg,reg,select(reg==1,width,64)]
+{
+    return [n-reg,reg,select(reg==1,width,64)];
+}
+
 fn fresh(alias:U64,known:U64) -> U64
     witness(alias=0,known=0) requires alias<=1 && known<=1
     ensures result==select(alias==1,0,select(known==1,0,1))

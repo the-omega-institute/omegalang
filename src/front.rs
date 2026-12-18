@@ -299,6 +299,17 @@ struct Bindings<'a, 'src, 'env> {
     token: usize,
 }
 
+impl Bindings<'_, '_, '_> {
+    // verus-boundary 58ff45d38177086c0e06d110bfff56a6cf327760c8ed21225ed2caa4bf3a482c Bind a projected scalar or report the first lookup failure.
+    fn lookup(mut self, source: column::Table<'_>, index: Atom) -> Result<Value> {
+        match source.read(index, self.vars.default_bits.min(64), &mut self) {
+            Ok((word, bits)) => Ok(Value::scalar(word, bits)),
+            Err(column::TableError::Literal) => Err("TYPE_ERROR: literal exceeds register lane width".into()),
+            Err(column::TableError::Host(e)) => Err(e),
+        }
+    }
+}
+
 impl column::WordHost for Bindings<'_, '_, '_> {
     // verus-boundary dc65251c5daabf3ded12d659b4c5f6a0e5796b3a0fb64ebc86696d4cb683fb53 Intern the requested SSA node and bound materialized lanes only.
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
@@ -309,9 +320,11 @@ impl column::WordHost for Bindings<'_, '_, '_> {
         }
     }
 
-    // verus-boundary abd2265b3d4fcbd094108c139973366214ced8bd0b6659ef13bc984dd6213d3e Submit the requested exactness or width check at the original operator.
+    // verus-boundary c829e82971db1a77e5fa246bc59069bfec43d02c8e1eaa254ceb06e4281c558f Submit the requested index, exactness or width check at the original operator.
     fn check(&mut self, value: Atom, limit: column::WordLimit) -> Result<()> {
         match limit {
+            column::WordLimit::Index(max) =>
+                self.vars.obligation((value, Atom::Const(max)), "register index", self.token),
             column::WordLimit::Exact(op) => {
                 let reason = match op {
                     Op::Add => "multiword overflow",
@@ -528,7 +541,7 @@ impl<'a> Parser<'a> {
         Ok(Value { reg, bits, lanes })
     }
 
-    // verus-boundary 5656b1009bc681f816cd6bf198d7bf72093ad4ea83be2b53fe48cabb1ce37287 Bind an expanded index or value name and its optional subscript.
+    // verus-boundary c3e20568760077a650709bf6e7415c56f1cb2f31e94f3b553787bd174089fa83 Bind an expanded index or value name and its optional subscript.
     fn named(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>,
         token: usize, name: &'a str, source: u64, bracket: u64,
@@ -563,18 +576,8 @@ impl<'a> Parser<'a> {
                 self.word()?;
                 self.punctuation(column::layout(0)[4])?;
                 let axis = index.unwrap().lanes[0];
-                let (mut out, bound) = column::index_start(axis, &value.lanes);
-                vars.obligation(bound, "register index", token)?;
-                let width = column::common_width(value.bits, 0, vars.default_bits.min(64));
-                if !column::literals_fit(value.bits, width, &value.lanes) {
-                    return Err("TYPE_ERROR: literal exceeds register lane width".into());
-                }
-                let mut done = 1;
-                while let Some(node) = column::index_node(axis, &value.lanes, done, out) {
-                    out = vars.bounded(self.intern(nodes, node, token)?, width, token)?;
-                    done += 1;
-                }
-                return Ok(Value::scalar(out, width));
+                return Bindings { parser: self, vars, nodes, token }
+                    .lookup(column::Table::Register(&value.lanes, value.bits), axis);
             }
             4 => return Err("TYPE_ERROR: register lookup requires a single-word scalar index".into()),
             5 => return Err("PROOF_GAP: register lookup needs a checked expression".into()),
@@ -587,8 +590,8 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary 4e0423988107633db0a0866db29a418b77daa48d049b64bb364d11f4f1073d2a Finish a checked byte index and bind the reverse-ordered selection chain.
-    fn byte(&mut self, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
+    // verus-boundary 9a94a7c57929cd40906120bc6fef7702fc27dcdb012e80a5505ce5a120070aa1 Finish a checked byte index and bind the reverse-ordered selection chain.
+    fn byte(&mut self, vars: &Env, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
         if !column::scalar_operand(value.reg, value.bits) {
             return Err("TYPE_ERROR: byte index must be scalar".into());
         }
@@ -603,14 +606,7 @@ impl<'a> Parser<'a> {
                 self.punctuation(op)?;
             }
         }
-        let mut out = Atom::Const(0);
-        let mut done = 0;
-        while let Some(i) = column::operand_step(text.len(), done, true) {
-            let node = column::lookup_node(index, i as u64, Atom::Const(text[i] as u64), out);
-            out = self.intern(nodes, node, token)?;
-            done += 1;
-        }
-        Ok(Value::scalar(out, 64))
+        Bindings { parser: self, vars, nodes, token }.lookup(column::Table::Text(text), index)
     }
     // verus-boundary 90ce1830af18283171d837408e7c262f923e9d6843496400d86d33846f4e136b Bind an existing export before reading any arguments.
     fn open_call<'s>(
@@ -655,7 +651,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token })
     }
 
-    // verus-boundary 040eb3d3eafc902bde0d38dc2e63d587528ac6d9bab820fdd6cfd40a834b2742 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary 97bf8e801341394f3b84f5b7e587b80dcba6e4aa97efa69c3ac9652662eb1d41 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -747,7 +743,7 @@ impl<'a> Parser<'a> {
                     Step::Resume(v) => v,
                     Step::Apply(at, x, op, y) => self.binary(vars, nodes, at, x, op, y)?,
                     Step::Select(at, eq, parts) => self.select(vars, nodes, at, eq, parts)?,
-                    Step::Byte(at, index) => self.byte(nodes, at, index)?,
+                    Step::Byte(at, index) => self.byte(vars, nodes, at, index)?,
                     Step::Argument(at, mark, closed) => {
                         self.punctuation(mark)?;
                         let Some(call) = closed else { continue 'operand };
