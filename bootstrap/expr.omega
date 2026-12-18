@@ -260,19 +260,20 @@ fn limb_source(plan:U64,pos:U64) -> U64
     return select(plan==1,1,select(pos<=0,1,2));
 }
 
-// base is the offset in bits. Choose the incoming bit (zero or previous),
-// the outgoing bit's use (forward, check carry, check borrow), and the
-// number of live low bits to check on a partial final word (zero skips).
+// Form 0 checks each independent lane. Forms 1 and 2 start and continue
+// a chain. Only its last flag needs an exactness check (carry 1, borrow 2).
 fn limb_plan(sub:U64, base:U64, bits:U64) -> Reg[3]
     witness(sub=0,base=64,bits=65)
-    requires sub<=1 && 65<=bits && bits<=4096 && base<=4032 && base<=bits
-    ensures result==[select(base<=0,0,1),
-        select(bits<=base+64,select(sub==1,2,1),0),
-        select(base+64<=bits,0,bits-base)]
+    requires sub<=1 && 1<=bits && bits<=4096 && base<=4032 && base<=bits
+    ensures result==[select(bits<=64,0,select(base<=0,1,2)),
+        select(bits<=64,0,select(bits<=base+64,select(sub==1,2,1),0)),
+        select(bits<=64,bits,select(base+64<=bits,0,bits-base))]
 {
     let end=base+64;
     let exact=select(sub==1,2,1);
-    return [select(base<=0,0,1),select(bits<=end,exact,0),select(end<=bits,0,bits-base)];
+    return [select(bits<=64,0,select(base<=0,1,2)),
+            select(bits<=64,0,select(bits<=end,exact,0)),
+            select(bits<=64,bits,select(end<=bits,0,bits-base))];
 }
 
 // A predicate may only read parameters (0) and constants (1).

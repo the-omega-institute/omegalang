@@ -6750,7 +6750,7 @@ fn wide_sources_reject_malformed_shapes_and_extend_only_literals() {
         let r = pair(&x, &literal, 64).unwrap();
         let bound = literal.clone().typed(ty).unwrap();
         assert_eq!(bound.lanes.len(), slots);
-        assert_eq!((l.count, r.count, l.wide, r.wide), (slots, slots, bits > 64, bits > 64));
+        assert_eq!((l.count, r.count, l.bits, r.bits), (slots, slots, bits, bits));
         for pos in 0..slots {
             let expected = Const(if pos == 0 { 7 } else { 0 });
             assert_eq!(bound.lanes[pos], expected);
@@ -6946,14 +6946,33 @@ fn register_values_preserve_order_and_operand_proofs() {
 
 #[test]
 fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
-    use column::{Arithmetic, Atom::*, Comparison, Node, Op, Value, pair};
+    use column::{Atom, Atom::*, Comparison, Node, Op, Value, WordHost, WordLimit, pair};
+
+    #[derive(Debug, PartialEq)]
+    enum Request { Bind(Node, Option<u16>), Check(Atom, WordLimit) }
+    use Request::*;
+    struct Log { sent: Vec<Request>, stop: usize }
+    impl Log {
+        fn send(&mut self, request: Request) -> Result<()> {
+            self.sent.push(request);
+            if self.sent.len() == self.stop { Err("first failure".into()) } else { Ok(()) }
+        }
+    }
+    impl WordHost for Log {
+        fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
+            self.send(Bind(node, width))?;
+            Ok(Temp(200 - self.sent.len()))
+        }
+        fn check(&mut self, a: Atom, limit: WordLimit) -> Result<()> {
+            self.send(Check(a, limit))
+        }
+    }
     for (bits, reg, count) in [(8, true, 3), (64, true, 1), (64, false, 1),
         (65, false, 2), (128, false, 2), (4095, false, 64), (4096, false, 64)]
     {
         let left = Value { reg, bits, lanes: (0..count).map(Param).collect() };
         let right = Value { reg, bits, lanes: (count..2*count).map(Param).collect() };
         let p = pair(&left, &right, 64).unwrap();
-        let mut outputs = [Vec::new(), Vec::new()];
         let mut prior = None;
         for pos in 0..count {
             let (a, b) = (Param(pos), Param(count+pos));
@@ -6976,27 +6995,39 @@ fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
                 assert_eq!((u, v), (a, b));
                 assert_eq!(sum, !reg && bits == 64 && before == 8);
             }
-            for (words, op) in outputs.iter_mut().zip([Op::Add, Op::Sub]) {
-                let binding = pos.checked_sub(1).map(|i| (Temp(2*i), prior.filter(|_| bits > 64)));
-                let step = p.arithmetic(op, words, binding).unwrap();
-                assert_eq!(*words, (0..pos).map(|i| Temp(2*i)).collect::<Vec<_>>());
-                match step {
-                    Arithmetic::Lane(n, w) if bits <= 64 => assert_eq!((n, w), (Node::Binary(op, a, b), bits)),
-                    Arithmetic::Wide(plan) if bits > 64 => {
-                        assert_eq!(plan.low, Node::Limb { op, x: a, y: b, carry, high: false });
-                        assert_eq!(plan.high, Node::Limb { op, x: a, y: b, carry, high: true });
-                        assert_eq!(plan.terminal, (pos + 1 == count).then_some(op));
-                        assert_eq!(plan.partial, (pos + 1 == count && bits % 64 != 0).then_some(bits % 64));
-                    }
-                    _ => panic!("unexpected arithmetic"),
-                }
-            }
             prior = Some(Temp(2*pos+1));
         }
-        for (words, op) in outputs.iter_mut().zip([Op::Add, Op::Sub]) {
-            let last = (Temp(2*count-2), prior.filter(|_| bits > 64));
-            assert!(p.arithmetic(op, words, Some(last)).is_none());
-            assert_eq!(*words, (0..count).map(|i| Temp(2*i)).collect::<Vec<_>>());
+        for op in [Op::Add, Op::Sub] {
+            let mut expected = Vec::new();
+            let mut lanes = Vec::new();
+            let mut carry = Const(0);
+            for i in 0..count {
+                let (x, y) = (Param(i), Param(count+i));
+                if bits <= 64 {
+                    expected.push(Bind(Node::Binary(op, x, y), Some(bits)));
+                    lanes.push(Temp(199-i));
+                } else {
+                    expected.push(Bind(Node::Limb { op, x, y, carry, high: false }, None));
+                    expected.push(Bind(Node::Limb { op, x, y, carry, high: true }, None));
+                    lanes.push(Temp(199-2*i));
+                    carry = Temp(198-2*i);
+                }
+            }
+            if bits > 64 {
+                expected.push(Check(carry, WordLimit::Exact(op)));
+                if bits % 64 != 0 {
+                    expected.push(Check(*lanes.last().unwrap(), WordLimit::Bits(bits % 64)));
+                }
+            }
+            let mut log = Log { sent: vec![], stop: 0 };
+            let v = p.arithmetic(op, &mut log).unwrap();
+            assert_eq!((v.reg, v.bits, v.lanes), (reg, bits, lanes));
+            assert_eq!(log.sent, expected);
+            for stop in 1..=expected.len() {
+                let mut log = Log { sent: vec![], stop };
+                assert_eq!(p.arithmetic(op, &mut log).unwrap_err(), "first failure");
+                assert_eq!(log.sent, expected[..stop]);
+            }
         }
         for op in 1..=3 { assert!(p.comparison(op, 0, 0, count, prior).is_none()); }
     }

@@ -5902,7 +5902,6 @@ pub(crate) struct Pair<'a> {
     pub(crate) plans: (u64, u64),
     pub(crate) bits: u16,
     pub(crate) count: usize,
-    pub(crate) wide: bool,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -5910,9 +5909,8 @@ verus! {
     impl Pair<'_> {
         pub closed spec fn valid(&self) -> bool {
             &&& 1 <= self.count <= 64 && 1 <= self.bits <= 4096
-            &&& self.wide == (self.bits > 64)
             &&& self.left.reg == self.right.reg
-            &&& self.left.reg ==> !self.wide
+            &&& self.left.reg ==> self.bits <= 64
             &&& !self.left.reg ==> 64 * (self.count - 1) < self.bits <= 64 * self.count
             &&& bound_plan(*self.left, self.count, self.plans.0)
             &&& bound_plan(*self.right, self.count, self.plans.1)
@@ -5948,7 +5946,7 @@ pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Resul
         && literals_fit(right.bits, target.bits, &right.lanes);
     let (path, count, a, b) = resolve(left.ty(), right.ty(), target, fits);
     if path < 4 { return Err(path); }
-    Ok(Pair { left, right, plans: (a, b), bits: target.bits, count, wide: path == 5 })
+    Ok(Pair { left, right, plans: (a, b), bits: target.bits, count })
 }
 
 impl Pair<'_> {
@@ -7139,39 +7137,136 @@ impl<'s,T> Invocation<'s,T> {
     }
 }
 
-pub struct LimbPlan {
-    pub low: Node,
-    pub high: Node,
-    pub terminal: Option<Op>,
-    pub partial: Option<u16>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordLimit {
+    Exact(Op),
+    Bits(u16),
 }
 
-/// Both nodes read the same incoming bit. The high output is consumed
-/// by the following word or checked for exactness, even for a dead result.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 65 <= bits <= 4096, 64 * pos < bits, pos > 0 ==> previous.is_some(),
-    ensures
-        r.low == (Node::Limb { op, x, y, high: false,
-            carry: if pos == 0 { Atom::Const(0) } else { previous.unwrap() } }),
-        r.high == (Node::Limb { op, x, y, high: true,
-            carry: if pos == 0 { Atom::Const(0) } else { previous.unwrap() } }),
-        r.terminal == (if 64 * (pos + 1) >= bits { Some(op) } else { None }),
-        r.partial.is_some() == (64 * (pos + 1) > bits),
-        r.partial.is_some() ==> 1 <= r.partial.unwrap() < 64 && 64 * pos + r.partial.unwrap() == bits,
-))]
-pub fn limb_plan(
-    op: Op, bits: u16, pos: usize, x: Atom, y: Atom, previous: Option<Atom>,
-) -> LimbPlan {
-    let (_, [incoming, outgoing, width]) = generated_expr::omega_limb_plan([
-        match op { Op::Add => 0, Op::Sub => 1 }, 64 * pos as u64, bits as u64,
-    ]);
-    let carry = if incoming == 0 { Atom::Const(0) } else { previous.unwrap() };
-    LimbPlan {
-        low: arithmetic_node(op, 1, false, x, y, carry),
-        high: arithmetic_node(op, 2, false, x, y, carry),
-        terminal: match outgoing { 1 => Some(Op::Add), 2 => Some(Op::Sub), _ => None },
-        partial: if width == 0 { None } else { Some(width as u16) },
+// A fresh trace for one expression, before interning and check deduplication.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait WordTrace {
+        spec fn bindings(&self) -> Seq<(Node, Option<u16>, Atom)>;
+        spec fn limits(&self) -> Seq<(int, Atom, WordLimit)>;
+        spec fn failure(&self) -> Option<String>;
     }
+
+    pub open spec fn prior(t: Seq<(Node, Option<u16>, Atom)>, i: int) -> Atom {
+        if i == 0 { Atom::Const(0) } else { t[2*i-1].2 }
+    }
+
+    pub open spec fn chain(x: &Value, y: &Value, op: Op, bits: u16,
+        t: Seq<(Node, Option<u16>, Atom)>, words: Seq<Atom>) -> bool {
+        &&& t.len() == (if bits <= 64 { words.len() } else { 2*words.len() })
+        &&& forall|i:int| 0 <= i < words.len() ==> {
+            let a = word_at(*x, i);
+            let b = word_at(*y, i);
+            let low = #[trigger] words[i];
+            if bits <= 64 {
+                t[i] == (Node::Binary(op, a, b), Some(bits), low)
+            } else {
+                let carry = prior(t, i);
+                &&& t[2*i] == (Node::Limb { op, x:a, y:b, carry, high:false }, None, low)
+                &&& t[2*i+1].0 == (Node::Limb { op, x:a, y:b, carry, high:true })
+                &&& t[2*i+1].1.is_none()
+            }
+        }
+    }
+
+    // Per-node premise from limits::limb. The two outputs are interpreted
+    // separately, so the caller need not assume that they form a pair.
+    pub open spec fn evaluated_word(entry: (Node, Option<u16>, Atom),
+        read: spec_fn(Atom) -> u64) -> bool {
+        match entry.0 {
+            Node::Limb { op, x, y, carry, high } => {
+                let a = read(x);
+                let b = read(y);
+                let c = read(carry);
+                let radix = 18446744073709551616int;
+                let raw = if op == Op::Add { a + b + c } else { a - b - c };
+                let flag = if raw < 0 || raw >= radix { 1int } else { 0 };
+                c <= 1 ==> read(entry.2) == (if high { flag }
+                    else if op == Op::Add { raw - flag*radix } else { raw + flag*radix })
+            },
+            _ => false,
+        }
+    }
+
+    pub proof fn whole_arithmetic(x: &Value, y: &Value, op: Op, v: &Value,
+        t: Seq<(Node, Option<u16>, Atom)>, read: spec_fn(Atom) -> u64, n: int)
+        requires v.bits > 64, 0 <= n <= v.lanes.len(), read(Atom::Const(0)) == 0,
+            chain(x, y, op, v.bits, t, v.lanes@),
+            forall|i:int| 0 <= i < t.len() ==> #[trigger] evaluated_word(t[i], read),
+        ensures read(prior(t, n)) <= 1,
+            if op == Op::Add {
+                unsigned(*v, read, n) + read(prior(t, n))*word_scale(n)
+                    == unsigned(*x, read, n) + unsigned(*y, read, n)
+            } else {
+                unsigned(*x, read, n) + read(prior(t, n))*word_scale(n)
+                    == unsigned(*v, read, n) + unsigned(*y, read, n)
+            },
+        decreases n,
+    {
+        if n > 0 {
+            let i = n - 1;
+            whole_arithmetic(x, y, op, v, t, read, i);
+            let a = read(word_at(*x, i));
+            let b = read(word_at(*y, i));
+            let c = read(prior(t, i));
+            let d = read(prior(t, n));
+            let w = read(v.lanes@[i]);
+            let s = word_scale(i);
+            let radix = 18446744073709551616int;
+            assert(evaluated_word(t[2*i], read));
+            assert(evaluated_word(t[2*i+1], read));
+            if op == Op::Add {
+                assert(w + d*radix == a + b + c);
+                assert(w*s + d*(radix*s) == a*s + b*s + c*s)
+                    by(nonlinear_arith) requires w + d*radix == a + b + c;
+            } else {
+                assert(a + d*radix == w + b + c);
+                assert(a*s + d*(radix*s) == w*s + b*s + c*s)
+                    by(nonlinear_arith) requires a + d*radix == w + b + c;
+            }
+        }
+    }
+
+    pub open spec fn final_limits(op: Op, bits: u16, n: int, flag: Atom, low: Atom,
+        checks: Seq<(int, Atom, WordLimit)>) -> bool {
+        if bits <= 64 || 64*n < bits { checks.len() == 0 }
+        else {
+            &&& checks.len() == (if 64*n == bits { 1nat } else { 2 })
+            &&& checks[0] == (2*n, flag, WordLimit::Exact(op))
+            &&& 64*n > bits ==> checks[1] ==
+                (2*n, low, WordLimit::Bits((bits - 64*(n-1)) as u16))
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait WordTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> WordTrace for T {}
+
+pub(crate) trait WordHost: WordTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).failure().is_none(),
+        ensures final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+                r.is_ok() ==> final(self).bindings() ==
+            old(self).bindings().push((node, width, r.unwrap()))
+            && final(self).limits() == old(self).limits(),
+    ))]
+    fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom, String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).failure().is_none(),
+        ensures final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+                r.is_ok() ==> final(self).bindings() == old(self).bindings()
+            && final(self).limits() == old(self).limits().push(
+                (old(self).bindings().len() as int, value, limit)),
+    ))]
+    fn check(&mut self, value: Atom, limit: WordLimit) -> Result<(), String>;
 }
 
 #[cfg(verus_keep_ghost)]
@@ -7220,10 +7315,6 @@ pub fn borrow_plan(
     Some(arithmetic_node(Op::Sub, 2, direction == 2, left, right, carry))
 }
 
-pub(crate) enum Arithmetic {
-    Lane(Node, u16),
-    Wide(LimbPlan),
-}
 
 pub(crate) enum Comparison {
     Order(Atom, Atom),
@@ -7236,81 +7327,87 @@ impl Pair<'_> {
     // Use the same forward position as a slot walk. A zero position
     // ends the operation before either input is read.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), op <= 3, done <= self.count,
+        requires self.valid(), 1 <= op <= 3, done <= self.count,
         ensures
             (r.0 == 0) == (done == self.count),
             (r.1 == 0) == (done == self.count),
             done < self.count ==> r.0 == done + 1 && r.0 <= self.count
                 && self.count - r.0 < self.count - done
                 && r.2 == (done + 1 == self.count)
-                && r.1 == (if op == 0 { if self.bits > 64 { 8int } else { 7 } }
-                    else if op == 3 {
+                && r.1 == (if op == 3 {
                         if !self.left.reg && self.bits == 64 && self.count == 1 && before == body { 6 } else { 5 }
                     } else if self.bits > 64 { op + 2 } else { op as int }),
     ))]
     fn schedule(&self, op: u64, before: usize, body: usize, done: usize) -> (usize, u64, bool) {
         let (_, next, _) = formal(self.count, done, 0);
         let (_, [action, last]) = generated_body::omega_row([
-            op, self.wide as u64, self.left.reg as u64, self.bits as u64,
+            op, self.left.reg as u64, self.bits as u64,
             before as u64, body as u64, next as u64, self.count as u64,
         ]);
         (next, action, last == 1)
     }
 
-    // Start with no binding. Each later call commits just the preceding
-    // low word and feeds its sibling high bit into both new limb nodes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), old(words).len() < self.count,
-            bound.is_none() ==> old(words).len() == 0,
-            bound.is_some() ==> bound.unwrap().1.is_some() == self.wide,
-        ensures
-            final(words)@ == (if bound.is_some() { old(words)@.push(bound.unwrap().0) } else { old(words)@ }),
-            final(words).len() <= self.count,
-            bound.is_some() ==> self.count - final(words).len() < self.count - old(words).len(),
-            r.is_none() == (final(words).len() == self.count),
-            r.is_some() ==> {
-                let done = final(words).len();
-                let a = word_at(*self.left, done as int);
-                let b = word_at(*self.right, done as int);
-                let carry = if done == 0 { Atom::Const(0) } else { bound.unwrap().1.unwrap() };
-                match r.unwrap() {
-                    Arithmetic::Lane(n, w) => w == self.bits && w <= 64 && n == Node::Binary(op, a, b),
-                    Arithmetic::Wide(p) => {
-                        &&& self.bits > 64
-                        &&& p.low == (Node::Limb { op, x: a, y: b, carry, high: false })
-                        &&& p.high == (Node::Limb { op, x: a, y: b, carry, high: true })
-                        &&& p.terminal == (if done + 1 == self.count { Some(op) } else { None })
-                        &&& p.partial.is_some() == (64 * (done + 1) > self.bits)
-                        &&& p.partial.is_some() ==> 1 <= p.partial.unwrap() < 64
-                            && 64 * done + p.partial.unwrap() == self.bits
-                    },
-                }
-            },
+        requires self.valid(), old(host).bindings().len() == 0, old(host).limits().len() == 0,
+            old(host).failure().is_none(),
+        ensures final(host).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+            r.is_ok() ==> {
+            let v = r.unwrap();
+            let t = final(host).bindings();
+            &&& v.lanes.len() == self.count && v.bits == self.bits && v.reg == self.left.reg
+            &&& chain(self.left, self.right, op, self.bits, t, v.lanes@)
+            &&& final_limits(op, self.bits, self.count as int, prior(t, self.count as int),
+                v.lanes@.last(), final(host).limits())
+        },
     ))]
-    pub(crate) fn arithmetic(&self, op: Op, words: &mut Vec<Atom>,
-        bound: Option<(Atom, Option<Atom>)>) -> Option<Arithmetic>
-    {
-        let prior = match bound {
-            None => None,
-            Some((low, high)) => {
-                words.push(low);
-                high
+    pub(crate) fn arithmetic<H: WordHost>(&self, op: Op, host: &mut H) -> Result<Value, String> {
+        let mut lanes = Vec::with_capacity(self.count);
+        let mut flag = Atom::Const(0);
+        let sub = match op { Op::Add => 0, Op::Sub => 1 };
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && lanes.len() <= self.count),
+                verus_proof_expr!(host.failure().is_none()),
+                verus_proof_expr!(sub == if op == Op::Add { 0int } else { 1 }),
+                verus_proof_expr!(chain(self.left, self.right, op, self.bits, host.bindings(), lanes@)),
+                verus_proof_expr!(self.bits > 64 ==> flag == prior(host.bindings(), lanes.len() as int)),
+                verus_proof_expr!(final_limits(op, self.bits, lanes.len() as int,
+                    flag, lanes@.last(), host.limits())),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(self.count - lanes.len() + 1),));
+            let (_, next, _) = formal(self.count, lanes.len(), 0);
+            if next == 0 {
+                return Ok(Value { reg: self.left.reg, bits: self.bits, lanes });
             }
-        };
-        let (next, action, _) = self.schedule(0, 0, 0, words.len());
-        if action == 0 { return None; }
-        let pos = next - 1;
-        let (a, b) = self.at(pos);
-        Some(if action == 7 {
-            Arithmetic::Lane(arithmetic_node(op, 0, false, a, b, Atom::Const(0)), self.bits)
-        } else {
-            Arithmetic::Wide(limb_plan(op, self.bits, pos, a, b, prior))
-        })
+            let pos = next - 1;
+            let (a, b) = self.at(pos);
+            // Independent lanes have no offset within a wider value.
+            let base = if self.left.reg { 0 } else { 64 * pos as u64 };
+            let (_, [form, exact, width]) =
+                generated_expr::omega_limb_plan([sub, base, self.bits as u64]);
+            if form == 0 {
+                let node = arithmetic_node(op, 0, false, a, b, Atom::Const(0));
+                lanes.push(host.bind(node, Some(width as u16))?);
+            } else {
+                let carry = if form == 1 { Atom::Const(0) } else { flag };
+                let low = host.bind(arithmetic_node(op, 1, false, a, b, carry), None)?;
+                flag = host.bind(arithmetic_node(op, 2, false, a, b, carry), None)?;
+                if exact != 0 {
+                    host.check(flag, WordLimit::Exact(if exact == 1 { Op::Add } else { Op::Sub }))?;
+                }
+                if width != 0 {
+                    host.check(low, WordLimit::Bits(width as u16))?;
+                }
+                lanes.push(low);
+            }
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), 1 <= op <= 3, done <= self.count,
-            op != 3 && self.wide && 0 < done < self.count ==> prior.is_some(),
+            op != 3 && self.bits > 64 && 0 < done < self.count ==> prior.is_some(),
         ensures
             r.is_none() == (done == self.count),
             r.is_some() ==> {

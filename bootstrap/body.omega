@@ -73,21 +73,19 @@ fn comparison(mode:U64,look:U64) -> Reg[2]
 }
 
 // Step supplies a one-based live position, zero marks the end.
-// Arithmetic (op 0) uses independent lanes (7) or linked limbs (8).
 // Order pairs lanes (1/2) or propagates a borrow (3/4). Only a single
 // scalar equality at the original body boundary may regroup a sum (6).
-fn row(op:U64,wide:U64,reg:U64,bits:U64,before:U64,body:U64,
+fn row(op:U64,reg:U64,bits:U64,before:U64,body:U64,
        position:U64,count:U64) -> Reg[2]
-    witness(op=1,wide=1,reg=0,bits=65,before=0,body=0,position=2,count=2)
-    requires op<=3 && wide<=1 && reg<=1 && position<=count && count<=64
-    ensures result==[select(position<=0,0,select(op<=0,select(wide==1,8,7),
+    witness(op=1,reg=0,bits=65,before=0,body=0,position=2,count=2)
+    requires 1<=op && op<=3 && reg<=1 && position<=count && count<=64
+    ensures result==[select(position<=0,0,
         select(op==3,select(reg==1,5,select(bits==64,select(before==body,6,5),5)),
-        select(wide==1,op+2,op)))),select(position==count,1,0)]
+        select(bits<=64,op,op+2))),select(position==count,1,0)]
 {
     let sum=select(before==body,6,5);
     let eq=select(reg==1,5,select(bits==64,sum,5));
-    let relation=select(op==3,eq,select(wide==1,op+2,op));
-    let action=select(op<=0,select(wide==1,8,7),relation);
+    let action=select(op==3,eq,select(bits<=64,op,op+2));
     return [select(position<=0,0,action),select(position==count,1,0)];
 }
 
