@@ -21,6 +21,56 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn block_locals_are_private_to_each_return() {
+    let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
+        requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        { if x>=y {let v=x-y; return (true,v);} else {let v=x; return (false,v);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = if x >= y { (true, vec![x-y]) } else { (false, vec![x]) };
+            assert_eq!(native::interpret(&f, &[x,y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x,y]).unwrap(), expected);
+        }
+    }
+    for (from, to, error) in [
+        ("let v=x;", "", "TYPE_ERROR: unbound v"),
+        ("false,v", "true,v", r#"PARSE_ERROR: expected false, got "true""#),
+        ("false,v", "false v", r#"PARSE_ERROR: expected ,, got "v""#),
+        ("true,v)", "true,v", r#"PARSE_ERROR: expected ), got ";""#),
+    ] {
+        assert_eq!(front::parse(&src.replace(from,to)).err().unwrap(), error);
+    }
+}
+
+#[test]
+fn block_checks_rhs_before_binding_and_then_checks_terminator() {
+    let head = "fn f(x:U64)->U64 witness(x=3) requires x<=4 ensures result==x {";
+    for (stmt, error) in [
+        ("let x=missing;", "TYPE_ERROR: unbound missing"),
+        ("let copy=copy;", "TYPE_ERROR: unbound copy"),
+        ("let x=x", "TYPE_ERROR: reassignment"),
+        ("let copy=x", r#"PARSE_ERROR: expected ;, got "return""#),
+        ("let result=x;", "PARSE_ERROR: invalid identifier result"),
+        ("let copy=x; while x>=1", "PROOF_GAP: loop must be the first statement of a scalar function"),
+    ] {
+        assert_eq!(front::parse(&format!("{head}{stmt} return x;}}")).err().unwrap(), error);
+    }
+    let mut src = format!("{head}let m0=x;");
+    for i in 1..800 {
+        src.push_str(&format!("let m{i}=m{};",i-1));
+    }
+    src.push_str("return m799;}");
+    let f = front::parse(&src).unwrap().remove(0);
+    assert_eq!(f.result, [front::Atom::Param(0)]);
+    assert!(f.nodes.is_empty());
+}
+
+#[test]
 fn procedure_keeps_each_body_with_its_own_contract() {
     let source = "fn straight(x:U64)->U64 witness(x=5) requires x<=9 ensures result==x {return x;}
         fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9

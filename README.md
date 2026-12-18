@@ -332,6 +332,17 @@ assumes nonempty spellings and correct token codes, cursor bounds and
 scope inputs. Rust chooses the alias and export tables in scope, parses
 the body and formats errors.
 
+Within a block, [Omega](bootstrap/body.omega) selects the action and
+the exact tokens before and after each expression. A `let` evaluates
+its right side in the current scope, tries to bind the name and then
+checks the semicolon. Thus `let x=missing;` reports the unbound name
+even when `x` already exists. Each branch has its own locals.
+
+[Verus](src/column.rs) checks the consumed spans, binding order and
+the value returned by a successful block, including the flag and closing
+tokens. This assumes [Rust](src/front.rs) evaluates one expression per
+request, advances over that expression and returns the scope unmodified.
+
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
 takes five steps. A flag and value take 30, including the fallback

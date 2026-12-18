@@ -162,21 +162,20 @@ fn matches(a:Reg[4],b:Reg[4]) -> U64
     return select(a[0]==b[0],select(a[1]==b[1],right,0),0);
 }
 
-// Bind a name and expression, reject a misplaced loop, or return an
-// expression in the shape prescribed by the enclosing branch.
-fn statement(look:U64,branch:U64) -> Reg[8]
+// Action (reject, bind, return), prefix/suffix lengths and their tokens.
+// Slot 40 captures a name. Run the action after evaluating the expression.
+fn statement(look:U64,branch:U64) -> Reg[10]
     witness(look=4,branch=1) requires look<=33 && branch<=2
-    ensures result==[select(look==1,1,select(look==14,42,4)),
-        select(look==1,40,select(branch<=0,0,5)),
-        select(look==1,2,select(branch<=0,0,select(branch==1,6,7))),
-        select(look==1,41,select(branch<=0,0,8)),select(look==1,3,43),
-        select(look==1,0,select(branch<=0,0,9)),select(look==1,0,3),select(look==1,0,10)]
+    ensures result==[select(look==14,0,select(look==1,1,2)),
+        select(look==1,3,select(branch<=0,1,4)),select(look==1,1,select(branch<=0,2,3)),
+        select(look==1,1,4),select(look==1,40,5),select(look==1,2,select(branch==1,6,7)),8,
+        select(look==1,3,select(branch<=0,3,9)),select(branch<=0,10,3),10]
 {
-    let flag=select(branch<=0,0,select(branch==1,6,7));
-    return [select(look==1,1,select(look==14,42,4)),
-        select(look==1,40,select(branch<=0,0,5)),select(look==1,2,flag),
-        select(look==1,41,select(branch<=0,0,8)),select(look==1,3,43),
-        select(look==1,0,select(branch<=0,0,9)),select(look==1,0,3),select(look==1,0,10)];
+    let flag=select(branch==1,6,7);
+    return [select(look==14,0,select(look==1,1,2)),
+        select(look==1,3,select(branch<=0,1,4)),select(look==1,1,select(branch<=0,2,3)),
+        select(look==1,1,4),select(look==1,40,5),select(look==1,2,flag),8,
+        select(look==1,3,select(branch<=0,3,9)),select(branch<=0,10,3),10];
 }
 
 // Slots 0 and 1 give the exclusive end and first saved-contract slot.

@@ -250,6 +250,24 @@ impl column::RelationHost for Bindings<'_, '_, '_> {
     }
 }
 
+struct Locals<'a, 'src, 'env> {
+    parser: Parser<'src>,
+    env: Env<'env>,
+    nodes: &'a mut Nodes,
+}
+
+impl<'src> column::LocalHost<'src> for Locals<'_, 'src, '_> {
+    // verus-boundary b3cd73848b22dab6ef63cbddf1d46376f0a74025c44bb8bdf27b173a180b30d9 Lend the current scope to one expression without cloning or inserting its destination.
+    fn expression(&mut self, at: &mut column::Cursor<'src>, names: &mut Symbols<Value>) -> Result<Value> {
+        self.parser.cursor = *at;
+        std::mem::swap(&mut self.env.names, names);
+        let value = self.parser.expr(&self.env, self.nodes, None);
+        std::mem::swap(&mut self.env.names, names);
+        *at = self.parser.cursor;
+        value
+    }
+}
+
 struct Clauses<'a, 'src, 'env> {
     parser: Parser<'src>,
     vars: &'a Env<'env>,
@@ -768,29 +786,23 @@ impl<'a> Parser<'a> {
                 Depth => "CAPACITY: condition nesting".into(),
             })
     }
-    // verus-boundary 7221734458d82f6f8a61994b9bf5bbf3b5ac23c7acb0c32185a09e7a53030d9c Store local values and evaluate the selected return before consuming its terminator.
+    // verus-boundary ed23bcec9fcc1fa58996a21fe77d4fad9d221000180aa91aa8b52a2bbc440fd7 Hand off the branch-local table and report the first failed expression or statement.
     fn block(&mut self, mut env: Env, nodes: &mut Nodes, branch: u64) -> Result<Value> {
-        loop {
-            let mut name = String::new();
-            let mut result = None;
-            for op in column::statement(self.look(), branch) {
-                match op {
-                    40 => name = self.ident()?,
-                    41 => {
-                        let value = self.expr(&env, nodes, None)?;
-                        if env.names.bind(std::mem::take(&mut name).into_bytes(), value).is_none() {
-                            return Err("TYPE_ERROR: reassignment".into());
-                        }
-                    }
-                    42 => return Err("PROOF_GAP: loop must be the first statement of a scalar function".into()),
-                    43 => result = Some(self.expr(&env, nodes, None)?),
-                    _ => self.fixed(op)?,
-                }
-            }
-            if let Some(v) = result {
-                return Ok(v);
-            }
-        }
+        use column::StatementError::*;
+        let binding = self.binding.map(|(key, width)| (key.as_bytes(), width));
+        let mut names = std::mem::replace(&mut env.names, column::symbols());
+        let mut host = Locals { parser: *self, env, nodes };
+        let result = self.cursor.read_block(&mut names, &mut host, branch, binding);
+        self.used_width = host.parser.used_width;
+        result.map_err(|e| match e {
+            Mark(mark, got) => format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[mark as usize]),
+            Eof => "PARSE_ERROR: unexpected end of file".into(),
+            Invalid(name) => format!("PARSE_ERROR: invalid identifier {name}"),
+            Shadow(name) => format!("TYPE_ERROR: cannot shadow width parameter {name}"),
+            Reassignment => "TYPE_ERROR: reassignment".into(),
+            Loop => "PROOF_GAP: loop must be the first statement of a scalar function".into(),
+            Host(message) => message,
+        })
     }
     // verus-boundary df6aea09c412014faadc8f158b284906b958dfeacbd792f6fe483e7e7e3cf919 Supply the saved contract, state spelling and current width binding, then format the first error.
     fn countdown(&mut self, post: Self, name: &str) -> Result<Countdown> {

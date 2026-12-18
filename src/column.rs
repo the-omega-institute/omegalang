@@ -4282,16 +4282,303 @@ pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires look <= 33, branch <= 2,
     ensures
-        look == 1 ==> ext_equal(r, [1u64,40,2,41,3,0,0,0]),
-        look == 14 ==> r[0] == 42,
+        look == 14 ==> r[0] == 0,
+        look == 1 ==> ext_equal(r, [1u64,3,1,1,40,2,8,3,if branch == 0 {10} else {3},10]),
         look != 1 && look != 14 ==> match branch {
-            0 => ext_equal(r, [4u64,0,0,0,43,0,3,10]),
-            1 => ext_equal(r, [4u64,5,6,8,43,9,3,10]),
-            _ => ext_equal(r, [4u64,5,7,8,43,9,3,10]),
+            0 => ext_equal(r, [2u64,1,2,4,5,7,8,3,10,10]),
+            1 => ext_equal(r, [2u64,4,3,4,5,6,8,9,3,10]),
+            _ => ext_equal(r, [2u64,4,3,4,5,7,8,9,3,10]),
         },
 ))]
-pub fn statement(look: u64, branch: u64) -> [u64; 8] {
+fn statement(look: u64, branch: u64) -> [u64; 10] {
     generated_body::omega_statement([look, branch]).1
+}
+
+#[derive(Debug)]
+pub(crate) enum StatementError<'a> {
+    Mark(u64, &'a str),
+    Eof,
+    Invalid(&'a str),
+    Shadow(&'a str),
+    Reassignment,
+    Loop,
+    Host(String),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn statement_match(t: Token<'_>, code: u64, binding: Option<(&[u8],u64)>) -> bool {
+        if code == 40 { well_named(t,binding) } else { t.body == code }
+    }
+
+    // Each entry records the exact expression span, scope and returned value.
+    pub(crate) trait LocalTrace {
+        spec fn evaluations(&self) -> Seq<(usize,usize,Symbols<Value>,Value)>;
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait LocalTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> LocalTrace for T {}
+
+pub(crate) trait LocalHost<'a>: LocalTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(at)), marked_types(*old(at)), old(names).valid(),
+        ensures r.is_ok() ==> *final(names) == *old(names)
+            && suffix_of(*old(at),*final(at)) && final(at).position > old(at).position
+            && final(self).evaluations() == old(self).evaluations().push(
+                (old(at).position,final(at).position,*old(names),r.unwrap())),
+    ))]
+    fn expression(&mut self, at: &mut Cursor<'a>, names: &mut Symbols<Value>)
+        -> Result<Value,String>;
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), marked_types(*old(self)),
+            1 <= len <= 4, start + len <= 10,
+        ensures
+            r.is_err() ==> *old(self) == *final(self),
+            r.is_ok() == (len <= old(self).tokens.len() && forall|i:int| 0 <= i < len ==>
+                statement_match(#[trigger] old(self).tokens[i],code[start + i],binding)),
+            r.is_ok() ==> suffix_of(*old(self),*final(self)) && well_marked(*final(self))
+                && marked_types(*final(self)) && final(self).position == old(self).position + len,
+    ))]
+    fn statement_marks(&mut self, code: &[u64;10], start: usize, len: usize,
+        binding: Option<(&[u8],u64)>) -> Result<(),StatementError<'a>>
+    {
+        use StatementError::*;
+        let ts = self.tokens;
+        let mut i = 0;
+        while i < len {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(*self == *old(self) && ts == self.tokens),
+                verus_proof_expr!(well_marked(*self) && marked_types(*self)),
+                verus_proof_expr!(start + len <= 10), i <= ts.len(), i <= len, len <= 4,
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                    statement_match(#[trigger] ts[j],code[start + j],binding)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(len - i);
+            let want = code[start + i];
+            if i == ts.len() {
+                return Err(if want == 40 { Eof } else { Mark(want, "") });
+            }
+            let t = &ts[i];
+            if want == 40 {
+                match identifier(t.kind, t.operand, bound_spelling(t.raw,binding)) {
+                    1 => {}
+                    2 => return Err(Shadow(t.raw)),
+                    _ => return Err(Invalid(t.raw)),
+                }
+            } else if t.body != want {
+                return Err(Mark(want, t.raw));
+            }
+            i += 1;
+        }
+        self.take(len, Slot::Span).unwrap();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self), *old(self), *self);
+            type_suffix(*old(self), *old(self), *self);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Symbols<Value> {
+        pub closed spec fn snapshot(&self) -> Self { *self }
+    }
+
+    #[verifier::opaque]
+    pub closed spec fn local_rows(ts: Seq<Token<'_>>, origin: int, initial: Symbols<Value>,
+        rows: Seq<(usize,usize,Symbols<Value>,Value)>, names: Symbols<Value>, pos: int,
+        binding: Option<(&[u8],u64)>) -> bool
+        decreases rows.len()
+    {
+        if rows.len() == 0 { pos == origin && names == initial }
+        else {
+            let (start,end,before,value) = rows.last();
+            let i = start - origin;
+            &&& 3 <= i && start < end && end < origin + ts.len()
+            &&& ts[i-3].body == 1 && well_named(ts[i-2],binding) && ts[i-1].body == 2
+            &&& ts[end-origin].body == 3 && pos == end + 1
+            &&& !before.contains(ts[i-2].raw.spec_bytes())
+            &&& names.keys@.drop_last() == before.keys@
+            &&& names.keys@.len() == before.keys.len()+1
+            &&& names.keys@.last()@ == ts[i-2].raw.spec_bytes()
+            &&& names.values@ == before.values@.push(value)
+            &&& local_rows(ts,origin,initial,rows.drop_last(),before,start-3,binding)
+        }
+    }
+
+    pub open spec fn block_return(ts: Seq<Token<'_>>, branch: u64, start: int, end: int,
+        finish: int) -> bool
+    {
+        &&& start < end && 0 <= start && finish <= ts.len()
+        &&& if branch == 0 {
+            &&& 1 <= start && ts[start-1].body == 4
+            &&& finish == end + 2 && ts[end].body == 3 && ts[end+1].body == 10
+        } else {
+            &&& 4 <= start && ts[start-4].body == 4 && ts[start-3].body == 5
+            &&& ts[start-2].body == if branch == 1 { 6int } else { 7 }
+            &&& ts[start-1].body == 8
+            &&& finish == end + 3 && ts[end].body == 9 && ts[end+1].body == 3 && ts[end+2].body == 10
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).valid(),
+        ensures r.is_ok() ==> {
+            let rows = final(host).evaluations();
+            let (start,end,scope,value) = rows.last();
+            let base = old(self).position;
+            let ts = old(self).tokens@;
+            &&& rows.len() > 0 && rows.drop_last() == old(host).evaluations()
+            &&& suffix_of(*old(self),*final(self)) && base < final(self).position
+            &&& final(names).valid() && scope == *old(names) && start < end
+            &&& if r.unwrap().is_none() {
+                &&& start == base+3 && final(self).position == end+1
+                &&& ts.len() >= 3 && ts[0].body == 1 && well_named(ts[1],binding)
+                &&& ts[2].body == 2 && ts[end-base].body == 3
+                &&& !scope.contains(ts[1].raw.spec_bytes())
+                &&& final(names).keys@.drop_last() == scope.keys@
+                &&& final(names).keys.len() == scope.keys.len()+1
+                &&& final(names).keys@.last()@ == ts[1].raw.spec_bytes()
+                &&& final(names).values@ == scope.values@.push(value)
+            } else {
+                &&& start == base + if branch == 0 { 1int } else { 4 }
+                &&& *final(names) == scope && value == r.unwrap().unwrap()
+                &&& block_return(ts,branch,start-base,end-base,final(self).position-base)
+            }
+        },
+    ))]
+    fn read_statement<H: LocalHost<'a>>(&mut self, names: &mut Symbols<Value>,
+        host: &mut H, branch: u64, binding: Option<(&[u8],u64)>) -> Result<Option<Value>,StatementError<'a>>
+    {
+        let ts = self.tokens;
+        let code = statement(if ts.is_empty() { 0 } else { ts[0].body },branch);
+        if code[0] == 0 { return Err(StatementError::Loop); }
+        self.statement_marks(&code,3,code[1] as usize,binding)?;
+        #[cfg(verus_keep_ghost)]
+        let head: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+        let value = match host.expression(self,names) {
+            Ok(value) => value,
+            Err(e) => return Err(StatementError::Host(e)),
+        };
+        #[cfg(verus_keep_ghost)]
+        let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),head@,*self);
+            type_suffix(*old(self),head@,*self);
+            assert(ext_equal(host.evaluations().drop_last(),old(host).evaluations()));
+            assert(host.evaluations().last() == (head@.position,tail@.position,*names,value));
+        }
+        let result = if code[0] == 1 {
+            let mut key = Vec::new();
+            key.extend_from_slice(ts[1].raw.as_bytes());
+            if names.bind(key,value).is_none() { return Err(StatementError::Reassignment); }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(names.keys@.drop_last(),old(names).keys@)); }
+            None
+        } else { Some(value) };
+        self.statement_marks(&code,7,code[2] as usize,binding)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),tail@,*self);
+            let j = tail@.position - old(self).position;
+            assert(tail@.tokens[0] == ts[j]);
+            assert(host.evaluations().last().2 == *old(names));
+            if code[0] == 1 {
+                assert(ts[0].body == 1 && well_named(ts[1],binding) && ts[2].body == 2);
+                assert(ts[j].body == 3);
+                assert(names.keys@.last()@ == ts[1].raw.spec_bytes());
+                assert(!old(names).contains(ts[1].raw.spec_bytes()));
+                assert(names.values@ == old(names).values@.push(value));
+            } else {
+                assert(tail@.tokens[1] == ts[j+1]);
+                if branch != 0 { assert(tail@.tokens[2] == ts[j+2]); }
+                assert(block_return(ts@,branch,head@.position-old(self).position,j,
+                    self.position-old(self).position));
+            }
+        }
+        Ok(result)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2,
+            old(names).valid(), old(host).evaluations().len() == 0,
+        ensures r.is_ok() ==> {
+            let rows = final(host).evaluations();
+            let (start,end,scope,value) = rows.last();
+            let base = old(self).position;
+            &&& rows.len() > 0 && suffix_of(*old(self),*final(self))
+            &&& *final(names) == scope && value == r.unwrap()
+            &&& local_rows(old(self).tokens@,base as int,*old(names),rows.drop_last(),
+                scope,start - if branch == 0 { 1int } else { 4 },binding)
+            &&& block_return(old(self).tokens@,branch,start-base,end-base,final(self).position-base)
+        },
+    ))]
+    pub(crate) fn read_block<H: LocalHost<'a>>(&mut self, names: &mut Symbols<Value>,
+        host: &mut H, branch: u64, binding: Option<(&[u8],u64)>) -> Result<Value,StatementError<'a>>
+    {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal(local_rows);
+            assert(local_rows(self.tokens@,self.position as int,*names,
+                host.evaluations(),*names,self.position as int,binding));
+        }
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self))),
+                verus_proof_expr!(well_marked(*self) && marked_types(*self)),
+                verus_proof_expr!(suffix_of(*old(self),*self)), branch <= 2,
+                verus_proof_expr!(names.valid()),
+                verus_proof_expr!(local_rows(old(self).tokens@,old(self).position as int,old(names).snapshot(),
+                    host.evaluations(),names.snapshot(),self.position as int,binding)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(self.tokens.len());
+            #[cfg(verus_keep_ghost)]
+            let entry: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+            let result = self.read_statement(names, host, branch, binding)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                suffix_step(*old(self), entry@, *self);
+                type_suffix(*old(self), entry@, *self);
+                let i = entry@.position - old(self).position;
+                let ts = entry@.tokens;
+                let all = old(self).tokens;
+                let j = host.evaluations().last().1 - entry@.position;
+                assert(ts[0] == all[i]);
+                assert(ts[j] == all[i+j]);
+                if result.is_none() {
+                    assert(ts[1] == all[i+1]);
+                    assert(ts[2] == all[i+2]);
+                    assert(local_rows(all@,old(self).position as int,*old(names),host.evaluations(),
+                        *names,self.position as int,binding)) by {
+                        reveal(local_rows);
+                    }
+                } else {
+                    assert(ts[j+1] == all[i+j+1]);
+                    if branch != 0 {
+                        assert(ts[1] == all[i+1]);
+                        assert(ts[2] == all[i+2]);
+                        assert(ts[3] == all[i+3]);
+                        assert(ts[j+2] == all[i+j+2]);
+                    }
+                }
+            }
+            if let Some(v) = result { return Ok(v); }
+        }
+    }
 }
 
 pub(crate) struct Procedure {
