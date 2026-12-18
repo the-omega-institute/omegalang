@@ -472,6 +472,28 @@ pub fn omega_emit_plan(x: [u64; 4]) -> (bool, [u64; 4]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 4u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (3u64 as int) <= (x[0] as int) { 3u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (3u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (2u64 as int) <= (x[0] as int) { 2u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (2u64 as int) { t2 as int } else { t1 as int };
+                let t4 = if (x[2] as int) <= (x[1] as int) { t3 as int } else { 0u64 as int };
+                r.1[0] == t4 && r.1[1] == x[3] && r.1[2] == x[4] && r.1[3] == x[5] && r.1[4] == x[6] && r.1[5] == x[7] && r.1[6] == x[8] && r.1[7] == 0u64 && r.1[8] == 0u64
+            },
+))]
+pub fn omega_trace_key(x: [u64; 9]) -> (bool, [u64; 9]) {
+    assert!(x[0] <= 4u64);
+    let t0 = if 3u64 <= x[0] { 3u64 } else { 0u64 };
+    let t1 = if x[0] <= 3u64 { t0 } else { 0u64 };
+    let t2 = if 2u64 <= x[0] { 2u64 } else { t1 };
+    let t3 = if x[0] <= 2u64 { t2 } else { t1 };
+    let t4 = if x[2] <= x[1] { t3 } else { 0u64 };
+    (true, [t4, x[3], x[4], x[5], x[6], x[7], x[8], 0u64, 0u64])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 4u64 && x[1] <= 1u64 && x[2] <= 1u64 && x[3] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

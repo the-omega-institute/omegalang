@@ -636,7 +636,13 @@ and the low word is 0. Each gets a temporary even though the body records
 the pair once. A predicate borrow always has its own record.
 [Verus](src/column.rs) checks operand lookup, arithmetic, error priority
 and the exact additions to both buffers. A rejected node changes neither.
-[Rust](src/proof.rs) supplies the nodes and their exact word history.
+[trace_key](bootstrap/word.omega) indexes only body limbs. Its key keeps
+the operation and the full tag and value of each of the three sources
+in order. For example, two inputs that happen to hold MAX have different
+keys when each is added to 1. A low word and its carry have the same key,
+even if other nodes intervene. Verus proves for the entire supplied SSA
+that a record is shared exactly when an earlier body limb has those
+same sources and operation. The lookup uses the existing nine-word index.
 
 For a countdown, `row_loop` supplies the comparison and any decrement.
 Starting at 2 with guard 3 produces just the failed test. Starting at 5
@@ -668,15 +674,15 @@ template error rolls back just the failing row. The proof records of
 prior output do not exist at runtime.
 
 For each witness or batch of up to 256 replay inputs, [Rust](src/proof.rs)
-validates the function once. It prepares the ordered checks and records
-which body limbs share the same operation, operands and incoming bit.
+validates the function once. It supplies the ordered checks and calls
+the verified traversal to prepare the node plans once for all rows.
 Each row starts with empty temporary and conversion buffers. The generated
 `row` supplies the next phase and the exact SSA range to visit.
 [Verus](src/column.rs) checks the production traversal and its progress.
 On success there is one temporary per node. On fallback only the predicate
 prefix has run and the last conversion records a failed guard. This assumes
-the supplied SSA, predicate boundary, comparison lists, full word keys
-and loop parameters faithfully describe the function. Rust also handles
+the supplied SSA, predicate boundary, comparison lists and loop parameters
+faithfully describe the function. Rust also handles
 the cached templates, genesis, tactic, ordered witness names and final
 UTF-8 checks. It passes the original batch, cursor and pending cells back
 unchanged between calls, only after the consumer accepts each part.
