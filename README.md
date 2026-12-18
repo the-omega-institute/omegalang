@@ -757,14 +757,20 @@ Use a fresh index in `forall`, `exists` and `fold`. In `forall j in 0..2 => x[j]
 
 `fold(i in 0..3, n:U64=0 => n+n+x[i])` visits three lanes in order. For `[1,2,3]`, `n` takes the values 1, 4 and 11. Use a fixed count from 1 to 64 and a scalar or register state. The two local names must be fresh. Each step is expanded into the same checked SSA and counts toward its limits, including overwritten computations. Folds cannot nest or appear inside a quantified range.
 
-The [Omega node table rule](bootstrap/expr.omega) gives an exact hit
-priority. A miss can try an equivalent expression only in a success
-contract that has added no nodes to the body. A typed identity returns
-its source. Reused operations still undergo the requested width check.
-Only appending a node spends one of the 4,096 slots shared by all
-functions. [Verus](src/column.rs) checks the resulting vector, including
-the new index and unchanged prefix. Rust supplies the previous functions'
-node count, the body boundary and the contract phase.
+The [Omega node table rule](bootstrap/expr.omega) selects the local SSA
+slot. Each operation searches the exact index once. A hit wins even when
+all 4,096 slots across functions are taken. On a miss, only an unextended
+success contract can consult the original body's representatives. The first
+such query builds the table. A typed identity such as `x + 0` can return
+`x` directly. Reused and newly appended operations retain the requested
+width check. Only appending spends a slot.
+
+[Verus](src/column.rs) checks the lookup, the optional probe, the returned
+slot and width obligation, and preservation of the original body and its
+cached representatives. Equivalence assumes the values satisfy the body's
+operations and literal values. [Rust](src/front.rs) supplies the previous
+node count, body boundary and contract phase, keeps the index and body
+in sync across rollback, and submits the returned obligation.
 
 A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
 Successful contracts try the original SSA keys first. On a miss,

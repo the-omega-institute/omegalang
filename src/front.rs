@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Intern, Lookup, Pair, Slot, TypeError, TypeUse, Vocabulary, Words},
+    column::{self, DeclError, Heading, Pair, Slot, TypeError, TypeUse, Vocabulary, WordCache},
 };
 use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -51,39 +51,36 @@ struct Nodes {
     body_len: usize,
     // Success-contract only. Each pair was found by both complete chains.
     projections: column::Projections,
-    words: Option<std::cell::OnceCell<Words>>,
+    words: WordCache,
 }
 
 impl Nodes {
-    // verus-boundary 675135f0290f55887c22ef093652fdc33cc75faacbaca11a2dbaf795dc99a6d3 Initialize each body with its own empty SSA index.
+    // verus-boundary 978780acded1ec226f1f152a948737fd4d6f2b3693f0f75ebfc3cc89f8c241e7 Initialize each body with its own empty SSA index.
     fn new() -> Self {
         Self {
             ordered: Vec::new(), index: column::node_index(), body_len: 0,
-            projections: column::projections(), words: None,
+            projections: column::projections(), words: WordCache::Off,
         }
     }
 
-    // verus-boundary bd9e4702b65c4301fabb4b18cb47c93978aac97caaafb953bf7f0365d13c7f40 Enable read-only alternate lookups only before a contract has introduced new nodes.
-    fn words(&self) -> Option<&Words> {
-        if self.body_len != self.ordered.len() { return None; }
-        Some(self.words.as_ref()?.get_or_init(|| column::words(&self.ordered)))
-    }
-
-    // verus-boundary 7799573ca89613fa2b67ea2b74ff560a768e2880411be748fab190566d142ac7 Preserve exact and projected matches before resolving equivalent arithmetic operands.
-    fn equation(&self, x: Atom, y: Atom) -> Bound {
+    // verus-boundary 5e872701c15c4fde0c9ca3be40c001bdf07c1acb2dfba6887f1bcba722736d96 Preserve exact and projected matches before resolving equivalent arithmetic operands.
+    fn equation(&mut self, x: Atom, y: Atom) -> Bound {
         let y = column::bind_view(x, y, self.projections.get(y));
-        if x != y && let Some(words) = self.words() {
-            return column::word_equation(x, y, &words.roots);
+        if x != y && self.body_len == self.ordered.len() {
+            self.words.prepare(&self.ordered);
+            if let WordCache::Ready(words) = &self.words {
+                return column::word_equation(x, y, &words.roots);
+            }
         }
         (x, y)
     }
 
-    // verus-boundary d0af96c3bcffac2415c159814cb2969a576c7e3be80079404c41ce649ca38657 Discard only a proven sum's private contract nodes and retain all executable obligations.
+    // verus-boundary f336e32f9f705397ef5c54b522f7e016048fcb21bbf60820c1b126cfef8a1e35 Discard only a proven sum's private contract nodes and retain all executable obligations.
     fn sum_equation(&mut self, vars: &Env, (x, y): Bound) -> Bound {
         let body = self.body_len;
         let extra = |a: Atom| matches!(a, Atom::Temp(i) if i >= body);
         let (checked, written) = if extra(x) { (y, x) } else { (x, y) };
-        if x == y || extra(checked) || self.words.is_none() {
+        if x == y || extra(checked) || matches!(self.words, WordCache::Off) {
             return (x, y);
         }
         // A narrower intermediate or an inlined call can require a check of
@@ -312,16 +309,12 @@ impl Bindings<'_, '_, '_> {
 }
 
 impl column::WordHost for Bindings<'_, '_, '_> {
-    // verus-boundary 217c4ef3e2fb0262e0993e30eee529503fbad00ca38df40eeb2a7ce980488b1c Intern the requested SSA node and bound materialized lanes only.
+    // verus-boundary 7df2cc3d1358941e705ef085fd496d2fae3c52ad22260195b441cd1e05a9d95e Intern the requested SSA node and bound materialized lanes only.
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
         if self.retry && let Some(t) = self.nodes.projections.probe(&self.nodes.index, node) {
             return Ok(t);
         }
-        match width {
-            Some(bits) => self.parser.checked(self.nodes, node, self.token,
-                |a| self.vars.bounded(a, bits, self.token)),
-            None => self.parser.intern(self.nodes, node, self.token),
-        }
+        self.parser.intern(self.vars, self.nodes, node, self.token, width)
     }
 
     // verus-boundary c829e82971db1a77e5fa246bc59069bfec43d02c8e1eaa254ceb06e4281c558f Submit the requested index, exactness or width check at the original operator.
@@ -379,9 +372,9 @@ struct Caller<'a, 'src, 'env> {
 }
 
 impl column::CallHost for Caller<'_, '_, '_> {
-    // verus-boundary 813ec54d616618bf95ab8ffb90b28bfa1a9f450736a6da8f4e8085f4a8b19720 Record each substituted node and return the caller's actual SSA binding.
+    // verus-boundary 89b6b0d76833a0f454b03fe40a42caa741d441d3f95662f5b246f08c2fa81d23 Record each substituted node and return the caller's actual SSA binding.
     fn intern(&mut self, node: Node) -> std::result::Result<Atom, column::InlineError> {
-        self.parser.intern(self.nodes, node, self.token).map_err(column::InlineError::Host)
+        self.parser.intern(self.vars, self.nodes, node, self.token, None).map_err(column::InlineError::Host)
     }
 
     // verus-boundary 3adc63c484cd50321b00c9e469758c0d5f84cfaa1e40d99a39d4fc2111a2a0d0 Read each ordered local check with its original reason.
@@ -473,25 +466,16 @@ impl<'a> Parser<'a> {
             TypeUse::Alias(name) => types.get(name).copied().ok_or_else(|| "TYPE_ERROR: unknown type".into()),
         }
     }
-    // verus-boundary e5054cd1986e142c973aeb06bf8810eb6146e1c849299ccbb951a2b0e7a16904 Intern a typed operation or report the source token at the bounded table limit.
-    fn intern(&self, nodes: &mut Nodes, node: Node, token: usize) -> Result<Atom> {
-        self.checked(nodes, node, token, Ok)
-    }
-
-    // verus-boundary d0422de3bad65bbc816d52bbaf829bb24a7f18b62d83742b311b60ad42d63f9c Supply contract context, probe the frozen body on request and apply the width check.
-    fn checked(&self, nodes: &mut Nodes, node: Node, token: usize, bound: impl FnOnce(Atom) -> Result<Atom>) -> Result<Atom> {
-        let mut lookup = if nodes.words.is_some() { Lookup::Contract } else { Lookup::Direct };
-        loop {
-            match nodes.index.record(&mut nodes.ordered, node, self.node_base, nodes.body_len, lookup) {
-                Intern::Full => return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}")),
-                Intern::Source(a) => return Ok(a),
-                Intern::Reuse(i) | Intern::Append(i) => return bound(Atom::Temp(i)),
-                Intern::Probe => {
-                    let words = nodes.words.as_ref().unwrap().get_or_init(|| column::words(&nodes.ordered));
-                    lookup = words.lookup(node);
-                }
-            }
+    // verus-boundary 729abb9260210b171425a2a51e9758f41a89f0a8868c65468e6b6b921f098982 Submit the verified binding's width check or report capacity at the original token.
+    fn intern(&self, vars: &Env, nodes: &mut Nodes, node: Node, token: usize, width: Option<u16>) -> Result<Atom> {
+        let action = nodes.index.record(&mut nodes.ordered, node, self.node_base, nodes.body_len, &mut nodes.words);
+        let Some((a, check)) = action.binding(width) else {
+            return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}"));
+        };
+        if let Some(key) = check {
+            vars.obligation(key, "bit width", token)?;
         }
+        Ok(a)
     }
 
     // verus-boundary 917c48a08a37b18c3a080597274cde4776fc50e8eece16f7bd17a10548e07226 Match the entire lexeme at a lookahead offset against the generated vocabulary.
@@ -897,7 +881,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary e52306ce792fff6c44d1c724c8ddcbd259d23fe5d18cf1113ff49c6ac42ce8b5 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
+    // verus-boundary 3ac5891a32ddefb28f8f810c43184f553f9edc8a1e31186c4f68c7b92d4f6fd1 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -1022,9 +1006,9 @@ impl<'a> Parser<'a> {
                     env.contract_mode = mode;
                     match source {
                         0 => {
-                            nodes.words = Some(std::cell::OnceCell::new());
+                            nodes.words = WordCache::Pending;
                             let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;
-                            nodes.words = None;
+                            nodes.words = WordCache::Off;
                             let same = column::success_guard(&f.guard, &enabled);
                             if !column::contract_accept(false, equal.len(), same) {
                                 return Err("PROOF_GAP: success guard differs from contract".into());

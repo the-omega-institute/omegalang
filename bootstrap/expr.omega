@@ -97,19 +97,18 @@ fn sub_zero(tag:U64,ta:U64,a:U64,tb:U64,b:U64) -> U64
     return select(ta==tb,select(a==b,proof,0),0);
 }
 
-// An exact hit always wins. Only an unextended success contract may
-// request a second lookup (3), return a typed source (4) or reuse an
-// equivalent operation with its width check (5). Only appends spend space.
-fn intern(base:U64,used:U64,earlier:U64,body:U64,view:U64) -> U64
-    witness(base=4095,used=1,earlier=0,body=1,view=1)
+// Slots 0..4095 may name a hit or the next append. 4096 means full,
+// 4097 requests a frozen-body probe and 4098 returns a typed source.
+fn intern(base:U64,used:U64,earlier:U64,body:U64,view:U64,other:U64) -> U64
+    witness(base=4095,used=1,earlier=1,body=1,view=3,other=0)
     requires base<=4096 && used<=4096 && earlier<=used && body<=4096 && view<=3
-    ensures result == select(earlier==used,
-        select(body==used,select(view==0,select(base+used<=4095,2,0),view+2),
-            select(base+used<=4095,2,0)),1)
+    ensures result==select(earlier==used,select(body==used,
+        select(view==0,select(base+used<=4095,used,4096),select(view==3,other,4096+view)),
+        select(base+used<=4095,used,4096)),earlier)
 {
-    let fresh=select(base+used<=4095,2,0);
-    let lookup=select(view==0,fresh,view+2);
-    return select(earlier==used,select(body==used,lookup,fresh),1);
+    let fresh=select(base+used<=4095,used,4096);
+    let lookup=select(view==0,fresh,select(view==3,other,4096+view));
+    return select(earlier==used,select(body==used,lookup,fresh),earlier);
 }
 
 // Check the original U64 values before the host narrows storage indices.
