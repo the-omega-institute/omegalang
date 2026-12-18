@@ -1968,12 +1968,51 @@ verus! {
     }
 }
 
-impl Node {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (match *self {
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn predicate_node(n: Node) -> bool {
+        match n {
             Node::Limb { op, high, .. } => op == Op::Sub && high,
             _ => false,
-        }),
+        }
+    }
+}
+
+// A guard extends the accepted precondition prefix. The caller keeps the
+// earlier nodes intact and passes the first position that still needs a check.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start <= nodes.len(), nodes.len() <= 4096,
+        forall|j:int| 0 <= j < start ==> predicate_node(#[trigger] nodes@[j]),
+    ensures
+        r.is_ok() == (forall|j:int| 0 <= j < nodes.len() ==> predicate_node(#[trigger] nodes@[j])),
+        r.is_ok() ==> r.unwrap() == nodes.len(),
+        r.is_err() ==> r == Err(if guard { 3u64 } else { 2u64 }),
+))]
+pub(crate) fn predicate_end(nodes: &[Node], start: usize, guard: bool) -> Result<usize,u64> {
+    let mut pos = start;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            pos <= nodes.len(), nodes.len() <= 4096,
+            verus_proof_expr!(forall|j:int| 0 <= j < pos ==> predicate_node(#[trigger] nodes@[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(nodes.len() - pos);
+        let valid = pos < nodes.len() && nodes[pos].input_borrow();
+        let [action,next] = generated_decl::omega_predicate_step([
+            guard as u64, pos as u64, nodes.len() as u64, valid as u64,
+        ]).1;
+        match action {
+            0 => return Ok(next as usize),
+            1 => pos = next as usize,
+            _ => return Err(action),
+        }
+    }
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == predicate_node(*self),
     ))]
     pub fn input_borrow(&self) -> bool {
         generated_wiring::omega_input_borrow([self.ordered().0]).1[0] == 1
@@ -14529,7 +14568,19 @@ impl Symbols<Value> {
             assert forall|i:int| 0 <= i < params@.len() implies
                 input_type(#[trigger] params@[i]) && self.keys@[i]@ == names@[i].spec_bytes()
                 && input_row(params@,i,self.values@[i],false) by {
-                if i < old(params).len() { assert(params@[i] == old(params)@[i]); }
+                if i < old(params).len() {
+                    assert(params@[i] == old(params)@[i]);
+                    assert(names@[i] == old(names)@[i]);
+                    assert(self.keys@[i] == old(self).keys@[i]);
+                    assert(self.values@[i] == old(self).values@[i]);
+                    assert(input_row(old(params)@,i,old(self).values@[i],false));
+                } else {
+                    assert(i == old(params).len());
+                    assert(names@[i] == name && params@[i] == ty);
+                    assert(self.keys@[i]@ == name.spec_bytes());
+                    assert(self.values@[i].lanes.len() == 0);
+                }
+                assert(input_row(params@,i,self.values@[i],false));
             }
             assert(self.formal_rows(names@,params@,false));
         }

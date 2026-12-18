@@ -141,6 +141,20 @@ limit or final carry or borrow check. A full word needs no width check.
 `keep` retains the prefix needed by both sides of every new bound.
 Verus checks both rules. Rust supplies the original key, stores the
 first reason in the bound table and reports a full table at the operator.
+
+[bind_ssa](src/column.rs) connects projection lookup, insertion and the
+width check. With a full table an existing sum still binds its original
+slot and retains its width check. A projected selection reuses the value
+of an existing slot. The proof assumes the supplied projections agree
+under evaluation and the index describes the current ordered nodes.
+
+[predicate_step](bootstrap/decl.omega) admits only the high subtraction
+outputs used for comparisons. The guard continues at the end of the
+preconditions. Verus checks the scan assuming the host preserves that
+prefix. Rust supplies a separate empty node table for the fallback.
+The return check rejects a computed fallback even when the successful
+branch already computed the same expression.
+
 The [Omega prefix rules](bootstrap/terminal.omega) choose the operand
 and its span. An opening parenthesis makes `select(x` a choice, while
 `m::select(x` calls an exported function and `select +` reads a name.

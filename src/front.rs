@@ -789,7 +789,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary 9e1edc86bf0fc52b07cc9132ec5aa839c7cc5469766ba6ad12cbae177b724d35 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary e97dc29a565016edf282e640aba557d1cb2c046244f8ca6bbacbe9b7c08bb77d Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -823,10 +823,11 @@ impl<'a> Parser<'a> {
         let mut nodes = Nodes::new();
         f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
         column::append_limits(&mut f.requires, &implicit);
-        if !nodes.ordered.iter().all(Node::input_borrow) {
-            return Err("PROOF_GAP: preconditions require scalar comparisons".into());
-        }
-        f.predicate_len = nodes.ordered.len();
+        let predicate_error = |code| match code {
+            2 => "PROOF_GAP: preconditions require scalar comparisons",
+            _ => "PROOF_GAP: guard arithmetic",
+        };
+        f.predicate_len = column::predicate_end(&nodes.ordered, 0, false).map_err(predicate_error)?;
         let mut post = Self {
             cursor: self.cursor.defer(open).ok_or("PARSE_ERROR: missing body")?,
             ..*self
@@ -842,10 +843,8 @@ impl<'a> Parser<'a> {
                 Phase::Matched => {}
                 Phase::Guard => {
                     f.guard = self.conditions(&env, &mut nodes, 0, &[])?.1;
-                    if !nodes.ordered.iter().all(Node::input_borrow) {
-                        return Err("PROOF_GAP: guard arithmetic".into());
-                    }
-                    f.predicate_len = nodes.ordered.len();
+                    f.predicate_len = column::predicate_end(&nodes.ordered, f.predicate_len, true)
+                        .map_err(predicate_error)?;
                 }
                 Phase::Block(calls, branch) => {
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };

@@ -98,6 +98,34 @@ fn procedure_keeps_each_body_with_its_own_contract() {
 }
 
 #[test]
+fn guard_extends_the_precondition_prefix_without_evaluating_success_on_failure() {
+    let src = "fn take(x:Nat[128],y:Nat[128])->(bool,Nat[128])
+        witness(x=[0,1],y=[1,0]) requires y<=y
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        {if x>=y {return (true,x-y);} else {return (false,x);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.predicate_len, 4);
+    assert!(f.nodes.len() > f.predicate_len);
+    assert_eq!(column::predicate_end(&f.nodes[..2],0,false),Ok(2));
+    assert_eq!(column::predicate_end(&f.nodes[..4],2,true),Ok(4));
+    assert_eq!(column::predicate_end(&f.nodes,0,false),Err(2));
+    assert_eq!(column::predicate_end(&f.nodes,2,true),Err(3));
+    let circuit = finite::encode(&f).unwrap();
+    for (input,want) in [
+        ([0,1,1,0],(true,vec![u64::MAX,0])),
+        ([1,0,0,1],(false,vec![1,0])),
+        ([0,1,0,1],(true,vec![0,0])),
+    ] {
+        assert_eq!(native::interpret(&f,&input).unwrap(),want);
+        assert_eq!(circuit.observe(&input).unwrap(),want);
+    }
+    let changed = src.replace("(false,x)", "(false,x-y)");
+    assert_eq!(front::parse(&changed).unwrap_err(),
+        "PROOF_GAP: fallback arithmetic has no execution path");
+}
+
+#[test]
 fn procedure_reports_the_first_failure_in_execution_order() {
     let pair = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
         ensures result.0==true ==> (x>=y && result.1==x-y)
