@@ -3949,8 +3949,8 @@ pub fn register_item(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19,35,20,5]),
-        !fold ==> ext_equal(r, [1u64,30,8,31,5,0,0,0,0,0]),
+    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19,10,20,5]),
+        !fold ==> ext_equal(r, [1u64,8,8,31,5,0,0,0,0,0]),
 ))]
 pub fn operand_form(fold: bool) -> [u64; 10] {
     generated_operand::omega_form([fold as u64]).1
@@ -3959,10 +3959,13 @@ pub fn operand_form(fold: bool) -> [u64; 10] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Child {
     Done, Grouped, InvalidComparison, Save(u64, bool), Select, Lane,
+    Byte, Argument, Start(u64), Repeat(usize), Finish,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= state <= 7,
+    requires 1 <= state <= 11,
+        state == 10 ==> done == 0 && count > 0,
+        state == 11 ==> 1 <= done <= count,
     ensures r == (if state == 1 { Child::Done }
         else if state == 2 { Child::Grouped }
         else if state <= 4 && reg { Child::InvalidComparison }
@@ -3970,10 +3973,18 @@ pub(crate) enum Child {
         else if state == 4 { Child::Save(5, equal) }
         else if state == 5 { Child::Save(6, equal) }
         else if state == 6 { Child::Select }
-        else { Child::Lane }),
+        else if state == 7 { Child::Lane }
+        else if state == 8 { Child::Byte }
+        else if state == 9 { Child::Argument }
+        else if state == 10 { Child::Start(11) }
+        else if done < count { Child::Repeat(done) }
+        else { Child::Finish }),
+        r is Start ==> count > 0 && done == 0,
+        r is Repeat ==> done < count && count-(done+1) < count-done,
+        (r == Child::Finish) == (state == 11 && done == count),
 ))]
-pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool) -> Child {
-    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end]);
+pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, count: usize) -> Child {
+    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end, done as u64, count as u64]);
     match action {
         0 => Child::InvalidComparison,
         1 => Child::Done,
@@ -3981,7 +3992,12 @@ pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool) -> Child {
         4 => Child::Save(action, eq == 1),
         5 | 6 => Child::Save(action, equal),
         7 => Child::Select,
-        _ => Child::Lane,
+        8 => Child::Lane,
+        9 => Child::Byte,
+        10 => Child::Argument,
+        11 => Child::Start(action),
+        12 => Child::Repeat(done),
+        _ => Child::Finish,
     }
 }
 

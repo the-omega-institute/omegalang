@@ -137,8 +137,16 @@ Verus checks each action, the comparison flag and the order of all four
 values when reducing a selection, including preservation of the enclosing
 values. This assumes Rust saves the arguments in order and restores the
 correct parent. Rust also resolves names, supplies the body boundary,
-binds SSA nodes and records checks. The readers for `byte`, `fold` and
-function arguments still call the expression parser for their children.
+binds SSA nodes and records checks.
+
+Function arguments, `byte` indices, fold seeds and updates share the same
+expression loop. A nested call preserves the arguments already collected
+by its parent. The index type is checked before reading the text. A fold
+reads its seed once before binding local names. Omega chooses whether
+to replay the update or return to the parent after the last iteration.
+Verus checks these actions and the bounds and progress of each replay.
+Rust stores calls, local bindings and the update cursor. The proof assumes
+correct restoration of the cursor, scope, iteration count and arguments.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

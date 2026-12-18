@@ -7417,6 +7417,55 @@ const FOLD: &str = "fn digits(x:Reg[3])->U64
     {return fold(i in 0..3, n:U64=0 => n+n+x[i]);}";
 
 #[test]
+fn child_calls_resume_in_the_right_frame_across_fold_updates() {
+    let src = r#"
+        fn take(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=255 && b<=255
+            ensures result==a {return a;}
+        fn trace(x:U64)->U64 witness(x=1) requires x<=3
+            ensures result==fold(i in 0..4,n:U64=byte(x,"abcd")=>n+byte(take(i,0),"ABCD"))
+            { return fold(i in 0..4,n:U64=byte(x,"abcd")=>n+byte(take(i,0),"ABCD")); }
+        fn out(x:U64)->U64 witness(x=1) requires x<=3
+            ensures result==byte(x,"abcd")
+            { return take(byte(x,"abcd"),take(x,fold(i in 0..2,n:U64=x=>take(n,i)))); }
+    "#;
+    let fs = front::parse(src).unwrap();
+    for (f, extra) in [(&fs[1], 65+66+67+68), (&fs[2], 0)] {
+        proof::validate(f).unwrap();
+        let cert = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+        for x in 0..4 {
+            let expected = [97+x+extra];
+            assert_eq!(native::interpret(f, &[x]).unwrap().1, expected);
+            assert_eq!(cert.observe(&[x]).unwrap().1, expected);
+        }
+    }
+}
+
+#[test]
+fn operand_suspension_keeps_first_errors_and_the_scanner_depth_limit() {
+    let program = |expr: &str| format!(
+        "fn take(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=3 && b<=3
+         ensures result==a {{return a;}}
+         fn test(x:U64)->U64 witness(x=1) requires x<=3 ensures result==x {{return {expr};}}"
+    );
+    for (expr, first) in [
+        ("take([x],unknown)", "TYPE_ERROR: argument 1 of take at token "),
+        ("take(take(x,x))", "PARSE_ERROR: expected ,, got"),
+        ("byte([x],unknown)", "TYPE_ERROR: byte index must be scalar"),
+        ("take(fold(i in 0..1,n:U64=x=>n),n)", "TYPE_ERROR: unbound n"),
+        ("fold(i in 0..2,n:U64=n=>n)", "TYPE_ERROR: unbound n"),
+        ("fold(i in 0..2,n:U64=x=>[i])", "TYPE_ERROR: fold state at iteration 0"),
+    ] {
+        let error = front::parse(&program(expr)).unwrap_err();
+        assert!(error.starts_with(first), "{expr}: {error}");
+    }
+    let nested = |n| program(&format!("{}x{}", "take(".repeat(n), ",x)".repeat(n)));
+    let fs = front::parse(&nested(front::DEPTH)).unwrap();
+    assert_eq!(native::interpret(&fs[1], &[2]).unwrap().1, [2]);
+    assert!(front::parse(&nested(front::DEPTH+1)).unwrap_err().starts_with("CAPACITY: nesting"));
+}
+
+#[test]
 fn fold_is_left_to_right_and_certified() {
     let f = front::parse(FOLD).unwrap().remove(0);
     proof::emit("", std::slice::from_ref(&f)).unwrap();

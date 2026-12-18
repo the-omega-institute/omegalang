@@ -291,6 +291,29 @@ struct Parser<'a> {
     binding: Option<(&'a str, u64)>,
     used_width: bool,
 }
+
+// Calls can nest arbitrarily within the scanner's depth limit.
+struct Invocation<'s> {
+    callee: &'s Function,
+    schedule: column::Call,
+    argument: usize,
+    args: Vec<Atom>,
+}
+
+// A fold cannot nest. Its private bindings live only until the last update.
+struct Folding<'a, 's> {
+    env: Env<'s>,
+    index: String,
+    state: String,
+    slot: usize,
+    ty: Type,
+    body: Parser<'a>,
+    done: usize,
+    count: usize,
+    arrow: u64,
+    close: u64,
+}
+
 impl<'a> Parser<'a> {
     // verus-boundary b7c247a3c7a3a9bab43ca7b0196c47b3ce3bd6b35a920708858a1154e3cca1df Read the next .omega token without consuming it.
     fn peek(&self) -> &'a str {
@@ -431,19 +454,13 @@ impl<'a> Parser<'a> {
         Ok(Value { reg, bits, lanes })
     }
 
-    // verus-boundary 5c6300f36ca614dd11f41f1975b42ec02d5edcc048cb29154ca0a7d43548bc5e Resolve an operand name, its optional subscript or a local call.
+    // verus-boundary 5656b1009bc681f816cd6bf198d7bf72093ad4ea83be2b53fe48cabb1ce37287 Bind an expanded index or value name and its optional subscript.
     fn named(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>,
-        token: usize, name: &'a str,
+        token: usize, name: &'a str, source: u64, bracket: u64,
     ) -> Result<Value> {
-        let local = lane.is_some_and(|(key, _)| same_name(key, name));
-        let [_, _, source, bracket] = column::suffix(self.mark(0), local);
         let current;
         let value = match source {
-            1 => {
-                self.punctuation(source)?;
-                return self.call(name, &[], vars, nodes, lane, token);
-            }
             2 => {
                 current = Value::scalar(Atom::Const(lane.unwrap().1 as u64), 0);
                 &current
@@ -496,26 +513,20 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary 94a9049e035eac02f40656aad54e070199b8ab07c3167ecdf0600b666e3875b2 Read the decoded literal and intern its reverse-ordered selection chain.
-    fn byte(
-        &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, token: usize,
-    ) -> Result<Value> {
-        let mut index = Atom::Const(0);
+    // verus-boundary 4bd72f0ce57ac6828288b2d82668a0740f762a2660a1dc6c6ab0aef083f2cdcd Finish a checked byte index and bind the reverse-ordered selection chain.
+    fn byte(&mut self, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
+        if !column::scalar_operand(value.reg, value.bits) {
+            return Err("TYPE_ERROR: byte index must be scalar".into());
+        }
+        let index = value.lanes[0];
+        let plan = column::operand_form(false);
         let mut text = &[][..];
-        for op in column::operand_form(false) {
-            match op {
-                30 => {
-                    let value = self.expr(vars, nodes, lane)?;
-                    if !column::scalar_operand(value.reg, value.bits) {
-                        return Err("TYPE_ERROR: byte index must be scalar".into());
-                    }
-                    index = value.lanes[0];
-                }
-                31 => {
-                    text = self.word().ok().and_then(|t| t.decoded.as_deref())
-                        .ok_or("PARSE_ERROR: byte needs a text literal")?;
-                }
-                _ => self.punctuation(op)?,
+        for &op in &plan[2..5] {
+            if op == 31 {
+                text = self.word().ok().and_then(|t| t.decoded.as_deref())
+                    .ok_or("PARSE_ERROR: byte needs a text literal")?;
+            } else {
+                self.punctuation(op)?;
             }
         }
         let mut out = Atom::Const(0);
@@ -527,16 +538,10 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary d7cba345fff0e810d22d99c967b3a3a465cb3dc3e64d6de5ad2c9cdaec4d96da Resolve earlier definitions and bind parameters and SSA temporaries at each source call.
-    fn call(
-        &mut self,
-        name: &str,
-        path: &[Token<'_>],
-        vars: &Env,
-        nodes: &mut Nodes,
-        lane: Option<(&str, usize)>,
-        token: usize,
-    ) -> Result<Value> {
+    // verus-boundary 89c39019060870637510f2209ca4f77b2aa5cc875768c08550769a2fbe872eec Bind an existing export before reading any arguments.
+    fn open_call<'s>(
+        &self, name: &str, path: &[Token<'_>], vars: &Env<'s>, token: usize,
+    ) -> Result<Invocation<'s>> {
         let callee = vars
             .prior
             .and_then(|s| {
@@ -549,31 +554,38 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| {
                 format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
             })?;
-        use column::CallItem;
         let sizes = [callee.params.len(), callee.nodes.len(), callee.requires.len(),
             callee.checks.len(), callee.result.len()];
-        let mut call = column::start_call(callee.countdown.is_some(), !callee.fallback.is_empty(), sizes)
+        let schedule = column::start_call(callee.countdown.is_some(), !callee.fallback.is_empty(), sizes)
             .ok_or_else(|| format!("TYPE_ERROR: {name} is not a straight-line function"))?;
-        let mut args = Vec::with_capacity(callee.inputs);
-        let mut temps = Vec::new();
-        let mut checks = callee.checks.iter();
-        let mut lanes = Vec::new();
+        Ok(Invocation { callee, schedule, argument: 0, args: Vec::with_capacity(callee.inputs) })
+    }
+
+    // verus-boundary abe098b0ccac6c83f8ae227be9a3de75dd86b21593263b47148a08d03ca11af8 Suspend for each scheduled argument, then inline all nodes, obligations and outputs.
+    fn advance_call(
+        &mut self, call: &mut Invocation, vars: &Env, nodes: &mut Nodes, token: usize,
+    ) -> Result<Option<Value>> {
+        use column::CallItem;
         const INVALID: &str = "TYPE_ERROR: invalid call operand";
-        while let Some(step) = call.next() {
+        match call.schedule.next() {
+            Some(CallItem::Argument(mark, i)) => {
+                self.punctuation(mark)?;
+                call.argument = i;
+                return Ok(None);
+            }
+            Some(CallItem::Close(mark)) => self.punctuation(mark)?,
+            _ => return Err(INVALID.into()),
+        }
+        let callee = call.callee;
+        let args = &call.args;
+        let mut temps = Vec::with_capacity(callee.nodes.len());
+        let mut checks = callee.checks.iter();
+        let mut lanes = Vec::with_capacity(callee.result.len());
+        while let Some(step) = call.schedule.next() {
             match step {
-                CallItem::Argument(mark, i) => {
-                    self.punctuation(mark)?;
-                    let value = self.expr(vars, nodes, lane)?.typed(callee.params[i])
-                        .ok_or_else(|| format!("TYPE_ERROR: argument {} of {name} at token {token}", i+1))?;
-                    args.extend(value.lanes);
-                }
-                CallItem::Close(mark) => {
-                    self.punctuation(mark)?;
-                    temps.reserve(callee.nodes.len());
-                    lanes.reserve(callee.result.len());
-                }
+                CallItem::Argument(..) | CallItem::Close(_) => return Err(INVALID.into()),
                 CallItem::Node(i) => {
-                    let node = column::inline_node(callee.nodes[i], &args, &temps).ok_or(INVALID)?;
+                    let node = column::inline_node(callee.nodes[i], args, &temps).ok_or(INVALID)?;
                     temps.push(self.intern(nodes, node, token)?);
                 }
                 CallItem::Premise(_) | CallItem::Check(_) => {
@@ -584,16 +596,16 @@ impl<'a> Parser<'a> {
                             (key, reason)
                         }
                     };
-                    let left = column::call_source(a, &args, &temps).ok_or(INVALID)?;
-                    let right = column::call_source(b, &args, &temps).ok_or(INVALID)?;
+                    let left = column::call_source(a, args, &temps).ok_or(INVALID)?;
+                    let right = column::call_source(b, args, &temps).ok_or(INVALID)?;
                     vars.obligation((left, right), reason, token)?;
                 }
                 CallItem::Result(i) => {
-                    lanes.push(column::call_source(callee.result[i], &args, &temps).ok_or(INVALID)?);
+                    lanes.push(column::call_source(callee.result[i], args, &temps).ok_or(INVALID)?);
                 }
             }
         }
-        Ok(Value { reg: callee.output.reg, bits: callee.output.bits, lanes })
+        Ok(Some(Value { reg: callee.output.reg, bits: callee.output.bits, lanes }))
     }
     // verus-boundary c415ffce31b19426a541ffcf43ffcb4cb866e013ee97431ddb27f21df2f25739 Bind checked arithmetic in lane order at the original operator position.
     fn binary(
@@ -628,12 +640,12 @@ impl<'a> Parser<'a> {
         Ok(Value { reg: x.reg, bits: pair.bits, lanes: words })
     }
 
-    // verus-boundary d4a029d98a63655c51acea6e1775b76b85786bca4810fdf93a41e8b6494396df Store nested expression frames and dispatch checked child actions to the SSA builder.
+    // verus-boundary 94ba601814f7ae1936e71909508b51f8fe1b9b41a1eaccddb441be03ed7803cb Store outer frames and bindings while following the child and argument schedules.
     fn expr(
         &mut self,
-        vars: &Env,
+        outer: &Env,
         nodes: &mut Nodes,
-        lane: Option<(&str, usize)>,
+        outer_lane: Option<(&str, usize)>,
     ) -> Result<Value> {
         use column::{Child, Infix, PrefixError as E, Primary as P};
         struct Frame {
@@ -651,7 +663,13 @@ impl<'a> Parser<'a> {
         let mut current = frame(1, 0);
         let mut parents = Vec::new();
         let mut saved = Vec::new();
+        let mut calls = Vec::new();
+        let mut folding: Option<Folding> = None;
         'operand: loop {
+            let (vars, lane) = match &folding {
+                None => (outer, outer_lane),
+                Some(f) => (&f.env, f.done.checked_sub(1).map(|i| (f.index.as_str(), i))),
+            };
             let token = self.cursor.position;
             let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
             let head = self.cursor.read_primary(binding, vars.pair_result, lane.is_some(), vars.folding)
@@ -675,19 +693,55 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 P::Literal(n) => Value::scalar(Atom::Const(n), 0),
-                P::Name(name) => self.named(vars, nodes, lane, token, name)?,
-                P::Qualified(name, path) => self.call(name, path, vars, nodes, lane, token)?,
-                P::Byte => self.byte(vars, nodes, lane, token)?,
-                P::Fold => self.fold(vars, nodes)?,
+                P::Name(name) | P::Qualified(name, _) => {
+                    let local = lane.is_some_and(|(key, _)| same_name(key, name));
+                    let [_, _, source, bracket] = column::suffix(self.mark(0), local);
+                    let path = match head {
+                        P::Qualified(_, path) => Some(path),
+                        _ if source == 1 => {
+                            self.punctuation(source)?;
+                            Some(&[][..])
+                        }
+                        _ => None,
+                    };
+                    if let Some(path) = path {
+                        let mut call = self.open_call(name, path, vars, token)?;
+                        if let Some(result) = self.advance_call(&mut call, vars, nodes, token)? {
+                            result
+                        } else {
+                            calls.push(call);
+                            parents.push(current);
+                            current = frame(9, token);
+                            continue;
+                        }
+                    } else {
+                        self.named(vars, nodes, lane, token, name, source, bracket)?
+                    }
+                }
+                P::Byte => {
+                    let plan = column::operand_form(false);
+                    self.punctuation(plan[0])?;
+                    parents.push(current);
+                    current = frame(plan[1], token);
+                    continue;
+                }
+                P::Fold => {
+                    let (state, fold) = self.open_fold(vars)?;
+                    folding = Some(fold);
+                    parents.push(current);
+                    current = frame(state, token);
+                    continue;
+                }
             };
             loop {
+                let vars = folding.as_ref().map_or(outer, |f| &f.env);
                 // Finish the pending operation before asking for another infix.
                 if let Some((x, op, at)) = current.pending.take() {
                     value = self.binary(vars, nodes, at, x, op, value)?;
                 }
                 let at = self.cursor.position;
-                // Register items leave the separator to the lane rule.
-                let state = if current.state == 7 { 1 } else { current.state };
+                // Lanes, calls, byte and fold consume their own trailing punctuation.
+                let state = if current.state >= 7 { 1 } else { current.state };
                 let end = match self.cursor.infix(state) {
                     Infix::Reject => return Err(format!(
                         "PARSE_ERROR: unexpected {:?} in expression", self.peek()
@@ -698,7 +752,9 @@ impl<'a> Parser<'a> {
                     }
                     Infix::Return(end) => end,
                 };
-                match column::child(current.state, value.reg, end, current.equal) {
+                let (done, count) = folding.as_ref().map_or((0, 0), |f| (f.done, f.count));
+                let action = column::child(current.state, value.reg, end, current.equal, done, count);
+                match action {
                     Child::Done => return Ok(value),
                     Child::Grouped => {}
                     Child::InvalidComparison => return Err("TYPE_ERROR: select requires scalar operands".into()),
@@ -739,22 +795,59 @@ impl<'a> Parser<'a> {
                         }
                         value = Value { reg: true, bits: current.bits, lanes: current.lanes };
                     }
+                    Child::Byte => value = self.byte(nodes, current.token, value)?,
+                    Child::Argument => {
+                        let call = calls.last_mut().unwrap();
+                        let i = call.argument;
+                        let arg = value.typed(call.callee.params[i]).ok_or_else(|| format!(
+                            "TYPE_ERROR: argument {} of {} at token {}", i+1, call.callee.name, current.token
+                        ))?;
+                        call.args.extend(arg.lanes);
+                        let Some(result) = self.advance_call(call, vars, nodes, current.token)? else {
+                            continue 'operand;
+                        };
+                        calls.pop();
+                        value = result;
+                    }
+                    Child::Start(next) => {
+                        let f = folding.as_mut().unwrap();
+                        let seed = value.typed(f.ty).ok_or("TYPE_ERROR: fold initial state")?;
+                        self.punctuation(f.arrow)?;
+                        f.slot = f.env.names.bind(std::mem::take(&mut f.state), seed)
+                            .ok_or("TYPE_ERROR: duplicate fold state")?;
+                        f.body = *self;
+                        f.done = 1;
+                        current.state = next;
+                        continue 'operand;
+                    }
+                    Child::Repeat(_) | Child::Finish => {
+                        let f = folding.as_mut().unwrap();
+                        value = value.typed(f.ty).ok_or_else(|| format!(
+                            "TYPE_ERROR: fold state at iteration {}", f.done-1
+                        ))?;
+                        self.punctuation(f.close)?;
+                        if let Child::Repeat(i) = action {
+                            f.env.names.values[f.slot] = value;
+                            *self = f.body;
+                            f.done = i+1;
+                            continue 'operand;
+                        }
+                        folding = None;
+                    }
                 }
                 current = parents.pop().unwrap();
             }
         }
     }
-    // verus-boundary 7ac92124647b0dddfdfb84170ca79d989607bd1914d6c61b8ef98857017f3f87 Expand a fixed left fold with typed local bindings into ordinary checked SSA.
-    fn fold(&mut self, outer: &Env, nodes: &mut Nodes) -> Result<Value> {
+    // verus-boundary 8a3c39d32bfd1f7dadabb29da8e24dbcfbe7a9ccf2793af69f60d8ed21909947 Read the bounded fold header and isolate the accumulator environment before the seed.
+    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(u64, Folding<'a, 's>)> {
         let mut env = outer.clone();
         env.folding = true;
         let (mut index, mut count) = (String::new(), 0);
         let mut state = String::new();
         let mut ty = Type::default();
-        let mut initial = None;
         let plan = column::operand_form(true);
-        let (close, header) = plan.split_last().unwrap();
-        for &op in header {
+        for &op in &plan[..7] {
             match op {
                 32 => (index, count) = self.indices(outer, false)?,
                 33 => {
@@ -767,26 +860,12 @@ impl<'a> Parser<'a> {
                     ty = self.ty(outer.types)?;
                     env.default_bits = ty.bits;
                 }
-                35 => {
-                    initial = Some(self.expr(&env, nodes, None)?.typed(ty)
-                        .ok_or("TYPE_ERROR: fold initial state")?);
-                }
                 _ => self.punctuation(op)?,
             }
         }
-        let mut value = initial.ok_or("TYPE_ERROR: fold initial state")?;
-        let body = *self;
-        let slot = env.names.bind(state, value.clone()).ok_or("TYPE_ERROR: duplicate fold state")?;
-        let mut done = 0;
-        while let Some(i) = column::operand_step(count, done, false) {
-            *self = body;
-            env.names.values[slot] = value;
-            value = self.expr(&env, nodes, Some((&index, i)))?.typed(ty)
-                .ok_or_else(|| format!("TYPE_ERROR: fold state at iteration {i}"))?;
-            self.punctuation(*close)?;
-            done += 1;
-        }
-        Ok(value)
+        Ok((plan[7], Folding {
+            env, index, state, slot: 0, ty, body: *self, done: 0, count, arrow: plan[8], close: plan[9],
+        }))
     }
     // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.
     fn look(&self) -> u64 {
