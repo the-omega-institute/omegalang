@@ -986,19 +986,22 @@ the arguments, closing parenthesis, SSA nodes, preconditions, inherited
 checks and result words. An empty stage emits no items. For example,
 `cycle_axes(cycle_axes(p))` maps `[1,2,3]` to `[3,1,2]` without arithmetic
 nodes. An unused call still carries its preconditions and all checked arithmetic.
+[Omega](bootstrap/body.omega) selects both sources of each bound and
+distinguishes a call precondition from an inherited check. For example,
+a caller may have computed `q` before inlining a body that computes
+`p` then `q`. Substituting `p<=q` must then check slot 1 against slot 0.
+[Verus](src/column.rs) checks the expansion loop from the closing
+parenthesis to the last result. On success each node uses only preceding
+bindings, every premise precedes the inherited checks, and all returned
+words use the same substitution. The proof trace records requests before
+deduplication and is erased at build time.
 
-[Verus](src/column.rs) independently numbers this sequence from zero.
-Each item has the required kind and index, advances the number by one
-and leaves the lengths unchanged. The walk ends at the total count.
-It also checks operand sources and merge decisions. [Omega](bootstrap/operand.omega)
-applies the same rule to every local check. For example, if a call requires
-`y<=x` and a later wide subtraction `x-y` checks the same borrow, a failure
-still reports the call precondition. A duplicate fits even at 4,096 entries. A new
-bound at that limit fails. [Rust](src/front.rs) supplies lengths, scope
-and types, matches tokens, executes accepted shifts and assembles nodes.
-It walks the callee's ordered checks once and looks up each substituted
-pair in the caller's map. The proofs assume those lengths, keys and lookup
-results are accurate. Rust stores the entries and reports diagnostics.
+[Rust](src/front.rs) provides the resolved body, types and exact lengths.
+The proof assumes the caller records the requested nodes, returns their
+actual SSA bindings, supplies the ordered checks with their reasons, and
+submits each resulting bound. [Omega](bootstrap/operand.omega) keeps the
+first reason for a repeated pair. At 4,096 entries a duplicate still fits
+and a new pair fails.
 
 [For multiword addition and subtraction](bootstrap/expr.omega), `binding` rejects incompatible storage before `limb_source` reads a word or supplies zero above an unsized literal. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
 

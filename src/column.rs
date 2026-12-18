@@ -4705,23 +4705,57 @@ pub fn merge_bound(known: bool, used: usize, capacity: usize) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == match atom {
-        Atom::Param(i) => if i < args.len() { Some(args@[i as int]) } else { None },
-        Atom::Temp(i) => if i < temps.len() { Some(temps@[i as int]) } else { None },
-        Atom::Const(_) => Some(atom),
+    requires match atom {
+        Atom::Param(i) => source == (if i < args.len() { 1int } else { 0 }),
+        Atom::Const(_) => source == 2,
+        Atom::Temp(i) => source == (if i < temps.len() { 3int } else { 0 }),
     },
+    ensures r == actual(atom,args@,temps@),
+))]
+fn read_source(source: u64, atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
+    match (source, atom) {
+        (1, Atom::Param(i)) => Some(args[i]),
+        (2, _) => Some(atom),
+        (3, Atom::Temp(i)) => Some(temps[i]),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == actual(atom,args@,temps@),
 ))]
 pub fn call_source(atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
     let (tag, value) = key(atom);
-    let (_, [source]) = generated_operand::omega_source([
+    let (_, [source]) = generated_body::omega_source([
         tag, value, args.len() as u64, temps.len() as u64,
     ]);
-    match source {
-        1 => Some(args[value as usize]),
-        2 => Some(atom),
-        3 => Some(temps[value as usize]),
-        _ => None,
+    read_source(source, atom, args, temps)
+}
+
+type CallBound = ((Atom, Atom), Option<&'static str>);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn mapped_bound(b: CallBound, a: Seq<Atom>, t: Seq<Atom>) -> Option<CallBound> {
+        let x = actual(b.0.0,a,t);
+        let y = actual(b.0.1,a,t);
+        if x.is_some() && y.is_some() { Some(((x.unwrap(),y.unwrap()),b.1)) } else { None }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == mapped_bound(b,args@,temps@),
+))]
+fn call_bound(b: CallBound, args: &[Atom], temps: &[Atom]) -> Option<CallBound> {
+    let ((x, y), reason) = b;
+    let (lt, l) = key(x);
+    let (rt, r) = key(y);
+    let (_, [left, right, origin]) = generated_body::omega_obligation([
+        lt, l, rt, r, args.len() as u64, temps.len() as u64, reason.is_some() as u64,
+    ]);
+    if origin == 0 { return None; }
+    Some(((read_source(left, x, args, temps)?, read_source(right, y, args, temps)?),
+        if origin == 1 { None } else { reason }))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6889,11 +6923,38 @@ pub fn result_node(predicate: Atom, yes: Atom, no: Atom) -> Node {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn actual(a: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
+    pub open spec fn actual(a: Atom, args: Seq<Atom>, temps: Seq<Atom>) -> Option<Atom> {
         match a {
-            Atom::Param(i) => if i < args.len() { Some(args@[i as int]) } else { None },
-            Atom::Temp(i) => if i < temps.len() { Some(temps@[i as int]) } else { None },
+            Atom::Param(i) => if i < args.len() { Some(args[i as int]) } else { None },
+            Atom::Temp(i) => if i < temps.len() { Some(temps[i as int]) } else { None },
             Atom::Const(_) => Some(a),
+        }
+    }
+
+    pub open spec fn applied(node: Node, args: Seq<Atom>, temps: Seq<Atom>) -> Option<Node> {
+        match node {
+            Node::Binary(op, a, b) => {
+                let x = actual(a, args, temps);
+                let y = actual(b, args, temps);
+                if x.is_some() && y.is_some() { Some(Node::Binary(op, x.unwrap(), y.unwrap())) } else { None }
+            },
+            Node::Limb { op, x, y, carry, high } => {
+                let a = actual(x, args, temps);
+                let b = actual(y, args, temps);
+                let c = actual(carry, args, temps);
+                if a.is_some() && b.is_some() && c.is_some() {
+                    Some(Node::Limb { op, x: a.unwrap(), y: b.unwrap(), carry: c.unwrap(), high })
+                } else { None }
+            },
+            Node::Select { left, right, yes, no } => {
+                let a = actual(left, args, temps);
+                let b = actual(right, args, temps);
+                let c = actual(yes, args, temps);
+                let d = actual(no, args, temps);
+                if a.is_some() && b.is_some() && c.is_some() && d.is_some() {
+                    Some(Node::Select { left: a.unwrap(), right: b.unwrap(), yes: c.unwrap(), no: d.unwrap() })
+                } else { None }
+            },
         }
     }
 }
@@ -6901,37 +6962,14 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 4,
     ensures r == (if slot == 0 { Some(Atom::Param(0)) }
-        else { actual(source[(slot - 1) as int], args, temps) }),
+        else { actual(source[(slot - 1) as int], args@, temps@) }),
 ))]
 fn inline_slot(slot: u64, source: [Atom; 4], args: &[Atom], temps: &[Atom]) -> Option<Atom> {
     if slot == 0 { Some(Atom::Param(0)) } else { call_source(source[(slot - 1) as usize], args, temps) }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures match node {
-        Node::Binary(op, a, b) => {
-            let x = actual(a, args, temps);
-            let y = actual(b, args, temps);
-            r == if x.is_some() && y.is_some() { Some(Node::Binary(op, x.unwrap(), y.unwrap())) } else { None }
-        },
-        Node::Limb { op, x, y, carry, high } => {
-            let a = actual(x, args, temps);
-            let b = actual(y, args, temps);
-            let c = actual(carry, args, temps);
-            r == if a.is_some() && b.is_some() && c.is_some() {
-                Some(Node::Limb { op, x: a.unwrap(), y: b.unwrap(), carry: c.unwrap(), high })
-            } else { None }
-        },
-        Node::Select { left, right, yes, no } => {
-            let a = actual(left, args, temps);
-            let b = actual(right, args, temps);
-            let c = actual(yes, args, temps);
-            let d = actual(no, args, temps);
-            r == if a.is_some() && b.is_some() && c.is_some() && d.is_some() {
-                Some(Node::Select { left: a.unwrap(), right: b.unwrap(), yes: c.unwrap(), no: d.unwrap() })
-            } else { None }
-        },
-    },
+    ensures r == applied(node,args@,temps@),
 ))]
 pub fn inline_node(node: Node, args: &[Atom], temps: &[Atom]) -> Option<Node> {
     let (kind, left, right, third, fourth) = node.ordered();
@@ -6939,6 +6977,166 @@ pub fn inline_node(node: Node, args: &[Atom], temps: &[Atom]) -> Option<Node> {
     let (_, [tag, a, b, c, d]) = generated_wiring::omega_inline_node([kind]);
     Some(decode_node(tag, inline_slot(a, source, args, temps)?, inline_slot(b, source, args, temps)?,
         inline_slot(c, source, args, temps)?, inline_slot(d, source, args, temps)?))
+}
+
+// The trace records requests before the caller deduplicates them.
+// Its indexes are relative to this call, including nested calls.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait CallTrace {
+        spec fn sent(&self) -> Seq<Node>;
+        spec fn returned(&self) -> Seq<Atom>;
+        spec fn inherited(&self) -> Seq<((Atom,Atom), &'static str)>;
+        spec fn submitted(&self) -> Seq<CallBound>;
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait CallTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> CallTrace for T {}
+
+#[derive(Debug)]
+pub(crate) enum InlineError {
+    Invalid,
+    Host(String),
+}
+
+// No callback controls the schedule or picks an operand.
+pub(crate) trait CallHost: CallTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> final(self).sent() == old(self).sent().push(node)
+            && final(self).returned() == old(self).returned().push(r.unwrap())
+            && final(self).inherited() == old(self).inherited()
+            && final(self).submitted() == old(self).submitted(),
+    ))]
+    fn intern(&mut self, node: Node) -> Result<Atom, InlineError>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires i < old(self).inherited().len(),
+        ensures r.is_some() ==> r.unwrap() == old(self).inherited()[i as int]
+            && final(self).sent() == old(self).sent()
+            && final(self).returned() == old(self).returned()
+            && final(self).inherited() == old(self).inherited()
+            && final(self).submitted() == old(self).submitted(),
+    ))]
+    fn local(&mut self, i: usize) -> Option<((Atom,Atom), &'static str)>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> final(self).sent() == old(self).sent()
+            && final(self).returned() == old(self).returned()
+            && final(self).inherited() == old(self).inherited()
+            && final(self).submitted() == old(self).submitted().push(b),
+    ))]
+    fn submit(&mut self, b: CallBound) -> Result<(), InlineError>;
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn original(p: Seq<(Atom,Atom)>, local: Seq<((Atom,Atom), &'static str)>, i:int)
+        -> CallBound {
+        if i < p.len() { (p[i],None) }
+        else { let c=local[i-p.len()]; (c.0,Some(c.1)) }
+    }
+
+    pub open spec fn walked(sent: Seq<Node>, t: Seq<Atom>, checks: Seq<CallBound>,
+        inherited: Seq<((Atom,Atom), &'static str)>, args: Seq<Atom>, nodes: Seq<Node>,
+        pre: Seq<(Atom,Atom)>, outputs: Seq<Atom>, lanes: Seq<Atom>, n: int) -> bool {
+        &&& n == t.len() + checks.len() + lanes.len()
+        &&& sent.len() == t.len() <= nodes.len()
+        &&& checks.len() <= pre.len() + inherited.len()
+        &&& lanes.len() <= outputs.len()
+        &&& checks.len() > 0 ==> t.len() == nodes.len()
+        &&& lanes.len() > 0 ==> t.len() == nodes.len() && checks.len() == pre.len()+inherited.len()
+        &&& forall|i:int| 0 <= i < t.len() ==> Some(#[trigger] sent[i])
+            == applied(nodes[i], args, t.take(i))
+        &&& forall|i:int| 0 <= i < checks.len() ==> Some(#[trigger] checks[i])
+            == mapped_bound(original(pre,inherited,i), args, t)
+        &&& forall|i:int| 0 <= i < lanes.len() ==> Some(#[trigger] lanes[i])
+            == actual(outputs[i], args, t)
+    }
+}
+
+impl<'s,T> Invocation<'s,T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.closed(), nodes.len() == self.schedule.sizes[1],
+            pre.len() == self.schedule.sizes[2],
+            old(host).inherited().len() == self.schedule.sizes[3],
+            results.len() == self.schedule.sizes[4], output.slots == results.len(),
+            old(host).sent().len() == 0, old(host).returned().len() == 0, old(host).submitted().len() == 0,
+        ensures r.is_ok() ==> {
+            let v = r.unwrap();
+            &&& final(host).inherited() == old(host).inherited()
+            &&& v.reg == output.reg && v.bits == output.bits && v.lanes.len() == output.slots
+            &&& final(host).sent().len() == nodes.len()
+            &&& final(host).submitted().len() == pre.len() + old(host).inherited().len()
+            &&& walked(final(host).sent(),final(host).returned(),final(host).submitted(),
+                final(host).inherited(),self.args@,nodes@,pre@,results@,v.lanes@,
+                nodes.len()+pre.len()+old(host).inherited().len()+results.len())
+        },
+    ))]
+    pub(crate) fn expand<H: CallHost>(self, nodes: &[Node], pre: &[(Atom, Atom)], results: &[Atom],
+        output: Type, host: &mut H) -> Result<Value, InlineError>
+    {
+        use InlineError::Invalid;
+        let mut steps = self.schedule;
+        let mut temps = Vec::with_capacity(nodes.len());
+        let mut lanes = Vec::with_capacity(results.len());
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(steps.valid()),
+                verus_proof_expr!(steps.sizes[0] == self.params.len() && steps.sizes[1] == nodes.len()),
+                verus_proof_expr!(steps.sizes[2] == pre.len() && steps.sizes[3] == host.inherited().len()),
+                verus_proof_expr!(steps.sizes[4] == results.len() && output.slots == results.len()),
+                verus_proof_expr!(host.inherited() == old(host).inherited()),
+                verus_proof_expr!(temps@ == host.returned()),
+                verus_proof_expr!(walked(host.sent(),host.returned(),host.submitted(),
+                    host.inherited(),self.args@,nodes@,pre@,results@,lanes@,
+                    steps.rank() - self.params.len() - 1)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(nodes.len() + pre.len() + results.len()
+                + steps.sizes[3] + steps.sizes[0] + 1 - steps.rank()),));
+            let Some(step) = steps.next() else {
+                return Ok(Value { reg: output.reg, bits: output.bits, lanes });
+            };
+            match step {
+                CallItem::Node(i) => {
+                    let Some(node) = inline_node(nodes[i], &self.args, &temps) else { return Err(Invalid) };
+                    let slot = host.intern(node)?;
+                    #[cfg(verus_keep_ghost)]
+                    let before: Ghost<Seq<Atom>> = verus_exec_expr!(Ghost(temps@));
+                    temps.push(slot);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(ext_equal(temps@.take(i as int),before@));
+                        assert forall|j:int| 0 <= j < i implies
+                            #[trigger] temps@.take(j) == before@.take(j) by {
+                            assert(ext_equal(temps@.take(j),before@.take(j)));
+                        }
+                    }
+                }
+                CallItem::Premise(_) | CallItem::Check(_) => {
+                    let b = match step {
+                        CallItem::Premise(i) => (pre[i], None),
+                        CallItem::Check(i) => {
+                            let Some((pair, reason)) = host.local(i) else { return Err(Invalid) };
+                            (pair, Some(reason))
+                        }
+                        _ => unreachable!(),
+                    };
+                    let Some(bound) = call_bound(b, &self.args, &temps) else { return Err(Invalid) };
+                    host.submit(bound)?;
+                }
+                CallItem::Result(i) => {
+                    let Some(a) = call_source(results[i], &self.args, &temps) else { return Err(Invalid) };
+                    lanes.push(a);
+                }
+                _ => return Err(Invalid),
+            }
+        }
+    }
 }
 
 pub struct LimbPlan {

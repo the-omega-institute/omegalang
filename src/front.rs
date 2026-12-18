@@ -292,6 +292,33 @@ struct Parser<'a> {
     used_width: bool,
 }
 
+struct Caller<'a, 'src, 'env> {
+    parser: &'a Parser<'src>,
+    vars: &'a Env<'env>,
+    nodes: &'a mut Nodes,
+    token: usize,
+    checks: std::iter::Enumerate<std::collections::btree_map::Iter<'a, Bound, &'static str>>,
+}
+
+impl column::CallHost for Caller<'_, '_, '_> {
+    // verus-boundary 813ec54d616618bf95ab8ffb90b28bfa1a9f450736a6da8f4e8085f4a8b19720 Record each substituted node and return the caller's actual SSA binding.
+    fn intern(&mut self, node: Node) -> std::result::Result<Atom, column::InlineError> {
+        self.parser.intern(self.nodes, node, self.token).map_err(column::InlineError::Host)
+    }
+
+    // verus-boundary 3adc63c484cd50321b00c9e469758c0d5f84cfaa1e40d99a39d4fc2111a2a0d0 Read each ordered local check with its original reason.
+    fn local(&mut self, i: usize) -> Option<(Bound, &'static str)> {
+        let (index, (&key, &reason)) = self.checks.next()?;
+        (i == index).then_some((key, reason))
+    }
+
+    // verus-boundary 24e06d30138bab163ec643335f998b5db296098a04bc8fec53bfddd09b268c2c Submit bounds in arrival order and keep the first reason for each key.
+    fn submit(&mut self, (key, reason): (Bound, Option<&'static str>)) -> std::result::Result<(), column::InlineError> {
+        self.vars.obligation(key, reason.unwrap_or("call precondition"), self.token)
+            .map_err(column::InlineError::Host)
+    }
+}
+
 // A fold cannot nest. Its private bindings live only until the last update.
 struct Folding<'a, 's> {
     env: Env<'s>,
@@ -547,42 +574,17 @@ impl<'a> Parser<'a> {
         Ok((callee, schedule))
     }
 
-    // verus-boundary 962fa1bc74e9d86557f574f3d58ed055db807163abe2f4c107fba576c341876e Bind all nodes, obligations and outputs of a closed call to their SSA slots.
+    // verus-boundary ff923f8d86c769dbe35c6addc4aa6da758238f2a905c392033d71de7e013e894 Supply the resolved callee and its exact source arrays to the expansion.
     fn inline(
-        &self, mut call: column::Invocation<'_, Function>, vars: &Env, nodes: &mut Nodes, token: usize,
+        &self, call: column::Invocation<'_, Function>, vars: &Env, nodes: &mut Nodes, token: usize,
     ) -> Result<Value> {
-        use column::CallItem;
-        const INVALID: &str = "TYPE_ERROR: invalid call operand";
         let callee = call.callee;
-        let args = &call.args;
-        let mut temps = Vec::with_capacity(callee.nodes.len());
-        let mut checks = callee.checks.iter();
-        let mut lanes = Vec::with_capacity(callee.result.len());
-        while let Some(step) = call.schedule.next() {
-            match step {
-                CallItem::Argument(..) | CallItem::Close(_) => return Err(INVALID.into()),
-                CallItem::Node(i) => {
-                    let node = column::inline_node(callee.nodes[i], args, &temps).ok_or(INVALID)?;
-                    temps.push(self.intern(nodes, node, token)?);
-                }
-                CallItem::Premise(_) | CallItem::Check(_) => {
-                    let (&(a, b), reason) = match step {
-                        CallItem::Premise(i) => (&callee.requires[i], "call precondition"),
-                        _ => {
-                            let (key, &reason) = checks.next().ok_or(INVALID)?;
-                            (key, reason)
-                        }
-                    };
-                    let left = column::call_source(a, args, &temps).ok_or(INVALID)?;
-                    let right = column::call_source(b, args, &temps).ok_or(INVALID)?;
-                    vars.obligation((left, right), reason, token)?;
-                }
-                CallItem::Result(i) => {
-                    lanes.push(column::call_source(callee.result[i], args, &temps).ok_or(INVALID)?);
-                }
-            }
-        }
-        Ok(Value { reg: callee.output.reg, bits: callee.output.bits, lanes })
+        let mut host = Caller { parser: self, vars, nodes, token, checks: callee.checks.iter().enumerate() };
+        call.expand(&callee.nodes, &callee.requires, &callee.result, callee.output, &mut host)
+            .map_err(|e| match e {
+                column::InlineError::Invalid => "TYPE_ERROR: invalid call operand".into(),
+                column::InlineError::Host(message) => message,
+            })
     }
     // verus-boundary c415ffce31b19426a541ffcf43ffcb4cb866e013ee97431ddb27f21df2f25739 Bind checked arithmetic in lane order at the original operator position.
     fn binary(

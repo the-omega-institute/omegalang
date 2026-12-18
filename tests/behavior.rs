@@ -5261,6 +5261,42 @@ fn inline_permutations_keep_zero_node_results_and_repeated_arguments_in_order() 
 }
 
 #[test]
+fn inline_inherited_pair_tracks_caller_temporaries_in_reverse_order() {
+    use front::Atom::Temp;
+    let source = "fn ordered(a:U64,b:U64)->U64 witness(a=1,b=2)
+        requires a<=b ensures result==a {return a;}
+    fn middle(a:U64,b:U64)->Reg[3] witness(a=1,b=7)
+        requires a<=3 && 5<=b && b<=9 ensures result==[b+1,a+1,a+1] {
+        let p=a+1; let q=b+1; let ignored=ordered(p,q);
+        return [q,p,p];
+    }
+    fn enclosing(x:U64,y:U64)->Reg[3] witness(x=7,y=1)
+        requires y<=3 && 5<=x && x<=9 ensures result==[x+1,y+1,y+1] {
+        let first=x+1; return middle(y,x);
+    }";
+    let f = front::parse(source).unwrap().pop().unwrap();
+    assert_eq!(f.nodes.len(), 2);
+    assert_eq!(f.result, [Temp(0), Temp(1), Temp(1)]);
+    assert_eq!(f.checks.get(&(Temp(1), Temp(0))), Some(&"call precondition"));
+    assert!(!f.checks.contains_key(&(Temp(0), Temp(1))));
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for x in 5..=9 {
+        for y in 0..=3 {
+            let want = (true, vec![x+1, y+1, y+1]);
+            assert_eq!(native::interpret(&f, &[x, y]).unwrap(), want);
+            assert_eq!(cert.observe(&[x, y]).unwrap(), want);
+        }
+    }
+    let wrong = front::parse(&source.replace("ordered(p,q)", "ordered(q,p)")).unwrap().pop().unwrap();
+    assert_eq!(wrong.checks.get(&(Temp(0), Temp(1))), Some(&"call precondition"));
+    assert!(native::interpret(&wrong, &[7,1]).unwrap_err().contains("call precondition"));
+    assert!(proof::validate(&wrong).is_err());
+    assert!(finite::encode(&wrong).is_err());
+}
+
+#[test]
 fn inline_unused_narrow_sum_keeps_the_first_bound_reason() {
     use front::Atom::{Const, Temp};
     let src = "fn sink(x:Nat[8])->U64 requires x<=255 ensures result==0 {return 0;}
