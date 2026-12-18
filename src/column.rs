@@ -6697,6 +6697,145 @@ pub fn bind_view(left: Atom, right: Atom, view: Option<Atom>) -> Atom {
     right
 }
 
+// Shortest prefix after retaining a check. Both sides may be temporary.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn retained(a: Atom, body: usize) -> bool {
+        match a { Atom::Temp(i) => i < body, _ => true }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <= 4097,
+        forall|limit:usize| limit <= 4096 ==> (r <= limit) == #[trigger] retained(a,limit),
+))]
+fn needed(a: Atom) -> usize {
+    let (tag, i) = key(a);
+    generated_decl::omega_needed([tag,i]).1[0] as usize
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures forall|limit:usize| limit <= 4096 ==> (r <= limit) ==
+        (prior <= limit && #[trigger] retained(pair.0,limit) && retained(pair.1,limit)),
+))]
+pub fn check_prefix(prior: usize, pair: (Atom,Atom)) -> usize {
+    let x = needed(pair.0);
+    let y = needed(pair.1);
+    let end = if x > y { x } else { y };
+    if prior > end { prior } else { end }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires body <= size <= 4096,
+    ensures r == if !enabled || (size != body && checks > body) { None }
+        else if retained(pair.0,body) { Some(pair) }
+        else if retained(pair.1,body) { Some((pair.1,pair.0)) }
+        else { None },
+))]
+fn sum_order(enabled: bool, body: usize, size: usize, checks: usize, pair: (Atom,Atom))
+    -> Option<(Atom,Atom)>
+{
+    match generated_decl::omega_regroup([
+        enabled as u64, body as u64, size as u64, checks as u64,
+        needed(pair.0) as u64, needed(pair.1) as u64,
+    ]).1[0] {
+        1 => Some(pair),
+        2 => Some((pair.1,pair.0)),
+        _ => None,
+    }
+}
+
+impl WordCache {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires body <= nodes.len() <= 4096, old(self).aligned(nodes@.take(body as int)),
+        ensures final(self).aligned(nodes@.take(body as int)),
+            (*final(self) is Off) == (*old(self) is Off),
+            r == pair || r.0 == r.1,
+            forall|read: spec_fn(Atom) -> u64| #[trigger] reads_body(nodes@,body as int,read) &&
+                (view.is_some() ==> read(view.unwrap()) == read(pair.1)) ==>
+                read(pair.0) == read(r.0) && read(pair.1) == read(r.1),
+    ))]
+    fn normalize(&mut self, nodes: &[Node], body: usize, pair: (Atom,Atom), view: Option<Atom>)
+        -> (Atom,Atom)
+    {
+        let x = pair.0;
+        let y = bind_view(x,pair.1,view);
+        if body == nodes.len() && !same_bound((x,y),(y,x)) {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(nodes@.take(body as int),nodes@)); }
+            self.prepare(nodes);
+            if let WordCache::Ready(w) = self {
+                let result = word_equation(x,y,&w.roots);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read: spec_fn(Atom) -> u64| #[trigger] reads_body(nodes@,body as int,read) &&
+                        (view.is_some() ==> read(view.unwrap()) == read(pair.1)) implies
+                        read(pair.0) == read(result.0) && read(pair.1) == read(result.1) by {
+                        assert(w.reflects(read));
+                    }
+                }
+                return result;
+            }
+        }
+        (x,y)
+    }
+}
+
+impl NodeIndex {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
+            body <= old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
+        ensures final(self).valid(), final(self).entries().len() == final(nodes).len(),
+            final(self).entries() == old(self).entries().take(final(nodes).len() as int),
+            final(nodes)@ == old(nodes)@.take(final(nodes).len() as int),
+            final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+            final(cache).aligned(final(nodes)@.take(body as int)),
+            r == pair || r.0 == r.1,
+            r != pair ==> (
+                (forall|read:spec_fn(Atom) -> u64| #[trigger] reads_body(old(nodes)@,body as int,read) &&
+                    (views.other(pair.1).is_some() ==> read(views.other(pair.1).unwrap()) == read(pair.1)) ==>
+                    read(pair.0) == read(r.0) && read(pair.1) == read(r.1))
+                || (sum && !(*old(cache) is Off) && retained(r.0,body)
+                    && (r.0 == pair.0 || r.0 == pair.1)
+                    && forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(old(nodes)@,read) ==>
+                        read(pair.0) == read(pair.1))
+            ),
+            final(nodes).len() == old(nodes).len() || {
+                &&& sum && !(*old(cache) is Off) && final(nodes).len() == body && checks <= body
+                &&& r.0 == r.1 && retained(r.0,body)
+                &&& r.0 == pair.0 || r.0 == pair.1
+                &&& forall|read: spec_fn(Atom) -> nat| #[trigger] sum_interpretation(old(nodes)@,read) ==>
+                    read(pair.0) == read(pair.1) && sum_bounded(old(nodes)@,0,body,r.0,read)
+            },
+    ))]
+    pub(crate) fn equation(&mut self, nodes: &mut Vec<Node>, body: usize, cache: &mut WordCache,
+        views: &Projections, checks: usize, pair: (Atom,Atom), sum: bool) -> (Atom,Atom)
+    {
+        let eq = cache.normalize(nodes,body,pair,views.get(pair.1));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(nodes@.take(nodes.len() as int),nodes@));
+            assert(ext_equal(self.entries().take(nodes.len() as int),self.entries()));
+        }
+        if !sum || same_bound(eq,(eq.1,eq.0)) { return eq; }
+        let Some((checked,written)) = sum_order(!matches!(cache,WordCache::Off),
+            body,nodes.len(),checks,eq) else { return eq };
+        if !same_sum(nodes,body,checked,written) { return eq; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(nodes@,read) implies
+                read(pair.0) == read(pair.1) && sum_bounded(nodes@,0,body,checked,read) by {
+                assert(read(checked) == read(written));
+            }
+        }
+        self.rewind(body);
+        nodes.truncate(body);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(nodes@.take(body as int),nodes@)); }
+        (checked,checked)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Term {
     pub base: Atom,

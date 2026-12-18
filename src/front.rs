@@ -62,41 +62,6 @@ impl Nodes {
             projections: column::projections(), words: WordCache::Off,
         }
     }
-
-    // verus-boundary 5e872701c15c4fde0c9ca3be40c001bdf07c1acb2dfba6887f1bcba722736d96 Preserve exact and projected matches before resolving equivalent arithmetic operands.
-    fn equation(&mut self, x: Atom, y: Atom) -> Bound {
-        let y = column::bind_view(x, y, self.projections.get(y));
-        if x != y && self.body_len == self.ordered.len() {
-            self.words.prepare(&self.ordered);
-            if let WordCache::Ready(words) = &self.words {
-                return column::word_equation(x, y, &words.roots);
-            }
-        }
-        (x, y)
-    }
-
-    // verus-boundary f336e32f9f705397ef5c54b522f7e016048fcb21bbf60820c1b126cfef8a1e35 Discard only a proven sum's private contract nodes and retain all executable obligations.
-    fn sum_equation(&mut self, vars: &Env, (x, y): Bound) -> Bound {
-        let body = self.body_len;
-        let extra = |a: Atom| matches!(a, Atom::Temp(i) if i >= body);
-        let (checked, written) = if extra(x) { (y, x) } else { (x, y) };
-        if x == y || extra(checked) || matches!(self.words, WordCache::Off) {
-            return (x, y);
-        }
-        // A narrower intermediate or an inlined call can require a check of
-        // the new grouping itself. Such a node must never be erased.
-        if body < self.ordered.len()
-            && vars.checks.borrow().keys().any(|&(a, b)| extra(a) || extra(b))
-        {
-            return (x, y);
-        }
-        if !column::same_sum(&self.ordered, body, checked, written) {
-            return (x, y);
-        }
-        self.index.rewind(body);
-        self.ordered.truncate(body);
-        (checked, checked)
-    }
 }
 
 impl Value {
@@ -218,6 +183,12 @@ struct Scope<'a> {
     first: usize,
     limit: usize,
 }
+#[derive(Default)]
+struct Checks {
+    reasons: BTreeMap<Bound, &'static str>,
+    prefix: usize,
+}
+
 #[derive(Clone)]
 struct Env<'a> {
     names: Symbols<Value>,
@@ -227,19 +198,22 @@ struct Env<'a> {
     folding: bool,
     pair_result: bool,
     contract_mode: u64,
-    checks: &'a RefCell<BTreeMap<Bound, &'static str>>,
+    checks: &'a RefCell<Checks>,
 }
 
 impl Env<'_> {
-    // verus-boundary f136f8541a9b8f83da633596b5cc2a9ef0adc885a7397f41febbd7a3efb000fd Intern a local obligation once, preserving the first diagnostic and the existing capacity.
+    // verus-boundary 1cf77e73eeba29bf4fe7c0f009877870e23b214714661a0081cba3df59668cd7 Intern a local obligation once, preserving the first diagnostic and the existing capacity.
     fn obligation(&self, key: Bound, reason: &'static str, token: usize) -> Result<()> {
         let mut checks = self.checks.borrow_mut();
-        let used = checks.len();
-        let entry = checks.entry(key);
+        let used = checks.reasons.len();
+        let entry = checks.reasons.entry(key);
         let known = matches!(entry, Entry::Occupied(_));
         match (column::merge_bound(known, used, SSA_NODES), entry) {
             (1, Entry::Occupied(_)) => {}
-            (2, Entry::Vacant(slot)) => { slot.insert(reason); }
+            (2, Entry::Vacant(slot)) => {
+                slot.insert(reason);
+                checks.prefix = column::check_prefix(checks.prefix, key);
+            }
             _ => return Err(format!("CAPACITY: local bounds at token {token}")),
         }
         Ok(())
@@ -335,10 +309,11 @@ impl column::WordHost for Bindings<'_, '_, '_> {
 }
 
 impl column::RelationHost for Bindings<'_, '_, '_> {
-    // verus-boundary 4184598240ef7cf2e0e52ac371a6d98d26d04e676d9d29985709aa061be2dc9d Resolve the complete projection and regroup only when requested.
-    fn equation(&mut self, (a,b): Bound, sum: bool) -> Bound {
-        let eq = self.nodes.equation(a, b);
-        if sum { self.nodes.sum_equation(self.vars, eq) } else { eq }
+    // verus-boundary 5b44303a5e5ebe3a0649a4afc46eecd03419bd69196c43b41d3a0c61a3b7db35 Supply the function's tables and the prefix needed by all recorded checks.
+    fn equation(&mut self, pair: Bound, sum: bool) -> Bound {
+        self.nodes.index.equation(&mut self.nodes.ordered, self.nodes.body_len,
+            &mut self.nodes.words, &self.nodes.projections, self.vars.checks.borrow().prefix,
+            pair, sum)
     }
 }
 
@@ -881,13 +856,13 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary 3ac5891a32ddefb28f8f810c43184f553f9edc8a1e31186c4f68c7b92d4f6fd1 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
+    // verus-boundary 9f697b2b26847e88fbf76b1ad358642be35756ba548eadb09c2ae26bc7346775 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
             ..Function::default()
         };
-        let checks = RefCell::new(BTreeMap::new());
+        let checks = RefCell::new(Checks::default());
         let mut env = Env {
             names: Symbols::new(),
             prior: None,
@@ -1042,7 +1017,7 @@ impl<'a> Parser<'a> {
                 _ => post.fixed(op)?,
             }
         }
-        f.checks = checks.into_inner();
+        f.checks = checks.into_inner().reasons;
         f.nodes = nodes.ordered;
         Ok(f)
     }
