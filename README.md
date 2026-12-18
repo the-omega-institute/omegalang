@@ -106,20 +106,28 @@ Binding it to `Reg[2,8]` fails because a register needs two lanes.
 values, visits the positions in range and stores the SSA nodes.
 The live width of the final word still applies to unused results.
 
-[Omega](bootstrap/body.omega) uses the [slot step](bootstrap/operand.omega)
-to schedule each word and stop at the end. Its `row` rule chooses independent
-lane arithmetic or a carry or borrow chain. For wide `x <= y` it tests
-the final borrow of `y - x` against zero. For `x >= y` the inputs swap.
-Only a 64-bit scalar equality starting at the original body boundary
-can try sum regrouping.
+The [front end](bootstrap/expr.omega) uses the [slot step](bootstrap/operand.omega)
+to visit each word. Its `limb_plan` chooses an independent lane, the first
+word or a continuation, the flag to check and the width to enforce.
+The [comparison rules](bootstrap/body.omega) check the last borrow of
+`y - x` for wide `x <= y`. For `x >= y` the inputs swap. Only a 64-bit
+scalar equality starting at the original body boundary can try sum regrouping.
 
 After each operand, `parse` and `continuation` select the operator or exit
 and how many tokens to consume. Only punctuation matters at that point.
 The outer expression leaves its delimiter in place. Groups and `select`
 consume their own separators. Verus checks the cursor against the token marks.
-Each arithmetic step appends the preceding low word to the result and uses
-the returned high bit in both nodes of the next wide word. The proof checks
-that order, the final carry or borrow check and the partial width requested.
+
+The proof of `Pair::arithmetic` covers the entire sequence of requests.
+Independent lanes bind at their own width. Each wide pair reads the same
+incoming bit, binds the low word first and passes the returned high bit to
+the next pair. Only low words enter the result. The final flag must be zero,
+then any partial word must fit. Adding one to `[18446744073709551615,1]`
+at 65 bits fails the second check. Given the zero constant and the
+per-node semantics of [limb](src/limits.rs), `whole_arithmetic` proves
+the whole-number equation by induction. Rust still looks up complete keys,
+binds the actual atoms, checks materialized lane widths and submits bounds
+at the original position, keeping the first reason for a repeated bound.
 The [Omega prefix rules](bootstrap/terminal.omega) choose the operand
 and its span. An opening parenthesis makes `select(x` a choice, while
 `m::select(x` calls an exported function and `select +` reads a name.

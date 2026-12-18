@@ -292,6 +292,38 @@ struct Parser<'a> {
     used_width: bool,
 }
 
+struct Arithmetic<'a, 'src, 'env> {
+    parser: &'a Parser<'src>,
+    vars: &'a Env<'env>,
+    nodes: &'a mut Nodes,
+    token: usize,
+}
+
+impl column::WordHost for Arithmetic<'_, '_, '_> {
+    // verus-boundary dc65251c5daabf3ded12d659b4c5f6a0e5796b3a0fb64ebc86696d4cb683fb53 Intern the requested SSA node and bound materialized lanes only.
+    fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
+        match width {
+            Some(bits) => self.parser.checked(self.nodes, node, self.token,
+                |a| self.vars.bounded(a, bits, self.token)),
+            None => self.parser.intern(self.nodes, node, self.token),
+        }
+    }
+
+    // verus-boundary abd2265b3d4fcbd094108c139973366214ced8bd0b6659ef13bc984dd6213d3e Submit the requested exactness or width check at the original operator.
+    fn check(&mut self, value: Atom, limit: column::WordLimit) -> Result<()> {
+        match limit {
+            column::WordLimit::Exact(op) => {
+                let reason = match op {
+                    Op::Add => "multiword overflow",
+                    Op::Sub => "multiword underflow",
+                };
+                self.vars.obligation((value, Atom::Const(0)), reason, self.token)
+            }
+            column::WordLimit::Bits(bits) => self.vars.bounded(value, bits, self.token).map(|_| ()),
+        }
+    }
+}
+
 struct Caller<'a, 'src, 'env> {
     parser: &'a Parser<'src>,
     vars: &'a Env<'env>,
@@ -586,37 +618,12 @@ impl<'a> Parser<'a> {
                 column::InlineError::Host(message) => message,
             })
     }
-    // verus-boundary c415ffce31b19426a541ffcf43ffcb4cb866e013ee97431ddb27f21df2f25739 Bind checked arithmetic in lane order at the original operator position.
+    // verus-boundary 2bafff3d078937c515422496f8db414505f4eb07cf4eed136ff58048ac247024 Bind checked arithmetic in lane order at the original operator position.
     fn binary(
         &self, vars: &Env, nodes: &mut Nodes, token: usize, x: Value, op: Op, y: Value,
     ) -> Result<Value> {
         let pair = x.pair(&y, vars.default_bits)?;
-        let mut words = Vec::with_capacity(pair.count);
-        let mut bound = None;
-        while let Some(step) = pair.arithmetic(op, &mut words, bound) {
-            bound = Some(match step {
-                column::Arithmetic::Lane(node, width) => {
-                    let value = self.checked(nodes, node, token, |v| vars.bounded(v, width, token))?;
-                    (value, None)
-                }
-                column::Arithmetic::Wide(plan) => {
-                    let low = self.intern(nodes, plan.low, token)?;
-                    let high = self.intern(nodes, plan.high, token)?;
-                    if let Some(check) = plan.terminal {
-                        let reason = match check {
-                            Op::Add => "multiword overflow",
-                            Op::Sub => "multiword underflow",
-                        };
-                        vars.obligation((high, Atom::Const(0)), reason, token)?;
-                    }
-                    if let Some(width) = plan.partial {
-                        vars.bounded(low, width, token)?;
-                    }
-                    (low, Some(high))
-                }
-            });
-        }
-        Ok(Value { reg: x.reg, bits: pair.bits, lanes: words })
+        pair.arithmetic(op, &mut Arithmetic { parser: self, vars, nodes, token })
     }
 
     // verus-boundary 040eb3d3eafc902bde0d38dc2e63d587528ac6d9bab820fdd6cfd40a834b2742 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
