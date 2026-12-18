@@ -37,9 +37,9 @@ In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 The cursor reads the original tokens at the offsets selected by Omega.
 [Verus](src/column.rs) checks argument selection, defaults, width use,
 storage layout and the exact suffix left by each read. [Rust](src/front.rs)
-provides the current binding and resolves module-local aliases by their
-complete spelling. The proof assumes correctly classified tokens, a
-bounded cursor and a faithful alias table. A malformed form
+provides the current binding and the module's alias table. Verus checks
+the lookup against the complete spelling. The proof assumes correctly
+classified tokens, a bounded cursor and a valid table of input types. A malformed form
 fails before numeric decoding. An invalid number takes precedence over a
 dimension outside its range.
 
@@ -329,8 +329,8 @@ For `type T=Unknown`, the head ends after `=`. [Rust](src/front.rs)
 resolves the type before requesting the semicolon, so the unknown type
 is reported first. A missing semicolon prevents binding. The proof
 assumes nonempty spellings and correct token codes, cursor bounds and
-scope inputs. Rust owns the alias and export tables, body parsing and
-error formatting.
+scope inputs. Rust chooses the alias and export tables in scope, parses
+the body and formats errors.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and
@@ -400,7 +400,7 @@ Use `result` for a single return value. For `(bool, T)`, use `result.0` for the 
 
 [Omega](bootstrap/decl.omega) reads the opening parenthesis, each name and colon, and selects the return form after the last parameter. The [type reader](src/column.rs) resolves a type before checking for a duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64` in both positions the duplicate wins even when the final delimiter is missing. A pair closes before the optional `witness(`.
 
-Verus links every accepted field from the opening token to the witness entry, including each name, resolved type, use of a width parameter and the return form. The proof assumes correct token marks, exact alias lookup and insertion of fresh names and their type in declaration order. [Rust](src/front.rs) supplies those tables, reserves lane buffers and formats the first error.
+Verus links every accepted field from the opening token to the witness entry, including each name, resolved type, use of a width parameter and the return form. It checks each parameter's stored name and initial empty lanes against its declared type and position. [Rust](src/front.rs) supplies the marked tokens, a valid table of aliases in scope and an empty parameter table. It formats the first error.
 
 [Signature rules](bootstrap/operand.omega) preserve each parameter boundary.
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
@@ -1208,8 +1208,13 @@ decides the order. If one name is a prefix, the shorter name comes first.
 For example, `axis`, `axis0` and `axis1` occupy distinct slots.
 [Verus](src/column.rs) proves equality and both directions of this order
 for arbitrary byte slices, including empty slices and embedded zeros.
-[Rust](src/front.rs) supplies the original bytes, stores the names and
-maps the result to the ordered table. Source syntax and size limits still apply.
+The symbol table keeps names and values in declaration order. Only the
+slot numbers are sorted. For parameters `z, a`, a lookup of `a` finds
+the first sorted entry and returns slot 2. Omega compares the bytes,
+narrows the search and decides slot availability. Verus checks the search
+against every stored name, preservation of earlier bindings on insertion
+and an unchanged table on a duplicate or a full table (4,096 names).
+Source syntax and size limits still apply.
 
 For `z = NAND(x,y)`, the [proof rules](bootstrap/lrat.omega) emit
 `x z` first, followed by `y z` and `-x -y -z`. Equal inputs

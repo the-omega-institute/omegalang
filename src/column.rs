@@ -2186,7 +2186,19 @@ verus! {
             == total_weight(rows,right,read) + contribution(row,right,read),
     {
         if i < rows.len() { change_weight(rows, i, row, right, read); }
-        else if next == rows.push(row) { assert(ext_equal(next.drop_last(),rows)); }
+        else {
+            initial_weight(prior.0, read);
+            assert(contribution(prior,right,read) == 0);
+            if next == rows.push(row) {
+                assert(ext_equal(next.drop_last(),rows));
+                assert(next.last() == row);
+                assert(total_weight(next,right,read)
+                    == contribution(row,right,read) + total_weight(rows,right,read));
+            } else {
+                initial_weight(row.0, read);
+                assert(contribution(row,right,read) == 0);
+            }
+        }
     }
 
     pub open spec fn zero_read(read: spec_fn(Atom) -> nat) -> bool { read(Atom::Const(0)) == 0 }
@@ -2842,6 +2854,244 @@ verus! {
         assert forall|j: int| #[trigger] precedes_at(b, a, j) implies order == 2 by {
             if i < j { assert(a[i] == b[i]); }
         }
+    }
+}
+
+/// Values keep declaration order. Only the compact row numbers move on insertion.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
+pub struct Symbols<T> {
+    keys: Vec<Vec<u8>>,
+    order: Vec<u16>,
+    pub values: Vec<T>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn name_transitive(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>)
+        requires precedes(a,b), precedes(b,c),
+        ensures precedes(a,c),
+    {
+        let i = choose|i: int| precedes_at(a,b,i);
+        let j = choose|j: int| precedes_at(b,c,j);
+        if i < j {
+            assert(b[i] == c[i]);
+            assert(precedes_at(a,c,i));
+        } else if i == j {
+            assert(precedes_at(a,c,i));
+        } else {
+            assert(a[j] == b[j]);
+            assert(precedes_at(a,c,j));
+        }
+    }
+
+    impl<T> Symbols<T> {
+        pub closed spec fn at(&self, i: int) -> Seq<u8> { self.keys@[self.order@[i] as int]@ }
+        closed spec fn listed(&self, i: int) -> bool {
+            exists|j: int| 0 <= j < self.order.len() && #[trigger] self.order@[j] == i
+        }
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.values.len() == self.keys.len() == self.order.len() <= 4096
+            &&& forall|i: int| 0 <= i < self.order.len() ==>
+                self.order@[i] < self.keys.len()
+            &&& forall|i: int| 0 <= i < self.keys.len() ==> self.listed(i)
+            &&& forall|i: int, j: int| 0 <= i < j < self.order.len() ==>
+                precedes(#[trigger] self.at(i), #[trigger] self.at(j))
+        }
+
+        closed spec fn gap(&self, key: Seq<u8>, p: int) -> bool {
+            &&& 0 <= p <= self.order.len()
+            &&& forall|i:int| 0 <= i < p ==> precedes(self.at(i), key)
+            &&& forall|i:int| p <= i < self.order.len() ==> precedes(key, self.at(i))
+        }
+
+        proof fn locate(&self, n: int) -> (p: int)
+            requires self.valid(), 0 <= n < self.keys.len(),
+            ensures 0 <= p < self.order.len(), self.order@[p] == n,
+        {
+            assert(self.listed(n));
+            choose|p:int| 0 <= p < self.order.len() && self.order@[p] == n
+        }
+
+        proof fn unique(&self, p: int, i: int)
+            requires self.valid(), 0 <= p < self.order.len(), 0 <= i < self.order.len(),
+                self.at(i) == self.at(p),
+            ensures i == p,
+        {
+            if i != p {
+                assert(precedes(self.at(i), self.at(i)));
+                let k = choose|k:int| precedes_at(self.at(i),self.at(i),k);
+            }
+        }
+
+        proof fn absent(&self, key: Seq<u8>, p: int)
+            requires self.valid(), self.gap(key,p),
+            ensures forall|i:int| 0 <= i < self.keys.len() ==> self.keys@[i]@ != key,
+        {
+            assert forall|i:int| 0 <= i < self.keys.len() implies self.keys@[i]@ != key by {
+                let j = self.locate(i);
+                if self.at(j) == key {
+                    assert(precedes(key,key));
+                    let k = choose|k:int| precedes_at(key,key,k);
+                }
+            }
+        }
+        pub closed spec fn contains(&self, key: Seq<u8>) -> bool {
+            exists|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == key
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.valid(), r.values.len() == 0,
+))]
+pub(crate) fn symbols<T>() -> Symbols<T> {
+    Symbols { keys: Vec::new(), order: Vec::new(), values: Vec::new() }
+}
+
+impl<T> Symbols<T> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Ok(i) => i < self.order.len() && self.at(i as int) == key@,
+            Err(p) => self.gap(key@, p as int),
+        },
+    ))]
+    fn find(&self, key: &[u8]) -> Result<usize, usize> {
+        let (mut lo, mut hi) = (0usize, self.order.len());
+        while lo < hi {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                lo <= hi, hi <= self.order.len(),
+                verus_proof_expr!(self.valid()),
+                verus_proof_expr!(forall|i:int| 0 <= i < lo ==> precedes(self.at(i), key@)),
+                verus_proof_expr!(forall|i:int| hi <= i < self.order.len() ==> precedes(key@, self.at(i))),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((hi-lo,));
+            let mid = (lo+hi)/2;
+            let row = self.order[mid] as usize;
+            let cmp = name_order(key, &self.keys[row]);
+            let [a,b,hit] = generated_terminal::omega_probe([
+                lo as u64,mid as u64,hi as u64,cmp,
+            ]).1;
+            if hit == 1 { return Ok(mid); }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|i:int| 0 <= i < a implies precedes(self.at(i), key@) by {
+                    if cmp == 2 && i < mid { name_transitive(self.at(i), self.at(mid as int), key@); }
+                }
+                assert forall|i:int| b <= i < self.order.len() implies precedes(key@, self.at(i)) by {
+                    if cmp == 1 && mid < i { name_transitive(key@, self.at(mid as int), self.at(i)); }
+                }
+            }
+            lo = a as usize;
+            hi = b as usize;
+        }
+        Err(lo)
+    }
+
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r.is_some() == self.contains(name.spec_bytes()),
+            r.is_some() ==> 1 <= r.unwrap() <= self.values.len()
+                && self.keys@[r.unwrap()-1]@ == name.spec_bytes(),
+            forall|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == name.spec_bytes()
+                ==> r == Some((i+1) as usize),
+    ))]
+    pub(crate) fn slot(&self, name: &str) -> Option<usize> {
+        match self.find(name.as_bytes()) {
+            Ok(p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|i:int| 0 <= i < self.keys.len()
+                        && #[trigger] self.keys@[i]@ == name.spec_bytes()
+                        implies self.order@[p as int] == i by {
+                        let j = self.locate(i);
+                        self.unique(j, p as int);
+                    }
+                }
+                Some(self.order[p] as usize + 1)
+            }
+            Err(_p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.absent(name.spec_bytes(),_p as int); }
+                None
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r.is_some() == self.contains(name.spec_bytes()),
+            forall|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == name.spec_bytes()
+                ==> *r.unwrap() == self.values@[i],
+    ))]
+    pub(crate) fn get(&self, name: &str) -> Option<&T> {
+        let slot = self.slot(name)?;
+        let index = symbol_slot(slot, 0, self.values.len(), false)?;
+        Some(&self.values[index])
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).keys.len() < 4096, old(self).gap(key@, p as int),
+        ensures final(self).valid(), final(self).keys@ == old(self).keys@.push(key),
+            final(self).values@ == old(self).values@.push(value),
+    ))]
+    fn insert(&mut self, p: usize, key: Vec<u8>, value: T) {
+        let n = self.keys.len();
+        self.keys.push(key);
+        self.values.push(value);
+        self.order.insert(p, n as u16);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                self.order@[i] < self.keys.len() && self.at(i) == (
+                    if i == p { key@ } else { old(self).at(if i < p { i } else { i-1 }) }
+                ) by {
+                if i != p {
+                    let j = if i < p { i } else { i-1 };
+                    assert(self.order@[i] == old(self).order@[j]);
+                }
+            }
+            assert forall|i:int| 0 <= i < self.keys.len() implies self.listed(i) by {
+                if i == n {
+                    assert(self.order@[p as int] == i);
+                } else {
+                    let j = old(self).locate(i);
+                    assert(self.order@[if j < p {j} else {j+1}] == i);
+                }
+            }
+            assert forall|i:int,j:int| 0 <= i < j < self.order.len() implies
+                precedes(#[trigger] self.at(i), #[trigger] self.at(j)) by {
+                if i != p && j != p {
+                    assert(precedes(old(self).at(if i < p { i } else { i-1 }),
+                        old(self).at(if j < p { j } else { j-1 })));
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(),
+            r.is_some() == (!old(self).contains(name@) && old(self).values.len() < 4096),
+            r.is_none() ==> *old(self) == *final(self),
+            r.is_some() ==> r.unwrap() == old(self).values.len()
+                && final(self).keys@ == old(self).keys@.push(name)
+                && final(self).values@ == old(self).values@.push(value),
+    ))]
+    pub(crate) fn bind(&mut self, name: Vec<u8>, value: T) -> Option<usize> {
+        let p = match self.find(&name) {
+            Ok(_) => return None,
+            Err(p) => p,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { self.absent(name@,p as int); }
+        let i = symbol_slot(0, 0, self.values.len(), true)?;
+        self.insert(p, name, value);
+        Some(i)
     }
 }
 
@@ -7843,6 +8093,12 @@ verus! {
         !matches!(word_at(*v,i), Atom::Temp(_))
     }
 
+    // Keep a lookup of t[i] from recursively triggering lookups of t[i-1].
+    #[verifier::opaque]
+    pub open spec fn borrow_in(t: Seq<(Node, Option<u16>, Atom)>, i: int) -> Atom {
+        if i == 0 { Atom::Const(0) } else { t[i-1].2 }
+    }
+
     // t records high nodes only. For a <= b the chain computes b - a.
     pub open spec fn borrows(a: &Value, b: &Value, t: Seq<(Node, Option<u16>, Atom)>) -> bool {
         forall|i:int| 0 <= i < t.len() ==> {
@@ -7851,7 +8107,7 @@ verus! {
             &&& entry.1.is_none()
             &&& entry.0 == (Node::Limb { op: Op::Sub, high: true,
                 x: word_at(*b,i), y: word_at(*a,i),
-                carry: if i == 0 { Atom::Const(0) } else { t[i-1].2 } })
+                carry: borrow_in(t,i) })
         }
     }
 
@@ -7870,6 +8126,7 @@ verus! {
         reveal_with_fuel(prefix_choice, 2);
         let x = read(word_at(*a,n-1));
         let y = read(word_at(*b,n-1));
+        reveal(borrow_in);
         let carry = if n == 1 { Atom::Const(0) } else { t[n-2].2 };
         assert(read(carry) <= 1);
         assert((read(carry) == 0) == prefix_choice(*a,*b,read,false,n-1));
@@ -7877,6 +8134,29 @@ verus! {
         assert((read(t[n-1].2) == 0) == (x + read(carry) <= y));
         assert((x + read(carry) <= y) == prefix_choice(*a,*b,read,false,n));
         whole_choice(*a,*b,read,false,n);
+    }
+
+    proof fn extend_borrows(a: &Value, b: &Value, t: Seq<(Node, Option<u16>, Atom)>,
+        high: Node, word: Atom)
+        requires borrows(a,b,t), input_word(a,t.len() as int), input_word(b,t.len() as int),
+            high == (Node::Limb { op: Op::Sub, high: true,
+                x: word_at(*b,t.len() as int), y: word_at(*a,t.len() as int),
+                carry: if t.len() == 0 { Atom::Const(0) } else { t.last().2 } }),
+        ensures borrows(a,b,t.push((high,None,word))),
+    {
+        let rows = t.push((high,None,word));
+        assert forall|i:int| 0 <= i < rows.len() implies {
+            let entry = #[trigger] rows[i];
+            &&& input_word(a,i) && input_word(b,i)
+            &&& entry.1.is_none()
+            &&& entry.0 == (Node::Limb { op: Op::Sub, high: true,
+                x: word_at(*b,i), y: word_at(*a,i),
+                carry: borrow_in(rows,i) })
+        } by {
+            assert(borrow_in(rows,i) == if i < t.len() { borrow_in(t,i) }
+                else if i == 0 { Atom::Const(0) } else { t.last().2 }) by { reveal(borrow_in); }
+            if i < t.len() { assert(rows[i] == t[i]); }
+        }
     }
 
     pub open spec fn compared(x: &Value, y: &Value, op: u64, bits: u16, sum: bool,
@@ -8044,11 +8324,19 @@ impl Pair<'_> {
                 _ => {
                     let carry = if incoming { prior } else { Atom::Const(0) };
                     let high = arithmetic_node(Op::Sub, 2, false, pair.0, pair.1, carry);
+                    #[cfg(verus_keep_ghost)]
+                    let bindings: Ghost<Seq<(Node,Option<u16>,Atom)>> = verus_exec_expr!(Ghost(host.bindings()));
                     prior = match host.bind(high, None) {
                         Ok(word) => word,
                         Err(e) => return Err(RelationError::Host(e)),
                     };
                     if action == 5 { ordered.push((prior, Atom::Const(0))); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let a = if op == 1 { self.left } else { self.right };
+                        let b = if op == 1 { self.right } else { self.left };
+                        extend_borrows(a,b,bindings@,high,prior);
+                    }
                 }
             }
             done = next;
@@ -12759,9 +13047,6 @@ pub(crate) struct Signature<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) trait FormalTrace {
-        spec fn formals(&self) -> Seq<(Seq<u8>,Type)>;
-    }
 
     pub open spec fn marked_types(c: Cursor<'_>) -> bool {
         &&& c.position + c.tokens.len() <= 4096
@@ -12788,34 +13073,27 @@ verus! {
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait FormalTrace {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> FormalTrace for T {}
-
-pub(crate) trait FormalTable: FormalTrace {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires input_type(ty),
-        ensures r ==> final(self).formals() == old(self).formals().push((name.spec_bytes(),ty)),
-    ))]
-    fn formal(&mut self, name: &str, ty: Type) -> bool;
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) trait AliasTrace {
-        spec fn aliases(&self) -> Map<Seq<u8>,Type>;
+    impl Symbols<Type> {
+        pub closed spec fn checked_types(&self) -> bool {
+            self.valid() && forall|i:int| 0 <= i < self.values.len() ==> input_type(#[trigger] self.values@[i])
+        }
+
+        pub closed spec fn defines(&self, name: Seq<u8>, ty: Type) -> bool {
+            exists|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == name
+                && self.values@[i] == ty
+        }
     }
 
     pub open spec fn reads(a: Cursor<'_>, b: Cursor<'_>, binding: Option<(&[u8],u64)>,
-        aliases: Map<Seq<u8>,Type>, used: bool, ty: Type, seen: bool) -> bool
+        aliases: Symbols<Type>, used: bool, ty: Type, seen: bool) -> bool
     {
         let ts = a.tokens@;
         let n = b.position - a.position;
         &&& suffix_of(a,b) && n > 0 && input_type(ty)
         &&& type_read(ts,binding,used,n,Ok((TypeUse::Builtin(ty),seen)))
-            || (ts.len() > 0 && aliases.dom().contains(ts[0].raw.spec_bytes())
-                && aliases[ts[0].raw.spec_bytes()] == ty
+            || (ts.len() > 0 && aliases.defines(ts[0].raw.spec_bytes(),ty)
                 && type_read(ts,binding,used,n,Ok((TypeUse::Alias(ts[0].raw),seen))))
     }
 
@@ -12825,7 +13103,7 @@ verus! {
     }
 
     pub open spec fn field_edge(a: Cursor<'_>, b: Cursor<'_>, c: Cursor<'_>,
-        binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>, count: nat, name: &str,
+        binding: Option<(&[u8],u64)>, aliases: Symbols<Type>, count: nat, name: &str,
         used: bool, ty: Type, seen: bool) -> bool
     {
         let prior = if count == 1 { 0u64 } else { 1u64 };
@@ -12836,7 +13114,7 @@ verus! {
 
     // Read backwards through the actual field boundaries to the opening '('.
     pub open spec fn signature_prefix<'a>(start: Cursor<'a>, end: Cursor<'a>,
-        binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>,
+        binding: Option<(&[u8],u64)>, aliases: &Symbols<Type>,
         initial: bool, seen: bool, names: Seq<&'a str>, params: Seq<Type>, action: u64) -> bool
         decreases params.len()
     {
@@ -12847,23 +13125,23 @@ verus! {
                 let prior = if params.len() == 1 { 0u64 } else { 1u64 };
                 &&& signature_prefix(start,a,binding,aliases,initial,used,
                     names.drop_last(),params.drop_last(),prior)
-                &&& #[trigger] field_edge(a,b,c,binding,aliases,params.len(),names.last(),used,params.last(),seen)
+                &&& #[trigger] field_edge(a,b,c,binding,*aliases,params.len(),names.last(),used,params.last(),seen)
                 &&& follows(c,end,action)
             }
         }
     }
 
     proof fn extend_signature<'a>(start: Cursor<'a>, a: Cursor<'a>, b: Cursor<'a>, c: Cursor<'a>,
-        end: Cursor<'a>, binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>,
+        end: Cursor<'a>, binding: Option<(&[u8],u64)>, aliases: Symbols<Type>,
         initial: bool, used: bool, seen: bool, names: Seq<&'a str>, params: Seq<Type>,
         name: &'a str, ty: Type, prior: u64, action: u64)
         requires
             names.len() == params.len(), prior == (if names.len() == 0 { 0int } else { 1 }),
-            signature_prefix(start,a,binding,aliases,initial,used,names,params,prior),
+            signature_prefix(start,a,binding,&aliases,initial,used,names,params,prior),
             field_start(a.tokens@,binding,prior,name),
             suffix_of(a,b), b.position - a.position == (if prior == 0 { 3int } else { 2 }),
             reads(b,c,binding,aliases,used,ty,seen), follows(c,end,action),
-        ensures signature_prefix(start,end,binding,aliases,initial,seen,
+        ensures signature_prefix(start,end,binding,&aliases,initial,seen,
             names.push(name),params.push(ty),action),
     {
         assert(ext_equal(names.push(name).drop_last(),names));
@@ -12873,11 +13151,19 @@ verus! {
     }
 
     impl<'a> Signature<'a> {
+        spec fn aligned(&self, table: Symbols<Value>) -> bool {
+            &&& 1 <= self.names.len() == self.params.len() == table.values.len() <= 4096
+            &&& table.valid()
+            &&& forall|i:int| 0 <= i < self.params.len() ==> input_type(#[trigger] self.params[i])
+                && table.keys@[i]@ == self.names[i].spec_bytes()
+                && input_row(self.params@,i,table.values@[i],false)
+        }
+
         spec fn complete(&self, start: Cursor<'a>, end: Cursor<'a>,
-            binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>, initial: bool) -> bool
+            binding: Option<(&[u8],u64)>, aliases: Symbols<Type>, initial: bool) -> bool
         {
             exists|a:Cursor<'a>,b:Cursor<'a>,used:bool| {
-                &&& signature_prefix(start,a,binding,aliases,initial,used,self.names@,self.params@,
+                &&& signature_prefix(start,a,binding,&aliases,initial,used,self.names@,self.params@,
                     if self.pair { 3u64 } else { 2u64 })
                 &&& #[trigger] reads(a,b,binding,aliases,used,self.output,self.used)
                 &&& witness_entry(b.tokens@,self.pair) == Ok(self.given)
@@ -12887,17 +13173,59 @@ verus! {
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait AliasTrace {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> AliasTrace for T {}
-
-pub(crate) trait TypeTable: AliasTrace {
+impl Symbols<Value> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_some() == self.aliases().dom().contains(name.spec_bytes()),
-            r.is_some() ==> input_type(r.unwrap()) && self.aliases()[name.spec_bytes()] == r.unwrap(),
+        requires old(self).valid(), input_type(ty), old(names).len() == old(params).len() == old(self).values.len(),
+            forall|i:int| 0 <= i < old(params).len() ==>
+                input_type(#[trigger] old(params)[i]) && old(self).keys@[i]@ == old(names)[i].spec_bytes()
+                && input_row(old(params)@,i,old(self).values@[i],false),
+        ensures r ==> {
+            &&& final(self).valid()
+            &&& final(names)@ == old(names)@.push(name) && final(params)@ == old(params)@.push(ty)
+            &&& final(names)@.drop_last() == old(names)@ && final(params)@.drop_last() == old(params)@
+            &&& final(self).values.len() == final(params).len()
+            &&& forall|i:int| 0 <= i < final(params).len() ==>
+                input_type(#[trigger] final(params)[i]) && final(self).keys@[i]@ == final(names)[i].spec_bytes()
+                && input_row(final(params)@,i,final(self).values@[i],false)
+        },
     ))]
-    fn alias(&self, name: &str) -> Option<Type>;
+    fn formal<'a>(&mut self, names: &mut Vec<&'a str>, params: &mut Vec<Type>, name: &'a str, ty: Type) -> bool {
+        let mut key = Vec::new();
+        key.extend_from_slice(name.as_bytes());
+        let value = Value { reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots) };
+        if self.bind(key, value).is_none() { return false; }
+        params.push(ty);
+        names.push(name);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(names@.drop_last(),old(names)@));
+            assert(ext_equal(params@.drop_last(),old(params)@));
+            assert forall|i:int| 0 <= i < params.len() implies
+                input_type(#[trigger] params[i]) && self.keys@[i]@ == names[i].spec_bytes()
+                && input_row(params@,i,self.values@[i],false) by {
+                if i < old(params).len() { assert(params[i] == old(params)[i]); }
+            }
+        }
+        true
+    }
+}
+
+impl Symbols<Type> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.checked_types(),
+        ensures r.is_some() == self.contains(name.spec_bytes()),
+            r.is_some() ==> input_type(r.unwrap()) && self.defines(name.spec_bytes(),r.unwrap()),
+    ))]
+    fn alias(&self, name: &str) -> Option<Type> {
+        let ty = self.get(name)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let s = name.spec_bytes();
+            let i = choose|i:int| 0 <= i < self.keys.len() && self.keys@[i]@ == s;
+            assert(*ty == self.values@[i]);
+        }
+        Some(*ty)
+    }
 }
 
 enum Field<'a> { Parameter(&'a str), Output(bool) }
@@ -13085,11 +13413,11 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires marked_types(*old(self)),
+        requires marked_types(*old(self)), types.checked_types(),
         ensures r.is_ok() ==> marked_types(*final(self))
-            && reads(*old(self),*final(self),binding,types.aliases(),used,r.unwrap().0,r.unwrap().1),
+            && reads(*old(self),*final(self),binding,*types,used,r.unwrap().0,r.unwrap().1),
     ))]
-    pub(crate) fn resolved_type<T: TypeTable>(&mut self, types: &T, binding: Option<(&[u8],u64)>, used: bool)
+    pub(crate) fn resolved_type(&mut self, types: &Symbols<Type>, binding: Option<(&[u8],u64)>, used: bool)
         -> Result<(Type,bool),SignatureError<'a>>
     {
         let (item,seen) = match self.read_type(binding,used) {
@@ -13106,17 +13434,16 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires marked_types(*old(self)), old(table).formals().len() == 0,
+        requires marked_types(*old(self)), types.checked_types(),
+            old(table).valid(), old(table).values.len() == 0,
         ensures r.is_ok() ==> {
             let s = r.unwrap();
             &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
-            &&& s.complete(*old(self), *final(self), binding, types.aliases(), initial)
-            &&& 1 <= s.names.len() == s.params.len() == final(table).formals().len() <= 4096
-            &&& forall|i:int| 0 <= i < s.params.len() ==> input_type(#[trigger] s.params[i])
-                && final(table).formals()[i] == (s.names[i].spec_bytes(),s.params[i])
+            &&& s.complete(*old(self), *final(self), binding, *types, initial)
+            &&& s.aligned(*final(table))
         },
     ))]
-    pub(crate) fn read_signature<T: TypeTable, H: FormalTable>(&mut self, types: &T, table: &mut H,
+    pub(crate) fn read_signature(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
         binding: Option<(&[u8],u64)>, initial: bool) -> Result<Signature<'a>,SignatureError<'a>>
     {
         let mut names: Vec<&str> = Vec::new();
@@ -13127,11 +13454,13 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(marked_types(*old(self)) && marked_types(*self) && suffix_of(*old(self),*self)),
-                verus_proof_expr!(names.len() == params.len() == table.formals().len() <= self.position),
+                verus_proof_expr!(names.len() == params.len() == table.values.len() <= self.position),
+                verus_proof_expr!(types.checked_types() && table.valid()),
                 verus_proof_expr!((names.len() == 0 && prior == 0) || (names.len() > 0 && 1 <= prior <= 3)),
-                verus_proof_expr!(signature_prefix(*old(self),*self,binding,types.aliases(),initial,used,names@,params@,prior)),
+                verus_proof_expr!(signature_prefix(*old(self),*self,binding,types,initial,used,names@,params@,prior)),
                 verus_proof_expr!(forall|i:int| 0 <= i < params.len() ==>
-                    input_type(#[trigger] params[i]) && table.formals()[i] == (names[i].spec_bytes(),params[i])),
+                    input_type(#[trigger] params[i]) && table.keys@[i]@ == names[i].spec_bytes()
+                    && input_row(params@,i,table.values@[i],false)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(self.tokens.len());
@@ -13150,18 +13479,18 @@ impl<'a> Cursor<'a> {
             }
             match field {
                 Field::Parameter(name) => {
-                    let fresh = table.formal(name,ty);
+                    let fresh = table.formal(&mut names,&mut params,name,ty);
                     let action = self.after_parameter(fresh);
                     if action == 4 { return Err(SignatureError::Duplicate); }
                     if action == 0 { return Err(SignatureError::Continuation); }
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         type_suffix(*old(self),tail,*self);
-                        extend_signature(*old(self),before,start,tail,*self,binding,types.aliases(),
-                            initial,used,seen,names@,params@,name,ty,prior,action);
+                        extend_signature(*old(self),before,start,tail,*self,binding,*types,
+                            initial,used,seen,names@.drop_last(),params@.drop_last(),name,ty,prior,action);
+                        assert(ext_equal(names@,names@.drop_last().push(name)));
+                        assert(ext_equal(params@,params@.drop_last().push(ty)));
                     }
-                    params.push(ty);
-                    names.push(name);
                     used = seen;
                     prior = action;
                 }
@@ -13176,9 +13505,19 @@ impl<'a> Cursor<'a> {
                     let sig = Signature { names, params, output: ty, pair, given, used: seen };
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        assert(reads(before,tail,binding,types.aliases(),used,sig.output,sig.used));
+                        assert(reads(before,tail,binding,*types,used,sig.output,sig.used));
                         assert(witness_entry(tail.tokens@,sig.pair) == Ok(sig.given));
-                        assert(sig.complete(*old(self),*self,binding,types.aliases(),initial));
+                        assert(sig.complete(*old(self),*self,binding,*types,initial));
+                        assert(table.valid());
+                        assert(1 <= sig.names.len() == sig.params.len() == table.values.len() <= 4096);
+                        assert forall|i:int| 0 <= i < sig.params.len() implies
+                            input_type(#[trigger] sig.params[i]) && table.keys@[i]@ == sig.names[i].spec_bytes()
+                            && input_row(sig.params@,i,table.values@[i],false) by {
+                            assert(sig.params[i] == params[i]);
+                        }
+                        assert(sig.aligned(*table));
+                        assert(suffix_of(*old(self),*self));
+                        assert(marked_types(*self));
                     }
                     return Ok(sig);
                 }
