@@ -78,7 +78,7 @@ impl Nodes {
         (x, y)
     }
 
-    // verus-boundary f2018518dc71e0769983cc51b881f4a1a96998e74368d123a8d62ea085f9a200 Discard only a proven sum's private contract nodes and retain all executable obligations.
+    // verus-boundary d0af96c3bcffac2415c159814cb2969a576c7e3be80079404c41ce649ca38657 Discard only a proven sum's private contract nodes and retain all executable obligations.
     fn sum_equation(&mut self, vars: &Env, (x, y): Bound) -> Bound {
         let body = self.body_len;
         let extra = |a: Atom| matches!(a, Atom::Temp(i) if i >= body);
@@ -93,7 +93,7 @@ impl Nodes {
         {
             return (x, y);
         }
-        if !crate::proof::same_sum(&self.ordered, body, checked, written) {
+        if !column::same_sum(&self.ordered, body, checked, written) {
             return (x, y);
         }
         self.index.rewind(body);
