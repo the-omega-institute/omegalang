@@ -332,6 +332,27 @@ impl column::RelationHost for Bindings<'_, '_, '_> {
     }
 }
 
+struct Clauses<'a, 'src, 'env> {
+    parser: Parser<'src>,
+    vars: &'a Env<'env>,
+    nodes: &'a mut Nodes,
+    name: String,
+}
+
+impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
+    // verus-boundary dd73331bfeaa6e75604105201602fcc2c68d3270692627cc978091ca2812b8f0 Parse one requested comparison and return its cursor and width use.
+    fn compare(&mut self, at: &mut column::Cursor<'src>, width: &mut bool, index: Option<usize>,
+        mode: u64, _first: bool, equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>) -> Result<()>
+    {
+        let mut parser = Parser { cursor: *at, used_width: *width, ..self.parser };
+        let lane = index.map(|i| (self.name.as_str(), i));
+        let result = parser.comparison(self.vars, self.nodes, lane, mode, equal, ordered);
+        *at = parser.cursor;
+        *width = parser.used_width;
+        result
+    }
+}
+
 struct Caller<'a, 'src, 'env> {
     parser: &'a Parser<'src>,
     vars: &'a Env<'env>,
@@ -839,67 +860,30 @@ impl<'a> Parser<'a> {
             column::RelationError::Host(message) => message,
         })
     }
-    // verus-boundary 1ee2dd683ee401f187dd05fc86385e79c5cd5140b9194f0a48b5dbdffab9076f Consume the verified prefix of the current token slice.
-    fn condition_groups(&mut self) -> Result<u64> {
-        let count = column::condition_groups(self.cursor.tokens).ok_or("CAPACITY: condition nesting")?;
-        if count > 0 {
-            self.consume(count as usize, Slot::Body(5))?;
-        }
-        Ok(count)
-    }
-
-    // verus-boundary b9c36e8dba5d5f509910a5fb4d42b5e8f3b96b20738744a33a135309c59f7c94 Supply comparisons and restore the binder cursor for each selected lane.
+    // verus-boundary 44be5f32d10d2105486c9f75b5837cfc1c686b3501b391bb9eb3df24c8cd46f8 Resolve the optional binder and forward its saved input to the clause cursor.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
-        use column::Clause;
-        let prefix = self.condition_groups()?;
+        use column::ClauseError::*;
+        let prefix = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
         let [quantifier, outer, mut initial] = column::condition(mode, self.look(), prefix);
         self.fixed(quantifier)?;
-        let (index, n) = if quantifier == 0 {
+        let (name, n) = if quantifier == 0 {
             (String::new(), 0)
         } else {
             let binder = self.indices(vars, true)?;
-            initial = self.condition_groups()?;
+            initial = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
             binder
         };
-        let start = *self;
-        let (mut equal, mut ordered) = (vec![], vec![]);
-        let (mut done, mut depth, mut lane) = (0, 0, None);
-        loop {
-            let strict = match column::next_clause(mode, n, done, guard.len(), depth, self.look()) {
-                Clause::Finish => break,
-                Clause::Coverage => return Err("PROOF_GAP: guard coverage".into()),
-                Clause::Close(next) => {
-                    self.fixed(9)?;
-                    depth = next;
-                    continue;
-                }
-                Clause::More => {
-                    self.fixed(29)?;
-                    depth += self.condition_groups()?;
-                    None
-                }
-                Clause::Read { index: slot, next, strict } => {
-                    lane = slot.map(|i| (index.as_str(), i));
-                    *self = start;
-                    depth = initial;
-                    done = next;
-                    strict
-                }
-            };
-            self.comparison(vars, nodes, lane, mode, &mut equal, &mut ordered)?;
-            if let Some(slot) = strict {
-                if !column::failure_guard(guard, &ordered, slot) {
-                    return Err("PROOF_GAP: failure guard differs from contract".into());
-                }
-                ordered.clear();
-            }
-        }
-        for _ in 0..outer {
-            self.fixed(9)?;
-        }
-        Ok((equal, ordered))
+        let mut host = Clauses { parser: *self, vars, nodes, name };
+        self.cursor.clauses(&mut host, &mut self.used_width, mode, n, guard, initial, outer)
+            .map_err(|e| match e {
+                Host(s) => s,
+                Coverage => "PROOF_GAP: guard coverage".into(),
+                Mismatch => "PROOF_GAP: failure guard differs from contract".into(),
+                Close => format!("PARSE_ERROR: expected ), got {:?}", self.peek()),
+                Depth => "CAPACITY: condition nesting".into(),
+            })
     }
     // verus-boundary 6c431d7173b73cdbea7e51ff2f4fe77f9608ebc50fc7deb1696240a0b4cf6cd2 Store local values and evaluate the selected return before consuming its terminator.
     fn block(&mut self, mut env: Env, nodes: &mut Nodes, branch: u64) -> Result<Value> {

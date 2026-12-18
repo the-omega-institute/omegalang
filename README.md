@@ -365,12 +365,15 @@ per guard slot.
 [Verus](src/column.rs) checks the complete lookahead on the parser's
 token slice against a recursive definition. Only consecutive opening
 parentheses can enter the prefix. A closed level cannot rejoin it.
-The Omega rules decide which closes surround the binder and when to
-read a comparison, consume `)` or `&&`, replay a slot or finish. Verus
-checks each transition and the slot used for the strict complement.
-This assumes nonempty tokens with correctly assigned grammar codes.
-[Rust](src/front.rs) requests delimiter reads, parses comparisons and
-restores the saved cursor. The proof does not cover that whole parser.
+Omega selects the next lane, delimiter or finish and supplies the final
+number of outer closes. Verus checks the cursor loop. Each lane starts
+at the saved position in order. A conjunction continues in the same lane.
+A strict comparison must match its guard before the buffer is cleared.
+Only the final lane consumes the binder's outer closes.
+The proof assumes nonempty, correctly marked tokens and the binder and
+extent supplied by [Rust](src/front.rs). It assumes the host parses the
+requested comparison, records its actual bounds and returns the remaining
+token slice. Expression parsing and SSA binding remain separate.
 Success must reproduce the entire guard in order. Failure must give
 one strict complement per index. Each comparison checks both atom
 kinds and their full payloads. [Verus](src/column.rs) checks the phase

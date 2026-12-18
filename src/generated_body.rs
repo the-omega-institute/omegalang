@@ -574,7 +574,7 @@ pub fn omega_group_scan(x: [u64; 4]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 4u64 && x[1] <= 64u64 && x[2] <= 64u64 && x[4] <= 64u64 && x[5] <= 33u64,
+    requires x[0] <= 4u64 && x[1] <= 64u64 && x[2] <= 64u64 && x[4] <= 64u64 && x[5] <= 33u64 && x[6] <= 64u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (x[1] as int) <= (x[2] as int) { 0u64 as int } else { 2u64 as int };
@@ -593,11 +593,13 @@ pub fn omega_group_scan(x: [u64; 4]) -> (bool, [u64; 2]) {
                 let t13 = if (x[2] as int) <= (0u64 as int) { t7 as int } else { t12 as int };
                 let t14 = if (4u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
                 let t15 = if (x[0] as int) <= (4u64 as int) { t14 as int } else { 0u64 as int };
-                r.1[0] == t13 && r.1[1] == t15
+                let t16 = (x[2] as int) + (1u64 as int);
+                let t17 = if (x[1] as int) <= (x[2] as int) { x[6] as int } else { 0u64 as int };
+                r.1[0] == t13 && r.1[1] == t15 && r.1[2] == t16 && r.1[3] == t17
             },
 ))]
-pub fn omega_advance(x: [u64; 6]) -> (bool, [u64; 2]) {
-    assert!(x[0] <= 4u64 && x[1] <= 64u64 && x[2] <= 64u64 && x[4] <= 64u64 && x[5] <= 33u64);
+pub fn omega_advance(x: [u64; 7]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 4u64 && x[1] <= 64u64 && x[2] <= 64u64 && x[4] <= 64u64 && x[5] <= 33u64 && x[6] <= 64u64);
     let t0 = if x[1] <= x[2] { 0u64 } else { 2u64 };
     let t1 = if x[3] <= x[1] { t0 } else { 3u64 };
     let t2 = if x[1] <= x[3] { t1 } else { 3u64 };
@@ -614,7 +616,9 @@ pub fn omega_advance(x: [u64; 6]) -> (bool, [u64; 2]) {
     let t13 = if x[2] <= 0u64 { t7 } else { t12 };
     let t14 = if 4u64 <= x[0] { 1u64 } else { 0u64 };
     let t15 = if x[0] <= 4u64 { t14 } else { 0u64 };
-    (true, [t13, t15])
+    let t16 = x[2].checked_add(1u64).unwrap();
+    let t17 = if x[1] <= x[2] { x[6] } else { 0u64 };
+    (true, [t13, t15, t16, t17])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
