@@ -144,20 +144,26 @@ frames. Each selection owns zero to three operands. Reducing it takes the
 innermost three in order and appends the false arm. Only the root can
 return with both stacks empty.
 
-Function arguments, `byte` indices, fold seeds and updates share the same
-expression loop. A call frame owns its argument schedule. A fold frame
-owns its extent and position. The [Omega step rule](bootstrap/operand.omega)
-advances both. For `take(fold(i in 0..4,n:U64=x=>n+take(i,0)),3)`, each
-inner call returns to the fold. After index 3 the outer call resumes at
-its second argument. Rust checks an argument's type before consuming the
-next separator and checks the byte index type before reading the text.
+Function arguments, `byte` indices, fold seeds and updates share one
+expression loop. A call frame holds the callee, formal types, argument
+schedule and words bound so far. A fold frame holds its type, extent and
+position. The [step rule](bootstrap/operand.omega) advances both. For
+`take(fold(i in 0..4,n:U64=x=>n+take(i,0)),3)`, each inner call returns
+to the fold. After index 3 the outer call resumes at its second argument.
 
-Verus checks the argument number, closing event, first and subsequent
-fold indices and restoration of the enclosing frame. It assumes a valid
-token stream, nonempty operands, correct argument and fold counts on
-entry and faithful binding of the returned indices. Rust resolves names,
-stores actual arguments, restores scopes and the update cursor, binds
-SSA nodes and records checks.
+[Omega](bootstrap/expr.omega) checks each argument before the next
+separator and checks the seed and updates against the fold type. Given
+`pair(a:Nat[128],b:U64)`, the call `pair(7,9)` binds `[7,0,9]`. The
+unsized literal fills the low word and the high word is zero. A typed
+`U64` in the first position fails even if its value is 7.
+
+[Verus](src/column.rs) checks that each argument preserves the previous
+words, appends the right words in order and closes at the exact total
+width. It checks fold indices and restoration of the enclosing frame.
+The proof assumes valid tokens, nonempty operands, the correct callee,
+signature and fold extent, and faithful use of the returned positions.
+Rust resolves names, consumes separators, restores scopes and the update
+cursor, binds SSA nodes and records checks.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
@@ -741,6 +747,10 @@ node count, the body boundary and the contract phase.
 A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
 Successful contracts try the original SSA keys first. On a miss,
 [Omega](bootstrap/wiring.omega) uses single-word representatives to
+When both operands of a selection test resolve to constants, the
+contract can use the selected word. For example, reading slot 2 of
+`[0,0,x]` after inlining matches `x`. This assumes each literal has its
+stated value. Both arms retain their SSA operations and checks.
 recognize `x+0`, `0+x`, `x-0` and same-source subtraction. For example,
 `x+(y-y)` retains both operations and the difference has bounds `[0,0]`.
 Equal witness values alone cannot justify replacing `y-z` with zero.

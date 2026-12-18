@@ -2374,10 +2374,14 @@ verus! {
         }
     }
 
+    pub open spec fn reads_literals(read: spec_fn(Atom) -> u64) -> bool {
+        forall|v:u64| #[trigger] read(Atom::Const(v)) == v
+    }
+
     // The same interpretation is used for every prefix. Arithmetic obligations
     // are discharged by validate, including computations with a zero result.
     pub open spec fn reads_body(body: Seq<Node>, count: int, read: spec_fn(Atom) -> u64) -> bool {
-        0 <= count <= body.len() && read(Atom::Const(0)) == 0 &&
+        0 <= count <= body.len() && reads_literals(read) &&
         forall|i:usize| i < count && !(body[i as int] is Limb) ==>
             read(Atom::Temp(i)) == word_value(#[trigger] body[i as int],read)
     }
@@ -2460,7 +2464,7 @@ pub fn word_equation(x: Atom, y: Atom, roots: &[Atom]) -> (Atom, Atom) {
     ensures match r {
         WordView::Source(a) => !matches!(n, Node::Limb { .. }) &&
             forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@,read)
-                && read(Atom::Const(0)) == 0 ==> read(a) == word_value(n,read),
+                && reads_literals(read) ==> read(a) == word_value(n,read),
         WordView::Exact => matches!(n, Node::Limb { .. }),
         WordView::Operation(k) => !matches!(n, Node::Limb { .. }) && rooted(n,roots@).has_key(k),
     },
@@ -2473,9 +2477,12 @@ fn word_view(n: Node, roots: &[Atom]) -> WordView {
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@,read)
-            implies read(left) == read(x) && read(right) == read(y) by {
+            implies read(left) == read(x) && read(right) == read(y)
+                && read(root_of(c,roots@)) == read(c) && read(root_of(d,roots@)) == read(d) by {
             root_value(x,roots@,read);
             root_value(y,roots@,read);
+            root_value(c,roots@,read);
+            root_value(d,roots@,read);
         }
     }
     match action {
@@ -2484,6 +2491,8 @@ fn word_view(n: Node, roots: &[Atom]) -> WordView {
         3 => WordView::Operation(decode_node(tag, left, right,
             word_root(c, roots), word_root(d, roots)).lookup_key()),
         4 => WordView::Source(Atom::Const(0)),
+        5 => WordView::Source(word_root(c, roots)),
+        6 => WordView::Source(word_root(d, roots)),
         _ => WordView::Exact,
     }
 }
@@ -2499,7 +2508,7 @@ impl Words {
         ensures final(self).valid(), final(self).roots.len() == old(self).roots.len()+1,
             final(self).roots@.drop_last() == old(self).roots@,
             forall|read: spec_fn(Atom) -> u64| #[trigger] old(self).reflects(read)
-                && read(Atom::Const(0)) == 0 && (!matches!(n, Node::Limb { .. }) ==>
+                && reads_literals(read) && (!matches!(n, Node::Limb { .. }) ==>
                     read(Atom::Temp(old(self).roots.len())) == word_value(n,read))
                 ==> final(self).reflects(read),
     ))]
@@ -2520,7 +2529,7 @@ impl Words {
                 if j < before.len() { assert(rows[j] == before[j]); }
             }
             assert forall|read: spec_fn(Atom) -> u64| #[trigger] old(self).reflects(read)
-                && read(Atom::Const(0)) == 0 && (!matches!(n, Node::Limb { .. }) ==>
+                && reads_literals(read) && (!matches!(n, Node::Limb { .. }) ==>
                     read(Atom::Temp(i)) == word_value(n,read)) implies self.reflects(read) by {
                 if let WordView::Operation(k) = view {
                     keyed_word(n,old(self).roots@,k,read);
@@ -2582,7 +2591,7 @@ impl Words {
         ensures match r {
             Lookup::Direct => true,
             Lookup::Source(a) => forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
-                && read(Atom::Const(0)) == 0 ==> read(a) == word_value(n,read),
+                && reads_literals(read) ==> read(a) == word_value(n,read),
             Lookup::Equivalent(i) => i < self.representatives().len() &&
                 forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
                     ==> read(Atom::Temp(i)) == word_value(n,read),
@@ -4021,20 +4030,29 @@ fn child(state: u64, reg: bool, end: u64, equal: bool) -> Child {
 
 // A suspended frame owns the partial register and the entire pending operation.
 // Select operands live on a separate stack, shared by nested selections.
-struct Frame {
+struct Frame<'s,T> {
     state: u64,
     token: usize,
     pending: Option<(Value, Op, usize)>,
     equal: bool,
-    work: Work,
+    work: Work<'s,T>,
 }
 
 // A suspended call owns its actual schedule, including the remaining phases.
-enum Work {
+enum Work<'s,T> {
     Plain,
     Register(Register),
-    Argument(Call),
-    Fold(usize, usize),
+    Argument(Box<Invocation<'s,T>>),
+    Fold(usize, usize, Type),
+}
+
+// The formal types and the target stay together, even while a nested
+// argument is being read. Only the bound words reach the SSA substitution.
+pub(crate) struct Invocation<'s,T> {
+    pub(crate) callee: &'s T,
+    params: &'s [Type],
+    pub(crate) args: Vec<Atom>,
+    pub(crate) schedule: Call,
 }
 
 struct Register {
@@ -4048,29 +4066,70 @@ struct Reduction {
     parent: bool,
 }
 
-pub(crate) struct Expression {
-    frame: Frame,
-    parents: Vec<Frame>,
+pub(crate) struct Expression<'s,T> {
+    frame: Frame<'s,T>,
+    parents: Vec<Frame<'s,T>>,
     saved: Vec<Value>,
 }
 
-pub(crate) enum ExprStep {
+pub(crate) enum ExprStep<'s,T> {
     Read, Apply(usize, Value, Op, Value), Resume(Value), Return(Value),
     Select(usize, bool, (Value, Value, Value, Value)),
-    Byte(usize, Value), Argument(usize, usize, Value, u64, Option<Call>),
-    Seed(usize, Value), Update(usize, Option<usize>, Value),
+    Byte(usize, Value), Argument(usize, u64, Option<Box<Invocation<'s,T>>>),
+    Seed(usize, Value), Update(Option<usize>, Value),
 }
 
 #[derive(Debug)]
-pub(crate) enum ExprError {
+pub(crate) enum ExprError<'s,T> {
+    Argument(usize, usize, &'s T), Seed, Update(usize),
     Delimiter, Comparison, Scalar, Width, Comma, Capacity, Literal,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    spec fn bindable(raw: Value, ty: Type) -> bool {
+        (raw.bits == 0 || raw.bits == ty.bits) && constants_fit(raw,ty.bits) && has_storage(raw,ty)
+    }
+
+    spec fn bound_value(raw: Value, ty: Type, v: Value) -> bool {
+        &&& bindable(raw,ty)
+        &&& v.bits == ty.bits && v.reg == ty.reg && v.lanes.len() == ty.slots
+        &&& forall|j:int| 0 <= j < ty.slots ==> #[trigger] v.lanes@[j] == word_at(raw,j)
+    }
+
+    impl<'s,T> Invocation<'s,T> {
+        spec fn signature(self) -> bool {
+            &&& self.schedule.valid()
+            &&& self.params.len() == self.schedule.sizes[0]
+            &&& forall|i:int| 0 <= i < self.params.len() ==> input_type(#[trigger] self.params[i])
+        }
+
+        spec fn waiting(self) -> bool {
+            &&& self.signature() && self.schedule.phase == 1 && self.schedule.done > 0
+            &&& self.args.len() == parameter_base(self.params@, self.schedule.done - 1)
+        }
+
+        spec fn closed(self) -> bool {
+            &&& self.signature() && self.schedule.rank() == self.params.len() + 1
+            &&& self.args.len() == parameter_base(self.params@, self.params.len() as int)
+        }
+
+        spec fn appended(self, prior: Self, raw: Value) -> bool {
+            let i = prior.schedule.done - 1;
+            let ty = prior.params@[i];
+            let base = prior.args.len() as int;
+            &&& self.params == prior.params && self.callee == prior.callee
+            &&& self.schedule.sizes == prior.schedule.sizes && self.schedule.rank() == prior.schedule.rank()+1
+            &&& self.args.len() == base + ty.slots
+            &&& self.args@.take(base) == prior.args@
+            &&& bindable(raw,ty)
+            &&& forall|j:int| 0 <= j < ty.slots ==> #[trigger] self.args@[base+j] == word_at(raw,j)
+        }
+    }
+
     // Selection states 4, 5 and 6 own one, two and three saved operands.
     // At every depth the older frames own a prefix of the operand stack.
-    spec fn stacked(ps: Seq<Frame>, n: int) -> bool
+    spec fn stacked<'s,T>(ps: Seq<Frame<'s,T>>, n: int) -> bool
         decreases ps.len()
     {
         if ps.len() == 0 { n == 0 } else {
@@ -4081,7 +4140,7 @@ verus! {
         }
     }
 
-    impl Expression {
+    impl<'s,T> Expression<'s,T> {
         closed spec fn valid(self) -> bool {
             &&& self.frame.valid(self.parents.len() as int)
             &&& self.frame.held() <= self.saved.len()
@@ -4089,19 +4148,19 @@ verus! {
         }
     }
 
-    impl Work {
+    impl<'s,T> Work<'s,T> {
         spec fn fits(self, state: u64) -> bool {
             match self {
                 Work::Plain => state <= 6 || state == 8,
                 Work::Register(r) => state == 7 && r.bits <= 64 && r.lanes.len() < 64,
-                Work::Argument(c) => state == 9 && c.valid() && c.phase == 1 && c.done > 0,
-                Work::Fold(d,n) => 1 <= n <= 64 && d <= n
+                Work::Argument(c) => state == 9 && c.waiting(),
+                Work::Fold(d,n,ty) => input_type(ty) && 1 <= n <= 64 && d <= n
                     && (if d == 0 { state == 10 } else { state == 11 }),
             }
         }
     }
 
-    impl Frame {
+    impl<'s,T> Frame<'s,T> {
         spec fn held(self) -> int {
             if 4 <= self.state <= 6 { self.state - 3 } else { 0 }
         }
@@ -4130,12 +4189,12 @@ verus! {
         else if kind == 4 { 3 } else if kind == 12 { 7 } else if kind == 6 { 8 }
         else if kind == 7 { 10 } else { 9 }, token),
 ))]
-fn new_frame(kind: u64, token: usize, work: Work) -> Frame {
+fn new_frame<'s,T>(kind: u64, token: usize, work: Work<'s,T>) -> Frame<'s,T> {
     let state = generated_terminal::omega_frame([kind]).1[0];
     Frame { state, token, pending: None, equal: false, work }
 }
 
-impl Frame {
+impl<'s,T> Frame<'s,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires 1 <= self.state <= 11,
         ensures r.mode == (if self.pending.is_some() { 0u64 } else if self.state <= 6 { self.state } else { 1u64 }),
@@ -4185,17 +4244,19 @@ impl Register {
         ensures r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
             r.is_ok() ==> final(c).position == old(c).position + 1
                 && final(c).tokens@ == old(c).tokens@.skip(1),
-            r.is_ok() && r.unwrap().is_none() ==> final(self).lanes@ == old(self).lanes@.push(v.lanes[0])
-                && old(c).tokens[0].operand == 8,
-            r.is_ok() && r.unwrap().is_some() ==> {
-                let out = r.unwrap().unwrap();
-                &&& old(c).tokens[0].operand == 10
-                &&& out.reg && out.bits == final(self).bits
-                &&& out.lanes@ == old(self).lanes@.push(v.lanes[0])
-                &&& 1 <= out.lanes.len() <= 64
+            match r {
+                Err(e) => e is Scalar || e is Width || e is Comma || e is Literal || e is Capacity,
+                Ok(None) => final(self).lanes@ == old(self).lanes@.push(v.lanes[0])
+                    && old(c).tokens[0].operand == 8,
+                Ok(Some(out)) => {
+                    &&& old(c).tokens[0].operand == 10
+                    &&& out.reg && out.bits == final(self).bits
+                    &&& out.lanes@ == old(self).lanes@.push(v.lanes[0])
+                    &&& 1 <= out.lanes.len() <= 64
+                },
             },
     ))]
-    fn lane(&mut self, c: &mut Cursor<'_>, v: Value) -> Result<Option<Value>, ExprError> {
+    fn lane<'s,T>(&mut self, c: &mut Cursor<'_>, v: Value) -> Result<Option<Value>, ExprError<'s,T>> {
         let item = v.lanes[0];
         let n = match item { Atom::Const(n) => n, _ => 0 };
         let mark = if c.tokens.is_empty() { 0 } else { c.tokens[0].operand };
@@ -4227,17 +4288,17 @@ impl Register {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.valid(), r.frame.fresh(1,0)))]
-pub(crate) fn expression() -> Expression {
+pub(crate) fn expression<'s,T>() -> Expression<'s,T> {
     Expression { frame: new_frame(0, 0, Work::Plain), parents: Vec::new(), saved: Vec::new() }
 }
 
-impl Expression {
+impl<'s,T> Expression<'s,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).valid(), frame.valid(old(self).parents.len() as int + 1), frame.held() == 0,
         ensures final(self).valid(), final(self).parents@ == old(self).parents@.push(old(self).frame),
             final(self).saved == old(self).saved, final(self).frame == frame,
     ))]
-    fn push(&mut self, mut frame: Frame) {
+    fn push(&mut self, mut frame: Frame<'s,T>) {
         std::mem::swap(&mut self.frame, &mut frame);
         self.parents.push(frame);
         #[cfg(verus_keep_ghost)]
@@ -4281,117 +4342,141 @@ impl Expression {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), 1 <= count <= 64,
+        requires old(self).valid(), 1 <= count <= 64, input_type(ty),
         ensures final(self).valid(), final(self).parents@ == old(self).parents@.push(old(self).frame),
             final(self).saved == old(self).saved, final(self).frame.fresh(10, token),
-            final(self).frame.work == Work::Fold(0, count),
+            final(self).frame.work == Work::Fold(0, count, ty),
     ))]
-    pub(crate) fn enter_fold(&mut self, count: usize, token: usize) {
-        self.push(new_frame(7, token, Work::Fold(0, count)));
+    pub(crate) fn enter_fold(&mut self, count: usize, ty: Type, token: usize) {
+        self.push(new_frame(7, token, Work::Fold(0, count, ty)));
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), call.valid(), call.rank() == 0,
+        requires old(self).valid(), call.valid(), call.rank() == 0, call.sizes[0] == params.len(),
+            forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i]),
         ensures final(self).valid(), final(self).saved == old(self).saved,
-            r.1.is_some() == (call.sizes[0] == 0),
+            r.1.is_some() == (params.len() == 0),
             match r.1 {
-                Some(done) => r.0 == 5 && done.valid() && done.sizes == call.sizes
-                    && done.rank() == 1 && *final(self) == *old(self),
+                Some(done) => r.0 == 5 && done.closed() && done.callee == callee
+                    && done.params == params && done.schedule.sizes == call.sizes && *final(self) == *old(self),
                 None => r.0 == 0 && final(self).parents@ == old(self).parents@.push(old(self).frame)
                     && final(self).frame.fresh(9, token)
                     && match final(self).frame.work {
-                        Work::Argument(a) => a.sizes == call.sizes && a.done == 1,
+                        Work::Argument(a) => a.schedule.sizes == call.sizes && a.schedule.done == 1
+                            && a.callee == callee && a.params == params && a.args.len() == 0,
                         _ => false,
                     },
             },
     ))]
-    pub(crate) fn enter_call(&mut self, mut call: Call, token: usize) -> (u64, Option<Call>) {
-        match call.next() {
+    pub(crate) fn enter_call(&mut self, callee: &'s T, params: &'s [Type], words: usize,
+        mut call: Call, token: usize) -> (u64, Option<Box<Invocation<'s,T>>>)
+    {
+        let event = call.next();
+        let invocation = Box::new(Invocation { callee, params, args: Vec::with_capacity(words), schedule: call });
+        match event {
             Some(CallItem::Argument(mark, _)) => {
-                self.push(new_frame(5, token, Work::Argument(call)));
+                self.push(new_frame(5, token, Work::Argument(invocation)));
                 (mark, None)
             }
-            Some(CallItem::Close(mark)) => (mark, Some(call)),
+            Some(CallItem::Close(mark)) => (mark, Some(invocation)),
             _ => unreachable!(),
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), value.lanes.len() > 0,
+        requires old(self).valid(), value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
         ensures r.is_ok() ==> final(self).valid(),
-            r.is_ok() ==> match r.unwrap() {
-                ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
-                ExprStep::Apply(pos,x,op,y) => old(self).frame.pending == Some((x,op,pos))
-                    && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c)
-                    && final(self).parents == old(self).parents && final(self).saved == old(self).saved
-                    && final(self).frame.work == old(self).frame.work
-                    && final(self).frame.token == old(self).frame.token,
-                ExprStep::Argument(token,i,v,mark,next) => {
-                    &&& token == old(self).frame.token && v == value && final(self).saved == old(self).saved
+            match r {
+                Err(ExprError::Argument(token,i,callee)) => {
+                    &&& token == old(self).frame.token && *final(c) == *old(c)
                     &&& match old(self).frame.work {
-                        Work::Argument(call) => {
-                            &&& i + 1 == call.done && i < call.sizes[0]
-                            &&& next.is_some() == (i + 1 == call.sizes[0])
-                            &&& match next {
-                                Some(after) => mark == 5 && after.valid() && after.sizes == call.sizes
-                                    && after.rank() == call.sizes[0] + 1
-                                    && final(self).frame == old(self).parents@.last()
-                                    && final(self).parents@ == old(self).parents@.drop_last(),
-                                None => mark == 8 && final(self).parents == old(self).parents
-                                    && final(self).frame.token == token
-                                    && match final(self).frame.work {
-                                        Work::Argument(a) => a.done == call.done+1 && a.sizes == call.sizes,
-                                        _ => false,
-                                    },
-                            }
-                        },
+                        Work::Argument(a) => a.callee == callee && i+1 == a.schedule.done
+                            && i < a.params.len() && !bindable(value,a.params[i as int]),
                         _ => false,
                     }
                 },
-                ExprStep::Seed(i,v) => {
-                    &&& i == 0 && v == value && final(self).parents == old(self).parents
-                    &&& final(self).saved == old(self).saved
-                    &&& match old(self).frame.work {
-                        Work::Fold(d,n) => d == 0 && final(self).frame.work == Work::Fold(1,n),
-                        _ => false,
-                    }
+                Err(ExprError::Seed) => match old(self).frame.work {
+                    Work::Fold(d,_,ty) => d == 0 && !bindable(value,ty) && *final(c) == *old(c),
+                    _ => false,
                 },
-                ExprStep::Update(i,next,v) => {
-                    &&& v == value && final(self).saved == old(self).saved
-                    &&& match old(self).frame.work {
-                        Work::Fold(d,n) => {
-                            &&& i+1 == d && i < n && next.is_some() == (d < n)
-                            &&& match next {
-                                Some(j) => j == d && j < n && final(self).parents == old(self).parents
-                                    && final(self).frame.work == Work::Fold((d+1) as usize,n),
-                                None => final(self).frame == old(self).parents@.last()
-                                    && final(self).parents@ == old(self).parents@.drop_last(),
-                            }
-                        },
-                        _ => false,
-                    }
+                Err(ExprError::Update(i)) => match old(self).frame.work {
+                    Work::Fold(d,_,ty) => i+1 == d && !bindable(value,ty) && *final(c) == *old(c),
+                    _ => false,
                 },
-                ExprStep::Select(token,eq,p) => {
-                    let s = old(self).saved@;
-                    &&& token == old(self).frame.token && eq == old(self).frame.equal
-                    &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
-                    &&& p == (s[s.len()-3],s[s.len()-2],s[s.len()-1],value)
-                    &&& final(self).frame == old(self).parents@.last()
-                    &&& final(self).parents@ == old(self).parents@.drop_last()
+                Err(_) => true,
+                Ok(step) => match step {
+                    ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
+                    ExprStep::Apply(pos,x,op,y) => old(self).frame.pending == Some((x,op,pos))
+                        && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c)
+                        && final(self).parents == old(self).parents && final(self).saved == old(self).saved
+                        && final(self).frame.work == old(self).frame.work
+                        && final(self).frame.token == old(self).frame.token,
+                    ExprStep::Argument(token,mark,next) => {
+                        &&& token == old(self).frame.token && final(self).saved == old(self).saved
+                        &&& match old(self).frame.work {
+                            Work::Argument(prior) => {
+                                &&& next.is_some() == (prior.schedule.done == prior.params.len())
+                                &&& match next {
+                                    Some(done) => mark == 5 && done.closed() && done.appended(*prior,value)
+                                        && final(self).frame == old(self).parents@.last()
+                                        && final(self).parents@ == old(self).parents@.drop_last(),
+                                    None => mark == 8 && final(self).parents == old(self).parents
+                                        && final(self).frame.token == token
+                                        && match final(self).frame.work {
+                                            Work::Argument(a) => a.appended(*prior,value),
+                                            _ => false,
+                                        },
+                                }
+                            },
+                            _ => false,
+                        }
+                    },
+                    ExprStep::Seed(i,v) => {
+                        &&& i == 0 && final(self).parents == old(self).parents
+                        &&& final(self).saved == old(self).saved
+                        &&& match old(self).frame.work {
+                            Work::Fold(d,n,ty) => d == 0 && final(self).frame.work == Work::Fold(1,n,ty)
+                                && bound_value(value,ty,v),
+                            _ => false,
+                        }
+                    },
+                    ExprStep::Update(next,v) => {
+                        &&& final(self).saved == old(self).saved
+                        &&& match old(self).frame.work {
+                            Work::Fold(d,n,ty) => {
+                                &&& bound_value(value,ty,v) && 1 <= d <= n && next.is_some() == (d < n)
+                                &&& match next {
+                                    Some(j) => j == d && j < n && final(self).parents == old(self).parents
+                                        && final(self).frame.work == Work::Fold((d+1) as usize,n,ty),
+                                    None => final(self).frame == old(self).parents@.last()
+                                        && final(self).parents@ == old(self).parents@.drop_last(),
+                                }
+                            },
+                            _ => false,
+                        }
+                    },
+                    ExprStep::Select(token,eq,p) => {
+                        let s = old(self).saved@;
+                        &&& token == old(self).frame.token && eq == old(self).frame.equal
+                        &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
+                        &&& p == (s[s.len()-3],s[s.len()-2],s[s.len()-1],value)
+                        &&& final(self).frame == old(self).parents@.last()
+                        &&& final(self).parents@ == old(self).parents@.drop_last()
+                    },
+                    ExprStep::Byte(_,_) | ExprStep::Resume(_) =>
+                        final(self).frame == old(self).parents@.last()
+                        && final(self).parents@ == old(self).parents@.drop_last()
+                        && final(self).saved == old(self).saved,
+                    ExprStep::Read => final(self).parents == old(self).parents
+                        && final(self).frame.token == old(self).frame.token
+                        && (old(self).frame.state >= 9 ==> final(self).frame.work == old(self).frame.work),
                 },
-                ExprStep::Byte(_,_) | ExprStep::Resume(_) =>
-                    final(self).frame == old(self).parents@.last()
-                    && final(self).parents@ == old(self).parents@.drop_last()
-                    && final(self).saved == old(self).saved,
-                ExprStep::Read => final(self).parents == old(self).parents
-                    && final(self).frame.token == old(self).frame.token
-                    && (old(self).frame.state >= 9 ==> final(self).frame.work == old(self).frame.work),
             },
     ))]
     pub(crate) fn advance(&mut self, c: &mut Cursor<'_>, value: Value)
-        -> Result<ExprStep, ExprError>
+        -> Result<ExprStep<'s,T>, ExprError<'s,T>>
     {
         let f = &mut self.frame;
         let reduction = f.reduction();
@@ -4432,31 +4517,50 @@ impl Expression {
                 let mut work = Work::Plain;
                 std::mem::swap(&mut f.work, &mut work);
                 let Work::Argument(mut call) = work else { unreachable!() };
-                let i = call.done - 1;
-                match call.next() {
+                let i = call.schedule.done - 1;
+                let Some(v) = value.typed(call.params[i]) else {
+                    return Err(ExprError::Argument(f.token, i, call.callee));
+                };
+                #[cfg(verus_keep_ghost)]
+                let prefix: Ghost<Seq<Atom>> = verus_exec_expr!(Ghost(call.args@));
+                call.args.extend_from_slice(&v.lanes);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let n = prefix@.len();
+                    assert(parameter_base(call.params@, i+1) == call.args.len());
+                    assert(ext_equal(call.args@.take(n as int), prefix@));
+                    assert forall|j:int| 0 <= j < v.lanes.len() implies
+                        #[trigger] call.args@[n+j] == word_at(value,j) by {
+                        assert(call.args@[n+j] == v.lanes@[j]);
+                    }
+                }
+                match call.schedule.next() {
                     Some(CallItem::Argument(mark,_)) => {
                         f.work = Work::Argument(call);
-                        return Ok(ExprStep::Argument(f.token, i, value, mark, None));
+                        return Ok(ExprStep::Argument(f.token, mark, None));
                     }
-                    Some(CallItem::Close(mark)) => ExprStep::Argument(f.token, i, value, mark, Some(call)),
+                    Some(CallItem::Close(mark)) => ExprStep::Argument(f.token, mark, Some(call)),
                     _ => unreachable!(),
                 }
             }
             Child::Start(_) | Child::Update => {
-                let Work::Fold(done, count) = f.work else { unreachable!() };
+                let Work::Fold(done, count, ty) = f.work else { unreachable!() };
+                let Some(value) = value.typed(ty) else {
+                    return Err(if done == 0 { ExprError::Seed } else { ExprError::Update(done-1) });
+                };
                 let (_, [_, slot, _, _, _]) = generated_operand::omega_step([
                     count as u64, done as u64, 0, 0, 0,
                 ]);
                 if slot != 0 {
-                    f.work = Work::Fold(slot as usize, count);
+                    f.work = Work::Fold(slot as usize, count, ty);
                     let index = (slot-1) as usize;
                     if let Child::Start(next) = action {
                         f.state = next;
                         return Ok(ExprStep::Seed(index, value));
                     }
-                    return Ok(ExprStep::Update(done-1, Some(index), value));
+                    return Ok(ExprStep::Update(Some(index), value));
                 }
-                ExprStep::Update(done-1, None, value)
+                ExprStep::Update(None, value)
             }
         };
         self.restore();
@@ -5730,10 +5834,13 @@ impl Value {
             },
     ))]
     pub fn typed(self, ty: Type) -> Option<Self> {
-        let target = expression_type(ty, self.ty(), ty.bits);
-        let fits = literals_fit(self.bits, target.bits, &self.lanes);
-        let (path, count, _, plan) = resolve(ty, self.ty(), target, fits);
-        if path < 4 { return None; }
+        let count = ty.slots;
+        let fits = literals_fit(self.bits, ty.bits, &self.lanes);
+        let plan = generated_expr::omega_materialize([
+            self.bits as u64, self.reg as u64, self.lanes.len() as u64, ty.bits as u64,
+            ty.reg as u64, count as u64, fits as u64,
+        ]).1[0];
+        if plan == 0 { return None; }
         let mut lanes = self.lanes;
         if plan == 2 {
             #[cfg(verus_keep_ghost)]

@@ -7489,6 +7489,65 @@ fn child_calls_resume_in_the_right_frame_across_fold_updates() {
 }
 
 #[test]
+fn nested_calls_bind_wide_literals_before_later_arguments() {
+    let src = "fn pair(a:Nat[128],b:U64)->Reg[3] witness(a=[1,2],b=3)
+        requires b<=255 ensures result==[a[0],a[1],b] {return [a[0],a[1],b];}
+        fn take(p:Reg[3],n:U64)->U64 witness(p=[1,2,3],n=1)
+        requires n<=2 ensures result==p[n] {return p[n];}
+        fn probe(x:U64)->Reg[3] witness(x=9) requires x<=255
+        ensures result==[7,0,x] {return pair(7,take(pair(0,x),2));}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    assert_eq!(f.nodes.len(), 2);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for x in 0..=255 {
+        let expected = (true, vec![7,0,x]);
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(cert.observe(&[x]).unwrap(), expected);
+    }
+    for (from, to, message) in [
+        ("pair(7,take", "pair(x,take", "argument 1 of pair"),
+        ("take(pair(0,x),2)", "take([1],2,3)", "argument 1 of take"),
+    ] {
+        assert!(front::parse(&src.replace(from,to)).unwrap_err().contains(message));
+    }
+    let wrong = front::parse(&src.replace("pair(0,x),2", "pair(0,x),1")).unwrap().pop().unwrap();
+    assert!(proof::validate(&wrong).unwrap_err().contains("postcondition"));
+    assert_eq!(native::interpret(&wrong, &[9]).unwrap().1, [7,0,0]);
+}
+
+#[test]
+fn constant_branches_preserve_unselected_checks_and_typed_fold_words() {
+    let src = "fn lift(x:Nat[128])->Nat[128] witness(x=[1,2]) requires x[1]<=255
+        ensures result==x {return x;}
+        fn trace(x:U64)->Nat[128] witness(x=2) requires x<=3
+        ensures result==7 {return fold(i in 0..4,n:Nat[128]=7=>lift(n));}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    proof::validate(&f).unwrap();
+    assert_eq!(native::interpret(&f,&[2]).unwrap().1, [7,0]);
+    for (from, to, error) in [
+        ("128]=7", "128]=x", "fold initial state"),
+        ("=>lift(n)", "=>x", "fold state at iteration 0"),
+        ("=>lift(n)", "=>[1,2]", "fold state at iteration 0"),
+    ] {
+        assert!(front::parse(&src.replace(from,to)).unwrap_err().contains(error));
+    }
+    for (expr, error) in [
+        ("select(0<=0,x,x+1)", "OBL_HORIZON_U64 node 0"),
+        ("select(1<=0,small(x),x)", "call precondition"),
+    ] {
+        let code = format!("fn small(a:U64)->U64 witness(a=0) requires a<=3 ensures result==a {{return a;}}
+            fn test(x:U64)->U64 witness(x=0) requires x<=18446744073709551615
+            ensures result==x {{return {expr};}}");
+        let f = front::parse(&code).unwrap().pop().unwrap();
+        let actual = proof::validate(&f).unwrap_err();
+        assert!(actual.contains(error), "{expr} {actual} {:?} {:?}", f.nodes, f.post);
+        assert!(native::interpret(&f,&[u64::MAX]).is_err());
+    }
+}
+
+#[test]
 fn call_and_fold_progress_survive_inner_calls_and_the_last_lane() {
     let src = "fn take(a:U64,b:U64)->U64 witness(a=1,b=2)
         requires a<=255 && b<=255 ensures result==a {return a;}

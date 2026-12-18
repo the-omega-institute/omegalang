@@ -12,20 +12,23 @@ fn arithmetic(sub:U64,form:U64,swap:U64) -> Reg[4]
 
 // Read one-word representatives, including zero produced by subtraction.
 // 1 and 2 keep an operand, 3 uses the full key, 4 denotes a proven zero.
+// 5 and 6 select a branch only for a comparison of two known constants.
 // Limb nodes (0) retain their original carry or borrow and exact key.
 fn neutral(tag:U64,a:Reg[2],b:Reg[2]) -> U64
     witness(tag=3,a=[0,2],b=[0,2]) requires tag<=6 && a[0]<=2 && b[0]<=2
     ensures result==select(tag<=0,select(select(b[0]==1,b[1],1)<=0,1,
         select(select(a[0]==1,a[1],1)<=0,2,3)),
         select(tag==3,select(select(b[0]==1,b[1],1)<=0,1,
-            select(a[0]==b[0],select(a[1]==b[1],4,3),3)),select(tag==6,3,0)))
+            select(a[0]==b[0],select(a[1]==b[1],4,3),3)),select(tag==6,
+            select(a[0]==1,select(b[0]==1,select(a[1]<=b[1],5,6),3),3),0)))
 {
     let left=select(a[0]==1,a[1],1);
     let right=select(b[0]==1,b[1],1);
     let add=select(right<=0,1,select(left<=0,2,3));
     let difference=select(a[0]==b[0],select(a[1]==b[1],4,3),3);
     let sub=select(right<=0,1,difference);
-    return select(tag<=0,add,select(tag==3,sub,select(tag==6,3,0)));
+    let choice=select(a[0]==1,select(b[0]==1,select(a[1]<=b[1],5,6),3),3);
+    return select(tag<=0,add,select(tag==3,sub,select(tag==6,choice,0)));
 }
 
 // The comparison produces either the final scalar or one shared flag.
