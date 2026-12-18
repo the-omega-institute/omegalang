@@ -109,7 +109,7 @@ fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
 
 // A colliding slot cannot supply any mark or lookahead bit.
 // Apply the same whole-word match to all three vocabularies.
-fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[10]
+fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[9]
     witness(hit=1,operand=8,body=8,header=0)
     requires hit<=1 && operand<=20 && body<=33 && header<=3
     ensures result==[select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0),
@@ -117,8 +117,7 @@ fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[10]
             select(select(hit==1,operand,0)==9,91,select(select(hit==1,operand,0)==10,93,0)))),
         select(select(hit==1,header,0)==1,1,0),select(select(hit==1,operand,0)==1,1,0),
         select(select(hit==1,header,0)==2,1,0),select(select(hit==1,header,0)==3,1,0),
-        select(select(hit==1,operand,0)==8,1,0),
-        select(select(hit==1,operand,0)==10,1,0)]
+        select(select(hit==1,operand,0)==8,1,0)]
 {
     let mark=select(hit==1,operand,0);
     let command=select(hit==1,body,0);
@@ -127,7 +126,7 @@ fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[10]
     let sep=select(mark==5,41,select(mark==8,44,bracket));
     return [mark,command,extra,sep,select(extra==1,1,0),select(mark==1,1,0),
         select(extra==2,1,0),select(extra==3,1,0),
-        select(mark==8,1,0),select(mark==10,1,0)];
+        select(mark==8,1,0)];
 }
 
 // Binding errors take precedence over the lexical class and reserved name.
@@ -229,9 +228,19 @@ fn frame(kind:U64) -> U64
 
 // Lanes, arguments, byte and fold own their delimiters. Only a completed
 // root value may leave the expression loop without restoring a parent.
-fn reduction(state:U64) -> Reg[2]
-    witness(state=9) requires 1<=state && state<=11
-    ensures result==[select(state<=6,state,1),select(state==1,0,1)]
+// Mode zero must finish pending arithmetic before reading a token.
+fn reduction(state:U64,pending:U64) -> Reg[2]
+    witness(state=9,pending=0) requires 1<=state && state<=11 && pending<=1
+    ensures result==[select(pending==1,0,select(state<=6,state,1)),select(state==1,0,1)]
 {
-    return [select(state<=6,state,1),select(state==1,0,1)];
+    return [select(pending==1,0,select(state<=6,state,1)),select(state==1,0,1)];
+}
+
+// Only after consuming the delimiter. A comma needs room, a closing
+// bracket checks every unsized literal against the inferred width.
+fn lane_end(sep:U64,room:U64,fits:U64) -> U64
+    witness(sep=10,room=0,fits=1) requires room<=1 && fits<=1
+    ensures result==select(sep==10,select(fits==1,2,3),select(room==1,1,0))
+{
+    return select(sep==10,select(fits==1,2,3),select(room==1,1,0));
 }

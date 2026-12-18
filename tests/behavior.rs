@@ -4261,6 +4261,21 @@ fn resume_register_after_nested_comparisons_and_byte_lookup() {
 }
 
 #[test]
+fn nested_selection_preserves_saved_operands_and_register_order() {
+    let term = "select(select(x==1,1,2)<=select(x==0,0,1),[x,2],[3,select(x==2,1,x)])";
+    let src = format!("fn nest(x:U64)->Reg[2] witness(x=1) requires x<=3
+        ensures result=={term} {{ return {term}; }}");
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for (x, expected) in [(0,[3,0]), (1,[1,2]), (2,[3,1]), (3,[3,3])] {
+        assert_eq!(native::interpret(&f, &[x]).unwrap().1, expected);
+        assert_eq!(cert.observe(&[x]).unwrap().1, expected);
+    }
+}
+
+#[test]
 fn child_errors_precede_later_operands_only_after_their_delimiter() {
     for (term, error) in [
         ("select([x]<=unknown,x,x)", "TYPE_ERROR: select requires scalar operands"),
@@ -7032,6 +7047,16 @@ fn register_literal_shape_and_width_limits() {
             .unwrap_err()
             .contains("64 lanes")
     );
+    let prefix = vec!["x"; 63].join(",");
+    for (last, error) in [
+        ("x x", "PARSE_ERROR: expected ,, got \"x\""),
+        ("y )", "TYPE_ERROR: incompatible register lane widths"),
+        ("256", "TYPE_ERROR: literal exceeds register lane width"),
+        ("256,", "TYPE_ERROR: register literal exceeds 64 lanes"),
+        ("[x])", "TYPE_ERROR: register lanes must be single-word scalars"),
+    ] {
+        assert_eq!(front::parse(&make(64, &format!("{prefix},{last}"))).unwrap_err(), error);
+    }
     let deep = make(1, &format!("{}x{}", "[".repeat(64), "]".repeat(64)));
     assert!(front::parse(&deep).unwrap_err().contains("nesting"));
     assert!(

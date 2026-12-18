@@ -1948,6 +1948,13 @@ verus! {
         read(term.0) * term.1 as nat
     }
 
+    proof fn initial_weight(a: Atom, read: spec_fn(Atom) -> nat)
+        ensures weight((a,0),read) == 0, weight((a,1),read) == read(a),
+    {
+        let n = read(a);
+        assert(n * 0 == 0 && n * 1 == n) by(nonlinear_arith);
+    }
+
     proof fn split_weight(n: u64, x: nat, y: nat)
         ensures (x + y) * n == x * n + y * n, n > 0 ==> x + y <= (x + y) * n,
     {
@@ -2262,9 +2269,12 @@ pub fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom) -> bo
     let mut i = nodes.len();
     if body > i { return false; }
     let mut table = SumTable { slots: std::collections::BTreeMap::new(), rows: Vec::new() };
-    if table.add(checked, body, 1, 0).is_none() || table.add(written, i, 0, 1).is_none() {
-        return false;
-    }
+    #[cfg(verus_keep_ghost)]
+    let empty: Ghost<Seq<SumRow>> = verus_exec_expr!(Ghost(table.rows@));
+    if table.add(checked, body, 1, 0).is_none() { return false; }
+    #[cfg(verus_keep_ghost)]
+    let left: Ghost<Seq<SumRow>> = verus_exec_expr!(Ghost(table.rows@));
+    if table.add(written, i, 0, 1).is_none() { return false; }
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(nodes@,read) implies
@@ -2272,6 +2282,16 @@ pub fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom) -> bo
             && total_weight(table.rows@,true,read) == read(written)
             && sum_bounded(nodes@,i as int,body,written,read) by {
             assert(zero_read(read));
+            initial_weight(checked,read);
+            initial_weight(written,read);
+            assert(total_weight(empty@,false,read) == 0 && total_weight(empty@,true,read) == 0);
+            assert(total_weight(left@,false,read) == read(checked));
+            assert(total_weight(left@,true,read) == 0);
+            assert(total_weight(table.rows@,false,read)
+                == total_weight(left@,false,read) + weight((written,0),read));
+            assert(total_weight(table.rows@,true,read)
+                == total_weight(left@,true,read) + weight((written,1),read));
+            assert(weight((written,1),read) == read(written));
         }
     }
     while i > 0 {
@@ -2762,7 +2782,6 @@ pub struct Look {
     pub flag: bool,
     pub witness: bool,
     pub comma: bool,
-    pub close_index: bool,
 }
 
 const WORD_SLOTS: usize = 1084;
@@ -2805,7 +2824,6 @@ verus! {
         &&& t.flag == (extra == 2)
         &&& t.witness == (extra == 3)
         &&& t.comma == (mark == 8)
-        &&& t.close_index == (mark == 10)
     }
 }
 
@@ -2867,10 +2885,10 @@ impl Vocabulary {
         let id = self.slots[word_slot(raw)];
         let (word, m) = self.entries[id as usize];
         let hit = id != 0 && word_match(raw, word.as_bytes());
-        let (_, [operand, body, extra, sep, arrow, open, flag, witness, comma, close]) =
+        let (_, [operand, body, extra, sep, arrow, open, flag, witness, comma]) =
             generated_terminal::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]);
         ([operand, body, extra], Look { sep: sep as u8, arrow: arrow == 1, open: open == 1,
-            flag: flag == 1, witness: witness == 1, comma: comma == 1, close_index: close == 1 })
+            flag: flag == 1, witness: witness == 1, comma: comma == 1 })
     }
 }
 
@@ -3948,7 +3966,7 @@ pub fn subscript(value: Type, pos: usize, local: bool, index: Option<Type>, call
         r[0] == 1 ==> r[2] == prior, r[0] == 3 ==> r[2] == bits,
         r[3] == (if bits == 0 && value > largest { value } else { largest }),
 ))]
-pub fn register_item(
+fn register_item(
     reg: bool, bits: u16, prior: u16, mark: u64, largest: u64, value: u64,
 ) -> [u64; 4] {
     let next = common_width(prior, bits, 0);
@@ -3966,7 +3984,7 @@ pub fn operand_form(fold: bool) -> [u64; 9] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Child {
+enum Child {
     Complete, InvalidComparison, Save(u64, bool), Select, Lane,
     Byte, Argument, Start(u64), Repeat(usize), Finish,
 }
@@ -3991,7 +4009,7 @@ pub(crate) enum Child {
         r is Repeat ==> done < count && count-(done+1) < count-done,
         (r == Child::Finish) == (state == 11 && done == count),
 ))]
-pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, count: usize) -> Child {
+fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, count: usize) -> Child {
     let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end, done as u64, count as u64]);
     match action {
         0 => Child::InvalidComparison,
@@ -4010,25 +4028,73 @@ pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, c
 
 // A suspended frame owns the partial register and the entire pending operation.
 // Select operands live on a separate stack, shared by nested selections.
-pub(crate) struct Frame {
-    pub(crate) state: u64,
-    pub(crate) token: usize,
-    pub(crate) pending: Option<(Value, Op, usize)>,
-    pub(crate) equal: bool,
-    pub(crate) bits: u16,
-    pub(crate) literal: u64,
-    pub(crate) lanes: Vec<Atom>,
+struct Frame {
+    state: u64,
+    token: usize,
+    pending: Option<(Value, Op, usize)>,
+    equal: bool,
+    bits: u16,
+    literal: u64,
+    lanes: Vec<Atom>,
 }
 
-pub(crate) struct Reduction {
-    pub(crate) mode: u64,
+struct Reduction {
+    mode: u64,
     parent: bool,
+}
+
+pub(crate) struct Expression {
+    frame: Frame,
+    parents: Vec<Frame>,
+    saved: Vec<Value>,
+}
+
+pub(crate) enum ExprStep {
+    Read, Apply(usize, Value, Op, Value), Resume(Value), Return(Value),
+    Select(usize, bool, (Value, Value, Value, Value)),
+    Byte(usize, Value), Argument(usize, Value), Seed(Value), Update(Option<usize>, Value),
+}
+
+#[derive(Debug)]
+pub(crate) enum ExprError {
+    Delimiter, Comparison, Scalar, Width, Comma, Capacity, Literal,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    // Selection states 4, 5 and 6 own one, two and three saved operands.
+    // At every depth the older frames own a prefix of the operand stack.
+    spec fn stacked(ps: Seq<Frame>, n: int) -> bool
+        decreases ps.len()
+    {
+        if ps.len() == 0 { n == 0 } else {
+            let f = ps.last();
+            &&& f.valid(ps.len() - 1)
+            &&& f.held() <= n
+            &&& stacked(ps.drop_last(), n - f.held())
+        }
+    }
+
+    impl Expression {
+        closed spec fn valid(self) -> bool {
+            &&& self.frame.valid(self.parents.len() as int)
+            &&& self.frame.held() <= self.saved.len()
+            &&& stacked(self.parents@, self.saved.len() - self.frame.held())
+        }
+    }
+
     impl Frame {
-        pub(crate) closed spec fn fresh(self, state: u64, token: usize) -> bool {
+        spec fn held(self) -> int {
+            if 4 <= self.state <= 6 { self.state - 3 } else { 0 }
+        }
+
+        spec fn valid(self, depth: int) -> bool {
+            &&& 1 <= self.state <= 11
+            &&& (self.state == 1) == (depth == 0)
+            &&& self.bits <= 64 && self.lanes.len() < 64
+        }
+
+        closed spec fn fresh(self, state: u64, token: usize) -> bool {
             &&& self.state == state
             &&& self.token == token
             &&& self.pending.is_none()
@@ -4049,35 +4115,14 @@ fn new_frame(kind: u64, token: usize) -> Frame {
     Frame { state, token, pending: None, equal: false, bits: 0, literal: 0, lanes: Vec::new() }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.fresh(1, 0)))]
-pub(crate) fn root_frame() -> Frame { new_frame(0, 0) }
-
 impl Frame {
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires !(head is Literal),
-        ensures final(parents)@ == old(parents)@.push(self),
-            r.fresh(match head {
-                Primary::Group => 2, Primary::Select => 3, Primary::Register => 7,
-                Primary::Byte => 8, Primary::Fold => 10, _ => 9,
-            }, token),
-    ))]
-    pub(crate) fn enter(self, parents: &mut Vec<Frame>, head: Primary<'_>, token: usize) -> Self {
-        let kind = match head {
-            Primary::Group => 3, Primary::Select => 4, Primary::Byte => 6,
-            Primary::Fold => 7, Primary::Register => 12, _ => 5,
-        };
-        parents.push(self);
-        new_frame(kind, token)
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires 1 <= self.state <= 11,
-        ensures r.mode == (if self.state <= 6 { self.state } else { 1u64 }),
-            1 <= r.mode <= 6, r.parent == (self.state != 1),
+        ensures r.mode == (if self.pending.is_some() { 0u64 } else if self.state <= 6 { self.state } else { 1u64 }),
+            r.mode <= 6, r.parent == (self.state != 1),
     ))]
-    pub(crate) fn reduction(&self) -> Reduction {
-        let (_, [mode, back]) = generated_terminal::omega_reduction([self.state]);
+    fn reduction(&self) -> Reduction {
+        let (_, [mode, back]) = generated_terminal::omega_reduction([self.state, self.pending.is_some() as u64]);
         Reduction { mode, parent: back != 0 }
     }
 
@@ -4088,23 +4133,10 @@ impl Frame {
             final(self).bits == old(self).bits, final(self).literal == old(self).literal,
             final(self).lanes == old(self).lanes,
     ))]
-    pub(crate) fn save(&mut self, saved: &mut Vec<Value>, value: Value, next: u64, equal: bool) {
+    fn save(&mut self, saved: &mut Vec<Value>, value: Value, next: u64, equal: bool) {
         self.state = next;
         self.equal = equal;
         saved.push(value);
-    }
-}
-
-impl Reduction {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.parent == (old(parents).len() > 0),
-        ensures r.is_some() == self.parent,
-            self.parent ==> r.unwrap() == old(parents)@.last(),
-            self.parent ==> final(parents)@ == old(parents)@.drop_last(),
-            !self.parent ==> final(parents)@ == old(parents)@,
-    ))]
-    pub(crate) fn restore(self, parents: &mut Vec<Frame>) -> Option<Frame> {
-        if self.parent { Some(parents.pop().unwrap()) } else { None }
     }
 }
 
@@ -4118,11 +4150,185 @@ impl Reduction {
         r.2 == old(saved)@[old(saved).len() - 1],
         r.3 == no,
 ))]
-pub(crate) fn select_parts(saved: &mut Vec<Value>, no: Value) -> (Value, Value, Value, Value) {
+fn select_parts(saved: &mut Vec<Value>, no: Value) -> (Value, Value, Value, Value) {
     let yes = saved.pop().unwrap();
     let right = saved.pop().unwrap();
     let left = saved.pop().unwrap();
     (left, right, yes, no)
+}
+
+
+impl Frame {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).state == 7, old(self).lanes.len() < 64, old(self).bits <= 64,
+            v.lanes.len() > 0, old(c).position + old(c).tokens.len() <= 4096,
+            old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
+        ensures final(self).state == 7, final(self).token == old(self).token,
+            r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
+            r.is_ok() ==> final(c).position == old(c).position + 1
+                && final(c).tokens@ == old(c).tokens@.skip(1),
+            r.is_ok() && r.unwrap().is_none() ==> final(self).lanes@ == old(self).lanes@.push(v.lanes[0])
+                && old(c).tokens[0].operand == 8,
+            r.is_ok() && r.unwrap().is_some() ==> {
+                let out = r.unwrap().unwrap();
+                &&& old(c).tokens[0].operand == 10
+                &&& out.reg && out.bits == final(self).bits
+                &&& out.lanes@ == old(self).lanes@.push(v.lanes[0])
+                &&& 1 <= out.lanes.len() <= 64
+            },
+    ))]
+    fn lane(&mut self, c: &mut Cursor<'_>, v: Value) -> Result<Option<Value>, ExprError> {
+        let item = v.lanes[0];
+        let n = match item { Atom::Const(n) => n, _ => 0 };
+        let mark = if c.tokens.is_empty() { 0 } else { c.tokens[0].operand };
+        let [action, sep, next, high] = register_item(v.reg, v.bits, self.bits, mark, self.literal, n);
+        match action {
+            1 | 3 => {}
+            2 => return Err(ExprError::Width),
+            _ => return Err(ExprError::Scalar),
+        }
+        if c.take(1, Slot::Operand(sep)).is_err() { return Err(ExprError::Comma); }
+        let bits = next as u16;
+        let fits = literals_fit(0, bits, &[Atom::Const(high)]);
+        let room = check_room(self.lanes.len() + 2, 64);
+        let end = generated_terminal::omega_lane_end([sep, room as u64, fits as u64]).1[0];
+        self.bits = bits;
+        self.literal = high;
+        self.lanes.push(item);
+        match end {
+            1 => Ok(None),
+            2 => {
+                let mut lanes = Vec::new();
+                std::mem::swap(&mut self.lanes, &mut lanes);
+                Ok(Some(Value { reg: true, bits, lanes }))
+            }
+            3 => Err(ExprError::Literal),
+            _ => Err(ExprError::Capacity),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.valid(), r.frame.fresh(1,0)))]
+pub(crate) fn expression() -> Expression {
+    Expression { frame: new_frame(0, 0), parents: Vec::new(), saved: Vec::new() }
+}
+
+impl Expression {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), !(head is Literal),
+        ensures final(self).valid(), final(self).parents@ == old(self).parents@.push(old(self).frame),
+            final(self).saved == old(self).saved,
+            final(self).frame.fresh(match head {
+                Primary::Group => 2, Primary::Select => 3, Primary::Register => 7,
+                Primary::Byte => 8, Primary::Fold => 10, _ => 9,
+            }, token),
+    ))]
+    pub(crate) fn enter(&mut self, head: Primary<'_>, token: usize) {
+        let kind = match head {
+            Primary::Group => 3, Primary::Select => 4, Primary::Byte => 6,
+            Primary::Fold => 7, Primary::Register => 12, _ => 5,
+        };
+        let mut frame = new_frame(kind, token);
+        std::mem::swap(&mut self.frame, &mut frame);
+        self.parents.push(frame);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.parents@.drop_last() == old(self).parents@);
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).parents.len() > 0,
+            stacked(old(self).parents@, old(self).saved.len() as int),
+        ensures final(self).valid(),
+            final(self).frame == old(self).parents@.last(),
+            final(self).parents@ == old(self).parents@.drop_last(),
+            final(self).saved == old(self).saved,
+    ))]
+    fn restore(&mut self) {
+        self.frame = self.parents.pop().unwrap();
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).frame.state == 9,
+        ensures final(self).valid(), final(self).frame == old(self).parents@.last(),
+            final(self).parents@ == old(self).parents@.drop_last(), final(self).saved == old(self).saved,
+    ))]
+    pub(crate) fn finish_call(&mut self) {
+        self.restore();
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), value.lanes.len() > 0,
+            old(c).position + old(c).tokens.len() <= 4096,
+            old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
+            old(self).frame.state == 10 ==> done == 0 && count > 0,
+            old(self).frame.state == 11 ==> 1 <= done <= count,
+        ensures r.is_ok() ==> final(self).valid(),
+            r.is_ok() ==> match r.unwrap() {
+                ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
+                ExprStep::Apply(pos,x,op,y) => old(self).frame.pending == Some((x,op,pos))
+                    && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c),
+                ExprStep::Argument(token,v) => final(self).frame.state == 9 && token == old(self).frame.token && v == value,
+                ExprStep::Select(token,eq,p) => {
+                    let s = old(self).saved@;
+                    &&& token == old(self).frame.token && eq == old(self).frame.equal
+                    &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
+                    &&& p == (s[s.len()-3],s[s.len()-2],s[s.len()-1],value)
+                    &&& final(self).frame == old(self).parents@.last()
+                },
+                ExprStep::Byte(_,_) | ExprStep::Update(None, _) | ExprStep::Resume(_) =>
+                    final(self).frame == old(self).parents@.last()
+                    && final(self).saved == old(self).saved,
+                ExprStep::Read | ExprStep::Update(Some(_),_) | ExprStep::Seed(_) =>
+                    final(self).parents == old(self).parents,
+            },
+    ))]
+    pub(crate) fn advance(&mut self, c: &mut Cursor<'_>, value: Value, done: usize, count: usize)
+        -> Result<ExprStep, ExprError>
+    {
+        let f = &mut self.frame;
+        let reduction = f.reduction();
+        if reduction.mode == 0 {
+            let (x, op, at) = f.pending.take().unwrap();
+            return Ok(ExprStep::Apply(at, x, op, value));
+        }
+        let at = c.position;
+        let end = match c.infix(reduction.mode) {
+            Infix::Reject => return Err(ExprError::Delimiter),
+            Infix::Extend(op) => {
+                f.pending = Some((value, op, at));
+                return Ok(ExprStep::Read);
+            }
+            Infix::Return(end) => end,
+        };
+        let step = match child(f.state, value.reg, end, f.equal, done, count) {
+            Child::Complete => {
+                if !reduction.parent { return Ok(ExprStep::Return(value)); }
+                ExprStep::Resume(value)
+            }
+            Child::InvalidComparison => return Err(ExprError::Comparison),
+            Child::Save(next, eq) => {
+                f.save(&mut self.saved, value, next, eq);
+                return Ok(ExprStep::Read);
+            }
+            Child::Select => ExprStep::Select(f.token, f.equal, select_parts(&mut self.saved, value)),
+            Child::Lane => match f.lane(c, value)? {
+                Some(register) => ExprStep::Resume(register),
+                None => return Ok(ExprStep::Read),
+            },
+            Child::Byte => ExprStep::Byte(f.token, value),
+            Child::Argument => return Ok(ExprStep::Argument(f.token, value)),
+            Child::Start(next) => {
+                f.state = next;
+                return Ok(ExprStep::Seed(value));
+            }
+            Child::Repeat(i) => return Ok(ExprStep::Update(Some(i), value)),
+            Child::Finish => ExprStep::Update(None, value),
+        };
+        self.restore();
+        Ok(step)
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7817,6 +8023,14 @@ verus! {
                                 before: Seq<u8>, after: Seq<u8>) -> bool {
         exists|a, b| entry_parts(field, i, x, y, more, before, after, a, b)
     }
+
+    proof fn finish_entry(field: u64, i: int, x: Atom, y: Atom, more: bool,
+                          before: Seq<u8>, after: Seq<u8>, left: Seq<u8>, right: Seq<u8>)
+        requires entry_parts(field, i, x, y, more, before, after, left, right),
+        ensures list_entry(field, i, x, y, more, before, after),
+    {
+        reveal(list_entry);
+    }
 }
 
 impl ListPlan {
@@ -7847,7 +8061,6 @@ impl ListPlan {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            reveal(list_entry);
             let pre = head@ + left@ + list_gap(field);
             let right = out@.skip(pre.len() as int);
             if field <= 15 {
@@ -7860,7 +8073,7 @@ impl ListPlan {
                 assert(right.len() == 0);
             }
             assert(ext_equal(out@, pre + right));
-            assert(entry_parts(field, i as int, x, y, more, old(out)@, out@, left@, right));
+            finish_entry(field, i as int, x, y, more, old(out)@, out@, left@, right);
         }
     }
 }
