@@ -360,10 +360,19 @@ even though the contract appears first in the file.
 
 [Verus](src/column.rs) checks the schedule and each advance. A fixed
 token consumes one match from the selected stream. A mismatch leaves
-both cursors and the step unchanged. Other steps request work without
-consuming tokens. [Rust](src/front.rs) supplies the signature and
-token codes, processes each request in order, binds the returned value
-and reports the first error. These host actions remain assumptions.
+both cursors and the step unchanged. [Omega](bootstrap/body.omega)
+selects the first return error from the type, source and number of new
+operations. Verus checks the width and each output word, including zero
+extension. A fallback can use only inputs and constants.
+
+For a flagged return, the success contract sees the success value. The
+reader then replaces that last binding before reading both the failure
+guard and the fallback equality. Verus checks this order, preservation
+of the earlier bindings and the values and equations passed to SSA.
+The proof assumes [Rust](src/front.rs) supplies the signature, token
+codes, scope and result name, enters at the binding step, and reads
+each requested clause without changing the name table. The host also
+reports how many operations each clause added and formats errors.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and

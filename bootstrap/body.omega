@@ -222,6 +222,19 @@ fn loop_slot(pos:U64,code:U64) -> Reg[3]
         select(code<=40,41,code)-41];
 }
 
+// Return a shaped value (1), reject a detached computation (2),
+// reject a fallback value (3), or reject an ordinary shape (4).
+fn returned(fail:U64,nodes:U64,shape:U64,ready:U64) -> U64
+    witness(fail=1,nodes=0,shape=1,ready=1)
+    requires fail<=1 && shape<=1 && ready<=1
+    ensures result==select(fail==1,select(nodes==0,select(shape==1,select(ready==1,1,3),3),2),
+        select(shape==1,1,4))
+{
+    let ordinary=select(shape==1,1,4);
+    let fallback=select(shape==1,select(ready==1,1,3),3);
+    return select(fail==1,select(nodes==0,fallback,2),ordinary);
+}
+
 // Success needs at least one equality and exactly the operational
 // guard. A completed contract admits no suffix or fresh computation.
 fn accept(phase:U64,count:U64,same:U64) -> U64

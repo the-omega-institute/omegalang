@@ -289,6 +289,58 @@ impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
     }
 }
 
+struct Saved<'a, 'src, 'env> {
+    parser: Parser<'src>,
+    env: Env<'env>,
+    scope: Scope<'env>,
+    nodes: &'a mut Nodes,
+}
+
+impl<'src> column::ContractHost<'src> for Saved<'_, 'src, '_> {
+    // verus-boundary d900782cc9796bafc0b6c26f2eb61411755a5bfab699035ce97220486d2a9919 Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
+    fn clause(&mut self, phase: column::Phase, at: &mut column::Cursor<'src>,
+        names: &mut Symbols<Value>, guard: &[Bound],
+    ) -> Result<(Vec<Bound>, Vec<Bound>, usize)> {
+        use column::Phase::*;
+        let (calls, mode) = match phase {
+            Equal(calls, mode) => (calls, mode),
+            Complement(mode) | Otherwise(mode) => (false, mode),
+            _ => return Err("PROOF_GAP: unsupported contract or unmatched expression".into()),
+        };
+        self.parser.cursor = *at;
+        self.env.prior = calls.then_some(self.scope);
+        self.env.contract_mode = mode;
+        std::mem::swap(&mut self.env.names, names);
+        let (conditions, extra) = if matches!(phase, Otherwise(_)) {
+            let mut detached = Nodes::new();
+            let rows = self.parser.conditions(&self.env, &mut detached, mode, guard);
+            (rows, detached.ordered.len())
+        } else {
+            if matches!(phase, Equal(_, _)) { self.nodes.words = WordCache::Pending; }
+            let rows = self.parser.conditions(&self.env, self.nodes, mode, guard);
+            self.nodes.words = WordCache::Off;
+            (rows, self.nodes.ordered.len().abs_diff(self.nodes.body_len))
+        };
+        std::mem::swap(&mut self.env.names, names);
+        *at = self.parser.cursor;
+        conditions.map(|(equal, ordered)| (equal, ordered, extra))
+    }
+}
+
+// verus-boundary 1d2c889f42099077de57e7e30c71a14c18405d507a694a899f6702edd9771790 Keep the original diagnostics for rejected returns and contracts.
+fn return_error(e: column::ReturnError) -> String {
+    use column::ReturnError::*;
+    match e {
+        Shape => "TYPE_ERROR: return shape",
+        Computation => "PROOF_GAP: fallback arithmetic has no execution path",
+        Source => "PROOF_GAP: fallback must be an input or constant",
+        Duplicate => "TYPE_ERROR: duplicate result",
+        Guard => "PROOF_GAP: success guard differs from contract",
+        Otherwise => "PROOF_GAP: fallback contract requires inputs or constants",
+        Suffix => "PROOF_GAP: unsupported contract or unmatched expression",
+    }.into()
+}
+
 struct Caller<'a, 'src, 'env> {
     parser: &'a Parser<'src>,
     vars: &'a Env<'env>,
@@ -786,7 +838,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary eb8b9511c8401c9746778afc1d9d815504d3719b13e0208f99584948a235bfee Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary 9e1edc86bf0fc52b07cc9132ec5aa839c7cc5469766ba6ad12cbae177b724d35 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -831,7 +883,7 @@ impl<'a> Parser<'a> {
         use column::Phase;
         let mut plan = column::procedure(self.look(), pair, f.inputs, ret.reg, f.params == [ret]);
         let mut result = None;
-        let mut result_slot = None;
+        let mut fallback = None;
         while let Some(phase) = plan.next(&mut self.cursor, &mut post.cursor)
             .map_err(|(code, got)| format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]))?
         {
@@ -851,13 +903,8 @@ impl<'a> Parser<'a> {
                 Phase::Fallback(calls, branch) => {
                     let mut detached = Nodes::new();
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };
-                    let fallback = self.block(local, &mut detached, branch)?;
-                    if !column::fallback_path(detached.ordered.len()) {
-                        return Err("PROOF_GAP: fallback arithmetic has no execution path".into());
-                    }
-                    f.fallback = fallback.typed(ret)
-                        .filter(|v| v.lanes.iter().copied().all(column::fallback_source))
-                        .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
+                    let value = self.block(local, &mut detached, branch)?;
+                    fallback = Some(value.returned(ret, true, detached.ordered.len()).map_err(return_error)?);
                 }
                 Phase::Countdown => {
                     f.countdown = Some(self.countdown(post, names[0])?);
@@ -865,50 +912,27 @@ impl<'a> Parser<'a> {
                 }
                 Phase::BadCountdown => return Err("PROOF_GAP: countdown needs one scalar input and output".into()),
                 Phase::Bind => {
-                    let v = result.take().and_then(|v| v.typed(ret)).ok_or("TYPE_ERROR: return shape")?;
-                    f.result = v.lanes.clone();
-                    result_slot = Some(env.names.bind(OPERANDS[result_name as usize].as_bytes().to_vec(), v)
-                        .ok_or("TYPE_ERROR: duplicate result")?);
+                    let success = result.take().ok_or("TYPE_ERROR: return shape")?
+                        .returned(ret, false, 0).map_err(return_error)?;
                     nodes.body_len = nodes.ordered.len();
-                }
-                Phase::Equal(calls, mode) => {
-                    env.prior = calls.then_some(scope);
-                    env.contract_mode = mode;
-                    nodes.words = WordCache::Pending;
-                    let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;
-                    nodes.words = WordCache::Off;
-                    let same = column::success_guard(&f.guard, &enabled);
-                    if !column::contract_accept(false, equal.len(), same) {
-                        return Err("PROOF_GAP: success guard differs from contract".into());
-                    }
-                    f.post = equal;
-                }
-                Phase::Complement(mode) => {
-                    env.contract_mode = mode;
-                    let slot = result_slot.ok_or("TYPE_ERROR: return shape")?;
-                    env.names.values[slot] = Value {
-                        reg: ret.reg,
-                        bits: ret.bits,
-                        lanes: f.fallback.clone(),
-                    };
-                    // Wide comparisons must reuse the original predicate nodes.
-                    post.conditions(&env, &mut nodes, mode, &f.guard)?;
-                }
-                Phase::Otherwise(mode) => {
-                    env.contract_mode = mode;
-                    let mut detached = Nodes::new();
-                    f.otherwise = post.conditions(&env, &mut detached, mode, &[])?.0;
-                    if !column::fallback_path(detached.ordered.len()) {
-                        return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
-                    }
-                }
-                Phase::Finish => {
-                    let unchanged = nodes.body_len == nodes.ordered.len();
-                    if !column::contract_accept(true, post.cursor.tokens.len(), unchanged) {
-                        return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
-                    }
+                    let symbols = std::mem::replace(&mut env.names, column::symbols());
+                    let mut saved = Saved { parser: post, env, scope, nodes: &mut nodes };
+                    let key = OPERANDS[result_name as usize].as_bytes().to_vec();
+                    let out = plan.contract(&mut self.cursor, &mut post.cursor, symbols,
+                        key, success, fallback, &f.guard, &mut saved).map_err(|e| match e {
+                            column::ContractError::Mark(code, got) =>
+                                format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]),
+                            column::ContractError::Return(reason) => return_error(reason),
+                            column::ContractError::Host(message) => message,
+                        })?;
+                    f.result = out.result;
+                    f.fallback = out.fallback;
+                    f.post = out.post;
+                    f.otherwise = out.otherwise;
                     f.checks = checks.take().reasons;
+                    break;
                 }
+                _ => return Err(return_error(column::ReturnError::Suffix)),
             }
         }
         f.nodes = nodes.ordered;

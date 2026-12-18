@@ -116,6 +116,57 @@ fn procedure_reports_the_first_failure_in_execution_order() {
 }
 
 #[test]
+fn returned_alias_is_visible_to_both_failure_clauses() {
+    use front::Atom::{Param, Temp};
+    let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
+        requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => result.1<y) && result.1==x
+        { if x>=y {let v=x-y; return (true,v);} else {let v=x; let w=v; return (false,w);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.result, [Temp(0)]);
+    assert_eq!(f.post, [(Temp(0), Temp(0))]);
+    assert_eq!(f.fallback, [Param(0)]);
+    assert_eq!(f.otherwise, [(Param(0), Param(0))]);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = if x >= y { (true, vec![x - y]) } else { (false, vec![x]) };
+            assert_eq!(native::interpret(&f, &[x, y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x, y]).unwrap(), expected);
+        }
+    }
+    assert_eq!(front::parse(&src.replace("let v=x;", "let v=y;")).unwrap_err(),
+        "PROOF_GAP: failure guard differs from contract");
+    let both = src.replace("true,v", "true,[v]").replace("false,w", "false,w+0");
+    assert_eq!(front::parse(&both).unwrap_err(),
+        "PROOF_GAP: fallback arithmetic has no execution path");
+}
+
+#[test]
+fn returned_words_keep_width_and_reject_a_hidden_temporary() {
+    use column::{ReturnError, Type, Value};
+    use front::Atom::{Const, Param, Temp};
+    let ty = Type { reg: true, bits: 8, slots: 2 };
+    let v = Value { reg: true, bits: 8, lanes: vec![Param(0), Temp(0)] };
+    assert_eq!(v.clone().returned(ty, false, 1).unwrap(), v);
+    assert!(matches!(v.clone().returned(ty, true, 0), Err(ReturnError::Source)));
+    assert!(matches!(v.returned(ty, true, 1), Err(ReturnError::Computation)));
+
+    let src = "fn f(x:Nat[8])->Nat[128] witness(x=1) requires x<=9 ensures result==7 {return 7;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.result, [Const(7), Const(0)]);
+    assert!(f.fallback.is_empty() && f.otherwise.is_empty());
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), (true, vec![7, 0]));
+        assert_eq!(circuit.observe(&[x]).unwrap(), (true, vec![7, 0]));
+    }
+}
+
+#[test]
 fn sum_terms_keep_origins_constants_and_multiplicity() {
     use front::{Atom::*, Node::Binary, Op::Add};
     let (x, y) = (Param(0), Param(1));
