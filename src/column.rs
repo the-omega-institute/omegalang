@@ -7149,6 +7149,7 @@ verus! {
     pub(crate) trait WordTrace {
         spec fn bindings(&self) -> Seq<(Node, Option<u16>, Atom)>;
         spec fn limits(&self) -> Seq<(int, Atom, WordLimit)>;
+        spec fn equations(&self) -> Seq<((Atom, Atom), bool, (Atom, Atom))>;
         spec fn failure(&self) -> Option<String>;
     }
 
@@ -7255,6 +7256,7 @@ pub(crate) trait WordHost: WordTrace {
         ensures final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
                 r.is_ok() ==> final(self).bindings() ==
             old(self).bindings().push((node, width, r.unwrap()))
+            && final(self).equations() == old(self).equations()
             && final(self).limits() == old(self).limits(),
     ))]
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom, String>;
@@ -7269,83 +7271,91 @@ pub(crate) trait WordHost: WordTrace {
     fn check(&mut self, value: Atom, limit: WordLimit) -> Result<(), String>;
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum RelationError {
+    Computed,
+    Host(String),
+}
+
+pub(crate) trait RelationHost: WordHost {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).failure().is_none(),
+        ensures final(self).equations() == old(self).equations().push((pair, sum, r)),
+            final(self).bindings() == old(self).bindings(),
+            final(self).failure().is_none(),
+    ))]
+    fn equation(&mut self, pair: (Atom, Atom), sum: bool) -> (Atom, Atom);
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
-    // lo_a and lo_b denote the complete, equally wide lower segments.
-    pub open spec fn segments_ordered(ge: bool, a: u64, b: u64, lo_a: int, lo_b: int) -> bool {
-        if a == b { if ge { lo_a >= lo_b } else { lo_a <= lo_b } }
-        else if ge { a > b } else { a < b }
+    pub open spec fn input_word(v: &Value, i: int) -> bool {
+        !matches!(word_at(*v,i), Atom::Temp(_))
     }
 
-    // The high subtraction output specified by limits::limb is zero.
-    pub open spec fn no_borrow(step: Node, read: spec_fn(Atom) -> u64) -> bool {
-        match step {
-            Node::Limb { op: Op::Sub, x, y, carry, high: true } =>
-                read(x) >= read(y) + read(carry),
-            _ => false,
+    // t records high nodes only. For a <= b the chain computes b - a.
+    pub open spec fn borrows(a: &Value, b: &Value, t: Seq<(Node, Option<u16>, Atom)>) -> bool {
+        forall|i:int| 0 <= i < t.len() ==> {
+            let entry = #[trigger] t[i];
+            &&& input_word(a,i) && input_word(b,i)
+            &&& entry.1.is_none()
+            &&& entry.0 == (Node::Limb { op: Op::Sub, high: true,
+                x: word_at(*b,i), y: word_at(*a,i),
+                carry: if i == 0 { Atom::Const(0) } else { t[i-1].2 } })
+        }
+    }
+
+    pub proof fn whole_order(a: &Value, b: &Value, t: Seq<(Node, Option<u16>, Atom)>,
+        read: spec_fn(Atom) -> u64, n: int)
+        requires 1 <= n <= t.len() <= 64, borrows(a,b,t), read(Atom::Const(0)) == 0,
+            forall|i:int| 0 <= i < t.len() ==> #[trigger] evaluated_word(t[i], read),
+        ensures read(t[n-1].2) <= 1,
+            (read(t[n-1].2) == 0) == (unsigned(*a, read, n) <= unsigned(*b, read, n)),
+        decreases n,
+    {
+        if n > 1 {
+            whole_order(a,b,t,read,n-1);
+            whole_choice(*a,*b,read,false,n-1);
+        }
+        reveal_with_fuel(prefix_choice, 2);
+        let x = read(word_at(*a,n-1));
+        let y = read(word_at(*b,n-1));
+        let carry = if n == 1 { Atom::Const(0) } else { t[n-2].2 };
+        assert(read(carry) <= 1);
+        assert((read(carry) == 0) == prefix_choice(*a,*b,read,false,n-1));
+        assert(evaluated_word(t[n-1],read));
+        assert((read(t[n-1].2) == 0) == (x + read(carry) <= y));
+        assert((x + read(carry) <= y) == prefix_choice(*a,*b,read,false,n));
+        whole_choice(*a,*b,read,false,n);
+    }
+
+    pub open spec fn compared(x: &Value, y: &Value, op: u64, bits: u16, sum: bool,
+        t: Seq<(Node, Option<u16>, Atom)>, views: Seq<((Atom, Atom), bool, (Atom, Atom))>,
+        eq0: Seq<(Atom,Atom)>, le0: Seq<(Atom,Atom)>, eq: Seq<(Atom,Atom)>, le: Seq<(Atom,Atom)>,
+        n: int, total: int) -> bool {
+        let a = if op == 1 { x } else { y };
+        let b = if op == 1 { y } else { x };
+        &&& if op == 3 {
+            &&& views.len() == n && t.len() == 0 && le == le0
+            &&& eq.len() == eq0.len()+n
+            &&& forall|i:int| 0 <= i < eq0.len() ==> #[trigger] eq[i] == eq0[i]
+            &&& forall|i:int| 0 <= i < n ==> #[trigger] views[i] ==
+                ((word_at(*x,i),word_at(*y,i)), sum, eq[eq0.len()+i])
+        } else if bits <= 64 {
+            &&& views.len() == 0 && t.len() == 0 && eq == eq0
+            &&& le.len() == le0.len()+n
+            &&& forall|i:int| 0 <= i < le0.len() ==> #[trigger] le[i] == le0[i]
+            &&& forall|i:int| 0 <= i < n ==> #[trigger] le[le0.len()+i] ==
+                (word_at(*a,i),word_at(*b,i))
+        } else {
+            &&& views.len() == 0 && t.len() == n && eq == eq0
+            &&& borrows(a,b,t)
+            &&& le == (if n == total { le0.push((t[n-1].2, Atom::Const(0))) } else { le0 })
         }
     }
 }
 
-/// A comparison emits only a borrow. Computed predicate inputs are unsupported.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos < 64, pos > 0 ==> previous.is_some(),
-    ensures
-        r.is_some() == (!matches!(left, Atom::Temp(_)) && !matches!(right, Atom::Temp(_))),
-        r.is_some() ==> r.unwrap() == (Node::Limb {
-            op: Op::Sub, high: true,
-            x: if ge { left } else { right }, y: if ge { right } else { left },
-            carry: if pos == 0 { Atom::Const(0) } else { previous.unwrap() },
-        }),
-        r.is_some() ==> forall|read: spec_fn(Atom) -> u64, a: int, b: int|
-            read(Atom::Const(0)) == 0 &&
-            (if pos == 0 { a == b } else {
-                read(previous.unwrap()) == (if (if ge { a < b } else { a > b }) { 1u64 } else { 0u64 })
-            }) ==> (no_borrow(r.unwrap(), read) ==
-                #[trigger] segments_ordered(ge, read(left), read(right), a, b)),
-))]
-pub fn borrow_plan(
-    ge: bool, pos: usize, left: Atom, right: Atom, previous: Option<Atom>,
-) -> Option<Node> {
-    let (_, [direction, incoming]) = generated_expr::omega_borrow_plan([
-        ge as u64, pos as u64, key(left).0, key(right).0,
-    ]);
-    if direction == 0 { return None; }
-    let carry = if incoming == 0 { Atom::Const(0) } else { previous.unwrap() };
-    Some(arithmetic_node(Op::Sub, 2, direction == 2, left, right, carry))
-}
-
-
-pub(crate) enum Comparison {
-    Order(Atom, Atom),
-    Equation(Atom, Atom, bool),
-    Borrow(Node, bool),
-    Computed,
-}
-
 impl Pair<'_> {
-    // Use the same forward position as a slot walk. A zero position
-    // ends the operation before either input is read.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, done <= self.count,
-        ensures
-            (r.0 == 0) == (done == self.count),
-            (r.1 == 0) == (done == self.count),
-            done < self.count ==> r.0 == done + 1 && r.0 <= self.count
-                && self.count - r.0 < self.count - done
-                && r.2 == (done + 1 == self.count)
-                && r.1 == (if op == 3 {
-                        if !self.left.reg && self.bits == 64 && self.count == 1 && before == body { 6 } else { 5 }
-                    } else if self.bits > 64 { op + 2 } else { op as int }),
-    ))]
-    fn schedule(&self, op: u64, before: usize, body: usize, done: usize) -> (usize, u64, bool) {
-        let (_, next, _) = formal(self.count, done, 0);
-        let (_, [action, last]) = generated_body::omega_row([
-            op, self.left.reg as u64, self.bits as u64,
-            before as u64, body as u64, next as u64, self.count as u64,
-        ]);
-        (next, action, last == 1)
-    }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), old(host).bindings().len() == 0, old(host).limits().len() == 0,
@@ -7406,48 +7416,93 @@ impl Pair<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, done <= self.count,
-            op != 3 && self.bits > 64 && 0 < done < self.count ==> prior.is_some(),
-        ensures
-            r.is_none() == (done == self.count),
-            r.is_some() ==> {
-                let (next, step) = r.unwrap();
-                let a = word_at(*self.left, done as int);
-                let b = word_at(*self.right, done as int);
-                let x = if op == 1 { a } else { b };
-                let y = if op == 1 { b } else { a };
-                let computed = matches!(a, Atom::Temp(_)) || matches!(b, Atom::Temp(_));
-                &&& next == done + 1 && next <= self.count
-                &&& self.count - next < self.count - done
-                &&& match step {
-                    Comparison::Order(l, h) => op != 3 && self.bits <= 64 && l == x && h == y,
-                    Comparison::Equation(l, h, sum) => op == 3 && l == a && h == b
-                        && sum == (!self.left.reg && self.bits == 64 && self.count == 1 && before == body),
-                    Comparison::Computed => op != 3 && self.bits > 64 && computed,
-                    Comparison::Borrow(n, last) => op != 3 && self.bits > 64 && !computed
-                        && last == (next == self.count)
-                        && n == (Node::Limb { op: Op::Sub, high: true, x: y, y: x,
-                            carry: if done == 0 { Atom::Const(0) } else { prior.unwrap() } }),
-                }
-            },
+        requires self.valid(), 1 <= op <= 3, 1 <= next <= self.count,
+        ensures {
+            let pos = next - 1;
+            let a = word_at(*self.left,pos);
+            let b = word_at(*self.right,pos);
+            let le = op == 1;
+            if op == 3 {
+                r.0 == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
+                    && r.1 == (a,b)
+            } else if self.bits <= 64 {
+                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) })
+            } else if !input_word(self.left,pos) || !input_word(self.right,pos) {
+                r.0 == 0
+            } else {
+                r.0 == (if next == self.count { 5int } else { 4 })
+                    && r.1 == (if le { (b,a) } else { (a,b) }) && r.2 == (next > 1)
+            }
+        },
     ))]
-    pub(crate) fn comparison(&self, op: u64, before: usize, body: usize, done: usize,
-        prior: Option<Atom>) -> Option<(usize, Comparison)>
-    {
-        let (next, action, last) = self.schedule(op, before, body, done);
-        if action == 0 { return None; }
-        let pos = next - 1;
-        let (a, b) = self.at(pos);
-        let step = match action {
-            1 => Comparison::Order(a, b),
-            2 => Comparison::Order(b, a),
-            3 | 4 => match borrow_plan(action == 4, pos, a, b, prior) {
-                Some(node) => Comparison::Borrow(node, last),
-                None => Comparison::Computed,
+    fn relation(&self, op: u64, before: usize, body: usize, next: usize) -> (u64, (Atom, Atom), bool) {
+        let (a,b) = self.at(next-1);
+        let (_, [action, swap, incoming]) = generated_body::omega_row([
+            op, self.left.reg as u64, self.bits as u64, before as u64, body as u64,
+            next as u64, self.count as u64, key(a).0, key(b).0,
+        ]);
+        (action, if swap == 0 { (a,b) } else { (b,a) }, incoming == 1)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), 1 <= op <= 3, old(host).bindings().len() == 0,
+            old(host).equations().len() == 0, old(host).failure().is_none(),
+        ensures match r {
+            Ok(_) => final(host).failure().is_none() &&
+                compared(self.left, self.right, op, self.bits,
+                    !self.left.reg && self.bits == 64 && before == body,
+                    final(host).bindings(), final(host).equations(),
+                    old(equal)@, old(ordered)@, final(equal)@, final(ordered)@,
+                    self.count as int, self.count as int),
+            Err(RelationError::Computed) => {
+                let i = final(host).bindings().len() as int;
+                &&& final(host).failure().is_none() && i < self.count
+                &&& op != 3 && self.bits > 64
+                &&& final(equal)@ == old(equal)@ && final(ordered)@ == old(ordered)@
+                &&& !input_word(self.left,i) || !input_word(self.right,i)
             },
-            _ => Comparison::Equation(a, b, action == 6),
-        };
-        Some((next, step))
+            Err(RelationError::Host(e)) => final(host).failure() == Some(e),
+        },
+    ))]
+    pub(crate) fn comparison<H: RelationHost>(&self, op: u64, before: usize, body: usize,
+        equal: &mut Vec<(Atom,Atom)>, ordered: &mut Vec<(Atom,Atom)>, host: &mut H)
+        -> Result<(), RelationError>
+    {
+        let mut done = 0;
+        let mut prior = Atom::Const(0);
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && done <= self.count && 1 <= op <= 3),
+                verus_proof_expr!(host.failure().is_none()),
+                verus_proof_expr!(compared(self.left, self.right, op, self.bits,
+                    !self.left.reg && self.bits == 64 && before == body,
+                    host.bindings(), host.equations(), old(equal)@, old(ordered)@,
+                    equal@, ordered@, done as int, self.count as int)),
+                verus_proof_expr!(op != 3 && self.bits > 64 && done > 0 ==>
+                    prior == host.bindings()[done-1].2),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
+            let (_, next, _) = formal(self.count, done, 0);
+            if next == 0 { return Ok(()); }
+            let (action, pair, incoming) = self.relation(op, before, body, next);
+            match action {
+                0 => return Err(RelationError::Computed),
+                1 => ordered.push(pair),
+                2 | 3 => equal.push(host.equation(pair, action == 3)),
+                _ => {
+                    let carry = if incoming { prior } else { Atom::Const(0) };
+                    let high = arithmetic_node(Op::Sub, 2, false, pair.0, pair.1, carry);
+                    prior = match host.bind(high, None) {
+                        Ok(word) => word,
+                        Err(e) => return Err(RelationError::Host(e)),
+                    };
+                    if action == 5 { ordered.push((prior, Atom::Const(0))); }
+                }
+            }
+            done = next;
+        }
     }
 }
 

@@ -292,14 +292,14 @@ struct Parser<'a> {
     used_width: bool,
 }
 
-struct Arithmetic<'a, 'src, 'env> {
+struct Bindings<'a, 'src, 'env> {
     parser: &'a Parser<'src>,
     vars: &'a Env<'env>,
     nodes: &'a mut Nodes,
     token: usize,
 }
 
-impl column::WordHost for Arithmetic<'_, '_, '_> {
+impl column::WordHost for Bindings<'_, '_, '_> {
     // verus-boundary dc65251c5daabf3ded12d659b4c5f6a0e5796b3a0fb64ebc86696d4cb683fb53 Intern the requested SSA node and bound materialized lanes only.
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
         match width {
@@ -321,6 +321,14 @@ impl column::WordHost for Arithmetic<'_, '_, '_> {
             }
             column::WordLimit::Bits(bits) => self.vars.bounded(value, bits, self.token).map(|_| ()),
         }
+    }
+}
+
+impl column::RelationHost for Bindings<'_, '_, '_> {
+    // verus-boundary 4184598240ef7cf2e0e52ac371a6d98d26d04e676d9d29985709aa061be2dc9d Resolve the complete projection and regroup only when requested.
+    fn equation(&mut self, (a,b): Bound, sum: bool) -> Bound {
+        let eq = self.nodes.equation(a, b);
+        if sum { self.nodes.sum_equation(self.vars, eq) } else { eq }
     }
 }
 
@@ -618,12 +626,12 @@ impl<'a> Parser<'a> {
                 column::InlineError::Host(message) => message,
             })
     }
-    // verus-boundary 2bafff3d078937c515422496f8db414505f4eb07cf4eed136ff58048ac247024 Bind checked arithmetic in lane order at the original operator position.
+    // verus-boundary 8a4f60862c1918c96e6b88bb4aa54dfe18678071044d11ca637059bd21973a8b Bind checked arithmetic in lane order at the original operator position.
     fn binary(
         &self, vars: &Env, nodes: &mut Nodes, token: usize, x: Value, op: Op, y: Value,
     ) -> Result<Value> {
         let pair = x.pair(&y, vars.default_bits)?;
-        pair.arithmetic(op, &mut Arithmetic { parser: self, vars, nodes, token })
+        pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token })
     }
 
     // verus-boundary 040eb3d3eafc902bde0d38dc2e63d587528ac6d9bab820fdd6cfd40a834b2742 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
@@ -806,7 +814,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary d355475d24878beb0ff52e1b6889304092d4e0fe57b968a2d7e2d28f355b073e Resolve two expressions and materialize the selected pairs or borrow chain.
+    // verus-boundary 105a6f06f50b8a1a811bdf1126a21e6c77f5c411bb1996246a31a9a5c09fa6a7 Resolve both expressions and forward the relation at its original token.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -824,27 +832,12 @@ impl<'a> Parser<'a> {
             return Err("PROOF_GAP: unsupported postcondition".into());
         }
         let pair = a.pair(&b, 64)?;
-        let mut done = 0;
-        let mut previous = None;
-        while let Some((next, step)) = pair.comparison(op, before, nodes.body_len, done, previous) {
-            match step {
-                column::Comparison::Order(x, y) => ordered.push((x, y)),
-                column::Comparison::Equation(x, y, sum) => {
-                    let eq = nodes.equation(x, y);
-                    equal.push(if sum { nodes.sum_equation(vars, eq) } else { eq });
-                }
-                column::Comparison::Borrow(node, last) => {
-                    let borrow = self.intern(nodes, node, self.cursor.position)?;
-                    if last { ordered.push((borrow, Atom::Const(0))); }
-                    previous = Some(borrow);
-                }
-                column::Comparison::Computed => {
-                    return Err("PROOF_GAP: computed predicate operand".into());
-                }
-            }
-            done = next;
-        }
-        Ok(())
+        let body = nodes.body_len;
+        let mut host = Bindings { parser: self, vars, nodes, token: self.cursor.position };
+        pair.comparison(op, before, body, equal, ordered, &mut host).map_err(|e| match e {
+            column::RelationError::Computed => "PROOF_GAP: computed predicate operand".into(),
+            column::RelationError::Host(message) => message,
+        })
     }
     // verus-boundary 1ee2dd683ee401f187dd05fc86385e79c5cd5140b9194f0a48b5dbdffab9076f Consume the verified prefix of the current token slice.
     fn condition_groups(&mut self) -> Result<u64> {

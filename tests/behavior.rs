@@ -6946,10 +6946,10 @@ fn register_values_preserve_order_and_operand_proofs() {
 
 #[test]
 fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
-    use column::{Atom, Atom::*, Comparison, Node, Op, Value, WordHost, WordLimit, pair};
+    use column::{Atom, Atom::*, RelationHost, RelationError, Node, Op, Value, WordHost, WordLimit, pair};
 
     #[derive(Debug, PartialEq)]
-    enum Request { Bind(Node, Option<u16>), Check(Atom, WordLimit) }
+    enum Request { Bind(Node, Option<u16>), Check(Atom, WordLimit), View(Atom, Atom, bool) }
     use Request::*;
     struct Log { sent: Vec<Request>, stop: usize }
     impl Log {
@@ -6967,35 +6967,66 @@ fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
             self.send(Check(a, limit))
         }
     }
+    impl RelationHost for Log {
+        fn equation(&mut self, (x,y): (Atom,Atom), sum: bool) -> (Atom,Atom) {
+            self.sent.push(View(x,y,sum));
+            (x,x)
+        }
+    }
     for (bits, reg, count) in [(8, true, 3), (64, true, 1), (64, false, 1),
         (65, false, 2), (128, false, 2), (4095, false, 64), (4096, false, 64)]
     {
         let left = Value { reg, bits, lanes: (0..count).map(Param).collect() };
         let right = Value { reg, bits, lanes: (count..2*count).map(Param).collect() };
         let p = pair(&left, &right, 64).unwrap();
-        let mut prior = None;
-        for pos in 0..count {
-            let (a, b) = (Param(pos), Param(count+pos));
-            let carry = prior.unwrap_or(Const(0));
-            for (op, x, y) in [(1, a, b), (2, b, a)] {
-                let (next, step) = p.comparison(op, 0, 0, pos, prior).unwrap();
-                assert_eq!(next, pos + 1);
-                match step {
-                    Comparison::Order(u, v) if bits <= 64 => assert_eq!((u, v), (x, y)),
-                    Comparison::Borrow(n, last) if bits > 64 => {
-                        assert_eq!(n, Node::Limb { op: Op::Sub, x: y, y: x, carry, high: true });
-                        assert_eq!(last, next == count);
-                    }
-                    _ => panic!("unexpected comparison"),
+        let prefix = vec![(Const(7),Const(9))];
+        for op in [1,2] {
+            let mut expected = Vec::new();
+            let mut bounds = prefix.clone();
+            let mut carry = Const(0);
+            for i in 0..count {
+                let (a,b) = (Param(i), Param(count+i));
+                let (lo,hi) = if op == 1 { (a,b) } else { (b,a) };
+                if bits <= 64 {
+                    bounds.push((lo,hi));
+                } else {
+                    expected.push(Bind(Node::Limb { op: Op::Sub, x:hi, y:lo, carry, high:true }, None));
+                    carry = Temp(199-i);
                 }
             }
-            for before in [8, 9] {
-                let (_, Comparison::Equation(u, v, sum)) = p.comparison(3, before, 8, pos, None).unwrap()
-                    else { panic!("missing equation") };
-                assert_eq!((u, v), (a, b));
-                assert_eq!(sum, !reg && bits == 64 && before == 8);
+            if bits > 64 { bounds.push((carry, Const(0))); }
+            let (mut equal, mut ordered) = (prefix.clone(), prefix.clone());
+            let mut log = Log { sent: vec![], stop: 0 };
+            p.comparison(op, 8, 8, &mut equal, &mut ordered, &mut log).unwrap();
+            assert_eq!((&log.sent, &ordered, &equal), (&expected, &bounds, &prefix));
+            for stop in 1..=expected.len() {
+                let mut log = Log { sent: vec![], stop };
+                ordered.clone_from(&prefix);
+                assert_eq!(p.comparison(op, 8, 8, &mut equal, &mut ordered, &mut log),
+                    Err(RelationError::Host("first failure".into())));
+                assert_eq!(log.sent, expected[..stop]);
+                assert_eq!(ordered, prefix);
+
+                let mut computed = right.clone();
+                computed.lanes[stop-1] = Temp(100);
+                let q = pair(&left, &computed, 64).unwrap();
+                log.sent.clear();
+                assert_eq!(q.comparison(op, 8, 8, &mut equal, &mut ordered, &mut log),
+                    Err(RelationError::Computed));
+                assert_eq!(log.sent, expected[..stop-1]);
+                assert_eq!(ordered, prefix);
             }
-            prior = Some(Temp(2*pos+1));
+        }
+        for before in [8, 9] {
+            let (mut equal, mut ordered) = (prefix.clone(), prefix.clone());
+            let mut log = Log { sent: vec![], stop: 0 };
+            p.comparison(3, before, 8, &mut equal, &mut ordered, &mut log).unwrap();
+            let sum = !reg && bits == 64 && before == 8;
+            assert_eq!(log.sent, (0..count).map(|i| View(Param(i), Param(count+i), sum)).collect::<Vec<_>>());
+            let mut expected = prefix.clone();
+            expected.extend((0..count).map(|i| (Param(i), Param(i))));
+            assert_eq!(equal, expected);
+            assert_eq!(ordered, prefix);
         }
         for op in [Op::Add, Op::Sub] {
             let mut expected = Vec::new();
@@ -7029,7 +7060,6 @@ fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
                 assert_eq!(log.sent, expected[..stop]);
             }
         }
-        for op in 1..=3 { assert!(p.comparison(op, 0, 0, count, prior).is_none()); }
     }
 }
 
