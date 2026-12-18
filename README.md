@@ -142,18 +142,22 @@ literal against the inferred width.
 [Verus](src/column.rs) relates the stack of saved operands to all enclosing
 frames. Each selection owns zero to three operands. Reducing it takes the
 innermost three in order and appends the false arm. Only the root can
-return with both stacks empty. The proof assumes a valid token stream,
-nonempty operand values, correct call completion and fold progress from
-Rust. Rust resolves names, binds SSA nodes and records checks.
+return with both stacks empty.
 
 Function arguments, `byte` indices, fold seeds and updates share the same
-expression loop. A nested call preserves the arguments already collected
-by its parent. The index type is checked before reading the text. A fold
-reads its seed once before binding local names. Omega chooses whether
-to replay the update or return to the parent after the last iteration.
-Verus checks these actions and the bounds and progress of each replay.
-Rust stores calls, local bindings and the update cursor. The proof assumes
-correct restoration of the cursor, scope, iteration count and arguments.
+expression loop. A call frame owns its argument schedule. A fold frame
+owns its extent and position. The [Omega step rule](bootstrap/operand.omega)
+advances both. For `take(fold(i in 0..4,n:U64=x=>n+take(i,0)),3)`, each
+inner call returns to the fold. After index 3 the outer call resumes at
+its second argument. Rust checks an argument's type before consuming the
+next separator and checks the byte index type before reading the text.
+
+Verus checks the argument number, closing event, first and subsequent
+fold indices and restoration of the enclosing frame. It assumes a valid
+token stream, nonempty operands, correct argument and fold counts on
+entry and faithful binding of the returned indices. Rust resolves names,
+stores actual arguments, restores scopes and the update cursor, binds
+SSA nodes and records checks.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

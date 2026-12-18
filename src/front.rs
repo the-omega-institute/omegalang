@@ -295,8 +295,6 @@ struct Parser<'a> {
 // Calls can nest arbitrarily within the scanner's depth limit.
 struct Invocation<'s> {
     callee: &'s Function,
-    schedule: column::Call,
-    argument: usize,
     args: Vec<Atom>,
 }
 
@@ -308,8 +306,7 @@ struct Folding<'a, 's> {
     slot: usize,
     ty: Type,
     body: Parser<'a>,
-    done: usize,
-    count: usize,
+    lane: Option<usize>,
     arrow: u64,
     close: u64,
 }
@@ -534,10 +531,10 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(out, 64))
     }
-    // verus-boundary 89c39019060870637510f2209ca4f77b2aa5cc875768c08550769a2fbe872eec Bind an existing export before reading any arguments.
+    // verus-boundary 0c4b10377d3edbf1fa294b07c0052a9829a90e712a4a6961ff1afc8dc781df2d Bind an existing export before reading any arguments.
     fn open_call<'s>(
         &self, name: &str, path: &[Token<'_>], vars: &Env<'s>, token: usize,
-    ) -> Result<Invocation<'s>> {
+    ) -> Result<(Invocation<'s>, column::Call)> {
         let callee = vars
             .prior
             .and_then(|s| {
@@ -554,30 +551,21 @@ impl<'a> Parser<'a> {
             callee.checks.len(), callee.result.len()];
         let schedule = column::start_call(callee.countdown.is_some(), !callee.fallback.is_empty(), sizes)
             .ok_or_else(|| format!("TYPE_ERROR: {name} is not a straight-line function"))?;
-        Ok(Invocation { callee, schedule, argument: 0, args: Vec::with_capacity(callee.inputs) })
+        Ok((Invocation { callee, args: Vec::with_capacity(callee.inputs) }, schedule))
     }
 
-    // verus-boundary abe098b0ccac6c83f8ae227be9a3de75dd86b21593263b47148a08d03ca11af8 Suspend for each scheduled argument, then inline all nodes, obligations and outputs.
-    fn advance_call(
-        &mut self, call: &mut Invocation, vars: &Env, nodes: &mut Nodes, token: usize,
-    ) -> Result<Option<Value>> {
+    // verus-boundary c190d769cdaf4b3e99648879cbd24ced280d08adda6fc90498e9ce211b8d5577 Bind all nodes, obligations and outputs of a closed call to their SSA slots.
+    fn inline(
+        &self, call: Invocation, mut schedule: column::Call, vars: &Env, nodes: &mut Nodes, token: usize,
+    ) -> Result<Value> {
         use column::CallItem;
         const INVALID: &str = "TYPE_ERROR: invalid call operand";
-        match call.schedule.next() {
-            Some(CallItem::Argument(mark, i)) => {
-                self.punctuation(mark)?;
-                call.argument = i;
-                return Ok(None);
-            }
-            Some(CallItem::Close(mark)) => self.punctuation(mark)?,
-            _ => return Err(INVALID.into()),
-        }
         let callee = call.callee;
         let args = &call.args;
         let mut temps = Vec::with_capacity(callee.nodes.len());
         let mut checks = callee.checks.iter();
         let mut lanes = Vec::with_capacity(callee.result.len());
-        while let Some(step) = call.schedule.next() {
+        while let Some(step) = schedule.next() {
             match step {
                 CallItem::Argument(..) | CallItem::Close(_) => return Err(INVALID.into()),
                 CallItem::Node(i) => {
@@ -601,7 +589,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        Ok(Some(Value { reg: callee.output.reg, bits: callee.output.bits, lanes }))
+        Ok(Value { reg: callee.output.reg, bits: callee.output.bits, lanes })
     }
     // verus-boundary c415ffce31b19426a541ffcf43ffcb4cb866e013ee97431ddb27f21df2f25739 Bind checked arithmetic in lane order at the original operator position.
     fn binary(
@@ -636,7 +624,7 @@ impl<'a> Parser<'a> {
         Ok(Value { reg: x.reg, bits: pair.bits, lanes: words })
     }
 
-    // verus-boundary 74e2807143863d8946c27765e9e40ca3ac5dd9a8d6927d17ffd14468e6a4211f Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary 3254a65c4cdcd2a3c010d3ac10d04f304972143846c126b01525dcec8744e281 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -650,7 +638,7 @@ impl<'a> Parser<'a> {
         'operand: loop {
             let (vars, lane) = match &folding {
                 None => (outer, outer_lane),
-                Some(f) => (&f.env, f.done.checked_sub(1).map(|i| (f.index.as_str(), i))),
+                Some(f) => (&f.env, f.lane.map(|i| (f.index.as_str(), i))),
             };
             let token = self.cursor.position;
             let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
@@ -685,14 +673,14 @@ impl<'a> Parser<'a> {
                         _ => None,
                     };
                     if let Some(path) = path {
-                        let mut call = self.open_call(name, path, vars, token)?;
-                        if let Some(result) = self.advance_call(&mut call, vars, nodes, token)? {
-                            result
-                        } else {
+                        let (call, schedule) = self.open_call(name, path, vars, token)?;
+                        let (mark, closed) = expr.enter_call(schedule, token);
+                        self.punctuation(mark)?;
+                        let Some(schedule) = closed else {
                             calls.push(call);
-                            expr.enter(head, token);
                             continue;
-                        }
+                        };
+                        self.inline(call, schedule, vars, nodes, token)?
                     } else {
                         self.named(vars, nodes, lane, token, name, source, bracket)?
                     }
@@ -704,15 +692,15 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 P::Fold => {
-                    folding = Some(self.open_fold(vars)?);
-                    expr.enter(head, token);
+                    let (count, fold) = self.open_fold(vars)?;
+                    folding = Some(fold);
+                    expr.enter_fold(count, token);
                     continue;
                 }
             };
             loop {
                 let vars = folding.as_ref().map_or(outer, |f| &f.env);
-                let (done, count) = folding.as_ref().map_or((0, 0), |f| (f.done, f.count));
-                let step = expr.advance(&mut self.cursor, value, done, count).map_err(|err| match err {
+                let step = expr.advance(&mut self.cursor, value).map_err(|err| match err {
                     Error::Delimiter => format!("PARSE_ERROR: unexpected {:?} in expression", self.peek()),
                     Error::Comparison => "TYPE_ERROR: select requires scalar operands".into(),
                     Error::Scalar => "TYPE_ERROR: register lanes must be single-word scalars".into(),
@@ -728,40 +716,36 @@ impl<'a> Parser<'a> {
                     Step::Apply(at, x, op, y) => self.binary(vars, nodes, at, x, op, y)?,
                     Step::Select(at, eq, parts) => self.select(vars, nodes, at, eq, parts)?,
                     Step::Byte(at, index) => self.byte(nodes, at, index)?,
-                    Step::Argument(at, v) => {
+                    Step::Argument(at, i, v, mark, closed) => {
                         let call = calls.last_mut().unwrap();
-                        let i = call.argument;
                         let arg = v.typed(call.callee.params[i]).ok_or_else(|| format!(
                             "TYPE_ERROR: argument {} of {} at token {}", i+1, call.callee.name, at
                         ))?;
                         call.args.extend(arg.lanes);
-                        let Some(result) = self.advance_call(call, vars, nodes, at)? else {
-                            continue 'operand;
-                        };
-                        calls.pop();
-                        expr.finish_call();
-                        result
+                        self.punctuation(mark)?;
+                        let Some(schedule) = closed else { continue 'operand };
+                        self.inline(calls.pop().unwrap(), schedule, vars, nodes, at)?
                     }
-                    Step::Seed(v) => {
+                    Step::Seed(first, v) => {
                         let f = folding.as_mut().unwrap();
                         let seed = v.typed(f.ty).ok_or("TYPE_ERROR: fold initial state")?;
                         self.punctuation(f.arrow)?;
                         f.slot = f.env.names.bind(std::mem::take(&mut f.state), seed)
                             .ok_or("TYPE_ERROR: duplicate fold state")?;
                         f.body = *self;
-                        f.done = 1;
+                        f.lane = Some(first);
                         continue 'operand;
                     }
-                    Step::Update(next, v) => {
+                    Step::Update(current, next, v) => {
                         let f = folding.as_mut().unwrap();
                         let update = v.typed(f.ty).ok_or_else(|| format!(
-                            "TYPE_ERROR: fold state at iteration {}", f.done-1
+                            "TYPE_ERROR: fold state at iteration {}", current
                         ))?;
                         self.punctuation(f.close)?;
                         if let Some(i) = next {
                             f.env.names.values[f.slot] = update;
                             *self = f.body;
-                            f.done = i+1;
+                            f.lane = Some(i);
                             continue 'operand;
                         }
                         folding = None;
@@ -771,8 +755,8 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    // verus-boundary 08f62e514ebf1ba2c9f294247338bb79a675c690cfc2c213e220e32c1a24f86c Read the bounded fold header and isolate the accumulator environment before the seed.
-    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<Folding<'a, 's>> {
+    // verus-boundary cb5bc793e732c92fbfb55144b2c0425d94d1e36b7e979a31a7faafa5616ad10e Read the bounded fold header and isolate the accumulator environment before the seed.
+    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(usize, Folding<'a, 's>)> {
         let mut env = outer.clone();
         env.folding = true;
         let (mut index, mut count) = (String::new(), 0);
@@ -795,9 +779,9 @@ impl<'a> Parser<'a> {
                 _ => self.punctuation(op)?,
             }
         }
-        Ok(Folding {
-            env, index, state, slot: 0, ty, body: *self, done: 0, count, arrow: plan[7], close: plan[8],
-        })
+        Ok((count, Folding {
+            env, index, state, slot: 0, ty, body: *self, lane: None, arrow: plan[7], close: plan[8],
+        }))
     }
     // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.
     fn look(&self) -> u64 {
