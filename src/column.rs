@@ -8051,7 +8051,8 @@ impl Projections {
                 && #[trigger] self.hit(idx,a,p,i) && t == Atom::Temp(idx.entries()[i].1)
                 && self.skipped(idx,a,view_rank(p)),
         },
-        body_slots(idx) && r.is_some() ==> local_temp(r.unwrap()),
+        body_slots(idx) && r.is_some() ==> local_temp(r.unwrap()) &&
+            (match r.unwrap() { Atom::Temp(i) => i < idx.entries().len(), _ => false }),
         forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
             && #[trigger] selection_rows(idx.entries(),read) ==> read(r.unwrap()) ==
                 (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }),
@@ -8113,7 +8114,8 @@ pub(crate) fn seek(plan: u64, hit: bool) -> (bool, bool) {
 impl Projections {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires body_slots(idx),
-        ensures r.is_some() ==> local_temp(r.unwrap()),
+        ensures r.is_some() ==> node is Select && local_temp(r.unwrap())
+                && (match r.unwrap() { Atom::Temp(i) => i < idx.entries().len(), _ => false }),
             forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
                 && #[trigger] selection_rows(idx.entries(),read) ==>
                     read(r.unwrap()) == selected_word(node,read),
@@ -8121,6 +8123,81 @@ impl Projections {
     pub(crate) fn probe(&self, idx: &NodeIndex, node: Node) -> Option<Atom> {
         let Node::Select { left, right, yes, no } = node else { return None };
         self.selection(idx,[left,right,yes,no])
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn ssa_indexed(idx: &NodeIndex, nodes: Seq<Node>) -> bool {
+        body_slots(idx) && idx.entries().len() == nodes.len() &&
+            forall|i:int| 0 <= i < nodes.len() ==> nodes[i].has_key(idx.entries()[i].0)
+    }
+
+    pub open spec fn width_key(a: Atom, width: Option<u16>) -> Option<(Atom,Atom)> {
+        match width {
+            Some(bits) if bits < 64 => Some((a,Atom::Const(word_cap(bits)))),
+            _ => None,
+        }
+    }
+}
+
+impl NodeIndex {
+    // Probing an equivalent selection borrows its existing value. Ordinary
+    // materialization (even a direct hit) keeps the requested lane check.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires ssa_indexed(old(self),old(nodes)@), body <= old(nodes).len(),
+            base + old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
+            match width { Some(bits) => bits <= 4096, None => true },
+        ensures ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
+            final(cache).aligned(final(nodes)@.take(body as int)),
+            final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+            (forall|i:int| 0 <= i < old(nodes).len() && !retry
+                && (old(nodes)@[i] == node || old(nodes)@[i] == node.exchanged())
+                ==> r == Some((Atom::Temp(i as usize),width_key(Atom::Temp(i as usize),width)))),
+            match r {
+                None => final(nodes)@ == old(nodes)@ && base + old(nodes).len() == 4096 &&
+                    forall|i:int| 0 <= i < old(nodes).len() ==>
+                        old(nodes)@[i] != node && old(nodes)@[i] != node.exchanged(),
+                Some((a,key)) => if final(nodes)@ != old(nodes)@ {
+                    final(nodes)@ == old(nodes)@.push(node) && a == Atom::Temp(old(nodes).len())
+                        && key == width_key(a,width)
+                } else {
+                    (key == None && old(nodes).len() == body &&
+                        alternate(Intern::Source(a),node,old(nodes)@)) ||
+                    match a {
+                        Atom::Temp(i) => i < old(nodes).len() && (
+                            (key == width_key(a,width) && (old(nodes)@[i as int] == node
+                                || old(nodes)@[i as int] == node.exchanged()
+                                || alternate(Intern::Reuse(i),node,old(nodes)@))) ||
+                            (retry && node is Select && key == None &&
+                                forall|read: spec_fn(Atom) -> u64| views.sound(read)
+                                    && #[trigger] reads_body(old(nodes)@,old(nodes).len() as int,read)
+                                    ==> read(a) == word_value(node,read))
+                        ),
+                        _ => false,
+                    }
+                },
+            },
+    ))]
+    pub(crate) fn bind_ssa(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize,
+        body: usize, cache: &mut WordCache, views: &Projections, retry: bool, width: Option<u16>)
+        -> Option<(Atom,Option<(Atom,Atom)>)>
+    {
+        if retry {
+            if let Some(t) = views.probe(self,node) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read: spec_fn(Atom) -> u64| views.sound(read)
+                        && #[trigger] reads_body(nodes@,nodes.len() as int,read)
+                        implies read(t) == word_value(node,read) by {
+                        selections_from_body(self,nodes@,read);
+                        assert(read(t) == selected_word(node,read));
+                    }
+                }
+                return Some((t,None));
+            }
+        }
+        self.record(nodes,node,base,body,cache).binding(width)
     }
 }
 

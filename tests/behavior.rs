@@ -4584,6 +4584,38 @@ fn ssa_directory_compares_all_fields_and_preserves_the_first_slot() {
 }
 
 #[test]
+fn ssa_binding_keeps_existing_checks_and_projected_sources_at_capacity() {
+    use column::{Atom::*, Node::*, Op::Add, WordCache};
+    let mut index = column::node_index();
+    let mut views = column::projections();
+    let mut nodes = Vec::new();
+    let mut cache = WordCache::Off;
+    let add = Binary(Add, Param(0), Const(1));
+    let key = Some((Temp(0),Const(255)));
+    assert_eq!(index.bind_ssa(&mut nodes,add,4095,0,&mut cache,&views,false,Some(8)),Some((Temp(0),key)));
+    let flip = Binary(Add, Const(1), Param(0));
+    assert_eq!(index.bind_ssa(&mut nodes,flip,4095,1,&mut cache,&views,false,Some(8)),Some((Temp(0),key)));
+    let miss = Binary(Add, Param(1), Const(1));
+    assert_eq!(index.bind_ssa(&mut nodes,miss,4095,1,&mut cache,&views,false,Some(8)),None);
+    assert_eq!(nodes,[add]);
+
+    let mut index = column::node_index();
+    let mut nodes = Vec::new();
+    let choose = |left| Select { left, right: Param(1), yes: Param(0), no: Const(0) };
+    let plus = Binary(Add, Param(0), Const(0));
+    let minus = Binary(column::Op::Sub, Param(0), Const(0));
+    for (i,n) in [plus,minus,choose(Temp(0))].into_iter().enumerate() {
+        assert_eq!(index.bind_ssa(&mut nodes,n,4093,0,&mut cache,&views,false,None),Some((Temp(i),None)));
+    }
+    let query = choose(Temp(1));
+    assert_eq!(index.bind_ssa(&mut nodes,query,4093,3,&mut cache,&views,true,None),None);
+    views.remember(0,1);
+    assert_eq!(index.bind_ssa(&mut nodes,query,4093,3,&mut cache,&views,false,None),None);
+    assert_eq!(index.bind_ssa(&mut nodes,query,4093,3,&mut cache,&views,true,None),Some((Temp(2),None)));
+    assert_eq!(nodes,[plus,minus,choose(Temp(0))]);
+}
+
+#[test]
 fn ssa_directory_rolls_back_only_the_temporary_suffix() {
     use column::{Atom::*, Intern::*, WordCache, Node::Binary, Op::Add};
     let mut index = column::node_index();
