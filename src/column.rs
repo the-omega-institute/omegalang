@@ -2265,6 +2265,15 @@ pub fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom) -> bo
     if table.add(checked, body, 1, 0).is_none() || table.add(written, i, 0, 1).is_none() {
         return false;
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(nodes@,read) implies
+            total_weight(table.rows@,false,read) == read(checked)
+            && total_weight(table.rows@,true,read) == read(written)
+            && sum_bounded(nodes@,i as int,body,written,read) by {
+            assert(zero_read(read));
+        }
+    }
     while i > 0 {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
@@ -3949,16 +3958,16 @@ pub fn register_item(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19,10,20,5]),
-        !fold ==> ext_equal(r, [1u64,8,8,31,5,0,0,0,0,0]),
+    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19,20,5]),
+        !fold ==> ext_equal(r, [1u64,8,31,5,0,0,0,0,0]),
 ))]
-pub fn operand_form(fold: bool) -> [u64; 10] {
+pub fn operand_form(fold: bool) -> [u64; 9] {
     generated_operand::omega_form([fold as u64]).1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Child {
-    Done, Grouped, InvalidComparison, Save(u64, bool), Select, Lane,
+    Complete, InvalidComparison, Save(u64, bool), Select, Lane,
     Byte, Argument, Start(u64), Repeat(usize), Finish,
 }
 
@@ -3966,8 +3975,7 @@ pub(crate) enum Child {
     requires 1 <= state <= 11,
         state == 10 ==> done == 0 && count > 0,
         state == 11 ==> 1 <= done <= count,
-    ensures r == (if state == 1 { Child::Done }
-        else if state == 2 { Child::Grouped }
+    ensures r == (if state <= 2 { Child::Complete }
         else if state <= 4 && reg { Child::InvalidComparison }
         else if state == 3 { Child::Save(4, end == 9) }
         else if state == 4 { Child::Save(5, equal) }
@@ -3987,8 +3995,7 @@ pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, c
     let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end, done as u64, count as u64]);
     match action {
         0 => Child::InvalidComparison,
-        1 => Child::Done,
-        2 => Child::Grouped,
+        1 => Child::Complete,
         4 => Child::Save(action, eq == 1),
         5 | 6 => Child::Save(action, equal),
         7 => Child::Select,
@@ -3998,6 +4005,106 @@ pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool, done: usize, c
         11 => Child::Start(action),
         12 => Child::Repeat(done),
         _ => Child::Finish,
+    }
+}
+
+// A suspended frame owns the partial register and the entire pending operation.
+// Select operands live on a separate stack, shared by nested selections.
+pub(crate) struct Frame {
+    pub(crate) state: u64,
+    pub(crate) token: usize,
+    pub(crate) pending: Option<(Value, Op, usize)>,
+    pub(crate) equal: bool,
+    pub(crate) bits: u16,
+    pub(crate) literal: u64,
+    pub(crate) lanes: Vec<Atom>,
+}
+
+pub(crate) struct Reduction {
+    pub(crate) mode: u64,
+    parent: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Frame {
+        pub(crate) closed spec fn fresh(self, state: u64, token: usize) -> bool {
+            &&& self.state == state
+            &&& self.token == token
+            &&& self.pending.is_none()
+            &&& !self.equal
+            &&& self.bits == 0 && self.literal == 0 && self.lanes.len() == 0
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 12,
+    ensures r.fresh(if kind == 0 { 1 } else if kind == 3 { 2 }
+        else if kind == 4 { 3 } else if kind == 12 { 7 } else if kind == 6 { 8 }
+        else if kind == 7 { 10 } else { 9 }, token),
+))]
+fn new_frame(kind: u64, token: usize) -> Frame {
+    let state = generated_terminal::omega_frame([kind]).1[0];
+    Frame { state, token, pending: None, equal: false, bits: 0, literal: 0, lanes: Vec::new() }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.fresh(1, 0)))]
+pub(crate) fn root_frame() -> Frame { new_frame(0, 0) }
+
+impl Frame {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires !(head is Literal),
+        ensures final(parents)@ == old(parents)@.push(self),
+            r.fresh(match head {
+                Primary::Group => 2, Primary::Select => 3, Primary::Register => 7,
+                Primary::Byte => 8, Primary::Fold => 10, _ => 9,
+            }, token),
+    ))]
+    pub(crate) fn enter(self, parents: &mut Vec<Frame>, head: Primary<'_>, token: usize) -> Self {
+        let kind = match head {
+            Primary::Group => 3, Primary::Select => 4, Primary::Byte => 6,
+            Primary::Fold => 7, Primary::Register => 12, _ => 5,
+        };
+        parents.push(self);
+        new_frame(kind, token)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires 1 <= self.state <= 11,
+        ensures r.mode == (if self.state <= 6 { self.state } else { 1u64 }),
+            1 <= r.mode <= 6, r.parent == (self.state != 1),
+    ))]
+    pub(crate) fn reduction(&self) -> Reduction {
+        let (_, [mode, back]) = generated_terminal::omega_reduction([self.state]);
+        Reduction { mode, parent: back != 0 }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(saved)@ == old(saved)@.push(value),
+            final(self).state == next, final(self).equal == equal,
+            final(self).token == old(self).token, final(self).pending == old(self).pending,
+            final(self).bits == old(self).bits, final(self).literal == old(self).literal,
+            final(self).lanes == old(self).lanes,
+    ))]
+    pub(crate) fn save(&mut self, saved: &mut Vec<Value>, value: Value, next: u64, equal: bool) {
+        self.state = next;
+        self.equal = equal;
+        saved.push(value);
+    }
+}
+
+impl Reduction {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.parent == (old(parents).len() > 0),
+        ensures r.is_some() == self.parent,
+            self.parent ==> r.unwrap() == old(parents)@.last(),
+            self.parent ==> final(parents)@ == old(parents)@.drop_last(),
+            !self.parent ==> final(parents)@ == old(parents)@,
+    ))]
+    pub(crate) fn restore(self, parents: &mut Vec<Frame>) -> Option<Frame> {
+        if self.parent { Some(parents.pop().unwrap()) } else { None }
     }
 }
 
