@@ -4220,6 +4220,40 @@ fn infix_cursor_consumes_only_its_own_separator() {
 }
 
 #[test]
+fn nested_operands_restore_pending_arithmetic_and_each_selection() {
+    let term = "[x-(7-3)-2, x-7-3-2, x-select(x==20,7-(4-1),select(x<=22,5,6))-2]";
+    let src = format!("fn nested(x:U64)->Reg[3] witness(x=20) requires 20<=x && x<=23
+        ensures result=={term} {{ return {term}; }}");
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    for (x, last) in [(20,14), (21,14), (22,15), (23,15)] {
+        assert_eq!(native::interpret(&f, &[x]).unwrap().1, [x-6, x-12, last]);
+    }
+    let pick = "select(select(x==20,1,2)==select(x<=21,1,2),[x,1],[2,x])";
+    let src = src.replace(term, pick).replace("Reg[3]", "Reg[2]");
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    for (x, answer) in [(20,[20,1]), (21,[2,21]), (22,[22,1])] {
+        assert_eq!(native::interpret(&f, &[x]).unwrap().1, answer);
+    }
+}
+
+#[test]
+fn child_errors_precede_later_operands_only_after_their_delimiter() {
+    for (term, error) in [
+        ("select([x]<=unknown,x,x)", "TYPE_ERROR: select requires scalar operands"),
+        ("select(x<=[x],unknown,x)", "TYPE_ERROR: select requires scalar operands"),
+        ("select([x],unknown,x)", "PARSE_ERROR: unexpected \",\" in expression"),
+        ("select(x<=[x])", "PARSE_ERROR: unexpected \")\" in expression"),
+        ("[x,[x],unknown]", "TYPE_ERROR: register lanes must be single-word scalars"),
+    ] {
+        let src = format!("fn f(x:U64)->U64 witness(x=1) requires x<=1
+            ensures result==x {{ return {term}; }}");
+        assert_eq!(front::parse(&src).unwrap_err(), error, "{term}");
+    }
+}
+
+#[test]
 fn infix_left_association_restarts_each_wide_chain() {
     let source = "fn delta(x:Nat[65],y:Nat[65])->Nat[65]
         witness(x=[0,1],y=[1,0]) requires x>=y

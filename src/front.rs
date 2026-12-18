@@ -388,124 +388,54 @@ impl<'a> Parser<'a> {
     fn punctuation(&mut self, mark: u64) -> Result<()> {
         self.consume(1, Slot::Operand(mark)).map(|_| ())
     }
-    // verus-boundary e3e3a84e98bd0b754426a5bbf4025509b57df71e6624c5f4741212ddd6fe918e Parse child expressions and bind their SSA nodes after the verified operand prefix.
-    fn primary(
-        &mut self,
-        vars: &Env,
-        nodes: &mut Nodes,
-        lane: Option<(&str, usize)>,
+    // verus-boundary 0ae158e63a240e3a6494086045b8c5286a23c3fbc468892cfd3680f8f00c45e7 Apply the checked selector to SSA nodes in source order.
+    fn select(
+        &self, vars: &Env, nodes: &mut Nodes, token: usize, eq: bool,
+        (left, right, yes, no): (Value, Value, Value, Value),
     ) -> Result<Value> {
-        use column::{PrefixError as E, Primary as P};
-        let token = self.cursor.position;
-        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let head = self.cursor.read_primary(binding, vars.pair_result, lane.is_some(), vars.folding)
-            .map_err(|e| match e {
-                E::Operand => format!("PARSE_ERROR: expected operand, got {:?}", self.peek()),
-                E::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
-                E::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
-                E::Shift => "TYPE_ERROR: shift overflow".to_owned(),
-                E::Range => "TYPE_ERROR: nested fold or quantified range".to_owned(),
-                E::Fold => "TYPE_ERROR: nested fold".to_owned(),
-                E::Projection => "TYPE_ERROR: use result for a single value or result.1 for a pair".to_owned(),
-                E::Identifier(s) => format!("PARSE_ERROR: invalid identifier {s}"),
-                E::Shadow(s) => format!("TYPE_ERROR: cannot shadow width parameter {s}"),
-                E::Open(s) => format!("PARSE_ERROR: expected (, got {s:?}"),
-            })?;
-        let name = match head {
-            P::Name(name) => name,
-            P::Group => return Ok(self.part(vars, nodes, lane, 2)?.0),
-            P::Literal(n) => return Ok(Value::scalar(Atom::Const(n), 0)),
-            P::Qualified(name, path) => return self.call(name, path, vars, nodes, lane, token),
-            P::Byte => return self.byte(vars, nodes, lane, token),
-            P::Fold => return self.fold(vars, nodes),
-            P::Register => {
-                let mut bits = 0;
-                let mut lanes = Vec::new();
-                let mut literal = 0;
-                loop {
-                    if !column::check_room(lanes.len() + 1, 64) {
-                        return Err("TYPE_ERROR: register literal exceeds 64 lanes".into());
-                    }
-                    let item = self.expr(vars, nodes, lane)?;
-                    let value = match item.lanes[0] { Atom::Const(n) => n, _ => 0 };
-                    let [action, sep, next, high] = column::register_item(
-                        item.reg, item.bits, bits, self.mark(0), literal, value,
-                    );
-                    match action {
-                        1 | 3 => {}
-                        2 => return Err("TYPE_ERROR: incompatible register lane widths".into()),
-                        _ => return Err("TYPE_ERROR: register lanes must be single-word scalars".into()),
-                    }
-                    bits = next as u16;
-                    literal = high;
-                    lanes.push(item.lanes[0]);
-                    let close = self.at(0).close_index;
-                    self.punctuation(sep)?;
-                    if close {
-                        break;
-                    }
-                }
-                if !column::literals_fit(0, bits, &[Atom::Const(literal)]) {
-                    return Err("TYPE_ERROR: literal exceeds register lane width".into());
-                }
-                return Ok(Value {
-                    reg: true,
-                    bits,
-                    lanes,
-                });
+        let condition = left.pair(&right, 64)?;
+        let result = yes.pair(&no, vars.default_bits)?;
+        let (reg, bits) = (yes.reg, result.bits);
+        let (a, b) = result.at(0);
+        let ty = Type { reg, bits, slots: result.count };
+        let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
+        if plan != 0 && let Some(lanes) = condition.projected(
+            &nodes.index, &mut nodes.projections, eq, &result, plan,
+        ) {
+            for &word in &lanes {
+                vars.bounded(word, bits, token)?;
             }
-            P::Select => {
-                let mut scalar = |state| -> Result<(Value, u64)> {
-                    let (v, end) = self.part(vars, nodes, lane, state)?;
-                    if !column::scalar_operand(v.reg, v.bits, false) {
-                        return Err("TYPE_ERROR: select requires scalar operands".into());
-                    }
-                    Ok((v, end))
-                };
-                let [lhs, rhs, then_part, else_part, ..] = column::choice(0);
-                let (left, cmp) = scalar(lhs)?;
-                let right = scalar(rhs)?.0;
-                let yes = self.part(vars, nodes, lane, then_part)?.0;
-                let no = self.part(vars, nodes, lane, else_part)?.0;
-                let condition = left.pair(&right, 64)?;
-                let result = yes.pair(&no, vars.default_bits)?;
-                let [.., eq] = column::choice(cmp);
-                let (reg, bits) = (yes.reg, result.bits);
-                let (a, b) = result.at(0);
-                let ty = Type { reg, bits, slots: result.count };
-                let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
-                if plan != 0 && let Some(lanes) = condition.projected(
-                    &nodes.index, &mut nodes.projections, eq == 1, &result, plan,
-                ) {
-                    for &word in &lanes {
-                        vars.bounded(word, bits, token)?;
-                    }
-                    return Ok(Value { reg, bits, lanes });
-                }
-                let (on, off, count, width) = column::select_seed(ty, a, b);
-                let retry = column::seek(plan, !nodes.projections.is_empty()).1;
-                let (mut done, mut pending, mut prior) = (0, false, on);
-                while let Some((next, wait, node)) =
-                    condition.select_step(eq == 1, done, pending, prior, on, off)
-                {
-                    let word = if retry && let Some(t) = nodes.projections.probe(&nodes.index, node) {
-                        t
-                    } else {
-                        self.intern(nodes, node, token)?
-                    };
-                    prior = vars.bounded(word, width, token)?;
-                    (done, pending) = (next, wait);
-                }
-                if count == 0 {
-                    return Ok(Value::scalar(prior, bits));
-                }
-                let mut lanes = Vec::with_capacity(count);
-                while let Some((_, _, Some(node), width)) = result.select_lane(lanes.len(), Some(prior)) {
-                    lanes.push(vars.bounded(self.intern(nodes, node, token)?, width, token)?);
-                }
-                return Ok(Value { reg, bits, lanes });
-            }
-        };
+            return Ok(Value { reg, bits, lanes });
+        }
+        let (on, off, count, width) = column::select_seed(ty, a, b);
+        let retry = column::seek(plan, !nodes.projections.is_empty()).1;
+        let (mut done, mut pending, mut prior) = (0, false, on);
+        while let Some((next, wait, node)) =
+            condition.select_step(eq, done, pending, prior, on, off)
+        {
+            let word = if retry && let Some(t) = nodes.projections.probe(&nodes.index, node) {
+                t
+            } else {
+                self.intern(nodes, node, token)?
+            };
+            prior = vars.bounded(word, width, token)?;
+            (done, pending) = (next, wait);
+        }
+        if count == 0 {
+            return Ok(Value::scalar(prior, bits));
+        }
+        let mut lanes = Vec::with_capacity(count);
+        while let Some((_, _, Some(node), width)) = result.select_lane(lanes.len(), Some(prior)) {
+            lanes.push(vars.bounded(self.intern(nodes, node, token)?, width, token)?);
+        }
+        Ok(Value { reg, bits, lanes })
+    }
+
+    // verus-boundary 5c6300f36ca614dd11f41f1975b42ec02d5edcc048cb29154ca0a7d43548bc5e Resolve an operand name, its optional subscript or a local call.
+    fn named(
+        &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>,
+        token: usize, name: &'a str,
+    ) -> Result<Value> {
         let local = lane.is_some_and(|(key, _)| same_name(key, name));
         let [_, _, source, bracket] = column::suffix(self.mark(0), local);
         let current;
@@ -566,7 +496,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary 943a6ce1f104a518026ccba8c122bbf0c8fda3b316c055e5d50777e2426c3218 Read the decoded literal and intern its reverse-ordered selection chain.
+    // verus-boundary 94a9049e035eac02f40656aad54e070199b8ab07c3167ecdf0600b666e3875b2 Read the decoded literal and intern its reverse-ordered selection chain.
     fn byte(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, token: usize,
     ) -> Result<Value> {
@@ -576,7 +506,7 @@ impl<'a> Parser<'a> {
             match op {
                 30 => {
                     let value = self.expr(vars, nodes, lane)?;
-                    if !column::scalar_operand(value.reg, value.bits, true) {
+                    if !column::scalar_operand(value.reg, value.bits) {
                         return Err("TYPE_ERROR: byte index must be scalar".into());
                     }
                     index = value.lanes[0];
@@ -665,61 +595,153 @@ impl<'a> Parser<'a> {
         }
         Ok(Value { reg: callee.output.reg, bits: callee.output.bits, lanes })
     }
-    // verus-boundary 762ce0e70b0d6a942076365865ca16721efefac7572a0e0f2f4fd39ef76317aa Translate left-associated source expressions to a typed SSA graph.
+    // verus-boundary c415ffce31b19426a541ffcf43ffcb4cb866e013ee97431ddb27f21df2f25739 Bind checked arithmetic in lane order at the original operator position.
+    fn binary(
+        &self, vars: &Env, nodes: &mut Nodes, token: usize, x: Value, op: Op, y: Value,
+    ) -> Result<Value> {
+        let pair = x.pair(&y, vars.default_bits)?;
+        let mut words = Vec::with_capacity(pair.count);
+        let mut bound = None;
+        while let Some(step) = pair.arithmetic(op, &mut words, bound) {
+            bound = Some(match step {
+                column::Arithmetic::Lane(node, width) => {
+                    let value = self.checked(nodes, node, token, |v| vars.bounded(v, width, token))?;
+                    (value, None)
+                }
+                column::Arithmetic::Wide(plan) => {
+                    let low = self.intern(nodes, plan.low, token)?;
+                    let high = self.intern(nodes, plan.high, token)?;
+                    if let Some(check) = plan.terminal {
+                        let reason = match check {
+                            Op::Add => "multiword overflow",
+                            Op::Sub => "multiword underflow",
+                        };
+                        vars.obligation((high, Atom::Const(0)), reason, token)?;
+                    }
+                    if let Some(width) = plan.partial {
+                        vars.bounded(low, width, token)?;
+                    }
+                    (low, Some(high))
+                }
+            });
+        }
+        Ok(Value { reg: x.reg, bits: pair.bits, lanes: words })
+    }
+
+    // verus-boundary d4a029d98a63655c51acea6e1775b76b85786bca4810fdf93a41e8b6494396df Store nested expression frames and dispatch checked child actions to the SSA builder.
     fn expr(
         &mut self,
         vars: &Env,
         nodes: &mut Nodes,
         lane: Option<(&str, usize)>,
     ) -> Result<Value> {
-        Ok(self.part(vars, nodes, lane, 1)?.0)
-    }
-    // verus-boundary 2bc6aed116a02f50398a9029baa97410da40fb431e37a51f0098ef367fd220d3 Bind the requested SSA nodes and bounds and return their references in low, high order.
-    fn part(
-        &mut self,
-        vars: &Env,
-        nodes: &mut Nodes,
-        lane: Option<(&str, usize)>,
-        state: u64,
-    ) -> Result<(Value, u64)> {
-        let mut x = self.primary(vars, nodes, lane)?;
-        loop {
+        use column::{Child, Infix, PrefixError as E, Primary as P};
+        struct Frame {
+            state: u64,
+            token: usize,
+            pending: Option<(Value, Op, usize)>,
+            equal: bool,
+            bits: u16,
+            literal: u64,
+            lanes: Vec<Atom>,
+        }
+        let frame = |state, token| Frame {
+            state, token, pending: None, equal: false, bits: 0, literal: 0, lanes: Vec::new(),
+        };
+        let mut current = frame(1, 0);
+        let mut parents = Vec::new();
+        let mut saved = Vec::new();
+        'operand: loop {
             let token = self.cursor.position;
-            let op = match self.cursor.infix(state) {
-                column::Infix::Reject => return Err(format!(
-                    "PARSE_ERROR: unexpected {:?} in expression", self.peek()
-                )),
-                column::Infix::Return(end) => return Ok((x, end)),
-                column::Infix::Extend(op) => op,
+            let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
+            let head = self.cursor.read_primary(binding, vars.pair_result, lane.is_some(), vars.folding)
+                .map_err(|e| match e {
+                    E::Operand => format!("PARSE_ERROR: expected operand, got {:?}", self.peek()),
+                    E::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
+                    E::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
+                    E::Shift => "TYPE_ERROR: shift overflow".to_owned(),
+                    E::Range => "TYPE_ERROR: nested fold or quantified range".to_owned(),
+                    E::Fold => "TYPE_ERROR: nested fold".to_owned(),
+                    E::Projection => "TYPE_ERROR: use result for a single value or result.1 for a pair".to_owned(),
+                    E::Identifier(s) => format!("PARSE_ERROR: invalid identifier {s}"),
+                    E::Shadow(s) => format!("TYPE_ERROR: cannot shadow width parameter {s}"),
+                    E::Open(s) => format!("PARSE_ERROR: expected (, got {s:?}"),
+                })?;
+            let mut value = match head {
+                P::Group | P::Select | P::Register => {
+                    let state = match head { P::Group => 2, P::Select => 3, _ => 7 };
+                    parents.push(current);
+                    current = frame(state, token);
+                    continue;
+                }
+                P::Literal(n) => Value::scalar(Atom::Const(n), 0),
+                P::Name(name) => self.named(vars, nodes, lane, token, name)?,
+                P::Qualified(name, path) => self.call(name, path, vars, nodes, lane, token)?,
+                P::Byte => self.byte(vars, nodes, lane, token)?,
+                P::Fold => self.fold(vars, nodes)?,
             };
-            let y = self.primary(vars, nodes, lane)?;
-            let pair = x.pair(&y, vars.default_bits)?;
-            let mut words = Vec::with_capacity(pair.count);
-            let mut bound = None;
-            while let Some(step) = pair.arithmetic(op, &mut words, bound) {
-                bound = Some(match step {
-                    column::Arithmetic::Lane(node, width) => {
-                        let value = self.checked(nodes, node, token, |v| vars.bounded(v, width, token))?;
-                        (value, None)
+            loop {
+                // Finish the pending operation before asking for another infix.
+                if let Some((x, op, at)) = current.pending.take() {
+                    value = self.binary(vars, nodes, at, x, op, value)?;
+                }
+                let at = self.cursor.position;
+                // Register items leave the separator to the lane rule.
+                let state = if current.state == 7 { 1 } else { current.state };
+                let end = match self.cursor.infix(state) {
+                    Infix::Reject => return Err(format!(
+                        "PARSE_ERROR: unexpected {:?} in expression", self.peek()
+                    )),
+                    Infix::Extend(op) => {
+                        current.pending = Some((value, op, at));
+                        continue 'operand;
                     }
-                    column::Arithmetic::Wide(plan) => {
-                        let low = self.intern(nodes, plan.low, token)?;
-                        let high = self.intern(nodes, plan.high, token)?;
-                        if let Some(check) = plan.terminal {
-                            let reason = match check {
-                                Op::Add => "multiword overflow",
-                                Op::Sub => "multiword underflow",
-                            };
-                            vars.obligation((high, Atom::Const(0)), reason, token)?;
-                        }
-                        if let Some(width) = plan.partial {
-                            vars.bounded(low, width, token)?;
-                        }
-                        (low, Some(high))
+                    Infix::Return(end) => end,
+                };
+                match column::child(current.state, value.reg, end, current.equal) {
+                    Child::Done => return Ok(value),
+                    Child::Grouped => {}
+                    Child::InvalidComparison => return Err("TYPE_ERROR: select requires scalar operands".into()),
+                    Child::Save(next, equal) => {
+                        current.state = next;
+                        current.equal = equal;
+                        saved.push(value);
+                        continue 'operand;
                     }
-                });
+                    Child::Select => {
+                        let parts = column::select_parts(&mut saved, value);
+                        value = self.select(vars, nodes, current.token, current.equal, parts)?;
+                    }
+                    Child::Lane => {
+                        let item = value.lanes[0];
+                        let n = match item { Atom::Const(n) => n, _ => 0 };
+                        let [action, sep, next, high] = column::register_item(
+                            value.reg, value.bits, current.bits, self.mark(0), current.literal, n,
+                        );
+                        match action {
+                            1 | 3 => {}
+                            2 => return Err("TYPE_ERROR: incompatible register lane widths".into()),
+                            _ => return Err("TYPE_ERROR: register lanes must be single-word scalars".into()),
+                        }
+                        current.bits = next as u16;
+                        current.literal = high;
+                        current.lanes.push(item);
+                        let close = self.at(0).close_index;
+                        self.punctuation(sep)?;
+                        if !close {
+                            if !column::check_room(current.lanes.len() + 1, 64) {
+                                return Err("TYPE_ERROR: register literal exceeds 64 lanes".into());
+                            }
+                            continue 'operand;
+                        }
+                        if !column::literals_fit(0, current.bits, &[Atom::Const(high)]) {
+                            return Err("TYPE_ERROR: literal exceeds register lane width".into());
+                        }
+                        value = Value { reg: true, bits: current.bits, lanes: current.lanes };
+                    }
+                }
+                current = parents.pop().unwrap();
             }
-            x = Value { reg: x.reg, bits: pair.bits, lanes: words };
         }
     }
     // verus-boundary 7ac92124647b0dddfdfb84170ca79d989607bd1914d6c61b8ef98857017f3f87 Expand a fixed left fold with typed local bindings into ordinary checked SSA.

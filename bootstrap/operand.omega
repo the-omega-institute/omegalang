@@ -77,20 +77,23 @@ fn form(folding:U64) -> Reg[10]
         select(folding==1,35,0),select(folding==1,20,0),select(folding==1,5,0)];
 }
 
-// Select consumes four scalar parts in grammar states 3 through 6.
-fn choice(cmp:U64) -> Reg[5]
-    witness(cmp=9) requires cmp<=9
-    ensures result==[3,4,5,6,select(cmp==9,1,0)]
+// At a boundary, return (1), pop a group (2), save a select argument
+// and enter the next state (4..6), reduce select (7), or bind a lane (8).
+// Reject (0) a register comparison before reading another argument.
+fn child(state:U64,reg:U64,end:U64) -> Reg[2]
+    witness(state=3,reg=0,end=9) requires 1<=state && state<=7 && reg<=1
+    ensures result==[select(state<=2,state,select(state<=4,select(reg==1,0,state+1),state+1)),
+        select(end==9,1,0)]
 {
-    return [3,4,5,6,select(cmp==9,1,0)];
+    let step=state+1;
+    return [select(state<=2,state,select(state<=4,select(reg==1,0,step),step)),select(end==9,1,0)];
 }
 
-// Select accepts wide scalars. Byte requires a single index word.
-fn scalar(reg:U64,bits:U64,byte_index:U64) -> U64
-    witness(reg=0,bits=8,byte_index=0) requires reg<=1 && byte_index<=1
-    ensures result==select(reg==1,0,select(byte_index==1,select(bits<=64,1,0),1))
+fn scalar(reg:U64,bits:U64) -> U64
+    witness(reg=0,bits=8) requires reg<=1
+    ensures result==select(reg==1,0,select(bits<=64,1,0))
 {
-    return select(reg==1,0,select(byte_index==1,select(bits<=64,1,0),1));
+    return select(reg==1,0,select(bits<=64,1,0));
 }
 
 // Sources 1 and 2 are literals (including width parameters) and expanded
@@ -102,11 +105,11 @@ fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64,named:U64,
     requires reg<=1 && local<=1 && named<=1 && vector<=1 && calls<=1
     ensures result==[select(select(reg==1,1,select(bits<=64,0,1))==1,
         select(local==1,2,select(named==1,select(reg==1,
-            select(scalar(vector,width,1)==1,select(calls==1,3,select(mode==3,3,5)),4),4),1)),0),
+            select(scalar(vector,width)==1,select(calls==1,3,select(mode==3,3,5)),4),4),1)),0),
         select(slots<=pos,0,1),select(bits<=64,bits,64)]
 {
     let checked=select(calls==1,3,select(mode==3,3,5));
-    let dynamic=select(reg==1,select(scalar(vector,width,1)==1,checked,4),4);
+    let dynamic=select(reg==1,select(scalar(vector,width)==1,checked,4),4);
     let source=select(local==1,2,select(named==1,dynamic,1));
     let valid=select(reg==1,1,select(bits<=64,0,1));
     return [select(valid==1,source,0),select(slots<=pos,0,1),select(bits<=64,bits,64)];
