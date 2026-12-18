@@ -8062,6 +8062,40 @@ fn range_binding_is_fresh_and_means_the_same_in_and_out_of_brackets() {
 }
 
 #[test]
+fn symbol_search_preserves_declaration_order_and_full_keys() {
+    let mut table = column::symbols();
+    let names = ["z", "axis1", "axis", "axis\0", "", "axis0", "a"];
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(table.get(name), None);
+        assert_eq!(table.bind(name.as_bytes().to_vec(), i * 3), Some(i));
+        assert_eq!(table.bind(name.as_bytes().to_vec(), usize::MAX), None);
+    }
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(table.slot(name), Some(i + 1));
+        assert_eq!(table.get(name), Some(&(i * 3)));
+    }
+    for missing in ["axis\0x", "axis00", "ax", "zz"] {
+        assert_eq!(table.get(missing), None);
+    }
+}
+
+#[test]
+fn symbol_table_at_capacity_keeps_every_original_binding() {
+    let mut table = column::symbols();
+    let key = |i| format!("shared_{i:04}");
+    for i in (0..4096).rev() {
+        assert_eq!(table.bind(key(i).into_bytes(), i), Some(4095 - i));
+    }
+    assert_eq!(table.bind(key(4096).into_bytes(), 9), None);
+    assert_eq!(table.bind(key(2048).into_bytes(), 9), None);
+    assert_eq!(table.get(&key(4096)), None);
+    for i in 0..4096 {
+        assert_eq!(table.slot(&key(i)), Some(4096 - i));
+        assert_eq!(table.get(&key(i)), Some(&i));
+    }
+}
+
+#[test]
 fn symbol_slots_respect_scope_and_capacity() {
     for end in [0usize, 1, 2, 4095, 4096] {
         for start in [0, 1, end.saturating_sub(1), end, 4096] {

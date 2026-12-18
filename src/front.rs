@@ -1,9 +1,9 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Pair, SignatureError, Slot, TypeError, Vocabulary, WordCache},
+    column::{self, DeclError, Heading, Pair, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
 };
-use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
+use std::{cell::RefCell, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
@@ -108,74 +108,6 @@ fn same_name(a: &str, b: &str) -> bool {
     column::name_order(a.as_bytes(), b.as_bytes()) == 0
 }
 
-// Bindings own their spelling. A probe borrows the source and uses the same order.
-#[derive(Clone)]
-struct Spelling<'a>(Cow<'a, str>);
-impl PartialEq for Spelling<'_> {
-    // verus-boundary 288114a5c8b8a151fec2a1cdb9621c97744783aee2828d30c9a217664991cc79 Delegate equality to the same spelling rule as direct comparisons.
-    fn eq(&self, other: &Self) -> bool {
-        same_name(&self.0, &other.0)
-    }
-}
-impl Eq for Spelling<'_> {}
-impl PartialOrd for Spelling<'_> {
-    // verus-boundary ab0d7adf061c8351b1487219671f61640e4cad6a051c81007637155dcb2dd3f6 Expose the total order to the standard collection interface.
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for Spelling<'_> {
-    // verus-boundary bb447ec61866a46d400794184561435156ea6bcb93319e50f05064314c9ac5b0 Translate the verified order tag to the Rust ordering enum.
-    fn cmp(&self, other: &Self) -> Ordering {
-        match column::name_order(self.0.as_bytes(), other.0.as_bytes()) {
-            0 => Ordering::Equal,
-            1 => Ordering::Less,
-            2 => Ordering::Greater,
-            _ => unreachable!("invalid spelling order"),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct Symbols<T> {
-    slots: BTreeMap<Spelling<'static>, usize>,
-    values: Vec<T>,
-}
-impl<T> Symbols<T> {
-    // verus-boundary dcc37e0a93fd8fea9c5475385b13e199dbe443d80d60a8d19b764fdc199e2881 Allocate host containers for the current scope.
-    fn new() -> Self {
-        Self {
-            slots: BTreeMap::new(),
-            values: Vec::new(),
-        }
-    }
-    // verus-boundary 98f0d1996eb5b1f35851cdad7646497e44000a2e0a2f4e3136453eb9e7bf03c5 Retrieve the one-based slot without allocating a lookup key.
-    fn slot(&self, name: &str) -> Option<usize> {
-        self.slots.get(&Spelling(Cow::Borrowed(name))).copied()
-    }
-    // verus-boundary 5a47e29368e9be26f0795c2f87e64baa22a2964093358705f63f887083d41792 Pass the exact name lookup and visible interval to the generated decision.
-    fn visible(&self, name: &str, first: usize, limit: usize) -> Option<&T> {
-        let slot = self.slot(name).unwrap_or(0);
-        let index = crate::column::symbol_slot(slot, first, limit, false)?;
-        self.values.get(index)
-    }
-    // verus-boundary f9df78a0face9bd87170f45ce006cb10191fada3dd440911cbc401ad0d0944d8 Look up an identifier within one local scope.
-    fn get(&self, name: &str) -> Option<&T> {
-        self.visible(name, 0, self.values.len())
-    }
-    // verus-boundary 1eaadb4b9a9708e706b0e25b5ae23c2a25246c88e02158c689d2d5fd8a3efc19 Commit only fresh names at the next checked slot and preserve the original on error.
-    fn bind(&mut self, name: String, value: T) -> Option<usize> {
-        let entry = self.slots.entry(Spelling(Cow::Owned(name)));
-        let slot = match &entry {
-            Entry::Occupied(existing) => *existing.get(),
-            Entry::Vacant(_) => 0,
-        };
-        let i = crate::column::symbol_slot(slot, 0, self.values.len(), true)?;
-        entry.or_insert(i + 1);
-        self.values.push(value);
-        Some(i)
-    }
-}
 #[derive(Clone, Copy)]
 struct Scope<'a> {
     exports: &'a Symbols<Function>,
@@ -229,21 +161,6 @@ impl Env<'_> {
 }
 type Types = Symbols<Type>;
 
-impl column::TypeTable for Types {
-    // verus-boundary 377af523de8f0894d7f10154dd1b73436ecf54beca0903ca489b11ff95dcc8bb Look up the previously checked type in the current alias scope.
-    fn alias(&self, name: &str) -> Option<Type> {
-        self.get(name).copied()
-    }
-}
-
-impl column::FormalTable for Symbols<Value> {
-    // verus-boundary 64b0207b4beb3d4e0ce44405366af8a34e85d5486e1ca7e732d5de2228150d1f Insert a fresh parameter with its exact spelling and reserve its lane storage.
-    fn formal(&mut self, name: &str, ty: Type) -> bool {
-        self.bind(name.to_owned(), Value {
-            reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots),
-        }).is_some()
-    }
-}
 
 pub(crate) use crate::column::Token;
 
@@ -614,7 +531,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary 97bf8e801341394f3b84f5b7e587b80dcba6e4aa97efa69c3ac9652662eb1d41 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary 0644796b7155795f1d35d41472a241d877f52b4b5507ee6842e8054cd8ed34f4 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
@@ -715,7 +632,7 @@ impl<'a> Parser<'a> {
                     Step::Seed(first, seed) => {
                         let f = folding.as_mut().unwrap();
                         self.punctuation(f.arrow)?;
-                        f.slot = f.env.names.bind(std::mem::take(&mut f.state), seed)
+                        f.slot = f.env.names.bind(std::mem::take(&mut f.state).into_bytes(), seed)
                             .ok_or("TYPE_ERROR: duplicate fold state")?;
                         f.body = *self;
                         f.lane = Some(first);
@@ -844,7 +761,7 @@ impl<'a> Parser<'a> {
                 Depth => "CAPACITY: condition nesting".into(),
             })
     }
-    // verus-boundary 6c431d7173b73cdbea7e51ff2f4fe77f9608ebc50fc7deb1696240a0b4cf6cd2 Store local values and evaluate the selected return before consuming its terminator.
+    // verus-boundary 7221734458d82f6f8a61994b9bf5bbf3b5ac23c7acb0c32185a09e7a53030d9c Store local values and evaluate the selected return before consuming its terminator.
     fn block(&mut self, mut env: Env, nodes: &mut Nodes, branch: u64) -> Result<Value> {
         loop {
             let mut name = String::new();
@@ -854,7 +771,7 @@ impl<'a> Parser<'a> {
                     40 => name = self.ident()?,
                     41 => {
                         let value = self.expr(&env, nodes, None)?;
-                        if env.names.bind(std::mem::take(&mut name), value).is_none() {
+                        if env.names.bind(std::mem::take(&mut name).into_bytes(), value).is_none() {
                             return Err("TYPE_ERROR: reassignment".into());
                         }
                     }
@@ -882,7 +799,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary b5bc66c052a1134f1eceed7b3b385d20d916118dab656a3dff24a6fe2d1743c3 Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
+    // verus-boundary bfe8c6f29ee8efbc108473bb7075ad4a411685b55c19c635e15d66783f2ff14a Supply names, types and lane buffers in declaration order, then bind the body and contract environments.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -890,7 +807,7 @@ impl<'a> Parser<'a> {
         };
         let checks = RefCell::new(Checks::default());
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let mut symbols = Symbols::new();
+        let mut symbols = column::symbols();
         let column::Signature { names, params, output: ret, pair, given, used } =
             self.cursor.read_signature(types, &mut symbols, binding, self.used_width)
                 .map_err(|e| self.signature_error(e))?;
@@ -974,7 +891,7 @@ impl<'a> Parser<'a> {
         f.result = v.lanes.clone();
         let result_slot = env
             .names
-            .bind(OPERANDS[result_name as usize].clone(), v)
+            .bind(OPERANDS[result_name as usize].as_bytes().to_vec(), v)
             .ok_or("TYPE_ERROR: duplicate result")?;
         nodes.body_len = nodes.ordered.len();
         for op in column::contract(pair) {
@@ -1046,7 +963,7 @@ fn declaration_error(e: DeclError<'_>) -> String {
     }
 }
 
-// verus-boundary a02aab8124752eb26e3d2608e4f1f5d618e5f4e346e8a0eb20eab47be7f3e2af Apply accepted declaration reads and scope changes to the module stream.
+// verus-boundary 8b2cd123001d4b5a3435f3456c555e60288b76801cc2b35a613a5ac072eba12c Apply accepted declaration reads and scope changes to the module stream.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -1056,8 +973,8 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
         used_width: false,
     };
     let mut expanded = tokens.len();
-    let mut types = Types::new();
-    let mut funcs = Symbols::new();
+    let mut types = column::symbols();
+    let mut funcs = column::symbols();
     // Store only borrowed spans, one per exported instance.
     let mut paths = Vec::new();
     let mut module = &tokens[..0];
@@ -1068,7 +985,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
         {
             Heading::End => return Ok(funcs.values),
             Heading::Module(path, begin) => {
-                types = Types::new();
+                types = column::symbols();
                 module = path;
                 module_start = begin;
                 continue;
@@ -1076,7 +993,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             Heading::Alias(name) => {
                 let ty = p.ty(&types)?;
                 p.cursor.end_alias().map_err(declaration_error)?;
-                types.bind(name.to_owned(), ty).ok_or("TYPE_ERROR: duplicate type")?;
+                types.bind(name.as_bytes().to_vec(), ty).ok_or("TYPE_ERROR: duplicate type")?;
                 continue;
             }
             Heading::Group(key, widths, first, limit) => (key, widths, first, limit),
@@ -1110,7 +1027,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
             expanded = total;
             let node_count = f.nodes.len();
             let name = f.name.clone();
-            funcs.bind(name.clone(), f)
+            funcs.bind(name.as_bytes().to_vec(), f)
                 .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
             paths.push(module);
             p.cursor = instance.cursor;
