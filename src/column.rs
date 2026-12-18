@@ -7149,6 +7149,7 @@ verus! {
     pub(crate) trait WordTrace {
         spec fn bindings(&self) -> Seq<(Node, Option<u16>, Atom)>;
         spec fn limits(&self) -> Seq<(int, Atom, WordLimit)>;
+        spec fn failure(&self) -> Option<String>;
     }
 
     pub open spec fn prior(t: Seq<(Node, Option<u16>, Atom)>, i: int) -> Atom {
@@ -7250,14 +7251,18 @@ impl<T> WordTrace for T {}
 
 pub(crate) trait WordHost: WordTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> final(self).bindings() ==
+        requires old(self).failure().is_none(),
+        ensures final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+                r.is_ok() ==> final(self).bindings() ==
             old(self).bindings().push((node, width, r.unwrap()))
             && final(self).limits() == old(self).limits(),
     ))]
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom, String>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> final(self).bindings() == old(self).bindings()
+        requires old(self).failure().is_none(),
+        ensures final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+                r.is_ok() ==> final(self).bindings() == old(self).bindings()
             && final(self).limits() == old(self).limits().push(
                 (old(self).bindings().len() as int, value, limit)),
     ))]
@@ -7344,7 +7349,9 @@ impl Pair<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), old(host).bindings().len() == 0, old(host).limits().len() == 0,
-        ensures r.is_ok() ==> {
+            old(host).failure().is_none(),
+        ensures final(host).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+            r.is_ok() ==> {
             let v = r.unwrap();
             let t = final(host).bindings();
             &&& v.lanes.len() == self.count && v.bits == self.bits && v.reg == self.left.reg
@@ -7361,6 +7368,7 @@ impl Pair<'_> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid() && lanes.len() <= self.count),
+                verus_proof_expr!(host.failure().is_none()),
                 verus_proof_expr!(sub == if op == Op::Add { 0int } else { 1 }),
                 verus_proof_expr!(chain(self.left, self.right, op, self.bits, host.bindings(), lanes@)),
                 verus_proof_expr!(self.bits > 64 ==> flag == prior(host.bindings(), lanes.len() as int)),

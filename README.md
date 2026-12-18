@@ -125,7 +125,8 @@ the next pair. Only low words enter the result. The final flag must be zero,
 then any partial word must fit. Adding one to `[18446744073709551615,1]`
 at 65 bits fails the second check. Given the zero constant and the
 per-node semantics of [limb](src/limits.rs), `whole_arithmetic` proves
-the whole-number equation by induction. Rust still looks up complete keys,
+the whole-number equation by induction. A failed binding or check ends
+the loop with that error and no further requests. Rust looks up complete keys,
 binds the actual atoms, checks materialized lane widths and submits bounds
 at the original position, keeping the first reason for a repeated bound.
 The [Omega prefix rules](bootstrap/terminal.omega) choose the operand
