@@ -66,14 +66,20 @@ or literals. A register comparison checks every lane independently.
 For example, with the low word first, `[0,1]` exceeds `[2^64-1,0]`.
 The low word borrows in the subtraction, and the higher word pays it
 back. Equal higher words preserve the lower comparison.
-[Generated rules](bootstrap/expr.omega) select the subtraction direction
-and incoming borrow for each word of a wide predicate. The same
-`limb_source` rule reads arithmetic operands, predicate inputs and both
-the test and result arms of `select`. Only an unsized scalar literal can
+The [row rule](bootstrap/body.omega) selects the subtraction direction,
+incoming borrow and final zero check together. Arithmetic operands,
+predicate inputs and both the test and result arms of `select` use
+[limb_source](bootstrap/expr.omega). Only an unsized scalar literal can
 be extended with zeros. A missing word of a typed value is an error.
-[Verus](src/column.rs) checks each borrow node against the ordering of
-the high word and lower segment. Rust traverses the words, links each
-previous borrow and tests the final borrow for zero.
+
+[Verus](src/column.rs) checks the entire comparison loop. It preserves
+prior conditions and appends each ordered lane, each resolved equation
+or a single bound on the last borrow. Given zero and the per-node
+[limb](src/limits.rs) semantics, `whole_order` proves that the last
+borrow is zero exactly when the complete unsigned values are ordered.
+The Rust host supplies the actual SSA bindings and resolves projections
+and eligible sums. The loop proof covers the arguments to those requests
+and the use of their returned values.
 
 For a `Nat[128]` return type, `return 7;` binds `result` to the two
 words `[7,0]`. The same rule applies to function arguments, fallback
