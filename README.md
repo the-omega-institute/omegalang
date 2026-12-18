@@ -332,6 +332,20 @@ assumes nonempty spellings and correct token codes, cursor bounds and
 scope inputs. Rust chooses the alias and export tables in scope, parses
 the body and formats errors.
 
+After the opening brace, [Omega](bootstrap/body.omega) schedules the
+body, result binding and saved contract together. An ordinary return
+takes five steps. A flag and value take 30, including the fallback
+before binding. A countdown has one step and reads its own exit clause.
+For example, an invalid `else` is reported before a malformed `ensures`,
+even though the contract appears first in the file.
+
+[Verus](src/column.rs) checks the schedule and each advance. A fixed
+token consumes one match from the selected stream. A mismatch leaves
+both cursors and the step unchanged. Other steps request work without
+consuming tokens. [Rust](src/front.rs) supplies the signature and
+token codes, processes each request in order, binds the returned value
+and reports the first error. These host actions remain assumptions.
+
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and
 their contracts. They select comparison direction, lane pairs or a
