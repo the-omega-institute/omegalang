@@ -140,3 +140,26 @@ fn export_name(kind:U64,i:U64) -> U64
 {
     return byte(i,"@_b@");
 }
+
+// Shortest prefix needed by this operand. 4097 is outside every body.
+fn needed(tag:U64,value:U64) -> U64
+    witness(tag=2,value=0) requires tag<=2
+    ensures result==select(tag==2,select(value<=4095,value,4096)+1,0)
+{
+    let last=select(value<=4095,value,4096);
+    return select(tag==2,last+1,0);
+}
+
+// Compare original left (1) or right (2) with the written sum. Keep
+// the equation (0) if a required check depends on the temporary suffix.
+fn regroup(enabled:U64,body:U64,size:U64,checks:U64,left:U64,right:U64) -> U64
+    witness(enabled=1,body=2,size=4,checks=2,left=4,right=2)
+    requires enabled<=1 && body<=size && size<=4096
+    ensures result==select(enabled==1,
+        select(select(body==size,0,checks)<=body,
+            select(left<=body,1,select(right<=body,2,0)),0),0)
+{
+    let needed_checks=select(body==size,0,checks);
+    let side=select(left<=body,1,select(right<=body,2,0));
+    return select(enabled==1,select(needed_checks<=body,side,0),0);
+}

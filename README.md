@@ -769,16 +769,12 @@ width check. Only appending spends a slot.
 slot and width obligation, and preservation of the original body and its
 cached representatives. Equivalence assumes the values satisfy the body's
 operations and literal values. [Rust](src/front.rs) supplies the previous
-node count, body boundary and contract phase, keeps the index and body
-in sync across rollback, and submits the returned obligation.
+node count, body boundary and contract phase and submits the returned
+obligation.
 
 A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
 Successful contracts try the original SSA keys first. On a miss,
 [Omega](bootstrap/wiring.omega) uses single-word representatives to
-When both operands of a selection test resolve to constants, the
-contract can use the selected word. For example, reading slot 2 of
-`[0,0,x]` after inlining matches `x`. This assumes each literal has its
-stated value. Both arms retain their SSA operations and checks.
 recognize `x+0`, `0+x`, `x-0` and same-source subtraction. For example,
 `x+(y-y)` retains both operations and the difference has bounds `[0,0]`.
 Equal witness values alone cannot justify replacing `y-z` with zero.
@@ -788,6 +784,11 @@ Rust supplies the ordered body and binds temporaries to their definitions.
 Width, overflow and call checks remain active. Each same-wire subtraction
 can reuse the per-bit reflexive borrow proof. The kernel checks the
 derived clauses. Multiword borrows keep their original rules.
+
+When both operands of a selection test resolve to constants, the
+contract can use the selected word. For example, reading slot 2 of
+`[0,0,x]` after inlining matches `x`. This assumes each literal has its
+stated value. Both arms retain their SSA operations and checks.
 
 For a `U64` success equation, `(x+y)+(x+z)` can also match
 `(x+x)+(y+z)`. You can group the first operand in `(y+z)+x==result`
@@ -1075,7 +1076,17 @@ corresponding rows and directory entries.
 insertion, suffix removal and reuse of the first representative. It also
 checks that exchanging the two inputs of an addition preserves its key
 and exact sum. [Rust](src/front.rs) supplies the local body, binds each
-temporary to its definition and chooses when to rewind both tables.
+temporary to its definition and records each new local check.
+
+[Omega](bootstrap/decl.omega) determines how many initial nodes each
+operand needs. The compiler keeps the largest count across both ends of
+all recorded checks. Given this count and the original body length,
+`regroup` selects the original side of a sum equation or denies removal.
+For example, a call that checks `y+z` in `x+cap(y+z)` still needs its
+temporary. [Verus](src/column.rs) checks the count update and the
+preservation of the body, directory and required slots when removing
+a proven equivalent sum. The host must register every check and supply
+the correct projection pairs and contract phase.
 The directory can move up to 4,095 row numbers on a single insertion.
 
 The generated `symbol` rule checks whether a slot can be read or a name is fresh. Short names see only earlier functions in the current module block. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.

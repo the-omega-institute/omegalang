@@ -9003,6 +9003,55 @@ fn neutral_operands_keep_subtraction_checks_and_zero_results() {
 }
 
 #[test]
+fn regrouping_preserves_every_check_endpoint_at_the_cutoff() {
+    use front::Atom::*;
+    for body in 0..=4096 {
+        let mut prefix = column::check_prefix(0,(Const(u64::MAX),Param(usize::MAX)));
+        assert_eq!(prefix,0);
+        if body != 0 {
+            prefix = column::check_prefix(prefix,(Temp(body-1),Const(0)));
+            assert_eq!(prefix,body);
+        }
+        for ends in [(Temp(body),Const(0)),(Param(2),Temp(body))] {
+            let needed = column::check_prefix(prefix,ends);
+            assert_eq!(needed,body+1);
+            assert_eq!(column::check_prefix(needed,(Const(0),Temp(0))),needed);
+        }
+    }
+    assert_eq!(column::check_prefix(0,(Temp(usize::MAX),Param(0))),4097);
+}
+
+#[test]
+fn regrouping_rewinds_both_tables_only_for_a_self_contained_equation() {
+    use column::{Atom::*, Intern::*, Node::Binary, Op::Add, WordCache};
+    let a = Binary(Add,Param(0),Param(1));
+    let b = Binary(Add,Temp(0),Param(2));
+    let c = Binary(Add,Param(1),Param(2));
+    let d = Binary(Add,Param(0),Temp(2));
+    let mut idx = column::node_index();
+    let mut nodes = Vec::new();
+    let views = column::projections();
+    for (i,n) in [a,b].into_iter().enumerate() {
+        assert_eq!(idx.record(&mut nodes,n,4092,0,&mut WordCache::Off),Append(i));
+    }
+    let mut cache = WordCache::Pending;
+    for pair in [(Temp(1),Temp(3)),(Temp(3),Temp(1))] {
+        assert_eq!(idx.record(&mut nodes,c,4092,2,&mut cache),Append(2));
+        assert_eq!(idx.record(&mut nodes,d,4092,2,&mut cache),Append(3));
+        for (prefix,enabled) in [(3,true),(4,true),(2,false)] {
+            assert_eq!(idx.equation(&mut nodes,2,&mut cache,&views,prefix,pair,enabled),pair);
+            assert_eq!(nodes,[a,b,c,d]);
+            assert_eq!(idx.get(&d.lookup_key()),Some(3));
+        }
+        assert_eq!(idx.equation(&mut nodes,2,&mut cache,&views,2,pair,true),(Temp(1),Temp(1)));
+        assert_eq!(nodes,[a,b]);
+        for (i,n) in [a,b,c,d].into_iter().enumerate() {
+            assert_eq!(idx.get(&n.lookup_key()),(i<2).then_some(i));
+        }
+    }
+}
+
+#[test]
 fn regrouped_contracts_discard_only_the_current_equations_scratch_additions() {
     use front::Atom::Temp;
     let source = "fn total(x:U64,y:U64,z:U64)->U64 witness(x=1,y=1,z=1)
@@ -9047,6 +9096,11 @@ fn regrouping_keeps_call_checks_intermediate_widths_and_unused_operations() {
     // An obligation on the grouped temporary cannot survive removal of its definition.
     let dependent = src.replace("(y+z)", "cap(y+z)");
     assert!(front::parse(&format!("{cap}{dependent}")).unwrap_err().contains("unmatched"));
+    let after = src.replace("result==x+(y+z)", "result==x+(y+z) && cap(y+z)+x==result");
+    for condition in ["t<=1", "1<=t"] {
+        let program = format!("{}{after}",cap.replace("t<=1",condition));
+        assert!(front::parse(&program).unwrap_err().contains("unmatched"));
+    }
     let direct = src.replace("==x+", "==cap(x)+");
     let f = front::parse(&format!("{cap}{direct}")).unwrap().remove(1);
     assert!(proof::validate(&f).unwrap_err().contains("call precondition"));
