@@ -1935,7 +1935,7 @@ impl Node {
     }
 }
 
-pub enum SumNode {
+enum SumNode {
     Reject,
     Keep,
     Split(Atom, Atom),
@@ -1948,70 +1948,29 @@ verus! {
         read(term.0) * term.1 as nat
     }
 
-    pub proof fn split_weight(n: u64, x: nat, y: nat)
-        requires n > 0,
-        ensures (x + y) * n == x * n + y * n, x + y <= (x + y) * n,
+    proof fn split_weight(n: u64, x: nat, y: nat)
+        ensures (x + y) * n == x * n + y * n, n > 0 ==> x + y <= (x + y) * n,
     {
         assert((x + y) * n == x * n + y * n) by(nonlinear_arith);
-        assert(x + y <= (x + y) * n) by(nonlinear_arith)
-            requires n > 0;
-    }
-
-    pub open spec fn split_value(x: Atom, y: Atom, n: u64, read: spec_fn(Atom) -> nat) -> bool {
-        let part = read(x) + read(y);
-        let expanded = weight((x, n), read) + weight((y, n), read);
-        part * n == expanded && part <= expanded
-    }
-
-    // Each complete ordered pair contributes equally. The unprocessed
-    // suffix may be arbitrarily long and the total need not fit a word.
-    pub open spec fn total_weight(terms: Seq<(Atom, u64)>, read: spec_fn(Atom) -> nat) -> nat
-        decreases terms.len(),
-    {
-        if terms.len() == 0 { 0 }
-        else { weight(terms.last(), read) + total_weight(terms.drop_last(), read) }
-    }
-
-    pub proof fn matching_sums(
-        left: Seq<(Atom, u64)>, right: Seq<(Atom, u64)>, read: spec_fn(Atom) -> nat,
-        checked: u64, part: nat, rest: nat, n: u64,
-    )
-        requires left.len() == right.len(),
-            forall|i:int| 0 <= i < left.len() ==> #[trigger] left[i] == right[i],
-            total_weight(left, read) == checked,
-            total_weight(right, read) == part * n + rest, n > 0,
-        ensures total_weight(right, read) == checked, part <= checked <= u64::MAX,
-    {
-        vstd::assert_seqs_equal!(left, right);
-        split_weight(n, part, 0);
+        if n > 0 {
+            assert(x + y <= (x + y) * n) by(nonlinear_arith)
+                requires n > 0;
+        }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (match node {
-        Node::Binary(Op::Add, a, b) if count > 0 => SumNode::Split(a, b),
+        Node::Binary(Op::Add, a, b) if (at < body && (left > 0 || right > 0))
+            || (at >= body && left == 0 && right > 0) => SumNode::Split(a, b),
         _ if at < body => SumNode::Keep,
         _ => SumNode::Reject,
     }),
-        match r {
-            SumNode::Split(x, y) => forall|read: spec_fn(Atom) -> nat|
-                #[trigger] split_value(x, y, count, read),
-            _ => true,
-        },
 ))]
-pub fn sum_node(node: Node, at: usize, body: usize, count: u64) -> SumNode {
+fn sum_node(node: Node, at: usize, body: usize, left: u64, right: u64) -> SumNode {
     let (tag, a, b, _, _) = node.ordered();
-    match generated_word::omega_sum_node([tag, at as u64, body as u64, count]).1[0] {
-        2 => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|read: spec_fn(Atom) -> nat|
-                    #[trigger] split_value(a, b, count, read) by {
-                    split_weight(count, read(a), read(b));
-                }
-            }
-            SumNode::Split(a, b)
-        }
+    match generated_word::omega_sum_node([tag, at as u64, body as u64, left, right]).1[0] {
+        2 => SumNode::Split(a, b),
         1 => SumNode::Keep,
         _ => SumNode::Reject,
     }
@@ -2060,12 +2019,264 @@ pub fn sum_source(atom: Atom, limit: usize, old: u64, count: u64) -> Option<u64>
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (left == right)))]
+fn sum_term(left: u64, right: u64) -> bool {
+    generated_word::omega_sum_term([left, right]).1[0] == 1
+}
+
+// The directory only proposes a position. Before changing a row,
+// check its source against the actual SSA operand, including its tag.
+type SumRow = (Atom, u64, u64);
+struct SumTable {
+    slots: std::collections::BTreeMap<u128, usize>,
+    rows: Vec<SumRow>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn contribution(row: SumRow, right: bool, read: spec_fn(Atom) -> nat) -> nat {
+        weight((row.0, if right { row.2 } else { row.1 }), read)
+    }
+
+    spec fn total_weight(rows: Seq<SumRow>, right: bool, read: spec_fn(Atom) -> nat) -> nat
+        decreases rows.len(),
+    {
+        if rows.len() == 0 { 0 }
+        else { contribution(rows.last(), right, read) + total_weight(rows.drop_last(), right, read) }
+    }
+
+    proof fn change_weight(rows: Seq<SumRow>, i: int, row: SumRow,
+                           right: bool, read: spec_fn(Atom) -> nat)
+        requires 0 <= i < rows.len(),
+        ensures total_weight(rows.update(i,row), right, read) + contribution(rows[i],right,read)
+            == total_weight(rows,right,read) + contribution(row,right,read),
+        decreases rows.len(),
+    {
+        let next = rows.update(i,row);
+        if i + 1 == rows.len() {
+            assert(ext_equal(next.drop_last(), rows.drop_last()));
+        } else {
+            assert(ext_equal(next.drop_last(), rows.drop_last().update(i,row)));
+            change_weight(rows.drop_last(), i, row, right, read);
+            assert(next.last() == rows.last());
+        }
+    }
+
+    proof fn add_weight(rows: Seq<SumRow>, next: Seq<SumRow>, i: int, prior: SumRow,
+                        row: SumRow, right: bool, read: spec_fn(Atom) -> nat)
+        requires
+            0 <= i <= rows.len(),
+            if i < rows.len() {
+                rows[i] == prior && next == rows.update(i,row)
+            } else {
+                prior.1 == 0 && prior.2 == 0 && (next == rows.push(row)
+                    || (next == rows && row.1 == 0 && row.2 == 0))
+            },
+        ensures total_weight(next,right,read) + contribution(prior,right,read)
+            == total_weight(rows,right,read) + contribution(row,right,read),
+    {
+        if i < rows.len() { change_weight(rows, i, row, right, read); }
+        else if next == rows.push(row) { assert(ext_equal(next.drop_last(),rows)); }
+    }
+
+    pub open spec fn zero_read(read: spec_fn(Atom) -> nat) -> bool { read(Atom::Const(0)) == 0 }
+
+    pub open spec fn sum_interpretation(nodes: Seq<Node>, read: spec_fn(Atom) -> nat) -> bool {
+        zero_read(read) && forall|j:int| 0 <= j < nodes.len() ==>
+            match #[trigger] nodes[j] {
+                Node::Binary(Op::Add, x, y) => read(Atom::Temp(j as usize)) == read(x) + read(y),
+                _ => true,
+            }
+    }
+
+    pub open spec fn sum_bounded(nodes: Seq<Node>, from: int, body: usize,
+                                  written: Atom, read: spec_fn(Atom) -> nat) -> bool {
+        forall|j:int| from <= j < nodes.len() && body <= j ==>
+            (match #[trigger] nodes[j] { Node::Binary(Op::Add, _, _) => true, _ => false })
+            && read(Atom::Temp(j as usize)) <= read(written)
+    }
+
+    proof fn equal_sums(rows: Seq<SumRow>, read: spec_fn(Atom) -> nat)
+        requires forall|j:int| 0 <= j < rows.len() ==> (#[trigger] rows[j]).1 == rows[j].2,
+        ensures total_weight(rows,false,read) == total_weight(rows,true,read),
+        decreases rows.len(),
+    {
+        if rows.len() > 0 {
+            equal_sums(rows.drop_last(),read);
+            assert(rows.last().1 == rows.last().2);
+        }
+    }
+
+    pub closed spec fn sum_state(rows: Seq<SumRow>, ns: Seq<Node>, i: int, body: usize,
+                                x: Atom, y: Atom) -> bool {
+        forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(ns,read) ==>
+            total_weight(rows,false,read) == read(x) && total_weight(rows,true,read) == read(y)
+            && sum_bounded(ns,i,body,y,read)
+    }
+}
+
+impl SumTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some() ==> {
+            let (i,l,b) = r.unwrap();
+            (i == self.rows.len() && l == 0 && b == 0) ||
+                (i < self.rows.len() && self.rows@[i as int] == (a,l,b))
+        },
+    ))]
+    fn find(&self, a: Atom) -> Option<(usize, u64, u64)> {
+        let (tag, id) = key(a);
+        let k = ((tag as u128) << 64) | id as u128;
+        let Some(&i) = self.slots.get(&k) else { return Some((self.rows.len(), 0, 0)); };
+        if i >= self.rows.len() { return None; }
+        let (stored, l, r) = self.rows[i];
+        let (t, v) = key(stored);
+        if generated_word::omega_same_key([tag, id, t, v]).1[0] != 1 { return None; }
+        Some((i, l, r))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret.is_some() ==> forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) ==> {
+            &&& total_weight(final(self).rows@, false, read)
+                == total_weight(old(self).rows@, false, read) + weight((a,l), read)
+            &&& total_weight(final(self).rows@, true, read)
+                == total_weight(old(self).rows@, true, read) + weight((a,r), read)
+        },
+    ))]
+    fn add(&mut self, a: Atom, limit: usize, l: u64, r: u64) -> Option<()> {
+        let (i, left, right) = self.find(a)?;
+        let row = (a, sum_source(a, limit, left, l)?, sum_source(a, limit, right, r)?);
+        if i < self.rows.len() {
+            self.rows[i] = row;
+        } else if row.1 != 0 || row.2 != 0 {
+            let (tag, id) = key(a);
+            self.slots.insert(((tag as u128) << 64) | id as u128, i);
+            self.rows.push(row);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) implies {
+                &&& total_weight(self.rows@,false,read)
+                    == total_weight(old(self).rows@,false,read) + weight((a,l),read)
+                &&& total_weight(self.rows@,true,read)
+                    == total_weight(old(self).rows@,true,read) + weight((a,r),read)
+            } by {
+                add_weight(old(self).rows@, self.rows@, i as int, (a,left,right), row, false, read);
+                add_weight(old(self).rows@, self.rows@, i as int, (a,left,right), row, true, read);
+            }
+        }
+        Some(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret.is_some() ==> {
+            &&& i >= body ==> (match node { Node::Binary(Op::Add, _, _) => true, _ => false })
+            &&& forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) &&
+                (match node {
+                    Node::Binary(Op::Add, a, b) => read(Atom::Temp(i)) == read(a) + read(b),
+                    _ => true,
+                }) ==> {
+                &&& total_weight(final(self).rows@,false,read)
+                    == total_weight(old(self).rows@,false,read)
+                &&& total_weight(final(self).rows@,true,read)
+                    == total_weight(old(self).rows@,true,read)
+                &&& i >= body ==> read(Atom::Temp(i)) <= total_weight(old(self).rows@,true,read)
+            }
+        },
+    ))]
+    fn expand(&mut self, node: Node, i: usize, body: usize) -> Option<()> {
+        let here = Atom::Temp(i);
+        let (at, l, r) = self.find(here)?;
+        match sum_node(node, i, body, l, r) {
+            SumNode::Reject => None,
+            SumNode::Keep => Some(()),
+            SumNode::Split(a, b) => {
+                self.rows[at] = (here, 0, 0);
+                #[cfg(verus_keep_ghost)]
+                let cleared: Ghost<Seq<SumRow>> = verus_exec_expr!(Ghost(self.rows@));
+                self.add(a, i, l, r)?;
+                self.add(b, i, l, r)?;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) &&
+                        read(here) == read(a) + read(b) implies {
+                        &&& total_weight(self.rows@,false,read)
+                            == total_weight(old(self).rows@,false,read)
+                        &&& total_weight(self.rows@,true,read)
+                            == total_weight(old(self).rows@,true,read)
+                        &&& i >= body ==> read(here) <= total_weight(old(self).rows@,true,read)
+                    } by {
+                        change_weight(old(self).rows@,at as int,(here,0,0),false,read);
+                        change_weight(old(self).rows@,at as int,(here,0,0),true,read);
+                        assert(total_weight(cleared@,true,read) + weight((here,r),read)
+                            == total_weight(old(self).rows@,true,read));
+                        assert(total_weight(self.rows@,false,read) == total_weight(cleared@,false,read)
+                            + weight((a,l),read) + weight((b,l),read));
+                        assert(total_weight(self.rows@,true,read) == total_weight(cleared@,true,read)
+                            + weight((a,r),read) + weight((b,r),read));
+                        split_weight(l,read(a),read(b));
+                        split_weight(r,read(a),read(b));
+                        assert(read(here) == read(a) + read(b));
+                        assert(weight((here,l),read) == weight((a,l),read) + weight((b,l),read));
+                        assert(weight((here,r),read) == weight((a,r),read) + weight((b,r),read));
+                    }
+                }
+                Some(())
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r ==> forall|read:spec_fn(Atom) -> nat|
+            #[trigger] total_weight(self.rows@,false,read) == total_weight(self.rows@,true,read),
+    ))]
+    fn equal(&self) -> bool {
+        let mut i = 0usize;
+        while i < self.rows.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= self.rows.len(),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                    (#[trigger] self.rows@[j]).1 == self.rows@[j].2),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.rows.len() - i,));
+            let (_, l, r) = self.rows[i];
+            if !sum_term(l, r) { return false; }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|read:spec_fn(Atom) -> nat| #[trigger] total_weight(self.rows@,false,read)
+                == total_weight(self.rows@,true,read) by { equal_sums(self.rows@,read); }
+        }
+        true
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (left == right),
+    ensures r ==> body <= nodes.len(),
+        r ==> forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(nodes@, read) ==>
+            read(checked) == read(written) && sum_bounded(nodes@,0,body,written,read),
 ))]
-pub fn sum_term(left: (Atom, u64), right: (Atom, u64)) -> bool {
-    let (a, b) = (key(left.0), key(right.0));
-    generated_word::omega_sum_term([a.0, a.1, left.1, b.0, b.1, right.1]).1[0] == 1
+pub fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom) -> bool {
+    let mut i = nodes.len();
+    if body > i { return false; }
+    let mut table = SumTable { slots: std::collections::BTreeMap::new(), rows: Vec::new() };
+    if table.add(checked, body, 1, 0).is_none() || table.add(written, i, 0, 1).is_none() {
+        return false;
+    }
+    while i > 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= nodes.len(),
+            verus_proof_expr!(sum_state(table.rows@, nodes@, i as int, body, checked, written)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((i,));
+        i -= 1;
+        if table.expand(nodes[i], i, body).is_none() { return false; }
+    }
+    table.equal()
 }
 
 pub enum WordView {

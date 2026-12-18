@@ -726,14 +726,21 @@ Every new node must be an addition reached from the contract sum.
 The compiler conservatively rejects regrouping if a width check or
 call precondition needs a new temporary.
 
-[Rust](src/proof.rs) visits each side once in reverse SSA order and
-stores counts in an ordered map. Shared operands receive the combined
-count. A count above `2^64 - 1` stops this match. [Verus](src/column.rs)
-checks the split, count updates and equality of complete terms. With
-nonnegative operands, every reachable partial sum contributes at least
-once and cannot exceed the checked total. The proof relies on Rust
-binding nodes to their operands and visiting, storing and pairing all
-terms faithfully. The executable arithmetic and its checks stay in order.
+[Rust](src/column.rs) visits both sides in one reverse SSA pass and
+stores two counts per source. [Omega](bootstrap/word.omega) decides
+which additions to split and compares the counts. A body addition is split
+when either side uses it. Only a live addition on the written side can
+extend the body. A count above `2^64 - 1` stops the match. Every lookup
+hit is checked for a valid slot and the complete source identity.
+
+[Verus](src/column.rs) interprets addition over natural numbers. Each
+split and count update preserves both totals. On acceptance the totals
+are equal and every added node is bounded by the checked total. This
+assumes the supplied SSA and body boundary, bindings of temporaries to
+their operations and the original overflow checks. The proof establishes
+soundness on acceptance. Missed directory entries could still cause a
+valid grouping to be rejected. Executable operations and their checks
+stay in their original order.
 
 `select(a <= b, yes, no)` returns `yes` when the unsigned comparison holds.
 The two comparison operands must be scalars. Equality uses both unsigned

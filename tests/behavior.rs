@@ -28,17 +28,17 @@ fn sum_terms_keep_origins_constants_and_multiplicity() {
     let nodes = [
         add(x, y), add(Temp(0), Temp(0)), add(x, x), add(y, y), add(Temp(3), Temp(2)),
     ];
-    assert!(proof::same_sum(&nodes, 2, Temp(1), Temp(4)));
-    assert!(proof::same_sum(&nodes, 5, Temp(4), Temp(1)));
+    assert!(column::same_sum(&nodes, 2, Temp(1), Temp(4)));
+    assert!(column::same_sum(&nodes, 5, Temp(4), Temp(1)));
     for wrong in [add(Temp(0), Temp(2)), add(Temp(3), x), add(Temp(3), Const(1))] {
         let mut other = nodes;
         other[4] = wrong;
-        assert!(!proof::same_sum(&other, 5, Temp(1), Temp(4)));
+        assert!(!column::same_sum(&other, 5, Temp(1), Temp(4)));
     }
-    assert!(proof::same_sum(&[add(Const(0), x)], 0, x, Temp(0)));
-    assert!(!proof::same_sum(&[add(Const(1), Const(1))], 0, Const(2), Temp(0)));
-    assert!(!proof::same_sum(&[], 0, Const(1), Param(1)));
-    assert!(!proof::same_sum(&[], 0, Const(0), Param(0)));
+    assert!(column::same_sum(&[add(Const(0), x)], 0, x, Temp(0)));
+    assert!(!column::same_sum(&[add(Const(1), Const(1))], 0, Const(2), Temp(0)));
+    assert!(!column::same_sum(&[], 0, Const(1), Param(1)));
+    assert!(!column::same_sum(&[], 0, Const(0), Param(0)));
 }
 
 #[test]
@@ -53,17 +53,43 @@ fn sum_terms_reject_unreachable_steps_and_keep_non_additions_opaque() {
         Limb { op: Add, x, y: zero, carry: zero, high: true },
     ] {
         let nodes = [node, add(Temp(0), zero)];
-        assert!(proof::same_sum(&nodes, 1, Temp(0), Temp(1)));
-        assert!(!proof::same_sum(&nodes, 0, x, Temp(1)));
-        assert!(!proof::same_sum(&nodes, 2, x, Temp(1)));
+        assert!(column::same_sum(&nodes, 1, Temp(0), Temp(1)));
+        assert!(!column::same_sum(&nodes, 0, x, Temp(1)));
+        assert!(!column::same_sum(&nodes, 2, x, Temp(1)));
     }
     let nodes = [add(x, zero), add(zero, x)];
-    assert!(!proof::same_sum(&nodes, 0, x, Temp(1)));
-    assert!(!proof::same_sum(&nodes, 1, Temp(1), Temp(0)));
-    assert!(!proof::same_sum(&nodes, 3, x, x));
-    assert!(!proof::same_sum(&nodes, 1, x, Temp(2)));
-    assert!(!proof::same_sum(&[add(Temp(0), x)], 0, x, Temp(0)));
-    assert!(!proof::same_sum(&[add(Temp(1), zero), add(x, zero)], 2, x, Temp(0)));
+    assert!(!column::same_sum(&nodes, 0, x, Temp(1)));
+    assert!(!column::same_sum(&nodes, 1, Temp(1), Temp(0)));
+    assert!(!column::same_sum(&nodes, 3, x, x));
+    assert!(!column::same_sum(&nodes, 1, x, Temp(2)));
+    assert!(!column::same_sum(&[add(Temp(0), x)], 0, x, Temp(0)));
+    assert!(!column::same_sum(&[add(Temp(1), zero), add(x, zero)], 2, x, Temp(0)));
+}
+
+#[test]
+fn sum_terms_match_the_source_multiset_for_both_groupings() {
+    use front::{Atom::*, Node::Binary, Op::*};
+    let alphabet = [Const(0), Const(u64::MAX), Param(0), Param(1), Temp(0)];
+    let terms = |n: usize| [alphabet[n % 5], alphabet[n / 5 % 5], alphabet[n / 25]];
+    let counts = |xs: [front::Atom; 3]| {
+        [1, 2, 3, 4].map(|i| xs.iter().filter(|&&x| x == alphabet[i]).count())
+    };
+    for i in 0..125 {
+        let [a, b, c] = terms(i);
+        let expected = counts(terms(i));
+        for j in 0..125 {
+            let [d, e, f] = terms(j);
+            let nodes = [
+                Binary(Sub, Param(0), Param(1)),
+                Binary(Add, a, b),
+                Binary(Add, Temp(1), c),
+                Binary(Add, e, f),
+                Binary(Add, d, Temp(3)),
+            ];
+            assert_eq!(column::same_sum(&nodes, 3, Temp(2), Temp(4)), expected == counts(terms(j)),
+                "({a:?}+{b:?})+{c:?} and {d:?}+({e:?}+{f:?})");
+        }
+    }
 }
 
 #[test]
@@ -82,12 +108,12 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
         all = Temp(nodes.len() - 1);
     }
     // The last sum has 1 + 2 + ... + 2^63 copies of x.
-    assert!(proof::same_sum(&nodes, nodes.len(), all, all));
-    assert!(!proof::same_sum(&nodes, nodes.len(), all, power));
+    assert!(column::same_sum(&nodes, nodes.len(), all, all));
+    assert!(!column::same_sum(&nodes, nodes.len(), all, power));
     nodes.push(Binary(Add, all, x));
     let overflow = Temp(nodes.len() - 1);
-    assert!(!proof::same_sum(&nodes, nodes.len(), overflow, overflow));
-    assert!(!proof::same_sum(&nodes, nodes.len() - 1, Const(0), overflow));
+    assert!(!column::same_sum(&nodes, nodes.len(), overflow, overflow));
+    assert!(!column::same_sum(&nodes, nodes.len() - 1, Const(0), overflow));
 }
 
 #[test]
