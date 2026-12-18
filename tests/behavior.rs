@@ -291,6 +291,34 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
 }
 
 #[test]
+fn subtraction_and_local_checks_use_only_their_own_evidence() {
+    use column::{Atom::*, Node::*, Op::*, Inspection::*, Evidence::*};
+    let (x,y,c) = (Param(1),Param(0),Temp(7));
+    for op in [Sub,Add] {
+        for high in [false,true] {
+            let Arithmetic(actual,limb,a,b,carry,q) =
+                column::inspect(Limb { op, high, x, y, carry: c }) else { panic!() };
+            assert_eq!((actual,limb,a,b,carry),(op,Some(high),x,y,Some(c)));
+            assert_eq!(column::evidence(q,false),if op == Sub && !high { Borrow } else { Absent });
+            assert_eq!(column::evidence(q,true),if op == Sub { Direct } else { Absent });
+        }
+        let Arithmetic(_,None,_,_,None,q) = column::inspect(Binary(op,x,y)) else { panic!() };
+        assert_eq!(column::evidence(q,false),if op == Sub { Path } else { Absent });
+    }
+    for call in [false,true] {
+        assert_eq!(column::evidence(column::local_query(call),true),Direct);
+        assert_eq!(column::evidence(column::local_query(call),false),if call { Path } else { Absent });
+    }
+    let mut f = front::parse("fn check(a:U64,b:U64,c:U64)->U64 witness(a=3,b=4,c=5)
+        requires a<=b && b<=c ensures result==a {return a;}").unwrap().remove(0);
+    let pair = (Param(0),Param(2));
+    f.checks.insert(pair,"call precondition");
+    proof::validate(&f).unwrap();
+    f.checks.insert(pair,"register index");
+    assert!(proof::validate(&f).unwrap_err().contains("register index"));
+}
+
+#[test]
 fn admission_and_zero_links_preserve_first_failure_and_fallback_identity() {
     use column::{Atom::*, Node::*, Op::Sub, Countdown};
     let mut f = front::Function {

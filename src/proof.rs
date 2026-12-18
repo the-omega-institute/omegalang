@@ -118,7 +118,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary 4aa47198acf5abad7f263c15c621683d33fc53af20970519484ee0c7e2d8aa6f Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 4ca4e2074fe6a8ba0a2f83f2f377d613e84d86268f0ef3ad503816bee7c5eafc Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     let high = f.countdown.map_or(0, |_| interval(Atom::Param(0), f, &[]).hi);
     match column::admission(f.witness.len(), f.inputs, f.countdown, high) {
@@ -167,8 +167,9 @@ pub fn validate(f: &Function) -> Result<()> {
         for &node in nodes {
             let i = limits.len();
             let range = |a| range(a, &inputs, &limits);
-            let (op, limb, x, y, c) = match node {
-                Node::Select { left, right, yes, no } => {
+            use column::{Evidence, Inspection};
+            let (op,limb,x,y,carry,query) = match column::inspect(node) {
+                Inspection::Choice(left,right,yes,no) => {
                     let bounded = |a| column::term(a, range(a), match a {
                         Atom::Temp(j) => Some(f.nodes[..i][j]),
                         _ => None,
@@ -178,23 +179,28 @@ pub fn validate(f: &Function) -> Result<()> {
                     ));
                     continue;
                 }
-                Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, range(carry).hi),
-                Node::Binary(op, x, y) => (op, None, x, y, 0),
+                Inspection::Arithmetic(op,limb,x,y,carry,query) => (op,limb,x,y,carry,query),
             };
-            if op == Op::Sub && limb.is_none() && same_word(x, y) {
-                limits.push(Interval { lo: 0, hi: 0 });
-                continue;
+            if query == 1 {
+                if same_word(x,y) {
+                    limits.push(Interval { lo: 0, hi: 0 });
+                    continue;
+                }
+                if let Some(source) = column::remainder(&f.nodes[..i], node) {
+                    limits.push(range(source));
+                    continue;
+                }
             }
-            if let Some(source) = column::remainder(&f.nodes[..i], node) {
-                limits.push(range(source));
-                continue;
-            }
-            let (a, b) = (range(x), range(y));
-            let ordered = op == Op::Sub && (covered(guards, y, x, b.hi, a.lo, c)
-                || chained(OrderSource::Node(i, node))
-                || matches!(node, Node::Limb { carry, high: false, .. } if
-                    column::cleared_borrow(prefix, &f.requires, x, y, carry)
-                    || column::cleared_borrow(prefix, guards, x, y, carry)));
+            let (a,b,c) = (range(x),range(y),carry.map_or(0, |v| range(v).hi));
+            let direct = query != 0 && covered(guards,y,x,b.hi,a.lo,c);
+            let ordered = match column::evidence(query,direct) {
+                Evidence::Absent => false,
+                Evidence::Direct => true,
+                Evidence::Path => chained(OrderSource::Node(i,node)),
+                Evidence::Borrow => carry.is_some_and(|bit|
+                    column::cleared_borrow(prefix,&f.requires,x,y,bit)
+                    || column::cleared_borrow(prefix,guards,x,y,bit)),
+            };
             let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
             match error {
                 0 => limits.push(bound),
@@ -206,8 +212,14 @@ pub fn validate(f: &Function) -> Result<()> {
     }
     let bound = |a| range(a, &inputs, &limits);
     for (&(a, b), reason) in &f.checks {
-        if !covered(active, a, b, bound(a).hi, bound(b).lo, 0)
-            && !chained(OrderSource::Check((a,b), *reason == "call precondition")) {
+        let call = *reason == "call precondition";
+        let direct = covered(active,a,b,bound(a).hi,bound(b).lo,0);
+        let ok = match column::evidence(column::local_query(call),direct) {
+            column::Evidence::Direct => true,
+            column::Evidence::Path => chained(OrderSource::Check((a,b),call)),
+            _ => false,
+        };
+        if !ok {
             return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
         }
     }

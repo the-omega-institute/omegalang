@@ -1441,6 +1441,56 @@ pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Inspection {
+    Choice(Atom,Atom,Atom,Atom),
+    Arithmetic(Op, Option<bool>, Atom, Atom, Option<Atom>, u64),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match n {
+        Node::Binary(op,x,y) => Inspection::Arithmetic(op,None,x,y,None,
+            if op == Op::Sub { 1u64 } else { 0u64 }),
+        Node::Limb {op,x,y,carry,high} => Inspection::Arithmetic(op,Some(high),x,y,Some(carry),
+            if op == Op::Add { 0u64 } else if high { 3u64 } else { 2u64 }),
+        Node::Select {left,right,yes,no} => Inspection::Choice(left,right,yes,no),
+    },
+))]
+pub(crate) fn inspect(n: Node) -> Inspection {
+    let (tag,x,y,c,d) = n.ordered();
+    let [kind,form,query] = generated_validation::omega_inspection([tag]).1;
+    if kind == 2 { return Inspection::Choice(x,y,c,d); }
+    let op = if kind == 0 { Op::Add } else { Op::Sub };
+    let (limb,carry) = if form == 0 { (None,None) } else { (Some(form == 2),Some(c)) };
+    Inspection::Arithmetic(op,limb,x,y,carry,query)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if call { 4u64 } else { 3u64 },
+))]
+pub(crate) fn local_query(call: bool) -> u64 {
+    generated_validation::omega_local_query([call as u64]).1[0]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Evidence { Absent, Direct, Path, Borrow }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires query <= 4,
+    ensures (r == Evidence::Direct) == (query != 0 && direct),
+        (r == Evidence::Path) == (!direct && (query == 1 || query == 4)),
+        (r == Evidence::Borrow) == (!direct && query == 2),
+        (r == Evidence::Absent) == (query == 0 || query == 3 && !direct),
+))]
+pub(crate) fn evidence(query: u64, direct: bool) -> Evidence {
+    match generated_validation::omega_evidence([query,direct as u64]).1[0] {
+        1 => Evidence::Direct,
+        2 => Evidence::Path,
+        3 => Evidence::Borrow,
+        _ => Evidence::Absent,
+    }
+}
+
 pub type NodeKey = [u64; 9];
 
 // Rows follow insertion order. Only the small directory moves on insert.
@@ -14565,6 +14615,7 @@ verus! {
     }
 
     // Read backwards through the actual field boundaries to the opening '('.
+    #[verifier::opaque]
     pub open spec fn signature_prefix<'a>(start: Cursor<'a>, end: Cursor<'a>,
         binding: Option<(&[u8],u64)>, aliases: &Symbols<Type>,
         initial: bool, seen: bool, names: Seq<&'a str>, params: Seq<Type>, action: u64) -> bool
@@ -14596,6 +14647,7 @@ verus! {
         ensures signature_prefix(start,end,binding,&aliases,initial,seen,
             names.push(name),params.push(ty),action),
     {
+        reveal(signature_prefix);
         assert(ext_equal(names.push(name).drop_last(),names));
         assert(ext_equal(params.push(ty).drop_last(),params));
         assert(field_edge(a,b,c,binding,aliases,params.push(ty).len(),names.push(name).last(),used,params.push(ty).last(),seen));
@@ -14951,6 +15003,12 @@ impl<'a> Cursor<'a> {
         let mut params: Vec<Type> = Vec::new();
         let mut used = initial;
         let mut prior = 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(signature_prefix(*self,*self,binding,types,initial,initial,names@,params@,0)) by {
+                reveal(signature_prefix);
+            }
+        }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
