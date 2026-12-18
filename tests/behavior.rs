@@ -21,6 +21,51 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn procedure_keeps_each_body_with_its_own_contract() {
+    let source = "fn straight(x:U64)->U64 witness(x=5) requires x<=9 ensures result==x {return x;}
+        fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => result.1<y) && result.1==x
+        { if x>=y {return (true,x-y);} else {return (false,x);} }
+        fn reduce(x:U64)->U64 witness(x=3) requires x<=4 ensures result==0
+        { while x>=1 invariant x<=4 decreases x { x=x-1; } return x; }
+        fn next(y:U64)->U64 witness(y=1) requires y<=1 ensures result==y+1 {return y+1;}";
+    let fs = front::parse(source).unwrap();
+    assert_eq!(fs.len(), 4);
+    for f in &fs {
+        proof::validate(f).unwrap();
+    }
+    for x in 0..10u64 {
+        assert_eq!(native::interpret(&fs[0], &[x]).unwrap(), (true, vec![x]));
+        for y in 0..10 {
+            let expected = if x >= y { (true, vec![x - y]) } else { (false, vec![x]) };
+            assert_eq!(native::interpret(&fs[1], &[x, y]).unwrap(), expected);
+        }
+    }
+    assert_eq!(fs[2].countdown.as_ref().unwrap().exit, 1);
+    assert_eq!(native::interpret(&fs[2], &[4]).unwrap(), (true, vec![0]));
+    assert_eq!(native::interpret(&fs[3], &[1]).unwrap(), (true, vec![2]));
+}
+
+#[test]
+fn procedure_reports_the_first_failure_in_execution_order() {
+    let pair = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==true ==> (exists i in 0..1 => x<y) && result.1==x
+        { if x>=y {return (true,x-y);} else {return (false,x);} }";
+    let message = |s: &str| front::parse(s).err().unwrap();
+    assert_eq!(message(pair), r#"PARSE_ERROR: expected false, got "true""#);
+    assert_eq!(message(&pair.replace("else", "after")), r#"PARSE_ERROR: expected else, got "after""#);
+    assert_eq!(message(&pair[..pair.len()-1]), r#"PARSE_ERROR: expected }, got """#);
+    assert_eq!(message(&pair.replace("(false,x)", "(false,x+0)")),
+        "PROOF_GAP: fallback arithmetic has no execution path");
+    let plain = "fn f(x:U64)->Reg[2] requires x<=9 bogus {return x;}";
+    assert_eq!(message(plain), "TYPE_ERROR: return shape");
+    assert_eq!(message(&plain.replace("return x;", "while x")),
+        "PROOF_GAP: countdown needs one scalar input and output");
+}
+
+#[test]
 fn sum_terms_keep_origins_constants_and_multiplicity() {
     use front::{Atom::*, Node::Binary, Op::Add};
     let (x, y) = (Param(0), Param(1));

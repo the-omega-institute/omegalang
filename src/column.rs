@@ -4294,24 +4294,153 @@ pub fn statement(look: u64, branch: u64) -> [u64; 8] {
     generated_body::omega_statement([look, branch]).1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires look <= 33,
-    ensures
-        look == 14 ==> r[0] == (if !pair && !reg && same && inputs == 1 { 44int } else { 45 }),
-        look != 14 && pair ==> ext_equal(r, [11u64,40,12,41,13,12,42,10]),
-        look != 14 && !pair ==> ext_equal(r, [43u64,0,0,0,0,0,0,0]),
-))]
-pub fn body(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> [u64; 8] {
-    generated_body::omega_body([look, pair as u64, inputs as u64, reg as u64, same as u64]).1
+pub(crate) struct Procedure {
+    code: [u64; 32],
+    at: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Matched,
+    Guard,
+    Block(bool, u64),
+    Fallback(bool, u64),
+    Bind,
+    Countdown,
+    BadCountdown,
+    Equal(bool, u64),
+    Complement(u64),
+    Otherwise(u64),
+    Finish,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Procedure {
+        closed spec fn valid(&self) -> bool {
+            &&& 2 <= self.at <= self.code[0] <= 32
+            &&& 2 <= self.code[1] <= self.code[0]
+            &&& forall|i:int| 2 <= i < self.code[0] ==> {
+                let op = #[trigger] self.code[i];
+                ||| 1 <= op <= 33
+                ||| 40 <= op <= if i < self.code[1] { 46int } else { 44 }
+            }
+        }
+    }
+
+    spec fn operation(post: bool, op: u64) -> Phase {
+        if op < 40 { Phase::Matched }
+        else if post {
+            match op {
+                40 => Phase::Equal(true, 2),
+                41 => Phase::Equal(false, 3),
+                42 => Phase::Complement(4),
+                43 => Phase::Otherwise(1),
+                _ => Phase::Finish,
+            }
+        } else {
+            match op {
+                40 => Phase::Guard,
+                41 => Phase::Block(true, 1),
+                42 => Phase::Fallback(false, 2),
+                43 => Phase::Block(true, 0),
+                44 => Phase::Countdown,
+                45 => Phase::BadCountdown,
+                _ => Phase::Bind,
+            }
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        pair ==> ext_equal(r, [22u64,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44]),
-        !pair ==> ext_equal(r, [22u64,0,0,0,0,0,0,40,0,0,0,0,0,0,0,0,0,0,0,0,44]),
+    requires look <= 33,
+    ensures r.valid(), r.at == 2,
+        look == 14 ==> r.code[0] == 3 && r.code[1] == 3 &&
+            r.code[2] == (if !pair && !reg && same && inputs == 1 { 44int } else { 45 }),
+        look != 14 && pair ==> ext_equal(r.code, [32u64,11,11,40,12,41,13,12,42,10,46,
+            22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44]),
+        look != 14 && !pair ==> r.code@.take(7) == seq![7u64,4,43,46,22,40,44],
 ))]
-pub fn contract(pair: bool) -> [u64; 21] {
-    generated_body::omega_contract([pair as u64]).1
+pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
+    let (_, code) = generated_body::omega_procedure(
+        [look, pair as u64, inputs as u64, reg as u64, same as u64]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i:int| 2 <= i < code[0] implies {
+            let op = #[trigger] code[i];
+            ||| 1 <= op <= 33
+            ||| 40 <= op <= if i < code[1] { 46int } else { 44 }
+        } by {
+            assert(2 <= i < 32);
+        }
+        if look != 14 && !pair {
+            assert(ext_equal(code@.take(7), seq![7u64,4,43,46,22,40,44]));
+        }
+    }
+    Procedure { code, at: 2 }
+}
+
+impl Procedure {
+    // A failed fixed token leaves the schedule and both cursors on the mismatch.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), well_marked(*old(body)), well_marked(*old(post)),
+        ensures final(self).valid(), final(self).code == old(self).code,
+            final(body).position + final(body).tokens.len() <= 4096,
+            final(post).position + final(post).tokens.len() <= 4096,
+            r == Ok(None) <==> old(self).at == old(self).code[0],
+            final(self).at == old(self).at + if r.is_ok() && r.unwrap().is_some() { 1int } else { 0 },
+            old(self).at == old(self).code[0] ==>
+                *final(body) == *old(body) && *final(post) == *old(post),
+            old(self).at < old(self).code[0] ==> {
+                let saved = old(self).at >= old(self).code[1];
+                let op = old(self).code[old(self).at as int];
+                let before = if saved { *old(post) } else { *old(body) };
+                let after = if saved { *final(post) } else { *final(body) };
+                let ok = op >= 40 || (before.tokens.len() > 0 && before.tokens[0].body == op);
+                &&& if saved { *final(body) == *old(body) } else { *final(post) == *old(post) }
+                &&& r.is_ok() == ok
+                &&& ok ==> r == Ok(Some(operation(saved, op)))
+                &&& !ok ==> r == Err((op, if before.tokens.len() > 0 { before.tokens[0].raw } else { "" }))
+                &&& if ok && op < 40 {
+                    after.position == before.position + 1 && after.tokens@ == before.tokens@.skip(1)
+                } else { after == before }
+            },
+    ))]
+    pub(crate) fn next<'a>(&mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>)
+        -> Result<Option<Phase>, (u64, &'a str)>
+    {
+        if self.at == self.code[0] as usize { return Ok(None); }
+        let saved = self.at >= self.code[1] as usize;
+        let op = self.code[self.at];
+        let phase = if op < 40 {
+            let c = if saved { post } else { body };
+            if c.take(1, Slot::Body(op)).is_err() {
+                return Err((op, if c.tokens.is_empty() { "" } else { c.tokens[0].raw }));
+            }
+            Phase::Matched
+        } else if saved {
+            let (calls, mode, source) = branch(true, op);
+            match (op, source) {
+                (44, _) => Phase::Finish,
+                (_, 0) => Phase::Equal(calls, mode),
+                (_, 1) => Phase::Complement(mode),
+                _ => Phase::Otherwise(mode),
+            }
+        } else {
+            match op {
+                40 => Phase::Guard,
+                44 => Phase::Countdown,
+                45 => Phase::BadCountdown,
+                46 => Phase::Bind,
+                _ => {
+                    let (calls, mode, _) = branch(false, op);
+                    if op == 42 { Phase::Fallback(calls, mode) } else { Phase::Block(calls, mode) }
+                }
+            }
+        };
+        self.at += 1;
+        Ok(Some(phase))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

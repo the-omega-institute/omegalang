@@ -806,7 +806,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary 18d66f1d212d73adc013b3eff9689de82e4ad7e50df3a0d43342b59ed0cef4d8 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary eb8b9511c8401c9746778afc1d9d815504d3719b13e0208f99584948a235bfee Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -848,24 +848,28 @@ impl<'a> Parser<'a> {
             cursor: self.cursor.defer(open).ok_or("PARSE_ERROR: missing body")?,
             ..*self
         };
+        use column::Phase;
+        let mut plan = column::procedure(self.look(), pair, f.inputs, ret.reg, f.params == [ret]);
         let mut result = None;
-        for op in column::body(self.look(), pair, f.inputs, ret.reg, f.params == [ret]) {
-            match op {
-                40 => {
+        let mut result_slot = None;
+        while let Some(phase) = plan.next(&mut self.cursor, &mut post.cursor)
+            .map_err(|(code, got)| format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]))?
+        {
+            match phase {
+                Phase::Matched => {}
+                Phase::Guard => {
                     f.guard = self.conditions(&env, &mut nodes, 0, &[])?.1;
                     if !nodes.ordered.iter().all(Node::input_borrow) {
                         return Err("PROOF_GAP: guard arithmetic".into());
                     }
                     f.predicate_len = nodes.ordered.len();
                 }
-                41 | 43 => {
-                    let (calls, branch, _) = column::branch(false, op);
+                Phase::Block(calls, branch) => {
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };
                     result = Some(self.block(local, &mut nodes, branch)?);
                 }
-                42 => {
+                Phase::Fallback(calls, branch) => {
                     let mut detached = Nodes::new();
-                    let (calls, branch, _) = column::branch(false, op);
                     let local = Env { prior: calls.then_some(scope), ..env.clone() };
                     let fallback = self.block(local, &mut detached, branch)?;
                     if !column::fallback_path(detached.ordered.len()) {
@@ -875,68 +879,58 @@ impl<'a> Parser<'a> {
                         .filter(|v| v.lanes.iter().copied().all(column::fallback_source))
                         .ok_or("PROOF_GAP: fallback must be an input or constant")?.lanes;
                 }
-                44 => {
+                Phase::Countdown => {
                     f.countdown = Some(self.countdown(post, names[0])?);
                     f.result = vec![Atom::Param(0)];
-                    f.nodes = nodes.ordered;
-                    return Ok(f);
                 }
-                45 => return Err("PROOF_GAP: countdown needs one scalar input and output".into()),
-                _ => self.fixed(op)?,
-            }
-        }
-        let v = result.and_then(|v| v.typed(ret)).ok_or("TYPE_ERROR: return shape")?;
-        f.result = v.lanes.clone();
-        let result_slot = env
-            .names
-            .bind(OPERANDS[result_name as usize].as_bytes().to_vec(), v)
-            .ok_or("TYPE_ERROR: duplicate result")?;
-        nodes.body_len = nodes.ordered.len();
-        for op in column::contract(pair) {
-            match op {
-                40..=43 => {
-                    let (calls, mode, source) = column::branch(true, op);
+                Phase::BadCountdown => return Err("PROOF_GAP: countdown needs one scalar input and output".into()),
+                Phase::Bind => {
+                    let v = result.take().and_then(|v| v.typed(ret)).ok_or("TYPE_ERROR: return shape")?;
+                    f.result = v.lanes.clone();
+                    result_slot = Some(env.names.bind(OPERANDS[result_name as usize].as_bytes().to_vec(), v)
+                        .ok_or("TYPE_ERROR: duplicate result")?);
+                    nodes.body_len = nodes.ordered.len();
+                }
+                Phase::Equal(calls, mode) => {
                     env.prior = calls.then_some(scope);
                     env.contract_mode = mode;
-                    match source {
-                        0 => {
-                            nodes.words = WordCache::Pending;
-                            let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;
-                            nodes.words = WordCache::Off;
-                            let same = column::success_guard(&f.guard, &enabled);
-                            if !column::contract_accept(false, equal.len(), same) {
-                                return Err("PROOF_GAP: success guard differs from contract".into());
-                            }
-                            f.post = equal;
-                        }
-                        1 => {
-                            env.names.values[result_slot] = Value {
-                                reg: ret.reg,
-                                bits: ret.bits,
-                                lanes: f.fallback.clone(),
-                            };
-                            // Wide comparisons must reuse the original predicate nodes.
-                            post.conditions(&env, &mut nodes, mode, &f.guard)?;
-                        }
-                        _ => {
-                            let mut detached = Nodes::new();
-                            f.otherwise = post.conditions(&env, &mut detached, mode, &[])?.0;
-                            if !column::fallback_path(detached.ordered.len()) {
-                                return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
-                            }
-                        }
+                    nodes.words = WordCache::Pending;
+                    let (equal, enabled) = post.conditions(&env, &mut nodes, mode, &f.guard)?;
+                    nodes.words = WordCache::Off;
+                    let same = column::success_guard(&f.guard, &enabled);
+                    if !column::contract_accept(false, equal.len(), same) {
+                        return Err("PROOF_GAP: success guard differs from contract".into());
+                    }
+                    f.post = equal;
+                }
+                Phase::Complement(mode) => {
+                    env.contract_mode = mode;
+                    let slot = result_slot.ok_or("TYPE_ERROR: return shape")?;
+                    env.names.values[slot] = Value {
+                        reg: ret.reg,
+                        bits: ret.bits,
+                        lanes: f.fallback.clone(),
+                    };
+                    // Wide comparisons must reuse the original predicate nodes.
+                    post.conditions(&env, &mut nodes, mode, &f.guard)?;
+                }
+                Phase::Otherwise(mode) => {
+                    env.contract_mode = mode;
+                    let mut detached = Nodes::new();
+                    f.otherwise = post.conditions(&env, &mut detached, mode, &[])?.0;
+                    if !column::fallback_path(detached.ordered.len()) {
+                        return Err("PROOF_GAP: fallback contract requires inputs or constants".into());
                     }
                 }
-                44 => {
+                Phase::Finish => {
                     let unchanged = nodes.body_len == nodes.ordered.len();
                     if !column::contract_accept(true, post.cursor.tokens.len(), unchanged) {
                         return Err("PROOF_GAP: unsupported contract or unmatched expression".into());
                     }
+                    f.checks = checks.take().reasons;
                 }
-                _ => post.fixed(op)?,
             }
         }
-        f.checks = checks.into_inner().reasons;
         f.nodes = nodes.ordered;
         Ok(f)
     }
