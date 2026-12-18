@@ -127,8 +127,18 @@ and its span. An opening parenthesis makes `select(x` a choice, while
 path and export name, projections and shifted literals against the tokens.
 A rejected prefix leaves the cursor unchanged. This assumes correct token
 marks and the caller's width binding, return shape and fold context.
-Rust still parses children, resolves the selected names, supplies the body
-boundary, binds requested SSA nodes and records checks.
+
+The [child rule](bootstrap/operand.omega) determines when to return from
+a group, bind a register lane or advance a `select`. Both comparison
+operands must be scalar. The selection consumes both arms in source order.
+Each level finishes its pending addition or subtraction before reading the
+next operator. Thus `20-(7-3)-2` yields 14 and `20-7-3-2` yields 8.
+Verus checks each action, the comparison flag and the order of all four
+values when reducing a selection, including preservation of the enclosing
+values. This assumes Rust saves the arguments in order and restores the
+correct parent. Rust also resolves names, supplies the body boundary,
+binds SSA nodes and records checks. The readers for `byte`, `fold` and
+function arguments still call the expression parser for their children.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

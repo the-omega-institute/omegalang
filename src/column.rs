@@ -3956,20 +3956,57 @@ pub fn operand_form(fold: bool) -> [u64; 10] {
     generated_operand::omega_form([fold as u64]).1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires cmp <= 9,
-    ensures r[0] == 3, r[1] == 4, r[2] == 5, r[3] == 6,
-        r[4] == (if cmp == 9 { 1int } else { 0 }),
-))]
-pub fn choice(cmp: u64) -> [u64; 5] {
-    generated_operand::omega_choice([cmp]).1
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Child {
+    Done, Grouped, InvalidComparison, Save(u64, bool), Select, Lane,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (!reg && (!byte || bits <= 64)),
+    requires 1 <= state <= 7,
+    ensures r == (if state == 1 { Child::Done }
+        else if state == 2 { Child::Grouped }
+        else if state <= 4 && reg { Child::InvalidComparison }
+        else if state == 3 { Child::Save(4, end == 9) }
+        else if state == 4 { Child::Save(5, equal) }
+        else if state == 5 { Child::Save(6, equal) }
+        else if state == 6 { Child::Select }
+        else { Child::Lane }),
 ))]
-pub fn scalar_operand(reg: bool, bits: u16, byte: bool) -> bool {
-    generated_operand::omega_scalar([reg as u64, bits as u64, byte as u64]).1[0] == 1
+pub(crate) fn child(state: u64, reg: bool, end: u64, equal: bool) -> Child {
+    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end]);
+    match action {
+        0 => Child::InvalidComparison,
+        1 => Child::Done,
+        2 => Child::Grouped,
+        4 => Child::Save(action, eq == 1),
+        5 | 6 => Child::Save(action, equal),
+        7 => Child::Select,
+        _ => Child::Lane,
+    }
+}
+
+// Selects share one stack. Reduce the innermost triple without touching its parents.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(saved).len() >= 3,
+    ensures
+        final(saved)@ == old(saved)@.take(old(saved).len() - 3),
+        r.0 == old(saved)@[old(saved).len() - 3],
+        r.1 == old(saved)@[old(saved).len() - 2],
+        r.2 == old(saved)@[old(saved).len() - 1],
+        r.3 == no,
+))]
+pub(crate) fn select_parts(saved: &mut Vec<Value>, no: Value) -> (Value, Value, Value, Value) {
+    let yes = saved.pop().unwrap();
+    let right = saved.pop().unwrap();
+    let left = saved.pop().unwrap();
+    (left, right, yes, no)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (!reg && bits <= 64),
+))]
+pub fn scalar_operand(reg: bool, bits: u16) -> bool {
+    generated_operand::omega_scalar([reg as u64, bits as u64]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
