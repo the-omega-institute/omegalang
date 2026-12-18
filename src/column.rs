@@ -3603,8 +3603,8 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Clause {
-    Finish,
+enum Clause {
+    Finish(u64),
     Coverage,
     Close(u64),
     More,
@@ -3612,7 +3612,7 @@ pub enum Clause {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 4, n <= 64, done <= 64, depth <= 64, look <= 33,
+    requires mode <= 4, n <= 64, done <= 64, depth <= 64, look <= 33, outer <= 64,
     ensures
         (r == Clause::More) == (done > 0 && mode != 4 && look == 29),
         match r {
@@ -3626,25 +3626,246 @@ pub enum Clause {
                 && (strict.is_some() ==> n == guards && done < guards)
                 && if n == 0 { strict.is_none() && done == 0 && index.is_none() }
                     else { done < n && index == Some(done) },
-            Clause::Finish => done >= n && (if mode == 4 { n == guards } else { done > 0 }),
+            Clause::Finish(count) => count == outer && (done == 0 || depth == 0) && done >= n && (if mode == 4 { n == guards } else { done > 0 }),
             Clause::Coverage => mode == 4 && n != guards,
             _ => true
         },
 ))]
-pub fn next_clause(mode: u64, n: usize, done: usize, guards: usize, depth: u64, look: u64) -> Clause {
-    let (_, [action, strict]) = generated_body::omega_advance([
-        mode, n as u64, done as u64, guards as u64, depth, look,
+fn next_clause(mode: u64, n: usize, done: usize, guards: usize, depth: u64, look: u64, outer: u64) -> Clause {
+    let (_, [action, strict, next, closes]) = generated_body::omega_advance([
+        mode, n as u64, done as u64, guards as u64, depth, look, outer,
     ]);
     match action {
-        0 => Clause::Finish,
+        0 => Clause::Finish(closes),
         3 => Clause::Coverage,
         9 => Clause::Close(depth - 1),
         29 => Clause::More,
         _ => Clause::Read {
             index: if action == 1 { None } else { Some(done) },
-            next: done + 1,
+            next: next as usize,
             strict: if strict == 1 { Some(done) } else { None },
         },
+    }
+}
+
+type Conditions = Vec<(Atom, Atom)>;
+
+#[derive(Debug)]
+pub(crate) enum ClauseError {
+    Coverage,
+    Mismatch,
+    Close,
+    Depth,
+    Host(String),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait ClauseTrace {
+        // One entry per first comparison, before clearing the strict comparison buffer.
+        spec fn heads(&self) -> Seq<(Option<usize>, usize, Seq<(Atom, Atom)>)>;
+    }
+
+    pub open spec fn well_marked(c: Cursor<'_>) -> bool {
+        &&& c.position + c.tokens.len() <= 4096
+        &&& forall|i:int| 0 <= i < c.tokens.len() ==>
+            #[trigger] c.tokens[i].body <= 33 && c.tokens[i].raw.spec_bytes().len() > 0
+    }
+
+    pub open spec fn suffix_of(a: Cursor<'_>, b: Cursor<'_>) -> bool {
+        &&& a.position <= b.position
+        &&& b.position + b.tokens.len() == a.position + a.tokens.len()
+        &&& ext_equal(b.tokens@, a.tokens@.skip(b.position - a.position))
+    }
+
+    pub open spec fn order_ok(h: Seq<(Option<usize>, usize, Seq<(Atom, Atom)>)>,
+        start: usize, n: usize, strict: bool, guard: Seq<(Atom, Atom)>) -> bool {
+        forall|i:int| 0 <= i < h.len() ==> {
+            &&& #[trigger] h[i].0 == (if n == 0 { None } else { Some(i as usize) })
+            &&& h[i].1 == start
+            &&& strict ==> i < guard.len() && h[i].2.len() == 1 && h[i].2[0] == guard[i]
+        }
+    }
+
+    proof fn suffix_step(a: Cursor<'_>, b: Cursor<'_>, c: Cursor<'_>)
+        requires suffix_of(a,b), suffix_of(b,c), well_marked(a),
+        ensures suffix_of(a,c), well_marked(c),
+    {
+        assert(ext_equal(c.tokens@, a.tokens@.skip(c.position - a.position)));
+        assert forall|i:int| 0 <= i < c.tokens.len() implies
+            #[trigger] c.tokens[i].body <= 33 && c.tokens[i].raw.spec_bytes().len() > 0 by {
+            assert(c.tokens[i] == a.tokens[i + c.position - a.position]);
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait ClauseTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> ClauseTrace for T {}
+
+pub(crate) trait ClauseHost<'a>: ClauseTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(at)), mode <= 4,
+            !first ==> mode != 4 && old(self).heads().len() > 0
+                && old(self).heads().last().0 == index,
+        ensures r.is_ok() ==> suffix_of(*old(at), *final(at))
+            && old(at).position < final(at).position
+            && final(self).heads() == if first {
+                old(self).heads().push((index, old(at).position, final(ordered)@))
+            } else { old(self).heads() },
+    ))]
+    fn compare(&mut self, at: &mut Cursor<'a>, width: &mut bool, index: Option<usize>,
+        mode: u64, first: bool, equal: &mut Conditions, ordered: &mut Conditions) -> Result<(), String>;
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)),
+        ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
+            && final(self).position == old(self).position + r.unwrap() && r.unwrap() <= 64,
+    ))]
+    pub(crate) fn open_groups(&mut self) -> Result<u64, ClauseError> {
+        let count = condition_groups(self.tokens).ok_or(ClauseError::Depth)?;
+        if count > 0 {
+            self.take(count as usize, Slot::Body(5)).map_err(|_| ClauseError::Depth)?;
+        }
+        Ok(count)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), count <= 64,
+        ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
+            && final(self).position == old(self).position + count
+            && (forall|i:int| 0 <= i < count ==> #[trigger] old(self).tokens[i].body == 9),
+    ))]
+    fn close_groups(&mut self, count: u64) -> Result<(), ClauseError> {
+        let mut i = 0;
+        while i < count {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= count, count <= 64, verus_proof_expr!(self.position == old(self).position + i),
+                verus_proof_expr!(suffix_of(*old(self), *self) && well_marked(*old(self)) && well_marked(*self)),
+                verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] old(self).tokens[k].body == 9),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(count - i);
+            #[cfg(verus_keep_ghost)]
+            let before = *self;
+            if self.take(1, Slot::Body(9)).is_err() { return Err(ClauseError::Close); }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                suffix_step(*old(self), before, *self);
+                assert(old(self).tokens[i as int] == before.tokens[0]);
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), old(host).heads().len() == 0,
+            mode <= 4, n <= 64, mode == 4 ==> n > 0, initial <= 64, outer <= 64,
+        ensures r.is_ok() ==> {
+            &&& suffix_of(*old(self), *final(self))
+            &&& final(self).position > old(self).position + outer
+            &&& forall|k:int| 0 <= k < outer ==> #[trigger] old(self).tokens[
+                final(self).position - old(self).position - outer + k].body == 9
+            &&& final(host).heads().len() == (if n == 0 { 1int } else { n as int })
+            &&& order_ok(final(host).heads(), old(self).position, n, mode == 4, guard@)
+            &&& mode == 4 ==> n == guard.len() && r.unwrap().1.len() == 0
+        },
+    ))]
+    pub(crate) fn clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
+        mode: u64, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
+        -> Result<(Conditions, Conditions), ClauseError>
+    {
+        let start = *self;
+        let used = *width;
+        let (mut equal, mut ordered) = (Vec::new(), Vec::new());
+        let (mut done, mut depth, mut lane) = (0usize, 0u64, None);
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                mode <= 4, n <= 64, initial <= 64, outer <= 64, depth <= 64,
+                verus_proof_expr!(mode == 4 ==> n > 0 && ordered.len() == 0),
+                verus_proof_expr!(start == *old(self) && well_marked(start)
+                    && suffix_of(start, *self) && well_marked(*self)),
+                verus_proof_expr!(done <= if n == 0 { 1usize } else { n }),
+                verus_proof_expr!(done > 0 ==> self.position > start.position
+                    && host.heads().last().0 == lane),
+                verus_proof_expr!(host.heads().len() == done
+                    && order_ok(host.heads(), start.position, n, mode == 4, guard@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((64 - done, self.tokens.len()));
+            let look = if self.tokens.is_empty() { 0 } else { self.tokens[0].body };
+            #[cfg(verus_keep_ghost)]
+            let prior = *self;
+            let (first, strict) = match next_clause(mode, n, done, guard.len(), depth, look, outer) {
+                Clause::Finish(count) => {
+                    self.close_groups(count)?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        suffix_step(start, prior, *self);
+                        assert forall|k:int| 0 <= k < count implies #[trigger] start.tokens[
+                            self.position - start.position - count + k].body == 9 by {
+                            assert(prior.tokens[k] == start.tokens[prior.position - start.position + k]);
+                        }
+                    }
+                    return Ok((equal, ordered));
+                }
+                Clause::Coverage => return Err(ClauseError::Coverage),
+                Clause::Close(next) => {
+                    if self.take(1, Slot::Body(9)).is_err() { return Err(ClauseError::Close); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! { suffix_step(start, prior, *self); }
+                    depth = next;
+                    continue;
+                }
+                Clause::More => {
+                    if self.take(1, Slot::Body(29)).is_err() { return Err(ClauseError::Depth); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! { suffix_step(start, prior, *self); }
+                    #[cfg(verus_keep_ghost)]
+                    let after = *self;
+                    depth += self.open_groups()?;
+                    if depth > 64 { return Err(ClauseError::Depth); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! { suffix_step(start, after, *self); }
+                    (false, None)
+                }
+                Clause::Read { index, next, strict } => {
+                    *self = start;
+                    *width = used;
+                    lane = index;
+                    depth = initial;
+                    done = next;
+                    (true, strict)
+                }
+            };
+            #[cfg(verus_keep_ghost)]
+            let at = *self;
+            #[cfg(verus_keep_ghost)]
+            let prior_heads: Ghost<Seq<(Option<usize>, usize, Seq<(Atom, Atom)>)>> =
+                verus_exec_expr!(Ghost(host.heads()));
+            if let Err(e) = host.compare(self, width, lane, mode, first, &mut equal, &mut ordered) {
+                return Err(ClauseError::Host(e));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { suffix_step(start, at, *self); }
+            if let Some(slot) = strict {
+                if !failure_guard(guard, &ordered, slot) { return Err(ClauseError::Mismatch); }
+                ordered.clear();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if first {
+                    assert(ext_equal(host.heads().drop_last(), prior_heads@));
+                    assert(host.heads().last().0 == lane);
+                }
+            }
+        }
     }
 }
 

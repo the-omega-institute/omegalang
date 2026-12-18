@@ -9060,6 +9060,33 @@ fn condition_groups_preserve_lane_order_scope_and_strict_complements() {
 }
 
 #[test]
+fn condition_groups_match_every_strict_slot_before_closing_the_binder() {
+    let source = |wrong: Option<usize>| {
+        let check = (0..64).map(|i| {
+            let limit = if Some(i) == wrong { 2 } else { 1 };
+            format!("x[{i}] >= {limit}")
+        }).collect::<Vec<_>>().join(" && ");
+        let witness = ["1"; 64].join(",");
+        format!("fn keep(x:Reg[64])->(bool,Reg[64]) witness(x=[{witness}])
+            requires forall i in 0..64 => x[i] <= 2
+            ensures result.0 == true ==> (({check}) && result.1 == x)
+            ensures result.0 == false ==> ((exists i in 0..64 => ((x[i] < 1)))) && result.1 == x
+            {{if {check} {{return (true,x);}} else {{return (false,x);}}}}")
+    };
+    let f = front::parse(&source(None)).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(f.guard.len(), 64);
+    assert_eq!(native::interpret(&f, &[1; 64]).unwrap(), (true, vec![1; 64]));
+    for i in 0..64 {
+        let mut input = vec![1; 64];
+        input[i] = 0;
+        assert_eq!(native::interpret(&f, &input).unwrap(), (false, input));
+        assert_eq!(front::parse(&source(Some(i))).unwrap_err(),
+            "PROOF_GAP: failure guard differs from contract", "slot {i}");
+    }
+}
+
+#[test]
 fn condition_groups_enforce_the_scanner_limit_and_require_every_delimiter() {
     let src = |n: usize, m: usize| format!(
         "fn id(x:U64)->U64 witness(x=1) requires x<=2 ensures {}result==x{} {{return x;}}",

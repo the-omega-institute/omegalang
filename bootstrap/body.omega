@@ -123,22 +123,23 @@ fn group_scan(leading:U64,live:U64,depth:U64,look:U64) -> Reg[2]
 }
 
 // done counts lanes already started. First dispatch has no preceding term.
+// On finish only the binder's own delimiters remain. A read takes slot done.
 // 0 finish, 1 single, 2 indexed, 3 coverage error, 9 close, 29 conjunction.
-fn advance(mode:U64,n:U64,done:U64,guards:U64,depth:U64,look:U64) -> Reg[2]
-    witness(mode=4,n=2,done=1,guards=2,depth=1,look=9)
-    requires mode<=4 && n<=64 && done<=64 && depth<=64 && look<=33
+fn advance(mode:U64,n:U64,done:U64,guards:U64,depth:U64,look:U64,outer:U64) -> Reg[4]
+    witness(mode=4,n=2,done=1,guards=2,depth=1,look=9,outer=2)
+    requires mode<=4 && n<=64 && done<=64 && depth<=64 && look<=33 && outer<=64
     ensures result==[select(done<=0,
         select(mode==4,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),select(n<=0,1,2)),
         select(mode==4,select(depth<=0,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),9),
             select(look==29,29,select(depth<=0,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),9)))),
-        select(mode==4,1,0)]
+        select(mode==4,1,0),done+1,select(n<=done,outer,0)]
 {
     let lane=select(n<=done,0,2);
     let next=select(mode==4,select(n==guards,lane,3),lane);
     let first=select(mode==4,next,select(n<=0,1,2));
     let close=select(depth<=0,next,9);
     let after=select(mode==4,close,select(look==29,29,close));
-    return [select(done<=0,first,after),select(mode==4,1,0)];
+    return [select(done<=0,first,after),select(mode==4,1,0),done+1,select(n<=done,outer,0)];
 }
 
 // Success consumes the complete list in order. Failure supplies just
