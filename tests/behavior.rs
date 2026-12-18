@@ -1131,6 +1131,64 @@ fn emission_preserves_unsorted_inputs_and_records_each_word_once() {
 }
 
 #[test]
+fn trace_history_keeps_order_and_carry_identity_across_both_projections() {
+    use front::{Atom::*, Function, Node::*, Op::*};
+
+    let word = |op, x, y, carry, high| Limb { op, x, y, carry, high };
+    let (x, y, z) = (Param(0), Param(1), Const(0));
+    let nodes = vec![
+        word(Sub, x, y, z, true), // Predicate cannot stand in for the body.
+        word(Sub, x, y, z, false),
+        word(Add, x, y, z, false),
+        word(Add, y, x, z, true),
+        word(Add, x, y, Temp(0), true),
+        word(Add, x, y, z, true),
+        word(Sub, x, y, z, true),
+        word(Add, x, y, Temp(0), false),
+        word(Add, y, x, z, false),
+        Binary(Add, Temp(7), Temp(8)),
+    ];
+    let f = Function {
+        name: "history".into(),
+        inputs: 2,
+        witness: vec![3, 2],
+        nodes,
+        predicate_len: 1,
+        requires: vec![(x, Const(4)), (y, Const(4))],
+        result: vec![Temp(9)],
+        ..Function::default()
+    };
+    let flags = column::trace_nodes(&f.nodes, 1).unwrap();
+    assert_eq!(flags.iter().enumerate().filter_map(|(i, p)| p.1.then_some(i))
+        .collect::<Vec<_>>(), [5, 6, 7, 8]);
+    let (_, script) = single_replay("", &f, &[vec![3, 2], vec![2, 3]], 0).unwrap();
+    for (i, rows) in [
+        ["3 2 5", "5 0 5", "2 3 5", "5 0 5", "3 2 5", "5 0 5", "5 5 10"],
+        ["2 3 5", "5 0 5", "3 2 5", "5 0 5", "2 3 5", "5 1 6", "6 5 11"],
+    ].iter().enumerate() {
+        let prefix = format!("(arithmetic 'replay{i}_");
+        let actual: Vec<_> = script.lines().filter_map(|l| l.trim().strip_prefix(&prefix))
+            .filter_map(|s| s.split_once(" 'a ")?.1.strip_suffix(')')).collect();
+        assert_eq!(&actual, rows);
+    }
+}
+
+#[test]
+fn trace_history_keeps_full_literals_through_the_last_slot() {
+    use front::{Atom::*, Node::Limb, Op::Add};
+    let mut nodes: Vec<_> = (0..front::SSA_NODES).map(|i| Limb {
+        op: Add, x: Const(u64::MAX - ((i as u64) << 32)), y: Const(0), carry: Const(0), high: false,
+    }).collect();
+    let plans = column::trace_nodes(&nodes, 0).unwrap();
+    assert_eq!(plans.len(), nodes.len());
+    assert!(plans.iter().all(|(_, seen)| !seen));
+    *nodes.last_mut().unwrap() = nodes[0];
+    assert!(column::trace_nodes(&nodes, 0).unwrap().last().unwrap().1);
+    nodes.push(nodes[0]);
+    assert!(column::trace_nodes(&nodes, 0).is_none());
+}
+
+#[test]
 fn trace_writes_both_limb_results_and_keeps_equal_sources_distinct() {
     use front::{Atom::*, Function, Node::*, Op::*};
     let word = |x, high| Limb { op: Add, x, y: Const(1), carry: Const(0), high };

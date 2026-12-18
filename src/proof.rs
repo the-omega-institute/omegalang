@@ -416,16 +416,11 @@ pub fn replay(
     Ok(())
 }
 
-// verus-boundary 24bdb8027edf756fb695a71f571e3f4127c31bac9565a79a1a57cf42674b943b Bind immutable SSA nodes, body word keys and ordered checks once per function.
+// verus-boundary 82cff9be6ca941fe624035b628d3089a6a6eb0b9141762fe5646277aa91126f5 Supply immutable SSA nodes and ordered checks once per function.
 fn prepare(f: &Function) -> Result<column::TraceProgram<'_>> {
     validate(f)?;
-    let mut recorded = std::collections::BTreeSet::new();
-    let nodes = f.nodes.iter().enumerate().map(|(i, node)| {
-        let plan = node.emission(false);
-        // Predicate borrows never cover a later body conversion.
-        let seen = i >= f.predicate_len && plan.word_key().is_some_and(|key| !recorded.insert(key));
-        (plan, seen)
-    }).collect();
+    let nodes = column::trace_nodes(&f.nodes, f.predicate_len)
+        .ok_or_else(|| format!("CAPACITY: SSA node {}", crate::front::SSA_NODES))?;
     Ok(column::TraceProgram {
         inputs: f.inputs, prefix: f.predicate_len, nodes, countdown: f.countdown,
         premises: &f.requires, guards: &f.guard, checks: f.checks.keys().copied().collect(),

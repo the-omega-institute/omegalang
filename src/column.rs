@@ -7746,10 +7746,13 @@ verus! {
     }
 }
 
-impl Node {
-    #[cfg_attr(verus_keep_ghost, verus_spec(p =>
-        ensures p.kind <= 4, p.statement <= 4, p.mode <= 3,
-            match self {
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Emission {
+        pub open spec fn emits(self, n: Node, spec: bool) -> bool {
+            let p = self;
+            &&& p.kind <= 4 && p.statement <= 4 && p.mode <= 3
+            &&& match n {
                 Node::Binary(op, a, b) =>
                     p.statement == (if op == Op::Add { 0int } else { 1int })
                     && p.kind == p.statement && !p.check && p.args[0] == a && p.args[1] == b,
@@ -7762,8 +7765,13 @@ impl Node {
                     && p.mode == (if spec { 2int } else { 0int }) + (if op == Op::Sub { 1int } else { 0int })
                     && p.check == (!spec && carry != Atom::Const(0) && carry != Atom::Const(1))
                     && p.args[0] == x && p.args[1] == y && p.args[2] == carry,
-            },
-    ))]
+            }
+        }
+    }
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(p => ensures p.emits(self, spec)))]
     pub fn emission(self, spec: bool) -> Emission {
         let (tag, a, b, c, d) = self.ordered();
         let (origin, value) = key(c);
@@ -8002,18 +8010,6 @@ pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
 }
 
 impl Emission {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (if self.kind == 2 || self.kind == 3 {
-            Some((self.kind == 2, self.args[0], self.args[1], self.args[2]))
-        } else { None }),
-    ))]
-    pub fn word_key(&self) -> Option<(bool, Atom, Atom, Atom)> {
-        match self.kind {
-            2 | 3 => Some((self.kind == 2, self.args[0], self.args[1], self.args[2])),
-            _ => None,
-        }
-    }
-
     // The unused slots in ordered() need not denote valid inputs.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.kind <= 4,
@@ -10901,4 +10897,159 @@ pub(crate) fn propagate(pre: &[(Atom, Atom)], guards: &[(Atom, Atom)], rs: &mut 
             }
         }
     }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn limb_sources(n: Node) -> Option<(Op, Atom, Atom, Atom)> {
+        match n {
+            Node::Limb { op, x, y, carry, .. } => Some((op,x,y,carry)),
+            _ => None,
+        }
+    }
+
+    pub open spec fn repeated_word(ns: Seq<Node>, prefix: usize, i: int) -> bool {
+        limb_sources(ns[i]).is_some() && exists|j:int| prefix <= j < i &&
+            #[trigger] limb_sources(ns[j]) == limb_sources(ns[i])
+    }
+
+    #[verifier::opaque]
+    spec fn record_key(n: Node) -> NodeKey {
+        let (op,x,y,c) = limb_sources(n).unwrap();
+        let (a,b,d) = (rust_key(x),rust_key(y),rust_key(c));
+        [if op == Op::Add { 2u64 } else { 3u64 }, a.0 as u64, a.1 as u64,
+         b.0 as u64, b.1 as u64, d.0 as u64, d.1 as u64, 0, 0]
+    }
+
+    proof fn same_record(a: Node, b: Node)
+        requires limb_sources(a).is_some(), limb_sources(b).is_some(),
+        ensures (record_key(a) == record_key(b)) == (limb_sources(a) == limb_sources(b)),
+    { reveal(record_key); }
+
+    spec fn is_trace_limb(ns: Seq<Node>, j: int) -> bool {
+        limb_sources(ns[j]).is_some()
+    }
+
+    pub closed spec fn history_ok(ns: Seq<Node>, prefix: usize, i: int, rows: Seq<(NodeKey,usize)>) -> bool {
+        &&& rows.len() <= i
+        &&& forall|r:int| 0 <= r < rows.len() ==> {
+            let j = (#[trigger] rows[r]).1 as int;
+            prefix <= j < i && limb_sources(ns[j]).is_some() && rows[r].0 == record_key(ns[j])
+        }
+        &&& forall|j:int| prefix <= j < i && #[trigger] is_trace_limb(ns,j) ==>
+            exists|r:int| 0 <= r < rows.len() && (#[trigger] rows[r]).0 == record_key(ns[j])
+    }
+
+    proof fn history_step(ns: Seq<Node>, prefix: usize, i: usize, k: NodeKey,
+                          before: Seq<(NodeKey,usize)>, after: Seq<(NodeKey,usize)>, seen: bool)
+        requires
+            i < ns.len(), history_ok(ns, prefix, i as int, before),
+            (k[0] != 0) == (prefix <= i && limb_sources(ns[i as int]).is_some()),
+            k[0] != 0 ==> k == record_key(ns[i as int]),
+            if k[0] == 0 { !seen && after == before }
+            else if exists|r:int| 0 <= r < before.len() && before[r].0 == k {
+                seen && after == before
+            } else { !seen && after == before.push((k,i)) },
+        ensures seen == repeated_word(ns, prefix, i as int),
+            history_ok(ns, prefix, i+1, after),
+    {
+        assert(seen == repeated_word(ns, prefix, i as int)) by {
+            if seen {
+                let r = choose|r:int| 0 <= r < before.len() && before[r].0 == k;
+                let j = before[r].1 as int;
+                same_record(ns[j], ns[i as int]);
+                assert(limb_sources(ns[j]) == limb_sources(ns[i as int]));
+            }
+            if repeated_word(ns, prefix, i as int) {
+                let j = choose|j:int| prefix <= j < i && limb_sources(ns[j]) == limb_sources(ns[i as int]);
+                assert(is_trace_limb(ns,j));
+                same_record(ns[j], ns[i as int]);
+                assert(exists|r:int| 0 <= r < before.len() && before[r].0 == k);
+                assert(seen);
+            }
+        }
+        assert forall|r:int| 0 <= r < after.len() implies {
+            let j = (#[trigger] after[r]).1 as int;
+            prefix <= j < i+1 && limb_sources(ns[j]).is_some() && after[r].0 == record_key(ns[j])
+        } by {
+            if r < before.len() { assert(after[r] == before[r]); }
+            else { assert(after[r] == (k,i)); }
+        }
+        assert forall|j:int| prefix <= j < i+1 && #[trigger] is_trace_limb(ns,j)
+            implies exists|r:int| 0 <= r < after.len() && (#[trigger] after[r]).0 == record_key(ns[j]) by {
+            if j < i {
+                assert(is_trace_limb(ns,j));
+                let r = choose|r:int| 0 <= r < before.len() && before[r].0 == record_key(ns[j]);
+                assert(after[r] == before[r]);
+            } else if seen {
+                let r = choose|r:int| 0 <= r < before.len() && before[r].0 == k;
+                assert(after[r].0 == k);
+            } else {
+                assert(after[before.len() as int].0 == k);
+            }
+        }
+        assert(history_ok(ns, prefix, i+1, after));
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0.emits(n, false), (r.1[0] != 0) == (prefix <= i && limb_sources(n).is_some()),
+        r.1[0] != 0 ==> r.1 == record_key(n),
+))]
+fn trace_entry(n: Node, i: usize, prefix: usize) -> (Emission, NodeKey) {
+    let p = n.emission(false);
+    let ((a,x),(b,y),(d,bit)) = (key(p.args[0]),key(p.args[1]),key(p.args[2]));
+    let k = generated_word::omega_trace_key([p.kind, i as u64, prefix as u64, a,x,b,y,d,bit]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(record_key); if k[0] != 0 { assert(ext_equal(k, record_key(n))); } }
+    (p,k)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (nodes.len() <= 4096),
+        r.is_some() ==> r.unwrap().len() == nodes.len(),
+        r.is_some() ==> forall|j:int| 0 <= j < nodes.len() ==> {
+            let row = #[trigger] r.unwrap()@[j];
+            row.0.emits(nodes[j], false) && row.1 == repeated_word(nodes@, prefix, j)
+        },
+))]
+pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<(Emission,bool)>> {
+    if nodes.len() > 4096 { return None; }
+    let mut words = node_index();
+    let mut out: Vec<(Emission, bool)> = Vec::with_capacity(nodes.len());
+    let mut i = 0usize;
+    while i < nodes.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            nodes.len() <= 4096, out.len() == i, i <= nodes.len(),
+            verus_proof_expr!(words.valid() && history_ok(nodes@, prefix, i as int, words.entries())),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> {
+                let row = #[trigger] out@[j];
+                row.0.emits(nodes[j], false) && row.1 == repeated_word(nodes@, prefix, j)
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((nodes.len() - i,));
+        let (plan, k) = trace_entry(nodes[i], i, prefix);
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<Seq<(NodeKey,usize)>> = verus_exec_expr!(Ghost(words.entries()));
+        let seen = if k[0] == 0 { false } else {
+            let slot = words.first(k, i);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if exists|r:int| 0 <= r < before@.len() && before@[r].0 == k {
+                    let r = choose|r:int| 0 <= r < before@.len() && before@[r] == (k, slot);
+                    assert(slot < i);
+                }
+            }
+            slot != i
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            history_step(nodes@, prefix, i, k, before@, words.entries(), seen);
+        }
+        out.push((plan,seen));
+        i += 1;
+    }
+    Some(out)
 }

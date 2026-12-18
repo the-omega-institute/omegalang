@@ -176,6 +176,18 @@ fn emit_plan(tag:U64, spec:U64, origin:U64, value:U64) -> Reg[4]
     return [stmt,mode,check,record];
 }
 
+// Only body limbs share a record. Discard the projection but keep
+// the operation, source order and full identities including carry.
+fn trace_key(kind:U64,at:U64,prefix:U64,x:Reg[2],y:Reg[2],bit:Reg[2]) -> Reg[9]
+    witness(kind=3,at=5,prefix=5,x=[0,1],y=[1,0],bit=[2,4])
+    requires kind<=4
+    ensures result==[select(prefix<=at,select(kind==2,2,select(kind==3,3,0)),0),
+        x[0],x[1],y[0],y[1],bit[0],bit[1],0,0]
+{
+    let word=select(kind==2,2,select(kind==3,3,0));
+    return [select(prefix<=at,word,0),x[0],x[1],y[0],y[1],bit[0],bit[1],0,0];
+}
+
 // Operation to record (5 covered, 6 invalid), live operand count, result.
 // A covered limb still needs all three sources and its own result.
 // Output 0 is exact, 1 selects, 2 returns a low word, 3 an outgoing bit.
