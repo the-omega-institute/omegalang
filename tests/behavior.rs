@@ -579,6 +579,53 @@ fn word_intervals_follow_the_success_guard_and_exact_operand_identity() {
 }
 
 #[test]
+fn input_ranges_match_reachability_before_and_after_guards() {
+    use column::{Atom::*, Interval};
+    let full = Interval { lo: 0, hi: u64::MAX };
+    let links = [(0,1), (1,2), (2,0), (0,2), (1,0), (2,1)];
+    for mask in 0..64 {
+        let mut edges = vec![(Param(0), Param(0)), (Param(1), Temp(0)),
+            (Param(usize::MAX), Param(1)), (Param(2), Param(3))];
+        let mut path = [[false; 3]; 3];
+        for (k, &(a,b)) in links.iter().enumerate() {
+            if mask & (1 << k) != 0 {
+                edges.push((Param(a), Param(b)));
+                path[a][b] = true;
+            }
+        }
+        // Warshall closure, independent of edge order and endpoint updates.
+        for k in 0..3 {
+            path[k][k] = true;
+            for i in 0..3 {
+                for j in 0..3 {
+                    path[i][j] |= path[i][k] && path[k][j];
+                }
+            }
+        }
+        edges.push((Const(5), Param(0)));
+        for high in [4, 250] {
+            let guard = [(Param(2), Const(high))];
+            let mut rs = [full; 3];
+            column::propagate(&edges, &[], &mut rs);
+            for i in 0..3 {
+                assert_eq!(rs[i], Interval { lo: if path[0][i] { 5 } else { 0 }, hi: u64::MAX });
+            }
+            column::propagate(&edges, &guard, &mut rs);
+            for i in 0..3 {
+                assert_eq!(rs[i], Interval {
+                    lo: if path[0][i] { 5 } else { 0 },
+                    hi: if path[i][2] { high } else { u64::MAX },
+                });
+            }
+        }
+    }
+    column::propagate(&[], &[(Const(1), Param(0))], &mut []);
+    let mut one = [full];
+    column::propagate(&[], &[(Const(9), Param(0)), (Param(0), Const(7))], &mut one);
+    assert_eq!(one, [Interval { lo: 9, hi: 7 }]);
+}
+
+#[test]
 fn input_ranges_follow_directed_chains_without_rewriting_the_filter() {
     use column::{Atom::*, Interval};
     let src = "fn pad(x:Nat[8],y:Nat[8])->Nat[8] witness(x=3,y=4)

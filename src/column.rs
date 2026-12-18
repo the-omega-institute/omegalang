@@ -10675,3 +10675,230 @@ pub fn cleared_borrow(prefix: &[Node], bounds: &[(Atom, Atom)], x: Atom, y: Atom
     }
     false
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn endpoint(a: Atom, rs: Seq<Interval>) -> Interval {
+        match a {
+            Atom::Const(n) => Interval { lo: n, hi: n },
+            Atom::Param(i) if i < rs.len() => rs[i as int],
+            _ => Interval { lo: 0, hi: u64::MAX },
+        }
+    }
+
+    pub open spec fn in_ranges(xs: Seq<u64>, rs: Seq<Interval>) -> bool {
+        xs.len() == rs.len() && forall|i: int| 0 <= i < xs.len() ==>
+            rs[i].lo <= #[trigger] xs[i] <= rs[i].hi
+    }
+
+    pub open spec fn input_value(a: Atom, xs: Seq<u64>) -> Option<u64> {
+        match a {
+            Atom::Const(n) => Some(n),
+            Atom::Param(i) if i < xs.len() => Some(xs[i as int]),
+            _ => None,
+        }
+    }
+
+    pub open spec fn allowed_input(b: (Atom, Atom), xs: Seq<u64>) -> bool {
+        match (input_value(b.0, xs), input_value(b.1, xs)) {
+            (Some(x), Some(y)) => x <= y,
+            _ => true,
+        }
+    }
+
+    pub open spec fn meets(bounds: Seq<(Atom, Atom)>, xs: Seq<u64>) -> bool {
+        forall|k: int| 0 <= k < bounds.len() ==> allowed_input(#[trigger] bounds[k], xs)
+    }
+
+    pub open spec fn retains(before: Seq<Interval>, after: Seq<Interval>, edges: Seq<(Atom, Atom)>) -> bool {
+        forall|xs: Seq<u64>| #[trigger] in_ranges(xs, before) && meets(edges, xs)
+            ==> in_ranges(xs, after)
+    }
+
+    // Mathematical effect at each index, including a comparison with itself.
+    pub open spec fn restricted(b: (Atom, Atom), rs: Seq<Interval>, i: int) -> Interval {
+        let left = endpoint(b.0, rs);
+        let right = endpoint(b.1, rs);
+        Interval {
+            lo: if b.1 == Atom::Param(i as usize) && left.lo > rs[i].lo { left.lo } else { rs[i].lo },
+            hi: if b.0 == Atom::Param(i as usize) && right.hi < rs[i].hi { right.hi } else { rs[i].hi },
+        }
+    }
+
+    pub open spec fn sweep_prefix(bounds: Seq<(Atom, Atom)>, rs: Seq<Interval>, n: int) -> Seq<Interval>
+        decreases n,
+    {
+        if n <= 0 { rs } else {
+            let last = sweep_prefix(bounds, rs, n - 1);
+            Seq::new(rs.len(), |i: int| restricted(bounds[n - 1], last, i))
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == endpoint(a, rs@),
+))]
+pub(crate) fn input_range(a: Atom, rs: &[Interval]) -> Interval {
+    match a {
+        Atom::Const(n) => Interval { lo: n, hi: n },
+        Atom::Param(i) if i < rs.len() => rs[i],
+        _ => Interval { lo: 0, hi: u64::MAX },
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(changed =>
+    ensures final(rs).len() == old(rs).len(),
+        !changed ==> final(rs)@ == old(rs)@,
+        forall|i: int| 0 <= i < final(rs).len() ==> #[trigger] final(rs)@[i] ==
+            restricted(edge, old(rs)@, i),
+        forall|xs: Seq<u64>| #[trigger] in_ranges(xs, old(rs)@) && allowed_input(edge, xs)
+            ==> in_ranges(xs, final(rs)@),
+))]
+fn relax_input(edge: (Atom, Atom), rs: &mut [Interval]) -> bool {
+    let (a, b) = edge;
+    let x = input_range(a, rs);
+    let y = input_range(b, rs);
+    let (hi, lo) = tighten(a, b, x, y);
+    let mut changed = false;
+    if let Atom::Param(i) = a {
+        if i < rs.len() && hi != x.hi {
+            rs[i] = Interval { lo: x.lo, hi };
+            changed = true;
+        }
+    }
+    if let Atom::Param(j) = b {
+        if j < rs.len() && lo != y.lo {
+            rs[j] = Interval { lo, hi: y.hi };
+            changed = true;
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|xs: Seq<u64>| #[trigger] in_ranges(xs, old(rs)@) && allowed_input(edge, xs)
+            implies in_ranges(xs, rs@) by {
+            if let Atom::Param(i) = a { if i < rs.len() { assert(x.lo <= xs[i as int] <= x.hi); } }
+            if let Atom::Param(j) = b { if j < rs.len() { assert(y.lo <= xs[j as int] <= y.hi); } }
+            assert forall|i: int| 0 <= i < xs.len() implies
+                rs@[i].lo <= #[trigger] xs[i] <= rs@[i].hi by {}
+        }
+    }
+    changed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(changed =>
+    ensures final(rs).len() == old(rs).len(),
+        !changed ==> final(rs)@ == old(rs)@,
+        final(rs)@ == sweep_prefix(edges@, old(rs)@, edges.len() as int),
+        retains(old(rs)@, final(rs)@, edges@),
+))]
+fn relax_list(edges: &[(Atom, Atom)], rs: &mut [Interval]) -> bool {
+    let mut changed = false;
+    let mut i = 0;
+    while i < edges.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= edges.len(),
+            verus_proof_expr!(rs.len() == old(rs).len()),
+            verus_proof_expr!(!changed ==> rs@ == old(rs)@),
+            verus_proof_expr!(rs@ == sweep_prefix(edges@, old(rs)@, i as int)),
+            verus_proof_expr!(retains(old(rs)@, rs@, edges@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((edges.len() - i,));
+        changed |= relax_input(edges[i], rs);
+        i += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(rs@, sweep_prefix(edges@, old(rs)@, i as int))); }
+    }
+    changed
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn pass(pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>, rs: Seq<Interval>)
+        -> Seq<Interval>
+    {
+        sweep_prefix(guards, sweep_prefix(pre, rs, pre.len() as int), guards.len() as int)
+    }
+
+    pub open spec fn passes(pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>, rs: Seq<Interval>, n: int)
+        -> Seq<Interval>
+        decreases n,
+    {
+        if n <= 0 { rs } else { passes(pre, guards, pass(pre, guards, rs), n - 1) }
+    }
+
+    proof fn stable_pass(pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>, rs: Seq<Interval>, n: int)
+        requires pass(pre, guards, rs) == rs,
+        ensures passes(pre, guards, rs, n) == rs,
+        decreases n,
+    {
+        if n > 0 { stable_pass(pre, guards, rs, n - 1); }
+    }
+
+    pub open spec fn retains_both(before: Seq<Interval>, after: Seq<Interval>,
+        pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>) -> bool
+    {
+        forall|xs: Seq<u64>| #[trigger] in_ranges(xs, before) && meets(pre, xs) && meets(guards, xs)
+            ==> in_ranges(xs, after)
+    }
+}
+
+// One dispatch per nonempty list, never one dispatch per comparison.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(rs).len() == old(rs).len(),
+        final(rs)@ == passes(pre@, guards@, old(rs)@, old(rs).len() as int),
+        retains_both(old(rs)@, final(rs)@, pre@, guards@),
+))]
+pub(crate) fn propagate(pre: &[(Atom, Atom)], guards: &[(Atom, Atom)], rs: &mut [Interval]) {
+    let mut left = rs.len();
+    let mut p = pre.len();
+    let mut g = guards.len();
+    let mut changed = false;
+    #[cfg(verus_keep_ghost)]
+    let mut start: Ghost<Seq<Interval>> = verus_exec_expr!(Ghost(rs@));
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            p == 0 || p == pre.len(),
+            g == 0 || g == guards.len(),
+            p == 0 || g == guards.len(),
+            verus_proof_expr!(rs.len() == old(rs).len() && start@.len() == rs.len()),
+            verus_proof_expr!(retains_both(old(rs)@, rs@, pre@, guards@)),
+            verus_proof_expr!(!changed ==> rs@ == start@),
+            verus_proof_expr!(rs@ == sweep_prefix(guards@, sweep_prefix(pre@, start@,
+                pre.len() - p), guards.len() - g)),
+            verus_proof_expr!(passes(pre@, guards@, start@, left as int) ==
+                passes(pre@, guards@, old(rs)@, old(rs).len() as int)),
+            verus_proof_expr!(left == 0 ==> rs@ == start@),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((left, p, g));
+        match generated_scout::omega_sweep([left as u64, p as u64, g as u64, changed as u64]).1[0] {
+            1 => {
+                changed |= relax_list(pre, rs);
+                p = 0;
+            }
+            2 => {
+                changed |= relax_list(guards, rs);
+                g = 0;
+            }
+            3 => {
+                #[cfg(verus_keep_ghost)]
+                { start = verus_exec_expr!(Ghost(rs@)); }
+                p = pre.len();
+                g = guards.len();
+                changed = false;
+                left -= 1;
+            }
+            _ => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if left > 1 { stable_pass(pre@, guards@, start@, left as int); }
+                    if left == 1 { reveal_with_fuel(passes, 2); }
+                }
+                return;
+            }
+        }
+    }
+}
