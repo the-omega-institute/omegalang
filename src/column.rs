@@ -12737,6 +12737,216 @@ pub enum TypeError { Eof, Malformed, Identifier, Shadow, Literal, Extent }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeUse<'a> { Alias(&'a str), Builtin(Type) }
 
+#[derive(Debug)]
+pub(crate) enum SignatureError<'a> {
+    Mark(u64, &'a str),
+    Identifier(&'a str),
+    Shadow(&'a str),
+    Type(TypeError),
+    Unknown,
+    Duplicate,
+    Continuation,
+}
+
+pub(crate) struct Signature<'a> {
+    pub names: Vec<&'a str>,
+    pub params: Vec<Type>,
+    pub output: Type,
+    pub pair: bool,
+    pub given: bool,
+    pub used: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait FormalTrace {
+        spec fn formals(&self) -> Seq<(Seq<u8>,Type)>;
+    }
+
+    pub open spec fn marked_types(c: Cursor<'_>) -> bool {
+        &&& c.position + c.tokens.len() <= 4096
+        &&& forall|i:int| 0 <= i < c.tokens.len() ==> #[trigger] c.tokens[i].operand <= 20
+    }
+
+    proof fn type_suffix(a: Cursor<'_>, b: Cursor<'_>, c: Cursor<'_>)
+        requires marked_types(a), suffix_of(a,b), suffix_of(b,c),
+        ensures suffix_of(a,c), marked_types(c),
+    {
+        assert(ext_equal(c.tokens@, a.tokens@.skip(c.position - a.position)));
+        assert forall|i:int| 0 <= i < c.tokens.len() implies
+            #[trigger] c.tokens[i].operand <= 20 by {
+            assert(c.tokens[i] == a.tokens[i + c.position - a.position]);
+        }
+    }
+
+    pub open spec fn field_start(ts: Seq<Token<'_>>, binding: Option<(&[u8],u64)>,
+        prior: u64, name: &str) -> bool {
+        let i = if prior == 0 { 1int } else { 0int };
+        &&& prior <= 1 && ts.len() >= i+2
+        &&& prior == 0 ==> ts[0].operand == 1
+        &&& well_named(ts[i], binding) && ts[i].raw == name && ts[i+1].operand == 18
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait FormalTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> FormalTrace for T {}
+
+pub(crate) trait FormalTable: FormalTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires input_type(ty),
+        ensures r ==> final(self).formals() == old(self).formals().push((name.spec_bytes(),ty)),
+    ))]
+    fn formal(&mut self, name: &str, ty: Type) -> bool;
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait AliasTrace {
+        spec fn aliases(&self) -> Map<Seq<u8>,Type>;
+    }
+
+    pub open spec fn reads(a: Cursor<'_>, b: Cursor<'_>, binding: Option<(&[u8],u64)>,
+        aliases: Map<Seq<u8>,Type>, used: bool, ty: Type, seen: bool) -> bool
+    {
+        let ts = a.tokens@;
+        let n = b.position - a.position;
+        &&& suffix_of(a,b) && n > 0 && input_type(ty)
+        &&& type_read(ts,binding,used,n,Ok((TypeUse::Builtin(ty),seen)))
+            || (ts.len() > 0 && aliases.dom().contains(ts[0].raw.spec_bytes())
+                && aliases[ts[0].raw.spec_bytes()] == ty
+                && type_read(ts,binding,used,n,Ok((TypeUse::Alias(ts[0].raw),seen))))
+    }
+
+    pub open spec fn follows(a: Cursor<'_>, b: Cursor<'_>, op: u64) -> bool {
+        &&& 1 <= op <= 3 && parameter_action(a.tokens@,true) == op
+        &&& suffix_of(a,b) && b.position - a.position == if op == 3 { 5int } else { op as int }
+    }
+
+    pub open spec fn field_edge(a: Cursor<'_>, b: Cursor<'_>, c: Cursor<'_>,
+        binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>, count: nat, name: &str,
+        used: bool, ty: Type, seen: bool) -> bool
+    {
+        let prior = if count == 1 { 0u64 } else { 1u64 };
+        &&& field_start(a.tokens@,binding,prior,name)
+        &&& suffix_of(a,b) && b.position - a.position == if prior == 0 { 3int } else { 2 }
+        &&& reads(b,c,binding,aliases,used,ty,seen)
+    }
+
+    // Read backwards through the actual field boundaries to the opening '('.
+    pub open spec fn signature_prefix<'a>(start: Cursor<'a>, end: Cursor<'a>,
+        binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>,
+        initial: bool, seen: bool, names: Seq<&'a str>, params: Seq<Type>, action: u64) -> bool
+        decreases params.len()
+    {
+        if params.len() == 0 {
+            names.len() == 0 && action == 0 && start == end && initial == seen
+        } else {
+            names.len() == params.len() && exists|a:Cursor<'a>,b:Cursor<'a>,c:Cursor<'a>,used:bool| {
+                let prior = if params.len() == 1 { 0u64 } else { 1u64 };
+                &&& signature_prefix(start,a,binding,aliases,initial,used,
+                    names.drop_last(),params.drop_last(),prior)
+                &&& #[trigger] field_edge(a,b,c,binding,aliases,params.len(),names.last(),used,params.last(),seen)
+                &&& follows(c,end,action)
+            }
+        }
+    }
+
+    proof fn extend_signature<'a>(start: Cursor<'a>, a: Cursor<'a>, b: Cursor<'a>, c: Cursor<'a>,
+        end: Cursor<'a>, binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>,
+        initial: bool, used: bool, seen: bool, names: Seq<&'a str>, params: Seq<Type>,
+        name: &'a str, ty: Type, prior: u64, action: u64)
+        requires
+            names.len() == params.len(), prior == (if names.len() == 0 { 0int } else { 1 }),
+            signature_prefix(start,a,binding,aliases,initial,used,names,params,prior),
+            field_start(a.tokens@,binding,prior,name),
+            suffix_of(a,b), b.position - a.position == (if prior == 0 { 3int } else { 2 }),
+            reads(b,c,binding,aliases,used,ty,seen), follows(c,end,action),
+        ensures signature_prefix(start,end,binding,aliases,initial,seen,
+            names.push(name),params.push(ty),action),
+    {
+        assert(ext_equal(names.push(name).drop_last(),names));
+        assert(ext_equal(params.push(ty).drop_last(),params));
+        assert(field_edge(a,b,c,binding,aliases,params.push(ty).len(),names.push(name).last(),used,params.push(ty).last(),seen));
+        reveal_with_fuel(signature_prefix, 2);
+    }
+
+    impl<'a> Signature<'a> {
+        spec fn complete(&self, start: Cursor<'a>, end: Cursor<'a>,
+            binding: Option<(&[u8],u64)>, aliases: Map<Seq<u8>,Type>, initial: bool) -> bool
+        {
+            exists|a:Cursor<'a>,b:Cursor<'a>,used:bool| {
+                &&& signature_prefix(start,a,binding,aliases,initial,used,self.names@,self.params@,
+                    if self.pair { 3u64 } else { 2u64 })
+                &&& #[trigger] reads(a,b,binding,aliases,used,self.output,self.used)
+                &&& witness_entry(b.tokens@,self.pair) == Ok(self.given)
+                &&& suffix_of(b,end) && end.position - b.position == self.pair as int + 2 * self.given as int
+            }
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait AliasTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> AliasTrace for T {}
+
+pub(crate) trait TypeTable: AliasTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some() == self.aliases().dom().contains(name.spec_bytes()),
+            r.is_some() ==> input_type(r.unwrap()) && self.aliases()[name.spec_bytes()] == r.unwrap(),
+    ))]
+    fn alias(&self, name: &str) -> Option<Type>;
+}
+
+enum Field<'a> { Parameter(&'a str), Output(bool) }
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), prior <= 3,
+        ensures
+            r.is_err() ==> *old(self) == *final(self),
+            r.is_ok() ==> suffix_of(*old(self), *final(self)) && marked_types(*final(self)),
+            match r {
+                Ok(Field::Parameter(name)) => field_start(old(self).tokens@,binding,prior,name)
+                    && final(self).position == old(self).position + (if prior == 0 { 3int } else { 2 }),
+                Ok(Field::Output(pair)) => prior >= 2 && pair == (prior == 3) && *old(self) == *final(self),
+                _ => prior <= 1,
+            },
+    ))]
+    fn field(&mut self, prior: u64, binding: Option<(&[u8],u64)>)
+        -> Result<Field<'a>,SignatureError<'a>>
+    {
+        let ts = self.tokens;
+        let i = (prior == 0) as usize;
+        let marks = layout(0);
+        let first = if ts.is_empty() { "" } else { ts[0].raw };
+        let open = !ts.is_empty() && ts[0].operand == marks[0];
+        let name = if i < ts.len() { ts[i].raw } else { "" };
+        let id = if prior <= 1 && i < ts.len() {
+            identifier(ts[i].kind, ts[i].operand, bound_spelling(name, binding))
+        } else { 0 };
+        let colon = i+1 < ts.len() && ts[i+1].operand == marks[1];
+        let (_, [op]) = generated_decl::omega_field([prior,open as u64,
+            (i < ts.len()) as u64,id,colon as u64]);
+        match op {
+            0 => Err(SignatureError::Mark(marks[0], first)),
+            1 => Err(SignatureError::Type(TypeError::Eof)),
+            2 => Err(SignatureError::Shadow(name)),
+            3 => Err(SignatureError::Identifier(name)),
+            4 => Err(SignatureError::Mark(marks[1], if i+1 < ts.len() { ts[i+1].raw } else { "" })),
+            5 => {
+                self.take(i+2, Slot::Span).unwrap();
+                #[cfg(verus_keep_ghost)]
+                proof! { type_suffix(*old(self), *old(self), *self); }
+                Ok(Field::Parameter(name))
+            }
+            _ => Ok(Field::Output(op == 7)),
+        }
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn type_result(form: TypeForm, a: Seq<u8>, b: Seq<u8>,
@@ -12872,6 +13082,108 @@ impl<'a> Cursor<'a> {
         };
         self.take(span, Slot::Span).unwrap();
         Ok((item, seen))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)),
+        ensures r.is_ok() ==> marked_types(*final(self))
+            && reads(*old(self),*final(self),binding,types.aliases(),used,r.unwrap().0,r.unwrap().1),
+    ))]
+    pub(crate) fn resolved_type<T: TypeTable>(&mut self, types: &T, binding: Option<(&[u8],u64)>, used: bool)
+        -> Result<(Type,bool),SignatureError<'a>>
+    {
+        let (item,seen) = match self.read_type(binding,used) {
+            Ok(pair) => pair,
+            Err(e) => return Err(SignatureError::Type(e)),
+        };
+        let ty = match item {
+            TypeUse::Builtin(ty) => ty,
+            TypeUse::Alias(name) => types.alias(name).ok_or(SignatureError::Unknown)?,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { type_suffix(*old(self), *old(self), *self); }
+        Ok((ty,seen))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), old(table).formals().len() == 0,
+        ensures r.is_ok() ==> {
+            let s = r.unwrap();
+            &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
+            &&& s.complete(*old(self), *final(self), binding, types.aliases(), initial)
+            &&& 1 <= s.names.len() == s.params.len() == final(table).formals().len() <= 4096
+            &&& forall|i:int| 0 <= i < s.params.len() ==> input_type(#[trigger] s.params[i])
+                && final(table).formals()[i] == (s.names[i].spec_bytes(),s.params[i])
+        },
+    ))]
+    pub(crate) fn read_signature<T: TypeTable, H: FormalTable>(&mut self, types: &T, table: &mut H,
+        binding: Option<(&[u8],u64)>, initial: bool) -> Result<Signature<'a>,SignatureError<'a>>
+    {
+        let mut names: Vec<&str> = Vec::new();
+        let mut params: Vec<Type> = Vec::new();
+        let mut used = initial;
+        let mut prior = 0;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(marked_types(*old(self)) && marked_types(*self) && suffix_of(*old(self),*self)),
+                verus_proof_expr!(names.len() == params.len() == table.formals().len() <= self.position),
+                verus_proof_expr!((names.len() == 0 && prior == 0) || (names.len() > 0 && 1 <= prior <= 3)),
+                verus_proof_expr!(signature_prefix(*old(self),*self,binding,types.aliases(),initial,used,names@,params@,prior)),
+                verus_proof_expr!(forall|i:int| 0 <= i < params.len() ==>
+                    input_type(#[trigger] params[i]) && table.formals()[i] == (names[i].spec_bytes(),params[i])),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(self.tokens.len());
+            #[cfg(verus_keep_ghost)]
+            let before = *self;
+            let field = self.field(prior,binding)?;
+            #[cfg(verus_keep_ghost)]
+            let start = *self;
+            let (ty,seen) = self.resolved_type(types,binding,used)?;
+            #[cfg(verus_keep_ghost)]
+            let tail = *self;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                type_suffix(*old(self),before,start);
+                type_suffix(*old(self),start,tail);
+            }
+            match field {
+                Field::Parameter(name) => {
+                    let fresh = table.formal(name,ty);
+                    let action = self.after_parameter(fresh);
+                    if action == 4 { return Err(SignatureError::Duplicate); }
+                    if action == 0 { return Err(SignatureError::Continuation); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        type_suffix(*old(self),tail,*self);
+                        extend_signature(*old(self),before,start,tail,*self,binding,types.aliases(),
+                            initial,used,seen,names@,params@,name,ty,prior,action);
+                    }
+                    params.push(ty);
+                    names.push(name);
+                    used = seen;
+                    prior = action;
+                }
+                Field::Output(pair) => {
+                    let given = match self.after_result(pair) {
+                        Ok(given) => given,
+                        Err((mark,i)) => return Err(SignatureError::Mark(mark,
+                            if i < self.tokens.len() { self.tokens[i].raw } else { "" })),
+                    };
+                    #[cfg(verus_keep_ghost)]
+                    proof! { type_suffix(*old(self),tail,*self); }
+                    let sig = Signature { names, params, output: ty, pair, given, used: seen };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(reads(before,tail,binding,types.aliases(),used,sig.output,sig.used));
+                        assert(witness_entry(tail.tokens@,sig.pair) == Ok(sig.given));
+                        assert(sig.complete(*old(self),*self,binding,types.aliases(),initial));
+                    }
+                    return Ok(sig);
+                }
+            }
+        }
     }
 }
 

@@ -398,7 +398,9 @@ limits. Each proof covers its own declared domain.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
-The [generated rules](bootstrap/expr.omega) choose the next parameter or return form, witness delimiters and result access. [Verus](src/column.rs) checks these decisions. The cursor checks the actual parameter suffix and reads a pair's closing parenthesis before an optional `witness(`. On an error the cursor stays in place and reports the offset of the first missing delimiter. Rust supplies name freshness, formats errors and constructs the function.
+[Omega](bootstrap/decl.omega) reads the opening parenthesis, each name and colon, and selects the return form after the last parameter. The [type reader](src/column.rs) resolves a type before checking for a duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64` in both positions the duplicate wins even when the final delimiter is missing. A pair closes before the optional `witness(`.
+
+Verus links every accepted field from the opening token to the witness entry, including each name, resolved type, use of a width parameter and the return form. The proof assumes correct token marks, exact alias lookup and insertion of fresh names and their type in declaration order. [Rust](src/front.rs) supplies those tables, reserves lane buffers and formats the first error.
 
 [Signature rules](bootstrap/operand.omega) preserve each parameter boundary.
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
@@ -407,8 +409,7 @@ input word, reads its optional witness and records its width limit.
 The generated step distinguishes ordinary calls, named witnesses and
 undelimited walks. [Verus](src/column.rs) checks each name and assignment,
 the words read for each parameter, their narrow limits, and consecutive
-SSA input slots across all parameters. [Rust](src/front.rs) supplies names,
-types and empty lane buffers in declaration order and renders diagnostics.
+SSA input slots across all parameters.
 Omitting the witness consumes no tokens and preserves the solver's layout.
 Omega selects the shift for each word's maximum and decides whether to add
 a bound. Verus checks the mask, every unsized literal and the complete

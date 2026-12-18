@@ -8418,6 +8418,39 @@ fn type_cursor_binds_only_the_selected_width_and_returns_the_suffix() {
 }
 
 #[test]
+fn signature_fields_preserve_flattened_order_and_witness_names() {
+    let text = "type Wide=Nat[128]; type Duo=Reg[2,8];
+        fn read(x:Wide,y:Duo,z:U64)->Wide witness(x=[1,2],y=[3,4],z=5)
+        requires z<=100 ensures result==x { return x; }";
+    let f = front::parse(text).unwrap().remove(0);
+    assert_eq!(f.inputs, 5);
+    assert_eq!(f.params.iter().map(|t| (t.reg,t.slots,t.bits)).collect::<Vec<_>>(),
+        [(false,2,128),(true,2,8),(false,1,64)]);
+    assert_eq!(f.output, f.params[0]);
+    assert_eq!(f.witness, [1,2,3,4,5]);
+    assert_eq!(native::interpret(&f, &[9,8,7,6,5]).unwrap(), (true, vec![9,8]));
+    let swapped = text.replace("x=[1,2],y=[3,4]", "y=[3,4],x=[1,2]");
+    assert_eq!(front::parse(&swapped).unwrap_err(), r#"PARSE_ERROR: expected x, got "y""#);
+}
+
+#[test]
+fn signature_field_errors_precede_later_delimiter_errors() {
+    for (suffix, error) in [
+        ("", "PARSE_ERROR: unexpected end of file"),
+        ("result", "PARSE_ERROR: invalid identifier result"),
+        ("x=", r#"PARSE_ERROR: expected :, got "=""#),
+        ("x:Missing", "TYPE_ERROR: unknown type"),
+        ("x:U64", "TYPE_ERROR: duplicate parameter"),
+        ("y:U64", "PARSE_ERROR: expected another parameter or a return type"),
+        ("y:U64)->(bool,Missing witness", "TYPE_ERROR: unknown type"),
+        ("y:U64)->(bool,U64 witness", r#"PARSE_ERROR: expected ), got "witness""#),
+    ] {
+        let source = format!("fn f(x:U64,{suffix}");
+        assert_eq!(front::parse(&source).unwrap_err(), error, "{source}");
+    }
+}
+
+#[test]
 fn signature_cursor_checks_arity_and_reports_the_first_wrong_delimiter() {
     use column::Cursor;
     let ts = front::lex(") -> ( bool , U64 ) witness ( x = 1 )").unwrap();
