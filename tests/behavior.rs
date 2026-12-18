@@ -6974,6 +6974,59 @@ mod binding_traces {
         }
     }
     #[test]
+    fn selection_keeps_one_flag_across_words_and_checks_each_reused_lane() {
+        use column::{Value, pair};
+        let value = |bits, reg, lanes| Value { reg, bits, lanes };
+        let a = value(65, false, vec![Param(0), Param(1)]);
+        let b = value(65, false, vec![Param(2), Param(3)]);
+        let cond = pair(&a,&b,64).unwrap();
+        for (reg,bits,n) in [(false,8,1), (false,65,2), (true,8,2), (true,64,64)] {
+            let x = value(bits, reg, (4..4+n).map(Param).collect());
+            let y = value(bits, reg, (4+n..4+2*n).map(Param).collect());
+            let result = pair(&x,&y,64).unwrap();
+            for eq in [true,false] {
+                for hit in [true,false] {
+                    if hit && bits > 64 { continue; }
+                    let cached = hit.then(|| (0..n).map(Temp).collect::<Vec<_>>());
+                    let mut log = Log { sent: vec![], stop: 0 };
+                    let v = cond.choose(eq,&result,cached.clone(),&mut log).unwrap();
+                    assert_eq!((v.reg,v.bits,v.lanes.len()),(reg,bits,n));
+                    if hit {
+                        assert_eq!(v.lanes, cached.clone().unwrap());
+                        assert_eq!(log.sent, v.lanes.iter().map(|&a| Check(a,WordLimit::Bits(bits))).collect::<Vec<_>>());
+                    } else {
+                        let start = if eq { 8 } else { 6 };
+                        let flag = Temp(201-start);
+                        let shared = reg || bits > 64;
+                        assert_eq!(log.sent.len(),start + if shared { 2*n } else { 0 });
+                        for j in (1..start).step_by(2) {
+                            assert_eq!(log.sent[j],Check(Temp(200-j),WordLimit::Bits(if shared {64} else {bits})));
+                        }
+                        if shared {
+                            for i in 0..n {
+                                let at = start+2*i;
+                                assert_eq!(log.sent[at],Bind(Node::Select {
+                                    left:Const(1), right:flag, yes:x.lanes[i], no:y.lanes[i],
+                                },None));
+                                let width = if reg {bits} else if i==0 {64} else {1};
+                                assert_eq!(v.lanes[i], Temp(199-at));
+                                assert_eq!(log.sent[at+1],Check(v.lanes[i],WordLimit::Bits(width)));
+                            }
+                        } else {
+                            assert_eq!(v.lanes,[flag]);
+                        }
+                    }
+                    for stop in 1..=log.sent.len() {
+                        let mut fail = Log { sent: vec![], stop };
+                        assert_eq!(cond.choose(eq,&result,cached.clone(),&mut fail).unwrap_err(),"first failure");
+                        assert_eq!(fail.sent,log.sent[..stop]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lookups_check_register_bounds_and_stop_on_the_first_failure() {
         use column::{Table, TableError};
         let lanes: Vec<_> = (0..64).map(Param).collect();

@@ -297,6 +297,7 @@ struct Bindings<'a, 'src, 'env> {
     vars: &'a Env<'env>,
     nodes: &'a mut Nodes,
     token: usize,
+    retry: bool,
 }
 
 impl Bindings<'_, '_, '_> {
@@ -311,8 +312,11 @@ impl Bindings<'_, '_, '_> {
 }
 
 impl column::WordHost for Bindings<'_, '_, '_> {
-    // verus-boundary dc65251c5daabf3ded12d659b4c5f6a0e5796b3a0fb64ebc86696d4cb683fb53 Intern the requested SSA node and bound materialized lanes only.
+    // verus-boundary 217c4ef3e2fb0262e0993e30eee529503fbad00ca38df40eeb2a7ce980488b1c Intern the requested SSA node and bound materialized lanes only.
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
+        if self.retry && let Some(t) = self.nodes.projections.probe(&self.nodes.index, node) {
+            return Ok(t);
+        }
         match width {
             Some(bits) => self.parser.checked(self.nodes, node, self.token,
                 |a| self.vars.bounded(a, bits, self.token)),
@@ -498,7 +502,7 @@ impl<'a> Parser<'a> {
     fn punctuation(&mut self, mark: u64) -> Result<()> {
         self.consume(1, Slot::Operand(mark)).map(|_| ())
     }
-    // verus-boundary 0ae158e63a240e3a6494086045b8c5286a23c3fbc468892cfd3680f8f00c45e7 Apply the checked selector to SSA nodes in source order.
+    // verus-boundary 96173bf6b8be94f7819e9864b14b452d3f4b5e2dfefe72f326369d2d341dadf5 Apply the checked selector to SSA nodes in source order.
     fn select(
         &self, vars: &Env, nodes: &mut Nodes, token: usize, eq: bool,
         (left, right, yes, no): (Value, Value, Value, Value),
@@ -506,42 +510,16 @@ impl<'a> Parser<'a> {
         let condition = left.pair(&right, 64)?;
         let result = yes.pair(&no, vars.default_bits)?;
         let (reg, bits) = (yes.reg, result.bits);
-        let (a, b) = result.at(0);
         let ty = Type { reg, bits, slots: result.count };
         let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
-        if plan != 0 && let Some(lanes) = condition.projected(
-            &nodes.index, &mut nodes.projections, eq, &result, plan,
-        ) {
-            for &word in &lanes {
-                vars.bounded(word, bits, token)?;
-            }
-            return Ok(Value { reg, bits, lanes });
-        }
-        let (on, off, count, width) = column::select_seed(ty, a, b);
+        let cached = if plan != 0 {
+            condition.projected(&nodes.index, &mut nodes.projections, eq, &result, plan)
+        } else { None };
         let retry = column::seek(plan, !nodes.projections.is_empty()).1;
-        let (mut done, mut pending, mut prior) = (0, false, on);
-        while let Some((next, wait, node)) =
-            condition.select_step(eq, done, pending, prior, on, off)
-        {
-            let word = if retry && let Some(t) = nodes.projections.probe(&nodes.index, node) {
-                t
-            } else {
-                self.intern(nodes, node, token)?
-            };
-            prior = vars.bounded(word, width, token)?;
-            (done, pending) = (next, wait);
-        }
-        if count == 0 {
-            return Ok(Value::scalar(prior, bits));
-        }
-        let mut lanes = Vec::with_capacity(count);
-        while let Some((_, _, Some(node), width)) = result.select_lane(lanes.len(), Some(prior)) {
-            lanes.push(vars.bounded(self.intern(nodes, node, token)?, width, token)?);
-        }
-        Ok(Value { reg, bits, lanes })
+        condition.choose(eq, &result, cached, &mut Bindings { parser: self, vars, nodes, token, retry })
     }
 
-    // verus-boundary c3e20568760077a650709bf6e7415c56f1cb2f31e94f3b553787bd174089fa83 Bind an expanded index or value name and its optional subscript.
+    // verus-boundary 3c921612ce7cfdd77decb6e161ce9e0cf39738cb79104f6f5493a85befe0077e Bind an expanded index or value name and its optional subscript.
     fn named(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>,
         token: usize, name: &'a str, source: u64, bracket: u64,
@@ -576,7 +554,7 @@ impl<'a> Parser<'a> {
                 self.word()?;
                 self.punctuation(column::layout(0)[4])?;
                 let axis = index.unwrap().lanes[0];
-                return Bindings { parser: self, vars, nodes, token }
+                return Bindings { parser: self, vars, nodes, token, retry: false }
                     .lookup(column::Table::Register(&value.lanes, value.bits), axis);
             }
             4 => return Err("TYPE_ERROR: register lookup requires a single-word scalar index".into()),
@@ -590,7 +568,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Value::scalar(value.lanes[i], width as u16))
     }
-    // verus-boundary 9a94a7c57929cd40906120bc6fef7702fc27dcdb012e80a5505ce5a120070aa1 Finish a checked byte index and bind the reverse-ordered selection chain.
+    // verus-boundary c4223b5519f5d24a05ccc08e764c1a78bfe5c59cd45215aedaf47245c4640ac7 Finish a checked byte index and bind the reverse-ordered selection chain.
     fn byte(&mut self, vars: &Env, nodes: &mut Nodes, token: usize, value: Value) -> Result<Value> {
         if !column::scalar_operand(value.reg, value.bits) {
             return Err("TYPE_ERROR: byte index must be scalar".into());
@@ -606,7 +584,7 @@ impl<'a> Parser<'a> {
                 self.punctuation(op)?;
             }
         }
-        Bindings { parser: self, vars, nodes, token }.lookup(column::Table::Text(text), index)
+        Bindings { parser: self, vars, nodes, token, retry: false }.lookup(column::Table::Text(text), index)
     }
     // verus-boundary 90ce1830af18283171d837408e7c262f923e9d6843496400d86d33846f4e136b Bind an existing export before reading any arguments.
     fn open_call<'s>(
@@ -643,12 +621,12 @@ impl<'a> Parser<'a> {
                 column::InlineError::Host(message) => message,
             })
     }
-    // verus-boundary 8a4f60862c1918c96e6b88bb4aa54dfe18678071044d11ca637059bd21973a8b Bind checked arithmetic in lane order at the original operator position.
+    // verus-boundary e44649ae579216ac7c9bcaf194b4360ca25d63638d779b33e02a40334e4c089b Bind checked arithmetic in lane order at the original operator position.
     fn binary(
         &self, vars: &Env, nodes: &mut Nodes, token: usize, x: Value, op: Op, y: Value,
     ) -> Result<Value> {
         let pair = x.pair(&y, vars.default_bits)?;
-        pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token })
+        pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
     // verus-boundary 97bf8e801341394f3b84f5b7e587b80dcba6e4aa97efa69c3ac9652662eb1d41 Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
@@ -831,7 +809,7 @@ impl<'a> Parser<'a> {
         }
         Ok((index, count))
     }
-    // verus-boundary 105a6f06f50b8a1a811bdf1126a21e6c77f5c411bb1996246a31a9a5c09fa6a7 Resolve both expressions and forward the relation at its original token.
+    // verus-boundary 7fefd4777388f99a16c3e508387b31b09fa1d0491cdc221eeaf604eaf40c4539 Resolve both expressions and forward the relation at its original token.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -850,7 +828,7 @@ impl<'a> Parser<'a> {
         }
         let pair = a.pair(&b, 64)?;
         let body = nodes.body_len;
-        let mut host = Bindings { parser: self, vars, nodes, token: self.cursor.position };
+        let mut host = Bindings { parser: self, vars, nodes, token: self.cursor.position, retry: false };
         pair.comparison(op, before, body, equal, ordered, &mut host).map_err(|e| match e {
             column::RelationError::Computed => "PROOF_GAP: computed predicate operand".into(),
             column::RelationError::Host(message) => message,

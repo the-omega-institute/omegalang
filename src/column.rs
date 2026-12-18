@@ -6995,36 +6995,6 @@ impl Pair<'_> {
         Some((next as usize, wait == 1, node))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), done <= self.count,
-        ensures r.is_none() == (done == self.count),
-            r.is_some() ==> {
-                let (a, b, node, width) = r.unwrap();
-                &&& a == word_at(*self.left, done as int) && b == word_at(*self.right, done as int)
-                &&& 1 <= width <= 64
-                &&& self.left.reg ==> width == self.bits
-                &&& !self.left.reg && done+1 < self.count ==> width == 64
-                &&& !self.left.reg && done+1 == self.count ==> 64 * done + width == self.bits
-                &&& node.is_some() == flag.is_some()
-                &&& node.is_some() ==> node.unwrap() == (Node::Select {
-                    left: Atom::Const(1), right: flag.unwrap(), yes: a, no: b })
-                &&& forall|read: spec_fn(Atom) -> u64| node.is_some() && read(Atom::Const(1)) == 1
-                    && read(flag.unwrap()) <= 1 ==> #[trigger] selected_word(node.unwrap(), read)
-                        == (if read(flag.unwrap()) == 1 { read(a) } else { read(b) })
-            },
-    ))]
-    pub(crate) fn select_lane(&self, done: usize, flag: Option<Atom>)
-        -> Option<(Atom, Atom, Option<Node>, u16)>
-    {
-        let pos = match operand_step(self.count, done, false) {
-            Some(i) => i,
-            None => return None,
-        };
-        let (a, b) = self.at(pos);
-        let width = live_width(self.left.reg, self.bits, self.count, pos);
-        let node = match flag { Some(f) => Some(result_node(f, a, b)), None => None };
-        Some((a, b, node, width))
-    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7844,6 +7814,316 @@ impl Pair<'_> {
 }
 
 
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn choice_values(t: Seq<(Node, Option<u16>, Atom)>, read: spec_fn(Atom) -> u64) -> bool {
+        forall|i:int| 0 <= i < t.len() ==>
+            read((#[trigger] t[i]).2) == selected_word(t[i].0, read)
+    }
+
+    proof fn previous_choice(t: Seq<(Node, Option<u16>, Atom)>, node: Node, word: Atom,
+        read: spec_fn(Atom) -> u64)
+        requires choice_values(t.push((node,None,word)),read),
+        ensures choice_values(t,read), read(word) == selected_word(node,read),
+    {
+        let rows = t.push((node,None,word));
+        let n = t.len() as int;
+        assert(read(rows[n].2) == selected_word(rows[n].0,read));
+        assert forall|i:int| 0 <= i < n implies
+            read(#[trigger] t[i].2) == selected_word(t[i].0,read) by { assert(t[i] == rows[i]); }
+    }
+
+    pub open spec fn checked_choices(t: Seq<(Node, Option<u16>, Atom)>,
+        checks: Seq<(int, Atom, WordLimit)>, width: u16) -> bool {
+        &&& t.len() == checks.len()
+        &&& forall|i:int| 0 <= i < t.len() ==> {
+            let node = t[i].0;
+            &&& #[trigger] checks[i] == (i+1,t[i].2,WordLimit::Bits(width))
+            &&& t[i].1.is_none() && matches!(node, Node::Select { .. })
+        }
+    }
+
+    impl Pair<'_> {
+        pub closed spec fn predicate_prefix(&self, t: Seq<(Node, Option<u16>, Atom)>,
+            equal: bool, on: Atom, off: Atom, done: usize, pending: bool, prior: Atom) -> bool {
+            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(t,read) ==>
+                read(prior) == chosen(*self.left,*self.right,read,equal,done as int,pending,on,off)
+        }
+    }
+}
+
+impl Pair<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), old(host).failure().is_none(),
+            old(host).bindings().len() == 0, old(host).limits().len() == 0,
+        ensures match r {
+            Err(e) => final(host).failure() == Some(e),
+            Ok(word) => {
+                let t = final(host).bindings();
+                &&& final(host).failure().is_none()
+                &&& t.len() == 2*self.count - ((!equal) as int)
+                &&& checked_choices(t,final(host).limits(),width)
+                &&& self.predicate_prefix(t,equal,on,off,self.count,false,word)
+            },
+        },
+    ))]
+    fn predicate<H: WordHost>(&self, equal: bool, on: Atom, off: Atom, width: u16, host: &mut H)
+        -> Result<Atom, String>
+    {
+        let (mut done, mut pending, mut prior) = (0usize, false, on);
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && host.failure().is_none()),
+                done <= self.count, !pending || done < self.count,
+                verus_proof_expr!(host.bindings().len() == 2*done + (pending as int)
+                    - ((!equal && done > 0) as int)),
+                verus_proof_expr!(!equal && done == 0 ==> !pending),
+                verus_proof_expr!(checked_choices(host.bindings(),host.limits(),width)),
+                verus_proof_expr!(self.predicate_prefix(host.bindings(),equal,on,off,done,pending,prior)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(2*self.count - 2*done - (pending as int)),));
+            let Some((next, wait, node)) = self.select_step(equal,done,pending,prior,on,off)
+                else { return Ok(prior); };
+            #[cfg(verus_keep_ghost)]
+            let old_rows: Ghost<Seq<(Node,Option<u16>,Atom)>> = verus_exec_expr!(Ghost(host.bindings()));
+            let word = host.bind(node, None)?;
+            host.check(word, WordLimit::Bits(width))?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let t = host.bindings();
+                let before = old_rows@;
+                assert forall|read: spec_fn(Atom) -> u64| #[trigger] choice_values(t,read) implies
+                    read(word) == chosen(*self.left,*self.right,read,equal,next as int,wait,on,off) by {
+                    previous_choice(before,node,word,read);
+                }
+            }
+            prior = word;
+            done = next;
+            pending = wait;
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Pair<'_> {
+        pub closed spec fn shared(&self) -> bool { self.left.reg || self.bits > 64 }
+
+        pub closed spec fn width(&self, i: int) -> u16 {
+            if self.left.reg { self.bits }
+            else if i+1 < self.count { 64u16 }
+            else { (self.bits - 64*i) as u16 }
+        }
+
+        // Rows before base are the comparison chain. A complete probe
+        // reuses the lane vector and asks only for the width checks.
+        pub closed spec fn produced(&self, t: Seq<(Node, Option<u16>, Atom)>,
+            checks: Seq<(int,Atom,WordLimit)>, lanes: Seq<Atom>, cached: Option<Seq<Atom>>,
+            base: int, flag: Atom, done: int) -> bool {
+            let hit = cached.is_some();
+            let shared = self.shared();
+            &&& 0 <= base && (hit ==> base == 0)
+            &&& lanes.len() == if hit { self.count as int } else { done }
+            &&& hit ==> lanes == cached.unwrap() && self.bits <= 64
+            &&& t.len() == base + (if !hit && shared { done } else { 0int })
+            &&& checks.len() == base + (if hit || shared { done } else { 0int })
+            &&& forall|i:int| 0 <= i < done ==> {
+                let a = word_at(*self.left,i);
+                let b = word_at(*self.right,i);
+                let out = #[trigger] lanes[i];
+                if hit {
+                    checks[i] == (0int,out,WordLimit::Bits(self.bits))
+                } else if shared {
+                    &&& t[base+i] == (Node::Select {
+                        left:Atom::Const(1), right:flag, yes:a, no:b }, None::<u16>, out)
+                    &&& checks[base+i] == (base+i+1,out,WordLimit::Bits(self.width(i)))
+                } else { out == flag }
+            }
+        }
+
+        pub closed spec fn choices(&self, out: &Pair, equal: bool, read: spec_fn(Atom) -> u64,
+            lanes: Seq<Atom>) -> bool {
+            forall|i:int| 0 <= i < out.count ==> read(#[trigger] lanes[i]) == self.picked(out,read,equal,i)
+        }
+
+        pub closed spec fn seed_result(&self, out: &Pair, equal: bool,
+            read: spec_fn(Atom) -> u64, flag: Atom) -> bool {
+            if out.shared() {
+                read(flag) == chosen(*self.left,*self.right,read,equal,self.count as int,false,
+                    Atom::Const(1),Atom::Const(0))
+            } else { read(flag) == self.picked(out,read,equal,0) }
+        }
+
+        proof fn pick_all(&self, out: &Pair, equal: bool, t: Seq<(Node,Option<u16>,Atom)>,
+            checks: Seq<(int,Atom,WordLimit)>, lanes: Seq<Atom>, cached: Option<Vec<Atom>>,
+            base: int, flag: Atom, read: spec_fn(Atom) -> u64)
+            requires self.valid(), out.valid(),
+                out.produced(t,checks,lanes,if cached.is_some() { Some(cached.unwrap()@) } else { None },
+                    base,flag,out.count as int),
+                read(Atom::Const(0)) == 0, read(Atom::Const(1)) == 1, choice_values(t,read),
+                cached.is_some() ==> self.choices(out,equal,read,cached.unwrap()@),
+                cached.is_none() ==> self.seed_result(out,equal,read,flag),
+            ensures self.choices(out,equal,read,lanes),
+        {
+            assert forall|i:int| 0 <= i < out.count implies
+                read(#[trigger] lanes[i]) == self.picked(out,read,equal,i) by {
+                if cached.is_none() && out.shared() {
+                    projection_equivalent(*self.left,*self.right,read,equal,self.count as int,
+                        word_at(*out.left,i),word_at(*out.right,i));
+                    assert(read(lanes[i]) == selected_word(t[base+i].0,read));
+                }
+            }
+        }
+    }
+}
+
+impl Pair<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), old(host).failure().is_none(),
+            slots == if hit || self.shared() { self.count } else { 0usize },
+            !hit ==> old(lanes).len() == 0,
+            hit ==> old(lanes).len() == self.count && self.bits <= 64
+                && old(host).bindings().len() == 0,
+            old(host).limits().len() == old(host).bindings().len(),
+        ensures match r {
+            Err(e) => final(host).failure() == Some(e),
+            Ok(()) => {
+                let n = old(host).bindings().len() as int;
+                &&& final(host).failure().is_none()
+                &&& final(lanes).len() == self.count
+                &&& final(host).bindings().take(n) == old(host).bindings()
+                &&& final(host).limits().take(n) == old(host).limits()
+                &&& self.produced(final(host).bindings(),final(host).limits(),final(lanes)@,
+                    (if hit { Some(old(lanes)@) } else { None }),n,flag,self.count as int)
+            },
+        },
+    ))]
+    fn outputs<H: WordHost>(&self, lanes: &mut Vec<Atom>, hit: bool, flag: Atom,
+        slots: usize, host: &mut H)
+        -> Result<(),String>
+    {
+        let mut done = 0usize;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && host.failure().is_none() && done <= self.count),
+                verus_proof_expr!(old(host).limits().len() == old(host).bindings().len()),
+                verus_proof_expr!(slots == if hit || self.shared() { self.count } else { 0usize }),
+                verus_proof_expr!(slots == 0 ==> self.count == 1),
+                verus_proof_expr!(host.bindings().take(old(host).bindings().len() as int) == old(host).bindings()),
+                verus_proof_expr!(host.limits().take(old(host).limits().len() as int) == old(host).limits()),
+                verus_proof_expr!(self.produced(host.bindings(),host.limits(),lanes@,
+                    (if hit { Some(old(lanes)@) } else { None }),
+                    old(host).bindings().len() as int,flag,done as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
+            let action = generated_expr::omega_pick_output([hit as u64,slots as u64,done as u64]).1[0];
+            match action {
+                0 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(slots == 0 ==> done > 0);
+                        assert(slots > 0 ==> done == slots);
+                        assert(done == self.count);
+                    }
+                    return Ok(());
+                }
+                1 => lanes.push(flag),
+                2 => host.check(lanes[done], WordLimit::Bits(self.bits))?,
+                _ => {
+                    let (a,b) = self.at(done);
+                    let width = live_width(self.left.reg, self.bits, self.count, done);
+                    let word = host.bind(result_node(flag,a,b), None)?;
+                    host.check(word, WordLimit::Bits(width))?;
+                    lanes.push(word);
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let n = old(host).bindings().len() as int;
+                assert(ext_equal(host.bindings().take(n),old(host).bindings()));
+                assert(ext_equal(host.limits().take(n),old(host).limits()));
+            }
+            done += 1;
+        }
+    }
+}
+
+impl Pair<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), out.valid(), old(host).failure().is_none(),
+            old(host).bindings().len() == 0, old(host).limits().len() == 0,
+            cached.is_some() ==> cached.unwrap().len() == out.count && out.bits <= 64,
+        ensures match r {
+            Err(e) => final(host).failure() == Some(e),
+            Ok(v) => {
+                let t = final(host).bindings();
+                let checks = final(host).limits();
+                let base = if cached.is_some() { 0int } else { 2*self.count - ((!equal) as int) };
+                let width = if out.shared() { 64u16 } else { out.bits };
+                &&& final(host).failure().is_none()
+                &&& v.reg == out.left.reg && v.bits == out.bits && v.lanes.len() == out.count
+                &&& checked_choices(t.take(base),checks.take(base),width)
+                &&& t.len() == base + (if cached.is_none() && out.shared() { out.count as int } else { 0int })
+                &&& checks.len() == base + (if cached.is_some() || out.shared() { out.count as int } else { 0int })
+                &&& forall|i:int| 0 <= i < out.count && (cached.is_some() || out.shared()) ==>
+                    #[trigger] checks[base+i] == (if cached.is_some() { 0int } else { base+i+1 },
+                        v.lanes@[i],WordLimit::Bits(out.width(i)))
+                &&& forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(t,read)
+                    && read(Atom::Const(0)) == 0 && read(Atom::Const(1)) == 1
+                    && (cached.is_some() ==> self.choices(out,equal,read,cached.unwrap()@))
+                    ==> self.choices(out,equal,read,v.lanes@)
+            },
+        },
+    ))]
+    pub(crate) fn choose<H: WordHost>(&self, equal: bool, out: &Pair,
+        cached: Option<Vec<Atom>>, host: &mut H) -> Result<Value,String>
+    {
+        let (a,b) = out.at(0);
+        let ty = Type { reg: out.left.reg, bits: out.bits, slots: out.count };
+        let (on,off,count,width) = select_seed(ty,a,b);
+        let hit = cached.is_some();
+        let flag = if hit { Atom::Const(0) } else { self.predicate(equal,on,off,width,host)? };
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<(Seq<(Node,Option<u16>,Atom)>,Option<Vec<Atom>>)> =
+            verus_exec_expr!(Ghost((host.bindings(),cached)));
+        let mut lanes = match cached {
+            Some(words) => words,
+            None => Vec::with_capacity(out.count),
+        };
+        out.outputs(&mut lanes,hit,flag,if hit { out.count } else { count },host)?;
+        let result = Value { reg:ty.reg, bits:ty.bits, lanes };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let (chain,view) = before@;
+            let t = host.bindings();
+            let base = chain.len() as int;
+            assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(t,read)
+                && read(Atom::Const(0)) == 0 && read(Atom::Const(1)) == 1
+                && (view.is_some() ==> self.choices(out,equal,read,view.unwrap()@))
+                implies self.choices(out,equal,read,result.lanes@) by {
+                if !hit {
+                    assert(choice_values(chain,read)) by {
+                        assert forall|i:int| 0 <= i < base implies
+                            read((#[trigger] chain[i]).2) == selected_word(chain[i].0,read) by {
+                            assert(chain[i] == t[i]);
+                        }
+                    }
+                    assert(read(flag) == chosen(*self.left,*self.right,read,equal,
+                        self.count as int,false,on,off));
+                    whole_choice(*self.left,*self.right,read,equal,self.count as int);
+                    assert(self.seed_result(out,equal,read,flag));
+                }
+                self.pick_all(out,equal,t,host.limits(),result.lanes@,view,base,flag,read);
+            }
+        }
+        Ok(result)
+    }
+}
 
 pub enum BitStep {
     More { name: [u8; 4], layout: u64, digit: u64, next: u64 },

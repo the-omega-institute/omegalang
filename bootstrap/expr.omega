@@ -251,6 +251,19 @@ fn order_plan(equal:U64,pos:U64,pending:U64) -> Reg[6]
     return [next,reverse,reverse,right,2,other];
 }
 
+// A scalar already carries its result. A full contract hit reuses the
+// existing atoms. Otherwise each result word reads the same flag.
+fn pick_output(hit:U64,slots:U64,done:U64) -> U64
+    witness(hit=0,slots=2,done=1)
+    requires hit<=1 && slots<=64 && done<=64
+    ensures result==select(slots<=0,select(done<=0,1,0),
+        select(slots<=done,0,select(hit==1,2,3)))
+{
+    let word=select(hit==1,2,3);
+    let direct=select(done<=0,1,0);
+    return select(slots<=0,direct,select(slots<=done,0,word));
+}
+
 // binding has checked shape and width. Read the original word (1)
 // or supply a zero (2) above an unsized scalar's low word.
 fn limb_source(plan:U64,pos:U64) -> U64

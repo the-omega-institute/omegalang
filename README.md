@@ -855,9 +855,14 @@ equivalent pairs even when a later lane is missing. For example, if
 selection proof uses only selection rows in the actual index. It
 leaves the low word and carry to the arithmetic semantics.
 
-Rust supplies the ordered operands, the index for the current body and
-the initial bindings. The proof assumes correct reads of zero, one and
-the indexed selections. Construction of missing nodes, width checks
+[The output rule](bootstrap/expr.omega) returns a single word directly,
+shares one flag across register lanes and wide words, or checks the widths
+of a complete contract match. When selecting `[0,7]` over `[1,2]`, the
+second lane still returns 7. Verus checks the comparison loop, bindings,
+projections and width requests. This assumes correctly typed pairs in
+source order, faithful lookup, interning and enforcement of checks, and
+correct reads of zero, one and selection nodes. Arithmetic and call checks
+from both arms stay in force.
 and fallback restrictions remain on the ordinary path.
 
 For a single word, [select_caps](bootstrap/wiring.omega) checks the
