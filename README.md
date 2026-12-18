@@ -120,8 +120,15 @@ consume their own separators. Verus checks the cursor against the token marks.
 Each arithmetic step appends the preceding low word to the result and uses
 the returned high bit in both nodes of the next wide word. The proof checks
 that order, the final carry or borrow check and the partial width requested.
-Rust still parses the next primary, supplies the body boundary, binds the
-requested SSA nodes, records checks and returns their references in order.
+The [Omega prefix rules](bootstrap/terminal.omega) choose the operand
+and its span. An opening parenthesis makes `select(x` a choice, while
+`m::select(x` calls an exported function and `select +` reads a name.
+[Verus](src/column.rs) checks the successful cursor advance, the complete
+path and export name, projections and shifted literals against the tokens.
+A rejected prefix leaves the cursor unchanged. This assumes correct token
+marks and the caller's width binding, return shape and fold context.
+Rust still parses children, resolves the selected names, supplies the body
+boundary, binds requested SSA nodes and records checks.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
