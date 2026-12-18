@@ -1491,6 +1491,55 @@ pub(crate) fn evidence(query: u64, direct: bool) -> Evidence {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ValidationPass {
+    Skip, Equalities(bool), Nodes(bool), Guard, Checks,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match code {
+        1 => ValidationPass::Equalities(false),
+        2 => ValidationPass::Equalities(true),
+        3 => ValidationPass::Nodes(false),
+        4 => ValidationPass::Guard,
+        5 => ValidationPass::Nodes(true),
+        6 => ValidationPass::Checks,
+        _ => ValidationPass::Skip,
+    },
+))]
+fn validation_pass(code: u64) -> ValidationPass {
+    use ValidationPass::*;
+    match code {
+        1 => Equalities(false),
+        2 => Equalities(true),
+        3 => Nodes(false),
+        4 => Guard,
+        5 => Nodes(true),
+        6 => Checks,
+        _ => Skip,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires prefix <= size,
+    ensures
+        r[0] == if post > 0 { ValidationPass::Equalities(false) } else { ValidationPass::Skip },
+        r[1] == if failed > 0 { ValidationPass::Equalities(true) } else { ValidationPass::Skip },
+        r[2] == if prefix > 0 { ValidationPass::Nodes(false) } else { ValidationPass::Skip },
+        r[3] == if guards > 0 { ValidationPass::Guard } else { ValidationPass::Skip },
+        r[4] == if size > prefix { ValidationPass::Nodes(true) } else { ValidationPass::Skip },
+        r[5] == if checks > 0 { ValidationPass::Checks } else { ValidationPass::Skip },
+))]
+pub(crate) fn validation_plan(post: usize, failed: usize, prefix: usize, size: usize,
+    guards: usize, checks: usize) -> [ValidationPass;6]
+{
+    let [a,b,c,d,e,f] = generated_validation::omega_schedule([
+        post as u64, failed as u64, prefix as u64, size as u64, guards as u64, checks as u64,
+    ]).1;
+    [validation_pass(a),validation_pass(b),validation_pass(c),
+        validation_pass(d),validation_pass(e),validation_pass(f)]
+}
+
 pub type NodeKey = [u64; 9];
 
 // Rows follow insertion order. Only the small directory moves on insert.

@@ -62,3 +62,18 @@ fn local_query(call:U64) -> U64
 {
     return select(call==1,4,3);
 }
+
+// Ordered passes over postconditions, fallback equalities, predicate
+// nodes, active premises, ordinary nodes and local bounds. Zero skips
+// a vacant pass. Active premises still apply to a body with only checks.
+fn schedule(post:U64,failed:U64,prefix:U64,size:U64,guards:U64,checks:U64) -> Reg[6]
+    witness(post=1,failed=1,prefix=2,size=3,guards=1,checks=1)
+    requires prefix<=size
+    ensures result==[select(post==0,0,1),select(failed==0,0,2),
+        select(prefix==0,0,3),select(guards==0,0,4),
+        select(prefix==size,0,5),select(checks==0,0,6)]
+{
+    return [select(post==0,0,1),select(failed==0,0,2),
+        select(prefix==0,0,3),select(guards==0,0,4),
+        select(prefix==size,0,5),select(checks==0,0,6)];
+}

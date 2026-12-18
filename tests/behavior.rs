@@ -291,6 +291,34 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
 }
 
 #[test]
+fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
+    use column::{Atom::*, ValidationPass::*};
+    for mask in 0usize..64 {
+        let bit = |i: usize| (mask >> i) & 1;
+        let plan = column::validation_plan(bit(0),bit(1),bit(2),bit(2)+bit(4),bit(3),bit(5));
+        let phases = [Equalities(false),Equalities(true),Nodes(false),Guard,Nodes(true),Checks];
+        for (i,phase) in phases.into_iter().enumerate() {
+            assert_eq!(plan[i],if bit(i)==1 { phase } else { Skip });
+        }
+    }
+    let mut f = front::Function {
+        inputs: 2, witness: vec![1,2], guard: vec![(Param(0),Param(1))],
+        requires: vec![(Param(1),Const(9))], fallback: vec![Const(0)],
+        ..Default::default()
+    };
+    // Only transitive interval propagation can establish this local width.
+    f.checks.insert((Param(0),Const(9)),"bit width");
+    proof::validate(&f).unwrap();
+    f.fallback.clear();
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+    f.fallback.push(Const(0));
+    f.nodes.push(column::Node::Binary(column::Op::Add,Param(0),Const(1)));
+    proof::validate(&f).unwrap();
+    f.predicate_len = 1;
+    assert_eq!(proof::validate(&f).unwrap_err(),"PROOF_GAP: OBL_HORIZON_U64 node 0");
+}
+
+#[test]
 fn subtraction_and_local_checks_use_only_their_own_evidence() {
     use column::{Atom::*, Node::*, Op::*, Inspection::*, Evidence::*};
     let (x,y,c) = (Param(1),Param(0),Temp(7));

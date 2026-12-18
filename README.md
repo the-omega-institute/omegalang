@@ -136,6 +136,20 @@ the loop with that error and no further requests. Rust looks up complete keys,
 binds the actual atoms, checks materialized lane widths and submits bounds
 at the original position, keeping the first reason for a repeated bound.
 
+[Validation](bootstrap/validation.omega) decides witness and loop admission,
+which success equality needs a zero derivation, and the order in which
+predicates, guards, body nodes and local checks may use bounds. A failed
+branch requires identical operands. A guard can narrow a body input even
+when only a local check remains. It cannot narrow its own input predicate.
+
+[Verus](src/column.rs) checks the six pass slots, node classification,
+permitted evidence and the descent of a zero chain. Zero reasoning assumes
+the supplied representatives have equal values and subtracting identical
+words with no incoming borrow produces zero. [Rust](src/proof.rs) supplies
+the ordered SSA, executes the requested passes, builds the word index on
+demand, searches the premise graph and reports the first rejected node.
+The proof does not cover this entire host loop.
+
 [obligation](bootstrap/decl.omega) selects the local width mask, index
 limit or final carry or borrow check. A full word needs no width check.
 `keep` retains the prefix needed by both sides of every new bound.
