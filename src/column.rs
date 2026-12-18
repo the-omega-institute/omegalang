@@ -4828,7 +4828,7 @@ pub(crate) struct Pair<'a> {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl Pair<'_> {
-        pub(crate) closed spec fn valid(&self) -> bool {
+        pub closed spec fn valid(&self) -> bool {
             &&& 1 <= self.count <= 64 && 1 <= self.bits <= 4096
             &&& self.wide == (self.bits > 64)
             &&& self.left.reg == self.right.reg
@@ -4996,6 +4996,8 @@ pub struct Projections {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl Projections {
+        pub closed spec fn snapshot(&self) -> Self { *self }
+
         pub closed spec fn other(&self, a: Atom) -> Option<Atom> {
             match a {
                 Atom::Temp(i) if i < self.slots.len() && self.slots@[i as int] > 0 =>
@@ -5110,6 +5112,37 @@ fn next_view(p: ViewPos, last: ViewPos) -> Option<ViewPos> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    // This is the body index, which can include nonzero limbs. Only
+    // selections are queried here. Words has its own arithmetic index.
+    pub open spec fn selection_rows(rows: Seq<(NodeKey,usize)>, read: spec_fn(Atom) -> u64) -> bool {
+        forall|j:int| 0 <= j < rows.len() && rows[j].0[0] == 6 ==>
+            read(Atom::Temp(#[trigger] rows[j].1)) == selected_word(decode(rows[j].0),read)
+    }
+
+    pub open spec fn body_slots(idx: &NodeIndex) -> bool {
+        idx.valid() && forall|j:int| 0 <= j < idx.entries().len() ==> idx.entries()[j].1 == j
+    }
+
+    pub proof fn selections_from_body(idx: &NodeIndex, body: Seq<Node>, read: spec_fn(Atom) -> u64)
+        requires body_slots(idx), idx.entries().len() == body.len(),
+            forall|i:int| 0 <= i < body.len() ==> body[i].has_key(idx.entries()[i].0),
+            reads_body(body,body.len() as int,read),
+        ensures selection_rows(idx.entries(),read),
+    {
+        assert forall|j:int| 0 <= j < idx.entries().len() && idx.entries()[j].0[0] == 6 implies
+            read(Atom::Temp(#[trigger] idx.entries()[j].1)) ==
+                selected_word(decode(idx.entries()[j].0),read) by {
+            let n = body[j];
+            assert(n.has_key(idx.entries()[j].0));
+            assert(n is Select) by { match n { Node::Select {..} => {}, _ => {} } }
+            assert(read(Atom::Temp(j as usize)) == word_value(body[(j as usize) as int],read));
+        }
+    }
+
+    pub open spec fn local_temp(t: Atom) -> bool {
+        match t { Atom::Temp(i) => i < 4096, _ => false }
+    }
+
     impl Projections {
         pub open spec fn limits(&self, a: [Atom;4]) -> ViewPos {
             [self.other(a[0]).is_some() as u64, self.other(a[1]).is_some() as u64,
@@ -5174,8 +5207,9 @@ impl Projections {
                 && #[trigger] self.hit(idx,a,p,i) && t == Atom::Temp(idx.entries()[i].1)
                 && self.skipped(idx,a,view_rank(p)),
         },
+        body_slots(idx) && r.is_some() ==> local_temp(r.unwrap()),
         forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
-            && #[trigger] indexed(idx.entries(),read) ==> read(r.unwrap()) ==
+            && #[trigger] selection_rows(idx.entries(),read) ==> read(r.unwrap()) ==
                 (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }),
     ))]
     pub fn selection(&self, idx: &NodeIndex, a: [Atom;4]) -> Option<Atom> {
@@ -5202,10 +5236,11 @@ impl Projections {
                 proof! {
                     let i = choose|i:int| 0 <= i < idx.entries().len() && idx.entries()[i] == (key,slot);
                     assert(self.hit(idx,a,p,i));
+                    if body_slots(idx) { assert(slot == i); }
                     assert forall|read:spec_fn(Atom) -> u64| self.sound(read)
-                        && #[trigger] indexed(idx.entries(),read) implies read(Atom::Temp(slot)) ==
+                        && #[trigger] selection_rows(idx.entries(),read) implies read(Atom::Temp(slot)) ==
                         (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }) by {
-                        assert(read(Atom::Temp(idx.entries()[i].1)) == word_value(decode(key),read));
+                        assert(read(Atom::Temp(idx.entries()[i].1)) == selected_word(decode(key),read));
                     }
                 }
                 return Some(Atom::Temp(slot));
@@ -5219,6 +5254,29 @@ impl Projections {
             proof! { self.skip(idx,a,p,key,view_rank(next)); }
             p = next;
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires plan <= 2,
+    ensures r.0 == (plan == 2 || (plan == 1 && hit)), r.1 == (plan == 1 && hit),
+))]
+pub(crate) fn seek(plan: u64, hit: bool) -> (bool, bool) {
+    let [probe, retry] = generated_wiring::omega_seek([plan,hit as u64]).1;
+    (probe == 1, retry == 1)
+}
+
+impl Projections {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires body_slots(idx),
+        ensures r.is_some() ==> local_temp(r.unwrap()),
+            forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
+                && #[trigger] selection_rows(idx.entries(),read) ==>
+                    read(r.unwrap()) == selected_word(node,read),
+    ))]
+    pub(crate) fn probe(&self, idx: &NodeIndex, node: Node) -> Option<Atom> {
+        let Node::Select { left, right, yes, no } = node else { return None };
+        self.selection(idx,[left,right,yes,no])
     }
 }
 
@@ -5361,6 +5419,37 @@ pub fn select_interval(left: Term, right: Term, yes: Term, no: Term) -> Interval
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub open spec fn choice_input(idx: &NodeIndex, views: &Projections, read: spec_fn(Atom) -> u64) -> bool {
+        views.sound(read) && selection_rows(idx.entries(),read)
+            && read(Atom::Const(1)) == 1 && read(Atom::Const(0)) == 0
+    }
+
+    impl Pair<'_> {
+        pub closed spec fn picked(&self, out: &Pair, read: spec_fn(Atom) -> u64,
+            equal: bool, i: int) -> u64 {
+            let a = unsigned(*self.left,read,self.count as int);
+            let b = unsigned(*self.right,read,self.count as int);
+            if (if equal { a == b } else { a <= b }) { read(word_at(*out.left,i)) }
+            else { read(word_at(*out.right,i)) }
+        }
+
+        pub closed spec fn chain_prefix(&self, idx: &NodeIndex, views: &Projections,
+            equal: bool, on: Atom, off: Atom, done: usize, pending: bool, prior: Atom) -> bool {
+            forall|read:spec_fn(Atom) -> u64| views.sound(read)
+                && #[trigger] selection_rows(idx.entries(),read) ==> read(prior) ==
+                    chosen(*self.left,*self.right,read,equal,done as int,pending,on,off)
+        }
+
+        pub closed spec fn projected_prefix(&self, idx: &NodeIndex, before: &Projections,
+            views: &Projections, equal: bool, out: &Pair, flag: Option<Atom>, lanes: Seq<Atom>) -> bool {
+            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,before,read) ==>
+                views.sound(read) && (flag.is_some() ==> read(flag.unwrap()) ==
+                    chosen(*self.left,*self.right,read,equal,self.count as int,false,Atom::Const(1),Atom::Const(0)))
+                && forall|i:int| 0 <= i < lanes.len() ==>
+                    read(#[trigger] lanes[i]) == self.picked(out,read,equal,i)
+        }
+    }
+
     // Interpret the completed words by their highest differing position.
     pub open spec fn prefix_choice(left: Value, right: Value, read: spec_fn(Atom) -> u64,
         equal: bool, n: int) -> bool
@@ -5450,6 +5539,122 @@ verus! {
 }
 
 impl Pair<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), body_slots(idx),
+        ensures r.is_some() ==> local_temp(r.unwrap()),
+            forall|read:spec_fn(Atom) -> u64| r.is_some() && views.sound(read)
+                && #[trigger] selection_rows(idx.entries(),read) ==> read(r.unwrap()) ==
+                    chosen(*self.left,*self.right,read,equal,self.count as int,false,on,off),
+    ))]
+    fn probe_chain(&self, idx: &NodeIndex, views: &Projections,
+        equal: bool, on: Atom, off: Atom) -> Option<Atom>
+    {
+        let (mut done, mut pending, mut prior) = (0usize, false, on);
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid()),
+                verus_proof_expr!(body_slots(idx)),
+                done <= self.count, !pending || done < self.count,
+                verus_proof_expr!(done > 0 || pending ==> local_temp(prior)),
+                verus_proof_expr!(self.chain_prefix(idx,views,equal,on,off,done,pending,prior)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((verus_proof_expr!(2*self.count - 2*done - (pending as int)),));
+            let Some((next, wait, node)) = self.select_step(equal,done,pending,prior,on,off)
+                else { return Some(prior); };
+            let Some(t) = views.probe(idx,node) else { return None };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read:spec_fn(Atom) -> u64| views.sound(read)
+                    && #[trigger] selection_rows(idx.entries(),read) implies read(t) ==
+                        chosen(*self.left,*self.right,read,equal,next as int,wait,on,off) by {
+                    assert(read(t) == selected_word(node,read));
+                }
+            }
+            done = next;
+            pending = wait;
+            prior = t;
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), body_slots(idx), 1 <= plan <= 2,
+        ensures
+            r.is_some() ==> local_temp(r.unwrap()),
+            forall|read:spec_fn(Atom) -> u64| old(views).sound(read)
+                && #[trigger] selection_rows(idx.entries(),read)
+                && read(Atom::Const(1)) == 1 && read(Atom::Const(0)) == 0
+                && (flag.is_some() ==> read(flag.unwrap()) ==
+                    chosen(*self.left,*self.right,read,equal,self.count as int,false,Atom::Const(1),Atom::Const(0)))
+                ==> final(views).sound(read) && (r.is_some() ==> read(r.unwrap()) ==
+                    chosen(*self.left,*self.right,read,equal,self.count as int,false,on,off)),
+    ))]
+    fn probe_output(&self, idx: &NodeIndex, views: &mut Projections, equal: bool, plan: u64,
+        flag: Option<Atom>, on: Atom, off: Atom) -> Option<Atom>
+    {
+        let shared = match flag {
+            Some(f) => views.probe(idx,result_node(f,on,off)),
+            None => None,
+        };
+        if !seek(plan,shared.is_some()).0 { return None; }
+        let direct = self.probe_chain(idx,views,equal,on,off);
+        let (output, pair) = reuse(plan,shared,direct);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|read:spec_fn(Atom) -> u64| views.sound(read)
+                && #[trigger] selection_rows(idx.entries(),read)
+                && read(Atom::Const(1)) == 1 && read(Atom::Const(0)) == 0
+                && (flag.is_some() ==> read(flag.unwrap()) ==
+                    chosen(*self.left,*self.right,read,equal,self.count as int,false,Atom::Const(1),Atom::Const(0)))
+                && shared.is_some() implies read(shared.unwrap()) ==
+                    chosen(*self.left,*self.right,read,equal,self.count as int,false,on,off) by {
+                projection_equivalent(*self.left,*self.right,read,equal,self.count as int,on,off);
+            }
+        }
+        if let Some((Atom::Temp(i),Atom::Temp(j))) = pair { views.remember(i,j); }
+        output
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), out.valid(), body_slots(idx), 1 <= plan <= 2,
+        ensures r.is_some() ==> r.unwrap().len() == out.count,
+            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read) ==>
+                final(views).sound(read) && (r.is_some() ==> forall|i:int| 0 <= i < out.count ==>
+                    read(#[trigger] r.unwrap()@[i]) == self.picked(out,read,equal,i)),
+    ))]
+    pub(crate) fn projected(&self, idx: &NodeIndex, views: &mut Projections,
+        equal: bool, out: &Pair, plan: u64) -> Option<Vec<Atom>>
+    {
+        let flag = self.probe_chain(idx,views,equal,Atom::Const(1),Atom::Const(0));
+        if !seek(plan,flag.is_some()).0 { return None; }
+        let mut lanes = Vec::with_capacity(out.count);
+        while lanes.len() < out.count {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid()), verus_proof_expr!(out.valid()),
+                verus_proof_expr!(body_slots(idx)), plan >= 1, plan <= 2,
+                lanes.len() <= out.count,
+                verus_proof_expr!(self.projected_prefix(idx,&old(views).snapshot(),views,equal,out,flag,lanes@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((out.count - lanes.len(),));
+            let i = lanes.len();
+            let (a,b) = out.at(i);
+            let Some(word) = self.probe_output(idx,views,equal,plan,flag,a,b)
+                else { return None; };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read) implies
+                    read(word) == self.picked(out,read,equal,i as int) by {
+                    projection_equivalent(*self.left,*self.right,read,equal,self.count as int,a,b);
+                }
+            }
+            lanes.push(word);
+        }
+        Some(lanes)
+    }
+
     // Every emitted node advances a word or consumes its reverse test.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), done <= self.count, pending ==> done < self.count,
