@@ -46,46 +46,12 @@ pub(crate) fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom
     left.len() == right.len() && left.into_iter().zip(right).all(|(a, b)| column::sum_term(a, b))
 }
 
-// verus-boundary ddc4ec2e712bec1ba9aa47444b9d17607c1be3a4b7288f717717617c9fdadcba Read a parameter or literal. Predicate temporaries cannot supply input bounds.
-pub(crate) fn input_range(x: Atom, inputs: &[Interval]) -> Interval {
-    match x {
-        Atom::Const(n) => Interval { lo: n, hi: n },
-        Atom::Param(i) => inputs[i],
-        Atom::Temp(_) => FULL,
-    }
-}
+pub(crate) use column::input_range;
 
-// verus-boundary 43d66ec02e14c5dca1cd514eccfdf9da0ae1ab2c31c2779f62667dd7cfd0a056 Visit edges in source order. A simple path from a literal crosses at most one edge per input.
-fn propagate(f: &Function, guards: &[Bound], inputs: &mut [Interval]) {
-    let invalid = |a| matches!(a, Atom::Param(i) if i >= f.inputs);
-    for _ in 0..f.inputs {
-        let mut changed = false;
-        for &(a, b) in f.requires.iter().chain(guards) {
-            if invalid(a) || invalid(b) {
-                continue;
-            }
-            let x = input_range(a, inputs);
-            let y = input_range(b, inputs);
-            let (cap, floor) = column::tighten(a, b, x, y);
-            if let Atom::Param(i) = a {
-                changed |= x.hi != cap;
-                inputs[i].hi = cap;
-            }
-            if let Atom::Param(i) = b {
-                changed |= y.lo != floor;
-                inputs[i].lo = floor;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-}
-
-// verus-boundary b94cc82316f2e10ee35c04bff58850d48d3b0177a62b0829f50c9b1a8516ecc2 Share the unguarded endpoints with sampling, including conflicts for the draw to reject.
+// verus-boundary 785d83f6dddbcc448b9b61c7e685e16451b0f86028b1f63e2e3d0031fb48d60a Share the unguarded endpoints with sampling, including conflicts for the draw to reject.
 pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
     let mut inputs = vec![FULL; f.inputs];
-    propagate(f, &[], &mut inputs);
+    column::propagate(&f.requires, &[], &mut inputs);
     inputs
 }
 
@@ -185,7 +151,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary a857a70596cbacbc3d48162e6df339ac54ffb7aa75f6df88e0527677b5f03501 Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 075810486833198b2e48e212387e365064d9ae40d38abc989a7f1697a4505b7c Walk preceding borrow sources, supply operand bounds and report failed obligations.
 pub fn validate(f: &Function) -> Result<()> {
     if f.witness.len() != f.inputs {
         return Err("PROOF_GAP: missing complete witness".into());
@@ -246,7 +212,7 @@ pub fn validate(f: &Function) -> Result<()> {
     let mut limits = Vec::with_capacity(f.nodes.len());
     for (nodes, guards) in [(prefix, &[][..]), (body, active)] {
         if !guards.is_empty() {
-            propagate(f, guards, &mut inputs);
+            column::propagate(&f.requires, guards, &mut inputs);
         }
         for &node in nodes {
             let i = limits.len();

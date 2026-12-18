@@ -208,6 +208,16 @@ fn tighten(a:U64,b:U64,x:Reg[2],y:Reg[2]) -> Reg[2]
     return [select(path[0]==1,select(b<=1,cap,x[1]),x[1]),select(path[1]==1,floor,y[0])];
 }
 
+// Read premises (1), then guards (2). Restart (3) only on a change.
+fn sweep(left:U64,pre:U64,guards:U64,changed:U64) -> U64
+    witness(left=2,pre=0,guards=0,changed=1) requires changed<=1
+    ensures result==select(left==0,0,select(1<=pre,1,select(1<=guards,2,
+        select(left<=1,0,select(changed==1,3,0)))))
+{
+    let again=select(left<=1,0,select(changed==1,3,0));
+    return select(left==0,0,select(1<=pre,1,select(1<=guards,2,again)));
+}
+
 // Split the node stream before the successful body. Its checks run
 // after the split even when the body has no nodes.
 fn input_scope(size:U64,prefix:U64,paired:U64,loops:U64,guards:U64) -> Reg[2]

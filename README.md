@@ -201,9 +201,14 @@ The next function gets its own bounds and continues the same random stream.
 For each `a <= b`, Omega caps the upper bound of input `a` at the upper
 bound of `b` and raises the lower bound of input `b` to that of `a`.
 Constants have a single value. A borrow temporary supplies no such edge.
-Rust visits the comparisons in order until a pass changes nothing or
-it has made one pass per input word. [Verus](src/column.rs) checks that
-each update preserves every pair satisfying the comparison.
+[sweep](bootstrap/scout.omega) selects premises before the guards available
+in this phase. A change triggers another pass if one remains. For example,
+reading `a<=b`, `b<=c`, `c<=250` in order first gives `a<=250` on pass three.
+Rust supplies the comparison lists and stores the intervals. Given the
+correct lists for the phase, [Verus](src/column.rs) checks the update order,
+proves early exit gives the same result as one pass per input word, and
+shows that every input in the initial ranges satisfying those comparisons
+remains in range.
 
 Only preconditions contribute to the initial bounds and predicate nodes.
 For example, `5 <= first <= tick` justifies `tick - 5`. With `last <= 250`,
