@@ -149,20 +149,20 @@ fn obligations(inputs:U64,prefix:U64,nodes:U64,checks:U64) -> Reg[31]
         select(prefix==nodes,0,6),prefix,nodes,select(checks<=0,0,7),0,1,8,2,1,8,3,2];
 }
 
-// Reject, binary, limb or selection. Then subtract, high output,
+// Lane mode 0 binary, 1 limb, 2 compare and select, 3 reject. Then subtract, high,
 // branch for an arithmetic fault (zero skips), and save a choice.
 fn circuit_node(tag:U64,pred:U64,checks:U64) -> Reg[5]
     witness(tag=5,pred=1,checks=0) requires tag<=6 && pred<=1
-    ensures result==[select(pred==1,select(select(tag==5,1,0)==1,2,0),
-        select(tag==6,3,select(tag<=0,1,select(tag==3,1,2)))),
+    ensures result==[select(pred==1,select(select(tag==5,1,0)==1,1,3),
+        select(tag==6,2,select(tag<=0,0,select(tag==3,0,1)))),
         select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,select(tag==5,1,0)),
         select(pred==1,0,select(tag<=0,1,select(tag==3,1,0))),
         select(pred==1,0,select(tag==6,select(checks<=0,0,1),0))]
 {
     let allowed=input_borrow(tag);
     let binary=select(tag<=0,1,select(tag==3,1,0));
-    let body=select(tag==6,3,select(tag<=0,1,select(tag==3,1,2)));
-    return [select(pred==1,select(allowed==1,2,0),body),
+    let body=select(tag==6,2,select(tag<=0,0,select(tag==3,0,1)));
+    return [select(pred==1,select(allowed==1,1,3),body),
         select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,allowed),
         select(pred==1,0,binary),select(pred==1,0,select(tag==6,select(checks<=0,0,1),0))];
 }

@@ -1145,6 +1145,13 @@ output order. The independent kernel checks them against the circuits.
 
 If lowering a function with a selection fills the OC01 table and needs another wire, the compiler rebuilds once with [borrow_gates](bootstrap/column.omega). Comparisons in opposite directions share `NAND(x,y)` and both directional tests. Verus checks the outgoing borrow against `x < y + incoming`. Layouts that already fit keep their wire numbers. The 4096-bit `select(x<=y,7,y)` test uses 8,192 input wires and 53,571 gates, or 61,765 wires including the constants. The kernel checks the full circuit, witness and LRAT proof under the same limits.
 
+[Column operations](bootstrap/column.omega) assign input wire numbers and
+combine comparisons. Parameter 0 ends at wire 66 and parameter 1 begins at
+67. The host supplies word offsets, literal bits and earlier SSA results.
+Verus checks all 64 positions and the accumulator, branch and fault returned
+by each comparison. The host traverses the appropriate condition lists and
+supplies independent initial and current states for a countdown.
+
 [OC01 wiring](bootstrap/wiring.omega) chooses the word order, incoming
 flag and gate sequence. To test `x <= y`, it subtracts `x` from `y` and
 negates the final borrow. A violation uses that borrow directly. For each

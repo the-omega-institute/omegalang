@@ -14617,19 +14617,72 @@ pub fn obligations(inputs: usize, prefix: usize, nodes: usize, checks: usize) ->
     ]).1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn routed_pin(a: Atom, n: int, pin: u16) -> bool {
+        match a {
+            Atom::Param(i) => pin == 3 + 64 * i + n,
+            Atom::Const(k) => pin == 1 + ((k >> n) & 1u64),
+            _ => false,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires match a {
+        Atom::Param(i) => i < 1023,
+        Atom::Temp(i) => i < table.len(),
+        _ => true,
+    },
+    ensures match a {
+        Atom::Temp(i) => r == table[i as int],
+        _ => forall|j:int| 0 <= j < 64 ==> routed_pin(a,j,#[trigger] r[j]),
+    },
+))]
+pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
+    let (literal,offset,value) = match a {
+        Atom::Temp(i) => return table[i],
+        Atom::Const(n) => (1u64,0u64,n),
+        Atom::Param(i) => (0u64,i as u64 * 64,0u64),
+    };
+    let mut out = [0u16;64];
+    let mut i: usize = 0;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(offset <= 65408 && match a {
+                Atom::Const(n) => literal == 1 && value == n,
+                Atom::Param(n) => literal == 0 && offset == 64 * n,
+                _ => false,
+            }),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> routed_pin(a,j,#[trigger] out[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let bit = (value >> i) & 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(bit <= 1) by(bit_vector) requires bit == ((value >> i) & 1u64); }
+        let (_, [wire]) = generated::omega_input_wire([literal,offset,i as u64,bit]);
+        out[i] = wire as u16;
+        i += 1;
+    }
+    out
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        (r.1[0] == 0) == (predicate && !matches!(node,
+        (r.1[0] == 3) == (predicate && !matches!(node,
             Node::Limb { op: Op::Sub, high: true, .. })),
-        r.1[0] != 0 ==> match node {
+        r.1[0] != 3 ==> match node {
             Node::Binary(op, x, y) => r.0[0] == x && r.0[1] == y &&
-                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, 0, 1, 0]),
+                ext_equal(r.1, [0u64, (op == Op::Sub) as u64, 0, 1, 0]),
             Node::Limb { op, x, y, carry, high } =>
                 r.0[0] == x && r.0[1] == y && r.0[2] == carry &&
-                ext_equal(r.1, [2u64, (op == Op::Sub) as u64, high as u64, 0, 0]),
+                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, high as u64, 0, 0]),
             Node::Select { left, right, yes, no } =>
                 ext_equal(r.0, [left, right, yes, no]) &&
-                ext_equal(r.1, [3u64, 0, 0, 0, (checks > 0) as u64]),
+                ext_equal(r.1, [2u64, 0, 0, 0, (checks > 0) as u64]),
         },
 ))]
 pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 5]) {
@@ -15036,6 +15089,38 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     let flag = if invert == 1 { emit_gate(host,0,raw,raw)? } else { raw };
     if only == 1 { out[0] = flag; }
     Ok((out,flag))
+}
+
+// One comparison updates the running condition, a branch wire, and a
+// fault. Unused outputs retain their original wires or the false wire.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), 1 <= step <= 6,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (acc,branch,bad) = r.unwrap();
+        let le = lane_value(*a,t,64) <= lane_value(*b,t,64);
+        let on = t[enable as int];
+        &&& final(host).levels() == t
+        &&& (if step == 1 { t[acc as int] == (t[prior as int] && le) }
+            else if step == 5 { t[acc as int] == (t[prior as int] || !le) }
+            else { acc == prior })
+        &&& (if step == 2 { t[branch as int] == le } else { branch == enable })
+        &&& (if step <= 2 { bad == 1 }
+            else { t[bad as int] == (on && (if step == 3 { le } else { !le })) })
+    },
+))]
+pub(crate) fn emit_compare<H: GateHost>(host: &mut H, step: u64, a: &[u16;64], b: &[u16;64],
+    prior: u16, enable: u16, compact: bool) -> Result<(u16,u16,u16),String>
+{
+    let (_, [mode,fold,route]) = generated::omega_compare_step([step]);
+    let (_,test) = emit_lane(host,a,b,mode,false,false,1,compact)?;
+    let acc = if fold == 0 { prior } else { emit_gate(host,fold as u8,prior,test)? };
+    let branch = if route == 1 { test } else { enable };
+    let bad = if route >= 2 {
+        let violation = if route == 3 { emit_gate(host,0,test,test)? } else { test };
+        emit_gate(host,1,enable,violation)?
+    } else { 1 };
+    Ok((acc,branch,bad))
 }
 
 // Prefix induction on the actual ripple plans. If the incoming borrow

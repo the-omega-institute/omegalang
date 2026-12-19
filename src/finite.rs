@@ -15,12 +15,6 @@ const T: Wire = 2;
 const GAP: &str = "PROOF_GAP: OC01 wire capacity";
 const BAD_PLAN: &str = "PROOF_GAP: invalid OC01 gate plan";
 
-enum Lane {
-    Binary(Op),
-    Limb(Op, bool, Wire),
-    Ordered,
-    Violation,
-}
 
 pub struct Bundle {
     pub substitution: Option<Substitution>,
@@ -104,20 +98,6 @@ impl Circuit {
     pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary b46b02feb6cebecb0e8432af7351d7abf2cc2d037d92afdb1ccdc5e6f07034df Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
-    fn lane(&mut self, left: Word, right: Word, kind: Lane) -> Result<(Word, Wire)> {
-        let (mode, sub, high, input) = match kind {
-            Lane::Binary(op) => (0, op == Op::Sub, false, F),
-            Lane::Limb(op, high, carry) => (1, op == Op::Sub, high, carry),
-            Lane::Ordered => (2, false, false, F),
-            Lane::Violation => (3, false, false, F),
-        };
-        column::emit_lane(self, &left, &right, mode, sub, high, input, self.compact)
-    }
-    // verus-boundary 729721920b72e6a075d916aa3b0cc83ac2c8358229e5854276aa709c321cb7e5 Return the generated non-strict comparison wire.
-    fn cmp(&mut self, left: Word, right: Word) -> Result<Wire> {
-        Ok(self.lane(left, right, Lane::Ordered)?.1)
-    }
     // verus-boundary 433f00050506b9ba56d3092848b40c36eb0d8b329b0ffb0328891c570069e576 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
     fn order_bits(&mut self, f: &Function) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
@@ -170,12 +150,12 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 1af738d145b7c87df454d79127af411d6e700d7ed69e292638e004e2accf7962 Translate a list of input comparisons to a conjunction wire.
+    // verus-boundary 19b4ae28d32f30c68f4bf923e169d440d6df23f45b56974616972797ebedeb92 Translate a list of input comparisons to a conjunction wire.
     fn guard(&mut self, tests: &[Bound], values: &Values) -> Result<Wire> {
         let mut enabled = T;
         for &(a, b) in tests {
-            let ok = self.cmp(values.word(a), values.word(b))?;
-            enabled = self.and(enabled, ok)?;
+            enabled = column::emit_compare(self, 1, &values.word(a), &values.word(b),
+                enabled, T, self.compact)?.0;
         }
         Ok(enabled)
     }
@@ -211,27 +191,24 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 1dd881b86320ce3e343b2c50b9778e38efb2ce1fea6fcf1fbfbf44161437c03a Execute one ordered SSA operation and store the selected output and proof inputs.
+    // verus-boundary 711b4abbc01db37c90d5b78072495efd1155abf2a699854afd0067e462715f1f Execute one ordered SSA operation and store the selected output and proof inputs.
     fn node(
         &mut self, node: Node, predicate: bool, checks: usize, wires: &[Wire; 4], values: &mut Values,
     ) -> Result<()> {
-        let ([x, y, c, d], [kind, sub, high, branch, save]) =
+        let ([x, y, c, d], [mode, sub, high, branch, save]) =
             column::circuit_node(node, predicate, checks);
-        let op = [Op::Add, Op::Sub][sub as usize];
-        let (out, flag) = match kind {
-            1 => self.lane(values.word(x), values.word(y), Lane::Binary(op))?,
-            2 => self.lane(values.word(x), values.word(y),
-                Lane::Limb(op, high == 1, values.word(c)[0]))?,
-            3 => {
-                let cond = self.cmp(values.word(x), values.word(y))?;
-                if save == 1 {
-                    self.choices.insert(Atom::Temp(values.0.len()), (cond, c, d));
-                }
-                let (out, _) = column::emit_branch(self, &values.word(c), &values.word(d), cond, false)?;
-                (out, F)
+        if mode == 3 {
+            return Err(GAP.into());
+        }
+        let input = if mode == 1 { values.word(c)[0] } else { F };
+        let (mut out, flag) = column::emit_lane(self, &values.word(x), &values.word(y),
+            mode, sub == 1, high == 1, input, self.compact)?;
+        if mode == 2 {
+            if save == 1 {
+                self.choices.insert(Atom::Temp(values.0.len()), (flag, c, d));
             }
-            _ => return Err(GAP.into()),
-        };
+            out = column::emit_branch(self, &values.word(c), &values.word(d), flag, false)?.0;
+        }
         if branch != 0 {
             // A same-source subtraction has the same borrow chain as x <= x.
             let goal = self.and(wires[branch as usize], flag)?;
@@ -241,7 +218,7 @@ impl Circuit {
         Ok(())
     }
 
-    // verus-boundary d68f51a1dad25f0b18e0a41bb524b1aeab3a0ed60a94bd6f022b7cfb654557cd Traverse selected slices and connect the generated obligations to real circuit wires.
+    // verus-boundary 04eafc7bbc61cc38be11ffd620eb169fb8004b0bba4f10844fe9438165c9bb05 Traverse selected slices and connect the generated obligations to real circuit wires.
     pub(crate) fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         let checks = f.checks.len();
         let [inputs, steps @ ..] = column::obligations(f.inputs, f.predicate_len, f.nodes.len(), checks);
@@ -266,9 +243,10 @@ impl Circuit {
                 3 => wires[b] = self.not(wires[a])?,
                 4 => {
                     for &(x, y) in lists[a] {
-                        let (_, bad) = self.lane(values.word(x), values.word(y), Lane::Violation)?;
-                        wires[3] = self.or(wires[3], bad)?;
-                        self.fault(wires[b], bad)?;
+                        let (failed, _, goal) = column::emit_compare(self, 5,
+                            &values.word(x), &values.word(y), wires[3], wires[b], self.compact)?;
+                        wires[3] = failed;
+                        self.record(goal, None);
                     }
                 }
                 5 => {
@@ -277,8 +255,8 @@ impl Circuit {
                 }
                 7 => {
                     for &(x, y) in f.checks.keys() {
-                        let (_, bad) = self.lane(values.word(x), values.word(y), Lane::Violation)?;
-                        let goal = self.and(wires[b], bad)?;
+                        let (_, _, goal) = column::emit_compare(self, 6,
+                            &values.word(x), &values.word(y), F, wires[b], self.compact)?;
                         self.record(goal, Some(((x, y), &values)));
                     }
                 }
@@ -291,7 +269,7 @@ impl Circuit {
 
     // A second, independent lane ranges over all states in the strengthened
     // invariant. The initial precondition need not hold after a subtraction.
-    // verus-boundary ba992b3704565544dc150f23ff592cdcbd048afc5a76dae25c324ca7b22c05ff Connect the generated loop schedule to independent input and state wires.
+    // verus-boundary ab9a054d0a248a8647a0752848fbd9e469b483b8a1efca39730909110e070dbd Connect the generated loop schedule to independent input and state wires.
     pub(crate) fn countdown(
         &mut self,
         f: &Function,
@@ -311,18 +289,15 @@ impl Circuit {
         for &[action, left, right, on] in steps.as_chunks::<4>().0 {
             let (a, b, gate) = (left as usize, right as usize, on as usize);
             match action {
-                1 => {
-                    let enabled = self.cmp(words[a], words[b])?;
-                    filter = self.and(filter, enabled)?;
-                }
-                2 => branches[gate] = self.cmp(words[a], words[b])?,
-                3 | 4 => {
-                    let test = self.cmp(words[a], words[b])?;
-                    let bad = if action == 4 { self.not(test)? } else { test };
-                    self.fault(branches[gate], bad)?;
+                1..=4 => {
+                    let (keep, branch, goal) = column::emit_compare(self, action,
+                        &words[a], &words[b], filter, branches[gate], self.compact)?;
+                    filter = keep;
+                    branches[gate] = branch;
+                    self.record(goal, None);
                 }
                 5 => {
-                    let (out, borrow) = self.lane(words[a], words[b], Lane::Binary(Op::Sub))?;
+                    let (out, borrow) = column::emit_lane(self, &words[a], &words[b], 0, true, false, F, self.compact)?;
                     words[next as usize] = out;
                     self.fault(branches[gate], borrow)?;
                 }
@@ -384,13 +359,9 @@ impl Circuit {
 #[derive(Default)]
 pub(crate) struct Values(Vec<Word>);
 impl Values {
-    // verus-boundary 50e17721ebc07caf34791b563896196826f6015a5e8e8e0467b08d837e540b61 Map each SSA operand to its ordered OC01 bit wires.
+    // verus-boundary b4f348d37773dceaabd14028363de248d52067461b6c8cdd9b0504532ca4b275 Map each SSA operand to its ordered OC01 bit wires.
     fn word(&self, a: Atom) -> Word {
-        match a {
-            Atom::Param(i) => std::array::from_fn(|j| (3 + i * 64 + j) as Wire),
-            Atom::Const(n) => std::array::from_fn(|j| if n & (1 << j) == 0 { F } else { T }),
-            Atom::Temp(i) => self.0[i],
-        }
+        column::operand_wires(a, &self.0)
     }
 }
 

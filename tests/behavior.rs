@@ -5390,6 +5390,58 @@ fn finite_bit_plans_propagate_flags_and_gate_both_mismatches() {
     }
 }
 
+#[test]
+fn operand_words_distinguish_neighbors_constants_and_saved_results() {
+    use front::Atom::*;
+    let a = column::operand_wires(Param(0), &[]);
+    let b = column::operand_wires(Param(1), &[]);
+    let last = column::operand_wires(Param(1022), &[]);
+    assert_eq!((a[0],a[63],b[0],b[63],last[0],last[63]), (3,66,67,130,65411,65474));
+    let high = column::operand_wires(Const(1 << 63), &[]);
+    assert!(high[..63].iter().all(|&id| id == 1));
+    assert_eq!(high[63],2);
+    assert_eq!(column::operand_wires(Temp(1), &[last,high,b]),high);
+    let f = front::parse("fn pick(x:U64,y:U64)->U64 witness(x=0,y=1)
+        requires x<=18446744073709551615 && y<=18446744073709551615
+        ensures result==select(x<=y,x,y) {return select(x<=y,x,y);}").unwrap().remove(0);
+    let bundle = finite::encode(&f).unwrap();
+    for (x,y) in [(1<<63,1),(1,1<<63),(1<<63,0),(u64::MAX,u64::MAX),(0,1)] {
+        assert_eq!(bundle.observe(&[x,y]).unwrap(), (true,vec![x.min(y)]));
+    }
+}
+
+#[test]
+fn compare_routes_preserve_unrelated_wires_and_mask_faults() {
+    let a = std::array::from_fn(|i| (3+i) as u16);
+    let b = std::array::from_fn(|i| (67+i) as u16);
+    for compact in [false,true] {
+        let mut c = finite::Circuit::default();
+        c.inputs = 130;
+        let outputs: Vec<_> = (1..=6).map(|step|
+            column::emit_compare(&mut c,step,&a,&b,132,131,compact).unwrap()).collect();
+        let bytes = c.bytes(2,outputs[5].2);
+        for (x,y) in [(0,0),(1,0),(0,1),(1<<63,1),(1,1<<63),(u64::MAX,u64::MAX)] {
+            for active in [false,true] {
+                for prior in [false,true] {
+                    let mut args = lane_inputs(x,y,active);
+                    args.push(prior);
+                    let v = nand_values(&bytes, &args);
+                    let actual: Vec<_> = outputs.iter().map(|&(a,b,c)|
+                        (v[a as usize],v[b as usize],v[c as usize])).collect();
+                    assert_eq!(actual,[
+                        (prior && x <= y,active,false),
+                        (prior,x <= y,false),
+                        (prior,active,active && x <= y),
+                        (prior,active,active && x > y),
+                        (prior || x > y,active,active && x > y),
+                        (prior,active,active && x > y),
+                    ]);
+                }
+            }
+        }
+    }
+}
+
 fn lane_inputs(x: u64, y: u64, on: bool) -> Vec<bool> {
     [x, y].into_iter().flat_map(|word| (0..64).map(move |i| (word >> i) & 1 != 0))
         .chain([on]).collect()
