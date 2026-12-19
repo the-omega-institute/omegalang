@@ -6242,6 +6242,62 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
 }
 
 #[test]
+fn declaration_replays_use_the_same_scope_but_accumulate_retained_nodes() {
+    use column::{Cursor, GroupHost, Slot};
+    struct Host(Vec<(usize, u64)>);
+    impl<'a> GroupHost<'a, usize> for Host {
+        fn read_body(&self, at: &mut Cursor<'a>, _: &column::Symbols<column::Type>, binding: Option<(&'a str, u64)>,
+            first: usize, limit: usize, base: usize) -> Result<(usize, bool, usize)>
+        {
+            assert_eq!((at.position, first, limit), (0, 1, 4));
+            assert_eq!(at.take(2, Slot::Span).unwrap()[0].raw, "body");
+            let Some(("B", width)) = binding else { panic!() };
+            Ok((base, true, width as usize))
+        }
+        fn export(&mut self, base: usize, _: &'a [column::Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<()> {
+            assert_eq!((key, action), ("B", 3));
+            self.0.push((base, width.unwrap()));
+            Ok(())
+        }
+    }
+    let tokens = front::lex("body ; next").unwrap();
+    let mut at = Cursor { tokens: &tokens, position: 0 };
+    let mut host = Host(Vec::new());
+    assert_eq!(at.expand_group(&mut host, &column::symbols(), &[], "B", &[16, 8, 32], 1, 4, 4092, 3), Ok((4096, 59)));
+    assert_eq!(host.0, [(3, 16), (19, 8), (27, 32)]);
+    assert_eq!((at.position, at.tokens[0].raw), (2, "next"));
+}
+
+#[test]
+fn declaration_stream_restarts_aliases_and_keeps_qualified_group_exports() {
+    let source = "module sample::m;
+        type Item=U64;
+        fn prior(x:Item)->Item witness(x=1) requires x<=1 ensures result==x {return x;}
+        @instantiate(W=[16,8,32]) fn<const W:usize> copy(x:Nat[W])->Nat[W]
+        witness(x=1) requires x<=1 ensures result==x {return x;}
+        module sample::n;
+        type Item=Nat[8];
+        fn last(x:Item)->Item witness(x=1) requires x<=1 ensures result==x {
+            return sample::m::copy_b8(x);
+        }";
+    let fs = front::parse(source).unwrap();
+    assert_eq!(fs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+               ["prior", "copy_b16", "copy_b8", "copy_b32", "last"]);
+    assert_eq!(native::interpret(&fs[4], &[1]).unwrap(), (true, vec![1]));
+    let missing = source.replace("type Item=Nat[8];", "");
+    assert_eq!(front::parse(&missing).unwrap_err(), "TYPE_ERROR: unknown type");
+    let short = source.replace("sample::m::copy", "copy");
+    assert!(front::parse(&short).unwrap_err().contains("no earlier function copy_b8"));
+    for (tail, first) in [
+        ("type A=Missing", "TYPE_ERROR: unknown type"),
+        ("type A=U64", "PARSE_ERROR: expected ;, got \"\""),
+        ("type A=U64;", "TYPE_ERROR: duplicate type"),
+    ] {
+        assert_eq!(front::parse(&format!("type A=U64; {tail}")).unwrap_err(), first);
+    }
+}
+
+#[test]
 fn declaration_expansion_charges_each_extra_body_once() {
     let head = "@ instantiate ( B = [ 8 , 16 ] ) fn < const B : usize >";
     let body = "f ( x : Nat [ B ] ) -> Nat [ B ] requires x <= 1 ensures result == x { return x ; }";

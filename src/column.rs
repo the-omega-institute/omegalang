@@ -4043,47 +4043,216 @@ impl<'a> Cursor<'a> {
     }
 }
 
-pub enum Instance {
-    Done,
-    Plain,
-    Width(usize),
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires count <= 4096, index <= 4096,
-    ensures match r {
-        Instance::Done => index >= count && index > 0,
-        Instance::Plain => index == 0 && count == 0,
-        Instance::Width(i) => i == index && i < count,
-    },
-))]
-pub fn instance(count: usize, index: usize) -> Instance {
-    let (_, [slot]) = generated_decl::omega_instance([count as u64, index as u64]);
-    match slot {
-        0 => Instance::Done,
-        4097 => Instance::Plain,
-        _ => Instance::Width((slot - 1) as usize),
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait GroupTrace {
+        spec fn widths(&self) -> Seq<Option<u64>>;
+    }
+    pub open spec fn group_width(ws: Seq<u64>, i: int) -> Option<u64> {
+        if ws.len() == 0 { None } else { Some(ws[i]) }
     }
 }
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait GroupTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> GroupTrace for T {}
 
-/// Count the extra bodies against the original source exactly once.
+pub(crate) trait GroupHost<'a,T>: GroupTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires base <= 4096, first <= limit <= 4096,
+            old(at).position + old(at).tokens.len() <= 4096,
+        ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
+            && final(at).position > old(at).position && r.unwrap().2 + base <= 4096,
+    ))]
+    fn read_body(&self, at: &mut Cursor<'a>, types: &Symbols<Type>, binding: Option<(&'a str,u64)>,
+        first: usize, limit: usize, base: usize) -> Result<(T,bool,usize),String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires action <= 3, action == 2 ==> width.is_none(), action == 3 ==> width.is_some(),
+        ensures r.is_ok() ==> action >= 2 && final(self).widths() == old(self).widths().push(width),
+    ))]
+    fn export(&mut self, item: T, module: &'a [Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<(),String>;
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires count <= 4096, index <= 4096, size <= 4096, body <= 4096,
-    ensures
-        r.0 == (if count == 0 { 2int } else if !used { 0 }
-            else if index == 0 && size + (count - 1) * body > 4096 { 1 } else { 3 }),
-        r.1 == (if count > 0 && index == 0 { size + (count - 1) * body } else { size as int }),
+    requires ws.len() <= 4096, i < ws.len() || (i == 0 && ws.len() == 0),
+    ensures r.0 == group_width(ws@,i as int),
+        r.1 == if i == 0 && ws.len() > 0 { ws.len()-1 } else { 0int },
+        r.2 == if i+1 < ws.len() { i+1 } else { 0int },
+))]
+fn instance(ws: &[u64], i: usize) -> (Option<u64>,usize,usize) {
+    let [slot,copies,next] = generated_decl::omega_instance([ws.len() as u64,i as u64]).1;
+    let width = if slot == 0 { None } else { Some(ws[slot as usize - 1]) };
+    (width,copies as usize,next as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires size <= 4096, body <= 4096, copies <= 4096, base + added <= 4096,
+        !named ==> copies == 0,
+    ensures r.0 == (if !named { 2int } else if !used { 0 }
+            else if size + copies * body > 4096 { 1 } else { 3 }),
+        r.1 == size + copies * body, r.2 == base + added,
         r.0 >= 2 ==> r.1 <= 4096,
 ))]
-pub fn publish(count: usize, index: usize, used: bool, size: usize, body: usize) -> (u64, usize) {
-    let copies = if count == 0 { 0 } else { count - 1 };
+fn publish(named: bool, used: bool, size: usize, copies: usize, body: usize,
+    base: usize, added: usize) -> (u64,usize,usize)
+{
     #[cfg(verus_keep_ghost)]
     proof! { assert(copies * body <= 16777216) by(nonlinear_arith)
         requires copies <= 4096, body <= 4096; }
-    let (_, [action, total]) = generated_decl::omega_publish([
-        count as u64, index as u64, used as u64, size as u64, (copies * body) as u64,
-    ]);
-    (action, total as usize)
+    let [action,total,nodes] = generated_decl::omega_publish([
+        named as u64, used as u64, size as u64, (copies * body) as u64, base as u64, added as u64,
+    ]).1;
+    (action,total as usize,nodes as usize)
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+            first <= limit <= 4096, ws.len() <= 4096, size <= 4096, base <= 4096,
+        ensures r.is_ok() ==> {
+            let n = if ws.len() == 0 { 1int } else { ws.len() as int };
+            let start = old(host).widths().len();
+            &&& suffix_of(*old(self),*final(self))
+            &&& final(self).position > old(self).position
+            &&& size <= r.unwrap().0 <= 4096 && base <= r.unwrap().1 <= 4096
+            &&& final(host).widths().len() == start + n
+            &&& final(host).widths().take(start as int) == old(host).widths()
+            &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).widths()[start+j] == group_width(ws@,j)
+        },
+    ))]
+    pub(crate) fn expand_group<T,H: GroupHost<'a,T>>(&mut self, host: &mut H,
+        types: &Symbols<Type>, module: &'a [Token<'a>], key: &'a str,
+        ws: &[u64], first: usize, limit: usize, size: usize, base: usize) -> Result<(usize,usize),String>
+    {
+        let (mut i, mut total, mut nodes) = (0usize, size, base);
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                first <= limit, limit <= 4096, ws.len() <= 4096,
+                i < ws.len() || (i == 0 && ws.len() == 0),
+                size <= total, total <= 4096, base <= nodes, nodes <= 4096,
+                verus_proof_expr!(*self == *old(self) && self.position + self.tokens.len() <= 4096),
+                verus_proof_expr!(host.widths().len() == old(host).widths().len() + i),
+                verus_proof_expr!(host.widths().take(old(host).widths().len() as int) == old(host).widths()),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                    #[trigger] host.widths()[old(host).widths().len()+j] == group_width(ws@,j)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(ws.len() - i);
+            let (width, copies, next) = instance(ws,i);
+            let mut end = *self;
+            let binding = match width { Some(w) => Some((key,w)), None => None };
+            let (item, used, added) = host.read_body(&mut end,types,binding,first,limit,nodes)?;
+            let (action, charged, after) = publish(width.is_some(),used,total,copies,
+                end.position - self.position,nodes,added);
+            host.export(item,module,key,width,action)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
+                assert(host.widths()[old(host).widths().len()+i] == group_width(ws@,i as int));
+            }
+            if next == 0 {
+                *self = end;
+                return Ok((charged,after));
+            }
+            i = next;
+            total = charged;
+            nodes = after;
+        }
+    }
+}
+
+pub(crate) enum StreamError<'a> {
+    Grammar(DeclError<'a>),
+    Signature(SignatureError<'a>),
+    Duplicate,
+    Body(String),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn marked_stream(c: Cursor<'_>) -> bool {
+        &&& marked_types(c)
+        &&& forall|i:int| 0 <= i < c.tokens.len() ==> #[trigger] c.tokens[i].raw.spec_bytes().len() > 0
+    }
+
+    proof fn stream_suffix(a: Cursor<'_>, b: Cursor<'_>)
+        requires marked_stream(a), suffix_of(a,b),
+        ensures marked_stream(b),
+    {
+        type_suffix(a,a,b);
+        assert forall|i:int| 0 <= i < b.tokens.len() implies
+            #[trigger] b.tokens[i].raw.spec_bytes().len() > 0 by {
+            assert(b.tokens[i] == a.tokens[i + b.position - a.position]);
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_stream(*old(self)), old(self).position == 0, old(host).widths().len() == 0,
+        ensures r.is_ok() ==> final(self).tokens.len() == 0
+            && final(self).position == old(self).tokens.len()
+            && 0 < final(host).widths().len() <= final(self).position,
+    ))]
+    pub(crate) fn declarations<T,H: GroupHost<'a,T>>(&mut self, host: &mut H)
+        -> Result<(),StreamError<'a>>
+    {
+        use StreamError::*;
+        let mut types: Symbols<Type> = symbols();
+        let mut module: &'a [Token<'a>] = &[];
+        let (mut first, mut exports, mut nodes) = (0usize,0usize,0usize);
+        let mut size = self.tokens.len();
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(marked_stream(*self) && types.checked_types()),
+                verus_proof_expr!(self.position + self.tokens.len() == old(self).tokens.len()),
+                verus_proof_expr!(host.widths().len() == exports),
+                first <= exports, exports <= self.position, size <= 4096, nodes <= 4096,
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(self.tokens.len());
+            #[cfg(verus_keep_ghost)]
+            let before = *self;
+            let head = self.heading(first,exports).map_err(|e| Grammar(e))?;
+            #[cfg(verus_keep_ghost)]
+            proof! { stream_suffix(before,*self); }
+            #[cfg(verus_keep_ghost)]
+            let rest = *self;
+            match head {
+                Heading::End => return Ok(()),
+                Heading::Module(path,begin) => {
+                    types = symbols();
+                    module = path;
+                    first = begin;
+                }
+                Heading::Alias(name) => {
+                    let (ty,_) = self.resolved_type(&types,None,false).map_err(|e| Signature(e))?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { stream_suffix(rest,*self); }
+                    #[cfg(verus_keep_ghost)]
+                    let end = *self;
+                    self.end_alias().map_err(|e| Grammar(e))?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { stream_suffix(end,*self); }
+                    let mut key = Vec::new();
+                    key.extend_from_slice(name.as_bytes());
+                    if types.bind(key,ty).is_none() { return Err(Duplicate); }
+                }
+                Heading::Group(key,widths,start,limit) => {
+                    let totals = self.expand_group(host,&types,module,key,&widths,start,limit,size,nodes)
+                        .map_err(|e| Body(e))?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { stream_suffix(rest,*self); }
+                    size = totals.0;
+                    nodes = totals.1;
+                    exports += if widths.is_empty() { 1 } else { widths.len() };
+                }
+            }
+        }
+    }
 }
 
 // Whole productions specify the order independently of the per-slot

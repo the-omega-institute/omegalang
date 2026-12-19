@@ -377,12 +377,19 @@ combines the last match with the scope decision. Verus checks the exact
 path span, the original interval visible to every instance, the repeated
 binder and the ordered list of distinct numeric widths against their
 source tokens. A rejected head leaves the cursor unchanged.
-For `type T=Unknown`, the head ends after `=`. [Rust](src/front.rs)
-resolves the type before requesting the semicolon, so the unknown type
-is reported first. A missing semicolon prevents binding. The proof
-assumes nonempty spellings and correct token codes, cursor bounds and
-scope inputs. Rust chooses the alias and export tables in scope, parses
-the body and formats errors.
+The [declaration loop](src/column.rs) resets aliases on a module change.
+It resolves the type before checking the semicolon and binding the name.
+Thus `type T=Unknown` reports the unknown type first. A later module can
+call an earlier export by its qualified name.
+
+[Omega](bootstrap/decl.omega) selects each width, the next instance,
+the expansion charge and the retained node total. Each instance starts
+at the same body with the same visible exports. Verus checks progress,
+the exported width sequence and capacity bounds. The proof assumes
+nonempty spellings and correct token codes. [Rust](src/front.rs) must
+parse the body in the supplied scope, report its span and retained
+nodes, and append exactly the accepted export with its module path.
+Rust also formats errors.
 
 Within a block, [Omega](bootstrap/body.omega) selects the action and
 the exact tokens before and after each expression. A `let` evaluates
