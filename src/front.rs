@@ -76,25 +76,7 @@ impl Value {
     }
 }
 
-#[derive(Default, Debug)]
-pub struct Function {
-    pub name: String,
-    pub inputs: usize,
-    pub params: Vec<Type>,
-    pub output: Type,
-    pub checks: BTreeMap<Bound, &'static str>,
-    pub witness: Vec<u64>,
-    pub requires: Vec<Bound>,
-    pub guard: Vec<Bound>,
-    // Initial SSA nodes evaluate only input comparisons, even on fallback.
-    pub predicate_len: usize,
-    pub nodes: Vec<Node>,
-    pub result: Vec<Atom>,
-    pub fallback: Vec<Atom>,
-    pub post: Vec<Bound>,
-    pub otherwise: Vec<Bound>,
-    pub countdown: Option<Countdown>,
-}
+pub type Function = column::Function<BTreeMap<Bound, &'static str>>;
 
 impl Function {
     // verus-boundary 63d2979e569caba619e049f3a0664a26956f6ab6a972205ba4c72bd22c2d900f Borrow the shared SSA and bind ordered check keys and their call provenance once per definition.
@@ -106,10 +88,6 @@ impl Function {
             checks: self.checks.iter().map(|(&key, &why)| (key, why == "call precondition")).collect(),
         }
     }
-}
-// verus-boundary 77864f9a1e19b2c7934dbe0406e09f5c2025d76d36ac4b29e26e7c4996c77fe5 Pass both complete UTF-8 spellings to the verified byte comparator.
-fn same_name(a: &str, b: &str) -> bool {
-    column::name_order(a.as_bytes(), b.as_bytes()) == 0
 }
 
 #[derive(Clone, Copy)]
@@ -353,10 +331,12 @@ impl<'src> column::ContractHost<'src> for Reading<'_, 'src, '_> {
     }
 }
 
-// verus-boundary cb2d9a728d354ac050c2ed71f9883c3ef6fce4988fd52986041c3e64817f850d Keep the original diagnostics for rejected returns and contracts.
+// verus-boundary bb76e374e4e9c8fd986a5eca46f330dbf683971a9490fe0b221b3136e9bcb7c0 Keep the original diagnostics for rejected returns and contracts.
 fn return_error(e: column::ReturnError) -> String {
     use column::ReturnError::*;
     match e {
+        Predicate => "PROOF_GAP: preconditions require scalar comparisons".into(),
+        Missing => "PARSE_ERROR: missing body".into(),
         LoopShape => "PROOF_GAP: countdown needs one scalar input and output",
         Shape => "TYPE_ERROR: return shape",
         Computation => "PROOF_GAP: fallback arithmetic has no execution path",
@@ -532,25 +512,6 @@ impl<'a> Parser<'a> {
     // verus-boundary fe5752b8136ea1c5e1b6bd792d6aa5128fcc9638bdbfc8181d7411e1e43c1a78 Borrow a token selected by the grammar only after checking the cursor.
     fn word(&mut self) -> Result<&'a Token<'a>> {
         Ok(&self.consume(1, Slot::Span)?[0])
-    }
-    // verus-boundary 8422f59f2cd10a1e0f54ebc9717f33feaed5faaa5bb49051de093fddb195655b Report the generated shadowing or reserved-name decision after checking EOF.
-    fn ident(&mut self) -> Result<String> {
-        let token = self.word()?;
-        self.identifier(token).map(str::to_owned)
-    }
-    // verus-boundary 1acaf3a11d5578798b6b6d4833e503003a2f91f54ad1e8bd7cabb74726db2e44 Retain the source spelling for a width binder without allocating a second copy.
-    fn identifier(&self, token: &'a Token<'a>) -> Result<&'a str> {
-        let name = token.raw;
-        match column::identifier(token.kind, token.operand, self.parameter(name, 0).0 == 1) {
-            1 => Ok(name),
-            2 => Err(format!("TYPE_ERROR: cannot shadow width parameter {name}")),
-            _ => Err(format!("PARSE_ERROR: invalid identifier {name}")),
-        }
-    }
-    // verus-boundary 6b788f8fa6fb5ea5918d9b87da22884bde01eb45be7136e06f17113f3e2831ed Supply exact spelling equality and the syntactic role to the binding rule.
-    fn parameter(&self, name: &str, role: u64) -> (u64, bool) {
-        let same = self.binding.is_some_and(|(key, _)| same_name(key, name));
-        column::parameter(same, role, self.used_width)
     }
 
     // verus-boundary 4c16695e0d166d2c017037568c432245de938f2b700c63b7c660d816ef2d3efc Render the first rejected signature field or type at the supplied cursor.
@@ -765,23 +726,15 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         }
     }
-    // verus-boundary c66d60c953c968b28c2cde6dc6d7e17105d3f48f75c5b3c4077f228684ed7565 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary f5e44cd4dd3d76680771458061bf8ecc155ca9577db189f92bf9da1c69ca750d Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
-        let mut f = Function {
-            name: self.ident()?,
-            ..Function::default()
-        };
-        let checks = RefCell::new(Checks::default());
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let column::Inputs { sig, symbols, count, witness, implicit } =
-            self.cursor.read_inputs(types, binding, self.used_width)
-                .map_err(|e| self.signature_error(e))?;
-        let column::Signature { names, params, output: ret, pair, used, .. } = sig;
-        f.inputs = count;
-        f.witness = witness;
-        self.used_width = used;
-        f.params = params;
-        f.output = ret;
+        let column::Opening { name, input, open, same } = self.cursor.opening(types,binding,self.used_width)
+            .map_err(|e| self.header_error(e))?;
+        let checks = RefCell::new(Checks::default());
+        let column::Inputs { sig, symbols, count, witness, implicit } = input;
+        let column::Signature { output: ret, pair, .. } = sig;
+        self.used_width = sig.used;
         let env = Env {
             names: symbols,
             prior: None,
@@ -794,22 +747,14 @@ impl<'a> Parser<'a> {
         };
         let result_name = column::layout(0)[3];
 
-        let [requires, open, ..] = column::body_frame(0);
-        self.fixed(requires)?;
         let mut nodes = Nodes::new();
-        f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
-        column::append_limits(&mut f.requires, &implicit);
-        f.predicate_len = column::predicate_end(&nodes.ordered, 0, false)
-            .map_err(|_| "PROOF_GAP: preconditions require scalar comparisons")?;
-        let mut post = Self {
-            cursor: self.cursor.defer(open).ok_or("PARSE_ERROR: missing body")?,
-            ..*self
-        };
+        let mut pre = self.conditions(&env, &mut nodes, 0, &[])?.1;
+        let (mut post, prefix) = self.cursor.split_body(open, &mut pre, &implicit, &nodes.ordered)
+            .map_err(return_error)?;
         let mut body = self.cursor;
-        let mut reader = Reading { parser: self, post, env, scope, nodes: &mut nodes };
-        let state = names.first().copied().unwrap_or("");
-        let def = column::definition(&mut body, &mut post.cursor, ret, pair, f.inputs,
-            f.params == [ret], f.predicate_len, state, binding,
+        let mut reader = Reading { post: Self { cursor: post, ..*self }, parser: self, env, scope, nodes: &mut nodes };
+        let state = sig.names[0];
+        let def = column::definition(&mut body, &mut post, ret, pair, count, same, prefix, state, binding,
             OPERANDS[result_name as usize].as_bytes(), &mut reader)
             .map_err(|e| match e {
                 column::ContractError::Mark(code, got) =>
@@ -819,16 +764,8 @@ impl<'a> Parser<'a> {
                 column::ContractError::Host(message) => message,
             })?;
         self.cursor = body;
-        f.guard = def.guard;
-        f.predicate_len = def.prefix;
-        f.result = def.out.result;
-        f.fallback = def.out.fallback;
-        f.post = def.out.post;
-        f.otherwise = def.out.otherwise;
-        f.countdown = def.countdown;
-        if f.countdown.is_none() { f.checks = checks.take().reasons; }
-        f.nodes = nodes.ordered;
-        Ok(f)
+        Ok(def.assemble(name.to_owned(), sig, count, witness, pre, nodes.ordered,
+            checks.into_inner().reasons, BTreeMap::new()))
     }
 }
 

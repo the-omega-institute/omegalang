@@ -10180,6 +10180,58 @@ fn result_projection_must_match_the_declared_return_shape() {
 }
 
 #[test]
+fn assembled_functions_keep_only_their_own_limits_and_obligations() {
+    use front::Atom::{Const, Param};
+    let src = "fn bounded(x:Nat[8])->Nat[8] witness(x=3) requires x<=6 ensures result==x {return x;}
+        fn caller(y:Nat[8])->Nat[8] witness(y=4) requires y<=5 && y<=255
+            ensures result==y {let z=bounded(y); return z;}
+        fn down(x:Nat[8])->Nat[8] witness(x=7) requires x<=10 ensures result<2
+            {while x>=2 invariant x<=10 decreases x {x=x-2;} return x;}";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs.len(), 3);
+    assert_eq!(fs[0].requires, [(Param(0),Const(6)), (Param(0),Const(255))]);
+    assert_eq!(fs[1].requires, [(Param(0),Const(5)), (Param(0),Const(255))]);
+    assert_eq!(fs[1].checks.get(&(Param(0),Const(6))), Some(&"call precondition"));
+    assert!(fs[2].checks.is_empty());
+    assert_eq!(fs[2].requires, [(Param(0),Const(10)), (Param(0),Const(255))]);
+    assert_eq!(fs[2].witness, [7]);
+    assert_eq!(fs[2].countdown.unwrap().step, 2);
+    for f in &fs { proof::validate(f).unwrap(); }
+    let bad = src.replace("y<=5 && y<=255", "y<=7 && y<=255");
+    let f = front::parse(&bad).unwrap().remove(1);
+    assert!(proof::validate(&f).unwrap_err().contains("call precondition"));
+    assert!(native::interpret(&f, &[7]).unwrap_err().contains("call precondition"));
+}
+
+#[test]
+fn opening_binds_the_exact_state_type_and_stops_after_requires() {
+    let cases = [
+        ("x:Nat[8]", "Nat[8]", true),
+        ("x:Nat[8]", "Nat[9]", false),
+        ("x:Reg[1,8]", "Nat[8]", false),
+        ("x:Nat[8]", "Reg[1,8]", false),
+        ("x:Nat[65]", "Nat[65]", true),
+        ("x:U64,y:U64", "U64", false),
+        ("x:Reg[2,8]", "Reg[1,8]", false),
+    ];
+    for (args, ret, same) in cases {
+        let s = format!("down({args})->{ret} requires x");
+        let tokens = front::lex(&s).unwrap();
+        let mut at = column::Cursor { tokens: &tokens, position: 4096 - tokens.len() };
+        let h = at.opening(&column::symbols(), None, false).unwrap();
+        assert_eq!(h.name, "down");
+        assert_eq!(h.same, same, "{s}");
+        assert_eq!(at.position, 4095);
+        assert_eq!(at.tokens[0].raw, "x");
+    }
+    let body = "fn down(x:Nat[8])->Nat[9] witness(x=7) requires x<=10 ensures result<2
+        {while x>=2 invariant x<=10 decreases x {x=x-2;} return x;}";
+    assert_eq!(front::parse(body).unwrap_err(), "PROOF_GAP: countdown needs one scalar input and output");
+    let f = front::parse(&body.replace("Nat[9]", "Nat[8]")).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[7]).unwrap(), (true, vec![1]));
+}
+
+#[test]
 fn signature_witness_preserves_inputs_across_every_natural_width() {
     use column::{Atom::Param, Cursor};
     for bits in 1usize..=4096 {
