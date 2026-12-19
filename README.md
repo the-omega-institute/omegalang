@@ -242,6 +242,14 @@ source, a rewind advances the round within the 64-round limit, and
 ordinary reads consume tokens. The stack releases the private names
 before it processes a pending outer operation.
 
+[fold_scope](bootstrap/decl.omega) selects the default width and visible
+names. The seed uses the declared width and sees only outer names. Each
+update sees the index and the previous accumulator too. These two names
+borrow their spellings from the source. Value reads and dynamic subscripts
+share a lookup over the current accumulator and the read-only outer table.
+Verus checks these lookups, the slot limit, successive bindings and scope
+exit. The host must supply the same outer bindings throughout an expression.
+
 Folds and quantifiers use the same range reader. Verus checks the
 fresh index, zero start, bound in 1..=64 and the quantifier arrow.
 For a fold it also checks the distinct state name, its type and width
@@ -257,7 +265,7 @@ requires an index over the original body and sound stored views.
 
 The proof assumes correct token marks, valid name and type tables,
 and the actual export paths, flags and lengths. Rust supplies the
-active default width and a fresh binding trace per request, retains
+outer default width and a fresh binding trace per request, retains
 the checked projection and retry flag for that request, binds SSA
 results and records checks at the operator.
 

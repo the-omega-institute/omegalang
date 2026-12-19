@@ -1,5 +1,17 @@
 module compiler::decl;
 
+// The seed already uses the declared width. Only the update may read
+// the loop index and accumulator. Reserve the last name slot as before.
+fn fold_scope(bits:U64,ready:U64,rows:U64,outer:U64) -> Reg[3]
+    witness(bits=8,ready=1,rows=3,outer=64)
+    requires bits<=4096 && ready<=1 && rows<=4096 && 1<=outer && outer<=4096
+    ensures result==[select(bits==0,0,select(ready==1,2,1)),
+        select(bits==0,outer,bits),select(rows<=4095,1,0)]
+{
+    let phase=select(bits==0,0,select(ready==1,2,1));
+    return [phase,select(bits==0,outer,bits),select(rows<=4095,1,0)];
+}
+
 // Only these exact spellings branch the grammar. 0 EOF, 1 module,
 // 2 type, 3 @, 4 ::, 5 comma, 6 other (including fn).
 fn lead(n:U64,a:U64,b:U64,c:U64,d:U64,e:U64,f:U64) -> U64
