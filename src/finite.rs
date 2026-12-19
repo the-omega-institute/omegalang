@@ -2,7 +2,7 @@
 //! untrusted. L0 rebuilds every input clause independently from the circuit.
 use crate::{
     Result,
-    column::{self, BitPlan},
+    column::{self, BitPlan, GateHost},
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,9 +61,9 @@ pub(crate) struct Circuit {
     debits: Vec<[Wire; 5]>,
     sites: BTreeMap<Wire, [Wire; 5]>,
 }
-impl Circuit {
-    // verus-boundary cb656e60349257e4fc61ee1d76de5b987a008b54d6eb3042dbc555ae9d86aea7 Translate a pair of SSA wire handles to a shared OC01 NAND record.
-    pub(crate) fn nand(&mut self, a: Wire, b: Wire) -> Result<Wire> {
+impl GateHost for Circuit {
+    // verus-boundary 6310db7195474f535da621b7e76353040aeeb8594c5defca1bd3c47b89b9517d Translate a pair of SSA wire handles to a shared OC01 NAND record.
+    fn nand(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         let key = crate::column::wire_key(a, b);
         let cached = self.intern.get(&key).copied().unwrap_or(0);
         let z = crate::column::wire_slot(self.inputs, self.gates.len(), key, cached).ok_or(GAP)?;
@@ -78,68 +78,33 @@ impl Circuit {
         }
         Ok(z)
     }
-    // verus-boundary 56c217e9130f9b320df720f2b3228d5f424d3441f8a5dc1104a3e890e824ea8f Resolve generated gate slots using the OC01 wire and complement caches.
-    fn gate(&mut self, op: u8, a: Wire, b: Wire) -> Result<Wire> {
-        let plan = crate::column::gate_plan(op, a, b);
-        let mut slots = [0, a, b, 0, 0, 0, 0];
-        let mut last = 2;
-        for pair in plan.chunks_exact(2) {
-            let (l, r) = (pair[0] as usize, pair[1] as usize);
-            if (l, r) == (0, 0) {
-                break;
-            }
-            let (x, y) = (slots[l], slots[r]);
-            let z = match (l, r) {
-                (0, _) => y,
-                (_, 0) => {
-                    let cached = self.inverses.get(&x).copied().unwrap_or(0);
-                    match crate::column::inverse(x, cached) {
-                        Some(wire) => wire,
-                        None => self.nand(x, x)?,
-                    }
-                }
-                _ => self.nand(x, y)?,
-            };
-            last += 1;
-            slots[last] = z;
-        }
-        let z = slots[last];
-        if let Some(site) = column::xor_site(op, last, a, b, slots[3], slots[4], z) {
-            self.sites.insert(site[0], site);
-        }
-        Ok(z)
+    // verus-boundary ae5e1051c972d4002eca9037d09c2438a1fa40e05f4e18e799a8298662f2a140 Return the exact cached inverse or zero on a miss.
+    fn complement(&self, x: Wire) -> Wire {
+        self.inverses.get(&x).copied().unwrap_or(0)
     }
-    // verus-boundary 7b6b13c88f579daad2eebd06ce0c70f8b21e7a0a1e625f8deddc51ae74e7392c Encode a complemented Boolean wire with a tied NAND input.
+    // verus-boundary e88e4bbe7ca5dbb7dc5a103adce4b28f671a2c4c304646f3d5481c98de2d71c4 Keep the supplied XOR site under its actual output wire.
+    fn save_site(&mut self, site: [Wire; 5]) {
+        self.sites.insert(site[0], site);
+    }
+}
+impl Circuit {
+    // verus-boundary c9859dfca348c5d1728d13c8c4d50c122cb8ee056489551fc4875affb305b237 Encode a complemented Boolean wire with a tied NAND input.
     fn not(&mut self, a: Wire) -> Result<Wire> {
-        self.gate(0, a, a)
+        column::emit_gate(self, 0, a, a)
     }
-    // verus-boundary da3880ca725505040e21094310f09f42f872dd90827e338ad23601d5c371bc78 Translate a Boolean conjunction to OC01 wire references.
+    // verus-boundary 5cd1599699859fd6af96cbab1a70804620ac029ba11e90680bff22f369f2dba9 Translate a Boolean conjunction to OC01 wire references.
     fn and(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        self.gate(1, a, b)
+        column::emit_gate(self, 1, a, b)
     }
-    // verus-boundary 1d20be0df91b2196b121f42f935afc192e6113623d0552cf7b926d2167656be8 Translate a Boolean disjunction to OC01 wire references.
+    // verus-boundary fb2cced1f881d92039f8abfa8f11fda89481a7040a1f98ebe81883034bbe490c Translate a Boolean disjunction to OC01 wire references.
     fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        self.gate(2, a, b)
+        column::emit_gate(self, 2, a, b)
     }
-    // verus-boundary 313ecb9f8e46c8dd4608a50138b12fe34bf0672ceb51c6b4d2924786df73d052 Read only earlier slots and append each selected gate through the OC01 cache.
+    // verus-boundary 7f7927407ba723e215b99eb2f4635731f6db6349551799f1ed85f028a24cca89 Read only earlier slots and append each selected gate through the OC01 cache.
     pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
-        let mut slots = [F; 11];
-        slots[1..4].copy_from_slice(&[x, y, input]);
-        for (i, gate) in plan[2..].chunks_exact(3).enumerate() {
-            let next = 4 + i;
-            if gate[0] > 4 || gate[1] >= next as u64 || gate[2] >= next as u64 {
-                return Err(BAD_PLAN.into());
-            }
-            if gate[0] != 4 {
-                slots[next] = self.gate(gate[0] as u8, slots[gate[1] as usize], slots[gate[2] as usize])?;
-            }
-        }
-        if plan[0] > 10 || plan[1] > 10 {
-            return Err(BAD_PLAN.into());
-        }
-        Ok((slots[plan[0] as usize], slots[plan[1] as usize]))
+        column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary 6e439c4609d429993f7d253f4f64fae721e3b2737041713b4a39666d5dd08bb8 Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
+    // verus-boundary 73d05eaa5d093ef3d26a370cc25d0c5eb34d9ceda5fa25efd74ee5ec344d4b8b Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
     fn lane(&mut self, left: Word, right: Word, kind: Lane) -> Result<(Word, Wire)> {
         let (mode, sub, high, input) = match kind {
             Lane::Binary(op) => (0, op == Op::Sub, false, F),
@@ -155,15 +120,7 @@ impl Circuit {
         let mut out = [F; 64];
         if compact == 1 {
             for (&x, &y) in a.iter().zip(b) {
-                let plan = column::borrow_gates(x, y, flag);
-                if plan[0] == 0 {
-                    continue;
-                }
-                let mut slots = [0, x, y, flag, 0, 0, 0, 0, 0];
-                for (i, pair) in plan.chunks_exact(2).enumerate() {
-                    slots[4 + i] = self.nand(slots[pair[0] as usize], slots[pair[1] as usize])?;
-                }
-                flag = slots[8];
+                flag = column::emit_borrow(self,x,y,flag)?;
             }
         } else {
             let plan = column::ripple_plan(minus == 1, only == 1);

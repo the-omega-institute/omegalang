@@ -207,6 +207,14 @@ fn lane(mode:U64,sub:U64,high:U64,compact:U64) -> Reg[7]
         minus,flag,select(mode==2,1,0),select(minus==1,select(flag==1,compact,0),0)];
 }
 
+// 4 leaves a false slot. 5 rejects even a skipped row with a forward reference.
+fn bit_action(op:U64,l:U64,r:U64,last:U64) -> U64
+    witness(op=3,l=1,r=2,last=3) requires last<=10
+    ensures result==select(op<=4,select(l<=last,select(r<=last,op,5),5),5)
+{
+    return select(op<=4,select(l<=last,select(r<=last,op,5),5),5);
+}
+
 // Two output indices followed by seven (gate, left, right) triples.
 // Slots 0..3 are false, x, y, incoming. Each gate writes the next slot.
 // Opcodes 0..3 use column.gate_plan, 4 leaves an unused slot false.
