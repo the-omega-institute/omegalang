@@ -107,10 +107,6 @@ impl Function {
         }
     }
 }
-// verus-boundary 77864f9a1e19b2c7934dbe0406e09f5c2025d76d36ac4b29e26e7c4996c77fe5 Pass both complete UTF-8 spellings to the verified byte comparator.
-fn same_name(a: &str, b: &str) -> bool {
-    column::name_order(a.as_bytes(), b.as_bytes()) == 0
-}
 
 #[derive(Clone, Copy)]
 struct Scope<'a> {
@@ -533,25 +529,6 @@ impl<'a> Parser<'a> {
     fn word(&mut self) -> Result<&'a Token<'a>> {
         Ok(&self.consume(1, Slot::Span)?[0])
     }
-    // verus-boundary 8422f59f2cd10a1e0f54ebc9717f33feaed5faaa5bb49051de093fddb195655b Report the generated shadowing or reserved-name decision after checking EOF.
-    fn ident(&mut self) -> Result<String> {
-        let token = self.word()?;
-        self.identifier(token).map(str::to_owned)
-    }
-    // verus-boundary 1acaf3a11d5578798b6b6d4833e503003a2f91f54ad1e8bd7cabb74726db2e44 Retain the source spelling for a width binder without allocating a second copy.
-    fn identifier(&self, token: &'a Token<'a>) -> Result<&'a str> {
-        let name = token.raw;
-        match column::identifier(token.kind, token.operand, self.parameter(name, 0).0 == 1) {
-            1 => Ok(name),
-            2 => Err(format!("TYPE_ERROR: cannot shadow width parameter {name}")),
-            _ => Err(format!("PARSE_ERROR: invalid identifier {name}")),
-        }
-    }
-    // verus-boundary 6b788f8fa6fb5ea5918d9b87da22884bde01eb45be7136e06f17113f3e2831ed Supply exact spelling equality and the syntactic role to the binding rule.
-    fn parameter(&self, name: &str, role: u64) -> (u64, bool) {
-        let same = self.binding.is_some_and(|(key, _)| same_name(key, name));
-        column::parameter(same, role, self.used_width)
-    }
 
     // verus-boundary 4c16695e0d166d2c017037568c432245de938f2b700c63b7c660d816ef2d3efc Render the first rejected signature field or type at the supplied cursor.
     fn signature_error(&self, e: SignatureError<'_>) -> String {
@@ -765,17 +742,14 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         }
     }
-    // verus-boundary c66d60c953c968b28c2cde6dc6d7e17105d3f48f75c5b3c4077f228684ed7565 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary daedb7b0250d58266d3499ac690f12b62468d2491fee0558baac53796963fe87 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
-        let mut f = Function {
-            name: self.ident()?,
-            ..Function::default()
-        };
-        let checks = RefCell::new(Checks::default());
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let column::Inputs { sig, symbols, count, witness, implicit } =
-            self.cursor.read_inputs(types, binding, self.used_width)
-                .map_err(|e| self.signature_error(e))?;
+        let column::Opening { name, input, open, same } = self.cursor.opening(types,binding,self.used_width)
+            .map_err(|e| self.header_error(e))?;
+        let mut f = Function { name: name.to_owned(), ..Function::default() };
+        let checks = RefCell::new(Checks::default());
+        let column::Inputs { sig, symbols, count, witness, implicit } = input;
         let column::Signature { names, params, output: ret, pair, used, .. } = sig;
         f.inputs = count;
         f.witness = witness;
@@ -794,8 +768,6 @@ impl<'a> Parser<'a> {
         };
         let result_name = column::layout(0)[3];
 
-        let [requires, open, ..] = column::body_frame(0);
-        self.fixed(requires)?;
         let mut nodes = Nodes::new();
         f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
         column::append_limits(&mut f.requires, &implicit);
@@ -809,7 +781,7 @@ impl<'a> Parser<'a> {
         let mut reader = Reading { parser: self, post, env, scope, nodes: &mut nodes };
         let state = names.first().copied().unwrap_or("");
         let def = column::definition(&mut body, &mut post.cursor, ret, pair, f.inputs,
-            f.params == [ret], f.predicate_len, state, binding,
+            same, f.predicate_len, state, binding,
             OPERANDS[result_name as usize].as_bytes(), &mut reader)
             .map_err(|e| match e {
                 column::ContractError::Mark(code, got) =>

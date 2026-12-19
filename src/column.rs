@@ -15050,8 +15050,27 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((5-i,));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(1 <= p[2*i] < 4+i && 1 <= p[2*i+1] < 4+i);
+        }
         let z = host.nand(s[p[2*i] as usize],s[p[2*i+1] as usize])?;
+        #[cfg(verus_keep_ghost)]
+        let before = s;
         s[4+i] = z;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = host.levels();
+            assert forall|j:int| 4 <= j <= 4+i implies {
+                let k = 2*(j-4);
+                &&& 0 < #[trigger] s[j]
+                &&& t[s[j] as int] == !(t[s[p[k] as int] as int] && t[s[p[k+1] as int] as int])
+            } by {
+                let k = 2*(j-4);
+                assert(1 <= p[k] < j && 1 <= p[k+1] < j);
+                if j < 4+i { assert(s[j] == before[j]); }
+            }
+        }
         i += 1;
     }
     #[cfg(verus_keep_ghost)]
@@ -18481,6 +18500,68 @@ pub(crate) enum SignatureError<'a> {
     Continuation,
 }
 
+pub(crate) struct Opening<'a> {
+    pub name: &'a str,
+    pub input: Inputs<'a>,
+    pub open: u64,
+    pub same: bool,
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), types.checked_types(),
+        ensures r.is_ok() ==> {
+            let h = r.unwrap();
+            let s = h.input.sig;
+            &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
+            &&& old(self).tokens.len() > 0 && well_named(old(self).tokens[0],binding)
+            &&& h.name == old(self).tokens[0].raw && h.open == 12
+            &&& 1 <= s.params.len() == s.names.len() && h.input.symbols.valid()
+            &&& input_type(s.output)
+            &&& h.same == (s.params.len() == 1 && s.params[0] == s.output)
+            &&& exists|from: Cursor<'a>, to: Cursor<'a>| {
+                &&& suffix_of(*old(self),from) && from.position == old(self).position + 1
+                &&& #[trigger] h.input.complete(from,to,binding,*types,initial)
+                &&& to.tokens.len() > 0 && to.tokens[0].body == 33
+                &&& suffix_of(to,*final(self)) && final(self).position == to.position + 1
+            }
+        },
+    ))]
+    pub(crate) fn opening(&mut self, types: &Symbols<Type>, binding: Option<(&[u8],u64)>,
+        initial: bool) -> Result<Opening<'a>,HeaderError<'a>>
+    {
+        let name = match self.binder(binding) {
+            Ok(n) => n,
+            Err(e) => return Err(HeaderError::Signature(e)),
+        };
+        #[cfg(verus_keep_ghost)]
+        let from = *self;
+        let input = match self.read_inputs(types,binding,initial) {
+            Ok(i) => i,
+            Err(e) => return Err(HeaderError::Signature(e)),
+        };
+        let s = &input.sig;
+        let first = s.params[0];
+        let out = s.output;
+        let [mark,open,_,_] = body_frame(0);
+        let (_, [same]) = generated_body::omega_opening([
+            s.params.len() as u64,first.reg as u64,first.slots as u64,first.bits as u64,
+            out.reg as u64,out.slots as u64,out.bits as u64,
+        ]);
+        #[cfg(verus_keep_ghost)]
+        let to = *self;
+        if self.take(1,Slot::Body(mark)).is_err() { return Err(HeaderError::Body(mark)); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            type_suffix(*old(self),from,to);
+            type_suffix(*old(self),to,*self);
+            assert(input.complete(from,to,binding,*types,initial));
+            assert((same == 1) == (s.params.len() == 1 && first == out));
+        }
+        Ok(Opening { name, input, open, same: same == 1 })
+    }
+}
+
 pub(crate) struct Inputs<'a> {
     pub sig: Signature<'a>,
     pub symbols: Symbols<Value>,
@@ -18611,7 +18692,7 @@ verus! {
         {
             let s = self.sig;
             let t = self.symbols;
-            &&& suffix_of(start,end) && marked_types(end)
+            &&& suffix_of(start,end) && marked_types(end) && input_type(s.output)
             &&& exists|split:Cursor<'a>| {
                 &&& #[trigger] s.complete(start,split,binding,aliases,initial)
                 &&& input_list(split,end,s.names@,s.params@,s.given,binding,self.witness@,self.implicit@)
@@ -18632,11 +18713,6 @@ verus! {
         }
     }
 
-    proof fn ready_formals(t: Symbols<Value>, names: Seq<&str>, params: Seq<Type>)
-        requires forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])
-            && t.keys@[i]@ == names[i].spec_bytes() && input_row(params,i,t.values@[i],true),
-        ensures t.formal_rows(names,params,true),
-    {}
 
     proof fn finish_signature<'a>(s: Signature<'a>, start: Cursor<'a>, a: Cursor<'a>,
         b: Cursor<'a>, end: Cursor<'a>, binding: Option<(&[u8],u64)>, aliases: Symbols<Type>,
@@ -18950,7 +19026,7 @@ impl<'a> Cursor<'a> {
             let s = r.unwrap();
             &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
             &&& s.complete(*old(self), *final(self), binding, *types, initial)
-            &&& s.aligned(*final(table))
+            &&& s.aligned(*final(table)) && input_type(s.output)
         },
     ))]
     fn read_signature(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
@@ -19068,7 +19144,8 @@ impl<'a> Cursor<'a> {
                 && input_row(sig.params@,i,symbols.values@[i],true) by {
                 assert(input_row(sig.params@,i,symbols.values@[i],true));
             }
-            ready_formals(symbols,sig.names@,sig.params@);
+            assert(symbols.formal_rows(sig.names@,sig.params@,true));
+            assert(input_type(sig.output));
             assert(input_list(split,*self,sig.names@,sig.params@,sig.given,binding,witness@,implicit@));
         }
         let inputs = Inputs { sig, symbols, count, witness, implicit };

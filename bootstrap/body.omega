@@ -50,6 +50,19 @@ fn frame(kind:U64) -> Reg[4]
         select(kind<=0,0,32),select(kind==1,28,0)];
 }
 
+// Only a single formal of the exact return type can carry loop state.
+// Keep the register tag even for one-word registers.
+fn opening(n:U64,first:Reg[3],out:Reg[3]) -> U64
+    witness(n=1,first=[0,1,8],out=[0,1,8])
+    requires 1<=n
+    ensures result==select(n==1,select(first[0]==out[0],
+        select(first[1]==out[1],select(first[2]==out[2],1,0),0),0),0)
+{
+    let width=select(first[2]==out[2],1,0);
+    let shape=select(first[0]==out[0],select(first[1]==out[1],width,0),0);
+    return select(n==1,shape,0);
+}
+
 fn extent(n:U64) -> U64
     witness(n=64) requires 0<=n
     ensures result==select(n<=0,0,select(n<=64,n,0))
