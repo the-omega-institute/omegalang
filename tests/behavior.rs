@@ -5388,6 +5388,17 @@ fn lrat_nand_rows_keep_signed_order_and_tied_gate_ids() {
 }
 
 #[test]
+fn lrat_conflict_keeps_only_its_causes_in_trail_order() {
+    let clauses = [[1,0,0],[-2,0,0],[-1,3,0],[2,4,0],[-3,5,0],[-5,-4,0],[6,0,0]];
+    let ids = std::collections::BTreeMap::from([(5,19),(6,22)]);
+    let mut trace = [(2,1),(1,0),(3,2),(4,3),(6,6),(5,4),(0,5)];
+    assert_eq!(column::lrat_hints(&clauses,&ids,7,&trace), [2,1,3,4,5,19]);
+    trace.swap(2,3);
+    assert_eq!(column::lrat_hints(&clauses,&ids,7,&trace), [2,1,4,3,5,19]);
+    assert_eq!(column::lrat_hints(&clauses,&ids,7,&[(0,5)]), [19]);
+}
+
+#[test]
 fn signed_queues_keep_initial_units_and_learned_reasons_in_fifo_order() {
     for wire in [1, 7, 65535] {
         for assigned in [wire, -wire] {
@@ -5416,6 +5427,50 @@ fn signed_queues_keep_initial_units_and_learned_reasons_in_fifo_order() {
     cnf.index_lemma([-3], 17);
     assert_eq!(cnf.propagate(&[-3]).unwrap(), [17]);
     assert_eq!(cnf.propagate(&[5]).unwrap(), [17,14,11]);
+}
+
+#[test]
+fn lrat_assumptions_use_final_values_and_first_wake_order() {
+    let mut c = finite::Circuit::default();
+    c.inputs = 3;
+    let mut cnf = finite::Cnf::from(&c, 2, 2);
+    // 3 implies 4, while 5 implies not 4. The first implication
+    // reached determines which proof ID the conflict must cite last.
+    cnf.index_lemma([3,-4], 11);
+    cnf.index_lemma([4,5], 14);
+    let mut cases = vec![Vec::<i32>::new()];
+    for _ in 0..4 {
+        cases = cases.into_iter().flat_map(|prefix| {
+            [3,-3,5,-5].map(|lit| {
+                let mut v = prefix.clone();
+                v.push(lit);
+                v
+            })
+        }).collect();
+        for a in &cases {
+            let value = |wire| match a.iter().rev().find(|x| x.abs() == wire) {
+                Some(x) if *x > 0 => [2,0],
+                Some(_) => [0,2],
+                None => [1,1],
+            };
+            let (x,y) = (value(3),value(5));
+            match (x[0],y[0]) {
+                (2,2) => {
+                    let ids = if a[0].abs() == 3 { [11,14] } else { [14,11] };
+                    assert_eq!(cnf.propagate(a).unwrap(),ids,"{a:?}");
+                }
+                pair => {
+                    let end = match pair {
+                        (2,_) => [[2,0],[2,0],[0,2]],
+                        (_,2) => [[0,2],[0,2],[2,0]],
+                        _ => [x,[1,1],y],
+                    };
+                    assert_eq!(&cnf.propagate(a).unwrap_err()[3..], &end, "{a:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(&cnf.propagate(&[]).unwrap_err()[3..], &[[1,1];3]);
 }
 
 #[test]
@@ -5503,8 +5558,8 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
     assert_eq!(column::reason(true, 7, 0), 8);
     assert_eq!(column::reason(true, 7, 10), 10);
     assert_eq!(column::reason(false, 7, 10), 0);
-    assert_eq!(column::trace(7, 8)[2], 0);
-    assert_eq!(column::trace(7, 10)[2], 1);
+    assert!(!column::displaced(7, 8));
+    assert!(column::displaced(7, 10));
     assert_eq!(column::rup_split(false, true, false, false, false, 127, 35), (4, [35, -35]));
     assert_eq!(column::rup_split(false, true, false, false, false, 128, 35).0, 5);
     assert_eq!(column::rup_split(false, true, false, true, false, 128, 35).0, 2);
