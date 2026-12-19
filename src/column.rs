@@ -5872,10 +5872,31 @@ pub(crate) enum Phase {
     Bind,
     Countdown,
     BadCountdown,
-    Equal(bool, u64),
-    Complement(u64),
-    Otherwise(u64),
+    Clause(ContractRead),
     Finish,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Store { Success, Predicate, Detached }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ContractRead {
+    pub calls: bool,
+    pub mode: u64,
+    pub store: Store,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) closed spec fn equality_clause(single: bool) -> ContractRead {
+        ContractRead { calls: single, mode: if single { 2 } else { 3 }, store: Store::Success }
+    }
+    pub(crate) closed spec fn complement_clause() -> ContractRead {
+        ContractRead { calls: false, mode: 4, store: Store::Predicate }
+    }
+    pub(crate) closed spec fn fallback_clause() -> ContractRead {
+        ContractRead { calls: false, mode: 1, store: Store::Detached }
+    }
 }
 
 #[cfg(verus_keep_ghost)]
@@ -5896,10 +5917,10 @@ verus! {
         if op < 40 { Phase::Matched }
         else if post {
             match op {
-                40 => Phase::Equal(true, 2),
-                41 => Phase::Equal(false, 3),
-                42 => Phase::Complement(4),
-                43 => Phase::Otherwise(1),
+                40 => Phase::Clause(equality_clause(true)),
+                41 => Phase::Clause(equality_clause(false)),
+                42 => Phase::Clause(complement_clause()),
+                43 => Phase::Clause(fallback_clause()),
                 _ => Phase::Finish,
             }
         } else {
@@ -9429,7 +9450,7 @@ pub(crate) struct Outputs {
 verus! {
     // Requests record exactly the table visible while each clause was read.
     pub(crate) trait ContractTrace {
-        spec fn reads(&self) -> Seq<(Phase,Symbols<Value>,Conditions,Conditions,usize)>;
+        spec fn reads(&self) -> Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>;
     }
 
     pub closed spec fn publishes(table: Symbols<Value>, base: Symbols<Value>, key: Seq<u8>, v: Value) -> bool {
@@ -9448,12 +9469,13 @@ impl<T> ContractTrace for T {}
 pub(crate) trait ContractHost<'a>: ContractTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)), old(names).valid(),
-            matches!(phase,Phase::Equal(_,_) | Phase::Complement(_) | Phase::Otherwise(_)),
+            phase == equality_clause(true) || phase == equality_clause(false)
+                || phase == complement_clause() || phase == fallback_clause(),
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && *final(names) == *old(names)
             && final(self).reads() == old(self).reads().push(
                 (phase,*old(names),r.unwrap().0,r.unwrap().1,r.unwrap().2)),
     ))]
-    fn clause(&mut self, phase: Phase, at: &mut Cursor<'a>, names: &mut Symbols<Value>,
+    fn clause(&mut self, phase: ContractRead, at: &mut Cursor<'a>, names: &mut Symbols<Value>,
         guard: &[(Atom,Atom)]) -> Result<(Conditions,Conditions,usize), String>;
 }
 
@@ -9465,9 +9487,8 @@ impl Procedure {
             && *final(body) == *old(body) && well_marked(*final(post))
             && suffix_of(*old(post),*final(post))
             && match r.unwrap() {
-                Phase::Equal(calls,mode) => if calls { mode == 2 } else { mode == 3 },
-                Phase::Complement(mode) => mode == 4,
-                Phase::Otherwise(mode) => mode == 1,
+                Phase::Clause(q) => q == equality_clause(true) || q == equality_clause(false)
+                    || q == complement_clause() || q == fallback_clause(),
                 Phase::Finish => true,
                 _ => false,
             },
@@ -9533,13 +9554,13 @@ impl Procedure {
             let rows = final(host).reads();
             &&& *final(body) == *old(body) && final(post).tokens.len() == 0
             &&& rows.len() == if fallback.is_some() { 3int } else { 1 }
-            &&& rows[0].0 == if fallback.is_some() { Phase::Equal(false,3) } else { Phase::Equal(true,2) }
+            &&& rows[0].0 == if fallback.is_some() { equality_clause(false) } else { equality_clause(true) }
             &&& publishes(rows[0].1,names,key@,success)
             &&& rows[0].2 == o.post && o.post.len() > 0
             &&& rows[0].3@ == guard@
             &&& o.result == success.lanes
             &&& if fallback.is_some() {
-                &&& rows[1].0 == Phase::Complement(4) && rows[2].0 == Phase::Otherwise(1)
+                &&& rows[1].0 == complement_clause() && rows[2].0 == fallback_clause()
                 &&& publishes(rows[1].1,names,key@,fallback.unwrap())
                 &&& rows[1].1 == rows[2].1 && rows[1].4 == 0
                 &&& rows[2].2 == o.otherwise && rows[2].4 == 0
@@ -9556,9 +9577,10 @@ impl Procedure {
         #[cfg(verus_keep_ghost)]
         let base: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(names));
         if names.bind(key,success).is_none() { return Err(Return(Duplicate)); }
-        let equal = self.request(body,post)?;
-        let Phase::Equal(calls,_) = equal else { return Err(Return(Suffix)); };
-        if calls == fallback.is_some() { return Err(Return(Suffix)); }
+        let Phase::Clause(equal) = self.request(body,post)? else { return Err(Return(Suffix)); };
+        if !matches!(equal.store,Store::Success) || equal.calls == fallback.is_some() {
+            return Err(Return(Suffix));
+        }
         #[cfg(verus_keep_ghost)]
         let start = *post;
         let (equations,enabled,mut extra) = match host.clause(equal,post,&mut names,guard) {
@@ -9583,8 +9605,8 @@ impl Procedure {
         let (result,failed,otherwise) = match fallback {
             None => (names.values.pop().unwrap().lanes,Vec::new(),Vec::new()),
             Some(other) => {
-                let complement = self.request(body,post)?;
-                if !matches!(complement,Phase::Complement(_)) { return Err(Return(Suffix)); }
+                let Phase::Clause(complement) = self.request(body,post)? else { return Err(Return(Suffix)); };
+                if !matches!(complement.store,Store::Predicate) { return Err(Return(Suffix)); }
                 let primary = names.switch_result(other);
                 #[cfg(verus_keep_ghost)]
                 let before = *post;
@@ -9600,8 +9622,8 @@ impl Procedure {
                     assert(publishes(names,base@,key@,other));
                     assert(host.reads()[1].1 == names);
                 }
-                let detached = self.request(body,post)?;
-                if !matches!(detached,Phase::Otherwise(_)) { return Err(Return(Suffix)); }
+                let Phase::Clause(detached) = self.request(body,post)? else { return Err(Return(Suffix)); };
+                if !matches!(detached.store,Store::Detached) { return Err(Return(Suffix)); }
                 #[cfg(verus_keep_ghost)]
                 let tail = *post;
                 let (other_eq,_,nodes) = match host.clause(detached,post,&mut names,&[]) {
@@ -9625,14 +9647,14 @@ impl Procedure {
             assert(rows[0].2 == equations && rows[0].3@ == guard@);
             assert(publishes(rows[0].1,base@,key@,success));
             if fallback.is_some() {
-                assert(rows.len() == 3 && rows[0].0 == Phase::Equal(false,3));
-                assert(rows[1].0 == Phase::Complement(4) && rows[2].0 == Phase::Otherwise(1));
+                assert(rows.len() == 3 && rows[0].0 == equality_clause(false));
+                assert(rows[1].0 == complement_clause() && rows[2].0 == fallback_clause());
                 assert(publishes(rows[1].1,base@,key@,fallback.unwrap()));
                 assert(rows[1].1 == rows[2].1 && rows[1].4 == 0);
                 assert(rows[2].2 == otherwise && rows[2].4 == 0);
                 assert(failed == fallback.unwrap().lanes);
             } else {
-                assert(rows.len() == 1 && rows[0].0 == Phase::Equal(true,2));
+                assert(rows.len() == 1 && rows[0].0 == equality_clause(true));
                 assert(rows[0].4 == 0 && failed.len() == 0 && otherwise.len() == 0);
             }
         }
@@ -9645,7 +9667,7 @@ impl Procedure {
     ensures r == operation(post,action),
 ))]
 fn branch(post: bool, action: u64) -> Phase {
-    let (_, [scope, mode, tag]) = generated_validation::omega_branch([post as u64, action]);
+    let (_, [scope, mode, tag, store]) = generated_validation::omega_branch([post as u64, action]);
     match tag {
         1 => Phase::Guard,
         2 => Phase::Block(scope == 1, mode),
@@ -9653,9 +9675,10 @@ fn branch(post: bool, action: u64) -> Phase {
         4 => Phase::Countdown,
         5 => Phase::BadCountdown,
         6 => Phase::Bind,
-        7 => Phase::Equal(scope == 1, mode),
-        8 => Phase::Complement(mode),
-        9 => Phase::Otherwise(mode),
+        7 => Phase::Clause(ContractRead {
+            calls: scope == 1, mode,
+            store: match store { 1 => Store::Success, 2 => Store::Predicate, _ => Store::Detached },
+        }),
         _ => Phase::Finish,
     }
 }

@@ -178,6 +178,37 @@ fn procedure_reports_the_first_failure_in_execution_order() {
 }
 
 #[test]
+fn contract_reads_keep_formals_and_switch_to_a_distinct_fallback() {
+    use front::Atom::Param;
+    let src = "fn pick(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
+        requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x)
+        ensures result.0==false ==> (exists i in 0..1 => x<result.1) && result.1==y
+        { if x>=y {let tmp=x; return (true,tmp);} else {let tmp=y; return (false,tmp);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.result, [Param(0)]);
+    assert_eq!(f.fallback, [Param(1)]);
+    assert_eq!(f.post, [(Param(0),Param(0))]);
+    assert_eq!(f.otherwise, [(Param(1),Param(1))]);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = (x >= y, vec![x.max(y)]);
+            assert_eq!(native::interpret(&f, &[x,y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x,y]).unwrap(), expected);
+        }
+    }
+    let error = |from: &str, to: &str| front::parse(&src.replace(from,to)).unwrap_err();
+    assert_eq!(error("tmp=y","tmp=x"), "PROOF_GAP: failure guard differs from contract");
+    for side in ["result.1==x", "result.1==y"] {
+        assert_eq!(error(side,"result.1==tmp"), "TYPE_ERROR: unbound tmp");
+    }
+    assert_eq!(error("result.1==y","result.1==y+1"),
+        "PROOF_GAP: fallback contract requires inputs or constants");
+}
+
+#[test]
 fn returned_alias_is_visible_to_both_failure_clauses() {
     use front::Atom::{Param, Temp};
     let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)

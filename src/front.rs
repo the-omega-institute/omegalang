@@ -316,26 +316,21 @@ struct Saved<'a, 'src, 'env> {
 }
 
 impl<'src> column::ContractHost<'src> for Saved<'_, 'src, '_> {
-    // verus-boundary d900782cc9796bafc0b6c26f2eb61411755a5bfab699035ce97220486d2a9919 Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
-    fn clause(&mut self, phase: column::Phase, at: &mut column::Cursor<'src>,
+    // verus-boundary d328d78de81fb5e4de1a64acd482c61732f6780c0c02a26a339ba62a5e31f99e Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
+    fn clause(&mut self, request: column::ContractRead, at: &mut column::Cursor<'src>,
         names: &mut Symbols<Value>, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>, usize)> {
-        use column::Phase::*;
-        let (calls, mode) = match phase {
-            Equal(calls, mode) => (calls, mode),
-            Complement(mode) | Otherwise(mode) => (false, mode),
-            _ => return Err("PROOF_GAP: unsupported contract or unmatched expression".into()),
-        };
+        let column::ContractRead { calls, mode, store } = request;
         self.parser.cursor = *at;
         self.env.prior = calls.then_some(self.scope);
         self.env.contract_mode = mode;
         std::mem::swap(&mut self.env.names, names);
-        let (conditions, extra) = if matches!(phase, Otherwise(_)) {
+        let (conditions, extra) = if matches!(store, column::Store::Detached) {
             let mut detached = Nodes::new();
             let rows = self.parser.conditions(&self.env, &mut detached, mode, guard);
             (rows, detached.ordered.len())
         } else {
-            if matches!(phase, Equal(_, _)) { self.nodes.words = WordCache::Pending; }
+            if matches!(store, column::Store::Success) { self.nodes.words = WordCache::Pending; }
             let rows = self.parser.conditions(&self.env, self.nodes, mode, guard);
             self.nodes.words = WordCache::Off;
             (rows, self.nodes.ordered.len().abs_diff(self.nodes.body_len))
