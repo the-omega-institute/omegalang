@@ -237,10 +237,20 @@ two exits. Both errors precede argument parsing.
 For a fold, the rules select the first binding after `=>`, an update on
 replay, or scope exit after the final `)`. The outer loop uses
 [resume](bootstrap/expr.omega) to save the first body token or rewind
-to it. Verus proves termination. A new body starts further along the
+to it. A fresh seed starts at zero. Replay requires the next index of
+both the saved span and the accumulator. Verus proves termination.
+A new body starts further along the
 source, a rewind advances the round within the 64-round limit, and
 ordinary reads consume tokens. The stack releases the private names
 before it processes a pending outer operation.
+
+[fold_scope](bootstrap/decl.omega) selects the default width and visible
+names. The seed uses the declared width and sees only outer names. Each
+update sees the index and the previous accumulator too. These two names
+borrow their spellings from the source. Value reads and dynamic subscripts
+share a lookup over the current accumulator and the read-only outer table.
+Verus checks these lookups, the slot limit, successive bindings and scope
+exit. The host must supply the same outer bindings throughout an expression.
 
 Folds and quantifiers use the same range reader. Verus checks the
 fresh index, zero start, bound in 1..=64 and the quantifier arrow.
@@ -257,7 +267,7 @@ requires an index over the original body and sound stored views.
 
 The proof assumes correct token marks, valid name and type tables,
 and the actual export paths, flags and lengths. Rust supplies the
-active default width and a fresh binding trace per request, retains
+outer default width and a fresh binding trace per request, retains
 the checked projection and retry flag for that request, binds SSA
 results and records checks at the operator.
 

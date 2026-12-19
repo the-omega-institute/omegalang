@@ -9862,6 +9862,39 @@ fn mixed_operand_scopes_feed_the_same_ssa_operands() {
 }
 
 #[test]
+fn fold_accumulator_as_an_index_tracks_only_the_previous_round() {
+    let key = "count".repeat(80);
+    let table = format!("{key}Table");
+    let expr = format!("fold(i in 0..3,{key}:U64=x=>{table}[{key}])");
+    let src = format!(
+        "fn walk({table}:Reg[2],x:U64)->U64 witness({table}=[1,0],x=0)
+         requires {table}[0]<=1 && {table}[1]<=1 && x<=1
+         ensures result=={expr} {{return {expr};}}"
+    );
+    let f = front::parse(&src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for a in 0..=1 {
+        for b in 0..=1 {
+            for x in 0..=1 {
+                let tab = [a,b];
+                let mut expected = x;
+                for _ in 0..3 { expected = tab[expected as usize]; }
+                let result = (true,vec![expected]);
+                assert_eq!(native::interpret(&f,&[a,b,x]).unwrap(),result);
+                assert_eq!(circuit.observe(&[a,b,x]).unwrap(),result);
+            }
+        }
+    }
+    for (bad, expected) in [
+        (format!("={key}=>"), format!("TYPE_ERROR: unbound {key}")),
+        (format!("={table}[{key}]=>"), "TYPE_ERROR: expected U64 literal".to_owned()),
+    ] {
+        assert_eq!(front::parse(&src.replace("=x=>",&bad)).unwrap_err(),expected);
+    }
+}
+
+#[test]
 fn full_fold_rewinds_inside_a_call_then_starts_a_fresh_span() {
     let sum = "m::inner::same(fold(i in 0..64,s:U64=x=>m::inner::same(s+1)))+fold(i in 0..2,s:U64=x=>s+1)";
     let src = format!("module m::inner;

@@ -109,7 +109,6 @@ struct Env<'a> {
     prior: Option<Scope<'a>>,
     default_bits: u16,
     types: &'a Types,
-    folding: bool,
     pair_result: bool,
     contract_mode: u64,
     checks: &'a RefCell<Checks>,
@@ -349,10 +348,9 @@ fn return_error(e: column::ReturnError) -> String {
 }
 
 impl column::CallHost for Evaluation<'_, '_, '_> {
-    // verus-boundary 7f02d32b3e960706d11bcde18af3a4bafd9c3873317e880ab417b8d7317b1028 Record each substituted node and return the caller's actual SSA binding.
+    // verus-boundary dd0452cfd58062751696f19c49189ef8141c3e9fd5cd4f8710b23e8500020ed4 Record each substituted node and return the caller's actual SSA binding.
     fn intern(&mut self, node: Node) -> std::result::Result<Atom, column::InlineError> {
-        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
-        self.parser.intern(vars, self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
+        self.parser.intern(self.outer, self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
     }
 
     // verus-boundary 3adc63c484cd50321b00c9e469758c0d5f84cfaa1e40d99a39d4fc2111a2a0d0 Read each ordered local check with its original reason.
@@ -361,26 +359,17 @@ impl column::CallHost for Evaluation<'_, '_, '_> {
         (i == index).then_some((key, reason))
     }
 
-    // verus-boundary 73884a858cd11078e3d2e01677af868db25bc7126f86d6d48e7ce230a991f2f3 Submit bounds in arrival order and keep the first reason for each key.
+    // verus-boundary aca1f5595a711013e2fba9525e6418bbb0c27b0db9f3b2856cdbbd604a329c5f Submit bounds in arrival order and keep the first reason for each key.
     fn submit(&mut self, (key, reason): (Bound, Option<&'static str>)) -> std::result::Result<(), column::InlineError> {
-        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
-        vars.obligation(column::Local::Call((key,reason)), self.token)
+        self.outer.obligation(column::Local::Call((key,reason)), self.token)
             .map_err(column::InlineError::Host)
     }
-}
-
-// A fold cannot nest. Its private bindings live only until the last update.
-struct Folding<'s> {
-    env: Env<'s>,
-    index: String,
-    replay: column::FoldReplay,
 }
 
 struct Evaluation<'a, 'src, 's> {
     parser: &'a mut Parser<'src>,
     outer: &'a Env<'s>,
     outer_lane: Option<(&'a str, usize)>,
-    folding: Option<Folding<'s>>,
     checks: std::iter::Enumerate<std::collections::btree_map::Iter<'s, Bound, &'static str>>,
     nodes: &'a mut Nodes,
     token: usize,
@@ -388,10 +377,10 @@ struct Evaluation<'a, 'src, 's> {
 }
 
 impl Evaluation<'_, '_, '_> {
-    // verus-boundary 8666ebe2e254b9476191729fa8253c5db73fd06ce5d0b75818f6ab40ded5a9b8 Use the active fold or caller environment at the current source position.
+    // verus-boundary 1574a127c9b10fa9bdae2b3a66306c1d0c77f949788099a302cb8350f269e3eb Use the active fold or caller environment at the current source position.
     fn bindings(&mut self) -> Bindings<'_, '_, '_> {
         Bindings {
-            parser: self.parser, vars: self.folding.as_ref().map_or(self.outer, |f| &f.env),
+            parser: self.parser, vars: self.outer,
             nodes: self.nodes, token: self.token, retry: self.retry,
         }
     }
@@ -410,18 +399,16 @@ impl column::WordHost for Evaluation<'_, '_, '_> {
 }
 
 impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
-    // verus-boundary 3d167688c7f609f84581849080e20068319b0477a06e36755f51635058e77f90 Start a fresh request with the width of the active lexical environment.
-    fn begin(&mut self, token: usize) -> u16 {
+    // verus-boundary 1d65bcd30de2959168921b9024bfd70e96633e08588fe360390e001de1dabf2d Reset the token and projection retry flag before binding a node.
+    fn begin(&mut self, token: usize) {
         self.token = token;
         self.retry = false;
-        self.folding.as_ref().map_or(self.outer, |f| &f.env).default_bits
     }
 
-    // verus-boundary 9f912fdb1a243aea742c7d77c223bd46eb16910b583abea8ca1cce190e004128 Supply the current body and view table, retaining the checked retry flag for this request.
+    // verus-boundary 75b43c84159b3498c6f39178824483f4e5d983f7e1d13cb133dd77c537b4414b Supply the current body and view table, retaining the checked retry flag for this request.
     fn projection(&mut self, condition: &column::Pair, out: &column::Pair, equal: bool) -> Option<Vec<Atom>> {
-        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
         let nodes = &mut self.nodes;
-        let (cached,retry) = condition.selection(out,equal,vars.contract_mode,nodes.body_len,
+        let (cached,retry) = condition.selection(out,equal,self.outer.contract_mode,nodes.body_len,
             nodes.ordered.len(),&nodes.index,&mut nodes.projections);
         self.retry = retry;
         cached
@@ -436,59 +423,38 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
             checks: callee.checks.len(), results: &callee.result, output: callee.output,
         }
     }
-
-    // verus-boundary 9e6c445043912e0fd83332a2fb5a81b5dc63080966280ca42ac115e7048d75a3 Release the private names before evaluating any pending parent.
-    fn leave_fold(&mut self) {
-        self.folding = None;
-    }
 }
 
 impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
-    // verus-boundary 59b62124e8d6332e8bd78ab1f15797f201b2ec293750681196bcb50fe05f9974 Borrow the current lexical environment without copying the symbol table.
+    // verus-boundary 49c751243dbf27e93419cab47f7f24c91c44ce753bc0475ba24f066adcc47311 Borrow the current lexical environment without copying the symbol table.
     fn inputs(&self) -> column::OperandScope<'_> {
-        let (vars, lane) = match &self.folding {
-            None => (self.outer, self.outer_lane),
-            Some(f) => (&f.env, f.replay.lane.map(|i| (f.index.as_str(), i))),
-        };
+        let vars = self.outer;
         column::OperandScope {
             names: &vars.names, types: vars.types, used_width: self.parser.used_width,
-            lane: lane.map(|(k,i)| (k.as_bytes(),i as u64)),
+            lane: self.outer_lane.map(|(k,i)| (k.as_bytes(),i as u64)),
             binding: self.parser.binding.map(|(k,v)| (k.as_bytes(),v)),
-            pair: vars.pair_result, folding: vars.folding,
+            pair: vars.pair_result, width: vars.default_bits,
             calls: vars.prior.is_some(), mode: vars.contract_mode,
         }
     }
 
-    // verus-boundary 0e86796bb1d9351a6a976c6a4467a86090e922cb421891255c4fa8c800f1eeac Install the checked private names and the seed width in the lexical environment.
-    fn begin_fold(&mut self, index: &str, state: &str, ty: Type, used_width: bool) {
-        let mut env = self.outer.clone();
-        env.folding = true;
-        env.default_bits = ty.bits;
-        self.parser.used_width = used_width;
-        self.folding = Some(Folding {
-            env, index: index.to_owned(), replay: column::fold_replay(state.as_bytes().to_vec()),
-        });
+    // verus-boundary 779ce425356f5feeeee1ad55bad97b2429111f48617ee15f8a0379d64d12f006 Record uses of the width parameter from the accumulator type.
+    fn used_width(&mut self, used: bool) {
+        self.parser.used_width = used;
     }
 
-    // verus-boundary 2fab8a9204ffadf714776dd1c32b8036e87a0615389c77306daef21eb14c23a0 Bind the resolved export to its formal array and native input count.
+    // verus-boundary 978456c00c947069a26da3bcac5b6b2174f6fc3a1ace8d6451cd077adf84a2ab Bind the resolved export to its formal array and native input count.
     fn call(&self, name: &str, path: &[Token<'_>], token: usize)
         -> Result<(&'s Function,&'s [Type],usize,column::Call)>
     {
-        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
         use column::CallError::*;
-        let (callee, schedule) = vars.prior.ok_or(Hidden)
+        let (callee, schedule) = self.outer.prior.ok_or(Hidden)
             .and_then(|s| s.exports.resolve_call(s.paths, s.first, s.limit, name, path))
             .map_err(|e| match e {
                 Hidden => format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
                 Shape => format!("TYPE_ERROR: {name} is not a straight-line function"),
             })?;
         Ok((callee, &callee.params, callee.inputs, schedule))
-    }
-
-    // verus-boundary c12aea983fd77a1266df40096f99d51830ce9081b67a30ddd62e49f5c78debfe Update the current accumulator in its own symbol table.
-    fn bind_round(&mut self, round: column::Round, value: Value) -> bool {
-        let f = self.folding.as_mut().unwrap();
-        f.replay.replay(&mut f.env.names, round, value).is_some()
     }
 }
 
@@ -568,7 +534,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 5a3aa3539be838ed3d6887984f82fd6589b869f2e35b8ce262d5a38af8583737 Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary 3554a45fb64522111f9764d2c1d3cca452c5602cd10d3819e1407773adbeb236 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -579,7 +545,7 @@ impl<'a> Parser<'a> {
         let mut at = self.cursor;
         let token = at.position;
         let answer = column::evaluate_expression(&mut at, &mut Evaluation {
-            parser: self, outer, outer_lane, folding: None, nodes, token, retry: false,
+            parser: self, outer, outer_lane, nodes, token, retry: false,
             checks: std::collections::btree_map::Iter::default().enumerate(),
         });
         self.cursor = at;
@@ -726,7 +692,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         }
     }
-    // verus-boundary f5e44cd4dd3d76680771458061bf8ecc155ca9577db189f92bf9da1c69ca750d Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary f8548348b5fa62a4a7f78cf10978a0bc7b5cd0b407fd474357d396002c4ffdef Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
         let column::Opening { name, input, open, same } = self.cursor.opening(types,binding,self.used_width)
@@ -741,7 +707,6 @@ impl<'a> Parser<'a> {
             contract_mode: 0,
             default_bits: ret.bits,
             types,
-            folding: false,
             pair_result: pair,
             checks: &checks,
         };

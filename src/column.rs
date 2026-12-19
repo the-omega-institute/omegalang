@@ -6635,6 +6635,27 @@ pub(crate) enum Operand<'a,'v> {
 pub(crate) enum ReferenceError<'a> {
     Unbound, Scalar, Shape, Unchecked, Eof, Literal, Overflow, Projection, Close(&'a str), Range,
 }
+struct Visible<'v> {
+    outer: &'v Symbols<Value>,
+    local: Option<(&'v str,&'v Value)>,
+}
+
+impl<'v> Visible<'v> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Some(v) => self.binding(name.spec_bytes()) == Some(*v),
+            None => self.binding(name.spec_bytes()).is_none(),
+        },
+    ))]
+    fn get(&self, name: &str) -> Option<&'v Value> {
+        if let Some((key,v)) = self.local {
+            if name_order(name.as_bytes(),key.as_bytes()) == 0 { return Some(v); }
+        }
+        self.outer.get(name)
+    }
+}
+
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -6647,7 +6668,18 @@ verus! {
         }
     }
 
-    closed spec fn indexed_value(ts: Seq<Token<'_>>, names: Symbols<Value>, v: Value,
+    impl Visible<'_> {
+        spec fn valid(&self) -> bool { self.outer.valid() }
+
+        spec fn binding(&self, key: Seq<u8>) -> Option<Value> {
+            match self.local {
+                Some((name,v)) if name.spec_bytes() == key => Some(*v),
+                _ => self.outer.binding(key),
+            }
+        }
+    }
+
+    closed spec fn indexed_value(ts: Seq<Token<'_>>, names: Visible<'_>, v: Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, checked: bool,
         result: Operand<'_,'_>) -> bool
     {
@@ -6684,7 +6716,7 @@ impl<'a> Cursor<'a> {
                 && final(self).position == old(self).position + 3
                 && indexed_value(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3,r.unwrap()),
     ))]
-    fn read_index<'v>(&mut self, names: &Symbols<Value>, v: &'v Value,
+    fn read_index<'v>(&mut self, names: &Visible<'_>, v: &'v Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
@@ -6728,7 +6760,7 @@ impl<'a> Cursor<'a> {
         ensures r.is_err() ==> *old(self) == *final(self),
             r.is_ok() ==> refers(old(self),final(self),name,names,lane,binding,pair,calls,mode,r.unwrap()),
     ))]
-    fn read_reference<'v>(&mut self, name: &'a str, names: &'v Symbols<Value>,
+    fn read_reference<'v>(&mut self, name: &'a str, names: &Visible<'v>,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
@@ -6754,7 +6786,7 @@ impl<'a> Cursor<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn refers(a: &Cursor<'_>, b: &Cursor<'_>, name: &str, names: &Symbols<Value>,
+    spec fn refers(a: &Cursor<'_>, b: &Cursor<'_>, name: &str, names: &Visible<'_>,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
         calls: bool, mode: u64, value: Operand<'_,'_>) -> bool {
         let ts = a.tokens@;
@@ -6889,57 +6921,114 @@ pub(crate) struct Expression<'s,T> {
     saved: Vec<Value>,
 }
 
-// The accumulator is the last row in a private copy of the outer names.
-// Only the seed can append it. The body itself cannot declare another name.
-pub(crate) struct FoldReplay {
-    key: Option<Vec<u8>>,
-    pub(crate) lane: Option<usize>,
+// One borrowed pair of names suffices, since folds cannot nest.
+struct Lexical<'a> {
+    outer: u16,
+    rows: usize,
+    index: &'a str,
+    state: &'a str,
+    bits: u16,
+    current: Option<(usize,Value)>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Lexical<'_> {
+        pub closed spec fn valid(&self) -> bool {
+            &&& 1 <= self.outer <= 4096 && self.rows <= 4096 && self.bits <= 4096
+            &&& self.current.is_some() ==> self.bits > 0 && self.current.unwrap().0 < 64
+                && self.current.unwrap().1.lanes.len() > 0 && self.current.unwrap().1.bits == self.bits
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.key == Some(key), r.lane.is_none(),
+    requires 1 <= width <= 4096, rows <= 4096,
+    ensures r.valid(), r.outer == width, r.rows == rows, r.bits == 0, r.current.is_none(),
 ))]
-pub(crate) fn fold_replay(key: Vec<u8>) -> FoldReplay {
-    FoldReplay { key: Some(key), lane: None }
+fn lexical<'a>(width: u16, rows: usize) -> Lexical<'a> {
+    Lexical { outer: width, rows, index: "", state: "", bits: 0, current: None }
 }
 
-pub(crate) struct Round {
-    index: usize,
-    first: bool,
-}
-
-impl FoldReplay {
+impl<'a> Lexical<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(names).valid(), round.first == (round.index == 0),
-            old(self).key.is_some() == (round.index == 0),
-            round.index > 0 ==> old(names).values.len() > 0 && old(self).lane == Some((round.index-1) as usize),
-        ensures final(names).valid(),
-            match old(self).key {
-                Some(k) => {
-                    &&& r.is_some() == (!old(names).contains(k@) && old(names).values.len() < 4096)
-                    &&& r.is_some() ==> final(names).keys@ == old(names).keys@.push(k)
-                        && final(names).values@ == old(names).values@.push(value)
-                },
-                None => {
-                    &&& r.is_some()
-                    &&& final(names).keys == old(names).keys && final(names).order == old(names).order
-                    &&& final(names).values@ == old(names).values@.drop_last().push(value)
-                },
-            },
-            r.is_some() ==> final(self).lane == Some(round.index) && final(self).key.is_none()
-                && final(names).values.len() > 0 && final(names).values@.last() == value,
+        requires self.valid(),
+        ensures r[0] == (if self.bits == 0 { 0int } else if self.current.is_some() { 2 } else { 1 }),
+            r[1] == (if self.bits == 0 { self.outer } else { self.bits }), 1 <= r[1] <= 4096,
+            (r[2] == 1) == (self.rows < 4096), r[2] <= 1,
     ))]
-    pub(crate) fn replay(&mut self, names: &mut Symbols<Value>, round: Round, value: Value)
-        -> Option<()>
+    fn plan(&self) -> [u64;3] {
+        generated_decl::omega_fold_scope([
+            self.bits as u64, self.current.is_some() as u64, self.rows as u64, self.outer as u64,
+        ]).1
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), 1 <= bits <= 4096,
+        ensures final(self).valid(), final(self).current.is_none(), final(self).bits == bits,
+            final(self).index == index, final(self).state == state,
+            final(self).outer == old(self).outer, final(self).rows == old(self).rows,
+    ))]
+    fn open(&mut self, index: &'a str, state: &'a str, bits: u16) {
+        self.index = index;
+        self.state = state;
+        self.bits = bits;
+        self.current = None;
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(),
+        ensures final(self).valid(), final(self).bits == 0, final(self).current.is_none(),
+            final(self).outer == old(self).outer, final(self).rows == old(self).rows,
+    ))]
+    fn close(&mut self) {
+        *self = lexical(self.outer,self.rows);
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), round < 64, started <= 64,
+        ensures final(self).valid(), final(self).index == old(self).index, final(self).state == old(self).state,
+            final(self).outer == old(self).outer, final(self).rows == old(self).rows, final(self).bits == old(self).bits,
+            r[0] <= 2, r[0] != 0 ==> r[1] == round + 1,
+            (r[0] == 1) == (r[0] != 0 && round == 0),
+            (r[0] != 0) == (old(self).bits > 0 && old(self).rows < 4096 && value.bits == old(self).bits
+                && value.lanes.len() > 0 && match old(self).current {
+                    None => round == 0, Some((i,_)) => i + 1 == round && round == started,
+                }),
+            final(self).current == (if r[0] != 0 { Some((round,value)) } else { old(self).current }),
+    ))]
+    fn bind(&mut self, round: usize, value: Value, started: u64) -> [u64;2] {
+        let [phase,width,room] = self.plan();
+        if phase == 0 || value.bits != width as u16 || value.lanes.is_empty() { return [0,0]; }
+        let expected = match &self.current { None => 0, Some((i,_)) => *i as u64 + 1 };
+        let step = generated_expr::omega_resume([round as u64,started,expected,room]).1;
+        if step[0] != 0 { self.current = Some((round,value)); }
+        step
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), names.valid(),
+        ensures r.0.valid(), r.0.outer == names, r.2 == (self.bits > 0),
+            r.0.local.is_some() == self.current.is_some(),
+            self.current.is_none() ==> r.1 == (if self.bits == 0 { lane } else { None }),
+            self.current.is_some() ==> {
+                &&& r.0.local.unwrap().0 == self.state && *r.0.local.unwrap().1 == self.current.unwrap().1
+                &&& r.1.is_some() && r.1.unwrap().0@ == self.index.spec_bytes()
+                &&& r.1.unwrap().1 == self.current.unwrap().0
+            },
+    ))]
+    fn view<'v>(&'v self, names: &'v Symbols<Value>, lane: Option<(&'v [u8],u64)>)
+        -> (Visible<'v>,Option<(&'v [u8],u64)>,bool)
     {
-        if round.first {
-            names.bind(self.key.take().unwrap(), value)?;
-        } else {
-            names.switch_result(value);
+        match self.plan()[0] {
+            0 => (Visible { outer: names, local: None },lane,false),
+            1 => (Visible { outer: names, local: None },None,true),
+            _ => {
+                let (i,v) = self.current.as_ref().unwrap();
+                (Visible { outer: names, local: Some((self.state,v)) },Some((self.index.as_bytes(),*i as u64)),true)
+            },
         }
-        self.lane = Some(round.index);
-        Some(())
     }
 }
 
@@ -6952,11 +7041,11 @@ pub(crate) enum EvalRequest<'a,'s,T> {
 }
 
 pub(crate) trait EvalHost<'s,T: 's>: WordHost + CallHost {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures 1 <= r <= 4096, final(self).failure().is_none(),
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).failure().is_none(),
             final(self).bindings().len() == 0 && final(self).limits().len() == 0,
     ))]
-    fn begin(&mut self, token: usize) -> u16;
+    fn begin(&mut self, token: usize);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires condition.valid(), out.valid(),
@@ -6972,7 +7061,6 @@ pub(crate) trait EvalHost<'s,T: 's>: WordHost + CallHost {
     ))]
     fn open_call(&mut self, token: usize, callee: &'s T) -> CallBody<'s>;
 
-    fn leave_fold(&mut self);
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6985,7 +7073,7 @@ fn operands<'a>(x: &'a Value, y: &'a Value, default: u16) -> Result<Pair<'a>,u64
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires match item { EvalRequest::Inline(_,call) => call.closed(), _ => true },
+    requires 1 <= width <= 4096, match item { EvalRequest::Inline(_,call) => call.closed(), _ => true },
     ensures match item {
         EvalRequest::Inline(_,call) => match r {
             Ok(v) => v.lanes.len() == call.schedule.sizes[4]
@@ -6997,13 +7085,13 @@ fn operands<'a>(x: &'a Value, y: &'a Value, default: u16) -> Result<Pair<'a>,u64
     },
     match r { Ok(v) => v.lanes.len() > 0 && v.bits <= 4096, Err(_) => true },
 ))]
-fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &mut H)
+fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &mut H, width: u16)
     -> Result<Value,ExprError<'s,T>>
 {
     use EvalRequest::*;
     let (token,table,axis) = match item {
         Apply(at,x,op,y) => {
-            let width = host.begin(at);
+            host.begin(at);
             let operands = match operands(&x,&y,width) {
                 Ok(pair) => pair,
                 Err(code) => return Err(ExprError::Pair(code)),
@@ -7014,7 +7102,7 @@ fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &
             };
         }
         Select(at,eq,(left,right,yes,no)) => {
-            let width = host.begin(at);
+            host.begin(at);
             let condition = match operands(&left,&right,64) {
                 Ok(pair) => pair,
                 Err(code) => return Err(ExprError::Pair(code)),
@@ -7049,7 +7137,7 @@ fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &
             (at,Table::Register(&v.lanes,v.bits),i)
         }
     };
-    let width = host.begin(token);
+    host.begin(token);
     match table.read(axis,width,host) {
         Ok((word,bits)) => {
             let mut lanes = Vec::new();
@@ -7068,14 +7156,14 @@ pub(crate) struct OperandScope<'v> {
     pub lane: Option<(&'v [u8], u64)>,
     pub binding: Option<(&'v [u8], u64)>,
     pub pair: bool,
-    pub folding: bool,
+    pub width: u16,
     pub calls: bool,
     pub mode: u64,
 }
 
 pub(crate) trait Reader<'a,'s,T:'s>: EvalHost<'s,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.names.valid(), r.types.checked_types(),
+        ensures r.names.valid(), r.types.checked_types(), 1 <= r.width <= 4096,
             forall|key:Seq<u8>| match #[trigger] r.names.binding(key) {
                 Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
                 None => true,
@@ -7083,7 +7171,7 @@ pub(crate) trait Reader<'a,'s,T:'s>: EvalHost<'s,T> {
     ))]
     fn inputs(&self) -> OperandScope<'_>;
 
-    fn begin_fold(&mut self, index: &str, state: &str, ty: Type, used_width: bool);
+    fn used_width(&mut self, used: bool);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> {
@@ -7095,7 +7183,6 @@ pub(crate) trait Reader<'a,'s,T:'s>: EvalHost<'s,T> {
     fn call(&self, name: &str, path: &[Token<'_>], token: usize)
         -> Result<(&'s T,&'s [Type],usize,Call),String>;
 
-    fn bind_round(&mut self, round: Round, value: Value) -> bool;
 }
 
 pub(crate) enum ReadError<'a,'s,T> {
@@ -7116,7 +7203,7 @@ fn copy_value(v: &Value) -> Value {
 
 enum Progress {
     Read,
-    Repeat(Round, Value),
+    Repeat(usize, Value),
     Return(Value),
 }
 
@@ -7129,7 +7216,7 @@ enum ExprStep<'a,'s,T> {
     Read, Apply(usize, Value, Op, Value), Return(Value),
     Select(usize, bool, (Value, Value, Value, Value)),
     Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s,T>>>),
-    Fold(Option<Round>, Value),
+    Fold(Option<usize>, Value),
 }
 
 #[derive(Debug)]
@@ -7527,7 +7614,7 @@ impl<'s,T> Expression<'s,T> {
                                 &&& ts[0].operand == if d == 0 { 20int } else { 5 }
                                 &&& bound_value(value,ty,v) && d <= n && next.is_some() == (d < n)
                                 &&& match next {
-                                    Some(j) => j.index == d && j.first == (d == 0) && j.index < n
+                                    Some(j) => j == d && j < n
                                         && final(self).parents == old(self).parents
                                         && final(self).frame.work == Work::Fold((d+1) as usize,n,ty),
                                     None => final(self).frame == old(self).parents@.last()
@@ -7648,7 +7735,7 @@ impl<'s,T> Expression<'s,T> {
                 if scope != 10 {
                     f.work = Work::Fold(slot as usize, count, ty);
                     if let Child::Start(next) = action { f.state = next; }
-                    let round = Round { index: (slot-1) as usize, first: scope == 8 };
+                    let round = (slot-1) as usize;
                     return Ok(Delivery::Emit(ExprStep::Fold(Some(round), value)));
                 }
                 Delivery::Emit(ExprStep::Fold(None, value))
@@ -7660,28 +7747,28 @@ impl<'s,T> Expression<'s,T> {
 
     // A completed parent pops a frame. Arithmetic alone stays at the same depth and clears pending.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), value.lanes.len() > 0, value.bits <= 4096, marked_types(*old(c)),
-        ensures r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
+        requires old(self).valid(), old(scope).valid(), value.lanes.len() > 0, value.bits <= 4096, marked_types(*old(c)),
+        ensures final(scope).valid(), r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
             && marked_types(*final(c)) && final(self).parents.len() <= old(self).parents.len(),
             match r {
                 Ok(Progress::Return(_)) => final(self).parents.len() == 0 && final(self).saved.len() == 0,
-                Ok(Progress::Repeat(round,v)) => round.first == (round.index == 0) && round.index < 64
+                Ok(Progress::Repeat(round,v)) => round < 64
                     && match final(self).frame.work {
-                        Work::Fold(d,n,t) => d == round.index+1 && d <= n && v.bits == t.bits
+                        Work::Fold(d,n,t) => d == round+1 && d <= n && v.bits == t.bits
                             && v.reg == t.reg && v.lanes.len() == t.slots,
                         _ => false,
                     },
                 _ => true,
             },
     ))]
-    fn advance<'a,H: EvalHost<'s,T>>(&mut self, c: &mut Cursor<'a>, value: Value, host: &mut H)
+    fn advance<'a,H: EvalHost<'s,T>>(&mut self, c: &mut Cursor<'a>, value: Value, host: &mut H, scope: &mut Lexical<'a>)
         -> Result<Progress, ExprError<'s,T>>
     {
         let mut child = value;
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                verus_proof_expr!(self.valid() && child.lanes.len() > 0 && child.bits <= 4096),
+                verus_proof_expr!(scope.valid() && self.valid() && child.lanes.len() > 0 && child.bits <= 4096),
                 verus_proof_expr!(suffix_of(*old(c),*c) && marked_types(*old(c)) && marked_types(*c)),
                 verus_proof_expr!(self.parents.len() <= old(self).parents.len()),
                 verus_proof_expr!(self.parents@ == old(self).parents@.take(self.parents.len() as int)),
@@ -7707,13 +7794,13 @@ impl<'s,T> Expression<'s,T> {
                     ExprStep::Argument(at,Some(call)) => EvalRequest::Inline(at,call),
                     ExprStep::Fold(Some(round),v) => return Ok(Progress::Repeat(round,v)),
                     ExprStep::Fold(None,v) => {
-                        host.leave_fold();
+                        scope.close();
                         child = v;
                         continue;
                     }
                 }
             };
-            child = lower_request(task,host)?;
+            child = lower_request(task,host,scope.plan()[1] as u16)?;
         }
     }
 }
@@ -8249,7 +8336,7 @@ pub(crate) enum OperandError<'a> {
 #[cfg(verus_keep_ghost)]
 verus! {
     spec fn operand_read<'a,'s,T>(prior: Expression<'s,T>, next: Expression<'s,T>,
-        start: Cursor<'a>, end: Cursor<'a>, names: &Symbols<Value>, lane: Option<(&[u8],u64)>,
+        start: Cursor<'a>, end: Cursor<'a>, names: &Visible<'_>, lane: Option<(&[u8],u64)>,
         binding: Option<(&[u8],u64)>, pair: bool, folding: bool, calls: bool, mode: u64,
         value: Operand<'a,'_>) -> bool {
         exists|k: Primary<'a>, m: Cursor<'a>|
@@ -8259,7 +8346,7 @@ verus! {
     }
 
     spec fn requested<'a,'s,T>(prior: Expression<'s,T>, next: Expression<'s,T>, start: usize,
-        head: Primary<'a>, mid: Cursor<'a>, end: Cursor<'a>, names: &Symbols<Value>,
+        head: Primary<'a>, mid: Cursor<'a>, end: Cursor<'a>, names: &Visible<'_>,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
         calls: bool, mode: u64, value: Operand<'a,'_>) -> bool {
         match head {
@@ -8293,7 +8380,7 @@ impl<'s,T> Expression<'s,T> {
                     folding,calls,mode,r.unwrap())
             },
     ))]
-    pub(crate) fn operand<'a,'v>(&mut self, c: &mut Cursor<'a>, names: &'v Symbols<Value>,
+    fn operand<'a,'v>(&mut self, c: &mut Cursor<'a>, names: &Visible<'v>,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
         folding: bool, calls: bool, mode: u64) -> Result<Operand<'a,'v>,OperandError<'a>>
     {
@@ -8340,8 +8427,8 @@ impl<'s,T> Expression<'s,T> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), marked_types(*old(c)),
-        ensures r.is_ok() ==> {
+        requires old(self).valid(), marked_types(*old(c)), old(scope).valid(),
+        ensures final(scope).valid(), r.is_ok() ==> {
             &&& final(self).valid() && suffix_of(*old(c),*final(c)) && marked_types(*final(c))
             &&& final(c).position > old(c).position
             &&& match r {
@@ -8350,13 +8437,14 @@ impl<'s,T> Expression<'s,T> {
             }
         },
     ))]
-    fn fetch<'a,H:Reader<'a,'s,T>>(&mut self, c: &mut Cursor<'a>, host: &mut H)
+    fn fetch<'a,H:Reader<'a,'s,T>>(&mut self, c: &mut Cursor<'a>, host: &mut H, scope: &mut Lexical<'a>)
         -> Result<Option<Value>,ReadError<'a,'s,T>>
     {
         use ReadError::Action;
         let token = c.position;
         let src = host.inputs();
-        let item = match self.operand(c,src.names,src.lane,src.binding,src.pair,src.folding,src.calls,src.mode) {
+        let (names,lane,folding) = scope.view(src.names,src.lane);
+        let item = match self.operand(c,&names,lane,src.binding,src.pair,folding,src.calls,src.mode) {
             Ok(item) => item,
             Err(e) => return Err(ReadError::Operand(e)),
         };
@@ -8376,7 +8464,8 @@ impl<'s,T> Expression<'s,T> {
                     Ok(header) => header,
                     Err(e) => return Err(ReadError::Header(e)),
                 };
-                host.begin_fold(index,state,ty,used);
+                scope.open(index,state,ty.bits);
+                host.used_width(used);
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
                 self.enter_fold(count,ty,token);
@@ -8397,7 +8486,7 @@ impl<'s,T> Expression<'s,T> {
                 EvalRequest::Inline(token,call)
             }
         };
-        match lower_request(task,host) {
+        match lower_request(task,host,scope.plan()[1] as u16) {
             Ok(v) => Ok(Some(v)),
             Err(e) => Err(Action(e)),
         }
@@ -8414,6 +8503,8 @@ impl<'s,T> Expression<'s,T> {
 pub(crate) fn evaluate_expression<'a,'s,T:'s,H:Reader<'a,'s,T>>(c: &mut Cursor<'a>, host: &mut H)
     -> Result<Value,ReadError<'a,'s,T>>
 {
+    let base = host.inputs();
+    let mut scope = lexical(base.width,base.names.values.len());
     let mut stack = expression::<T>();
     let mut body = *c;
     let mut started = 0u64;
@@ -8422,7 +8513,7 @@ pub(crate) fn evaluate_expression<'a,'s,T:'s,H:Reader<'a,'s,T>>(c: &mut Cursor<'
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            verus_proof_expr!(stack.valid() && marked_types(*old(c)) && marked_types(*c)),
+            verus_proof_expr!(scope.valid() && stack.valid() && marked_types(*old(c)) && marked_types(*c)),
             verus_proof_expr!(suffix_of(*old(c),body) && suffix_of(*old(c),*c)),
             verus_proof_expr!(started > 0 ==> body.position > old(c).position),
             body.position <= c.position, started <= 64,
@@ -8431,13 +8522,13 @@ pub(crate) fn evaluate_expression<'a,'s,T:'s,H:Reader<'a,'s,T>>(c: &mut Cursor<'
         verus_builtin::decreases((body.tokens.len(),64u64-started,c.tokens.len()));
         #[cfg(verus_keep_ghost)]
         let before: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
-        let child = stack.fetch(c,host)?;
+        let child = stack.fetch(c,host,&mut scope)?;
         #[cfg(verus_keep_ghost)]
         proof! { type_suffix(*old(c),before@,*c); }
         let Some(value) = child else { continue };
         #[cfg(verus_keep_ghost)]
         let after: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
-        let step = match stack.advance(c,value,host) {
+        let step = match stack.advance(c,value,host,&mut scope) {
             Ok(step) => step,
             Err(e) => return Err(ReadError::Action(e)),
         };
@@ -8447,8 +8538,8 @@ pub(crate) fn evaluate_expression<'a,'s,T:'s,H:Reader<'a,'s,T>>(c: &mut Cursor<'
             Progress::Read => {}
             Progress::Return(v) => return Ok(v),
             Progress::Repeat(round,v) => {
-                let (_, [mode,next]) = generated_expr::omega_resume([round.index as u64,started]);
-                if mode == 0 || !host.bind_round(round,v) { return Err(ReadError::State); }
+                let [mode,next] = scope.bind(round,v,started);
+                if mode == 0 { return Err(ReadError::State); }
                 if mode == 1 {
                     body = *c;
                 } else {
@@ -9694,6 +9785,14 @@ impl<'a> Cursor<'a> {
             assert forall|i:int| 0 <= i < post.tokens.len() implies
                 #[trigger] post.tokens[i].body <= 33 && post.tokens[i].raw.spec_bytes().len() > 0 by {
                 assert(post.tokens[i] == old(self).tokens[i]);
+            }
+            assert(well_marked(post) && well_marked(*self));
+            assert forall|i:int| 0 <= i < post.tokens.len() implies
+                #[trigger] old(self).tokens@[i].body != 12 by {
+                assert(post.tokens[i].body != open);
+            }
+            assert forall|j:int| 0 <= j < nodes.len() implies predicate_node(#[trigger] nodes[j]) by {
+                assert(predicate_node(nodes@[j]));
             }
         }
         Ok((post,prefix))
