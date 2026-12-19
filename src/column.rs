@@ -6921,11 +6921,6 @@ pub(crate) struct Expression<'s,T> {
     saved: Vec<Value>,
 }
 
-pub(crate) struct Round {
-    index: usize,
-    first: bool,
-}
-
 // One borrowed pair of names suffices, since folds cannot nest.
 struct Lexical<'a> {
     outer: u16,
@@ -6992,25 +6987,24 @@ impl<'a> Lexical<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), round.index < 64, round.first == (round.index == 0),
+        requires old(self).valid(), round < 64, started <= 64,
         ensures final(self).valid(), final(self).index == old(self).index, final(self).state == old(self).state,
             final(self).outer == old(self).outer, final(self).rows == old(self).rows, final(self).bits == old(self).bits,
-            r == (old(self).bits > 0 && old(self).rows < 4096 && value.bits == old(self).bits
+            r[0] <= 2, r[0] != 0 ==> r[1] == round + 1,
+            (r[0] == 1) == (r[0] != 0 && round == 0),
+            (r[0] != 0) == (old(self).bits > 0 && old(self).rows < 4096 && value.bits == old(self).bits
                 && value.lanes.len() > 0 && match old(self).current {
-                    None => round.index == 0, Some((i,_)) => i + 1 == round.index,
+                    None => round == 0, Some((i,_)) => i + 1 == round && round == started,
                 }),
-            final(self).current == (if r { Some((round.index,value)) } else { old(self).current }),
+            final(self).current == (if r[0] != 0 { Some((round,value)) } else { old(self).current }),
     ))]
-    fn bind(&mut self, round: Round, value: Value) -> bool {
+    fn bind(&mut self, round: usize, value: Value, started: u64) -> [u64;2] {
         let [phase,width,room] = self.plan();
-        if phase == 0 || room == 0 || value.bits != width as u16 || value.lanes.is_empty() { return false; }
-        if phase == 1 {
-            if !round.first { return false; }
-        } else if self.current.as_ref().unwrap().0 + 1 != round.index {
-            return false;
-        }
-        self.current = Some((round.index,value));
-        true
+        if phase == 0 || value.bits != width as u16 || value.lanes.is_empty() { return [0,0]; }
+        let expected = match &self.current { None => 0, Some((i,_)) => *i as u64 + 1 };
+        let step = generated_expr::omega_resume([round as u64,started,expected,room]).1;
+        if step[0] != 0 { self.current = Some((round,value)); }
+        step
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7209,7 +7203,7 @@ fn copy_value(v: &Value) -> Value {
 
 enum Progress {
     Read,
-    Repeat(Round, Value),
+    Repeat(usize, Value),
     Return(Value),
 }
 
@@ -7222,7 +7216,7 @@ enum ExprStep<'a,'s,T> {
     Read, Apply(usize, Value, Op, Value), Return(Value),
     Select(usize, bool, (Value, Value, Value, Value)),
     Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s,T>>>),
-    Fold(Option<Round>, Value),
+    Fold(Option<usize>, Value),
 }
 
 #[derive(Debug)]
@@ -7620,7 +7614,7 @@ impl<'s,T> Expression<'s,T> {
                                 &&& ts[0].operand == if d == 0 { 20int } else { 5 }
                                 &&& bound_value(value,ty,v) && d <= n && next.is_some() == (d < n)
                                 &&& match next {
-                                    Some(j) => j.index == d && j.first == (d == 0) && j.index < n
+                                    Some(j) => j == d && j < n
                                         && final(self).parents == old(self).parents
                                         && final(self).frame.work == Work::Fold((d+1) as usize,n,ty),
                                     None => final(self).frame == old(self).parents@.last()
@@ -7741,7 +7735,7 @@ impl<'s,T> Expression<'s,T> {
                 if scope != 10 {
                     f.work = Work::Fold(slot as usize, count, ty);
                     if let Child::Start(next) = action { f.state = next; }
-                    let round = Round { index: (slot-1) as usize, first: scope == 8 };
+                    let round = (slot-1) as usize;
                     return Ok(Delivery::Emit(ExprStep::Fold(Some(round), value)));
                 }
                 Delivery::Emit(ExprStep::Fold(None, value))
@@ -7758,9 +7752,9 @@ impl<'s,T> Expression<'s,T> {
             && marked_types(*final(c)) && final(self).parents.len() <= old(self).parents.len(),
             match r {
                 Ok(Progress::Return(_)) => final(self).parents.len() == 0 && final(self).saved.len() == 0,
-                Ok(Progress::Repeat(round,v)) => round.first == (round.index == 0) && round.index < 64
+                Ok(Progress::Repeat(round,v)) => round < 64
                     && match final(self).frame.work {
-                        Work::Fold(d,n,t) => d == round.index+1 && d <= n && v.bits == t.bits
+                        Work::Fold(d,n,t) => d == round+1 && d <= n && v.bits == t.bits
                             && v.reg == t.reg && v.lanes.len() == t.slots,
                         _ => false,
                     },
@@ -8544,8 +8538,8 @@ pub(crate) fn evaluate_expression<'a,'s,T:'s,H:Reader<'a,'s,T>>(c: &mut Cursor<'
             Progress::Read => {}
             Progress::Return(v) => return Ok(v),
             Progress::Repeat(round,v) => {
-                let (_, [mode,next]) = generated_expr::omega_resume([round.index as u64,started]);
-                if mode == 0 || !scope.bind(round,v) { return Err(ReadError::State); }
+                let [mode,next] = scope.bind(round,v,started);
+                if mode == 0 { return Err(ReadError::State); }
                 if mode == 1 {
                     body = *c;
                 } else {

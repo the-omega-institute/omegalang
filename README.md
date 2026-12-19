@@ -237,7 +237,9 @@ two exits. Both errors precede argument parsing.
 For a fold, the rules select the first binding after `=>`, an update on
 replay, or scope exit after the final `)`. The outer loop uses
 [resume](bootstrap/expr.omega) to save the first body token or rewind
-to it. Verus proves termination. A new body starts further along the
+to it. A fresh seed starts at zero. Replay requires the next index of
+both the saved span and the accumulator. Verus proves termination.
+A new body starts further along the
 source, a rewind advances the round within the 64-round limit, and
 ordinary reads consume tokens. The stack releases the private names
 before it processes a pending outer operation.
