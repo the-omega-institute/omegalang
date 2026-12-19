@@ -133,25 +133,6 @@ fn available(origin:U64,nodes:U64) -> Reg[2]
     return [select(origin<=1,1,0),select(nodes<=0,1,0)];
 }
 
-// Body and contract actions have separate call scopes. Return the
-// scope, comparison mode or block shape, and result environment:
-// 0 keeps the body result, 1 switches to the fallback before exists,
-// 2 keeps that binding but isolates the equality from successful nodes.
-fn branch(post:U64,action:U64) -> Reg[3]
-    witness(post=0,action=41) requires post<=1 && action<=45
-    ensures result==[select(post==1,select(action==40,1,0),
-        select(action==41,1,select(action==43,1,0))),
-        select(post==1,select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0)))),
-        select(action==41,1,select(action==42,2,0))),
-        select(post==1,select(action==42,1,select(action==43,2,0)),0)]
-{
-    let scope=select(action==41,1,select(action==43,1,0));
-    let mode=select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0))));
-    let source=select(action==42,1,select(action==43,2,0));
-    return [select(post==1,select(action==40,1,0),scope),
-        select(post==1,mode,select(action==41,1,select(action==42,2,0))),select(post==1,source,0)];
-}
-
 // First the admitted input width in words. Triples give an action and
 // two arguments. 1/6 visit predicate/body slices [begin,end). 2 folds
 // requires or guards into filter/active, 3 negates active, 4 collects

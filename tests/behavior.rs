@@ -98,6 +98,40 @@ fn procedure_keeps_each_body_with_its_own_contract() {
 }
 
 #[test]
+fn function_actions_keep_call_scope_and_isolate_fallback_computation() {
+    let source = "fn keep(x:U64)->U64 witness(x=4) requires x<=9 ensures result==x {return x;}
+        fn useit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==y
+        {if x>=y {return (true,keep(x));} else {return (false,y);} }";
+    let mut fs = front::parse(source).unwrap();
+    let f = fs.pop().unwrap();
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = (x >= y, vec![x.max(y)]);
+            assert_eq!(native::interpret(&f, &[x,y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x,y]).unwrap(), expected);
+        }
+    }
+    for (from, to, token) in [
+        ("(false,y)", "(false,keep(y))", 129),
+        ("if x", "if keep(x)", 108),
+        ("result.1==x", "result.1==keep(x)", 79),
+    ] {
+        assert_eq!(front::parse(&source.replace(from,to)).unwrap_err(),
+            format!("TYPE_ERROR: no earlier function keep in scope at token {token}"));
+    }
+    let stale = source.replace("result.1==x","result.1==bad");
+    assert_eq!(front::parse(&stale.replace("(false,y)", "(false,y+0)")).unwrap_err(),
+        "PROOF_GAP: fallback arithmetic has no execution path");
+    let ordinary = format!("{} fn forward(x:U64)->U64 witness(x=3) requires x<=9
+        ensures result==keep(x) {{ return keep(x); }}", source.lines().next().unwrap());
+    proof::validate(&front::parse(&ordinary).unwrap()[1]).unwrap();
+}
+
+#[test]
 fn guard_extends_the_precondition_prefix_without_evaluating_success_on_failure() {
     let src = "fn take(x:Nat[128],y:Nat[128])->(bool,Nat[128])
         witness(x=[0,1],y=[1,0]) requires y<=y

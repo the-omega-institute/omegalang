@@ -271,6 +271,43 @@ impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
     }
 }
 
+struct Active<'a, 'src, 'env> {
+    parser: &'a mut Parser<'src>,
+    env: &'a Env<'env>,
+    scope: Scope<'env>,
+    nodes: &'a mut Nodes,
+}
+
+impl<'src> column::BodyHost<'src> for Active<'_, 'src, '_> {
+    // verus-boundary 5923a29195e7d04cbbf6feea6f37ce3c5c4b0ffe1c456ebcdb7ee72f6c11bd67 Read the guard in the parameter scope and return the checked predicate prefix.
+    fn guard(&mut self, at: &mut column::Cursor<'src>, prefix: usize) -> Result<(Vec<Bound>,usize)> {
+        self.parser.cursor = *at;
+        let guard = self.parser.conditions(self.env, self.nodes, 0, &[])?.1;
+        let end = column::predicate_end(&self.nodes.ordered, prefix, true)
+            .map_err(|_| "PROOF_GAP: guard arithmetic")?;
+        *at = self.parser.cursor;
+        Ok((guard,end))
+    }
+
+    // verus-boundary 6be7dd5052c101092df40a317acc0ecafe853e8a4d99132419609b53af7a3d66 Supply a fresh local scope and the requested node store, reporting its actual final length.
+    fn block(&mut self, at: &mut column::Cursor<'src>, calls: bool, mode: u64, detached: bool)
+        -> Result<(Value,usize)>
+    {
+        let mut isolated;
+        let nodes = if detached {
+            isolated = Nodes::new();
+            &mut isolated
+        } else {
+            &mut *self.nodes
+        };
+        let local = Env { prior: calls.then_some(self.scope), ..self.env.clone() };
+        self.parser.cursor = *at;
+        let value = self.parser.block(local, nodes, mode)?;
+        *at = self.parser.cursor;
+        Ok((value,nodes.ordered.len()))
+    }
+}
+
 struct Saved<'a, 'src, 'env> {
     parser: Parser<'src>,
     env: Env<'env>,
@@ -309,10 +346,11 @@ impl<'src> column::ContractHost<'src> for Saved<'_, 'src, '_> {
     }
 }
 
-// verus-boundary 1d2c889f42099077de57e7e30c71a14c18405d507a694a899f6702edd9771790 Keep the original diagnostics for rejected returns and contracts.
+// verus-boundary cb2d9a728d354ac050c2ed71f9883c3ef6fce4988fd52986041c3e64817f850d Keep the original diagnostics for rejected returns and contracts.
 fn return_error(e: column::ReturnError) -> String {
     use column::ReturnError::*;
     match e {
+        LoopShape => "PROOF_GAP: countdown needs one scalar input and output",
         Shape => "TYPE_ERROR: return shape",
         Computation => "PROOF_GAP: fallback arithmetic has no execution path",
         Source => "PROOF_GAP: fallback must be an input or constant",
@@ -721,7 +759,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         })
     }
-    // verus-boundary e97dc29a565016edf282e640aba557d1cb2c046244f8ca6bbacbe9b7c08bb77d Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary cec47910baa12384d09ee5954b1a5ff153eb6fc52b2f324bc858f5ff66b7cd2a Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -755,66 +793,43 @@ impl<'a> Parser<'a> {
         let mut nodes = Nodes::new();
         f.requires = self.conditions(&env, &mut nodes, 0, &[])?.1;
         column::append_limits(&mut f.requires, &implicit);
-        let predicate_error = |code| match code {
-            2 => "PROOF_GAP: preconditions require scalar comparisons",
-            _ => "PROOF_GAP: guard arithmetic",
-        };
-        f.predicate_len = column::predicate_end(&nodes.ordered, 0, false).map_err(predicate_error)?;
+        f.predicate_len = column::predicate_end(&nodes.ordered, 0, false)
+            .map_err(|_| "PROOF_GAP: preconditions require scalar comparisons")?;
         let mut post = Self {
             cursor: self.cursor.defer(open).ok_or("PARSE_ERROR: missing body")?,
             ..*self
         };
-        use column::Phase;
-        let mut plan = column::procedure(self.look(), pair, f.inputs, ret.reg, f.params == [ret]);
-        let mut result = None;
-        let mut fallback = None;
-        while let Some(phase) = plan.next(&mut self.cursor, &mut post.cursor)
-            .map_err(|(code, got)| format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]))?
-        {
-            match phase {
-                Phase::Matched => {}
-                Phase::Guard => {
-                    f.guard = self.conditions(&env, &mut nodes, 0, &[])?.1;
-                    f.predicate_len = column::predicate_end(&nodes.ordered, f.predicate_len, true)
-                        .map_err(predicate_error)?;
-                }
-                Phase::Block(calls, branch) => {
-                    let local = Env { prior: calls.then_some(scope), ..env.clone() };
-                    result = Some(self.block(local, &mut nodes, branch)?);
-                }
-                Phase::Fallback(calls, branch) => {
-                    let mut detached = Nodes::new();
-                    let local = Env { prior: calls.then_some(scope), ..env.clone() };
-                    let value = self.block(local, &mut detached, branch)?;
-                    fallback = Some(value.returned(ret, true, detached.ordered.len()).map_err(return_error)?);
-                }
-                Phase::Countdown => {
-                    f.countdown = Some(self.countdown(post, names[0])?);
-                    f.result = vec![Atom::Param(0)];
-                }
-                Phase::BadCountdown => return Err("PROOF_GAP: countdown needs one scalar input and output".into()),
-                Phase::Bind => {
-                    let success = result.take().ok_or("TYPE_ERROR: return shape")?
-                        .returned(ret, false, 0).map_err(return_error)?;
-                    nodes.body_len = nodes.ordered.len();
-                    let symbols = std::mem::replace(&mut env.names, column::symbols());
-                    let mut saved = Saved { parser: post, env, scope, nodes: &mut nodes };
-                    let key = OPERANDS[result_name as usize].as_bytes().to_vec();
-                    let out = plan.contract(&mut self.cursor, &mut post.cursor, symbols,
-                        key, success, fallback, &f.guard, &mut saved).map_err(|e| match e {
-                            column::ContractError::Mark(code, got) =>
-                                format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]),
-                            column::ContractError::Return(reason) => return_error(reason),
-                            column::ContractError::Host(message) => message,
-                        })?;
-                    f.result = out.result;
-                    f.fallback = out.fallback;
-                    f.post = out.post;
-                    f.otherwise = out.otherwise;
-                    f.checks = checks.take().reasons;
-                    break;
-                }
-                _ => return Err(return_error(column::ReturnError::Suffix)),
+        let plan = column::procedure(self.look(), pair, f.inputs, ret.reg, f.params == [ret]);
+        let error = |e| match e {
+            column::ContractError::Mark(code, got) =>
+                format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]),
+            column::ContractError::Return(reason) => return_error(reason),
+            column::ContractError::Host(message) => message,
+        };
+        let mut body = self.cursor;
+        let mut active = Active { parser: self, env: &env, scope, nodes: &mut nodes };
+        let prepared = plan.prepare(&mut body, &mut post.cursor, ret, f.predicate_len, &mut active)
+            .map_err(error)?;
+        self.cursor = body;
+        match prepared {
+            column::Prepared::Countdown => {
+                f.countdown = Some(self.countdown(post, names[0])?);
+                f.result = vec![Atom::Param(0)];
+            }
+            column::Prepared::Bind(plan, guard, end, success, fallback) => {
+                f.guard = guard;
+                f.predicate_len = end;
+                nodes.body_len = nodes.ordered.len();
+                let symbols = std::mem::replace(&mut env.names, column::symbols());
+                let mut saved = Saved { parser: post, env, scope, nodes: &mut nodes };
+                let key = OPERANDS[result_name as usize].as_bytes().to_vec();
+                let out = plan.contract(&mut self.cursor, &mut post.cursor, symbols,
+                    key, success, fallback, &f.guard, &mut saved).map_err(error)?;
+                f.result = out.result;
+                f.fallback = out.fallback;
+                f.post = out.post;
+                f.otherwise = out.otherwise;
+                f.checks = checks.take().reasons;
             }
         }
         f.nodes = nodes.ordered;

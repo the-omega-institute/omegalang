@@ -473,10 +473,17 @@ For a flagged return, the success contract sees the success value. The
 reader then replaces that last binding before reading both the failure
 guard and the fallback equality. Verus checks this order, preservation
 of the earlier bindings and the values and equations passed to SSA.
-The proof assumes [Rust](src/front.rs) supplies the signature, token
-codes, scope and result name, enters at the binding step, and reads
-each requested clause without changing the name table. The host also
-reports how many operations each clause added and formats errors.
+[Branch rules](bootstrap/validation.omega) select the scope and action
+for each stream. For example, 42 requests a separate fallback block in
+the body and the failure guard in the contract. Verus checks the requests
+on acceptance, the source and shape of both returns, zero new operations
+in the fallback block and the intact contract at binding. A countdown
+passes both streams unchanged to the loop reader.
+
+The proofs assume [Rust](src/front.rs) supplies the actual signature,
+tokens, names and node stores, reads each requested block or clause,
+reports the cursor and node count, and passes the returned values and
+contract entry point through unchanged.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and
