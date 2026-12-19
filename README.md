@@ -1170,13 +1170,14 @@ running step, and the exit bound on a stopped step. With initial value
 state 3 must decrease, even though repeated subtraction from 11 never
 visits 3. Verus checks the order, operand sources and branch conditions.
 
-[Verus](src/column.rs) evaluates the generated gates on Boolean inputs,
-checks that slots refer only to earlier wires, and relates each arithmetic
-step to signed integer arithmetic. It checks how the incoming flag affects
-equal high words. [Rust](src/finite.rs) traverses SSA nodes and 64-bit
-words, threads the flag, resolves wire slots and caches, and supplies
-the records and proof. These operations remain outside the gate proofs.
-The kernel independently checks each submitted certificate.
+[Verus](src/column.rs) follows the actual arithmetic circuit through
+all 64 positions. At each step the low bits plus the outgoing carry
+(or minus the outgoing borrow) at its binary weight equal the exact
+integer result so far. For flag-only chains the proof bounds the
+unwritten residue and checks the returned flag and its polarity.
+[Rust](src/finite.rs) supplies the SSA operands, nonzero wire numbers,
+mode and consistent cache entries. Selection, postconditions and proof
+production still use host loops. The kernel checks the submitted certificates.
 
 [Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail.
 

@@ -104,7 +104,7 @@ impl Circuit {
     pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary 73d05eaa5d093ef3d26a370cc25d0c5eb34d9ceda5fa25efd74ee5ec344d4b8b Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
+    // verus-boundary b46b02feb6cebecb0e8432af7351d7abf2cc2d037d92afdb1ccdc5e6f07034df Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
     fn lane(&mut self, left: Word, right: Word, kind: Lane) -> Result<(Word, Wire)> {
         let (mode, sub, high, input) = match kind {
             Lane::Binary(op) => (0, op == Op::Sub, false, F),
@@ -112,29 +112,7 @@ impl Circuit {
             Lane::Ordered => (2, false, false, F),
             Lane::Violation => (3, false, false, F),
         };
-        let [l, r, initial, minus, only, invert, compact] =
-            column::finite_lane(mode, sub, high, self.compact);
-        let words = [&left, &right];
-        let (a, b) = (words[l as usize], words[r as usize]);
-        let mut flag = [F, input][initial as usize];
-        let mut out = [F; 64];
-        if compact == 1 {
-            for (&x, &y) in a.iter().zip(b) {
-                flag = column::emit_borrow(self,x,y,flag)?;
-            }
-        } else {
-            let plan = column::ripple_plan(minus == 1, only == 1);
-            for i in 0..64 {
-                (out[i], flag) = self.bits(&plan, a[i], b[i], flag)?;
-            }
-        }
-        if invert == 1 {
-            flag = self.not(flag)?;
-        }
-        if only == 1 {
-            out[0] = flag;
-        }
-        Ok((out, flag))
+        column::emit_lane(self, &left, &right, mode, sub, high, input, self.compact)
     }
     // verus-boundary 729721920b72e6a075d916aa3b0cc83ac2c8358229e5854276aa709c321cb7e5 Return the generated non-strict comparison wire.
     fn cmp(&mut self, left: Word, right: Word) -> Result<Wire> {
