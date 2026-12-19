@@ -14775,18 +14775,18 @@ pub fn collect(wire: u16, same: bool, choice: bool) -> u64 {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn induction_checks(
-        p: [u64; 36], x: u64, state: u64, guard: u64, step: u64, exit: u64, next: u64,
+        p: [u64; 49], x: u64, state: u64, guard: u64, step: u64, exit: u64, next: u64,
     ) -> Seq<bool> {
         let w = seq![x, state, p[1], guard, step, exit, next];
-        let running = w[p[13] as int] <= w[p[14] as int];
-        let branch = seq![true, running, !running];
+        let running = w[p[22] as int] <= w[p[23] as int];
+        let branch = seq![false, running, !running, true];
         seq![
-            w[p[5] as int] <= w[p[6] as int],
-            branch[p[11] as int] && w[p[9] as int] > w[p[10] as int],
-            branch[p[19] as int] && w[p[17] as int] < w[p[18] as int],
-            branch[p[23] as int] && w[p[21] as int] <= w[p[22] as int],
-            branch[p[27] as int] && w[p[25] as int] > w[p[26] as int],
-            branch[p[35] as int] && w[p[33] as int] <= w[p[34] as int],
+            w[p[12] as int] <= w[p[13] as int],
+            branch[p[15] as int] && w[p[17] as int] > w[p[18] as int],
+            branch[p[25] as int] && w[p[27] as int] < w[p[28] as int],
+            branch[p[30] as int] && w[p[32] as int] <= w[p[33] as int],
+            branch[p[35] as int] && w[p[37] as int] > w[p[38] as int],
+            branch[p[45] as int] && w[p[47] as int] <= w[p[48] as int],
         ]
     }
 }
@@ -14795,8 +14795,9 @@ verus! {
     ensures
         p[0] == 128 && p[1] == (if bound < invariant { bound } else { invariant }),
         p[2] == 6 && p[3] == 1,
-        p@.subrange(4, 36) == seq![1u64,1,2,0, 4,0,2,0, 2,3,1,1, 5,1,4,1,
-            3,1,6,1, 4,6,2,1, 6,1,2,0, 3,5,1,2],
+        p@.subrange(4,19) == seq![1u64,0,pre as u64,0,0, 11,3,4,1,2, 14,3,4,0,2],
+        p@.subrange(19,34) == seq![12u64,1,2,3,1, 15,1,2,1,4, 13,1,2,1,6],
+        p@.subrange(34,49) == seq![14u64,1,2,6,2, 8,0,1,1,2, 13,2,3,5,1],
         forall|x:u64, s:u64, g:u64, d:u64, e:u64, n:u64|
             #[trigger] induction_checks(p,x,s,g,d,e,n) == seq![
                 s <= bound && s <= invariant,
@@ -14807,8 +14808,8 @@ verus! {
                 s < g && s >= e,
             ],
 ))]
-pub fn induction(bound: u64, invariant: u64) -> [u64; 36] {
-    generated_wiring::omega_induction([bound, invariant]).1
+pub fn induction(bound: u64, invariant: u64, pre: usize) -> [u64; 49] {
+    generated_wiring::omega_induction([bound, invariant, pre as u64]).1
 }
 
 // The compact path emits raw NANDs, without the logical gate simplifications.

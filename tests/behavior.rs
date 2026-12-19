@@ -4101,6 +4101,21 @@ fn circuit_obligations_keep_unused_arithmetic_and_call_bounds() {
 }
 
 #[test]
+fn countdown_filter_visits_all_initial_bounds_and_keeps_state_independent() {
+    use front::Atom::{Const, Param};
+    let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
+    f.requires.clear();
+    assert_eq!(circuit_flags(&f, &[4, 2]), (true, false, false));
+    f.requires.extend([(Const(4), Param(0)), (Param(0), Const(7))]);
+    for initial in [3, 4, 7, 8] {
+        for state in [0, 2, 3, 11, 12] {
+            assert_eq!(circuit_flags(&f, &[initial, state]),
+                ((4..=7).contains(&initial) && state <= 11, state >= 3, false));
+        }
+    }
+}
+
+#[test]
 fn circuit_obligations_check_independent_loop_states_and_faults() {
     let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
     for state in 0..=11 {
