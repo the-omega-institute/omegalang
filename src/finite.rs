@@ -547,7 +547,7 @@ impl Cnf {
         cnf.push([bad, 0, 0]);
         cnf
     }
-    // verus-boundary 66df5c390559b703510060b6fe39b41465128f00b72c934cb1b41b7ee6a0f884 Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
+    // verus-boundary 96ab59133ef263a26bb8726464b80cbcc5f5fa779c596e746793e90ad13b22fb Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
     pub(crate) fn propagate(&self, assumed: &[i32]) -> std::result::Result<Vec<usize>, Vec<[u8; 2]>> {
         let mut values = vec![column::assigned(false, 0); self.incident.len()];
         values[0] = column::assigned(true, 0);
@@ -578,27 +578,7 @@ impl Cnf {
             let v = unit.unsigned_abs() as usize;
             trail.push((v, id));
             if position == 0 {
-                // Start with the conflict and retain the reasons for every
-                // falsified literal it depends on, in propagation order.
-                let mut needed = vec![false; values.len()];
-                needed[0] = true;
-                let mut hints = vec![];
-                let [backward, restore, _] = column::trace(0, 0);
-                let mut steps = trail.into_iter();
-                while let Some((variable, reason)) = if backward == 1 { steps.next_back() } else { steps.next() } {
-                    let learned = self.learned.get(&reason).copied().unwrap_or(0);
-                    let hint = column::reason(needed[variable], reason, learned);
-                    if hint != 0 {
-                        hints.push(hint);
-                        for lit in self.clauses[reason] {
-                            needed[lit.unsigned_abs() as usize] = true;
-                        }
-                    }
-                }
-                if restore == 1 {
-                    hints.reverse();
-                }
-                return Ok(hints);
+                return Ok(column::lrat_hints(&self.clauses, &self.learned, values.len(), &trail));
             }
             values[v] = column::assigned(false, unit);
             enqueue(&mut queue, v, values[v]);
@@ -638,10 +618,10 @@ impl Cnf {
             })
     }
 
-    // verus-boundary 4132e2a94f243e10e2d0c1e410fd3123591eb60f7437275faf6648c4101dcb0f Index the checked parent clause with its proof ID after any child derivations.
+    // verus-boundary a5bb90629a04cb1c1cbe1ebbe0f57fdb103588ef44c201eb06fa162aa5426b40 Index the checked parent clause with its proof ID after any child derivations.
     pub(crate) fn index_lemma<const N: usize>(&mut self, assumed: [i32; N], id: usize) {
         let index = self.clauses.len();
-        if column::trace(index, id)[2] == 1 {
+        if column::displaced(index, id) {
             self.learned.insert(index, id);
         }
         let mut row = [0; 3];

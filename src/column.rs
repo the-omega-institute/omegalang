@@ -13618,10 +13618,146 @@ pub fn reason(needed: bool, index: usize, learned: usize) -> usize {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires index <= 262144,
-    ensures r[0] == 1, r[1] == 1, r[2] == (if id != index+1 { 1int } else { 0 }),
+    ensures r == (id != index+1),
 ))]
-pub fn trace(index: usize, id: usize) -> [u64;3] {
-    generated_lrat::omega_trace([index as u64, id as u64]).1
+pub fn displaced(index: usize, id: usize) -> bool {
+    generated_lrat::omega_displaced([index as u64, id as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires left > 0,
+    ensures r + 1 == left,
+))]
+fn lrat_previous(left: usize) -> usize {
+    generated_lrat::omega_trace([left as u64]).1[0] as usize
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn lrat_var(x: i32) -> int { if x < 0 { -(x as int) } else { x as int } }
+
+    pub open spec fn lrat_bounds(c: Seq<[i32;3]>, n: usize) -> bool {
+        &&& 0 < n <= 65536 && c.len() <= 262144
+        &&& forall|i:int, j:int| 0 <= i < c.len() && 0 <= j < 3 ==>
+            lrat_var(#[trigger] c[i][j]) < n
+    }
+
+    pub open spec fn lrat_trail(t: Seq<(usize,usize)>, n: usize, m: usize) -> bool {
+        forall|i:int| 0 <= i < t.len() ==> (#[trigger] t[i]).0 < n && t[i].1 < m
+    }
+
+    // Fold the suffix toward the conflict's dependencies, in reverse time.
+    pub closed spec fn lrat_suffix(c: Seq<[i32;3]>, ids: Map<usize,usize>,
+                                  n: usize, t: Seq<(usize,usize)>, i: int)
+        -> (Seq<bool>,Seq<usize>)
+        decreases t.len() - i,
+    {
+        if i >= t.len() { (Seq::new(n as nat, |k:int| k == 0), Seq::empty()) }
+        else {
+            let (need, out) = lrat_suffix(c, ids, n, t, i+1);
+            let (v,id) = t[i];
+            let row = c[id as int];
+            let hint = if ids.contains_key(id) && ids[id] != 0 { ids[id] } else { (id+1) as usize };
+            if need[v as int] {
+                (need.update(lrat_var(row[0]),true).update(lrat_var(row[1]),true)
+                    .update(lrat_var(row[2]),true),out.push(hint))
+            } else { (need,out) }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == lrat_var(x),
+))]
+fn lrat_variable(x: i32) -> usize {
+    if x < 0 { (-(x as i64)) as usize } else { x as usize }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(out).len() == old(out).len(),
+        forall|i:int| 0 <= i < old(out).len() ==>
+            #[trigger] final(out)@[i] == old(out)@[old(out).len()-1-i],
+))]
+fn lrat_restore(out: &mut Vec<usize>) {
+    let mut left = 0;
+    let mut right = out.len();
+    while left < right {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(out.len() == old(out).len() && left + right == out.len()),
+            verus_proof_expr!(forall|i:int| 0 <= i < out.len() ==> #[trigger] out@[i] ==
+                if left <= i < right { old(out)@[i] } else { old(out)@[out.len()-1-i] }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((right,));
+        right = lrat_previous(right);
+        let x = out[left];
+        out[left] = out[right];
+        out[right] = x;
+        left += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires lrat_bounds(clauses@,wires), lrat_trail(trail@,wires,clauses.len()),
+        vstd::std_specs::btree::btree_map_inv(learned),
+    ensures ({
+        let rev = lrat_suffix(clauses@,learned@,wires,trail@,0).1;
+        &&& r.len() == rev.len()
+        &&& forall|i:int| 0 <= i < r.len() ==> #[trigger] r@[i] == rev[r.len()-1-i]
+    }),
+))]
+pub(crate) fn lrat_hints(clauses: &[[i32;3]], learned: &std::collections::BTreeMap<usize,usize>,
+                        wires: usize, trail: &[(usize,usize)]) -> Vec<usize> {
+    let mut needed = vec![false; wires];
+    needed[0] = true;
+    let mut hints = Vec::new();
+    let mut left = trail.len();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(needed@, Seq::new(wires as nat, |k:int| k == 0)));
+        reveal(lrat_suffix);
+    }
+    while left != 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            left <= trail.len(), needed.len() == wires,
+            verus_proof_expr!(vstd::std_specs::btree::btree_map_inv(learned)),
+            verus_proof_expr!(lrat_bounds(clauses@,wires) && lrat_trail(trail@,wires,clauses.len())),
+            verus_proof_expr!((needed@, hints@) == lrat_suffix(clauses@,learned@,wires,trail@,left as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((left,));
+        left = lrat_previous(left);
+        let (variable, id) = trail[left];
+        let entry = learned.get(&id);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::std_specs::btree::lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq(learned, &id, entry);
+        }
+        let prior = match entry { Some(&x) => x, None => 0 };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((needed@, hints@) == lrat_suffix(clauses@,learned@,wires,trail@,left+1));
+            assert(prior == if learned@.contains_key(id) { learned@[id] } else { 0usize });
+            reveal_with_fuel(lrat_suffix, 1);
+        }
+        let hint = reason(needed[variable], id, prior);
+        if hint != 0 {
+            hints.push(hint);
+            let [a,b,c] = clauses[id];
+            needed[lrat_variable(a)] = true;
+            needed[lrat_variable(b)] = true;
+            needed[lrat_variable(c)] = true;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(needed@ == lrat_suffix(clauses@,learned@,wires,trail@,left as int).0);
+            assert(hints@ == lrat_suffix(clauses@,learned@,wires,trail@,left as int).1);
+        }
+    }
+    lrat_restore(&mut hints);
+    hints
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

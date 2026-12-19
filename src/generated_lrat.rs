@@ -158,21 +158,35 @@ pub fn omega_reason(x: [u64; 3]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) - (1u64 as int);
+                r.1[0] == t0
+            },
+))]
+pub fn omega_trace(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(1u64 <= x[0]);
+    let t0 = x[0].checked_sub(1u64).unwrap();
+    (true, [t0])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 262144u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = (x[0] as int) + (1u64 as int);
                 let t1 = if (t0 as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
                 let t2 = if (x[1] as int) <= (t0 as int) { t1 as int } else { 1u64 as int };
-                r.1[0] == 1u64 && r.1[1] == 1u64 && r.1[2] == t2
+                r.1[0] == t2
             },
 ))]
-pub fn omega_trace(x: [u64; 2]) -> (bool, [u64; 3]) {
+pub fn omega_displaced(x: [u64; 2]) -> (bool, [u64; 1]) {
     assert!(x[0] <= 262144u64);
     let t0 = x[0].checked_add(1u64).unwrap();
     let t1 = if t0 <= x[1] { 0u64 } else { 1u64 };
     let t2 = if x[1] <= t0 { t1 } else { 1u64 };
-    (true, [1u64, 1u64, t2])
+    (true, [t2])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

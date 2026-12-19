@@ -5388,6 +5388,17 @@ fn lrat_nand_rows_keep_signed_order_and_tied_gate_ids() {
 }
 
 #[test]
+fn lrat_conflict_keeps_only_its_causes_in_trail_order() {
+    let clauses = [[1,0,0],[-2,0,0],[-1,3,0],[2,4,0],[-3,5,0],[-5,-4,0],[6,0,0]];
+    let ids = std::collections::BTreeMap::from([(5,19),(6,22)]);
+    let mut trace = [(2,1),(1,0),(3,2),(4,3),(6,6),(5,4),(0,5)];
+    assert_eq!(column::lrat_hints(&clauses,&ids,7,&trace), [2,1,3,4,5,19]);
+    trace.swap(2,3);
+    assert_eq!(column::lrat_hints(&clauses,&ids,7,&trace), [2,1,4,3,5,19]);
+    assert_eq!(column::lrat_hints(&clauses,&ids,7,&[(0,5)]), [19]);
+}
+
+#[test]
 fn signed_queues_keep_initial_units_and_learned_reasons_in_fifo_order() {
     for wire in [1, 7, 65535] {
         for assigned in [wire, -wire] {
@@ -5503,8 +5514,8 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
     assert_eq!(column::reason(true, 7, 0), 8);
     assert_eq!(column::reason(true, 7, 10), 10);
     assert_eq!(column::reason(false, 7, 10), 0);
-    assert_eq!(column::trace(7, 8)[2], 0);
-    assert_eq!(column::trace(7, 10)[2], 1);
+    assert!(!column::displaced(7, 8));
+    assert!(column::displaced(7, 10));
     assert_eq!(column::rup_split(false, true, false, false, false, 127, 35), (4, [35, -35]));
     assert_eq!(column::rup_split(false, true, false, false, false, 128, 35).0, 5);
     assert_eq!(column::rup_split(false, true, false, true, false, 128, 35).0, 2);

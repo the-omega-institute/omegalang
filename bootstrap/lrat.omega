@@ -67,13 +67,20 @@ fn reason(needed:U64,index:U64,learned:U64) -> U64
     return select(needed==1,select(learned<=0,index+1,learned),0);
 }
 
-// Walk from conflict to causes and restore the chronological hint order.
-// A learned clause needs an override only when children consumed IDs.
-fn trace(index:U64,id:U64) -> Reg[3]
-    witness(index=3,id=8) requires index<=262144
-    ensures result==[1,1,select(id==index+1,0,1)]
+// One cursor for the backward dependency scan and the restoring swaps.
+fn trace(left:U64) -> U64
+    witness(left=3) requires 1<=left
+    ensures result==left-1
 {
-    return [1,1,select(id==index+1,0,1)];
+    return left-1;
+}
+
+// Only child derivations can displace the clause's proof ID.
+fn displaced(index:U64,id:U64) -> U64
+    witness(index=3,id=8) requires index<=262144
+    ensures result==select(id==index+1,0,1)
+{
+    return select(id==index+1,0,1);
 }
 
 // Probe one choice, a remaining explicit or comparison input, or the
