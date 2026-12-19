@@ -529,14 +529,14 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary 2bd09af2e35a6e8ee6d578bb86d497be746933505fbeeb01cf9a7127c77fb03c Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary e93e58fe46fae6454a2c26cdea7f08c91c173202923103cbd298a778705cae3e Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
     fn expr(
         &mut self,
         outer: &Env,
         nodes: &mut Nodes,
         outer_lane: Option<(&str, usize)>,
     ) -> Result<Value> {
-        use column::{ExprError as Error, ExprStep as Step, PrefixError as E, Primary as P};
+        use column::{ExprError as Error, ExprStep as Step, PrefixError as E, Operand as P, OperandError};
         let mut expr = column::expression::<Function>();
         let mut folding: Option<Folding> = None;
         'operand: loop {
@@ -546,8 +546,11 @@ impl<'a> Parser<'a> {
             };
             let token = self.cursor.position;
             let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-            let head = self.cursor.read_primary(binding, vars.pair_result, lane.is_some(), vars.folding)
-                .map_err(|e| match e {
+            let index = lane.map(|(key, i)| (key.as_bytes(), i as u64));
+            let item = expr.operand(&mut self.cursor, &vars.names, index, binding, vars.pair_result,
+                vars.folding, vars.prior.is_some(), vars.contract_mode).map_err(|e| match e {
+                OperandError::Reference(name, err) => Self::reference_error(name, err),
+                OperandError::Prefix(e) => match e {
                     E::Operand => format!("PARSE_ERROR: expected operand, got {:?}", self.peek()),
                     E::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
                     E::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
@@ -558,45 +561,21 @@ impl<'a> Parser<'a> {
                     E::Identifier(s) => format!("PARSE_ERROR: invalid identifier {s}"),
                     E::Shadow(s) => format!("TYPE_ERROR: cannot shadow width parameter {s}"),
                     E::Open(s) => format!("PARSE_ERROR: expected (, got {s:?}"),
-                })?;
-            let mut value = match head {
-                P::Group | P::Select | P::Register => {
-                    expr.enter(head, token);
-                    continue;
-                }
-                P::Literal(n) => Value::scalar(Atom::Const(n), 0),
-                P::Name(name) | P::Qualified(name, _) => {
-                    use column::Reference::*;
-                    let (reference, path) = match head {
-                        P::Qualified(_, path) => (Call, path),
-                        _ => {
-                            let index = lane.map(|(key, i)| (key.as_bytes(), i as u64));
-                            let value = self.cursor.read_reference(name, &vars.names, index, binding,
-                                vars.pair_result, vars.prior.is_some(), vars.contract_mode)
-                                .map_err(|e| Self::reference_error(name, e))?;
-                            (value, &[][..])
-                        }
-                    };
-                    match reference {
-                        Call => {
-                            let (callee, schedule) = self.open_call(name, path, vars, token)?;
-                            let closed = expr.enter_call(&mut self.cursor, callee, &callee.params,
-                                callee.inputs, schedule, token).map_err(|mark|
-                                format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[mark as usize], self.peek()))?;
-                            let Some(call) = closed else { continue };
-                            self.inline(*call, vars, nodes, token)?
-                        }
-                        Whole(v) => v.clone(),
-                        Word(atom,bits) => Value::scalar(atom,bits),
-                        Dynamic(v,axis) => Bindings { parser: self, vars, nodes, token, retry: false }
-                            .lookup(column::Table::Register(&v.lanes, v.bits), axis)?,
-                    }
-                }
-                P::Byte => {
-                    let plan = column::operand_form(false);
-                    self.punctuation(plan[0])?;
-                    expr.enter(head, token);
-                    continue;
+                },
+            })?;
+            let mut value = match item {
+                P::Read => continue,
+                P::Whole(v) => v.clone(),
+                P::Word(atom,bits) => Value::scalar(atom,bits),
+                P::Dynamic(v,axis) => Bindings { parser: self, vars, nodes, token, retry: false }
+                    .lookup(column::Table::Register(&v.lanes, v.bits), axis)?,
+                P::Call(name,path) => {
+                    let (callee, schedule) = self.open_call(name, path, vars, token)?;
+                    let closed = expr.enter_call(&mut self.cursor, callee, &callee.params,
+                        callee.inputs, schedule, token).map_err(|mark|
+                        format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[mark as usize], self.peek()))?;
+                    let Some(call) = closed else { continue };
+                    self.inline(*call, vars, nodes, token)?
                 }
                 P::Fold => {
                     let (count, ty, fold) = self.open_fold(vars)?;

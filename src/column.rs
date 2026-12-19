@@ -6056,10 +6056,11 @@ pub fn named(mark: u64, next: u64, third: u64, lane: bool, nested: bool) -> u64 
     ensures
         r[0] == (if mark == 11 { 11int } else { 0 }),
         r[1] == (if mark == 15 { 15int } else { 0 }),
-        r[2] == (if mark == 1 { 1int } else if local { 2 } else { 0 }),
-        r[3] == (if mark == 9 { 9int } else { 0 }),
+        r[2] == (if mark == 1 { 1int } else if local {
+            if mark == 9 { 3 } else { 2 }
+        } else if mark == 9 { 4 } else { 0 }),
 ))]
-pub fn suffix(mark: u64, local: bool) -> [u64; 4] {
+fn suffix(mark: u64, local: bool) -> [u64; 3] {
     generated_operand::omega_suffix([mark, local as u64]).1
 }
 
@@ -6107,8 +6108,10 @@ fn finish_index(source: u64, valid: bool, number: bool, project: bool, closed: b
     ]).1[0]
 }
 
-pub(crate) enum Reference<'v> {
-    Call,
+pub(crate) enum Operand<'a,'v> {
+    Read,
+    Fold,
+    Call(&'a str, &'a [Token<'a>]),
     Whole(&'v Value),
     Word(Atom, u16),
     Dynamic(&'v Value, Atom),
@@ -6132,7 +6135,7 @@ verus! {
 
     closed spec fn indexed_value(ts: Seq<Token<'_>>, names: Symbols<Value>, v: Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, checked: bool,
-        result: Reference<'_>) -> bool
+        result: Operand<'_,'_>) -> bool
     {
         let key = ts[1].raw.spec_bytes();
         let local = names_width(key,lane);
@@ -6141,13 +6144,13 @@ verus! {
         &&& ts.len() >= 3 && ts[0].operand == 9 && ts[2].operand == 10
         &&& v.reg || v.bits > 64
         &&& match result {
-            Reference::Word(a,bits) => {
+            Operand::Word(a,bits) => {
                 &&& local || index.is_none()
                 &&& pos.is_some() && pos.unwrap() < v.lanes.len()
                 &&& a == v.lanes@[pos.unwrap() as int]
                 &&& bits == if v.bits > 64 { 64int } else { v.bits as int }
             },
-            Reference::Dynamic(table,axis) => {
+            Operand::Dynamic(table,axis) => {
                 &&& !local && index.is_some() && checked && v.reg && *table == v
                 &&& !index.unwrap().reg && index.unwrap().bits <= 64
                 &&& index.unwrap().lanes.len() == 1 && index.unwrap().lanes@[0] == axis
@@ -6169,7 +6172,7 @@ impl<'a> Cursor<'a> {
     ))]
     fn read_index<'v>(&mut self, names: &Symbols<Value>, v: &'v Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
-        -> Result<Reference<'v>,ReferenceError<'a>>
+        -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
         use ReferenceError::*;
         let ts = self.tokens;
@@ -6189,11 +6192,11 @@ impl<'a> Cursor<'a> {
             project,closed)
         {
             0 => return Err(Scalar),
-            1 | 2 => Reference::Word(v.lanes[i as usize],width as u16),
+            1 | 2 => Operand::Word(v.lanes[i as usize],width as u16),
             3 => {
                 let axis = index.unwrap();
                 if axis.lanes.len() != 1 { return Err(Shape); }
-                Reference::Dynamic(v,axis.lanes[0])
+                Operand::Dynamic(v,axis.lanes[0])
             }
             4 => return Err(Shape),
             5 => return Err(Unchecked),
@@ -6209,52 +6212,61 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), names.valid(),
         ensures r.is_err() ==> *old(self) == *final(self),
-            r.is_ok() ==> {
-                let ts = old(self).tokens@;
-                let mark = if ts.len() > 0 { ts[0].operand as int } else { 0int };
-                let base = names.binding(name.spec_bytes());
-                let local = names_width(name.spec_bytes(),lane);
-                &&& suffix_of(*old(self),*final(self))
-                &&& if mark == 1 {
-                    &&& r.unwrap() == Reference::Call
-                    &&& final(self).position == old(self).position + 1
-                } else if local {
-                    &&& mark != 9 && *final(self) == *old(self)
-                    &&& r.unwrap() == Reference::Word(Atom::Const(lane.unwrap().1),0)
-                } else {
-                    &&& base.is_some()
-                    &&& if mark == 9 {
-                        &&& final(self).position == old(self).position + 3
-                        &&& indexed_value(ts,*names,base.unwrap(),lane,binding,pair,calls || mode == 3,r.unwrap())
-                    } else {
-                        &&& *final(self) == *old(self)
-                        &&& match r.unwrap() {
-                            Reference::Whole(v) => *v == base.unwrap(),
-                            _ => false,
-                        }
-                    }
-                }
-            },
+            r.is_ok() ==> refers(old(self),final(self),name,names,lane,binding,pair,calls,mode,r.unwrap()),
     ))]
-    pub(crate) fn read_reference<'v>(&mut self, name: &str, names: &'v Symbols<Value>,
+    fn read_reference<'v>(&mut self, name: &'a str, names: &'v Symbols<Value>,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
-        -> Result<Reference<'v>,ReferenceError<'a>>
+        -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
         let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
-        let [_,_,source,bracket] = suffix(mark,bound_spelling(name,lane));
-        if source == 1 {
-            self.take(1,Slot::Operand(source)).unwrap();
-            return Ok(Reference::Call);
-        }
+        let [_,_,source] = suffix(mark,bound_spelling(name,lane));
         #[cfg(verus_keep_ghost)]
         proof! { assert(suffix_of(*self,*self)); }
-        if source == 2 {
-            if bracket != 0 { return Err(ReferenceError::Scalar); }
-            return Ok(Reference::Word(Atom::Const(lane.unwrap().1),0));
+        match source {
+            1 => {
+                self.take(1,Slot::Operand(source)).unwrap();
+                Ok(Operand::Call(name,&[]))
+            }
+            2 => Ok(Operand::Word(Atom::Const(lane.unwrap().1),0)),
+            3 => Err(ReferenceError::Scalar),
+            _ => {
+                let Some(v) = names.get(name) else { return Err(ReferenceError::Unbound); };
+                if source == 0 { return Ok(Operand::Whole(v)); }
+                self.read_index(names,v,lane,binding,pair,calls,mode)
+            }
         }
-        let Some(v) = names.get(name) else { return Err(ReferenceError::Unbound); };
-        if bracket == 0 { return Ok(Reference::Whole(v)); }
-        self.read_index(names,v,lane,binding,pair,calls,mode)
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn refers(a: &Cursor<'_>, b: &Cursor<'_>, name: &str, names: &Symbols<Value>,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
+        calls: bool, mode: u64, value: Operand<'_,'_>) -> bool {
+        let ts = a.tokens@;
+        let mark = if ts.len() > 0 { ts[0].operand as int } else { 0int };
+        let base = names.binding(name.spec_bytes());
+        let local = names_width(name.spec_bytes(),lane);
+        &&& suffix_of(*a,*b)
+        &&& if mark == 1 {
+            &&& match value { Operand::Call(n,p) => n == name && p.len() == 0, _ => false }
+            &&& b.position == a.position + 1
+        } else if local {
+            &&& mark != 9 && *b == *a
+            &&& value == Operand::Word(Atom::Const(lane.unwrap().1),0)
+        } else {
+            &&& base.is_some()
+            &&& if mark == 9 {
+                &&& b.position == a.position + 3
+                &&& indexed_value(ts,*names,base.unwrap(),lane,binding,pair,calls || mode == 3,value)
+            } else {
+                &&& *b == *a
+                &&& match value {
+                    Operand::Whole(v) => *v == base.unwrap(),
+                    _ => false,
+                }
+            }
+        }
     }
 }
 
@@ -7325,7 +7337,7 @@ fn opening(ts: &[Token<'_>], binding: Option<(&[u8], u64)>, pair: bool, lane: bo
     let path = ts.len() > 1 && declaration(2, ts[1].raw.as_bytes(), 0) == 3;
     let third = if ts.len() > 3 { ts[3].operand } else { 0 };
     let form = named(a, b, third, lane, folding);
-    let [shift, dot, _, _] = suffix(b, false);
+    let [shift, dot, _] = suffix(b, false);
     let valid = projection(pair, dot != 0, ts.len() > 2 && ts[2].operand == 16);
     let (_, [kind, span]) = generated_terminal::omega_opening([
         action, path as u64, form, (shift != 0) as u64, (dot != 0) as u64, valid as u64,
@@ -7464,6 +7476,106 @@ impl<'a> Cursor<'a> {
         };
         self.take(span, Slot::Span).unwrap();
         Ok(value)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum OperandError<'a> {
+    Prefix(PrefixError<'a>),
+    Reference(&'a str, ReferenceError<'a>),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn operand_read<'a,'s,T>(prior: Expression<'s,T>, next: Expression<'s,T>,
+        start: Cursor<'a>, end: Cursor<'a>, names: &Symbols<Value>, lane: Option<(&[u8],u64)>,
+        binding: Option<(&[u8],u64)>, pair: bool, folding: bool, calls: bool, mode: u64,
+        value: Operand<'a,'_>) -> bool {
+        exists|k: Primary<'a>, m: Cursor<'a>|
+            primary_read(start.tokens@,binding,pair,lane.is_some(),folding,m.position-start.position,k)
+            && suffix_of(start,m) && suffix_of(m,end)
+            && #[trigger] requested(prior,next,start.position,k,m,end,names,lane,binding,pair,calls,mode,value)
+    }
+
+    spec fn requested<'a,'s,T>(prior: Expression<'s,T>, next: Expression<'s,T>, start: usize,
+        head: Primary<'a>, mid: Cursor<'a>, end: Cursor<'a>, names: &Symbols<Value>,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
+        calls: bool, mode: u64, value: Operand<'a,'_>) -> bool {
+        match head {
+            Primary::Name(name) => prior == next && refers(&mid,&end,name,names,lane,binding,pair,calls,mode,value),
+            Primary::Literal(n) => prior == next && mid == end && value == Operand::Word(Atom::Const(n),0),
+            Primary::Qualified(n,p) => prior == next && mid == end && value == Operand::Call(n,p),
+            Primary::Fold => prior == next && mid == end && value == Operand::Fold,
+            _ => {
+                &&& value == Operand::Read
+                &&& next.parents@ == prior.parents@.push(prior.frame)
+                &&& next.saved == prior.saved
+                &&& next.frame.fresh(match head {
+                    Primary::Group => 2, Primary::Select => 3, Primary::Register => 7, _ => 8,
+                },start)
+                &&& if head is Byte {
+                    head_mark(mid.tokens@,0) == 1 && end.position == mid.position + 1
+                } else { end == mid }
+            },
+        }
+    }
+}
+
+impl<'s,T> Expression<'s,T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), marked_types(*old(c)), names.valid(),
+        ensures r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> {
+                &&& final(self).valid() && suffix_of(*old(c),*final(c)) && marked_types(*final(c))
+                &&& final(c).position > old(c).position
+                &&& operand_read(*old(self),*final(self),*old(c),*final(c),names,lane,binding,pair,
+                    folding,calls,mode,r.unwrap())
+            },
+    ))]
+    pub(crate) fn operand<'a,'v>(&mut self, c: &mut Cursor<'a>, names: &'v Symbols<Value>,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
+        folding: bool, calls: bool, mode: u64) -> Result<Operand<'a,'v>,OperandError<'a>>
+    {
+        let token = c.position;
+        let h = match c.read_primary(binding,pair,lane.is_some(),folding) {
+            Ok(h) => h,
+            Err(e) => return Err(OperandError::Prefix(e)),
+        };
+        #[cfg(verus_keep_ghost)]
+        let mid: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(suffix_of(*old(c),*c));
+            assert(suffix_of(*c,*c));
+            type_suffix(*old(c),*c,*c);
+        }
+        let item = match h {
+            Primary::Name(name) => match c.read_reference(name,names,lane,binding,pair,calls,mode) {
+                Ok(v) => v,
+                Err(e) => return Err(OperandError::Reference(name,e)),
+            },
+            Primary::Literal(n) => Operand::Word(Atom::Const(n),0),
+            Primary::Qualified(name,path) => Operand::Call(name,path),
+            Primary::Fold => Operand::Fold,
+            _ => {
+                if let Primary::Byte = h {
+                    let open = operand_form(false)[0];
+                    c.take(1,Slot::Operand(open)).unwrap();
+                }
+                self.enter(h,token);
+                Operand::Read
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(suffix_of(mid@,*c));
+            type_suffix(*old(c),mid@,*c);
+            assert(requested(*old(self),*self,token,h,mid@,*c,names,lane,binding,pair,calls,mode,item));
+            assert(primary_read(old(c).tokens@,binding,pair,lane.is_some(),folding,mid@.position-token,h));
+            assert(c.position > token);
+            assert(operand_read(*old(self),*self,*old(c),*c,names,lane,binding,pair,folding,calls,mode,item));
+        }
+        Ok(item)
     }
 }
 

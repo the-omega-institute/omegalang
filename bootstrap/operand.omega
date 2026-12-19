@@ -33,14 +33,17 @@ fn named(mark:U64,next:U64,third:U64,lane:U64,nested:U64) -> U64
     return select(mark==14,1,select(next==1,select(mark==13,2,select(mark==12,foldcase,0)),0));
 }
 
-// Optional numeric shift, result dot, call or lane reference, subscript.
-fn suffix(mark:U64,local:U64) -> Reg[4]
+// Shift and projection marks are read before the name. The remaining
+// action selects a whole value, call, lane, invalid lane or subscript.
+fn suffix(mark:U64,local:U64) -> Reg[3]
     witness(mark=9,local=0) requires mark<=20 && local<=1
     ensures result==[select(mark==11,11,0),select(mark==15,15,0),
-        select(mark==1,1,select(local==1,2,0)),select(mark==9,9,0)]
+        select(mark==1,1,select(local==1,select(mark==9,3,2),select(mark==9,4,0)))]
 {
+    let lane=select(mark==9,3,2);
+    let named=select(mark==9,4,0);
     return [select(mark==11,11,0),select(mark==15,15,0),
-        select(mark==1,1,select(local==1,2,0)),select(mark==9,9,0)];
+        select(mark==1,1,select(local==1,lane,named))];
 }
 
 // The host supplies MAX >> (amount mod 64) and shifts only on success.
