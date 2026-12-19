@@ -8600,6 +8600,36 @@ fn child_calls_resume_in_the_right_frame_across_fold_updates() {
 }
 
 #[test]
+fn call_sources_require_matching_word_counts_and_each_schedule_length() {
+    let fs = front::parse(r#"fn pair(a:Nat[65],b:U64)->Reg[2] witness(a=[3,0],b=5)
+    requires b<=9 ensures result==[a[0],b] {return [a[0],b];}
+fn flip(p:Reg[2])->Reg[2] witness(p=[3,5])
+    requires p[1]<=9 ensures result==[p[1],p[0]] {return [p[1],p[0]];}
+fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
+    ensures result==[3,x] {return flip(flip(pair(3,x)));}"#).unwrap();
+    let f = &fs[0];
+    let mut body = column::CallBody {
+        inputs: f.inputs, nodes: &f.nodes, pre: &f.requires,
+        checks: f.checks.len(), results: &f.result, output: f.output,
+    };
+    let sizes = [f.params.len(), f.nodes.len(), f.requires.len(), f.checks.len(), f.result.len()];
+    assert!(body.aligned(3, sizes));
+    assert!(!body.aligned(2, sizes));
+    for i in 1..5 {
+        let mut wrong = sizes;
+        wrong[i] += 1;
+        assert!(!body.aligned(3, wrong));
+    }
+    body.output.slots = 1;
+    assert!(!body.aligned(3, sizes));
+    body.output = f.output;
+    for bits in [0, 4097] {
+        body.output.bits = bits;
+        assert!(!body.aligned(3, sizes));
+    }
+}
+
+#[test]
 fn nested_calls_bind_wide_literals_before_later_arguments() {
     let src = "fn pair(a:Nat[128],b:U64)->Reg[3] witness(a=[1,2],b=3)
         requires b<=255 ensures result==[a[0],a[1],b] {return [a[0],a[1],b];}

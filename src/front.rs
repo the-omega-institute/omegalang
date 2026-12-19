@@ -554,13 +554,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary ff923f8d86c769dbe35c6addc4aa6da758238f2a905c392033d71de7e013e894 Supply the resolved callee and its exact source arrays to the expansion.
+    // verus-boundary a434924f567d3d7d1d978d70a5e95b248dd5683214e7e52b72714b8936d5836d Supply the resolved callee and its exact source arrays to the expansion.
     fn inline(
         &self, call: column::Invocation<'_, Function>, vars: &Env, nodes: &mut Nodes, token: usize,
     ) -> Result<Value> {
         let callee = call.callee;
         let mut host = Caller { parser: self, vars, nodes, token, checks: callee.checks.iter().enumerate() };
-        call.expand(&callee.nodes, &callee.requires, &callee.result, callee.output, &mut host)
+        let source = column::CallBody {
+            inputs: callee.inputs, nodes: &callee.nodes, pre: &callee.requires,
+            checks: callee.checks.len(), results: &callee.result, output: callee.output,
+        };
+        call.expand(source, &mut host)
             .map_err(|e| match e {
                 column::InlineError::Invalid => "TYPE_ERROR: invalid call operand".into(),
                 column::InlineError::Host(message) => message,

@@ -10879,28 +10879,53 @@ verus! {
     }
 }
 
+pub(crate) struct CallBody<'s> {
+    pub inputs: usize,
+    pub nodes: &'s [Node],
+    pub pre: &'s [(Atom,Atom)],
+    pub checks: usize,
+    pub results: &'s [Atom],
+    pub output: Type,
+}
+
+impl CallBody<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == (n == self.inputs && sizes[1] == self.nodes.len() && sizes[2] == self.pre.len()
+            && sizes[3] == self.checks && sizes[4] == self.results.len()
+            && self.output.slots == self.results.len() && 1 <= self.output.slots <= 64
+            && 1 <= self.output.bits <= 4096),
+    ))]
+    pub(crate) fn aligned(&self, n: usize, sizes: [usize;5]) -> bool {
+        generated_validation::omega_aligned([
+            n as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64, sizes[4] as u64,
+            self.inputs as u64, self.nodes.len() as u64, self.pre.len() as u64,
+            self.checks as u64, self.results.len() as u64, self.output.slots as u64,
+            self.output.bits as u64,
+        ]).1[0] == 1
+    }
+}
+
 impl<'s,T> Invocation<'s,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.closed(), nodes.len() == self.schedule.sizes[1],
-            pre.len() == self.schedule.sizes[2],
-            old(host).inherited().len() == self.schedule.sizes[3],
-            results.len() == self.schedule.sizes[4], output.slots == results.len(),
+        requires self.closed(), old(host).inherited().len() == source.checks,
             old(host).sent().len() == 0, old(host).returned().len() == 0, old(host).submitted().len() == 0,
         ensures r.is_ok() ==> {
             let v = r.unwrap();
+            &&& self.args.len() == source.inputs
             &&& final(host).inherited() == old(host).inherited()
-            &&& v.reg == output.reg && v.bits == output.bits && v.lanes.len() == output.slots
-            &&& final(host).sent().len() == nodes.len()
-            &&& final(host).submitted().len() == pre.len() + old(host).inherited().len()
+            &&& v.reg == source.output.reg && v.bits == source.output.bits && v.lanes.len() == source.output.slots
+            &&& 1 <= v.lanes.len() <= 64 && 1 <= v.bits <= 4096
+            &&& final(host).sent().len() == source.nodes.len()
+            &&& final(host).submitted().len() == source.pre.len() + source.checks
             &&& walked(final(host).sent(),final(host).returned(),final(host).submitted(),
-                final(host).inherited(),self.args@,nodes@,pre@,results@,v.lanes@,
-                nodes.len()+pre.len()+old(host).inherited().len()+results.len())
+                final(host).inherited(),self.args@,source.nodes@,source.pre@,source.results@,v.lanes@,
+                source.nodes.len()+source.pre.len()+source.checks+source.results.len())
         },
     ))]
-    pub(crate) fn expand<H: CallHost>(self, nodes: &[Node], pre: &[(Atom, Atom)], results: &[Atom],
-        output: Type, host: &mut H) -> Result<Value, InlineError>
-    {
+    pub(crate) fn expand<H: CallHost>(self, source: CallBody<'_>, host: &mut H) -> Result<Value, InlineError> {
         use InlineError::Invalid;
+        if !source.aligned(self.args.len(), self.schedule.sizes) { return Err(Invalid); }
+        let CallBody { nodes, pre, results, output, .. } = source;
         let mut steps = self.schedule;
         let mut temps = Vec::with_capacity(nodes.len());
         let mut lanes = Vec::with_capacity(results.len());
@@ -10911,6 +10936,10 @@ impl<'s,T> Invocation<'s,T> {
                 verus_proof_expr!(steps.sizes[0] == self.params.len() && steps.sizes[1] == nodes.len()),
                 verus_proof_expr!(steps.sizes[2] == pre.len() && steps.sizes[3] == host.inherited().len()),
                 verus_proof_expr!(steps.sizes[4] == results.len() && output.slots == results.len()),
+                verus_proof_expr!(nodes == source.nodes && pre == source.pre && results == source.results),
+                verus_proof_expr!(output == source.output && self.args.len() == source.inputs),
+                verus_proof_expr!(1 <= output.slots <= 64 && 1 <= output.bits <= 4096),
+                verus_proof_expr!(host.inherited().len() == source.checks),
                 verus_proof_expr!(host.inherited() == old(host).inherited()),
                 verus_proof_expr!(temps@ == host.returned()),
                 verus_proof_expr!(walked(host.sent(),host.returned(),host.submitted(),

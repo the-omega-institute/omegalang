@@ -1,4 +1,23 @@
 // A non-trivial proof needs distinct input parameters and an intermediate.
+
+// Match flattened input words, nodes, premises, local checks and outputs.
+fn aligned(plan:Reg[5],actual:Reg[5],slots:U64,bits:U64) -> U64
+    witness(plan=[3,1,0,2,2],actual=[3,1,0,2,2],slots=2,bits=8)
+    requires bits<=65535
+    ensures result==select(plan[0]==actual[0],select(plan[1]==actual[1],
+        select(plan[2]==actual[2],select(plan[3]==actual[3],select(plan[4]==actual[4],
+        select(actual[4]==slots,select(1<=slots,select(slots<=64,
+        select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0),0),0),0),0)
+{
+    let width=select(1<=bits,select(bits<=4096,1,0),0);
+    let size=select(1<=slots,select(slots<=64,width,0),0);
+    let result_size=select(actual[4]==slots,size,0);
+    let outputs=select(plan[4]==actual[4],result_size,0);
+    let checks=select(plan[3]==actual[3],outputs,0);
+    let pre=select(plan[2]==actual[2],checks,0);
+    let nodes=select(plan[1]==actual[1],pre,0);
+    return select(plan[0]==actual[0],nodes,0);
+}
 fn path_start(lo:Reg[2],hi:Reg[2],size:U64,looped:U64) -> U64
     witness(lo=[0,0],hi=[0,2],size=3,looped=0)
     requires lo[0]<=2 && hi[0]<=2 && looped<=1
