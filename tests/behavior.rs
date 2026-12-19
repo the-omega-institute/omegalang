@@ -5390,6 +5390,49 @@ fn finite_bit_plans_propagate_flags_and_gate_both_mismatches() {
     }
 }
 
+fn nand_values(bytes: &[u8], inputs: &[bool]) -> Vec<bool> {
+    assert_eq!(&bytes[..4], b"OC01");
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]) as usize, inputs.len());
+    assert_eq!(bytes.len(), 12 + 4 * u16::from_le_bytes([bytes[6], bytes[7]]) as usize);
+    let mut v = vec![false, false, true];
+    v.extend_from_slice(inputs);
+    for g in bytes[12..].chunks_exact(4) {
+        let i = u16::from_le_bytes([g[0], g[1]]) as usize;
+        let j = u16::from_le_bytes([g[2], g[3]]) as usize;
+        assert!(i > 0 && i <= j && j < v.len());
+        v.push(!(v[i] && v[j]));
+    }
+    v
+}
+
+#[test]
+fn skipped_rows_still_require_prior_slots_and_borrow_keeps_its_input() {
+    let mut c = finite::Circuit::default();
+    c.inputs = 3;
+    for row in 0..7 {
+        for field in [1, 2] {
+            let mut p = [0; 23];
+            for i in 0..7 { p[2+3*i] = 4; }
+            p[2+3*row+field] = (4+row) as u64;
+            assert_eq!(c.bits(&p, 3, 4, 5).unwrap_err(), "PROOF_GAP: invalid OC01 gate plan");
+        }
+    }
+    assert_eq!(column::emit_borrow(&mut c, 3, 3, 5).unwrap(), 5);
+    assert_eq!(column::emit_borrow(&mut c, 3, 1, 1).unwrap(), 1);
+    assert_eq!(c.bytes(2, 1).len(), 12);
+    let out = column::emit_borrow(&mut c, 3, 4, 5).unwrap();
+    let bytes = c.bytes(2, out);
+    assert_eq!(bytes.len(), 12 + 5*4);
+    for x in 0..2 {
+        for y in 0..2 {
+            for incoming in 0..2 {
+                let v = nand_values(&bytes, &[x != 0, y != 0, incoming != 0]);
+                assert_eq!(v[out as usize], x < y + incoming);
+            }
+        }
+    }
+}
+
 #[test]
 fn finite_branch_faults_reject_each_direction_independently() {
     for (actual, claimed) in [(1, 0), (0, 1)] {
@@ -5891,13 +5934,7 @@ fn actual_gate_outputs_follow_the_serialized_nands() {
                 assert_eq!(column::emit_gate(&mut c, op, a, b).unwrap(), out);
                 assert_eq!(c.bytes(2, out), bytes);
                 for args in 0..4 {
-                    let mut v = vec![false, false, true, args & 1 != 0, args & 2 != 0];
-                    for g in bytes[12..].chunks_exact(4) {
-                        let i = u16::from_le_bytes([g[0], g[1]]) as usize;
-                        let j = u16::from_le_bytes([g[2], g[3]]) as usize;
-                        assert!(i > 0 && i <= j && j < v.len());
-                        v.push(!(v[i] && v[j]));
-                    }
+                    let v = nand_values(&bytes, &[args & 1 != 0, args & 2 != 0]);
                     let (x, y) = (v[a as usize], v[b as usize]);
                     assert_eq!(v[out as usize], [!x, x && y, x || y, x ^ y][op as usize]);
                 }

@@ -100,25 +100,11 @@ impl Circuit {
     fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         column::emit_gate(self, 2, a, b)
     }
-    // verus-boundary 8bc2dfda5013a3c025c54f11a104dcb94ea1578248c56b5a0930eee395c171bc Read only earlier slots and append each selected gate through the OC01 cache.
+    // verus-boundary 7f7927407ba723e215b99eb2f4635731f6db6349551799f1ed85f028a24cca89 Read only earlier slots and append each selected gate through the OC01 cache.
     pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
-        let mut slots = [F; 11];
-        slots[1..4].copy_from_slice(&[x, y, input]);
-        for (i, gate) in plan[2..].chunks_exact(3).enumerate() {
-            let next = 4 + i;
-            if gate[0] > 4 || gate[1] >= next as u64 || gate[2] >= next as u64 {
-                return Err(BAD_PLAN.into());
-            }
-            if gate[0] != 4 {
-                slots[next] = column::emit_gate(self, gate[0] as u8, slots[gate[1] as usize], slots[gate[2] as usize])?;
-            }
-        }
-        if plan[0] > 10 || plan[1] > 10 {
-            return Err(BAD_PLAN.into());
-        }
-        Ok((slots[plan[0] as usize], slots[plan[1] as usize]))
+        column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary 6e439c4609d429993f7d253f4f64fae721e3b2737041713b4a39666d5dd08bb8 Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
+    // verus-boundary 73d05eaa5d093ef3d26a370cc25d0c5eb34d9ceda5fa25efd74ee5ec344d4b8b Pack SSA operands, thread the chosen flag through 64 positions and collect the selected outputs.
     fn lane(&mut self, left: Word, right: Word, kind: Lane) -> Result<(Word, Wire)> {
         let (mode, sub, high, input) = match kind {
             Lane::Binary(op) => (0, op == Op::Sub, false, F),
@@ -134,15 +120,7 @@ impl Circuit {
         let mut out = [F; 64];
         if compact == 1 {
             for (&x, &y) in a.iter().zip(b) {
-                let plan = column::borrow_gates(x, y, flag);
-                if plan[0] == 0 {
-                    continue;
-                }
-                let mut slots = [0, x, y, flag, 0, 0, 0, 0, 0];
-                for (i, pair) in plan.chunks_exact(2).enumerate() {
-                    slots[4 + i] = self.nand(slots[pair[0] as usize], slots[pair[1] as usize])?;
-                }
-                flag = slots[8];
+                flag = column::emit_borrow(self,x,y,flag)?;
             }
         } else {
             let plan = column::ripple_plan(minus == 1, only == 1);

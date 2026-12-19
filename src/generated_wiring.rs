@@ -464,6 +464,24 @@ pub fn omega_lane(x: [u64; 4]) -> (bool, [u64; 7]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[3] <= 10u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[2] as int) <= (x[3] as int) { x[0] as int } else { 5u64 as int };
+                let t1 = if (x[1] as int) <= (x[3] as int) { t0 as int } else { 5u64 as int };
+                let t2 = if (x[0] as int) <= (4u64 as int) { t1 as int } else { 5u64 as int };
+                r.1[0] == t2
+            },
+))]
+pub fn omega_bit_action(x: [u64; 4]) -> (bool, [u64; 1]) {
+    assert!(x[3] <= 10u64);
+    let t0 = if x[2] <= x[3] { x[0] } else { 5u64 };
+    let t1 = if x[1] <= x[3] { t0 } else { 5u64 };
+    let t2 = if x[0] <= 4u64 { t1 } else { 5u64 };
+    (true, [t2])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[1] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

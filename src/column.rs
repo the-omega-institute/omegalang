@@ -14289,6 +14289,36 @@ pub(crate) trait GateHost: GateTrace {
     fn save_site(&mut self, site: [u16;5]);
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(z =>
+    requires l <= 5, r <= 5, levels_ok(old(host).levels()),
+    ensures z.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& z.unwrap().is_none() == (l == 0 && r == 0)
+        &&& z.unwrap().is_some() ==> {
+            let a = t[x as int];
+            let b = t[y as int];
+            t[z.unwrap().unwrap() as int] == if l == 0 { b } else if r == 0 { !a } else { !(a && b) }
+        }
+    },
+))]
+#[inline]
+fn gate_pair<H: GateHost>(host: &mut H, l: u64, r: u64, x: u16, y: u16)
+    -> Result<Option<u16>,String>
+{
+    let (_, [action]) = generated::omega_gate_action([l,r]);
+    let z = match action {
+        0 => return Ok(None),
+        1 => y,
+        2 => match inverse(x,host.complement(x)) {
+            Some(w) => w,
+            None => host.nand(x,x)?,
+        },
+        _ => host.nand(x,y)?,
+    };
+    Ok(Some(z))
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires op <= 3, levels_ok(old(host).levels()),
     ensures r.is_ok() ==> {
@@ -14321,25 +14351,14 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         let i = (last-2)*2;
         let l = p[i];
         let r = p[i+1];
-        let (_, [action]) = generated::omega_gate_action([l,r]);
-        let x = slots[l as usize];
-        let y = slots[r as usize];
-        let z = match action {
-            0 => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    let t = host.levels();
-                    assert(3 <= last <= 5);
-                    assert(t[slots[last as int] as int] == evaluate(p,t[a as int],t[b as int]));
-                }
-                return Ok(slots[last]);
+        let Some(z) = gate_pair(host,l,r,slots[l as usize],slots[r as usize])? else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let t = host.levels();
+                assert(3 <= last <= 5);
+                assert(t[slots[last as int] as int] == evaluate(p,t[a as int],t[b as int]));
             }
-            1 => y,
-            2 => match inverse(x,host.complement(x)) {
-                Some(w) => w,
-                None => host.nand(x,x)?,
-            },
-            _ => host.nand(x,y)?,
+            return Ok(slots[last]);
         };
         last += 1;
         slots[last] = z;
@@ -14668,7 +14687,164 @@ pub fn induction(bound: u64, invariant: u64) -> [u64; 36] {
     generated_wiring::omega_induction([bound, invariant]).1
 }
 
+// The compact path emits raw NANDs, without the logical gate simplifications.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), input > 0,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t && r.unwrap() > 0
+        &&& t[r.unwrap() as int] ==
+            ((t[x as int] as int) < (t[y as int] as int) + (t[input as int] as int))
+    },
+))]
+pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
+    -> Result<u16,String>
+{
+    let p = borrow_gates(x,y,input);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(borrow_value(p,t[x as int],t[y as int],t[input as int]) ==
+            ((t[x as int] as int) < (t[y as int] as int) + (t[input as int] as int)));
+    }
+    if p[0] == 0 { return Ok(input); }
+    let mut s = [0,x,y,input,0,0,0,0,0];
+    let mut i: usize = 0;
+    while i < 5 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 5,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(s[1] == x && s[2] == y && s[3] == input),
+            verus_proof_expr!(1 <= p[0] <= 3 && 1 <= p[1] <= 3 && 1 <= p[2] <= 4 && 1 <= p[3] <= 4),
+            verus_proof_expr!(1 <= p[4] <= 5 && 1 <= p[5] <= 5 && 1 <= p[6] <= 6 && 1 <= p[7] <= 6),
+            verus_proof_expr!(1 <= p[8] <= 7 && 1 <= p[9] <= 7),
+            verus_proof_expr!(forall|j:int| 4 <= j < 4+i ==> {
+                let k = 2*(j-4);
+                &&& 0 < #[trigger] s[j]
+                &&& host.levels()[s[j] as int] ==
+                    !(host.levels()[s[p[k] as int] as int] && host.levels()[s[p[k+1] as int] as int])
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((5-i,));
+        let z = host.nand(s[p[2*i] as usize],s[p[2*i+1] as usize])?;
+        s[4+i] = z;
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(s[4] > 0 && s[5] > 0 && s[6] > 0 && s[7] > 0 && s[8] > 0);
+        assert(t[s[8] as int] == borrow_value(p,t[x as int],t[y as int],t[input as int]));
+    }
+    Ok(s[8])
+}
+
 pub type BitPlan = [u64; 23];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn filled(p: BitPlan, s: [u16;11], j: int, t: Seq<bool>) -> bool {
+        let i = 2+3*(j-4);
+        let l = p[i+1] as int;
+        let r = p[i+2] as int;
+        &&& p[i] <= 4 && l < j && r < j
+        &&& t[s[j] as int] == (p[i] != 4 && logic(p[i] as u8,t[s[l] as int],t[s[r] as int]))
+    }
+
+    proof fn filled_bits(p: BitPlan, s: [u16;11], t: Seq<bool>)
+        requires levels_ok(t), p[0] <= 10, p[1] <= 10, s[0] == 1,
+            forall|j:int| 4 <= j < 11 ==> #[trigger] filled(p,s,j,t),
+        ensures ordered_gates(p),
+            (t[s[p[0] as int] as int], t[s[p[1] as int] as int]) ==
+                bit_outputs(p,t[s[1] as int],t[s[2] as int],t[s[3] as int])
+    {
+        assert forall|i:int| 0 <= i < 7 implies
+            #[trigger] p[2+3*i] <= 4 && p[3+3*i] < 4+i && p[4+3*i] < 4+i by {
+            assert(filled(p,s,4+i,t));
+        }
+        let v = Seq::new(11, |i:int| t[s[i] as int]);
+        assert(ext_equal(v.take(4),seq![false,t[s[1] as int],t[s[2] as int],t[s[3] as int]]));
+        assert forall|j:int| 4 <= j < 11 implies
+            #[trigger] v.take(j+1) == v.take(j).push(bit_gate(p,2+3*(j-4),v.take(j))) by {
+            assert(filled(p,s,j,t));
+            assert(v.take(j)[p[3+3*(j-4)] as int] == v[p[3+3*(j-4)] as int]);
+            assert(v.take(j)[p[4+3*(j-4)] as int] == v[p[4+3*(j-4)] as int]);
+            assert(v[j] == bit_gate(p,2+3*(j-4),v.take(j)));
+            assert(ext_equal(v.take(j+1),v.take(j).push(v[j])));
+        }
+        assert(v.take(5) == v.take(4).push(bit_gate(p,2,v.take(4))));
+        assert(v.take(6) == v.take(5).push(bit_gate(p,5,v.take(5))));
+        assert(v.take(7) == v.take(6).push(bit_gate(p,8,v.take(6))));
+        assert(v.take(8) == v.take(7).push(bit_gate(p,11,v.take(7))));
+        assert(v.take(9) == v.take(8).push(bit_gate(p,14,v.take(8))));
+        assert(v.take(10) == v.take(9).push(bit_gate(p,17,v.take(9))));
+        assert(v.take(11) == v.take(10).push(bit_gate(p,20,v.take(10))));
+        assert(ext_equal(v.take(11),v));
+    }
+}
+
+// None denotes an invalid plan. A host failure instead propagates its original error.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& r.unwrap().is_some() == ordered_gates(*p)
+        &&& r.unwrap().is_some() ==> {
+            let z = r.unwrap().unwrap();
+            (t[z.0 as int],t[z.1 as int]) == bit_outputs(*p,t[x as int],t[y as int],t[input as int])
+        }
+    },
+))]
+pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, input: u16)
+    -> Result<Option<(u16,u16)>,String>
+{
+    let mut slots = [1,x,y,input,1,1,1,1,1,1,1];
+    let mut next: usize = 4;
+    while next < 11 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            4 <= next, next <= 11,
+            verus_proof_expr!(slots[0] == 1 && slots[1] == x && slots[2] == y && slots[3] == input),
+            verus_proof_expr!(forall|j:int| 4 <= j < next ==>
+                #[trigger] filled(*p,slots,j,host.levels())),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((11-next,));
+        let i = 2+3*(next-4);
+        let l = p[i+1];
+        let r = p[i+2];
+        let (_, [op]) = generated_wiring::omega_bit_action([p[i],l,r,(next-1) as u64]);
+        if op == 5 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ordered_gates(*p) ==> p[i as int] <= 4 && l < next && r < next);
+            }
+            return Ok(None);
+        }
+        let left = slots[l as usize];
+        let right = slots[r as usize];
+        let out = if op == 4 { 1 } else { emit_gate(host,op as u8,left,right)? };
+        #[cfg(verus_keep_ghost)]
+        let before = slots;
+        slots[next] = out;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j:int| 4 <= j < next+1 implies #[trigger] filled(*p,slots,j,host.levels()) by {
+                if j < next { assert(filled(*p,before,j,host.levels())); }
+            }
+        }
+        next += 1;
+    }
+    if generated_wiring::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
+    #[cfg(verus_keep_ghost)]
+    proof! { filled_bits(*p,slots,host.levels()); }
+    Ok(Some((slots[p[0] as usize],slots[p[1] as usize])))
+}
+
 
 #[cfg(verus_keep_ghost)]
 verus! {

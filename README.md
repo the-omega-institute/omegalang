@@ -1112,6 +1112,16 @@ The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four
 
 The generated `wire_key` sorts the two NAND inputs. `wire_slot` accepts only existing operands and returns the cached gate or a fresh wire. At wire 65,535 a full table can reuse a gate but cannot append one. Both OC01 emission and OS01 reconstruction use these rules. `inverse` chooses a constant, a cached complement or a new tied NAND. Verus checks these decisions. [Rust](src/finite.rs) stores gates and substitution sites and looks up the entries. The proof assumes each lookup returns the correct entry.
 
+[Gate actions](bootstrap/column.omega) stop, copy, invert or request a
+NAND. [Bit actions](bootstrap/wiring.omega) check each opcode and input
+against the last filled slot, including unused rows. [Verus](src/column.rs)
+checks the values on the returned wires for the executed gate sequence,
+both outputs of a seven-row bit plan, and the compact borrow chain of
+five NANDs or its unchanged input. For each fixed input this assumes
+Rust returns wires with the stated NAND and complement values and stores
+the requested sites. The proof does not verify the cache implementation.
+L0 still checks the serialized circuit, witnesses and proofs.
+
 [Record layouts](bootstrap/column.omega) write wire 256 as `00 01`.
 The 12-byte OC01 header contains the tag, input and gate counts, then
 the filter and violation wires. Each NAND adds four bytes in operand
