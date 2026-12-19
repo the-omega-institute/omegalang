@@ -1375,10 +1375,12 @@ child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including
 the last newline.
 
-Omega puts each occurrence in a positive or negative list. Rust keeps
-clause order within both lists and queues the initial units first.
-All assumptions take effect before processing the queue. For each
-assumption and each derived unit, Omega wakes the opposite sign.
+Rust keeps clause order in the two occurrence lists selected by Omega.
+After queuing initial units, the generated `queue` rule advances through
+three phases. The first assigns all assumptions. The second revisits them
+in their original order using the final value of each variable. The third
+consumes clauses in arrival order, including those added by new units.
+For each assumption and each derived unit, Omega wakes the opposite sign.
 For example, setting `x` true wakes `-x -y -z` and skips `x z`.
 [Verus](src/column.rs) checks that the omitted literal is true. No
 assigned value changes during that propagation pass. An exhausted queue
@@ -1392,11 +1394,16 @@ proof IDs. Search considers both lists when looking for open inputs.
 [Verus](src/column.rs) checks the signed word conversion, the exact
 clauses, NAND equivalence, each cached state against the signed literal's
 truth value, propagation positions and values,
-branch decisions, identifiers, signs and bounds. [Rust](src/finite.rs)
-stores the occurrence lists, queue, assignments and trail, walks the
-proof tree and appends generated decimal fields. Each propagation decision reads
-only the current clause and its three assignments. L0 reconstructs the
-initial clauses and checks the complete proof independently.
+branch decisions, identifiers, signs and bounds. A unit reduces the number
+of free variables. Skipping a clause reduces the unread queue. Verus proves
+termination and preservation of the last value of each assumption. On
+conflict, `trace` walks the trail backwards. Verus checks the selected
+reasons against a suffix fold, their restoration to propagation order
+and the last proof ID against the conflicting clause.
+[Rust](src/finite.rs) must supply in-range clauses and nonzero assumptions,
+the ordered occurrence lists, initial units and accurate learned IDs in a
+valid map. Rust stores the queue, assignments and trail and writes LRAT.
+L0 reconstructs the initial clauses and checks the complete proof independently.
 
 `./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The seed translates sixteen Omega modules. Together with the hand-written files they build compiler A. The old emitter still writes tautologies such as `0u64 <= x[0]`. A uses the current emitter, so the standalone and library Rust may change at this step. The driver and the MM0, MM1 and stripped MMB outputs must match the seed byte for byte. The script also runs mm0-c on each new MMB.
 

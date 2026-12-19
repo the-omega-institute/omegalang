@@ -547,43 +547,9 @@ impl Cnf {
         cnf.push([bad, 0, 0]);
         cnf
     }
-    // verus-boundary 96ab59133ef263a26bb8726464b80cbcc5f5fa779c596e746793e90ad13b22fb Translate the propagation trace to LRAT hints or return the cached literal states for splitting.
+    // verus-boundary 9e4099841d26694d0b3e3c697107f787a2321e977a0c54c161f8ccc39929453a Supply the ordered unit and occurrence indexes, in-range clauses, nonzero assumptions and learned proof IDs.
     pub(crate) fn propagate(&self, assumed: &[i32]) -> std::result::Result<Vec<usize>, Vec<[u8; 2]>> {
-        let mut values = vec![column::assigned(false, 0); self.incident.len()];
-        values[0] = column::assigned(true, 0);
-        let mut queue = self.units.clone();
-        let enqueue = |queue: &mut Vec<u32>, i: usize, state: [u8; 2]| {
-            queue.extend_from_slice(&self.incident[i][column::wake(state[0])]);
-        };
-        for &lit in assumed {
-            let i = lit.unsigned_abs() as usize;
-            values[i] = column::assigned(false, lit);
-        }
-        // All assumptions take effect before the first queued clause is read.
-        for &lit in assumed {
-            let i = lit.unsigned_abs() as usize;
-            enqueue(&mut queue, i, values[i]);
-        }
-        let mut trail = Vec::new();
-        let mut cursor = 0;
-        while cursor < queue.len() {
-            let id = queue[cursor] as usize;
-            cursor += 1;
-            let clause = self.clauses[id];
-            let state = |lit: i32| values[lit.unsigned_abs() as usize][column::occurrence(lit)] as u64;
-            let (position, unit) = column::propagation(clause, clause.map(state));
-            if position == 4 {
-                continue;
-            }
-            let v = unit.unsigned_abs() as usize;
-            trail.push((v, id));
-            if position == 0 {
-                return Ok(column::lrat_hints(&self.clauses, &self.learned, values.len(), &trail));
-            }
-            values[v] = column::assigned(false, unit);
-            enqueue(&mut queue, v, values[v]);
-        }
-        Err(values)
+        column::lrat_propagate(&self.clauses, &self.incident, &self.units, &self.learned, assumed)
     }
 
     // verus-boundary acafc5ea605edab7c13d63d49eecbad775594f1849c6091bd4ce9fdd36f04f91 Trace the supplied goal wires backwards and retain only open input dependencies.

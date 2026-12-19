@@ -5430,6 +5430,50 @@ fn signed_queues_keep_initial_units_and_learned_reasons_in_fifo_order() {
 }
 
 #[test]
+fn lrat_assumptions_use_final_values_and_first_wake_order() {
+    let mut c = finite::Circuit::default();
+    c.inputs = 3;
+    let mut cnf = finite::Cnf::from(&c, 2, 2);
+    // 3 implies 4, while 5 implies not 4. The first implication
+    // reached determines which proof ID the conflict must cite last.
+    cnf.index_lemma([3,-4], 11);
+    cnf.index_lemma([4,5], 14);
+    let mut cases = vec![Vec::<i32>::new()];
+    for _ in 0..4 {
+        cases = cases.into_iter().flat_map(|prefix| {
+            [3,-3,5,-5].map(|lit| {
+                let mut v = prefix.clone();
+                v.push(lit);
+                v
+            })
+        }).collect();
+        for a in &cases {
+            let value = |wire| match a.iter().rev().find(|x| x.abs() == wire) {
+                Some(x) if *x > 0 => [2,0],
+                Some(_) => [0,2],
+                None => [1,1],
+            };
+            let (x,y) = (value(3),value(5));
+            match (x[0],y[0]) {
+                (2,2) => {
+                    let ids = if a[0].abs() == 3 { [11,14] } else { [14,11] };
+                    assert_eq!(cnf.propagate(a).unwrap(),ids,"{a:?}");
+                }
+                pair => {
+                    let end = match pair {
+                        (2,_) => [[2,0],[2,0],[0,2]],
+                        (_,2) => [[0,2],[0,2],[2,0]],
+                        _ => [x,[1,1],y],
+                    };
+                    assert_eq!(&cnf.propagate(a).unwrap_err()[3..], &end, "{a:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(&cnf.propagate(&[]).unwrap_err()[3..], &[[1,1];3]);
+}
+
+#[test]
 fn tied_nands_keep_each_unit_reason_in_propagation_order() {
     let mut c = finite::Circuit::default();
     c.inputs = 1;
