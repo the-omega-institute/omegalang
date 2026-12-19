@@ -5946,7 +5946,7 @@ verus! {
             22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44]),
         look != 14 && !pair ==> r.code@.take(7) == seq![7u64,4,43,46,22,40,44],
 ))]
-pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
+fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
     let (_, code) = generated_body::omega_procedure(
         [look, pair as u64, inputs as u64, reg as u64, same as u64]);
     #[cfg(verus_keep_ghost)]
@@ -6022,6 +6022,8 @@ impl Procedure {
 verus! {
     pub(crate) trait BodyTrace {
         spec fn steps(&self) -> Seq<(Phase, Option<Conditions>, Option<Value>, usize)>;
+        spec fn formals(&self) -> Symbols<Value>;
+        spec fn reads(&self) -> Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>;
     }
 
     impl Procedure {
@@ -6059,10 +6061,17 @@ pub(crate) trait BodyTrace {}
 #[cfg(not(verus_keep_ghost))]
 impl<T> BodyTrace for T {}
 
-pub(crate) trait BodyHost<'a>: BodyTrace {
+pub(crate) trait BodyHost<'a>: ContractHost<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == old(self).formals(), final(self).steps() == old(self).steps(),
+            final(self).reads() == old(self).reads(),
+    ))]
+    fn seal(&mut self) -> Symbols<Value>;
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)),
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && r.unwrap().1 >= prefix
+            && final(self).formals() == old(self).formals() && final(self).reads() == old(self).reads()
             && final(self).steps() == old(self).steps().push(
                 (Phase::Guard,Some(r.unwrap().0),None,r.unwrap().1)),
     ))]
@@ -6071,6 +6080,7 @@ pub(crate) trait BodyHost<'a>: BodyTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)), mode <= 2, detached == (mode == 2),
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && r.unwrap().0.bits <= 4096
+            && final(self).formals() == old(self).formals() && final(self).reads() == old(self).reads()
             && final(self).steps() == old(self).steps().push(
                 (if detached { Phase::Fallback(calls,mode) } else { Phase::Block(calls,mode) },
                     None,Some(r.unwrap().0),r.unwrap().1)),
@@ -6079,7 +6089,7 @@ pub(crate) trait BodyHost<'a>: BodyTrace {
         -> Result<(Value,usize),String>;
 }
 
-pub(crate) enum Prepared {
+enum Prepared {
     Countdown,
     Bind(Procedure, Conditions, usize, Value, Option<Value>),
 }
@@ -6091,6 +6101,8 @@ impl Procedure {
         ensures r.is_ok() ==> {
             let h = final(host).steps();
             let paired = self.code[1] == 11;
+            &&& final(host).formals() == old(host).formals()
+            &&& final(host).reads() == old(host).reads()
             &&& *final(post) == *old(post)
             &&& suffix_of(*old(body),*final(body)) && well_marked(*final(body))
             &&& match r.unwrap() {
@@ -6113,7 +6125,7 @@ impl Procedure {
             }
         },
     ))]
-    pub(crate) fn prepare<'a,H: BodyHost<'a>>(self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+    fn prepare<'a,H: BodyHost<'a>>(self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
         ret: Type, prefix: usize, host: &mut H) -> Result<Prepared,ContractError<'a>>
     {
         use ContractError::*;
@@ -6126,6 +6138,7 @@ impl Procedure {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(plan.code == self.code && plan.valid() && plan.body_shape() && plan.at < plan.code[1]),
+                verus_proof_expr!(host.formals() == old(host).formals() && host.reads() == old(host).reads()),
                 verus_proof_expr!(input_type(ret) && *post == *old(post) && well_marked(*post)),
                 verus_proof_expr!(well_marked(*old(body)) && well_marked(*body) && suffix_of(*old(body),*body)),
                 verus_proof_expr!(plan.at == 2 ==> *body == *old(body)),
@@ -6250,6 +6263,7 @@ impl<'a> Cursor<'a> {
             r.is_ok() ==> {
                 let body = old(self).tokens@;
                 let c = r.unwrap();
+                &&& body.len() >= 22 && suffix_of(*old(self),*final(self))
                 &&& final(self).position == old(self).position + 22
                 &&& final(self).tokens@ == body.skip(22)
                 &&& Some(c.guard) == loop_at(body, post@, 3, name.spec_bytes(), binding)
@@ -9434,9 +9448,127 @@ impl Value {
 
 #[derive(Debug)]
 pub(crate) enum ContractError<'a> {
+    Loop(LoopError<'a>),
     Mark(u64, &'a str),
     Return(ReturnError),
     Host(String),
+}
+
+pub(crate) struct Definition {
+    pub guard: Conditions,
+    pub prefix: usize,
+    pub out: Outputs,
+    pub countdown: Option<Countdown>,
+}
+
+// Connect both consumers of the saved contract to the actual body reader.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires well_marked(*old(body)), well_marked(*old(post)), input_type(ret),
+        old(host).formals().valid(), old(host).steps().len() == 0, old(host).reads().len() == 0,
+    ensures r.is_ok() ==> {
+        let d = r.unwrap();
+        let h = final(host).steps();
+        let rows = final(host).reads();
+        let src = old(body).tokens@;
+        let saved = old(post).tokens@;
+        let names = old(host).formals();
+        let o = d.out;
+        &&& suffix_of(*old(body),*final(body))
+        &&& d.countdown.is_some() == (src.len() > 0 && src[0].body == 14)
+        &&& if d.countdown.is_some() {
+            let c = d.countdown.unwrap();
+            &&& !pair && !ret.reg && same && inputs == 1
+            &&& h.len() == 0 && rows.len() == 0 && d.guard.len() == 0 && d.prefix == prefix
+            &&& o.result@ == seq![Atom::Param(0)] && o.fallback.len() == 0
+            &&& o.post.len() == 0 && o.otherwise.len() == 0
+            &&& final(body).position == old(body).position + 22 && *final(post) == *old(post)
+            &&& saved.len() == 4
+            &&& Some(c.guard) == loop_at(src,saved,3,name.spec_bytes(),binding)
+            &&& Some(c.invariant) == loop_at(src,saved,7,name.spec_bytes(),binding)
+            &&& Some(c.step) == loop_at(src,saved,15,name.spec_bytes(),binding)
+            &&& if saved[2].body == 17 { c.exit == 1 }
+                else { Some(c.exit) == loop_at(src,saved,25,name.spec_bytes(),binding) }
+        } else {
+            let j = if pair { 1int } else { 0 };
+            let v = rows[0].1.values@.last();
+            &&& final(post).tokens.len() == 0
+            &&& rows.len() == h.len() && h.len() == if pair { 3int } else { 1 }
+            &&& h[j].0 == Phase::Block(true,j as u64) && h[j].2.is_some()
+            &&& output_words(h[j].2.unwrap(),ret,v) && o.result == v.lanes
+            &&& rows[0].0 == equality_clause(!pair) && publishes(rows[0].1,names,key@,v)
+            &&& rows[0].2 == o.post && o.post.len() > 0 && rows[0].3@ == d.guard@
+            &&& if pair {
+                let f = rows[1].1.values@.last();
+                &&& h[0].0 == Phase::Guard && h[0].1 == Some(d.guard)
+                &&& h[0].3 == d.prefix && d.prefix >= prefix
+                &&& h[2].0 == Phase::Fallback(false,2) && h[2].3 == 0 && h[2].2.is_some()
+                &&& output_words(h[2].2.unwrap(),ret,f) && o.fallback == f.lanes
+                &&& all_available(f.lanes@) && publishes(rows[1].1,names,key@,f)
+                &&& rows[1].0 == complement_clause() && rows[2].0 == fallback_clause()
+                &&& rows[1].1 == rows[2].1 && rows[1].4 == 0 && rows[2].4 == 0
+                &&& rows[2].2 == o.otherwise
+            } else {
+                &&& d.guard.len() == 0 && d.prefix == prefix && rows[0].4 == 0
+                &&& o.fallback.len() == 0 && o.otherwise.len() == 0
+            }
+        }
+    },
+))]
+pub(crate) fn definition<'a,H: BodyHost<'a>>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+    ret: Type, pair: bool, inputs: usize, same: bool, prefix: usize,
+    name: &str, binding: Option<(&[u8],u64)>, key: &[u8], host: &mut H)
+    -> Result<Definition,ContractError<'a>>
+{
+    let look = if body.tokens.is_empty() { 0 } else { body.tokens[0].body };
+    let plan = procedure(look,pair,inputs,ret.reg,same);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if look == 14 {
+            assert(plan.code[1] == 3);
+        } else if pair {
+            assert(plan.code[1] == 11);
+        } else {
+            assert(plan.code[1] == 4);
+        }
+    }
+    match plan.prepare(body,post,ret,prefix,host)? {
+        Prepared::Countdown => {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(look == 14 && !pair && !ret.reg && same && inputs == 1); }
+            let c = match body.read_countdown(post.tokens,name,binding) {
+                Ok(c) => c,
+                Err(e) => return Err(ContractError::Loop(e)),
+            };
+            let mut result = Vec::new();
+            result.push(Atom::Param(0));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(result@,seq![Atom::Param(0)]));
+                assert(suffix_of(*old(body),*body));
+            }
+            let out = Outputs { result, fallback: Vec::new(), post: Vec::new(), otherwise: Vec::new() };
+            return Ok(Definition { guard: Vec::new(), prefix, out, countdown: Some(c) });
+        }
+        Prepared::Bind(plan,guard,end,success,fallback) => {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(look != 14 && pair == fallback.is_some()); }
+            let names = host.seal();
+            let mut result_key = Vec::new();
+            result_key.extend_from_slice(key);
+            let out = plan.contract(body,post,names,result_key,success,fallback,&guard,host)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(result_key@,key@));
+                assert(host.reads()[0].1.values@.last() == success);
+                if pair {
+                    assert(host.reads()[1].1.values@.last() == fallback.unwrap());
+                    assert(publishes(host.reads()[1].1,old(host).formals(),key@,fallback.unwrap()));
+                }
+                assert(publishes(host.reads()[0].1,old(host).formals(),key@,success));
+            }
+            return Ok(Definition { guard, prefix: end, out, countdown: None });
+        }
+    }
 }
 
 pub(crate) struct Outputs {
@@ -9448,11 +9580,6 @@ pub(crate) struct Outputs {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    // Requests record exactly the table visible while each clause was read.
-    pub(crate) trait ContractTrace {
-        spec fn reads(&self) -> Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>;
-    }
-
     pub closed spec fn publishes(table: Symbols<Value>, base: Symbols<Value>, key: Seq<u8>, v: Value) -> bool {
         &&& table.valid()
         &&& table.keys@.drop_last() == base.keys@
@@ -9461,17 +9588,13 @@ verus! {
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait ContractTrace {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> ContractTrace for T {}
-
-pub(crate) trait ContractHost<'a>: ContractTrace {
+pub(crate) trait ContractHost<'a>: BodyTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)), old(names).valid(),
             phase == equality_clause(true) || phase == equality_clause(false)
                 || phase == complement_clause() || phase == fallback_clause(),
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && *final(names) == *old(names)
+            && final(self).steps() == old(self).steps()
             && final(self).reads() == old(self).reads().push(
                 (phase,*old(names),r.unwrap().0,r.unwrap().1,r.unwrap().2)),
     ))]
@@ -9552,6 +9675,7 @@ impl Procedure {
         ensures r.is_ok() ==> {
             let o = r.unwrap();
             let rows = final(host).reads();
+            &&& final(host).steps() == old(host).steps()
             &&& *final(body) == *old(body) && final(post).tokens.len() == 0
             &&& rows.len() == if fallback.is_some() { 3int } else { 1 }
             &&& rows[0].0 == if fallback.is_some() { equality_clause(false) } else { equality_clause(true) }
@@ -9568,7 +9692,7 @@ impl Procedure {
             } else { rows[0].4 == 0 && o.fallback.len() == 0 && o.otherwise.len() == 0 }
         },
     ))]
-    pub(crate) fn contract<'a,H: ContractHost<'a>>(mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+    fn contract<'a,H: ContractHost<'a>>(mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
         mut names: Symbols<Value>, key: Vec<u8>, success: Value, fallback: Option<Value>,
         guard: &[(Atom,Atom)], host: &mut H) -> Result<Outputs,ContractError<'a>>
     {
