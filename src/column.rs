@@ -14582,17 +14582,35 @@ pub fn borrow_gates(left: u16, right: u16, bin: u16) -> [u64; 10] {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn branch_faults(
-        p: [u64; 31], active: bool, failed: bool, local: bool, post: bool, otherwise: bool,
+        p: [u64;51], active: bool, failed: bool, local: bool, post: bool, otherwise: bool,
     ) -> Seq<bool> {
         let wires = seq![true, active, !active, failed];
         let mismatches = seq![false, false, post, otherwise];
         seq![
-            wires[p[15] as int] && failed,
-            wires[p[18] as int] && !wires[p[17] as int],
-            p[22] != 0 && wires[p[24] as int] && local,
-            wires[p[27] as int] && mismatches[p[26] as int],
-            wires[p[30] as int] && mismatches[p[29] as int],
+            wires[p[25] as int] && failed,
+            wires[p[30] as int] && !wires[p[29] as int],
+            p[38] != 0 && wires[p[40] as int] && local,
+            wires[p[45] as int] && mismatches[p[44] as int],
+            wires[p[50] as int] && mismatches[p[49] as int],
         ]
+    }
+
+    pub(crate) trait WireTrace {
+        spec fn calls(&self) -> Seq<(u64,u64,u64,u64)>;
+    }
+
+    pub open spec fn expand_row(p: Seq<u64>, k: int, end: int) -> Seq<(u64,u64,u64,u64)>
+        decreases end
+    {
+        if end <= p[k+1] { Seq::empty() }
+        else { expand_row(p,k,end-1).push((p[k],(end-1) as u64,p[k+3],p[k+4])) }
+    }
+
+    pub open spec fn wire_calls(p: Seq<u64>, end: int) -> Seq<(u64,u64,u64,u64)>
+        decreases end
+    {
+        if end < 5 { Seq::empty() }
+        else { wire_calls(p,end-5) + expand_row(p,end-5,p[end-3] as int) }
     }
 }
 
@@ -14600,21 +14618,74 @@ verus! {
     ensures
         (p[0] != 0) == (1 <= inputs <= 1023 && prefix <= nodes),
         p[0] != 0 ==> p[0] == inputs && p[0] * 64 + 2 <= u16::MAX,
-        p[1] == (if prefix > 0 { 1int } else { 0 }) && p[2] == 0 && p[3] == prefix,
-        p@.subrange(4, 19) == seq![2u64,0,0, 2,1,1, 3,1,2, 4,1,1, 5,3,2],
-        p[0] != 0 ==> (p[19] == (if prefix < nodes { 6int } else { 0 })
-            && p[20] == p[3] && p[21] == nodes),
-        p[22] == (if checks > 0 { 7int } else { 0 }) && p[23] == 0 && p[24] == 1,
-        p@.subrange(25, 31) == seq![8u64,2,1, 8,3,2],
+        p@.subrange(1,16) == seq![10u64,0,prefix as u64,1,0,
+            1,0,sizes[0] as u64,0,0, 1,0,sizes[1] as u64,1,1],
+        p@.subrange(16,31) == seq![8u64,0,1,1,2, 5,0,sizes[1] as u64,1,1, 9,0,1,3,2],
+        p@.subrange(31,41) == seq![10u64,prefix as u64,nodes as u64,0,0, 6,0,checks as u64,0,1],
+        p@.subrange(41,51) == seq![7u64,0,sizes[2] as u64,2,1, 7,0,sizes[3] as u64,3,2],
         forall|on:bool, failed:bool, local:bool, yes:bool, no:bool|
             #[trigger] branch_faults(p,on,failed,local,yes,no) == seq![
                 on && failed, !on && !failed, on && checks > 0 && local, on && yes, !on && no,
             ],
 ))]
-pub fn obligations(inputs: usize, prefix: usize, nodes: usize, checks: usize) -> [u64; 31] {
+pub(crate) fn obligations(inputs: usize, prefix: usize, nodes: usize, checks: usize,
+    sizes: [usize;4]) -> [u64;51]
+{
     generated_wiring::omega_obligations([
         inputs as u64, prefix as u64, nodes as u64, checks as u64,
+        sizes[0] as u64,sizes[1] as u64,sizes[2] as u64,sizes[3] as u64,
     ]).1
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait WireTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> WireTrace for T {}
+
+pub(crate) trait WireHost: WireTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures final(self).calls() == old(self).calls().push((op,i,a,b)),
+    ))]
+    fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<(),String>;
+}
+
+// The table consists of complete five-field rows. No expanded list is allocated.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires p.len() % 5 == 0,
+    ensures r.is_ok() ==> final(host).calls() == old(host).calls() + wire_calls(p@,p.len() as int),
+))]
+pub(crate) fn run_wires<H: WireHost>(host: &mut H, p: &[u64]) -> Result<(),String> {
+    let mut k: usize = 0;
+    while k < p.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            k <= p.len(), k % 5 == 0, p.len() % 5 == 0,
+            verus_proof_expr!(host.calls() == old(host).calls() + wire_calls(p@,k as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((p.len()-k,));
+        let mut i = p[k+1];
+        while i < p[k+2] {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(k+5 <= p.len()), k % 5 == 0, p.len() % 5 == 0,
+                verus_proof_expr!(p[k as int+1] <= i && (i == p[k as int+1] || i <= p[k as int+2])),
+                verus_proof_expr!(host.calls() == old(host).calls() +
+                    wire_calls(p@,k as int) + expand_row(p@,k as int,i as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((u64::MAX-i,));
+            host.execute(p[k],i,p[k+3],p[k+4])?;
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(expand_row(p@,k as int,i as int) == expand_row(p@,k as int,p[k as int+2] as int));
+            assert(ext_equal(host.calls(), old(host).calls() + wire_calls(p@,k+5)));
+        }
+        k += 5;
+    }
+    Ok(())
 }
 
 #[cfg(verus_keep_ghost)]

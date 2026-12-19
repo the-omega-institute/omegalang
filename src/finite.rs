@@ -178,19 +178,6 @@ impl Circuit {
         self.record(wire, None);
         Ok(())
     }
-    // Retain both mismatch directions, even when the front end interned
-    // the postcondition and the returned value into one SSA node.
-    // verus-boundary 36df3de425c9f5e57d18e0e66139e5a38b50b50a9b08f3c9281a5f0100eb16a5 Encode per-bit equality violations for one SSA exit.
-    fn post(&mut self, branch: Wire, tests: &[Bound], values: &Values) -> Result<()> {
-        for &(a, b) in tests {
-            let (ab, ba) = column::emit_branch(self, &values.word(a), &values.word(b), branch, true)?;
-            for (left, right) in ab.into_iter().zip(ba) {
-                self.record(left, None);
-                self.record(right, None);
-            }
-        }
-        Ok(())
-    }
     // verus-boundary 711b4abbc01db37c90d5b78072495efd1155abf2a699854afd0067e462715f1f Execute one ordered SSA operation and store the selected output and proof inputs.
     fn node(
         &mut self, node: Node, predicate: bool, checks: usize, wires: &[Wire; 4], values: &mut Values,
@@ -218,53 +205,22 @@ impl Circuit {
         Ok(())
     }
 
-    // verus-boundary 04eafc7bbc61cc38be11ffd620eb169fb8004b0bba4f10844fe9438165c9bb05 Traverse selected slices and connect the generated obligations to real circuit wires.
+    // verus-boundary ffcd6e9f7243013aa2727ba81200bd86eb421184f68b3b7c6f0b96444bf07784 Supply the SSA dimensions, tables and initial wires to the verified traversal.
     pub(crate) fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
-        let checks = f.checks.len();
-        let [inputs, steps @ ..] = column::obligations(f.inputs, f.predicate_len, f.nodes.len(), checks);
+        let lists = [&f.requires, &f.guard, &f.post, &f.otherwise];
+        let [inputs, steps @ ..] = column::obligations(
+            f.inputs, f.predicate_len, f.nodes.len(), f.checks.len(), lists.map(Vec::len),
+        );
         if inputs == 0 {
             return Err(GAP.into());
         }
         self.inputs = (inputs * 64) as Wire;
-        let mut values = Values::default();
-        let lists = [&f.requires, &f.guard, &f.post, &f.otherwise];
-        // Filter, active, inactive, disjunction of failed guards.
-        let mut wires = [F; 4];
-        for &[action, x, y] in steps.as_chunks::<3>().0 {
-            let (a, b) = (x as usize, y as usize);
-            match action {
-                0 => {}
-                1 | 6 => {
-                    for &node in &f.nodes[a..b] {
-                        self.node(node, action == 1, checks, &wires, &mut values)?;
-                    }
-                }
-                2 => wires[b] = self.guard(lists[a], &values)?,
-                3 => wires[b] = self.not(wires[a])?,
-                4 => {
-                    for &(x, y) in lists[a] {
-                        let (failed, _, goal) = column::emit_compare(self, 5,
-                            &values.word(x), &values.word(y), wires[3], wires[b], self.compact)?;
-                        wires[3] = failed;
-                        self.record(goal, None);
-                    }
-                }
-                5 => {
-                    let absent = self.not(wires[a])?;
-                    self.fault(wires[b], absent)?;
-                }
-                7 => {
-                    for &(x, y) in f.checks.keys() {
-                        let (_, _, goal) = column::emit_compare(self, 6,
-                            &values.word(x), &values.word(y), F, wires[b], self.compact)?;
-                        self.record(goal, Some(((x, y), &values)));
-                    }
-                }
-                8 => self.post(wires[b], lists[a], &values)?,
-                _ => return Err(BAD_PLAN.into()),
-            }
-        }
-        Ok((wires[0], wires[1], values))
+        let mut run = Wiring {
+            circuit: self, f, values: Values::default(), checks: f.checks.keys(), lists,
+            wires: [T, T, F, F],
+        };
+        column::run_wires(&mut run, &steps)?;
+        Ok((run.wires[0], run.wires[1], run.values))
     }
 
     // A second, independent lane ranges over all states in the strengthened
@@ -362,6 +318,60 @@ impl Values {
     // verus-boundary b4f348d37773dceaabd14028363de248d52067461b6c8cdd9b0504532ca4b275 Map each SSA operand to its ordered OC01 bit wires.
     fn word(&self, a: Atom) -> Word {
         column::operand_wires(a, &self.0)
+    }
+}
+
+struct Wiring<'a> {
+    circuit: &'a mut Circuit,
+    f: &'a Function,
+    values: Values,
+    checks: std::collections::btree_map::Keys<'a, Bound, &'static str>,
+    lists: [&'a Vec<Bound>; 4],
+    wires: [Wire; 4],
+}
+
+impl column::WireHost for Wiring<'_> {
+    // verus-boundary e4eebb563dc45be4fc68706ad4594228a199a83b2ad9ae4f338656de8644c1f1 Apply one scheduled operation to the actual SSA, ordered check keys and circuit wires.
+    fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<()> {
+        let c = &mut *self.circuit;
+        let v = &mut self.values;
+        let w = &mut self.wires;
+        let (i, a, b) = (i as usize, a as usize, b as usize);
+        match op {
+            10 => c.node(self.f.nodes[i], a == 1, self.f.checks.len(), w, v)?,
+            1 | 5 => {
+                let (x, y) = self.lists[a][i];
+                // Failed guards share a disjunction while the active wire stays live.
+                let target = if op == 5 { 3 } else { b };
+                let (updated, _, goal) = column::emit_compare(c, op,
+                    &v.word(x), &v.word(y), w[target], w[b], c.compact)?;
+                w[target] = updated;
+                if op == 5 {
+                    c.record(goal, None);
+                }
+            }
+            8 => w[b] = c.not(w[a])?,
+            9 => {
+                let absent = c.not(w[a])?;
+                c.fault(w[b], absent)?;
+            }
+            6 => {
+                let &(x, y) = self.checks.next().ok_or(BAD_PLAN)?;
+                let (_, _, goal) = column::emit_compare(c, op,
+                    &v.word(x), &v.word(y), F, w[b], c.compact)?;
+                c.record(goal, Some(((x, y), v)));
+            }
+            7 => {
+                let (x, y) = self.lists[a][i];
+                let (ab, ba) = column::emit_branch(c, &v.word(x), &v.word(y), w[b], true)?;
+                for (left, right) in ab.into_iter().zip(ba) {
+                    c.record(left, None);
+                    c.record(right, None);
+                }
+            }
+            _ => return Err(BAD_PLAN.into()),
+        }
+        Ok(())
     }
 }
 
