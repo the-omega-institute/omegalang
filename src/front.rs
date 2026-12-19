@@ -273,9 +273,9 @@ struct Reading<'a, 'src, 'env> {
 }
 
 impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
-    // verus-boundary 85f173fc833519df23d09b41e69ea8811bb1aebaf35b3671375dcd30682056d2 Record the actual body length and transfer the original formal parameter table.
-    fn seal(&mut self) -> Symbols<Value> {
-        self.nodes.body_len = self.nodes.ordered.len();
+    // verus-boundary 6dc232b551c99cf131d1d5c945bf8b30656fb2c1613e1206d7031fd999a5932e Record the actual body length and transfer the original formal parameter table.
+    fn seal(&mut self, size: usize) -> Symbols<Value> {
+        self.nodes.body_len = size;
         std::mem::replace(&mut self.names, column::symbols())
     }
 
@@ -310,26 +310,26 @@ impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
 }
 
 impl<'src> column::ContractHost<'src> for Reading<'_, 'src, '_> {
-    // verus-boundary 132fbc0ad5454fa41b43d67c81222ebafae5f835593aa57ba05423713e86e911 Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
+    // verus-boundary 2f110a3f674bc2b68553ff374129b340848a5fa775e24c210595da9991b6d6f4 Evaluate one requested clause in its supplied scope and report the actual length of the selected store.
     fn clause(&mut self, request: column::ContractRead, at: &mut column::Cursor<'src>,
-        names: &mut Symbols<Value>, guard: &[Bound],
+        names: &Symbols<Value>, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>, usize)> {
-        let column::ContractRead { calls, mode, store } = request;
+        let column::ContractRead { calls, mode, detached, views } = request;
         self.post.cursor = *at;
         let context = Context { prior: calls.then_some(self.scope), contract_mode: mode, ..self.context };
         let vars = Env { names, context };
-        let (conditions, extra) = if matches!(store, column::Store::Detached) {
-            let mut detached = Nodes::new();
-            let rows = self.post.conditions(&vars, &mut detached, mode, guard);
-            (rows, detached.ordered.len())
+        let mut isolated;
+        let nodes = if detached {
+            isolated = Nodes::new();
+            &mut isolated
         } else {
-            if matches!(store, column::Store::Success) { self.nodes.words = WordCache::Pending; }
-            let rows = self.post.conditions(&vars, self.nodes, mode, guard);
-            self.nodes.words = WordCache::Off;
-            (rows, self.nodes.ordered.len().abs_diff(self.nodes.body_len))
+            &mut *self.nodes
         };
+        if views { nodes.words = WordCache::Pending; }
+        let conditions = self.post.conditions(&vars, nodes, mode, guard);
+        nodes.words = WordCache::Off;
         *at = self.post.cursor;
-        conditions.map(|(equal, ordered)| (equal, ordered, extra))
+        conditions.map(|(equal, ordered)| (equal, ordered, nodes.ordered.len()))
     }
 }
 

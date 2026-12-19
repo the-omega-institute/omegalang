@@ -250,9 +250,10 @@ fn returned(fail:U64,nodes:U64,shape:U64,ready:U64) -> U64
 
 // Success needs at least one equality and exactly the operational
 // guard. A completed contract admits no suffix or fresh computation.
-fn accept(phase:U64,count:U64,same:U64) -> U64
-    witness(phase=0,count=1,same=1) requires phase<=1 && same<=1
-    ensures result==select(same<=0,0,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)))
+// Compare the guard match against 1 at entry and the two SSA lengths at exit.
+fn accept(phase:U64,count:U64,expected:U64,actual:U64) -> U64
+    witness(phase=0,count=1,expected=1,actual=1) requires phase<=1
+    ensures result==select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0)
 {
-    return select(same<=0,0,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)));
+    return select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0);
 }

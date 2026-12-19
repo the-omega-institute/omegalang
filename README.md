@@ -451,11 +451,15 @@ the exact tokens before and after each expression. A `let` evaluates
 its right side in the current scope, tries to bind the name and then
 checks the semicolon. Thus `let x=missing;` reports the unbound name
 even when `x` already exists. Each branch has its own locals.
+At the first `let`, [Omega](bootstrap/validation.omega) requests a copy
+of the sorted index of parameter names. A successful return drops the
+local rows and restores the index. Blocks without locals skip the copy.
 
-[Verus](src/column.rs) checks the consumed spans, binding order and
-the value returned by a successful block, including the flag and closing
-tokens. This assumes [Rust](src/front.rs) evaluates one expression per
-request, advances over that expression and returns the scope unmodified.
+[Verus](src/column.rs) checks the consumed spans, binding order, return
+value, flag and closing tokens. It proves that a successful block leaves
+the original parameter names, values and index intact. The expression
+reader borrows the table. [Rust](src/front.rs) supplies each expression's
+value and end position. A parse error discards the entire definition.
 
 For `let q=p; let k=axis; return q[k];`, [Omega](bootstrap/operand.omega)
 chooses the index source and the first error. An invalid operand takes
@@ -495,19 +499,21 @@ reader then replaces that last binding before reading both the failure
 guard and the fallback equality. Verus checks this order, preservation
 of the earlier bindings and the values and equations passed to SSA.
 [Branch rules](bootstrap/validation.omega) select the scope, clause and
-node store. The success clause can reuse body expressions. The failure
-guard uses the predicate store and the fallback equality gets an empty
-store. For example, 42 requests a separate fallback block in the body
-and the failure guard in the contract.
+node store. Only the success clause enables reuse of equivalent body
+expressions. Its guard complement reads the same store with reuse
+disabled. Fallback equality starts from an empty store. For example,
+a body can subtract `z-b` on success, but its fallback contract cannot
+borrow that subtraction.
 
 [Verus](src/column.rs) checks the handoff from the body to the saved
-contract. Both tables extend the original formal parameters with the
-corresponding checked return. The fallback block adds no operations.
+contract. Both bindings extend the original parameters. [Omega](bootstrap/body.omega)
+compares the final shared node count with the count at body return.
+The fallback block and its equality must each end with zero nodes.
 A countdown reads the original two streams, returns parameter zero and
 advances the body by 22 tokens. The proofs assume [Rust](src/front.rs)
-supplies the signature, tokens, names and actual node stores, reads
-each requested block or clause, preserves the formal parameters and
-reports the cursor and node count accurately.
+supplies the actual tokens, signature and stores, honors each request
+for expression reuse, and reports cursor positions and store lengths
+accurately.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and
