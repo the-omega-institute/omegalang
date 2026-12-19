@@ -957,7 +957,7 @@ impl ProofBlock {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).used <= 4072,
         ensures final(self).used <= 4072,
-            r.is_ok() ==> final(self).used == old(self).used + cells.len()
+            r.is_ok() ==> 2 <= cells.len() && final(self).used == old(self).used + cells.len()
                 && pairs(t@, cells@, label@, cells.len() as int,
                     old(self).target@, final(self).target@, old(self).script@, final(self).script@),
     ))]
@@ -988,6 +988,132 @@ fn replay_name(t: &ProofTemplates, index: usize, name: &mut Vec<u8>) -> Result<(
         assert(ext_equal(Fields::Parts(&fields).values(),seq![fields[0]@]));
     }
     Ok(())
+}
+
+#[derive(Debug)]
+pub(crate) enum UnitError {
+    Pair(PairError),
+    Invalid(usize, ValidationError),
+    Row(usize, RowError),
+    Block(usize, BlockError),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    #[verifier::opaque]
+    pub open spec fn definitions(t: Templates, fs: &[BackendFunction], end: int,
+        used: int, genesis: Seq<u8>, tactic: Seq<u8>, target: Seq<u8>, script: Seq<u8>) -> bool
+        decreases end
+    {
+        if end <= 0 {
+            end == 0 && used == 0 && target == genesis &&
+                row_text(t,7,seq![genesis,tactic],seq![],script)
+        } else {
+            exists|cs: Seq<Cell>, a: Seq<u8>, b: Seq<u8>| {
+                &&& 2 <= cs.len() <= used
+                &&& #[trigger] pairs(t,cs,fs[end-1].name.spec_bytes(),cs.len() as int,a,target,b,script)
+                &&& definitions(t,fs,end-1,used-cs.len(),genesis,tactic,a,b)
+            }
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn complete_proofs(t: Templates, fs: &[BackendFunction], genesis: Seq<u8>,
+        tactic: Seq<u8>, target: Seq<u8>, script: Seq<u8>) -> bool {
+        exists|body: Seq<u8>, used:int| {
+            &&& 0 <= used <= 4072
+            &&& #[trigger] definitions(t,fs,fs.len() as int,used,genesis,tactic,target,body)
+            &&& row_text(t,8,seq![],body,script)
+        }
+    }
+}
+
+// Action 4 visits each definition in the same order as the Rust writer.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r {
+        Ok(pair) => complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@),
+        Err(UnitError::Pair(_)) => true,
+        Err(UnitError::Invalid(j,_)) => j < fs.len(),
+        Err(UnitError::Row(j,_)) => j < fs.len(),
+        Err(UnitError::Block(j,_)) => j < fs.len(),
+    },
+))]
+pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
+    fs: &[BackendFunction<'_>]) -> Result<(Vec<u8>,Vec<u8>),UnitError>
+{
+    let mut block = match proof_block(t, genesis, tactic) {
+        Ok(b) => b,
+        Err(e) => return Err(UnitError::Pair(e)),
+    };
+    let mut cells = Vec::new();
+    let mut temps = Vec::new();
+    let plan = [4u64];
+    let mut rows = visits(&plan, true, fs.len());
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(definitions); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(rows.valid() && rows.file && rows.count == fs.len()
+                && rows.plan@ == seq![4u64]),
+            block.used <= 4072,
+            verus_proof_expr!(definitions(t@,fs,if rows.pos == 0 { rows.item as int }
+                else { fs.len() as int },block.used as int,genesis@,tactic@,block.target@,block.script@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item,));
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Visits> = verus_exec_expr!(Ghost(rows));
+        let Some((_, i)) = rows.next() else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if prior@.pos == 0 { assert(prior@.width(0) == 0); }
+                assert(definitions(t@,fs,fs.len() as int,block.used as int,
+                    genesis@,tactic@,block.target@,block.script@));
+            }
+            #[cfg(verus_keep_ghost)]
+            let before: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
+            return match block.finish(t) {
+                Ok(pair) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(definitions(t@,fs,fs.len() as int,before@.used as int,
+                            genesis@,tactic@,pair.0@,before@.script@));
+                        assert(row_text(t@,8,seq![],before@.script@,pair.1@));
+                        reveal(complete_proofs);
+                        assert(complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@));
+                    }
+                    Ok(pair)
+                }
+                Err(e) => Err(UnitError::Pair(e)),
+            };
+        };
+        let f = &fs[i];
+        let program = match f.trace() {
+            Ok(p) => p,
+            Err(e) => return Err(UnitError::Invalid(i,e)),
+        };
+        cells.clear();
+        temps.clear();
+        if let Err(e) = program.collect(f.witness, &mut temps, &mut cells) {
+            return Err(UnitError::Row(i,e));
+        }
+        #[cfg(verus_keep_ghost)]
+        let old_block: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
+        if let Err(e) = block.witness(t, f.name.as_bytes(), &cells) {
+            return Err(UnitError::Block(i,e));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(definitions(t@,fs,i as int,old_block@.used as int,genesis@,tactic@,
+                old_block@.target@,old_block@.script@));
+            reveal(definitions);
+            assert(pairs(t@,cells@,fs[i as int].name.spec_bytes(),cells.len() as int,
+                old_block@.target@,block.target@,old_block@.script@,block.script@));
+            assert(definitions(t@,fs,i+1,block.used as int,genesis@,tactic@,
+                block.target@,block.script@));
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -2155,14 +2281,69 @@ impl ValidationScope<'_> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ValidationError {
-    Witness, Countdown, Post, Node(usize,u64), Check(usize),
+    Size, Witness, Countdown, Post, Node(usize,u64), Check(usize),
+}
+
+impl<'a> BackendFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> self.nodes.len() <= 4096 && self.witness.len() == self.inputs,
+            r == Err(ValidationError::Size) <==> self.nodes.len() > 4096,
+            forall|i:usize| r == Err(ValidationError::Check(i)) ==> i < self.checks.len(),
+    ))]
+    pub(crate) fn validate(&self) -> Result<(), ValidationError> {
+        if self.nodes.len() > 4096 { return Err(ValidationError::Size); }
+        let mut ranges = vec![Interval { lo: 0, hi: u64::MAX }; self.inputs];
+        propagate(self.pre, &[], &mut ranges);
+        validation_run(self.nodes, self.pre, self.guard, !self.fallback.is_empty(),
+            self.predicate_len, self.post, self.otherwise, &self.checks, self.witness.len(),
+            self.countdown, &mut ranges)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> {
+            let p = r.unwrap();
+            &&& p.inputs == self.inputs == self.witness.len()
+            &&& p.prefix == self.predicate_len
+            &&& p.countdown == self.countdown
+            &&& p.premises == self.pre && p.guards == self.guard && p.post == self.post
+            &&& p.checks.len() == self.checks.len()
+            &&& forall|i:int| 0 <= i < p.checks.len() ==> #[trigger] p.checks@[i] == self.checks@[i].0
+            &&& p.nodes.len() == self.nodes.len()
+            &&& forall|i:int| 0 <= i < self.nodes.len() ==> {
+                let row = #[trigger] p.nodes@[i];
+                row.0.emits(self.nodes[i], false) && row.1 == repeated_word(self.nodes@, self.predicate_len, i)
+            }
+        },
+    ))]
+    pub(crate) fn trace(&self) -> Result<TraceProgram<'a>, ValidationError> {
+        self.validate()?;
+        let nodes = trace_nodes(self.nodes, self.predicate_len).ok_or(ValidationError::Size)?;
+        let mut checks = Vec::with_capacity(self.checks.len());
+        let mut i = 0;
+        while i < self.checks.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i == checks.len(), i <= self.checks.len(),
+                verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] checks@[k] == self.checks@[k].0),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.checks.len() - i,));
+            checks.push(self.checks[i].0);
+            i += 1;
+        }
+        Ok(TraceProgram {
+            inputs: self.inputs, prefix: self.predicate_len, nodes, countdown: self.countdown,
+            premises: self.pre, guards: self.guard, checks, post: self.post,
+        })
+    }
 }
 
 // Inputs hold the bounds from the premises alone. Guard refinement happens
 // after the predicate prefix, even when no ordinary arithmetic follows it.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires nodes.len() <= 4096,
-    ensures match r {
+    ensures r != Err(ValidationError::Size),
+        match r {
         Err(ValidationError::Check(i)) => i < checks.len(),
         Err(ValidationError::Node(i,code)) => i < nodes.len() && 1 <= code <= 4,
         Err(ValidationError::Witness) => got != old(ranges).len(),
@@ -17398,7 +17579,7 @@ fn write_numbers(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
 
 // A borrowed projection of the checked SSA. The host supplies local
 // comparisons in key order, without their diagnostic strings.
-pub struct RustFunction<'a> {
+pub struct BackendFunction<'a> {
     pub name: &'a str,
     pub inputs: usize,
     pub nodes: &'a [Node],
@@ -17408,7 +17589,10 @@ pub struct RustFunction<'a> {
     pub result: &'a [Atom],
     pub fallback: &'a [Atom],
     pub countdown: Option<Countdown>,
-    pub checks: Vec<(Atom, Atom)>,
+    pub checks: Vec<(Edge, bool)>,
+    pub witness: &'a [u64],
+    pub post: &'a [Edge],
+    pub otherwise: &'a [Edge],
 }
 
 #[cfg(verus_keep_ghost)]
@@ -17424,7 +17608,7 @@ verus! {
                 && row_text(t, 22, seq![left,right], before, after) }
     }
 
-    impl<'a> RustFunction<'a> {
+    impl<'a> BackendFunction<'a> {
         pub open spec fn list_ok(&self, id: u64, native: bool, list: Option<Vec<u8>>) -> bool {
             list_result(id, native, if id <= 11 { self.pre@ } else { self.guard@ },
                         if id == 14 || id == 16 { self.result@ } else { self.fallback@ }, list)
@@ -17465,7 +17649,7 @@ fn write_check(out: &mut Vec<u8>, t: &RustTemplates, row: usize, check: (Atom, A
     write_frame(out, t, row, "", &left, &right)
 }
 
-impl<'a> RustFunction<'a> {
+impl<'a> BackendFunction<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires 10 <= field <= 16, row == 8 || row == 12 || row == 13 || row == 14 || row == 23,
         ensures r.is_ok() ==> self.list_output(t@, row as int, field, prefix@, old(out)@, final(out)@),
@@ -17518,7 +17702,7 @@ impl<'a> RustFunction<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    impl<'a> RustFunction<'a> {
+    impl<'a> BackendFunction<'a> {
         pub open spec fn valid(&self) -> bool {
             self.predicate_len <= self.nodes.len()
         }
@@ -17551,14 +17735,14 @@ verus! {
                                   self.countdown.unwrap().step as int, before, after),
                 17 => self.condition_output(t, 21, 12, before, after),
                 18 => nodes_output(self.nodes@.skip(p), self.predicate_len, false, end-p, t, before, after),
-                19 => local_text(t, self.checks@[i as int], before, after),
+                19 => local_text(t, self.checks@[i as int].0, before, after),
                 _ => self.list_output(t, 23, 16, prefix, before, after),
             }
         }
     }
 }
 
-impl<'a> RustFunction<'a> {
+impl<'a> BackendFunction<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.accepts(action, i),
         ensures r.is_ok() ==> self.action_text(t@, action, i, prefix@, old(out)@, final(out)@),
@@ -17573,7 +17757,7 @@ impl<'a> RustFunction<'a> {
             FunctionFields::Number(x) => write_numbers(out, t, row, "", x, 0),
             FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, y),
             FunctionFields::List(field) => self.write_list_row(out, t, row, field, prefix),
-            FunctionFields::Checks => write_check(out, t, row, self.checks[i]),
+            FunctionFields::Checks => write_check(out, t, row, self.checks[i].0),
             FunctionFields::Statements(spec, start, nodes) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -17591,7 +17775,7 @@ impl<'a> RustFunction<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    impl<'a> RustFunction<'a> {
+    impl<'a> BackendFunction<'a> {
         pub open spec fn valid_plan(&self, plan: Seq<u64>) -> bool {
             forall|p:int| 0 <= p < plan.len() && #[trigger] plan[p] != 0 ==>
                 1 <= plan[p] <= 20 && (plan[p] == 3 || plan[p] == 15 || plan[p] == 16
@@ -17600,7 +17784,7 @@ verus! {
     }
 }
 
-impl<'a> RustFunction<'a> {
+impl<'a> BackendFunction<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(),
         ensures r.is_ok() ==> self.definition_text(module,t@,old(out)@,final(out)@),
@@ -17654,7 +17838,7 @@ impl<'a> RustFunction<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn valid_functions(fs: &[RustFunction]) -> bool {
+    pub open spec fn valid_functions(fs: &[BackendFunction]) -> bool {
         forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].valid()
     }
 }
@@ -17668,7 +17852,7 @@ verus! {
         r.is_ok() && action != 4 && action != 8 ==> row_text(t@,
             if action <= 3 { action - 1 } else { action - 2 }, Seq::empty(), old(out)@, final(out)@),
 ))]
-fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[RustFunction<'_>],
+fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
                mode: RustFile, action: u64, i: usize) -> LayoutResult {
     let (row, fields) = file_fields(action, mode, i, fs);
     match fields {
@@ -17682,7 +17866,7 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[RustFunction<'_>],
     requires valid_functions(fs),
     ensures r.is_ok() ==> finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t@),old(out)@,final(out)@),
 ))]
-pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[RustFunction<'_>], mode: RustFile) -> LayoutResult {
+pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>], mode: RustFile) -> LayoutResult {
     let mut i = 0;
     while i < fs.len() && fs[i].countdown.is_none() {
         #[cfg(verus_keep_ghost)]
@@ -17793,7 +17977,7 @@ verus! {
         assert forall|k:int| v.pos <= k < v.plan.len() implies #[trigger] v.width(k) == 0 by {}
     }
 
-    impl<'a> RustFunction<'a> {
+    impl<'a> BackendFunction<'a> {
         pub closed spec fn actions(&self, t: Templates, prefix: Seq<u8>) -> Effect {
             |a,i,b,c| self.action_text(t,a,i,prefix,b,c)
         }
@@ -17816,7 +18000,7 @@ verus! {
         }
     }
 
-    pub closed spec fn file_effect(fs: &[RustFunction], mode: RustFile, t: Templates) -> Effect {
+    pub closed spec fn file_effect(fs: &[BackendFunction], mode: RustFile, t: Templates) -> Effect {
         |a:u64,i:usize,b:Seq<u8>,c:Seq<u8>| match a {
             4 => i < fs.len() && fs[i as int].definition_text(mode == RustFile::Module,t,b,c),
             8 => i < fs.len() && numeric_row(t,6,fs[i as int].name.spec_bytes(),i as int,0,b,c),
@@ -17824,7 +18008,7 @@ verus! {
         }
     }
 
-    pub closed spec fn file_order(fs: &[RustFunction], mode: RustFile) -> Seq<u64> {
+    pub closed spec fn file_order(fs: &[BackendFunction], mode: RustFile) -> Seq<u64> {
         let loops = exists|k:int| 0 <= k < fs.len() && #[trigger] fs[k].countdown.is_some();
         file_sequence(mode,loops)
     }

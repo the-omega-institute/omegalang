@@ -1,7 +1,7 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    column::{self, Interval, RustFile, RustFunction},
+    column::{self, Interval, RustFile},
     front::{Atom, Bound, Function, Node, Op},
     proof::{input_range, input_ranges},
 };
@@ -201,24 +201,9 @@ pub(crate) fn templates() -> &'static column::RustTemplates {
     TABLE.get_or_init(column::rust_templates)
 }
 
-// verus-boundary 99db8b5b3777ff7de45743f5139576888b92670d70a45478b500d715085530f9 Borrow the checked SSA in declaration order, collect the ordered check keys and validate final UTF-8.
+// verus-boundary a318f06cba1207eaa0d1f1085a4651e3e9d1c28b324018755285c1e387bd9681 Borrow the checked SSA in declaration order, collect the ordered check keys and validate final UTF-8.
 fn file(functions: &[Function], mode: RustFile) -> String {
-    let fs: Vec<_> = functions.iter().map(|f| RustFunction {
-        name: &f.name,
-        inputs: f.inputs,
-        nodes: &f.nodes,
-        predicate_len: f.predicate_len,
-        pre: &f.requires,
-        guard: &f.guard,
-        result: &f.result,
-        fallback: &f.fallback,
-        countdown: f.countdown,
-        checks: if matches!(mode, RustFile::Driver) {
-            Vec::new()
-        } else {
-            f.checks.keys().copied().collect()
-        },
-    }).collect();
+    let fs: Vec<_> = functions.iter().map(Function::backend).collect();
     let mut code = Vec::new();
     crate::emit::check_layout(column::write_file(&mut code, templates(), &fs, mode));
     String::from_utf8(code).expect("invalid Rust file")
