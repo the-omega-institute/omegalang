@@ -173,13 +173,20 @@ fn debit(carry:U64,borrow:U64) -> Reg[2]
 // Learn in dependency order. A countdown uses only its induction bits.
 fn passes(bits:U64,orders:U64,debits:U64,faults:U64,reflexive:U64) -> Reg[5]
     witness(bits=0,orders=1,debits=1,faults=2,reflexive=0) requires 0<=bits
-    ensures result==[select(bits==0,select(orders==0,0,1),0),
-        select(bits==0,select(debits==0,0,2),0),select(bits==0,select(faults==0,0,3),0),
-        select(bits==0,select(reflexive==0,0,4),0),select(bits==0,5,6)]
+    ensures result==[select(bits==0,orders,0),select(bits==0,debits,0),
+        select(bits==0,faults,0),select(bits==0,reflexive,0),select(bits==0,5,6)]
 {
-    return [select(bits==0,select(orders==0,0,1),0),
-        select(bits==0,select(debits==0,0,2),0),select(bits==0,select(faults==0,0,3),0),
-        select(bits==0,select(reflexive==0,0,4),0),select(bits==0,5,6)];
+    return [select(bits==0,orders,0),select(bits==0,debits,0),
+        select(bits==0,faults,0),select(bits==0,reflexive,0),select(bits==0,5,6)];
+}
+
+// Transitive borrow uses the negations of both adjacent edges.
+fn order_row(edge:Reg[3]) -> Reg[3]
+    witness(edge=[3,4,7])
+    requires forall i in 0..3 => edge[i]<=65535
+    ensures result==[4294967296-edge[0],4294967296-edge[1],edge[2]]
+{
+    return [4294967296-edge[0],4294967296-edge[1],edge[2]];
 }
 
 // Exclusive end of the first live word and of the full input fallback.
