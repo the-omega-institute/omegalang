@@ -1,5 +1,16 @@
 module compiler::expressions;
 
+// Open a new update span or rewind to its first token after a completed round.
+// previous is the number of rounds already started for the saved span.
+fn resume(index:U64,previous:U64) -> Reg[2]
+    witness(index=1,previous=1)
+    requires index<=63 && previous<=64
+    ensures result==[select(index==0,1,select(index==previous,2,0)),index+1]
+{
+    let action=select(index==0,1,select(index==previous,2,0));
+    return [action,index+1];
+}
+
 // State 0 reads a primary. After a value, state 1 is the outer expression,
 // 2 is a group and 3..6 are the four arguments of select.
 // Symbols 1..10 also name the consume actions. In order they are

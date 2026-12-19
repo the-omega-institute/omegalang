@@ -226,15 +226,26 @@ loop dispatches arithmetic, selection, byte lookup and inline requests.
 Each pass that continues either removes a parent or clears a pending
 operation at the same depth.
 
+[Call resolution](src/column.rs) matches the full name and module path
+against the visible exports. The [call rule](bootstrap/operand.omega)
+rejects a hidden export before checking whether its body loops or has
+two exits. Both errors precede argument parsing.
+
 For a fold, the rules select the first binding after `=>`, an update on
-replay, or scope exit after the final `)`. Replay replaces only the last
-private binding and resumes at the first body token. The stack releases
-the scope before it processes a pending outer operation. Rust supplies
-the marked tokens, name bindings, callee, fold extent and matching replay
-index. It opens calls and folds, binds SSA nodes, records checks, renders
-errors and drives the next read. The proof assumes valid nonempty results
-from these requests. It covers the inner loop, leaving the full outer
-replay and the meaning of each host result outside its scope.
+replay, or scope exit after the final `)`. The outer loop uses
+[resume](bootstrap/expr.omega) to save the first body token or rewind
+to it. Verus proves termination. A new body starts further along the
+source, a rewind advances the round within the 64-round limit, and
+ordinary reads consume tokens. The stack releases the private names
+before it processes a pending outer operation.
+
+The proof assumes marked tokens, valid lexical bindings, the actual
+export paths, flags and lengths, and a fold header that consumes a
+prefix and supplies a valid type and extent. Rust attaches the matching
+private accumulator and index, supplies the selected callee and formals,
+binds SSA results, records checks and renders diagnostics. The loop
+assumes valid nonempty results from those requests. It does not prove
+the meaning of every result returned by the host.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

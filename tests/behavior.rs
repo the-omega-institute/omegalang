@@ -9253,6 +9253,27 @@ fn mixed_operand_scopes_feed_the_same_ssa_operands() {
 }
 
 #[test]
+fn full_fold_rewinds_inside_a_call_then_starts_a_fresh_span() {
+    let sum = "m::inner::same(fold(i in 0..64,s:U64=x=>m::inner::same(s+1)))+fold(i in 0..2,s:U64=x=>s+1)";
+    let src = format!("module m::inner;
+        fn same(x:U64)->U64 witness(x=1) requires x<=255 ensures result==x {{return x;}}
+        module other;
+        fn run(x:U64)->U64 witness(x=1) requires x<=3 ensures result=={sum} {{return {sum};}}");
+    let f = front::parse(&src).unwrap().remove(1);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=3 {
+        let expected = (true, vec![2*x+66]);
+        assert_eq!(native::interpret(&f,&[x]).unwrap(), expected);
+        assert_eq!(circuit.observe(&[x]).unwrap(), expected);
+    }
+    for extent in [0,65] {
+        assert_eq!(front::parse(&src.replace("0..64", &format!("0..{extent}"))).unwrap_err(),
+            "TYPE_ERROR: range must be nonempty and finite");
+    }
+}
+
+#[test]
 fn completed_folds_release_their_names_before_resuming_a_call() {
     let sum = "fold(i in 0..3,n:U64=x=>n+n+1)+fold(i in 0..2,n:U64=x=>n+1)";
     let source = |second: &str| format!(

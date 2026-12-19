@@ -358,21 +358,22 @@ impl column::CallHost for Caller<'_, '_, '_> {
 }
 
 // A fold cannot nest. Its private bindings live only until the last update.
-struct Folding<'a, 's> {
+struct Folding<'s> {
     env: Env<'s>,
     index: String,
-    replay: column::FoldReplay<'a>,
+    replay: column::FoldReplay,
 }
 
 struct Evaluation<'a, 'src, 's> {
-    parser: &'a Parser<'src>,
+    parser: &'a mut Parser<'src>,
     outer: &'a Env<'s>,
-    folding: &'a mut Option<Folding<'src, 's>>,
+    outer_lane: Option<(&'a str, usize)>,
+    folding: Option<Folding<'s>>,
     nodes: &'a mut Nodes,
 }
 
 impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
-    // verus-boundary 50592169b5aba6e992b1aa348c632f06360c93539b789cf7e431f479da7923d8 Bind one typed SSA request against the active scope at its original token.
+    // verus-boundary 0d82d2d4e1ec4de0654241829e7085fc1ce5392fd137477d49e3a842c81e587e Bind one typed SSA request against the active scope at its original token.
     fn evaluate(&mut self, item: column::EvalRequest<'_, 's, Function>) -> Result<Value> {
         use column::EvalRequest::*;
         let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
@@ -382,13 +383,63 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
             Byte(token, index, text) => Bindings {
                 parser: self.parser, vars, nodes: self.nodes, token, retry: false,
             }.lookup(column::Table::Text(text), index),
+            Lookup(token, table, index) => Bindings {
+                parser: self.parser, vars, nodes: self.nodes, token, retry: false,
+            }.lookup(column::Table::Register(&table.lanes, table.bits), index),
             Inline(at, call) => self.parser.inline(*call, vars, self.nodes, at),
         }
     }
 
-    // verus-boundary dc91ae960da0dff345da997b2124549c67b190615796002ee84441eaeec219ca Release the private names before evaluating any pending parent.
+    // verus-boundary 9e6c445043912e0fd83332a2fb5a81b5dc63080966280ca42ac115e7048d75a3 Release the private names before evaluating any pending parent.
     fn leave_fold(&mut self) {
-        *self.folding = None;
+        self.folding = None;
+    }
+}
+
+impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
+    // verus-boundary a98208c050b0655312d33e6618b61199e28b6cc2b302a42f619e2bec10da83f7 Borrow the current lexical environment without copying the symbol table.
+    fn inputs(&self) -> column::OperandScope<'_> {
+        let (vars, lane) = match &self.folding {
+            None => (self.outer, self.outer_lane),
+            Some(f) => (&f.env, f.replay.lane.map(|i| (f.index.as_str(), i))),
+        };
+        column::OperandScope {
+            names: &vars.names, lane: lane.map(|(k,i)| (k.as_bytes(),i as u64)),
+            binding: self.parser.binding.map(|(k,v)| (k.as_bytes(),v)),
+            pair: vars.pair_result, folding: vars.folding,
+            calls: vars.prior.is_some(), mode: vars.contract_mode,
+        }
+    }
+
+    // verus-boundary d6c3d249de6e86d8f2b7e789a4559b20fb601d46775ae2f3aab322ce8b9c57cb Read the fold header and install the private environment at its seed.
+    fn fold(&mut self, c: &mut column::Cursor<'src>) -> Result<(usize,Type)> {
+        self.parser.cursor = *c;
+        let result = self.parser.open_fold(self.outer);
+        *c = self.parser.cursor;
+        let (count,ty,scope) = result?;
+        self.folding = Some(scope);
+        Ok((count,ty))
+    }
+
+    // verus-boundary 2fab8a9204ffadf714776dd1c32b8036e87a0615389c77306daef21eb14c23a0 Bind the resolved export to its formal array and native input count.
+    fn call(&self, name: &str, path: &[Token<'_>], token: usize)
+        -> Result<(&'s Function,&'s [Type],usize,column::Call)>
+    {
+        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
+        use column::CallError::*;
+        let (callee, schedule) = vars.prior.ok_or(Hidden)
+            .and_then(|s| s.exports.resolve_call(s.paths, s.first, s.limit, name, path))
+            .map_err(|e| match e {
+                Hidden => format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
+                Shape => format!("TYPE_ERROR: {name} is not a straight-line function"),
+            })?;
+        Ok((callee, &callee.params, callee.inputs, schedule))
+    }
+
+    // verus-boundary c12aea983fd77a1266df40096f99d51830ce9081b67a30ddd62e49f5c78debfe Update the current accumulator in its own symbol table.
+    fn bind_round(&mut self, round: column::Round, value: Value) -> bool {
+        let f = self.folding.as_mut().unwrap();
+        f.replay.replay(&mut f.env.names, round, value).is_some()
     }
 }
 
@@ -522,18 +573,6 @@ impl<'a> Parser<'a> {
             Range => "TYPE_ERROR: index out of range".into(),
         }
     }
-    // verus-boundary dc6d0302de6bf28ba9061eabcc71876947494460cdd4d9027e28ba648cfc0254 Supply the current export table and report the first rejected call at its original token.
-    fn open_call<'s>(
-        &self, name: &str, path: &[Token<'_>], vars: &Env<'s>, token: usize,
-    ) -> Result<(&'s Function, column::Call)> {
-        use column::CallError::*;
-        vars.prior.ok_or(Hidden)
-            .and_then(|s| s.exports.resolve_call(s.paths, s.first, s.limit, name, path))
-            .map_err(|e| match e {
-                Hidden => format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
-                Shape => format!("TYPE_ERROR: {name} is not a straight-line function"),
-            })
-    }
 
     // verus-boundary ff923f8d86c769dbe35c6addc4aa6da758238f2a905c392033d71de7e013e894 Supply the resolved callee and its exact source arrays to the expansion.
     fn inline(
@@ -555,28 +594,24 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary c10e074e01d4cbc9d48c5c3dde96fc4a34519c342b427b94b1ac938a54cb5333 Supply bindings and fold headers, then return the checked expression or the first diagnostic.
+    // verus-boundary 500d39592ecb2ef77c87780743cd1c08ce1add26b30081b7087c767b373f0ab6 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
         nodes: &mut Nodes,
         outer_lane: Option<(&str, usize)>,
     ) -> Result<Value> {
-        use column::{ExprError as Error, Progress, PrefixError as E, Operand as P, OperandError};
-        let mut expr = column::expression::<Function>();
-        let mut folding: Option<Folding> = None;
-        loop {
-            let (vars, lane) = match &folding {
-                None => (outer, outer_lane),
-                Some(f) => (&f.env, f.replay.lane.map(|i| (f.index.as_str(), i))),
-            };
-            let token = self.cursor.position;
-            let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-            let index = lane.map(|(key, i)| (key.as_bytes(), i as u64));
-            let item = expr.operand(&mut self.cursor, &vars.names, index, binding, vars.pair_result,
-                vars.folding, vars.prior.is_some(), vars.contract_mode).map_err(|e| match e {
-                OperandError::Reference(name, err) => Self::reference_error(name, err),
-                OperandError::Prefix(e) => match e {
+        use column::{ExprError as Error, PrefixError as E, OperandError::*, ReadError};
+        let mut at = self.cursor;
+        let answer = column::evaluate_expression(&mut at, &mut Evaluation {
+            parser: self, outer, outer_lane, folding: None, nodes,
+        });
+        self.cursor = at;
+        answer.map_err(|err| match err {
+            ReadError::State => "TYPE_ERROR: duplicate fold state".into(),
+            ReadError::Operand(e) => match e {
+                Reference(name, err) => Self::reference_error(name, err),
+                Prefix(e) => match e {
                     E::Operand => format!("PARSE_ERROR: expected operand, got {:?}", self.peek()),
                     E::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
                     E::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
@@ -588,34 +623,8 @@ impl<'a> Parser<'a> {
                     E::Shadow(s) => format!("TYPE_ERROR: cannot shadow width parameter {s}"),
                     E::Open(s) => format!("PARSE_ERROR: expected (, got {s:?}"),
                 },
-            })?;
-            let value = match item {
-                P::Read => continue,
-                P::Whole(v) => v.clone(),
-                P::Word(atom,bits) => Value::scalar(atom,bits),
-                P::Dynamic(v,axis) => Bindings { parser: self, vars, nodes, token, retry: false }
-                    .lookup(column::Table::Register(&v.lanes, v.bits), axis)?,
-                P::Call(name,path) => {
-                    let (callee, schedule) = self.open_call(name, path, vars, token)?;
-                    let closed = expr.enter_call(&mut self.cursor, callee, &callee.params,
-                        callee.inputs, schedule, token).map_err(|mark|
-                        format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[mark as usize], self.peek()))?;
-                    let Some(call) = closed else { continue };
-                    self.inline(*call, vars, nodes, token)?
-                }
-                P::Fold => {
-                    let (count, ty, fold) = self.open_fold(vars)?;
-                    folding = Some(fold);
-                    expr.enter_fold(count, ty, token);
-                    continue;
-                }
-            };
-            let mut at = self.cursor;
-            let step = expr.advance(&mut at, value, &mut Evaluation {
-                parser: self, outer, folding: &mut folding, nodes,
-            });
-            self.cursor = at;
-            let progress = step.map_err(|err| match err {
+            },
+            ReadError::Action(e) => match e {
                 Error::Host(message) => message,
                 Error::Argument(at, i, callee) => format!(
                     "TYPE_ERROR: argument {} of {} at token {}", i+1, callee.name, at
@@ -633,20 +642,11 @@ impl<'a> Parser<'a> {
                 Error::Text => "PARSE_ERROR: byte needs a text literal".into(),
                 Error::Mark(mark, offset) => format!("PARSE_ERROR: expected {}, got {:?}",
                     OPERANDS[mark as usize], self.cursor.tokens.get(offset).map_or("", |t| t.raw)),
-            })?;
-            match progress {
-                Progress::Read => {}
-                Progress::Return(v) => return Ok(v),
-                Progress::Repeat(round, value) => {
-                    let f = folding.as_mut().unwrap();
-                    f.replay.replay(&mut f.env.names, &mut self.cursor, round, value)
-                        .ok_or("TYPE_ERROR: duplicate fold state")?;
-                }
-            }
-        }
+            },
+        })
     }
-    // verus-boundary 345427c3fafa0f3e4d60f9db410a77117be33c066f0b5173407fdd4ba5d0aea2 Read the bounded fold header and isolate the accumulator environment before the seed.
-    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(usize, Type, Folding<'a, 's>)> {
+    // verus-boundary 138690da84ef6e9d390dfa17efbcdd2ed9215c3daa1a84ec9a472fb24db64b26 Read the bounded fold header and isolate the accumulator environment before the seed.
+    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(usize, Type, Folding<'s>)> {
         let mut env = outer.clone();
         env.folding = true;
         let (mut index, mut count) = (String::new(), 0);
@@ -670,7 +670,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok((count, ty, Folding {
-            env, index, replay: column::fold_replay(state.into_bytes(), self.cursor),
+            env, index, replay: column::fold_replay(state.into_bytes()),
         }))
     }
     // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.

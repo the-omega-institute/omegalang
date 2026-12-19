@@ -3,6 +3,28 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 63u64 && x[1] <= 64u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (x[0] as int) { 2u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (x[1] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                let t4 = (x[0] as int) + (1u64 as int);
+                r.1[0] == t3 && r.1[1] == t4
+            },
+))]
+pub fn omega_resume(x: [u64; 2]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 63u64 && x[1] <= 64u64);
+    let t0 = if x[1] <= x[0] { 2u64 } else { 0u64 };
+    let t1 = if x[0] <= x[1] { t0 } else { 0u64 };
+    let t2 = 1u64;
+    let t3 = if x[0] <= 0u64 { t2 } else { t1 };
+    let t4 = x[0].checked_add(1u64).unwrap();
+    (true, [t3, t4])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 6u64 && x[1] <= 11u64,
     ensures r.0 == (true),
             r.0 ==> {
