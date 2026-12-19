@@ -8708,6 +8708,29 @@ fn fold_is_left_to_right_and_certified() {
 }
 
 #[test]
+fn fold_header_preserves_seed_position_and_the_first_bad_binding() {
+    let src = "type Word = U64;
+        fn f(x:U64)->U64 requires x<=9 ensures result==x+1
+        {return fold(ii in 0..2,i:Word=x=>i+ii);}";
+    let f = front::parse(src).unwrap().remove(0);
+    for x in 0..=9 {
+        assert_eq!(native::interpret(&f, &[x]).unwrap().1, [x+1]);
+    }
+    for (from, to, error) in [
+        ("i:Word", "ii:Missing", "fold binding shadows"),
+        ("i:Word", "x:Missing", "fold binding shadows"),
+        ("i:Word", "result:Missing", "invalid identifier result"),
+        ("i:Word", "i Missing", "expected :, got"),
+        ("i:Word", "i:Missing", "unknown type"),
+        ("Word=x", "Word x", "expected =, got"),
+        ("Word=x", "Word=i", "unbound i"),
+    ] {
+        let err = front::parse(&src.replace(from, to)).unwrap_err();
+        assert!(err.contains(error), "{err}");
+    }
+}
+
+#[test]
 fn fold_checks_local_state_and_all_expansion_limits() {
     let count = "fn count(x:U64)->U64 witness(x=0) requires x<=64
         ensures result==fold(i in 0..64,n:U64=x => n+1)

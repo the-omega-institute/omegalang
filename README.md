@@ -239,9 +239,14 @@ source, a rewind advances the round within the 64-round limit, and
 ordinary reads consume tokens. The stack releases the private names
 before it processes a pending outer operation.
 
-The proof assumes marked tokens, valid lexical bindings, the actual
-export paths, flags and lengths, and a fold header that consumes a
-prefix and supplies a valid type and extent. Rust attaches the matching
+Folds and quantifiers use the same range reader. Verus checks the
+fresh index, zero start, bound in 1..=64 and the quantifier arrow.
+For a fold it also checks the distinct state name, its type and width
+parameter use, and the exact position after the seed's equals sign.
+Using a width as a range bound alone does not declare a lane width.
+
+The proof assumes correct token marks, valid name and type tables,
+and the actual export paths, flags and lengths. Rust attaches the matching
 private accumulator and index, supplies the selected callee and formals,
 binds SSA results, records checks and renders diagnostics. The loop
 assumes valid nonempty results from those requests. It does not prove

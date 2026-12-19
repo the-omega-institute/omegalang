@@ -4969,6 +4969,7 @@ pub(crate) enum HeaderError<'a> {
     Signature(SignatureError<'a>),
     Body(u64),
     Index(&'a str),
+    State,
     Extent,
 }
 
@@ -5039,6 +5040,71 @@ impl<'a> Cursor<'a> {
             type_suffix(*old(self),*old(self),*self);
         }
         Ok((index,n))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), 1 <= mark <= 20,
+        ensures r.is_ok() ==> suffix_of(*old(self),*final(self))
+            && final(self).position == old(self).position + 1 && marked_types(*final(self))
+            && old(self).tokens.len() > 0 && old(self).tokens[0].operand == mark,
+    ))]
+    fn fold_mark(&mut self, mark: u64) -> Result<(),HeaderError<'a>> {
+        if self.take(1,Slot::Operand(mark)).is_err() {
+            let got = if self.tokens.is_empty() { "" } else { self.tokens[0].raw };
+            return Err(HeaderError::Signature(SignatureError::Mark(mark,got)));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { type_suffix(*old(self),*old(self),*self); }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), src.names.valid(), src.types.checked_types(),
+        ensures r.is_ok() ==> {
+            let (index,n,state,ty,seen) = r.unwrap();
+            let ts = old(self).tokens@;
+            let last = final(self).position - old(self).position - 1;
+            &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
+            &&& 10 <= last < ts.len()
+            &&& ts[0].operand == 1 && ts[6].operand == 8 && ts[8].operand == 18 && ts[last].operand == 19
+            &&& well_named(ts[1],src.binding) && ts[1].raw == index
+            &&& well_named(ts[7],src.binding) && ts[7].raw == state
+            &&& !src.names.contains(index.spec_bytes()) && !src.names.contains(state.spec_bytes())
+            &&& state.spec_bytes() != index.spec_bytes()
+            &&& ts[2].body == 31 && ts[3].body == 25 && ts[4].body == 32
+            &&& argument_value(ts[5].raw.spec_bytes(),src.binding) == Some(n as u64) && 1 <= n <= 64
+            &&& input_type(ty)
+            &&& type_read(ts.skip(9),src.binding,src.used_width,last-9,Ok((TypeUse::Builtin(ty),seen)))
+                || (src.types.defines(ts[9].raw.spec_bytes(),ty)
+                    && type_read(ts.skip(9),src.binding,src.used_width,last-9,Ok((TypeUse::Alias(ts[9].raw),seen))))
+        },
+    ))]
+    fn fold_header(&mut self, src: &OperandScope<'_>)
+        -> Result<(&'a str,usize,&'a str,Type,bool),HeaderError<'a>>
+    {
+        let [open,comma,colon,equal] = operand_form(true);
+        self.fold_mark(open)?;
+        let (index,n) = self.read_range(src.names,src.binding,false)?;
+        self.fold_mark(comma)?;
+        let state = match self.binder(src.binding) {
+            Ok(name) => name,
+            Err(e) => return Err(HeaderError::Signature(e)),
+        };
+        let alias = name_order(state.as_bytes(),index.as_bytes()) == 0;
+        if !fresh_state(alias,src.names.get(state).is_some()) { return Err(HeaderError::State); }
+        self.fold_mark(colon)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(self.tokens@,old(self).tokens@.skip(9))); }
+        let (ty,seen) = match self.resolved_type(src.types,src.binding,src.used_width) {
+            Ok(pair) => pair,
+            Err(e) => return Err(HeaderError::Signature(e)),
+        };
+        self.fold_mark(equal)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.tokens@,old(self).tokens@.skip(self.position-old(self).position)));
+        }
+        Ok((index,n,state,ty,seen))
     }
 }
 
@@ -6366,10 +6432,10 @@ fn register_item(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures fold ==> ext_equal(r, [1u64,32,8,33,18,34,19]),
-        !fold ==> ext_equal(r, [1u64,8,31,5,0,0,0]),
+    ensures fold ==> ext_equal(r, [1u64,8,18,19]),
+        !fold ==> ext_equal(r, [1u64,8,31,5]),
 ))]
-pub fn operand_form(fold: bool) -> [u64; 7] {
+fn operand_form(fold: bool) -> [u64; 4] {
     generated_operand::omega_form([fold as u64]).1
 }
 
@@ -6526,6 +6592,8 @@ pub(crate) trait EvalHost<'s,T: 's> {
 
 pub(crate) struct OperandScope<'v> {
     pub names: &'v Symbols<Value>,
+    pub types: &'v Symbols<Type>,
+    pub used_width: bool,
     pub lane: Option<(&'v [u8], u64)>,
     pub binding: Option<(&'v [u8], u64)>,
     pub pair: bool,
@@ -6536,7 +6604,7 @@ pub(crate) struct OperandScope<'v> {
 
 pub(crate) trait Reader<'a,'s,T:'s>: EvalHost<'s,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.names.valid(),
+        ensures r.names.valid(), r.types.checked_types(),
             forall|key:Seq<u8>| match #[trigger] r.names.binding(key) {
                 Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
                 None => true,
@@ -6544,12 +6612,7 @@ pub(crate) trait Reader<'a,'s,T:'s>: EvalHost<'s,T> {
     ))]
     fn inputs(&self) -> OperandScope<'_>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires marked_types(*old(c)),
-        ensures r.is_ok() ==> suffix_of(*old(c),*final(c))
-            && 1 <= r.unwrap().0 <= 64 && input_type(r.unwrap().1),
-    ))]
-    fn fold(&mut self, c: &mut Cursor<'a>) -> Result<(usize,Type),String>;
+    fn begin_fold(&mut self, index: &str, state: &str, ty: Type, used_width: bool);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> {
@@ -6566,6 +6629,7 @@ pub(crate) trait Reader<'a,'s,T:'s>: EvalHost<'s,T> {
 
 pub(crate) enum ReadError<'a,'s,T> {
     Operand(OperandError<'a>),
+    Header(HeaderError<'a>),
     Action(ExprError<'s,T>),
     State,
 }
@@ -7851,10 +7915,11 @@ impl<'s,T> Expression<'s,T> {
             }
             Operand::Dynamic(v,index) => EvalRequest::Lookup(token,copy_value(v),index),
             Operand::Fold => {
-                let (count,ty) = match host.fold(c) {
-                    Ok(pair) => pair,
-                    Err(msg) => return Err(Action(ExprError::Host(msg))),
+                let (index,count,state,ty,used) = match c.fold_header(&src) {
+                    Ok(header) => header,
+                    Err(e) => return Err(ReadError::Header(e)),
                 };
+                host.begin_fold(index,state,ty,used);
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
                 self.enter_fold(count,ty,token);
