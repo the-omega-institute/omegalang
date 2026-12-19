@@ -5089,6 +5089,23 @@ fn byte_rule(literal: &str) -> String {
 }
 
 #[test]
+fn lookup_arithmetic_preserves_index_and_distinguishes_text_padding() {
+    let src = r#"fn mix(v:Reg[3],i:U64)->U64 witness(v=[5,8,13],i=2)
+        requires i<=2 && v[0]<=100 && v[1]<=100 && v[2]<=100
+        ensures result==v[i]+byte(i,"ab") {return v[i]+byte(i,"ab");}"#;
+    let f = front::parse(src).unwrap().remove(0);
+    let circuit = finite::encode(&f).unwrap();
+    for (i,expected) in [(0,102), (1,106), (2,13)] {
+        let input = [5,8,13,i];
+        assert_eq!(native::interpret(&f, &input).unwrap().1, [expected]);
+        assert_eq!(circuit.observe(&input).unwrap().1, [expected]);
+    }
+    let invalid = front::parse(&src.replace("i<=2", "i<=3")).unwrap().remove(0);
+    assert!(native::interpret(&invalid, &[5,8,13,3]).unwrap_err().contains("register index"));
+    assert!(proof::validate(&invalid).unwrap_err().contains("register index"));
+}
+
+#[test]
 fn finite_byte_lookup_and_literal_scanning() {
     let literal = r#""A//(\"\\\n)\u03c0$}""#;
     let bytes = "A//(\"\\\n)\u{03c0}$}".as_bytes();

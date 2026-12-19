@@ -6581,13 +6581,81 @@ pub(crate) enum EvalRequest<'a,'s,T> {
     Inline(usize, Box<Invocation<'s,T>>),
 }
 
-pub(crate) trait EvalHost<'s,T: 's> {
+pub(crate) trait EvalHost<'s,T: 's>: WordHost {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures 1 <= r <= 4096, final(self).failure().is_none(),
+            final(self).bindings().len() == 0 && final(self).limits().len() == 0,
+    ))]
+    fn begin(&mut self, token: usize) -> u16;
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> r.unwrap().lanes.len() > 0 && r.unwrap().bits <= 4096,
     ))]
-    fn evaluate(&mut self, item: EvalRequest<'_,'s,T>) -> Result<Value,String>;
+    fn select(&mut self, token: usize, eq: bool, parts: (Value,Value,Value,Value)) -> Result<Value,String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> r.unwrap().lanes.len() > 0 && r.unwrap().bits <= 4096,
+    ))]
+    fn inline(&mut self, token: usize, call: Invocation<'s,T>) -> Result<Value,String>;
 
     fn leave_fold(&mut self);
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= default <= 4096,
+    ensures r.is_ok() ==> r.unwrap().valid() && r.unwrap().left == x && r.unwrap().right == y,
+))]
+fn operands<'a>(x: &'a Value, y: &'a Value, default: u16) -> Result<Pair<'a>,u64> {
+    if x.lanes.len() > 64 || x.bits > 4096 || y.bits > 4096 { return Err(2); }
+    pair(x,y,default)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r { Ok(v) => v.lanes.len() > 0 && v.bits <= 4096, Err(_) => true },
+))]
+fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &mut H)
+    -> Result<Value,ExprError<'s,T>>
+{
+    use EvalRequest::*;
+    let (token,table,axis) = match item {
+        Apply(at,x,op,y) => {
+            let width = host.begin(at);
+            let operands = match operands(&x,&y,width) {
+                Ok(pair) => pair,
+                Err(code) => return Err(ExprError::Pair(code)),
+            };
+            return match operands.arithmetic(op,host) {
+                Ok(v) => Ok(v),
+                Err(e) => Err(ExprError::Host(e)),
+            };
+        }
+        Select(at,eq,parts) => return match host.select(at,eq,parts) {
+            Ok(v) => Ok(v),
+            Err(e) => Err(ExprError::Host(e)),
+        },
+        Inline(at,call) => return match host.inline(at,*call) {
+            Ok(v) => Ok(v),
+            Err(e) => Err(ExprError::Host(e)),
+        },
+        Byte(at,i,text) => {
+            if text.len() > 128 { return Err(ExprError::Text); }
+            (at,Table::Text(text),i)
+        }
+        Lookup(at,ref v,i) => {
+            if v.lanes.is_empty() || v.lanes.len() > 64 || v.bits > 64 { return Err(ExprError::Scalar); }
+            (at,Table::Register(&v.lanes,v.bits),i)
+        }
+    };
+    let width = host.begin(token);
+    match table.read(axis,width,host) {
+        Ok((word,bits)) => {
+            let mut lanes = Vec::new();
+            lanes.push(word);
+            Ok(Value { reg: false, bits, lanes })
+        }
+        Err(TableError::Literal) => Err(ExprError::Literal),
+        Err(TableError::Host(e)) => Err(ExprError::Host(e)),
+    }
 }
 
 pub(crate) struct OperandScope<'v> {
@@ -6665,7 +6733,7 @@ enum ExprStep<'a,'s,T> {
 pub(crate) enum ExprError<'s,T> {
     Argument(usize, usize, &'s T), Seed, Update(usize),
     Delimiter, Comparison, Scalar, Width, Comma, Capacity, Literal,
-    Index, Text, Mark(u64,usize), Host(String),
+    Index, Text, Mark(u64,usize), Pair(u64), Host(String),
 }
 
 #[cfg(verus_keep_ghost)]
@@ -7242,10 +7310,7 @@ impl<'s,T> Expression<'s,T> {
                     }
                 }
             };
-            child = match host.evaluate(task) {
-                Ok(v) => v,
-                Err(e) => return Err(ExprError::Host(e)),
-            };
+            child = lower_request(task,host)?;
         }
     }
 }
@@ -7940,9 +8005,9 @@ impl<'s,T> Expression<'s,T> {
                 EvalRequest::Inline(token,call)
             }
         };
-        match host.evaluate(task) {
+        match lower_request(task,host) {
             Ok(v) => Ok(Some(v)),
-            Err(msg) => Err(Action(ExprError::Host(msg))),
+            Err(e) => Err(Action(e)),
         }
     }
 }
@@ -10539,25 +10604,25 @@ impl Table<'_> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), fallback <= 64,
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), fallback <= 4096,
         ensures r.0 == self.tests(), r.1 == self.register(), r.2 <= 64,
             r.2 == match self {
-                Table::Register(_, bits) => if bits == 0 { fallback } else { bits },
+                Table::Register(_, bits) => if bits == 0 { if fallback <= 64 { fallback } else { 64u16 } } else { bits },
                 Table::Text(_) => 64u16,
             },
     ))]
     fn plan(self, fallback: u16) -> (usize, bool, u16) {
         let (reg, n, width) = match self {
-            Self::Register(a, bits) => (1u64, a.len(), common_width(bits, 0, fallback)),
+            Self::Register(a, bits) => (1u64, a.len(), bits),
             Self::Text(s) => (0, s.len(), 0),
         };
-        let (_, [count, check, bits]) = generated_operand::omega_lookup([reg, n as u64, width as u64]);
+        let (_, [count, check, bits]) = generated_operand::omega_lookup([reg, n as u64, width as u64, fallback as u64]);
         (count as usize, check == 1, bits as u16)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), fallback <= 64, old(host).failure().is_none(),
+        requires self.valid(), fallback <= 4096, old(host).failure().is_none(),
             old(host).bindings().len() == 0, old(host).limits().len() == 0,
         ensures match r {
             Err(TableError::Host(e)) => final(host).failure() == Some(e),
@@ -10568,7 +10633,7 @@ impl Table<'_> {
                 &&& self.prefix(axis,bits,t,final(host).limits())
                 &&& t.len() == self.tests() && word == self.output(t,t.len() as int)
                 &&& bits == match self {
-                    Table::Register(_, source) => if source == 0 { fallback } else { source },
+                    Table::Register(_, source) => if source == 0 { if fallback <= 64 { fallback } else { 64u16 } } else { source },
                     Table::Text(_) => 64u16,
                 }
             }
@@ -10596,7 +10661,7 @@ impl Table<'_> {
                 verus_proof_expr!(self.valid() && bits <= 64 && count == self.tests()
                     && check == self.register() && done <= count),
                 verus_proof_expr!(bits == match self {
-                    Table::Register(_, source) => if source == 0 { fallback } else { source },
+                    Table::Register(_, source) => if source == 0 { if fallback <= 64 { fallback } else { 64u16 } } else { source },
                     Table::Text(_) => 64u16,
                 }),
                 verus_proof_expr!(host.failure().is_none() && host.bindings().len() == done

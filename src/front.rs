@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Pair, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
+    column::{self, DeclError, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
 };
 use std::{cell::RefCell, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -65,22 +65,14 @@ impl Nodes {
 }
 
 impl Value {
-    // verus-boundary 38fb5d0a32e423060858c2f2c93c9835b18d0f0eba4e040e077c80a07f09f0dd Lower an external scalar token to a one-lane SSA operand.
-    fn scalar(a: Atom, bits: u16) -> Self {
-        Self {
-            reg: false,
-            bits,
-            lanes: vec![a],
-        }
-    }
-    // verus-boundary 3ea5b9ce2606d75d556e003c4b37700b6dac56f583cf9635dc6498a6cd05786d Render the first diagnostic selected by the verified operand rules.
-    fn pair<'a>(&'a self, rhs: &'a Self, default: u16) -> Result<Pair<'a>> {
-        column::pair(self, rhs, default).map_err(|path| match path {
+    // verus-boundary 9b1f0e61c724f7a2cbdeb6ceac470199b2111172bdf68c69c0ef4ab8a79195cf Render the diagnostic selected by the verified pairing rule.
+    fn pair_error(path: u64) -> String {
+        match path {
             0 => "TYPE_ERROR: incompatible bit widths".into(),
             1 => "TYPE_ERROR: literal exceeds bit width".into(),
             2 => "TYPE_ERROR: incompatible lane types".into(),
             _ => "TYPE_ERROR: different multiword shapes".into(),
-        })
+        }
     }
 }
 
@@ -205,16 +197,6 @@ struct Bindings<'a, 'src, 'env> {
     retry: bool,
 }
 
-impl Bindings<'_, '_, '_> {
-    // verus-boundary 58ff45d38177086c0e06d110bfff56a6cf327760c8ed21225ed2caa4bf3a482c Bind a projected scalar or report the first lookup failure.
-    fn lookup(mut self, source: column::Table<'_>, index: Atom) -> Result<Value> {
-        match source.read(index, self.vars.default_bits.min(64), &mut self) {
-            Ok((word, bits)) => Ok(Value::scalar(word, bits)),
-            Err(column::TableError::Literal) => Err("TYPE_ERROR: literal exceeds register lane width".into()),
-            Err(column::TableError::Host(e)) => Err(e),
-        }
-    }
-}
 
 impl column::WordHost for Bindings<'_, '_, '_> {
     // verus-boundary a3ce7cc66c2b1d96ef2ef51193a914c4160edbe217b9f5e2d18261392cb8a7a4 Intern the requested SSA node and bound materialized lanes only.
@@ -370,24 +352,48 @@ struct Evaluation<'a, 'src, 's> {
     outer_lane: Option<(&'a str, usize)>,
     folding: Option<Folding<'s>>,
     nodes: &'a mut Nodes,
+    token: usize,
+}
+
+impl Evaluation<'_, '_, '_> {
+    // verus-boundary 4c61b3d1714b24cd528fc98e528cea62b6759bf7ecf165cb244c7733bdd4ec59 Use the active fold or caller environment at the current source position.
+    fn bindings(&mut self) -> Bindings<'_, '_, '_> {
+        Bindings {
+            parser: self.parser, vars: self.folding.as_ref().map_or(self.outer, |f| &f.env),
+            nodes: self.nodes, token: self.token, retry: false,
+        }
+    }
+}
+
+impl column::WordHost for Evaluation<'_, '_, '_> {
+    // verus-boundary 8582cf87c12aadbf109a70aebf9f66a9966743f1845183c7a82f810b028ab3b8 Forward each generated operation to the same SSA index as comparisons.
+    fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
+        self.bindings().bind(node,width)
+    }
+
+    // verus-boundary 1c410273b8e60bf5e7ca0e25774adaed8c6e217b9a1e7d4b2d838e7a13d7f72c Keep each generated width, index or exactness check at the requested token.
+    fn check(&mut self, value: Atom, limit: column::WordLimit) -> Result<()> {
+        self.bindings().check(value,limit)
+    }
 }
 
 impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
-    // verus-boundary 0d82d2d4e1ec4de0654241829e7085fc1ce5392fd137477d49e3a842c81e587e Bind one typed SSA request against the active scope at its original token.
-    fn evaluate(&mut self, item: column::EvalRequest<'_, 's, Function>) -> Result<Value> {
-        use column::EvalRequest::*;
+    // verus-boundary fee34ac552ea71f4adb12f379a0f39a7d757633f3183f17c78d6ef9abfb11d10 Start a fresh request with the width of the active lexical environment.
+    fn begin(&mut self, token: usize) -> u16 {
+        self.token = token;
+        self.folding.as_ref().map_or(self.outer, |f| &f.env).default_bits
+    }
+
+    // verus-boundary f79c8b7f2b790f7b8370dbf14e640bc1557711b63c542a3458013e782c62f93b Use the current SSA body and projection table for selection.
+    fn select(&mut self, token: usize, eq: bool, parts: (Value,Value,Value,Value)) -> Result<Value> {
         let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
-        match item {
-            Apply(at, x, op, y) => self.parser.binary(vars, self.nodes, at, x, op, y),
-            Select(at, eq, parts) => self.parser.select(vars, self.nodes, at, eq, parts),
-            Byte(token, index, text) => Bindings {
-                parser: self.parser, vars, nodes: self.nodes, token, retry: false,
-            }.lookup(column::Table::Text(text), index),
-            Lookup(token, table, index) => Bindings {
-                parser: self.parser, vars, nodes: self.nodes, token, retry: false,
-            }.lookup(column::Table::Register(&table.lanes, table.bits), index),
-            Inline(at, call) => self.parser.inline(*call, vars, self.nodes, at),
-        }
+        self.parser.select(vars, self.nodes, token, eq, parts)
+    }
+
+    // verus-boundary d95e0d5b425599d3808b0c86758895527ed2fa9c7d0d0da6968f38456f5c1610 Supply the original invocation and local checks at the call site.
+    fn inline(&mut self, token: usize, call: column::Invocation<'s,Function>) -> Result<Value> {
+        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
+        self.parser.inline(call, vars, self.nodes, token)
     }
 
     // verus-boundary 9e6c445043912e0fd83332a2fb5a81b5dc63080966280ca42ac115e7048d75a3 Release the private names before evaluating any pending parent.
@@ -524,13 +530,13 @@ impl<'a> Parser<'a> {
         Ok(a)
     }
 
-    // verus-boundary 96173bf6b8be94f7819e9864b14b452d3f4b5e2dfefe72f326369d2d341dadf5 Apply the checked selector to SSA nodes in source order.
+    // verus-boundary ffd23e000cbd7aa7c113cd503e34f6993d99e73e8e60b0a3726966df7a03168e Apply the checked selector to SSA nodes in source order.
     fn select(
         &self, vars: &Env, nodes: &mut Nodes, token: usize, eq: bool,
         (left, right, yes, no): (Value, Value, Value, Value),
     ) -> Result<Value> {
-        let condition = left.pair(&right, 64)?;
-        let result = yes.pair(&no, vars.default_bits)?;
+        let condition = column::pair(&left,&right,64).map_err(Value::pair_error)?;
+        let result = column::pair(&yes,&no,vars.default_bits).map_err(Value::pair_error)?;
         let (reg, bits) = (yes.reg, result.bits);
         let ty = Type { reg, bits, slots: result.count };
         let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
@@ -570,15 +576,8 @@ impl<'a> Parser<'a> {
                 column::InlineError::Host(message) => message,
             })
     }
-    // verus-boundary e44649ae579216ac7c9bcaf194b4360ca25d63638d779b33e02a40334e4c089b Bind checked arithmetic in lane order at the original operator position.
-    fn binary(
-        &self, vars: &Env, nodes: &mut Nodes, token: usize, x: Value, op: Op, y: Value,
-    ) -> Result<Value> {
-        let pair = x.pair(&y, vars.default_bits)?;
-        pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
-    }
 
-    // verus-boundary 6f262e26b981af32ee7937f740ff85df5ebce360030629cbb066a32d6ad78772 Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary f853a5adc1732e9b94ca1a3ea45fff8053d38d0ad3f2dc7a5324d10f76625b43 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -587,8 +586,9 @@ impl<'a> Parser<'a> {
     ) -> Result<Value> {
         use column::{ExprError as Error, PrefixError as E, OperandError::*, ReadError};
         let mut at = self.cursor;
+        let token = at.position;
         let answer = column::evaluate_expression(&mut at, &mut Evaluation {
-            parser: self, outer, outer_lane, folding: None, nodes,
+            parser: self, outer, outer_lane, folding: None, nodes, token,
         });
         self.cursor = at;
         answer.map_err(|err| match err {
@@ -611,6 +611,7 @@ impl<'a> Parser<'a> {
             },
             ReadError::Action(e) => match e {
                 Error::Host(message) => message,
+                Error::Pair(code) => Value::pair_error(code),
                 Error::Argument(at, i, callee) => format!(
                     "TYPE_ERROR: argument {} of {} at token {}", i+1, callee.name, at
                 ),
@@ -649,7 +650,7 @@ impl<'a> Parser<'a> {
             Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
         }
     }
-    // verus-boundary 7fefd4777388f99a16c3e508387b31b09fa1d0491cdc221eeaf604eaf40c4539 Resolve both expressions and forward the relation at its original token.
+    // verus-boundary c12f463226ede2bcb00f922999f65de5a757408abbb246ca9937bfd41c9193d0 Resolve both expressions and forward the relation at its original token.
     fn comparison(
         &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
         equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
@@ -666,7 +667,7 @@ impl<'a> Parser<'a> {
         if op == 0 {
             return Err("PROOF_GAP: unsupported postcondition".into());
         }
-        let pair = a.pair(&b, 64)?;
+        let pair = column::pair(&a,&b,64).map_err(Value::pair_error)?;
         let body = nodes.body_len;
         let mut host = Bindings { parser: self, vars, nodes, token: self.cursor.position, retry: false };
         pair.comparison(op, before, body, equal, ordered, &mut host).map_err(|e| match e {
