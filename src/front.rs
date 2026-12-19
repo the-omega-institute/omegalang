@@ -397,28 +397,30 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
 }
 
 impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
-    // verus-boundary a98208c050b0655312d33e6618b61199e28b6cc2b302a42f619e2bec10da83f7 Borrow the current lexical environment without copying the symbol table.
+    // verus-boundary 59b62124e8d6332e8bd78ab1f15797f201b2ec293750681196bcb50fe05f9974 Borrow the current lexical environment without copying the symbol table.
     fn inputs(&self) -> column::OperandScope<'_> {
         let (vars, lane) = match &self.folding {
             None => (self.outer, self.outer_lane),
             Some(f) => (&f.env, f.replay.lane.map(|i| (f.index.as_str(), i))),
         };
         column::OperandScope {
-            names: &vars.names, lane: lane.map(|(k,i)| (k.as_bytes(),i as u64)),
+            names: &vars.names, types: vars.types, used_width: self.parser.used_width,
+            lane: lane.map(|(k,i)| (k.as_bytes(),i as u64)),
             binding: self.parser.binding.map(|(k,v)| (k.as_bytes(),v)),
             pair: vars.pair_result, folding: vars.folding,
             calls: vars.prior.is_some(), mode: vars.contract_mode,
         }
     }
 
-    // verus-boundary d6c3d249de6e86d8f2b7e789a4559b20fb601d46775ae2f3aab322ce8b9c57cb Read the fold header and install the private environment at its seed.
-    fn fold(&mut self, c: &mut column::Cursor<'src>) -> Result<(usize,Type)> {
-        self.parser.cursor = *c;
-        let result = self.parser.open_fold(self.outer);
-        *c = self.parser.cursor;
-        let (count,ty,scope) = result?;
-        self.folding = Some(scope);
-        Ok((count,ty))
+    // verus-boundary 0e86796bb1d9351a6a976c6a4467a86090e922cb421891255c4fa8c800f1eeac Install the checked private names and the seed width in the lexical environment.
+    fn begin_fold(&mut self, index: &str, state: &str, ty: Type, used_width: bool) {
+        let mut env = self.outer.clone();
+        env.folding = true;
+        env.default_bits = ty.bits;
+        self.parser.used_width = used_width;
+        self.folding = Some(Folding {
+            env, index: index.to_owned(), replay: column::fold_replay(state.as_bytes().to_vec()),
+        });
     }
 
     // verus-boundary 2fab8a9204ffadf714776dd1c32b8036e87a0615389c77306daef21eb14c23a0 Bind the resolved export to its formal array and native input count.
@@ -483,12 +485,6 @@ impl<'a> Parser<'a> {
         let same = self.binding.is_some_and(|(key, _)| same_name(key, name));
         column::parameter(same, role, self.used_width)
     }
-    // verus-boundary 118a34a22c87b44efa036c94fb0c49b083ea46eb4e6f47e711925c2a30e1cdfd Read a numeric position outside the type's lane width.
-    fn number(&mut self) -> Result<u64> {
-        let raw = self.word()?.raw.as_bytes();
-        column::number_argument(raw, self.binding.map(|(k, v)| (k.as_bytes(), v)), false, self.used_width)
-            .0.ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
-    }
 
     // verus-boundary 4c16695e0d166d2c017037568c432245de938f2b700c63b7c660d816ef2d3efc Render the first rejected signature field or type at the supplied cursor.
     fn signature_error(&self, e: SignatureError<'_>) -> String {
@@ -516,14 +512,6 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 5278da80719d04cbb1d4e955b9c4baf1ab74784f9b0a286f122e955ae403421a Share the checked type reader for aliases and local annotations.
-    fn ty(&mut self, types: &Types) -> Result<Type> {
-        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        let (ty, used) = self.cursor.resolved_type(types, binding, self.used_width)
-            .map_err(|e| self.signature_error(e))?;
-        self.used_width = used;
-        Ok(ty)
-    }
     // verus-boundary 8344ebb1c7146e5b3e536e7e94fcfec258f89170888da4e2d37aa1cdeafe02e5 Submit the verified binding's width check or report capacity at the original token.
     fn intern(&self, vars: &Env, nodes: &mut Nodes, node: Node, token: usize, retry: bool, width: Option<u16>) -> Result<Atom> {
         let Some((a, check)) = nodes.index.bind_ssa(&mut nodes.ordered, node, self.node_base,
@@ -536,10 +524,6 @@ impl<'a> Parser<'a> {
         Ok(a)
     }
 
-    // verus-boundary baa447c4d85b42576c090fa6f200fca7e55e2b27bc4ac96f21004ff91a82cb03 Consume an operand terminal or a generated empty slot.
-    fn punctuation(&mut self, mark: u64) -> Result<()> {
-        self.consume(1, Slot::Operand(mark)).map(|_| ())
-    }
     // verus-boundary 96173bf6b8be94f7819e9864b14b452d3f4b5e2dfefe72f326369d2d341dadf5 Apply the checked selector to SSA nodes in source order.
     fn select(
         &self, vars: &Env, nodes: &mut Nodes, token: usize, eq: bool,
@@ -594,7 +578,7 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary 500d39592ecb2ef77c87780743cd1c08ce1add26b30081b7087c767b373f0ab6 Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary 6f262e26b981af32ee7937f740ff85df5ebce360030629cbb066a32d6ad78772 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -609,6 +593,7 @@ impl<'a> Parser<'a> {
         self.cursor = at;
         answer.map_err(|err| match err {
             ReadError::State => "TYPE_ERROR: duplicate fold state".into(),
+            ReadError::Header(e) => self.header_error(e),
             ReadError::Operand(e) => match e {
                 Reference(name, err) => Self::reference_error(name, err),
                 Prefix(e) => match e {
@@ -645,34 +630,6 @@ impl<'a> Parser<'a> {
             },
         })
     }
-    // verus-boundary 138690da84ef6e9d390dfa17efbcdd2ed9215c3daa1a84ec9a472fb24db64b26 Read the bounded fold header and isolate the accumulator environment before the seed.
-    fn open_fold<'s>(&mut self, outer: &Env<'s>) -> Result<(usize, Type, Folding<'s>)> {
-        let mut env = outer.clone();
-        env.folding = true;
-        let (mut index, mut count) = (String::new(), 0);
-        let mut state = String::new();
-        let mut ty = Type::default();
-        let plan = column::operand_form(true);
-        for &op in &plan {
-            match op {
-                32 => (index, count) = self.indices(outer, false)?,
-                33 => {
-                    state = self.ident()?;
-                    if !column::fresh_state(same_name(&state, &index), outer.names.get(&state).is_some()) {
-                        return Err("TYPE_ERROR: fold binding shadows an existing name".into());
-                    }
-                }
-                34 => {
-                    ty = self.ty(outer.types)?;
-                    env.default_bits = ty.bits;
-                }
-                _ => self.punctuation(op)?,
-            }
-        }
-        Ok((count, ty, Folding {
-            env, index, replay: column::fold_replay(state.into_bytes()),
-        }))
-    }
     // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.
     fn look(&self) -> u64 {
         self.cursor.tokens.first().map_or(0, |t| t.body)
@@ -681,26 +638,16 @@ impl<'a> Parser<'a> {
     fn fixed(&mut self, code: u64) -> Result<()> {
         self.consume(1, Slot::Body(code)).map(|_| ())
     }
-    // verus-boundary 8d03ade69b97cdb67cc73e935e19cc59488001843cc83186e3ffbfc7c147cace Bind the index and read the numeric extent at the generated range action.
-    fn indices(&mut self, vars: &Env, quantified: bool) -> Result<(String, usize)> {
-        let index = self.ident()?;
-        if vars.names.get(&index).is_some() {
-            return Err(format!(
-                "TYPE_ERROR: range index {index} shadows an existing name"
-            ));
+    // verus-boundary 7045fea1f73b230ba2c45b950e87ad6558e290c915a7b4583018a1a226ad3190 Render range and type failures at the first rejected token.
+    fn header_error(&self, error: column::HeaderError<'_>) -> String {
+        use column::HeaderError::*;
+        match error {
+            Signature(e) => self.signature_error(e),
+            Body(n) => format!("PARSE_ERROR: expected {}, got {:?}", TERMINALS[n as usize], self.peek()),
+            Index(key) => format!("TYPE_ERROR: range index {key} shadows an existing name"),
+            State => "TYPE_ERROR: fold binding shadows an existing name".into(),
+            Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
         }
-        let mut count = 0;
-        for op in column::body_frame(if quantified { 1 } else { 2 }) {
-            if op == 40 {
-                count = column::range_extent(self.number()?);
-                if count == 0 {
-                    return Err("TYPE_ERROR: range must be nonempty and finite".into());
-                }
-            } else {
-                self.fixed(op)?;
-            }
-        }
-        Ok((index, count))
     }
     // verus-boundary 7fefd4777388f99a16c3e508387b31b09fa1d0491cdc221eeaf604eaf40c4539 Resolve both expressions and forward the relation at its original token.
     fn comparison(
@@ -727,7 +674,7 @@ impl<'a> Parser<'a> {
             column::RelationError::Host(message) => message,
         })
     }
-    // verus-boundary 44be5f32d10d2105486c9f75b5837cfc1c686b3501b391bb9eb3df24c8cd46f8 Resolve the optional binder and forward its saved input to the clause cursor.
+    // verus-boundary 842fa3ea94950ee0096f6a1627c24fb89e720d06b24b02a2022663a02dfcf5b6 Resolve the optional binder and forward its saved input to the clause cursor.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
@@ -738,9 +685,11 @@ impl<'a> Parser<'a> {
         let (name, n) = if quantifier == 0 {
             (String::new(), 0)
         } else {
-            let binder = self.indices(vars, true)?;
+            let binding = self.binding.map(|(k,v)| (k.as_bytes(),v));
+            let (name,count) = self.cursor.read_range(&vars.names,binding,true)
+                .map_err(|e| self.header_error(e))?;
             initial = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
-            binder
+            (name.to_owned(),count)
         };
         let mut host = Clauses { parser: *self, vars, nodes, name };
         self.cursor.clauses(&mut host, &mut self.used_width, mode, n, guard, initial, outer)
