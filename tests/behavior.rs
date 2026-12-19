@@ -7215,6 +7215,27 @@ fn zero_contract_rejects_wrong_sources_and_preserves_call_and_overflow_checks() 
 }
 
 #[test]
+fn selection_uses_the_requested_axis_and_preserves_the_other_lane() {
+    let src = "fn pick(x:Reg[2,8],y:Reg[2,8],i:U64)->Reg[2,8] witness(x=[1,2],y=[5,7],i=0)
+        requires i<=1 ensures forall j in 0..2 => result[j]==select(x[i]<=y[i],x[j],y[j])
+        {return select(x[i]<=y[i],x,y);}";
+    for equal in [false,true] {
+        let program = if equal { src.replace("x[i]<=y", "x[i]==y") } else { src.to_owned() };
+        let f = front::parse(&program).unwrap().remove(0);
+        let cert = finite::encode(&f).unwrap();
+        for (x,y) in [([0,255],[255,0]), ([3,5],[3,4]), ([8,7],[9,7])] {
+            for i in 0..2 {
+                let yes = if equal { x[i] == y[i] } else { x[i] <= y[i] };
+                let expected = if yes { x } else { y };
+                let input = [x[0],x[1],y[0],y[1],i as u64];
+                assert_eq!(native::interpret(&f, &input).unwrap().1, expected);
+                assert_eq!(cert.observe(&input).unwrap().1, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn selection_lookup_visits_only_available_views_in_source_order() {
     use column::{Atom::Temp, Intern, WordCache, Node::Select};
     let query = [Temp(0), Temp(1), Temp(2), Temp(3)];

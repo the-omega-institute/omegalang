@@ -353,14 +353,15 @@ struct Evaluation<'a, 'src, 's> {
     folding: Option<Folding<'s>>,
     nodes: &'a mut Nodes,
     token: usize,
+    retry: bool,
 }
 
 impl Evaluation<'_, '_, '_> {
-    // verus-boundary 4c61b3d1714b24cd528fc98e528cea62b6759bf7ecf165cb244c7733bdd4ec59 Use the active fold or caller environment at the current source position.
+    // verus-boundary 8666ebe2e254b9476191729fa8253c5db73fd06ce5d0b75818f6ab40ded5a9b8 Use the active fold or caller environment at the current source position.
     fn bindings(&mut self) -> Bindings<'_, '_, '_> {
         Bindings {
             parser: self.parser, vars: self.folding.as_ref().map_or(self.outer, |f| &f.env),
-            nodes: self.nodes, token: self.token, retry: false,
+            nodes: self.nodes, token: self.token, retry: self.retry,
         }
     }
 }
@@ -378,16 +379,21 @@ impl column::WordHost for Evaluation<'_, '_, '_> {
 }
 
 impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
-    // verus-boundary fee34ac552ea71f4adb12f379a0f39a7d757633f3183f17c78d6ef9abfb11d10 Start a fresh request with the width of the active lexical environment.
+    // verus-boundary 3d167688c7f609f84581849080e20068319b0477a06e36755f51635058e77f90 Start a fresh request with the width of the active lexical environment.
     fn begin(&mut self, token: usize) -> u16 {
         self.token = token;
+        self.retry = false;
         self.folding.as_ref().map_or(self.outer, |f| &f.env).default_bits
     }
 
-    // verus-boundary f79c8b7f2b790f7b8370dbf14e640bc1557711b63c542a3458013e782c62f93b Use the current SSA body and projection table for selection.
-    fn select(&mut self, token: usize, eq: bool, parts: (Value,Value,Value,Value)) -> Result<Value> {
+    // verus-boundary 9f912fdb1a243aea742c7d77c223bd46eb16910b583abea8ca1cce190e004128 Supply the current body and view table, retaining the checked retry flag for this request.
+    fn projection(&mut self, condition: &column::Pair, out: &column::Pair, equal: bool) -> Option<Vec<Atom>> {
         let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
-        self.parser.select(vars, self.nodes, token, eq, parts)
+        let nodes = &mut self.nodes;
+        let (cached,retry) = condition.selection(out,equal,vars.contract_mode,nodes.body_len,
+            nodes.ordered.len(),&nodes.index,&mut nodes.projections);
+        self.retry = retry;
+        cached
     }
 
     // verus-boundary d95e0d5b425599d3808b0c86758895527ed2fa9c7d0d0da6968f38456f5c1610 Supply the original invocation and local checks at the call site.
@@ -530,22 +536,6 @@ impl<'a> Parser<'a> {
         Ok(a)
     }
 
-    // verus-boundary ffd23e000cbd7aa7c113cd503e34f6993d99e73e8e60b0a3726966df7a03168e Apply the checked selector to SSA nodes in source order.
-    fn select(
-        &self, vars: &Env, nodes: &mut Nodes, token: usize, eq: bool,
-        (left, right, yes, no): (Value, Value, Value, Value),
-    ) -> Result<Value> {
-        let condition = column::pair(&left,&right,64).map_err(Value::pair_error)?;
-        let result = column::pair(&yes,&no,vars.default_bits).map_err(Value::pair_error)?;
-        let (reg, bits) = (yes.reg, result.bits);
-        let ty = Type { reg, bits, slots: result.count };
-        let plan = column::project(vars.contract_mode, ty, nodes.body_len, nodes.ordered.len());
-        let cached = if plan != 0 {
-            condition.projected(&nodes.index, &mut nodes.projections, eq, &result, plan)
-        } else { None };
-        let retry = column::seek(plan, !nodes.projections.is_empty()).1;
-        condition.choose(eq, &result, cached, &mut Bindings { parser: self, vars, nodes, token, retry })
-    }
 
     // verus-boundary 7faa66dc93002ee196a996f767f90904d4aba6b6bb6fafe85dce0553ad3293b0 Render the first failed name, subscript or terminator selected by the operand reader.
     fn reference_error(name: &str, error: column::ReferenceError<'_>) -> String {
@@ -577,7 +567,7 @@ impl<'a> Parser<'a> {
             })
     }
 
-    // verus-boundary f853a5adc1732e9b94ca1a3ea45fff8053d38d0ad3f2dc7a5324d10f76625b43 Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary 362ecafa9660ab4fcf83ed5b6f81578b3f56f6f149fa2514800af96d73013ac6 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -588,7 +578,7 @@ impl<'a> Parser<'a> {
         let mut at = self.cursor;
         let token = at.position;
         let answer = column::evaluate_expression(&mut at, &mut Evaluation {
-            parser: self, outer, outer_lane, folding: None, nodes, token,
+            parser: self, outer, outer_lane, folding: None, nodes, token, retry: false,
         });
         self.cursor = at;
         answer.map_err(|err| match err {

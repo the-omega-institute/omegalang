@@ -6589,9 +6589,12 @@ pub(crate) trait EvalHost<'s,T: 's>: WordHost {
     fn begin(&mut self, token: usize) -> u16;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> r.unwrap().lanes.len() > 0 && r.unwrap().bits <= 4096,
+        requires condition.valid(), out.valid(),
+        ensures final(self).failure().is_none(), final(self).bindings().len() == 0,
+            final(self).limits().len() == 0,
+            r.is_some() ==> r.unwrap().len() == out.count && out.bits <= 64,
     ))]
-    fn select(&mut self, token: usize, eq: bool, parts: (Value,Value,Value,Value)) -> Result<Value,String>;
+    fn projection(&mut self, condition: &Pair, out: &Pair, equal: bool) -> Option<Vec<Atom>>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> r.unwrap().lanes.len() > 0 && r.unwrap().bits <= 4096,
@@ -6629,10 +6632,22 @@ fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &
                 Err(e) => Err(ExprError::Host(e)),
             };
         }
-        Select(at,eq,parts) => return match host.select(at,eq,parts) {
-            Ok(v) => Ok(v),
-            Err(e) => Err(ExprError::Host(e)),
-        },
+        Select(at,eq,(left,right,yes,no)) => {
+            let width = host.begin(at);
+            let condition = match operands(&left,&right,64) {
+                Ok(pair) => pair,
+                Err(code) => return Err(ExprError::Pair(code)),
+            };
+            let out = match operands(&yes,&no,width) {
+                Ok(pair) => pair,
+                Err(code) => return Err(ExprError::Pair(code)),
+            };
+            let cached = host.projection(&condition,&out,eq);
+            return match condition.choose(eq,&out,cached,host) {
+                Ok(v) => Ok(v),
+                Err(e) => Err(ExprError::Host(e)),
+            };
+        }
         Inline(at,call) => return match host.inline(at,*call) {
             Ok(v) => Ok(v),
             Err(e) => Err(ExprError::Host(e)),
@@ -10395,6 +10410,27 @@ impl Pair<'_> {
         }
         if let Some((Atom::Temp(i),Atom::Temp(j))) = pair { views.remember(i,j); }
         output
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), out.valid(), body_slots(idx), mode <= 4,
+        ensures
+            r.0.is_some() || r.1 ==> body == used && (mode == 2 || mode == 3) && out.bits <= 64,
+            r.1 ==> !out.left.reg,
+            r.0.is_some() ==> r.0.unwrap().len() == out.count,
+            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read)
+                ==> final(views).sound(read)
+                    && (r.0.is_some() ==> self.choices(out,equal,read,r.0.unwrap()@)),
+    ))]
+    pub(crate) fn selection(&self, out: &Pair, equal: bool, mode: u64, body: usize,
+        used: usize, idx: &NodeIndex, views: &mut Projections) -> (Option<Vec<Atom>>,bool)
+    {
+        let ty = Type { reg: out.left.reg, bits: out.bits, slots: out.count };
+        let plan = project(mode,ty,body,used);
+        if plan == 0 { return (None,false); }
+        let cached = self.projected(idx,views,equal,out,plan);
+        let retry = seek(plan,!views.is_empty()).1;
+        (cached,retry)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
