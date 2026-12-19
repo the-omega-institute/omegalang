@@ -1931,7 +1931,136 @@ pub(crate) struct ValidationScope<'a> {
     pub(crate) looped: bool,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires split <= size,
+    ensures r == if success { (split,size,count) } else { (0usize,split,0usize) },
+))]
+fn validation_span(success: bool, split: usize, size: usize, count: usize) -> (usize,usize,usize) {
+    let [a,b,c] = generated_validation::omega_span([
+        success as u64,split as u64,size as u64,count as u64,
+    ]).1;
+    (a as usize,b as usize,c as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires query <= 3,
+    ensures r.0 == (query == 1 && (x is Temp || y is Temp)),
+        r.1 == if query != 1 { 0int } else if same { 1 } else if found { 2 } else { 0 },
+))]
+fn validation_difference(query: u64, x: Atom, y: Atom, same: bool, found: bool) -> (bool,u64) {
+    let [lookup,route] = generated_validation::omega_difference([
+        query,key(x).0,key(y).0,same as u64,found as u64,
+    ]).1;
+    (lookup == 1,route)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires prior.len() == limits.len(),
+    ensures r.is_none() == match a { Atom::Temp(j) => j >= prior.len(), _ => false },
+))]
+fn validation_term(a: Atom, inputs: &[Interval], limits: &[Interval], prior: &[Node]) -> Option<Term> {
+    let Some(x) = validation_limit(a,inputs,limits) else { return None; };
+    let source = match a { Atom::Temp(j) => Some(prior[j]), _ => None };
+    Some(term(a,x,source))
+}
+
 impl ValidationScope<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires limits.len() < nodes.len() <= 4096, split <= nodes.len(),
+        ensures r.is_err() ==> 1 <= r.unwrap_err() <= 4,
+            old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
+    ))]
+    fn validation_node(&self, nodes: &[Node], split: usize, inputs: &[Interval],
+        limits: &[Interval], roots: &mut Vec<Atom>) -> Result<Interval,u64>
+    {
+        let i = limits.len();
+        let node = nodes[i];
+        let (prior,_) = nodes.split_at(i);
+        let (op,limb,x,y,carry,query) = match inspect(node) {
+            Inspection::Choice(left,right,yes,no) => {
+                let Some(a) = validation_term(left,inputs,limits,prior) else { return Err(4); };
+                let Some(b) = validation_term(right,inputs,limits,prior) else { return Err(4); };
+                let Some(c) = validation_term(yes,inputs,limits,prior) else { return Err(4); };
+                let Some(d) = validation_term(no,inputs,limits,prior) else { return Err(4); };
+                return Ok(select_interval(a,b,c,d));
+            }
+            Inspection::Arithmetic(op,limb,x,y,carry,query) => (op,limb,x,y,carry,query),
+        };
+        let Some(a) = validation_limit(x,inputs,limits) else { return Err(4); };
+        let Some(b) = validation_limit(y,inputs,limits) else { return Err(4); };
+        if query == 1 {
+            if roots.is_empty() && validation_difference(query,x,y,false,false).0 {
+                validation_roots(nodes,roots);
+            }
+            let diff = Node::Binary(Op::Sub,word_root(x,roots),word_root(y,roots));
+            let source = remainder(prior,node);
+            match validation_difference(query,x,y,diff.zero_source().is_some(),source.is_some()).1 {
+                1 => return Ok(Interval { lo: 0, hi: 0 }),
+                2 => return match validation_limit(source.unwrap(),inputs,limits) {
+                    Some(bound) => Ok(bound), None => Err(4),
+                },
+                _ => {}
+            }
+        }
+        let c = match carry {
+            Some(bit) => match validation_limit(bit,inputs,limits) {
+                Some(bound) => bound.hi, None => return Err(4),
+            },
+            None => 0,
+        };
+        let direct = query != 0 && self.validation_direct((y,b.hi),(x,a.lo),c);
+        let ordered = match evidence(query,direct) {
+            Evidence::Absent => false,
+            Evidence::Direct => true,
+            Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Node(i,node)),
+            Evidence::Borrow => {
+                let bit = carry.unwrap();
+                let (prefix,_) = nodes.split_at(split);
+                cleared_borrow(prefix,self.pre,x,y,bit) || cleared_borrow(prefix,self.active,x,y,bit)
+            }
+        };
+        let (code,bound) = arithmetic_bound(op,limb,a,b,c,ordered);
+        if code == 0 { Ok(bound) } else { Err(code) }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires split <= nodes.len() <= 4096,
+            old(limits).len() == if success { split } else { 0usize },
+        ensures r.is_none() ==> final(limits).len() == if success { nodes.len() } else { split },
+            r.is_some() ==> r.unwrap().0 == final(limits).len()
+                && old(limits).len() <= r.unwrap().0 < (if success { nodes.len() } else { split })
+                && 1 <= r.unwrap().1 <= 4,
+            final(limits)@.take(old(limits).len() as int) == old(limits)@,
+    ))]
+    fn validation_nodes(&self, nodes: &[Node], split: usize, success: bool, inputs: &[Interval],
+        limits: &mut Vec<Interval>, roots: &mut Vec<Atom>) -> Option<(usize,u64)>
+    {
+        let (mut i,end,count) = validation_span(success,split,nodes.len(),self.active.len());
+        let (active,_) = self.active.split_at(count);
+        let scope = ValidationScope { active, ..*self };
+        while i < end {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                limits.len() == i, i <= end, end <= nodes.len(), nodes.len() <= 4096,
+                split <= nodes.len(), scope.active.len() == count,
+                verus_proof_expr!(end == if success { nodes.len() } else { split }),
+                verus_proof_expr!(scope.active@ == if success { self.active@ } else { Seq::empty() }),
+                verus_proof_expr!(old(limits).len() <= i),
+                verus_proof_expr!(limits@.take(old(limits).len() as int) == old(limits)@),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(end-i);
+            let result = scope.validation_node(nodes,split,inputs,limits,roots);
+            let (_,next) = validation_verdict(i,Some(result.is_ok()));
+            match result {
+                Ok(bound) => limits.push(bound),
+                Err(code) => return Some((i,code)),
+            }
+            i = next;
+        }
+        None
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r ==> !self.looped && match source {
             OrderSource::Node(i,Node::Binary(Op::Sub,x,y)) => i >= self.prefix
@@ -1982,6 +2111,82 @@ impl ValidationScope<'_> {
         }
         None
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ValidationError {
+    Witness, Countdown, Post, Node(usize,u64), Check(usize),
+}
+
+// Inputs hold the bounds from the premises alone. Guard refinement happens
+// after the predicate prefix, even when no ordinary arithmetic follows it.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires nodes.len() <= 4096,
+    ensures match r {
+        Err(ValidationError::Check(i)) => i < checks.len(),
+        Err(ValidationError::Node(i,code)) => i < nodes.len() && 1 <= code <= 4,
+        Err(ValidationError::Witness) => got != old(ranges).len(),
+        _ => got == old(ranges).len(),
+    },
+))]
+pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paired: bool,
+    prefix: usize, post: &[Edge], failed: &[Edge], checks: &[(Edge,bool)],
+    got: usize, countdown: Option<Countdown>, ranges: &mut [Interval]) -> Result<(),ValidationError>
+{
+    use ValidationPass::*;
+    let high = input_limit(input_range(Atom::Param(0),ranges)).hi;
+    match admission(got,ranges.len(),countdown,high) {
+        1 => return Err(ValidationError::Witness),
+        2 => return Err(ValidationError::Countdown),
+        _ => {}
+    }
+    let looped = countdown.is_some();
+    let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
+    let (active,_) = guard.split_at(count);
+    let scope = ValidationScope { pre,active,prefix,paired,looped };
+    let plan = validation_plan(post.len(),failed.len(),split,nodes.len(),count,checks.len());
+    let mut roots = Vec::new();
+    let mut limits = Vec::with_capacity(nodes.len());
+    let mut p = 0usize;
+    while p < 6 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            p <= 6, split <= nodes.len(), nodes.len() <= 4096, ranges.len() == got,
+            verus_proof_expr!(old(ranges).len() == got),
+            verus_proof_expr!(limits.len() == if p <= 2 { 0usize } else if p <= 4 { split } else { nodes.len() }),
+            verus_proof_expr!(plan[0] == if post.len() > 0 { Equalities(false) } else { Skip }),
+            verus_proof_expr!(plan[1] == if failed.len() > 0 { Equalities(true) } else { Skip }),
+            verus_proof_expr!(plan[2] == if split > 0 { Nodes(false) } else { Skip }),
+            verus_proof_expr!(plan[3] == if count > 0 { Guard } else { Skip }),
+            verus_proof_expr!(plan[4] == if split < nodes.len() { Nodes(true) } else { Skip }),
+            verus_proof_expr!(plan[5] == if checks.len() > 0 { Checks } else { Skip }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(6-p);
+        match plan[p] {
+            Skip => {}
+            Equalities(other) => {
+                let rows = if other { failed } else { post };
+                if validation_equalities(rows,other,nodes,&mut roots).is_some() {
+                    return Err(ValidationError::Post);
+                }
+            }
+            Nodes(success) => {
+                if let Some((i,code)) = scope.validation_nodes(nodes,split,success,ranges,
+                    &mut limits,&mut roots) {
+                    return Err(ValidationError::Node(i,code));
+                }
+            }
+            Guard => propagate(pre,active,ranges),
+            Checks => {
+                if let Some(i) = scope.validation_checks(checks,ranges,&limits) {
+                    return Err(ValidationError::Check(i));
+                }
+            }
+        }
+        p += 1;
+    }
+    Ok(())
 }
 
 pub type NodeKey = [u64; 9];

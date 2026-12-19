@@ -321,6 +321,40 @@ fn validation_checks_use_chains_only_for_calls_and_read_only_available_nodes() {
 }
 
 #[test]
+fn validation_preserves_the_first_failure_across_passes_and_node_forms() {
+    use column::{Atom::*, Node::*, Op::*};
+    let mut f = front::Function {
+        inputs: 1, guard: vec![(Param(0),Const(7))], fallback: vec![Const(0)],
+        post: vec![(Const(2),Const(1))], otherwise: vec![(Const(0),Param(0))],
+        nodes: vec![
+            Binary(Add,Param(0),Const(1)),
+            Binary(Sub,Const(0),Param(0)),
+            Limb { op: Add, x: Param(0), y: Const(0), carry: Const(2), high: true },
+        ],
+        predicate_len: 1, ..Default::default()
+    };
+    f.checks.insert((Param(0),Const(3)),"bit width");
+    let failure = |f: &front::Function| proof::validate(f).unwrap_err();
+    assert_eq!(failure(&f),"PROOF_GAP: missing complete witness");
+    f.witness.push(1);
+    assert_eq!(failure(&f),"PROOF_GAP: SSA expression differs from postcondition");
+    f.post.clear();
+    assert_eq!(failure(&f),"PROOF_GAP: SSA expression differs from postcondition");
+    f.otherwise.clear();
+    assert_eq!(failure(&f),"PROOF_GAP: OBL_HORIZON_U64 node 0");
+    f.predicate_len = 0;
+    assert_eq!(failure(&f),"PROOF_GAP: OBL_SUB_EXACT node 1");
+    f.nodes[1] = Binary(Sub,Temp(0),Param(0));
+    assert_eq!(failure(&f),"PROOF_GAP: invalid carry");
+    f.nodes[2] = Limb { op: Sub, x: Temp(1), y: Const(1), carry: Const(0), high: false };
+    assert_eq!(failure(&f),"PROOF_GAP: bit width Param(0) <= Const(3)");
+    f.guard[0].1 = Const(3);
+    proof::validate(&f).unwrap();
+    f.nodes[2] = Select { left: Temp(1), right: Const(1), yes: Temp(0), no: Temp(2) };
+    assert_eq!(failure(&f),"PROOF_GAP: invalid operand");
+}
+
+#[test]
 fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
     use column::{Atom::*, ValidationPass::*};
     for mask in 0usize..64 {
