@@ -3,7 +3,7 @@ use crate::{
     Result,
     column::{self, DeclError, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
 };
-use std::{cell::RefCell, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
+use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
@@ -133,25 +133,29 @@ impl column::Callee for Function {
     }
 }
 
+impl column::BoundStore for Checks {
+    // verus-boundary a94c9bdff9a270e25a67f01ad9f8425277f3923a9f001505f51e134db291b019 Report complete-key membership, table size and retained prefix from the same table.
+    fn lookup(&self, key: Bound) -> (bool,usize,usize) {
+        (self.reasons.contains_key(&key), self.reasons.len(), self.prefix)
+    }
+
+    // verus-boundary 6a4cf675b20ac398e1ba03fdb085596a4fa4079403556ec166db94c38680e50d Write a fresh key and the verified prefix while holding exclusive access.
+    fn store(&mut self, key: Bound, reason: &'static str, prefix: usize) {
+        self.reasons.insert(key,reason);
+        self.prefix = prefix;
+    }
+}
+
 impl Env<'_> {
-    // verus-boundary 1cf77e73eeba29bf4fe7c0f009877870e23b214714661a0081cba3df59668cd7 Intern a local obligation once, preserving the first diagnostic and the existing capacity.
+    // verus-boundary 6028f6faa063f561753a4b889181cff696aee688349847807b6194d366591095 Hold one exclusive borrow across registration and report capacity at the source token.
     fn obligation(&self, key: Bound, reason: &'static str, token: usize) -> Result<()> {
-        let mut checks = self.checks.borrow_mut();
-        let used = checks.reasons.len();
-        let entry = checks.reasons.entry(key);
-        let known = matches!(entry, Entry::Occupied(_));
-        match (column::merge_bound(known, used, SSA_NODES), entry) {
-            (1, Entry::Occupied(_)) => {}
-            (2, Entry::Vacant(slot)) => {
-                slot.insert(reason);
-                checks.prefix = column::check_prefix(checks.prefix, key);
-            }
-            _ => return Err(format!("CAPACITY: local bounds at token {token}")),
+        if !column::register(&mut *self.checks.borrow_mut(),key,reason) {
+            return Err(format!("CAPACITY: local bounds at token {token}"));
         }
         Ok(())
     }
-
 }
+
 type Types = Symbols<Type>;
 
 

@@ -698,22 +698,6 @@ pub fn omega_predicate_step(x: [u64; 4]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[1] <= 4097u64 && x[2] <= 4097u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (x[1] as int) <= (x[2] as int) { x[2] as int } else { x[1] as int };
-                let t1 = if (x[0] as int) <= (t0 as int) { t0 as int } else { x[0] as int };
-                r.1[0] == t1
-            },
-))]
-pub fn omega_keep(x: [u64; 3]) -> (bool, [u64; 1]) {
-    assert!(x[1] <= 4097u64 && x[2] <= 4097u64);
-    let t0 = if x[1] <= x[2] { x[2] } else { x[1] };
-    let t1 = if x[0] <= t0 { t0 } else { x[0] };
-    (true, [t1])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 262144u64 && 1u64 <= x[1] && x[1] <= 64u64 && x[2] <= 64u64 && x[2] <= x[1] && x[3] <= 1u64 && x[5] <= 1u64 && x[6] <= 4096u64 && x[7] <= 63u64,
     ensures r.0 == (true),
             r.0 ==> {

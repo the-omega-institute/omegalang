@@ -1,5 +1,25 @@
 // A non-trivial proof needs distinct input parameters and an intermediate.
 
+// Keep both sides of each check alive when a contract suffix is discarded.
+fn keep(prior:U64,left:U64,right:U64) -> U64
+    witness(prior=1,left=0,right=2) requires left<=4097 && right<=4097
+    ensures result==select(prior<=select(left<=right,right,left),select(left<=right,right,left),prior)
+{
+    let last=select(left<=right,right,left);
+    return select(prior<=last,last,prior);
+}
+
+// Only a new check extends the prefix retained during equation reduction.
+fn register(known:U64,used:U64,prior:U64,left:U64,right:U64) -> Reg[2]
+    witness(known=0,used=4095,prior=2,left=1,right=4)
+    requires known<=1 && left<=4097 && right<=4097
+    ensures result==[select(known==1,select(used<=4096,1,0),select(used<=4095,2,0)),
+        select(known==1,prior,select(used<=4095,keep(prior,left,right),prior))]
+{
+    let action=select(known==1,select(used<=4096,1,0),select(used<=4095,2,0));
+    return [action,select(known==1,prior,select(used<=4095,keep(prior,left,right),prior))];
+}
+
 // Match flattened input words, nodes, premises, local checks and outputs.
 fn aligned(plan:Reg[5],actual:Reg[5],slots:U64,bits:U64) -> U64
     witness(plan=[3,1,0,2,2],actual=[3,1,0,2,2],slots=2,bits=8)

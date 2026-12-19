@@ -206,15 +206,6 @@ fn room(count:U64,capacity:U64) -> U64
     return select(count<=capacity,1,0);
 }
 
-// Every local check keeps the first reason (1), inserts (2), or fails (0).
-fn merge(known:U64,used:U64,capacity:U64) -> U64
-    witness(known=1,used=4096,capacity=4096)
-    requires known<=1 && capacity<=4096
-    ensures result==select(1<=known,select(used<=capacity,1,0),select(capacity<=used,0,2))
-{
-    return select(1<=known,room(used,capacity),select(capacity<=used,0,2));
-}
-
 // After a primary, reject (0), extend the left side (1/2) or return (3).
 // The outer expression leaves its delimiter for the enclosing production.
 fn continuation(action:U64) -> Reg[2]

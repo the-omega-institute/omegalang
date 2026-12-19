@@ -7578,17 +7578,6 @@ impl Call {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires capacity <= 4096,
-    ensures r <= 2,
-        (r == 0) == (used + (if known { 0int } else { 1 }) > capacity),
-        (r == 1) == (known && used <= capacity),
-        (r == 2) == (!known && used < capacity),
-))]
-pub fn merge_bound(known: bool, used: usize, capacity: usize) -> u64 {
-    generated_operand::omega_merge([known as u64, used as u64, capacity as u64]).1[0]
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires match atom {
         Atom::Param(i) => source == (if i < args.len() { 1int } else { 0 }),
         Atom::Const(_) => source == 2,
@@ -9979,7 +9968,7 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r <= 4097,
+    ensures r <= 4097, r == depth_needed(a),
         forall|limit:usize| limit <= 4096 ==> (r <= limit) == #[trigger] retained(a,limit),
 ))]
 fn needed(a: Atom) -> usize {
@@ -9987,14 +9976,98 @@ fn needed(a: Atom) -> usize {
     generated_decl::omega_needed([tag,i]).1[0] as usize
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait BoundState {
+        spec fn reasons(&self) -> Map<(Atom,Atom), &'static str>;
+        spec fn prefix(&self) -> usize;
+    }
+
+    pub open spec fn depth_needed(a: Atom) -> int {
+        match a { Atom::Temp(i) => if i < 4096 { i + 1 } else { 4097 }, _ => 0 }
+    }
+
+    pub open spec fn covered_checks(m: Map<(Atom,Atom), &'static str>, n: usize) -> bool {
+        forall|k:(Atom,Atom)| #[trigger] m.contains_key(k) ==> retained(k.0,n) && retained(k.1,n)
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait BoundState {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> BoundState for T {}
+
+pub(crate) trait BoundStore: BoundState {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.0 == self.reasons().contains_key(key), r.1 == self.reasons().len(),
+            r.2 == self.prefix(),
+    ))]
+    fn lookup(&self, key: (Atom,Atom)) -> (bool,usize,usize);
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires !old(self).reasons().contains_key(key), old(self).reasons().len() < 4096,
+        ensures final(self).reasons() == old(self).reasons().insert(key,reason),
+            final(self).prefix() == prefix,
+    ))]
+    fn store(&mut self, key: (Atom,Atom), reason: &'static str, prefix: usize);
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures forall|limit:usize| limit <= 4096 ==> (r <= limit) ==
-        (prior <= limit && #[trigger] retained(pair.0,limit) && retained(pair.1,limit)),
+    ensures r.0 <= 2,
+        (r.0 == 1) == (known && used <= 4096),
+        (r.0 == 2) == (!known && used < 4096),
+        r.0 != 2 ==> r.1 == prior,
+        r.0 == 2 ==> r.1 == vstd::math::max(prior as int,vstd::math::max(depth_needed(pair.0),depth_needed(pair.1))),
 ))]
-pub fn check_prefix(prior: usize, pair: (Atom,Atom)) -> usize {
-    let x = needed(pair.0);
-    let y = needed(pair.1);
-    generated_decl::omega_keep([prior as u64, x as u64, y as u64]).1[0] as usize
+pub(crate) fn registration(known: bool, used: usize, prior: usize, pair: (Atom,Atom)) -> (u64,usize) {
+    let (_, [action,prefix]) = generated_validation::omega_register([
+        known as u64, used as u64, prior as u64, needed(pair.0) as u64, needed(pair.1) as u64,
+    ]);
+    (action,prefix as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (old(table).reasons().len() < 4096 ||
+            (old(table).reasons().len() == 4096 && old(table).reasons().contains_key(key))),
+        if !r || old(table).reasons().contains_key(key) {
+            *final(table) == *old(table)
+        } else {
+            final(table).reasons() == old(table).reasons().insert(key,reason)
+        },
+        forall|n:usize| n <= 4096 &&
+            ((old(table).prefix() <= n) == covered_checks(old(table).reasons(),n))
+            ==> ((final(table).prefix() <= n) == #[trigger] covered_checks(final(table).reasons(),n)),
+))]
+pub(crate) fn register<H: BoundStore>(table: &mut H, key: (Atom,Atom), reason: &'static str) -> bool {
+    let (known, used, prior) = table.lookup(key);
+    let (action, prefix) = registration(known,used,prior,key);
+    if action == 2 {
+        table.store(key,reason,prefix);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|n:usize| n <= 4096 &&
+                ((old(table).prefix() <= n) == covered_checks(old(table).reasons(),n))
+                implies ((table.prefix() <= n) == #[trigger] covered_checks(table.reasons(),n)) by {
+                assert(n <= 4096);
+                assert((prefix <= n) == (prior <= n && retained(key.0,n) && retained(key.1,n)));
+                if table.prefix() <= n {
+                    assert(covered_checks(old(table).reasons(),n));
+                    assert forall|k:(Atom,Atom)| #[trigger] table.reasons().contains_key(k)
+                        implies retained(k.0,n) && retained(k.1,n) by {
+                        if k != key { assert(old(table).reasons().contains_key(k)); }
+                    }
+                } else if covered_checks(table.reasons(),n) {
+                    assert(table.reasons().contains_key(key));
+                    assert forall|k:(Atom,Atom)| #[trigger] old(table).reasons().contains_key(k)
+                        implies retained(k.0,n) && retained(k.1,n) by {
+                        assert(table.reasons().contains_key(k));
+                    }
+                }
+            }
+        }
+    }
+    action != 0
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
