@@ -583,10 +583,15 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
             for finite in [false, true] {
                 let mut expected = [true; 10];
                 expected[..4].copy_from_slice(&[false, finite, module, module]);
-                assert_eq!(column::outputs(module, finite, false, count), Some(expected));
+                let plan = column::outputs(module, finite, false, count).unwrap();
+                assert_eq!(plan.slots, expected);
+                use column::RustFile::*;
+                assert_eq!(plan.sources, [
+                    module.then_some((2, Module)), module.then_some((3, Driver)), Some((7, Program)),
+                ]);
                 expected[0] = true;
                 assert_eq!(
-                    column::outputs(module, finite, true, count),
+                    column::outputs(module, finite, true, count).map(|p| p.slots),
                     (finite && count == 1).then_some(expected),
                     "module={module}, finite={finite}, functions={count}"
                 );
@@ -1469,6 +1474,28 @@ fn proof_units_follow_definitions_and_stop_at_the_first_invalid_witness() {
     assert_eq!(proof::emit("", &fs).unwrap_err(), "INVALID_INPUT: mid witness violates requires (9 > 8)");
     fs[1].witness[0] = 8;
     assert_eq!(proof::emit("", &fs).unwrap_err(), "PROOF_GAP: missing complete witness");
+}
+
+#[test]
+fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
+    let mut fs = front::parse(ADD).unwrap();
+    fs.reverse();
+    let ((target, _), units) = proof::generate("", &fs).unwrap();
+    let plan = column::outputs(true, true, false, fs.len()).unwrap();
+    let [lib, driver, program] = plan.sources.map(|source| native::file(&units, source.unwrap().1));
+    let mut positions = [0; 5];
+    for (i, f) in fs.iter().enumerate() {
+        let signature = format!("fn omega_{}(", f.name);
+        let dispatch = format!("{i} => {{ let (b,v) = omega_{}(", f.name);
+        let theorem = format!("theorem {}_sound:", f.name);
+        for (j, (text, pattern)) in [
+            (&target, &theorem), (&lib, &signature), (&program, &signature),
+            (&program, &dispatch), (&driver, &dispatch),
+        ].into_iter().enumerate() {
+            let start = positions[j];
+            positions[j] += text[start..].find(pattern).unwrap() + pattern.len();
+        }
+    }
 }
 
 #[test]

@@ -13123,20 +13123,36 @@ pub fn render_step(pos: usize, slot: usize, count: usize, raw: u64) -> (u8, usiz
     (event as u8, next as usize, field as usize)
 }
 
-// The host binds these ten positions to paths in publication order.
+pub struct OutputPlan {
+    pub slots: [bool; 10],
+    pub sources: [Option<(usize, RustFile)>; 3],
+}
+
+// Source entries select both the writer and its publication slot.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if replay && (!finite || functions != 1) { None }
-        else { Some([replay, finite, module, module, true, true, true, true, true, true]) }),
+    ensures r.is_none() == (replay && (!finite || functions != 1)),
+        r.is_some() ==> {
+            let p = r.unwrap();
+            &&& p.slots == [replay, finite, module, module, true, true, true, true, true, true]
+            &&& p.sources[0] == if module { Some((2usize, RustFile::Module)) } else { None }
+            &&& p.sources[1] == if module { Some((3usize, RustFile::Driver)) } else { None }
+            &&& p.sources[2] == Some((7usize, RustFile::Program))
+        },
 ))]
-pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<[bool; 10]> {
+pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<OutputPlan> {
     let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
-    Some([rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
-        mm1 == 1, mmb == 1, program == 1, native == 1, report == 1])
+    Some(OutputPlan {
+        slots: [rows == 1, circuits == 1, lib != 0, driver != 0, mm0 == 1,
+            mm1 == 1, mmb == 1, program != 0, native == 1, report == 1],
+        sources: [if lib != 0 { Some((lib as usize, RustFile::Module)) } else { None },
+            if driver != 0 { Some((driver as usize, RustFile::Driver)) } else { None },
+            Some((program as usize, RustFile::Program))],
+    })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RustFile {
     Program,
     Module,
@@ -15072,8 +15088,9 @@ verus! {
         }
         let v = Seq::new(11, |i:int| t[s[i] as int]);
         assert(ext_equal(v.take(4),seq![false,t[s[1] as int],t[s[2] as int],t[s[3] as int]]));
-        assert forall|j:int| 4 <= j < 11 implies
-            #[trigger] v.take(j+1) == v.take(j).push(bit_gate(p,2+3*(j-4),v.take(j))) by {
+        assert forall|end:int| 5 <= end <= 11 implies
+            #[trigger] v.take(end) == v.take(end-1).push(bit_gate(p,2+3*(end-5),v.take(end-1))) by {
+            let j = end-1;
             assert(filled(p,s,j,t));
             assert(v.take(j)[p[3+3*(j-4)] as int] == v[p[3+3*(j-4)] as int]);
             assert(v.take(j)[p[4+3*(j-4)] as int] == v[p[4+3*(j-4)] as int]);

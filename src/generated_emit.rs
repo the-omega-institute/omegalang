@@ -45,7 +45,11 @@ pub fn omega_decimal_pair(x: [u64; 5]) -> (bool, [u64; 3]) {
                 let t0 = if (1u64 as int) <= (x[3] as int) { x[1] as int } else { 0u64 as int };
                 let t1 = if (x[3] as int) <= (1u64 as int) { t0 as int } else { 0u64 as int };
                 let t2 = if (x[2] as int) <= (0u64 as int) { 1u64 as int } else { t1 as int };
-                r.1[0] == t2 && r.1[1] == x[2] && r.1[2] == x[1] && r.1[3] == x[0] && r.1[4] == x[0] && r.1[5] == 1u64 && r.1[6] == 1u64 && r.1[7] == 1u64 && r.1[8] == 1u64 && r.1[9] == 1u64 && r.1[10] == 1u64
+                let t3 = if (1u64 as int) <= (x[0] as int) { 2u64 as int } else { 0u64 as int };
+                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 0u64 as int };
+                let t5 = if (1u64 as int) <= (x[0] as int) { 3u64 as int } else { 0u64 as int };
+                let t6 = if (x[0] as int) <= (1u64 as int) { t5 as int } else { 0u64 as int };
+                r.1[0] == t2 && r.1[1] == x[2] && r.1[2] == x[1] && r.1[3] == t4 && r.1[4] == t6 && r.1[5] == 1u64 && r.1[6] == 1u64 && r.1[7] == 1u64 && r.1[8] == 7u64 && r.1[9] == 1u64 && r.1[10] == 1u64
             },
 ))]
 pub fn omega_outputs(x: [u64; 4]) -> (bool, [u64; 11]) {
@@ -53,7 +57,11 @@ pub fn omega_outputs(x: [u64; 4]) -> (bool, [u64; 11]) {
     let t0 = if 1u64 <= x[3] { x[1] } else { 0u64 };
     let t1 = if x[3] <= 1u64 { t0 } else { 0u64 };
     let t2 = if x[2] <= 0u64 { 1u64 } else { t1 };
-    (true, [t2, x[2], x[1], x[0], x[0], 1u64, 1u64, 1u64, 1u64, 1u64, 1u64])
+    let t3 = if 1u64 <= x[0] { 2u64 } else { 0u64 };
+    let t4 = if x[0] <= 1u64 { t3 } else { 0u64 };
+    let t5 = if 1u64 <= x[0] { 3u64 } else { 0u64 };
+    let t6 = if x[0] <= 1u64 { t5 } else { 0u64 };
+    (true, [t2, x[2], x[1], t4, t6, 1u64, 1u64, 1u64, 7u64, 1u64, 1u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

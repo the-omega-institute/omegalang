@@ -84,8 +84,10 @@ fn templates() -> &'static column::ProofTemplates {
     TABLE.get_or_init(column::proof_templates)
 }
 
-// verus-boundary b7657f1c71d1dd4d65de69b6770ff1b9fa6b19b186e8d22712ef1ff7402ce658 Bind each function name to its own prepared witness and preserve declaration order.
-pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
+// verus-boundary 099a3a20fdb064dc22f9e590d87f26c2598a0b0dd1d04b8e2b372caaec3c5c02 Bind each function name to its own prepared witness and preserve declaration order.
+pub fn generate<'a>(genesis: &str, funcs: &'a [Function])
+    -> Result<((String, String), Vec<column::BackendFunction<'a>>)>
+{
     let units: Vec<_> = funcs.iter().map(Function::backend).collect();
     let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, &units)
         .map_err(|e| match e {
@@ -94,7 +96,12 @@ pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
             column::UnitError::Row(i, err) => row_error(units[i].name, err),
             column::UnitError::Block(i, err) => block_error(units[i].name, err),
         })?;
-    proof_text(pair)
+    Ok((proof_text(pair)?, units))
+}
+
+#[cfg(test)]
+pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
+    generate(genesis, funcs).map(|(pair, _)| pair)
 }
 
 // Read exactly the function's arity. Decoding a Vec first would let one
