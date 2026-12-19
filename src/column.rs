@@ -13735,6 +13735,191 @@ pub fn resume(depth: usize, prior: usize, child: usize) -> Resume {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LratSource {
+    Choice(Atom),
+    Bits(bool, usize, usize),
+}
+
+pub(crate) trait LratHost {
+    fn propagate(&self, assumed: &[i32]) -> Result<Vec<usize>,Vec<[u8;2]>>;
+    fn choice(&self, atom: Atom) -> Option<(u16,Atom,Atom)>;
+    fn inputs(&self, states: &[[u8;2]], roots: &[u16]) -> (Vec<u16>,usize);
+    fn open(&self, states: &[[u8;2]], start: usize, end: usize) -> Option<u16>;
+    fn record(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize,String>;
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LratError {
+    Conflict, Width, Reason, Record(String),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match parent {
+        Atom::Temp(i) => match child { Atom::Temp(j) => j < i, _ => true },
+        _ => false,
+    },
+))]
+fn lrat_edge(parent: Atom, child: Atom) -> bool {
+    let (p,c) = (key(parent),key(child));
+    generated_lrat::omega_choice_edge([p.0,p.1,c.0,c.1]).1[0] == 1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn lrat_phase(s: LratSource) -> int {
+        match s {
+            LratSource::Choice(Atom::Temp(_)) => 2,
+            LratSource::Choice(_) => 1,
+            LratSource::Bits(..) => 0,
+        }
+    }
+    pub closed spec fn lrat_left(s: LratSource) -> int {
+        match s {
+            LratSource::Choice(Atom::Temp(i)) => i as int,
+            LratSource::Choice(_) => 0,
+            LratSource::Bits(_,n,_) => n as int,
+        }
+    }
+    pub closed spec fn lrat_end(s: LratSource) -> int {
+        match s { LratSource::Choice(_) => 0, LratSource::Bits(_,_,end) => end as int }
+    }
+}
+
+// Follow known values without a second propagation. Keep every encountered
+// comparison, including tests whose values follow from the assumptions.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(stack).frames.len() <= old(stack).assumed.len(),
+    ensures r.is_ok() ==> final(stack).frames.len() == old(stack).frames.len()+1
+        && final(stack).assumed.len() == old(stack).assumed.len()+1
+        && final(stack).assumed.len() <= 128
+        && final(stack).assumed@.drop_last() == old(stack).assumed@
+        && final(stack).frames@.last().lit as int == -(final(stack).assumed@.last() as int)
+        && final(stack).frames@.last().seen == final(stack).comparisons.len(),
+))]
+fn lrat_next<H: LratHost>(host: &H, stack: &mut LratStack<LratSource>,
+    mut source: LratSource, bits: &[u16], priority: &mut Vec<u16>, states: &[[u8;2]])
+    -> Result<LratSource,LratError>
+{
+    use LratSource::*;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(stack.frames@ == old(stack).frames@),
+            verus_proof_expr!(stack.assumed@ == old(stack).assumed@),
+            stack.frames.len() <= stack.assumed.len(),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((verus_proof_expr!(lrat_phase(source)),
+            verus_proof_expr!(lrat_left(source)),verus_proof_expr!(lrat_end(source))));
+        let request = match source {
+            Choice(_) => probe(0,0,0),
+            Bits(comp,n,end) => probe(if comp { 2 } else { 1 },n,end),
+        };
+        let item = match (request,source) {
+            (Probe::Choice,Choice(atom)) => match host.choice(atom) {
+                Some((bit,yes,no)) => {
+                    if !lrat_edge(atom,yes) || !lrat_edge(atom,no) { return Err(LratError::Reason); }
+                    stack.comparisons.push(bit);
+                    Some((bit,Choice(yes),Choice(no)))
+                }
+                None => None,
+            },
+            (Probe::Listed(i),Bits(false,_,end)) if i < bits.len() =>
+                Some((bits[i],Bits(false,i,end),Bits(false,i,end))),
+            (Probe::Comparison(i),Bits(true,_,end)) if i < priority.len() =>
+                Some((priority[i],Bits(true,i,end),Bits(true,i,end))),
+            (Probe::Sweep(start,end),_) => match host.open(states,start,end) {
+                Some(i) if start <= i as usize && (i as usize) < end =>
+                    Some((i,Bits(false,0,i as usize),Bits(false,0,i as usize))),
+                Some(_) => return Err(LratError::Reason),
+                None => None,
+            },
+            (Probe::Empty,_) => None,
+            _ => return Err(LratError::Reason),
+        };
+        let (bit,yes,no) = item.unwrap_or((0,source,source));
+        let value = if item.is_none() { 1u8 } else if (bit as usize) < states.len() {
+            states[bit as usize][0]
+        } else { return Err(LratError::Reason); };
+        let (action,signs) = rup_split(false,item.is_some(),matches!(source,Choice(_)),
+            value == 2,value == 0,stack.assumed.len(),bit);
+        match action {
+            0 => return Err(LratError::Conflict),
+            2 => source = yes,
+            3 => source = no,
+            4 => {
+                stack.lrat_fork(no,signs);
+                return Ok(yes);
+            }
+            6 => {
+                let (live,end) = host.inputs(states,&stack.comparisons);
+                *priority = live;
+                source = Bits(true,priority.len(),end);
+            }
+            _ => return Err(LratError::Width),
+        }
+    }
+}
+
+// Each fresh branch consumes one of the 128 assumption slots. Visiting
+// a sibling requires a newly recorded proof row with a strictly larger ID.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> r.unwrap() > 0,
+))]
+pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
+    mut source: LratSource, bits: &[u16]) -> Result<usize,LratError>
+{
+    if prefix.len() > 128 { return Err(LratError::Width); }
+    let mut stack = lrat_start(prefix);
+    let mut priority = Vec::new();
+    let mut last = 0usize;
+    let mut pending = None;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            stack.assumed.len() <= 128,
+            verus_proof_expr!(stack.assumed.len() == prefix.len() + stack.frames.len()),
+            verus_proof_expr!(stack.assumed@.take(prefix.len() as int) == prefix@),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((usize::MAX-last,128-stack.assumed.len()));
+        let hints = match pending {
+            Some(hints) => hints,
+            None => match host.propagate(&stack.assumed) {
+                Ok(conflict) => conflict,
+                Err(states) => {
+                    match lrat_next(host,&mut stack,source,bits,&mut priority,&states) {
+                        Ok(next) => source = next,
+                        Err(err) => return Err(err),
+                    }
+                    continue;
+                }
+            },
+        };
+        let id = match host.record(&stack.assumed,hints) {
+            Ok(id) if id > last => id,
+            Ok(_) => return Err(LratError::Reason),
+            Err(err) => return Err(LratError::Record(err)),
+        };
+        last = id;
+        pending = match stack.lrat_return(id) {
+            LratReturn::Root(root) => return Ok(root),
+            LratReturn::Sibling(next) => {
+                source = next;
+                None
+            }
+            LratReturn::Parent(pair) => {
+                let mut hints = Vec::with_capacity(2);
+                hints.push(pair[0]);
+                hints.push(pair[1]);
+                Some(hints)
+            }
+            LratReturn::Invalid => return Err(LratError::Reason),
+        };
+    }
+}
+
 #[derive(Clone, Copy)]
 struct LratFrame<T> {
     negative: T,

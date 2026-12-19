@@ -132,6 +132,17 @@ fn restore(action:U64,width:U64,saved:U64,seen:U64) -> Reg[3]
         select(action<=1,width,keep),select(action==2,saved,seen)];
 }
 
+// A selection is defined by a temporary. Its arms may be input
+// words, literals or earlier temporaries. The bit identifies the test.
+fn choice_edge(parent:Reg[2],child:Reg[2]) -> U64
+    witness(parent=[2,5],child=[2,3])
+    requires parent[0]<=2 && child[0]<=2
+    ensures result==select(parent[0]==2,select(child[0]==2,select(parent[1]<=child[1],0,1),1),0)
+{
+    let earlier=select(parent[1]<=child[1],0,1);
+    return select(parent[0]==2,select(child[0]==2,earlier,1),0);
+}
+
 // Only borrow=true and carry=false could violate the prefix inequality.
 // OC01 wires 1 and 2 denote false and true. Never split on a tautology.
 fn debit(carry:U64,borrow:U64) -> Reg[2]

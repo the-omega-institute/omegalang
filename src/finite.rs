@@ -471,11 +471,37 @@ impl Values {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Split<'a> {
-    Inputs(&'a [Wire], usize),
-    Comparison(usize, usize),
-    Choice(&'a Circuit, Atom),
+struct Search<'a> {
+    cnf: &'a Cnf,
+    circuit: &'a Circuit,
+    proof: &'a mut Lrat,
+}
+
+impl column::LratHost for Search<'_> {
+    // verus-boundary 7aaa4c73c4475b825d92ad12c2881e29a00556f4f693d28e438ff314c9604765 Run ordered propagation against the actual CNF and return its conflict or literal states.
+    fn propagate(&self, assumed: &[i32]) -> std::result::Result<Vec<usize>, Vec<[u8;2]>> {
+        self.cnf.propagate(assumed)
+    }
+
+    // verus-boundary 43bdeb40b1506d9d39e3af7387dfdf38e355238788db31e7d4c50b3a216ae6fa Read the ordered comparison and the two original arms from the circuit choice table.
+    fn choice(&self, atom: Atom) -> Option<(Wire,Atom,Atom)> {
+        self.circuit.choices.get(&atom).copied()
+    }
+
+    // verus-boundary 291dcccbfe04952ab37bab51696ba1f7ecf0eca9ee8ba9e8c1209c79ff180f56 Supply the open input dependencies of the retained comparison prefix.
+    fn inputs(&self, states: &[[u8;2]], roots: &[Wire]) -> (Vec<Wire>,usize) {
+        (Cnf::live_inputs(self.circuit,states,roots.iter().copied()),3+self.circuit.inputs as usize)
+    }
+
+    // verus-boundary acede6f32e9d2e3bc644f3879301b8889c058613d2c8f1e39582386c10d40218 Bind the occurrence index to its corresponding literal state vector for a descending sweep.
+    fn open(&self, states: &[[u8;2]], start: usize, end: usize) -> Option<Wire> {
+        column::open_input(&self.cnf.incident,states,start,end)
+    }
+
+    // verus-boundary 5da2eb3ac9cdb94e2befca98baaaec70f607dcd6ff7153ba3fb5fd177c4b28c5 Write and number a clause against the actual LRAT byte and clause limits.
+    fn record(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize> {
+        self.proof.append(assumed,hints)
+    }
 }
 
 
@@ -597,72 +623,19 @@ impl Cnf {
             .map(|i| i as Wire).collect()
     }
 
-// verus-boundary be93cf93b582d753f45c33e0cb460914460776cd2cb01b4b79a9984067cd89e6 Supply immutable assumptions, comparison dependencies and wire lists to the checked branch stack.
-    fn derive(&self, prefix: &[i32], mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
-        use column::LratReturn;
-        let mut stack = column::lrat_start(prefix);
-        // Only one choice leaf is active at a time. Comparison frames
-        // retain a prefix length, so siblings share the same input list.
-        let mut priority = Vec::new();
-        'visit: loop {
-            let outcome = self.propagate(&stack.assumed);
-            let mut id = loop {
-                let states = outcome.as_ref().err();
-                use column::Probe;
-                let request = match source {
-                    Split::Choice(..) => column::probe(0, 0, 0),
-                    Split::Inputs(list, end) => column::probe(1, list.len(), end),
-                    Split::Comparison(n, end) => column::probe(2, n, end),
-                };
-                let item = match (request, source) {
-                    (Probe::Choice, Split::Choice(c, atom)) => c.choices.get(&atom).map(|&(bit, yes, no)| {
-                        stack.comparisons.push(bit);
-                        (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
-                    }),
-                    (Probe::Listed(i), Split::Inputs(list, end)) =>
-                        Some((list[i], [Split::Inputs(&list[..i], end); 2])),
-                    (Probe::Comparison(i), Split::Comparison(_, end)) =>
-                        Some((priority[i], [Split::Comparison(i, end); 2])),
-                    (Probe::Sweep(start, end), _) => states.and_then(|values|
-                        column::open_input(&self.incident, values, start, end)
-                            .map(|i| (i, [Split::Inputs(&[], i as usize); 2]))),
-                    (Probe::Empty, _) => None,
-                    _ => unreachable!(),
-                };
-                let bit = item.map_or(0, |(wire, _)| wire);
-                let value = states.map_or(1, |values| values[bit as usize][0]);
-                let (action, signs) = column::rup_split(outcome.is_ok(), item.is_some(),
-                    matches!(source, Split::Choice(..)), value == 2, value == 0, stack.assumed.len(), bit);
-                match action {
-                    0 => return Err("PROOF_GAP: no RUP conflict".into()),
-                    1 => break proof.append(&stack.assumed, outcome.unwrap())?,
-                    2 | 3 => source = item.unwrap().1[action as usize - 2],
-                    4 => {
-                        let [positive, negative] = item.unwrap().1;
-                        stack.lrat_fork(negative,signs);
-                        source = positive;
-                        continue 'visit;
-                    }
-                    6 => {
-                        let Split::Choice(c, _) = source else { unreachable!() };
-                        priority = Self::live_inputs(c, states.unwrap(), stack.comparisons.iter().copied());
-                        source = Split::Comparison(priority.len(), 3 + c.inputs as usize);
-                    }
-                    _ => return Err("PROOF_GAP: RUP clause width".into()),
-                }
-            };
-            loop {
-                match stack.lrat_return(id) {
-                    LratReturn::Root(root) => return Ok(root),
-                    LratReturn::Sibling(next) => {
-                        source = next;
-                        continue 'visit;
-                    }
-                    LratReturn::Parent(hints) => id = proof.append(&stack.assumed, hints.to_vec())?,
-                    LratReturn::Invalid => return Err("PROOF_GAP: invalid RUP reason".into()),
-                }
-            }
-        }
+// verus-boundary 8d5f51dca54a6f721aac41d879dcd1efbd70e8543da6b4ec0f67dd984533aae6 Supply the selected circuit and proof writer and translate the search result to the original diagnostic.
+    fn derive(&self, c: &Circuit, prefix: &[i32], bits: &[Wire], end: usize,
+        choice: Option<Atom>, proof: &mut Lrat) -> Result<usize>
+    {
+        use column::{LratError::*, LratSource::*};
+        let source = match choice { Some(a) => Choice(a), None => Bits(false,bits.len(),end) };
+        column::lrat_search(&mut Search { cnf: self, circuit: c, proof },prefix,source,bits)
+            .map_err(|e| match e {
+                Conflict => "PROOF_GAP: no RUP conflict".into(),
+                Width => "PROOF_GAP: RUP clause width".into(),
+                Reason => "PROOF_GAP: invalid RUP reason".into(),
+                Record(err) => err,
+            })
     }
 
     // verus-boundary 4132e2a94f243e10e2d0c1e410fd3123591eb60f7437275faf6648c4101dcb0f Index the checked parent clause with its proof ID after any child derivations.
@@ -676,7 +649,7 @@ impl Cnf {
         self.push(row);
     }
 
-// verus-boundary 074952f8649cb375365ab1784bc20b3b1822d012253d6a0f072ad9ed2fcbd233 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+// verus-boundary 722209b673283b28741da44b4dd501cf9a2cd75995048d6d0cf27d951dacb7b2 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
         let passes = column::proof_passes(bits.len(), order.len(), c.debits.len(),
@@ -689,13 +662,13 @@ impl Cnf {
                 1 => for step in order {
                     let [ab, bc, ac] = step.borrow.map(i32::from);
                     let assumed = [-ab, -bc, ac];
-                    let id = self.derive(&assumed, Split::Inputs(&step.inputs, 0), &mut proof)?;
+                    let id = self.derive(c, &assumed, &step.inputs, 0, None, &mut proof)?;
                     self.index_lemma(assumed, id);
                 }
                 2 => for &[carry, borrow, x, y, incoming] in &c.debits {
                     let Some(pair) = column::debit_assumptions(carry, borrow) else { continue };
                     let split = [x, y, incoming];
-                    let id = self.derive(&pair, Split::Inputs(&split, 0), &mut proof)?;
+                    let id = self.derive(c, &pair, &split, 0, None, &mut proof)?;
                     self.index_lemma(pair, id);
                 }
                 // A fault without an immediate conflict stays in the violation
@@ -706,7 +679,7 @@ impl Cnf {
                     let choice = c.call_goals.get(&goal);
                     let id = match column::learn(1, hints.is_ok(), choice.is_some()) {
                         1 => proof.append(&[lit], hints.unwrap())?,
-                        2 => self.derive(&[lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
+                        2 => self.derive(c, &[lit], &[], 0, choice.copied(), &mut proof)?,
                         _ => continue,
                     };
                     self.index_lemma([lit], id);
@@ -748,10 +721,10 @@ impl Cnf {
                     // Consume from the back, high bits of the first live word first.
                     let count = priority.partition_point(|&w| (w as usize) < stop);
                     priority.rotate_left(count);
-                    self.derive(&[], Split::Inputs(&priority, end), &mut proof)?;
+                    self.derive(c, &[], &priority, end, None, &mut proof)?;
                 }
                 6 => {
-                    self.derive(&[], Split::Inputs(bits, 0), &mut proof)?;
+                    self.derive(c, &[], bits, 0, None, &mut proof)?;
                 }
                 _ => unreachable!(),
             }
