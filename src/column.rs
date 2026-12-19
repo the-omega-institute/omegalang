@@ -6581,7 +6581,7 @@ pub(crate) enum EvalRequest<'a,'s,T> {
     Inline(usize, Box<Invocation<'s,T>>),
 }
 
-pub(crate) trait EvalHost<'s,T: 's>: WordHost {
+pub(crate) trait EvalHost<'s,T: 's>: WordHost + CallHost {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures 1 <= r <= 4096, final(self).failure().is_none(),
             final(self).bindings().len() == 0 && final(self).limits().len() == 0,
@@ -6597,9 +6597,10 @@ pub(crate) trait EvalHost<'s,T: 's>: WordHost {
     fn projection(&mut self, condition: &Pair, out: &Pair, equal: bool) -> Option<Vec<Atom>>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> r.unwrap().lanes.len() > 0 && r.unwrap().bits <= 4096,
+        ensures final(self).sent().len() == 0, final(self).returned().len() == 0,
+            final(self).submitted().len() == 0, final(self).inherited().len() == r.checks,
     ))]
-    fn inline(&mut self, token: usize, call: Invocation<'s,T>) -> Result<Value,String>;
+    fn open_call(&mut self, token: usize, callee: &'s T) -> CallBody<'s>;
 
     fn leave_fold(&mut self);
 }
@@ -6614,7 +6615,17 @@ fn operands<'a>(x: &'a Value, y: &'a Value, default: u16) -> Result<Pair<'a>,u64
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures match r { Ok(v) => v.lanes.len() > 0 && v.bits <= 4096, Err(_) => true },
+    requires match item { EvalRequest::Inline(_,call) => call.closed(), _ => true },
+    ensures match item {
+        EvalRequest::Inline(_,call) => match r {
+            Ok(v) => v.lanes.len() == call.schedule.sizes[4]
+                && final(host).sent().len() == call.schedule.sizes[1]
+                && final(host).submitted().len() == call.schedule.sizes[2] + call.schedule.sizes[3],
+            Err(_) => true,
+        },
+        _ => true,
+    },
+    match r { Ok(v) => v.lanes.len() > 0 && v.bits <= 4096, Err(_) => true },
 ))]
 fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &mut H)
     -> Result<Value,ExprError<'s,T>>
@@ -6648,10 +6659,17 @@ fn lower_request<'s,T: 's,H: EvalHost<'s,T>>(item: EvalRequest<'_,'s,T>, host: &
                 Err(e) => Err(ExprError::Host(e)),
             };
         }
-        Inline(at,call) => return match host.inline(at,*call) {
-            Ok(v) => Ok(v),
-            Err(e) => Err(ExprError::Host(e)),
-        },
+        Inline(at,call) => {
+            let source = host.open_call(at,call.callee);
+            if !source.aligned(call.args.len(),call.schedule.sizes) {
+                return Err(ExprError::InvalidCall);
+            }
+            return match call.expand(source,host) {
+                Ok(v) => Ok(v),
+                Err(InlineError::Invalid) => Err(ExprError::InvalidCall),
+                Err(InlineError::Host(e)) => Err(ExprError::Host(e)),
+            };
+        }
         Byte(at,i,text) => {
             if text.len() > 128 { return Err(ExprError::Text); }
             (at,Table::Text(text),i)
@@ -6746,7 +6764,7 @@ enum ExprStep<'a,'s,T> {
 
 #[derive(Debug)]
 pub(crate) enum ExprError<'s,T> {
-    Argument(usize, usize, &'s T), Seed, Update(usize),
+    Argument(usize, usize, &'s T), InvalidCall, Seed, Update(usize),
     Delimiter, Comparison, Scalar, Width, Comma, Capacity, Literal,
     Index, Text, Mark(u64,usize), Pair(u64), Host(String),
 }
@@ -10908,6 +10926,10 @@ impl CallBody<'_> {
 impl<'s,T> Invocation<'s,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.closed(), old(host).inherited().len() == source.checks,
+            self.args.len() == source.inputs, self.schedule.sizes[1] == source.nodes.len(),
+            self.schedule.sizes[2] == source.pre.len(), self.schedule.sizes[3] == source.checks,
+            self.schedule.sizes[4] == source.results.len(), source.output.slots == source.results.len(),
+            1 <= source.output.slots <= 64, 1 <= source.output.bits <= 4096,
             old(host).sent().len() == 0, old(host).returned().len() == 0, old(host).submitted().len() == 0,
         ensures r.is_ok() ==> {
             let v = r.unwrap();
@@ -10922,9 +10944,8 @@ impl<'s,T> Invocation<'s,T> {
                 source.nodes.len()+source.pre.len()+source.checks+source.results.len())
         },
     ))]
-    pub(crate) fn expand<H: CallHost>(self, source: CallBody<'_>, host: &mut H) -> Result<Value, InlineError> {
+    fn expand<H: CallHost>(self, source: CallBody<'_>, host: &mut H) -> Result<Value, InlineError> {
         use InlineError::Invalid;
-        if !source.aligned(self.args.len(), self.schedule.sizes) { return Err(Invalid); }
         let CallBody { nodes, pre, results, output, .. } = source;
         let mut steps = self.schedule;
         let mut temps = Vec::with_capacity(nodes.len());

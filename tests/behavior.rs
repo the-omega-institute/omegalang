@@ -8630,6 +8630,43 @@ fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
 }
 
 #[test]
+fn nested_call_results_reach_the_parent_and_unused_calls_keep_their_checks() {
+    let pair = r#"fn pair(a:Nat[65],b:U64)->Reg[2] witness(a=[3,0],b=5)
+    requires b<=9 ensures result==[a[0],b] {return [a[0],b];}
+fn flip(p:Reg[2])->Reg[2] witness(p=[3,5])
+    requires p[1]<=9 ensures result==[p[1],p[0]] {return [p[1],p[0]];}
+fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
+    ensures result==[3,x] {return flip(flip(pair(3,x)));}"#;
+    for (src, odd) in [(pair.to_owned(), false),
+        (pair.replace("flip(flip(pair(3,x)))", "flip(pair(3,x))").replace("[3,x]", "[x,3]"), true)]
+    {
+        let probe = front::parse(&src).unwrap().pop().unwrap();
+        proof::validate(&probe).unwrap();
+        let cert = finite::encode(&probe).unwrap();
+        omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+        for x in 0..=9 {
+            let expected = (true, if odd { vec![x,3] } else { vec![3,x] });
+            assert_eq!(native::interpret(&probe, &[x]).unwrap(), expected);
+            assert_eq!(cert.observe(&[x]).unwrap(), expected);
+        }
+    }
+    let wrong = pair.replace("flip(flip(pair(3,x)))", "flip(pair(3,x))");
+    let probe = front::parse(&wrong).unwrap().pop().unwrap();
+    assert!(proof::validate(&probe).unwrap_err().contains("postcondition"));
+
+    let nested = r#"fn pick(p:Reg[2],i:U64)->U64 witness(p=[3,5],i=1) requires i<=1
+    ensures result==p[i] {return p[i];}
+fn wrapper(j:U64)->U64 witness(j=0) requires j<=1
+    ensures result==j {let ignored=pick([3,5],j); return j;}
+fn outer(k:U64)->U64 witness(k=0) requires k<=1
+    ensures result==k {return wrapper(k);}"#;
+    let outer = front::parse(nested).unwrap().pop().unwrap();
+    proof::validate(&outer).unwrap();
+    let invalid = front::parse(&nested.replace("k<=1","k<=2")).unwrap().pop().unwrap();
+    assert!(proof::validate(&invalid).unwrap_err().contains("call precondition"));
+}
+
+#[test]
 fn nested_calls_bind_wide_literals_before_later_arguments() {
     let src = "fn pair(a:Nat[128],b:U64)->Reg[3] witness(a=[1,2],b=3)
         requires b<=255 ensures result==[a[0],a[1],b] {return [a[0],a[1],b];}
