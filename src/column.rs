@@ -5180,20 +5180,21 @@ impl<'a> Cursor<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), names.valid(),
+            marks[0] == 31 && marks[1] == 25 && marks[2] == 32 && (marks[3] == 28 || marks[3] == 0),
         ensures r.is_ok() ==> {
             let (name,n) = r.unwrap();
             let ts = old(self).tokens@;
-            &&& ts.len() >= (if quantified { 6int } else { 5 })
+            &&& ts.len() >= (if marks[3] == 28 { 6int } else { 5 })
             &&& well_named(ts[0],binding) && ts[0].raw == name && !names.contains(name.spec_bytes())
             &&& ts[1].body == 31 && ts[2].body == 25 && ts[3].body == 32
             &&& argument_value(ts[4].raw.spec_bytes(),binding) == Some(n as u64) && 1 <= n <= 64
-            &&& quantified ==> ts[5].body == 28
-            &&& final(self).position == old(self).position + (if quantified { 6int } else { 5 })
+            &&& marks[3] == 28 ==> ts[5].body == 28
+            &&& final(self).position == old(self).position + (if marks[3] == 28 { 6int } else { 5 })
             &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
         },
     ))]
-    pub(crate) fn read_range(&mut self, names: &Symbols<Value>, binding: Option<(&[u8],u64)>,
-        quantified: bool) -> Result<(&'a str,usize),HeaderError<'a>>
+    fn read_range(&mut self, names: &Symbols<Value>, binding: Option<(&[u8],u64)>,
+        marks: [u64;4]) -> Result<(&'a str,usize),HeaderError<'a>>
     {
         use HeaderError::*;
         let index = match self.binder(binding) {
@@ -5201,7 +5202,7 @@ impl<'a> Cursor<'a> {
             Err(e) => return Err(Signature(e)),
         };
         if names.get(index).is_some() { return Err(Index(index)); }
-        let [start,zero,dots,arrow] = body_frame(if quantified { 1 } else { 2 });
+        let [start,zero,dots,arrow] = marks;
         if self.take(1,Slot::Body(start)).is_err() { return Err(Body(start)); }
         if self.take(1,Slot::Body(zero)).is_err() { return Err(Body(zero)); }
         if self.take(1,Slot::Body(dots)).is_err() { return Err(Body(dots)); }
@@ -5265,7 +5266,7 @@ impl<'a> Cursor<'a> {
     {
         let [open,comma,colon,equal] = operand_form(true);
         self.fold_mark(open)?;
-        let (index,n) = self.read_range(src.names,src.binding,false)?;
+        let (index,n) = self.read_range(src.names,src.binding,body_frame(2))?;
         self.fold_mark(comma)?;
         let state = match self.binder(src.binding) {
             Ok(name) => name,
@@ -5319,8 +5320,9 @@ pub struct Token<'a> {
         r[0] == (if mode == 4 { 27int } else if look == 30 { 30 } else { 0 }),
         r[1] == (if r[0] == 0 { 0int } else { prefix as int }),
         r[2] == (if r[0] == 0 { prefix as int } else { 0int }),
+        r[3] == (if r[0] == 0 { 0int } else { 1 }),
 ))]
-pub fn condition(mode: u64, look: u64, prefix: u64) -> [u64; 3] {
+fn condition(mode: u64, look: u64, prefix: u64) -> [u64; 4] {
     generated_body::omega_condition([mode, look, prefix]).1
 }
 
@@ -5449,7 +5451,8 @@ fn next_clause(mode: u64, n: usize, done: usize, guards: usize, depth: u64, look
 type Conditions = Vec<(Atom, Atom)>;
 
 #[derive(Debug)]
-pub(crate) enum ClauseError {
+pub(crate) enum ClauseError<'a> {
+    Header(HeaderError<'a>),
     Coverage,
     Mismatch,
     Close,
@@ -5461,7 +5464,7 @@ pub(crate) enum ClauseError {
 verus! {
     pub(crate) trait ClauseTrace {
         // One entry per first comparison, before clearing the strict comparison buffer.
-        spec fn heads(&self) -> Seq<(Option<usize>, usize, Seq<(Atom, Atom)>)>;
+        spec fn heads(&self) -> Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>;
     }
 
     pub open spec fn well_marked(c: Cursor<'_>) -> bool {
@@ -5476,11 +5479,11 @@ verus! {
         &&& ext_equal(b.tokens@, a.tokens@.skip(b.position - a.position))
     }
 
-    pub open spec fn order_ok(h: Seq<(Option<usize>, usize, Seq<(Atom, Atom)>)>,
-        start: usize, n: usize, strict: bool, guard: Seq<(Atom, Atom)>) -> bool {
+    pub open spec fn order_ok(h: Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>,
+        start: usize, name: Seq<u8>, n: usize, strict: bool, guard: Seq<(Atom, Atom)>) -> bool {
         forall|i:int| 0 <= i < h.len() ==> {
             &&& #[trigger] h[i].0 == (if n == 0 { None } else { Some(i as usize) })
-            &&& h[i].1 == start
+            &&& h[i].1 == start && h[i].3 == name
             &&& strict ==> i < guard.len() && h[i].2.len() == 1 && h[i].2[0] == guard[i]
         }
     }
@@ -5506,14 +5509,14 @@ pub(crate) trait ClauseHost<'a>: ClauseTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)), mode <= 4,
             !first ==> mode != 4 && old(self).heads().len() > 0
-                && old(self).heads().last().0 == index,
+                && old(self).heads().last().0 == index && old(self).heads().last().3 == name.spec_bytes(),
         ensures r.is_ok() ==> suffix_of(*old(at), *final(at))
             && old(at).position < final(at).position
             && final(self).heads() == if first {
-                old(self).heads().push((index, old(at).position, final(ordered)@))
+                old(self).heads().push((index, old(at).position, final(ordered)@,name.spec_bytes()))
             } else { old(self).heads() },
     ))]
-    fn compare(&mut self, at: &mut Cursor<'a>, width: &mut bool, index: Option<usize>,
+    fn compare(&mut self, at: &mut Cursor<'a>, width: &mut bool, name: &'a str, index: Option<usize>,
         mode: u64, first: bool, equal: &mut Conditions, ordered: &mut Conditions) -> Result<(), String>;
 }
 
@@ -5521,9 +5524,10 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)),
         ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
-            && final(self).position == old(self).position + r.unwrap() && r.unwrap() <= 64,
+            && final(self).position == old(self).position + r.unwrap() && r.unwrap() <= 64
+            && groups(old(self).tokens@,0,true,0,0) == Some(r.unwrap() as int),
     ))]
-    pub(crate) fn open_groups(&mut self) -> Result<u64, ClauseError> {
+    fn open_groups(&mut self) -> Result<u64, ClauseError<'a>> {
         let count = condition_groups(self.tokens).ok_or(ClauseError::Depth)?;
         if count > 0 {
             self.take(count as usize, Slot::Body(5)).map_err(|_| ClauseError::Depth)?;
@@ -5537,7 +5541,7 @@ impl<'a> Cursor<'a> {
             && final(self).position == old(self).position + count
             && (forall|i:int| 0 <= i < count ==> #[trigger] old(self).tokens[i].body == 9),
     ))]
-    fn close_groups(&mut self, count: u64) -> Result<(), ClauseError> {
+    fn close_groups(&mut self, count: u64) -> Result<(), ClauseError<'a>> {
         let mut i = 0;
         while i < count {
             #[cfg(verus_keep_ghost)]
@@ -5562,6 +5566,99 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), marked_types(*old(self)), names.valid(),
+            old(host).heads().len() == 0, mode <= 4,
+        ensures r.is_ok() ==> {
+            let ts = old(self).tokens@;
+            let p = groups(ts,0,true,0,0).unwrap();
+            let h = final(host).heads();
+            &&& suffix_of(*old(self),*final(self)) && final(self).position > old(self).position
+            &&& groups(ts,0,true,0,0).is_some() && 0 <= p < ts.len()
+            &&& 1 <= h.len() <= 64
+            &&& if mode == 4 || ts[p].body == 30 {
+                let rest = ts.skip(p+7);
+                let inner = groups(rest,0,true,0,0);
+                &&& p+7 <= ts.len() && ts[p].body == if mode == 4 { 27int } else { 30 }
+                &&& well_named(ts[p+1],binding) && !names.contains(ts[p+1].raw.spec_bytes())
+                &&& ts[p+2].body == 31 && ts[p+3].body == 25 && ts[p+4].body == 32 && ts[p+6].body == 28
+                &&& argument_value(ts[p+5].raw.spec_bytes(),binding) == Some(h.len() as u64)
+                &&& inner.is_some() && h[0].1 == old(self).position+p+7+inner.unwrap()
+                &&& order_ok(h,h[0].1,ts[p+1].raw.spec_bytes(),h.len() as usize,mode==4,guard@)
+                &&& mode == 4 ==> h.len() == guard.len() && r.unwrap().1.len() == 0
+                &&& forall|i:int| 0 <= i < p ==> #[trigger] ts[
+                    final(self).position - old(self).position - p + i].body == 9
+            } else {
+                &&& h.len() == 1 && h[0].0.is_none() && h[0].1 == old(self).position+p
+            }
+        },
+    ))]
+    pub(crate) fn clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
+        names: &Symbols<Value>, binding: Option<(&[u8],u64)>, mode: u64, guard: &[(Atom,Atom)])
+        -> Result<(Conditions,Conditions), ClauseError<'a>>
+    {
+        let prefix = self.open_groups()?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),*old(self),*self);
+            type_suffix(*old(self),*old(self),*self);
+        }
+        #[cfg(verus_keep_ghost)]
+        let mark = *self;
+        let look = if self.tokens.is_empty() { 0 } else { self.tokens[0].body };
+        let [q,outer,initial,frame] = condition(mode,look,prefix);
+        if self.take(1,Slot::Body(q)).is_err() { return Err(ClauseError::Header(HeaderError::Body(q))); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),mark,*self);
+            type_suffix(*old(self),mark,*self);
+        }
+        #[cfg(verus_keep_ghost)]
+        let index = *self;
+        let (name,n,depth) = if frame == 0 { ("",0,initial) } else {
+            let (key,count) = match self.read_range(names,binding,body_frame(frame)) {
+                Ok(range) => range,
+                Err(err) => return Err(ClauseError::Header(err)),
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                suffix_step(*old(self),index,*self);
+                assert(ext_equal(self.tokens@,old(self).tokens@.skip(prefix+7)));
+            }
+            #[cfg(verus_keep_ghost)]
+            let inner = *self;
+            let depth = self.open_groups()?;
+            #[cfg(verus_keep_ghost)]
+            proof! { suffix_step(*old(self),inner,*self); }
+            (key,count,depth)
+        };
+        #[cfg(verus_keep_ghost)]
+        let start = *self;
+        let out = self.replay_clauses(host,width,mode,name,n,guard,depth,outer)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),start,*self);
+            let ts = old(self).tokens;
+            assert(ts[prefix as int] == mark.tokens[0]);
+            let h = host.heads();
+            assert(h[0].1 == start.position);
+            if q != 0 {
+                assert(index.tokens[0] == ts[prefix+1]);
+                assert(index.tokens[1] == ts[prefix+2]);
+                assert(index.tokens[2] == ts[prefix+3]);
+                assert(index.tokens[3] == ts[prefix+4]);
+                assert(index.tokens[4] == ts[prefix+5]);
+                assert(index.tokens[5] == ts[prefix+6]);
+                assert forall|i:int| 0 <= i < prefix implies #[trigger] ts[
+                    self.position - old(self).position - prefix + i].body == 9 by {
+                    assert(start.tokens[self.position-start.position-prefix+i] ==
+                        ts[self.position-old(self).position-prefix+i]);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), old(host).heads().len() == 0,
             mode <= 4, n <= 64, mode == 4 ==> n > 0, initial <= 64, outer <= 64,
         ensures r.is_ok() ==> {
@@ -5570,13 +5667,13 @@ impl<'a> Cursor<'a> {
             &&& forall|k:int| 0 <= k < outer ==> #[trigger] old(self).tokens[
                 final(self).position - old(self).position - outer + k].body == 9
             &&& final(host).heads().len() == (if n == 0 { 1int } else { n as int })
-            &&& order_ok(final(host).heads(), old(self).position, n, mode == 4, guard@)
+            &&& order_ok(final(host).heads(), old(self).position, name.spec_bytes(), n, mode == 4, guard@)
             &&& mode == 4 ==> n == guard.len() && r.unwrap().1.len() == 0
         },
     ))]
-    pub(crate) fn clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
-        mode: u64, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
-        -> Result<(Conditions, Conditions), ClauseError>
+    fn replay_clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
+        mode: u64, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
+        -> Result<(Conditions, Conditions), ClauseError<'a>>
     {
         let start = *self;
         let used = *width;
@@ -5591,9 +5688,9 @@ impl<'a> Cursor<'a> {
                     && suffix_of(start, *self) && well_marked(*self)),
                 verus_proof_expr!(done <= if n == 0 { 1usize } else { n }),
                 verus_proof_expr!(done > 0 ==> self.position > start.position
-                    && host.heads().last().0 == lane),
+                    && host.heads().last().0 == lane && host.heads().last().3 == name.spec_bytes()),
                 verus_proof_expr!(host.heads().len() == done
-                    && order_ok(host.heads(), start.position, n, mode == 4, guard@)),
+                    && order_ok(host.heads(), start.position, name.spec_bytes(), n, mode == 4, guard@)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((64 - done, self.tokens.len()));
@@ -5645,9 +5742,9 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             let at = *self;
             #[cfg(verus_keep_ghost)]
-            let prior_heads: Ghost<Seq<(Option<usize>, usize, Seq<(Atom, Atom)>)>> =
+            let prior_heads: Ghost<Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>> =
                 verus_exec_expr!(Ghost(host.heads()));
-            if let Err(e) = host.compare(self, width, lane, mode, first, &mut equal, &mut ordered) {
+            if let Err(e) = host.compare(self, width, name, lane, mode, first, &mut equal, &mut ordered) {
                 return Err(ClauseError::Host(e));
             }
             #[cfg(verus_keep_ghost)]
@@ -6045,6 +6142,9 @@ impl<'a> Cursor<'a> {
                 if result.is_none() {
                     assert(ts[1] == all[i+1]);
                     assert(ts[2] == all[i+2]);
+                    assert(names.values.len() == prior@.values.len() + 1);
+                    assert(saved@ == old(names).order@);
+                    assert(host.evaluations().last().2 == prior@);
                     assert(ext_equal(names.keys@.take(count as int),prior@.keys@.take(count as int)));
                     assert(ext_equal(names.values@.take(count as int),prior@.values@.take(count as int)));
                     assert(local_rows(all@,old(self).position as int,*old(names),host.evaluations(),
@@ -6564,7 +6664,7 @@ impl<'a> Cursor<'a> {
     ensures r == (expected == actual && (if finished { count == 0 } else { count > 0 })),
 ))]
 fn contract_accept(finished: bool, count: usize, expected: usize, actual: usize) -> bool {
-    generated_body::omega_accept([finished as u64, count as u64, expected as u64, actual as u64]).1[0] == 1
+    generated_validation::omega_accept([finished as u64, count as u64, expected as u64, actual as u64]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -15513,9 +15613,11 @@ pub fn ripple_plan(sub: bool, high: bool) -> BitPlan {
     #[cfg(verus_keep_ghost)]
     proof! {
         if sub {
+            assert(ordered_gates(plan));
             if high { assert(ripple_ok(plan,true,true)); }
             else { assert(ripple_ok(plan,true,false)); }
         } else {
+            assert(ordered_gates(plan));
             if high { assert(ripple_ok(plan,false,true)); }
             else { assert(ripple_ok(plan,false,false)); }
         }

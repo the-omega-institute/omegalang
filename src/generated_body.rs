@@ -541,10 +541,11 @@ pub fn omega_row(x: [u64; 9]) -> (bool, [u64; 3]) {
                 let t3 = if (x[0] as int) <= (4u64 as int) { t2 as int } else { t1 as int };
                 let t4 = if (t3 as int) <= (0u64 as int) { 0u64 as int } else { x[2] as int };
                 let t5 = if (t3 as int) <= (0u64 as int) { x[2] as int } else { 0u64 as int };
-                r.1[0] == t3 && r.1[1] == t4 && r.1[2] == t5
+                let t6 = if (t3 as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
+                r.1[0] == t3 && r.1[1] == t4 && r.1[2] == t5 && r.1[3] == t6
             },
 ))]
-pub fn omega_condition(x: [u64; 3]) -> (bool, [u64; 3]) {
+pub fn omega_condition(x: [u64; 3]) -> (bool, [u64; 4]) {
     assert!(x[0] <= 4u64 && x[1] <= 33u64 && x[2] <= 64u64);
     let t0 = if 30u64 <= x[1] { 30u64 } else { 0u64 };
     let t1 = if x[1] <= 30u64 { t0 } else { 0u64 };
@@ -552,7 +553,8 @@ pub fn omega_condition(x: [u64; 3]) -> (bool, [u64; 3]) {
     let t3 = if x[0] <= 4u64 { t2 } else { t1 };
     let t4 = if t3 <= 0u64 { 0u64 } else { x[2] };
     let t5 = if t3 <= 0u64 { x[2] } else { 0u64 };
-    (true, [t3, t4, t5])
+    let t6 = if t3 <= 0u64 { 0u64 } else { 1u64 };
+    (true, [t3, t4, t5, t6])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -901,27 +903,5 @@ pub fn omega_returned(x: [u64; 4]) -> (bool, [u64; 1]) {
     let t8 = if 1u64 <= x[0] { t7 } else { t1 };
     let t9 = if x[0] <= 1u64 { t8 } else { t1 };
     (true, [t9])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (x[1] as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
-                let t1 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { 0u64 as int };
-                let t2 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { t1 as int };
-                let t3 = if (x[3] as int) <= (x[2] as int) { t2 as int } else { 0u64 as int };
-                let t4 = if (x[2] as int) <= (x[3] as int) { t3 as int } else { 0u64 as int };
-                r.1[0] == t4
-            },
-))]
-pub fn omega_accept(x: [u64; 4]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 1u64);
-    let t0 = if x[1] <= 0u64 { 0u64 } else { 1u64 };
-    let t1 = if x[1] <= 0u64 { 1u64 } else { 0u64 };
-    let t2 = if x[0] <= 0u64 { t0 } else { t1 };
-    let t3 = if x[3] <= x[2] { t2 } else { 0u64 };
-    let t4 = if x[2] <= x[3] { t3 } else { 0u64 };
-    (true, [t4])
 }
 

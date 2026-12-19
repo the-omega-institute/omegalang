@@ -246,16 +246,15 @@ struct Clauses<'a, 'src, 'env> {
     parser: Parser<'src>,
     vars: &'a Env<'env>,
     nodes: &'a mut Nodes,
-    name: String,
 }
 
 impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
-    // verus-boundary dd73331bfeaa6e75604105201602fcc2c68d3270692627cc978091ca2812b8f0 Parse one requested comparison and return its cursor and width use.
-    fn compare(&mut self, at: &mut column::Cursor<'src>, width: &mut bool, index: Option<usize>,
+    // verus-boundary 7e2670971228996bc2965d8301daa3e4bd738d044515dd272926dd43ff615148 Parse one requested comparison and return its cursor and width use.
+    fn compare(&mut self, at: &mut column::Cursor<'src>, width: &mut bool, name: &'src str, index: Option<usize>,
         mode: u64, _first: bool, equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>) -> Result<()>
     {
         let mut parser = Parser { cursor: *at, used_width: *width, ..self.parser };
-        let lane = index.map(|i| (self.name.as_str(), i));
+        let lane = index.map(|i| (name, i));
         let result = parser.comparison(self.vars, self.nodes, lane, mode, equal, ordered);
         *at = parser.cursor;
         *width = parser.used_width;
@@ -637,26 +636,16 @@ impl<'a> Parser<'a> {
             column::RelationError::Host(message) => message,
         })
     }
-    // verus-boundary ec432231fec4efb723db0a3de8317acd9331a09b880853529d773590bb68f730 Resolve the optional binder and forward its saved input to the clause cursor.
+    // verus-boundary 83ab1a1f91a057edac6b30c242959d9eeeb127a6be24bd1ad953311fc1347ef3 Resolve the optional binder and forward its saved input to the clause cursor.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
         use column::ClauseError::*;
-        let prefix = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
-        let [quantifier, outer, mut initial] = column::condition(mode, self.look(), prefix);
-        self.fixed(quantifier)?;
-        let (name, n) = if quantifier == 0 {
-            (String::new(), 0)
-        } else {
-            let binding = self.binding.map(|(k,v)| (k.as_bytes(),v));
-            let (name,count) = self.cursor.read_range(vars.names,binding,true)
-                .map_err(|e| self.header_error(e))?;
-            initial = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
-            (name.to_owned(),count)
-        };
-        let mut host = Clauses { parser: *self, vars, nodes, name };
-        self.cursor.clauses(&mut host, &mut self.used_width, mode, n, guard, initial, outer)
+        let binding = self.binding.map(|(key,v)| (key.as_bytes(),v));
+        let mut host = Clauses { parser: *self, vars, nodes };
+        self.cursor.clauses(&mut host, &mut self.used_width, vars.names, binding, mode, guard)
             .map_err(|e| match e {
+                Header(e) => self.header_error(e),
                 Host(s) => s,
                 Coverage => "PROOF_GAP: guard coverage".into(),
                 Mismatch => "PROOF_GAP: failure guard differs from contract".into(),
