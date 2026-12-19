@@ -5723,16 +5723,23 @@ pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) 
     guard_slot(true, guard.len(), actual.len(), i) == 1 && same_bound(guard[i], actual[0])
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires look <= 33, branch <= 2,
-    ensures
-        look == 14 ==> r[0] == 0,
-        look == 1 ==> ext_equal(r, [1u64,3,1,1,40,2,8,3,if branch == 0 {10} else {3},10]),
-        look != 1 && look != 14 ==> match branch {
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn statement_plan(look: u64, branch: u64, r: [u64;10]) -> bool {
+        &&& r[0] <= 2
+        &&& look == 14 ==> r[0] == 0
+        &&& look == 1 ==> ext_equal(r, [1u64,3,1,1,40,2,8,3,if branch == 0 {10} else {3},10])
+        &&& look != 1 && look != 14 ==> match branch {
             0 => ext_equal(r, [2u64,1,2,4,5,7,8,3,10,10]),
             1 => ext_equal(r, [2u64,4,3,4,5,6,8,9,3,10]),
             _ => ext_equal(r, [2u64,4,3,4,5,7,8,9,3,10]),
-        },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires look <= 33, branch <= 2,
+    ensures statement_plan(look,branch,r),
 ))]
 fn statement(look: u64, branch: u64) -> [u64; 10] {
     generated_body::omega_statement([look, branch]).1
@@ -5767,13 +5774,12 @@ impl<T> LocalTrace for T {}
 
 pub(crate) trait LocalHost<'a>: LocalTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)), marked_types(*old(at)), old(names).valid(),
-        ensures r.is_ok() ==> *final(names) == *old(names)
-            && suffix_of(*old(at),*final(at)) && final(at).position > old(at).position
+        requires well_marked(*old(at)), marked_types(*old(at)), names.valid(),
+        ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && final(at).position > old(at).position
             && final(self).evaluations() == old(self).evaluations().push(
-                (old(at).position,final(at).position,*old(names),r.unwrap())),
+                (old(at).position,final(at).position,*names,r.unwrap())),
     ))]
-    fn expression(&mut self, at: &mut Cursor<'a>, names: &mut Symbols<Value>)
+    fn expression(&mut self, at: &mut Cursor<'a>, names: &Symbols<Value>)
         -> Result<Value,String>;
 }
 
@@ -5837,7 +5843,7 @@ verus! {
         pub closed spec fn snapshot(&self) -> Self { *self }
 
         proof fn same_index(&self, prior: Symbols<Value>)
-            requires prior.valid(), self.keys == prior.keys, self.order == prior.order,
+            requires prior.valid(), self.keys@ == prior.keys@, self.order@ == prior.order@,
                 self.values.len() == prior.values.len(),
             ensures self.valid(),
         {
@@ -5892,11 +5898,13 @@ verus! {
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).valid(),
+            statement_plan(if old(self).tokens.len() == 0 { 0 } else { old(self).tokens[0].body },branch,code),
         ensures r.is_ok() ==> {
             let rows = final(host).evaluations();
             let (start,end,scope,value) = rows.last();
             let base = old(self).position;
             let ts = old(self).tokens@;
+            &&& r.unwrap().is_none() == (code[0] == 1)
             &&& rows.len() > 0 && rows.drop_last() == old(host).evaluations()
             &&& suffix_of(*old(self),*final(self)) && base < final(self).position
             &&& final(names).valid() && scope == *old(names) && start < end
@@ -5917,10 +5925,9 @@ impl<'a> Cursor<'a> {
         },
     ))]
     fn read_statement<H: LocalHost<'a>>(&mut self, names: &mut Symbols<Value>,
-        host: &mut H, branch: u64, binding: Option<(&[u8],u64)>) -> Result<Option<Value>,StatementError<'a>>
+        host: &mut H, code: [u64;10], branch: u64, binding: Option<(&[u8],u64)>) -> Result<Option<Value>,StatementError<'a>>
     {
         let ts = self.tokens;
-        let code = statement(if ts.is_empty() { 0 } else { ts[0].body },branch);
         if code[0] == 0 { return Err(StatementError::Loop); }
         self.statement_marks(&code,3,code[1] as usize,binding)?;
         #[cfg(verus_keep_ghost)]
@@ -5977,7 +5984,9 @@ impl<'a> Cursor<'a> {
             let (start,end,scope,value) = rows.last();
             let base = old(self).position;
             &&& rows.len() > 0 && suffix_of(*old(self),*final(self))
-            &&& *final(names) == scope && value == r.unwrap()
+            &&& final(names).valid() && final(names).keys@ == old(names).keys@
+            &&& final(names).values@ == old(names).values@ && final(names).order@ == old(names).order@
+            &&& value == r.unwrap()
             &&& local_rows(old(self).tokens@,base as int,*old(names),rows.drop_last(),
                 scope,start - if branch == 0 { 1int } else { 4 },binding)
             &&& block_return(old(self).tokens@,branch,start-base,end-base,final(self).position-base)
@@ -5992,13 +6001,21 @@ impl<'a> Cursor<'a> {
             assert(local_rows(self.tokens@,self.position as int,*names,
                 host.evaluations(),*names,self.position as int,binding));
         }
+        let count = names.values.len();
+        let mut saved = Vec::new();
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self))),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self)),
                 verus_proof_expr!(suffix_of(*old(self),*self)), branch <= 2,
-                verus_proof_expr!(names.valid()),
+                verus_proof_expr!(names.valid() && old(names).valid()),
+                verus_proof_expr!(count == old(names).values.len() && count <= names.values.len()),
+                verus_proof_expr!(names.keys@.take(count as int) == old(names).keys@),
+                verus_proof_expr!(names.values@.take(count as int) == old(names).values@),
+                verus_proof_expr!(if names.values.len() == count {
+                    names.order@ == old(names).order@ && saved.len() == 0
+                } else { saved@ == old(names).order@ }),
                 verus_proof_expr!(local_rows(old(self).tokens@,old(self).position as int,old(names).snapshot(),
                     host.evaluations(),names.snapshot(),self.position as int,binding)),
             ]);
@@ -6006,7 +6023,15 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases(self.tokens.len());
             #[cfg(verus_keep_ghost)]
             let entry: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
-            let result = self.read_statement(names, host, branch, binding)?;
+            let ts = self.tokens;
+            let code = statement(if ts.is_empty() { 0 } else { ts[0].body },branch);
+            let action = generated_validation::omega_block_names([
+                code[0],count as u64,names.values.len() as u64,
+            ]).1[0];
+            if action == 1 { saved.extend_from_slice(&names.order); }
+            #[cfg(verus_keep_ghost)]
+            let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(*names));
+            let result = self.read_statement(names, host, code, branch, binding)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 suffix_step(*old(self), entry@, *self);
@@ -6020,6 +6045,8 @@ impl<'a> Cursor<'a> {
                 if result.is_none() {
                     assert(ts[1] == all[i+1]);
                     assert(ts[2] == all[i+2]);
+                    assert(ext_equal(names.keys@.take(count as int),prior@.keys@.take(count as int)));
+                    assert(ext_equal(names.values@.take(count as int),prior@.values@.take(count as int)));
                     assert(local_rows(all@,old(self).position as int,*old(names),host.evaluations(),
                         *names,self.position as int,binding)) by {
                         reveal(local_rows);
@@ -6034,7 +6061,21 @@ impl<'a> Cursor<'a> {
                     }
                 }
             }
-            if let Some(v) = result { return Ok(v); }
+            if let Some(v) = result {
+                if action == 2 {
+                    names.keys.truncate(count);
+                    names.values.truncate(count);
+                    names.order = saved;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(names.keys@ == old(names).keys@);
+                    assert(names.values@ == old(names).values@);
+                    assert(names.order@ == old(names).order@);
+                    names.same_index(*old(names));
+                }
+                return Ok(v);
+            }
         }
     }
 }
@@ -8444,6 +8485,18 @@ impl<'s,T> Expression<'s,T> {
         let token = c.position;
         let src = host.inputs();
         let (names,lane,folding) = scope.view(src.names,src.lane);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|key:Seq<u8>| match #[trigger] names.binding(key) {
+                Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
+                None => true,
+            } by {
+                if names.binding(key) != src.names.binding(key) {
+                    assert(names.local.is_some());
+                    assert(scope.current.is_some());
+                }
+            }
+        }
         let item = match self.operand(c,&names,lane,src.binding,src.pair,folding,src.calls,src.mode) {
             Ok(item) => item,
             Err(e) => return Err(ReadError::Operand(e)),
@@ -18760,6 +18813,15 @@ impl<'a> Cursor<'a> {
             type_suffix(*old(self),to,*self);
             assert(input.complete(from,to,binding,*types,initial));
             assert((same == 1) == (s.params.len() == 1 && first == out));
+            assert(to.tokens.len() > 0 && to.tokens[0].body == 33);
+            assert(exists|a: Cursor<'a>, b: Cursor<'a>| {
+                &&& suffix_of(*old(self),a) && a.position == old(self).position + 1
+                &&& #[trigger] input.complete(a,b,binding,*types,initial)
+                &&& b.tokens.len() > 0 && b.tokens[0].body == 33
+                &&& suffix_of(b,*self) && self.position == b.position + 1
+            }) by {
+                assert(suffix_of(*old(self),from) && suffix_of(to,*self));
+            }
         }
         Ok(Opening { name, input, open, same: same == 1 })
     }

@@ -3,6 +3,30 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64 && x[1] <= x[2] && x[2] <= 4096u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (1u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (2u64 as int) <= (x[0] as int) { 2u64 as int } else { 0u64 as int };
+                let t3 = if (x[0] as int) <= (2u64 as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[2] as int) <= (x[1] as int) { t1 as int } else { t3 as int };
+                let t5 = if (x[1] as int) <= (x[2] as int) { t4 as int } else { t3 as int };
+                r.1[0] == t5
+            },
+))]
+pub fn omega_block_names(x: [u64; 3]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 2u64 && x[1] <= x[2] && x[2] <= 4096u64);
+    let t0 = if 1u64 <= x[0] { 1u64 } else { 0u64 };
+    let t1 = if x[0] <= 1u64 { t0 } else { 0u64 };
+    let t2 = if 2u64 <= x[0] { 2u64 } else { 0u64 };
+    let t3 = if x[0] <= 2u64 { t2 } else { 0u64 };
+    let t4 = if x[2] <= x[1] { t1 } else { t3 };
+    let t5 = if x[1] <= x[2] { t4 } else { t3 };
+    (true, [t5])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && 40u64 <= x[1] && x[1] <= 46u64,
     ensures r.0 == (true),
             r.0 ==> {

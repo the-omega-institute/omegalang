@@ -1,3 +1,13 @@
+// After the first let, the sorted index can interleave parameters with
+// locals. Save it once before insertion and restore it at block return.
+fn block_names(action:U64,base:U64,rows:U64) -> U64
+    witness(action=1,base=2,rows=2)
+    requires action<=2 && base<=rows && rows<=4096
+    ensures result==select(base==rows,select(action==1,1,0),select(action==2,2,0))
+{
+    return select(base==rows,select(action==1,1,0),select(action==2,2,0));
+}
+
 // The same opcode has different meanings in the body and saved contract.
 // Return call visibility, mode, action and the SSA store for a clause.
 // Body: guard, main block, detached fallback, loop, invalid loop, bind.
