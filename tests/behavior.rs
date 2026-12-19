@@ -5281,6 +5281,33 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
 }
 
 #[test]
+fn proof_passes_keep_dependencies_before_the_root_and_skip_them_for_induction() {
+    for mask in 0..16usize {
+        let present = |i: usize| mask & (1 << i);
+        for bits in [0, 1, 64] {
+            let passes = column::proof_passes(bits, present(0), present(1), present(2), present(3));
+            let actual: Vec<_> = passes.into_iter().filter(|p| *p != 0).collect();
+            let mut expected = Vec::new();
+            if bits == 0 {
+                for i in 0..4 {
+                    if present(i) != 0 { expected.push(i as u64 + 1); }
+                }
+                expected.push(5);
+            } else {
+                expected.push(6);
+            }
+            assert_eq!(actual, expected);
+        }
+    }
+    for first in 3..=u16::MAX {
+        let (stop, end) = column::root_limits(first, u16::MAX - 2);
+        assert_eq!(end, 65536);
+        assert_eq!((stop - 4) / 64, (first as usize - 3) / 64);
+        assert_eq!((stop - 3) % 64, 0);
+    }
+}
+
+#[test]
 fn lrat_resume_requires_both_children_in_order_and_only_finishes_at_root() {
     use column::{resume, Resume::*};
     assert_eq!(resume(0,0,17), Done(17));
