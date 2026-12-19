@@ -674,8 +674,8 @@ can still use the remaining incident inputs in descending order.
 [Verus](src/column.rs) checks the pass order, word boundary, decreasing
 list index and the last eligible input over the entire fallback range.
 Rust supplies ordered live wires, occurrence lists and assignment states,
-maintains the branch stack and indexes proved clauses. These checks
-assume valid tables and do not establish completeness of proof search.
+writes proof rows and indexes proved clauses. These checks assume valid
+tables and do not establish completeness of proof search.
 
 A call can move a requirement such as `x <= x` onto the second input.
 Splitting the first input cannot settle that word's borrow chain.
@@ -1360,12 +1360,16 @@ selects `[pos+1,ids[pos]]` as one register. With `7` false and `13` open,
 the same clause yields `[2,-13]`. A conflict returns `[0,0]` and a
 skipped clause returns `[4,0]`. The rules trace reasons from
 the conflict back to their causes and emit hints in propagation order.
-The depth-first search follows known values and reuses propagation when
-switching from a selection to its inputs. Omega orders the positive and
-negative branches. Rust saves one pending sibling per added assumption,
-within the 128-literal limit. Omega's `resume` schedules that sibling,
-combines the two child IDs in order or returns the root. [Verus](src/column.rs)
-checks these decisions and rejects missing or out-of-order child IDs.
+The depth-first search follows known values without propagating again.
+Omega requires both selection arms to precede their definition and chooses
+the branch order, the assumption slot and the comparison prefix to restore.
+A known test still contributes its dependencies to the input sweep. The
+[verified loop](src/column.rs) checks descent through earlier temporaries
+and decreasing input ranges. Each new assumption consumes a slot within
+the 128-literal limit. Each sibling visit or parent merge follows a
+strictly increasing proof ID. Failed writes stop the search. Rust supplies
+the propagation outcome, wire lookup and actual LRAT writer. The kernel
+independently checks every reason.
 Only proved units enter the index, with the actual LRAT ID after any
 child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including

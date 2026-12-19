@@ -3642,6 +3642,100 @@ fn offset_selection_requires_checked_exact_addition() {
 }
 
 #[test]
+fn lrat_siblings_restore_comparisons_separately_from_assumptions() {
+    use column::LratReturn::*;
+    let prefix = [6,-8];
+    let mut search = column::lrat_start(&prefix);
+    search.comparisons.extend_from_slice(&[7,9,11]);
+    search.lrat_fork(80,[11,-11]);
+    search.comparisons.extend_from_slice(&[15,20]);
+    search.lrat_fork(90,[20,-20]);
+    search.comparisons.push(30);
+    assert_eq!(search.lrat_return(41),Sibling(90));
+    assert_eq!(search.assumed,[6,-8,11,-20]);
+    assert_eq!(search.comparisons,[7,9,11,15,20]);
+    assert_eq!(search.lrat_return(41),Invalid);
+    assert_eq!(search.lrat_return(43),Parent([41,43]));
+    assert_eq!(search.assumed,[6,-8,11]);
+    assert_eq!(search.lrat_return(44),Sibling(80));
+    assert_eq!(search.comparisons,[7,9,11]);
+    assert_eq!(search.assumed,[6,-8,-11]);
+    assert_eq!(search.lrat_return(45),Parent([44,45]));
+    assert_eq!(search.lrat_return(46),Root(46));
+    assert_eq!(search.assumed,prefix);
+}
+
+#[test]
+fn lrat_last_available_assumption_preserves_the_entire_prefix() {
+    use column::LratReturn::*;
+    let prefix: Vec<_> = (1..=127).collect();
+    let mut search = column::lrat_start(&prefix);
+    let (action,signs) = column::rup_split(false,true,false,false,false,prefix.len(),65535);
+    assert_eq!(action,4);
+    search.lrat_fork(1,signs);
+    assert_eq!(search.assumed[127],65535);
+    assert_eq!(column::rup_split(false,true,false,false,false,search.assumed.len(),200).0,5);
+    assert_eq!(search.lrat_return(7),Sibling(1));
+    assert_eq!(search.assumed[127],-65535);
+    assert_eq!(search.lrat_return(8),Parent([7,8]));
+    assert_eq!(search.assumed,prefix);
+}
+
+#[test]
+fn lrat_search_preserves_known_tests_and_rejects_bad_sources_or_writes() {
+    use column::{Atom::*, LratError::*, LratSource::*, lrat_search};
+    #[derive(Default)]
+    struct Host {
+        cycle: bool,
+        repeat: bool,
+        fail: bool,
+        rows: Vec<(Vec<i32>,Vec<usize>)>,
+    }
+    impl column::LratHost for Host {
+        fn propagate(&self, prefix: &[i32]) -> std::result::Result<Vec<usize>,Vec<[u8;2]>> {
+            assert_eq!(prefix[0],12);
+            if prefix.len() == 2 {
+                return Ok(vec![if prefix[1] == 3 { 4 } else { 5 }]);
+            }
+            let mut states = vec![[1,1];13];
+            states[8] = [2,0];
+            states[7] = [0,2];
+            Err(states)
+        }
+        fn choice(&self, atom: column::Atom) -> Option<(u16,column::Atom,column::Atom)> {
+            match atom {
+                Temp(2) => Some((8,Temp(1),if self.cycle { Temp(2) } else { Const(9) })),
+                Temp(1) => Some((7,Const(8),Param(0))),
+                Param(0) => None,
+                _ => panic!("wrong arm"),
+            }
+        }
+        fn inputs(&self, _: &[[u8;2]], roots: &[u16]) -> (Vec<u16>,usize) {
+            assert_eq!(roots,[8,7]);
+            (vec![7],4)
+        }
+        fn open(&self, _: &[[u8;2]], start: usize, end: usize) -> Option<u16> {
+            assert_eq!((start,end),(3,4));
+            Some(3)
+        }
+        fn record(&mut self, prefix: &[i32], hints: Vec<usize>) -> std::result::Result<usize,String> {
+            if self.fail { return Err("write refused".into()); }
+            self.rows.push((prefix.to_vec(),hints));
+            Ok(if self.repeat { 21 } else { self.rows.len()+20 })
+        }
+    }
+    let mut host = Host::default();
+    let run = |h: &mut Host| lrat_search(h,&[12],Choice(Temp(2)),&[]);
+    assert_eq!(run(&mut host),Ok(23));
+    assert_eq!(host.rows,[(vec![12,3],vec![4]),(vec![12,-3],vec![5]),(vec![12],vec![21,22])]);
+    assert_eq!(run(&mut Host { cycle: true, ..Default::default() }),Err(Reason));
+    assert_eq!(run(&mut Host { repeat: true, ..Default::default() }),Err(Reason));
+    assert_eq!(run(&mut Host { fail: true, ..Default::default() }),Err(Record("write refused".into())));
+    assert_eq!(lrat_search(&mut host,&[12],Bits(false,0,0),&[]),Err(Conflict));
+    assert_eq!(lrat_search(&mut host,&[12],Bits(false,1,0),&[]),Err(Reason));
+}
+
+#[test]
 fn selected_call_checks_remaining_inputs_at_choice_leaves() {
     let src = "fn zero(n:U64)->U64 witness(n=0) requires n<=0 ensures result==n {return n;}
         fn caller(x:U64)->U64 witness(x=0) requires x<=3

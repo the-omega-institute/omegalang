@@ -116,6 +116,33 @@ fn resume(depth:U64,prior:U64,child:U64) -> Reg[3]
     return [select(child<=prior,0,next),select(prior<=0,child,prior),select(prior<=0,0,child)];
 }
 
+// Restoring a sibling keeps all comparisons through its choice.
+// The number of comparisons may exceed the number of assumptions.
+fn restore(action:U64,width:U64,saved:U64,seen:U64) -> Reg[3]
+    witness(action=2,width=2,saved=3,seen=4)
+    requires action<=3
+    ensures result==[select(action<=1,action,select(width==0,0,
+        select(action==2,select(saved<=seen,2,0),3))),
+        select(action<=1,width,select(width==0,1,width)-1),
+        select(action==2,saved,seen)]
+{
+    let keep=select(width==0,1,width)-1;
+    let branch=select(action==2,select(saved<=seen,2,0),3);
+    return [select(action<=1,action,select(width==0,0,branch)),
+        select(action<=1,width,keep),select(action==2,saved,seen)];
+}
+
+// A selection is defined by a temporary. Its arms may be input
+// words, literals or earlier temporaries. The bit identifies the test.
+fn choice_edge(parent:Reg[2],child:Reg[2]) -> U64
+    witness(parent=[2,5],child=[2,3])
+    requires parent[0]<=2 && child[0]<=2
+    ensures result==select(parent[0]==2,select(child[0]==2,select(parent[1]<=child[1],0,1),1),0)
+{
+    let earlier=select(parent[1]<=child[1],0,1);
+    return select(parent[0]==2,select(child[0]==2,earlier,1),0);
+}
+
 // Only borrow=true and carry=false could violate the prefix inequality.
 // OC01 wires 1 and 2 denote false and true. Never split on a tautology.
 fn debit(carry:U64,borrow:U64) -> Reg[2]
