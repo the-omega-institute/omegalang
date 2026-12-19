@@ -33,14 +33,17 @@ fn named(mark:U64,next:U64,third:U64,lane:U64,nested:U64) -> U64
     return select(mark==14,1,select(next==1,select(mark==13,2,select(mark==12,foldcase,0)),0));
 }
 
-// Optional numeric shift, result dot, call or lane reference, subscript.
-fn suffix(mark:U64,local:U64) -> Reg[4]
+// Shift and projection marks are read before the name. The remaining
+// action selects a whole value, call, lane, invalid lane or subscript.
+fn suffix(mark:U64,local:U64) -> Reg[3]
     witness(mark=9,local=0) requires mark<=20 && local<=1
     ensures result==[select(mark==11,11,0),select(mark==15,15,0),
-        select(mark==1,1,select(local==1,2,0)),select(mark==9,9,0)]
+        select(mark==1,1,select(local==1,select(mark==9,3,2),select(mark==9,4,0)))]
 {
+    let lane=select(mark==9,3,2);
+    let named=select(mark==9,4,0);
     return [select(mark==11,11,0),select(mark==15,15,0),
-        select(mark==1,1,select(local==1,2,0)),select(mark==9,9,0)];
+        select(mark==1,1,select(local==1,lane,named))];
 }
 
 // The host supplies MAX >> (amount mod 64) and shifts only on success.
@@ -161,7 +164,7 @@ fn fresh(alias:U64,known:U64) -> U64
 }
 
 // Mode 0 walks slots, 1 reads call arguments, 2 reads a named witness.
-// Mode 3 consumes => after the seed, then ) after each body. Slot zero ends replay.
+// Mode 3 consumes => after the seed, then ) after each body. Actions 8,9,10 bind, replace and leave.
 // Phase 0 is a standalone walk. In a call, 1..5 visit arguments, nodes,
 // premises, inherited checks and results. Close arguments (6), stop after results (7).
 fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[5]
@@ -170,16 +173,18 @@ fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[5]
     ensures result==[select(mode==3,select(done==0,20,5),select(1<=mode,select(count<=done,5,select(done<=0,0,8)),0)),
         select(1<=reverse,count-done,select(count<=done,0,done+1)),
         select(mode==2,select(count<=done,0,1),0),
-        select(count<=done,select(phase==1,6,select(phase==5,7,0)),phase),
+        select(mode==3,select(count<=done,10,select(done==0,8,9)),
+            select(count<=done,select(phase==1,6,select(phase==5,7,0)),phase)),
         select(count<=done,phase+1,phase)]
 {
     let sep=select(count<=done,5,select(done<=0,0,8));
     let next=select(count<=done,0,done+1);
     let label=select(count<=done,0,1);
     let end=select(phase==1,6,select(phase==5,7,0));
+    let scope=select(count<=done,10,select(done==0,8,9));
     let mark=select(mode==3,select(done==0,20,5),select(1<=mode,sep,0));
     return [mark,select(1<=reverse,count-done,next),select(mode==2,label,0),
-        select(count<=done,end,phase),select(count<=done,phase+1,phase)];
+        select(mode==3,scope,select(count<=done,end,phase)),select(count<=done,phase+1,phase)];
 }
 
 // Reject loops and paired exits before consuming any argument.
