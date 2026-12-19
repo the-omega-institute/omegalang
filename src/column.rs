@@ -5982,25 +5982,8 @@ impl Procedure {
                 return Err((op, if c.tokens.is_empty() { "" } else { c.tokens[0].raw }));
             }
             Phase::Matched
-        } else if saved {
-            let (calls, mode, source) = branch(true, op);
-            match (op, source) {
-                (44, _) => Phase::Finish,
-                (_, 0) => Phase::Equal(calls, mode),
-                (_, 1) => Phase::Complement(mode),
-                _ => Phase::Otherwise(mode),
-            }
         } else {
-            match op {
-                40 => Phase::Guard,
-                44 => Phase::Countdown,
-                45 => Phase::BadCountdown,
-                46 => Phase::Bind,
-                _ => {
-                    let (calls, mode, _) = branch(false, op);
-                    if op == 42 { Phase::Fallback(calls, mode) } else { Phase::Block(calls, mode) }
-                }
-            }
+            branch(saved, op)
         };
         self.at += 1;
         Ok(Some(phase))
@@ -9486,15 +9469,23 @@ impl Procedure {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires action <= 45,
-    ensures r.0 == (if post { action == 40 } else { action == 41 || action == 43 }),
-        r.1 == (if post { match action { 40 => 2int, 41 => 3, 42 => 4, 43 => 1, _ => 0 } }
-            else if action == 41 { 1 } else if action == 42 { 2 } else { 0 }),
-        r.2 == (if post && action == 42 { 1int } else if post && action == 43 { 2 } else { 0 }),
+    requires 40 <= action <= 46,
+    ensures r == operation(post,action),
 ))]
-pub fn branch(post: bool, action: u64) -> (bool, u64, u64) {
-    let (_, [scope, mode, source]) = generated_wiring::omega_branch([post as u64, action]);
-    (scope == 1, mode, source)
+fn branch(post: bool, action: u64) -> Phase {
+    let (_, [scope, mode, tag]) = generated_validation::omega_branch([post as u64, action]);
+    match tag {
+        1 => Phase::Guard,
+        2 => Phase::Block(scope == 1, mode),
+        3 => Phase::Fallback(scope == 1, mode),
+        4 => Phase::Countdown,
+        5 => Phase::BadCountdown,
+        6 => Phase::Bind,
+        7 => Phase::Equal(scope == 1, mode),
+        8 => Phase::Complement(mode),
+        9 => Phase::Otherwise(mode),
+        _ => Phase::Finish,
+    }
 }
 
 // Decode an ordered node. Only lookup_key may commute an addition.
