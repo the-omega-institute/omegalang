@@ -133,6 +133,14 @@ struct Env<'a> {
     checks: &'a RefCell<Checks>,
 }
 
+impl column::Callee for Function {
+    // verus-boundary f52934d846de193a158bf09975b45ecf0f9e87c4b1e600d155b99190a35f13c6 Expose the flags and actual lengths of the five arrays used for expansion.
+    fn layout(&self) -> (bool, bool, [usize; 5]) {
+        (self.countdown.is_some(), !self.fallback.is_empty(),
+            [self.params.len(), self.nodes.len(), self.requires.len(), self.checks.len(), self.result.len()])
+    }
+}
+
 impl Env<'_> {
     // verus-boundary 1cf77e73eeba29bf4fe7c0f009877870e23b214714661a0081cba3df59668cd7 Intern a local obligation once, preserving the first diagnostic and the existing capacity.
     fn obligation(&self, key: Bound, reason: &'static str, token: usize) -> Result<()> {
@@ -514,27 +522,17 @@ impl<'a> Parser<'a> {
             Range => "TYPE_ERROR: index out of range".into(),
         }
     }
-    // verus-boundary 90ce1830af18283171d837408e7c262f923e9d6843496400d86d33846f4e136b Bind an existing export before reading any arguments.
+    // verus-boundary dc6d0302de6bf28ba9061eabcc71876947494460cdd4d9027e28ba648cfc0254 Supply the current export table and report the first rejected call at its original token.
     fn open_call<'s>(
         &self, name: &str, path: &[Token<'_>], vars: &Env<'s>, token: usize,
     ) -> Result<(&'s Function, column::Call)> {
-        let callee = vars
-            .prior
-            .and_then(|s| {
-                let slot = s.exports.slot(name)?;
-                let exact = !path.is_empty()
-                    && s.paths.get(slot - 1).is_some_and(|p| column::same_path(p, path));
-                let index = column::call_slot(slot, s.first, s.limit, !path.is_empty(), exact)?;
-                s.exports.values.get(index)
+        use column::CallError::*;
+        vars.prior.ok_or(Hidden)
+            .and_then(|s| s.exports.resolve_call(s.paths, s.first, s.limit, name, path))
+            .map_err(|e| match e {
+                Hidden => format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
+                Shape => format!("TYPE_ERROR: {name} is not a straight-line function"),
             })
-            .ok_or_else(|| {
-                format!("TYPE_ERROR: no earlier function {name} in scope at token {token}")
-            })?;
-        let sizes = [callee.params.len(), callee.nodes.len(), callee.requires.len(),
-            callee.checks.len(), callee.result.len()];
-        let schedule = column::start_call(callee.countdown.is_some(), !callee.fallback.is_empty(), sizes)
-            .ok_or_else(|| format!("TYPE_ERROR: {name} is not a straight-line function"))?;
-        Ok((callee, schedule))
     }
 
     // verus-boundary ff923f8d86c769dbe35c6addc4aa6da758238f2a905c392033d71de7e013e894 Supply the resolved callee and its exact source arrays to the expansion.

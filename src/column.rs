@@ -7172,14 +7172,82 @@ verus! {
     }
 }
 
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) enum CallError { Hidden, Shape }
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires forall|k:int| 0 <= k < 5 ==> #[trigger] sizes[k] < usize::MAX,
-    ensures r.is_some() == (!looped && !paired),
-        r.is_some() ==> r.unwrap().valid() && r.unwrap().lengths() == sizes && r.unwrap().rank() == 0,
+    ensures r.is_ok() == (visible && !looped && !paired),
+        (r == Err(CallError::Hidden)) == !visible,
+        (r == Err(CallError::Shape)) == (visible && (looped || paired)),
+        r.is_ok() ==> r.unwrap().valid() && r.unwrap().lengths() == sizes && r.unwrap().rank() == 0,
 ))]
-pub fn start_call(looped: bool, paired: bool, sizes: [usize; 5]) -> Option<Call> {
-    let phase = generated_operand::omega_call([looped as u64, paired as u64]).1[0];
-    if phase == 0 { None } else { Some(Call { phase, sizes, done: 0 }) }
+pub(crate) fn start_call(visible: bool, looped: bool, paired: bool, sizes: [usize; 5]) -> Result<Call,CallError> {
+    let phase = generated_operand::omega_call([visible as u64, looped as u64, paired as u64]).1[0];
+    match phase {
+        0 => Err(CallError::Hidden),
+        2 => Err(CallError::Shape),
+        _ => Ok(Call { phase, sizes, done: 0 }),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait CallShape {
+        spec fn shape(&self) -> (bool,bool,[usize;5]);
+    }
+    spec fn accessible(paths: &[&[Token<'_>]], first: usize, limit: usize, i: int, p: &[Token<'_>]) -> bool {
+        &&& first <= limit <= 4096 && 0 <= i < limit
+        &&& if p.len() == 0 { first <= i }
+            else { i < paths.len() && paths[i].len() == p.len()
+                && forall|k:int| 0 <= k < p.len() ==>
+                    #[trigger] paths[i][k].raw.spec_bytes() == p[k].raw.spec_bytes() }
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait CallShape {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> CallShape for T {}
+
+pub(crate) trait Callee: CallShape {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == self.shape(), forall|k:int| 0 <= k < 5 ==> #[trigger] r.2[k] < usize::MAX,
+    ))]
+    fn layout(&self) -> (bool,bool,[usize;5]);
+}
+
+impl<T> Symbols<T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures
+            !self.contains(name.spec_bytes()) ==> r == Err(CallError::Hidden),
+            forall|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == name.spec_bytes()
+                ==> {
+                    let target = self.values[i];
+                    let visible = accessible(paths,first,limit,i,path);
+                    let (looped,paired,sizes) = target.shape();
+                    &&& (r == Err(CallError::Hidden)) == !visible
+                    &&& (r == Err(CallError::Shape)) == (visible && (looped || paired))
+                    &&& r.is_ok() == (visible && !looped && !paired)
+                    &&& r.is_ok() ==> *r.unwrap().0 == target && r.unwrap().1.lengths() == sizes
+                },
+            r.is_ok() ==> r.unwrap().1.valid() && r.unwrap().1.rank() == 0,
+    ))]
+    pub(crate) fn resolve_call(&self, paths: &[&[Token<'_>]], first: usize, limit: usize,
+        name: &str, path: &[Token<'_>]) -> Result<(&T,Call),CallError> where T: Callee
+    {
+        let Some(slot) = self.slot(name) else { return Err(CallError::Hidden) };
+        let index = slot - 1;
+        let qualified = !path.is_empty();
+        let exact = qualified && index < paths.len() && same_path(paths[index],path);
+        let visible = call_slot(slot,first,limit,qualified,exact).is_some();
+        let target = &self.values[index];
+        let (looped,paired,sizes) = target.layout();
+        match start_call(visible,looped,paired,sizes) {
+            Ok(schedule) => Ok((target,schedule)),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Call {

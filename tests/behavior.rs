@@ -5946,7 +5946,7 @@ fn inline_events_cover_empty_phases_and_the_last_check() {
             for pre in 0..=2 {
                 for local in [0, 1, 3, 4096] {
                     for lanes in [1, 3, 64] {
-                        let mut call = column::start_call(false, false, [args,nodes,pre,local,lanes]).unwrap();
+                        let mut call = column::start_call(true, false, false, [args,nodes,pre,local,lanes]).unwrap();
                         for i in 0..args {
                             assert_eq!(call.next(), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
                         }
@@ -6145,6 +6145,22 @@ fn local_bounds_keep_the_first_reason_for_the_same_borrow() {
         assert!(native::interpret(&f, &[0,0,1,0]).unwrap_err().contains(reason));
         assert!(proof::validate(&f).is_err());
     }
+}
+
+#[test]
+fn a_hidden_pair_does_not_disclose_its_shape_before_the_path_matches() {
+    let src = "module lib::pair;
+        fn pick(x:U64)->(bool,U64) witness(x=3) requires x<=16
+        ensures result.0==true ==> (1<=x && result.1==x)
+        ensures result.0==false ==> (exists i in 0..1 => x<1) && result.1==0
+        {if 1<=x {return (true,x);} else {return (false,0);}}
+        module client; fn use(x:U64)->U64 witness(x=1) requires x<=3 ensures result==0 {return TARGET(bad);}";
+    for name in ["pick", "lib::pairs::pick", "pair::pick"] {
+        assert_eq!(front::parse(&src.replace("TARGET", name)).unwrap_err(),
+            "TYPE_ERROR: no earlier function pick in scope at token 124");
+    }
+    assert_eq!(front::parse(&src.replace("TARGET", "lib::pair::pick")).unwrap_err(),
+        "TYPE_ERROR: pick is not a straight-line function");
 }
 
 #[test]
