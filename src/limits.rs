@@ -92,14 +92,6 @@ pub fn choose(l: u64, h: u64, seed: u64) -> u64 {
     l + sample as u64
 }
 
-/// The input bound limits both trace size and the number of native iterations.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (high <= invariant && high <= 1024 && 0 < step <= guard <= exit),
-))]
-pub fn countdown_valid(high: u64, invariant: u64, guard: u64, step: u64, exit: u64) -> bool {
-    high <= invariant && high <= 1024 && step > 0 && step <= guard && guard <= exit
-}
-
 /// Check an offset and length without overflowing the exclusive end.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok == (used + extra <= limit),

@@ -13,6 +13,8 @@ mod generated_program;
 pub mod generated_rust;
 #[path = "generated_decl.rs"]
 pub mod generated_decl;
+#[path = "generated_validation.rs"]
+mod generated_validation;
 #[path = "generated_body.rs"]
 pub mod generated_body;
 #[path = "generated_operand.rs"]
@@ -1316,6 +1318,226 @@ pub fn arithmetic_bound(
         a.lo.saturating_add(b.lo), a.lo.saturating_sub(b.hi), a.hi.saturating_sub(b.lo),
     ]);
     (error, Interval { lo, hi })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if got != inputs { 1u64 } else { match countdown {
+        Some(c) if high > c.invariant || high > 1024 || c.step == 0
+            || c.step > c.guard || c.guard > c.exit => 2u64,
+        _ => 0u64,
+    }},
+))]
+pub(crate) fn admission(got: usize, inputs: usize, countdown: Option<Countdown>, high: u64) -> u64 {
+    let params = match countdown {
+        None => [0,0,0,0],
+        Some(c) => [c.invariant,c.guard,c.step,c.exit],
+    };
+    generated_validation::omega_admission([got as u64, inputs as u64, countdown.is_some() as u64,
+        high, params[0], params[1], params[2], params[3]]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if a == b { Ok(None) } else if failed { Err(()) }
+        else if a == Atom::Const(0) { Ok(Some(b)) }
+        else if b == Atom::Const(0) { Ok(Some(a)) } else { Err(()) },
+))]
+pub(crate) fn equality(a: Atom, b: Atom, failed: bool) -> Result<Option<Atom>,()> {
+    let (x,y) = (key(a),key(b));
+    match generated_validation::omega_equality([failed as u64,x.0,x.1,y.0,y.1]).1[0] {
+        1 => Ok(None),
+        2 => Ok(Some(a)),
+        3 => Ok(Some(b)),
+        _ => Err(()),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // The ordinary body model excludes limbs. For zero reasoning the
+    // only additional fact needed is the matching-subtraction case.
+    pub open spec fn zero_row(ns: Seq<Node>, i: usize, read: spec_fn(Atom) -> u64) -> bool {
+        match ns[i as int] {
+            Node::Binary(Op::Sub,x,y) => read(x) == read(y) ==> read(Atom::Temp(i)) == 0,
+            Node::Limb { op: Op::Sub,x,y,carry,.. } => read(x) == read(y) && read(carry) == 0 ==>
+                read(Atom::Temp(i)) == 0,
+            _ => true,
+        }
+    }
+
+    pub open spec fn zero_model(ns: Seq<Node>, roots: Seq<Atom>, read: spec_fn(Atom) -> u64) -> bool {
+        &&& read(Atom::Const(0)) == 0
+        &&& represents(roots,read)
+        &&& forall|i:usize| i < ns.len() ==> #[trigger] zero_row(ns,i,read)
+    }
+}
+
+// None requests the lazy representative table. Every successful link
+// decreases the exclusive upper bound, including across multiword borrows.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures roots.len() != 0 ==> r.is_some(),
+        r == Some(true) ==> forall|read:spec_fn(Atom) -> u64|
+            #[trigger] zero_model(nodes@,roots@,read) ==> read(start) == 0,
+))]
+pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<bool> {
+    let mut a = start;
+    let mut end = nodes.len();
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            end <= nodes.len(),
+            verus_proof_expr!(forall|read:spec_fn(Atom) -> u64|
+                read(a) == 0 && read(start) != 0 ==> !#[trigger] zero_model(nodes@,roots@,read)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(end);
+        let (tag,p) = key(a);
+        match generated_validation::omega_zero_link([tag,p,end as u64]).1[0] {
+            0 => return Some(false),
+            1 => return Some(true),
+            _ => {}
+        }
+        let i = p as usize;
+        let n = nodes[i];
+        if let Some(source) = n.zero_source() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
+                    && read(source) == 0 implies read(a) == 0 by {
+                    assert(zero_row(nodes@,i,read));
+                    match n { Node::Binary(..) => {}, Node::Limb { .. } => {}, _ => {} }
+                }
+            }
+            a = source;
+        } else {
+            if roots.is_empty() { return None; }
+            let source = word_root(a,roots);
+            if source == a {
+                let Node::Binary(Op::Sub,x,y) = n else { return Some(false) };
+                let difference = Node::Binary(Op::Sub,word_root(x,roots),word_root(y,roots));
+                if difference.zero_source().is_none() { return Some(false); }
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(root_of(x,roots@) == root_of(y,roots@)); }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
+                        implies read(start) == 0 by {
+                        root_value(x,roots@,read);
+                        root_value(y,roots@,read);
+                        assert(read(x) == read(y));
+                        assert(zero_row(nodes@,i,read));
+                        assert(read(Atom::Temp(i)) == 0);
+                    }
+                }
+                return Some(true);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
+                    implies read(source) == read(a) by { root_value(a,roots@,read); }
+            }
+            a = source;
+        }
+        end = i;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Inspection {
+    Choice(Atom,Atom,Atom,Atom),
+    Arithmetic(Op, Option<bool>, Atom, Atom, Option<Atom>, u64),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match n {
+        Node::Binary(op,x,y) => Inspection::Arithmetic(op,None,x,y,None,
+            if op == Op::Sub { 1u64 } else { 0u64 }),
+        Node::Limb {op,x,y,carry,high} => Inspection::Arithmetic(op,Some(high),x,y,Some(carry),
+            if op == Op::Add { 0u64 } else if high { 3u64 } else { 2u64 }),
+        Node::Select {left,right,yes,no} => Inspection::Choice(left,right,yes,no),
+    },
+))]
+pub(crate) fn inspect(n: Node) -> Inspection {
+    let (tag,x,y,c,d) = n.ordered();
+    let [kind,form,query] = generated_validation::omega_inspection([tag]).1;
+    if kind == 2 { return Inspection::Choice(x,y,c,d); }
+    let op = if kind == 0 { Op::Add } else { Op::Sub };
+    let (limb,carry) = if form == 0 { (None,None) } else { (Some(form == 2),Some(c)) };
+    Inspection::Arithmetic(op,limb,x,y,carry,query)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if call { 4u64 } else { 3u64 },
+))]
+pub(crate) fn local_query(call: bool) -> u64 {
+    generated_validation::omega_local_query([call as u64]).1[0]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Evidence { Absent, Direct, Path, Borrow }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires query <= 4,
+    ensures (r == Evidence::Direct) == (query != 0 && direct),
+        (r == Evidence::Path) == (!direct && (query == 1 || query == 4)),
+        (r == Evidence::Borrow) == (!direct && query == 2),
+        (r == Evidence::Absent) == (query == 0 || query == 3 && !direct),
+))]
+pub(crate) fn evidence(query: u64, direct: bool) -> Evidence {
+    match generated_validation::omega_evidence([query,direct as u64]).1[0] {
+        1 => Evidence::Direct,
+        2 => Evidence::Path,
+        3 => Evidence::Borrow,
+        _ => Evidence::Absent,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ValidationPass {
+    Skip, Equalities(bool), Nodes(bool), Guard, Checks,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match code {
+        1 => ValidationPass::Equalities(false),
+        2 => ValidationPass::Equalities(true),
+        3 => ValidationPass::Nodes(false),
+        4 => ValidationPass::Guard,
+        5 => ValidationPass::Nodes(true),
+        6 => ValidationPass::Checks,
+        _ => ValidationPass::Skip,
+    },
+))]
+fn validation_pass(code: u64) -> ValidationPass {
+    use ValidationPass::*;
+    match code {
+        1 => Equalities(false),
+        2 => Equalities(true),
+        3 => Nodes(false),
+        4 => Guard,
+        5 => Nodes(true),
+        6 => Checks,
+        _ => Skip,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires prefix <= size,
+    ensures
+        r[0] == if post > 0 { ValidationPass::Equalities(false) } else { ValidationPass::Skip },
+        r[1] == if failed > 0 { ValidationPass::Equalities(true) } else { ValidationPass::Skip },
+        r[2] == if prefix > 0 { ValidationPass::Nodes(false) } else { ValidationPass::Skip },
+        r[3] == if guards > 0 { ValidationPass::Guard } else { ValidationPass::Skip },
+        r[4] == if size > prefix { ValidationPass::Nodes(true) } else { ValidationPass::Skip },
+        r[5] == if checks > 0 { ValidationPass::Checks } else { ValidationPass::Skip },
+))]
+pub(crate) fn validation_plan(post: usize, failed: usize, prefix: usize, size: usize,
+    guards: usize, checks: usize) -> [ValidationPass;6]
+{
+    let [a,b,c,d,e,f] = generated_validation::omega_schedule([
+        post as u64, failed as u64, prefix as u64, size as u64, guards as u64, checks as u64,
+    ]).1;
+    [validation_pass(a),validation_pass(b),validation_pass(c),
+        validation_pass(d),validation_pass(e),validation_pass(f)]
 }
 
 pub type NodeKey = [u64; 9];
@@ -14442,6 +14664,7 @@ verus! {
     }
 
     // Read backwards through the actual field boundaries to the opening '('.
+    #[verifier::opaque]
     pub open spec fn signature_prefix<'a>(start: Cursor<'a>, end: Cursor<'a>,
         binding: Option<(&[u8],u64)>, aliases: &Symbols<Type>,
         initial: bool, seen: bool, names: Seq<&'a str>, params: Seq<Type>, action: u64) -> bool
@@ -14473,6 +14696,7 @@ verus! {
         ensures signature_prefix(start,end,binding,&aliases,initial,seen,
             names.push(name),params.push(ty),action),
     {
+        reveal(signature_prefix);
         assert(ext_equal(names.push(name).drop_last(),names));
         assert(ext_equal(params.push(ty).drop_last(),params));
         assert(field_edge(a,b,c,binding,aliases,params.push(ty).len(),names.push(name).last(),used,params.push(ty).last(),seen));
@@ -14828,6 +15052,12 @@ impl<'a> Cursor<'a> {
         let mut params: Vec<Type> = Vec::new();
         let mut used = initial;
         let mut prior = 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(signature_prefix(*self,*self,binding,types,initial,initial,names@,params@,0)) by {
+                reveal(signature_prefix);
+            }
+        }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([

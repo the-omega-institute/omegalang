@@ -118,54 +118,21 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     None
 }
 
-// verus-boundary 075810486833198b2e48e212387e365064d9ae40d38abc989a7f1697a4505b7c Walk preceding borrow sources, supply operand bounds and report failed obligations.
+// verus-boundary 7af054430f85983d8464a1e1b0d1baa201d28d18ecb3e4dfa7189c8980f6e9d5 Supply ordered operands, lazy representative and order tables to the generated validation passes.
 pub fn validate(f: &Function) -> Result<()> {
-    if f.witness.len() != f.inputs {
-        return Err("PROOF_GAP: missing complete witness".into());
+    let high = f.countdown.map_or(0, |_| interval(Atom::Param(0), f, &[]).hi);
+    match column::admission(f.witness.len(), f.inputs, f.countdown, high) {
+        1 => return Err("PROOF_GAP: missing complete witness".into()),
+        2 => return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into()),
+        _ => {}
     }
-    if let Some(c) = f.countdown {
-        let high = interval(Atom::Param(0), f, &[]).hi;
-        if !crate::limits::countdown_valid(high, c.invariant, c.guard, c.step, c.exit) {
-            return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into());
-        }
-    }
-    // Ordinary checks take the exact path first. Only build the word
-    // index if a proof needs to look through a neutral operation.
-    let roots = std::cell::OnceCell::new();
+    let roots = std::cell::OnceCell::<Vec<Atom>>::new();
+    let table = || roots.get_or_init(|| column::words(&f.nodes).roots);
     let root = |a| match a {
-        Atom::Temp(_) => {
-            let table = roots.get_or_init(|| column::words(&f.nodes).roots);
-            column::word_root(a, table)
-        }
+        Atom::Temp(_) => column::word_root(a, table()),
         _ => a,
     };
-    let same_word = |x, y| Node::Binary(Op::Sub, root(x), root(y)).zero_source().is_some();
-    // Follow each incoming borrow strictly backwards to a literal zero.
-    let zero = |mut a: Atom| {
-        let mut end = f.nodes.len();
-        while let Atom::Temp(i) = a {
-            if i >= end {
-                return false;
-            }
-            a = match f.nodes[i].zero_source() {
-                Some(source) => source,
-                None => {
-                    let source = root(a);
-                    if source == a {
-                        return matches!(f.nodes[i], Node::Binary(Op::Sub, x, y) if same_word(x, y));
-                    }
-                    source
-                }
-            };
-            end = i;
-        }
-        a == Atom::Const(0)
-    };
-    if f.post.iter().any(|&(a, b)| {
-        a != b && !(a == Atom::Const(0) && zero(b) || b == Atom::Const(0) && zero(a))
-    }) || f.otherwise.iter().any(|(a, b)| a != b) {
-        return Err("PROOF_GAP: SSA expression differs from postcondition".into());
-    }
+    let same_word = |x,y| Node::Binary(Op::Sub,root(x),root(y)).zero_source().is_some();
     let covered = |guards: &[Bound], small, large, top, bottom, carry| {
         let pair = (small, large);
         column::covered((small, top), (large, bottom),
@@ -177,55 +144,93 @@ pub fn validate(f: &Function) -> Result<()> {
     let (prefix, body) = f.nodes.split_at(split);
     let mut inputs = input_ranges(f);
     let mut limits = Vec::with_capacity(f.nodes.len());
-    for (nodes, guards) in [(prefix, &[][..]), (body, active)] {
-        if !guards.is_empty() {
-            column::propagate(&f.requires, guards, &mut inputs);
-        }
-        for &node in nodes {
-            let i = limits.len();
-            let range = |a| range(a, &inputs, &limits);
-            let (op, limb, x, y, c) = match node {
-                Node::Select { left, right, yes, no } => {
-                    let bounded = |a| column::term(a, range(a), match a {
-                        Atom::Temp(j) => Some(f.nodes[..i][j]),
-                        _ => None,
-                    });
-                    limits.push(column::select_interval(
-                        bounded(left), bounded(right), bounded(yes), bounded(no),
-                    ));
-                    continue;
+    let schedule = column::validation_plan(f.post.len(),f.otherwise.len(),split,
+        f.nodes.len(),active.len(),f.checks.len());
+    for pass in schedule {
+        use column::ValidationPass::*;
+        match pass {
+            Skip => {}
+            Equalities(failed) => {
+                let rows = if failed { &f.otherwise } else { &f.post };
+                for &(a,b) in rows {
+                    match column::equality(a,b,failed) {
+                        Ok(None) => continue,
+                        Ok(Some(source)) => {
+                            let known = roots.get().map_or(&[][..], Vec::as_slice);
+                            if column::zero_chain(&f.nodes,source,known)
+                                .or_else(|| column::zero_chain(&f.nodes,source,table())) == Some(true) {
+                                continue;
+                            }
+                        }
+                        Err(()) => {}
+                    }
+                    return Err("PROOF_GAP: SSA expression differs from postcondition".into());
                 }
-                Node::Limb { op, x, y, carry, high } => (op, Some(high), x, y, range(carry).hi),
-                Node::Binary(op, x, y) => (op, None, x, y, 0),
-            };
-            if op == Op::Sub && limb.is_none() && same_word(x, y) {
-                limits.push(Interval { lo: 0, hi: 0 });
-                continue;
             }
-            if let Some(source) = column::remainder(&f.nodes[..i], node) {
-                limits.push(range(source));
-                continue;
+            Guard => column::propagate(&f.requires,active,&mut inputs),
+            Nodes(success) => {
+                let (nodes,guards) = if success { (body,active) } else { (prefix,&[][..]) };
+                for &node in nodes {
+                    let i = limits.len();
+                    let range = |a| range(a, &inputs, &limits);
+                    use column::{Evidence, Inspection};
+                    let (op,limb,x,y,carry,query) = match column::inspect(node) {
+                        Inspection::Choice(left,right,yes,no) => {
+                            let bounded = |a| column::term(a, range(a), match a {
+                                Atom::Temp(j) => Some(f.nodes[..i][j]),
+                                _ => None,
+                            });
+                            limits.push(column::select_interval(
+                                bounded(left), bounded(right), bounded(yes), bounded(no),
+                            ));
+                            continue;
+                        }
+                        Inspection::Arithmetic(op,limb,x,y,carry,query) => (op,limb,x,y,carry,query),
+                    };
+                    if query == 1 {
+                        if same_word(x,y) {
+                            limits.push(Interval { lo: 0, hi: 0 });
+                            continue;
+                        }
+                        if let Some(source) = column::remainder(&f.nodes[..i], node) {
+                            limits.push(range(source));
+                            continue;
+                        }
+                    }
+                    let (a,b,c) = (range(x),range(y),carry.map_or(0, |v| range(v).hi));
+                    let direct = query != 0 && covered(guards,y,x,b.hi,a.lo,c);
+                    let ordered = match column::evidence(query,direct) {
+                        Evidence::Absent => false,
+                        Evidence::Direct => true,
+                        Evidence::Path => chained(OrderSource::Node(i,node)),
+                        Evidence::Borrow => carry.is_some_and(|bit|
+                            column::cleared_borrow(prefix,&f.requires,x,y,bit)
+                            || column::cleared_borrow(prefix,guards,x,y,bit)),
+                    };
+                    let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
+                    match error {
+                        0 => limits.push(bound),
+                        1 => return Err(format!("PROOF_GAP: OBL_HORIZON_U64 node {i}")),
+                        2 => return Err(format!("PROOF_GAP: OBL_SUB_EXACT node {i}")),
+                        _ => return Err("PROOF_GAP: invalid carry".into()),
+                    }
+                }
             }
-            let (a, b) = (range(x), range(y));
-            let ordered = op == Op::Sub && (covered(guards, y, x, b.hi, a.lo, c)
-                || chained(OrderSource::Node(i, node))
-                || matches!(node, Node::Limb { carry, high: false, .. } if
-                    column::cleared_borrow(prefix, &f.requires, x, y, carry)
-                    || column::cleared_borrow(prefix, guards, x, y, carry)));
-            let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
-            match error {
-                0 => limits.push(bound),
-                1 => return Err(format!("PROOF_GAP: OBL_HORIZON_U64 node {i}")),
-                2 => return Err(format!("PROOF_GAP: OBL_SUB_EXACT node {i}")),
-                _ => return Err("PROOF_GAP: invalid carry".into()),
+            Checks => {
+                let bound = |a| range(a, &inputs, &limits);
+                for (&(a, b), reason) in &f.checks {
+                    let call = *reason == "call precondition";
+                    let direct = covered(active,a,b,bound(a).hi,bound(b).lo,0);
+                    let ok = match column::evidence(column::local_query(call),direct) {
+                        column::Evidence::Direct => true,
+                        column::Evidence::Path => chained(OrderSource::Check((a,b),call)),
+                        _ => false,
+                    };
+                    if !ok {
+                        return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
+                    }
+                }
             }
-        }
-    }
-    let bound = |a| range(a, &inputs, &limits);
-    for (&(a, b), reason) in &f.checks {
-        if !covered(active, a, b, bound(a).hi, bound(b).lo, 0)
-            && !chained(OrderSource::Check((a,b), *reason == "call precondition")) {
-            return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
         }
     }
     Ok(())

@@ -291,6 +291,86 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
 }
 
 #[test]
+fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
+    use column::{Atom::*, ValidationPass::*};
+    for mask in 0usize..64 {
+        let bit = |i: usize| (mask >> i) & 1;
+        let plan = column::validation_plan(bit(0),bit(1),bit(2),bit(2)+bit(4),bit(3),bit(5));
+        let phases = [Equalities(false),Equalities(true),Nodes(false),Guard,Nodes(true),Checks];
+        for (i,phase) in phases.into_iter().enumerate() {
+            assert_eq!(plan[i],if bit(i)==1 { phase } else { Skip });
+        }
+    }
+    let mut f = front::Function {
+        inputs: 2, witness: vec![1,2], guard: vec![(Param(0),Param(1))],
+        requires: vec![(Param(1),Const(9))], fallback: vec![Const(0)],
+        ..Default::default()
+    };
+    // Only transitive interval propagation can establish this local width.
+    f.checks.insert((Param(0),Const(9)),"bit width");
+    proof::validate(&f).unwrap();
+    f.fallback.clear();
+    assert!(proof::validate(&f).unwrap_err().contains("bit width"));
+    f.fallback.push(Const(0));
+    f.nodes.push(column::Node::Binary(column::Op::Add,Param(0),Const(1)));
+    proof::validate(&f).unwrap();
+    f.predicate_len = 1;
+    assert_eq!(proof::validate(&f).unwrap_err(),"PROOF_GAP: OBL_HORIZON_U64 node 0");
+}
+
+#[test]
+fn subtraction_and_local_checks_use_only_their_own_evidence() {
+    use column::{Atom::*, Node::*, Op::*, Inspection::*, Evidence::*};
+    let (x,y,c) = (Param(1),Param(0),Temp(7));
+    for op in [Sub,Add] {
+        for high in [false,true] {
+            let Arithmetic(actual,limb,a,b,carry,q) =
+                column::inspect(Limb { op, high, x, y, carry: c }) else { panic!() };
+            assert_eq!((actual,limb,a,b,carry),(op,Some(high),x,y,Some(c)));
+            assert_eq!(column::evidence(q,false),if op == Sub && !high { Borrow } else { Absent });
+            assert_eq!(column::evidence(q,true),if op == Sub { Direct } else { Absent });
+        }
+        let Arithmetic(_,None,_,_,None,q) = column::inspect(Binary(op,x,y)) else { panic!() };
+        assert_eq!(column::evidence(q,false),if op == Sub { Path } else { Absent });
+    }
+    for call in [false,true] {
+        assert_eq!(column::evidence(column::local_query(call),true),Direct);
+        assert_eq!(column::evidence(column::local_query(call),false),if call { Path } else { Absent });
+    }
+    let mut f = front::parse("fn check(a:U64,b:U64,c:U64)->U64 witness(a=3,b=4,c=5)
+        requires a<=b && b<=c ensures result==a {return a;}").unwrap().remove(0);
+    let pair = (Param(0),Param(2));
+    f.checks.insert(pair,"call precondition");
+    proof::validate(&f).unwrap();
+    f.checks.insert(pair,"register index");
+    assert!(proof::validate(&f).unwrap_err().contains("register index"));
+}
+
+#[test]
+fn admission_and_zero_links_preserve_first_failure_and_fallback_identity() {
+    use column::{Atom::*, Node::*, Op::Sub, Countdown};
+    let mut f = front::Function {
+        inputs: 1, countdown: Some(Countdown { guard: 1, step: 0, exit: 1, invariant: 10 }),
+        post: vec![(Param(0),Const(0))], ..Default::default()
+    };
+    assert_eq!(proof::validate(&f).unwrap_err(),"PROOF_GAP: missing complete witness");
+    f.witness.push(0);
+    assert!(proof::validate(&f).unwrap_err().contains("loop needs"));
+    f.countdown = None;
+    assert!(proof::validate(&f).unwrap_err().contains("postcondition"));
+    let a = Binary(Sub,Param(0),Param(0));
+    let high = |carry| Limb { op: Sub, x: Param(0), y: Param(0), carry, high: true };
+    for bad in [Temp(1),Temp(2),Temp(usize::MAX),Const(1),Param(0)] {
+        assert_eq!(column::zero_chain(&[a,high(bad)],Temp(1),&[]),Some(false));
+    }
+    f.nodes = vec![a,high(Temp(0))];
+    f.post = vec![(Const(0),Temp(1))];
+    proof::validate(&f).unwrap();
+    f.otherwise = f.post.clone();
+    assert!(proof::validate(&f).unwrap_err().contains("postcondition"));
+}
+
+#[test]
 fn zero_difference_keeps_subtractions_and_discharge_of_each_borrow() {
     for (ty, witness, required, count) in [
         ("U64", "7", "x<=7", 1),
