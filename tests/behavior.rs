@@ -5946,7 +5946,7 @@ fn inline_events_cover_empty_phases_and_the_last_check() {
             for pre in 0..=2 {
                 for local in [0, 1, 3, 4096] {
                     for lanes in [1, 3, 64] {
-                        let mut call = column::start_call(false, false, [args,nodes,pre,local,lanes]).unwrap();
+                        let mut call = column::start_call(true, false, false, [args,nodes,pre,local,lanes]).unwrap();
                         for i in 0..args {
                             assert_eq!(call.next(), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
                         }
@@ -6145,6 +6145,22 @@ fn local_bounds_keep_the_first_reason_for_the_same_borrow() {
         assert!(native::interpret(&f, &[0,0,1,0]).unwrap_err().contains(reason));
         assert!(proof::validate(&f).is_err());
     }
+}
+
+#[test]
+fn a_hidden_pair_does_not_disclose_its_shape_before_the_path_matches() {
+    let src = "module lib::pair;
+        fn pick(x:U64)->(bool,U64) witness(x=3) requires x<=16
+        ensures result.0==true ==> (1<=x && result.1==x)
+        ensures result.0==false ==> (exists i in 0..1 => x<1) && result.1==0
+        {if 1<=x {return (true,x);} else {return (false,0);}}
+        module client; fn use(x:U64)->U64 witness(x=1) requires x<=3 ensures result==0 {return TARGET(bad);}";
+    for name in ["pick", "lib::pairs::pick", "pair::pick"] {
+        assert_eq!(front::parse(&src.replace("TARGET", name)).unwrap_err(),
+            "TYPE_ERROR: no earlier function pick in scope at token 124");
+    }
+    assert_eq!(front::parse(&src.replace("TARGET", "lib::pair::pick")).unwrap_err(),
+        "TYPE_ERROR: pick is not a straight-line function");
 }
 
 #[test]
@@ -9233,6 +9249,27 @@ fn mixed_operand_scopes_feed_the_same_ssa_operands() {
         ("base::pick[v[i]]", "PARSE_ERROR: expected (, got \"[\""),
     ] {
         assert_eq!(front::parse(&source(body)).unwrap_err(), error);
+    }
+}
+
+#[test]
+fn full_fold_rewinds_inside_a_call_then_starts_a_fresh_span() {
+    let sum = "m::inner::same(fold(i in 0..64,s:U64=x=>m::inner::same(s+1)))+fold(i in 0..2,s:U64=x=>s+1)";
+    let src = format!("module m::inner;
+        fn same(x:U64)->U64 witness(x=1) requires x<=255 ensures result==x {{return x;}}
+        module other;
+        fn run(x:U64)->U64 witness(x=1) requires x<=3 ensures result=={sum} {{return {sum};}}");
+    let f = front::parse(&src).unwrap().remove(1);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=3 {
+        let expected = (true, vec![2*x+66]);
+        assert_eq!(native::interpret(&f,&[x]).unwrap(), expected);
+        assert_eq!(circuit.observe(&[x]).unwrap(), expected);
+    }
+    for extent in [0,65] {
+        assert_eq!(front::parse(&src.replace("0..64", &format!("0..{extent}"))).unwrap_err(),
+            "TYPE_ERROR: range must be nonempty and finite");
     }
 }
 

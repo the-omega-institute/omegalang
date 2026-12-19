@@ -187,12 +187,14 @@ fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[5]
         select(mode==3,scope,select(count<=done,end,phase)),select(count<=done,phase+1,phase)];
 }
 
-// Reject loops and paired exits before consuming any argument.
-fn call(looped:U64,paired:U64) -> U64
-    witness(looped=0,paired=0) requires looped<=1 && paired<=1
-    ensures result==select(1<=looped,0,select(1<=paired,0,1))
+// Missing exports take precedence over the shape of a hidden function.
+fn call(visible:U64,looped:U64,paired:U64) -> U64
+    witness(visible=1,looped=0,paired=0)
+    requires visible<=1 && looped<=1 && paired<=1
+    ensures result==select(visible==0,0,select(1<=looped,2,select(1<=paired,2,1)))
 {
-    return select(1<=looped,0,select(1<=paired,0,1));
+    let phase=select(1<=looped,2,select(1<=paired,2,1));
+    return select(visible==0,0,phase);
 }
 
 // Local premises and propagated checks share the existing bound table.
