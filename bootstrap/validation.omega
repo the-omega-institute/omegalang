@@ -1,24 +1,28 @@
 // The same opcode has different meanings in the body and saved contract.
-// Return call visibility, clause or block mode, and the action to perform.
+// Return call visibility, mode, action and the SSA store for a clause.
 // Body: guard, main block, detached fallback, loop, invalid loop, bind.
-// Contract: equalities, complement, isolated fallback equality, finish.
-fn branch(post:U64,action:U64) -> Reg[3]
+// Contract: 7 reads a clause, 8 finishes. Store 1 enables success views,
+// 2 reuses the checked predicate, 3 uses fresh nodes for fallback equality.
+fn branch(post:U64,action:U64) -> Reg[4]
     witness(post=0,action=41) requires post<=1 && 40<=action && action<=46
     ensures result==[select(post==1,select(action==40,1,0),
         select(action==41,1,select(action==43,1,0))),
         select(post==1,select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0)))),
         select(action==41,1,select(action==42,2,0))),
-        select(post==1,select(action<=41,7,select(action==42,8,select(action==43,9,10))),
+        select(post==1,select(action<=43,7,8),
             select(action==40,1,select(action==41,2,select(action==42,3,select(action==43,2,
-                select(action==44,4,select(action==45,5,6)))))))]
+                select(action==44,4,select(action==45,5,6))))))),
+        select(post==1,select(action<=41,1,select(action==42,2,select(action==43,3,0))),0)]
 {
     let scope=select(action==41,1,select(action==43,1,0));
     let mode=select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0))));
-    let clause=select(action<=41,7,select(action==42,8,select(action==43,9,10)));
+    let clause=select(action<=43,7,8);
+    let store=select(action<=41,1,select(action==42,2,select(action==43,3,0)));
     let tail=select(action==44,4,select(action==45,5,6));
     let block=select(action==40,1,select(action==41,2,select(action==42,3,select(action==43,2,tail))));
     return [select(post==1,select(action==40,1,0),scope),
-        select(post==1,mode,select(action==41,1,select(action==42,2,0))),select(post==1,clause,block)];
+        select(post==1,mode,select(action==41,1,select(action==42,2,0))),select(post==1,clause,block),
+        select(post==1,store,0)];
 }
 
 // Return the two admission bits and the prefix needed if insertion succeeds.

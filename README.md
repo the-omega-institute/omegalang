@@ -473,17 +473,20 @@ For a flagged return, the success contract sees the success value. The
 reader then replaces that last binding before reading both the failure
 guard and the fallback equality. Verus checks this order, preservation
 of the earlier bindings and the values and equations passed to SSA.
-[Branch rules](bootstrap/validation.omega) select the scope and action
-for each stream. For example, 42 requests a separate fallback block in
-the body and the failure guard in the contract. Verus checks the requests
-on acceptance, the source and shape of both returns, zero new operations
-in the fallback block and the intact contract at binding. A countdown
-passes both streams unchanged to the loop reader.
+[Branch rules](bootstrap/validation.omega) select the scope, clause and
+node store. The success clause can reuse body expressions. The failure
+guard uses the predicate store and the fallback equality gets an empty
+store. For example, 42 requests a separate fallback block in the body
+and the failure guard in the contract.
 
-The proofs assume [Rust](src/front.rs) supplies the actual signature,
-tokens, names and node stores, reads each requested block or clause,
-reports the cursor and node count, and passes the returned values and
-contract entry point through unchanged.
+[Verus](src/column.rs) checks the handoff from the body to the saved
+contract. Both tables extend the original formal parameters with the
+corresponding checked return. The fallback block adds no operations.
+A countdown reads the original two streams, returns parameter zero and
+advances the body by 22 tokens. The proofs assume [Rust](src/front.rs)
+supplies the signature, tokens, names and actual node stores, reads
+each requested block or clause, preserves the formal parameters and
+reports the cursor and node count accurately.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and

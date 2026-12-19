@@ -271,18 +271,25 @@ impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
     }
 }
 
-struct Active<'a, 'src, 'env> {
+struct Reading<'a, 'src, 'env> {
     parser: &'a mut Parser<'src>,
-    env: &'a Env<'env>,
+    post: Parser<'src>,
+    env: Env<'env>,
     scope: Scope<'env>,
     nodes: &'a mut Nodes,
 }
 
-impl<'src> column::BodyHost<'src> for Active<'_, 'src, '_> {
-    // verus-boundary 5923a29195e7d04cbbf6feea6f37ce3c5c4b0ffe1c456ebcdb7ee72f6c11bd67 Read the guard in the parameter scope and return the checked predicate prefix.
+impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
+    // verus-boundary 3c218f78ed54461c9d4ebbfe88841cb343c03a9407f7ac9d7a53714812aaac74 Record the actual body length and transfer the original formal parameter table.
+    fn seal(&mut self) -> Symbols<Value> {
+        self.nodes.body_len = self.nodes.ordered.len();
+        std::mem::replace(&mut self.env.names, column::symbols())
+    }
+
+    // verus-boundary 91fc7a0f2d43ecf3586c340a0be40ca2e65b7703b25e7e1d4320b0f789d41492 Read the guard in the parameter scope and return the checked predicate prefix.
     fn guard(&mut self, at: &mut column::Cursor<'src>, prefix: usize) -> Result<(Vec<Bound>,usize)> {
         self.parser.cursor = *at;
-        let guard = self.parser.conditions(self.env, self.nodes, 0, &[])?.1;
+        let guard = self.parser.conditions(&self.env, self.nodes, 0, &[])?.1;
         let end = column::predicate_end(&self.nodes.ordered, prefix, true)
             .map_err(|_| "PROOF_GAP: guard arithmetic")?;
         *at = self.parser.cursor;
@@ -308,40 +315,28 @@ impl<'src> column::BodyHost<'src> for Active<'_, 'src, '_> {
     }
 }
 
-struct Saved<'a, 'src, 'env> {
-    parser: Parser<'src>,
-    env: Env<'env>,
-    scope: Scope<'env>,
-    nodes: &'a mut Nodes,
-}
-
-impl<'src> column::ContractHost<'src> for Saved<'_, 'src, '_> {
-    // verus-boundary d900782cc9796bafc0b6c26f2eb61411755a5bfab699035ce97220486d2a9919 Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
-    fn clause(&mut self, phase: column::Phase, at: &mut column::Cursor<'src>,
+impl<'src> column::ContractHost<'src> for Reading<'_, 'src, '_> {
+    // verus-boundary 26b63cafa8c6d3716fee0be516a58ad80c95bb45c8664d06d0ec19dc9216824b Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
+    fn clause(&mut self, request: column::ContractRead, at: &mut column::Cursor<'src>,
         names: &mut Symbols<Value>, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>, usize)> {
-        use column::Phase::*;
-        let (calls, mode) = match phase {
-            Equal(calls, mode) => (calls, mode),
-            Complement(mode) | Otherwise(mode) => (false, mode),
-            _ => return Err("PROOF_GAP: unsupported contract or unmatched expression".into()),
-        };
-        self.parser.cursor = *at;
+        let column::ContractRead { calls, mode, store } = request;
+        self.post.cursor = *at;
         self.env.prior = calls.then_some(self.scope);
         self.env.contract_mode = mode;
         std::mem::swap(&mut self.env.names, names);
-        let (conditions, extra) = if matches!(phase, Otherwise(_)) {
+        let (conditions, extra) = if matches!(store, column::Store::Detached) {
             let mut detached = Nodes::new();
-            let rows = self.parser.conditions(&self.env, &mut detached, mode, guard);
+            let rows = self.post.conditions(&self.env, &mut detached, mode, guard);
             (rows, detached.ordered.len())
         } else {
-            if matches!(phase, Equal(_, _)) { self.nodes.words = WordCache::Pending; }
-            let rows = self.parser.conditions(&self.env, self.nodes, mode, guard);
+            if matches!(store, column::Store::Success) { self.nodes.words = WordCache::Pending; }
+            let rows = self.post.conditions(&self.env, self.nodes, mode, guard);
             self.nodes.words = WordCache::Off;
             (rows, self.nodes.ordered.len().abs_diff(self.nodes.body_len))
         };
         std::mem::swap(&mut self.env.names, names);
-        *at = self.parser.cursor;
+        *at = self.post.cursor;
         conditions.map(|(equal, ordered)| (equal, ordered, extra))
     }
 }
@@ -745,11 +740,10 @@ impl<'a> Parser<'a> {
             Host(message) => message,
         })
     }
-    // verus-boundary df6aea09c412014faadc8f158b284906b958dfeacbd792f6fe483e7e7e3cf919 Supply the saved contract, state spelling and current width binding, then format the first error.
-    fn countdown(&mut self, post: Self, name: &str) -> Result<Countdown> {
+    // verus-boundary f8c546c9ae96a0dfd7d6e0e40d07952c17de8361921f840a1305d3bbb05e3517 Format the first loop error with the original state spelling.
+    fn loop_error(name: &str, e: column::LoopError<'_>) -> String {
         use column::LoopError::*;
-        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
-        self.cursor.read_countdown(post.cursor.tokens, name, binding).map_err(|e| match e {
+        match e {
             Expected(code, raw) => {
                 let expected = if code == 40 { name } else { &TERMINALS[code as usize] };
                 format!("PARSE_ERROR: expected {expected}, got {raw:?}")
@@ -757,9 +751,9 @@ impl<'a> Parser<'a> {
             Eof => "PARSE_ERROR: unexpected end of file".into(),
             Literal => "TYPE_ERROR: expected U64 literal".into(),
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
-        })
+        }
     }
-    // verus-boundary cec47910baa12384d09ee5954b1a5ff153eb6fc52b2f324bc858f5ff66b7cd2a Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary c66d60c953c968b28c2cde6dc6d7e17105d3f48f75c5b3c4077f228684ed7565 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let mut f = Function {
             name: self.ident()?,
@@ -776,7 +770,7 @@ impl<'a> Parser<'a> {
         self.used_width = used;
         f.params = params;
         f.output = ret;
-        let mut env = Env {
+        let env = Env {
             names: symbols,
             prior: None,
             contract_mode: 0,
@@ -799,39 +793,28 @@ impl<'a> Parser<'a> {
             cursor: self.cursor.defer(open).ok_or("PARSE_ERROR: missing body")?,
             ..*self
         };
-        let plan = column::procedure(self.look(), pair, f.inputs, ret.reg, f.params == [ret]);
-        let error = |e| match e {
-            column::ContractError::Mark(code, got) =>
-                format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]),
-            column::ContractError::Return(reason) => return_error(reason),
-            column::ContractError::Host(message) => message,
-        };
         let mut body = self.cursor;
-        let mut active = Active { parser: self, env: &env, scope, nodes: &mut nodes };
-        let prepared = plan.prepare(&mut body, &mut post.cursor, ret, f.predicate_len, &mut active)
-            .map_err(error)?;
+        let mut reader = Reading { parser: self, post, env, scope, nodes: &mut nodes };
+        let state = names.first().copied().unwrap_or("");
+        let def = column::definition(&mut body, &mut post.cursor, ret, pair, f.inputs,
+            f.params == [ret], f.predicate_len, state, binding,
+            OPERANDS[result_name as usize].as_bytes(), &mut reader)
+            .map_err(|e| match e {
+                column::ContractError::Mark(code, got) =>
+                    format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]),
+                column::ContractError::Return(reason) => return_error(reason),
+                column::ContractError::Loop(reason) => Self::loop_error(state, reason),
+                column::ContractError::Host(message) => message,
+            })?;
         self.cursor = body;
-        match prepared {
-            column::Prepared::Countdown => {
-                f.countdown = Some(self.countdown(post, names[0])?);
-                f.result = vec![Atom::Param(0)];
-            }
-            column::Prepared::Bind(plan, guard, end, success, fallback) => {
-                f.guard = guard;
-                f.predicate_len = end;
-                nodes.body_len = nodes.ordered.len();
-                let symbols = std::mem::replace(&mut env.names, column::symbols());
-                let mut saved = Saved { parser: post, env, scope, nodes: &mut nodes };
-                let key = OPERANDS[result_name as usize].as_bytes().to_vec();
-                let out = plan.contract(&mut self.cursor, &mut post.cursor, symbols,
-                    key, success, fallback, &f.guard, &mut saved).map_err(error)?;
-                f.result = out.result;
-                f.fallback = out.fallback;
-                f.post = out.post;
-                f.otherwise = out.otherwise;
-                f.checks = checks.take().reasons;
-            }
-        }
+        f.guard = def.guard;
+        f.predicate_len = def.prefix;
+        f.result = def.out.result;
+        f.fallback = def.out.fallback;
+        f.post = def.out.post;
+        f.otherwise = def.out.otherwise;
+        f.countdown = def.countdown;
+        if f.countdown.is_none() { f.checks = checks.take().reasons; }
         f.nodes = nodes.ordered;
         Ok(f)
     }

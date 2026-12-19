@@ -178,6 +178,64 @@ fn procedure_reports_the_first_failure_in_execution_order() {
 }
 
 #[test]
+fn contract_reads_keep_formals_and_switch_to_a_distinct_fallback() {
+    use front::Atom::Param;
+    let src = "fn pick(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
+        requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x)
+        ensures result.0==false ==> (exists i in 0..1 => x<result.1) && result.1==y
+        { if x>=y {let tmp=x; return (true,tmp);} else {let tmp=y; return (false,tmp);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.result, [Param(0)]);
+    assert_eq!(f.fallback, [Param(1)]);
+    assert_eq!(f.post, [(Param(0),Param(0))]);
+    assert_eq!(f.otherwise, [(Param(1),Param(1))]);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = (x >= y, vec![x.max(y)]);
+            assert_eq!(native::interpret(&f, &[x,y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x,y]).unwrap(), expected);
+        }
+    }
+    let error = |from: &str, to: &str| front::parse(&src.replace(from,to)).unwrap_err();
+    assert_eq!(error("tmp=y","tmp=x"), "PROOF_GAP: failure guard differs from contract");
+    for side in ["result.1==x", "result.1==y"] {
+        assert_eq!(error(side,"result.1==tmp"), "TYPE_ERROR: unbound tmp");
+    }
+    assert_eq!(error("result.1==y","result.1==y+1"),
+        "PROOF_GAP: fallback contract requires inputs or constants");
+}
+
+#[test]
+fn saved_contract_and_state_are_local_to_each_definition() {
+    use front::Atom::Param;
+    let src = "fn first(x:U64,y:U64)->U64 witness(x=5,y=2) requires x<=9 && y<=9
+        ensures result==x {return x;}
+        fn alpha(x:U64,y:U64)->U64 witness(x=5,y=2) requires x<=9 && y<=9
+        ensures result==first(y,x) {let saved=first(y,x); return saved;}
+        fn down(state:U64)->U64 witness(state=4) requires state<=9 ensures result<2
+        {while state>=2 invariant state<=9 decreases state {state=state-2;} return state;}
+        fn last(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
+        ensures result.0==true ==> (x>=y && result.1==x)
+        ensures result.0==false ==> (exists i in 0..1 => x<result.1) && result.1==y
+        {if x>=y {let saved=x; return (true,saved);} else {return (false,y);} }";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs.len(), 4);
+    for f in &fs { proof::validate(f).unwrap(); }
+    assert_eq!(fs[1].post, [(Param(1), Param(1))]);
+    let c = fs[2].countdown.unwrap();
+    assert_eq!((c.guard, c.invariant, c.step, c.exit), (2, 9, 2, 2));
+    assert_eq!(fs[2].result, [Param(0)]);
+    assert_eq!(native::interpret(&fs[2], &[9]).unwrap(), (true, vec![1]));
+    assert_eq!(fs[3].otherwise, [(Param(1), Param(1))]);
+    assert_eq!(native::interpret(&fs[3], &[2, 5]).unwrap(), (false, vec![5]));
+    let bad = src.replace("decreases state", "decreases saved").replace("result.1==y", "result.1==bad");
+    assert_eq!(front::parse(&bad).unwrap_err(), "PARSE_ERROR: expected state, got \"saved\"");
+}
+
+#[test]
 fn returned_alias_is_visible_to_both_failure_clauses() {
     use front::Atom::{Param, Temp};
     let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
