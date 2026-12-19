@@ -1367,9 +1367,9 @@ A known test still contributes its dependencies to the input sweep. The
 [verified loop](src/column.rs) checks descent through earlier temporaries
 and decreasing input ranges. Each new assumption consumes a slot within
 the 128-literal limit. Each sibling visit or parent merge follows a
-strictly increasing proof ID. Failed writes stop the search. Rust supplies
-the propagation outcome, wire lookup and actual LRAT writer. The kernel
-independently checks every reason.
+strictly increasing proof ID. Failed writes stop the search. Omega sets
+the number of order, debit, fault and reflexive requests. A countdown
+uses only the induction bits. The kernel independently checks each reason.
 Only proved units enter the index, with the actual LRAT ID after any
 child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including
@@ -1402,7 +1402,13 @@ reasons against a suffix fold, their restoration to propagation order
 and the last proof ID against the conflicting clause.
 [Rust](src/finite.rs) must supply in-range clauses and nonzero assumptions,
 the ordered occurrence lists, initial units and accurate learned IDs in a
-valid map. Rust stores the queue, assignments and trail and writes LRAT.
+valid map. Rust stores the queue, assignments and trail, binds wire and
+comparison lookups, and indexes written rows. The generated layout selects
+negated literals, earlier reasons and terminators. Verus checks the row's
+decimal values, spaces, final newline and byte budget. Rejection preserves
+the entire previous buffer. The host updates the ID only on success.
+The schedule assumes faithful ordered lookups and recording. Success of
+the schedule alone does not establish the validity of any deduction.
 L0 reconstructs the initial clauses and checks the complete proof independently.
 
 `./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The seed translates sixteen Omega modules. Together with the hand-written files they build compiler A. The old emitter still writes tautologies such as `0u64 <= x[0]`. A uses the current emitter, so the standalone and library Rust may change at this step. The driver and the MM0, MM1 and stripped MMB outputs must match the seed byte for byte. The script also runs mm0-c on each new MMB.

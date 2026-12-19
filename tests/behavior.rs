@@ -5415,8 +5415,8 @@ fn signed_queues_keep_initial_units_and_learned_reasons_in_fifo_order() {
     let mut cnf = finite::Cnf::from(&c, 2, 2);
     // Simulate the gaps left by child proofs. The two indexed rows are
     // (-3 or 4) and (-4 or -5). Both can be the first reason.
-    cnf.index_lemma([3,-4], 11);
-    cnf.index_lemma([4,5], 14);
+    cnf.index_lemma(&[3,-4], 11);
+    cnf.index_lemma(&[4,5], 14);
     let high = [2,0];
     let low = [0,2];
     assert_eq!(&cnf.propagate(&[3]).unwrap_err()[3..], &[high,high,low]);
@@ -5424,7 +5424,7 @@ fn signed_queues_keep_initial_units_and_learned_reasons_in_fifo_order() {
     assert_eq!(cnf.propagate(&[3,5]).unwrap(), [11,14]);
     assert_eq!(cnf.propagate(&[5,3]).unwrap(), [14,11]);
     assert_eq!(cnf.propagate(&[3,5,-3]).unwrap_err()[3], low);
-    cnf.index_lemma([-3], 17);
+    cnf.index_lemma(&[-3], 17);
     assert_eq!(cnf.propagate(&[-3]).unwrap(), [17]);
     assert_eq!(cnf.propagate(&[5]).unwrap(), [17,14,11]);
 }
@@ -5436,8 +5436,8 @@ fn lrat_assumptions_use_final_values_and_first_wake_order() {
     let mut cnf = finite::Cnf::from(&c, 2, 2);
     // 3 implies 4, while 5 implies not 4. The first implication
     // reached determines which proof ID the conflict must cite last.
-    cnf.index_lemma([3,-4], 11);
-    cnf.index_lemma([4,5], 14);
+    cnf.index_lemma(&[3,-4], 11);
+    cnf.index_lemma(&[4,5], 14);
     let mut cases = vec![Vec::<i32>::new()];
     for _ in 0..4 {
         cases = cases.into_iter().flat_map(|prefix| {
@@ -5602,22 +5602,73 @@ fn proof_search_falls_back_to_open_inputs_once_the_path_is_exhausted() {
 }
 
 #[test]
+fn lrat_schedule_only_retains_written_rows_and_stops_at_errors() {
+    use column::{Atom, LratError, LratHost, LratTarget, OrderBit, lrat_proof};
+    #[derive(Default)]
+    struct Target {
+        written: Vec<Vec<i32>>,
+        retained: Vec<(Vec<i32>,usize)>,
+        stop: Option<usize>,
+        compared: bool,
+    }
+    impl LratHost for Target {
+        fn propagate(&self, a: &[i32]) -> std::result::Result<Vec<usize>,Vec<[u8;2]>> {
+            if a == [7] || a == [8] { Err(vec![[1,1];16]) } else { Ok(vec![1]) }
+        }
+        fn choice(&self, _: Atom) -> Option<(u16,Atom,Atom)> { unreachable!() }
+        fn inputs(&self, _: &[[u8;2]], _: &[u16]) -> (Vec<u16>,usize) { unreachable!() }
+        fn open(&self, _: &[[u8;2]], _: usize, _: usize) -> Option<u16> { unreachable!() }
+        fn record(&mut self, a: &[i32], h: Vec<usize>) -> Result<usize> {
+            assert_eq!(h,[1]);
+            let id = 9 + self.written.len();
+            if self.stop == Some(id) { return Err("write".into()); }
+            self.written.push(a.to_vec());
+            Ok(id)
+        }
+    }
+    impl LratTarget for Target {
+        fn retain(&mut self, row: &[i32], id: usize) {
+            assert_eq!(self.written[id-9],row);
+            self.retained.push((row.to_vec(),id));
+        }
+        fn call_goal(&self, _: u16) -> Option<Atom> { None }
+        fn comparison(&mut self) -> Option<(u16,[u16;64])> {
+            if self.compared { return None; }
+            self.compared = true;
+            let mut word = [3;64];
+            word[63] = 6;
+            Some((8,word))
+        }
+        fn complement(&self, wire: u16) -> Option<u16> { (wire == 6).then_some(10) }
+    }
+    let order = [OrderBit {borrow: [65535,4,5], inputs: [3,4,5]}];
+    let debit = [[2,4,1,2,3],[6,5,2,3,4]];
+    let run = |t: &mut Target,bits: &[u16],n| lrat_proof(t,bits,&order,&debit,&[3,7],n,8);
+    let mut t = Target::default();
+    assert_eq!(run(&mut t,&[],1),Ok(13));
+    assert_eq!(t.written,[vec![-65535,-4,5],vec![-6,5],vec![3],vec![-10],vec![]]);
+    assert_eq!(t.retained,[ (vec![-65535,-4,5],9),(vec![-6,5],10),(vec![3],11),(vec![-10],12) ]);
+    let mut stopped = Target { stop: Some(10), ..Target::default() };
+    assert_eq!(run(&mut stopped,&[],1),Err(LratError::Record("write".into())));
+    assert_eq!(stopped.retained, t.retained[..1]);
+    assert!(!stopped.compared);
+    let mut countdown = Target::default();
+    assert_eq!(run(&mut countdown,&[3,4],1),Ok(9));
+    assert_eq!(countdown.written,[Vec::<i32>::new()]);
+    assert!(countdown.retained.is_empty() && !countdown.compared);
+    assert_eq!(run(&mut Target::default(),&[],2),Err(LratError::Reason));
+}
+
+#[test]
 fn proof_passes_keep_dependencies_before_the_root_and_skip_them_for_induction() {
     for mask in 0..16usize {
         let present = |i: usize| mask & (1 << i);
         for bits in [0, 1, 64] {
-            let passes = column::proof_passes(bits, present(0), present(1), present(2), present(3));
-            let actual: Vec<_> = passes.into_iter().filter(|p| *p != 0).collect();
-            let mut expected = Vec::new();
-            if bits == 0 {
-                for i in 0..4 {
-                    if present(i) != 0 { expected.push(i as u64 + 1); }
-                }
-                expected.push(5);
-            } else {
-                expected.push(6);
-            }
-            assert_eq!(actual, expected);
+            let passes = column::proof_passes(bits,present(0),present(1),present(2),present(3));
+            let expected = if bits == 0 {
+                [present(0) as u64,present(1) as u64,present(2) as u64,present(3) as u64,5]
+            } else { [0,0,0,0,6] };
+            assert_eq!(passes,expected);
         }
     }
     for first in 3..=u16::MAX {
@@ -5646,6 +5697,23 @@ fn lrat_resume_requires_both_children_in_order_and_only_finishes_at_root() {
 }
 
 #[test]
+fn lrat_partial_row_failure_preserves_bytes_and_number() {
+    let mut proof = finite::Lrat::new(998);
+    assert_eq!(proof.append(&[], vec![1]).unwrap(), 999);
+    let prefix = proof.text.clone();
+    for at in [0, 1, 2] {
+        for invalid in [0, 1000, usize::MAX] {
+            let mut ids = vec![9, 10, 999];
+            ids[at] = invalid;
+            assert_eq!(proof.append(&[1,-65535],ids).unwrap_err(),"PROOF_GAP: invalid RUP reason");
+            assert_eq!(proof.text,prefix);
+        }
+    }
+    assert_eq!(proof.append(&[1,-65535],vec![9,10,999]).unwrap(),1000);
+    assert_eq!(proof.text,b"999 0 1 0\n1000 -1 65535 0 9 10 999 0\n");
+}
+
+#[test]
 fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
     let mut proof = finite::Lrat::new(7);
     for hints in [vec![], vec![1,0], vec![1,8]] {
@@ -5654,7 +5722,7 @@ fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
     }
     assert_eq!(proof.append(&[7, -4], vec![5, 3]).unwrap(), 8);
     assert_eq!(proof.append(&[], vec![8, 2]).unwrap(), 9);
-    assert_eq!(proof.text, "8 -7 4 0 5 3 0\n9 0 8 2 0\n");
+    assert_eq!(proof.text, b"8 -7 4 0 5 3 0\n9 0 8 2 0\n");
     assert!(proof.append(&[1; 129], vec![1]).is_err());
     assert_eq!(proof.append(&[1; 128], vec![1]).unwrap(), 10);
     for n in 11..=7+16384 {
@@ -5663,7 +5731,7 @@ fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
     assert_eq!(proof.append(&[], vec![1]).unwrap_err(), "PROOF_GAP: RUP clause limit");
     let mut exact = finite::Lrat::new(4);
     let cap = 16*1024*1024;
-    exact.text = " ".repeat(cap - "5 0 1 0\n".len());
+    exact.text = b" ".repeat(cap - "5 0 1 0\n".len());
     assert_eq!(exact.append(&[], vec![1]).unwrap(), 5);
     assert_eq!(exact.text.len(), cap);
     assert_eq!(exact.append(&[], vec![1]).unwrap_err(), "PROOF_GAP: LRAT byte limit");
@@ -10387,9 +10455,9 @@ fn decimal_fields_preserve_lrat_signs_and_retry_the_same_line() {
     assert_eq!(proof.append(&assumptions, vec![9, 10]).unwrap(), 99);
     assert_eq!(proof.append(&assumptions, vec![99, 100]).unwrap_err(),
         "PROOF_GAP: invalid RUP reason");
-    assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n");
+    assert_eq!(proof.text, b"99 -637 65535 0 9 10 0\n");
     assert_eq!(proof.append(&[], vec![99, 10]).unwrap(), 100);
-    assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n100 0 99 10 0\n");
+    assert_eq!(proof.text, b"99 -637 65535 0 9 10 0\n100 0 99 10 0\n");
 }
 
 #[test]

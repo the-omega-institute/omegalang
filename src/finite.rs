@@ -3,19 +3,13 @@
 use crate::{
     Result,
     column::{self, BitPlan},
-    emit::push_decimal,
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 type Wire = u16;
 type Word = [Wire; 64];
-// Borrows for (middle - low, high - middle, high - low) and the
-// corresponding input bits. Only used to propose LRAT deductions.
-struct OrderBit {
-    borrow: [Wire; 3],
-    inputs: [Wire; 3],
-}
+use column::OrderBit;
 const F: Wire = 1;
 const T: Wire = 2;
 const GAP: &str = "PROOF_GAP: OC01 wire capacity";
@@ -472,7 +466,8 @@ impl Values {
 }
 
 struct Search<'a> {
-    cnf: &'a Cnf,
+    cnf: &'a mut Cnf,
+    reflexive: std::collections::btree_map::Iter<'a,Wire,Word>,
     circuit: &'a Circuit,
     proof: &'a mut Lrat,
 }
@@ -504,6 +499,29 @@ impl column::LratHost for Search<'_> {
     }
 }
 
+
+impl column::LratTarget for Search<'_> {
+    // verus-boundary 9c3d3b2beb068b25700163e674bcfcd780a2e6fb6932e2914032e894a972c5b8 Publish a successfully written clause to the ordered index.
+    fn retain(&mut self, assumed: &[i32], id: usize) {
+        self.cnf.index_lemma(assumed,id);
+    }
+
+    // verus-boundary 919759666e6e82230a056a98522a26731ab8f67e0b1e77b57653e1366a6beaa3 Read a fault's original selection from the circuit.
+    fn call_goal(&self, wire: Wire) -> Option<Atom> {
+        self.circuit.call_goals.get(&wire).copied()
+    }
+
+    // verus-boundary c90ccd0893ffada8dad79d8a4037009a17d475884f51bc35f57aef46804ea86d Yield the next self-comparison in increasing goal order.
+    fn comparison(&mut self) -> Option<(Wire,Word)> {
+        self.reflexive.next().map(|(&w,&v)| (w,v))
+    }
+
+    // verus-boundary aafdef8828aef930066e829b10ad1f1754cc1a747851eb7ebe61104de49370de Resolve the existing NAND for x and its complement.
+    fn complement(&self, x: Wire) -> Option<Wire> {
+        let neg = *self.circuit.inverses.get(&x)?;
+        self.circuit.intern.get(&column::wire_key(x,neg)).copied()
+    }
+}
 
 // A fixed clause order lets L0 rederive IDs without accepting a compiler CNF.
 pub(crate) struct Cnf {
@@ -569,165 +587,61 @@ impl Cnf {
             .map(|i| i as Wire).collect()
     }
 
-// verus-boundary 8d5f51dca54a6f721aac41d879dcd1efbd70e8543da6b4ec0f67dd984533aae6 Supply the selected circuit and proof writer and translate the search result to the original diagnostic.
-    fn derive(&self, c: &Circuit, prefix: &[i32], bits: &[Wire], end: usize,
-        choice: Option<Atom>, proof: &mut Lrat) -> Result<usize>
-    {
-        use column::{LratError::*, LratSource::*};
-        let source = match choice { Some(a) => Choice(a), None => Bits(false,bits.len(),end) };
-        column::lrat_search(&mut Search { cnf: self, circuit: c, proof },prefix,source,bits)
-            .map_err(|e| match e {
-                Conflict => "PROOF_GAP: no RUP conflict".into(),
-                Width => "PROOF_GAP: RUP clause width".into(),
-                Reason => "PROOF_GAP: invalid RUP reason".into(),
-                Record(err) => err,
-            })
-    }
 
-    // verus-boundary a5bb90629a04cb1c1cbe1ebbe0f57fdb103588ef44c201eb06fa162aa5426b40 Index the checked parent clause with its proof ID after any child derivations.
-    pub(crate) fn index_lemma<const N: usize>(&mut self, assumed: [i32; N], id: usize) {
+    // verus-boundary 64c809f9887cbd1a86687e28279b4b0ea4952840543b5391fe9bdb3ea7eb80e9 Index the checked parent clause with its proof ID after any child derivations.
+    pub(crate) fn index_lemma(&mut self, assumed: &[i32], id: usize) {
         let index = self.clauses.len();
         if column::displaced(index, id) {
             self.learned.insert(index, id);
         }
         let mut row = [0; 3];
-        row[..N].copy_from_slice(&assumed.map(column::learned_literal));
+        for (i,&lit) in assumed.iter().enumerate() {
+            row[i] = column::learned_literal(lit);
+        }
         self.push(row);
     }
 
-// verus-boundary 722209b673283b28741da44b4dd501cf9a2cd75995048d6d0cf27d951dacb7b2 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+    // verus-boundary 9a0c2d2118879001a558c7e4245a4b71eec101f7e54709c0443ef8962a871c5b Bind the ordered circuit tables to the proof schedule and return the recorded LRAT bytes.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
+        use column::LratError::*;
         let mut proof = Lrat::new(self.clauses.len());
-        let passes = column::proof_passes(bits.len(), order.len(), c.debits.len(),
-            c.faults.len(), c.reflexive.len());
-        for pass in passes {
-            match pass {
-                0 => {}
-                // Each prefix must satisfy borrow(c-a) -> borrow(b-a) or borrow(c-b).
-                // Split only on this bit. The previous prefix is already indexed.
-                1 => for step in order {
-                    let [ab, bc, ac] = step.borrow.map(i32::from);
-                    let assumed = [-ab, -bc, ac];
-                    let id = self.derive(c, &assumed, &step.inputs, 0, None, &mut proof)?;
-                    self.index_lemma(assumed, id);
-                }
-                2 => for &[carry, borrow, x, y, incoming] in &c.debits {
-                    let Some(pair) = column::debit_assumptions(carry, borrow) else { continue };
-                    let split = [x, y, incoming];
-                    let id = self.derive(c, &pair, &split, 0, None, &mut proof)?;
-                    self.index_lemma(pair, id);
-                }
-                // A fault without an immediate conflict stays in the violation
-                // circuit. Never assume it false without a checked derivation.
-                3 => for &goal in &c.faults {
-                    let lit = goal as i32;
-                    let hints = self.propagate(&[lit]);
-                    let choice = c.call_goals.get(&goal);
-                    let id = match column::learn(1, hints.is_ok(), choice.is_some()) {
-                        1 => proof.append(&[lit], hints.unwrap())?,
-                        2 => self.derive(c, &[lit], &[], 0, choice.copied(), &mut proof)?,
-                        _ => continue,
-                    };
-                    self.index_lemma([lit], id);
-                }
-                // A bound on the second argument need not follow from a
-                // split on the first. For v <= v each borrow starts with
-                // !x & x. Prove the complementary NAND true at each bit,
-                // then let propagation carry zero through the original gates.
-                4 => for (&goal, word) in &c.reflexive {
-                    if column::learn(2, self.propagate(&[goal as i32]).is_ok(), false) != 3 {
-                        continue;
-                    }
-                    for &x in word {
-                        let Some(&neg) = c.inverses.get(&x) else { continue };
-                        let Some(&nand) = c.intern.get(&crate::column::wire_key(x, neg)) else { continue };
-                        let opposite = [-(nand as i32)];
-                        let hints = self.propagate(&opposite);
-                        if column::learn(3, hints.is_ok(), false) == 1 {
-                            let id = proof.append(&opposite, hints.unwrap())?;
-                            self.index_lemma([opposite[0]], id);
-                        }
-                    }
-                }
-                5 => {
-                    let states = match self.propagate(&[]) {
-                        Ok(hints) => {
-                            proof.append(&[], hints)?;
-                            return Ok(proof.text.into_bytes());
-                        }
-                        Err(states) => states,
-                    };
-                    // An input can be observable without affecting any unresolved
-                    // fault. Keep the full CNF and the fallback over all input bits.
-                    let roots = c.faults.iter().copied()
-                        .filter(|&w| column::focus(true, false, states[w as usize][0]));
-                    let mut priority = Self::live_inputs(c, &states, roots);
-                    let first = priority.first().copied().unwrap_or(3);
-                    let (stop, end) = column::root_limits(first, c.inputs);
-                    // Consume from the back, high bits of the first live word first.
-                    let count = priority.partition_point(|&w| (w as usize) < stop);
-                    priority.rotate_left(count);
-                    self.derive(c, &[], &priority, end, None, &mut proof)?;
-                }
-                6 => {
-                    self.derive(c, &[], bits, 0, None, &mut proof)?;
-                }
-                _ => unreachable!(),
-            }
-        }
-        Ok(proof.text.into_bytes())
+        let faults: Vec<_> = c.faults.iter().copied().collect();
+        let mut host = Search { cnf: self, circuit: c, proof: &mut proof, reflexive: c.reflexive.iter() };
+        column::lrat_proof(&mut host,bits,order,&c.debits,&faults,c.reflexive.len(),c.inputs)
+            .map_err(|e| match e {
+                Conflict => "PROOF_GAP: no RUP conflict".to_owned(),
+                Width => "PROOF_GAP: RUP clause width".to_owned(),
+                Reason => "PROOF_GAP: invalid RUP reason".to_owned(),
+                Record(err) => err,
+            })?;
+        Ok(proof.text)
     }
 }
 
 pub(crate) struct Lrat {
-    pub(crate) text: String,
+    pub(crate) text: Vec<u8>,
     last: usize,
     base: usize,
 }
 
 impl Lrat {
-    // verus-boundary e5d3ee5b5af1cdac95205157c322e40260ddfc90cf298293e7850aa7a4d58d45 Anchor the proof IDs to the initial clause count.
+    // verus-boundary 17adaafae0d930a064060fdb7d599ddbdb55348e6c59294c1693174670e7068c Anchor the proof IDs to the initial clause count.
     pub(crate) fn new(base: usize) -> Self {
-        Self { text: String::new(), last: base, base }
+        Self { text: Vec::new(), last: base, base }
     }
-    // verus-boundary f3a6bbb21756f0acef663d35a4cb18ce2fdfba883593778ff4a97220abba641f Number all derived clauses against the original CNF and enforce the L0 resource limits.
+    // verus-boundary 029a1a1c203b8f577ea5e2bbb97cf14527aec3ec69d003cbba1f26f8d1f2cd29 Number all derived clauses against the original CNF and enforce the L0 resource limits.
     pub(crate) fn append(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize> {
-        let [status, number] = column::lrat_line(self.base, self.last, assumed.len(), hints.len());
-        match status {
-            0 => return Err("PROOF_GAP: RUP clause limit".into()),
-            2 => return Err("PROOF_GAP: RUP clause width".into()),
-            3 => return Err("PROOF_GAP: missing RUP reason".into()),
-            _ => {}
-        }
-        let out = &mut self.text;
-        let start = out.len();
-        let layout = column::lrat_layout();
-        let space = layout[8] as u8 as char;
-        for &field in &layout[..8] {
-            match field {
-                1 => push_decimal(out, number.into(), false),
-                2 => for &lit in assumed {
-                    let value = column::learned_literal(lit);
-                    push_decimal(out, value.unsigned_abs().into(), value < 0);
-                    out.push(space);
-                },
-                3 => for &id in &hints {
-                    if !column::lrat_check(id, self.last, 0).0 {
-                        out.truncate(start);
-                        return Err("PROOF_GAP: invalid RUP reason".into());
-                    }
-                    out.push(space);
-                    push_decimal(out, id as u128, false);
-                },
-                byte => out.push(byte as u8 as char),
-            }
-        }
-        if !column::lrat_check(0, self.last, out.len()).1 {
-            out.truncate(start);
-            return Err("PROOF_GAP: LRAT byte limit".into());
-        }
-        self.last = number as usize;
-        Ok(self.last)
+        use column::LratWrite::*;
+        let number = column::lrat_append(&mut self.text,self.base,self.last,assumed,&hints)
+            .map_err(|error| match error {
+                Clauses => "PROOF_GAP: RUP clause limit",
+                Width => "PROOF_GAP: RUP clause width",
+                Missing => "PROOF_GAP: missing RUP reason",
+                Invalid => "PROOF_GAP: invalid RUP reason",
+                Bytes => "PROOF_GAP: LRAT byte limit",
+            }.to_owned())?;
+        self.last = number;
+        Ok(number)
     }
 }
 // The first three gates are XOR(x,x). The final four compare that output

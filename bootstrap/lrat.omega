@@ -173,13 +173,20 @@ fn debit(carry:U64,borrow:U64) -> Reg[2]
 // Learn in dependency order. A countdown uses only its induction bits.
 fn passes(bits:U64,orders:U64,debits:U64,faults:U64,reflexive:U64) -> Reg[5]
     witness(bits=0,orders=1,debits=1,faults=2,reflexive=0) requires 0<=bits
-    ensures result==[select(bits==0,select(orders==0,0,1),0),
-        select(bits==0,select(debits==0,0,2),0),select(bits==0,select(faults==0,0,3),0),
-        select(bits==0,select(reflexive==0,0,4),0),select(bits==0,5,6)]
+    ensures result==[select(bits==0,orders,0),select(bits==0,debits,0),
+        select(bits==0,faults,0),select(bits==0,reflexive,0),select(bits==0,5,6)]
 {
-    return [select(bits==0,select(orders==0,0,1),0),
-        select(bits==0,select(debits==0,0,2),0),select(bits==0,select(faults==0,0,3),0),
-        select(bits==0,select(reflexive==0,0,4),0),select(bits==0,5,6)];
+    return [select(bits==0,orders,0),select(bits==0,debits,0),
+        select(bits==0,faults,0),select(bits==0,reflexive,0),select(bits==0,5,6)];
+}
+
+// Transitive borrow uses the negations of both adjacent edges.
+fn order_row(edge:Reg[3]) -> Reg[3]
+    witness(edge=[3,4,7])
+    requires forall i in 0..3 => edge[i]<=65535
+    ensures result==[4294967296-edge[0],4294967296-edge[1],edge[2]]
+{
+    return [4294967296-edge[0],4294967296-edge[1],edge[2]];
 }
 
 // Exclusive end of the first live word and of the full input fallback.
@@ -221,14 +228,13 @@ fn check(hint:U64,last:U64,bytes:U64) -> Reg[2]
     return [select(hint<=0,0,select(hint<=last,1,0)),select(bytes<=16777216,1,0)];
 }
 
-// 1 emits the clause number, 2 the negated literals with trailing
-// spaces, 3 the hints with leading spaces. The last two fields give
-// the separator byte and the shared sign of a stored or serialized unit.
-fn layout(i:U64) -> Reg[10]
-    witness(i=0) requires i<=0
-    ensures result==[1,32,2,48,3,32,48,10,32,1]
+// A negated assumption (1) or a reason (2) follows a space.
+// Exhausting the list emits the separator (3) or the final zero (4).
+fn layout(part:U64,left:U64) -> Reg[5]
+    witness(part=1,left=3) requires part<=1
+    ensures result==[select(left==0,part+3,part+1),32,48,10,1]
 {
-    return [1,32,2,48,3,32,48,10,32,1];
+    return [select(left==0,part+3,part+1),32,48,10,1];
 }
 
 // Trace a fault unless propagation rules it out. For a primary input,
