@@ -6040,7 +6040,7 @@ impl<'a> Cursor<'a> {
 }
 
 pub(crate) struct Procedure {
-    code: [u64; 32],
+    code: [u64; 33],
     at: usize,
 }
 
@@ -6120,11 +6120,11 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires look <= 33,
-    ensures r.valid(), r.body_shape(), r.at == 2,
+    ensures r.valid(), r.body_shape(), r.at == 2, r.code[32] == (if look == 14 { 0int } else { 1 }),
         look == 14 ==> r.code[0] == 3 && r.code[1] == 3 &&
             r.code[2] == (if !pair && !reg && same && inputs == 1 { 44int } else { 45 }),
         look != 14 && pair ==> ext_equal(r.code, [32u64,11,11,40,12,41,13,12,42,10,46,
-            22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44]),
+            22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,1]),
         look != 14 && !pair ==> r.code@.take(7) == seq![7u64,4,43,46,22,40,44],
 ))]
 fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
@@ -9539,6 +9539,8 @@ pub fn fallback_path(nodes: usize) -> bool {
 
 #[derive(Debug)]
 pub(crate) enum ReturnError {
+    Predicate,
+    Missing,
     LoopShape,
     Shape,
     Computation,
@@ -9635,11 +9637,100 @@ pub(crate) enum ContractError<'a> {
     Host(String),
 }
 
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
+#[derive(Debug)]
+pub struct Function<C> {
+    pub name: String,
+    pub inputs: usize,
+    pub params: Vec<Type>,
+    pub output: Type,
+    pub checks: C,
+    pub witness: Vec<u64>,
+    pub requires: Conditions,
+    pub guard: Conditions,
+    // Initial SSA nodes evaluate only input comparisons, even on fallback.
+    pub predicate_len: usize,
+    pub nodes: Vec<Node>,
+    pub result: Vec<Atom>,
+    pub fallback: Vec<Atom>,
+    pub post: Conditions,
+    pub otherwise: Conditions,
+    pub countdown: Option<Countdown>,
+}
+
+// Complete the precondition before exposing either cursor to the body reader.
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), open == 12, nodes.len() <= 4096,
+        ensures r.is_ok() ==> {
+            let post = r.unwrap().0;
+            let n = post.tokens.len() as int;
+            let src = old(self).tokens@;
+            &&& r.unwrap().1 == nodes.len()
+            &&& forall|i:int| 0 <= i < nodes.len() ==> predicate_node(#[trigger] nodes[i])
+            &&& final(pre)@ == with_limits(old(pre)@,implicit@,implicit.len() as int)
+            &&& well_marked(post) && well_marked(*final(self)) && suffix_of(*old(self),*final(self))
+            &&& post.position == old(self).position && post.tokens@ == src.take(n)
+            &&& n < src.len() && src[n].body == 12
+            &&& forall|i:int| 0 <= i < n ==> #[trigger] src[i].body != 12
+            &&& final(self).position == old(self).position + n + 1
+        },
+    ))]
+    pub(crate) fn split_body(&mut self, open: u64, pre: &mut Conditions, implicit: &[(usize,u8)],
+        nodes: &[Node]) -> Result<(Self,usize),ReturnError>
+    {
+        append_limits(pre,implicit);
+        let prefix = match predicate_end(nodes,0,false) {
+            Ok(n) => n,
+            Err(_) => return Err(ReturnError::Predicate),
+        };
+        let post = match self.defer(open) {
+            Some(post) => post,
+            None => return Err(ReturnError::Missing),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),*old(self),*self);
+            assert forall|i:int| 0 <= i < post.tokens.len() implies
+                #[trigger] post.tokens[i].body <= 33 && post.tokens[i].raw.spec_bytes().len() > 0 by {
+                assert(post.tokens[i] == old(self).tokens[i]);
+            }
+        }
+        Ok((post,prefix))
+    }
+}
+
 pub(crate) struct Definition {
+    keep: bool,
     pub guard: Conditions,
     pub prefix: usize,
     pub out: Outputs,
     pub countdown: Option<Countdown>,
+}
+
+impl Definition {
+    // The host owns the ordered map. The accepted loop plan supplies no
+    // local rows, while the two ordinary plans retain the whole map.
+    #[cfg_attr(verus_keep_ghost, verus_spec(f =>
+        requires self.keep == self.countdown.is_none(),
+        ensures f.name == name, f.inputs == count, f.params == sig.params, f.output == sig.output,
+            f.witness == witness, f.requires == pre, f.guard == self.guard, f.nodes == nodes,
+            f.predicate_len == self.prefix, f.countdown == self.countdown,
+            f.result == self.out.result, f.fallback == self.out.fallback,
+            f.post == self.out.post, f.otherwise == self.out.otherwise,
+            f.checks == if self.countdown.is_none() { local } else { empty },
+    ))]
+    pub(crate) fn assemble<C>(self, name: String, sig: Signature<'_>, count: usize, witness: Vec<u64>,
+        pre: Conditions, nodes: Vec<Node>, local: C, empty: C) -> Function<C>
+    {
+        let checks = if self.keep { local } else { empty };
+        Function {
+            name, inputs: count, params: sig.params, output: sig.output, checks, witness,
+            requires: pre, guard: self.guard, predicate_len: self.prefix, nodes,
+            result: self.out.result, fallback: self.out.fallback, post: self.out.post,
+            otherwise: self.out.otherwise, countdown: self.countdown,
+        }
+    }
 }
 
 // Connect both consumers of the saved contract to the actual body reader.
@@ -9655,6 +9746,7 @@ pub(crate) struct Definition {
         let names = old(host).formals();
         let o = d.out;
         &&& suffix_of(*old(body),*final(body))
+        &&& d.keep == d.countdown.is_none()
         &&& d.countdown.is_some() == (src.len() > 0 && src[0].body == 14)
         &&& if d.countdown.is_some() {
             let c = d.countdown.unwrap();
@@ -9712,6 +9804,7 @@ pub(crate) fn definition<'a,H: BodyHost<'a>>(body: &mut Cursor<'a>, post: &mut C
             assert(plan.code[1] == 4);
         }
     }
+    let keep = plan.code[32] == 1;
     match plan.prepare(body,post,ret,prefix,host)? {
         Prepared::Countdown => {
             #[cfg(verus_keep_ghost)]
@@ -9728,7 +9821,7 @@ pub(crate) fn definition<'a,H: BodyHost<'a>>(body: &mut Cursor<'a>, post: &mut C
                 assert(suffix_of(*old(body),*body));
             }
             let out = Outputs { result, fallback: Vec::new(), post: Vec::new(), otherwise: Vec::new() };
-            return Ok(Definition { guard: Vec::new(), prefix, out, countdown: Some(c) });
+            return Ok(Definition { keep, guard: Vec::new(), prefix, out, countdown: Some(c) });
         }
         Prepared::Bind(plan,guard,end,success,fallback) => {
             #[cfg(verus_keep_ghost)]
@@ -9747,7 +9840,7 @@ pub(crate) fn definition<'a,H: BodyHost<'a>>(body: &mut Cursor<'a>, post: &mut C
                 }
                 assert(publishes(host.reads()[0].1,old(host).formals(),key@,success));
             }
-            return Ok(Definition { guard, prefix: end, out, countdown: None });
+            return Ok(Definition { keep, guard, prefix: end, out, countdown: None });
         }
     }
 }
@@ -15264,7 +15357,18 @@ verus! {
         high ==> p[2] == 4 && p[5] == 4,
 ))]
 pub fn ripple_plan(sub: bool, high: bool) -> BitPlan {
-    generated_wiring::omega_ripple([sub as u64, high as u64]).1
+    let plan = generated_wiring::omega_ripple([sub as u64, high as u64]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if sub {
+            if high { assert(ripple_ok(plan,true,true)); }
+            else { assert(ripple_ok(plan,true,false)); }
+        } else {
+            if high { assert(ripple_ok(plan,false,true)); }
+            else { assert(ripple_ok(plan,false,false)); }
+        }
+    }
+    plan
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

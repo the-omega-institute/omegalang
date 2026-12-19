@@ -455,6 +455,17 @@ consumed tokens on success. A failed reference leaves the cursor just
 after the name. The caller supplies the current scope, expansion index,
 width binding and branch mode, and builds the dynamic selection in SSA.
 
+The function name uses the same binder as the parameter names. The
+[opening rule](bootstrap/body.omega) tests the exact count, register tag,
+word count and bit width for a single state parameter. The reader keeps
+explicit preconditions first, appends missing narrow bounds and checks
+the predicate prefix before splitting at the first opening brace.
+The body plan retains local checks for ordinary and flagged returns.
+A countdown carries its own exit proof. [Verus](src/column.rs) checks
+the cursor split and the final binding of the signature, witness,
+nodes, checks and both contracts. Rust still supplies the actual scopes,
+node sequence, ordered map and empty map to these routines.
+
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
 takes five steps. A flag and value take 30, including the fallback
