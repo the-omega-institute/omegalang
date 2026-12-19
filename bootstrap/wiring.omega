@@ -192,18 +192,18 @@ fn induction(bound:U64,invariant:U64) -> Reg[36]
 
 // OC01 word modes: binary, limb, <=, violation of <=. The latter two
 // subtract left from right. Only a limb reads an incoming flag.
-// Return source indices, initial flag slot, subtract, flag only, invert,
+// Return source indices, initial flag wire, subtract, flag only, invert,
 // and whether to use the compact borrow chain.
-fn lane(mode:U64,sub:U64,high:U64,compact:U64) -> Reg[7]
-    witness(mode=2,sub=0,high=0,compact=1)
-    requires mode<=3 && sub<=1 && high<=1 && compact<=1
-    ensures result==[select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,1,0),
+fn lane(mode:U64,sub:U64,high:U64,compact:U64,input:U64) -> Reg[7]
+    witness(mode=2,sub=0,high=0,compact=1,input=3)
+    requires mode<=3 && sub<=1 && high<=1 && compact<=1 && 1<=input && input<=65535
+    ensures result==[select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,input,1),
         select(mode<=1,sub,1),select(mode<=0,0,select(mode==1,high,1)),select(mode==2,1,0),
         select(select(mode<=1,sub,1)==1,select(select(mode<=0,0,select(mode==1,high,1))==1,compact,0),0)]
 {
     let minus=select(mode<=1,sub,1);
     let flag=select(mode<=0,0,select(mode==1,high,1));
-    return [select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,1,0),
+    return [select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,input,1),
         minus,flag,select(mode==2,1,0),select(minus==1,select(flag==1,compact,0),0)];
 }
 

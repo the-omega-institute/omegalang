@@ -5390,6 +5390,73 @@ fn finite_bit_plans_propagate_flags_and_gate_both_mismatches() {
     }
 }
 
+fn lane_inputs(x: u64, y: u64, on: bool) -> Vec<bool> {
+    [x, y].into_iter().flat_map(|word| (0..64).map(move |i| (word >> i) & 1 != 0))
+        .chain([on]).collect()
+}
+
+fn read_lane(word: &[u16; 64], values: &[bool]) -> u64 {
+    word.iter().enumerate().fold(0, |n,(i,&wire)| n | ((values[wire as usize] as u64) << i))
+}
+
+#[test]
+fn whole_words_propagate_carry_borrow_and_comparison_polarity() {
+    let a = std::array::from_fn(|i| (3+i) as u16);
+    let b = std::array::from_fn(|i| (67+i) as u16);
+    let max = u64::MAX;
+    for (mode,sub,high) in [(0,false,false),(0,true,false),(1,false,false),(1,true,false),
+        (1,false,true),(1,true,true),(2,false,false),(3,false,false)]
+    {
+        for compact in [false,true] {
+            let mut c = finite::Circuit::default();
+            c.inputs = 129;
+            let (word,flag) = column::emit_lane(&mut c,&a,&b,mode,sub,high,131,compact).unwrap();
+            let bytes = c.bytes(2,flag);
+            for (x,y) in [(max,1),(max,0),(0,1),(0,max),(0,0),(max,max),
+                (1<<63,(1<<63)-1),((1<<63)-1,1),(37,37),(54,17),(17,54)] {
+                for on in [false,true] {
+                    let v = nand_values(&bytes, &lane_inputs(x,y,on));
+                    let carry = (mode == 1 && on) as i128;
+                    let z = if sub { x as i128 - y as i128 - carry } else { x as i128 + y as i128 + carry };
+                    let expected = match mode {
+                        2 => x <= y,
+                        3 => x > y,
+                        _ => u64::try_from(z).is_err(),
+                    };
+                    assert_eq!(v[flag as usize],expected);
+                    assert_eq!(read_lane(&word,&v),if high || mode >= 2 { expected as u64 } else { z as u64 });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn branch_wires_keep_each_position_and_both_fault_directions() {
+    let a = std::array::from_fn(|i| (3+i) as u16);
+    let b = std::array::from_fn(|i| (67+i) as u16);
+    let mut c = finite::Circuit::default();
+    c.inputs = 129;
+    let (selected,unused) = column::emit_branch(&mut c,&a,&b,131,false).unwrap();
+    let (ab,ba) = column::emit_branch(&mut c,&a,&b,131,true).unwrap();
+    let (same,reverse) = column::emit_branch(&mut c,&a,&a,131,true).unwrap();
+    let bytes = c.bytes(2,ab[0]);
+    for i in 0..64 {
+        let x = 1u64 << i;
+        for y in [x, !x, x.rotate_left(1)] {
+            for on in [false,true] {
+                let v = nand_values(&bytes, &lane_inputs(x,y,on));
+                assert_eq!(read_lane(&selected,&v),if on { x } else { y });
+                assert_eq!(read_lane(&ab,&v),if on { x & !y } else { 0 });
+                assert_eq!(read_lane(&ba,&v),if on { y & !x } else { 0 });
+                for zero in [&unused,&same,&reverse] {
+                    assert_eq!(read_lane(zero,&v),0);
+                }
+            }
+        }
+    }
+}
+
 fn nand_values(bytes: &[u8], inputs: &[bool]) -> Vec<bool> {
     assert_eq!(&bytes[..4], b"OC01");
     assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]) as usize, inputs.len());

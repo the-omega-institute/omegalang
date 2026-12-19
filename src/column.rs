@@ -14871,49 +14871,171 @@ verus! {
             #[trigger] p[2+3*i] <= 4 && p[3+3*i] < 4+i && p[4+3*i] < 4+i
     }
 
-    pub open spec fn word_flag(p: [u64;7], a: u64, b: u64, prior: bool) -> bool {
-        let x = if p[0] == 0 { a } else { b };
-        let y = if p[1] == 0 { a } else { b };
-        let c = (p[2] == 1 && prior) as int;
-        let flag = if p[3] == 1 { x < y+c } else { x+y+c > u64::MAX };
-        flag != (p[5] == 1)
+    pub open spec fn lane_weight(n: int) -> int
+        decreases n
+    {
+        if n <= 0 { 1 } else { 2 * lane_weight(n-1) }
     }
-}
 
-/// A limb chains the flag even when its high words are equal. Comparisons
-/// test the opposite subtraction and expose either success or violation.
-#[cfg_attr(verus_keep_ghost, verus_spec(p =>
-    requires mode <= 3,
-    ensures
-        p[0] == (if mode >= 2 { 1int } else { 0 }), p[0] + p[1] == 1,
-        p[2] == (if mode == 1 { 1int } else { 0 }),
-        p[3] == (if mode >= 2 || sub { 1int } else { 0 }),
-        p[4] == (if mode >= 2 || (mode == 1 && high) { 1int } else { 0 }),
-        p[5] == (if mode == 2 { 1int } else { 0 }),
-        p[6] == (if compact && p[3] == 1 && p[4] == 1 { 1int } else { 0 }),
-        forall|a:u64,b:u64,c:bool| #[trigger] word_flag(p,a,b,c) ==
-            (if mode == 2 { a <= b } else if mode == 3 { a > b }
-            else if sub { a < b || (a == b && mode == 1 && c) }
-            else { a+b > u64::MAX || (a+b == u64::MAX && mode == 1 && c) }),
-))]
-pub fn finite_lane(mode: u64, sub: bool, high: bool, compact: bool) -> [u64; 7] {
-    generated_wiring::omega_lane([mode, sub as u64, high as u64, compact as u64]).1
-}
+    // Low n positions of an actual little-endian wire vector.
+    pub open spec fn lane_value(w: [u16;64], t: Seq<bool>, n: int) -> int
+        decreases n
+    {
+        if n <= 0 { 0 } else {
+            lane_value(w,t,n-1) + if t[w[n-1] as int] { lane_weight(n-1) } else { 0 }
+        }
+    }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(p =>
-    ensures ordered_gates(p),
-        high ==> p[2] == 4 && p[5] == 4,
-        forall|x:bool,y:bool,c:bool| {
+    proof fn same_low(a: [u16;64], b: [u16;64], t: Seq<bool>, n: int)
+        requires 0 <= n <= 64, forall|i:int| 0 <= i < n ==> #[trigger] a[i] == b[i],
+        ensures lane_value(a,t,n) == lane_value(b,t,n),
+        decreases n
+    {
+        if n > 0 {
+            assert(a[n-1] == b[n-1]);
+            same_low(a,b,t,n-1);
+        }
+    }
+
+    pub open spec fn residue(a: [u16;64], b: [u16;64], input: u16,
+        minus: bool, flag: u16, t: Seq<bool>, n: int) -> int
+    {
+        let y = lane_value(b,t,n) + (t[input as int] as int)
+            - if t[flag as int] { lane_weight(n) } else { 0 };
+        lane_value(a,t,n) + if minus { -y } else { y }
+    }
+
+    pub open spec fn ripple_ok(p: BitPlan, minus: bool, only: bool) -> bool {
+        ordered_gates(p) && forall|x:bool,y:bool,c:bool| {
             let r = #[trigger] bit_outputs(p,x,y,c);
             let a = x as int;
             let b = y as int + c as int;
-            (r.1 == (if sub { a < b } else { a+b >= 2 })) &&
-            (if high { !r.0 } else if sub { r.0 as int - 2*(r.1 as int) == a-b }
+            (r.1 == (if minus { a < b } else { a+b >= 2 })) &&
+            (if only { !r.0 } else if minus { r.0 as int - 2*(r.1 as int) == a-b }
                 else { r.0 as int + 2*(r.1 as int) == a+b })
-        },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures ripple_ok(p,sub,high),
+        high ==> p[2] == 4 && p[5] == 4,
 ))]
 pub fn ripple_plan(sub: bool, high: bool) -> BitPlan {
     generated_wiring::omega_ripple([sub as u64, high as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), input > 0, compact ==> minus && only,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (out,flag) = r.unwrap();
+        let z = residue(*a,*b,input,minus,flag,t,64);
+        &&& final(host).levels() == t
+        &&& 0 <= z < 18446744073709551616int
+        &&& !only ==> lane_value(out,t,64) == z
+        &&& only ==> forall|j:int| 0 <= j < 64 ==> !t[#[trigger] out[j] as int]
+    },
+))]
+fn emit_chain<H: GateHost>(host: &mut H, a: &[u16;64], b: &[u16;64], input: u16,
+    minus: bool, only: bool, compact: bool) -> Result<([u16;64],u16),String>
+{
+    let mut flag = input;
+    let mut out = [1u16;64];
+    let plan = ripple_plan(minus,only);
+    let mut i: usize = 0;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(compact ==> flag > 0 && minus && only),
+            verus_proof_expr!(ripple_ok(plan,minus,only)),
+            verus_proof_expr!(0 <= residue(*a,*b,input,minus,flag,host.levels(),i as int) < lane_weight(i as int)),
+            verus_proof_expr!(!only ==> lane_value(out,host.levels(),i as int) ==
+                residue(*a,*b,input,minus,flag,host.levels(),i as int)),
+            verus_proof_expr!(only ==> forall|j:int| 0 <= j < i ==> !host.levels()[#[trigger] out[j] as int]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let (bit,next) = if compact {
+            (1,emit_borrow(host,a[i],b[i],flag)?)
+        } else {
+            emit_bits(host,&plan,a[i],b[i],flag)?.unwrap()
+        };
+        #[cfg(verus_keep_ghost)]
+        let before = out;
+        out[i] = bit;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = host.levels();
+            let x = t[a[i as int] as int];
+            let y = t[b[i as int] as int];
+            let c = t[flag as int];
+            if !compact {
+                assert(bit_outputs(plan,x,y,c) == (t[bit as int],t[next as int]));
+            }
+            let s = residue(*a,*b,input,minus,flag,t,i as int);
+            let z = residue(*a,*b,input,minus,next,t,i+1);
+            assert(lane_weight(i+1) == 2*lane_weight(i as int));
+            assert(z == s || z == s+lane_weight(i as int));
+            if !only {
+                same_low(out,before,t,i as int);
+                assert(z == s + if t[bit as int] { lane_weight(i as int) } else { 0 });
+            }
+        }
+        flag = next;
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(lane_weight(64) == 18446744073709551616int) by(compute); }
+    Ok((out,flag))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), mode <= 3, input > 0,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (out,flag) = r.unwrap();
+        let x = lane_value(*left,t,64);
+        let y = lane_value(*right,t,64);
+        let c = (mode == 1 && t[input as int]) as int;
+        let high_only = mode >= 2 || (mode == 1 && high);
+        &&& final(host).levels() == t
+        &&& t[flag as int] == (if mode == 2 { x <= y } else if mode == 3 { x > y }
+            else if sub { x < y+c } else { x+y+c > u64::MAX })
+        &&& high_only ==> out[0] == flag &&
+            (forall|j:int| 1 <= j < 64 ==> !t[#[trigger] out[j] as int])
+        &&& !high_only ==> lane_value(out,t,64) == residue(*left,*right,
+            if mode == 1 { input } else { 1u16 },sub,flag,t,64)
+    },
+))]
+pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16;64],
+    mode: u64, sub: bool, high: bool, input: u16, compact: bool) -> Result<([u16;64],u16),String>
+{
+    let (_, [l,r,seed,minus,only,invert,short]) = generated_wiring::omega_lane(
+        [mode,sub as u64,high as u64,compact as u64,input as u64]);
+    let words = [left,right];
+    let (mut out, raw) = emit_chain(host,words[l as usize],words[r as usize],
+        seed as u16,minus == 1,only == 1,short == 1)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(lane_weight(64) == 18446744073709551616int) by(compute);
+        let t = host.levels();
+        let x = lane_value(*left,t,64);
+        let y = lane_value(*right,t,64);
+        let c = (mode == 1 && t[input as int]) as int;
+        if mode >= 2 {
+            assert(t[raw as int] == (x > y));
+        } else if sub {
+            assert(t[raw as int] == (x < y+c));
+        } else {
+            assert(t[raw as int] == (x+y+c > u64::MAX));
+        }
+    }
+    let flag = if invert == 1 { emit_gate(host,0,raw,raw)? } else { raw };
+    if only == 1 { out[0] = flag; }
+    Ok((out,flag))
 }
 
 // Prefix induction on the actual ripple plans. If the incoming borrow
@@ -14948,6 +15070,52 @@ pub fn debit_assumptions(carry: u16, borrow: u16) -> Option<[i32; 2]> {
 ))]
 pub fn branch_plan(post: bool) -> BitPlan {
     generated_wiring::omega_branch_bits([post as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (first,second) = r.unwrap();
+        let on = t[branch as int];
+        &&& final(host).levels() == t
+        &&& forall|j:int| 0 <= j < 64 ==> {
+            let x = t[left[j] as int];
+            let y = t[right[j] as int];
+            (t[#[trigger] first[j] as int],t[second[j] as int]) ==
+                (if post { (on && x && !y,on && !x && y) } else { (if on { x } else { y },false) })
+        }
+    },
+))]
+pub(crate) fn emit_branch<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16;64],
+    branch: u16, post: bool) -> Result<([u16;64],[u16;64]),String>
+{
+    let plan = branch_plan(post);
+    let mut first = [1u16;64];
+    let mut second = [1u16;64];
+    let mut i: usize = 0;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(ordered_gates(plan)),
+            verus_proof_expr!(forall|x:bool,y:bool,on:bool| #[trigger] bit_outputs(plan,x,y,on) ==
+                (if post { (on && x && !y, on && y && !x) } else { (if on { x } else { y }, false) })),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> {
+                (host.levels()[#[trigger] first[j] as int],host.levels()[second[j] as int]) ==
+                    bit_outputs(plan,host.levels()[left[j] as int],host.levels()[right[j] as int],
+                        host.levels()[branch as int])
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let (a,b) = emit_bits(host,&plan,left[i],right[i],branch)?.unwrap();
+        first[i] = a;
+        second[i] = b;
+        i += 1;
+    }
+    Ok((first,second))
 }
 
 #[cfg(verus_keep_ghost)]
@@ -18474,10 +18642,12 @@ impl<'a> Cursor<'a> {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         type_suffix(*old(self),tail,*self);
-                        extend_signature(*old(self),before,start,tail,*self,binding,*types,
-                            initial,used,seen,names@.drop_last(),params@.drop_last(),name,ty,prior,action);
-                        assert(ext_equal(names@,names@.drop_last().push(name)));
-                        assert(ext_equal(params@,params@.drop_last().push(ty)));
+                        assert(signature_prefix(*old(self),*self,binding,types,initial,seen,names@,params@,action)) by {
+                            extend_signature(*old(self),before,start,tail,*self,binding,*types,
+                                initial,used,seen,names@.drop_last(),params@.drop_last(),name,ty,prior,action);
+                            assert(ext_equal(names@,names@.drop_last().push(name)));
+                            assert(ext_equal(params@,params@.drop_last().push(ty)));
+                        }
                     }
                     used = seen;
                     prior = action;
