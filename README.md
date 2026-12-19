@@ -133,8 +133,7 @@ at 65 bits fails the second check. Given the zero constant and the
 per-node semantics of [limb](src/limits.rs), `whole_arithmetic` proves
 the whole-number equation by induction. A failed binding or check ends
 the loop with that error and no further requests. Rust looks up complete keys,
-binds the actual atoms, checks materialized lane widths and submits bounds
-at the original position, keeping the first reason for a repeated bound.
+binds the actual atoms and supplies the operator position.
 
 [Validation](bootstrap/validation.omega) decides witness and loop admission,
 which success equality needs a zero derivation, and the order in which
@@ -155,9 +154,13 @@ establish the semantic correctness of every accepted function.
 
 [obligation](bootstrap/decl.omega) selects the local width mask, index
 limit or final carry or borrow check. A full word needs no width check.
-`keep` retains the prefix needed by both sides of every new bound.
-Verus checks both rules. Rust supplies the original key, stores the
-first reason in the bound table and reports a full table at the operator.
+[register](bootstrap/validation.omega) determines when a new or repeated
+bound fits and computes the shortest node prefix covering both operands.
+A full table accepts duplicates and keeps the first reason. Verus checks
+registration and prefix preservation for `bind_checked`, word checks and
+inlined bounds. The proof assumes Rust reports the actual count and prefix,
+probes the complete key once, writes only an authorized vacant slot and
+reports capacity at the original operator.
 
 [bind_ssa](src/column.rs) connects projection lookup, insertion and the
 width check. With a full table an existing sum still binds its original

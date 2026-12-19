@@ -6148,21 +6148,7 @@ fn local_bounds_share_capacity_in_either_order() {
 #[test]
 fn bound_registration_preserves_reasons_and_both_ends_at_capacity() {
     use front::Atom::*;
-    #[derive(Default)]
-    struct Table {
-        prefix: usize,
-        entries: std::collections::BTreeMap<front::Bound,&'static str>,
-    }
-    impl column::BoundStore for Table {
-        fn lookup(&self, key: front::Bound) -> (bool,usize,usize) {
-            (self.entries.contains_key(&key),self.entries.len(),self.prefix)
-        }
-        fn store(&mut self, key: front::Bound, reason: &'static str, prefix: usize) {
-            assert!(self.entries.insert(key,reason).is_none());
-            self.prefix = prefix;
-        }
-    }
-    let mut table = Table::default();
+    let mut table = front::Checks::default();
     let first = (Temp(2), Temp(7));
     assert!(column::register(&mut table,first,"call precondition"));
     assert_eq!(table.prefix,8);
@@ -6171,12 +6157,39 @@ fn bound_registration_preserves_reasons_and_both_ends_at_capacity() {
     for i in 2..4096 {
         assert!(column::register(&mut table,(Param(i),Const(7)),"register index"));
     }
-    let saved = table.entries.clone();
+    let saved = table.reasons.clone();
     assert!(column::register(&mut table,first,"multiword underflow"));
     assert!(!column::register(&mut table,(Temp(7),Temp(2)),"call precondition"));
     assert!(!column::register(&mut table,(Const(10),Temp(12)),"call precondition"));
-    assert_eq!(table.entries,saved);
+    assert_eq!(table.reasons,saved);
     assert_eq!(table.prefix,11);
+}
+
+#[test]
+fn checked_binding_separates_node_capacity_from_local_capacity() {
+    use column::{Atom::*, Full, Node::Binary, Op::Add, WordCache};
+    let mut table = front::Checks::default();
+    let mut nodes = Vec::new();
+    let mut index = column::node_index();
+    let views = column::projections();
+    let mut cache = WordCache::Off;
+    let add = Binary(Add,Param(0),Const(1));
+    let exchanged = Binary(Add,Const(1),Param(0));
+    let miss = Binary(Add,Param(1),Const(1));
+    let mut bind = |node, width, table: &mut front::Checks|
+        index.bind_checked(&mut nodes,node,4095,0,&mut cache,&views,false,Some(width),table);
+    assert_eq!(bind(add,8,&mut table), Ok(Temp(0)));
+    for i in 1..4096 {
+        assert!(column::register(&mut table,(Param(i),Const(7)),"register index"));
+    }
+    let prior = table.reasons.clone();
+    assert_eq!(bind(exchanged,8,&mut table), Ok(Temp(0)));
+    assert_eq!(bind(add,7,&mut table), Err(Full::Bounds));
+    assert_eq!(bind(miss,8,&mut table), Err(Full::Nodes));
+    assert_eq!(bind(add,64,&mut table), Ok(Temp(0)));
+    assert_eq!(nodes,[add]);
+    assert_eq!(table.prefix,1);
+    assert_eq!(table.reasons,prior);
 }
 
 #[test]
@@ -10243,15 +10256,10 @@ fn neutral_operands_keep_subtraction_checks_and_zero_results() {
 #[test]
 fn regrouping_preserves_every_check_endpoint_at_the_cutoff() {
     use front::Atom::*;
-    let prefix_for = |prior, key| {
-        let (action,next) = column::registration(false,4095,prior,key);
-        assert_eq!(action,2);
-        next
-    };
+    let prefix_for = |prior, key| column::registration(4095,prior,key).2;
     for used in [0,1,4095,4096,4097,usize::MAX] {
         let key = (Temp(4095),Temp(3));
-        assert_eq!(column::registration(true,used,7,key),(u64::from(used<=4096),7));
-        assert_eq!(column::registration(false,used,7,key),if used<4096 { (2,4096) } else { (0,7) });
+        assert_eq!(column::registration(used,7,key),(used<4096,used<=4096,4096));
     }
     for body in 0..=4096 {
         let mut prefix = prefix_for(0,(Const(u64::MAX),Param(usize::MAX)));
