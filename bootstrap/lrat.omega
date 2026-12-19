@@ -116,6 +116,22 @@ fn resume(depth:U64,prior:U64,child:U64) -> Reg[3]
     return [select(child<=prior,0,next),select(prior<=0,child,prior),select(prior<=0,0,child)];
 }
 
+// Restoring a sibling keeps all comparisons through its choice.
+// The number of comparisons may exceed the number of assumptions.
+fn restore(action:U64,width:U64,saved:U64,seen:U64) -> Reg[3]
+    witness(action=2,width=2,saved=3,seen=4)
+    requires action<=3
+    ensures result==[select(action<=1,action,select(width==0,0,
+        select(action==2,select(saved<=seen,2,0),3))),
+        select(action<=1,width,select(width==0,1,width)-1),
+        select(action==2,saved,seen)]
+{
+    let keep=select(width==0,1,width)-1;
+    let branch=select(action==2,select(saved<=seen,2,0),3);
+    return [select(action<=1,action,select(width==0,0,branch)),
+        select(action<=1,width,keep),select(action==2,saved,seen)];
+}
+
 // Only borrow=true and carry=false could violate the prefix inequality.
 // OC01 wires 1 and 2 denote false and true. Never split on a tautology.
 fn debit(carry:U64,borrow:U64) -> Reg[2]

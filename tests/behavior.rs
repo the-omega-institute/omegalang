@@ -3642,6 +3642,46 @@ fn offset_selection_requires_checked_exact_addition() {
 }
 
 #[test]
+fn lrat_siblings_restore_comparisons_separately_from_assumptions() {
+    use column::LratReturn::*;
+    let prefix = [6,-8];
+    let mut search = column::lrat_start(&prefix);
+    search.comparisons.extend_from_slice(&[7,9,11]);
+    search.lrat_fork(80,[11,-11]);
+    search.comparisons.extend_from_slice(&[15,20]);
+    search.lrat_fork(90,[20,-20]);
+    search.comparisons.push(30);
+    assert_eq!(search.lrat_return(41),Sibling(90));
+    assert_eq!(search.assumed,[6,-8,11,-20]);
+    assert_eq!(search.comparisons,[7,9,11,15,20]);
+    assert_eq!(search.lrat_return(41),Invalid);
+    assert_eq!(search.lrat_return(43),Parent([41,43]));
+    assert_eq!(search.assumed,[6,-8,11]);
+    assert_eq!(search.lrat_return(44),Sibling(80));
+    assert_eq!(search.comparisons,[7,9,11]);
+    assert_eq!(search.assumed,[6,-8,-11]);
+    assert_eq!(search.lrat_return(45),Parent([44,45]));
+    assert_eq!(search.lrat_return(46),Root(46));
+    assert_eq!(search.assumed,prefix);
+}
+
+#[test]
+fn lrat_last_available_assumption_preserves_the_entire_prefix() {
+    use column::LratReturn::*;
+    let prefix: Vec<_> = (1..=127).collect();
+    let mut search = column::lrat_start(&prefix);
+    let (action,signs) = column::rup_split(false,true,false,false,false,prefix.len(),65535);
+    assert_eq!(action,4);
+    search.lrat_fork(1,signs);
+    assert_eq!(search.assumed[127],65535);
+    assert_eq!(column::rup_split(false,true,false,false,false,search.assumed.len(),200).0,5);
+    assert_eq!(search.lrat_return(7),Sibling(1));
+    assert_eq!(search.assumed[127],-65535);
+    assert_eq!(search.lrat_return(8),Parent([7,8]));
+    assert_eq!(search.assumed,prefix);
+}
+
+#[test]
 fn selected_call_checks_remaining_inputs_at_choice_leaves() {
     let src = "fn zero(n:U64)->U64 witness(n=0) requires n<=0 ensures result==n {return n;}
         fn caller(x:U64)->U64 witness(x=0) requires x<=3

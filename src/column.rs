@@ -1366,7 +1366,20 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(n-rows.len());
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<OrderRow>> = verus_exec_expr!(Ghost(rows@));
         rows.push(OrderRow { out: Vec::new(), seen: false });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < rows.len() implies #[trigger] rows@[i].out.len() == 0 by {
+                if i < prior@.len() {
+                    assert(rows@[i] == prior@[i]);
+                    assert(prior@[i].out.len() == 0);
+                } else {
+                    assert(i == rows.len()-1);
+                }
+            }
+        }
     }
     let mut part = 0usize;
     while part < 2 {
@@ -1516,8 +1529,35 @@ pub(crate) fn order_path(low: Atom, high: Atom, size: usize, looped: bool, premi
             let from = Atom::Param(here);
             match order_link(from,high,(from,Atom::Param(y)),rows[y].seen) {
                 1 => {
+                    #[cfg(verus_keep_ghost)]
+                    let before: Ghost<Seq<OrderRow>> = verus_exec_expr!(Ghost(rows@));
+                    #[cfg(verus_keep_ghost)]
+                    let pending: Ghost<Seq<(usize,usize)>> = verus_exec_expr!(Ghost(q@));
                     rows[y].seen = true;
                     q.push((y,at));
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|i:int,j:int| #![trigger rows@[i].out@[j]]
+                            0 <= i < rows.len() && 0 <= j < rows@[i].out.len() implies
+                            rows@[i].out@[j] < rows.len() &&
+                            supplied(premises@,guards@,i as usize,rows@[i].out@[j]) by {
+                            assert(rows@[i].out@ == before@[i].out@);
+                            assert(rows@[i].out@[j] == before@[i].out@[j]);
+                        }
+                        assert(order_indexed(rows@,premises@,guards@));
+                        assert(supplied(premises@,guards@,here,y));
+                        assert forall|i:int| 0 < i < q.len() implies
+                            #[trigger] q@[i].0 < size && q@[i].1 < i &&
+                            supplied(premises@,guards@,q@[q@[i].1 as int].0,q@[i].0) by {
+                            if i < pending@.len() {
+                                assert(q@[i] == pending@[i]);
+                                assert(q@[q@[i].1 as int] == pending@[pending@[i].1 as int]);
+                            } else {
+                                assert(q@[i] == (y,at));
+                            }
+                        }
+                        assert(order_rooted(q@,size,start,premises@,guards@));
+                    }
                 }
                 2 => return Some(order_retrace(&q,at,goal,size,start,premises,guards)),
                 _ => {}
@@ -13692,6 +13732,111 @@ pub fn resume(depth: usize, prior: usize, child: usize) -> Resume {
         2 => Resume::Negative(first as usize),
         3 => Resume::Merge([first as usize, second as usize]),
         _ => Resume::Invalid,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LratFrame<T> {
+    negative: T,
+    lit: i32,
+    first: usize,
+    seen: usize,
+}
+
+pub(crate) struct LratStack<T> {
+    pub(crate) assumed: Vec<i32>,
+    pub(crate) comparisons: Vec<u16>,
+    frames: Vec<LratFrame<T>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LratReturn<T> {
+    Invalid,
+    Root(usize),
+    Sibling(T),
+    Parent([usize;2]),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.assumed@ == prefix@, r.comparisons.len() == 0, r.frames.len() == 0,
+))]
+pub(crate) fn lrat_start<T: Copy>(prefix: &[i32]) -> LratStack<T> {
+    let mut assumed = Vec::new();
+    assumed.extend_from_slice(prefix);
+    LratStack { assumed, comparisons: Vec::new(), frames: Vec::new() }
+}
+
+impl<T: Copy> LratStack<T> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).assumed.len() < 128, old(self).frames.len() <= old(self).assumed.len(),
+            signs[1] as int == -(signs[0] as int),
+        ensures final(self).assumed@ == old(self).assumed@.push(signs[0]),
+            final(self).comparisons@ == old(self).comparisons@,
+            final(self).frames@ == old(self).frames@.push(LratFrame {
+                negative, lit: signs[1], first: 0, seen: old(self).comparisons.len(),
+            }),
+    ))]
+    pub(crate) fn lrat_fork(&mut self, negative: T, signs: [i32;2]) {
+        self.frames.push(LratFrame {
+            negative, lit: signs[1], first: 0, seen: self.comparisons.len(),
+        });
+        self.assumed.push(signs[0]);
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures match r {
+            LratReturn::Invalid => *final(self) == *old(self),
+            LratReturn::Root(id) => *final(self) == *old(self)
+                && old(self).frames.len() == 0 && id == child && id > 0,
+            LratReturn::Sibling(next) => {
+                let f = old(self).frames@.last();
+                &&& old(self).frames.len() > 0 && old(self).assumed.len() > 0
+                &&& f.first == 0 && child > 0 && next == f.negative
+                &&& final(self).frames@ == old(self).frames@.drop_last().push(LratFrame { first: child, ..f })
+                &&& final(self).assumed@ == old(self).assumed@.drop_last().push(f.lit)
+                &&& f.seen <= old(self).comparisons.len()
+                &&& final(self).comparisons@ == old(self).comparisons@.take(f.seen as int)
+            },
+            LratReturn::Parent(ids) => {
+                &&& old(self).frames.len() > 0 && old(self).assumed.len() > 0
+                &&& ids[0] == old(self).frames@.last().first && 0 < ids[0] < ids[1] == child
+                &&& final(self).frames@ == old(self).frames@.drop_last()
+                &&& final(self).assumed@ == old(self).assumed@.drop_last()
+                &&& final(self).comparisons@ == old(self).comparisons@
+            },
+        },
+    ))]
+    pub(crate) fn lrat_return(&mut self, child: usize) -> LratReturn<T> {
+        let depth = self.frames.len();
+        let (prior,saved) = if depth > 0 {
+            let frame = self.frames[depth-1];
+            (frame.first,frame.seen)
+        } else { (0,0) };
+        let result = resume(depth,prior,child);
+        let action = match result {
+            Resume::Invalid => 0, Resume::Done(_) => 1,
+            Resume::Negative(_) => 2, Resume::Merge(_) => 3,
+        };
+        let [step,width,keep] = generated_lrat::omega_restore([
+            action,self.assumed.len() as u64,saved as u64,self.comparisons.len() as u64,
+        ]).1;
+        match (step,result) {
+            (1,Resume::Done(id)) => LratReturn::Root(id),
+            (2,Resume::Negative(first)) => {
+                let frame = self.frames[depth-1];
+                self.frames[depth-1] = LratFrame { first, ..frame };
+                self.comparisons.truncate(keep as usize);
+                self.assumed[width as usize] = frame.lit;
+                LratReturn::Sibling(frame.negative)
+            }
+            (3,Resume::Merge(hints)) => {
+                self.frames.pop();
+                self.assumed.truncate(width as usize);
+                LratReturn::Parent(hints)
+            }
+            _ => LratReturn::Invalid,
+        }
     }
 }
 

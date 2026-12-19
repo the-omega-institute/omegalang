@@ -478,12 +478,6 @@ enum Split<'a> {
     Choice(&'a Circuit, Atom),
 }
 
-struct Branch<'a> {
-    negative: Split<'a>,
-    lit: i32,
-    first: usize,
-    comparisons: usize,
-}
 
 // A fixed clause order lets L0 rederive IDs without accepting a compiler CNF.
 pub(crate) struct Cnf {
@@ -603,19 +597,15 @@ impl Cnf {
             .map(|i| i as Wire).collect()
     }
 
-// verus-boundary fde0e39659be84271b350ef79a4f05ec889292af65593f0fbe365ec6e1c423b9 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
-    fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
-        use column::Resume;
-        let base = assumed.len();
-        let mut stack = Vec::<Branch>::new();
-        // A known comparison can come from propagation, without a branch
-        // assumption. Keep its dependencies until we leave this path.
-        let mut comparisons = Vec::new();
+// verus-boundary be93cf93b582d753f45c33e0cb460914460776cd2cb01b4b79a9984067cd89e6 Supply immutable assumptions, comparison dependencies and wire lists to the checked branch stack.
+    fn derive(&self, prefix: &[i32], mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
+        use column::LratReturn;
+        let mut stack = column::lrat_start(prefix);
         // Only one choice leaf is active at a time. Comparison frames
         // retain a prefix length, so siblings share the same input list.
         let mut priority = Vec::new();
-        let result = (|| 'visit: loop {
-            let outcome = self.propagate(assumed);
+        'visit: loop {
+            let outcome = self.propagate(&stack.assumed);
             let mut id = loop {
                 let states = outcome.as_ref().err();
                 use column::Probe;
@@ -626,7 +616,7 @@ impl Cnf {
                 };
                 let item = match (request, source) {
                     (Probe::Choice, Split::Choice(c, atom)) => c.choices.get(&atom).map(|&(bit, yes, no)| {
-                        comparisons.push(bit);
+                        stack.comparisons.push(bit);
                         (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
                     }),
                     (Probe::Listed(i), Split::Inputs(list, end)) =>
@@ -642,49 +632,37 @@ impl Cnf {
                 let bit = item.map_or(0, |(wire, _)| wire);
                 let value = states.map_or(1, |values| values[bit as usize][0]);
                 let (action, signs) = column::rup_split(outcome.is_ok(), item.is_some(),
-                    matches!(source, Split::Choice(..)), value == 2, value == 0, assumed.len(), bit);
+                    matches!(source, Split::Choice(..)), value == 2, value == 0, stack.assumed.len(), bit);
                 match action {
                     0 => return Err("PROOF_GAP: no RUP conflict".into()),
-                    1 => break proof.append(assumed, outcome.unwrap())?,
+                    1 => break proof.append(&stack.assumed, outcome.unwrap())?,
                     2 | 3 => source = item.unwrap().1[action as usize - 2],
                     4 => {
                         let [positive, negative] = item.unwrap().1;
-                        stack.push(Branch { negative, lit: signs[1], first: 0, comparisons: comparisons.len() });
-                        assumed.push(signs[0]);
+                        stack.lrat_fork(negative,signs);
                         source = positive;
                         continue 'visit;
                     }
                     6 => {
                         let Split::Choice(c, _) = source else { unreachable!() };
-                        priority = Self::live_inputs(c, states.unwrap(), comparisons.iter().copied());
+                        priority = Self::live_inputs(c, states.unwrap(), stack.comparisons.iter().copied());
                         source = Split::Comparison(priority.len(), 3 + c.inputs as usize);
                     }
                     _ => return Err("PROOF_GAP: RUP clause width".into()),
                 }
             };
             loop {
-                let prior = stack.last().map_or(0, |frame| frame.first);
-                match column::resume(stack.len(), prior, id) {
-                    Resume::Done(root) => return Ok(root),
-                    Resume::Negative(first) => {
-                        let frame = stack.last_mut().unwrap();
-                        frame.first = first;
-                        comparisons.truncate(frame.comparisons);
-                        *assumed.last_mut().unwrap() = frame.lit;
-                        source = frame.negative;
+                match stack.lrat_return(id) {
+                    LratReturn::Root(root) => return Ok(root),
+                    LratReturn::Sibling(next) => {
+                        source = next;
                         continue 'visit;
                     }
-                    Resume::Merge(hints) => {
-                        stack.pop();
-                        assumed.pop();
-                        id = proof.append(assumed, hints.to_vec())?;
-                    }
-                    Resume::Invalid => return Err("PROOF_GAP: invalid RUP reason".into()),
+                    LratReturn::Parent(hints) => id = proof.append(&stack.assumed, hints.to_vec())?,
+                    LratReturn::Invalid => return Err("PROOF_GAP: invalid RUP reason".into()),
                 }
             }
-        })();
-        assumed.truncate(base);
-        result
+        }
     }
 
     // verus-boundary 4132e2a94f243e10e2d0c1e410fd3123591eb60f7437275faf6648c4101dcb0f Index the checked parent clause with its proof ID after any child derivations.
@@ -698,7 +676,7 @@ impl Cnf {
         self.push(row);
     }
 
-// verus-boundary 616d901639a97dab16e75e56c98106fba5f37b940a2773dab9a076c688330ee9 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+// verus-boundary 074952f8649cb375365ab1784bc20b3b1822d012253d6a0f072ad9ed2fcbd233 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
         let passes = column::proof_passes(bits.len(), order.len(), c.debits.len(),
@@ -711,13 +689,13 @@ impl Cnf {
                 1 => for step in order {
                     let [ab, bc, ac] = step.borrow.map(i32::from);
                     let assumed = [-ab, -bc, ac];
-                    let id = self.derive(&mut assumed.to_vec(), Split::Inputs(&step.inputs, 0), &mut proof)?;
+                    let id = self.derive(&assumed, Split::Inputs(&step.inputs, 0), &mut proof)?;
                     self.index_lemma(assumed, id);
                 }
                 2 => for &[carry, borrow, x, y, incoming] in &c.debits {
                     let Some(pair) = column::debit_assumptions(carry, borrow) else { continue };
                     let split = [x, y, incoming];
-                    let id = self.derive(&mut pair.to_vec(), Split::Inputs(&split, 0), &mut proof)?;
+                    let id = self.derive(&pair, Split::Inputs(&split, 0), &mut proof)?;
                     self.index_lemma(pair, id);
                 }
                 // A fault without an immediate conflict stays in the violation
@@ -728,7 +706,7 @@ impl Cnf {
                     let choice = c.call_goals.get(&goal);
                     let id = match column::learn(1, hints.is_ok(), choice.is_some()) {
                         1 => proof.append(&[lit], hints.unwrap())?,
-                        2 => self.derive(&mut vec![lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
+                        2 => self.derive(&[lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
                         _ => continue,
                     };
                     self.index_lemma([lit], id);
@@ -770,10 +748,10 @@ impl Cnf {
                     // Consume from the back, high bits of the first live word first.
                     let count = priority.partition_point(|&w| (w as usize) < stop);
                     priority.rotate_left(count);
-                    self.derive(&mut Vec::new(), Split::Inputs(&priority, end), &mut proof)?;
+                    self.derive(&[], Split::Inputs(&priority, end), &mut proof)?;
                 }
                 6 => {
-                    self.derive(&mut Vec::new(), Split::Inputs(bits, 0), &mut proof)?;
+                    self.derive(&[], Split::Inputs(bits, 0), &mut proof)?;
                 }
                 _ => unreachable!(),
             }
