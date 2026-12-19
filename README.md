@@ -506,7 +506,7 @@ a body can subtract `z-b` on success, but its fallback contract cannot
 borrow that subtraction.
 
 [Verus](src/column.rs) checks the handoff from the body to the saved
-contract. Both bindings extend the original parameters. [Omega](bootstrap/body.omega)
+contract. Both bindings extend the original parameters. [Omega](bootstrap/validation.omega)
 compares the final shared node count with the count at body return.
 The fallback block and its equality must each end with zero nodes.
 A countdown reads the original two streams, returns parameter zero and
@@ -514,6 +514,19 @@ advances the body by 22 tokens. The proofs assume [Rust](src/front.rs)
 supplies the actual tokens, signature and stores, honors each request
 for expression reuse, and reports cursor positions and store lengths
 accurately.
+
+[Omega](bootstrap/body.omega) chooses the quantifier, range frame and
+grouping for a condition. Every lane borrows the index name from the
+source and starts at the same token. A fixed operator must match before
+the reader requests the right operand. In an ordinary or successful
+postcondition, the reader evaluates that operand before reporting an
+unsupported relation. For example, `result < missing` reports the unbound
+name. End of input has its own diagnostic.
+
+[Verus](src/column.rs) checks the range, replay order, both operand
+spans and the pair handed to the relation reader. The host must evaluate
+the requested expressions, supply their actual SSA positions and pass
+the pair to the checked operation with the current tables.
 
 [Body rules](bootstrap/body.omega) prescribe the token sequence for
 bindings, ordinary and flagged returns, both branches of an `if` and

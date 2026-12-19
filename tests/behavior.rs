@@ -11080,6 +11080,21 @@ fn condition_groups_bind_the_full_range_name_before_replaying() {
 }
 
 #[test]
+fn comparison_reads_keep_the_first_error_in_each_mode() {
+    let reject = |pre: &str, post: &str| {
+        let src = format!("fn id(x:U64)->U64 witness(x=1) requires {pre} ensures {post} {{return x;}}");
+        front::parse(&src).unwrap_err()
+    };
+    assert_eq!(reject("x==missing","result==x"), r#"PARSE_ERROR: expected <=, got "==""#);
+    for post in ["result < missing", "result bogus missing", "missing < bad"] {
+        assert_eq!(reject("x<=9",post), "TYPE_ERROR: unbound missing");
+    }
+    assert_eq!(reject("x<=9","result"), "PARSE_ERROR: unexpected end of file");
+    assert_eq!(reject("x<=9","result <"), r#"PARSE_ERROR: expected operand, got """#);
+    assert_eq!(reject("x<=9","result < x"), "PROOF_GAP: unsupported postcondition");
+}
+
+#[test]
 fn condition_groups_match_every_strict_slot_before_closing_the_binder() {
     let source = |wrong: Option<usize>| {
         let check = (0..64).map(|i| {

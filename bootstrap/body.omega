@@ -71,17 +71,17 @@ fn extent(n:U64) -> U64
 }
 
 // Guard, fallback, ordinary post, successful post, existential failure.
-// A post consumes any operator before diagnosing an unsupported relation.
+// Post: 34 rejects EOF. Zero consumes any token before reading the right term.
 // Relations are reject, <=, >= (also the complement of <), and equality.
-fn comparison(mode:U64,look:U64) -> Reg[2]
-    witness(mode=3,look=15) requires mode<=4 && look<=33
-    ensures result==[select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,0))),
+fn comparison(mode:U64,look:U64,empty:U64) -> Reg[2]
+    witness(mode=3,look=15,empty=0) requires mode<=4 && look<=33 && empty<=1
+    ensures result==[select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,select(empty==1,34,0)))),
         select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,
         select(look==17,3,select(mode==3,select(look==15,2,select(look==16,1,0)),0)))))]
 {
     let cmp=select(look==15,2,select(look==16,1,0));
     let post=select(look==17,3,select(mode==3,cmp,0));
-    let op=select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,0)));
+    let op=select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,select(empty==1,34,0))));
     return [op,select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,post)))];
 }
 

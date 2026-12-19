@@ -5296,12 +5296,12 @@ impl<'a> Cursor<'a> {
         mode == 0 && look == 15 ==> ext_equal(r, [15u64,2]),
         mode == 0 && look != 15 ==> ext_equal(r, [16u64,1]),
         mode == 1 ==> ext_equal(r, [17u64,3]),
-        2 <= mode <= 3 ==> r[0] == 0 && r[1] == (if look == 17 { 3int }
+        2 <= mode <= 3 ==> r[0] == (if empty { 34int } else { 0 }) && r[1] == (if look == 17 { 3int }
             else if mode == 3 && look == 16 { 1 } else if mode == 3 && look == 15 { 2 } else { 0 }),
         mode == 4 ==> ext_equal(r, [18u64,2]),
 ))]
-pub fn comparison(mode: u64, look: u64) -> [u64; 2] {
-    generated_body::omega_comparison([mode, look]).1
+fn comparison(mode: u64, look: u64, empty: bool) -> [u64; 2] {
+    generated_body::omega_comparison([mode, look, empty as u64]).1
 }
 
 // Parser cursors share the original source slices collected by lex.
@@ -5453,6 +5453,10 @@ type Conditions = Vec<(Atom, Atom)>;
 #[derive(Debug)]
 pub(crate) enum ClauseError<'a> {
     Header(HeaderError<'a>),
+    Eof,
+    Unsupported,
+    Shape(u64),
+    Relation(RelationError),
     Coverage,
     Mismatch,
     Close,
@@ -5463,6 +5467,7 @@ pub(crate) enum ClauseError<'a> {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) trait ClauseTrace {
+        spec fn terms(&self) -> Seq<(usize,usize,Value,usize,Option<usize>,Seq<u8>)>;
         // One entry per first comparison, before clearing the strict comparison buffer.
         spec fn heads(&self) -> Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>;
     }
@@ -5507,20 +5512,111 @@ impl<T> ClauseTrace for T {}
 
 pub(crate) trait ClauseHost<'a>: ClauseTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)), mode <= 4,
-            !first ==> mode != 4 && old(self).heads().len() > 0
-                && old(self).heads().last().0 == index && old(self).heads().last().3 == name.spec_bytes(),
-        ensures r.is_ok() ==> suffix_of(*old(at), *final(at))
-            && old(at).position < final(at).position
-            && final(self).heads() == if first {
-                old(self).heads().push((index, old(at).position, final(ordered)@,name.spec_bytes()))
-            } else { old(self).heads() },
+        requires well_marked(*old(at)),
+        ensures r.is_ok() ==> {
+            let (v,n) = r.unwrap();
+            &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
+            &&& v.bits <= 4096 && v.lanes.len() <= 64
+            &&& final(self).heads() == old(self).heads()
+            &&& final(self).terms() == old(self).terms().push(
+                (old(at).position,final(at).position,v,n,index,name.spec_bytes()))
+        },
     ))]
-    fn compare(&mut self, at: &mut Cursor<'a>, width: &mut bool, name: &'a str, index: Option<usize>,
-        mode: u64, first: bool, equal: &mut Conditions, ordered: &mut Conditions) -> Result<(), String>;
+    fn term(&mut self, at: &mut Cursor<'a>, width: &mut bool, name: &'a str, index: Option<usize>)
+        -> Result<(Value,usize),String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires p.valid(), 1 <= op <= 3, {
+            let t = old(self).terms();
+            let l = t[t.len()-2];
+            let u = t.last();
+            &&& t.len() >= 2 && l.0 == start && l.1 + 1 == u.0 && u.1 == end
+            &&& l.2 == *p.left && u.2 == *p.right && l.3 == before
+            &&& l.4 == index && u.4 == index && l.5 == name.spec_bytes() && l.5 == u.5
+        },
+        ensures r.is_ok() ==> final(self).heads() == if first {
+            old(self).heads().push((index, start, final(ordered)@,name.spec_bytes()))
+        } else { old(self).heads() },
+    ))]
+    fn submit(&mut self, p: &Pair, op: u64, before: usize, start: usize, end: usize,
+        name: &'a str, index: Option<usize>, first: bool,
+        equal: &mut Conditions, ordered: &mut Conditions) -> Result<(),RelationError>;
 }
 
 impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), mode <= 4,
+        ensures r.is_ok() ==> {
+            let mark = old(self).tokens[0].body;
+            &&& old(self).tokens.len() > 0 && suffix_of(*old(self),*final(self))
+            &&& final(self).position == old(self).position + 1
+            &&& r.unwrap() <= 3 && (r.unwrap() == 0 ==> mode == 2 || mode == 3)
+            &&& mode == 0 ==> (mark == 15 && r.unwrap() == 2 || mark == 16 && r.unwrap() == 1)
+            &&& mode == 1 ==> mark == 17 && r.unwrap() == 3
+            &&& mode == 4 ==> mark == 18 && r.unwrap() == 2
+            &&& 2 <= mode <= 3 ==> r.unwrap() == (if mark == 17 { 3int }
+                else if mode == 3 && mark == 16 { 1 } else if mode == 3 && mark == 15 { 2 } else { 0 })
+        },
+        r.is_err() ==> *final(self) == *old(self),
+    ))]
+    fn read_operator(&mut self, mode: u64) -> Result<u64,ClauseError<'a>> {
+        let empty = self.tokens.is_empty();
+        let look = if empty { 0 } else { self.tokens[0].body };
+        let [token,op] = comparison(mode,look,empty);
+        if token == 34 { return Err(ClauseError::Eof); }
+        let slot = if token == 0 { Slot::Span } else { Slot::Body(token) };
+        if self.take(1,slot).is_err() {
+            return Err(ClauseError::Header(HeaderError::Body(token)));
+        }
+        Ok(op)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), mode <= 4,
+        ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
+            && old(self).position < final(self).position
+            && final(host).heads() == if first {
+                old(host).heads().push((index, old(self).position, final(ordered)@,name.spec_bytes()))
+            } else { old(host).heads() },
+    ))]
+    fn read_comparison<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
+        name: &'a str, index: Option<usize>, mode: u64, first: bool,
+        equal: &mut Conditions, ordered: &mut Conditions) -> Result<(),ClauseError<'a>>
+    {
+        let start = self.position;
+        let (a,before) = match host.term(self,width,name,index) {
+            Ok(v) => v,
+            Err(e) => return Err(ClauseError::Host(e)),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { suffix_step(*old(self),*old(self),*self); }
+        #[cfg(verus_keep_ghost)]
+        let mark = *self;
+        let op = self.read_operator(mode)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { suffix_step(*old(self),mark,*self); }
+        #[cfg(verus_keep_ghost)]
+        let rhs = *self;
+        let (b,_) = match host.term(self,width,name,index) {
+            Ok(v) => v,
+            Err(e) => return Err(ClauseError::Host(e)),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),rhs,*self);
+            assert(host.terms()[host.terms().len()-2].2 == a);
+            assert(host.terms().last().2 == b);
+        }
+        if op == 0 { return Err(ClauseError::Unsupported); }
+        let p = match pair(&a,&b,64) {
+            Ok(v) => v,
+            Err(e) => return Err(ClauseError::Shape(e)),
+        };
+        match host.submit(&p,op,before,start,self.position,name,index,first,equal,ordered) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(ClauseError::Relation(e)),
+        }
+    }
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)),
         ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
@@ -5744,9 +5840,7 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             let prior_heads: Ghost<Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>> =
                 verus_exec_expr!(Ghost(host.heads()));
-            if let Err(e) = host.compare(self, width, name, lane, mode, first, &mut equal, &mut ordered) {
-                return Err(ClauseError::Host(e));
-            }
+            self.read_comparison(host,width,name,lane,mode,first,&mut equal,&mut ordered)?;
             #[cfg(verus_keep_ghost)]
             proof! { suffix_step(start, at, *self); }
             if let Some(slot) = strict {
