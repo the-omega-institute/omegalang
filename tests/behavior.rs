@@ -291,6 +291,36 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
 }
 
 #[test]
+fn validation_equalities_stop_at_the_first_mismatch_and_build_roots_on_demand() {
+    use column::{Atom::*, Node::Binary, Op::*, validation_equalities};
+    let nodes = [Binary(Add,Param(0),Const(0)), Binary(Sub,Temp(0),Param(0))];
+    let rows = [(Temp(0),Temp(0)),(Const(0),Temp(1)),(Param(0),Param(1)),(Const(1),Const(2))];
+    let mut roots = Vec::new();
+    assert_eq!(validation_equalities(&rows,true,&nodes,&mut roots),Some(1));
+    assert_eq!(validation_equalities(&rows[..1],false,&nodes,&mut roots),None);
+    assert!(roots.is_empty());
+    assert_eq!(validation_equalities(&rows,false,&nodes,&mut roots),Some(2));
+    assert_eq!(roots[0],Param(0));
+    assert_eq!(validation_equalities(&rows[..2],false,&nodes,&mut roots),None);
+}
+
+#[test]
+fn validation_checks_use_chains_only_for_calls_and_read_only_available_nodes() {
+    use column::{Atom::*, Interval, ValidationScope};
+    let inputs = [Interval { lo: 0, hi: u64::MAX };3];
+    let scope = ValidationScope {
+        pre: &[(Param(0),Param(1)),(Param(1),Param(2))],
+        active: &[], prefix: 0, paired: false, looped: false,
+    };
+    let chain = (Param(0),Param(2));
+    let rows = [(chain,true),((Temp(0),Const(7)),false),(chain,false),((Const(8),Const(7)),false)];
+    assert_eq!(scope.validation_checks(&rows,&inputs,&[]),Some(1));
+    let limits = [Interval { lo: 0, hi: 7 }];
+    assert_eq!(scope.validation_checks(&rows,&inputs,&limits),Some(2));
+    assert_eq!(scope.validation_checks(&rows[..2],&inputs,&limits),None);
+}
+
+#[test]
 fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
     use column::{Atom::*, ValidationPass::*};
     for mask in 0usize..64 {

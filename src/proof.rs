@@ -60,7 +60,7 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     column::order_path(small,large,f.inputs,f.countdown.is_some(),&f.requires,active)
 }
 
-// verus-boundary 7af054430f85983d8464a1e1b0d1baa201d28d18ecb3e4dfa7189c8980f6e9d5 Supply ordered operands, lazy representative and order tables to the generated validation passes.
+// verus-boundary a70ce8dd8924141cf0b0a59a84056a3aa0cf16bee91ed0259b02e8982581344d Supply ordered operands, lazy representative and order tables to the generated validation passes.
 pub fn validate(f: &Function) -> Result<()> {
     let high = f.countdown.map_or(0, |_| interval(Atom::Param(0), f, &[]).hi);
     match column::admission(f.witness.len(), f.inputs, f.countdown, high) {
@@ -68,13 +68,7 @@ pub fn validate(f: &Function) -> Result<()> {
         2 => return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into()),
         _ => {}
     }
-    let roots = std::cell::OnceCell::<Vec<Atom>>::new();
-    let table = || roots.get_or_init(|| column::words(&f.nodes).roots);
-    let root = |a| match a {
-        Atom::Temp(_) => column::word_root(a, table()),
-        _ => a,
-    };
-    let same_word = |x,y| Node::Binary(Op::Sub,root(x),root(y)).zero_source().is_some();
+    let mut roots = Vec::new();
     let covered = |guards: &[Bound], small, large, top, bottom, carry| {
         let pair = (small, large);
         column::covered((small, top), (large, bottom),
@@ -94,18 +88,7 @@ pub fn validate(f: &Function) -> Result<()> {
             Skip => {}
             Equalities(failed) => {
                 let rows = if failed { &f.otherwise } else { &f.post };
-                for &(a,b) in rows {
-                    match column::equality(a,b,failed) {
-                        Ok(None) => continue,
-                        Ok(Some(source)) => {
-                            let known = roots.get().map_or(&[][..], Vec::as_slice);
-                            if column::zero_chain(&f.nodes,source,known)
-                                .or_else(|| column::zero_chain(&f.nodes,source,table())) == Some(true) {
-                                continue;
-                            }
-                        }
-                        Err(()) => {}
-                    }
+                if column::validation_equalities(rows, failed, &f.nodes, &mut roots).is_some() {
                     return Err("PROOF_GAP: SSA expression differs from postcondition".into());
                 }
             }
@@ -130,7 +113,11 @@ pub fn validate(f: &Function) -> Result<()> {
                         Inspection::Arithmetic(op,limb,x,y,carry,query) => (op,limb,x,y,carry,query),
                     };
                     if query == 1 {
-                        if same_word(x,y) {
+                        if roots.is_empty() && (matches!(x,Atom::Temp(_)) || matches!(y,Atom::Temp(_))) {
+                            roots = column::words(&f.nodes).roots;
+                        }
+                        let diff = Node::Binary(Op::Sub,column::word_root(x,&roots),column::word_root(y,&roots));
+                        if diff.zero_source().is_some() {
                             limits.push(Interval { lo: 0, hi: 0 });
                             continue;
                         }
@@ -159,18 +146,15 @@ pub fn validate(f: &Function) -> Result<()> {
                 }
             }
             Checks => {
-                let bound = |a| range(a, &inputs, &limits);
-                for (&(a, b), reason) in &f.checks {
-                    let call = *reason == "call precondition";
-                    let direct = covered(active,a,b,bound(a).hi,bound(b).lo,0);
-                    let ok = match column::evidence(column::local_query(call),direct) {
-                        column::Evidence::Direct => true,
-                        column::Evidence::Path => chained(OrderSource::Check((a,b),call)),
-                        _ => false,
-                    };
-                    if !ok {
-                        return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
-                    }
+                let scope = column::ValidationScope {
+                    pre: &f.requires, active, prefix: f.predicate_len,
+                    paired: !f.fallback.is_empty(), looped: f.countdown.is_some(),
+                };
+                let checks: Vec<_> = f.checks.iter()
+                    .map(|(&key,&why)| (key,why == "call precondition")).collect();
+                if let Some(i) = scope.validation_checks(&checks,&inputs,&limits) {
+                    let (&(a,b),reason) = f.checks.iter().nth(i).unwrap();
+                    return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
                 }
             }
         }
