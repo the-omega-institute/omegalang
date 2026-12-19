@@ -27,6 +27,20 @@ fn path_edge(lo:U64,hi:U64,a:Reg[2],b:Reg[2],top:U64,bottom:U64) -> Reg[3]
         select(b[0]==0,select(b[1]==hi,select(a[0]==1,select(bottom<=a[1],a[1],bottom),bottom),bottom),bottom)];
 }
 
+// Forward mode advances to the next queued input. Backward mode
+// follows a parent only when it strictly precedes the current item.
+fn path_cursor(back:U64,pos:U64,end:U64,parent:U64) -> Reg[2]
+    witness(back=0,pos=1,end=3,parent=0)
+    requires back<=1 && pos<=18446744073709551614
+    ensures result==[select(back==1,select(pos<=parent,0,1),select(end<=pos+1,0,1)),
+        select(back==1,parent,pos+1)]
+{
+    let next=pos+1;
+    let advance=select(end<=next,0,1);
+    let rewind=select(pos<=parent,0,1);
+    return [select(back==1,rewind,advance),select(back==1,parent,next)];
+}
+
 // Witness mismatch (1) takes priority over the countdown bounds (2).
 fn admission(got:U64,inputs:U64,looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
     witness(got=1,inputs=1,looped=1,high=11,inv=11,guard=3,step=3,exit=3)

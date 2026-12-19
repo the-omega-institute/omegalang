@@ -54,45 +54,10 @@ pub fn order_targets(f: &Function) -> impl Iterator<Item = Bound> + '_ {
         .filter_map(|source| order_pair(f, source))
 }
 
-// verus-boundary 8d24be06fe51d08632b2892bbefea14615fc8a406416b81d9ebc0abef663dd09 Index the original premises and reconstruct the shortest chain selected by the generated order rule.
+// verus-boundary 5f5d59a887eb35aa71044ff6188e5227582f1ef2e0c22cc2a8d4087b92abed88 Supply original premises and only the active guard slice to the checked path search.
 pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
-    use std::collections::{BTreeMap, VecDeque};
     let (_, active) = scope(f);
-    if !column::needs_path(small,large,f.inputs,f.countdown.is_some(),&f.requires,active) {
-        return None;
-    }
-    let edges = f.requires.iter().copied().map(OrderSource::Premise)
-        .chain(active.iter().copied().map(OrderSource::Guard))
-        .filter_map(|source| order_pair(f, source));
-    let mut outgoing = BTreeMap::<Atom, Vec<Bound>>::new();
-    for edge in edges {
-        outgoing.entry(edge.0).or_default().push(edge);
-    }
-    let mut queue = VecDeque::from([small]);
-    let mut parent = BTreeMap::from([(small, small)]);
-    while let Some(here) = queue.pop_front() {
-        for edge in outgoing.remove(&here).unwrap_or_default() {
-            let next = edge.1;
-            match column::order_link(here, large, edge, parent.contains_key(&next)) {
-                1 => {
-                    parent.insert(next, here);
-                    queue.push_back(next);
-                }
-                2 => {
-                    let mut path = vec![next, here];
-                    let mut cursor = here;
-                    while cursor != small {
-                        cursor = *parent.get(&cursor)?;
-                        path.push(cursor);
-                    }
-                    path.reverse();
-                    return Some(path);
-                }
-                _ => {}
-            }
-        }
-    }
-    None
+    column::order_path(small,large,f.inputs,f.countdown.is_some(),&f.requires,active)
 }
 
 // verus-boundary 7af054430f85983d8464a1e1b0d1baa201d28d18ecb3e4dfa7189c8980f6e9d5 Supply ordered operands, lazy representative and order tables to the generated validation passes.

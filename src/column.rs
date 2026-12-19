@@ -1304,6 +1304,232 @@ pub(crate) fn needs_path(low: Atom, high: Atom, size: usize, looped: bool,
     true
 }
 
+type Edge = (Atom,Atom);
+
+pub struct OrderRow {
+    out: Vec<usize>,
+    seen: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn supplied(p: Seq<Edge>, g: Seq<Edge>, x: usize, y: usize) -> bool {
+        let edge = (Atom::Param(x),Atom::Param(y));
+        p.contains(edge) || g.contains(edge)
+    }
+
+    pub closed spec fn order_indexed(rows: Seq<OrderRow>, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        forall|i:int,j:int| #![trigger rows[i].out@[j]] 0 <= i < rows.len() && 0 <= j < rows[i].out.len() ==> {
+            let y = rows[i].out@[j];
+            &&& y < rows.len()
+            &&& supplied(p,g,i as usize,y)
+        }
+    }
+
+    pub closed spec fn order_rooted(q: Seq<(usize,usize)>, n: usize, start: usize, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        &&& q.len() > 0 && q[0] == (start,0usize)
+        &&& forall|i:int| #![trigger q[i]] 0 <= i < q.len() ==> {
+            let t = q[i];
+            &&& t.0 < n
+            &&& i > 0 ==> t.1 < i && supplied(p,g,q[t.1 as int].0,t.0)
+        }
+    }
+
+    pub open spec fn path_steps(path: Seq<Atom>, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        forall|i:int| 0 <= i && i+1 < path.len() ==>
+            p.contains((#[trigger] path[i],path[i+1])) || g.contains((path[i],path[i+1]))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos < end,
+    ensures r.0 == (if back { parent < pos } else { pos+1 < end }),
+        r.1 == if back { parent as int } else { pos+1 },
+))]
+fn path_cursor(back: bool, pos: usize, end: usize, parent: usize) -> (bool,usize) {
+    let [more,next] = generated_validation::omega_path_cursor([
+        back as u64,pos as u64,end as u64,parent as u64,
+    ]).1;
+    (more == 1,next as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.len() == n && order_indexed(r@,p@,g@),
+))]
+fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
+    let mut rows: Vec<OrderRow> = Vec::with_capacity(n);
+    while rows.len() < n {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            rows.len() <= n,
+            verus_proof_expr!(forall|i:int| 0 <= i < rows.len() ==> #[trigger] rows@[i].out.len() == 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(n-rows.len());
+        rows.push(OrderRow { out: Vec::new(), seen: false });
+    }
+    let mut part = 0usize;
+    while part < 2 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            part <= 2, rows.len() == n, verus_proof_expr!(order_indexed(rows@,p@,g@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-part);
+        let list = if part == 0 { p } else { g };
+        let mut k = 0usize;
+        while k < list.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                k <= list.len(), rows.len() == n,
+                verus_proof_expr!(list@ == p@ || list@ == g@),
+                verus_proof_expr!(order_indexed(rows@,p@,g@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(list.len()-k);
+            let pair = list[k];
+            let source = if part == 0 { OrderSource::Premise(pair) } else { OrderSource::Guard(pair) };
+            if let Some((Atom::Param(x),Atom::Param(y))) = order_pair(source,n,0,true,false) {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(list@.contains(pair)); assert(supplied(p@,g@,x,y)); }
+                rows[x].out.push(y);
+            }
+            k += 1;
+        }
+        part += 1;
+    }
+    rows
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires order_rooted(q@,size,start,premises@,guards@), at < q.len(), supplied(premises@,guards@,q[at as int].0,goal),
+    ensures r.len() >= 2, r[0] == Atom::Param(start), r@.last() == Atom::Param(goal),
+        path_steps(r@,premises@,guards@),
+))]
+fn order_retrace(q: &[(usize,usize)], at: usize, goal: usize,
+    size: usize, start: usize, premises: &[Edge], guards: &[Edge]) -> Vec<Atom>
+{
+    let _ = (size,start,premises,guards);
+    let mut rev = Vec::new();
+    rev.push(Atom::Param(goal));
+    let mut pos = at;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(order_rooted(q@,size,start,premises@,guards@)), pos < q.len(), rev.len() > 0,
+            verus_proof_expr!(rev@[0] == Atom::Param(goal)),
+            verus_proof_expr!(premises@.contains((Atom::Param(q[pos as int].0),rev@.last()))
+                || guards@.contains((Atom::Param(q[pos as int].0),rev@.last()))),
+            verus_proof_expr!(forall|i:int| 0 <= i && i+1 < rev.len() ==>
+                premises@.contains((rev@[i+1],#[trigger] rev@[i])) || guards@.contains((rev@[i+1],rev@[i]))),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(pos);
+        let (x,parent) = q[pos];
+        rev.push(Atom::Param(x));
+        let (more,next) = path_cursor(true,pos,q.len(),parent);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(q@[pos as int] == (x,parent));
+            if pos > 0 {
+                assert(parent < pos);
+                assert(supplied(premises@,guards@,q@[parent as int].0,x));
+            }
+        }
+        if !more { return order_forward(&rev,premises,guards); }
+        pos = next;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires rev.len() >= 2, forall|i:int| 0 <= i && i+1 < rev.len() ==>
+        premises@.contains((rev@[i+1],#[trigger] rev@[i])) || guards@.contains((rev@[i+1],rev@[i])),
+    ensures r.len() == rev.len(), r[0] == rev@.last(), r@.last() == rev[0],
+        path_steps(r@,premises@,guards@),
+))]
+fn order_forward(rev: &[Atom], premises: &[Edge], guards: &[Edge]) -> Vec<Atom> {
+    let _ = (premises,guards);
+    let mut result = Vec::with_capacity(rev.len());
+    let mut i = rev.len();
+    while i > 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= rev.len(), verus_proof_expr!(result.len() + i == rev.len()),
+            verus_proof_expr!(forall|k:int| 0 <= k < result.len() ==>
+                #[trigger] result@[k] == rev@[rev.len()-1-k]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(i);
+        i -= 1;
+        result.push(rev[i]);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k:int| 0 <= k && k+1 < result.len() implies
+            premises@.contains((#[trigger] result@[k],result@[k+1]))
+            || guards@.contains((result@[k],result@[k+1])) by {
+            assert(result@[k+1] == rev@[rev.len()-2-k]);
+        }
+    }
+    result
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() ==> {
+        let path = r.unwrap()@;
+        &&& path.len() >= 2 && path[0] == low && path.last() == high
+        &&& path_steps(path,premises@,guards@)
+    },
+))]
+pub(crate) fn order_path(low: Atom, high: Atom, size: usize, looped: bool, premises: &[Edge], guards: &[Edge])
+    -> Option<Vec<Atom>>
+{
+    if !needs_path(low,high,size,looped,premises,guards) { return None; }
+    let (Atom::Param(start), Atom::Param(goal)) = (low,high) else { return None; };
+    let mut rows = order_index(size,premises,guards);
+    let mut q = Vec::new();
+    q.push((start,0usize));
+    rows[start].seen = true;
+    let mut at = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            at < q.len(), at < size, rows.len() == size,
+            verus_proof_expr!(low == Atom::Param(start) && high == Atom::Param(goal)),
+            verus_proof_expr!(order_indexed(rows@,premises@,guards@) && order_rooted(q@,size,start,premises@,guards@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(size-at);
+        let here = q[at].0;
+        let mut k = 0usize;
+        while k < rows[here].out.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                at < q.len(), here < size, rows.len() == size, verus_proof_expr!(k <= rows@[here as int].out.len()),
+                verus_proof_expr!(q@[at as int].0 == here),
+                verus_proof_expr!(low == Atom::Param(start) && high == Atom::Param(goal)),
+                verus_proof_expr!(order_indexed(rows@,premises@,guards@) && order_rooted(q@,size,start,premises@,guards@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(verus_proof_expr!(rows@[here as int].out.len()-k));
+            let y = rows[here].out[k];
+            let from = Atom::Param(here);
+            match order_link(from,high,(from,Atom::Param(y)),rows[y].seen) {
+                1 => {
+                    rows[y].seen = true;
+                    q.push((y,at));
+                }
+                2 => return Some(order_retrace(&q,at,goal,size,start,premises,guards)),
+                _ => {}
+            }
+            k += 1;
+        }
+        let (more,next) = path_cursor(false,at,q.len(),0);
+        if !more || next >= size { return None; }
+        at = next;
+    }
+}
+
 // A successful step extends any established lower bound on the cursor.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
