@@ -912,9 +912,12 @@ For example, a slice starting at 99 writes `t99` and then `t100`. A
 template error rolls back just the failing row. The proof records of
 prior output do not exist at runtime.
 
-For each witness or batch of up to 256 replay inputs, [Rust](src/proof.rs)
-validates the function once. It supplies the ordered checks and calls
-the verified traversal to prepare the node plans once for all rows.
+[Proof generation](src/proof.rs) walks the shared function table once.
+For each definition, the [verified writer](src/column.rs) validates the
+function, prepares the node plans and writes the witness into both MM0 and
+MM1. It preserves function order, checks the cumulative conversion count
+and stops on the first error. Replay prepares those plans once per batch
+of up to 256 rows.
 Each row starts with empty temporary and conversion buffers. The generated
 `row` supplies the next phase and the exact SSA range to visit.
 [Verus](src/column.rs) checks the production traversal and its progress.
@@ -1324,7 +1327,7 @@ The generated `visit` step skips disabled actions and empty ranges. Definitions 
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks each successful file write from the supplied initial bytes through the last visit. The proof follows both plans, including the bytes appended by each definition, statement, local check and dispatch arm. [Rust](src/native.rs) supplies the checked SSA in declaration order, including the predicate boundary and the local check keys in map order. It selects the file mode, supplies the immutable template cache, checks final UTF-8 and invokes external tools. The plans use one row number for each of 43 templates. For example, rows 24 and 25 both take three fields but emit `checked_add` and `checked_sub` respectively. [rust_cell](bootstrap/program.omega) selects the value for that row from nine groups of Omega functions. Verus checks all positions from 0 through 128 against the generated functions' contracts, including the transpose into complete rows. Template text and the meaning of the resulting Rust still need separate checks. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
+[Verus](src/column.rs) checks each successful file write from the supplied initial bytes through the last visit. The proof follows both plans, including the bytes appended by each definition, statement, local check and dispatch arm. The [front end](src/front.rs) binds each function's name, witness, SSA, predicate boundary and ordered local checks once. The proof writer and all three Rust writers read this same table in declaration order. The generated [output plan](bootstrap/emit.omega) places the standalone program in slot 7 and, with `--emit-module`, the library and driver in slots 2 and 3. Verus checks these choices. Rust supplies the table and template cache, checks final UTF-8 and invokes external tools. The plans use one row number for each of 43 templates. For example, rows 24 and 25 both take three fields but emit `checked_add` and `checked_sub` respectively. [rust_cell](bootstrap/program.omega) selects the value for that row from nine groups of Omega functions. Verus checks all positions from 0 through 128 against the generated functions' contracts, including the transpose into complete rows. Template text and the meaning of the resulting Rust still need separate checks. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of

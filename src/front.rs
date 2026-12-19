@@ -95,6 +95,18 @@ pub struct Function {
     pub otherwise: Vec<Bound>,
     pub countdown: Option<Countdown>,
 }
+
+impl Function {
+    // verus-boundary 63d2979e569caba619e049f3a0664a26956f6ab6a972205ba4c72bd22c2d900f Borrow the shared SSA and bind ordered check keys and their call provenance once per definition.
+    pub(crate) fn backend(&self) -> column::BackendFunction<'_> {
+        column::BackendFunction {
+            name: &self.name, inputs: self.inputs, nodes: &self.nodes, predicate_len: self.predicate_len,
+            pre: &self.requires, guard: &self.guard, result: &self.result, fallback: &self.fallback,
+            countdown: self.countdown, witness: &self.witness, post: &self.post, otherwise: &self.otherwise,
+            checks: self.checks.iter().map(|(&key, &why)| (key, why == "call precondition")).collect(),
+        }
+    }
+}
 // verus-boundary 77864f9a1e19b2c7934dbe0406e09f5c2025d76d36ac4b29e26e7c4996c77fe5 Pass both complete UTF-8 spellings to the verified byte comparator.
 fn same_name(a: &str, b: &str) -> bool {
     column::name_order(a.as_bytes(), b.as_bytes()) == 0

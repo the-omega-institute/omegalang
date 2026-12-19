@@ -1,7 +1,7 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    column::{self, Interval, RustFile, RustFunction},
+    column::{self, Interval, RustFile},
     front::{Atom, Bound, Function, Node, Op},
     proof::{input_range, input_ranges},
 };
@@ -201,42 +201,28 @@ pub(crate) fn templates() -> &'static column::RustTemplates {
     TABLE.get_or_init(column::rust_templates)
 }
 
-// verus-boundary 99db8b5b3777ff7de45743f5139576888b92670d70a45478b500d715085530f9 Borrow the checked SSA in declaration order, collect the ordered check keys and validate final UTF-8.
-fn file(functions: &[Function], mode: RustFile) -> String {
-    let fs: Vec<_> = functions.iter().map(|f| RustFunction {
-        name: &f.name,
-        inputs: f.inputs,
-        nodes: &f.nodes,
-        predicate_len: f.predicate_len,
-        pre: &f.requires,
-        guard: &f.guard,
-        result: &f.result,
-        fallback: &f.fallback,
-        countdown: f.countdown,
-        checks: if matches!(mode, RustFile::Driver) {
-            Vec::new()
-        } else {
-            f.checks.keys().copied().collect()
-        },
-    }).collect();
+// verus-boundary 020207096ceeeb2b588b554d5b1fec14ecfb99969cb78a830ebbdb22346f761a Render one selected Rust file from the same ordered table used for the proofs and check UTF-8.
+pub fn file(fs: &[column::BackendFunction<'_>], mode: RustFile) -> String {
     let mut code = Vec::new();
-    crate::emit::check_layout(column::write_file(&mut code, templates(), &fs, mode));
+    crate::emit::check_layout(column::write_file(&mut code, templates(), fs, mode));
     String::from_utf8(code).expect("invalid Rust file")
 }
 
-// verus-boundary e583488ddf63f1882424af626e8c96101c1528477decc3e67679235f136248e5 Emit an executable Rust source for the native differential protocol.
+#[cfg(test)]
 pub fn source(functions: &[Function]) -> String {
     render(functions, false)
 }
 
-// verus-boundary 0f98d08ab1e3807b4b634c5e59e828732ae86131231b46b98cbb72197f09cdb1 Render the requested Rust file.
+#[cfg(test)]
 pub fn render(functions: &[Function], module: bool) -> String {
-    file(functions, if module { RustFile::Module } else { RustFile::Program })
+    let fs: Vec<_> = functions.iter().map(Function::backend).collect();
+    file(&fs, if module { RustFile::Module } else { RustFile::Program })
 }
 
-// verus-boundary 501716f18d4a165099a61136203942860f869735c1790b5d4dc7e74f3cfefb1f Emit standalone stdin dispatch referring to generated library functions.
+#[cfg(test)]
 pub fn driver(functions: &[Function]) -> String {
-    file(functions, RustFile::Driver)
+    let fs: Vec<_> = functions.iter().map(Function::backend).collect();
+    file(&fs, RustFile::Driver)
 }
 
 // verus-boundary 3b07b15618d9085ec3a3668569dcb65f39afae8df0d6ce74f3ee8ea6e89f7100 Traverse constraints and predicate borrow links, writing only parameter lanes.

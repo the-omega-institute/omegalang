@@ -583,10 +583,15 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
             for finite in [false, true] {
                 let mut expected = [true; 10];
                 expected[..4].copy_from_slice(&[false, finite, module, module]);
-                assert_eq!(column::outputs(module, finite, false, count), Some(expected));
+                let plan = column::outputs(module, finite, false, count).unwrap();
+                assert_eq!(plan.slots, expected);
+                use column::RustFile::*;
+                assert_eq!(plan.sources, [
+                    module.then_some((2, Module)), module.then_some((3, Driver)), Some((7, Program)),
+                ]);
                 expected[0] = true;
                 assert_eq!(
-                    column::outputs(module, finite, true, count),
+                    column::outputs(module, finite, true, count).map(|p| p.slots),
                     (finite && count == 1).then_some(expected),
                     "module={module}, finite={finite}, functions={count}"
                 );
@@ -1447,6 +1452,66 @@ fn witness_and_contract_are_checked() {
     assert!(front::parse(&ADD.replace("x + y;", "x + z;")).is_err());
     assert!(front::parse(&format!("{ADD}{ADD}")).is_err());
 }
+#[test]
+fn proof_units_follow_definitions_and_stop_at_the_first_invalid_witness() {
+    let (empty, script) = proof::emit("begin", &[]).unwrap();
+    assert_eq!(empty, "begin");
+    assert!(script.ends_with("};\n"));
+    let mut fs = front::parse("fn red(x:U64)->U64 witness(x=1) requires x<=7 ensures result==x+1 {return x+1;}
+        fn mid(x:U64)->U64 witness(x=3) requires x<=8 ensures result==x+2 {return x+2;}
+        fn end(x:U64)->U64 witness(x=6) requires x<=9 ensures result==x+3 {return x+3;}").unwrap();
+    fs.swap(0, 2);
+    let (target, script) = proof::emit("", &fs).unwrap();
+    for file in [&target, &script] {
+        let a = file.find("end_sound").unwrap();
+        let b = file.find("mid_sound").unwrap();
+        let c = file.find("red_sound").unwrap();
+        assert!(a < b && b < c);
+    }
+    assert!(script.contains("'mid_sound 'a 3 2 5)"));
+    fs[1].witness[0] = 9;
+    fs[2].witness.clear();
+    assert_eq!(proof::emit("", &fs).unwrap_err(), "INVALID_INPUT: mid witness violates requires (9 > 8)");
+    fs[1].witness[0] = 8;
+    assert_eq!(proof::emit("", &fs).unwrap_err(), "PROOF_GAP: missing complete witness");
+}
+
+#[test]
+fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
+    let mut fs = front::parse(ADD).unwrap();
+    fs.reverse();
+    let ((target, _), units) = proof::generate("", &fs).unwrap();
+    let plan = column::outputs(true, true, false, fs.len()).unwrap();
+    let [lib, driver, program] = plan.sources.map(|source| native::file(&units, source.unwrap().1));
+    let mut positions = [0; 5];
+    for (i, f) in fs.iter().enumerate() {
+        let signature = format!("fn omega_{}(", f.name);
+        let dispatch = format!("{i} => {{ let (b,v) = omega_{}(", f.name);
+        let theorem = format!("theorem {}_sound:", f.name);
+        for (j, (text, pattern)) in [
+            (&target, &theorem), (&lib, &signature), (&program, &signature),
+            (&program, &dispatch), (&driver, &dispatch),
+        ].into_iter().enumerate() {
+            let start = positions[j];
+            positions[j] += text[start..].find(pattern).unwrap() + pattern.len();
+        }
+    }
+}
+
+#[test]
+fn proof_units_share_one_capacity_across_names() {
+    use front::{Atom::Const, Function};
+    let mut fs: Vec<_> = ["first", "last", "extra"].map(|name| Function {
+        name: name.into(),
+        requires: vec![(Const(0), Const(0)); proof::TRACE_CELLS / 2],
+        ..Function::default()
+    }).into();
+    let (target, _) = proof::emit("", &fs[..2]).unwrap();
+    assert_eq!(target.lines().count(), proof::TRACE_CELLS);
+    fs[2].requires.truncate(2);
+    assert_eq!(proof::emit("", &fs).unwrap_err(), "CAPACITY: trace extra cell 0 (global 4072)");
+}
+
 #[test]
 fn proof_rows_preserve_order_even_when_the_sum_is_unchanged() {
     let mut fs = front::parse(ADD).unwrap();
@@ -2500,12 +2565,14 @@ fn rust_dispatch_keeps_name_and_ordinal_even_for_equal_signatures() {
 
 #[test]
 fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
-    use column::{Atom::*, RustFile::*, RustFunction, write_file};
-    let mut fs = [RustFunction {
+    use column::{Atom::*, RustFile::*, BackendFunction, write_file};
+    let mut fs = [BackendFunction {
         name: "opaque@text", inputs: 12, nodes: &[], predicate_len: 0,
         pre: &[(Const(0), Param(1))], guard: &[(Param(0), Const(0))],
         result: &[Param(9)], fallback: &[Const(7)], countdown: None,
-        checks: vec![(Param(1), Const(9)), (Const(0), Param(2)), (Param(3), Const(u64::MAX-1))],
+        witness: &[], post: &[], otherwise: &[],
+        checks: vec![((Param(1), Const(9)), false), ((Const(0), Param(2)), false),
+            ((Param(3), Const(u64::MAX-1)), true)],
     }];
     let mut t = *native::templates();
     let mut out = Vec::new();

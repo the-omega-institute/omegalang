@@ -100,7 +100,7 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary a39d5c7441bb68b2e558bc88e278f924141a43ee9a2901572f1cb30308b5fcbd Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary 6d1d0699151109e69e66e4dc8dab1f8f7c2967c9f6e85cda1377ec1d057186b5 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
     n: usize,
@@ -111,11 +111,6 @@ fn differential(
 ) -> Result<Value> {
     let src = out.join("impl.rs");
     let bin = out.join("native");
-    let rust = native::source(functions);
-    if rust.len() > proof::OUTPUT_BYTES {
-        return Err(format!("CAPACITY: impl.rs byte {}", proof::OUTPUT_BYTES));
-    }
-    fs::write(&src, rust).map_err(io)?;
     native::compile(&src, &bin, run)?;
     let mut programs = vec![("native", bin.as_path())];
     let linked = out.join("linked");
@@ -322,7 +317,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary f8dd501c4403615f58778000029a4e15d899852ac3e12d5addcac4a40ed8c1a6 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 6518db9b0da89055050870067e3843e99989f1d7229709d28ee1bac078280d2d Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -351,7 +346,7 @@ fn build(o: Options) -> Result<Value> {
     let mut funcs = front::parse(text)?;
     let plan = column::outputs(o.module, o.finite, o.replay.is_some(), funcs.len())
         .ok_or("USAGE: replay requires --finite and one function")?;
-    let [replay, finite, module, ..] = plan;
+    let [replay, finite, module, ..] = plan.slots;
     let replay = if replay {
         let path = o.replay.ok_or("USAGE: missing replay path")?;
         Some(fs::File::open(path).map_err(io)?)
@@ -368,7 +363,7 @@ fn build(o: Options) -> Result<Value> {
         })?;
     }
     let prefix = std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
-    let initial = proof::emit(prefix, &funcs)?;
+    let (initial, units) = proof::generate(prefix, &funcs)?;
     let parent = o
         .out
         .parent()
@@ -381,20 +376,18 @@ fn build(o: Options) -> Result<Value> {
         .map_err(io)?;
     let dir = stage.path();
     compile_proof(dir, initial)?;
-    if module {
-        for (name, body) in [
-            ("module.rs", native::render(&funcs, true)),
-            ("driver.rs", native::driver(&funcs)),
-        ] {
-            if body.len() > proof::OUTPUT_BYTES {
-                return Err(format!("CAPACITY: {name} byte {}", proof::OUTPUT_BYTES));
-            }
-            fs::write(dir.join(name), body).map_err(io)?;
+    for (slot, mode) in plan.sources.into_iter().flatten() {
+        let name = OUTPUTS[slot];
+        let body = native::file(&units, mode);
+        if body.len() > proof::OUTPUT_BYTES {
+            return Err(format!("CAPACITY: {name} byte {}", proof::OUTPUT_BYTES));
         }
+        fs::write(dir.join(name), body).map_err(io)?;
     }
+    drop(units);
     let report = differential(&funcs, o.count, dir, finite, module, replay)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
-    publish(stage, &o.out, plan)?;
+    publish(stage, &o.out, plan.slots)?;
     Ok(report)
 }
 
@@ -473,7 +466,7 @@ mod publication {
     fn missing_last_source_rolls_back_files_and_directories() {
         let root = tempfile::tempdir().unwrap();
         let out = root.path().join("out");
-        let default = column::outputs(false, false, false, 1).unwrap();
+        let default = column::outputs(false, false, false, 1).unwrap().slots;
         publish(staged(root.path()), &out, default).unwrap();
         assert_eq!(out.read_dir().unwrap().count(), 6);
         for name in &OUTPUTS[4..] {
@@ -505,12 +498,12 @@ mod publication {
         publish(
             staged(root.path()),
             &out,
-            column::outputs(true, false, false, 1).unwrap(),
+            column::outputs(true, false, false, 1).unwrap().slots,
         )
         .unwrap();
         assert_eq!(out.read_dir().unwrap().count(), 8);
         fs::write(out.join("report.json"), "old").unwrap();
-        let plan = column::outputs(false, false, false, 1).unwrap();
+        let plan = column::outputs(false, false, false, 1).unwrap().slots;
         assert!(
             publish(staged(root.path()), &out, plan)
                 .unwrap_err()

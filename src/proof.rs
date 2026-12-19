@@ -52,26 +52,28 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     column::order_path(small,large,f.inputs,f.countdown.is_some(),&f.requires,active)
 }
 
-// verus-boundary af0ed9047862cdbd2dac25f46bb3ad0d7460dca35c8e6be81d87830c5860ebb6 Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.
+// verus-boundary 9a7fdb3d843ab5395307814a26eaf7960ed22a13547f7161a943678f2b08afac Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.
 pub fn validate(f: &Function) -> Result<()> {
+    f.backend().validate().map_err(|e| validation_error(f, e))
+}
+
+// verus-boundary 129337cea6b5465efc307dced74cab96e3d375f58d768bda265031fcfac875a6 Resolve the first failing check against the original ordered diagnostic table.
+fn validation_error(f: &Function, error: column::ValidationError) -> String {
     use column::ValidationError::*;
-    let checks: Vec<_> = f.checks.iter()
-        .map(|(&key,&why)| (key,why == "call precondition")).collect();
-    column::validation_run(&f.nodes,&f.requires,&f.guard,!f.fallback.is_empty(),
-        f.predicate_len,&f.post,&f.otherwise,&checks,f.witness.len(),f.countdown,&mut input_ranges(f))
-        .map_err(|error| match error {
-            Witness => "PROOF_GAP: missing complete witness".into(),
-            Countdown => "PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into(),
-            Post => "PROOF_GAP: SSA expression differs from postcondition".into(),
-            Node(i,1) => format!("PROOF_GAP: OBL_HORIZON_U64 node {i}"),
-            Node(i,2) => format!("PROOF_GAP: OBL_SUB_EXACT node {i}"),
-            Node(_,3) => "PROOF_GAP: invalid carry".into(),
-            Node(_,_) => "PROOF_GAP: invalid operand".into(),
-            Check(i) => {
-                let (&(a,b),reason) = f.checks.iter().nth(i).unwrap();
-                format!("PROOF_GAP: {reason} {a:?} <= {b:?}")
-            }
-        })
+    match error {
+        Size => format!("CAPACITY: SSA node {}", crate::front::SSA_NODES),
+        Witness => "PROOF_GAP: missing complete witness".into(),
+        Countdown => "PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into(),
+        Post => "PROOF_GAP: SSA expression differs from postcondition".into(),
+        Node(i,1) => format!("PROOF_GAP: OBL_HORIZON_U64 node {i}"),
+        Node(i,2) => format!("PROOF_GAP: OBL_SUB_EXACT node {i}"),
+        Node(_,3) => "PROOF_GAP: invalid carry".into(),
+        Node(_,_) => "PROOF_GAP: invalid operand".into(),
+        Check(i) => {
+            let (&(a,b),reason) = f.checks.iter().nth(i).unwrap();
+            format!("PROOF_GAP: {reason} {a:?} <= {b:?}")
+        }
+    }
 }
 
 const TACTIC: &[u8] = include_bytes!("../tactics/omega_norm.mm1");
@@ -82,20 +84,24 @@ fn templates() -> &'static column::ProofTemplates {
     TABLE.get_or_init(column::proof_templates)
 }
 
-// verus-boundary 5ee8785f5b66ac7e3d605a93aeafcc045f2f346b709a250b57c9df19ce759f1c Bind each function name to its own prepared witness and preserve declaration order.
+// verus-boundary 099a3a20fdb064dc22f9e590d87f26c2598a0b0dd1d04b8e2b372caaec3c5c02 Bind each function name to its own prepared witness and preserve declaration order.
+pub fn generate<'a>(genesis: &str, funcs: &'a [Function])
+    -> Result<((String, String), Vec<column::BackendFunction<'a>>)>
+{
+    let units: Vec<_> = funcs.iter().map(Function::backend).collect();
+    let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, &units)
+        .map_err(|e| match e {
+            column::UnitError::Pair(err) => pair_error(err),
+            column::UnitError::Invalid(i, err) => validation_error(&funcs[i], err),
+            column::UnitError::Row(i, err) => row_error(units[i].name, err),
+            column::UnitError::Block(i, err) => block_error(units[i].name, err),
+        })?;
+    Ok((proof_text(pair)?, units))
+}
+
+#[cfg(test)]
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
-    let t = templates();
-    let mut block = column::proof_block(t, genesis.as_bytes(), TACTIC).map_err(pair_error)?;
-    let mut cells = Vec::new();
-    let mut temps = Vec::new();
-    for f in funcs {
-        let program = prepare(f)?;
-        temps.clear();
-        cells.clear();
-        program.collect(&f.witness, &mut temps, &mut cells).map_err(|e| row_error(&f.name, e))?;
-        block.witness(t, f.name.as_bytes(), &cells).map_err(|e| block_error(&f.name, e))?;
-    }
-    proof_text(block.finish(t).map_err(pair_error)?)
+    generate(genesis, funcs).map(|(pair, _)| pair)
 }
 
 // Read exactly the function's arity. Decoding a Vec first would let one
@@ -226,16 +232,9 @@ pub fn replay(
     Ok(())
 }
 
-// verus-boundary 82cff9be6ca941fe624035b628d3089a6a6eb0b9141762fe5646277aa91126f5 Supply immutable SSA nodes and ordered checks once per function.
+// verus-boundary 7cf870c223a8700aa8694568446660a90d08c47ede8b2163a5b68a38641187e8 Supply immutable SSA nodes and ordered checks once per function.
 fn prepare(f: &Function) -> Result<column::TraceProgram<'_>> {
-    validate(f)?;
-    let nodes = column::trace_nodes(&f.nodes, f.predicate_len)
-        .ok_or_else(|| format!("CAPACITY: SSA node {}", crate::front::SSA_NODES))?;
-    Ok(column::TraceProgram {
-        inputs: f.inputs, prefix: f.predicate_len, nodes, countdown: f.countdown,
-        premises: &f.requires, guards: &f.guard, checks: f.checks.keys().copied().collect(),
-        post: &f.post,
-    })
+    f.backend().trace().map_err(|e| validation_error(f, e))
 }
 
 // verus-boundary 98d9bb138c52fa3d26395c07e06a4b2181f38f9723d1fb1304f201e82842cf08 Keep the first diagnostic and the original absolute replay number.
