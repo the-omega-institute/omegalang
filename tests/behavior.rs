@@ -5431,6 +5431,32 @@ fn whole_words_propagate_carry_borrow_and_comparison_polarity() {
     }
 }
 
+#[test]
+fn branch_wires_keep_each_position_and_both_fault_directions() {
+    let a = std::array::from_fn(|i| (3+i) as u16);
+    let b = std::array::from_fn(|i| (67+i) as u16);
+    let mut c = finite::Circuit::default();
+    c.inputs = 129;
+    let (selected,unused) = column::emit_branch(&mut c,&a,&b,131,false).unwrap();
+    let (ab,ba) = column::emit_branch(&mut c,&a,&b,131,true).unwrap();
+    let (same,reverse) = column::emit_branch(&mut c,&a,&a,131,true).unwrap();
+    let bytes = c.bytes(2,ab[0]);
+    for i in 0..64 {
+        let x = 1u64 << i;
+        for y in [x, !x, x.rotate_left(1)] {
+            for on in [false,true] {
+                let v = nand_values(&bytes, &lane_inputs(x,y,on));
+                assert_eq!(read_lane(&selected,&v),if on { x } else { y });
+                assert_eq!(read_lane(&ab,&v),if on { x & !y } else { 0 });
+                assert_eq!(read_lane(&ba,&v),if on { y & !x } else { 0 });
+                for zero in [&unused,&same,&reverse] {
+                    assert_eq!(read_lane(zero,&v),0);
+                }
+            }
+        }
+    }
+}
+
 fn nand_values(bytes: &[u8], inputs: &[bool]) -> Vec<bool> {
     assert_eq!(&bytes[..4], b"OC01");
     assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]) as usize, inputs.len());

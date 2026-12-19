@@ -15072,6 +15072,52 @@ pub fn branch_plan(post: bool) -> BitPlan {
     generated_wiring::omega_branch_bits([post as u64]).1
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (first,second) = r.unwrap();
+        let on = t[branch as int];
+        &&& final(host).levels() == t
+        &&& forall|j:int| 0 <= j < 64 ==> {
+            let x = t[left[j] as int];
+            let y = t[right[j] as int];
+            (t[#[trigger] first[j] as int],t[second[j] as int]) ==
+                (if post { (on && x && !y,on && !x && y) } else { (if on { x } else { y },false) })
+        }
+    },
+))]
+pub(crate) fn emit_branch<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16;64],
+    branch: u16, post: bool) -> Result<([u16;64],[u16;64]),String>
+{
+    let plan = branch_plan(post);
+    let mut first = [1u16;64];
+    let mut second = [1u16;64];
+    let mut i: usize = 0;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(ordered_gates(plan)),
+            verus_proof_expr!(forall|x:bool,y:bool,on:bool| #[trigger] bit_outputs(plan,x,y,on) ==
+                (if post { (on && x && !y, on && y && !x) } else { (if on { x } else { y }, false) })),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> {
+                (host.levels()[#[trigger] first[j] as int],host.levels()[second[j] as int]) ==
+                    bit_outputs(plan,host.levels()[left[j] as int],host.levels()[right[j] as int],
+                        host.levels()[branch as int])
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let (a,b) = emit_bits(host,&plan,left[i],right[i],branch)?.unwrap();
+        first[i] = a;
+        second[i] = b;
+        i += 1;
+    }
+    Ok((first,second))
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn literal_true(lit: i32, read: spec_fn(int) -> bool) -> bool {

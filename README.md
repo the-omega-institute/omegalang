@@ -1176,8 +1176,10 @@ all 64 positions. At each step the low bits plus the outgoing carry
 integer result so far. For flag-only chains the proof bounds the
 unwritten residue and checks the returned flag and its polarity.
 [Rust](src/finite.rs) supplies the SSA operands, nonzero wire numbers,
-mode and consistent cache entries. Selection, postconditions and proof
-production still use host loops. The kernel checks the submitted certificates.
+mode and consistent cache entries. The verified branch loop binds each
+selected bit and both mismatch directions to the same branch wire.
+The host still walks SSA, records the returned fault wires in bit order
+and generates the proof. The kernel checks the submitted certificates.
 
 [Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail.
 

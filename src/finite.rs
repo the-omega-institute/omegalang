@@ -200,19 +200,18 @@ impl Circuit {
     }
     // Retain both mismatch directions, even when the front end interned
     // the postcondition and the returned value into one SSA node.
-    // verus-boundary be11145a1e681c147dde34f9b27dbb3d2925ff6c98ebee4fea4fe6c2cdc73be5 Encode per-bit equality violations for one SSA exit.
+    // verus-boundary 36df3de425c9f5e57d18e0e66139e5a38b50b50a9b08f3c9281a5f0100eb16a5 Encode per-bit equality violations for one SSA exit.
     fn post(&mut self, branch: Wire, tests: &[Bound], values: &Values) -> Result<()> {
-        let plan = column::branch_plan(true);
         for &(a, b) in tests {
-            for (x, y) in values.word(a).into_iter().zip(values.word(b)) {
-                let (left, right) = self.bits(&plan, x, y, branch)?;
+            let (ab, ba) = column::emit_branch(self, &values.word(a), &values.word(b), branch, true)?;
+            for (left, right) in ab.into_iter().zip(ba) {
                 self.record(left, None);
                 self.record(right, None);
             }
         }
         Ok(())
     }
-    // verus-boundary 38499d33ebd3892e3cc30923c084372f457edbe70660f6779f92eb825564aa91 Execute one ordered SSA operation and store the selected output and proof inputs.
+    // verus-boundary 1dd881b86320ce3e343b2c50b9778e38efb2ce1fea6fcf1fbfbf44161437c03a Execute one ordered SSA operation and store the selected output and proof inputs.
     fn node(
         &mut self, node: Node, predicate: bool, checks: usize, wires: &[Wire; 4], values: &mut Values,
     ) -> Result<()> {
@@ -228,12 +227,7 @@ impl Circuit {
                 if save == 1 {
                     self.choices.insert(Atom::Temp(values.0.len()), (cond, c, d));
                 }
-                let plan = column::branch_plan(false);
-                let (a, b) = (values.word(c), values.word(d));
-                let mut out = [F; 64];
-                for i in 0..64 {
-                    out[i] = self.bits(&plan, a[i], b[i], cond)?.0;
-                }
+                let (out, _) = column::emit_branch(self, &values.word(c), &values.word(d), cond, false)?;
                 (out, F)
             }
             _ => return Err(GAP.into()),
