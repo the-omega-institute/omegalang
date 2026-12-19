@@ -996,6 +996,83 @@ fn input_ranges_isolate_predicates_and_guard_only_call_checks() {
 }
 
 #[test]
+fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
+    use column::Atom::Param;
+    let mut f = front::parse("fn diff(a:U64,b:U64,c:U64,d:U64)->U64
+        witness(a=1,b=1,c=1,d=1) requires a<=d ensures result==d-a {return d-a;}")
+        .unwrap().remove(0);
+    // Independent all-pairs distances, including unreachable and cyclic cases.
+    for mask in 0u16..4096 {
+        f.requires.clear();
+        let mut distances = [[8; 4]; 4];
+        let mut bit = 0;
+        for (i,row) in distances.iter_mut().enumerate() {
+            for (j,dist) in row.iter_mut().enumerate() {
+                if i == j {
+                    *dist = 0;
+                } else {
+                    if mask & (1 << bit) != 0 {
+                        f.requires.push((Param(i),Param(j)));
+                        *dist = 1;
+                    }
+                    bit += 1;
+                }
+            }
+        }
+        for k in 0..4 {
+            for i in 0..4 {
+                for j in 0..4 {
+                    distances[i][j] = distances[i][j].min(distances[i][k] + distances[k][j]);
+                }
+            }
+        }
+        for (i,row) in distances.iter().enumerate() {
+            for (j,&dist) in row.iter().enumerate() {
+                let result = proof::order_path(&f,Param(i),Param(j));
+                if (2..4).contains(&dist) {
+                    let path = result.unwrap();
+                    assert_eq!((path[0],path[dist],path.len()),(Param(i),Param(j),dist+1));
+                    assert!(path.windows(2).all(|w| f.requires.contains(&(w[0],w[1]))));
+                } else {
+                    assert_eq!(result,None);
+                }
+            }
+        }
+    }
+    let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
+    f.requires = vec![(a,c),(a,b),(b,d),(a,b),(c,d)];
+    assert_eq!(proof::order_path(&f,a,d),Some(vec![a,c,d]));
+    f.requires.swap(0,1);
+    assert_eq!(proof::order_path(&f,a,d),Some(vec![a,b,d]));
+    f.requires = vec![(a,b),(a,c),(b,c),(c,d)];
+    assert_eq!(proof::order_path(&f,a,d),Some(vec![a,c,d]));
+}
+
+#[test]
+fn order_search_distinguishes_literal_evidence_from_derived_bounds() {
+    use column::Atom::{Const, Param, Temp};
+    let [a,b,c] = [Param(0),Param(1),Param(2)];
+    let edges = [(a,b),(b,c)];
+    for (extra,needed) in [
+        (vec![(a,Const(4)),(Const(4),c)],false),
+        (vec![(a,Const(5)),(Const(4),c)],true),
+        (vec![(a,Const(0))],false),
+        (vec![(Const(u64::MAX),c)],false),
+        (vec![(a,c)],false),
+        (vec![(c,a)],true),
+        (vec![(Temp(0),c),(a,Temp(2))],true),
+        (vec![(b,Const(4)),(Const(4),b)],true),
+    ] {
+        assert_eq!(column::needs_path(a,c,3,false,&edges,&extra), needed);
+        assert_eq!(column::needs_path(a,c,3,false,&extra,&edges), needed);
+    }
+    assert!(!column::needs_path(a,c,3,true,&edges,&[]));
+    for invalid in [a,Const(2),Temp(2),Param(3)] {
+        assert!(!column::needs_path(a,invalid,3,false,&edges,&[]));
+    }
+}
+
+#[test]
 fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
     use column::Atom::{Const, Param, Temp};
     let src = "fn window(first:Nat[8],tick:Nat[8],last:Nat[8])->Nat[8]

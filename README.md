@@ -147,7 +147,7 @@ permitted evidence and the descent of a zero chain. Zero reasoning assumes
 the supplied representatives have equal values and subtracting identical
 words with no incoming borrow produces zero. [Rust](src/proof.rs) supplies
 the ordered SSA, executes the requested passes, builds the word index on
-demand, searches the premise graph and reports the first rejected node.
+demand, supplies the active premises and reports the first rejected node.
 The proof does not cover this entire host loop.
 
 [obligation](bootstrap/decl.omega) selects the local width mask, index
@@ -298,13 +298,21 @@ guard justify both `last - first` and a call requiring `first <= last`.
 The input filter still tests the original preconditions. With inputs
 `(5,7,3)` the guard fails and the fallback remains reachable.
 
-Rust indexes the original parameter comparisons and searches breadth
-first, visiting each slot at most once even in a cycle. Omega selects
-the direction of each goal and permits guard edges only in the success
-body. A guard may occur anywhere along a path. Predicates, loops and
-multiword borrows cannot use this rule. Literals and temporaries cannot
-link two edges. [Verus](src/column.rs) checks operand identity, scope,
-direction and preservation of the lower bound at each step. The finite
+[Omega](bootstrap/validation.omega) selects the search target, checks
+for direct evidence and controls queue advancement and backtracking.
+A direct comparison or a sufficient pair of literal bounds takes
+precedence. Breadth-first search visits parameter edges in premise
+order followed by the available success guards. Predicates, loops and
+multiword borrows cannot use success guards here. Literals and
+temporaries cannot link edges.
+
+[Verus](src/column.rs) checks both endpoints, strictly decreasing
+parent positions and the source of each directed edge in a returned
+path. The caller supplies the input count, premises and active guards.
+Tests compare reachability and minimum distance on every four-input
+directed graph and check source order on ties. General completeness
+and shortest distance remain unproved. The finite proof uses the same
+paths to derive borrow relations bit by bit.
 proof uses the same goals and paths to derive borrow relations bit by bit.
 
 The sampler and proof checker share [input bounds](bootstrap/scout.omega).
