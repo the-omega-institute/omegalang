@@ -5918,7 +5918,7 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires look <= 33,
-    ensures r.valid(), r.at == 2,
+    ensures r.valid(), r.body_shape(), r.at == 2,
         look == 14 ==> r.code[0] == 3 && r.code[1] == 3 &&
             r.code[2] == (if !pair && !reg && same && inputs == 1 { 44int } else { 45 }),
         look != 14 && pair ==> ext_equal(r.code, [32u64,11,11,40,12,41,13,12,42,10,46,
@@ -5940,6 +5940,11 @@ pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: b
         if look != 14 && !pair {
             assert(ext_equal(code@.take(7), seq![7u64,4,43,46,22,40,44]));
         }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if look != 14 && !pair { assert(ext_equal(code@.take(4),seq![7u64,4,43,46])); }
+        if look != 14 && pair { assert(ext_equal(code@.take(11),seq![32u64,11,11,40,12,41,13,12,42,10,46])); }
     }
     Procedure { code, at: 2 }
 }
@@ -5987,6 +5992,172 @@ impl Procedure {
         };
         self.at += 1;
         Ok(Some(phase))
+    }
+}
+
+// Only accepted requests enter the trace. The body reader supplies the
+// actual width and number of nodes in the selected environment.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait BodyTrace {
+        spec fn steps(&self) -> Seq<(Phase, Option<Conditions>, Option<Value>, usize)>;
+    }
+
+    impl Procedure {
+        pub closed spec fn body_prefix(&self, h: Seq<(Phase,Option<Conditions>,Option<Value>,usize)>,
+            prefix: usize, ret: Type, guard: &Conditions, end: usize,
+            main: &Option<Value>, other: &Option<Value>) -> bool {
+            let guard = *guard;
+            let main = *main;
+            let other = *other;
+            let pair = self.code[1] == 11;
+            let guarded = pair && self.at > 3;
+            let read = if pair { self.at > 5 } else { self.at > 2 };
+            let detached = pair && self.at > 8;
+            let j = if pair { 1int } else { 0 };
+            &&& h.len() == (if detached { 3int } else if read { j+1 } else if guarded { 1 } else { 0 })
+            &&& if guarded { h[0].0 == Phase::Guard && h[0].1 == Some(guard) && h[0].3 == end && end >= prefix }
+                else { guard.len() == 0 && end == prefix }
+            &&& main.is_some() == read
+            &&& read ==> h[j].0 == Phase::Block(true,j as u64) && h[j].2 == main && main.unwrap().bits <= 4096
+            &&& other.is_some() == detached
+            &&& detached ==> h[2].0 == Phase::Fallback(false,2) && h[2].3 == 0 && h[2].2.is_some()
+                && output_words(h[2].2.unwrap(),ret,other.unwrap()) && all_available(other.unwrap().lanes@)
+        }
+
+        pub closed spec fn body_shape(&self) -> bool {
+            ||| self.code[1] == 3 && self.code[0] == 3 && 44 <= self.code[2] <= 45
+            ||| self.code@.take(4) == seq![7u64,4,43,46]
+            ||| self.code@.take(11) == seq![32u64,11,11,40,12,41,13,12,42,10,46]
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait BodyTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> BodyTrace for T {}
+
+pub(crate) trait BodyHost<'a>: BodyTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(at)),
+        ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && r.unwrap().1 >= prefix
+            && final(self).steps() == old(self).steps().push(
+                (Phase::Guard,Some(r.unwrap().0),None,r.unwrap().1)),
+    ))]
+    fn guard(&mut self, at: &mut Cursor<'a>, prefix: usize) -> Result<(Conditions,usize),String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(at)), mode <= 2, detached == (mode == 2),
+        ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && r.unwrap().0.bits <= 4096
+            && final(self).steps() == old(self).steps().push(
+                (if detached { Phase::Fallback(calls,mode) } else { Phase::Block(calls,mode) },
+                    None,Some(r.unwrap().0),r.unwrap().1)),
+    ))]
+    fn block(&mut self, at: &mut Cursor<'a>, calls: bool, mode: u64, detached: bool)
+        -> Result<(Value,usize),String>;
+}
+
+pub(crate) enum Prepared {
+    Countdown,
+    Bind(Procedure, Conditions, usize, Value, Option<Value>),
+}
+
+impl Procedure {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), self.body_shape(), self.at == 2, input_type(ret),
+            well_marked(*old(body)), well_marked(*old(post)), old(host).steps().len() == 0,
+        ensures r.is_ok() ==> {
+            let h = final(host).steps();
+            let paired = self.code[1] == 11;
+            &&& *final(post) == *old(post)
+            &&& suffix_of(*old(body),*final(body)) && well_marked(*final(body))
+            &&& match r.unwrap() {
+                Prepared::Countdown => self.code[1] == 3 && self.code[2] == 44
+                    && h.len() == 0 && *final(body) == *old(body),
+                Prepared::Bind(p,g,n,v,f) => {
+                    let j = if paired { 1int } else { 0 };
+                    &&& self.code[1] == if paired { 11int } else { 4 }
+                    &&& p.code == self.code && p.valid() && p.at == p.code[1]
+                    &&& h.len() == if paired { 3int } else { 1 }
+                    &&& h[j].0 == Phase::Block(true,j as u64)
+                    &&& h[j].2.is_some() && output_words(h[j].2.unwrap(),ret,v)
+                    &&& if paired {
+                        &&& h[0].0 == Phase::Guard && Some(g) == h[0].1 && n == h[0].3 && n >= prefix
+                        &&& h[2].0 == Phase::Fallback(false,2) && h[2].3 == 0
+                        &&& f.is_some() && all_available(f.unwrap().lanes@)
+                        &&& h[2].2.is_some() && output_words(h[2].2.unwrap(),ret,f.unwrap())
+                    } else { g.len() == 0 && n == prefix && f.is_none() }
+                },
+            }
+        },
+    ))]
+    pub(crate) fn prepare<'a,H: BodyHost<'a>>(self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+        ret: Type, prefix: usize, host: &mut H) -> Result<Prepared,ContractError<'a>>
+    {
+        use ContractError::*;
+        let mut guard = Vec::new();
+        let mut end = prefix;
+        let mut main: Option<Value> = None;
+        let mut other: Option<Value> = None;
+        let mut plan = Procedure { code: self.code, at: self.at };
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(plan.code == self.code && plan.valid() && plan.body_shape() && plan.at < plan.code[1]),
+                verus_proof_expr!(input_type(ret) && *post == *old(post) && well_marked(*post)),
+                verus_proof_expr!(well_marked(*old(body)) && well_marked(*body) && suffix_of(*old(body),*body)),
+                verus_proof_expr!(plan.at == 2 ==> *body == *old(body)),
+                verus_proof_expr!(plan.body_prefix(host.steps(),prefix,ret,&guard,end,&main,&other)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(32 - plan.at);
+            #[cfg(verus_keep_ghost)]
+            let start = *body;
+            let phase = match plan.next(body,post) {
+                Ok(Some(p)) => p,
+                Ok(None) => return Err(Return(ReturnError::Suffix)),
+                Err((code,raw)) => return Err(Mark(code,raw)),
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(suffix_of(start,*body));
+                suffix_step(*old(body),start,*body);
+            }
+            match phase {
+                Phase::Matched => {}
+                Phase::Guard => match host.guard(body,prefix) {
+                    Ok((g,n)) => { guard = g; end = n; }
+                    Err(e) => return Err(Host(e)),
+                },
+                Phase::Block(calls,mode) => match host.block(body,calls,mode,false) {
+                    Ok((v,_)) => main = Some(v),
+                    Err(e) => return Err(Host(e)),
+                },
+                Phase::Fallback(calls,mode) => {
+                    let (v,n) = match host.block(body,calls,mode,true) {
+                        Ok(x) => x,
+                        Err(e) => return Err(Host(e)),
+                    };
+                    other = Some(match v.returned(ret,true,n) {
+                        Ok(v) => v,
+                        Err(e) => return Err(Return(e)),
+                    });
+                }
+                Phase::Countdown => return Ok(Prepared::Countdown),
+                Phase::BadCountdown => return Err(Return(ReturnError::LoopShape)),
+                Phase::Bind => {
+                    let v = match main.unwrap().returned(ret,false,0) {
+                        Ok(v) => v,
+                        Err(e) => return Err(Return(e)),
+                    };
+                    return Ok(Prepared::Bind(plan,guard,end,v,other));
+                }
+                _ => return Err(Return(ReturnError::Suffix)),
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { suffix_step(*old(body),start,*body); }
+        }
     }
 }
 
@@ -8000,13 +8171,13 @@ impl<'s,T> Expression<'s,T> {
                     Ok(call) => call,
                     Err(msg) => return Err(Action(ExprError::Host(msg))),
                 };
-                let call = match self.enter_call(c,callee,params,words,schedule,token) {
-                    Ok(None) => return Ok(None),
-                    Ok(Some(call)) => call,
+                let pending = match self.enter_call(c,callee,params,words,schedule,token) {
+                    Ok(call) => call,
                     Err(mark) => return Err(Action(ExprError::Mark(mark,0))),
                 };
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
+                let Some(call) = pending else { return Ok(None); };
                 EvalRequest::Inline(token,call)
             }
         };
@@ -9152,6 +9323,7 @@ pub fn fallback_path(nodes: usize) -> bool {
 
 #[derive(Debug)]
 pub(crate) enum ReturnError {
+    LoopShape,
     Shape,
     Computation,
     Source,
