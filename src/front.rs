@@ -312,18 +312,11 @@ fn return_error(e: column::ReturnError) -> String {
     }.into()
 }
 
-struct Caller<'a, 'src, 'env> {
-    parser: &'a Parser<'src>,
-    vars: &'a Env<'env>,
-    nodes: &'a mut Nodes,
-    token: usize,
-    checks: std::iter::Enumerate<std::collections::btree_map::Iter<'a, Bound, &'static str>>,
-}
-
-impl column::CallHost for Caller<'_, '_, '_> {
-    // verus-boundary a737d18580cecc7568aaa89b7c73f7e6d5ae35dbb9f2dee5e3b88a819030b7f6 Record each substituted node and return the caller's actual SSA binding.
+impl column::CallHost for Evaluation<'_, '_, '_> {
+    // verus-boundary 7f02d32b3e960706d11bcde18af3a4bafd9c3873317e880ab417b8d7317b1028 Record each substituted node and return the caller's actual SSA binding.
     fn intern(&mut self, node: Node) -> std::result::Result<Atom, column::InlineError> {
-        self.parser.intern(self.vars, self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
+        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
+        self.parser.intern(vars, self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
     }
 
     // verus-boundary 3adc63c484cd50321b00c9e469758c0d5f84cfaa1e40d99a39d4fc2111a2a0d0 Read each ordered local check with its original reason.
@@ -332,9 +325,10 @@ impl column::CallHost for Caller<'_, '_, '_> {
         (i == index).then_some((key, reason))
     }
 
-    // verus-boundary 24e06d30138bab163ec643335f998b5db296098a04bc8fec53bfddd09b268c2c Submit bounds in arrival order and keep the first reason for each key.
+    // verus-boundary 8a6cb21f718da94de7122a8c878d61864b80e6833f69699f809014569d6a4cdb Submit bounds in arrival order and keep the first reason for each key.
     fn submit(&mut self, (key, reason): (Bound, Option<&'static str>)) -> std::result::Result<(), column::InlineError> {
-        self.vars.obligation(key, reason.unwrap_or("call precondition"), self.token)
+        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
+        vars.obligation(key, reason.unwrap_or("call precondition"), self.token)
             .map_err(column::InlineError::Host)
     }
 }
@@ -351,6 +345,7 @@ struct Evaluation<'a, 'src, 's> {
     outer: &'a Env<'s>,
     outer_lane: Option<(&'a str, usize)>,
     folding: Option<Folding<'s>>,
+    checks: std::iter::Enumerate<std::collections::btree_map::Iter<'s, Bound, &'static str>>,
     nodes: &'a mut Nodes,
     token: usize,
     retry: bool,
@@ -396,10 +391,14 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
         cached
     }
 
-    // verus-boundary d95e0d5b425599d3808b0c86758895527ed2fa9c7d0d0da6968f38456f5c1610 Supply the original invocation and local checks at the call site.
-    fn inline(&mut self, token: usize, call: column::Invocation<'s,Function>) -> Result<Value> {
-        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
-        self.parser.inline(call, vars, self.nodes, token)
+    // verus-boundary c41dafd95bd4c4bed82a6ab7c4fad56f7b6fc7ca27aff70da77d646ef1f9e062 Bind the resolved callee's arrays and reset its ordered local checks at the call token.
+    fn open_call(&mut self, token: usize, callee: &'s Function) -> column::CallBody<'s> {
+        self.token = token;
+        self.checks = callee.checks.iter().enumerate();
+        column::CallBody {
+            inputs: callee.inputs, nodes: &callee.nodes, pre: &callee.requires,
+            checks: callee.checks.len(), results: &callee.result, output: callee.output,
+        }
     }
 
     // verus-boundary 9e6c445043912e0fd83332a2fb5a81b5dc63080966280ca42ac115e7048d75a3 Release the private names before evaluating any pending parent.
@@ -554,20 +553,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary ff923f8d86c769dbe35c6addc4aa6da758238f2a905c392033d71de7e013e894 Supply the resolved callee and its exact source arrays to the expansion.
-    fn inline(
-        &self, call: column::Invocation<'_, Function>, vars: &Env, nodes: &mut Nodes, token: usize,
-    ) -> Result<Value> {
-        let callee = call.callee;
-        let mut host = Caller { parser: self, vars, nodes, token, checks: callee.checks.iter().enumerate() };
-        call.expand(&callee.nodes, &callee.requires, &callee.result, callee.output, &mut host)
-            .map_err(|e| match e {
-                column::InlineError::Invalid => "TYPE_ERROR: invalid call operand".into(),
-                column::InlineError::Host(message) => message,
-            })
-    }
-
-    // verus-boundary 362ecafa9660ab4fcf83ed5b6f81578b3f56f6f149fa2514800af96d73013ac6 Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary 5a3aa3539be838ed3d6887984f82fd6589b869f2e35b8ce262d5a38af8583737 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -579,6 +565,7 @@ impl<'a> Parser<'a> {
         let token = at.position;
         let answer = column::evaluate_expression(&mut at, &mut Evaluation {
             parser: self, outer, outer_lane, folding: None, nodes, token, retry: false,
+            checks: std::collections::btree_map::Iter::default().enumerate(),
         });
         self.cursor = at;
         answer.map_err(|err| match err {
@@ -600,6 +587,7 @@ impl<'a> Parser<'a> {
                 },
             },
             ReadError::Action(e) => match e {
+                Error::InvalidCall => "TYPE_ERROR: invalid call operand".into(),
                 Error::Host(message) => message,
                 Error::Pair(code) => Value::pair_error(code),
                 Error::Argument(at, i, callee) => format!(

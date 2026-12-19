@@ -256,8 +256,15 @@ The proof assumes correct token marks, valid name and type tables,
 and the actual export paths, flags and lengths. Rust supplies the
 active default width and a fresh binding trace per request, retains
 the checked projection and retry flag for that request, binds SSA
-results and records checks at the operator. These host connections
-and the result of inlining a resolved callee remain assumptions.
+results and records checks at the operator.
+
+Once all arguments are bound, the [layout rule](bootstrap/validation.omega)
+checks the flattened word count, nodes, premises, local checks and result
+slots. The expression loop substitutes nodes and checks in order and
+returns the original slot order to the parent. Verus checks the expansion
+and return length. The proof assumes Rust supplies the selected function's
+actual arrays, reads its local checks in order and binds nodes and checks
+in the active environment.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
