@@ -4,7 +4,7 @@ use crate::{
     Result,
     column::{self, BlockError, BoundError, CountdownError, Interval, OrderSource, PairError,
         ReplayError, RowError, TermError, TraceError},
-    front::{Atom, Bound, Function, Node, Op},
+    front::{Atom, Bound, Function},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
 // The L0 name table already contains eight primitive terms and sixteen definitions.
@@ -22,17 +22,9 @@ pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
     inputs
 }
 
-// verus-boundary 2897c36715b20f28c2c133ca92f098fd940e1fc75d6f3ab78309b80a35e85c41 Read a computed node or an input bound in the current phase.
-fn range(x: Atom, inputs: &[Interval], limits: &[Interval]) -> Interval {
-    match x {
-        Atom::Temp(i) => limits[i],
-        _ => column::input_limit(input_range(x, inputs)),
-    }
-}
-
-// verus-boundary 0294dbd4c2a12298f5333cd1a2a439c9ec18aaa4461d0db27ad3145217f51f85 Resolve an initial bound without assuming that the success branch executes.
+// verus-boundary 64c7b19b8ab940b55d3d0dad3d27dd348491dcc9e5e2a6ecf61ddcaee41490e7 Resolve an initial bound without assuming that the success branch executes.
 pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
-    range(x, &input_ranges(f), limits)
+    column::validation_limit(x, &input_ranges(f), limits).expect("known earlier node")
 }
 
 // verus-boundary 0ccf8066fc268b911fedc511a04f527cefc21afa30e31379c643abbb5deb949a Slice the success premises at the generated boundary shared by arithmetic and order proofs.
@@ -60,122 +52,26 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     column::order_path(small,large,f.inputs,f.countdown.is_some(),&f.requires,active)
 }
 
-// verus-boundary 7af054430f85983d8464a1e1b0d1baa201d28d18ecb3e4dfa7189c8980f6e9d5 Supply ordered operands, lazy representative and order tables to the generated validation passes.
+// verus-boundary af0ed9047862cdbd2dac25f46bb3ad0d7460dca35c8e6be81d87830c5860ebb6 Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.
 pub fn validate(f: &Function) -> Result<()> {
-    let high = f.countdown.map_or(0, |_| interval(Atom::Param(0), f, &[]).hi);
-    match column::admission(f.witness.len(), f.inputs, f.countdown, high) {
-        1 => return Err("PROOF_GAP: missing complete witness".into()),
-        2 => return Err("PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into()),
-        _ => {}
-    }
-    let roots = std::cell::OnceCell::<Vec<Atom>>::new();
-    let table = || roots.get_or_init(|| column::words(&f.nodes).roots);
-    let root = |a| match a {
-        Atom::Temp(_) => column::word_root(a, table()),
-        _ => a,
-    };
-    let same_word = |x,y| Node::Binary(Op::Sub,root(x),root(y)).zero_source().is_some();
-    let covered = |guards: &[Bound], small, large, top, bottom, carry| {
-        let pair = (small, large);
-        column::covered((small, top), (large, bottom),
-            f.requires.contains(&pair), guards.contains(&pair), carry)
-    };
-    let chained = |source| order_pair(f, source)
-        .is_some_and(|(small, large)| order_path(f, small, large).is_some());
-    let (split, active) = scope(f);
-    let (prefix, body) = f.nodes.split_at(split);
-    let mut inputs = input_ranges(f);
-    let mut limits = Vec::with_capacity(f.nodes.len());
-    let schedule = column::validation_plan(f.post.len(),f.otherwise.len(),split,
-        f.nodes.len(),active.len(),f.checks.len());
-    for pass in schedule {
-        use column::ValidationPass::*;
-        match pass {
-            Skip => {}
-            Equalities(failed) => {
-                let rows = if failed { &f.otherwise } else { &f.post };
-                for &(a,b) in rows {
-                    match column::equality(a,b,failed) {
-                        Ok(None) => continue,
-                        Ok(Some(source)) => {
-                            let known = roots.get().map_or(&[][..], Vec::as_slice);
-                            if column::zero_chain(&f.nodes,source,known)
-                                .or_else(|| column::zero_chain(&f.nodes,source,table())) == Some(true) {
-                                continue;
-                            }
-                        }
-                        Err(()) => {}
-                    }
-                    return Err("PROOF_GAP: SSA expression differs from postcondition".into());
-                }
+    use column::ValidationError::*;
+    let checks: Vec<_> = f.checks.iter()
+        .map(|(&key,&why)| (key,why == "call precondition")).collect();
+    column::validation_run(&f.nodes,&f.requires,&f.guard,!f.fallback.is_empty(),
+        f.predicate_len,&f.post,&f.otherwise,&checks,f.witness.len(),f.countdown,&mut input_ranges(f))
+        .map_err(|error| match error {
+            Witness => "PROOF_GAP: missing complete witness".into(),
+            Countdown => "PROOF_GAP: loop needs initial upper bound <=1024, preserved invariant, 0 < step <= guard and guard <= exit".into(),
+            Post => "PROOF_GAP: SSA expression differs from postcondition".into(),
+            Node(i,1) => format!("PROOF_GAP: OBL_HORIZON_U64 node {i}"),
+            Node(i,2) => format!("PROOF_GAP: OBL_SUB_EXACT node {i}"),
+            Node(_,3) => "PROOF_GAP: invalid carry".into(),
+            Node(_,_) => "PROOF_GAP: invalid operand".into(),
+            Check(i) => {
+                let (&(a,b),reason) = f.checks.iter().nth(i).unwrap();
+                format!("PROOF_GAP: {reason} {a:?} <= {b:?}")
             }
-            Guard => column::propagate(&f.requires,active,&mut inputs),
-            Nodes(success) => {
-                let (nodes,guards) = if success { (body,active) } else { (prefix,&[][..]) };
-                for &node in nodes {
-                    let i = limits.len();
-                    let range = |a| range(a, &inputs, &limits);
-                    use column::{Evidence, Inspection};
-                    let (op,limb,x,y,carry,query) = match column::inspect(node) {
-                        Inspection::Choice(left,right,yes,no) => {
-                            let bounded = |a| column::term(a, range(a), match a {
-                                Atom::Temp(j) => Some(f.nodes[..i][j]),
-                                _ => None,
-                            });
-                            limits.push(column::select_interval(
-                                bounded(left), bounded(right), bounded(yes), bounded(no),
-                            ));
-                            continue;
-                        }
-                        Inspection::Arithmetic(op,limb,x,y,carry,query) => (op,limb,x,y,carry,query),
-                    };
-                    if query == 1 {
-                        if same_word(x,y) {
-                            limits.push(Interval { lo: 0, hi: 0 });
-                            continue;
-                        }
-                        if let Some(source) = column::remainder(&f.nodes[..i], node) {
-                            limits.push(range(source));
-                            continue;
-                        }
-                    }
-                    let (a,b,c) = (range(x),range(y),carry.map_or(0, |v| range(v).hi));
-                    let direct = query != 0 && covered(guards,y,x,b.hi,a.lo,c);
-                    let ordered = match column::evidence(query,direct) {
-                        Evidence::Absent => false,
-                        Evidence::Direct => true,
-                        Evidence::Path => chained(OrderSource::Node(i,node)),
-                        Evidence::Borrow => carry.is_some_and(|bit|
-                            column::cleared_borrow(prefix,&f.requires,x,y,bit)
-                            || column::cleared_borrow(prefix,guards,x,y,bit)),
-                    };
-                    let (error, bound) = column::arithmetic_bound(op, limb, a, b, c, ordered);
-                    match error {
-                        0 => limits.push(bound),
-                        1 => return Err(format!("PROOF_GAP: OBL_HORIZON_U64 node {i}")),
-                        2 => return Err(format!("PROOF_GAP: OBL_SUB_EXACT node {i}")),
-                        _ => return Err("PROOF_GAP: invalid carry".into()),
-                    }
-                }
-            }
-            Checks => {
-                let bound = |a| range(a, &inputs, &limits);
-                for (&(a, b), reason) in &f.checks {
-                    let call = *reason == "call precondition";
-                    let direct = covered(active,a,b,bound(a).hi,bound(b).lo,0);
-                    let ok = match column::evidence(column::local_query(call),direct) {
-                        column::Evidence::Direct => true,
-                        column::Evidence::Path => chained(OrderSource::Check((a,b),call)),
-                        _ => false,
-                    };
-                    if !ok {
-                        return Err(format!("PROOF_GAP: {reason} {a:?} <= {b:?}"));
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
+        })
 }
 
 const TACTIC: &[u8] = include_bytes!("../tactics/omega_norm.mm1");

@@ -142,13 +142,16 @@ predicates, guards, body nodes and local checks may use bounds. A failed
 branch requires identical operands. A guard can narrow a body input even
 when only a local check remains. It cannot narrow its own input predicate.
 
-[Verus](src/column.rs) checks the six pass slots, node classification,
-permitted evidence and the descent of a zero chain. Zero reasoning assumes
-the supplied representatives have equal values and subtracting identical
-words with no incoming borrow produces zero. [Rust](src/proof.rs) supplies
-the ordered SSA, executes the requested passes, builds the word index on
-demand, supplies the active premises and reports the first rejected node.
-The proof does not cover this entire host loop.
+[Verus](src/column.rs) checks the six pass slots, the segment cursors,
+access to prior intervals, and the index and error code on a rejected
+node. Omega sets the guard visibility and selects cancellation, recovery
+of a summand or ordinary arithmetic. The validator builds representatives
+only when needed and stops at the first failure. Zero reasoning assumes
+representatives have equal values and identical words with no incoming
+borrow subtract to zero. [Rust](src/proof.rs) supplies the bounded SSA,
+initial input intervals and ordered checks, then formats the diagnostic.
+These proofs cover individual rules and traversal bounds. They do not
+establish the semantic correctness of every accepted function.
 
 [obligation](bootstrap/decl.omega) selects the local width mask, index
 limit or final carry or borrow check. A full word needs no width check.
