@@ -3,7 +3,7 @@ use crate::{
     Result,
     column::{self, DeclError, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
 };
-use std::{cell::RefCell, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
+use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
@@ -108,9 +108,9 @@ struct Scope<'a> {
     limit: usize,
 }
 #[derive(Default)]
-struct Checks {
-    reasons: BTreeMap<Bound, &'static str>,
-    prefix: usize,
+pub(crate) struct Checks {
+    pub(crate) reasons: BTreeMap<Bound, &'static str>,
+    pub(crate) prefix: usize,
 }
 
 #[derive(Clone)]
@@ -133,25 +133,38 @@ impl column::Callee for Function {
     }
 }
 
-impl Env<'_> {
-    // verus-boundary 1cf77e73eeba29bf4fe7c0f009877870e23b214714661a0081cba3df59668cd7 Intern a local obligation once, preserving the first diagnostic and the existing capacity.
-    fn obligation(&self, key: Bound, reason: &'static str, token: usize) -> Result<()> {
-        let mut checks = self.checks.borrow_mut();
-        let used = checks.reasons.len();
-        let entry = checks.reasons.entry(key);
-        let known = matches!(entry, Entry::Occupied(_));
-        match (column::merge_bound(known, used, SSA_NODES), entry) {
-            (1, Entry::Occupied(_)) => {}
-            (2, Entry::Vacant(slot)) => {
-                slot.insert(reason);
-                checks.prefix = column::check_prefix(checks.prefix, key);
+impl column::BoundStore for Checks {
+    // verus-boundary 5fc28f45bca9876b595441313311a18b9118ba5152bac7a7778b5ee4d81d82d7 Read the count and prefix under the same exclusive table borrow.
+    fn dimensions(&self) -> (usize,usize) {
+        (self.reasons.len(), self.prefix)
+    }
+
+    // verus-boundary c2b9f11294501ed17e91b77aa5bf468fa960f63521267494f96c8d2409cfedb3 Probe the complete bound once and update the prefix only with a fresh insertion.
+    fn entry(&mut self, key: Bound, reason: &'static str, allow: bool, prefix: usize) -> bool {
+        use std::collections::btree_map::Entry;
+        match self.reasons.entry(key) {
+            Entry::Occupied(_) => true,
+            Entry::Vacant(slot) => {
+                if allow {
+                    slot.insert(reason);
+                    self.prefix = prefix;
+                }
+                false
             }
-            _ => return Err(format!("CAPACITY: local bounds at token {token}")),
+        }
+    }
+}
+
+impl Env<'_> {
+    // verus-boundary dcb7e69397c1361130173f1e4e1146a10032196a6079695b7caed92eceb3239d Hold one exclusive borrow across registration and report capacity at the source token.
+    fn obligation(&self, request: column::Local, token: usize) -> Result<()> {
+        if !column::apply_local(&mut *self.checks.borrow_mut(),request) {
+            return Err(format!("CAPACITY: local bounds at token {token}"));
         }
         Ok(())
     }
-
 }
+
 type Types = Symbols<Type>;
 
 
@@ -204,11 +217,9 @@ impl column::WordHost for Bindings<'_, '_, '_> {
         self.parser.intern(self.vars, self.nodes, node, self.token, self.retry, width)
     }
 
-    // verus-boundary 0d30c9abb2b9e6714ed341728832bb264a85af21e27d06cc3a45c3061145f107 Submit the requested index, exactness or width check at the original operator.
+    // verus-boundary ce29776ec183084817216c6c73c2e19519997d3bd71a35ac84419f4d55718b50 Submit the requested index, exactness or width check at the original operator.
     fn check(&mut self, value: Atom, limit: column::WordLimit) -> Result<()> {
-        let Some((key, reason)) = column::obligation(value, limit) else { return Ok(()) };
-        let message = ["", "bit width", "register index", "multiword overflow", "multiword underflow"];
-        self.vars.obligation(key, message[reason as usize], self.token)
+        self.vars.obligation(column::Local::Word(value,limit), self.token)
     }
 }
 
@@ -325,10 +336,10 @@ impl column::CallHost for Evaluation<'_, '_, '_> {
         (i == index).then_some((key, reason))
     }
 
-    // verus-boundary 8a6cb21f718da94de7122a8c878d61864b80e6833f69699f809014569d6a4cdb Submit bounds in arrival order and keep the first reason for each key.
+    // verus-boundary 73884a858cd11078e3d2e01677af868db25bc7126f86d6d48e7ce230a991f2f3 Submit bounds in arrival order and keep the first reason for each key.
     fn submit(&mut self, (key, reason): (Bound, Option<&'static str>)) -> std::result::Result<(), column::InlineError> {
         let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
-        vars.obligation(key, reason.unwrap_or("call precondition"), self.token)
+        vars.obligation(column::Local::Call((key,reason)), self.token)
             .map_err(column::InlineError::Host)
     }
 }
@@ -523,16 +534,14 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 8344ebb1c7146e5b3e536e7e94fcfec258f89170888da4e2d37aa1cdeafe02e5 Submit the verified binding's width check or report capacity at the original token.
+    // verus-boundary 59491203dd783aeb6586b6cf195799654f40e1b07f37abcfbb4c708411512809 Submit the verified binding's width check or report capacity at the original token.
     fn intern(&self, vars: &Env, nodes: &mut Nodes, node: Node, token: usize, retry: bool, width: Option<u16>) -> Result<Atom> {
-        let Some((a, check)) = nodes.index.bind_ssa(&mut nodes.ordered, node, self.node_base,
-            nodes.body_len, &mut nodes.words, &nodes.projections, retry, width) else {
-            return Err(format!("CAPACITY: SSA node {SSA_NODES} at token {token}"));
-        };
-        if let Some(key) = check {
-            vars.obligation(key, "bit width", token)?;
-        }
-        Ok(a)
+        nodes.index.bind_checked(&mut nodes.ordered, node, self.node_base,
+            nodes.body_len, &mut nodes.words, &nodes.projections, retry, width,
+            &mut *vars.checks.borrow_mut()).map_err(|e| match e {
+                column::Full::Nodes => format!("CAPACITY: SSA node {SSA_NODES} at token {token}"),
+                column::Full::Bounds => format!("CAPACITY: local bounds at token {token}"),
+            })
     }
 
 

@@ -6146,6 +6146,53 @@ fn local_bounds_share_capacity_in_either_order() {
 }
 
 #[test]
+fn bound_registration_preserves_reasons_and_both_ends_at_capacity() {
+    use front::Atom::*;
+    let mut table = front::Checks::default();
+    let first = (Temp(2), Temp(7));
+    assert!(column::register(&mut table,first,"call precondition"));
+    assert_eq!(table.prefix,8);
+    assert!(column::register(&mut table,(Temp(10),Param(2)),"bit width"));
+    assert_eq!(table.prefix,11);
+    for i in 2..4096 {
+        assert!(column::register(&mut table,(Param(i),Const(7)),"register index"));
+    }
+    let saved = table.reasons.clone();
+    assert!(column::register(&mut table,first,"multiword underflow"));
+    assert!(!column::register(&mut table,(Temp(7),Temp(2)),"call precondition"));
+    assert!(!column::register(&mut table,(Const(10),Temp(12)),"call precondition"));
+    assert_eq!(table.reasons,saved);
+    assert_eq!(table.prefix,11);
+}
+
+#[test]
+fn checked_binding_separates_node_capacity_from_local_capacity() {
+    use column::{Atom::*, Full, Node::Binary, Op::Add, WordCache};
+    let mut table = front::Checks::default();
+    let mut nodes = Vec::new();
+    let mut index = column::node_index();
+    let views = column::projections();
+    let mut cache = WordCache::Off;
+    let add = Binary(Add,Param(0),Const(1));
+    let exchanged = Binary(Add,Const(1),Param(0));
+    let miss = Binary(Add,Param(1),Const(1));
+    let mut bind = |node, width, table: &mut front::Checks|
+        index.bind_checked(&mut nodes,node,4095,0,&mut cache,&views,false,Some(width),table);
+    assert_eq!(bind(add,8,&mut table), Ok(Temp(0)));
+    for i in 1..4096 {
+        assert!(column::register(&mut table,(Param(i),Const(7)),"register index"));
+    }
+    let prior = table.reasons.clone();
+    assert_eq!(bind(exchanged,8,&mut table), Ok(Temp(0)));
+    assert_eq!(bind(add,7,&mut table), Err(Full::Bounds));
+    assert_eq!(bind(miss,8,&mut table), Err(Full::Nodes));
+    assert_eq!(bind(add,64,&mut table), Ok(Temp(0)));
+    assert_eq!(nodes,[add]);
+    assert_eq!(table.prefix,1);
+    assert_eq!(table.reasons,prior);
+}
+
+#[test]
 fn local_bounds_keep_the_first_reason_for_the_same_borrow() {
     for (body, reason) in [
         ("return gap(a,b);", "call precondition"),
@@ -10209,20 +10256,25 @@ fn neutral_operands_keep_subtraction_checks_and_zero_results() {
 #[test]
 fn regrouping_preserves_every_check_endpoint_at_the_cutoff() {
     use front::Atom::*;
+    let prefix_for = |prior, key| column::registration(4095,prior,key).2;
+    for used in [0,1,4095,4096,4097,usize::MAX] {
+        let key = (Temp(4095),Temp(3));
+        assert_eq!(column::registration(used,7,key),(used<4096,used<=4096,4096));
+    }
     for body in 0..=4096 {
-        let mut prefix = column::check_prefix(0,(Const(u64::MAX),Param(usize::MAX)));
+        let mut prefix = prefix_for(0,(Const(u64::MAX),Param(usize::MAX)));
         assert_eq!(prefix,0);
         if body != 0 {
-            prefix = column::check_prefix(prefix,(Temp(body-1),Const(0)));
+            prefix = prefix_for(prefix,(Temp(body-1),Const(0)));
             assert_eq!(prefix,body);
         }
         for ends in [(Temp(body),Const(0)),(Param(2),Temp(body))] {
-            let needed = column::check_prefix(prefix,ends);
+            let needed = prefix_for(prefix,ends);
             assert_eq!(needed,body+1);
-            assert_eq!(column::check_prefix(needed,(Const(0),Temp(0))),needed);
+            assert_eq!(prefix_for(needed,(Const(0),Temp(0))),needed);
         }
     }
-    assert_eq!(column::check_prefix(0,(Temp(usize::MAX),Param(0))),4097);
+    assert_eq!(prefix_for(0,(Temp(usize::MAX),Param(0))),4097);
 }
 
 #[test]
