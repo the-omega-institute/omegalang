@@ -3,7 +3,6 @@
 use crate::{
     Result,
     column::{self, BitPlan},
-    emit::push_decimal,
     front::{Atom, Bound, Countdown, Function, Node, Op},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -595,7 +594,7 @@ impl Cnf {
         self.push(row);
     }
 
-// verus-boundary 722209b673283b28741da44b4dd501cf9a2cd75995048d6d0cf27d951dacb7b2 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+// verus-boundary 49ad63e1ee5a63c5109b1320cc74fe39bc89b45dcfb1fb05cb06959c672165fa Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
         let passes = column::proof_passes(bits.len(), order.len(), c.debits.len(),
@@ -653,7 +652,7 @@ impl Cnf {
                     let states = match self.propagate(&[]) {
                         Ok(hints) => {
                             proof.append(&[], hints)?;
-                            return Ok(proof.text.into_bytes());
+                            return Ok(proof.text);
                         }
                         Err(states) => states,
                     };
@@ -675,59 +674,34 @@ impl Cnf {
                 _ => unreachable!(),
             }
         }
-        Ok(proof.text.into_bytes())
+        Ok(proof.text)
     }
 }
 
 pub(crate) struct Lrat {
-    pub(crate) text: String,
+    pub(crate) text: Vec<u8>,
     last: usize,
     base: usize,
 }
 
 impl Lrat {
-    // verus-boundary e5d3ee5b5af1cdac95205157c322e40260ddfc90cf298293e7850aa7a4d58d45 Anchor the proof IDs to the initial clause count.
+    // verus-boundary 17adaafae0d930a064060fdb7d599ddbdb55348e6c59294c1693174670e7068c Anchor the proof IDs to the initial clause count.
     pub(crate) fn new(base: usize) -> Self {
-        Self { text: String::new(), last: base, base }
+        Self { text: Vec::new(), last: base, base }
     }
-    // verus-boundary f3a6bbb21756f0acef663d35a4cb18ce2fdfba883593778ff4a97220abba641f Number all derived clauses against the original CNF and enforce the L0 resource limits.
+    // verus-boundary 029a1a1c203b8f577ea5e2bbb97cf14527aec3ec69d003cbba1f26f8d1f2cd29 Number all derived clauses against the original CNF and enforce the L0 resource limits.
     pub(crate) fn append(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize> {
-        let [status, number] = column::lrat_line(self.base, self.last, assumed.len(), hints.len());
-        match status {
-            0 => return Err("PROOF_GAP: RUP clause limit".into()),
-            2 => return Err("PROOF_GAP: RUP clause width".into()),
-            3 => return Err("PROOF_GAP: missing RUP reason".into()),
-            _ => {}
-        }
-        let out = &mut self.text;
-        let start = out.len();
-        let layout = column::lrat_layout();
-        let space = layout[8] as u8 as char;
-        for &field in &layout[..8] {
-            match field {
-                1 => push_decimal(out, number.into(), false),
-                2 => for &lit in assumed {
-                    let value = column::learned_literal(lit);
-                    push_decimal(out, value.unsigned_abs().into(), value < 0);
-                    out.push(space);
-                },
-                3 => for &id in &hints {
-                    if !column::lrat_check(id, self.last, 0).0 {
-                        out.truncate(start);
-                        return Err("PROOF_GAP: invalid RUP reason".into());
-                    }
-                    out.push(space);
-                    push_decimal(out, id as u128, false);
-                },
-                byte => out.push(byte as u8 as char),
-            }
-        }
-        if !column::lrat_check(0, self.last, out.len()).1 {
-            out.truncate(start);
-            return Err("PROOF_GAP: LRAT byte limit".into());
-        }
-        self.last = number as usize;
-        Ok(self.last)
+        use column::LratWrite::*;
+        let number = column::lrat_append(&mut self.text,self.base,self.last,assumed,&hints)
+            .map_err(|error| match error {
+                Clauses => "PROOF_GAP: RUP clause limit",
+                Width => "PROOF_GAP: RUP clause width",
+                Missing => "PROOF_GAP: missing RUP reason",
+                Invalid => "PROOF_GAP: invalid RUP reason",
+                Bytes => "PROOF_GAP: LRAT byte limit",
+            }.to_owned())?;
+        self.last = number;
+        Ok(number)
     }
 }
 // The first three gates are XOR(x,x). The final four compare that output

@@ -5646,6 +5646,23 @@ fn lrat_resume_requires_both_children_in_order_and_only_finishes_at_root() {
 }
 
 #[test]
+fn lrat_partial_row_failure_preserves_bytes_and_number() {
+    let mut proof = finite::Lrat::new(998);
+    assert_eq!(proof.append(&[], vec![1]).unwrap(), 999);
+    let prefix = proof.text.clone();
+    for at in [0, 1, 2] {
+        for invalid in [0, 1000, usize::MAX] {
+            let mut ids = vec![9, 10, 999];
+            ids[at] = invalid;
+            assert_eq!(proof.append(&[1,-65535],ids).unwrap_err(),"PROOF_GAP: invalid RUP reason");
+            assert_eq!(proof.text,prefix);
+        }
+    }
+    assert_eq!(proof.append(&[1,-65535],vec![9,10,999]).unwrap(),1000);
+    assert_eq!(proof.text,b"999 0 1 0\n1000 -1 65535 0 9 10 999 0\n");
+}
+
+#[test]
 fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
     let mut proof = finite::Lrat::new(7);
     for hints in [vec![], vec![1,0], vec![1,8]] {
@@ -5654,7 +5671,7 @@ fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
     }
     assert_eq!(proof.append(&[7, -4], vec![5, 3]).unwrap(), 8);
     assert_eq!(proof.append(&[], vec![8, 2]).unwrap(), 9);
-    assert_eq!(proof.text, "8 -7 4 0 5 3 0\n9 0 8 2 0\n");
+    assert_eq!(proof.text, b"8 -7 4 0 5 3 0\n9 0 8 2 0\n");
     assert!(proof.append(&[1; 129], vec![1]).is_err());
     assert_eq!(proof.append(&[1; 128], vec![1]).unwrap(), 10);
     for n in 11..=7+16384 {
@@ -5663,7 +5680,7 @@ fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
     assert_eq!(proof.append(&[], vec![1]).unwrap_err(), "PROOF_GAP: RUP clause limit");
     let mut exact = finite::Lrat::new(4);
     let cap = 16*1024*1024;
-    exact.text = " ".repeat(cap - "5 0 1 0\n".len());
+    exact.text = b" ".repeat(cap - "5 0 1 0\n".len());
     assert_eq!(exact.append(&[], vec![1]).unwrap(), 5);
     assert_eq!(exact.text.len(), cap);
     assert_eq!(exact.append(&[], vec![1]).unwrap_err(), "PROOF_GAP: LRAT byte limit");
@@ -10387,9 +10404,9 @@ fn decimal_fields_preserve_lrat_signs_and_retry_the_same_line() {
     assert_eq!(proof.append(&assumptions, vec![9, 10]).unwrap(), 99);
     assert_eq!(proof.append(&assumptions, vec![99, 100]).unwrap_err(),
         "PROOF_GAP: invalid RUP reason");
-    assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n");
+    assert_eq!(proof.text, b"99 -637 65535 0 9 10 0\n");
     assert_eq!(proof.append(&[], vec![99, 10]).unwrap(), 100);
-    assert_eq!(proof.text, "99 -637 65535 0 9 10 0\n100 0 99 10 0\n");
+    assert_eq!(proof.text, b"99 -637 65535 0 9 10 0\n100 0 99 10 0\n");
 }
 
 #[test]

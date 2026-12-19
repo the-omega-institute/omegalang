@@ -14398,10 +14398,11 @@ pub fn focus(fault: bool, live: bool, state: u8) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures ext_equal(r, [1u64,32,2,48,3,32,48,10,32,1]),
+    ensures ext_equal(r, [if left == 0 { if reasons {4u64} else {3} }
+        else if reasons {2u64} else {1},32,48,10,1]),
 ))]
-pub fn lrat_layout() -> [u64; 10] {
-    generated_lrat::omega_layout([0]).1
+fn lrat_layout(reasons: bool, left: usize) -> [u64; 5] {
+    generated_lrat::omega_layout([reasons as u64,left as u64]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -14409,7 +14410,186 @@ pub fn lrat_layout() -> [u64; 10] {
     ensures r == -(lit as int),
 ))]
 pub fn learned_literal(lit: i32) -> i32 {
-    [lit, -lit][lrat_layout()[9] as usize]
+    [lit, -lit][lrat_layout(false,1)[4] as usize]
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LratWrite { Clauses, Width, Missing, Invalid, Bytes }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn lrat_integer(s: Seq<u8>, n: int) -> bool {
+        if n < 0 { s.len() > 1 && s[0] == 45 && digits(s.drop_first(),-n) }
+        else { digits(s,n) }
+    }
+
+    // Each step consumes one space and a signed decimal, from the right.
+    pub closed spec fn lrat_fields(start: Seq<u8>, text: Seq<u8>, args: Seq<i32>,
+                                   ids: Seq<usize>, reasons: bool, n: int) -> bool
+        decreases n,
+    {
+        if n <= 0 { start == text }
+        else {
+            let value = if reasons { ids[n-1] as int } else { -(args[n-1] as int) };
+            exists|i:int| 0 <= i < text.len() && text[i] == 32 &&
+                lrat_integer(text.skip(i+1),value) &&
+                lrat_fields(start,#[trigger] text.take(i),args,ids,reasons,n-1)
+        }
+    }
+
+    proof fn lrat_extend(start: Seq<u8>, text: Seq<u8>, args: Seq<i32>, ids: Seq<usize>,
+                         reasons: bool, n: int, split: int)
+        requires n >= 0, 0 <= split < text.len(), text[split] == 32,
+            lrat_fields(start,text.take(split),args,ids,reasons,n),
+            lrat_integer(text.skip(split+1),if reasons { ids[n] as int } else { -(args[n] as int) }),
+        ensures lrat_fields(start,text,args,ids,reasons,n+1),
+    {
+        assert(exists|i:int| 0 <= i < text.len() && text[i] == 32 &&
+            lrat_integer(text.skip(i+1),if reasons { ids[n] as int } else { -(args[n] as int) }) &&
+            lrat_fields(start,#[trigger] text.take(i),args,ids,reasons,n));
+    }
+
+    pub closed spec fn lrat_row(old_text: Seq<u8>, text: Seq<u8>, id: int,
+                                args: Seq<i32>, ids: Seq<usize>) -> bool {
+        exists|start:Seq<u8>, end:Seq<u8>|
+            preserves(old_text,start) && lrat_integer(start.skip(old_text.len() as int),id)
+            && #[trigger] lrat_fields(start,end,args,ids,false,args.len() as int)
+            && text.len() >= 3 && text.skip(text.len()-3) == seq![32u8,48u8,10u8]
+            && lrat_fields(end + seq![32u8,48u8],text.take(text.len()-3),args,ids,true,ids.len() as int)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures preserves(old(out)@,final(out)@),
+        lrat_integer(final(out)@.skip(old(out).len() as int), value as int),
+))]
+fn lrat_integer_bytes(out: &mut Vec<u8>, value: i64) {
+    let magnitude = if value < 0 { (-(value as i128)) as u128 } else { value as u128 };
+    let (word,at) = decimal(magnitude,value < 0);
+    out.extend_from_slice(&word[at..]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let s = out@.skip(old(out).len() as int);
+        assert(ext_equal(out@.take(old(out).len() as int),old(out)@));
+        assert(ext_equal(s,word@.skip(at as int)));
+        if value < 0 {
+            assert(ext_equal(s.drop_first(),word@.subrange(at+1,40)));
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    requires last <= 524288,
+        forall|i:int| 0 <= i < args.len() ==> -65535 <= #[trigger] args@[i] <= 65535,
+    ensures preserves(old(out)@,final(out)@),
+        ok == (!reasons || forall|i:int| 0 <= i < ids.len() ==> 0 < #[trigger] ids@[i] <= last),
+        ok ==> lrat_fields(old(out)@,final(out)@,args@,ids@,reasons,
+            if reasons { ids.len() as int } else { args.len() as int }),
+))]
+fn lrat_list(out: &mut Vec<u8>, args: &[i32], ids: &[usize], last: usize, reasons: bool) -> bool {
+    let len = if reasons { ids.len() } else { args.len() };
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= len, last <= 524288,
+            len == if reasons { ids.len() } else { args.len() },
+            verus_proof_expr!(preserves(old(out)@,out@)),
+            verus_proof_expr!(forall|k:int| 0 <= k < args.len() ==> -65535 <= #[trigger] args@[k] <= 65535),
+            verus_proof_expr!(reasons ==> forall|k:int| 0 <= k < i ==> 0 < #[trigger] ids@[k] <= last),
+            verus_proof_expr!(lrat_fields(old(out)@,out@,args@,ids@,reasons,i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((len-i,));
+        let [kind,space,_,_,_] = lrat_layout(reasons,len-i);
+        let value = match kind {
+            1 => learned_literal(args[i]) as i64,
+            2 => {
+                let id = ids[i];
+                if !lrat_check(id,last,0).0 { return false; }
+                id as i64
+            }
+            _ => return true,
+        };
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+        out.push(space as u8);
+        lrat_integer_bytes(out,value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = before@.len() as int;
+            assert(ext_equal(out@.take(n),before@));
+            still_present(old(out)@,before@,out@);
+            assert(lrat_fields(old(out)@,out@.take(n),args@,ids@,reasons,i as int));
+            assert(out@.take(n+1) == before@.push(32u8));
+            assert(out@.take(n+1)[n] == before@.push(32u8)[n]);
+            lrat_extend(old(out)@,out@,args@,ids@,reasons,i as int,n);
+        }
+        i += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base <= 262144, last <= 524288,
+        forall|i:int| 0 <= i < args.len() ==> -65535 <= #[trigger] args@[i] <= 65535,
+    ensures match r {
+        Ok(id) => id == last+1 && id <= base+16384 && args.len() <= 128 &&
+            ids.len() > 0 && final(out).len() <= 16777216 && preserves(old(out)@,final(out)@) &&
+            (forall|i:int| 0 <= i < ids.len() ==> 0 < #[trigger] ids@[i] <= last) &&
+            lrat_row(old(out)@,final(out)@,id as int,args@,ids@),
+        Err(_) => final(out)@ == old(out)@,
+    },
+))]
+pub(crate) fn lrat_append(out: &mut Vec<u8>, base: usize, last: usize, args: &[i32], ids: &[usize])
+    -> Result<usize,LratWrite>
+{
+    use LratWrite::*;
+    let [status,number] = lrat_line(base,last,args.len(),ids.len());
+    match status {
+        0 => return Err(Clauses),
+        2 => return Err(Width),
+        3 => return Err(Missing),
+        _ => {}
+    }
+    let start = out.len();
+    let [_,space,zero,lf,_] = lrat_layout(false,0);
+    lrat_integer_bytes(out,number as i64);
+    #[cfg(verus_keep_ghost)]
+    let header: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+    lrat_list(out,args,ids,last,false);
+    #[cfg(verus_keep_ghost)]
+    let literals: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+    out.extend_from_slice(&[space as u8,zero as u8]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        still_present(old(out)@,header@,literals@);
+        assert(out@ == literals@ + seq![32u8,48u8]);
+        assert(preserves(literals@,out@));
+        still_present(old(out)@,literals@,out@);
+    }
+    let valid = lrat_list(out,args,ids,last,true);
+    #[cfg(verus_keep_ghost)]
+    proof! { still_present(old(out)@,literals@ + seq![32u8,48u8],out@); }
+    if !valid {
+        out.truncate(start);
+        return Err(Invalid);
+    }
+    #[cfg(verus_keep_ghost)]
+    let fields: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+    out.extend_from_slice(&[space as u8,zero as u8,lf as u8]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(out@.take(out.len()-3),fields@));
+        assert(ext_equal(out@.skip(out.len()-3),seq![32u8,48u8,10u8]));
+        still_present(old(out)@,fields@,out@);
+        reveal(lrat_row);
+        assert(lrat_row(old(out)@,out@,number as int,args@,ids@));
+    }
+    if !lrat_check(0,last,out.len()).1 {
+        out.truncate(start);
+        return Err(Bytes);
+    }
+    Ok(number as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -16280,6 +16460,12 @@ verus! {
         }
     }
 
+    proof fn ready_formals(t: Symbols<Value>, names: Seq<&str>, params: Seq<Type>)
+        requires forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])
+            && t.keys@[i]@ == names[i].spec_bytes() && input_row(params,i,t.values@[i],true),
+        ensures t.formal_rows(names,params,true),
+    {}
+
     proof fn finish_signature<'a>(s: Signature<'a>, start: Cursor<'a>, a: Cursor<'a>,
         b: Cursor<'a>, end: Cursor<'a>, binding: Option<(&[u8],u64)>, aliases: Symbols<Type>,
         initial: bool, used: bool)
@@ -16708,7 +16894,7 @@ impl<'a> Cursor<'a> {
                 && input_row(sig.params@,i,symbols.values@[i],true) by {
                 assert(input_row(sig.params@,i,symbols.values@[i],true));
             }
-            assert(symbols.formal_rows(sig.names@,sig.params@,true));
+            ready_formals(symbols,sig.names@,sig.params@);
             assert(input_list(split,*self,sig.names@,sig.params@,sig.given,binding,witness@,implicit@));
         }
         let inputs = Inputs { sig, symbols, count, witness, implicit };

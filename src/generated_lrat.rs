@@ -533,15 +533,23 @@ pub fn omega_check(x: [u64; 3]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 0u64,
+    requires x[0] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
-                r.1[0] == 1u64 && r.1[1] == 32u64 && r.1[2] == 2u64 && r.1[3] == 48u64 && r.1[4] == 3u64 && r.1[5] == 32u64 && r.1[6] == 48u64 && r.1[7] == 10u64 && r.1[8] == 32u64 && r.1[9] == 1u64
+                let t0 = (x[0] as int) + (3u64 as int);
+                let t1 = (x[0] as int) + (1u64 as int);
+                let t2 = if (0u64 as int) <= (x[1] as int) { t0 as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                r.1[0] == t3 && r.1[1] == 32u64 && r.1[2] == 48u64 && r.1[3] == 10u64 && r.1[4] == 1u64
             },
 ))]
-pub fn omega_layout(x: [u64; 1]) -> (bool, [u64; 10]) {
-    assert!(x[0] <= 0u64);
-    (true, [1u64, 32u64, 2u64, 48u64, 3u64, 32u64, 48u64, 10u64, 32u64, 1u64])
+pub fn omega_layout(x: [u64; 2]) -> (bool, [u64; 5]) {
+    assert!(x[0] <= 1u64);
+    let t0 = x[0].checked_add(3u64).unwrap();
+    let t1 = x[0].checked_add(1u64).unwrap();
+    let t2 = t0;
+    let t3 = if x[1] <= 0u64 { t2 } else { t1 };
+    (true, [t3, 32u64, 48u64, 10u64, 1u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

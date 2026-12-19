@@ -221,14 +221,13 @@ fn check(hint:U64,last:U64,bytes:U64) -> Reg[2]
     return [select(hint<=0,0,select(hint<=last,1,0)),select(bytes<=16777216,1,0)];
 }
 
-// 1 emits the clause number, 2 the negated literals with trailing
-// spaces, 3 the hints with leading spaces. The last two fields give
-// the separator byte and the shared sign of a stored or serialized unit.
-fn layout(i:U64) -> Reg[10]
-    witness(i=0) requires i<=0
-    ensures result==[1,32,2,48,3,32,48,10,32,1]
+// A negated assumption (1) or a reason (2) follows a space.
+// Exhausting the list emits the separator (3) or the final zero (4).
+fn layout(part:U64,left:U64) -> Reg[5]
+    witness(part=1,left=3) requires part<=1
+    ensures result==[select(left==0,part+3,part+1),32,48,10,1]
 {
-    return [1,32,2,48,3,32,48,10,32,1];
+    return [select(left==0,part+3,part+1),32,48,10,1];
 }
 
 // Trace a fault unless propagation rules it out. For a primary input,
