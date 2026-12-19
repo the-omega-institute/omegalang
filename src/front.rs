@@ -909,7 +909,50 @@ fn declaration_error(e: DeclError<'_>) -> String {
     }
 }
 
-// verus-boundary 8b2cd123001d4b5a3435f3456c555e60288b76801cc2b35a613a5ac072eba12c Apply accepted declaration reads and scope changes to the module stream.
+struct Declarations<'a> {
+    types: Types,
+    funcs: Symbols<Function>,
+    paths: Vec<&'a [Token<'a>]>,
+    module: &'a [Token<'a>],
+}
+
+impl<'a> column::GroupHost<'a, Function> for Declarations<'a> {
+// verus-boundary 03b97d2e6452c1db004a285eeae9abafeae38cc2d98188b375e91c1b5145eaba Read the same body with a fresh width binding and return its consumed span and retained node count.
+    fn read_body(&self, at: &mut column::Cursor<'a>, binding: Option<(&'a str,u64)>,
+        first: usize, limit: usize, base: usize) -> Result<(Function,bool,usize)>
+    {
+        let mut parser = Parser { cursor: *at, binding, node_base: base, used_width: false };
+        let scope = Scope { exports: &self.funcs, paths: &self.paths, first, limit };
+        let f = parser.function(&self.types, scope).map_err(|e| match binding {
+            Some((key, width)) => format!("{e} ({} {key}={width})", at.tokens.first().map_or("", |t| t.raw)),
+            None => e,
+        })?;
+        *at = parser.cursor;
+        let n = f.nodes.len();
+        Ok((f,parser.used_width,n))
+    }
+
+// verus-boundary 95152659ef702229d5e1a0d1158a1307753644066fa507d5573a7162c1d6f127 Record one accepted instance and its module path or format the first publication error.
+    fn export(&mut self, mut f: Function, key: &str, width: Option<u64>, action: u64) -> Result<()> {
+        match action {
+            0 => return Err(format!("TYPE_ERROR: {key} must specify a lane width")),
+            1 => return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name)),
+            2 => {}
+            3 => f.name = crate::emit::expand(
+                column::generated_decl::omega_export_name, 0,
+                &[&f.name, &crate::emit::decimal(width.unwrap() as u128)],
+            ),
+            _ => unreachable!("invalid export action"),
+        }
+        let name = f.name.clone();
+        self.funcs.bind(name.as_bytes().to_vec(), f)
+            .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
+        self.paths.push(self.module);
+        Ok(())
+    }
+}
+
+// verus-boundary b7dd39f950315a395163db4693dad4c15fff5b8477c3f23baa5bb900b4f50d92 Apply accepted declaration reads and scope changes to the module stream.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     let tokens = lex(src)?;
     let mut p = Parser {
@@ -919,65 +962,27 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
         used_width: false,
     };
     let mut expanded = tokens.len();
-    let mut types = column::symbols();
-    let mut funcs = column::symbols();
-    // Store only borrowed spans, one per exported instance.
-    let mut paths = Vec::new();
-    let mut module = &tokens[..0];
+    let mut host = Declarations {
+        types: column::symbols(), funcs: column::symbols(), paths: Vec::new(), module: &[],
+    };
     let mut module_start = 0;
     loop {
-        let (key, widths, first, limit) = match p.cursor.heading(module_start, funcs.values.len())
-            .map_err(declaration_error)?
-        {
-            Heading::End => return Ok(funcs.values),
+        match p.cursor.heading(module_start, host.funcs.values.len()).map_err(declaration_error)? {
+            Heading::End => return Ok(host.funcs.values),
             Heading::Module(path, begin) => {
-                types = column::symbols();
-                module = path;
+                host.types = column::symbols();
+                host.module = path;
                 module_start = begin;
-                continue;
             }
             Heading::Alias(name) => {
-                let ty = p.ty(&types)?;
+                let ty = p.ty(&host.types)?;
                 p.cursor.end_alias().map_err(declaration_error)?;
-                types.bind(name.as_bytes().to_vec(), ty).ok_or("TYPE_ERROR: duplicate type")?;
-                continue;
+                host.types.bind(name.as_bytes().to_vec(), ty).ok_or("TYPE_ERROR: duplicate type")?;
             }
-            Heading::Group(key, widths, first, limit) => (key, widths, first, limit),
-        };
-        let start = p;
-        for index in 0.. {
-            let binding = match column::instance(widths.len(), index) {
-                column::Instance::Done => break,
-                column::Instance::Plain => None,
-                column::Instance::Width(i) => Some((key, widths[i])),
-            };
-            let mut instance = Parser { binding, node_base: p.node_base, ..start };
-            let scope = Scope { exports: &funcs, paths: &paths, first, limit };
-            let mut f = instance.function(&types, scope).map_err(|e| match binding {
-                Some((key, width)) => format!("{e} ({} {key}={width})", start.peek()),
-                None => e,
-            })?;
-            let (action, total) = column::publish(
-                widths.len(), index, instance.used_width, expanded, instance.cursor.position - start.cursor.position,
-            );
-            match action {
-                0 => return Err(format!("TYPE_ERROR: {key} must specify a lane width")),
-                1 => return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name)),
-                2 => {}
-                3 => f.name = crate::emit::expand(
-                    column::generated_decl::omega_export_name, 0,
-                    &[&f.name, &crate::emit::decimal(binding.unwrap().1 as u128)],
-                ),
-                _ => unreachable!("invalid export action"),
+            Heading::Group(key, widths, first, limit) => {
+                (expanded, p.node_base) = p.cursor.expand_group(
+                    &mut host, key, &widths, first, limit, expanded, p.node_base)?;
             }
-            expanded = total;
-            let node_count = f.nodes.len();
-            let name = f.name.clone();
-            funcs.bind(name.as_bytes().to_vec(), f)
-                .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
-            paths.push(module);
-            p.cursor = instance.cursor;
-            p.node_base += node_count;
         }
     }
 }

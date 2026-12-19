@@ -6242,6 +6242,33 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
 }
 
 #[test]
+fn declaration_replays_use_the_same_scope_but_accumulate_retained_nodes() {
+    use column::{Cursor, GroupHost, Slot};
+    struct Host(Vec<(usize, u64)>);
+    impl<'a> GroupHost<'a, usize> for Host {
+        fn read_body(&self, at: &mut Cursor<'a>, binding: Option<(&'a str, u64)>,
+            first: usize, limit: usize, base: usize) -> Result<(usize, bool, usize)>
+        {
+            assert_eq!((at.position, first, limit), (0, 1, 4));
+            assert_eq!(at.take(2, Slot::Span).unwrap()[0].raw, "body");
+            let Some(("B", width)) = binding else { panic!() };
+            Ok((base, true, width as usize))
+        }
+        fn export(&mut self, base: usize, key: &str, width: Option<u64>, action: u64) -> Result<()> {
+            assert_eq!((key, action), ("B", 3));
+            self.0.push((base, width.unwrap()));
+            Ok(())
+        }
+    }
+    let tokens = front::lex("body ; next").unwrap();
+    let mut at = Cursor { tokens: &tokens, position: 0 };
+    let mut host = Host(Vec::new());
+    assert_eq!(at.expand_group(&mut host, "B", &[16, 8, 32], 1, 4, 4092, 3), Ok((4096, 59)));
+    assert_eq!(host.0, [(3, 16), (19, 8), (27, 32)]);
+    assert_eq!((at.position, at.tokens[0].raw), (2, "next"));
+}
+
+#[test]
 fn declaration_expansion_charges_each_extra_body_once() {
     let head = "@ instantiate ( B = [ 8 , 16 ] ) fn < const B : usize >";
     let body = "f ( x : Nat [ B ] ) -> Nat [ B ] requires x <= 1 ensures result == x { return x ; }";
