@@ -5,6 +5,7 @@ mod column;
 mod emit;
 #[path = "../src/finite.rs"]
 mod finite;
+use column::GateHost;
 #[path = "../src/front.rs"]
 mod front;
 #[path = "../src/limits.rs"]
@@ -5876,6 +5877,40 @@ fn generated_gate_plans_follow_the_oc01_truth_table() {
             }
         }
     }
+}
+
+#[test]
+fn actual_gate_outputs_follow_the_serialized_nands() {
+    let mut c = finite::Circuit::default();
+    c.inputs = 2;
+    for a in 1..=4 {
+        for b in 1..=4 {
+            for op in 0..=3 {
+                let out = column::emit_gate(&mut c, op, a, b).unwrap();
+                let bytes = c.bytes(2, out);
+                assert_eq!(column::emit_gate(&mut c, op, a, b).unwrap(), out);
+                assert_eq!(c.bytes(2, out), bytes);
+                for args in 0..4 {
+                    let mut v = vec![false, false, true, args & 1 != 0, args & 2 != 0];
+                    for g in bytes[12..].chunks_exact(4) {
+                        let i = u16::from_le_bytes([g[0], g[1]]) as usize;
+                        let j = u16::from_le_bytes([g[2], g[3]]) as usize;
+                        assert!(i > 0 && i <= j && j < v.len());
+                        v.push(!(v[i] && v[j]));
+                    }
+                    let (x, y) = (v[a as usize], v[b as usize]);
+                    assert_eq!(v[out as usize], [!x, x && y, x || y, x ^ y][op as usize]);
+                }
+            }
+        }
+    }
+    let mut full = finite::Circuit::default();
+    full.inputs = u16::MAX - 3;
+    let last = column::emit_gate(&mut full, 0, 3, 3).unwrap();
+    assert_eq!(last, u16::MAX);
+    assert_eq!(column::emit_gate(&mut full, 0, last, last).unwrap(), 3);
+    assert_eq!(column::emit_gate(&mut full, 1, 2, last).unwrap(), last);
+    assert_eq!(column::emit_gate(&mut full, 2, 3, 4).unwrap_err(), "PROOF_GAP: OC01 wire capacity");
 }
 
 #[test]

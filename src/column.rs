@@ -14231,6 +14231,134 @@ verus! {
     }
 }
 
+// Interpret a completed circuit at any fixed input. The host supplies the
+// NAND table, its exact complements and storage for substitution records.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait GateTrace {
+        spec fn levels(&self) -> Seq<bool>;
+    }
+
+    pub open spec fn levels_ok(t: Seq<bool>) -> bool {
+        t.len() == 65536 && !t[1] && t[2]
+    }
+
+    pub open spec fn logic(op: u8, x: bool, y: bool) -> bool {
+        match op { 0 => !x, 1 => x && y, 2 => x || y, _ => x != y }
+    }
+
+    pub open spec fn gate_prefix(p: [u64;8], s: [u16;7], last: int, t: Seq<bool>) -> bool {
+        let x = t[s[1] as int];
+        let y = t[s[2] as int];
+        let c = t[s[3] as int];
+        let d = t[s[4] as int];
+        let e = t[s[5] as int];
+        &&& 2 <= last <= 6
+        &&& last >= 3 ==> c == gate_value(p[0],p[1],x,y,false,false,false)
+        &&& last >= 4 ==> (p[2] != 0 || p[3] != 0) && d == gate_value(p[2],p[3],x,y,c,false,false)
+        &&& last >= 5 ==> (p[4] != 0 || p[5] != 0) && e == gate_value(p[4],p[5],x,y,c,d,false)
+        &&& last >= 6 ==> (p[6] != 0 || p[7] != 0) && t[s[6] as int] == gate_value(p[6],p[7],x,y,c,d,e)
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait GateTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> GateTrace for T {}
+
+pub(crate) trait GateHost: GateTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(self).levels()),
+        ensures r.is_ok() ==> {
+            let v = old(self).levels();
+            &&& final(self).levels() == v
+            &&& r.unwrap() != 0 && v[r.unwrap() as int] == !(v[a as int] && v[b as int])
+        },
+    ))]
+    fn nand(&mut self, a: u16, b: u16) -> Result<u16,String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(self.levels()),
+        ensures r != 0 ==> self.levels()[r as int] != self.levels()[x as int],
+    ))]
+    fn complement(&self, x: u16) -> u16;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires site[0] == site[4], 2 < site[1] < site[2] < site[3] < site[4],
+        ensures final(self).levels() == old(self).levels(),
+    ))]
+    fn save_site(&mut self, site: [u16;5]);
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires op <= 3, levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& t[r.unwrap() as int] == logic(op,t[a as int],t[b as int])
+    },
+))]
+pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Result<u16,String> {
+    let p = gate_plan(op,a,b);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(correct(p,op,a,b,t[a as int],t[b as int]));
+    }
+    let mut slots = [0,a,b,0,0,0,0];
+    let mut last: usize = 2;
+    while last < 6 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(gate_prefix(p,slots,last as int,host.levels())),
+            verus_proof_expr!(correct(p,op,a,b,host.levels()[a as int],host.levels()[b as int])),
+            verus_proof_expr!(slots[1] == a && slots[2] == b),
+            verus_proof_expr!(p[0] <= 2 && p[1] <= 2 && (p[0] != 0 || p[1] != 0)),
+            verus_proof_expr!(p[2] <= 3 && p[3] <= 3 && p[4] <= 4 && p[5] <= 4 && p[6] <= 5 && p[7] <= 5),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((6-last,));
+        let i = (last-2)*2;
+        let l = p[i];
+        let r = p[i+1];
+        let (_, [action]) = generated::omega_gate_action([l,r]);
+        let x = slots[l as usize];
+        let y = slots[r as usize];
+        let z = match action {
+            0 => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let t = host.levels();
+                    assert(3 <= last <= 5);
+                    assert(t[slots[last as int] as int] == evaluate(p,t[a as int],t[b as int]));
+                }
+                return Ok(slots[last]);
+            }
+            1 => y,
+            2 => match inverse(x,host.complement(x)) {
+                Some(w) => w,
+                None => host.nand(x,x)?,
+            },
+            _ => host.nand(x,y)?,
+        };
+        last += 1;
+        slots[last] = z;
+    }
+    let z = slots[last];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(gate_prefix(p,slots,last as int,t));
+        assert(last == 6);
+        assert(t[z as int] == evaluate(p,t[a as int],t[b as int]));
+        assert(correct(p,op,a,b,t[a as int],t[b as int]));
+    }
+    if let Some(site) = xor_site(op,last,a,b,slots[3],slots[4],z) {
+        host.save_site(site);
+    }
+    Ok(z)
+}
+
 /// A pair may only read input slots or already produced wires.
 #[cfg_attr(verus_keep_ghost, verus_spec(p =>
     requires op <= 3,

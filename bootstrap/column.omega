@@ -73,6 +73,15 @@ fn gate_plan(route:U64) -> Reg[8]
         select(route==7,4,0),select(route==7,5,0)];
 }
 
+// Interpret the pair before reading either slot. Zero is a marker, not a wire.
+fn gate_action(l:U64,r:U64) -> U64
+    witness(l=1,r=2)
+    requires l<=5 && r<=5
+    ensures result==select(l<=0,select(r<=0,0,1),select(r<=0,2,3))
+{
+    return select(l<=0,select(r<=0,0,1),select(r<=0,2,3));
+}
+
 // The host supplies quotient then remainder. Records emit low bytes first.
 fn wire_record(w:Reg[2,8]) -> Reg[2,8]
     witness(w=[1,0]) requires w[0]<=255
