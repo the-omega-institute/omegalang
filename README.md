@@ -245,12 +245,19 @@ For a fold it also checks the distinct state name, its type and width
 parameter use, and the exact position after the seed's equals sign.
 Using a width as a range bound alone does not declare a lane width.
 
+The expression loop calls the arithmetic, table and selection readers
+directly. The [lookup rule](bootstrap/operand.omega) caps inferred
+register lanes at 64 bits. An index past the end of a string returns
+zero. An out-of-range register index fails a local check. A selection
+checks its comparison before pairing the arms. The projection proof
+requires an index over the original body and sound stored views.
+
 The proof assumes correct token marks, valid name and type tables,
-and the actual export paths, flags and lengths. Rust attaches the matching
-private accumulator and index, supplies the selected callee and formals,
-binds SSA results, records checks and renders diagnostics. The loop
-assumes valid nonempty results from those requests. It does not prove
-the meaning of every result returned by the host.
+and the actual export paths, flags and lengths. Rust supplies the
+active default width and a fresh binding trace per request, retains
+the checked projection and retry flag for that request, binds SSA
+results and records checks at the operator. These host connections
+and the result of inlining a resolved callee remain assumptions.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.

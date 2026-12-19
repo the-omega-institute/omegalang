@@ -489,21 +489,25 @@ pub fn omega_finish_index(x: [u64; 5]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1u64 && x[0] <= x[1] && x[1] <= 128u64 && x[2] <= 64u64,
+    requires x[0] <= 1u64 && x[0] <= x[1] && x[1] <= 128u64 && x[2] <= 64u64 && x[3] <= 4096u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = (x[1] as int) - (x[0] as int);
-                let t1 = if (1u64 as int) <= (x[0] as int) { x[2] as int } else { 64u64 as int };
-                let t2 = if (x[0] as int) <= (1u64 as int) { t1 as int } else { 64u64 as int };
-                r.1[0] == t0 && r.1[1] == x[0] && r.1[2] == t2
+                let t0 = if (x[3] as int) <= (64u64 as int) { x[3] as int } else { 64u64 as int };
+                let t1 = (x[1] as int) - (x[0] as int);
+                let t2 = if (x[2] as int) <= (0u64 as int) { t0 as int } else { x[2] as int };
+                let t3 = if (1u64 as int) <= (x[0] as int) { t2 as int } else { 64u64 as int };
+                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 64u64 as int };
+                r.1[0] == t1 && r.1[1] == x[0] && r.1[2] == t4
             },
 ))]
-pub fn omega_lookup(x: [u64; 3]) -> (bool, [u64; 3]) {
-    assert!(x[0] <= 1u64 && x[0] <= x[1] && x[1] <= 128u64 && x[2] <= 64u64);
-    let t0 = x[1].checked_sub(x[0]).unwrap();
-    let t1 = if 1u64 <= x[0] { x[2] } else { 64u64 };
-    let t2 = if x[0] <= 1u64 { t1 } else { 64u64 };
-    (true, [t0, x[0], t2])
+pub fn omega_lookup(x: [u64; 4]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= 1u64 && x[0] <= x[1] && x[1] <= 128u64 && x[2] <= 64u64 && x[3] <= 4096u64);
+    let t0 = if x[3] <= 64u64 { x[3] } else { 64u64 };
+    let t1 = x[1].checked_sub(x[0]).unwrap();
+    let t2 = if x[2] <= 0u64 { t0 } else { x[2] };
+    let t3 = if 1u64 <= x[0] { t2 } else { 64u64 };
+    let t4 = if x[0] <= 1u64 { t3 } else { 64u64 };
+    (true, [t1, x[0], t4])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

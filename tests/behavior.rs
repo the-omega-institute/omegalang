@@ -5089,6 +5089,23 @@ fn byte_rule(literal: &str) -> String {
 }
 
 #[test]
+fn lookup_arithmetic_preserves_index_and_distinguishes_text_padding() {
+    let src = r#"fn mix(v:Reg[3],i:U64)->U64 witness(v=[5,8,13],i=2)
+        requires i<=2 && v[0]<=100 && v[1]<=100 && v[2]<=100
+        ensures result==v[i]+byte(i,"ab") {return v[i]+byte(i,"ab");}"#;
+    let f = front::parse(src).unwrap().remove(0);
+    let circuit = finite::encode(&f).unwrap();
+    for (i,expected) in [(0,102), (1,106), (2,13)] {
+        let input = [5,8,13,i];
+        assert_eq!(native::interpret(&f, &input).unwrap().1, [expected]);
+        assert_eq!(circuit.observe(&input).unwrap().1, [expected]);
+    }
+    let invalid = front::parse(&src.replace("i<=2", "i<=3")).unwrap().remove(0);
+    assert!(native::interpret(&invalid, &[5,8,13,3]).unwrap_err().contains("register index"));
+    assert!(proof::validate(&invalid).unwrap_err().contains("register index"));
+}
+
+#[test]
 fn finite_byte_lookup_and_literal_scanning() {
     let literal = r#""A//(\"\\\n)\u03c0$}""#;
     let bytes = "A//(\"\\\n)\u{03c0}$}".as_bytes();
@@ -7195,6 +7212,27 @@ fn zero_contract_rejects_wrong_sources_and_preserves_call_and_overflow_checks() 
     let wide = "fn wide(x:Nat[128])->Nat[128] witness(x=[0,0])
         requires x[1]<=0 ensures result==x {return x+0;}";
     assert!(proof::validate(&front::parse(wide).unwrap()[0]).is_err());
+}
+
+#[test]
+fn selection_uses_the_requested_axis_and_preserves_the_other_lane() {
+    let src = "fn pick(x:Reg[2,8],y:Reg[2,8],i:U64)->Reg[2,8] witness(x=[1,2],y=[5,7],i=0)
+        requires i<=1 ensures forall j in 0..2 => result[j]==select(x[i]<=y[i],x[j],y[j])
+        {return select(x[i]<=y[i],x,y);}";
+    for equal in [false,true] {
+        let program = if equal { src.replace("x[i]<=y", "x[i]==y") } else { src.to_owned() };
+        let f = front::parse(&program).unwrap().remove(0);
+        let cert = finite::encode(&f).unwrap();
+        for (x,y) in [([0,255],[255,0]), ([3,5],[3,4]), ([8,7],[9,7])] {
+            for i in 0..2 {
+                let yes = if equal { x[i] == y[i] } else { x[i] <= y[i] };
+                let expected = if yes { x } else { y };
+                let input = [x[0],x[1],y[0],y[1],i as u64];
+                assert_eq!(native::interpret(&f, &input).unwrap().1, expected);
+                assert_eq!(cert.observe(&input).unwrap().1, expected);
+            }
+        }
+    }
 }
 
 #[test]

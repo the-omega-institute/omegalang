@@ -146,13 +146,16 @@ fn finish_index(source:U64,valid:U64,number:U64,project:U64,closed:U64) -> U64
 // A register starts at its last slot and checks that inclusive bound.
 // Text covers every byte and falls back to zero. Return the number of
 // tests, whether to seed and constrain a register, and the result width.
-fn lookup(reg:U64,n:U64,width:U64) -> Reg[3]
-    witness(reg=1,n=3,width=8)
-    requires reg<=1 && reg<=n && n<=128 && width<=64
-    ensures result==[n-reg,reg,select(reg==1,width,64)]
+fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[3]
+    witness(reg=1,n=3,width=0,fallback=8)
+    requires reg<=1 && reg<=n && n<=128 && width<=64 && fallback<=4096
+    ensures result==[n-reg,reg,select(reg==1,select(width<=0,
+        select(fallback<=64,fallback,64),width),64)]
 {
-    return [n-reg,reg,select(reg==1,width,64)];
+    let lane=select(fallback<=64,fallback,64);
+    return [n-reg,reg,select(reg==1,select(width<=0,lane,width),64)];
 }
+
 
 fn fresh(alias:U64,known:U64) -> U64
     witness(alias=0,known=0) requires alias<=1 && known<=1
