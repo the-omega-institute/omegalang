@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, Heading, Pair, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
+    column::{self, DeclError, Pair, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
 };
 use std::{cell::RefCell, collections::{BTreeMap, btree_map::Entry}, sync::LazyLock};
 
@@ -910,20 +910,18 @@ fn declaration_error(e: DeclError<'_>) -> String {
 }
 
 struct Declarations<'a> {
-    types: Types,
     funcs: Symbols<Function>,
     paths: Vec<&'a [Token<'a>]>,
-    module: &'a [Token<'a>],
 }
 
 impl<'a> column::GroupHost<'a, Function> for Declarations<'a> {
-// verus-boundary 03b97d2e6452c1db004a285eeae9abafeae38cc2d98188b375e91c1b5145eaba Read the same body with a fresh width binding and return its consumed span and retained node count.
-    fn read_body(&self, at: &mut column::Cursor<'a>, binding: Option<(&'a str,u64)>,
+    // verus-boundary a073cb96cc4dbd434028ec9e2e01ef80352f18af8ddef5ce42e017604307a557 Read the same body with a fresh width binding and return its consumed span and retained node count.
+    fn read_body(&self, at: &mut column::Cursor<'a>, types: &Types, binding: Option<(&'a str,u64)>,
         first: usize, limit: usize, base: usize) -> Result<(Function,bool,usize)>
     {
         let mut parser = Parser { cursor: *at, binding, node_base: base, used_width: false };
         let scope = Scope { exports: &self.funcs, paths: &self.paths, first, limit };
-        let f = parser.function(&self.types, scope).map_err(|e| match binding {
+        let f = parser.function(types, scope).map_err(|e| match binding {
             Some((key, width)) => format!("{e} ({} {key}={width})", at.tokens.first().map_or("", |t| t.raw)),
             None => e,
         })?;
@@ -932,8 +930,8 @@ impl<'a> column::GroupHost<'a, Function> for Declarations<'a> {
         Ok((f,parser.used_width,n))
     }
 
-// verus-boundary 95152659ef702229d5e1a0d1158a1307753644066fa507d5573a7162c1d6f127 Record one accepted instance and its module path or format the first publication error.
-    fn export(&mut self, mut f: Function, key: &str, width: Option<u64>, action: u64) -> Result<()> {
+    // verus-boundary 34ac2fc1605553d7aab78fae36a7359140f818a965cd39c64373d18901d3be7c Record one accepted instance and its module path or format the first publication error.
+    fn export(&mut self, mut f: Function, module: &'a [Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<()> {
         match action {
             0 => return Err(format!("TYPE_ERROR: {key} must specify a lane width")),
             1 => return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name)),
@@ -947,42 +945,24 @@ impl<'a> column::GroupHost<'a, Function> for Declarations<'a> {
         let name = f.name.clone();
         self.funcs.bind(name.as_bytes().to_vec(), f)
             .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
-        self.paths.push(self.module);
+        self.paths.push(module);
         Ok(())
     }
 }
 
-// verus-boundary b7dd39f950315a395163db4693dad4c15fff5b8477c3f23baa5bb900b4f50d92 Apply accepted declaration reads and scope changes to the module stream.
+// verus-boundary d9dec048ee29fad7d1754115f844063f750266a8efbd2f97fa5df4e7e8d403b4 Supply the source and empty export table to the checked declaration stream and format failures.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
+    use column::StreamError;
     let tokens = lex(src)?;
-    let mut p = Parser {
-        cursor: column::Cursor { tokens: &tokens, position: 0 },
-        node_base: 0,
-        binding: None,
-        used_width: false,
-    };
-    let mut expanded = tokens.len();
-    let mut host = Declarations {
-        types: column::symbols(), funcs: column::symbols(), paths: Vec::new(), module: &[],
-    };
-    let mut module_start = 0;
-    loop {
-        match p.cursor.heading(module_start, host.funcs.values.len()).map_err(declaration_error)? {
-            Heading::End => return Ok(host.funcs.values),
-            Heading::Module(path, begin) => {
-                host.types = column::symbols();
-                host.module = path;
-                module_start = begin;
-            }
-            Heading::Alias(name) => {
-                let ty = p.ty(&host.types)?;
-                p.cursor.end_alias().map_err(declaration_error)?;
-                host.types.bind(name.as_bytes().to_vec(), ty).ok_or("TYPE_ERROR: duplicate type")?;
-            }
-            Heading::Group(key, widths, first, limit) => {
-                (expanded, p.node_base) = p.cursor.expand_group(
-                    &mut host, key, &widths, first, limit, expanded, p.node_base)?;
-            }
-        }
+    let mut at = column::Cursor { tokens: &tokens, position: 0 };
+    let mut host = Declarations { funcs: column::symbols(), paths: Vec::new() };
+    match at.declarations(&mut host) {
+        Ok(()) => Ok(host.funcs.values),
+        Err(StreamError::Grammar(e)) => Err(declaration_error(e)),
+        Err(StreamError::Signature(e)) => Err(Parser {
+            cursor: at, node_base: 0, binding: None, used_width: false,
+        }.signature_error(e)),
+        Err(StreamError::Duplicate) => Err("TYPE_ERROR: duplicate type".into()),
+        Err(StreamError::Body(e)) => Err(e),
     }
 }

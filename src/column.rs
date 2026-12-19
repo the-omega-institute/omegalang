@@ -4064,14 +4064,14 @@ pub(crate) trait GroupHost<'a,T>: GroupTrace {
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
             && final(at).position > old(at).position && r.unwrap().2 + base <= 4096,
     ))]
-    fn read_body(&self, at: &mut Cursor<'a>, binding: Option<(&'a str,u64)>,
+    fn read_body(&self, at: &mut Cursor<'a>, types: &Symbols<Type>, binding: Option<(&'a str,u64)>,
         first: usize, limit: usize, base: usize) -> Result<(T,bool,usize),String>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires action <= 3, action == 2 ==> width.is_none(), action == 3 ==> width.is_some(),
         ensures r.is_ok() ==> action >= 2 && final(self).widths() == old(self).widths().push(width),
     ))]
-    fn export(&mut self, item: T, key: &str, width: Option<u64>, action: u64) -> Result<(),String>;
+    fn export(&mut self, item: T, module: &'a [Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<(),String>;
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4121,7 +4121,8 @@ impl<'a> Cursor<'a> {
             &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).widths()[start+j] == group_width(ws@,j)
         },
     ))]
-    pub(crate) fn expand_group<T,H: GroupHost<'a,T>>(&mut self, host: &mut H, key: &'a str,
+    pub(crate) fn expand_group<T,H: GroupHost<'a,T>>(&mut self, host: &mut H,
+        types: &Symbols<Type>, module: &'a [Token<'a>], key: &'a str,
         ws: &[u64], first: usize, limit: usize, size: usize, base: usize) -> Result<(usize,usize),String>
     {
         let (mut i, mut total, mut nodes) = (0usize, size, base);
@@ -4142,10 +4143,10 @@ impl<'a> Cursor<'a> {
             let (width, copies, next) = instance(ws,i);
             let mut end = *self;
             let binding = match width { Some(w) => Some((key,w)), None => None };
-            let (item, used, added) = host.read_body(&mut end,binding,first,limit,nodes)?;
+            let (item, used, added) = host.read_body(&mut end,types,binding,first,limit,nodes)?;
             let (action, charged, after) = publish(width.is_some(),used,total,copies,
                 end.position - self.position,nodes,added);
-            host.export(item,key,width,action)?;
+            host.export(item,module,key,width,action)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
@@ -4158,6 +4159,98 @@ impl<'a> Cursor<'a> {
             i = next;
             total = charged;
             nodes = after;
+        }
+    }
+}
+
+pub(crate) enum StreamError<'a> {
+    Grammar(DeclError<'a>),
+    Signature(SignatureError<'a>),
+    Duplicate,
+    Body(String),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn marked_stream(c: Cursor<'_>) -> bool {
+        &&& marked_types(c)
+        &&& forall|i:int| 0 <= i < c.tokens.len() ==> #[trigger] c.tokens[i].raw.spec_bytes().len() > 0
+    }
+
+    proof fn stream_suffix(a: Cursor<'_>, b: Cursor<'_>)
+        requires marked_stream(a), suffix_of(a,b),
+        ensures marked_stream(b),
+    {
+        type_suffix(a,a,b);
+        assert forall|i:int| 0 <= i < b.tokens.len() implies
+            #[trigger] b.tokens[i].raw.spec_bytes().len() > 0 by {
+            assert(b.tokens[i] == a.tokens[i + b.position - a.position]);
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_stream(*old(self)), old(self).position == 0, old(host).widths().len() == 0,
+        ensures r.is_ok() ==> final(self).tokens.len() == 0
+            && final(self).position == old(self).tokens.len()
+            && 0 < final(host).widths().len() <= final(self).position,
+    ))]
+    pub(crate) fn declarations<T,H: GroupHost<'a,T>>(&mut self, host: &mut H)
+        -> Result<(),StreamError<'a>>
+    {
+        use StreamError::*;
+        let mut types: Symbols<Type> = symbols();
+        let mut module: &'a [Token<'a>] = &[];
+        let (mut first, mut exports, mut nodes) = (0usize,0usize,0usize);
+        let mut size = self.tokens.len();
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(marked_stream(*self) && types.checked_types()),
+                verus_proof_expr!(self.position + self.tokens.len() == old(self).tokens.len()),
+                verus_proof_expr!(host.widths().len() == exports),
+                first <= exports, exports <= self.position, size <= 4096, nodes <= 4096,
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(self.tokens.len());
+            #[cfg(verus_keep_ghost)]
+            let before = *self;
+            let head = self.heading(first,exports).map_err(|e| Grammar(e))?;
+            #[cfg(verus_keep_ghost)]
+            proof! { stream_suffix(before,*self); }
+            #[cfg(verus_keep_ghost)]
+            let rest = *self;
+            match head {
+                Heading::End => return Ok(()),
+                Heading::Module(path,begin) => {
+                    types = symbols();
+                    module = path;
+                    first = begin;
+                }
+                Heading::Alias(name) => {
+                    let (ty,_) = self.resolved_type(&types,None,false).map_err(|e| Signature(e))?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { stream_suffix(rest,*self); }
+                    #[cfg(verus_keep_ghost)]
+                    let end = *self;
+                    self.end_alias().map_err(|e| Grammar(e))?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { stream_suffix(end,*self); }
+                    let mut key = Vec::new();
+                    key.extend_from_slice(name.as_bytes());
+                    if types.bind(key,ty).is_none() { return Err(Duplicate); }
+                }
+                Heading::Group(key,widths,start,limit) => {
+                    let totals = self.expand_group(host,&types,module,key,&widths,start,limit,size,nodes)
+                        .map_err(|e| Body(e))?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { stream_suffix(rest,*self); }
+                    size = totals.0;
+                    nodes = totals.1;
+                    exports += if widths.is_empty() { 1 } else { widths.len() };
+                }
+            }
         }
     }
 }
