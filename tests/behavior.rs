@@ -49,6 +49,38 @@ fn block_locals_are_private_to_each_return() {
 }
 
 #[test]
+fn block_restores_parameters_across_interleaved_local_names() {
+    use front::Atom::{Param, Temp};
+    let src = "fn debit(z:U64,b:U64)->(bool,U64) witness(z=5,b=2)
+        requires z<=9 && b<=9
+        ensures result.0==true ==> (z>=b && result.1==z-b)
+        ensures result.0==false ==> (exists i in 0..1 => result.1<b) && result.1==z
+        { if z>=b {let aa=z;let zz=b;let m=aa-zz;return (true,m);}
+          else {let m=z;let aa=m;let zz=aa;return (false,zz);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(f.result, [Temp(0)]);
+    assert_eq!(f.fallback, [Param(0)]);
+    assert_eq!(f.otherwise, [(Param(0), Param(0))]);
+    let c = finite::encode(&f).unwrap();
+    for z in 0..=9 {
+        for b in 0..=9 {
+            let expected = if z >= b { (true, vec![z-b]) } else { (false, vec![z]) };
+            assert_eq!(native::interpret(&f,&[z,b]).unwrap(),expected);
+            assert_eq!(c.observe(&[z,b]).unwrap(),expected);
+        }
+    }
+    for (from,to,error) in [
+        ("let m=z;","","TYPE_ERROR: unbound m"),
+        ("==z-b","==m","TYPE_ERROR: unbound m"),
+        ("result.1<b","aa<b","TYPE_ERROR: unbound aa"),
+        ("let m=aa-zz;","let b=aa-zz;","TYPE_ERROR: reassignment"),
+    ] {
+        assert_eq!(front::parse(&src.replace(from,to)).unwrap_err(),error);
+    }
+}
+
+#[test]
 fn block_checks_rhs_before_binding_and_then_checks_terminator() {
     let head = "fn f(x:U64)->U64 witness(x=3) requires x<=4 ensures result==x {";
     for (stmt, error) in [
@@ -207,6 +239,33 @@ fn contract_reads_keep_formals_and_switch_to_a_distinct_fallback() {
     }
     assert_eq!(error("result.1==y","result.1==y+1"),
         "PROOF_GAP: fallback contract requires inputs or constants");
+}
+
+#[test]
+fn contract_reuses_body_nodes_only_on_the_success_path() {
+    use front::Atom::{Param, Temp};
+    let pair = "fn debit(z:U64,b:U64)->(bool,U64) witness(z=5,b=2)
+        requires z<=9 && b<=9
+        ensures result.0==true ==> (z>=b && result.1==z-b)
+        ensures result.0==false ==> (exists i in 0..1 => z<b) && result.1==z
+        {if z>=b {return (true,z-b);} else {return (false,z);}}";
+    let f = front::parse(pair).unwrap().remove(0);
+    assert_eq!(f.post, [(Temp(0),Temp(0))]);
+    assert_eq!(f.otherwise, [(Param(0),Param(0))]);
+    proof::validate(&f).unwrap();
+
+    let fresh = "PROOF_GAP: unsupported contract or unmatched expression";
+    let detached = "PROOF_GAP: fallback contract requires inputs or constants";
+    let reused = pair.replace("&& result.1==z\n", "&& result.1==z-b\n");
+    assert_eq!(front::parse(&reused).unwrap_err(), detached);
+    let changed = |s: &str| s.replace("==z-b)", "==z+b)");
+    assert_eq!(front::parse(&changed(pair)).unwrap_err(), fresh);
+    assert_eq!(front::parse(&changed(&reused)).unwrap_err(), detached);
+
+    let plain = "fn add(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=9 && b<=9
+        ensures result==a+b {return a+b;}";
+    proof::validate(&front::parse(plain).unwrap()[0]).unwrap();
+    assert_eq!(front::parse(&plain.replace("==a+b","==a+b+1")).unwrap_err(), fresh);
 }
 
 #[test]

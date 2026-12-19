@@ -5723,16 +5723,23 @@ pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) 
     guard_slot(true, guard.len(), actual.len(), i) == 1 && same_bound(guard[i], actual[0])
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires look <= 33, branch <= 2,
-    ensures
-        look == 14 ==> r[0] == 0,
-        look == 1 ==> ext_equal(r, [1u64,3,1,1,40,2,8,3,if branch == 0 {10} else {3},10]),
-        look != 1 && look != 14 ==> match branch {
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn statement_plan(look: u64, branch: u64, r: [u64;10]) -> bool {
+        &&& r[0] <= 2
+        &&& look == 14 ==> r[0] == 0
+        &&& look == 1 ==> ext_equal(r, [1u64,3,1,1,40,2,8,3,if branch == 0 {10} else {3},10])
+        &&& look != 1 && look != 14 ==> match branch {
             0 => ext_equal(r, [2u64,1,2,4,5,7,8,3,10,10]),
             1 => ext_equal(r, [2u64,4,3,4,5,6,8,9,3,10]),
             _ => ext_equal(r, [2u64,4,3,4,5,7,8,9,3,10]),
-        },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires look <= 33, branch <= 2,
+    ensures statement_plan(look,branch,r),
 ))]
 fn statement(look: u64, branch: u64) -> [u64; 10] {
     generated_body::omega_statement([look, branch]).1
@@ -5767,13 +5774,12 @@ impl<T> LocalTrace for T {}
 
 pub(crate) trait LocalHost<'a>: LocalTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)), marked_types(*old(at)), old(names).valid(),
-        ensures r.is_ok() ==> *final(names) == *old(names)
-            && suffix_of(*old(at),*final(at)) && final(at).position > old(at).position
+        requires well_marked(*old(at)), marked_types(*old(at)), names.valid(),
+        ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && final(at).position > old(at).position
             && final(self).evaluations() == old(self).evaluations().push(
-                (old(at).position,final(at).position,*old(names),r.unwrap())),
+                (old(at).position,final(at).position,*names,r.unwrap())),
     ))]
-    fn expression(&mut self, at: &mut Cursor<'a>, names: &mut Symbols<Value>)
+    fn expression(&mut self, at: &mut Cursor<'a>, names: &Symbols<Value>)
         -> Result<Value,String>;
 }
 
@@ -5837,7 +5843,7 @@ verus! {
         pub closed spec fn snapshot(&self) -> Self { *self }
 
         proof fn same_index(&self, prior: Symbols<Value>)
-            requires prior.valid(), self.keys == prior.keys, self.order == prior.order,
+            requires prior.valid(), self.keys@ == prior.keys@, self.order@ == prior.order@,
                 self.values.len() == prior.values.len(),
             ensures self.valid(),
         {
@@ -5892,11 +5898,13 @@ verus! {
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).valid(),
+            statement_plan(if old(self).tokens.len() == 0 { 0 } else { old(self).tokens[0].body },branch,code),
         ensures r.is_ok() ==> {
             let rows = final(host).evaluations();
             let (start,end,scope,value) = rows.last();
             let base = old(self).position;
             let ts = old(self).tokens@;
+            &&& r.unwrap().is_none() == (code[0] == 1)
             &&& rows.len() > 0 && rows.drop_last() == old(host).evaluations()
             &&& suffix_of(*old(self),*final(self)) && base < final(self).position
             &&& final(names).valid() && scope == *old(names) && start < end
@@ -5917,10 +5925,9 @@ impl<'a> Cursor<'a> {
         },
     ))]
     fn read_statement<H: LocalHost<'a>>(&mut self, names: &mut Symbols<Value>,
-        host: &mut H, branch: u64, binding: Option<(&[u8],u64)>) -> Result<Option<Value>,StatementError<'a>>
+        host: &mut H, code: [u64;10], branch: u64, binding: Option<(&[u8],u64)>) -> Result<Option<Value>,StatementError<'a>>
     {
         let ts = self.tokens;
-        let code = statement(if ts.is_empty() { 0 } else { ts[0].body },branch);
         if code[0] == 0 { return Err(StatementError::Loop); }
         self.statement_marks(&code,3,code[1] as usize,binding)?;
         #[cfg(verus_keep_ghost)]
@@ -5977,7 +5984,9 @@ impl<'a> Cursor<'a> {
             let (start,end,scope,value) = rows.last();
             let base = old(self).position;
             &&& rows.len() > 0 && suffix_of(*old(self),*final(self))
-            &&& *final(names) == scope && value == r.unwrap()
+            &&& final(names).valid() && final(names).keys@ == old(names).keys@
+            &&& final(names).values@ == old(names).values@ && final(names).order@ == old(names).order@
+            &&& value == r.unwrap()
             &&& local_rows(old(self).tokens@,base as int,*old(names),rows.drop_last(),
                 scope,start - if branch == 0 { 1int } else { 4 },binding)
             &&& block_return(old(self).tokens@,branch,start-base,end-base,final(self).position-base)
@@ -5992,13 +6001,21 @@ impl<'a> Cursor<'a> {
             assert(local_rows(self.tokens@,self.position as int,*names,
                 host.evaluations(),*names,self.position as int,binding));
         }
+        let count = names.values.len();
+        let mut saved = Vec::new();
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self))),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self)),
                 verus_proof_expr!(suffix_of(*old(self),*self)), branch <= 2,
-                verus_proof_expr!(names.valid()),
+                verus_proof_expr!(names.valid() && old(names).valid()),
+                verus_proof_expr!(count == old(names).values.len() && count <= names.values.len()),
+                verus_proof_expr!(names.keys@.take(count as int) == old(names).keys@),
+                verus_proof_expr!(names.values@.take(count as int) == old(names).values@),
+                verus_proof_expr!(if names.values.len() == count {
+                    names.order@ == old(names).order@ && saved.len() == 0
+                } else { saved@ == old(names).order@ }),
                 verus_proof_expr!(local_rows(old(self).tokens@,old(self).position as int,old(names).snapshot(),
                     host.evaluations(),names.snapshot(),self.position as int,binding)),
             ]);
@@ -6006,7 +6023,15 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases(self.tokens.len());
             #[cfg(verus_keep_ghost)]
             let entry: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
-            let result = self.read_statement(names, host, branch, binding)?;
+            let ts = self.tokens;
+            let code = statement(if ts.is_empty() { 0 } else { ts[0].body },branch);
+            let action = generated_validation::omega_block_names([
+                code[0],count as u64,names.values.len() as u64,
+            ]).1[0];
+            if action == 1 { saved.extend_from_slice(&names.order); }
+            #[cfg(verus_keep_ghost)]
+            let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(*names));
+            let result = self.read_statement(names, host, code, branch, binding)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 suffix_step(*old(self), entry@, *self);
@@ -6020,6 +6045,8 @@ impl<'a> Cursor<'a> {
                 if result.is_none() {
                     assert(ts[1] == all[i+1]);
                     assert(ts[2] == all[i+2]);
+                    assert(ext_equal(names.keys@.take(count as int),prior@.keys@.take(count as int)));
+                    assert(ext_equal(names.values@.take(count as int),prior@.values@.take(count as int)));
                     assert(local_rows(all@,old(self).position as int,*old(names),host.evaluations(),
                         *names,self.position as int,binding)) by {
                         reveal(local_rows);
@@ -6034,7 +6061,21 @@ impl<'a> Cursor<'a> {
                     }
                 }
             }
-            if let Some(v) = result { return Ok(v); }
+            if let Some(v) = result {
+                if action == 2 {
+                    names.keys.truncate(count);
+                    names.values.truncate(count);
+                    names.order = saved;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(names.keys@ == old(names).keys@);
+                    assert(names.values@ == old(names).values@);
+                    assert(names.order@ == old(names).order@);
+                    names.same_index(*old(names));
+                }
+                return Ok(v);
+            }
         }
     }
 }
@@ -6058,25 +6099,23 @@ pub(crate) enum Phase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Store { Success, Predicate, Detached }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContractRead {
     pub calls: bool,
     pub mode: u64,
-    pub store: Store,
+    pub detached: bool,
+    pub views: bool,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn equality_clause(single: bool) -> ContractRead {
-        ContractRead { calls: single, mode: if single { 2 } else { 3 }, store: Store::Success }
+        ContractRead { calls: single, mode: if single { 2 } else { 3 }, detached: false, views: true }
     }
     pub(crate) closed spec fn complement_clause() -> ContractRead {
-        ContractRead { calls: false, mode: 4, store: Store::Predicate }
+        ContractRead { calls: false, mode: 4, detached: false, views: false }
     }
     pub(crate) closed spec fn fallback_clause() -> ContractRead {
-        ContractRead { calls: false, mode: 1, store: Store::Detached }
+        ContractRead { calls: false, mode: 1, detached: true, views: false }
     }
 }
 
@@ -6247,7 +6286,7 @@ pub(crate) trait BodyHost<'a>: ContractHost<'a> {
         ensures r == old(self).formals(), final(self).steps() == old(self).steps(),
             final(self).reads() == old(self).reads(),
     ))]
-    fn seal(&mut self) -> Symbols<Value>;
+    fn seal(&mut self, size: usize) -> Symbols<Value>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)),
@@ -6272,7 +6311,7 @@ pub(crate) trait BodyHost<'a>: ContractHost<'a> {
 
 enum Prepared {
     Countdown,
-    Bind(Procedure, Conditions, usize, Value, Option<Value>),
+    Bind(Procedure, Conditions, usize, Value, Option<Value>, usize),
 }
 
 impl Procedure {
@@ -6289,13 +6328,13 @@ impl Procedure {
             &&& match r.unwrap() {
                 Prepared::Countdown => self.code[1] == 3 && self.code[2] == 44
                     && h.len() == 0 && *final(body) == *old(body),
-                Prepared::Bind(p,g,n,v,f) => {
+                Prepared::Bind(p,g,n,v,f,size) => {
                     let j = if paired { 1int } else { 0 };
                     &&& self.code[1] == if paired { 11int } else { 4 }
                     &&& p.code == self.code && p.valid() && p.at == p.code[1]
                     &&& h.len() == if paired { 3int } else { 1 }
                     &&& h[j].0 == Phase::Block(true,j as u64)
-                    &&& h[j].2.is_some() && output_words(h[j].2.unwrap(),ret,v)
+                    &&& h[j].3 == size && h[j].2.is_some() && output_words(h[j].2.unwrap(),ret,v)
                     &&& if paired {
                         &&& h[0].0 == Phase::Guard && Some(g) == h[0].1 && n == h[0].3 && n >= prefix
                         &&& h[2].0 == Phase::Fallback(false,2) && h[2].3 == 0
@@ -6313,6 +6352,7 @@ impl Procedure {
         let mut guard = Vec::new();
         let mut end = prefix;
         let mut main: Option<Value> = None;
+        let mut size: usize = 0;
         let mut other: Option<Value> = None;
         let mut plan = Procedure { code: self.code, at: self.at };
         loop {
@@ -6323,6 +6363,7 @@ impl Procedure {
                 verus_proof_expr!(input_type(ret) && *post == *old(post) && well_marked(*post)),
                 verus_proof_expr!(well_marked(*old(body)) && well_marked(*body) && suffix_of(*old(body),*body)),
                 verus_proof_expr!(plan.at == 2 ==> *body == *old(body)),
+                verus_proof_expr!(main.is_some() ==> host.steps()[if self.code[1] == 11 { 1int } else { 0 }].3 == size),
                 verus_proof_expr!(plan.body_prefix(host.steps(),prefix,ret,&guard,end,&main,&other)),
             ]);
             #[cfg(verus_keep_ghost)]
@@ -6346,7 +6387,7 @@ impl Procedure {
                     Err(e) => return Err(Host(e)),
                 },
                 Phase::Block(calls,mode) => match host.block(body,calls,mode,false) {
-                    Ok((v,_)) => main = Some(v),
+                    Ok((v,n)) => { main = Some(v); size = n; }
                     Err(e) => return Err(Host(e)),
                 },
                 Phase::Fallback(calls,mode) => {
@@ -6366,7 +6407,7 @@ impl Procedure {
                         Ok(v) => v,
                         Err(e) => return Err(Return(e)),
                     };
-                    return Ok(Prepared::Bind(plan,guard,end,v,other));
+                    return Ok(Prepared::Bind(plan,guard,end,v,other,size));
                 }
                 _ => return Err(Return(ReturnError::Suffix)),
             }
@@ -6512,7 +6553,7 @@ impl<'a> Cursor<'a> {
             }
             i += 1;
         }
-        if !contract_accept(true, post.len() - 4, true) { return Err(LoopError::Suffix); }
+        if !contract_accept(true, post.len() - 4, 0, 0) { return Err(LoopError::Suffix); }
         self.tokens = &body[22..];
         self.position += 22;
         Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] })
@@ -6520,10 +6561,10 @@ impl<'a> Cursor<'a> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (same && (if finished { count == 0 } else { count > 0 })),
+    ensures r == (expected == actual && (if finished { count == 0 } else { count > 0 })),
 ))]
-pub fn contract_accept(finished: bool, count: usize, same: bool) -> bool {
-    generated_body::omega_accept([finished as u64, count as u64, same as u64]).1[0] == 1
+fn contract_accept(finished: bool, count: usize, expected: usize, actual: usize) -> bool {
+    generated_body::omega_accept([finished as u64, count as u64, expected as u64, actual as u64]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -8444,6 +8485,18 @@ impl<'s,T> Expression<'s,T> {
         let token = c.position;
         let src = host.inputs();
         let (names,lane,folding) = scope.view(src.names,src.lane);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|key:Seq<u8>| match #[trigger] names.binding(key) {
+                Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
+                None => true,
+            } by {
+                if names.binding(key) != src.names.binding(key) {
+                    assert(names.local.is_some());
+                    assert(scope.current.is_some());
+                }
+            }
+        }
         let item = match self.operand(c,&names,lane,src.binding,src.pair,folding,src.calls,src.mode) {
             Ok(item) => item,
             Err(e) => return Err(ReadError::Operand(e)),
@@ -9877,10 +9930,10 @@ impl Definition {
                 &&& output_words(h[2].2.unwrap(),ret,f) && o.fallback == f.lanes
                 &&& all_available(f.lanes@) && publishes(rows[1].1,names,key@,f)
                 &&& rows[1].0 == complement_clause() && rows[2].0 == fallback_clause()
-                &&& rows[1].1 == rows[2].1 && rows[1].4 == 0 && rows[2].4 == 0
+                &&& rows[1].1 == rows[2].1 && rows[1].4 == h[1].3 && rows[2].4 == 0
                 &&& rows[2].2 == o.otherwise
             } else {
-                &&& d.guard.len() == 0 && d.prefix == prefix && rows[0].4 == 0
+                &&& d.guard.len() == 0 && d.prefix == prefix && rows[0].4 == h[0].3
                 &&& o.fallback.len() == 0 && o.otherwise.len() == 0
             }
         }
@@ -9922,13 +9975,13 @@ pub(crate) fn definition<'a,H: BodyHost<'a>>(body: &mut Cursor<'a>, post: &mut C
             let out = Outputs { result, fallback: Vec::new(), post: Vec::new(), otherwise: Vec::new() };
             return Ok(Definition { keep, guard: Vec::new(), prefix, out, countdown: Some(c) });
         }
-        Prepared::Bind(plan,guard,end,success,fallback) => {
+        Prepared::Bind(plan,guard,end,success,fallback,size) => {
             #[cfg(verus_keep_ghost)]
             proof! { assert(look != 14 && pair == fallback.is_some()); }
-            let names = host.seal();
+            let names = host.seal(size);
             let mut result_key = Vec::new();
             result_key.extend_from_slice(key);
-            let out = plan.contract(body,post,names,result_key,success,fallback,&guard,host)?;
+            let out = plan.contract(body,post,names,result_key,success,fallback,&guard,size,host)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(ext_equal(result_key@,key@));
@@ -9963,15 +10016,15 @@ verus! {
 
 pub(crate) trait ContractHost<'a>: BodyTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)), old(names).valid(),
+        requires well_marked(*old(at)), names.valid(),
             phase == equality_clause(true) || phase == equality_clause(false)
                 || phase == complement_clause() || phase == fallback_clause(),
-        ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && *final(names) == *old(names)
+        ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
             && final(self).steps() == old(self).steps()
             && final(self).reads() == old(self).reads().push(
-                (phase,*old(names),r.unwrap().0,r.unwrap().1,r.unwrap().2)),
+                (phase,*names,r.unwrap().0,r.unwrap().1,r.unwrap().2)),
     ))]
-    fn clause(&mut self, phase: ContractRead, at: &mut Cursor<'a>, names: &mut Symbols<Value>,
+    fn clause(&mut self, phase: ContractRead, at: &mut Cursor<'a>, names: &Symbols<Value>,
         guard: &[(Atom,Atom)]) -> Result<(Conditions,Conditions,usize), String>;
 }
 
@@ -10059,15 +10112,15 @@ impl Procedure {
             &&& if fallback.is_some() {
                 &&& rows[1].0 == complement_clause() && rows[2].0 == fallback_clause()
                 &&& publishes(rows[1].1,names,key@,fallback.unwrap())
-                &&& rows[1].1 == rows[2].1 && rows[1].4 == 0
+                &&& rows[1].1 == rows[2].1 && rows[1].4 == size
                 &&& rows[2].2 == o.otherwise && rows[2].4 == 0
                 &&& o.fallback == fallback.unwrap().lanes
-            } else { rows[0].4 == 0 && o.fallback.len() == 0 && o.otherwise.len() == 0 }
+            } else { rows[0].4 == size && o.fallback.len() == 0 && o.otherwise.len() == 0 }
         },
     ))]
     fn contract<'a,H: ContractHost<'a>>(mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
         mut names: Symbols<Value>, key: Vec<u8>, success: Value, fallback: Option<Value>,
-        guard: &[(Atom,Atom)], host: &mut H) -> Result<Outputs,ContractError<'a>>
+        guard: &[(Atom,Atom)], size: usize, host: &mut H) -> Result<Outputs,ContractError<'a>>
     {
         use ContractError::*;
         use ReturnError::*;
@@ -10075,12 +10128,12 @@ impl Procedure {
         let base: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(names));
         if names.bind(key,success).is_none() { return Err(Return(Duplicate)); }
         let Phase::Clause(equal) = self.request(body,post)? else { return Err(Return(Suffix)); };
-        if !matches!(equal.store,Store::Success) || equal.calls == fallback.is_some() {
+        if !equal.views || equal.calls == fallback.is_some() {
             return Err(Return(Suffix));
         }
         #[cfg(verus_keep_ghost)]
         let start = *post;
-        let (equations,enabled,mut extra) = match host.clause(equal,post,&mut names,guard) {
+        let (equations,enabled,mut observed) = match host.clause(equal,post,&names,guard) {
             Ok(v) => v,
             Err(e) => return Err(Host(e)),
         };
@@ -10092,7 +10145,7 @@ impl Procedure {
             assert(publishes(names,base@,key@,success));
             assert(host.reads()[0].1 == names);
         }
-        if !contract_accept(false,equations.len(),success_guard(guard,&enabled)) {
+        if !contract_accept(false,equations.len(),1,success_guard(guard,&enabled) as usize) {
             return Err(Return(Guard));
         }
         #[cfg(verus_keep_ghost)]
@@ -10103,12 +10156,12 @@ impl Procedure {
             None => (names.values.pop().unwrap().lanes,Vec::new(),Vec::new()),
             Some(other) => {
                 let Phase::Clause(complement) = self.request(body,post)? else { return Err(Return(Suffix)); };
-                if !matches!(complement.store,Store::Predicate) { return Err(Return(Suffix)); }
+                if complement.views || complement.detached { return Err(Return(Suffix)); }
                 let primary = names.switch_result(other);
                 #[cfg(verus_keep_ghost)]
                 let before = *post;
-                match host.clause(complement,post,&mut names,guard) {
-                    Ok((_,_,added)) => extra = added,
+                match host.clause(complement,post,&names,guard) {
+                    Ok((_,_,n)) => observed = n,
                     Err(e) => return Err(Host(e)),
                 }
                 #[cfg(verus_keep_ghost)]
@@ -10120,10 +10173,10 @@ impl Procedure {
                     assert(host.reads()[1].1 == names);
                 }
                 let Phase::Clause(detached) = self.request(body,post)? else { return Err(Return(Suffix)); };
-                if !matches!(detached.store,Store::Detached) { return Err(Return(Suffix)); }
+                if !detached.detached { return Err(Return(Suffix)); }
                 #[cfg(verus_keep_ghost)]
                 let tail = *post;
-                let (other_eq,_,nodes) = match host.clause(detached,post,&mut names,&[]) {
+                let (other_eq,_,nodes) = match host.clause(detached,post,&names,&[]) {
                     Ok(v) => v,
                     Err(e) => return Err(Host(e)),
                 };
@@ -10134,7 +10187,7 @@ impl Procedure {
             }
         };
         if !matches!(self.request(body,post)?,Phase::Finish)
-            || !contract_accept(true,post.tokens.len(),extra == 0) {
+            || !contract_accept(true,post.tokens.len(),size,observed) {
             return Err(Return(Suffix));
         }
         #[cfg(verus_keep_ghost)]
@@ -10147,12 +10200,12 @@ impl Procedure {
                 assert(rows.len() == 3 && rows[0].0 == equality_clause(false));
                 assert(rows[1].0 == complement_clause() && rows[2].0 == fallback_clause());
                 assert(publishes(rows[1].1,base@,key@,fallback.unwrap()));
-                assert(rows[1].1 == rows[2].1 && rows[1].4 == 0);
+                assert(rows[1].1 == rows[2].1 && rows[1].4 == size);
                 assert(rows[2].2 == otherwise && rows[2].4 == 0);
                 assert(failed == fallback.unwrap().lanes);
             } else {
                 assert(rows.len() == 1 && rows[0].0 == equality_clause(true));
-                assert(rows[0].4 == 0 && failed.len() == 0 && otherwise.len() == 0);
+                assert(rows[0].4 == size && failed.len() == 0 && otherwise.len() == 0);
             }
         }
         Ok(Outputs { result, fallback: failed, post: equations, otherwise })
@@ -10164,7 +10217,7 @@ impl Procedure {
     ensures r == operation(post,action),
 ))]
 fn branch(post: bool, action: u64) -> Phase {
-    let (_, [scope, mode, tag, store]) = generated_validation::omega_branch([post as u64, action]);
+    let (_, [scope, mode, tag, detached, views]) = generated_validation::omega_branch([post as u64, action]);
     match tag {
         1 => Phase::Guard,
         2 => Phase::Block(scope == 1, mode),
@@ -10174,7 +10227,7 @@ fn branch(post: bool, action: u64) -> Phase {
         6 => Phase::Bind,
         7 => Phase::Clause(ContractRead {
             calls: scope == 1, mode,
-            store: match store { 1 => Store::Success, 2 => Store::Predicate, _ => Store::Detached },
+            detached: detached == 1, views: views == 1,
         }),
         _ => Phase::Finish,
     }
@@ -18760,6 +18813,15 @@ impl<'a> Cursor<'a> {
             type_suffix(*old(self),to,*self);
             assert(input.complete(from,to,binding,*types,initial));
             assert((same == 1) == (s.params.len() == 1 && first == out));
+            assert(to.tokens.len() > 0 && to.tokens[0].body == 33);
+            assert(exists|a: Cursor<'a>, b: Cursor<'a>| {
+                &&& suffix_of(*old(self),a) && a.position == old(self).position + 1
+                &&& #[trigger] input.complete(a,b,binding,*types,initial)
+                &&& b.tokens.len() > 0 && b.tokens[0].body == 33
+                &&& suffix_of(b,*self) && self.position == b.position + 1
+            }) by {
+                assert(suffix_of(*old(self),from) && suffix_of(to,*self));
+            }
         }
         Ok(Opening { name, input, open, same: same == 1 })
     }

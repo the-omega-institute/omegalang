@@ -103,9 +103,13 @@ pub(crate) struct Checks {
     pub(crate) prefix: usize,
 }
 
-#[derive(Clone)]
 struct Env<'a> {
-    names: Symbols<Value>,
+    names: &'a Symbols<Value>,
+    context: Context<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct Context<'a> {
     prior: Option<Scope<'a>>,
     default_bits: u16,
     types: &'a Types,
@@ -145,9 +149,9 @@ impl column::BoundStore for Checks {
 }
 
 impl Env<'_> {
-    // verus-boundary dcb7e69397c1361130173f1e4e1146a10032196a6079695b7caed92eceb3239d Hold one exclusive borrow across registration and report capacity at the source token.
+    // verus-boundary 7d9cbe56c492968e4c5c360368721944bd3adf312e6ab5d45f5bcba16d285462 Hold one exclusive borrow across registration and report capacity at the source token.
     fn obligation(&self, request: column::Local, token: usize) -> Result<()> {
-        if !column::apply_local(&mut *self.checks.borrow_mut(),request) {
+        if !column::apply_local(&mut *self.context.checks.borrow_mut(),request) {
             return Err(format!("CAPACITY: local bounds at token {token}"));
         }
         Ok(())
@@ -213,27 +217,26 @@ impl column::WordHost for Bindings<'_, '_, '_> {
 }
 
 impl column::RelationHost for Bindings<'_, '_, '_> {
-    // verus-boundary 5b44303a5e5ebe3a0649a4afc46eecd03419bd69196c43b41d3a0c61a3b7db35 Supply the function's tables and the prefix needed by all recorded checks.
+    // verus-boundary 8ed38858f4396451858dc756b284c3ab32dac2ec56184032784ade9378d39d84 Supply the function's tables and the prefix needed by all recorded checks.
     fn equation(&mut self, pair: Bound, sum: bool) -> Bound {
         self.nodes.index.equation(&mut self.nodes.ordered, self.nodes.body_len,
-            &mut self.nodes.words, &self.nodes.projections, self.vars.checks.borrow().prefix,
+            &mut self.nodes.words, &self.nodes.projections, self.vars.context.checks.borrow().prefix,
             pair, sum)
     }
 }
 
 struct Locals<'a, 'src, 'env> {
     parser: Parser<'src>,
-    env: Env<'env>,
+    context: Context<'env>,
     nodes: &'a mut Nodes,
 }
 
 impl<'src> column::LocalHost<'src> for Locals<'_, 'src, '_> {
-    // verus-boundary b3cd73848b22dab6ef63cbddf1d46376f0a74025c44bb8bdf27b173a180b30d9 Lend the current scope to one expression without cloning or inserting its destination.
-    fn expression(&mut self, at: &mut column::Cursor<'src>, names: &mut Symbols<Value>) -> Result<Value> {
+    // verus-boundary 0c2d9f3e0ad47d69372202018914f5cd77573ddf31d39c5f4b1270085c967302 Lend the current scope to one expression without cloning or inserting its destination.
+    fn expression(&mut self, at: &mut column::Cursor<'src>, names: &Symbols<Value>) -> Result<Value> {
         self.parser.cursor = *at;
-        std::mem::swap(&mut self.env.names, names);
-        let value = self.parser.expr(&self.env, self.nodes, None);
-        std::mem::swap(&mut self.env.names, names);
+        let vars = Env { names, context: self.context };
+        let value = self.parser.expr(&vars, self.nodes, None);
         *at = self.parser.cursor;
         value
     }
@@ -263,29 +266,31 @@ impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
 struct Reading<'a, 'src, 'env> {
     parser: &'a mut Parser<'src>,
     post: Parser<'src>,
-    env: Env<'env>,
+    names: Symbols<Value>,
+    context: Context<'env>,
     scope: Scope<'env>,
     nodes: &'a mut Nodes,
 }
 
 impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
-    // verus-boundary 3c218f78ed54461c9d4ebbfe88841cb343c03a9407f7ac9d7a53714812aaac74 Record the actual body length and transfer the original formal parameter table.
-    fn seal(&mut self) -> Symbols<Value> {
-        self.nodes.body_len = self.nodes.ordered.len();
-        std::mem::replace(&mut self.env.names, column::symbols())
+    // verus-boundary 6dc232b551c99cf131d1d5c945bf8b30656fb2c1613e1206d7031fd999a5932e Record the actual body length and transfer the original formal parameter table.
+    fn seal(&mut self, size: usize) -> Symbols<Value> {
+        self.nodes.body_len = size;
+        std::mem::replace(&mut self.names, column::symbols())
     }
 
-    // verus-boundary 91fc7a0f2d43ecf3586c340a0be40ca2e65b7703b25e7e1d4320b0f789d41492 Read the guard in the parameter scope and return the checked predicate prefix.
+    // verus-boundary 8272a220358ec822eb97098b214d2e2bd5198030bfbd423daad617cfe47ceb59 Read the guard in the parameter scope and return the checked predicate prefix.
     fn guard(&mut self, at: &mut column::Cursor<'src>, prefix: usize) -> Result<(Vec<Bound>,usize)> {
         self.parser.cursor = *at;
-        let guard = self.parser.conditions(&self.env, self.nodes, 0, &[])?.1;
+        let vars = Env { names: &self.names, context: self.context };
+        let guard = self.parser.conditions(&vars, self.nodes, 0, &[])?.1;
         let end = column::predicate_end(&self.nodes.ordered, prefix, true)
             .map_err(|_| "PROOF_GAP: guard arithmetic")?;
         *at = self.parser.cursor;
         Ok((guard,end))
     }
 
-    // verus-boundary 6be7dd5052c101092df40a317acc0ecafe853e8a4d99132419609b53af7a3d66 Supply a fresh local scope and the requested node store, reporting its actual final length.
+    // verus-boundary ef9964cfd37c1d3c285fe4b86b0fe7124bf55e47b451983f805b9fa261558d2a Supply a fresh local scope and the requested node store, reporting its actual final length.
     fn block(&mut self, at: &mut column::Cursor<'src>, calls: bool, mode: u64, detached: bool)
         -> Result<(Value,usize)>
     {
@@ -296,37 +301,35 @@ impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
         } else {
             &mut *self.nodes
         };
-        let local = Env { prior: calls.then_some(self.scope), ..self.env.clone() };
+        let local = Context { prior: calls.then_some(self.scope), ..self.context };
         self.parser.cursor = *at;
-        let value = self.parser.block(local, nodes, mode)?;
+        let value = self.parser.block(&mut self.names, local, nodes, mode)?;
         *at = self.parser.cursor;
         Ok((value,nodes.ordered.len()))
     }
 }
 
 impl<'src> column::ContractHost<'src> for Reading<'_, 'src, '_> {
-    // verus-boundary 26b63cafa8c6d3716fee0be516a58ad80c95bb45c8664d06d0ec19dc9216824b Evaluate one requested clause in its supplied scope and report the actual number of extra nodes.
+    // verus-boundary 2f110a3f674bc2b68553ff374129b340848a5fa775e24c210595da9991b6d6f4 Evaluate one requested clause in its supplied scope and report the actual length of the selected store.
     fn clause(&mut self, request: column::ContractRead, at: &mut column::Cursor<'src>,
-        names: &mut Symbols<Value>, guard: &[Bound],
+        names: &Symbols<Value>, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>, usize)> {
-        let column::ContractRead { calls, mode, store } = request;
+        let column::ContractRead { calls, mode, detached, views } = request;
         self.post.cursor = *at;
-        self.env.prior = calls.then_some(self.scope);
-        self.env.contract_mode = mode;
-        std::mem::swap(&mut self.env.names, names);
-        let (conditions, extra) = if matches!(store, column::Store::Detached) {
-            let mut detached = Nodes::new();
-            let rows = self.post.conditions(&self.env, &mut detached, mode, guard);
-            (rows, detached.ordered.len())
+        let context = Context { prior: calls.then_some(self.scope), contract_mode: mode, ..self.context };
+        let vars = Env { names, context };
+        let mut isolated;
+        let nodes = if detached {
+            isolated = Nodes::new();
+            &mut isolated
         } else {
-            if matches!(store, column::Store::Success) { self.nodes.words = WordCache::Pending; }
-            let rows = self.post.conditions(&self.env, self.nodes, mode, guard);
-            self.nodes.words = WordCache::Off;
-            (rows, self.nodes.ordered.len().abs_diff(self.nodes.body_len))
+            &mut *self.nodes
         };
-        std::mem::swap(&mut self.env.names, names);
+        if views { nodes.words = WordCache::Pending; }
+        let conditions = self.post.conditions(&vars, nodes, mode, guard);
+        nodes.words = WordCache::Off;
         *at = self.post.cursor;
-        conditions.map(|(equal, ordered)| (equal, ordered, extra))
+        conditions.map(|(equal, ordered)| (equal, ordered, nodes.ordered.len()))
     }
 }
 
@@ -405,10 +408,10 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
         self.retry = false;
     }
 
-    // verus-boundary 75b43c84159b3498c6f39178824483f4e5d983f7e1d13cb133dd77c537b4414b Supply the current body and view table, retaining the checked retry flag for this request.
+    // verus-boundary 66c1908b18fddb10fa88650c1e8a6cf699fa7ccca67584d2a54a5934dc8e5df4 Supply the current body and view table, retaining the checked retry flag for this request.
     fn projection(&mut self, condition: &column::Pair, out: &column::Pair, equal: bool) -> Option<Vec<Atom>> {
         let nodes = &mut self.nodes;
-        let (cached,retry) = condition.selection(out,equal,self.outer.contract_mode,nodes.body_len,
+        let (cached,retry) = condition.selection(out,equal,self.outer.context.contract_mode,nodes.body_len,
             nodes.ordered.len(),&nodes.index,&mut nodes.projections);
         self.retry = retry;
         cached
@@ -426,15 +429,15 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
 }
 
 impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
-    // verus-boundary 49c751243dbf27e93419cab47f7f24c91c44ce753bc0475ba24f066adcc47311 Borrow the current lexical environment without copying the symbol table.
+    // verus-boundary 80684ed983f3517be3245e88ee845c816a2c8402bba71ed1e8f5fc8a1f74f0f9 Borrow the current lexical environment without copying the symbol table.
     fn inputs(&self) -> column::OperandScope<'_> {
         let vars = self.outer;
         column::OperandScope {
-            names: &vars.names, types: vars.types, used_width: self.parser.used_width,
+            names: vars.names, types: vars.context.types, used_width: self.parser.used_width,
             lane: self.outer_lane.map(|(k,i)| (k.as_bytes(),i as u64)),
             binding: self.parser.binding.map(|(k,v)| (k.as_bytes(),v)),
-            pair: vars.pair_result, width: vars.default_bits,
-            calls: vars.prior.is_some(), mode: vars.contract_mode,
+            pair: vars.context.pair_result, width: vars.context.default_bits,
+            calls: vars.context.prior.is_some(), mode: vars.context.contract_mode,
         }
     }
 
@@ -443,12 +446,12 @@ impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
         self.parser.used_width = used;
     }
 
-    // verus-boundary 978456c00c947069a26da3bcac5b6b2174f6fc3a1ace8d6451cd077adf84a2ab Bind the resolved export to its formal array and native input count.
+    // verus-boundary a83f9f0b9deeb74dc16def10568b34e361228460bb9cde3fcdd733d0c0b1edc8 Bind the resolved export to its formal array and native input count.
     fn call(&self, name: &str, path: &[Token<'_>], token: usize)
         -> Result<(&'s Function,&'s [Type],usize,column::Call)>
     {
         use column::CallError::*;
-        let (callee, schedule) = self.outer.prior.ok_or(Hidden)
+        let (callee, schedule) = self.outer.context.prior.ok_or(Hidden)
             .and_then(|s| s.exports.resolve_call(s.paths, s.first, s.limit, name, path))
             .map_err(|e| match e {
                 Hidden => format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
@@ -506,11 +509,11 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    // verus-boundary 59491203dd783aeb6586b6cf195799654f40e1b07f37abcfbb4c708411512809 Submit the verified binding's width check or report capacity at the original token.
+    // verus-boundary 36bcd338a0676e646d9cebd4f35e1d8c8e6c137d42feae64c7b97aac0fc84893 Submit the verified binding's width check or report capacity at the original token.
     fn intern(&self, vars: &Env, nodes: &mut Nodes, node: Node, token: usize, retry: bool, width: Option<u16>) -> Result<Atom> {
         nodes.index.bind_checked(&mut nodes.ordered, node, self.node_base,
             nodes.body_len, &mut nodes.words, &nodes.projections, retry, width,
-            &mut *vars.checks.borrow_mut()).map_err(|e| match e {
+            &mut *vars.context.checks.borrow_mut()).map_err(|e| match e {
                 column::Full::Nodes => format!("CAPACITY: SSA node {SSA_NODES} at token {token}"),
                 column::Full::Bounds => format!("CAPACITY: local bounds at token {token}"),
             })
@@ -634,7 +637,7 @@ impl<'a> Parser<'a> {
             column::RelationError::Host(message) => message,
         })
     }
-    // verus-boundary 842fa3ea94950ee0096f6a1627c24fb89e720d06b24b02a2022663a02dfcf5b6 Resolve the optional binder and forward its saved input to the clause cursor.
+    // verus-boundary ec432231fec4efb723db0a3de8317acd9331a09b880853529d773590bb68f730 Resolve the optional binder and forward its saved input to the clause cursor.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
@@ -646,7 +649,7 @@ impl<'a> Parser<'a> {
             (String::new(), 0)
         } else {
             let binding = self.binding.map(|(k,v)| (k.as_bytes(),v));
-            let (name,count) = self.cursor.read_range(&vars.names,binding,true)
+            let (name,count) = self.cursor.read_range(vars.names,binding,true)
                 .map_err(|e| self.header_error(e))?;
             initial = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
             (name.to_owned(),count)
@@ -661,13 +664,12 @@ impl<'a> Parser<'a> {
                 Depth => "CAPACITY: condition nesting".into(),
             })
     }
-    // verus-boundary ed23bcec9fcc1fa58996a21fe77d4fad9d221000180aa91aa8b52a2bbc440fd7 Hand off the branch-local table and report the first failed expression or statement.
-    fn block(&mut self, mut env: Env, nodes: &mut Nodes, branch: u64) -> Result<Value> {
+    // verus-boundary 388b1ee4c5385122419e6ce233d8ca709cfaef9084560ebc2fe9b13c35390c5c Hand off the branch-local table and report the first failed expression or statement.
+    fn block(&mut self, names: &mut Symbols<Value>, context: Context, nodes: &mut Nodes, branch: u64) -> Result<Value> {
         use column::StatementError::*;
         let binding = self.binding.map(|(key, width)| (key.as_bytes(), width));
-        let mut names = std::mem::replace(&mut env.names, column::symbols());
-        let mut host = Locals { parser: *self, env, nodes };
-        let result = self.cursor.read_block(&mut names, &mut host, branch, binding);
+        let mut host = Locals { parser: *self, context, nodes };
+        let result = self.cursor.read_block(names, &mut host, branch, binding);
         self.used_width = host.parser.used_width;
         result.map_err(|e| match e {
             Mark(mark, got) => format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[mark as usize]),
@@ -692,7 +694,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         }
     }
-    // verus-boundary f8548348b5fa62a4a7f78cf10978a0bc7b5cd0b407fd474357d396002c4ffdef Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary 14d788e280e1ff486e4274ec6b4a9e881e5eae6d589daadc25ff3391d69d8f21 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
         let column::Opening { name, input, open, same } = self.cursor.opening(types,binding,self.used_width)
@@ -701,8 +703,7 @@ impl<'a> Parser<'a> {
         let column::Inputs { sig, symbols, count, witness, implicit } = input;
         let column::Signature { output: ret, pair, .. } = sig;
         self.used_width = sig.used;
-        let env = Env {
-            names: symbols,
+        let context = Context {
             prior: None,
             contract_mode: 0,
             default_bits: ret.bits,
@@ -713,11 +714,12 @@ impl<'a> Parser<'a> {
         let result_name = column::layout(0)[3];
 
         let mut nodes = Nodes::new();
-        let mut pre = self.conditions(&env, &mut nodes, 0, &[])?.1;
+        let vars = Env { names: &symbols, context };
+        let mut pre = self.conditions(&vars, &mut nodes, 0, &[])?.1;
         let (mut post, prefix) = self.cursor.split_body(open, &mut pre, &implicit, &nodes.ordered)
             .map_err(return_error)?;
         let mut body = self.cursor;
-        let mut reader = Reading { post: Self { cursor: post, ..*self }, parser: self, env, scope, nodes: &mut nodes };
+        let mut reader = Reading { post: Self { cursor: post, ..*self }, parser: self, names: symbols, context, scope, nodes: &mut nodes };
         let state = sig.names[0];
         let def = column::definition(&mut body, &mut post, ret, pair, count, same, prefix, state, binding,
             OPERANDS[result_name as usize].as_bytes(), &mut reader)
