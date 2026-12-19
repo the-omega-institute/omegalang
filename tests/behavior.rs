@@ -5390,6 +5390,26 @@ fn finite_bit_plans_propagate_flags_and_gate_both_mismatches() {
     }
 }
 
+#[test]
+fn operand_words_distinguish_neighbors_constants_and_saved_results() {
+    use front::Atom::*;
+    let a = column::operand_wires(Param(0), &[]);
+    let b = column::operand_wires(Param(1), &[]);
+    let last = column::operand_wires(Param(1022), &[]);
+    assert_eq!((a[0],a[63],b[0],b[63],last[0],last[63]), (3,66,67,130,65411,65474));
+    let high = column::operand_wires(Const(1 << 63), &[]);
+    assert!(high[..63].iter().all(|&id| id == 1));
+    assert_eq!(high[63],2);
+    assert_eq!(column::operand_wires(Temp(1), &[last,high,b]),high);
+    let f = front::parse("fn pick(x:U64,y:U64)->U64 witness(x=0,y=1)
+        requires x<=18446744073709551615 && y<=18446744073709551615
+        ensures result==select(x<=y,x,y) {return select(x<=y,x,y);}").unwrap().remove(0);
+    let bundle = finite::encode(&f).unwrap();
+    for (x,y) in [(1<<63,1),(1,1<<63),(1<<63,0),(u64::MAX,u64::MAX),(0,1)] {
+        assert_eq!(bundle.observe(&[x,y]).unwrap(), (true,vec![x.min(y)]));
+    }
+}
+
 fn lane_inputs(x: u64, y: u64, on: bool) -> Vec<bool> {
     [x, y].into_iter().flat_map(|word| (0..64).map(move |i| (word >> i) & 1 != 0))
         .chain([on]).collect()

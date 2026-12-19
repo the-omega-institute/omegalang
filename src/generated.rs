@@ -399,6 +399,28 @@ pub fn omega_rewire(x: [u64; 4]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 65408u64 && x[2] <= 63u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (1u64 as int) + (x[3] as int);
+                let t1 = (3u64 as int) + (x[1] as int);
+                let t2 = (t1 as int) + (x[2] as int);
+                let t3 = if (1u64 as int) <= (x[0] as int) { t0 as int } else { t2 as int };
+                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { t2 as int };
+                r.1[0] == t4
+            },
+))]
+pub fn omega_input_wire(x: [u64; 4]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1u64 && x[1] <= 65408u64 && x[2] <= 63u64 && x[3] <= 1u64);
+    let t0 = 1u64.checked_add(x[3]).unwrap();
+    let t1 = 3u64.checked_add(x[1]).unwrap();
+    let t2 = t1.checked_add(x[2]).unwrap();
+    let t3 = if 1u64 <= x[0] { t0 } else { t2 };
+    let t4 = if x[0] <= 1u64 { t3 } else { t2 };
+    (true, [t4])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 65535u64 && x[1] <= 65535u64,
     ensures r.0 == (true),
             r.0 ==> {

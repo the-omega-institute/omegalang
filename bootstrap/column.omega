@@ -183,6 +183,16 @@ fn rewire(a:U64,b:U64,site:U64,live:U64) -> Reg[3]
         select(site<=0,select(live<=0,0,b),0)];
 }
 
+// A parameter occupies 64 consecutive wires. A literal uses wires 1 and 2.
+// The host supplies the word offset in bits and extracts the literal bit.
+fn input_wire(literal:U64,offset:U64,pos:U64,value:U64) -> U64
+    witness(literal=0,offset=64,pos=0,value=0)
+    requires literal<=1 && offset<=65408 && pos<=63 && value<=1
+    ensures result==select(literal==1,1+value,3+offset+pos)
+{
+    return select(literal==1,1+value,3+offset+pos);
+}
+
 // NAND(a,b) and NAND(b,a) use the same table entry.
 fn wire_key(a:U64,b:U64) -> Reg[2]
     witness(a=9,b=3)
