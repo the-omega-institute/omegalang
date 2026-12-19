@@ -1149,8 +1149,16 @@ If lowering a function with a selection fills the OC01 table and needs another w
 combine comparisons. Parameter 0 ends at wire 66 and parameter 1 begins at
 67. The host supplies word offsets, literal bits and earlier SSA results.
 Verus checks all 64 positions and the accumulator, branch and fault returned
-by each comparison. The host traverses the appropriate condition lists and
-supplies independent initial and current states for a countdown.
+by each comparison.
+
+For ordinary functions and countdowns, Omega supplies five fields per row
+of the wiring plan. They identify the action, the first index, the exclusive
+end and two operands. The same [loop](src/column.rs) skips empty ranges and
+stops on the first error. Verus proves that successful traversal issues each
+call in order, assuming the host records one call per visit. [Rust](src/finite.rs)
+supplies the actual lengths, binds operands to SSA values, consumes the
+ordered check keys, and connects the wires. The traversal proof depends on
+those bindings and the implementation of each host operation.
 
 [OC01 wiring](bootstrap/wiring.omega) chooses the word order, incoming
 flag and gate sequence. To test `x <= y`, it subtracts `x` from `y` and
@@ -1185,8 +1193,8 @@ unwritten residue and checks the returned flag and its polarity.
 [Rust](src/finite.rs) supplies the SSA operands, nonzero wire numbers,
 mode and consistent cache entries. The verified branch loop binds each
 selected bit and both mismatch directions to the same branch wire.
-The host still walks SSA, records the returned fault wires in bit order
-and generates the proof. The kernel checks the submitted certificates.
+The host records fault wires in bit order and generates the proof.
+The kernel checks the submitted certificates.
 
 [Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail.
 

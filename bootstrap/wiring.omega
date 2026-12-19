@@ -133,20 +133,18 @@ fn available(origin:U64,nodes:U64) -> Reg[2]
     return [select(origin<=1,1,0),select(nodes<=0,1,0)];
 }
 
-// First the admitted input width in words. Triples give an action and
-// two arguments. 1/6 visit predicate/body slices [begin,end). 2 folds
-// requires or guards into filter/active, 3 negates active, 4 collects
-// failed guards on success, 5 checks their disjunction on fallback.
-// 7 tests local bounds, 8 compares the selected exit on its own path.
-fn obligations(inputs:U64,prefix:U64,nodes:U64,checks:U64) -> Reg[31]
-    witness(inputs=1,prefix=1,nodes=2,checks=1) requires 0<=inputs
+// Width then (operation, begin, end, source, destination). Empty ranges
+// do nothing. Comparisons 1/5/6 share compare_step. 7 compares one exit,
+// 8 negates, 9 faults on a missing guard failure, 10 emits one SSA node.
+fn obligations(inputs:U64,prefix:U64,nodes:U64,checks:U64,pre:U64,guards:U64,post:U64,other:U64) -> Reg[51]
+    witness(inputs=1,prefix=1,nodes=2,checks=1,pre=2,guards=2,post=1,other=1) requires 0<=inputs
     ensures result==[select(inputs<=1023,select(prefix<=nodes,inputs,0),0),
-        select(prefix<=0,0,1),0,prefix,2,0,0,2,1,1,3,1,2,4,1,1,5,3,2,
-        select(prefix==nodes,0,6),prefix,nodes,select(checks<=0,0,7),0,1,8,2,1,8,3,2]
+        10,0,prefix,1,0, 1,0,pre,0,0, 1,0,guards,1,1, 8,0,1,1,2, 5,0,guards,1,1,
+        9,0,1,3,2, 10,prefix,nodes,0,0, 6,0,checks,0,1, 7,0,post,2,1, 7,0,other,3,2]
 {
     let width=select(inputs<=1023,select(prefix<=nodes,inputs,0),0);
-    return [width,select(prefix<=0,0,1),0,prefix,2,0,0,2,1,1,3,1,2,4,1,1,5,3,2,
-        select(prefix==nodes,0,6),prefix,nodes,select(checks<=0,0,7),0,1,8,2,1,8,3,2];
+    return [width,10,0,prefix,1,0, 1,0,pre,0,0, 1,0,guards,1,1, 8,0,1,1,2, 5,0,guards,1,1,
+        9,0,1,3,2, 10,prefix,nodes,0,0, 6,0,checks,0,1, 7,0,post,2,1, 7,0,other,3,2];
 }
 
 // Lane mode 0 binary, 1 limb, 2 compare and select, 3 reject. Then subtract, high,
@@ -178,16 +176,18 @@ fn collect(wire:U64,same:U64,choice:U64) -> U64
 
 // Words: initial input, independent state, limit, guard, step, exit,
 // successor. Header: input bits, limit, next and stopped word slots.
-// Steps: action, left, right, branch (always, running, stopped).
-// 1 restricts the filter, 2 sets running, 3/4 fault on <= or its
-// negation, 5 subtracts and checks borrow, 6 complements a branch.
-fn induction(bound:U64,invariant:U64) -> Reg[36]
-    witness(bound=11,invariant=12) requires 0<=bound
-    ensures result==[128,select(bound<=invariant,bound,invariant),6,1,
-        1,1,2,0,4,0,2,0,2,3,1,1,5,1,4,1,3,1,6,1,4,6,2,1,6,1,2,0,3,5,1,2]
+// First visit the input bounds. Then each singleton range selects a
+// branch slot (1 running, 2 stopped, 3 unconditional) and two words.
+// 11..14 compare, 15 subtracts, 8 complements a branch wire.
+fn induction(bound:U64,invariant:U64,pre:U64) -> Reg[49]
+    witness(bound=11,invariant=12,pre=2) requires 0<=bound
+    ensures result==[128,select(bound<=invariant,bound,invariant),6,1,1,0,pre,0,0,
+        11,3,4,1,2,14,3,4,0,2,12,1,2,3,1,15,1,2,1,4,
+        13,1,2,1,6,14,1,2,6,2,8,0,1,1,2,13,2,3,5,1]
 {
-    return [128,select(bound<=invariant,bound,invariant),6,1,
-        1,1,2,0,4,0,2,0,2,3,1,1,5,1,4,1,3,1,6,1,4,6,2,1,6,1,2,0,3,5,1,2];
+    return [128,select(bound<=invariant,bound,invariant),6,1,1,0,pre,0,0,
+        11,3,4,1,2,14,3,4,0,2,12,1,2,3,1,15,1,2,1,4,
+        13,1,2,1,6,14,1,2,6,2,8,0,1,1,2,13,2,3,5,1];
 }
 
 // OC01 word modes: binary, limb, <=, violation of <=. The latter two

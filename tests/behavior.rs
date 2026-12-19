@@ -4016,6 +4016,31 @@ fn circuit_flags(f: &front::Function, args: &[u64]) -> (bool, bool, bool) {
 }
 
 #[test]
+fn circuit_obligations_visit_exact_ranges_and_stop_at_the_first_error() {
+    struct Trace(Vec<(u64, u64, u64, u64)>, usize);
+    impl column::WireHost for Trace {
+        fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<()> {
+            self.0.push((op, i, a, b));
+            if self.0.len() == self.1 { Err("full".into()) } else { Ok(()) }
+        }
+    }
+    let [_, plan @ ..] = column::obligations(3, 1, 3, 2, [0, 2, 0, 2]);
+    let expected = [
+        (10, 0, 1, 0), (1, 0, 1, 1), (1, 1, 1, 1), (8, 0, 1, 2),
+        (5, 0, 1, 1), (5, 1, 1, 1), (9, 0, 3, 2), (10, 1, 0, 0),
+        (10, 2, 0, 0), (6, 0, 0, 1), (6, 1, 0, 1), (7, 0, 3, 2), (7, 1, 3, 2),
+    ];
+    let mut full = Trace(Vec::new(), 0);
+    column::run_wires(&mut full, &plan).unwrap();
+    assert_eq!(full.0, expected);
+    for n in 1..=expected.len() {
+        let mut failed = Trace(Vec::new(), n);
+        assert_eq!(column::run_wires(&mut failed, &plan).unwrap_err(), "full");
+        assert_eq!(failed.0, expected[..n]);
+    }
+}
+
+#[test]
 fn circuit_obligations_apply_only_on_the_corresponding_branch() {
     let src = "fn take(x:U64,d:U64)->(bool,U64)
         witness(x=3,d=2) requires x<=3 && d<=3
@@ -4029,6 +4054,22 @@ fn circuit_obligations_apply_only_on_the_corresponding_branch() {
     assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, false));
     assert_eq!(circuit_flags(&f, &[2, 2]), (true, true, false));
     assert!(!circuit_flags(&f, &[4, 2]).0);
+    let mismatch = (front::Atom::Const(0), front::Atom::Const(1));
+    f.guard.push((front::Atom::Param(0), front::Atom::Const(2)));
+    assert_eq!(circuit_flags(&f, &[3, 2]), (true, false, false));
+    f.guard.pop();
+    f.post.push(mismatch);
+    f.otherwise.push((mismatch.1, mismatch.0));
+    for x in [1, 3] {
+        assert_eq!(circuit_flags(&f, &[x, 2]), (true, x >= 2, true));
+    }
+    f.post.pop();
+    f.otherwise.pop();
+    f.checks.insert((mismatch.0, mismatch.1), "first");
+    f.checks.insert((mismatch.1, mismatch.0), "last");
+    assert_eq!(circuit_flags(&f, &[3, 2]), (true, true, true));
+    assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, false));
+    f.checks.clear();
     let original = f.post[0];
     f.post[0].1 = front::Atom::Const(9);
     assert_eq!(circuit_flags(&f, &[3, 2]), (true, true, true));
@@ -4057,6 +4098,21 @@ fn circuit_obligations_keep_unused_arithmetic_and_call_bounds() {
     let f = front::parse(src).unwrap().remove(1);
     assert_eq!(circuit_flags(&f, &[7]), (true, true, false));
     assert_eq!(circuit_flags(&f, &[8]), (true, true, true));
+}
+
+#[test]
+fn countdown_filter_visits_all_initial_bounds_and_keeps_state_independent() {
+    use front::Atom::{Const, Param};
+    let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
+    f.requires.clear();
+    assert_eq!(circuit_flags(&f, &[4, 2]), (true, false, false));
+    f.requires.extend([(Const(4), Param(0)), (Param(0), Const(7))]);
+    for initial in [3, 4, 7, 8] {
+        for state in [0, 2, 3, 11, 12] {
+            assert_eq!(circuit_flags(&f, &[initial, state]),
+                ((4..=7).contains(&initial) && state <= 11, state >= 3, false));
+        }
+    }
 }
 
 #[test]
