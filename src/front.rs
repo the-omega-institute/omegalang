@@ -483,12 +483,6 @@ impl<'a> Parser<'a> {
         let same = self.binding.is_some_and(|(key, _)| same_name(key, name));
         column::parameter(same, role, self.used_width)
     }
-    // verus-boundary 118a34a22c87b44efa036c94fb0c49b083ea46eb4e6f47e711925c2a30e1cdfd Read a numeric position outside the type's lane width.
-    fn number(&mut self) -> Result<u64> {
-        let raw = self.word()?.raw.as_bytes();
-        column::number_argument(raw, self.binding.map(|(k, v)| (k.as_bytes(), v)), false, self.used_width)
-            .0.ok_or_else(|| "TYPE_ERROR: expected U64 literal".into())
-    }
 
     // verus-boundary 4c16695e0d166d2c017037568c432245de938f2b700c63b7c660d816ef2d3efc Render the first rejected signature field or type at the supplied cursor.
     fn signature_error(&self, e: SignatureError<'_>) -> String {
@@ -681,26 +675,22 @@ impl<'a> Parser<'a> {
     fn fixed(&mut self, code: u64) -> Result<()> {
         self.consume(1, Slot::Body(code)).map(|_| ())
     }
-    // verus-boundary 8d03ade69b97cdb67cc73e935e19cc59488001843cc83186e3ffbfc7c147cace Bind the index and read the numeric extent at the generated range action.
+    // verus-boundary 1da666b8ce17c428dc6876942ca852c5f2fe1f23fabf94f9714b0025c2e04e92 Render range and type failures at the first rejected token.
+    fn header_error(&self, error: column::HeaderError<'_>) -> String {
+        use column::HeaderError::*;
+        match error {
+            Signature(e) => self.signature_error(e),
+            Body(n) => format!("PARSE_ERROR: expected {}, got {:?}", TERMINALS[n as usize], self.peek()),
+            Index(key) => format!("TYPE_ERROR: range index {key} shadows an existing name"),
+            Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
+        }
+    }
+    // verus-boundary 2d97b1a1df988f55830d354a187972c21024eb7ee65e8629cfcf19331cf935ac Own the checked index name for the replay environment.
     fn indices(&mut self, vars: &Env, quantified: bool) -> Result<(String, usize)> {
-        let index = self.ident()?;
-        if vars.names.get(&index).is_some() {
-            return Err(format!(
-                "TYPE_ERROR: range index {index} shadows an existing name"
-            ));
-        }
-        let mut count = 0;
-        for op in column::body_frame(if quantified { 1 } else { 2 }) {
-            if op == 40 {
-                count = column::range_extent(self.number()?);
-                if count == 0 {
-                    return Err("TYPE_ERROR: range must be nonempty and finite".into());
-                }
-            } else {
-                self.fixed(op)?;
-            }
-        }
-        Ok((index, count))
+        let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
+        self.cursor.read_range(&vars.names, binding, quantified)
+            .map(|(index, count)| (index.to_owned(), count))
+            .map_err(|e| self.header_error(e))
     }
     // verus-boundary 7fefd4777388f99a16c3e508387b31b09fa1d0491cdc221eeaf604eaf40c4539 Resolve both expressions and forward the relation at its original token.
     fn comparison(

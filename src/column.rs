@@ -4949,19 +4949,97 @@ impl<'a> Cursor<'a> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires kind <= 2,
     ensures
-        kind == 0 ==> ext_equal(r, [33u64,12,0,0,0]),
-        kind == 1 ==> ext_equal(r, [31u64,25,32,40,28]),
-        kind == 2 ==> ext_equal(r, [31u64,25,32,40,0]),
+        kind == 0 ==> ext_equal(r, [33u64,12,0,0]),
+        kind == 1 ==> ext_equal(r, [31u64,25,32,28]),
+        kind == 2 ==> ext_equal(r, [31u64,25,32,0]),
 ))]
-pub fn body_frame(kind: u64) -> [u64; 5] {
+pub fn body_frame(kind: u64) -> [u64; 4] {
     generated_body::omega_frame([kind]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (if 1 <= n <= 64 { n as int } else { 0int }),
 ))]
-pub fn range_extent(n: u64) -> usize {
+fn range_extent(n: u64) -> usize {
     generated_body::omega_extent([n]).1[0] as usize
+}
+
+#[derive(Debug)]
+pub(crate) enum HeaderError<'a> {
+    Signature(SignatureError<'a>),
+    Body(u64),
+    Index(&'a str),
+    Extent,
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)),
+        ensures r.is_ok() ==> {
+            let ts = old(self).tokens@;
+            &&& ts.len() > 0 && well_named(ts[0],binding) && ts[0].raw == r.unwrap()
+            &&& final(self).position == old(self).position + 1
+            &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
+        },
+    ))]
+    fn binder(&mut self, binding: Option<(&[u8],u64)>) -> Result<&'a str,SignatureError<'a>> {
+        let t = match self.take(1, Slot::Span) {
+            Ok(ts) => &ts[0],
+            Err(_) => return Err(SignatureError::Type(TypeError::Eof)),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { type_suffix(*old(self),*old(self),*self); }
+        match identifier(t.kind,t.operand,bound_spelling(t.raw,binding)) {
+            1 => Ok(t.raw),
+            2 => Err(SignatureError::Shadow(t.raw)),
+            _ => Err(SignatureError::Identifier(t.raw)),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), names.valid(),
+        ensures r.is_ok() ==> {
+            let (name,n) = r.unwrap();
+            let ts = old(self).tokens@;
+            &&& ts.len() >= (if quantified { 6int } else { 5 })
+            &&& well_named(ts[0],binding) && ts[0].raw == name && !names.contains(name.spec_bytes())
+            &&& ts[1].body == 31 && ts[2].body == 25 && ts[3].body == 32
+            &&& argument_value(ts[4].raw.spec_bytes(),binding) == Some(n as u64) && 1 <= n <= 64
+            &&& quantified ==> ts[5].body == 28
+            &&& final(self).position == old(self).position + (if quantified { 6int } else { 5 })
+            &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
+        },
+    ))]
+    pub(crate) fn read_range(&mut self, names: &Symbols<Value>, binding: Option<(&[u8],u64)>,
+        quantified: bool) -> Result<(&'a str,usize),HeaderError<'a>>
+    {
+        use HeaderError::*;
+        let index = match self.binder(binding) {
+            Ok(name) => name,
+            Err(e) => return Err(Signature(e)),
+        };
+        if names.get(index).is_some() { return Err(Index(index)); }
+        let [start,zero,dots,arrow] = body_frame(if quantified { 1 } else { 2 });
+        if self.take(1,Slot::Body(start)).is_err() { return Err(Body(start)); }
+        if self.take(1,Slot::Body(zero)).is_err() { return Err(Body(zero)); }
+        if self.take(1,Slot::Body(dots)).is_err() { return Err(Body(dots)); }
+        let raw = match self.take(1,Slot::Span) {
+            Ok(ts) => ts[0].raw,
+            Err(_) => return Err(Signature(SignatureError::Type(TypeError::Eof))),
+        };
+        let Some(value) = number_argument(raw.as_bytes(),binding,false,false).0 else {
+            return Err(Signature(SignatureError::Type(TypeError::Literal)));
+        };
+        let n = range_extent(value);
+        if n == 0 { return Err(Extent); }
+        if self.take(1,Slot::Body(arrow)).is_err() { return Err(Body(arrow)); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.tokens@,old(self).tokens@.skip(self.position-old(self).position)));
+            type_suffix(*old(self),*old(self),*self);
+        }
+        Ok((index,n))
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

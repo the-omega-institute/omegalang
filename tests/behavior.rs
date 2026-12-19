@@ -8885,6 +8885,34 @@ const CAPTURE: &str = "fn cap(i:U64,x:Reg[2])->U64
     ensures result==i { return i; }";
 
 #[test]
+fn fold_and_quantifier_share_extent_without_sharing_the_delimiter() {
+    let src = "fn total(v:Reg[2])->U64 witness(v=[3,4])
+        requires forall i in 0..002 => v[i]<=100
+        ensures result==v[0]+v[1] {return fold(i in 0..2,s:U64=0=>s+v[i]);}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(native::interpret(&f, &[3,4]).unwrap().1, [7]);
+    for (part, bad, expected) in [
+        ("002 =>", "0 =>", "range must be nonempty and finite"),
+        ("2,s", "65,s", "range must be nonempty and finite"),
+        ("0..2,s", "1..2,s", "expected 0, got"),
+        ("002 =>", "002 ,", "expected =>, got"),
+        ("2,s", "2=>s", "expected ,, got"),
+        ("002 =>", "18446744073709551616 =>", "expected U64 literal"),
+    ] {
+        let error = front::parse(&src.replace(part, bad)).unwrap_err();
+        assert!(error.contains(expected), "{bad}: {error}");
+    }
+    let width = "@instantiate(B=[2,3]) fn<const B:usize> count(x:U64)->U64
+        witness(x=1) requires x<=1 ensures result==x {return fold(i in 0..B,s:U64=x=>s);}";
+    assert!(front::parse(width).unwrap_err().contains("B must specify a lane width"));
+    let instances = front::parse(&width.replace("x:U64", "x:Nat[B]").replace("s:U64", "s:Nat[B]").replace("->U64", "->Nat[B]")).unwrap();
+    assert_eq!(instances.len(), 2);
+    for f in instances {
+        assert_eq!(native::interpret(&f, &[1]).unwrap().1, [1]);
+    }
+}
+
+#[test]
 fn range_binding_is_fresh_and_means_the_same_in_and_out_of_brackets() {
     for bad in [
         CAPTURE.to_owned(),

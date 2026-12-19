@@ -40,14 +40,14 @@ fn terminal(group:U64,i:U64) -> U64
 }
 
 // The precondition and the body delimiter bracket the deferred contract.
-// A quantified range also supplies its binder and bound to fixed folds.
-fn frame(kind:U64) -> Reg[5]
+// Ranges share three marks before the bound. Only quantifiers consume an arrow.
+fn frame(kind:U64) -> Reg[4]
     witness(kind=0) requires kind<=2
     ensures result==[select(kind<=0,33,31),select(kind<=0,12,25),
-        select(kind<=0,0,32),select(kind<=0,0,40),select(kind==1,28,0)]
+        select(kind<=0,0,32),select(kind==1,28,0)]
 {
     return [select(kind<=0,33,31),select(kind<=0,12,25),
-        select(kind<=0,0,32),select(kind<=0,0,40),select(kind==1,28,0)];
+        select(kind<=0,0,32),select(kind==1,28,0)];
 }
 
 fn extent(n:U64) -> U64
