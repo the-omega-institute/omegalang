@@ -603,7 +603,7 @@ impl Cnf {
             .map(|i| i as Wire).collect()
     }
 
-    // verus-boundary d1afed31eb82c24b9a3bf5caf516e12c8f8eb794261fd4794f752d07fd1726b6 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
+// verus-boundary fde0e39659be84271b350ef79a4f05ec889292af65593f0fbe365ec6e1c423b9 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
     fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
         use column::Resume;
         let base = assumed.len();
@@ -618,18 +618,26 @@ impl Cnf {
             let outcome = self.propagate(assumed);
             let mut id = loop {
                 let states = outcome.as_ref().err();
-                let item = match source {
-                    Split::Choice(c, atom) => c.choices.get(&atom).map(|&(bit, yes, no)| {
+                use column::Probe;
+                let request = match source {
+                    Split::Choice(..) => column::probe(0, 0, 0),
+                    Split::Inputs(list, end) => column::probe(1, list.len(), end),
+                    Split::Comparison(n, end) => column::probe(2, n, end),
+                };
+                let item = match (request, source) {
+                    (Probe::Choice, Split::Choice(c, atom)) => c.choices.get(&atom).map(|&(bit, yes, no)| {
                         comparisons.push(bit);
                         (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
                     }),
-                    Split::Inputs([rest @ .., bit], end) => Some((*bit, [Split::Inputs(rest, end); 2])),
-                    Split::Comparison(n, end) if n != 0 =>
-                        Some((priority[n-1], [Split::Comparison(n-1, end); 2])),
-                    Split::Inputs([], end) | Split::Comparison(_, end) => states.and_then(|values|
-                        (3..end).rev().find(|&i| column::focus(false,
-                            self.incident[i].iter().any(|list| !list.is_empty()), values[i][0]))
-                            .map(|i| (i as Wire, [Split::Inputs(&[], i); 2]))),
+                    (Probe::Listed(i), Split::Inputs(list, end)) =>
+                        Some((list[i], [Split::Inputs(&list[..i], end); 2])),
+                    (Probe::Comparison(i), Split::Comparison(_, end)) =>
+                        Some((priority[i], [Split::Comparison(i, end); 2])),
+                    (Probe::Sweep(start, end), _) => states.and_then(|values|
+                        column::open_input(&self.incident, values, start, end)
+                            .map(|i| (i, [Split::Inputs(&[], i as usize); 2]))),
+                    (Probe::Empty, _) => None,
+                    _ => unreachable!(),
                 };
                 let bit = item.map_or(0, |(wire, _)| wire);
                 let value = states.map_or(1, |values| values[bit as usize][0]);
@@ -690,80 +698,86 @@ impl Cnf {
         self.push(row);
     }
 
-    // verus-boundary d5ac0ba7a92184b9e46704f083d19df85a2f3dbc7059fc424006d8f3406828a4 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
+// verus-boundary 616d901639a97dab16e75e56c98106fba5f37b940a2773dab9a076c688330ee9 Retain direct unit lemmas and pass the input range or bounded loop state to the proof traversal.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {
         let mut proof = Lrat::new(self.clauses.len());
-        let mut priority;
-        let split = if column::learn(0, false, false, bits.len()) == 4 {
-            // Each prefix must satisfy borrow(c-a) -> borrow(b-a) or borrow(c-b).
-            // Split only on this bit. The previous prefix is already indexed.
-            for step in order {
-                let [ab, bc, ac] = step.borrow.map(i32::from);
-                let assumed = [-ab, -bc, ac];
-                let id = self.derive(&mut assumed.to_vec(), Split::Inputs(&step.inputs, 0), &mut proof)?;
-                self.index_lemma(assumed, id);
-            }
-            for &[carry, borrow, x, y, incoming] in &c.debits {
-                let Some(pair) = column::debit_assumptions(carry, borrow) else { continue };
-                let split = [x, y, incoming];
-                let id = self.derive(&mut pair.to_vec(), Split::Inputs(&split, 0), &mut proof)?;
-                self.index_lemma(pair, id);
-            }
-            // A fault without an immediate conflict stays in the violation
-            // circuit. Never assume it false without a checked derivation.
-            for &goal in &c.faults {
-                let lit = goal as i32;
-                let hints = self.propagate(&[lit]);
-                let choice = c.call_goals.get(&goal);
-                let id = match column::learn(1, hints.is_ok(), choice.is_some(), 0) {
-                    1 => proof.append(&[lit], hints.unwrap())?,
-                    2 => self.derive(&mut vec![lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
-                    _ => continue,
-                };
-                self.index_lemma([lit], id);
-            }
-            // A bound on the second argument need not follow from a
-            // split on the first. For v <= v each borrow starts with
-            // !x & x. Prove the complementary NAND true at each bit,
-            // then let propagation carry zero through the original gates.
-            for (&goal, word) in &c.reflexive {
-                if column::learn(2, self.propagate(&[goal as i32]).is_ok(), false, 0) != 3 {
-                    continue;
+        let passes = column::proof_passes(bits.len(), order.len(), c.debits.len(),
+            c.faults.len(), c.reflexive.len());
+        for pass in passes {
+            match pass {
+                0 => {}
+                // Each prefix must satisfy borrow(c-a) -> borrow(b-a) or borrow(c-b).
+                // Split only on this bit. The previous prefix is already indexed.
+                1 => for step in order {
+                    let [ab, bc, ac] = step.borrow.map(i32::from);
+                    let assumed = [-ab, -bc, ac];
+                    let id = self.derive(&mut assumed.to_vec(), Split::Inputs(&step.inputs, 0), &mut proof)?;
+                    self.index_lemma(assumed, id);
                 }
-                for &x in word {
-                    let Some(&neg) = c.inverses.get(&x) else { continue };
-                    let Some(&nand) = c.intern.get(&crate::column::wire_key(x, neg)) else { continue };
-                    let opposite = [-(nand as i32)];
-                    let hints = self.propagate(&opposite);
-                    if column::learn(3, hints.is_ok(), false, 0) == 1 {
-                        let id = proof.append(&opposite, hints.unwrap())?;
-                        self.index_lemma([opposite[0]], id);
+                2 => for &[carry, borrow, x, y, incoming] in &c.debits {
+                    let Some(pair) = column::debit_assumptions(carry, borrow) else { continue };
+                    let split = [x, y, incoming];
+                    let id = self.derive(&mut pair.to_vec(), Split::Inputs(&split, 0), &mut proof)?;
+                    self.index_lemma(pair, id);
+                }
+                // A fault without an immediate conflict stays in the violation
+                // circuit. Never assume it false without a checked derivation.
+                3 => for &goal in &c.faults {
+                    let lit = goal as i32;
+                    let hints = self.propagate(&[lit]);
+                    let choice = c.call_goals.get(&goal);
+                    let id = match column::learn(1, hints.is_ok(), choice.is_some()) {
+                        1 => proof.append(&[lit], hints.unwrap())?,
+                        2 => self.derive(&mut vec![lit], Split::Choice(c, *choice.unwrap()), &mut proof)?,
+                        _ => continue,
+                    };
+                    self.index_lemma([lit], id);
+                }
+                // A bound on the second argument need not follow from a
+                // split on the first. For v <= v each borrow starts with
+                // !x & x. Prove the complementary NAND true at each bit,
+                // then let propagation carry zero through the original gates.
+                4 => for (&goal, word) in &c.reflexive {
+                    if column::learn(2, self.propagate(&[goal as i32]).is_ok(), false) != 3 {
+                        continue;
+                    }
+                    for &x in word {
+                        let Some(&neg) = c.inverses.get(&x) else { continue };
+                        let Some(&nand) = c.intern.get(&crate::column::wire_key(x, neg)) else { continue };
+                        let opposite = [-(nand as i32)];
+                        let hints = self.propagate(&opposite);
+                        if column::learn(3, hints.is_ok(), false) == 1 {
+                            let id = proof.append(&opposite, hints.unwrap())?;
+                            self.index_lemma([opposite[0]], id);
+                        }
                     }
                 }
-            }
-            let states = match self.propagate(&[]) {
-                Ok(hints) => {
-                    proof.append(&[], hints)?;
-                    return Ok(proof.text.into_bytes());
+                5 => {
+                    let states = match self.propagate(&[]) {
+                        Ok(hints) => {
+                            proof.append(&[], hints)?;
+                            return Ok(proof.text.into_bytes());
+                        }
+                        Err(states) => states,
+                    };
+                    // An input can be observable without affecting any unresolved
+                    // fault. Keep the full CNF and the fallback over all input bits.
+                    let roots = c.faults.iter().copied()
+                        .filter(|&w| column::focus(true, false, states[w as usize][0]));
+                    let mut priority = Self::live_inputs(c, &states, roots);
+                    let first = priority.first().copied().unwrap_or(3);
+                    let (stop, end) = column::root_limits(first, c.inputs);
+                    // Consume from the back, high bits of the first live word first.
+                    let count = priority.partition_point(|&w| (w as usize) < stop);
+                    priority.rotate_left(count);
+                    self.derive(&mut Vec::new(), Split::Inputs(&priority, end), &mut proof)?;
                 }
-                Err(states) => states,
-            };
-            // An input can be observable without affecting any unresolved
-            // fault. Keep the full CNF and the fallback over all input bits.
-            let roots = c.faults.iter().copied()
-                .filter(|&w| column::focus(true, false, states[w as usize][0]));
-            priority = Self::live_inputs(c, &states, roots);
-            // Inputs are consumed from the back. Split the earliest relevant
-            // word first, most significant open bit first within that word.
-            if let Some(&first) = priority.first() {
-                let count = priority.partition_point(|&w| (w - 3) / 64 == (first - 3) / 64);
-                priority.rotate_left(count);
+                6 => {
+                    self.derive(&mut Vec::new(), Split::Inputs(bits, 0), &mut proof)?;
+                }
+                _ => unreachable!(),
             }
-            Split::Inputs(&priority, 3 + c.inputs as usize)
-        } else {
-            Split::Inputs(bits, 0)
-        };
-        self.derive(&mut Vec::new(), split, &mut proof)?;
+        }
         Ok(proof.text.into_bytes())
     }
 }

@@ -648,6 +648,17 @@ back through the NAND gates and splits open inputs on those paths first.
 For `select(x<=x+1,0,1)` this prioritizes `x` even when other parameters
 come first. The same proof limits and independent LRAT check apply.
 
+[Omega](bootstrap/lrat.omega) schedules order and debit lemmas before
+fault and reflexive goals. Countdown proofs use induction bits directly.
+For a normal root, the highest open bit of the earliest relevant word
+comes first. After the explicit or comparison list runs out, the search
+can still use the remaining incident inputs in descending order.
+[Verus](src/column.rs) checks the pass order, word boundary, decreasing
+list index and the last eligible input over the entire fallback range.
+Rust supplies ordered live wires, occurrence lists and assignment states,
+maintains the branch stack and indexes proved clauses. These checks
+assume valid tables and do not establish completeness of proof search.
+
 A call can move a requirement such as `x <= x` onto the second input.
 Splitting the first input cannot settle that word's borrow chain.
 For an unresolved local check with identical SSA operands, the producer

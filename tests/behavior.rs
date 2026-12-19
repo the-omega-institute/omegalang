@@ -5281,6 +5281,64 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
 }
 
 #[test]
+fn proof_search_falls_back_to_open_inputs_once_the_path_is_exhausted() {
+    use column::{probe, Probe::*};
+    assert_eq!(probe(0, 0, 0), Choice);
+    for n in [1, 2, 64, 65535] {
+        assert_eq!(probe(1, n, 0), Listed(n - 1));
+        assert_eq!(probe(2, n, 320), Comparison(n - 1));
+    }
+    let mut lists = vec![[vec![], vec![]]; 12];
+    lists[2][0].push(0);
+    lists[3][1].push(1);
+    lists[6][0].push(2);
+    lists[8] = [vec![3],vec![4]];
+    lists[11][1].push(5);
+    for kind in [1, 2] {
+        for end in [0, 1, 2, 3] { assert_eq!(probe(kind, 0, end), Empty); }
+        let mut values = [[1, 1]; 12];
+        let mut end = 11;
+        for expected in [Some(8), Some(6), Some(3), None] {
+            let Sweep(start, stop) = probe(kind, 0, end) else { panic!() };
+            assert_eq!(column::open_input(&lists, &values, start, stop), expected);
+            if let Some(bit) = expected {
+                values[bit as usize] = if bit == 6 { [2, 0] } else { [0, 2] };
+                assert_eq!(column::open_input(&lists, &values, start, stop),
+                    column::open_input(&lists, &values, 3, bit as usize));
+                end = (bit as usize).max(4);
+            }
+        }
+    }
+}
+
+#[test]
+fn proof_passes_keep_dependencies_before_the_root_and_skip_them_for_induction() {
+    for mask in 0..16usize {
+        let present = |i: usize| mask & (1 << i);
+        for bits in [0, 1, 64] {
+            let passes = column::proof_passes(bits, present(0), present(1), present(2), present(3));
+            let actual: Vec<_> = passes.into_iter().filter(|p| *p != 0).collect();
+            let mut expected = Vec::new();
+            if bits == 0 {
+                for i in 0..4 {
+                    if present(i) != 0 { expected.push(i as u64 + 1); }
+                }
+                expected.push(5);
+            } else {
+                expected.push(6);
+            }
+            assert_eq!(actual, expected);
+        }
+    }
+    for first in 3..=u16::MAX {
+        let (stop, end) = column::root_limits(first, u16::MAX - 2);
+        assert_eq!(end, 65536);
+        assert_eq!((stop - 4) / 64, (first as usize - 3) / 64);
+        assert_eq!((stop - 3) % 64, 0);
+    }
+}
+
+#[test]
 fn lrat_resume_requires_both_children_in_order_and_only_finishes_at_root() {
     use column::{resume, Resume::*};
     assert_eq!(resume(0,0,17), Done(17));
