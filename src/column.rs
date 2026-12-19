@@ -12783,6 +12783,72 @@ pub fn rup_split(conflict: bool, available: bool, choice: bool, yes: bool, no: b
 }
 
 #[derive(Debug, PartialEq)]
+pub enum Probe {
+    Empty,
+    Choice,
+    Listed(usize),
+    Comparison(usize),
+    Sweep(usize, usize),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 2,
+    ensures match r {
+        Probe::Choice => kind == 0,
+        Probe::Listed(i) => kind == 1 && i + 1 == left,
+        Probe::Comparison(i) => kind == 2 && i + 1 == left,
+        Probe::Sweep(start, stop) => kind > 0 && left == 0 && start == 3 && start < stop == end,
+        Probe::Empty => kind > 0 && left == 0 && end <= 3,
+    },
+))]
+pub fn probe(kind: u64, left: usize, end: usize) -> Probe {
+    let [action, last, start] = generated_lrat::omega_probe([kind, left as u64, end as u64]).1;
+    match action {
+        1 => Probe::Choice,
+        2 => Probe::Listed(last as usize),
+        3 => Probe::Comparison(last as usize),
+        4 => Probe::Sweep(start as usize, end),
+        _ => Probe::Empty,
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn eligible_input(lists: Seq<[Vec<u32>; 2]>, values: Seq<[u8; 2]>, i: int) -> bool {
+        values[i][0] == 1 && (lists[i][0]@.len() > 0 || lists[i][1]@.len() > 0)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start <= end <= 65536, end <= lists.len(), end <= values.len(),
+        forall|i: int| start <= i < end ==> (#[trigger] values@[i])[0] <= 2,
+    ensures match r {
+        Some(w) => start <= w < end && eligible_input(lists@,values@,w as int)
+            && forall|i: int| w < i < end ==> !#[trigger] eligible_input(lists@,values@,i),
+        None => forall|i: int| start <= i < end ==> !#[trigger] eligible_input(lists@,values@,i),
+    },
+))]
+pub fn open_input(lists: &[[Vec<u32>; 2]], values: &[[u8; 2]], start: usize, end: usize) -> Option<u16> {
+    let mut i = end;
+    while start < i {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            start <= i, i <= end, end <= 65536, end <= lists.len(), end <= values.len(),
+            verus_proof_expr!(forall|k: int| start <= k < end ==> (#[trigger] values@[k])[0] <= 2),
+            verus_proof_expr!(forall|k: int| i <= k < end ==> !#[trigger] eligible_input(lists@,values@,k)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((i,));
+        i -= 1;
+        let live = !lists[i][0].is_empty() || !lists[i][1].is_empty();
+        if focus(false, live, values[i][0]) {
+            return Some(i as u16);
+        }
+    }
+    None
+}
+
+#[derive(Debug, PartialEq)]
 pub enum Resume {
     Invalid,
     Done(usize),

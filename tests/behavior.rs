@@ -5281,6 +5281,37 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
 }
 
 #[test]
+fn proof_search_falls_back_to_open_inputs_once_the_path_is_exhausted() {
+    use column::{probe, Probe::*};
+    assert_eq!(probe(0, 0, 0), Choice);
+    for n in [1, 2, 64, 65535] {
+        assert_eq!(probe(1, n, 0), Listed(n - 1));
+        assert_eq!(probe(2, n, 320), Comparison(n - 1));
+    }
+    let mut lists = vec![[vec![], vec![]]; 12];
+    lists[2][0].push(0);
+    lists[3][1].push(1);
+    lists[6][0].push(2);
+    lists[8] = [vec![3],vec![4]];
+    lists[11][1].push(5);
+    for kind in [1, 2] {
+        for end in [0, 1, 2, 3] { assert_eq!(probe(kind, 0, end), Empty); }
+        let mut values = [[1, 1]; 12];
+        let mut end = 11;
+        for expected in [Some(8), Some(6), Some(3), None] {
+            let Sweep(start, stop) = probe(kind, 0, end) else { panic!() };
+            assert_eq!(column::open_input(&lists, &values, start, stop), expected);
+            if let Some(bit) = expected {
+                values[bit as usize] = if bit == 6 { [2, 0] } else { [0, 2] };
+                assert_eq!(column::open_input(&lists, &values, start, stop),
+                    column::open_input(&lists, &values, 3, bit as usize));
+                end = (bit as usize).max(4);
+            }
+        }
+    }
+}
+
+#[test]
 fn proof_passes_keep_dependencies_before_the_root_and_skip_them_for_induction() {
     for mask in 0..16usize {
         let present = |i: usize| mask & (1 << i);

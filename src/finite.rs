@@ -603,7 +603,7 @@ impl Cnf {
             .map(|i| i as Wire).collect()
     }
 
-    // verus-boundary d1afed31eb82c24b9a3bf5caf516e12c8f8eb794261fd4794f752d07fd1726b6 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
+// verus-boundary fde0e39659be84271b350ef79a4f05ec889292af65593f0fbe365ec6e1c423b9 Store one pending sibling per added assumption and restore the caller's prefix on every exit.
     fn derive(&self, assumed: &mut Vec<i32>, mut source: Split<'_>, proof: &mut Lrat) -> Result<usize> {
         use column::Resume;
         let base = assumed.len();
@@ -618,18 +618,26 @@ impl Cnf {
             let outcome = self.propagate(assumed);
             let mut id = loop {
                 let states = outcome.as_ref().err();
-                let item = match source {
-                    Split::Choice(c, atom) => c.choices.get(&atom).map(|&(bit, yes, no)| {
+                use column::Probe;
+                let request = match source {
+                    Split::Choice(..) => column::probe(0, 0, 0),
+                    Split::Inputs(list, end) => column::probe(1, list.len(), end),
+                    Split::Comparison(n, end) => column::probe(2, n, end),
+                };
+                let item = match (request, source) {
+                    (Probe::Choice, Split::Choice(c, atom)) => c.choices.get(&atom).map(|&(bit, yes, no)| {
                         comparisons.push(bit);
                         (bit, [Split::Choice(c, yes), Split::Choice(c, no)])
                     }),
-                    Split::Inputs([rest @ .., bit], end) => Some((*bit, [Split::Inputs(rest, end); 2])),
-                    Split::Comparison(n, end) if n != 0 =>
-                        Some((priority[n-1], [Split::Comparison(n-1, end); 2])),
-                    Split::Inputs([], end) | Split::Comparison(_, end) => states.and_then(|values|
-                        (3..end).rev().find(|&i| column::focus(false,
-                            self.incident[i].iter().any(|list| !list.is_empty()), values[i][0]))
-                            .map(|i| (i as Wire, [Split::Inputs(&[], i); 2]))),
+                    (Probe::Listed(i), Split::Inputs(list, end)) =>
+                        Some((list[i], [Split::Inputs(&list[..i], end); 2])),
+                    (Probe::Comparison(i), Split::Comparison(_, end)) =>
+                        Some((priority[i], [Split::Comparison(i, end); 2])),
+                    (Probe::Sweep(start, end), _) => states.and_then(|values|
+                        column::open_input(&self.incident, values, start, end)
+                            .map(|i| (i, [Split::Inputs(&[], i as usize); 2]))),
+                    (Probe::Empty, _) => None,
+                    _ => unreachable!(),
                 };
                 let bit = item.map_or(0, |(wire, _)| wire);
                 let value = states.map_or(1, |values| values[bit as usize][0]);

@@ -76,6 +76,19 @@ fn trace(index:U64,id:U64) -> Reg[3]
     return [1,1,select(id==index+1,0,1)];
 }
 
+// Probe one choice, a remaining explicit or comparison input, or the
+// unassigned input prefix. The first three wire numbers are reserved.
+fn probe(kind:U64,left:U64,end:U64) -> Reg[3]
+    witness(kind=1,left=3,end=17) requires kind<=2
+    ensures result==[select(kind==0,1,select(left==0,select(end<=3,0,4),select(kind==1,2,3))),
+        select(left==0,1,left)-1,3]
+{
+    let last=select(left==0,1,left)-1;
+    let sweep=select(end<=3,0,4);
+    let next=select(left==0,sweep,select(kind==1,2,3));
+    return [select(kind==0,1,next),last,3];
+}
+
 // Conflict ends a branch. Otherwise follow an existing assumption,
 // split positive then negative, or reject a missing source or full clause.
 // At a choice leaf (6) continue with its comparison inputs.
