@@ -15091,6 +15091,38 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     Ok((out,flag))
 }
 
+// One comparison updates the running condition, a branch wire, and a
+// fault. Unused outputs retain their original wires or the false wire.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), 1 <= step <= 6,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (acc,branch,bad) = r.unwrap();
+        let le = lane_value(*a,t,64) <= lane_value(*b,t,64);
+        let on = t[enable as int];
+        &&& final(host).levels() == t
+        &&& (if step == 1 { t[acc as int] == (t[prior as int] && le) }
+            else if step == 5 { t[acc as int] == (t[prior as int] || !le) }
+            else { acc == prior })
+        &&& (if step == 2 { t[branch as int] == le } else { branch == enable })
+        &&& (if step <= 2 { bad == 1 }
+            else { t[bad as int] == (on && (if step == 3 { le } else { !le })) })
+    },
+))]
+pub(crate) fn emit_compare<H: GateHost>(host: &mut H, step: u64, a: &[u16;64], b: &[u16;64],
+    prior: u16, enable: u16, compact: bool) -> Result<(u16,u16,u16),String>
+{
+    let (_, [mode,fold,route]) = generated::omega_compare_step([step]);
+    let (_,test) = emit_lane(host,a,b,mode,false,false,1,compact)?;
+    let acc = if fold == 0 { prior } else { emit_gate(host,fold as u8,prior,test)? };
+    let branch = if route == 1 { test } else { enable };
+    let bad = if route >= 2 {
+        let violation = if route == 3 { emit_gate(host,0,test,test)? } else { test };
+        emit_gate(host,1,enable,violation)?
+    } else { 1 };
+    Ok((acc,branch,bad))
+}
+
 // Prefix induction on the actual ripple plans. If the incoming borrow
 // is bounded by the carry, subtracting a summand preserves that order.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

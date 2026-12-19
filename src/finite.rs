@@ -98,10 +98,6 @@ impl Circuit {
     pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary b18e0f2d84067ba6be58e4070161dcb6b361f18f3ea685598fd1d6abb3ebf46f Return the generated non-strict comparison wire.
-    fn cmp(&mut self, left: Word, right: Word) -> Result<Wire> {
-        Ok(column::emit_lane(self, &left, &right, 2, false, false, F, self.compact)?.1)
-    }
     // verus-boundary 433f00050506b9ba56d3092848b40c36eb0d8b329b0ffb0328891c570069e576 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
     fn order_bits(&mut self, f: &Function) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
@@ -154,12 +150,12 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 1af738d145b7c87df454d79127af411d6e700d7ed69e292638e004e2accf7962 Translate a list of input comparisons to a conjunction wire.
+    // verus-boundary 19b4ae28d32f30c68f4bf923e169d440d6df23f45b56974616972797ebedeb92 Translate a list of input comparisons to a conjunction wire.
     fn guard(&mut self, tests: &[Bound], values: &Values) -> Result<Wire> {
         let mut enabled = T;
         for &(a, b) in tests {
-            let ok = self.cmp(values.word(a), values.word(b))?;
-            enabled = self.and(enabled, ok)?;
+            enabled = column::emit_compare(self, 1, &values.word(a), &values.word(b),
+                enabled, T, self.compact)?.0;
         }
         Ok(enabled)
     }
@@ -222,7 +218,7 @@ impl Circuit {
         Ok(())
     }
 
-    // verus-boundary dc773a55aba8533066209a9b74c2a9a471ddc5f5344b8b7c3b558442a9f61931 Traverse selected slices and connect the generated obligations to real circuit wires.
+    // verus-boundary 04eafc7bbc61cc38be11ffd620eb169fb8004b0bba4f10844fe9438165c9bb05 Traverse selected slices and connect the generated obligations to real circuit wires.
     pub(crate) fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         let checks = f.checks.len();
         let [inputs, steps @ ..] = column::obligations(f.inputs, f.predicate_len, f.nodes.len(), checks);
@@ -247,10 +243,10 @@ impl Circuit {
                 3 => wires[b] = self.not(wires[a])?,
                 4 => {
                     for &(x, y) in lists[a] {
-                        let (_, bad) = column::emit_lane(self, &values.word(x), &values.word(y),
-                            3, false, false, F, self.compact)?;
-                        wires[3] = self.or(wires[3], bad)?;
-                        self.fault(wires[b], bad)?;
+                        let (failed, _, goal) = column::emit_compare(self, 5,
+                            &values.word(x), &values.word(y), wires[3], wires[b], self.compact)?;
+                        wires[3] = failed;
+                        self.record(goal, None);
                     }
                 }
                 5 => {
@@ -259,9 +255,8 @@ impl Circuit {
                 }
                 7 => {
                     for &(x, y) in f.checks.keys() {
-                        let (_, bad) = column::emit_lane(self, &values.word(x), &values.word(y),
-                            3, false, false, F, self.compact)?;
-                        let goal = self.and(wires[b], bad)?;
+                        let (_, _, goal) = column::emit_compare(self, 6,
+                            &values.word(x), &values.word(y), F, wires[b], self.compact)?;
                         self.record(goal, Some(((x, y), &values)));
                     }
                 }
@@ -274,7 +269,7 @@ impl Circuit {
 
     // A second, independent lane ranges over all states in the strengthened
     // invariant. The initial precondition need not hold after a subtraction.
-    // verus-boundary f23afd57caa7cf8ab95bfbb951936cee23dcaac9953d61b6fd40e177a800a1e8 Connect the generated loop schedule to independent input and state wires.
+    // verus-boundary ab9a054d0a248a8647a0752848fbd9e469b483b8a1efca39730909110e070dbd Connect the generated loop schedule to independent input and state wires.
     pub(crate) fn countdown(
         &mut self,
         f: &Function,
@@ -294,15 +289,12 @@ impl Circuit {
         for &[action, left, right, on] in steps.as_chunks::<4>().0 {
             let (a, b, gate) = (left as usize, right as usize, on as usize);
             match action {
-                1 => {
-                    let enabled = self.cmp(words[a], words[b])?;
-                    filter = self.and(filter, enabled)?;
-                }
-                2 => branches[gate] = self.cmp(words[a], words[b])?,
-                3 | 4 => {
-                    let test = self.cmp(words[a], words[b])?;
-                    let bad = if action == 4 { self.not(test)? } else { test };
-                    self.fault(branches[gate], bad)?;
+                1..=4 => {
+                    let (keep, branch, goal) = column::emit_compare(self, action,
+                        &words[a], &words[b], filter, branches[gate], self.compact)?;
+                    filter = keep;
+                    branches[gate] = branch;
+                    self.record(goal, None);
                 }
                 5 => {
                     let (out, borrow) = column::emit_lane(self, &words[a], &words[b], 0, true, false, F, self.compact)?;

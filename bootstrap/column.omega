@@ -193,6 +193,20 @@ fn input_wire(literal:U64,offset:U64,pos:U64,value:U64) -> U64
     return select(literal==1,1+value,3+offset+pos);
 }
 
+// 1 conjoin a premise, 2 save a branch, 3 fault on <=, 4 fault on >,
+// 5 collect failed guards, 6 check a local bound. Keep the original
+// comparison and inversion for induction, and raw borrow for 5 and 6.
+// Return lane, accumulator gate (0 skips), and branch or fault route.
+fn compare_step(step:U64) -> Reg[3]
+    witness(step=5) requires 1<=step && step<=6
+    ensures result==[select(step<=4,2,3),select(step==1,1,select(step==5,2,0)),
+        select(step<=2,select(step==2,1,0),select(step==4,3,2))]
+{
+    let fold=select(step==1,1,select(step==5,2,0));
+    let fault=select(step==4,3,2);
+    return [select(step<=4,2,3),fold,select(step<=2,select(step==2,1,0),fault)];
+}
+
 // NAND(a,b) and NAND(b,a) use the same table entry.
 fn wire_key(a:U64,b:U64) -> Reg[2]
     witness(a=9,b=3)
