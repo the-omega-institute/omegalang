@@ -218,22 +218,23 @@ shape, comma, decoded text and closing parenthesis in that order.
 Verus checks the slice and the three consumed tokens. A bad suffix
 leaves the cursor in place and identifies the first failing slot.
 
-The [expression stack](src/column.rs) drains completed groups and
-registers. Each step consumes one closing token and restores one parent
-with the grouped value or the register built in lane order. Verus checks
-these steps, the remaining tokens, the stack prefix and termination.
-Rust performs arithmetic, selection, lookup and calls, then returns
-their results to the stack.
+The [expression stack](src/column.rs) reads the operand head and suffix
+together. It uses the [Omega rules](bootstrap/operand.omega) to distinguish
+a call, a whole value, a lane and a subscript. Verus checks the consumed
+tokens, operand sources, saved stack prefix and operand order. The inner
+loop dispatches arithmetic, selection, byte lookup and inline requests.
+Each pass that continues either removes a parent or clears a pending
+operation at the same depth.
 
-For a fold, [step](bootstrap/operand.omega) selects `=>` after the
-seed and `)` after each update. Slot zero returns the final value to
-the enclosing frame. Verus checks that the seed appends a private row,
-each replay replaces only the last value and resumes at the first body
-token, and the last update consumes the closing mark without rewinding.
-The proof assumes valid tokens, nonempty operands, the correct callee,
-signature and fold extent. Rust gives each fold its own scope, passes
-the returned indices to that same scope without adding names during
-replay, resolves names, binds SSA nodes and records checks.
+For a fold, the rules select the first binding after `=>`, an update on
+replay, or scope exit after the final `)`. Replay replaces only the last
+private binding and resumes at the first body token. The stack releases
+the scope before it processes a pending outer operation. Rust supplies
+the marked tokens, name bindings, callee, fold extent and matching replay
+index. It opens calls and folds, binds SSA nodes, records checks, renders
+errors and drives the next read. The proof assumes valid nonempty results
+from these requests. It covers the inner loop, leaving the full outer
+replay and the meaning of each host result outside its scope.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
@@ -1411,7 +1412,7 @@ The schedule assumes faithful ordered lookups and recording. Success of
 the schedule alone does not establish the validity of any deduction.
 L0 reconstructs the initial clauses and checks the complete proof independently.
 
-`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The seed translates sixteen Omega modules. Together with the hand-written files they build compiler A. The old emitter still writes tautologies such as `0u64 <= x[0]`. A uses the current emitter, so the standalone and library Rust may change at this step. The driver and the MM0, MM1 and stripped MMB outputs must match the seed byte for byte. The script also runs mm0-c on each new MMB.
+`./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The seed translates the [listed Omega modules](verify.sh#L84). Cargo builds compiler A from their output and the [hand-written Rust sources](verify.sh#L94). The old emitter still writes tautologies such as `0u64 <= x[0]`. A uses the current emitter, so the standalone and library Rust may change at this step. The driver and the MM0, MM1 and stripped MMB outputs must match the seed byte for byte. The script also runs mm0-c on each new MMB.
 
 A generates the modules for B, then B generates them for C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 

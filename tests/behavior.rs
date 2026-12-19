@@ -9237,6 +9237,28 @@ fn mixed_operand_scopes_feed_the_same_ssa_operands() {
 }
 
 #[test]
+fn completed_folds_release_their_names_before_resuming_a_call() {
+    let sum = "fold(i in 0..3,n:U64=x=>n+n+1)+fold(i in 0..2,n:U64=x=>n+1)";
+    let source = |second: &str| format!(
+        "fn take(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=255 && b<=255
+         ensures result==a {{return a;}}
+         fn f(x:U64)->U64 witness(x=1) requires x<=3 ensures result==1+({sum})
+         {{return 1+take({sum},{second});}}"
+    );
+    let f = front::parse(&source(r#"byte(x,"abcd")"#)).unwrap().remove(1);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=3 {
+        let expected = (true, vec![9 * x + 10]);
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(circuit.observe(&[x]).unwrap(), expected);
+    }
+    for name in ["i", "n"] {
+        assert_eq!(front::parse(&source(name)).unwrap_err(), format!("TYPE_ERROR: unbound {name}"));
+    }
+}
+
+#[test]
 fn primary_prefix_consumes_only_the_requested_tokens() {
     use column::{Cursor, Primary::*};
     for (expr, n) in [

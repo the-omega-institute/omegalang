@@ -356,6 +356,34 @@ struct Folding<'a, 's> {
     replay: column::FoldReplay<'a>,
 }
 
+struct Evaluation<'a, 'src, 's> {
+    parser: &'a Parser<'src>,
+    outer: &'a Env<'s>,
+    folding: &'a mut Option<Folding<'src, 's>>,
+    nodes: &'a mut Nodes,
+}
+
+impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
+    // verus-boundary 50592169b5aba6e992b1aa348c632f06360c93539b789cf7e431f479da7923d8 Bind one typed SSA request against the active scope at its original token.
+    fn evaluate(&mut self, item: column::EvalRequest<'_, 's, Function>) -> Result<Value> {
+        use column::EvalRequest::*;
+        let vars = self.folding.as_ref().map_or(self.outer, |f| &f.env);
+        match item {
+            Apply(at, x, op, y) => self.parser.binary(vars, self.nodes, at, x, op, y),
+            Select(at, eq, parts) => self.parser.select(vars, self.nodes, at, eq, parts),
+            Byte(token, index, text) => Bindings {
+                parser: self.parser, vars, nodes: self.nodes, token, retry: false,
+            }.lookup(column::Table::Text(text), index),
+            Inline(at, call) => self.parser.inline(*call, vars, self.nodes, at),
+        }
+    }
+
+    // verus-boundary dc91ae960da0dff345da997b2124549c67b190615796002ee84441eaeec219ca Release the private names before evaluating any pending parent.
+    fn leave_fold(&mut self) {
+        *self.folding = None;
+    }
+}
+
 impl<'a> Parser<'a> {
     // verus-boundary b7c247a3c7a3a9bab43ca7b0196c47b3ce3bd6b35a920708858a1154e3cca1df Read the next .omega token without consuming it.
     fn peek(&self) -> &'a str {
@@ -529,17 +557,17 @@ impl<'a> Parser<'a> {
         pair.arithmetic(op, &mut Bindings { parser: self, vars, nodes, token, retry: false })
     }
 
-    // verus-boundary e93e58fe46fae6454a2c26cdea7f08c91c173202923103cbd298a778705cae3e Resolve operands and execute semantic callbacks with the indicated scope, arguments and fold position.
+    // verus-boundary c10e074e01d4cbc9d48c5c3dde96fc4a34519c342b427b94b1ac938a54cb5333 Supply bindings and fold headers, then return the checked expression or the first diagnostic.
     fn expr(
         &mut self,
         outer: &Env,
         nodes: &mut Nodes,
         outer_lane: Option<(&str, usize)>,
     ) -> Result<Value> {
-        use column::{ExprError as Error, ExprStep as Step, PrefixError as E, Operand as P, OperandError};
+        use column::{ExprError as Error, Progress, PrefixError as E, Operand as P, OperandError};
         let mut expr = column::expression::<Function>();
         let mut folding: Option<Folding> = None;
-        'operand: loop {
+        loop {
             let (vars, lane) = match &folding {
                 None => (outer, outer_lane),
                 Some(f) => (&f.env, f.replay.lane.map(|i| (f.index.as_str(), i))),
@@ -563,7 +591,7 @@ impl<'a> Parser<'a> {
                     E::Open(s) => format!("PARSE_ERROR: expected (, got {s:?}"),
                 },
             })?;
-            let mut value = match item {
+            let value = match item {
                 P::Read => continue,
                 P::Whole(v) => v.clone(),
                 P::Word(atom,bits) => Value::scalar(atom,bits),
@@ -584,48 +612,38 @@ impl<'a> Parser<'a> {
                     continue;
                 }
             };
-            loop {
-                let vars = folding.as_ref().map_or(outer, |f| &f.env);
-                let step = expr.advance(&mut self.cursor, value).map_err(|err| match err {
-                    Error::Argument(at, i, callee) => format!(
-                        "TYPE_ERROR: argument {} of {} at token {}", i+1, callee.name, at
-                    ),
-                    Error::Seed => "TYPE_ERROR: fold initial state".into(),
-                    Error::Update(i) => format!("TYPE_ERROR: fold state at iteration {i}"),
-                    Error::Delimiter => format!("PARSE_ERROR: unexpected {:?} in expression", self.peek()),
-                    Error::Comparison => "TYPE_ERROR: select requires scalar operands".into(),
-                    Error::Scalar => "TYPE_ERROR: register lanes must be single-word scalars".into(),
-                    Error::Width => "TYPE_ERROR: incompatible register lane widths".into(),
-                    Error::Comma => format!("PARSE_ERROR: expected ,, got {:?}", self.peek()),
-                    Error::Capacity => "TYPE_ERROR: register literal exceeds 64 lanes".into(),
-                    Error::Literal => "TYPE_ERROR: literal exceeds register lane width".into(),
-                    Error::Index => "TYPE_ERROR: byte index must be scalar".into(),
-                    Error::Text => "PARSE_ERROR: byte needs a text literal".into(),
-                    Error::Mark(mark, offset) => format!("PARSE_ERROR: expected {}, got {:?}",
-                        OPERANDS[mark as usize], self.cursor.tokens.get(offset).map_or("", |t| t.raw)),
-                })?;
-                value = match step {
-                    Step::Read => continue 'operand,
-                    Step::Return(v) => return Ok(v),
-                    Step::Apply(at, x, op, y) => self.binary(vars, nodes, at, x, op, y)?,
-                    Step::Select(at, eq, parts) => self.select(vars, nodes, at, eq, parts)?,
-                    Step::Byte(token, index, text) => Bindings { parser: self, vars, nodes, token, retry: false }
-                        .lookup(column::Table::Text(text), index)?,
-                    Step::Argument(at, closed) => {
-                        let Some(call) = closed else { continue 'operand };
-                        self.inline(*call, vars, nodes, at)?
-                    }
-                    Step::Fold(Some(i), value) => {
-                        let f = folding.as_mut().unwrap();
-                        f.replay.replay(&mut f.env.names, &mut self.cursor, i, value)
-                            .ok_or("TYPE_ERROR: duplicate fold state")?;
-                        continue 'operand;
-                    }
-                    Step::Fold(None, value) => {
-                        folding = None;
-                        value
-                    }
-                };
+            let mut at = self.cursor;
+            let step = expr.advance(&mut at, value, &mut Evaluation {
+                parser: self, outer, folding: &mut folding, nodes,
+            });
+            self.cursor = at;
+            let progress = step.map_err(|err| match err {
+                Error::Host(message) => message,
+                Error::Argument(at, i, callee) => format!(
+                    "TYPE_ERROR: argument {} of {} at token {}", i+1, callee.name, at
+                ),
+                Error::Seed => "TYPE_ERROR: fold initial state".into(),
+                Error::Update(i) => format!("TYPE_ERROR: fold state at iteration {i}"),
+                Error::Delimiter => format!("PARSE_ERROR: unexpected {:?} in expression", self.peek()),
+                Error::Comparison => "TYPE_ERROR: select requires scalar operands".into(),
+                Error::Scalar => "TYPE_ERROR: register lanes must be single-word scalars".into(),
+                Error::Width => "TYPE_ERROR: incompatible register lane widths".into(),
+                Error::Comma => format!("PARSE_ERROR: expected ,, got {:?}", self.peek()),
+                Error::Capacity => "TYPE_ERROR: register literal exceeds 64 lanes".into(),
+                Error::Literal => "TYPE_ERROR: literal exceeds register lane width".into(),
+                Error::Index => "TYPE_ERROR: byte index must be scalar".into(),
+                Error::Text => "PARSE_ERROR: byte needs a text literal".into(),
+                Error::Mark(mark, offset) => format!("PARSE_ERROR: expected {}, got {:?}",
+                    OPERANDS[mark as usize], self.cursor.tokens.get(offset).map_or("", |t| t.raw)),
+            })?;
+            match progress {
+                Progress::Read => {}
+                Progress::Return(v) => return Ok(v),
+                Progress::Repeat(round, value) => {
+                    let f = folding.as_mut().unwrap();
+                    f.replay.replay(&mut f.env.names, &mut self.cursor, round, value)
+                        .ok_or("TYPE_ERROR: duplicate fold state")?;
+                }
             }
         }
     }
