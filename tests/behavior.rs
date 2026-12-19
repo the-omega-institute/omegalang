@@ -996,6 +996,30 @@ fn input_ranges_isolate_predicates_and_guard_only_call_checks() {
 }
 
 #[test]
+fn order_search_distinguishes_literal_evidence_from_derived_bounds() {
+    use column::Atom::{Const, Param, Temp};
+    let [a,b,c] = [Param(0),Param(1),Param(2)];
+    let edges = [(a,b),(b,c)];
+    for (extra,needed) in [
+        (vec![(a,Const(4)),(Const(4),c)],false),
+        (vec![(a,Const(5)),(Const(4),c)],true),
+        (vec![(a,Const(0))],false),
+        (vec![(Const(u64::MAX),c)],false),
+        (vec![(a,c)],false),
+        (vec![(c,a)],true),
+        (vec![(Temp(0),c),(a,Temp(2))],true),
+        (vec![(b,Const(4)),(Const(4),b)],true),
+    ] {
+        assert_eq!(column::needs_path(a,c,3,false,&edges,&extra), needed);
+        assert_eq!(column::needs_path(a,c,3,false,&extra,&edges), needed);
+    }
+    assert!(!column::needs_path(a,c,3,true,&edges,&[]));
+    for invalid in [a,Const(2),Temp(2),Param(3)] {
+        assert!(!column::needs_path(a,invalid,3,false,&edges,&[]));
+    }
+}
+
+#[test]
 fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
     use column::Atom::{Const, Param, Temp};
     let src = "fn window(first:Nat[8],tick:Nat[8],last:Nat[8])->Nat[8]

@@ -1225,6 +1225,85 @@ pub fn order_pair(source: OrderSource, size: usize, prefix: usize, paired: bool,
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (size >= 3 && !looped && low != high
+        && input_atom(low,size) && input_atom(high,size)),
+        r.is_some() ==> low == Atom::Param(r.unwrap().0) && high == Atom::Param(r.unwrap().1),
+))]
+fn path_start(low: Atom, high: Atom, size: usize, looped: bool) -> Option<(usize,usize)> {
+    let (x,y) = (key(low), key(high));
+    if generated_validation::omega_path_start([x.0,x.1,y.0,y.1,size as u64,looped as u64]).1[0] == 0 {
+        None
+    } else {
+        Some((x.1 as usize,y.1 as usize))
+    }
+}
+
+// A certificate for a direct comparison always takes precedence over a chain.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (edge == (Atom::Param(lo),Atom::Param(hi))),
+        r.1 == match edge {
+            (Atom::Param(i),Atom::Const(n)) if i == lo && n < top => n,
+            _ => top,
+        },
+        r.2 == match edge {
+            (Atom::Const(n),Atom::Param(i)) if i == hi && n > bottom => n,
+            _ => bottom,
+        },
+))]
+fn path_edge(lo: usize, hi: usize, edge: (Atom,Atom), top: u64, bottom: u64) -> (bool,u64,u64) {
+    let (a,b) = (key(edge.0),key(edge.1));
+    let [direct,upper,lower] = generated_validation::omega_path_edge([
+        lo as u64,hi as u64,a.0,a.1,b.0,b.1,top,bottom,
+    ]).1;
+    (direct == 1,upper,lower)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r ==> size >= 3 && !looped && low != high && input_atom(low,size) && input_atom(high,size)
+        && !premises@.contains((low,high)) && !active@.contains((low,high)),
+))]
+pub(crate) fn needs_path(low: Atom, high: Atom, size: usize, looped: bool,
+    premises: &[(Atom,Atom)], active: &[(Atom,Atom)]) -> bool
+{
+    let Some((lo,hi)) = path_start(low,high,size,looped) else { return false; };
+    let (mut top,mut bottom) = (u64::MAX,0u64);
+    let mut part = 0usize;
+    while part < 2 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            part <= 2, size >= 3, !looped,
+            verus_proof_expr!(low == Atom::Param(lo) && high == Atom::Param(hi) && low != high),
+            verus_proof_expr!(lo < size && hi < size),
+            verus_proof_expr!(part >= 1 ==> !premises@.contains((low,high))),
+            verus_proof_expr!(part >= 2 ==> !active@.contains((low,high))),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-part);
+        let list = if part == 0 { premises } else { active };
+        let mut i = 0usize;
+        while i < list.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= list.len(),
+                verus_proof_expr!(low == Atom::Param(lo) && high == Atom::Param(hi)),
+                verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] list[k] != (low,high)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(list.len()-i);
+            let (direct,upper,lower) = path_edge(lo,hi,list[i],top,bottom);
+            if direct || upper <= lower { return false; }
+            top = upper;
+            bottom = lower;
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(!list@.contains((low,high))); }
+        part += 1;
+    }
+    true
+}
+
 // A successful step extends any established lower bound on the cursor.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures

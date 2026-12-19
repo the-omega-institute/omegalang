@@ -42,19 +42,6 @@ fn scope(f: &Function) -> (usize, &[Bound]) {
     (split, &f.guard[..count])
 }
 
-// verus-boundary 224e004d68f18418d4a6409864dc657d087a73b5a477590e3aaca54266b9f9cc Recognize only the original literal certificates before pruning a finite order path.
-fn direct_bounds(f: &Function, active: &[Bound], small: Atom, large: Atom) -> bool {
-    let (mut top, mut bottom) = (u64::MAX, 0);
-    for &(a, b) in f.requires.iter().chain(active) {
-        match (a, b) {
-            (_, Atom::Const(n)) if a == small => top = column::sample_clip(top, n, 0, false),
-            (Atom::Const(n), _) if b == large => bottom = column::sample_clip(bottom, n, 0, true),
-            _ => {}
-        }
-    }
-    column::covered((small, top), (large, bottom), false, false, 0)
-}
-
 // verus-boundary 5f9b49d55a1ffbe354bb1385aa946c028f8da1f8f39793748111920e4deb59cd Supply the stored input count, predicate boundary and function form to the generated rule.
 fn order_pair(f: &Function, source: OrderSource) -> Option<Bound> {
     column::order_pair(source, f.inputs, f.predicate_len, !f.fallback.is_empty(), f.countdown.is_some())
@@ -67,23 +54,16 @@ pub fn order_targets(f: &Function) -> impl Iterator<Item = Bound> + '_ {
         .filter_map(|source| order_pair(f, source))
 }
 
-// verus-boundary e2d6bfcb8e934a4f41bd5256c940c3bbd3b0226b2eb506082c6fe4d220781413 Index the original premises and reconstruct the shortest chain selected by the generated order rule.
+// verus-boundary 8d24be06fe51d08632b2892bbefea14615fc8a406416b81d9ebc0abef663dd09 Index the original premises and reconstruct the shortest chain selected by the generated order rule.
 pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     use std::collections::{BTreeMap, VecDeque};
-    if small == large || f.inputs < 3 || f.requires.len() + f.guard.len() < 2
-        || !matches!((small, large), (Atom::Param(_), Atom::Param(_))) {
+    let (_, active) = scope(f);
+    if !column::needs_path(small,large,f.inputs,f.countdown.is_some(),&f.requires,active) {
         return None;
     }
-    // The finite producer also queries this function. Preserve its existing
-    // proof when a direct comparison or disjoint intervals already suffice.
-    let (_, active) = scope(f);
     let edges = f.requires.iter().copied().map(OrderSource::Premise)
         .chain(active.iter().copied().map(OrderSource::Guard))
         .filter_map(|source| order_pair(f, source));
-    if !edges.clone().any(|(a, _)| a == small) || f.requires.contains(&(small, large))
-        || active.contains(&(small, large)) {
-        return None;
-    }
     let mut outgoing = BTreeMap::<Atom, Vec<Bound>>::new();
     for edge in edges {
         outgoing.entry(edge.0).or_default().push(edge);
@@ -99,9 +79,6 @@ pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
                     queue.push_back(next);
                 }
                 2 => {
-                    if direct_bounds(f, active, small, large) {
-                        return None;
-                    }
                     let mut path = vec![next, here];
                     let mut cursor = here;
                     while cursor != small {
