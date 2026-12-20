@@ -1,5 +1,23 @@
 module compiler::wiring;
 
+// Filter, active, fallback and guard-failure accumulator. Induction
+// checks use the last slot unconditionally instead.
+fn initial_wires(looped:U64) -> Reg[4]
+    witness(looped=1) requires looped<=1
+    ensures result==[2,2,1,select(looped==1,2,1)]
+{ return [2,2,1,select(looped==1,2,1)]; }
+
+// Fold in wire order. Begin with false (1), append OR (2) for every
+// fault, and return the accumulator without a gate at end of input.
+fn fault_step(i:U64,size:U64,prior:U64) -> Reg[3]
+    witness(i=2,size=4,prior=8) requires i<=size && prior<=65535
+    ensures result==[select(size<=i,0,2),select(i<=0,1,prior),
+        select(size<=i,i,select(i<=18446744073709551614,i,0)+1)]
+{
+    let next=select(i<=18446744073709551614,i,0)+1;
+    return [select(size<=i,0,2),select(i<=0,1,prior),select(size<=i,i,next)];
+}
+
 // Read one-word representatives, including zero produced by subtraction.
 // 1 and 2 keep an operand, 3 uses the full key, 4 denotes a proven zero.
 // 5 and 6 select a branch only for a comparison of two known constants.
@@ -165,6 +183,13 @@ fn collect(wire:U64,same:U64,choice:U64) -> U64
 {
     return select(wire==1,0,select(same==1,2,select(choice==1,3,1)));
 }
+
+// Keep both directions of an enabled equality, low bit first.
+fn exit_pair(bit:U64,left:U64,right:U64) -> Reg[3]
+    witness(bit=63,left=18,right=1)
+    requires bit<=63
+    ensures result==[bit+1,select(left==1,0,1),select(right==1,0,1)]
+{ return [bit+1,collect(left,0,0),collect(right,0,0)]; }
 
 // Words: initial input, independent state, limit, guard, step, exit,
 // successor. Header: input bits, limit, next and stopped word slots.

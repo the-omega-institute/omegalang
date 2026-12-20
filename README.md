@@ -1305,12 +1305,16 @@ and forward references before reading their wires. A step can append one
 SSA result or update the countdown destination. Verus checks the appended
 value, the decrement without borrow and which slots remain untouched.
 
-Failed guards accumulate separately from the active branch. Each equality
-reports both directions of inequality. A countdown subtraction reports a
-borrow only while running. [Rust](src/finite.rs) supplies the tables and
-stores choices and faults. The proofs assume faithful storage, the original
-schedule and the NAND cache contract. Whole-circuit equivalence to the
-source remains unproved.
+[Wiring rules](bootstrap/wiring.omega) initialize the filter and active wires
+to true and the fallback to false. The fourth wire starts false for guard
+failures and true for unconditional induction checks. Each enabled equality
+reports both mismatch directions, skipping the constant false wire. For a
+live check, identical operands take priority over a recorded selection.
+Verus checks these decisions and proves that the final fault wire is true
+exactly when some supplied fault is true, including an empty list. This
+assumes that [Rust](src/finite.rs) stores and returns the full ordered fault
+set, supplies accurate selection membership and respects the NAND cache
+contract. Whole-circuit equivalence to the source remains unproved.
 
 [OC01 wiring](bootstrap/wiring.omega) chooses the word order, incoming
 flag and gate sequence. To test `x <= y`, it subtracts `x` from `y` and

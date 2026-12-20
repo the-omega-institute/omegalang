@@ -14022,18 +14022,26 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
             assert(65536 <= v <= 1114111);
             assert(v / 262144 % 8 == v / 262144);
             assert(b0 == 240 + v / 262144);
+            assert(b1 == 128 + v / 4096 % 64 && b2 == 128 + v / 64 % 64 && b3 == 128 + v % 64);
+            assert(v == (b0-240)*262144 + (b1-128)*4096 + (b2-128)*64 + (b3-128));
             assert(b0 == 240 ==> b1 >= 144);
             assert(b0 == 244 ==> b1 < 144);
         } else if width == 3 {
             assert(2048 <= v < 65536);
             assert(v / 4096 % 64 == v / 4096);
             assert(b0 == 224 + v / 4096);
+            assert(b1 == 128 + v / 64 % 64 && b2 == 128 + v % 64 && b3 == 0);
+            assert(v == (b0-224)*4096 + (b1-128)*64 + (b2-128));
             assert(b0 == 224 ==> b1 >= 160);
             assert(b0 == 237 ==> b1 < 160);
         } else if width == 2 {
             assert(128 <= v < 2048);
             assert(v / 64 % 64 == v / 64);
             assert(b0 == 192 + v / 64);
+            assert(b1 == 128 + v % 64 && b2 == 0 && b3 == 0);
+            assert(v == (b0-192)*64 + (b1-128));
+        } else if width == 1 {
+            assert(b0 == v && b1 == 0 && b2 == 0 && b3 == 0);
         }
     }
     if width == 0 { None } else { Some(([b0 as u8, b1 as u8, b2 as u8, b3 as u8], width as usize)) }
@@ -17263,6 +17271,94 @@ impl Connection {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == 2, r[1] == 2, r[2] == 1, r[3] == if looped { 2u16 } else { 1u16 },
+))]
+pub(crate) fn initial_wires(looped: bool) -> [u16;4] {
+    let [a,b,c,d] = generated_wiring::omega_initial_wires([looped as u64]).1;
+    [a as u16,b as u16,c as u16,d as u16]
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn any_fault(t: Seq<bool>, faults: Seq<u16>, n: int) -> bool {
+        exists|i:int| 0 <= i < n && t[#[trigger] faults[i] as int]
+    }
+}
+
+// Fold the actual pins in the same order as the proof table.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& t[r.unwrap() as int] == any_fault(t,faults@,faults.len() as int)
+    },
+))]
+pub(crate) fn violation<H: GateHost>(host: &mut H, faults: &[u16]) -> Result<u16,String> {
+    let mut i = 0usize;
+    let mut prior = 0u16;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= faults.len(),
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(i > 0 ==> host.levels()[prior as int] == any_fault(host.levels(),faults@,i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((faults.len()-i,));
+        let [op,acc,next] = generated_wiring::omega_fault_step([
+            i as u64, faults.len() as u64, prior as u64,
+        ]).1;
+        let wire = acc as u16;
+        if op == 0 { return Ok(wire); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = host.levels();
+            assert(t[wire as int] == any_fault(t,faults@,i as int));
+            assert(any_fault(t,faults@,i+1) == (any_fault(t,faults@,i as int) || t[faults@[i as int] as int])) by {
+                if any_fault(t,faults@,i+1) {
+                    let j = choose|j:int| 0 <= j < i+1 && t[#[trigger] faults@[j] as int];
+                    if j < i { assert(any_fault(t,faults@,i as int)); }
+                }
+            }
+        }
+        prior = emit_gate(host,op as u8,wire,faults[i])?;
+        i = next as usize;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FaultSource {
+    Plain,
+    Reflexive(Atom),
+    Choice(Atom),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if wire == 1 { None } else {
+        Some(match edge {
+            Some((a,b)) if a == b => FaultSource::Reflexive(a),
+            Some((a,_)) if known => FaultSource::Choice(a),
+            _ => FaultSource::Plain,
+        })
+    },
+))]
+pub(crate) fn fault_source(wire: u16, edge: Option<Edge>, known: bool) -> Option<FaultSource> {
+    let Some((a,b)) = edge else {
+        return if collect(wire,false,false) == 0 { None } else { Some(FaultSource::Plain) };
+    };
+    let (k,x) = key(a);
+    let (l,y) = key(b);
+    let same = generated_word::omega_same_key([k,x,l,y]).1[0] == 1;
+    match collect(wire,same,known) {
+        0 => None,
+        2 => Some(FaultSource::Reflexive(a)),
+        3 => Some(FaultSource::Choice(a)),
+        _ => Some(FaultSource::Plain),
+    }
+}
+
 // These callbacks store the supplied evidence. They must leave the gate
 // interpretation intact, just like a successful NAND allocation.
 pub(crate) trait WireSink: GateHost {
@@ -17274,7 +17370,30 @@ pub(crate) trait WireSink: GateHost {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures final(self).levels() == old(self).levels(),
     ))]
-    fn record(&mut self, wire: u16, check: Option<(Edge,&[[u16;64]])>);
+    fn record(&mut self, wire: u16, source: FaultSource, values: &[[u16;64]]);
+
+    fn has_choice(&self, atom: Atom) -> bool;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(host).levels() == old(host).levels(),
+))]
+fn note_fault<H: WireSink>(host: &mut H, wire: u16, edge: Option<Edge>, values: &[[u16;64]]) {
+    let known = match edge { Some((a,_)) => host.has_choice(a), None => false };
+    if let Some(source) = fault_source(wire,edge,known) {
+        host.record(wire,source,values);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires bit < 64,
+    ensures r.0 == bit + 1, r.1 == (left != 1), r.2 == (right != 1),
+))]
+fn exit_pair(bit: usize, left: u16, right: u16) -> (usize,bool,bool) {
+    let [next,ab,ba] = generated_wiring::omega_exit_pair([
+        bit as u64, left as u64, right as u64,
+    ]).1;
+    (next as usize,ab != 0,ba != 0)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -17336,15 +17455,16 @@ pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
                     ]);
                     #[cfg(verus_keep_ghost)]
                     verus_builtin::decreases((64-j,));
-                    host.record(ab[j],None);
-                    host.record(ba[j],None);
-                    j += 1;
+                    let (next,left_only,right_only) = exit_pair(j,ab[j],ba[j]);
+                    if left_only { host.record(ab[j],FaultSource::Plain,values); }
+                    if right_only { host.record(ba[j],FaultSource::Plain,values); }
+                    j = next;
                 }
                 return Ok(());
             }
             let fault = row.compare(host,w,&left,&right,compact)?;
             if let Visit::Local(edge) = row.source {
-                host.record(fault,Some((edge,values)));
+                note_fault(host,fault,Some(edge),values);
                 return Ok(());
             }
             fault
@@ -17358,10 +17478,7 @@ pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
         Visit::Ssa(index,node,pred) => {
             let result = emit_node(host,node,pred,f.inputs,f.checks.len(),w,values,compact,gap,invalid)?;
             if let Some(choice) = result.choice { host.remember(index,choice); }
-            match result.same {
-                Some(edge) => host.record(result.goal,Some((edge,values))),
-                None => host.record(result.goal,None),
-            }
+            note_fault(host,result.goal,result.same,values);
             values.push(result.out);
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -17374,7 +17491,7 @@ pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
             return Ok(());
         }
     };
-    host.record(goal,None);
+    note_fault(host,goal,None,values);
     Ok(())
 }
 

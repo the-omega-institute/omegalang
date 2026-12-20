@@ -3,7 +3,7 @@
 use crate::{
     Result,
     column::{self, BitPlan, GateHost},
-    front::{Atom, Bound, Countdown, Function, Node, Op},
+    front::{Atom, Countdown, Function, Node, Op},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,10 +82,6 @@ impl GateHost for Circuit {
     }
 }
 impl Circuit {
-    // verus-boundary fb2cced1f881d92039f8abfa8f11fda89481a7040a1f98ebe81883034bbe490c Translate a Boolean disjunction to OC01 wire references.
-    fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        column::emit_gate(self, 2, a, b)
-    }
     // verus-boundary 7f7927407ba723e215b99eb2f4635731f6db6349551799f1ed85f028a24cca89 Read only earlier slots and append each selected gate through the OC01 cache.
     pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
@@ -155,12 +151,11 @@ impl Circuit {
         self.execute_plan(f, &steps, &mut [], 0)
     }
 
-    // verus-boundary 7609a336476ecac9f9caa71a10b2af006b238113efcbb7e3774a6a9017a3501c Bind the SSA, ordered checks and optional countdown words to one wire traversal.
+    // verus-boundary 15dc7bf43a34fa558bd73f1ace3e5d6cecee8bea25ad46fb3782486a9accb2e0 Bind the SSA, ordered checks and optional countdown words to one wire traversal.
     fn execute_plan(&mut self, f: &Function, steps: &[u64], words: &mut [Word], next: usize)
         -> Result<(Wire, Wire, Values)>
     {
-        // Slot 3 accumulates guard failures or enables unconditional induction checks.
-        let wires = [T, T, F, if words.is_empty() { F } else { T }];
+        let wires = column::initial_wires(!words.is_empty());
         let mut run = Wiring {
             circuit: self, f: f.backend(), values: Values::default(), wires, words, next,
         };
@@ -190,13 +185,10 @@ impl Circuit {
         Ok((filter, active, words[next as usize], words[stopped as usize]))
     }
 
-    // verus-boundary 683add4cf2512050def81ca24bd73bd7ec8f409450e73ecd1ef362ee72a2487b Combine the violation wires into the OC01 output.
+    // verus-boundary a646a83a00126c83d0086eb3fb95bcf057aab8da69cda39a4bc83e89622c7fbe Supply the fault set in wire order to the verified fold.
     pub(crate) fn violation(&mut self) -> Result<Wire> {
-        let mut bad = F;
-        for v in self.faults.clone() {
-            bad = self.or(bad, v)?;
-        }
-        Ok(bad)
+        let faults: Vec<_> = self.faults.iter().copied().collect();
+        column::violation(self, &faults)
     }
     // verus-boundary c895fcd8a18f90c78366120f3c761e0e69e9bb819fd601d73bb7965ada2b3390 Check the gate count and supply the ordered NAND list and output wires to the verified OC01 writer.
     pub(crate) fn bytes(&self, filter: Wire, bad: Wire) -> Vec<u8> {
@@ -248,16 +240,18 @@ impl column::WireSink for Circuit {
         self.choices.insert(Atom::Temp(index), choice);
     }
 
-    // verus-boundary 1135fd3db107d64bab1d683198c20e81f8b2989ef94908bdba9d1ad2f532190a Store each live wire and the selected source for its LRAT proof.
-    fn record(&mut self, wire: Wire, check: Option<(Bound, &[Word])>) {
-        let (same, choice) = check.map_or((false, false), |((a, b), _)| {
-            (a == b, self.choices.contains_key(&a))
-        });
-        match (column::collect(wire, same, choice), check) {
-            (0, _) => return,
-            (2, Some(((a, _), values))) => { self.reflexive.insert(wire, column::operand_wires(a,values)); }
-            (3, Some(((a, _), _))) => { self.call_goals.insert(wire, a); }
-            _ => {}
+    // verus-boundary a2b42eca75cd747f7812ece8620df48874d5bab22e325146ab33ae1edeab06ea Report membership of the exact operand in the selection table.
+    fn has_choice(&self, atom: Atom) -> bool {
+        self.choices.contains_key(&atom)
+    }
+
+    // verus-boundary 9af9d8161d021154fe9c16bf39bda832b233ee5f290dd21045749bdecb07d90d Store each live wire and the selected source for its LRAT proof.
+    fn record(&mut self, wire: Wire, source: column::FaultSource, values: &[Word]) {
+        use column::FaultSource::*;
+        match source {
+            Plain => {}
+            Reflexive(a) => { self.reflexive.insert(wire, column::operand_wires(a,values)); }
+            Choice(a) => { self.call_goals.insert(wire, a); }
         }
         self.faults.insert(wire);
     }
