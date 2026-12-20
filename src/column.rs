@@ -16648,6 +16648,92 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     Ok((out,flag))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r@ == if looped { seq![2u64,4,5,6] } else { seq![1u64,3,5,6] },
+))]
+pub(crate) fn circuit_path(looped: bool) -> [u64;4] {
+    generated_wiring::omega_circuit_path([looped as u64]).1
+}
+
+// Consulted only on a failed lowering. The capacity diagnostic alone
+// also covers invalid input dimensions and predicate prefixes.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <==> layout == 1 && capacity && last == u16::MAX &&
+        (exists|i:int| 0 <= i < nodes.len() && (#[trigger] nodes@[i]) is Select),
+))]
+pub(crate) fn retry_compact(layout: u64, capacity: bool, last: usize, nodes: &[Node]) -> bool {
+    let mut i = 0;
+    while i < nodes.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= nodes.len(),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> !(#[trigger] nodes@[k] is Select)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((nodes.len()-i,));
+        if matches!(nodes[i], Node::Select { .. }) {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(nodes@[i as int] is Select); }
+            return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 1]).1[0] != 0;
+        }
+        i += 1;
+    }
+    generated_wiring::omega_retry([layout, capacity as u64, last as u64, 0]).1[0] != 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() <==> sites > 0,
+        r.is_some() ==> forall|i:int| 0 <= i < 7 ==>
+            #[trigger] r.unwrap()[i] == if sizes[i] == 0 { 0 } else { i + 1 },
+))]
+pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[u64;7]> {
+    let (_, [replace,a,b,c,d,e,f,g]) = generated_wiring::omega_proof_ports([
+        sites as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
+        sizes[4] as u64, sizes[5] as u64, sizes[6] as u64,
+    ]);
+    if replace == 0 { None } else { Some([a,b,c,d,e,f,g]) }
+}
+
+// Save a row in the demand list, or bind exactly that row after map_ports.
+// Neither a short tail nor a changed public prefix can shift a later row.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures
+        ok ==> *final(pos) == *old(pos) + old(row).len(),
+        !ok ==> *final(pos) == *old(pos) && final(row)@ == old(row)@ && final(w)@ == old(w)@,
+        bind ==> (ok <==> *old(pos) + old(row).len() <= old(w).len()),
+        !bind ==> (ok <==> *old(pos) == old(w).len() && old(w).len() + old(row).len() <= usize::MAX),
+        ok && bind ==> final(w)@ == old(w)@ &&
+            final(row)@ == old(w)@.subrange(*old(pos) as int, *final(pos) as int),
+        ok && !bind ==> final(row)@ == old(row)@ && final(w)@ == old(w)@ + old(row)@,
+))]
+pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind: bool) -> bool {
+    if row.len() > usize::MAX - *pos { return false; }
+    let end = *pos + row.len();
+    if bind {
+        if end > w.len() { return false; }
+        let mut i = 0;
+        while i < row.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= row.len(), row.len() == old(row).len(), end <= w.len(),
+                verus_proof_expr!(end == *pos as int + row.len()),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] row@[j] == w@[*pos + j]),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((row.len()-i,));
+            row[i] = w[*pos+i];
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(row@, w@.subrange(*pos as int, end as int))); }
+    } else {
+        if *pos != w.len() { return false; }
+        w.extend_from_slice(row);
+    }
+    *pos = end;
+    true
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn source_ready(args: Seq<Atom>, table: Seq<[u16;64]>) -> bool {

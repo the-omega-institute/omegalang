@@ -832,6 +832,21 @@ missing image on remapping. This assumes that Rust supplies valid SSA
 indices, the actual state and prefix boundaries, and the lookup returned
 by L0. The caller discards a partially mapped prefix on error.
 
+[Omega circuit_path and retry](bootstrap/wiring.omega) schedule ordinary
+lowering and debit wires or countdown induction and state bits, followed
+by order lemmas and the violation wire. A failed ordinary lowering can
+retry once with compact comparisons only on a capacity error at wire
+65,535 with a selection in the SSA. A fitting graph keeps its layout.
+
+For a substitution, `proof_ports` schedules the same nonempty groups for
+retention and rebinding. After the public prefix come state bits, order
+borrows, debit rows, faults, choices, call goals and reflexive comparisons.
+L0 must supply an image for every wire before any row is rebound. Verus
+checks the two schedules, the retry decision on the supplied error and
+SSA, and each row's cursor and contents. Rust executes the actions, counts
+wires and enumerates the actual tables in stable order on both passes.
+Correct table membership and dispatch remain host assumptions.
+
 ## Checked NAND substitution
 
 In `decimal_append`, three doublings such as `n + n` each use the same wire twice for a bitwise XOR. With `--finite`, the compiler retains the original OC01 and replaces each such XOR with false. Shared internal gates stay available to other expressions. Functions without a match keep their ordinary files.

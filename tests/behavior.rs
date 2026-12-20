@@ -5699,6 +5699,71 @@ fn decimal_carry_proof_checks_the_whole_input_range() {
 }
 
 #[test]
+fn selector_capacity_keeps_a_fitting_layout_and_retries_only_a_full_one() {
+    for (n, expected) in [(43,65293), (44,60795), (51,65282), (52,0)] {
+        let extra = (0..n).map(|i| format!("let t{i}=select(p[{i}]<=i,p[{i}],i);")).collect::<String>();
+        let src = format!("fn read(p:Reg[64],i:U64)->U64 witness(p=[{}],i=63)
+            requires i<=63 ensures result==p[i] {{{extra}return p[i];}}", vec!["0";64].join(","));
+        let f = front::parse(&src).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let first = finite::Circuit::default().lower(&f);
+        assert_eq!(first.is_ok(), n == 43);
+        if n == 52 {
+            assert!(matches!(finite::encode(&f), Err(e) if e == "PROOF_GAP: OC01 wire capacity"));
+            continue;
+        }
+        let cert = finite::encode(&f).unwrap();
+        assert_eq!((cert.ocirc.len()-12)/4 + 2 + 65*64, expected);
+        omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+        let mut args = (0..=64).collect::<Vec<u64>>();
+        for i in [0, 31, 63] {
+            args[64] = i;
+            assert_eq!(cert.observe(&args).unwrap(), (true, vec![i]));
+        }
+        assert!(column::retry_compact(1,true,65535,&f.nodes));
+        assert!(!column::retry_compact(1,true,65535,&[]));
+        assert!(!column::retry_compact(1,true,65534,&f.nodes));
+        assert!(!column::retry_compact(1,false,65535,&f.nodes));
+        assert!(!column::retry_compact(2,true,65535,&f.nodes));
+    }
+}
+
+#[test]
+fn private_proof_rows_follow_the_public_prefix_and_cannot_use_missing_images() {
+    use column::{proof_ports, proof_row, map_ports, WireImages};
+    struct Map(u16);
+    impl WireImages for Map {
+        fn lookup(&self, w: u16) -> Option<u16> { (w != self.0).then_some(w+3) }
+    }
+    assert_eq!(proof_ports(0, [1;7]), None);
+    let mut roots = vec![1,2,3];
+    let mut pos = roots.len();
+    let mut sizes = [1;7];
+    for (i,n) in [2,3,5,1,1,1,65].into_iter().enumerate() {
+        sizes[i] = 0;
+        let groups = proof_ports(1, sizes).unwrap();
+        assert_eq!(groups[i], 0);
+        sizes[i] = 1;
+        let mut row: Vec<u16> = (pos+1..=pos+n).map(|x| x as u16).collect();
+        assert!(proof_row(&mut roots,&mut pos,&mut row,false));
+        assert_eq!(map_ports(&mut roots.clone(),&Map(pos as u16)),Err(pos as u16));
+    }
+    map_ports(&mut roots, &Map(0)).unwrap();
+    pos = 3;
+    for n in [2,3,5,1,1,1,64,1] {
+        let mut row = vec![0;n];
+        let start = pos;
+        assert!(proof_row(&mut roots,&mut pos,&mut row,true));
+        assert_eq!(row, (start+4..=start+3+n).map(|i| i as u16).collect::<Vec<_>>());
+    }
+    assert_eq!(pos, roots.len());
+    let mut short = [11];
+    assert!(!proof_row(&mut roots,&mut pos,&mut short,true));
+    assert_eq!(short,[11]);
+    assert_eq!(pos,roots.len());
+}
+
+#[test]
 fn public_outputs_keep_both_exits_and_the_first_missing_image() {
     use column::{Atom::*, map_ports, public_wires, report_ports};
     let t = std::array::from_fn(|i| (900-i) as u16);
