@@ -4360,6 +4360,62 @@ fn connection_binds_each_source_and_rejects_invalid_addresses() {
 }
 
 #[test]
+fn connection_checks_the_selected_extent_before_reading_or_writing() {
+    use column::{Atom::Const, Visit::*};
+    let edges = |n: u64| (0..n).map(|i| (Const(n), Const(i))).collect();
+    let f = front::Function {
+        requires: edges(0), guard: edges(1), post: edges(2), otherwise: edges(3),
+        ..Default::default()
+    };
+    let tables = f.backend();
+    let lookup = |op, i, a, b, next| {
+        column::connection(op, i, a, b, &tables, 0, 2, next).map(|r| r.source)
+    };
+    for n in 0..4 {
+        for i in [0, 1, 2, 3, u64::MAX] {
+            let edge = (i < n).then_some((Const(n), Const(i)));
+            assert_eq!(lookup(7, i, n, 2, 2), edge.map(Equality));
+            assert_eq!(lookup(1, i, n, 0, 2), edge.map(Bound));
+        }
+    }
+    for huge in [1 << 32, u64::MAX] {
+        assert_eq!(lookup(7, 0, huge, 2, 0), None);
+        assert_eq!(lookup(13, 1, 0, huge, 0), None);
+    }
+    assert_eq!(lookup(14, 1, 1, 0, 2), Some(State(1, 0)));
+    assert_eq!(lookup(15, 1, 1, 0, 2), None);
+    assert_eq!(lookup(15, 1, 1, 0, 1), Some(Update(1, 0, 1)));
+}
+
+#[test]
+fn connection_inversion_reads_both_old_slots_before_saving_or_reporting() {
+    let f = front::Function::default();
+    for src in 0..4 {
+        for dest in 0..4 {
+            for op in [8, 9] {
+                let row = column::connection(op, 0, src, dest, &f.backend(), 0, 0, 0).unwrap();
+                let mut c = finite::Circuit::default();
+                c.inputs = 4;
+                let mut w = [3, 4, 5, 6];
+                let fault = row.invert(&mut c, &mut w).unwrap();
+                let bytes = c.bytes(2, fault);
+                for flags in 0..16 {
+                    let input = [1, 2, 4, 8].map(|bit| flags & bit != 0);
+                    let pins = nand_values(&bytes, &input);
+                    let mut expected = input;
+                    let absent = !input[src as usize];
+                    if op == 8 {
+                        expected[dest as usize] = absent;
+                    }
+                    assert_eq!(w.map(|z| pins[z as usize]), expected);
+                    assert_eq!(pins[fault as usize], op == 9 && absent && input[dest as usize]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn circuit_rejects_inputs_outside_the_declared_or_completed_rows() {
     use column::{Atom::*, Node, Op, Origin};
     let mut f = front::parse("fn inc(x:U64)->U64 witness(x=1) requires x<=3

@@ -1304,12 +1304,16 @@ stops on the first error. Verus proves that successful traversal issues each
 call in order, assuming the host records one call per visit.
 
 The [connection rule](bootstrap/lrat.omega) selects an action, two addresses,
-an accumulator and an enable wire. It checks branch slots and predicate tags.
-[Verus](src/column.rs) relates each lookup to the original request and the
-actual length of the selected table. Execution rejects missing arguments
-and forward references before reading their wires. A step can append one
-SSA result or update the countdown destination. Verus checks the appended
-value, the decrement without borrow and which slots remain untouched.
+an accumulator and an enable wire. [Omega](bootstrap/ssa.omega) checks
+the selected table length, the next SSA index and both countdown operands.
+Only a decrement needs an address for writing the next state. A guard
+inversion either saves the fallback flag or reports a missing guard
+failure on an enabled branch. [Operand lookup](bootstrap/body.omega)
+rejects undeclared inputs, input numbers above 1022 and unfinished SSA
+rows before reading their wires. Rust supplies the tables and their sizes,
+executes gate requests and stores results. [Verus](src/column.rs) checks
+the original request, including aliased slots, the appended SSA value,
+the decrement without borrow and which slots remain untouched.
 
 [Wiring rules](bootstrap/wiring.omega) initialize the filter and active wires
 to true and the fallback to false. The fourth wire starts false for guard
