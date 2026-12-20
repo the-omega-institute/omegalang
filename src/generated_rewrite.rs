@@ -85,6 +85,26 @@ pub fn omega_rewire(x: [u64; 4]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 65536u64 && x[1] <= 65536u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (x[2] as int) { 0u64 as int } else { x[4] as int };
+                let t1 = if (x[2] as int) <= (x[5] as int) { 0u64 as int } else { t0 as int };
+                let t2 = if (x[5] as int) <= (x[4] as int) { 0u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (x[4] as int) { t2 as int } else { 0u64 as int };
+                r.1[0] == t3 && r.1[1] == x[5]
+            },
+))]
+pub fn omega_private_pair(x: [u64; 7]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 65536u64 && x[1] <= 65536u64);
+    let t0 = if x[1] <= x[2] { 0u64 } else { x[4] };
+    let t1 = if x[2] <= x[5] { 0u64 } else { t0 };
+    let t2 = if x[5] <= x[4] { 0u64 } else { t1 };
+    let t3 = if x[0] <= x[4] { t2 } else { 0u64 };
+    (true, [t3, x[5]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 65535u64 && x[1] <= 65535u64 && x[2] <= 65535u64,
     ensures r.0 == (true),
             r.0 ==> {

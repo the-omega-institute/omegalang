@@ -46,6 +46,18 @@ fn rewire(a:U64,b:U64,site:U64,live:U64) -> Reg[3]
         select(site<=0,select(live<=0,0,b),0)];
 }
 
+// Only the two internal NANDs of an ordered site can lose their
+// initial demand. A public or proof root always takes precedence.
+fn private_pair(first:U64,end:U64,s:Reg[5]) -> Reg[2]
+    witness(first=4,end=7,s=[6,3,4,5,6])
+    requires first<=65536 && end<=65536
+    ensures result==[select(first<=s[2],select(s[3]<=s[2],0,select(s[0]<=s[3],0,
+        select(end<=s[0],0,s[2]))),0),s[3]]
+{
+    let neg=select(s[0]<=s[3],0,select(end<=s[0],0,s[2]));
+    return [select(first<=s[2],select(s[3]<=s[2],0,neg),0),s[3]];
+}
+
 // Only a retained NAND consumes images. Reject unknown modes and
 // references to discarded wires before asking the host for a gate.
 fn rebuild(mode:U64,a:U64,b:U64) -> U64
