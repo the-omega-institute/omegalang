@@ -220,7 +220,7 @@ impl Circuit {
 
     // Drop internal NANDs only when no retained consumer or public output
     // still uses them. Other gates keep their original operation.
-    // verus-boundary b703741445f45a4c3c6fed39b5f20e94dc19d126848c1180ac19b76eb481f606 Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
+    // verus-boundary 3ff3f9570319b3e73c1e915d41cd98a864539d75fe6a6ae55d607256e96c2ede Supply the ordered graph, mark initial demand and serialize the rebuilt proposal for L0.
     fn replace(&self, roots: &[Wire], sites: &[[Wire; 5]]) -> Result<(Self, Vec<Wire>, Vec<u8>)> {
         let first = self.inputs as usize + 3;
         // A single table holds demand, then the chosen action, then the
@@ -233,21 +233,13 @@ impl Circuit {
         for &root in roots.iter().chain(&self.faults) {
             images[root as usize] = column::REBUILD;
         }
-        let mut images = column::replacement_modes(first, &self.gates, sites, images)
+        let modes = column::replacement_modes(first, &self.gates, sites, images)
             .ok_or_else(|| BAD_PLAN.to_string())?;
         let mut dest = Self {
             inputs: self.inputs,
             ..Self::default()
         };
-        for (i, image) in images[..first].iter_mut().enumerate() {
-            *image = i as Wire;
-        }
-        for (i, &(a, b)) in self.gates.iter().enumerate() {
-            let z = first + i;
-            if images[z] == column::REBUILD {
-                images[z] = dest.nand(images[a as usize], images[b as usize])?;
-            }
-        }
+        let images = column::rebuild_images(&mut dest, first, &self.gates, modes, BAD_PLAN)?;
         let plan = column::substitution_bytes(&images[first..], sites);
         Ok((dest, images, plan))
     }

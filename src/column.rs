@@ -23,6 +23,8 @@ pub mod generated_operand;
 mod generated_wiring;
 #[path = "generated_lrat.rs"]
 mod generated_lrat;
+#[path = "generated_rewrite.rs"]
+mod generated_rewrite;
 #[path = "generated_scout.rs"]
 pub mod generated_scout;
 #[path = "generated_scanner.rs"]
@@ -15187,7 +15189,7 @@ pub fn witness_record(w: u64) -> [u8; 8] {
         s.is_some() ==> s.unwrap() == [out, b, neg, taut, out],
 ))]
 pub fn xor_site(op: u8, last: usize, a: u16, b: u16, neg: u16, taut: u16, out: u16) -> Option<[u16; 5]> {
-    let (_, [id, x, n, t, z]) = generated::omega_xor_site([
+    let (_, [id, x, n, t, z]) = generated_rewrite::omega_xor_site([
         op as u64, last as u64, a as u64, b as u64, neg as u64, taut as u64, out as u64,
     ]);
     if id == 0 { None } else { Some([id as u16, x as u16, n as u16, t as u16, z as u16]) }
@@ -15205,7 +15207,7 @@ pub fn xor_site(op: u8, last: usize, a: u16, b: u16, neg: u16, taut: u16, out: u
         r.is_some() ==> (r.unwrap().1 != 0) == (remaining > 0 && last == z),
 ))]
 pub fn pull_site(z: u16, remaining: usize, last: u16, x: u16) -> Option<(usize, u16)> {
-    let (_, [valid, next, input]) = generated::omega_pull_site([
+    let (_, [valid, next, input]) = generated_rewrite::omega_pull_site([
         z as u64, remaining as u64, last as u64, x as u64,
     ]);
     if valid == 0 { None } else { Some((next as usize, input as u16)) }
@@ -15226,7 +15228,7 @@ pub const REBUILD: u16 = 2;
         r[1] <= a || r[1] <= site, r[2] <= b,
 ))]
 pub fn rewire(a: u16, b: u16, site: u16, live: bool) -> [u16; 3] {
-    let (_, [mode, x, y]) = generated::omega_rewire([a as u64, b as u64, site as u64, live as u64]);
+    let (_, [mode, x, y]) = generated_rewrite::omega_rewire([a as u64, b as u64, site as u64, live as u64]);
     [mode as u16, x as u16, y as u16]
 }
 
@@ -19069,6 +19071,86 @@ verus! {
         if found { assert(s[next][0] == z); }
         else { assert forall|j:int| 0 <= j < s.len() implies #[trigger] s[j][0] != z by {} }
     }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn rebuilt(g: Seq<(u16,u16)>, first: int, mode: Seq<u16>,
+        m: Seq<u16>, t: Seq<bool>, z: int) -> bool
+    {
+        if z < first { m[z] == z }
+        else if mode[z] <= 1 { m[z] == mode[z] }
+        else {
+            let (a,b) = g[z-first];
+            let x = m[a as int];
+            let y = m[b as int];
+            mode[z] == REBUILD && x != 0 && y != 0 && m[z] != 0
+                && t[m[z] as int] == !(t[x as int] && t[y as int])
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), 3 <= first, first + gates.len() == modes.len() <= 65536,
+        forall|i:int| 0 <= i < gates.len() ==> #[trigger] gates@[i].0 < first + i
+            && gates@[i].1 < first + i,
+    ensures r.is_ok() ==> {
+        &&& final(host).levels() == old(host).levels()
+        &&& r.unwrap().len() == modes.len()
+        &&& forall|z:int| 0 <= z < modes.len() ==>
+            #[trigger] rebuilt(gates@,first as int,modes@,r.unwrap()@,old(host).levels(),z)
+    },
+))]
+pub(crate) fn rebuild_images<H: GateHost>(host: &mut H, first: usize, gates: &[(u16,u16)],
+    modes: Vec<u16>, gap: &str) -> Result<Vec<u16>,String>
+{
+    #[cfg(verus_keep_ghost)]
+    let plan: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(modes@));
+    let mut images = modes;
+    let mut z = 0;
+    while z < images.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(3 <= first && first + gates.len() == plan@.len() <= 65536),
+            verus_proof_expr!(z <= images.len() == plan@.len()),
+            verus_proof_expr!(forall|i:int| 0 <= i < gates.len() ==>
+                #[trigger] gates@[i].0 < first + i && gates@[i].1 < first + i),
+            verus_proof_expr!(forall|i:int| z <= i < plan@.len() ==> #[trigger] images@[i] == plan@[i]),
+            verus_proof_expr!(forall|i:int| 0 <= i < z ==>
+                #[trigger] rebuilt(gates@,first as int,plan@,images@,host.levels(),i)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((images.len() - z,));
+        let image = if z < first {
+            z as u16
+        } else {
+            let (a,b) = gates[z-first];
+            let x = images[a as usize];
+            let y = images[b as usize];
+            let action = generated_rewrite::omega_rebuild([images[z] as u64,x as u64,y as u64]).1[0];
+            match action {
+                0 | 1 => action as u16,
+                2 => host.nand(x,y)?,
+                _ => return Err(gap.to_string()),
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(images@));
+        images[z] = image;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i <= z implies
+                #[trigger] rebuilt(gates@,first as int,plan@,images@,host.levels(),i) by {
+                if i < z {
+                    assert(rebuilt(gates@,first as int,plan@,prev@,host.levels(),i));
+                    if i >= first { assert(gates@[i-first].0 < i && gates@[i-first].1 < i); }
+                }
+            }
+        }
+        z += 1;
+    }
+    Ok(images)
 }
 
 /// Merge two descending sequences. Waking an input can only modify
