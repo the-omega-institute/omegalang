@@ -92,8 +92,7 @@ impl Function {
 
 #[derive(Clone, Copy)]
 struct Scope<'a> {
-    exports: &'a Symbols<Function>,
-    paths: &'a [&'a [Token<'a>]],
+    exports: &'a column::Exports<'a,Function>,
     first: usize,
     limit: usize,
 }
@@ -423,13 +422,13 @@ impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
         self.parser.used_width = used;
     }
 
-    // verus-boundary a83f9f0b9deeb74dc16def10568b34e361228460bb9cde3fcdd733d0c0b1edc8 Bind the resolved export to its formal array and native input count.
+    // verus-boundary af5e181f2966f3644ee23a695b56907897979bd5383b18ca654120ed1ddf891a Bind the resolved export to its formal array and native input count.
     fn call(&self, name: &str, path: &[Token<'_>], token: usize)
         -> Result<(&'s Function,&'s [Type],usize,column::Call)>
     {
         use column::CallError::*;
         let (callee, schedule) = self.outer.context.prior.ok_or(Hidden)
-            .and_then(|s| s.exports.resolve_call(s.paths, s.first, s.limit, name, path))
+            .and_then(|s| s.exports.resolve_call(s.first, s.limit, name, path))
             .map_err(|e| match e {
                 Hidden => format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
                 Shape => format!("TYPE_ERROR: {name} is not a straight-line function"),
@@ -676,18 +675,13 @@ fn declaration_error(e: DeclError<'_>) -> String {
     }
 }
 
-struct Declarations<'a> {
-    funcs: Symbols<Function>,
-    paths: Vec<&'a [Token<'a>]>,
-}
-
-impl<'a> column::GroupHost<'a, Function> for Declarations<'a> {
-    // verus-boundary a073cb96cc4dbd434028ec9e2e01ef80352f18af8ddef5ce42e017604307a557 Read the same body with a fresh width binding and return its consumed span and retained node count.
-    fn read_body(&self, at: &mut column::Cursor<'a>, types: &Types, binding: Option<(&'a str,u64)>,
+impl<'a> column::GroupHost<'a> for Function {
+    // verus-boundary d3f92da54ffbffcf5c36b9b02034f7fb5209891255ec357f8e07abae6675b0ce Read the same body with a fresh width binding and return its consumed span and retained node count.
+    fn read_body(prior: &column::Exports<'a,Self>, at: &mut column::Cursor<'a>, types: &Types, binding: Option<(&'a str,u64)>,
         first: usize, limit: usize, base: usize) -> Result<(Function,bool,usize)>
     {
         let mut parser = Parser { cursor: *at, binding, node_base: base, used_width: false };
-        let scope = Scope { exports: &self.funcs, paths: &self.paths, first, limit };
+        let scope = Scope { exports: prior, first, limit };
         let f = parser.function(types, scope).map_err(|e| match binding {
             Some((key, width)) => format!("{e} ({} {key}={width})", at.tokens.first().map_or("", |t| t.raw)),
             None => e,
@@ -697,34 +691,34 @@ impl<'a> column::GroupHost<'a, Function> for Declarations<'a> {
         Ok((f,parser.used_width,n))
     }
 
-    // verus-boundary 34ac2fc1605553d7aab78fae36a7359140f818a965cd39c64373d18901d3be7c Record one accepted instance and its module path or format the first publication error.
-    fn export(&mut self, mut f: Function, module: &'a [Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<()> {
-        match action {
-            0 => return Err(format!("TYPE_ERROR: {key} must specify a lane width")),
-            1 => return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name)),
-            2 => {}
-            3 => f.name = crate::emit::expand(
-                column::generated_decl::omega_export_name, 0,
-                &[&f.name, &crate::emit::decimal(width.unwrap() as u128)],
-            ),
-            _ => unreachable!("invalid export action"),
+    // verus-boundary 3b0bc22da7824235757c3a6a22c2595d2eab9e615e85ab4f640514167d34d3f3 Borrow the spelling from the parsed function.
+    fn name(&self) -> &str { &self.name }
+
+    // verus-boundary 85d42621bc12a5a1c383ffc5f326690c72067abfdf708fa79e2923fe2aa8569e Replace only the name with the UTF-8 source spelling and decimal suffix.
+    fn rename(&mut self, bytes: &[u8]) {
+        self.name.clear();
+        self.name.push_str(std::str::from_utf8(bytes).expect("source name and decimal suffix"));
+    }
+
+    // verus-boundary c7fdeb35ca7d3a14852c0a58645214a53fa254a90e550a912b5e10f2121352af Format the selected export error with its binder or name.
+    fn export_error(reason: column::ExportError, key: &str, bytes: &[u8]) -> String {
+        let name = std::str::from_utf8(bytes).expect("source name and decimal suffix");
+        match reason {
+            column::ExportError::Unused => format!("TYPE_ERROR: {key} must specify a lane width"),
+            column::ExportError::Capacity => format!("CAPACITY: expanded token {TOKENS} at {name}"),
+            column::ExportError::Duplicate => format!("TYPE_ERROR: duplicate function {name}"),
         }
-        let name = f.name.clone();
-        self.funcs.bind(name.as_bytes().to_vec(), f)
-            .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
-        self.paths.push(module);
-        Ok(())
     }
 }
 
-// verus-boundary d9dec048ee29fad7d1754115f844063f750266a8efbd2f97fa5df4e7e8d403b4 Supply the source and empty export table to the checked declaration stream and format failures.
+// verus-boundary 41144acbc2bf082e267f5ce1b6b2eb2cb78ae4f25612ab74adabac2d34391f90 Supply the source and empty export table to the checked declaration stream and format failures.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     use column::StreamError;
     let tokens = lex(src)?;
     let mut at = column::Cursor { tokens: &tokens, position: 0 };
-    let mut host = Declarations { funcs: column::symbols(), paths: Vec::new() };
+    let mut host = column::exports::<Function>();
     match at.declarations(&mut host) {
-        Ok(()) => Ok(host.funcs.values),
+        Ok(()) => Ok(host.finish()),
         Err(StreamError::Grammar(e)) => Err(declaration_error(e)),
         Err(StreamError::Signature(e)) => Err(Parser {
             cursor: at, node_base: 0, binding: None, used_width: false,

@@ -147,12 +147,13 @@ fn publish(slot:U64,used:U64,size:U64,extra:U64,base:U64,added:U64) -> Reg[3]
     return [select(slot==0,2,select(used==0,0,suffix)),total,base+added];
 }
 
-fn export_name(kind:U64,i:U64) -> U64
-    witness(kind=0,i=0)
-    requires kind<=0 && i<=128
-    ensures result==byte(i,"@_b@")
+// A plain name has an empty suffix at offset 40.
+fn export_name(action:U64,first:U64) -> Reg[3]
+    witness(action=3,first=38)
+    requires action<=3 && first<=40
+    ensures result==[95,98,select(action==3,first,40)]
 {
-    return byte(i,"@_b@");
+    return [95,98,select(action==3,first,40)];
 }
 
 // Shortest prefix needed by this operand. 4097 is outside every body.
