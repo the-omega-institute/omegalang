@@ -537,10 +537,13 @@ selects the first return error from the type, source and number of new
 operations. Verus checks the width and each output word, including zero
 extension. A fallback can use only inputs and constants.
 
-For a flagged return, the success contract sees the success value. The
-reader then replaces that last binding before reading both the failure
-guard and the fallback equality. Verus checks this order, preservation
-of the earlier bindings and the values and equations passed to SSA.
+[Omega](bootstrap/ssa.omega) checks each contract request against the
+return type and the number of clauses already read. Ordinary returns
+finish after one set of equations. For a flagged return, the reader
+exchanges the success value for the fallback before reading the failure
+guard. The same binding stays live for the fallback equality. Verus
+checks the actual sequence, preservation of the parameters and both
+sets of equations against the results passed to SSA.
 [Branch rules](bootstrap/validation.omega) select the scope, clause and
 node store. Only the success clause enables reuse of equivalent body
 expressions. Its guard complement reads the same store with reuse
