@@ -105,7 +105,7 @@ fn decimal_last(d: U64) -> U64
 
 // Unicode White_Space outside ASCII. The ASCII classes belong to kind.
 fn unicode_space(c:U64) -> U64
-    witness(c=12288) requires c<=1114111
+    witness(c=12288) requires c<=4294967295
     ensures result==select(c==133,1,select(c==160,1,select(c==5760,1,
         select(c<=8191,0,select(c<=8202,1,select(c==8232,1,select(c==8233,1,
         select(c==8239,1,select(c==8287,1,select(c==12288,1,0))))))))))
@@ -162,6 +162,18 @@ fn advance(mode:U64,a:U64,b:U64,c:U64,space:U64,width:U64,pos:U64,start:U64,coun
     return [next,pos+step,select(mode<=0,pos,start),select(full==1,4,event)];
 }
 
+// End of source is event 7. An unfinished word still has one delivery.
+fn window(mode:U64,a:U64,b:U64,c:U64,scalar:U64,width:U64,pos:U64,start:U64,count:U64,size:U64) -> Reg[4]
+    witness(mode=1,a=0,b=0,c=0,scalar=0,width=1,pos=3,start=0,count=1,size=3)
+    requires mode<=2 && a<=255 && b<=255 && c<=255 && scalar<=4294967295 && 1<=width && width<=4
+        && pos<=65535 && start<=65535 && count<=4096 && size<=65535 && pos<=size
+    ensures result==select(cursor(size,pos,mode)==2,[0,pos,start,7],
+        advance(mode,a,b,c,unicode_space(scalar),width,pos,start,count))
+{
+    let row=advance(mode,a,b,c,unicode_space(scalar),width,pos,start,count);
+    return select(cursor(size,pos,mode)==2,[0,pos,start,7],row);
+}
+
 // An ASCII run stops before any change of mode or UTF-8 sequence.
 fn continues(mode: U64, c: U64) -> U64
     witness(mode=1,c=97)
@@ -192,7 +204,7 @@ fn ascii_run(mode: U64, x: Reg[8]) -> U64
 // The end must fit in the domain of take, which checks the actual source.
 fn span(mode:U64,event:U64,after:U64,start:U64,pos:U64,end:U64) -> U64
     witness(mode=1,event=2,after=0,start=1,pos=2,end=2)
-    requires mode<=2 && event<=4 && after<=2
+    requires mode<=2 && event<=7 && after<=2
     ensures result==select(start<=pos,select(pos<=end,select(end<=65535,
         select(pos==end,select(mode==1,select(event==2,select(after<=0,1,0),0),0),1),0),0),0)
 {
@@ -209,21 +221,13 @@ fn run_end(pos:U64,n:U64,size:U64) -> Reg[2]
     return [select(pos+n<=size,select(n==8,2,1),0),pos+n];
 }
 
-// Only emitted delimiters reach this rule. 65 reports overflow and
-// 66 requests subtraction from a strictly positive depth.
+// Closing at depth zero saturates. Opening at 64 reports overflow.
 fn nesting(depth:U64,c:U64) -> U64
     witness(depth=64,c=40) requires depth<=64 && c<=255
     ensures result==select(c==40,depth+1,select(c==91,depth+1,
-        select(c==41,select(depth<=0,0,66),select(c==93,select(depth<=0,0,66),depth))))
+        select(c==41,select(depth<=0,1,depth)-1,select(c==93,select(depth<=0,1,depth)-1,depth))))
 {
-    let close=select(depth<=0,0,66);
+    let close=select(depth<=0,1,depth)-1;
     let other=select(c==41,close,select(c==93,close,depth));
     return select(c==40,depth+1,select(c==91,depth+1,other));
-}
-
-fn unnest(depth:U64) -> U64
-    witness(depth=1) requires 1<=depth && depth<=64
-    ensures result==depth-1
-{
-    return depth-1;
 }

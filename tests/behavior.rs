@@ -9020,7 +9020,14 @@ fn scanner_step_bounds_and_eof() {
 #[test]
 fn scanner_whitespace_and_eof_match_source_boundaries() {
     for ch in (0..=0x10ffff).filter_map(char::from_u32) {
-        assert_eq!(column::unicode_space(ch as u32), !ch.is_ascii() && ch.is_whitespace());
+        if ch.is_ascii() { continue; }
+        let mut bytes = [0; 4];
+        let size = ch.encode_utf8(&mut bytes).len();
+        let (scalar, width) = column::source_scalar(bytes);
+        let fields = [0, bytes[0] as u64, bytes[1] as u64, bytes[2] as u64,
+                      scalar as u64, width, 0, 0, 4096];
+        let row = column::scanner_step(size, fields, 0);
+        assert_eq!((row[1], row[3]), if ch.is_whitespace() { (size as u64, 1) } else { (0, 4) });
     }
     for mode in 0..=2 {
         assert_eq!(column::cursor(65536, 0, mode), 0);
@@ -9075,7 +9082,8 @@ fn scanner_batch_handoff_never_loses_the_first_delimiter() {
         b[..n].fill(b'a');
         let [mode, end, start, event, batch] = column::scanner_block(20, 3, 0, 1, b);
         assert_eq!((mode, end, start, event, batch), (1, 3+n as u64, 0, 1, u64::from(n==8)));
-        assert_eq!(column::scanner_route(20, end as usize, mode, batch), if n==8 { 2 } else { 1 });
+        assert_eq!(column::scanner_block(19,3,0,1,b)[4], u64::from(n==8));
+        assert_eq!(column::scanner_block(18,3,0,1,b)[4], 0);
         if n < 8 {
             let flush = column::scanner_step(20, [mode, 44, 0, 0, 0, 1, end, start, 0], 4);
             assert_eq!(flush, [0, end, 0, 2, 0, 4]);
@@ -9086,17 +9094,42 @@ fn scanner_batch_handoff_never_loses_the_first_delimiter() {
 }
 
 #[test]
+fn scanner_window_finishes_only_after_delivering_pending_words() {
+    let fs = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
+    let cert = finite::encode(fs.iter().find(|f| f.name == "window").unwrap()).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for (mode,used,event) in [(0,4096,7),(1,4095,2),(2,4096,7)] {
+        let fields = [mode,0,0,0,0,1,65535,65530,used,65535];
+        assert_eq!(cert.observe(&fields).unwrap().1,[0,65535,65530,event]);
+        let step = column::scanner_step(65535,fields[..9].try_into().unwrap(),64);
+        assert_eq!(step,[0,65535,65530,event,0,64]);
+    }
+    for (scalar, width, event) in [(0x3000, 3, 1), (0x3001, 3, 4), (0x1fffff, 4, 4)] {
+        let a = if width == 3 { 0xe3 } else { 0xf7 };
+        let fields = [0, a, 0x80, 0x80, scalar, width, 0, 0, 4096, width];
+        assert_eq!(cert.observe(&fields).unwrap().1[3], event);
+        assert_eq!(column::scanner_step(width as usize, fields[..9].try_into().unwrap(), 0)[3], event);
+    }
+    for trailing in 0..=9 {
+        let row=column::scanner_step(1+trailing,[0,97,0,0,0,1,0,0,4095],0);
+        assert_eq!(row,[1,1,0,1,u64::from(trailing>=8),0]);
+    }
+    let full="x ".repeat(4096);
+    assert_eq!(front::lex(&(full.clone()+"//end")).unwrap().len(),4096);
+    assert_eq!(front::lex(&(full+"x")).err().unwrap(),"CAPACITY: token 4096 at byte 8192");
+}
+
+#[test]
 fn scanner_zero_block_flush_and_open_quote_share_one_cursor() {
     let source = r#"abc"水\uD83D\uDE00"""x"#;
     let size = source.len();
     let bytes = source.as_bytes()[3..11].try_into().unwrap();
-    assert_eq!(column::scanner_route(size, 3, 1, 1), 2);
+    assert_eq!(column::scanner_step(size,[1,99,34,230,0,1,2,0,0],5),[1,3,0,1,1,5]);
     assert_eq!(column::scanner_block(size, 3, 0, 1, bytes), [1,3,0,1,0]);
     assert_eq!(column::scanner_step(size, [1,34,230,176,0,1,3,0,0], 5),
                [0,3,0,2,0,5]);
     assert_eq!(column::scanner_step(size, [0,34,230,176,0,1,3,0,1], 5),
                [0,3,3,3,2,5]);
-    assert_eq!(column::scanner_route(size, 3, 0, 2), 4);
     let words = front::lex(source).unwrap();
     assert_eq!(words.iter().map(|t| t.raw).collect::<Vec<_>>(),
                ["abc",r#""水\uD83D\uDE00""#,r#""""#,"x"]);

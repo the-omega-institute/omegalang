@@ -1410,8 +1410,13 @@ subtraction borrows. Fallbacks read inputs or constants.
 branch restrictions. [Rust](src/front.rs) traverses words and source
 nodes, looks up names, interns nodes, stores results and reports errors.
 
-[Scanner transitions](bootstrap/scanner.omega) guide `next_token` and
-`read_quote`. In `abc"water"` a batch can read zero bytes at the quote.
+[The token window](bootstrap/tokens.omega) receives lookahead bytes,
+the decoded value, width and source size. Omega classifies Unicode spaces,
+flushes a pending word once at EOF and finishes a trailing comment.
+[Scanner transitions](bootstrap/scanner.omega) select the next read,
+requesting a batch only when eight bytes fit. Rust supplies the windows,
+runs the loop, dispatches to `read_quote` and checks UTF-8 slice boundaries.
+In `abc"water"` a batch can read zero bytes at the quote.
 The scanner delivers `abc` and starts the next token at that same quote.
 [Verus](src/column.rs) checks the loops and the nonempty span returned
 for each token. Within a token each continuing step consumes input or

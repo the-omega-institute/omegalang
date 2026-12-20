@@ -13480,52 +13480,35 @@ verus! {
     pub open spec fn scan_rank(mode: u64, phase: u64) -> int {
         if phase >= 2 { 0 } else if phase == 1 { 3 } else if mode == 1 { 2 } else { 1 }
     }
+
+    pub open spec fn unicode_blank(c: u64) -> bool {
+        c == 133 || c == 160 || c == 5760 || 8192 <= c <= 8202 ||
+        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 2, phase <= 3,
-    ensures r == (if phase >= 2 { 4int }
-        else if pos > size || size > 65535 { 0 }
-        else if pos == size && mode != 1 { 3 }
-        else if phase == 1 && pos + 8 <= size { 2 } else { 1 }),
-        r == 1 ==> scan_rank(mode, 0) <= scan_rank(mode, phase),
-        r == 2 ==> scan_rank(mode, phase) == 3,
-        r == 4 ==> scan_rank(mode, phase) == 0,
-))]
-pub fn scanner_route(size: usize, pos: usize, mode: u64, phase: u64) -> u64 {
-    let status = cursor(size, pos, mode);
-    let full = pos <= size && size - pos >= 8;
-    generated_scanner::omega_dispatch([status, phase, full as u64]).1[0]
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires c <= 1114111,
-    ensures r == (c == 133 || c == 160 || c == 5760 || 8192 <= c <= 8202 ||
-        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288),
-))]
-pub fn unicode_space(c: u32) -> bool {
-    generated_tokens::omega_unicode_space([c as u64]).1[0] == 1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 1,
-        x[4] == 1 ==> x[1] >= 128,
-        1 <= x[5] <= 4, x[6] <= 65535, x[7] <= 65535, x[8] <= 4096,
-    ensures r[0] <= 2, r[3] <= 4, x[6] <= r[1] <= x[6] + 4,
-        r[2] == (if x[0] == 0 { x[6] } else { x[7] }),
-        (r[3] == 4) == (x[0] == 0 && x[8] == 4096 && x[4] == 0
+    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 4294967295,
+        x[1] < 128 ==> x[4] < 128,
+        1 <= x[5] <= 4, x[6] <= size <= 65535, x[7] <= 65535, x[8] <= 4096,
+    ensures r[0] <= 2, r[3] <= 4 || r[3] == 7,
+        (r[3] == 7) == (x[6] == size && x[0] != 1), x[6] <= r[1] <= x[6] + 4,
+        r[2] == (if x[0] == 0 && r[3] != 7 { x[6] } else { x[7] }),
+        (r[3] == 4) == (x[6] < size && x[0] == 0 && x[8] == 4096 && !unicode_blank(x[4])
             && !(9 <= x[1] <= 13) && x[1] != 32 && !(x[1] == 47 && x[2] == 47)),
-        (r[3] == 3) == (x[0] == 0 && x[1] == 34 && x[4] == 0 && x[8] < 4096),
+        (r[3] == 3) == (x[6] < size && x[0] == 0 && x[1] == 34 && x[8] < 4096),
         r[3] == 3 || r[3] == 2 ==> r[0] == 0,
         x[0] != 1 && (r[3] == 2 || (r[0] == 1 && r[3] == 1)) ==> x[8] < 4096,
         x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
 ))]
-pub fn advance(x: [u64; 9]) -> [u64; 4] {
-    generated_tokens::omega_advance(x).1
+fn scan_window(size: usize, x: [u64; 9]) -> [u64; 4] {
+    generated_tokens::omega_window([
+        x[0],x[1],x[2],x[3],x[4],x[5],x[6],x[7],x[8],size as u64,
+    ]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires size <= 65535, mode <= 2, step[0] <= 2, step[3] <= 4,
+    requires size <= 65535, mode <= 2, step[0] <= 2, step[3] <= 7,
     ensures r == (step[2] <= pos && pos <= step[1] && step[1] <= size &&
         (pos < step[1] || (mode == 1 && step[3] == 2 && step[0] == 0))),
 ))]
@@ -13537,12 +13520,13 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
 
 /// A delimiter can remain at the cursor only after delivering a word.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 1,
-        x[4] == 1 ==> x[1] >= 128,
+    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 4294967295,
+        x[1] < 128 ==> x[4] < 128,
         1 <= x[5] <= 4, x[7] <= x[6] <= size <= 65535, x[8] <= 4096,
         x[0] == 1 ==> x[7] < x[6] && x[8] < 4096, depth <= 64,
-    ensures r[0] <= 2, r[3] <= 6,
-        r[4] == (if r[3] == 1 { 1int } else if r[3] == 3 { 2 } else { 0 }),
+    ensures r[0] <= 2, r[3] <= 7,
+        (r[3] == 7) == (x[6] == size && x[0] != 1),
+        r[4] == (if r[3] == 1 && r[1] + 8 <= size { 1int } else if r[3] == 3 { 2 } else { 0 }),
         1 <= r[3] <= 3 ==> r[1] <= size && r[5] <= 64 &&
             (x[6] < r[1] || (r[1] == x[6] && scan_rank(r[0], r[4]) < scan_rank(x[0], 0))),
         r[3] != 2 && r[3] != 6 ==> r[5] == depth,
@@ -13550,7 +13534,7 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
             else if x[1] == 40 || x[1] == 91 { depth + 1 }
             else if (x[1] == 41 || x[1] == 93) && depth > 0 { depth - 1 } else { depth as int }),
         r[3] == 6 ==> r[1] > x[6] && depth == 64 && (x[1] == 40 || x[1] == 91),
-        r[2] == (if x[0] == 0 { x[6] } else { x[7] }),
+        r[2] == (if x[0] == 0 && r[3] != 7 { x[6] } else { x[7] }),
         r[3] == 1 ==> r[2] <= x[6] < r[1] <= size && (r[0] == 1 ==> x[8] < 4096),
         r[3] == 2 ==> r[2] < r[1] <= size && x[6] <= r[1] && x[8] < 4096 && r[0] == 0,
         r[3] == 2 && x[6] == r[1] ==> x[0] == 1 && r[0] == 0,
@@ -13560,11 +13544,11 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
         x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
 ))]
 pub fn scanner_step(size: usize, x: [u64; 9], depth: u64) -> [u64; 6] {
-    let step = advance(x);
+    let step = scan_window(size, x);
     let ok = valid_span(size, x[6] as usize, x[0], step);
-    let nested = match nesting(depth, x[1] as u8) { Some(d) => d, None => 65 };
+    let (_, [nested]) = generated_tokens::omega_nesting([depth,x[1]]);
     generated_scanner::omega_commit([
-        step[0], step[1], step[2], step[3], ok as u64, x[6], depth, nested,
+        step[0], step[1], step[2], step[3], ok as u64, x[6], depth, nested, size as u64,
     ]).1
 }
 
@@ -13573,14 +13557,14 @@ pub fn scanner_step(size: usize, x: [u64; 9], depth: u64) -> [u64; 6] {
     requires mode <= 2, start <= pos, pos + 8 <= size <= 65535,
     ensures r[0] == mode, r[2] == start, r[3] == 1,
         pos <= r[1] <= pos + 8, r[1] <= size,
-        r[4] == (if r[1] == pos + 8 { 1int } else { 0 }),
+        r[4] == (if r[1] == pos + 8 && r[1]+8 <= size { 1int } else { 0 }),
         r[1] == pos ==> scan_rank(r[0], r[4]) < scan_rank(mode, 1),
 ))]
 pub fn scanner_block(size: usize, pos: usize, start: usize, mode: u64, b: [u8; 8]) -> [u64; 5] {
     let (_, [len]) = omega_ascii_run([mode, b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64,
         b[4] as u64, b[5] as u64, b[6] as u64, b[7] as u64]);
     let [kind, end] = run_end(pos, len, size);
-    generated_scanner::omega_block([mode, end, start as u64, kind]).1
+    generated_scanner::omega_block([mode, end, start as u64, kind, size as u64]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -13603,7 +13587,6 @@ pub fn nesting(depth: u64, c: u8) -> Option<u64> {
     let (_, [action]) = generated_tokens::omega_nesting([depth, c as u64]);
     match action {
         65 => None,
-        66 => Some(generated_tokens::omega_unnest([depth]).1[0]),
         _ => Some(action),
     }
 }
@@ -18797,29 +18780,29 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
     -> Result<Option<Lexeme>, ScanError>
 {
     let size = src.len();
+    if cursor(size, from, 0) == 0 { return Err(ScanError::Source); }
     let (mut pos, mut start) = (from, from);
     let (mut mode, mut phase) = (0, 0);
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            size == src.len(), used <= 4096, depth <= 64,
+            size == src.len(), size <= 65535, used <= 4096, depth <= 64,
             from <= start, start <= pos, pos <= size, mode <= 2, phase <= 2,
             mode != 1 || (start < pos && used < 4096),
-            phase == 0 || size <= 65535,
+            verus_proof_expr!(phase == 1 ==> pos+8 <= size),
             verus_proof_expr!(phase == 2 ==> start == pos && pos < size && used < 4096
                 && src[pos as int] == 34),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((size - pos, verus_proof_expr!(scan_rank(mode, phase))));
-        match scanner_route(size, pos, mode, phase) {
-            1 => {
+        match phase {
+            0 => {
                 let window = [look_byte(src, pos, 0), look_byte(src, pos, 1),
                     look_byte(src, pos, 2), look_byte(src, pos, 3)];
                 let (scalar, width) = source_scalar(window);
-                let space = scalar <= 0x10ffff && unicode_space(scalar);
                 let [after, end, origin, action, next, level] = scanner_step(size, [
                     mode, window[0] as u64, window[1] as u64, window[2] as u64,
-                    space as u64, width, pos as u64, start as u64, used as u64,
+                    scalar as u64, width, pos as u64, start as u64, used as u64,
                 ], depth);
                 start = origin as usize;
                 match action {
@@ -18832,22 +18815,21 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
                     4 => return Err(ScanError::Tokens(start)),
                     5 => return Err(ScanError::Span(start)),
                     6 => return Err(ScanError::Depth(start)),
+                    7 => return Ok(None),
                     _ => return Err(ScanError::Symbol(pos, scalar)),
                 }
             }
-            2 => {
+            1 => {
                 let block = [src[pos], src[pos+1], src[pos+2], src[pos+3],
                     src[pos+4], src[pos+5], src[pos+6], src[pos+7]];
                 let [_, end, _, _, batch] = scanner_block(size, pos, start, mode, block);
                 pos = end as usize;
                 phase = batch;
             }
-            3 => return Ok(None),
-            4 => return match read_quote(src, pos, phase) {
+            _ => return match read_quote(src, pos, phase) {
                 Ok((end, bytes)) => Ok(Some(Lexeme { start, end, depth, decoded: Some(bytes) })),
                 Err(e) => Err(e),
             },
-            _ => return Err(ScanError::Source),
         }
     }
 }
