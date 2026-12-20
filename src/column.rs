@@ -151,7 +151,7 @@ pub struct TraceProgram<'a> {
     pub countdown: Option<Countdown>,
     pub premises: &'a [(Atom, Atom)],
     pub guards: &'a [(Atom, Atom)],
-    pub checks: Vec<(Atom, Atom)>,
+    pub checks: &'a [Check],
     pub post: &'a [(Atom, Atom)],
 }
 
@@ -248,10 +248,10 @@ impl TraceProgram<'_> {
                 1 | 5 => self.visit(first, end, witness, temps, cells)?,
                 2 | 4 | 6 | 7 => {
                     let bounds = match next {
-                        2 => self.premises,
-                        4 => self.guards,
-                        6 => self.checks.as_slice(),
-                        _ => self.post,
+                        2 => Bounds::Plain(self.premises),
+                        4 => Bounds::Plain(self.guards),
+                        6 => Bounds::Local(self.checks),
+                        _ => Bounds::Plain(self.post),
                     };
                     match record_bounds(next, bounds, witness, temps, cells) {
                         Ok(pass) => active = pass,
@@ -303,6 +303,23 @@ verus! {
     }
 }
 
+pub enum Bounds<'a> {
+    Plain(&'a [Edge]),
+    Local(&'a [Check]),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Bounds<'_> {
+        pub open spec fn edges(&self) -> Seq<Edge> {
+            match self {
+                Bounds::Plain(rows) => rows@,
+                Bounds::Local(rows) => Seq::new(rows.len() as nat, |i:int| rows@[i].0),
+            }
+        }
+    }
+}
+
 // Phase numbers come directly from row_phase. Only the first failing guard
 // contributes a deficit. Invalid inputs and local violations stop before it.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -310,12 +327,12 @@ verus! {
     ensures ({
         let n = final(cells)@.len() - old(cells)@.len();
         let k = if r == Ok(false) { n - 1 } else { n };
-        &&& tested(phase, bounds@, inputs, temps, old(cells)@, final(cells)@, k)
-        &&& if r == Ok(true) { k == bounds.len() } else {
-            let b = bounds@[k];
+        &&& tested(phase, bounds.edges(), inputs, temps, old(cells)@, final(cells)@, k)
+        &&& if r == Ok(true) { k == bounds.edges().len() } else {
+            let b = bounds.edges()[k];
             let l = source_value(b.0, inputs, temps@);
             let h = source_value(b.1, inputs, temps@);
-            &&& k < bounds.len()
+            &&& k < bounds.edges().len()
             &&& match r {
                 Ok(_) => phase == 4 && recorded_comparison(phase,b,inputs,temps@,final(cells)@.last(),false),
                 Err(BoundError::Operand) => l.is_none() || h.is_none(),
@@ -326,20 +343,28 @@ verus! {
         }
     }),
 ))]
-pub fn record_bounds(phase: u64, bounds: &[(Atom,Atom)], inputs: &[u64], temps: &[u64],
+pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u64],
                      cells: &mut Vec<Cell>) -> Result<bool, BoundError> {
     let mut i = 0;
-    while i < bounds.len() {
+    let count = match bounds {
+        Bounds::Plain(rows) => rows.len(),
+        Bounds::Local(rows) => rows.len(),
+    };
+    while i < count {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             phase == 2 || phase == 4 || phase == 6 || phase == 7,
-            i <= bounds.len(),
+            i <= count,
+            verus_proof_expr!(count == bounds.edges().len()),
             verus_proof_expr!(cells@.len() == old(cells)@.len() + i),
-            verus_proof_expr!(tested(phase,bounds@,inputs,temps,old(cells)@,cells@,i as int)),
+            verus_proof_expr!(tested(phase,bounds.edges(),inputs,temps,old(cells)@,cells@,i as int)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((bounds.len()-i,));
-        let (a,b) = bounds[i];
+        verus_builtin::decreases((count-i,));
+        let (a,b) = match bounds {
+            Bounds::Plain(rows) => rows[i],
+            Bounds::Local(rows) => rows[i].0,
+        };
         let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
         let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
         let (_, [action,x,y]) = generated_emit::omega_row_test([phase,left,right]);
@@ -2255,7 +2280,7 @@ impl ValidationScope<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_some() ==> r.unwrap() < checks.len(),
     ))]
-    pub(crate) fn validation_checks(&self, checks: &[(Edge,bool)], inputs: &[Interval],
+    pub(crate) fn validation_checks(&self, checks: &[Check], inputs: &[Interval],
         limits: &[Interval]) -> Option<usize>
     {
         let mut i = 0usize;
@@ -2264,7 +2289,8 @@ impl ValidationScope<'_> {
             verus_builtin::invariant([i <= checks.len()]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(checks.len()-i);
-            let ((a,b),call) = checks[i];
+            let ((a,b),origin) = checks[i];
+            let call = matches!(origin,Origin::Call);
             let Some(x) = validation_limit(a,inputs,limits) else { return Some(i); };
             let Some(y) = validation_limit(b,inputs,limits) else { return Some(i); };
             let direct = self.validation_direct((a,x.hi),(b,y.lo),0);
@@ -2297,7 +2323,7 @@ impl<'a> BackendFunction<'a> {
         let mut ranges = vec![Interval { lo: 0, hi: u64::MAX }; self.inputs];
         propagate(self.pre, &[], &mut ranges);
         validation_run(self.nodes, self.pre, self.guard, !self.fallback.is_empty(),
-            self.predicate_len, self.post, self.otherwise, &self.checks, self.witness.len(),
+            self.predicate_len, self.post, self.otherwise, self.checks, self.witness.len(),
             self.countdown, &mut ranges)
     }
 
@@ -2308,8 +2334,7 @@ impl<'a> BackendFunction<'a> {
             &&& p.prefix == self.predicate_len
             &&& p.countdown == self.countdown
             &&& p.premises == self.pre && p.guards == self.guard && p.post == self.post
-            &&& p.checks.len() == self.checks.len()
-            &&& forall|i:int| 0 <= i < p.checks.len() ==> #[trigger] p.checks@[i] == self.checks@[i].0
+            &&& p.checks == self.checks
             &&& p.nodes.len() == self.nodes.len()
             &&& forall|i:int| 0 <= i < self.nodes.len() ==> {
                 let row = #[trigger] p.nodes@[i];
@@ -2320,22 +2345,9 @@ impl<'a> BackendFunction<'a> {
     pub(crate) fn trace(&self) -> Result<TraceProgram<'a>, ValidationError> {
         self.validate()?;
         let nodes = trace_nodes(self.nodes, self.predicate_len).ok_or(ValidationError::Size)?;
-        let mut checks = Vec::with_capacity(self.checks.len());
-        let mut i = 0;
-        while i < self.checks.len() {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                i == checks.len(), i <= self.checks.len(),
-                verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] checks@[k] == self.checks@[k].0),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((self.checks.len() - i,));
-            checks.push(self.checks[i].0);
-            i += 1;
-        }
         Ok(TraceProgram {
             inputs: self.inputs, prefix: self.predicate_len, nodes, countdown: self.countdown,
-            premises: self.pre, guards: self.guard, checks, post: self.post,
+            premises: self.pre, guards: self.guard, checks: self.checks, post: self.post,
         })
     }
 }
@@ -2353,7 +2365,7 @@ impl<'a> BackendFunction<'a> {
     },
 ))]
 pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paired: bool,
-    prefix: usize, post: &[Edge], failed: &[Edge], checks: &[(Edge,bool)],
+    prefix: usize, post: &[Edge], failed: &[Edge], checks: &[Check],
     got: usize, countdown: Option<Countdown>, ranges: &mut [Interval]) -> Result<(),ValidationError>
 {
     use ValidationPass::*;
@@ -7340,7 +7352,7 @@ pub(crate) trait EvalHost<'s,T: 's>: WordHost + CallHost {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures final(self).sent().len() == 0, final(self).returned().len() == 0,
-            final(self).submitted().len() == 0, final(self).inherited().len() == r.checks,
+            final(self).submitted().len() == 0,
     ))]
     fn open_call(&mut self, token: usize, callee: &'s T) -> CallBody<'s>;
 
@@ -8345,7 +8357,7 @@ pub fn call_source(atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
     read_source(source, atom, args, temps)
 }
 
-type CallBound = ((Atom, Atom), Option<&'static str>);
+type CallBound = (Edge, Option<Origin>);
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -10931,18 +10943,18 @@ pub(crate) enum Local {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn intended(req: Local) -> Option<((Atom,Atom), &'static str)> {
+    spec fn intended(req: Local) -> Option<Check> {
         match req {
-            Local::Width(Some(k)) => Some((k,"bit width")),
+            Local::Width(Some(k)) => Some((k,Origin::Width)),
             Local::Width(None) => None,
             Local::Word(a,WordLimit::Bits(b)) => if b < 64 {
-                Some(((a,Atom::Const(word_cap(b))),"bit width"))
+                Some(((a,Atom::Const(word_cap(b))),Origin::Width))
             } else { None },
-            Local::Word(a,WordLimit::Index(n)) => Some(((a,Atom::Const(n)),"register index")),
-            Local::Word(a,WordLimit::Exact(Op::Add)) => Some(((a,Atom::Const(0)),"multiword overflow")),
-            Local::Word(a,WordLimit::Exact(Op::Sub)) => Some(((a,Atom::Const(0)),"multiword underflow")),
+            Local::Word(a,WordLimit::Index(n)) => Some(((a,Atom::Const(n)),Origin::Index)),
+            Local::Word(a,WordLimit::Exact(Op::Add)) => Some(((a,Atom::Const(0)),Origin::Overflow)),
+            Local::Word(a,WordLimit::Exact(Op::Sub)) => Some(((a,Atom::Const(0)),Origin::Underflow)),
             Local::Call((k,Some(reason))) => Some((k,reason)),
-            Local::Call((k,None)) => Some((k,"call precondition")),
+            Local::Call((k,None)) => Some((k,Origin::Call)),
         }
     }
 
@@ -10960,16 +10972,16 @@ verus! {
 ))]
 pub(crate) fn apply_local(table: &mut Checks, req: Local) -> bool {
     let (key, reason) = match req {
-        Local::Width(Some(k)) => (k,"bit width"),
+        Local::Width(Some(k)) => (k,Origin::Width),
         Local::Width(None) => return true,
-        Local::Call((k,r)) => (k,match r { Some(text) => text, None => "call precondition" }),
+        Local::Call((k,r)) => (k,match r { Some(text) => text, None => Origin::Call }),
         Local::Word(a,limit) => {
             let Some((k,code)) = obligation(a,limit) else { return true };
             let why = match code {
-                1 => "bit width",
-                2 => "register index",
-                3 => "multiword overflow",
-                4 => "multiword underflow",
+                1 => Origin::Width,
+                2 => Origin::Index,
+                3 => Origin::Overflow,
+                4 => Origin::Underflow,
                 _ => unreachable!(),
             };
             (k,why)
@@ -11048,7 +11060,31 @@ fn needed(a: Atom) -> usize {
     generated_decl::omega_needed([tag,i]).1[0] as usize
 }
 
-pub type Check = (Edge, &'static str);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Origin { Width, Index, Overflow, Underflow, Call }
+
+impl Origin {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == match self {
+            Origin::Width => "bit width",
+            Origin::Index => "register index",
+            Origin::Overflow => "multiword overflow",
+            Origin::Underflow => "multiword underflow",
+            Origin::Call => "call precondition",
+        },
+    ))]
+    pub fn text(self) -> &'static str {
+        match self {
+            Origin::Width => "bit width",
+            Origin::Index => "register index",
+            Origin::Overflow => "multiword overflow",
+            Origin::Underflow => "multiword underflow",
+            Origin::Call => "call precondition",
+        }
+    }
+}
+
+pub type Check = (Edge, Origin);
 
 #[cfg_attr(not(verus_keep_ghost), derive(Default))]
 pub(crate) struct Checks {
@@ -11273,7 +11309,7 @@ pub(crate) fn registration(used: usize, prior: usize, pair: (Atom,Atom)) -> (boo
     requires old(table).valid(),
     ensures final(table).valid(), old(table).registered(final(table),(key,reason),r),
 ))]
-pub(crate) fn register(table: &mut Checks, key: Edge, reason: &'static str) -> bool {
+pub(crate) fn register(table: &mut Checks, key: Edge, reason: Origin) -> bool {
     let (fresh, duplicate, prefix) = registration(table.reasons.len(),table.prefix,key);
     let Some(p) = table.vacancy(key) else { return duplicate; };
     if !fresh { return false; }
@@ -12114,7 +12150,6 @@ verus! {
     pub(crate) trait CallTrace {
         spec fn sent(&self) -> Seq<Node>;
         spec fn returned(&self) -> Seq<Atom>;
-        spec fn inherited(&self) -> Seq<((Atom,Atom), &'static str)>;
         spec fn submitted(&self) -> Seq<CallBound>;
     }
 }
@@ -12135,25 +12170,13 @@ pub(crate) trait CallHost: CallTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> final(self).sent() == old(self).sent().push(node)
             && final(self).returned() == old(self).returned().push(r.unwrap())
-            && final(self).inherited() == old(self).inherited()
             && final(self).submitted() == old(self).submitted(),
     ))]
     fn intern(&mut self, node: Node) -> Result<Atom, InlineError>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires i < old(self).inherited().len(),
-        ensures r.is_some() ==> r.unwrap() == old(self).inherited()[i as int]
-            && final(self).sent() == old(self).sent()
-            && final(self).returned() == old(self).returned()
-            && final(self).inherited() == old(self).inherited()
-            && final(self).submitted() == old(self).submitted(),
-    ))]
-    fn local(&mut self, i: usize) -> Option<((Atom,Atom), &'static str)>;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> final(self).sent() == old(self).sent()
             && final(self).returned() == old(self).returned()
-            && final(self).inherited() == old(self).inherited()
             && final(self).submitted() == old(self).submitted().push(b),
     ))]
     fn submit(&mut self, b: CallBound) -> Result<(), InlineError>;
@@ -12161,14 +12184,14 @@ pub(crate) trait CallHost: CallTrace {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn original(p: Seq<(Atom,Atom)>, local: Seq<((Atom,Atom), &'static str)>, i:int)
+    pub open spec fn original(p: Seq<(Atom,Atom)>, local: Seq<Check>, i:int)
         -> CallBound {
         if i < p.len() { (p[i],None) }
         else { let c=local[i-p.len()]; (c.0,Some(c.1)) }
     }
 
     pub open spec fn walked(sent: Seq<Node>, t: Seq<Atom>, checks: Seq<CallBound>,
-        inherited: Seq<((Atom,Atom), &'static str)>, args: Seq<Atom>, nodes: Seq<Node>,
+        inherited: Seq<Check>, args: Seq<Atom>, nodes: Seq<Node>,
         pre: Seq<(Atom,Atom)>, outputs: Seq<Atom>, lanes: Seq<Atom>, n: int) -> bool {
         &&& n == t.len() + checks.len() + lanes.len()
         &&& sent.len() == t.len() <= nodes.len()
@@ -12189,7 +12212,7 @@ pub(crate) struct CallBody<'s> {
     pub inputs: usize,
     pub nodes: &'s [Node],
     pub pre: &'s [(Atom,Atom)],
-    pub checks: usize,
+    pub checks: &'s [Check],
     pub results: &'s [Atom],
     pub output: Type,
 }
@@ -12197,7 +12220,7 @@ pub(crate) struct CallBody<'s> {
 impl CallBody<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r == (n == self.inputs && sizes[1] == self.nodes.len() && sizes[2] == self.pre.len()
-            && sizes[3] == self.checks && sizes[4] == self.results.len()
+            && sizes[3] == self.checks.len() && sizes[4] == self.results.len()
             && self.output.slots == self.results.len() && 1 <= self.output.slots <= 64
             && 1 <= self.output.bits <= 4096),
     ))]
@@ -12205,7 +12228,7 @@ impl CallBody<'_> {
         generated_validation::omega_aligned([
             n as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64, sizes[4] as u64,
             self.inputs as u64, self.nodes.len() as u64, self.pre.len() as u64,
-            self.checks as u64, self.results.len() as u64, self.output.slots as u64,
+            self.checks.len() as u64, self.results.len() as u64, self.output.slots as u64,
             self.output.bits as u64,
         ]).1[0] == 1
     }
@@ -12213,23 +12236,22 @@ impl CallBody<'_> {
 
 impl<'s,T> Invocation<'s,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.closed(), old(host).inherited().len() == source.checks,
+        requires self.closed(),
             self.args.len() == source.inputs, self.schedule.sizes[1] == source.nodes.len(),
-            self.schedule.sizes[2] == source.pre.len(), self.schedule.sizes[3] == source.checks,
+            self.schedule.sizes[2] == source.pre.len(), self.schedule.sizes[3] == source.checks.len(),
             self.schedule.sizes[4] == source.results.len(), source.output.slots == source.results.len(),
             1 <= source.output.slots <= 64, 1 <= source.output.bits <= 4096,
             old(host).sent().len() == 0, old(host).returned().len() == 0, old(host).submitted().len() == 0,
         ensures r.is_ok() ==> {
             let v = r.unwrap();
             &&& self.args.len() == source.inputs
-            &&& final(host).inherited() == old(host).inherited()
             &&& v.reg == source.output.reg && v.bits == source.output.bits && v.lanes.len() == source.output.slots
             &&& 1 <= v.lanes.len() <= 64 && 1 <= v.bits <= 4096
             &&& final(host).sent().len() == source.nodes.len()
-            &&& final(host).submitted().len() == source.pre.len() + source.checks
+            &&& final(host).submitted().len() == source.pre.len() + source.checks.len()
             &&& walked(final(host).sent(),final(host).returned(),final(host).submitted(),
-                final(host).inherited(),self.args@,source.nodes@,source.pre@,source.results@,v.lanes@,
-                source.nodes.len()+source.pre.len()+source.checks+source.results.len())
+                source.checks@,self.args@,source.nodes@,source.pre@,source.results@,v.lanes@,
+                source.nodes.len()+source.pre.len()+source.checks.len()+source.results.len())
         },
     ))]
     fn expand<H: CallHost>(self, source: CallBody<'_>, host: &mut H) -> Result<Value, InlineError> {
@@ -12243,16 +12265,14 @@ impl<'s,T> Invocation<'s,T> {
             verus_builtin::invariant([
                 verus_proof_expr!(steps.valid()),
                 verus_proof_expr!(steps.sizes[0] == self.params.len() && steps.sizes[1] == nodes.len()),
-                verus_proof_expr!(steps.sizes[2] == pre.len() && steps.sizes[3] == host.inherited().len()),
+                verus_proof_expr!(steps.sizes[2] == pre.len() && steps.sizes[3] == source.checks.len()),
                 verus_proof_expr!(steps.sizes[4] == results.len() && output.slots == results.len()),
                 verus_proof_expr!(nodes == source.nodes && pre == source.pre && results == source.results),
                 verus_proof_expr!(output == source.output && self.args.len() == source.inputs),
                 verus_proof_expr!(1 <= output.slots <= 64 && 1 <= output.bits <= 4096),
-                verus_proof_expr!(host.inherited().len() == source.checks),
-                verus_proof_expr!(host.inherited() == old(host).inherited()),
                 verus_proof_expr!(temps@ == host.returned()),
                 verus_proof_expr!(walked(host.sent(),host.returned(),host.submitted(),
-                    host.inherited(),self.args@,nodes@,pre@,results@,lanes@,
+                    source.checks@,self.args@,nodes@,pre@,results@,lanes@,
                     steps.rank() - self.params.len() - 1)),
             ]);
             #[cfg(verus_keep_ghost)]
@@ -12281,7 +12301,7 @@ impl<'s,T> Invocation<'s,T> {
                     let b = match step {
                         CallItem::Premise(i) => (pre[i], None),
                         CallItem::Check(i) => {
-                            let Some((pair, reason)) = host.local(i) else { return Err(Invalid) };
+                            let (pair, reason) = source.checks[i];
                             (pair, Some(reason))
                         }
                         _ => unreachable!(),
@@ -15662,6 +15682,50 @@ pub fn induction(bound: u64, invariant: u64, pre: usize) -> [u64; 49] {
     generated_wiring::omega_induction([bound, invariant, pre as u64]).1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn append_nand(w: Seq<bool>, i: int, a: int, b: int)
+        requires 0 < i < w.len(), 0 < a < i, 0 < b < i, w[i] == !(w[a] && w[b]),
+        ensures w.take(i+1) == w.take(i).push(!(w.take(i)[a] && w.take(i)[b])),
+    {
+        assert(ext_equal(w.take(i+1), w.take(i).push(w[i])));
+    }
+
+    proof fn close_nands(p: [u64; 10], w: Seq<bool>)
+        requires w.len() == 9, !w[0], p[0] > 0,
+            w.take(5) == w.take(4).push(!(w.take(4)[p[0] as int] && w.take(4)[p[1] as int])),
+            w.take(6) == w.take(5).push(!(w.take(5)[p[2] as int] && w.take(5)[p[3] as int])),
+            w.take(7) == w.take(6).push(!(w.take(6)[p[4] as int] && w.take(6)[p[5] as int])),
+            w.take(8) == w.take(7).push(!(w.take(7)[p[6] as int] && w.take(7)[p[7] as int])),
+            w.take(9) == w.take(8).push(!(w.take(8)[p[8] as int] && w.take(8)[p[9] as int])),
+        ensures w[8] == borrow_value(p,w[1],w[2],w[3]),
+    {
+        assert(ext_equal(w.take(4), seq![false,w[1],w[2],w[3]]));
+        assert(w.take(9)[8] == w[8]);
+    }
+
+    proof fn read_borrow(p: [u64; 10], s: [u16; 9], t: Seq<bool>)
+        requires
+            1 <= p[0] <= 3, 1 <= p[1] <= 3, 1 <= p[2] <= 4, 1 <= p[3] <= 4,
+            1 <= p[4] <= 5, 1 <= p[5] <= 5, 1 <= p[6] <= 6, 1 <= p[7] <= 6,
+            1 <= p[8] <= 7, 1 <= p[9] <= 7,
+            forall|j:int| 4 <= j < 9 ==> {
+                let k = 2*(j-4);
+                t[#[trigger] s[j] as int] == !(t[s[p[k] as int] as int] && t[s[p[k+1] as int] as int])
+            },
+        ensures t[s[8] as int] == borrow_value(p,t[s[1] as int],t[s[2] as int],t[s[3] as int]),
+    {
+        hide(borrow_value);
+        let w = Seq::new(9, |i:int| i != 0 && t[s[i] as int]);
+        append_nand(w,4,p[0] as int,p[1] as int);
+        append_nand(w,5,p[2] as int,p[3] as int);
+        append_nand(w,6,p[4] as int,p[5] as int);
+        append_nand(w,7,p[6] as int,p[7] as int);
+        append_nand(w,8,p[8] as int,p[9] as int);
+        close_nands(p,w);
+    }
+}
+
 // The compact path emits raw NANDs, without the logical gate simplifications.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires levels_ok(old(host).levels()), input > 0,
@@ -15730,7 +15794,7 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
     proof! {
         let t = host.levels();
         assert(s[4] > 0 && s[5] > 0 && s[6] > 0 && s[7] > 0 && s[8] > 0);
-        assert(t[s[8] as int] == borrow_value(p,t[x as int],t[y as int],t[input as int]));
+        read_borrow(p,s,t);
     }
     Ok(s[8])
 }
@@ -18512,7 +18576,7 @@ pub struct BackendFunction<'a> {
     pub result: &'a [Atom],
     pub fallback: &'a [Atom],
     pub countdown: Option<Countdown>,
-    pub checks: Vec<(Edge, bool)>,
+    pub checks: &'a [Check],
     pub witness: &'a [u64],
     pub post: &'a [Edge],
     pub otherwise: &'a [Edge],

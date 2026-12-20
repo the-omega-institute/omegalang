@@ -130,7 +130,7 @@ pub fn predicates(f: &Function, args: &[u64]) -> Vec<u64> {
     }
     values
 }
-// verus-boundary dbfc533e6884daef5dff069a4cbf4ccaf9e515a21f74c43fdbc0bfe3f535badd Translate the SSA record into the reference row using the verified arithmetic evaluator.
+// verus-boundary c561a3de97de6f04374cbb6a9eb7e38c908b027a4296b7da5fd48a037dce08a8 Translate the SSA record into the reference row using the verified arithmetic evaluator.
 pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
     if args.len() != f.inputs {
         return Err("INVALID_INPUT: wrong arity".into());
@@ -184,7 +184,7 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
         }
         for &((a, b), reason) in &f.checks {
             if read(a, args, &vals) > read(b, args, &vals) {
-                return Err(format!("INVALID_INPUT: {reason}"));
+                return Err(format!("INVALID_INPUT: {}", reason.text()));
             }
         }
     }

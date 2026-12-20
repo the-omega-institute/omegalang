@@ -79,13 +79,13 @@ impl Value {
 pub type Function = column::Function<Vec<column::Check>>;
 
 impl Function {
-    // verus-boundary fa1b6b40172d337701171db4b53f428b615e2eabcaebdd3badd13c60588aaf2b Borrow the shared SSA and bind ordered check keys and their call provenance once per definition.
+    // verus-boundary 671e3abb39df145efbecac6671f249de40aaaa25579b8deee15a6777765ed5db Borrow SSA and original ordered checks from the same definition.
     pub(crate) fn backend(&self) -> column::BackendFunction<'_> {
         column::BackendFunction {
             name: &self.name, inputs: self.inputs, nodes: &self.nodes, predicate_len: self.predicate_len,
             pre: &self.requires, guard: &self.guard, result: &self.result, fallback: &self.fallback,
             countdown: self.countdown, witness: &self.witness, post: &self.post, otherwise: &self.otherwise,
-            checks: self.checks.iter().map(|&(key, why)| (key, why == "call precondition")).collect(),
+            checks: &self.checks,
         }
     }
 }
@@ -341,14 +341,8 @@ impl column::CallHost for Evaluation<'_, '_, '_> {
         self.parser.intern(self.outer, self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
     }
 
-    // verus-boundary f87c7a3a3fc303e4d0249a04d085a4f79ef76e92a2b23ada1bc101854569a971 Read each ordered local check with its original reason.
-    fn local(&mut self, i: usize) -> Option<(Bound, &'static str)> {
-        let (index, &(key, reason)) = self.checks.next()?;
-        (i == index).then_some((key, reason))
-    }
-
-    // verus-boundary aca1f5595a711013e2fba9525e6418bbb0c27b0db9f3b2856cdbbd604a329c5f Submit bounds in arrival order and keep the first reason for each key.
-    fn submit(&mut self, (key, reason): (Bound, Option<&'static str>)) -> std::result::Result<(), column::InlineError> {
+    // verus-boundary 00306c9a8e8d295e108367896f643c68d12d5079f8371e9bf5651e0ab473b9dd Submit bounds in arrival order and keep the first reason for each key.
+    fn submit(&mut self, (key, reason): (Bound, Option<column::Origin>)) -> std::result::Result<(), column::InlineError> {
         self.outer.obligation(column::Local::Call((key,reason)), self.token)
             .map_err(column::InlineError::Host)
     }
@@ -358,7 +352,6 @@ struct Evaluation<'a, 'src, 's> {
     parser: &'a mut Parser<'src>,
     outer: &'a Env<'s>,
     outer_lane: Option<(&'a str, usize)>,
-    checks: std::iter::Enumerate<std::slice::Iter<'s, column::Check>>,
     nodes: &'a mut Nodes,
     token: usize,
     retry: bool,
@@ -402,13 +395,12 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
         cached
     }
 
-    // verus-boundary c41dafd95bd4c4bed82a6ab7c4fad56f7b6fc7ca27aff70da77d646ef1f9e062 Bind the resolved callee's arrays and reset its ordered local checks at the call token.
+    // verus-boundary b42ba4cc1bf3f341951d864dae62ab47c056ae4fb95208d7383d3cb5e7759fa7 Bind the resolved callee's arrays including ordered local checks at the call token.
     fn open_call(&mut self, token: usize, callee: &'s Function) -> column::CallBody<'s> {
         self.token = token;
-        self.checks = callee.checks.iter().enumerate();
         column::CallBody {
             inputs: callee.inputs, nodes: &callee.nodes, pre: &callee.requires,
-            checks: callee.checks.len(), results: &callee.result, output: callee.output,
+            checks: &callee.checks, results: &callee.result, output: callee.output,
         }
     }
 }
@@ -505,7 +497,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary d107497f2c4119c677bc86552549572e91513db0102092f3cb2028584f9a9c01 Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary d5f43635ee6e29ecb063b9c39757e85f6ac8e012430b7a70fa2241d56d10abbb Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -517,7 +509,6 @@ impl<'a> Parser<'a> {
         let token = at.position;
         let answer = column::evaluate_expression(&mut at, &mut Evaluation {
             parser: self, outer, outer_lane, nodes, token, retry: false,
-            checks: std::slice::Iter::default().enumerate(),
         });
         self.cursor = at;
         answer.map_err(|err| match err {

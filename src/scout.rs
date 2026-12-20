@@ -185,7 +185,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
-// verus-boundary 1b231c802b63eb4319356904d9a3c8737b0f65455eddcefa641b3cc4ff80a65d Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
+// verus-boundary da03617b1c096dc6492953929e2a3353c5cfa8f024cfd8c0824ac800f2ae1373 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
 fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let read = |a: Atom, t: &[u64]| match a {
         Atom::Param(i) => args[i],
@@ -232,7 +232,7 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     if active {
         for &((a, b), reason) in &f.checks {
             if read(a, &values) > read(b, &values) {
-                return Ok(Some(reason.into()));
+                return Ok(Some(reason.text().into()));
             }
         }
     }
