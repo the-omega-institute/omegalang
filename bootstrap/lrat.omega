@@ -1,19 +1,31 @@
 module compiler::lrat;
 
-// Decode one visit. Sources: 0 no words, 1 bound, 2 local check,
-// 3 independent loop words, 4 SSA. Then action, accumulator and enable.
-fn connection(op:U64,i:U64,a:U64,b:U64) -> Reg[4]
-    witness(op=5,i=0,a=1,b=1) requires 1<=op && op<=15
-    ensures result==[select(op<=7,select(op==6,2,1),select(op<=9,0,select(op==10,4,3))),
+// Return the operation, comparison, accumulator, enable two addresses and slot validity.
+// 1 bound, 2 local, 3 equality, 4 invert, 5 SSA, 6 loop test, 7 update.
+fn connection(op:U64,i:U64,a:U64,b:U64) -> Reg[7]
+    witness(op=5,i=0,a=1,b=1) requires 0<=op
+    ensures result==[
+        select(op<=4,select(op==1,1,0),select(op<=7,select(op==5,1,select(op==6,2,3)),
+            select(op<=9,4,select(op==10,5,select(op<=14,6,select(op==15,7,0)))))),
         select(op<=10,op,select(op==15,15,select(op<=11,1,select(op==12,2,select(op==13,3,4))))),
         select(op==1,b,select(op==5,3,select(op==8,a,select(op==9,a,0)))),
-        select(op<=10,b,i)]
+        select(op<=10,b,i),
+        select(op==6,i,select(op==10,i,a)),
+        select(op<=9,i,select(op==10,a,b)),
+        select(op<=10,select(b<=3,select(op<=7,1,select(op==10,select(a<=1,1,0),select(a<=3,1,0))),0),
+            select(i<=3,select(op==12,select(i==0,0,1),1),0))]
 {
-    let source=select(op<=7,select(op==6,2,1),select(op<=9,0,select(op==10,4,3)));
+    let bound=select(op==5,1,select(op==6,2,3));
+    let state=select(op<=14,6,select(op==15,7,0));
+    let kind=select(op<=4,select(op==1,1,0),select(op<=7,bound,select(op<=9,4,select(op==10,5,state))));
     let test=select(op<=11,1,select(op==12,2,select(op==13,3,4)));
-    let action=select(op<=10,op,select(op==15,15,test));
+    let step=select(op<=10,op,select(op==15,15,test));
     let acc=select(op==1,b,select(op==5,3,select(op==8,a,select(op==9,a,0))));
-    return [source,action,acc,select(op<=10,b,i)];
+    let tag=select(op<=7,1,select(op==10,select(a<=1,1,0),select(a<=3,1,0)));
+    let live=select(op==12,select(i==0,0,1),1);
+    let valid=select(op<=10,select(b<=3,tag,0),select(i<=3,live,0));
+    return [kind,step,acc,select(op<=10,b,i),select(op==6,i,select(op==10,i,a)),
+        select(op<=9,i,select(op==10,a,b)),valid];
 }
 
 // The caller supplies each wire and its signed negative as word bits.

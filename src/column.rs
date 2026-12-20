@@ -16219,35 +16219,96 @@ pub(crate) fn emit_node<H: GateHost>(host: &mut H, node: Node, predicate: bool, 
     Ok(NodeWires { out, choice, goal, same })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visit {
+    Bound(Edge),
+    Local(Edge),
+    Equality(Edge),
+    Invert,
+    Ssa(usize, Node, bool),
+    State(usize, usize),
+    Update(usize, usize, usize),
+}
+
 pub(crate) struct Connection {
-    pub source: u64,
+    pub source: Visit,
     pub step: u64,
     prior: usize,
     pub enable: usize,
 }
 
-// Loop rows use the iteration field for their branch and both operands for words.
-// Ordinary rows use it as a list index and the destination as their branch.
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Read the original request independently of the generated record layout.
+    spec fn requested_wire(f: &BackendFunction, op: u64, i: u64, a: u64, b: u64,
+        filled: usize, words: usize, next: usize) -> Option<Visit>
+    {
+        let table = if a == 0 { f.pre } else if a == 1 { f.guard }
+            else if a == 2 { f.post } else { f.otherwise };
+        if (if op >= 11 { i } else { b }) >= 4 { None }
+        else if op == 1 || op == 5 || op == 7 {
+            if a >= 4 || i >= table.len() { None }
+            else if op == 7 { Some(Visit::Equality(table[i as int])) }
+            else { Some(Visit::Bound(table[i as int])) }
+        } else if op == 6 && i < f.checks.len() {
+            Some(Visit::Local(f.checks[i as int].0))
+        } else if (op == 8 || op == 9) && a < 4 { Some(Visit::Invert) }
+        else if op == 10 && i == filled && i < f.nodes.len() && a <= 1 {
+            Some(Visit::Ssa(filled, f.nodes[i as int], a == 1))
+        } else if 11 <= op <= 14 && (op != 12 || i != 0) && a < words && b < words {
+            Some(Visit::State(a as usize,b as usize))
+        } else if op == 15 && a < words && b < words && next < words {
+            Some(Visit::Update(a as usize,b as usize,next))
+        } else { None }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r.is_some() == ((op == 1 || 5 <= op <= 15)
-            && (if op >= 11 { i < 4 } else { b < 4 })
-            && ((op == 8 || op == 9) ==> a < 4)),
+        r.is_some() == requested_wire(f,op,i,a,b,filled,words,next).is_some(),
         r.is_some() ==> {
             let row = r.unwrap();
+            &&& Some(row.source) == requested_wire(f,op,i,a,b,filled,words,next)
             &&& row.prior < 4 && row.enable < 4
-            &&& row.source == (if op == 10 { 4u64 } else if op > 10 { 3 }
-                else if op >= 8 { 0 } else if op == 6 { 2 } else { 1 })
             &&& row.step == (if 11 <= op <= 14 { op - 10 } else { op as int })
             &&& row.enable == (if op >= 11 { i } else { b })
             &&& row.prior == (if op == 5 { 3 } else if op == 1 { b }
                 else if op == 8 || op == 9 { a } else { 0 })
+            &&& match row.source {
+                Visit::Bound(_) => row.step == 1 || row.step == 5,
+                Visit::Local(_) => row.step == 6,
+                Visit::Equality(_) => row.step == 7,
+                Visit::Invert => row.step == 8 || row.step == 9,
+                Visit::Ssa(j,_,_) => j == filled && j < f.nodes.len(),
+                Visit::State(x,y) => x < words && y < words && 1 <= row.step <= 4
+                    && (row.step == 2 ==> row.enable != row.prior),
+                Visit::Update(x,y,z) => x < words && y < words && z == next && z < words && row.step == 15,
+            }
         },
 ))]
-pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64) -> Option<Connection> {
-    if op != 1 && (op < 5 || op > 15) { return None; }
-    let (_, [source, step, prior, enable]) = generated_lrat::omega_connection([op,i,a,b]);
-    if prior >= 4 || enable >= 4 { return None; }
+pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64, f: &BackendFunction<'_>,
+    filled: usize, words: usize, next: usize) -> Option<Connection>
+{
+    let (_, [kind, step, prior, enable, left, right, valid]) =
+        generated_lrat::omega_connection([op,i,a,b]);
+    if valid == 0 || (kind != 4 && (left > usize::MAX as u64 || right > usize::MAX as u64)) {
+        return None;
+    }
+    let (x,y) = (left as usize,right as usize);
+    let source = match kind {
+        1 | 3 => {
+            let tables = [f.pre,f.guard,f.post,f.otherwise];
+            if x >= 4 || y >= tables[x].len() { return None; }
+            let edge = tables[x][y];
+            if kind == 1 { Visit::Bound(edge) } else { Visit::Equality(edge) }
+        }
+        2 if x < f.checks.len() => Visit::Local(f.checks[x].0),
+        4 => Visit::Invert,
+        5 if x == filled && x < f.nodes.len() => Visit::Ssa(x,f.nodes[x],y == 1),
+        6 if x < words && y < words => Visit::State(x,y),
+        7 if x < words && y < words && next < words => Visit::Update(x,y,next),
+        _ => return None,
+    };
     Some(Connection { source, step, prior: prior as usize, enable: enable as usize })
 }
 

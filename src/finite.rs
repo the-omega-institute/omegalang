@@ -168,15 +168,14 @@ impl Circuit {
         self.execute_plan(f, &steps, &mut [], 0)
     }
 
-    // verus-boundary ea93c8aa458d443844110cdbdde31149a7722606831e61f74ec142782debfbed Bind the SSA, ordered checks and optional countdown words to one wire traversal.
+    // verus-boundary 7609a336476ecac9f9caa71a10b2af006b238113efcbb7e3774a6a9017a3501c Bind the SSA, ordered checks and optional countdown words to one wire traversal.
     fn execute_plan(&mut self, f: &Function, steps: &[u64], words: &mut [Word], next: usize)
         -> Result<(Wire, Wire, Values)>
     {
         // Slot 3 accumulates guard failures or enables unconditional induction checks.
         let wires = [T, T, F, if words.is_empty() { F } else { T }];
         let mut run = Wiring {
-            circuit: self, f, values: Values::default(),
-            lists: [&f.requires, &f.guard, &f.post, &f.otherwise], wires, words, next,
+            circuit: self, f: f.backend(), values: Values::default(), wires, words, next,
         };
         column::run_wires(&mut run, steps)?;
         Ok((run.wires[0], run.wires[1], run.values))
@@ -249,65 +248,53 @@ impl Values {
 
 struct Wiring<'a> {
     circuit: &'a mut Circuit,
-    f: &'a Function,
+    f: column::BackendFunction<'a>,
     values: Values,
     words: &'a mut [Word],
     next: usize,
-    lists: [&'a Vec<Bound>; 4],
     wires: [Wire; 4],
 }
 
 impl column::WireHost for Wiring<'_> {
-    // verus-boundary 6fa2cc46ed6ff127b47be786de3c300471824e10f13a5d2f095fe177a22db4c9 Supply the requested rows and store each output, selection and fault under its original index.
+    // verus-boundary e42b60e768247a923d59244514d9a8e040bf59c45cd6b35f7017c0fb394ffbe8 Supply the requested rows and store each output, selection and fault under its original index.
     fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<()> {
         let c = &mut *self.circuit;
         let v = &mut self.values;
         let w = &mut self.wires;
-        let row = column::connection(op,i,a,b).ok_or(BAD_PLAN)?;
-        let (i,a,b) = (i as usize,a as usize,b as usize);
+        use column::Visit;
+        let row = column::connection(op,i,a,b,&self.f,v.0.len(),self.words.len(),self.next)
+            .ok_or(BAD_PLAN)?;
         let goal = match row.source {
-            0 => row.invert(c,w)?,
-            1 | 2 => {
-                let local = row.source == 2;
-                let &(x,y) = if local { &self.f.checks.get(i).ok_or(BAD_PLAN)?.0 }
-                    else { &self.lists[a][i] };
-                let (left,right) = (v.word(x),v.word(y));
-                if row.step == 7 {
-                    let (ab,ba) = column::emit_branch(c,&left,&right,w[row.enable],true)?;
-                    for (l,r) in ab.into_iter().zip(ba) {
-                        c.record(l,None);
-                        c.record(r,None);
-                    }
-                    return Ok(());
+            Visit::Invert => row.invert(c,w)?,
+            Visit::Bound((x,y)) => row.compare(c,w,&v.word(x),&v.word(y),c.compact)?,
+            Visit::Local((x,y)) => {
+                let fault = row.compare(c,w,&v.word(x),&v.word(y),c.compact)?;
+                c.record(fault,Some(((x,y),v)));
+                return Ok(());
+            }
+            Visit::Equality((x,y)) => {
+                let (ab,ba) = column::emit_branch(c,&v.word(x),&v.word(y),w[row.enable],true)?;
+                for (l,r) in ab.into_iter().zip(ba) {
+                    c.record(l,None);
+                    c.record(r,None);
                 }
-                let fault = row.compare(c,w,&left,&right,c.compact)?;
-                if local {
-                    c.record(fault,Some(((x,y),v)));
-                    return Ok(());
-                }
+                return Ok(());
+            }
+            Visit::State(x,y) => row.compare(c,w,&self.words[x],&self.words[y],c.compact)?,
+            Visit::Update(x,y,z) => {
+                let (out,fault) = row.decrement(c,w,&self.words[x],&self.words[y],c.compact)?;
+                self.words[z] = out;
                 fault
             }
-            3 => {
-                let (left,right) = (&self.words[a],&self.words[b]);
-                if row.step == 15 {
-                    let (out,fault) = row.decrement(c,w,left,right,c.compact)?;
-                    self.words[self.next] = out;
-                    fault
-                } else {
-                    row.compare(c,w,left,right,c.compact)?
-                }
-            }
-            4 => {
-                let result = column::emit_node(c,self.f.nodes[i],a == 1,self.f.checks.len(),
-                    w,&v.0,c.compact,GAP)?;
+            Visit::Ssa(index,node,pred) => {
+                let result = column::emit_node(c,node,pred,self.f.checks.len(),w,&v.0,c.compact,GAP)?;
                 if let Some(choice) = result.choice {
-                    c.choices.insert(Atom::Temp(v.0.len()), choice);
+                    c.choices.insert(Atom::Temp(index), choice);
                 }
                 c.record(result.goal,result.same.map(|bound| (bound,&*v)));
                 v.0.push(result.out);
                 return Ok(());
             }
-            _ => return Err(BAD_PLAN.into()),
         };
         c.record(goal,None);
         Ok(())
