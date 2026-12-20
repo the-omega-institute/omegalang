@@ -2587,6 +2587,47 @@ fn statement_fields_use_the_selected_arm_and_share_the_limb_number() {
 }
 
 #[test]
+fn rust_conditions_use_literal_endpoints_only_in_native_code() {
+    use column::{Atom::*, Node};
+    let atoms = [
+        (Const(0), "0u64"), (Param(0), "x[0]"), (Temp(0), "t0"),
+        (Const(1), "1u64"), (Const(u64::MAX - 1), "18446744073709551614u64"),
+        (Const(u64::MAX), "18446744073709551615u64"),
+    ];
+    for (left, x) in atoms {
+        for (right, y) in atoms {
+            let select = Node::Select { left, right, yes: Temp(1), no: Param(2) };
+            let limit = x == "0u64" || y == "18446744073709551615u64";
+            for spec in [false, true] {
+                let mut bytes = Vec::new();
+                column::write_statements(&mut bytes, &[select], 2, spec, native::templates()).unwrap();
+                let expected = if spec {
+                    format!("                let t2 = if ({x} as int) <= ({y} as int) {{ t1 as int }} else {{ x[2] as int }};\n")
+                } else if limit {
+                    "    let t2 = t1;\n".to_owned()
+                } else {
+                    format!("    let t2 = if {x} <= {y} {{ t1 }} else {{ x[2] }};\n")
+                };
+                assert_eq!(bytes, expected.as_bytes());
+                let list = column::list_text(10, !spec, &[(left, right)], &[], &[], &[]);
+                assert_eq!(list, (spec || !limit).then(|| (format!("{x} <= {y}").into_bytes(), None)));
+            }
+        }
+    }
+}
+
+#[test]
+fn rust_list_stops_at_the_last_representable_cursor() {
+    use column::ListRow;
+    let mut cursor = usize::MAX - 1;
+    let row = column::list_next(&[], usize::MAX, &mut cursor, false);
+    assert!(matches!(row, ListRow::Item(i, true) if i == usize::MAX - 1));
+    assert_eq!(cursor, usize::MAX);
+    assert!(matches!(column::list_next(&[], usize::MAX, &mut cursor, false), ListRow::Done));
+    assert_eq!(cursor, usize::MAX);
+}
+
+#[test]
 fn rust_lists_keep_order_and_separate_only_retained_items() {
     use column::{Atom::{Const, Param}, ListRow};
     for size in 0..=8 {

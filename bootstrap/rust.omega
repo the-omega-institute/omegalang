@@ -46,35 +46,48 @@ fn list_item(field:U64,i:U64,x:Reg[2],y:Reg[2]) -> Reg[4]
 
 // Finish (0), skip (1), first item (2), separated item (3), or omit
 // an empty native condition (4). Only a written item starts a list.
-fn list_step(pos:U64,size:U64,start:U64,native:U64,skip:U64) -> U64
-    witness(pos=1,size=3,start=0,native=1,skip=0)
-    requires start<=pos && pos<=size && native<=1 && skip<=1
-    ensures result==select(pos==size,select(native==1,select(start==0,4,0),0),
-        select(skip==1,1,select(start==0,2,3)))
+// Both arms execute, so avoid incrementing the end cursor at U64::MAX.
+fn list_step(pos:U64,size:U64,start:U64,native:U64,left:Reg[2],right:Reg[2]) -> Reg[2]
+    witness(pos=1,size=3,start=0,native=1,left=[0,0],right=[1,7])
+    requires start<=pos && pos<=size && native<=1 && left[0]<=2 && right[0]<=2
+    ensures result==[select(pos==size,select(native==1,select(start==0,4,0),0),
+        select(always_le(native,left,right)==1,1,select(start==0,2,3))),
+        select(pos==size,start,select(pos<=18446744073709551614,pos,0)+1)]
 {
     let end=select(native==1,select(start==0,4,0),0);
-    let item=select(skip==1,1,select(start==0,2,3));
-    return select(pos==size,end,item);
+    let item=select(always_le(native,left,right)==1,1,select(start==0,2,3));
+    let next=select(pos<=18446744073709551614,pos,0)+1;
+    return [select(pos==size,end,item),select(pos==size,start,next)];
+}
+
+// Only a native select may use its true arm without emitting the test.
+fn direct_arm(stmt:U64,spec:U64,left:Reg[2],right:Reg[2]) -> U64
+    witness(stmt=2,spec=0,left=[1,0],right=[0,2])
+    requires stmt<=4 && spec<=1 && left[0]<=2 && right[0]<=2
+    ensures result==select(stmt==2,always_le(select(spec==1,0,1),left,right),0)
+{
+    return select(stmt==2,always_le(select(spec==1,0,1),left,right),0);
 }
 
 // Each row supplies its final template number and a half-open field range.
 // Four copies of the node number (0) precede the ordered SSA operands (1..4).
-fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,fixed:U64) -> Reg[19]
-    witness(stmt=3,mode=1,check=1,spec=0,fixed=0)
-    requires stmt<=4 && mode<=3 && check<=1 && spec<=1 && fixed<=1
+fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,left:Reg[2],right:Reg[2]) -> Reg[20]
+    witness(stmt=3,mode=1,check=1,spec=0,left=[0,1],right=[2,2])
+    requires stmt<=4 && mode<=3 && check<=1 && spec<=1 && left[0]<=2 && right[0]<=2
     ensures result==[
-        select(check==1,0,1),select(stmt<=2,2,3),
+        select(check==1,0,1),select(stmt<=2,2,3),4,
         31,6,7,
-        select(fixed==1,27,select(stmt<=2,select(spec==1,28,24)+stmt,32+mode)),3,
-        select(fixed==1,5,select(stmt<=1,6,select(stmt==2,8,7))),
+        select(direct_arm(stmt,spec,left,right)==1,27,select(stmt<=2,select(spec==1,28,24)+stmt,32+mode)),3,
+        select(direct_arm(stmt,spec,left,right)==1,5,select(stmt<=1,6,select(stmt==2,8,7))),
         select(stmt==4,39+mode,select(mode<=1,36,select(mode==2,37,38))),
-        0,select(stmt==4,2,4),0,0,0,0,select(fixed==1,3,1),2,3,4]
+        0,select(stmt==4,2,4),0,0,0,0,select(direct_arm(stmt,spec,left,right)==1,3,1),2,3,4]
 {
+    let fixed=direct_arm(stmt,spec,left,right);
     let scalar=select(spec==1,28,24)+stmt;
     let main=select(fixed==1,27,select(stmt<=2,scalar,32+mode));
     let low=select(mode<=1,36,select(mode==2,37,38));
     let end=select(stmt<=1,6,select(stmt==2,8,7));
-    return [select(check==1,0,1),select(stmt<=2,2,3),
+    return [select(check==1,0,1),select(stmt<=2,2,3),4,
         31,6,7,main,3,select(fixed==1,5,end),
         select(stmt==4,39+mode,low),0,select(stmt==4,2,4),
         0,0,0,0,select(fixed==1,3,1),2,3,4];
