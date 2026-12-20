@@ -82,10 +82,6 @@ impl GateHost for Circuit {
     }
 }
 impl Circuit {
-    // verus-boundary 5cd1599699859fd6af96cbab1a70804620ac029ba11e90680bff22f369f2dba9 Translate a Boolean conjunction to OC01 wire references.
-    fn and(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        column::emit_gate(self, 1, a, b)
-    }
     // verus-boundary fb2cced1f881d92039f8abfa8f11fda89481a7040a1f98ebe81883034bbe490c Translate a Boolean disjunction to OC01 wire references.
     fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         column::emit_gate(self, 2, a, b)
@@ -159,33 +155,6 @@ impl Circuit {
         }
         self.faults.insert(wire);
     }
-    // verus-boundary 711b4abbc01db37c90d5b78072495efd1155abf2a699854afd0067e462715f1f Execute one ordered SSA operation and store the selected output and proof inputs.
-    fn node(
-        &mut self, node: Node, predicate: bool, checks: usize, wires: &[Wire; 4], values: &mut Values,
-    ) -> Result<()> {
-        let ([x, y, c, d], [mode, sub, high, branch, save]) =
-            column::circuit_node(node, predicate, checks);
-        if mode == 3 {
-            return Err(GAP.into());
-        }
-        let input = if mode == 1 { values.word(c)[0] } else { F };
-        let (mut out, flag) = column::emit_lane(self, &values.word(x), &values.word(y),
-            mode, sub == 1, high == 1, input, self.compact)?;
-        if mode == 2 {
-            if save == 1 {
-                self.choices.insert(Atom::Temp(values.0.len()), (flag, c, d));
-            }
-            out = column::emit_branch(self, &values.word(c), &values.word(d), flag, false)?.0;
-        }
-        if branch != 0 {
-            // A same-source subtraction has the same borrow chain as x <= x.
-            let goal = self.and(wires[branch as usize], flag)?;
-            self.record(goal, node.zero_source().map(|_| ((x, y), &*values)));
-        }
-        values.0.push(out);
-        Ok(())
-    }
-
     // verus-boundary a88f44e75a355f4be259e131f732706b26e15569d1ea08a3e995d274a9c4b610 Supply the SSA dimensions, tables and initial wires to the verified traversal.
     pub(crate) fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         let lists = [&f.requires, &f.guard, &f.post, &f.otherwise];
@@ -304,7 +273,7 @@ struct Wiring<'a> {
 }
 
 impl column::WireHost for Wiring<'_> {
-    // verus-boundary c10894f3ac870a602ae9bf2ea50c6ccab99d1cf0ef70f6b10cd2a00548708eeb Supply the requested words and store branch failures in the circuit's ordered table.
+    // verus-boundary 948f204e66e74c8c0158ed258555ae94b8e1dd5e5d1fdeb58269f05b29b594bc Supply the requested rows and store each output, selection and fault under its original index.
     fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<()> {
         let c = &mut *self.circuit;
         let v = &mut self.values;
@@ -343,7 +312,16 @@ impl column::WireHost for Wiring<'_> {
                     row.compare(c,w,left,right,c.compact)?
                 }
             }
-            4 => return c.node(self.f.nodes[i], a == 1, self.f.checks.len(), w, v),
+            4 => {
+                let result = column::emit_node(c,self.f.nodes[i],a == 1,self.f.checks.len(),
+                    w,&v.0,c.compact,GAP)?;
+                if let Some(choice) = result.choice {
+                    c.choices.insert(Atom::Temp(v.0.len()), choice);
+                }
+                c.record(result.goal,result.same.map(|bound| (bound,&*v)));
+                v.0.push(result.out);
+                return Ok(());
+            }
             _ => return Err(BAD_PLAN.into()),
         };
         c.record(goal,None);

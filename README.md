@@ -1198,10 +1198,20 @@ For ordinary functions and countdowns, Omega supplies five fields per row
 of the wiring plan. They identify the action, the first index, the exclusive
 end and two operands. The same [loop](src/column.rs) skips empty ranges and
 stops on the first error. Verus proves that successful traversal issues each
-call in order, assuming the host records one call per visit. [Rust](src/finite.rs)
-supplies the actual lengths, binds operands to SSA values, consumes the
-ordered check keys, and connects the wires. The traversal proof depends on
-those bindings and the implementation of each host operation.
+call in order, assuming the host records one call per visit.
+
+The [connection rule](bootstrap/lrat.omega) selects the input table, action,
+accumulator and enable wire for each visit. Failed guards accumulate separately
+from the active branch. A countdown subtraction reports a borrow only while
+running. Verus checks the actual wire updates and untouched slots, and each
+SSA node's arithmetic, carry, borrow, selection and branch-gated faults.
+A saved choice retains both sources and the comparison flag. Subtracting a
+value from itself retains the source for the reflexivity proof.
+
+[Rust](src/finite.rs) supplies actual lengths, earlier SSA rows and ordered
+checks, and stores results and faults under the original indices. The proofs
+depend on those bindings, nonzero incoming wires and the NAND cache contract.
+Equivalence of the whole circuit to the source remains unproved.
 
 [OC01 wiring](bootstrap/wiring.omega) chooses the word order, incoming
 flag and gate sequence. To test `x <= y`, it subtracts `x` from `y` and

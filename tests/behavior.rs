@@ -5616,6 +5616,45 @@ fn operand_words_distinguish_neighbors_constants_and_saved_results() {
 }
 
 #[test]
+fn node_wiring_keeps_the_selected_source_and_masks_the_arithmetic_fault() {
+    use front::{Atom::{Const, Param, Temp}, Node, Op};
+    let mut circuit = finite::Circuit::default();
+    circuit.inputs = 129;
+    let mut rows = Vec::new();
+    let w = [2,131,1,1];
+    let mut emit = |node| {
+        let result = column::emit_node(&mut circuit,node,false,1,&w,&rows,false,"full").unwrap();
+        rows.push(result.out);
+        result
+    };
+    let carry = emit(Node::Limb { op: Op::Add, x: Param(0), y: Param(1), carry: Const(0), high: true });
+    let borrow = emit(Node::Limb { op: Op::Sub, x: Param(0), y: Param(1), carry: Temp(0), high: true });
+    let pick = emit(Node::Select { left: Temp(1), right: Const(0), yes: Param(1), no: Param(0) });
+    let sub = emit(Node::Binary(Op::Sub,Temp(2),Param(0)));
+    let zero = emit(Node::Binary(Op::Sub,Temp(2),Temp(2)));
+    assert_eq!(zero.same,Some((Temp(2),Temp(2))));
+    assert!(sub.same.is_none());
+    let (flag,yes,no) = pick.choice.unwrap();
+    assert_eq!((yes,no),(Param(1),Param(0)));
+    let bytes = circuit.bytes(2,sub.goal);
+    for (x,y) in [(0,0),(1,0),(0,1),(u64::MAX,1),(1,u64::MAX),(u64::MAX,u64::MAX)] {
+        for active in [true,false] {
+            let values = nand_values(&bytes,&lane_inputs(x,y,active));
+            let c = x.checked_add(y).is_none();
+            let b = (x as u128) < y as u128 + c as u128;
+            assert_eq!(read_lane(&carry.out,&values),c as u64);
+            assert_eq!(read_lane(&borrow.out,&values),b as u64);
+            assert_eq!(values[flag as usize],!b);
+            let selected = if b { x } else { y };
+            assert_eq!(read_lane(&pick.out,&values),selected);
+            assert_eq!(read_lane(&sub.out,&values),selected.wrapping_sub(x));
+            assert_eq!(values[sub.goal as usize],active && selected < x);
+            assert_eq!(read_lane(&zero.out,&values),0);
+        }
+    }
+}
+
+#[test]
 fn compare_routes_preserve_unrelated_wires_and_mask_faults() {
     let a = std::array::from_fn(|i| (3+i) as u16);
     let b = std::array::from_fn(|i| (67+i) as u16);
