@@ -465,7 +465,8 @@ fn validation_checks_use_chains_only_for_calls_and_read_only_available_nodes() {
         active: &[], prefix: 0, paired: false, looped: false,
     };
     let chain = (Param(0),Param(2));
-    let rows = [(chain,true),((Temp(0),Const(7)),false),(chain,false),((Const(8),Const(7)),false)];
+    use column::Origin::{Call, Width};
+    let rows = [(chain,Call),((Temp(0),Const(7)),Width),(chain,Width),((Const(8),Const(7)),Width)];
     assert_eq!(scope.validation_checks(&rows,&inputs,&[]),Some(1));
     let limits = [Interval { lo: 0, hi: 7 }];
     assert_eq!(scope.validation_checks(&rows,&inputs,&limits),Some(2));
@@ -485,7 +486,7 @@ fn validation_preserves_the_first_failure_across_passes_and_node_forms() {
         ],
         predicate_len: 1, ..Default::default()
     };
-    f.checks.insert((Param(0),Const(3)),"bit width");
+    f.checks.push(((Param(0),Const(3)),column::Origin::Width));
     let failure = |f: &front::Function| proof::validate(f).unwrap_err();
     assert_eq!(failure(&f),"PROOF_GAP: missing complete witness");
     f.witness.push(1);
@@ -523,7 +524,7 @@ fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
         ..Default::default()
     };
     // Only transitive interval propagation can establish this local width.
-    f.checks.insert((Param(0),Const(9)),"bit width");
+    f.checks.push(((Param(0),Const(9)),column::Origin::Width));
     proof::validate(&f).unwrap();
     f.fallback.clear();
     assert!(proof::validate(&f).unwrap_err().contains("bit width"));
@@ -556,9 +557,9 @@ fn subtraction_and_local_checks_use_only_their_own_evidence() {
     let mut f = front::parse("fn check(a:U64,b:U64,c:U64)->U64 witness(a=3,b=4,c=5)
         requires a<=b && b<=c ensures result==a {return a;}").unwrap().remove(0);
     let pair = (Param(0),Param(2));
-    f.checks.insert(pair,"call precondition");
+    f.checks.push((pair,column::Origin::Call));
     proof::validate(&f).unwrap();
-    f.checks.insert(pair,"register index");
+    f.checks[0].1 = column::Origin::Index;
     assert!(proof::validate(&f).unwrap_err().contains("register index"));
 }
 
@@ -1202,7 +1203,7 @@ fn input_ranges_isolate_predicates_and_guard_only_call_checks() {
         guard: vec![(Param(0),Param(1))], fallback: vec![Const(0)],
         ..Default::default()
     };
-    f.checks.insert((Param(0),Const(250)), "call precondition");
+    f.checks.push(((Param(0),Const(250)), column::Origin::Call));
     proof::validate(&f).unwrap();
     f.nodes.push(Node::Binary(Op::Add, Param(0), Const(5)));
     proof::validate(&f).unwrap();
@@ -1690,7 +1691,7 @@ fn proof_rows_record_only_the_ordered_conversions() {
     check(Select, [max, 0, 7, 9], &[cell(Sub, 0, max), cell(Add, 9, 0)]);
     check(Select, [max, max, 7, 9], &[cell(Sub, max, max), cell(Add, 7, 0)]);
     let mut bounds = Vec::new();
-    column::record_bounds(2, &[(column::Atom::Const(0), column::Atom::Const(max))],
+    column::record_bounds(2, column::Bounds::Plain(&[(column::Atom::Const(0), column::Atom::Const(max))]),
         &[], &[], &mut bounds).unwrap();
     assert_eq!(bounds, [cell(Sub, max, 0)]);
     check(Covered, [max, 0, 7, 9], &[]);
@@ -2544,7 +2545,7 @@ fn rust_unsigned_endpoints_preserve_mixed_guards_and_unselected_calls() {
     let mut fs = front::parse(src).unwrap();
     use front::Atom::{Const, Param, Temp};
     fs[2].guard = vec![(Const(0),Param(0)),(Const(1),Param(0)),(Param(0),Const(u64::MAX))];
-    fs[2].checks.insert((Temp(0),Const(u64::MAX)), "bit width");
+    fs[2].checks.push(((Temp(0),Const(u64::MAX)), column::Origin::Width));
     for code in [native::render(&fs,true), native::source(&fs)] {
         let bound = code.split_once("pub fn omega_bound").unwrap().1.split_once("\n}").unwrap().0;
         assert!(bound.contains("let t0 = x[0].checked_add(1u64).unwrap();\n    let t1 = x[0];"));
@@ -2630,8 +2631,8 @@ fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
         pre: &[(Const(0), Param(1))], guard: &[(Param(0), Const(0))],
         result: &[Param(9)], fallback: &[Const(7)], countdown: None,
         witness: &[], post: &[], otherwise: &[],
-        checks: vec![((Param(1), Const(9)), false), ((Const(0), Param(2)), false),
-            ((Param(3), Const(u64::MAX-1)), true)],
+        checks: &[((Param(1), Const(9)), column::Origin::Width), ((Const(0), Param(2)), column::Origin::Width),
+            ((Param(3), Const(u64::MAX-1)), column::Origin::Call)],
     }];
     let mut t = *native::templates();
     let mut out = Vec::new();
@@ -3167,7 +3168,7 @@ fn scout_violation_query_preserves_widths_operand_order_and_both_exits() {
             Binary(Add, Temp(5), x),
             Binary(Sub, Temp(6), y),
         ],
-        checks: [((Temp(7), Const(8)), "width")].into(),
+        checks: [((Temp(7), Const(8)), column::Origin::Width)].into(),
         post: vec![(Temp(7), x)], otherwise: vec![(x, Const(1))],
         ..Default::default()
     };
@@ -3348,7 +3349,7 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
         requires: vec![(Param(0), Const(10))],
         guard: (0..3).map(|i| (Const(2), Param(i))).collect(),
         nodes: vec![Binary(Sub, Param(1), Const(2))],
-        checks: [((Temp(0), Temp(0)), "local")].into(),
+        checks: [((Temp(0), Temp(0)), column::Origin::Width)].into(),
         ..Function::default()
     };
     let rows = [f.witness.clone(), vec![5, 4, 7]];
@@ -3462,7 +3463,7 @@ fn bound_records_append_the_exact_prefix_for_each_phase() {
                 v
             });
             let mut got = vec![seed];
-            let actual = record_bounds(phase, &bounds, &[d,a,e], &[b,f,c], &mut got);
+            let actual = record_bounds(phase, column::Bounds::Plain(&bounds), &[d,a,e], &[b,f,c], &mut got);
             let mut want = vec![seed];
             let mut outcome = Ok(true);
             for (l,r) in [(a,b), (c,d), (e,f)] {
@@ -3497,11 +3498,11 @@ fn bound_records_never_read_past_a_failure() {
     for missing in [(Param(0), Const(0)), (Const(0), Temp(0))] {
         for phase in [2, 4, 6, 7] {
             let mut cells = vec![];
-            assert_eq!(record_bounds(phase, &[], &[], &[], &mut cells), Ok(true));
+            assert_eq!(record_bounds(phase, column::Bounds::Plain(&[]), &[], &[], &mut cells), Ok(true));
             assert!(cells.is_empty());
-            assert_eq!(record_bounds(phase, &[missing, fail], &[], &[], &mut cells), Err(Operand));
+            assert_eq!(record_bounds(phase, column::Bounds::Plain(&[missing, fail]), &[], &[], &mut cells), Err(Operand));
             assert!(cells.is_empty());
-            let got = record_bounds(phase, &[pass, fail, missing], &[], &[], &mut cells);
+            let got = record_bounds(phase, column::Bounds::Plain(&[pass, fail, missing]), &[], &[], &mut cells);
             match phase {
                 2 => assert_eq!((got, cells), (Err(Premise(8,3)), vec![prefix])),
                 4 => assert_eq!((got, cells), (Ok(false), vec![prefix, deficit])),
@@ -3524,7 +3525,7 @@ fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
         assert_eq!(column::row_space(kind, usize::MAX, 2).0, error);
     }
     assert_eq!(column::row_space(0, TRACE_CELLS, 1).0, 0);
-    assert_eq!(column::record_bounds(6, &[(Const(3), Const(2))], &[], &[], &mut vec![]),
+    assert_eq!(column::record_bounds(6, column::Bounds::Local(&[((Const(3), Const(2)), column::Origin::Width)]), &[], &[], &mut vec![]),
         Err(column::BoundError::Local));
     let mut f = Function {
         requires: vec![(Const(0), Const(0)); TRACE_CELLS / 2 + 1],
@@ -3778,8 +3779,8 @@ fn select_limits_cover_both_orders_and_keep_real_call_checks() {
         {return small(select(y<=7,y,7));}";
     for choice in ["y<=7,y,7", "8<=y,7,y"] {
         let f = front::parse(&src.replace("y<=7,y,7", choice)).unwrap().remove(1);
-        assert_eq!(f.checks.get(&(front::Atom::Temp(0), front::Atom::Const(7))),
-            Some(&"call precondition"));
+        assert_eq!(check_reason(&f, (front::Atom::Temp(0), front::Atom::Const(7))),
+            Some("call precondition"));
         proof::validate(&f).unwrap();
         let b = finite::encode(&f).unwrap();
         omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
@@ -4191,8 +4192,8 @@ fn circuit_obligations_apply_only_on_the_corresponding_branch() {
     }
     f.post.pop();
     f.otherwise.pop();
-    f.checks.insert((mismatch.0, mismatch.1), "first");
-    f.checks.insert((mismatch.1, mismatch.0), "last");
+    f.checks.push(((mismatch.0, mismatch.1), column::Origin::Width));
+    f.checks.push(((mismatch.1, mismatch.0), column::Origin::Index));
     assert_eq!(circuit_flags(&f, &[3, 2]), (true, true, true));
     assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, false));
     f.checks.clear();
@@ -4686,7 +4687,7 @@ fn indexed_register_uses_the_explicit_select_chain_and_a_separate_bound() {
         assert_eq!(f.nodes, direct.nodes);
         assert_eq!(f.result, direct.result);
         assert_eq!(f.requires, direct.requires);
-        assert_eq!(f.checks.get(&(Param(3),Const(2))), Some(&"register index"));
+        assert_eq!(check_reason(&f, (Param(3),Const(2))), Some("register index"));
         proof::validate(&f).unwrap();
         let b = finite::encode(&f).unwrap();
         omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
@@ -4711,7 +4712,7 @@ fn indexed_register_checks_unused_singletons_and_calls_without_filtering() {
             vec!["5";n].join(","));
         let good = front::parse(&src).unwrap().remove(0);
         assert_eq!(good.nodes.len(), n-1);
-        assert!(good.checks.contains_key(&(Param(n),Const(n as u64-1))));
+        assert!(check_reason(&good, (Param(n),Const(n as u64-1))).is_some());
         proof::validate(&good).unwrap();
         let bad = front::parse(&src.replace("i<=0", "0<=i")).unwrap().remove(0);
         assert_eq!(bad.requires, [(Const(0),Param(n))]);
@@ -4728,8 +4729,8 @@ fn indexed_register_checks_unused_singletons_and_calls_without_filtering() {
         fn caller(j:U64,p:Reg[3])->U64 witness(j=1,p=[3,5,8])
         requires j<=1 ensures result==p[0] {let unused=read(p,j);return p[0];}";
     let f = front::parse(src).unwrap().remove(1);
-    assert_eq!(f.checks.get(&(Param(0),Const(2))), Some(&"register index"));
-    assert_eq!(f.checks.get(&(Param(0),Const(1))), Some(&"call precondition"));
+    assert_eq!(check_reason(&f, (Param(0),Const(2))), Some("register index"));
+    assert_eq!(check_reason(&f, (Param(0),Const(1))), Some("call precondition"));
     proof::validate(&f).unwrap();
     let bad = front::parse(&src.replace("j<=1","j<=2")).unwrap().remove(1);
     assert!(proof::validate(&bad).unwrap_err().contains("call precondition"));
@@ -4896,7 +4897,7 @@ fn reflexive_call_uses_checked_units_for_the_substituted_word() {
         ensures result==pick(y,x)
         {return pick(y,x);}";
     let f = front::parse(source).unwrap().pop().unwrap();
-    assert_eq!(f.checks.get(&(Param(1), Param(1))), Some(&"call precondition"));
+    assert_eq!(check_reason(&f, (Param(1), Param(1))), Some("call precondition"));
     proof::validate(&f).unwrap();
     let b = finite::encode(&f).unwrap();
     assert_eq!(&b.ocirc[..4], b"OC01");
@@ -4945,7 +4946,7 @@ fn wiring_order_and_result_arms_agree_with_integers() {
         Select { left: Const(1), right: Temp(2), yes: Param(3), no: Param(1) },
     ]);
     assert_eq!(fs[2].nodes.len(), 5);
-    assert_eq!(fs[2].checks.get(&(Param(2), Param(2))), Some(&"call precondition"));
+    assert_eq!(check_reason(&fs[2], (Param(2), Param(2))), Some("call precondition"));
     assert_eq!(fs[2].nodes[0], Select { left: Param(2), right: Param(0), yes: Const(1), no: Const(0) });
     for (k, f) in fs.iter().enumerate() {
         proof::validate(f).unwrap();
@@ -6521,8 +6522,8 @@ fn inline_binds_nested_inputs_before_unused_checks_and_outputs() {
     use front::Atom::{Const, Param, Temp};
     assert_eq!(f.result, [Param(0), Param(1)]);
     assert_eq!(f.nodes.len(), 2);
-    assert_eq!(f.checks.get(&(Temp(0), Const(254))), Some(&"call precondition"));
-    assert_eq!(f.checks.get(&(Temp(1), Const(255))), Some(&"bit width"));
+    assert_eq!(check_reason(&f, (Temp(0), Const(254))), Some("call precondition"));
+    assert_eq!(check_reason(&f, (Temp(1), Const(255))), Some("bit width"));
     proof::validate(&f).unwrap();
     let circuit = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
@@ -6584,8 +6585,8 @@ fn inline_inherited_pair_tracks_caller_temporaries_in_reverse_order() {
     let f = front::parse(source).unwrap().pop().unwrap();
     assert_eq!(f.nodes.len(), 2);
     assert_eq!(f.result, [Temp(0), Temp(1), Temp(1)]);
-    assert_eq!(f.checks.get(&(Temp(1), Temp(0))), Some(&"call precondition"));
-    assert!(!f.checks.contains_key(&(Temp(0), Temp(1))));
+    assert_eq!(check_reason(&f, (Temp(1), Temp(0))), Some("call precondition"));
+    assert!(!check_reason(&f, (Temp(0), Temp(1))).is_some());
     proof::validate(&f).unwrap();
     let cert = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
@@ -6597,7 +6598,7 @@ fn inline_inherited_pair_tracks_caller_temporaries_in_reverse_order() {
         }
     }
     let wrong = front::parse(&source.replace("ordered(p,q)", "ordered(q,p)")).unwrap().pop().unwrap();
-    assert_eq!(wrong.checks.get(&(Temp(0), Temp(1))), Some(&"call precondition"));
+    assert_eq!(check_reason(&wrong, (Temp(0), Temp(1))), Some("call precondition"));
     assert!(native::interpret(&wrong, &[7,1]).unwrap_err().contains("call precondition"));
     assert!(proof::validate(&wrong).is_err());
     assert!(finite::encode(&wrong).is_err());
@@ -6631,7 +6632,7 @@ fn inline_unused_narrow_sum_keeps_the_first_bound_reason() {
         }";
     let f = front::parse(src).unwrap().pop().unwrap();
     assert_eq!(f.nodes.len(), 1);
-    assert_eq!(f.checks.get(&(Temp(0), Const(255))), Some(&"bit width"));
+    assert_eq!(check_reason(&f, (Temp(0), Const(255))), Some("bit width"));
     assert_eq!(native::interpret(&f, &[254]).unwrap(), (true, vec![0]));
     assert!(native::interpret(&f, &[255]).unwrap_err().contains("bit width"));
     assert!(proof::validate(&f).is_err());
@@ -6672,23 +6673,55 @@ fn local_bounds_share_capacity_in_either_order() {
     assert_eq!(parse(&duplicate).unwrap().pop().unwrap().checks.len(),4096);
 }
 
+fn check_reason(f: &front::Function, key: front::Bound) -> Option<&'static str> {
+    f.checks.iter().find(|r| r.0 == key).map(|r| r.1.text())
+}
+
+#[test]
+fn local_order_matches_complete_keys_and_keeps_the_first_reason() {
+    use front::Atom::*;
+    let atoms = [Param(0), Param(1), Param(4095), Const(0), Const(1), Const(1 << 63),
+        Const(u64::MAX), Temp(0), Temp(1), Temp(4095)];
+    let mut keys = Vec::new();
+    for a in atoms {
+        for b in atoms { keys.push((a,b)); }
+    }
+    for &k in &keys {
+        for &other in &keys {
+            let want = if k < other { 1 } else if k > other { 2 } else { 0 };
+            assert_eq!(column::edge_order(k,other),want);
+        }
+    }
+    for step in [1, 37, 99] {
+        let mut checks = column::empty_checks();
+        let mut expected = std::collections::BTreeMap::new();
+        for i in 0..200 {
+            let key = keys[(i*step)%100];
+            let why = if i%3 == 0 { column::Origin::Width } else { column::Origin::Call };
+            assert!(column::register(&mut checks,key,why));
+            expected.entry(key).or_insert(why);
+            assert!(checks.ordered().iter().copied().eq(expected.iter().map(|(&k,&v)| (k,v))));
+        }
+    }
+}
+
 #[test]
 fn bound_registration_preserves_reasons_and_both_ends_at_capacity() {
     use front::Atom::*;
     let mut table = front::Checks::default();
     let first = (Temp(2), Temp(7));
-    assert!(column::register(&mut table,first,"call precondition"));
+    assert!(column::register(&mut table,first,column::Origin::Call));
     assert_eq!(table.prefix,8);
-    assert!(column::register(&mut table,(Temp(10),Param(2)),"bit width"));
+    assert!(column::register(&mut table,(Temp(10),Param(2)),column::Origin::Width));
     assert_eq!(table.prefix,11);
     for i in 2..4096 {
-        assert!(column::register(&mut table,(Param(i),Const(7)),"register index"));
+        assert!(column::register(&mut table,(Param(i),Const(7)),column::Origin::Index));
     }
-    let saved = table.reasons.clone();
-    assert!(column::register(&mut table,first,"multiword underflow"));
-    assert!(!column::register(&mut table,(Temp(7),Temp(2)),"call precondition"));
-    assert!(!column::register(&mut table,(Const(10),Temp(12)),"call precondition"));
-    assert_eq!(table.reasons,saved);
+    let saved = table.ordered();
+    assert!(column::register(&mut table,first,column::Origin::Underflow));
+    assert!(!column::register(&mut table,(Temp(7),Temp(2)),column::Origin::Call));
+    assert!(!column::register(&mut table,(Const(10),Temp(12)),column::Origin::Call));
+    assert_eq!(table.ordered(),saved);
     assert_eq!(table.prefix,11);
 }
 
@@ -6707,16 +6740,16 @@ fn checked_binding_separates_node_capacity_from_local_capacity() {
         index.bind_checked(&mut nodes,node,4095,0,&mut cache,&views,false,Some(width),table);
     assert_eq!(bind(add,8,&mut table), Ok(Temp(0)));
     for i in 1..4096 {
-        assert!(column::register(&mut table,(Param(i),Const(7)),"register index"));
+        assert!(column::register(&mut table,(Param(i),Const(7)),column::Origin::Index));
     }
-    let prior = table.reasons.clone();
+    let prior = table.ordered();
     assert_eq!(bind(exchanged,8,&mut table), Ok(Temp(0)));
     assert_eq!(bind(add,7,&mut table), Err(Full::Bounds));
     assert_eq!(bind(miss,8,&mut table), Err(Full::Nodes));
     assert_eq!(bind(add,64,&mut table), Ok(Temp(0)));
     assert_eq!(nodes,[add]);
     assert_eq!(table.prefix,1);
-    assert_eq!(table.reasons,prior);
+    assert_eq!(table.ordered(),prior);
 }
 
 #[test]
@@ -6731,7 +6764,7 @@ fn local_bounds_keep_the_first_reason_for_the_same_borrow() {
              fn outer(a:Nat[128],b:Nat[128])->Nat[128] requires 0<=a[0] ensures result==a-b {{ {body} }}");
         let f = front::parse(&src).unwrap().pop().unwrap();
         assert_eq!(f.checks.len(),1);
-        assert_eq!(f.checks.values().next(),Some(&reason));
+        assert_eq!(f.checks.first().map(|r| r.1.text()),Some(reason));
         assert_eq!(native::interpret(&f, &[0,1,1,0]).unwrap(), (true,vec![u64::MAX,0]));
         assert!(native::interpret(&f, &[0,0,1,0]).unwrap_err().contains(reason));
         assert!(proof::validate(&f).is_err());
@@ -8043,7 +8076,7 @@ fn register_select_retains_the_shape_and_checks_each_lane_at_both_limits() {
         let f = front::parse(&src).unwrap().remove(0);
         assert_eq!(f.nodes.len(), n+1);
         for i in 1..=n {
-            assert_eq!(f.checks.get(&(Temp(i), Const(255))), Some(&"bit width"));
+            assert_eq!(check_reason(&f, (Temp(i), Const(255))), Some("bit width"));
         }
         proof::validate(&f).unwrap();
         let b = finite::encode(&f).unwrap();
@@ -9184,7 +9217,7 @@ fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
     let f = &fs[0];
     let mut body = column::CallBody {
         inputs: f.inputs, nodes: &f.nodes, pre: &f.requires,
-        checks: f.checks.len(), results: &f.result, output: f.output,
+        checks: &f.checks, results: &f.result, output: f.output,
     };
     let sizes = [f.params.len(), f.nodes.len(), f.requires.len(), f.checks.len(), f.result.len()];
     assert!(body.aligned(3, sizes));
@@ -10345,7 +10378,7 @@ fn assembled_functions_keep_only_their_own_limits_and_obligations() {
     assert_eq!(fs.len(), 3);
     assert_eq!(fs[0].requires, [(Param(0),Const(6)), (Param(0),Const(255))]);
     assert_eq!(fs[1].requires, [(Param(0),Const(5)), (Param(0),Const(255))]);
-    assert_eq!(fs[1].checks.get(&(Param(0),Const(6))), Some(&"call precondition"));
+    assert_eq!(check_reason(&fs[1], (Param(0),Const(6))), Some("call precondition"));
     assert!(fs[2].checks.is_empty());
     assert_eq!(fs[2].requires, [(Param(0),Const(10)), (Param(0),Const(255))]);
     assert_eq!(fs[2].witness, [7]);
@@ -10635,7 +10668,7 @@ fn layout_discarded_results_keep_local_bounds() {
         ensures result==x {let unused=select(x==x,x,0); return x;}";
     let f = front::parse(src).unwrap().remove(0);
     assert_eq!(f.checks.len(), 1);
-    assert!(f.checks.keys().any(|&(_, b)| b == column::Atom::Const(1)));
+    assert!(f.checks.iter().any(|&((_, b),_)| b == column::Atom::Const(1)));
     assert_eq!(native::interpret(&f, &[u64::MAX, 1]).unwrap(), (true, vec![u64::MAX, 1]));
 }
 

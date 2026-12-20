@@ -39,10 +39,10 @@ fn order_pair(f: &Function, source: OrderSource) -> Option<Bound> {
     column::order_pair(source, f.inputs, f.predicate_len, !f.fallback.is_empty(), f.countdown.is_some())
 }
 
-// verus-boundary af77a3bcf47ec02851dd38f4d98c9c867ab93ee7c86233bb5aa3c8aad7633b73 Enumerate candidate nodes and checks in the same order as validation for the finite producer.
+// verus-boundary 8a0607317565a6570f7084595cc02ecdd2348dae0b7fc708d21f32552371b433 Enumerate candidate nodes and checks in the same order as validation for the finite producer.
 pub fn order_targets(f: &Function) -> impl Iterator<Item = Bound> + '_ {
     f.nodes.iter().enumerate().map(|(i, &n)| OrderSource::Node(i, n))
-        .chain(f.checks.iter().map(|(&pair, &why)| OrderSource::Check(pair, why == "call precondition")))
+        .chain(f.checks.iter().map(|&(pair, why)| OrderSource::Check(pair, matches!(why, column::Origin::Call))))
         .filter_map(|source| order_pair(f, source))
 }
 
@@ -57,7 +57,7 @@ pub fn validate(f: &Function) -> Result<()> {
     f.backend().validate().map_err(|e| validation_error(f, e))
 }
 
-// verus-boundary 129337cea6b5465efc307dced74cab96e3d375f58d768bda265031fcfac875a6 Resolve the first failing check against the original ordered diagnostic table.
+// verus-boundary bc582c88efbf640d7bd25a37417fb282494cd82061c2e663c4956abc5baf2eef Resolve the first failing check against the original ordered diagnostic table.
 fn validation_error(f: &Function, error: column::ValidationError) -> String {
     use column::ValidationError::*;
     match error {
@@ -70,8 +70,8 @@ fn validation_error(f: &Function, error: column::ValidationError) -> String {
         Node(_,3) => "PROOF_GAP: invalid carry".into(),
         Node(_,_) => "PROOF_GAP: invalid operand".into(),
         Check(i) => {
-            let (&(a,b),reason) = f.checks.iter().nth(i).unwrap();
-            format!("PROOF_GAP: {reason} {a:?} <= {b:?}")
+            let ((a,b),reason) = f.checks[i];
+            format!("PROOF_GAP: {} {a:?} <= {b:?}",reason.text())
         }
     }
 }

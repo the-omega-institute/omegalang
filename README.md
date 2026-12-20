@@ -156,11 +156,15 @@ establish the semantic correctness of every accepted function.
 limit or final carry or borrow check. A full word needs no width check.
 [register](bootstrap/validation.omega) determines when a new or repeated
 bound fits and computes the shortest node prefix covering both operands.
-A full table accepts duplicates and keeps the first reason. Verus checks
-registration and prefix preservation for `bind_checked`, word checks and
-inlined bounds. The proof assumes Rust reports the actual count and prefix,
-probes the complete key once, writes only an authorized vacant slot and
-reports capacity at the original operator.
+[Omega](bootstrap/terminal.omega) compares both operands by kind and full
+value, then selects the next search interval. Only 16-bit indices move
+during insertion. Verus checks the order, first origin, capacity and
+shortest retained prefix. A full table accepts duplicate checks.
+For example, if a call and a subtraction need the same borrow check,
+the first origin determines the diagnostic and whether validation can
+use a chain of premises. Rust supplies the operands and reports capacity
+at the original operator. Inlining, validation, Rust output, proof rows
+and circuits read the same ordered records.
 
 [bind_ssa](src/column.rs) connects projection lookup, insertion and the
 width check. With a full table an existing sum still binds its original
@@ -276,8 +280,8 @@ checks the flattened word count, nodes, premises, local checks and result
 slots. The expression loop substitutes nodes and checks in order and
 returns the original slot order to the parent. Verus checks the expansion
 and return length. The proof assumes Rust supplies the selected function's
-actual arrays, reads its local checks in order and binds nodes and checks
-in the active environment.
+actual arrays and binds nodes and checks in the active environment.
+The expansion reads the original local checks directly by index.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
@@ -478,7 +482,7 @@ The body plan retains local checks for ordinary and flagged returns.
 A countdown carries its own exit proof. [Verus](src/column.rs) checks
 the cursor split and the final binding of the signature, witness,
 nodes, checks and both contracts. Rust still supplies the actual scopes,
-node sequence, ordered map and empty map to these routines.
+node sequence, ordered checks and empty vector to these routines.
 
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
@@ -1294,10 +1298,9 @@ deduplication and is erased at build time.
 
 [Rust](src/front.rs) provides the resolved body, types and exact lengths.
 The proof assumes the caller records the requested nodes, returns their
-actual SSA bindings, supplies the ordered checks with their reasons, and
-submits each resulting bound. [Omega](bootstrap/operand.omega) keeps the
-first reason for a repeated pair. At 4,096 entries a duplicate still fits
-and a new pair fails.
+actual SSA bindings and submits each resulting bound. Verus checks that
+the inlined rows carry their original order and origin. At 4,096 entries
+a duplicate still fits and a new pair fails.
 
 [For multiword addition and subtraction](bootstrap/expr.omega), `binding` rejects incompatible storage before `limb_source` reads a word or supplies zero above an unsized literal. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
 
