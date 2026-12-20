@@ -7321,6 +7321,42 @@ fn declaration_cursor_returns_exact_paths_aliases_and_ordered_instances() {
 }
 
 #[test]
+fn operand_order_preserves_source_width_and_first_error() {
+    use column::{Atom::{Const, Param}, Value, expression_pairs};
+    let literal = |n| Value { reg: false, bits: 0, lanes: vec![Const(n)] };
+    let high = literal(256);
+    let low = literal(1);
+    let byte = Value { reg: false, bits: 8, lanes: vec![Param(0)] };
+    let word = Value { reg: false, bits: 64, lanes: vec![Param(1)] };
+    let reg = Value { reg: true, bits: 8, lanes: vec![Param(2); 64] };
+    let long = Value { reg: true, bits: 8, lanes: vec![Param(3); 65] };
+    let invalid = Value { reg: false, bits: 4097, lanes: vec![Param(4)] };
+    for width in [1, 8, 64, 65, 128, 4096] {
+        let (cmp, arms) = expression_pairs(&[&high, &low, &low, &low], width).unwrap();
+        let cmp = cmp.unwrap();
+        assert_eq!((cmp.bits, cmp.count, cmp.at(0)), (64, 1, (Const(256), Const(1))));
+        assert_eq!((arms.bits, arms.count), (width, usize::from(width.div_ceil(64))));
+        let (test, sum) = expression_pairs(&[&low, &low], width).unwrap();
+        assert!(test.is_none());
+        assert_eq!((sum.bits, sum.count), (arms.bits, arms.count));
+    }
+    let (_, lanes) = expression_pairs(&[&byte, &low, &reg, &reg], 128).unwrap();
+    assert_eq!((lanes.bits, lanes.count, lanes.at(63)), (8, 64, (Param(2), Param(2))));
+    for (args, code) in [
+        ([&byte, &word, &high, &low], 0),
+        ([&high, &byte, &word, &byte], 1),
+        ([&long, &reg, &word, &byte], 2),
+        ([&invalid, &low, &high, &low], 2),
+        ([&word, &low, &low, &invalid], 2),
+        ([&word, &low, &long, &reg], 2),
+        ([&high, &low, &high, &low], 1),
+        ([&word, &low, &byte, &word], 0),
+    ] {
+        assert_eq!(expression_pairs(&args, 8).err(), Some(code));
+    }
+}
+
+#[test]
 fn rewrite_site_preserves_both_comparisons_and_all_output_lanes() {
     use front::{Atom::{Const, Param, Temp}, Node::Select};
     let f = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap().remove(0);

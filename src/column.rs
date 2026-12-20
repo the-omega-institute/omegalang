@@ -7688,13 +7688,60 @@ pub(crate) trait EvalHost: WordHost + CallHost {
 
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Pair<'_> {
+        pub closed spec fn typed_operands(&self, x: &Value, y: &Value, width: u16) -> bool {
+            &&& self.valid() && self.left == x && self.right == y
+            &&& self.bits == (if x.bits != 0 { x.bits } else if y.bits != 0 { y.bits } else { width })
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= default <= 4096,
-    ensures r.is_ok() ==> r.unwrap().valid() && r.unwrap().left == x && r.unwrap().right == y,
+    requires (args.len() == 2 || args.len() == 4), 1 <= width <= 4096,
+    ensures {
+        let n = args.len() - 2;
+        let first = if n == 2 { pair_error(args[0],args[1],64) } else { None };
+        &&& (match r { Err(e) => Some(e), Ok(_) => None }) ==
+            (if first.is_some() { first } else { pair_error(args[n],args[n+1],width) })
+        &&& r.is_ok() ==> {
+            let (test,out) = r.unwrap();
+            &&& test.is_some() == (n == 2)
+            &&& test.is_some() ==> test.unwrap().typed_operands(args[0],args[1],64)
+            &&& out.typed_operands(args[n],args[n+1],width)
+        }
+    },
 ))]
-fn operands<'a>(x: &'a Value, y: &'a Value, default: u16) -> Result<Pair<'a>,u64> {
-    if x.lanes.len() > 64 || x.bits > 4096 || y.bits > 4096 { return Err(2); }
-    pair(x,y,default)
+pub(crate) fn expression_pairs<'a>(args: &[&'a Value], width: u16)
+    -> Result<(Option<Pair<'a>>,Pair<'a>),u64>
+{
+    let mut test: Option<Pair<'a>> = None;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            args.len() == 2 || args.len() == 4, 1 <= width, width <= 4096,
+            verus_proof_expr!(match &test {
+                Some(p) => args.len() == 4 && p.typed_operands(args[0],args[1],64)
+                    && pair_error(args[0],args[1],64).is_none(),
+                None => true,
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((test.is_none() as usize,));
+        let (_, [i,j,fallback,more]) = generated_wiring::omega_pair_order([
+            args.len() as u64,test.is_some() as u64,width as u64,
+        ]);
+        let x = args[i as usize];
+        let y = args[j as usize];
+        let bits = generated_wiring::omega_pair_width([
+            fallback,x.lanes.len() as u64,x.bits as u64,y.bits as u64,
+        ]).1[0];
+        if bits == 0 { return Err(2); }
+        let p = pair(x,y,bits as u16)?;
+        if more == 0 { return Ok((test,p)); }
+        test = Some(p);
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7720,8 +7767,8 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
     let (token,table,axis) = match item {
         Apply(at,x,op,y) => {
             host.begin(at);
-            let operands = match operands(&x,&y,width) {
-                Ok(pair) => pair,
+            let operands = match expression_pairs(&[&x,&y],width) {
+                Ok((_,pair)) => pair,
                 Err(code) => return Err(ExprError::Pair(code)),
             };
             return match operands.arithmetic(op,host) {
@@ -7731,12 +7778,8 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
         }
         Select(at,eq,(left,right,yes,no)) => {
             host.begin(at);
-            let condition = match operands(&left,&right,64) {
-                Ok(pair) => pair,
-                Err(code) => return Err(ExprError::Pair(code)),
-            };
-            let out = match operands(&yes,&no,width) {
-                Ok(pair) => pair,
+            let (condition,out) = match expression_pairs(&[&left,&right,&yes,&no],width) {
+                Ok((test,out)) => (test.unwrap(),out),
                 Err(code) => return Err(ExprError::Pair(code)),
             };
             let cached = host.projection(&condition,&out,eq);
@@ -10237,10 +10280,9 @@ verus! {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires left.lanes.len() <= 64, left.bits <= 4096, right.bits <= 4096,
-        1 <= default <= 4096,
-    ensures {
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn pair_error(left: &Value, right: &Value, default: u16) -> Option<u64> {
         let bits = if left.bits != 0 { left.bits } else if right.bits != 0 { right.bits } else { default };
         let conflict = left.bits != 0 && right.bits != 0 && left.bits != right.bits;
         let fits = constants_fit(*left, bits) && constants_fit(*right, bits);
@@ -10248,16 +10290,26 @@ verus! {
         let ty = Type { reg: left.reg, bits, slots: slots as usize };
         let shape = slots > 0 && (!left.reg || bits <= 64)
             && has_storage(*left, ty) && has_storage(*right, ty);
-        if conflict { r == Err(0u64) }
-        else if !fits { r == Err(1u64) }
-        else if !shape { r == Err(if bits <= 64 { 2u64 } else { 3u64 }) }
-        else {
-            &&& r.is_ok()
+        if left.lanes.len() > 64 || left.bits > 4096 || right.bits > 4096 { Some(2) }
+        else if conflict { Some(0) }
+        else if !fits { Some(1) }
+        else if !shape { Some(if bits <= 64 { 2 } else { 3 }) }
+        else { None }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires left.lanes.len() <= 64, left.bits <= 4096, right.bits <= 4096,
+        1 <= default <= 4096,
+    ensures
+        (match r { Err(e) => Some(e), Ok(_) => None }) == pair_error(left,right,default),
+        r.is_ok() ==> {
+            let bits = if left.bits != 0 { left.bits } else if right.bits != 0 { right.bits } else { default };
+            let slots = if left.reg { left.lanes.len() as int } else { (bits + 63) / 64 };
             &&& r.unwrap().valid()
             &&& r.unwrap().bits == bits && r.unwrap().count == slots
             &&& r.unwrap().left == left && r.unwrap().right == right
-        }
-    },
+        },
 ))]
 pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Result<Pair<'a>, u64> {
     let target = expression_type(left.ty(), right.ty(), default);
@@ -10962,16 +11014,16 @@ pub fn arithmetic_node(op: Op, form: u64, swap: bool, a: Atom, b: Atom, carry: A
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= ty.slots <= 64, 1 <= ty.bits <= 4096,
     ensures r == (if ty.reg || ty.bits > 64 {
-            (Atom::Const(1), Atom::Const(0), ty.slots, 64u16)
-        } else { (yes, no, 0usize, ty.bits) }),
-        (r.2 == 0) == (!ty.reg && ty.bits <= 64),
+            (Atom::Const(1), Atom::Const(0), ty.slots, 64u16, !hit)
+        } else { (yes, no, if hit { ty.slots } else { 0usize }, ty.bits, !hit) }),
+        (r.2 == 0) == (!hit && !ty.reg && ty.bits <= 64),
 ))]
-pub fn select_seed(ty: Type, yes: Atom, no: Atom) -> (Atom, Atom, usize, u16) {
-    let (_, [on, off, slots, width]) = generated_wiring::omega_seed([
-        ty.reg as u64, ty.bits as u64, ty.slots as u64,
+pub fn select_seed(ty: Type, yes: Atom, no: Atom, hit: bool) -> (Atom, Atom, usize, u16, bool) {
+    let (_, [on, off, slots, width, emit]) = generated_wiring::omega_seed([
+        ty.reg as u64, ty.bits as u64, ty.slots as u64, hit as u64,
     ]);
     let source = [yes, no, Atom::Const(1), Atom::Const(0)];
-    (source[on as usize], source[off as usize], slots as usize, width as u16)
+    (source[on as usize], source[off as usize], slots as usize, width as u16, emit == 1)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -13430,9 +13482,8 @@ impl Pair<'_> {
     {
         let (a,b) = out.at(0);
         let ty = Type { reg: out.left.reg, bits: out.bits, slots: out.count };
-        let (on,off,count,width) = select_seed(ty,a,b);
-        let hit = cached.is_some();
-        let flag = if hit { Atom::Const(0) } else { self.predicate(equal,on,off,width,host)? };
+        let (on,off,count,width,emit) = select_seed(ty,a,b,cached.is_some());
+        let flag = if emit { self.predicate(equal,on,off,width,host)? } else { Atom::Const(0) };
         #[cfg(verus_keep_ghost)]
         let before: Ghost<(Seq<(Node,Option<u16>,Atom)>,Option<Vec<Atom>>)> =
             verus_exec_expr!(Ghost((host.bindings(),cached)));
@@ -13440,7 +13491,7 @@ impl Pair<'_> {
             Some(words) => words,
             None => Vec::with_capacity(out.count),
         };
-        out.outputs(&mut lanes,hit,flag,if hit { out.count } else { count },host)?;
+        out.outputs(&mut lanes,!emit,flag,count,host)?;
         let result = Value { reg:ty.reg, bits:ty.bits, lanes };
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -13451,7 +13502,7 @@ impl Pair<'_> {
                 && read(Atom::Const(0)) == 0 && read(Atom::Const(1)) == 1
                 && (view.is_some() ==> self.choices(out,equal,read,view.unwrap()@))
                 implies self.choices(out,equal,read,result.lanes@) by {
-                if !hit {
+                if emit {
                     assert(choice_values(chain,read)) by {
                         assert forall|i:int| 0 <= i < base implies
                             read((#[trigger] chain[i]).2) == selected_word(chain[i].0,read) by {
@@ -16287,7 +16338,7 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
         let i = 2+3*(next-4);
         let l = p[i+1];
         let r = p[i+2];
-        let (_, [op]) = generated_wiring::omega_bit_action([p[i],l,r,(next-1) as u64]);
+        let (_, [op]) = generated::omega_bit_action([p[i],l,r,(next-1) as u64]);
         if op == 5 {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -16309,7 +16360,7 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
         }
         next += 1;
     }
-    if generated_wiring::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
+    if generated::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
     #[cfg(verus_keep_ghost)]
     proof! { filled_bits(*p,slots,host.levels()); }
     Ok(Some((slots[p[0] as usize],slots[p[1] as usize])))
@@ -16500,7 +16551,7 @@ fn emit_chain<H: GateHost>(host: &mut H, a: &[u16;64], b: &[u16;64], input: u16,
 pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16;64],
     mode: u64, sub: bool, high: bool, input: u16, compact: bool) -> Result<([u16;64],u16),String>
 {
-    let (_, [l,r,seed,minus,only,invert,short]) = generated_wiring::omega_lane(
+    let (_, [l,r,seed,minus,only,invert,short]) = generated::omega_lane(
         [mode,sub as u64,high as u64,compact as u64,input as u64]);
     let words = [left,right];
     let (mut out, raw) = emit_chain(host,words[l as usize],words[r as usize],

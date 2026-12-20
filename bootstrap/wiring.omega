@@ -31,18 +31,42 @@ fn neutral(tag:U64,a:Reg[2],b:Reg[2]) -> U64
     return select(tag<=0,add,select(tag==3,sub,select(tag==6,choice,0)));
 }
 
+// Width zero rejects an oversized request before inspecting literal data.
+// The first pair in a selection compares values. The last pair supplies
+// the result and inherits the enclosing width, just like arithmetic.
+fn pair_width(width:U64,shape:Reg[3]) -> U64
+    witness(width=8,shape=[1,8,0]) requires width<=4096
+    ensures result==select(shape[0]<=64,select(shape[1]<=4096,select(shape[2]<=4096,width,0),0),0)
+{
+    return select(shape[0]<=64,select(shape[1]<=4096,select(shape[2]<=4096,width,0),0),0);
+}
+
+// Two operands end with arithmetic. Four start with a comparison,
+// followed by the arms only after that comparison has passed.
+fn pair_order(size:U64,done:U64,width:U64) -> Reg[4]
+    witness(size=4,done=0,width=8) requires size<=4 && done<=1 && width<=4096
+    ensures result==[done+done,done+done+1,
+        select(select(size==4,select(done==0,1,0),0)==1,64,width),
+        select(size==4,select(done==0,1,0),0)]
+{
+    let more=select(size==4,select(done==0,1,0),0);
+    let left=done+done;
+    return [left,left+1,select(more==1,64,width),more];
+}
+
 // The comparison produces either the final scalar or one shared flag.
-// Return seed slots in [yes,no,one,zero], output count and check width.
-fn seed(reg:U64,bits:U64,slots:U64) -> Reg[4]
-    witness(reg=1,bits=8,slots=3) requires reg<=1 && bits<=4096 && slots<=64
+// On a complete hit, skip comparison emission and check every reused word.
+fn seed(reg:U64,bits:U64,slots:U64,hit:U64) -> Reg[5]
+    witness(reg=1,bits=8,slots=3,hit=0) requires reg<=1 && bits<=4096 && slots<=64 && hit<=1
     ensures result==[select(select(reg==1,1,select(bits<=64,0,1))==1,2,0),
         select(select(reg==1,1,select(bits<=64,0,1))==1,3,1),
-        select(select(reg==1,1,select(bits<=64,0,1))==1,slots,0),
-        select(select(reg==1,1,select(bits<=64,0,1))==1,64,bits)]
+        select(hit==1,slots,select(select(reg==1,1,select(bits<=64,0,1))==1,slots,0)),
+        select(select(reg==1,1,select(bits<=64,0,1))==1,64,bits),select(hit==1,0,1)]
 {
     let shared=select(reg==1,1,select(bits<=64,0,1));
-    return [select(shared==1,2,0),select(shared==1,3,1),
-        select(shared==1,slots,0),select(shared==1,64,bits)];
+    let count=select(hit==1,slots,select(shared==1,slots,0));
+    return [select(shared==1,2,0),select(shared==1,3,1),count,
+        select(shared==1,64,bits),select(hit==1,0,1)];
 }
 
 // Only ordinary and guarded success contracts can reuse another layout.
@@ -188,31 +212,6 @@ fn induction(bound:U64,invariant:U64,pre:U64) -> Reg[49]
     return [128,select(bound<=invariant,bound,invariant),6,1,1,0,pre,0,0,
         11,3,4,1,2,14,3,4,0,2,12,1,2,3,1,15,1,2,1,4,
         13,1,2,1,6,14,1,2,6,2,8,0,1,1,2,13,2,3,5,1];
-}
-
-// OC01 word modes: binary, limb, <=, violation of <=. The latter two
-// subtract left from right. Only a limb reads an incoming flag.
-// Return source indices, initial flag wire, subtract, flag only, invert,
-// and whether to use the compact borrow chain.
-fn lane(mode:U64,sub:U64,high:U64,compact:U64,input:U64) -> Reg[7]
-    witness(mode=2,sub=0,high=0,compact=1,input=3)
-    requires mode<=3 && sub<=1 && high<=1 && compact<=1 && 1<=input && input<=65535
-    ensures result==[select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,input,1),
-        select(mode<=1,sub,1),select(mode<=0,0,select(mode==1,high,1)),select(mode==2,1,0),
-        select(select(mode<=1,sub,1)==1,select(select(mode<=0,0,select(mode==1,high,1))==1,compact,0),0)]
-{
-    let minus=select(mode<=1,sub,1);
-    let flag=select(mode<=0,0,select(mode==1,high,1));
-    return [select(mode<=1,0,1),select(mode<=1,1,0),select(mode==1,input,1),
-        minus,flag,select(mode==2,1,0),select(minus==1,select(flag==1,compact,0),0)];
-}
-
-// 4 leaves a false slot. 5 rejects even a skipped row with a forward reference.
-fn bit_action(op:U64,l:U64,r:U64,last:U64) -> U64
-    witness(op=3,l=1,r=2,last=3) requires last<=10
-    ensures result==select(op<=4,select(l<=last,select(r<=last,op,5),5),5)
-{
-    return select(op<=4,select(l<=last,select(r<=last,op,5),5),5);
 }
 
 // Two output indices followed by seven (gate, left, right) triples.

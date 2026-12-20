@@ -269,9 +269,17 @@ Using a width as a range bound alone does not declare a lane width.
 The expression loop calls the arithmetic, table and selection readers
 directly. The [lookup rule](bootstrap/operand.omega) caps inferred
 register lanes at 64 bits. An index past the end of a string returns
-zero. An out-of-range register index fails a local check. A selection
-checks its comparison before pairing the arms. The projection proof
-requires an index over the original body and sound stored views.
+zero. An out-of-range register index fails a local check.
+
+[Pair order](bootstrap/wiring.omega) selects the two operand positions,
+their default width and whether another pair follows. Arithmetic consumes
+one pair. A selection first compares two values with a default of 64 bits,
+then checks the arms at the enclosing width. For example, in an 8-bit
+context, `select(256<=1,0,1)` is well typed. Moving 256 into either
+unsized result arm would exceed the 8-bit limit. Verus checks the first
+error and the origin and width of both pairs. Rust supplies the actual
+values in source order. The projection proof requires an index over the
+original body and sound stored views.
 
 The proof assumes correct token marks, valid name and type tables,
 and an aligned export table with the current visibility bounds. Rust supplies the
@@ -1092,6 +1100,8 @@ previous decision. For example, with the low word first, `[0,1]` exceeds
 Equality and all higher words also need the reverse test.
 [seed](bootstrap/wiring.omega) selects a scalar arm directly or shares a
 single Boolean result across the words of a wide scalar or register.
+On a complete projection hit it skips the comparison nodes and requests
+a width check for every reused word, including a single scalar.
 
 [Verus](src/column.rs) checks advancement, the effect of each emitted node
 on the selected arm, and the complete comparison against unsigned integers
