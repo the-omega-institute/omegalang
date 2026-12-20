@@ -95,25 +95,32 @@ fn decode(event:U64,next:U64,high:U64,unit:U64,value:U64,action:U64,
         select(event==4,unit,0),write,select(event==5,scalar,value)];
 }
 
-// Action, advance, decoder and byte count. A raw byte and a completed
-// scalar need different amounts of space. Event 3 consumes only input.
-fn output(event:U64,raw:U64,scalar:U64,width:U64,phase:U64,next:U64) -> Reg[4]
-    witness(event=4,raw=1,scalar=1,width=4,phase=2,next=0)
-    requires event<=5 && raw<=1 && scalar<=1 && width<=4 && 2<=phase && phase<=3 && next<=7
+// A raw byte copies exactly one byte, even when it is not ASCII.
+// Only a decoded scalar uses the proposed UTF-8 encoding.
+fn output(event:U64,used:U64,width:U64,phase:U64,next:U64,raw:U64,b:Reg[4]) -> Reg[8]
+    witness(event=4,used=124,width=4,phase=2,next=0,raw=0,b=[240,159,152,128])
+    requires event<=5 && used<=128 && width<=4 && 2<=phase && phase<=3 && next<=7 && raw<=255
+        && b[0]<=255 && b[1]<=255 && b[2]<=255 && b[3]<=255
     ensures result==[
         select(event<=0,0,select(event==1,select(phase<=2,1,7),
-            select(event==2,select(raw<=0,6,2),select(event==3,2,
-                select(event==4,select(scalar<=0,6,2),5))))),
-        select(event<=0,0,select(event==5,0,select(event==2,raw,select(event==4,scalar,1)))),
+            select(event==2,select(used<=127,2,6),select(event==3,2,
+                select(event==4,select(used+width<=128,2,6),5))))),
+        select(event<=0,0,select(event==5,0,select(event==2,select(used<=127,1,0),
+            select(event==4,select(used+width<=128,1,0),1)))),
         select(event==1,8,next),
-        select(event==2,raw,select(event==4,select(scalar<=0,0,width),0))]
+        select(event==2,select(used<=127,1,0),select(event==4,select(used+width<=128,width,0),0)),
+        select(event==4,b[0],raw),select(event==4,b[1],0),
+        select(event==4,b[2],0),select(event==4,b[3],0)]
 {
-    let write=select(event==2,select(raw<=0,6,2),select(event==3,2,
-        select(event==4,select(scalar<=0,6,2),5)));
-let action=select(event<=0,0,select(event==1,select(phase<=2,1,7),write));
-    let advance=select(event==2,raw,select(event==4,scalar,1));
-    let count=select(event==2,raw,select(event==4,select(scalar<=0,0,width),0));
-    return [action,select(event<=0,0,select(event==5,0,advance)),select(event==1,8,next),count];
+    let write=select(event==2,select(used<=127,2,6),select(event==3,2,
+        select(event==4,select(used+width<=128,2,6),5)));
+    let action=select(event<=0,0,select(event==1,select(phase<=2,1,7),write));
+    let advance=select(event<=0,0,select(event==5,0,select(event==2,select(used<=127,1,0),
+        select(event==4,select(used+width<=128,1,0),1))));
+    let count=select(event==2,select(used<=127,1,0),select(event==4,select(used+width<=128,width,0),0));
+    return [action,advance,select(event==1,8,next),count,
+        select(event==4,b[0],raw),select(event==4,b[1],0),
+        select(event==4,b[2],0),select(event==4,b[3],0)];
 }
 
 // Operands, both halves of the body vocabulary and the header.

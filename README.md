@@ -1413,9 +1413,12 @@ nodes, looks up names, interns nodes, stores results and reports errors.
 [The token window](bootstrap/tokens.omega) receives lookahead bytes,
 the decoded value, width and source size. Omega classifies Unicode spaces,
 flushes a pending word once at EOF and finishes a trailing comment.
-[Scanner transitions](bootstrap/scanner.omega) select the next read,
-requesting a batch only when eight bytes fit. Rust supplies the windows,
-runs the loop, dispatches to `read_quote` and checks UTF-8 slice boundaries.
+In [scanner.omega](bootstrap/scanner.omega), `deliver` checks the span,
+updates nesting and selects the next read. It requests a batch only when
+eight bytes fit. `block` accepts the length of the ASCII prefix. Both
+return mode, cursor, start, action, next read and depth. Rust supplies
+windows, runs one loop over these rows, handles requests for quoted text
+and checks UTF-8 slice boundaries.
 In `abc"water"` a batch can read zero bytes at the quote.
 The scanner delivers `abc` and starts the next token at that same quote.
 [Verus](src/column.rs) checks the loops and the nonempty span returned
@@ -1423,9 +1426,12 @@ for each token. Within a token each continuing step consumes input or
 lowers the rank at the current byte. The ranks are batch (3), pending
 word (2), ordinary scan (1) and text (0).
 
-Each successful `quote_step` consumes one input byte. Omega chooses
-whether to continue and write zero to four bytes, deliver a token or
-return a standalone string. For example, `\u6c34` writes nothing until
+Each successful `quote_step` consumes one input byte. [Text rules](bootstrap/text.omega)
+extend a hexadecimal prefix, check each surrogate and combine the low ten
+bits of a valid pair supplied by Rust. Omega requests conversion only for
+completed units. The `output` rule copies raw bytes unchanged, selects the
+UTF-8 bytes of decoded scalars, checks capacity and chooses whether to
+continue or return a token or standalone string. For example, `\u6c34` writes nothing until
 the last digit, then appends three UTF-8 bytes. Verus checks that the
 write fits the 128-byte buffer and the next decoder state is valid.
 An invalid escape or escaped zero still takes precedence over a full
@@ -1633,4 +1639,4 @@ Template maintainers update affected requirements in feature PRs. Find dependenc
 
 ## Compilation limits
 
-A 16-bit source cursor admits up to 65,535 bytes. At each token the lexer uses the generated `take` function to check and consume the span. The token and scalar arithmetic node tables each hold 4,096 entries per compilation. Parentheses and brackets together may nest 64 levels. A register operation emits one node per unique lane operation. The trace can use 4,072 names after the 24 genesis declarations. Each emitted Rust, MM0, MM1 and MMB file is limited to 8 MiB (4,096 entries at an average 2 KiB each). The diagnostic JSON and native executable are outside that file budget. `CAPACITY` locations are zero based.
+A 16-bit source cursor admits up to 65,535 bytes. The generated `span` rule checks the proposed end against the source length before `deliver` can emit a token. The token and scalar arithmetic node tables each hold 4,096 entries per compilation. Parentheses and brackets together may nest 64 levels. A register operation emits one node per unique lane operation. The trace can use 4,072 names after the 24 genesis declarations. Each emitted Rust, MM0, MM1 and MMB file is limited to 8 MiB (4,096 entries at an average 2 KiB each). The diagnostic JSON and native executable are outside that file budget. `CAPACITY` locations are zero based.

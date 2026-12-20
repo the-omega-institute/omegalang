@@ -9074,6 +9074,39 @@ fn scanner_span_only_stalls_for_a_word_flush() {
 }
 
 #[test]
+fn scanner_circuits_preserve_delimiters_and_distinguish_raw_bytes_from_scalars() {
+    let rules = front::parse(include_str!("../bootstrap/scanner.omega")).unwrap();
+    let circuit = |name| {
+        let f = rules.iter().find(|f| f.name == name).unwrap();
+        let cert = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+        cert
+    };
+    let delivery = circuit("deliver");
+    for (input, expected) in [
+        ([0, 3, 0, 2, 1, 3, 4, 64, 40], [0, 3, 0, 2, 0, 64]),
+        ([0, 4, 3, 2, 0, 3, 4, 64, 40], [0, 4, 3, 6, 0, 65]),
+        ([0, 4, 3, 2, 0, 3, 3, 64, 40], [0, 4, 3, 5, 0, 64]),
+        ([0, 3, 3, 3, 0, 3, 4, 64, 34], [0, 3, 3, 3, 2, 64]),
+        ([0, 3, 3, 7, 0, 3, 3, 64, 0], [0, 3, 3, 7, 0, 64]),
+    ] {
+        assert_eq!(column::omega_deliver(input).1, expected);
+        assert_eq!(delivery.observe(&input).unwrap().1, expected);
+    }
+    let output = circuit("output");
+    for (event, used, action, count, bytes) in [
+        (2, 127, 2, 1, [128, 0, 0, 0]),
+        (2, 128, 6, 0, [128, 0, 0, 0]),
+        (4, 126, 2, 2, [194, 128, 0, 0]),
+        (4, 127, 6, 0, [194, 128, 0, 0]),
+    ] {
+        let row = output.observe(&[event, used, 2, 2, 0, 128, 194, 128, 0, 0]).unwrap().1;
+        assert_eq!(&row[..4], &[action, u64::from(count != 0), 0, count]);
+        if count != 0 { assert_eq!(&row[4..], &bytes); }
+    }
+}
+
+#[test]
 fn scanner_batch_handoff_never_loses_the_first_delimiter() {
     let rules = front::parse(include_str!("../bootstrap/scanner.omega")).unwrap();
     assert_eq!(native::render(&rules, true), include_str!("../src/generated_scanner.rs"));

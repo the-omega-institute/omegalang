@@ -13782,23 +13782,9 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
             r.3 == (if high == 0 { u as int } else { 65536 + (high-55296)*1024 + (u-56320) }),
 ))]
 pub fn finish_unit(high: u64, u: u64) -> (u64, u64, u64, u64) {
-    let (_, [action, state, pending]) = generated_text::omega_finish([high, u]);
-    let (event, value) = match action {
-        1 => (1, u),
-        2 => (2, 0),
-        3 => (1, generated_text::omega_join([high, u]).1[0]),
-        4 => (3, 0),
-        _ => (0, 0),
-    };
+    let (_, [event, state, pending, value]) =
+        generated_text::omega_finish([high, u, high % 1024, u % 1024]);
     (event, state, pending, value)
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires used <= 128, 1 <= width <= 4,
-    ensures r == (used + width <= 128),
-))]
-pub fn text_room(used: usize, width: usize) -> bool {
-    generated_text::omega_text_room([used as u64, width as u64]).1[0] == 1
 }
 
 /// Feed one byte, including the zero sentinel. The prefix never includes
@@ -13816,11 +13802,12 @@ pub fn text_room(used: usize, width: usize) -> bool {
 ))]
 pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
     let [next, event, value] = text_step(state, c);
-    let unit = match event {
-        4 | 5 => generated_text::omega_hex_append([prefix, value]).1[0],
-        _ => 0,
+    let (_, [unit]) = generated_text::omega_partial([event, prefix, value]);
+    let (action, mode, pending, scalar) = if event == 5 {
+        finish_unit(high, unit)
+    } else {
+        (0, 0, 0, 0)
     };
-    let (action, mode, pending, scalar) = finish_unit(high, unit);
     generated_scanner::omega_decode([event, next, high, unit, value, action, mode, pending, scalar]).1
 }
 
@@ -13842,16 +13829,16 @@ pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
     }),
 ))]
 fn quote_write(event: u64, value: u64, used: usize, phase: u64, next: u64) -> ([u64; 4], [u8; 4]) {
-    let (bytes, width, fits) = if event == 4 {
-        let (buf, n) = scalar_bytes(value).unwrap();
-        (buf, n, text_room(used, n))
+    let (b, width) = if event == 4 {
+        scalar_bytes(value).unwrap()
     } else {
-        ([(value % 256) as u8, 0, 0, 0], 0, false)
+        ([0; 4], 0)
     };
-    let (_, step) = generated_scanner::omega_output([
-        event, text_room(used, 1) as u64, fits as u64, width as u64, phase, next,
+    let (_, [action, advance, decoder, count, a, b, c, d]) = generated_scanner::omega_output([
+        event, used as u64, width as u64, phase, next, value % 256,
+        b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64,
     ]);
-    (step, bytes)
+    ([action, advance, decoder, count], [a as u8, b as u8, c as u8, d as u8])
 }
 
 /// One quoted input byte. Only a continuing step can append to the buffer.
