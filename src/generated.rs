@@ -35,22 +35,6 @@ pub fn omega_reduce(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 65535u64 && x[1] <= 65535u64,
-    ensures r.0 == (x[1] <= x[0]),
-            r.0 ==> {
-                let t0 = (x[0] as int) - (x[1] as int);
-                r.1[0] == t0
-            },
-            !r.0 ==> (r.1[0] == x[0]),
-))]
-pub fn omega_take(x: [u64; 2]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 65535u64 && x[1] <= 65535u64);
-    if !(x[1] <= x[0]) { return (false, [x[0]]); }
-    let t0 = x[0].checked_sub(x[1]).unwrap();
-    (true, [t0])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 3u64 && x[1] <= 65535u64 && x[2] <= 65535u64,
     ensures r.0 == (true),
             r.0 ==> {

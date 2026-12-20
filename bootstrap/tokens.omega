@@ -199,35 +199,3 @@ fn ascii_run(mode: U64, x: Reg[8]) -> U64
     return fold(i in 0..8, n:U64=0 =>
         select(n+continues(mode,x[i])<=i,n,i+1));
 }
-
-// Only a word flush can leave the delimiter for the next transition.
-// The end must fit in the domain of take, which checks the actual source.
-fn span(mode:U64,event:U64,after:U64,start:U64,pos:U64,end:U64) -> U64
-    witness(mode=1,event=2,after=0,start=1,pos=2,end=2)
-    requires mode<=2 && event<=7 && after<=2
-    ensures result==select(start<=pos,select(pos<=end,select(end<=65535,
-        select(pos==end,select(mode==1,select(event==2,select(after<=0,1,0),0),0),1),0),0),0)
-{
-    let flush=select(mode==1,select(event==2,select(after<=0,1,0),0),0);
-    let progress=select(pos==end,flush,1);
-    return select(start<=pos,select(pos<=end,select(end<=65535,progress,0),0),0);
-}
-
-// A complete block can be followed by another block in the same mode.
-fn run_end(pos:U64,n:U64,size:U64) -> Reg[2]
-    witness(pos=3,n=8,size=11) requires pos<=65535 && n<=8 && size<=65535
-    ensures result==[select(pos+n<=size,select(n==8,2,1),0),pos+n]
-{
-    return [select(pos+n<=size,select(n==8,2,1),0),pos+n];
-}
-
-// Closing at depth zero saturates. Opening at 64 reports overflow.
-fn nesting(depth:U64,c:U64) -> U64
-    witness(depth=64,c=40) requires depth<=64 && c<=255
-    ensures result==select(c==40,depth+1,select(c==91,depth+1,
-        select(c==41,select(depth<=0,1,depth)-1,select(c==93,select(depth<=0,1,depth)-1,depth))))
-{
-    let close=select(depth<=0,1,depth)-1;
-    let other=select(c==41,close,select(c==93,close,depth));
-    return select(c==40,depth+1,select(c==91,depth+1,other));
-}

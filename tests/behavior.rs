@@ -3295,14 +3295,8 @@ fn solver_cannot_close_gaps_and_counterexamples_must_replay() {
 fn lexer_capacity_and_cursor() {
     for remaining in [0u64, 1, 255, 65535] {
         for span in [0u64, 1, 255, 65535] {
-            let result = column::omega_take([remaining, span]);
-            assert_eq!(
-                result,
-                (
-                    span <= remaining,
-                    [remaining.checked_sub(span).unwrap_or(remaining)]
-                )
-            );
+            let (_, [valid]) = column::omega_span([1, 2, 0, 0, 0, span, remaining]);
+            assert_eq!(valid == 1, span <= remaining);
         }
     }
     let s = format!("{ADD}{}", " ".repeat(front::SOURCE_BYTES - ADD.len()));
@@ -9062,15 +9056,21 @@ fn scanner_depth_ignores_comment_and_quoted_delimiters() {
 
 #[test]
 fn scanner_span_only_stalls_for_a_word_flush() {
-    assert!(column::valid_span(9, 9, 1, [0, 9, 0, 2]));
+    let valid = |mode, [after, end, start, event]: [u64; 4]| {
+        column::omega_span([mode, event, after, start, 9, end, 9]).1[0] == 1
+    };
+    assert!(valid(1, [0, 9, 0, 2]));
     for step in [[1, 9, 0, 2], [0, 9, 0, 1], [0, 8, 0, 2], [0, 10, 0, 2],
                  [0, 9, 10, 2], [0, 65536, 0, 2]] {
-        assert!(!column::valid_span(9, 9, 1, step));
+        assert!(!valid(1, step));
+        assert_eq!(column::omega_deliver([
+            step[0], step[1], step[2], step[3], 1, 9, 9, 64, 40,
+        ]).1[3], 5);
     }
-    assert!(!column::valid_span(9, 9, 0, [0, 9, 0, 2]));
-    assert_eq!(column::run_end(3, 8, 11), [2, 11]);
-    assert_eq!(column::run_end(3, 7, 11), [1, 10]);
-    assert_eq!(column::run_end(3, 8, 10), [0, 11]);
+    assert!(!valid(0, [0, 9, 0, 2]));
+    assert_eq!(column::omega_block([1, 3, 1, 8, 11, 3]).1, [1, 11, 1, 1, 0, 3]);
+    assert_eq!(column::omega_block([1, 3, 1, 7, 11, 3]).1, [1, 10, 1, 1, 0, 3]);
+    assert_eq!(column::omega_block([1, 3, 1, 8, 10, 3]).1, [1, 11, 1, 5, 0, 3]);
 }
 
 #[test]
@@ -9080,10 +9080,10 @@ fn scanner_batch_handoff_never_loses_the_first_delimiter() {
     for n in 0..=8 {
         let mut b = [b','; 8];
         b[..n].fill(b'a');
-        let [mode, end, start, event, batch] = column::scanner_block(20, 3, 0, 1, b);
-        assert_eq!((mode, end, start, event, batch), (1, 3+n as u64, 0, 1, u64::from(n==8)));
-        assert_eq!(column::scanner_block(19,3,0,1,b)[4], u64::from(n==8));
-        assert_eq!(column::scanner_block(18,3,0,1,b)[4], 0);
+        let [mode, end, start, event, batch, depth] = column::scanner_block(20, 3, 0, 1, b, 4);
+        assert_eq!((mode, end, start, event, batch, depth), (1, 3+n as u64, 0, 1, u64::from(n==8), 4));
+        assert_eq!(column::scanner_block(19,3,0,1,b,4)[4], u64::from(n==8));
+        assert_eq!(column::scanner_block(18,3,0,1,b,4)[4], 0);
         if n < 8 {
             let flush = column::scanner_step(20, [mode, 44, 0, 0, 0, 1, end, start, 0], 4);
             assert_eq!(flush, [0, end, 0, 2, 0, 4]);
@@ -9125,7 +9125,7 @@ fn scanner_zero_block_flush_and_open_quote_share_one_cursor() {
     let size = source.len();
     let bytes = source.as_bytes()[3..11].try_into().unwrap();
     assert_eq!(column::scanner_step(size,[1,99,34,230,0,1,2,0,0],5),[1,3,0,1,1,5]);
-    assert_eq!(column::scanner_block(size, 3, 0, 1, bytes), [1,3,0,1,0]);
+    assert_eq!(column::scanner_block(size, 3, 0, 1, bytes, 5), [1,3,0,1,0,5]);
     assert_eq!(column::scanner_step(size, [1,34,230,176,0,1,3,0,0], 5),
                [0,3,0,2,0,5]);
     assert_eq!(column::scanner_step(size, [0,34,230,176,0,1,3,0,1], 5),

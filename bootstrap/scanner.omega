@@ -30,14 +30,52 @@ fn commit(mode:U64,pos:U64,start:U64,event:U64,valid:U64,at:U64,depth:U64,nested
         select(event==2,select(valid==1,level,depth),depth)];
 }
 
-// run_end returns 0 for an invalid span, 1 for a prefix and 2 for
-// eight bytes. Even a zero-length prefix leaves batch mode.
-fn block(mode:U64,pos:U64,start:U64,kind:U64,size:U64) -> Reg[5]
-    witness(mode=1,pos=9,start=0,kind=2,size=17)
-    requires mode<=2 && kind<=2 && pos<=65543 && size<=65535
-    ensures result==[mode,pos,start,select(kind<=0,5,1),select(kind==2,batch(size,pos),0)]
+// Only a word flush can leave the delimiter for the next transition.
+fn span(mode:U64,event:U64,after:U64,start:U64,pos:U64,end:U64,size:U64) -> U64
+    witness(mode=1,event=2,after=0,start=1,pos=2,end=2,size=2)
+    requires mode<=2 && event<=7 && after<=2 && size<=65535
+    ensures result==select(start<=pos,select(pos<=end,select(end<=size,
+        select(pos==end,select(mode==1,select(event==2,select(after<=0,1,0),0),0),1),0),0),0)
 {
-    return [mode,pos,start,select(kind<=0,5,1),select(kind==2,batch(size,pos),0)];
+    let flush=select(mode==1,select(event==2,select(after<=0,1,0),0),0);
+    let progress=select(pos==end,flush,1);
+    return select(start<=pos,select(pos<=end,select(end<=size,progress,0),0),0);
+}
+
+// Closing at depth zero saturates. Opening at 64 reports overflow.
+fn nesting(depth:U64,c:U64) -> U64
+    witness(depth=64,c=40) requires depth<=64 && c<=255
+    ensures result==select(c==40,depth+1,select(c==91,depth+1,
+        select(c==41,select(depth<=0,1,depth)-1,select(c==93,select(depth<=0,1,depth)-1,depth))))
+{
+    let close=select(depth<=0,1,depth)-1;
+    let other=select(c==41,close,select(c==93,close,depth));
+    return select(c==40,depth+1,select(c==91,depth+1,other));
+}
+
+// Consume the window result as one unit. An unconsumed delimiter keeps
+// the old depth until the next window actually emits that delimiter.
+fn deliver(r:Reg[4],mode:U64,pos:U64,size:U64,depth:U64,a:U64) -> Reg[6]
+    witness(r=[0,2,1,2],mode=0,pos=1,size=3,depth=1,a=40)
+    requires r[0]<=2 && r[1]<=65539 && r[3]<=7 && mode<=2 && size<=65535 && depth<=64 && a<=255
+    ensures result==commit(r[0],r[1],r[2],r[3],span(mode,r[3],r[0],r[2],pos,r[1],size),
+        pos,depth,nesting(depth,a),size)
+{
+    let fit=span(mode,r[3],r[0],r[2],pos,r[1],size);
+    return commit(r[0],r[1],r[2],r[3],fit,pos,depth,nesting(depth,a),size);
+}
+
+// Same six fields as deliver. A short block, including an empty
+// prefix, always requests a single window at the first unread byte.
+fn block(mode:U64,pos:U64,start:U64,n:U64,size:U64,depth:U64) -> Reg[6]
+    witness(mode=1,pos=1,start=0,n=8,size=17,depth=2)
+    requires mode<=2 && pos<=65535 && n<=8 && size<=65535 && depth<=64
+    ensures result==[mode,pos+n,start,select(pos+n<=size,1,5),
+        select(pos+n<=size,select(n==8,batch(size,pos+n),0),0),depth]
+{
+    let end=pos+n;
+    let next=select(n==8,batch(size,end),0);
+    return [mode,end,start,select(end<=size,1,5),select(end<=size,next,0),depth];
 }
 
 // text_step provides the raw event. Only hexadecimal events consume
