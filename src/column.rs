@@ -14781,16 +14781,21 @@ pub fn list_next(bounds: &[(Atom, Atom)], size: usize, cursor: &mut usize, nativ
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((size - i,));
-        let skip = native && i < size && always_le(true, bounds[i].0, bounds[i].1);
-        let (_, [event]) = generated_rust::omega_list_step([
-            i as u64, size as u64, from as u64, native as u64, skip as u64,
+        let (left, right) = if i < bounds.len() {
+            bounds[i]
+        } else {
+            (Atom::Const(0), Atom::Const(0))
+        };
+        let (a, b) = (key(left), key(right));
+        let (_, [event, next]) = generated_rust::omega_list_step([
+            i as u64, size as u64, from as u64, native as u64, a.0, a.1, b.0, b.1,
         ]);
         match event {
             0 => return ListRow::Done,
-            1 => i += 1,
+            1 => i = next as usize,
             4 => return ListRow::Omit,
             _ => {
-                *cursor = i + 1;
+                *cursor = next as usize;
                 return ListRow::Item(i, event == 3);
             }
         }
@@ -15170,6 +15175,7 @@ pub struct Statements {
     pub args: [Atom; 4],
     pub first: usize,
     pub end: usize,
+    pub repeat: usize,
     pub rows: [[u64; 3]; 3],
     pub sources: [u64; 8],
 }
@@ -15201,6 +15207,7 @@ verus! {
 
         pub open spec fn ready(&self) -> bool {
             &&& self.first <= 1 && 2 <= self.end <= 3
+            &&& self.repeat == 4
             &&& 5 <= self.rows[1][2] <= 8
             &&& forall|j: int| 0 <= j < 4 ==> #[trigger] self.sources[j] == 0
             &&& forall|j: int| 4 <= j < self.rows[1][2] ==> #[trigger] self.sources[j] <= 4
@@ -15262,13 +15269,16 @@ impl Node {
     ))]
     pub fn statements(self, spec: bool) -> Statements {
         let p = self.emission(spec);
-        let fixed = p.statement == 2 && always_le(!spec, p.args[0], p.args[1]);
-        let (_, [first, end, c0,c1,c2, m0,m1,m2, r0,r1,r2, a,b,c,d,e,f,g,h]) =
-            generated_rust::omega_statement_plan([p.statement, p.mode, p.check as u64, spec as u64, fixed as u64]);
+        let (left, right) = (key(p.args[0]), key(p.args[1]));
+        let (_, [first, end, repeat, c0,c1,c2, m0,m1,m2, r0,r1,r2, a,b,c,d,e,f,g,h]) =
+            generated_rust::omega_statement_plan([
+                p.statement, p.mode, p.check as u64, spec as u64, left.0, left.1, right.0, right.1,
+            ]);
         Statements {
             args: p.args,
             first: first as usize,
             end: end as usize,
+            repeat: repeat as usize,
             rows: [[c0,c1,c2], [m0,m1,m2], [r0,r1,r2]],
             sources: [a,b,c,d,e,f,g,h],
         }
@@ -15393,7 +15403,7 @@ impl Statements {
         let (kind, value) = statement_field(self.args, id, self.sources[0]);
         write_field(text, kind, value);
         let mut spans = [(0, text.len()); 8];
-        let mut i = 4;
+        let mut i = self.repeat;
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(text@.subrange(0, text@.len() as int), text@.skip(0))); }
         while i < self.rows[1][2] as usize {
@@ -17554,6 +17564,7 @@ verus! {
         if debit { b ==> a } else { c ==> a || b }
     }
 
+    #[verifier::opaque]
     pub open spec fn chain_link(t: Seq<bool>, debit: bool, w: [u16;3], prev: ProofPins, row: ProofPins) -> bool {
         let a = t[w[0] as int] as int;
         let b = t[w[1] as int] as int;
@@ -17584,12 +17595,15 @@ verus! {
     ensures r.is_ok() ==> {
         &&& final(host).levels() == old(host).levels()
         &&& r.unwrap().0 == i+1
+        &&& chain_safe(old(host).levels(),debit,r.unwrap().1)
         &&& chain_link(old(host).levels(),debit,w,prior,r.unwrap().1)
     },
 ))]
 fn chain_bit<H: GateHost>(host: &mut H, i: usize, debit: bool, w: [u16;3],
     prior: ProofPins, add: &BitPlan, sub: &BitPlan) -> Result<(usize,ProofPins),String>
 {
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(chain_link); }
     let (_, [next,mode,l,r,x,m,n,y,p,q,z,a,b,c]) = generated::omega_chain([
         i as u64,debit as u64,w[0] as u64,w[1] as u64,w[2] as u64,
         prior[0] as u64,prior[1] as u64,prior[2] as u64,
