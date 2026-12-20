@@ -4342,6 +4342,9 @@ verus! {
             &&& self.slots[0] == 0
             &&& self.entries@[0].0.len() == 0
             &&& forall|j: int| 0 <= j < 102 ==> (#[trigger] self.reverse[j]) < self.entries.len()
+            &&& forall|t: int, p: int| 0 <= t < 3 && 0 <= p < 34 &&
+                (#[trigger] self.reverse[34*t+p]) != 0 ==>
+                p > 0 && 1 <= self.spelling(34*t+p).len() <= 9 && self.marks(self.spelling(34*t+p))[t] == p
             &&& forall|i: int| 0 <= i < 1084 ==> (#[trigger] self.slots[i]) < self.entries.len()
             &&& forall|i: int| 0 <= i < self.entries.len() ==> {
                 let m = (#[trigger] self.entries@[i]).1;
@@ -4432,11 +4435,28 @@ impl Vocabulary {
         self.reverse[index] = key as u8;
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(old(self).marks(raw@)[table as int] == 0);
             assert(self.slots[slot as int] == key);
             assert(self.entries@[key as int].0@ == raw@);
             assert(self.entries@[key as int].1[table as int] == pos);
             assert(self.spelling(index as int) == raw@);
             assert(self.marks(raw@)[table as int] == pos);
+            assert forall|t: int, p: int| 0 <= t < 3 && 0 <= p < 34 &&
+                (#[trigger] self.reverse[34*t+p]) != 0 implies
+                p > 0 && 1 <= self.spelling(34*t+p).len() <= 9 && self.marks(self.spelling(34*t+p))[t] == p by {
+                let k = 34*t+p;
+                if k != index {
+                    let prev = old(self).spelling(k);
+                    assert(old(self).reverse[k] != 0);
+                    assert(old(self).marks(prev)[t] == p);
+                    assert(self.spelling(k) == prev);
+                    if prev == raw@ {
+                        assert(t != table);
+                    } else {
+                        assert(self.marks(prev) == old(self).marks(prev));
+                    }
+                }
+            }
         }
         true
     }
@@ -4444,9 +4464,18 @@ impl Vocabulary {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), table < 3, pos <= 33,
         ensures r@ == self.spelling(table*34 + pos),
+            r.len() > 0 ==> self.marks(r@)[table as int] == pos,
     ))]
     pub fn word(&self, table: usize, pos: usize) -> &[u8] {
         let id = self.reverse[table * 34 + pos];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let k = 34 * (table as int) + pos;
+            assert(self.reverse[k] == id);
+            if id != 0 {
+                assert(self.marks(self.spelling(k))[table as int] == pos);
+            }
+        }
         &self.entries[id as usize].0
     }
 

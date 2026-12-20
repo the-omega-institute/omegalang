@@ -11533,6 +11533,29 @@ fn grammar_registration_preserves_prior_marks_on_rejection() {
 }
 
 #[test]
+fn grammar_crosses_body_fragments_without_resetting_marks() {
+    let words = &*front::WORDS;
+    assert_eq!(words.word(1, 21), b"-");
+    assert_eq!(words.word(1, 22), b"ensures");
+    assert_eq!(words.word(1, 23), words.word(0, 14));
+    for (table, last) in [(0, 20), (1, 33), (2, 3)] {
+        for pos in 1..=last {
+            let raw = words.word(table, pos);
+            assert!(!raw.is_empty());
+            assert_eq!(words.recognize(raw).0[table], pos as u64);
+        }
+        for unused in last+1..=33 { assert!(words.word(table, unused).is_empty()); }
+    }
+    let src = "module sample; fn unit(x:U64) -> U64 witness(x=1) requires x<=2 ensures result==x {return x;}";
+    let valid = front::parse(src).unwrap();
+    assert_eq!(valid[0].post, vec![(front::Atom::Param(0), front::Atom::Param(0))]);
+    assert_eq!(front::parse(&src.replace("ensures", "enxures")).unwrap_err(),
+               "PARSE_ERROR: expected ensures, got \"enxures\"");
+    assert_eq!(front::parse(&src.replace("result", "resxlt")).unwrap_err(),
+               "TYPE_ERROR: unbound resxlt");
+}
+
+#[test]
 fn grammar_collection_keeps_original_slices_and_decoded_text_in_order() {
     let source = "result\u{3000}resxlt\"水\"// skip\n\"\\u6c34\"result -> (bool, witness wxtness";
     let tokens = front::lex(source).unwrap();
