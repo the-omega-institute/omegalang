@@ -823,6 +823,15 @@ fault and the proof budget stay in place. L0 checks each LRAT step.
 
 In `report.json`, each function's `finite` entry maps its name to the three files by prefix. It records the input width, the active-branch wire and the output wires for each branch and lane. L0 establishes the circuit claim. It does not check the source translation or authenticate this report. Pin the circuit and the expected source together in consuming packages. On every differential sample the compiler also replays the serialized gates, checks the filter and compares branch and result against the integer evaluator and compiled Rust. These samples exercise the translation and leave general compiler correctness open.
 
+[Omega ports](bootstrap/wiring.omega) orders the filter, violation and
+active wires followed by success and fallback words. Countdown outputs
+select the successor and stopped state instead. The public prefix of the
+root list supplies both reports. Verus checks each 64-bit row against
+the supplied SSA operands or state, the two report slices and the first
+missing image on remapping. This assumes that Rust supplies valid SSA
+indices, the actual state and prefix boundaries, and the lookup returned
+by L0. The caller discards a partially mapped prefix on error.
+
 ## Checked NAND substitution
 
 In `decimal_append`, three doublings such as `n + n` each use the same wire twice for a bitwise XOR. With `--finite`, the compiler retains the original OC01 and replaces each such XOR with false. Shared internal gates stay available to other expressions. Functions without a match keep their ordinary files.

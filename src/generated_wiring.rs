@@ -236,6 +236,34 @@ pub fn omega_obligations(x: [u64; 8]) -> (bool, [u64; 51]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[0] as int) { 3u64 as int } else { 1u64 as int };
+                let t1 = if (x[0] as int) <= (1u64 as int) { t0 as int } else { 1u64 as int };
+                let t2 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { x[1] as int };
+                let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { x[1] as int };
+                let t4 = if (1u64 as int) <= (x[0] as int) { 4u64 as int } else { 2u64 as int };
+                let t5 = if (x[0] as int) <= (1u64 as int) { t4 as int } else { 2u64 as int };
+                let t6 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { x[2] as int };
+                let t7 = if (x[0] as int) <= (1u64 as int) { t6 as int } else { x[2] as int };
+                r.1[0] == x[3] && r.1[1] == x[4] && r.1[2] == x[5] && r.1[3] == t1 && r.1[4] == t3 && r.1[5] == t5 && r.1[6] == t7
+            },
+))]
+pub fn omega_ports(x: [u64; 6]) -> (bool, [u64; 7]) {
+    assert!(x[0] <= 1u64);
+    let t0 = if 1u64 <= x[0] { 3u64 } else { 1u64 };
+    let t1 = if x[0] <= 1u64 { t0 } else { 1u64 };
+    let t2 = if 1u64 <= x[0] { 1u64 } else { x[1] };
+    let t3 = if x[0] <= 1u64 { t2 } else { x[1] };
+    let t4 = if 1u64 <= x[0] { 4u64 } else { 2u64 };
+    let t5 = if x[0] <= 1u64 { t4 } else { 2u64 };
+    let t6 = if 1u64 <= x[0] { 1u64 } else { x[2] };
+    let t7 = if x[0] <= 1u64 { t6 } else { x[2] };
+    (true, [x[3], x[4], x[5], t1, t3, t5, t7])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[1] <= 1u64 && x[2] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
