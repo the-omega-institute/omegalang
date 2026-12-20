@@ -11057,6 +11057,44 @@ fn condition_groups_preserve_lane_order_scope_and_strict_complements() {
 }
 
 #[test]
+fn condition_groups_bind_the_full_range_name_before_replaying() {
+    use front::Atom::{Const, Param};
+    let stem = "slot".repeat(96);
+    let name = format!("{stem}a");
+    let next = format!("{stem}b");
+    let src = format!("fn keep(x:Reg[2])->Reg[2] witness(x=[1,2])
+        requires ((forall {name} in 0..2 => ((x[{name}]<=5))))
+        ensures (forall {next} in 0..2 => (result[{next}]==x[{next}]))
+        {{return x;}}");
+    let f = front::parse(&src).unwrap().remove(0);
+    assert_eq!(f.requires, [(Param(0),Const(5)),(Param(1),Const(5))]);
+    assert_eq!(f.post, [(Param(0),Param(0)),(Param(1),Param(1))]);
+    proof::validate(&f).unwrap();
+    let err = |s: String| front::parse(&s).unwrap_err();
+    assert_eq!(err(src.replacen(&name,"x",1)), "TYPE_ERROR: range index x shadows an existing name");
+    assert_eq!(err(src.replacen("2 =>","2",1)), "TYPE_ERROR: unbound forall");
+    let bare = src.replacen("((forall","forall",1).replacen("))))","))",1);
+    assert_eq!(err(bare.replacen("2 =>","2",1)), r#"PARSE_ERROR: expected =>, got "(""#);
+    assert_eq!(err(bare.replacen("2 =>","65",1)), "TYPE_ERROR: range must be nonempty and finite");
+    assert!(front::parse(&src.replace(&format!("result[{next}]"), &format!("result[{name}]"))).is_err());
+}
+
+#[test]
+fn comparison_reads_keep_the_first_error_in_each_mode() {
+    let reject = |pre: &str, post: &str| {
+        let src = format!("fn id(x:U64)->U64 witness(x=1) requires {pre} ensures {post} {{return x;}}");
+        front::parse(&src).unwrap_err()
+    };
+    assert_eq!(reject("x==missing","result==x"), r#"PARSE_ERROR: expected <=, got "==""#);
+    for post in ["result < missing", "result bogus missing", "missing < bad"] {
+        assert_eq!(reject("x<=9",post), "TYPE_ERROR: unbound missing");
+    }
+    assert_eq!(reject("x<=9","result"), "PARSE_ERROR: unexpected end of file");
+    assert_eq!(reject("x<=9","result <"), r#"PARSE_ERROR: expected operand, got """#);
+    assert_eq!(reject("x<=9","result < x"), "PROOF_GAP: unsupported postcondition");
+}
+
+#[test]
 fn condition_groups_match_every_strict_slot_before_closing_the_binder() {
     let source = |wrong: Option<usize>| {
         let check = (0..64).map(|i| {

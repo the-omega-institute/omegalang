@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, SignatureError, Slot, Symbols, TypeError, Vocabulary, WordCache},
+    column::{self, DeclError, SignatureError, Symbols, TypeError, Vocabulary, WordCache},
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
 
@@ -246,20 +246,31 @@ struct Clauses<'a, 'src, 'env> {
     parser: Parser<'src>,
     vars: &'a Env<'env>,
     nodes: &'a mut Nodes,
-    name: String,
 }
 
 impl<'src> column::ClauseHost<'src> for Clauses<'_, 'src, '_> {
-    // verus-boundary dd73331bfeaa6e75604105201602fcc2c68d3270692627cc978091ca2812b8f0 Parse one requested comparison and return its cursor and width use.
-    fn compare(&mut self, at: &mut column::Cursor<'src>, width: &mut bool, index: Option<usize>,
-        mode: u64, _first: bool, equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>) -> Result<()>
+    // verus-boundary d8a2a992d64bb27858ecd7b8807496f657d48d436f8d20e59493e37d83f22456 Evaluate one requested term and report the starting SSA length, cursor and width use.
+    fn term(&mut self, at: &mut column::Cursor<'src>, width: &mut bool,
+        name: &'src str, index: Option<usize>) -> Result<(Value,usize)>
     {
+        let before = self.nodes.ordered.len();
         let mut parser = Parser { cursor: *at, used_width: *width, ..self.parser };
-        let lane = index.map(|i| (self.name.as_str(), i));
-        let result = parser.comparison(self.vars, self.nodes, lane, mode, equal, ordered);
+        let result = parser.expr(self.vars, self.nodes, index.map(|i| (name, i)));
         *at = parser.cursor;
         *width = parser.used_width;
-        result
+        result.map(|v| (v,before))
+    }
+
+    // verus-boundary 61bab157456095c1f2a36380affdf623abda284b8d155e64c3f2a6425e933242 Lend the actual node store to the checked pair at the supplied position.
+    fn submit(&mut self, p: &column::Pair, op: u64, before: usize, _start: usize, end: usize,
+        _name: &'src str, _index: Option<usize>, _first: bool,
+        equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>) -> std::result::Result<(),column::RelationError>
+    {
+        let body = self.nodes.body_len;
+        let mut host = Bindings {
+            parser: &self.parser, vars: self.vars, nodes: self.nodes, token: end, retry: false,
+        };
+        p.comparison(op, before, body, equal, ordered, &mut host)
     }
 }
 
@@ -466,23 +477,6 @@ impl<'a> Parser<'a> {
     fn peek(&self) -> &'a str {
         self.cursor.tokens.first().map_or("", |t| t.raw)
     }
-    // verus-boundary 03bea9f919d04b0181a73a7a08718d81b3403986fd0748cfbd2e77963b910455 Render parse errors from the original cursor after a rejected read.
-    fn consume(&mut self, span: usize, slot: Slot<'_>) -> Result<&'a [Token<'a>]> {
-        self.cursor.take(span, slot).map_err(|_| {
-            let expected: &str = match slot {
-                Slot::Span => return "PARSE_ERROR: unexpected end of file".to_owned(),
-                Slot::Body(code) => &TERMINALS[code as usize],
-                Slot::Operand(code) => &OPERANDS[code as usize],
-                Slot::Name(s) => s,
-            };
-            format!("PARSE_ERROR: expected {expected}, got {:?}", self.peek())
-        })
-    }
-    // verus-boundary fe5752b8136ea1c5e1b6bd792d6aa5128fcc9638bdbfc8181d7411e1e43c1a78 Borrow a token selected by the grammar only after checking the cursor.
-    fn word(&mut self) -> Result<&'a Token<'a>> {
-        Ok(&self.consume(1, Slot::Span)?[0])
-    }
-
     // verus-boundary 4c16695e0d166d2c017037568c432245de938f2b700c63b7c660d816ef2d3efc Render the first rejected signature field or type at the supplied cursor.
     fn signature_error(&self, e: SignatureError<'_>) -> String {
         match e {
@@ -593,14 +587,6 @@ impl<'a> Parser<'a> {
             },
         })
     }
-    // verus-boundary c94cc0eb365362627bd364ed445a721a7f06e3377003f7f894497b94a6135c3c Look up the complete token in the generated terminal vocabulary.
-    fn look(&self) -> u64 {
-        self.cursor.tokens.first().map_or(0, |t| t.body)
-    }
-    // verus-boundary ad43980b22779894b77da525e694da1b8edf1b6c4a9b62ce8ae3cc21e383f2c3 Consume a nonempty slot using the original mismatch diagnostic.
-    fn fixed(&mut self, code: u64) -> Result<()> {
-        self.consume(1, Slot::Body(code)).map(|_| ())
-    }
     // verus-boundary 7045fea1f73b230ba2c45b950e87ad6558e290c915a7b4583018a1a226ad3190 Render range and type failures at the first rejected token.
     fn header_error(&self, error: column::HeaderError<'_>) -> String {
         use column::HeaderError::*;
@@ -612,51 +598,21 @@ impl<'a> Parser<'a> {
             Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
         }
     }
-    // verus-boundary c12f463226ede2bcb00f922999f65de5a757408abbb246ca9937bfd41c9193d0 Resolve both expressions and forward the relation at its original token.
-    fn comparison(
-        &mut self, vars: &Env, nodes: &mut Nodes, lane: Option<(&str, usize)>, mode: u64,
-        equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>,
-    ) -> Result<()> {
-        let before = nodes.ordered.len();
-        let a = self.expr(vars, nodes, lane)?;
-        let [token, op] = column::comparison(mode, self.look());
-        if token == 0 {
-            self.word()?;
-        } else {
-            self.fixed(token)?;
-        }
-        let b = self.expr(vars, nodes, lane)?;
-        if op == 0 {
-            return Err("PROOF_GAP: unsupported postcondition".into());
-        }
-        let pair = column::pair(&a,&b,64).map_err(Value::pair_error)?;
-        let body = nodes.body_len;
-        let mut host = Bindings { parser: self, vars, nodes, token: self.cursor.position, retry: false };
-        pair.comparison(op, before, body, equal, ordered, &mut host).map_err(|e| match e {
-            column::RelationError::Computed => "PROOF_GAP: computed predicate operand".into(),
-            column::RelationError::Host(message) => message,
-        })
-    }
-    // verus-boundary ec432231fec4efb723db0a3de8317acd9331a09b880853529d773590bb68f730 Resolve the optional binder and forward its saved input to the clause cursor.
+    // verus-boundary 9b20c357913a14ee650dbd57845ad6eba75a267b330bce72290ebee67ebe712f Supply the lexical scope and format the first reported clause error.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound],
     ) -> Result<(Vec<Bound>, Vec<Bound>)> {
         use column::ClauseError::*;
-        let prefix = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
-        let [quantifier, outer, mut initial] = column::condition(mode, self.look(), prefix);
-        self.fixed(quantifier)?;
-        let (name, n) = if quantifier == 0 {
-            (String::new(), 0)
-        } else {
-            let binding = self.binding.map(|(k,v)| (k.as_bytes(),v));
-            let (name,count) = self.cursor.read_range(vars.names,binding,true)
-                .map_err(|e| self.header_error(e))?;
-            initial = self.cursor.open_groups().map_err(|_| "CAPACITY: condition nesting")?;
-            (name.to_owned(),count)
-        };
-        let mut host = Clauses { parser: *self, vars, nodes, name };
-        self.cursor.clauses(&mut host, &mut self.used_width, mode, n, guard, initial, outer)
+        let binding = self.binding.map(|(key,v)| (key.as_bytes(),v));
+        let mut host = Clauses { parser: *self, vars, nodes };
+        self.cursor.clauses(&mut host, &mut self.used_width, vars.names, binding, mode, guard)
             .map_err(|e| match e {
+                Header(e) => self.header_error(e),
+                Eof => "PARSE_ERROR: unexpected end of file".into(),
+                Unsupported => "PROOF_GAP: unsupported postcondition".into(),
+                Shape(code) => Value::pair_error(code),
+                Relation(column::RelationError::Computed) => "PROOF_GAP: computed predicate operand".into(),
+                Relation(column::RelationError::Host(e)) => e,
                 Host(s) => s,
                 Coverage => "PROOF_GAP: guard coverage".into(),
                 Mismatch => "PROOF_GAP: failure guard differs from contract".into(),

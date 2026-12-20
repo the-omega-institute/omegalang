@@ -71,17 +71,17 @@ fn extent(n:U64) -> U64
 }
 
 // Guard, fallback, ordinary post, successful post, existential failure.
-// A post consumes any operator before diagnosing an unsupported relation.
+// Post: 34 rejects EOF. Zero consumes any token before reading the right term.
 // Relations are reject, <=, >= (also the complement of <), and equality.
-fn comparison(mode:U64,look:U64) -> Reg[2]
-    witness(mode=3,look=15) requires mode<=4 && look<=33
-    ensures result==[select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,0))),
+fn comparison(mode:U64,look:U64,empty:U64) -> Reg[2]
+    witness(mode=3,look=15,empty=0) requires mode<=4 && look<=33 && empty<=1
+    ensures result==[select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,select(empty==1,34,0)))),
         select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,
         select(look==17,3,select(mode==3,select(look==15,2,select(look==16,1,0)),0)))))]
 {
     let cmp=select(look==15,2,select(look==16,1,0));
     let post=select(look==17,3,select(mode==3,cmp,0));
-    let op=select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,0)));
+    let op=select(mode<=0,select(look==15,15,16),select(mode==1,17,select(mode==4,18,select(empty==1,34,0))));
     return [op,select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,post)))];
 }
 
@@ -109,14 +109,15 @@ fn row(op:U64,reg:U64,bits:U64,before:U64,body:U64,
 }
 
 // Only a binder postpones the prefix closes until after all lanes.
-fn condition(mode:U64,look:U64,prefix:U64) -> Reg[3]
+fn condition(mode:U64,look:U64,prefix:U64) -> Reg[4]
     witness(mode=2,look=5,prefix=1) requires mode<=4 && look<=33 && prefix<=64
     ensures result==[select(mode==4,27,select(look==30,30,0)),
         select(select(mode==4,27,select(look==30,30,0))<=0,0,prefix),
-        select(select(mode==4,27,select(look==30,30,0))<=0,prefix,0)]
+        select(select(mode==4,27,select(look==30,30,0))<=0,prefix,0),select(select(mode==4,27,select(look==30,30,0))<=0,0,1)]
 {
     let binder=select(mode==4,27,select(look==30,30,0));
-    return [binder,select(binder<=0,0,prefix),select(binder<=0,prefix,0)];
+    return [binder,select(binder<=0,0,prefix),select(binder<=0,prefix,0),
+        select(binder<=0,0,1)];
 }
 
 // Grow only the leading run. After it, closed groups cannot be reopened.
@@ -246,14 +247,4 @@ fn returned(fail:U64,nodes:U64,shape:U64,ready:U64) -> U64
     let ordinary=select(shape==1,1,4);
     let fallback=select(shape==1,select(ready==1,1,3),3);
     return select(fail==1,select(nodes==0,fallback,2),ordinary);
-}
-
-// Success needs at least one equality and exactly the operational
-// guard. A completed contract admits no suffix or fresh computation.
-// Compare the guard match against 1 at entry and the two SSA lengths at exit.
-fn accept(phase:U64,count:U64,expected:U64,actual:U64) -> U64
-    witness(phase=0,count=1,expected=1,actual=1) requires phase<=1
-    ensures result==select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0)
-{
-    return select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0);
 }

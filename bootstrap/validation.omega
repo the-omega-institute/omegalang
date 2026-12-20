@@ -1,3 +1,13 @@
+// Success needs at least one equality and exactly the operational
+// guard. A completed contract admits no suffix or fresh computation.
+// Compare the guard match against 1 at entry and the two SSA lengths at exit.
+fn accept(phase:U64,count:U64,expected:U64,actual:U64) -> U64
+    witness(phase=0,count=1,expected=1,actual=1) requires phase<=1
+    ensures result==select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0)
+{
+    return select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0);
+}
+
 // After the first let, the sorted index can interleave parameters with
 // locals. Save it once before insertion and restore it at block return.
 fn block_names(action:U64,base:U64,rows:U64) -> U64
