@@ -248,5 +248,26 @@ fn bit_action(op:U64,l:U64,r:U64,last:U64) -> U64
     witness(op=3,l=1,r=2,last=3) requires last<=10
     ensures result==select(op<=4,select(l<=last,select(r<=last,op,5),5),5)
 {
-    return select(op<=4,select(l<=last,select(r<=last,op,5),5),5);
+return select(op<=4,select(l<=last,select(r<=last,op,5),5),5);
+}
+
+// A proof chain starts on wire 1 (false) and advances from bit 0 to 63.
+// Each triple is left, right and incoming flag. In debit mode the zero
+// left pin of the second triple reads the preceding low sum. The third
+// triple is disabled. The last three pins are the local LRAT split.
+fn chain(i:U64,debit:U64,w:Reg[3],prior:Reg[3]) -> Reg[14]
+    witness(i=1,debit=0,w=[3,4,5],prior=[6,7,8])
+    requires i<=63 && debit<=1
+    ensures result==select(debit==1,
+        [i+1,1,w[0],w[1],select(i==0,1,prior[0]),0,w[1],select(i==0,1,prior[1]),
+            0,0,0,w[0],w[1],select(i==0,1,prior[0])],
+        [i+1,0,w[1],w[0],select(i==0,1,prior[0]),w[2],w[1],select(i==0,1,prior[1]),
+            w[2],w[0],select(i==0,1,prior[2]),w[0],w[1],w[2]])
+{
+    let x=select(i==0,1,prior[0]);
+    let y=select(i==0,1,prior[1]);
+    let z=select(i==0,1,prior[2]);
+    let order=[i+1,0,w[1],w[0],x,w[2],w[1],y,w[2],w[0],z,w[0],w[1],w[2]];
+    let paid=[i+1,1,w[0],w[1],x,0,w[1],y,0,0,0,w[0],w[1],x];
+    return select(debit==1,paid,order);
 }

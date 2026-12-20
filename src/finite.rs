@@ -2,7 +2,7 @@
 //! untrusted. L0 rebuilds every input clause independently from the circuit.
 use crate::{
     Result,
-    column::{self, BitPlan, GateHost},
+    column::{self, GateHost},
     front::{Atom, Countdown, Function, Node, Op},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,37 +82,32 @@ impl GateHost for Circuit {
     }
 }
 impl Circuit {
-    // verus-boundary 7f7927407ba723e215b99eb2f4635731f6db6349551799f1ed85f028a24cca89 Read only earlier slots and append each selected gate through the OC01 cache.
-    pub(crate) fn bits(&mut self, plan: &BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
+    #[cfg(test)]
+    pub(crate) fn bits(&mut self, plan: &column::BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary 433f00050506b9ba56d3092848b40c36eb0d8b329b0ffb0328891c570069e576 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
+    // verus-boundary 28bb92f961c7fde4e4ba2fd1d654c7094adee326297075627d742a09b643b698 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
     fn order_bits(&mut self, f: &Function) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
         let mut done = BTreeSet::new();
         let values = Values::default();
         for (low, high) in crate::proof::order_targets(f) {
             let Some(path) = crate::proof::order_path(f, low, high) else { continue };
-            let plan = column::ripple_plan(true, true);
             for edge in path.windows(2).skip(1) {
                 let (mid, end) = (edge[0], edge[1]);
                 if !done.insert((low, mid, end)) {
                     continue;
                 }
                 let [a, b, c] = [low, mid, end].map(|x| values.word(x));
-                let mut borrow = [F; 3];
-                for i in 0..64 {
-                    let inputs = [a[i], b[i], c[i]];
-                    for (slot, (x, y)) in borrow.iter_mut().zip([(b[i], a[i]), (c[i], b[i]), (c[i], a[i])]) {
-                        *slot = self.bits(&plan, x, y, *slot)?.1;
-                    }
-                    steps.push(OrderBit { borrow, inputs });
-                }
+                let rows = column::proof_chain(self, false, &a, &b, &c)?;
+                steps.extend(rows.map(|[ab,bc,ac,x,y,z]| OrderBit {
+                    borrow: [ab,bc,ac], inputs: [x,y,z],
+                }));
             }
         }
         Ok(steps)
     }
-    // verus-boundary 9b0cf935cae97b8add9d942db60d932803641c0378f4576638a36a79044b4697 Resolve the existing ripple wires for each checked sum and matching subtraction.
+    // verus-boundary 6d6e898affa8f1c0d07dbb5ca2024eb401c71c5ad10598fc216c856aa23bb8c9 Resolve the existing ripple wires for each checked sum and matching subtraction.
     fn debit_bits(&mut self, f: &Function, values: &Values) -> Result<()> {
         let inputs = std::cell::OnceCell::new();
         for (i, &node) in f.nodes.iter().enumerate() {
@@ -126,15 +121,8 @@ impl Circuit {
                 continue;
             }
             let (x, y) = (values.word(other), values.word(paid));
-            let (add, sub) = column::debit_plans();
-            let (mut carry, mut borrow) = (F, F);
-            for (a, b) in x.into_iter().zip(y) {
-                let incoming = carry;
-                let (sum, next) = self.bits(&add, a, b, incoming)?;
-                carry = next;
-                borrow = self.bits(&sub, sum, b, borrow)?.1;
-                self.debits.push([carry, borrow, a, b, incoming]);
-            }
+            let rows = column::proof_chain(self, true, &x, &y, &[F;64])?;
+            self.debits.extend(rows.map(|[carry,borrow,_,a,b,incoming]| [carry,borrow,a,b,incoming]));
         }
         Ok(())
     }
