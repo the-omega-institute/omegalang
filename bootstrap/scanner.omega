@@ -72,8 +72,36 @@ fn output(event:U64,raw:U64,scalar:U64,width:U64,phase:U64,next:U64) -> Reg[4]
 {
     let write=select(event==2,select(raw<=0,6,2),select(event==3,2,
         select(event==4,select(scalar<=0,6,2),5)));
-    let action=select(event<=0,0,select(event==1,select(phase<=2,1,7),write));
+let action=select(event<=0,0,select(event==1,select(phase<=2,1,7),write));
     let advance=select(event==2,raw,select(event==4,scalar,1));
     let count=select(event==2,raw,select(event==4,select(scalar<=0,0,width),0));
     return [action,select(event<=0,0,select(event==5,0,advance)),select(event==1,8,next),count];
+}
+
+// Operands, both halves of the body vocabulary and the header.
+fn spelling(g:U64,i:U64) -> U64
+    witness(g=2,i=1) requires g<=3 && i<=128
+    ensures result==select(g<=0,byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>"),
+        select(g<=1,byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
+        select(g<=2,byte(i,"ensures result . 0 ==> exists => && forall in .. requires"),byte(i,"-> bool witness"))))
+{
+    return select(g<=0,byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>"),
+        select(g<=1,byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
+        select(g<=2,byte(i,"ensures result . 0 ==> exists => && forall in .. requires"),byte(i,"-> bool witness"))));
+}
+
+// A zero output byte commits one word. Only the body continues across
+// the end of the second fragment. Group four ends the stream.
+fn dictionary(g:U64,i:U64,n:U64,c:U64) -> Reg[6]
+    witness(g=1,i=3,n=1,c=32)
+    requires g<=3 && i<=128 && n<=33 && c<=255
+    ensures result==[
+        select(c==0,g+1,g),select(c==0,0,i+1),
+        select(c==0,select(g==1,n+1,1),select(c==32,n+1,n)),
+        select(g<=0,0,select(g<=2,1,2)),n,select(c==32,0,c)]
+{
+    let carry=select(g==1,n+1,1);
+    let next=select(c==0,carry,select(c==32,n+1,n));
+    let table=select(g<=0,0,select(g<=2,1,2));
+    return [select(c==0,g+1,g),select(c==0,0,i+1),next,table,n,select(c==32,0,c)];
 }

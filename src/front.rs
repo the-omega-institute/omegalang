@@ -13,36 +13,13 @@ pub const DEPTH: usize = 64;
 pub use crate::column::{Atom, Countdown, Node, Op, Type, Value};
 pub type Bound = (Atom, Atom);
 
-static OPERANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let text = crate::emit::expand(column::generated_operand::omega_terminal, 0, &[]);
-    std::iter::once(String::new()).chain(text.split_ascii_whitespace().map(str::to_owned)).collect()
-});
+pub(crate) static WORDS: LazyLock<Vocabulary> =
+    LazyLock::new(|| column::grammar().expect("invalid generated grammar"));
 
-// Index zero is reserved for padding and unknown input.
-static TERMINALS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let mut words = vec![String::new()];
-    for group in 0..=1 {
-        let text = crate::emit::expand(column::generated_body::omega_terminal, group, &[]);
-        words.extend(text.split_ascii_whitespace().map(str::to_owned));
-    }
-    words
-});
-
-static HEADER: LazyLock<String> = LazyLock::new(|| crate::emit::expand(column::header_words, 0, &[]));
-
-// Slot zero and entry zero denote an absent spelling.
-pub(crate) static WORDS: LazyLock<Vocabulary> = LazyLock::new(|| {
-    let mut words = column::vocabulary(OPERANDS.len() + TERMINALS.len() + 3);
-    for (slot, table) in [&*OPERANDS, &*TERMINALS].into_iter().enumerate() {
-        for (i, word) in table.iter().enumerate().skip(1) {
-            assert!(words.register(word, slot, i), "invalid grammar entry {word}");
-        }
-    }
-    for (i, word) in HEADER.split_ascii_whitespace().enumerate() {
-        assert!(words.register(word, 2, i + 1), "invalid header entry {word}");
-    }
-    words
-});
+// verus-boundary 82ffd4561cdc5c5752bb68d6c2f58b7103361cf0ac0332229ba95d7dbc73600a Decode a spelling for diagnostics from the same entry used by the lexer.
+fn spelling(table: usize, mark: usize) -> &'static str {
+    std::str::from_utf8(WORDS.word(table, mark)).expect("invalid grammar bytes")
+}
 
 // Each parsed body owns its index. Only insertion order reaches the backends.
 struct Nodes {
@@ -397,10 +374,10 @@ impl<'a> Parser<'a> {
     fn peek(&self) -> &'a str {
         self.cursor.tokens.first().map_or("", |t| t.raw)
     }
-    // verus-boundary 4c16695e0d166d2c017037568c432245de938f2b700c63b7c660d816ef2d3efc Render the first rejected signature field or type at the supplied cursor.
+    // verus-boundary 0eb99736ed213f45fba3388db04705cfb2ce7f172dd7015ffd5bfb4ed4d7971c Render the first rejected signature field or type at the supplied cursor.
     fn signature_error(&self, e: SignatureError<'_>) -> String {
         match e {
-            SignatureError::Mark(n, got) => format!("PARSE_ERROR: expected {}, got {got:?}", OPERANDS[n as usize]),
+            SignatureError::Mark(n, got) => format!("PARSE_ERROR: expected {}, got {got:?}", spelling(0, n as usize)),
             SignatureError::Identifier(s) => format!("PARSE_ERROR: invalid identifier {s}"),
             SignatureError::Shadow(s) => format!("TYPE_ERROR: cannot shadow width parameter {s}"),
             SignatureError::Unknown => "TYPE_ERROR: unknown type".into(),
@@ -408,7 +385,7 @@ impl<'a> Parser<'a> {
             SignatureError::Continuation => "PARSE_ERROR: expected another parameter or a return type".into(),
             SignatureError::Witness(name, error) => match error {
                 column::InputError::Name => format!("PARSE_ERROR: expected {}, got {:?}", name, self.peek()),
-                column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", OPERANDS[n as usize], self.peek()),
+                column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", spelling(0, n as usize), self.peek()),
                 column::InputError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
                 column::InputError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
                 column::InputError::Shape => "TYPE_ERROR: invalid witness shape".to_owned(),
@@ -451,7 +428,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 67a909dd9c8557722a4db9fcbf9eb3b903edc394e7c4539f0f6c13bed054056f Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary 86b586c40ee2311974442c1f28aab3399d85dd198137d92e9de323b936ab9c74 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -506,16 +483,16 @@ impl<'a> Parser<'a> {
                 Error::Index => "TYPE_ERROR: byte index must be scalar".into(),
                 Error::Text => "PARSE_ERROR: byte needs a text literal".into(),
                 Error::Mark(mark, offset) => format!("PARSE_ERROR: expected {}, got {:?}",
-                    OPERANDS[mark as usize], self.cursor.tokens.get(offset).map_or("", |t| t.raw)),
+                    spelling(0, mark as usize), self.cursor.tokens.get(offset).map_or("", |t| t.raw)),
             },
         })
     }
-    // verus-boundary 7045fea1f73b230ba2c45b950e87ad6558e290c915a7b4583018a1a226ad3190 Render range and type failures at the first rejected token.
+    // verus-boundary 0deedb2148d7de05c4df9b71f85455166ff33a97501cb6b20f0f617975661da7 Render range and type failures at the first rejected token.
     fn header_error(&self, error: column::HeaderError<'_>) -> String {
         use column::HeaderError::*;
         match error {
             Signature(e) => self.signature_error(e),
-            Body(n) => format!("PARSE_ERROR: expected {}, got {:?}", TERMINALS[n as usize], self.peek()),
+            Body(n) => format!("PARSE_ERROR: expected {}, got {:?}", spelling(1, n as usize), self.peek()),
             Index(key) => format!("TYPE_ERROR: range index {key} shadows an existing name"),
             State => "TYPE_ERROR: fold binding shadows an existing name".into(),
             Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
@@ -543,7 +520,7 @@ impl<'a> Parser<'a> {
                 Depth => "CAPACITY: condition nesting".into(),
             })
     }
-    // verus-boundary 388b1ee4c5385122419e6ce233d8ca709cfaef9084560ebc2fe9b13c35390c5c Hand off the branch-local table and report the first failed expression or statement.
+    // verus-boundary 30ff0da1651a6fcaa0a1283193a176318c8c0d3e924ae47518d94c82aab1f4aa Hand off the branch-local table and report the first failed expression or statement.
     fn block(&mut self, names: &mut Symbols<Value>, context: Context, nodes: &mut Nodes, branch: u64) -> Result<Value> {
         use column::StatementError::*;
         let binding = self.binding.map(|(key, width)| (key.as_bytes(), width));
@@ -551,7 +528,7 @@ impl<'a> Parser<'a> {
         let result = self.cursor.read_block(names, &mut host, branch, binding);
         self.used_width = host.parser.used_width;
         result.map_err(|e| match e {
-            Mark(mark, got) => format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[mark as usize]),
+            Mark(mark, got) => format!("PARSE_ERROR: expected {}, got {got:?}", spelling(1, mark as usize)),
             Eof => "PARSE_ERROR: unexpected end of file".into(),
             Invalid(name) => format!("PARSE_ERROR: invalid identifier {name}"),
             Shadow(name) => format!("TYPE_ERROR: cannot shadow width parameter {name}"),
@@ -560,12 +537,12 @@ impl<'a> Parser<'a> {
             Host(message) => message,
         })
     }
-    // verus-boundary f8c546c9ae96a0dfd7d6e0e40d07952c17de8361921f840a1305d3bbb05e3517 Format the first loop error with the original state spelling.
+    // verus-boundary fe1caad560a3d87acac85dbd18145ed019206f28cc7592502ced6f0fef626299 Format the first loop error with the original state spelling.
     fn loop_error(name: &str, e: column::LoopError<'_>) -> String {
         use column::LoopError::*;
         match e {
             Expected(code, raw) => {
-                let expected = if code == 40 { name } else { &TERMINALS[code as usize] };
+                let expected = if code == 40 { name } else { spelling(1, code as usize) };
                 format!("PARSE_ERROR: expected {expected}, got {raw:?}")
             }
             Eof => "PARSE_ERROR: unexpected end of file".into(),
@@ -573,7 +550,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         }
     }
-    // verus-boundary 1d887466f259745bb32d5435995b36d3e5865e27bb02468afea45e9c58703385 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary b1e242d4f28a424a716c20d73dfa44c20df1b77dcc8eed048a1ba771c40d603f Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
         let column::Opening { name, input, open, same } = self.cursor.opening(types,binding,self.used_width)
@@ -601,10 +578,10 @@ impl<'a> Parser<'a> {
         let mut reader = Reading { post: Self { cursor: post, ..*self }, parser: self, names: symbols, context, scope, nodes: &mut nodes };
         let state = sig.names[0];
         let def = column::definition(&mut body, &mut post, ret, pair, count, same, prefix, state, binding,
-            OPERANDS[result_name as usize].as_bytes(), &mut reader)
+            WORDS.word(0, result_name as usize), &mut reader)
             .map_err(|e| match e {
                 column::ContractError::Mark(code, got) =>
-                    format!("PARSE_ERROR: expected {}, got {got:?}", TERMINALS[code as usize]),
+                    format!("PARSE_ERROR: expected {}, got {got:?}", spelling(1, code as usize)),
                 column::ContractError::Return(reason) => return_error(reason),
                 column::ContractError::Loop(reason) => Self::loop_error(state, reason),
                 column::ContractError::Host(message) => message,

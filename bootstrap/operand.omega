@@ -1,13 +1,5 @@
 module compiler::operand;
 
-// Exact words in positions 1..20. Zero denotes any other token.
-fn terminal(kind:U64,i:U64) -> U64
-    witness(kind=0,i=1) requires kind<=0 && i<=128
-    ensures result==byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>")
-{
-    return byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>");
-}
-
 // The first result feeds expr.parse. Only a parenthesized select is
 // reserved. A width parameter takes precedence over every spelling.
 fn symbol(mark:U64,kind:U64,param:U64,next:U64) -> U64
