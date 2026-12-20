@@ -660,25 +660,29 @@ pub fn omega_frame(x: [u64; 1]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64,
+    requires 1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64 && x[2] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (x[0] as int) <= (6u64 as int) { x[0] as int } else { 1u64 as int };
                 let t1 = if (1u64 as int) <= (x[1] as int) { 0u64 as int } else { t0 as int };
                 let t2 = if (x[1] as int) <= (1u64 as int) { t1 as int } else { t0 as int };
-                let t3 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
-                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 1u64 as int };
-                r.1[0] == t2 && r.1[1] == t4
+                let t3 = if (0u64 as int) <= (x[2] as int) { 7u64 as int } else { t2 as int };
+                let t4 = if (x[2] as int) <= (0u64 as int) { t3 as int } else { t2 as int };
+                let t5 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
+                let t6 = if (x[0] as int) <= (1u64 as int) { t5 as int } else { 1u64 as int };
+                r.1[0] == t4 && r.1[1] == t6
             },
 ))]
-pub fn omega_reduction(x: [u64; 2]) -> (bool, [u64; 2]) {
-    assert!(1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64);
+pub fn omega_reduction(x: [u64; 3]) -> (bool, [u64; 2]) {
+    assert!(1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64 && x[2] <= 1u64);
     let t0 = if x[0] <= 6u64 { x[0] } else { 1u64 };
     let t1 = if 1u64 <= x[1] { 0u64 } else { t0 };
     let t2 = if x[1] <= 1u64 { t1 } else { t0 };
-    let t3 = if 1u64 <= x[0] { 0u64 } else { 1u64 };
-    let t4 = if x[0] <= 1u64 { t3 } else { 1u64 };
-    (true, [t2, t4])
+    let t3 = 7u64;
+    let t4 = if x[2] <= 0u64 { t3 } else { t2 };
+    let t5 = if 1u64 <= x[0] { 0u64 } else { 1u64 };
+    let t6 = if x[0] <= 1u64 { t5 } else { 1u64 };
+    (true, [t4, t6])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

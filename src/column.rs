@@ -7824,18 +7824,8 @@ fn copy_value(v: &Value) -> Value {
     Value { reg: v.reg, bits: v.bits, lanes }
 }
 
-enum Progress {
-    Read,
-    Repeat(usize, Value),
-    Return(Value),
-}
-
-enum Delivery<'a,'s> {
-    Resume(Value),
-    Emit(ExprStep<'a,'s>),
-}
-
 enum ExprStep<'a,'s> {
+    Resume(Value),
     Read, Apply(usize, Value, Op, Value), Return(Value),
     Select(usize, bool, (Value, Value, Value, Value)),
     Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s>>>),
@@ -7962,11 +7952,11 @@ fn new_frame<'s>(kind: u64, token: usize, work: Work<'s>) -> Frame<'s> {
 impl<'s> Frame<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires 1 <= self.state <= 11,
-        ensures r.mode == (if self.pending.is_some() { 0u64 } else if self.state <= 6 { self.state } else { 1u64 }),
-            r.mode <= 6, r.parent == (self.state != 1),
+        ensures r.mode == (if !ready { 7u64 } else if self.pending.is_some() { 0u64 } else if self.state <= 6 { self.state } else { 1u64 }),
+            r.mode <= 7, r.parent == (self.state != 1),
     ))]
-    fn reduction(&self) -> Reduction {
-        let (_, [mode, back]) = generated_terminal::omega_reduction([self.state, self.pending.is_some() as u64]);
+    fn reduction(&self, ready: bool) -> Reduction {
+        let (_, [mode, back]) = generated_terminal::omega_reduction([self.state, self.pending.is_some() as u64, ready as u64]);
         Reduction { mode, parent: back != 0 }
     }
 
@@ -8159,7 +8149,11 @@ impl<'s> Expression<'s> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), value.lanes.len() > 0, value.bits <= 4096,
+        requires old(self).valid(),
+            reduction.mode == (if old(self).frame.pending.is_some() { 0u64 }
+                else if old(self).frame.state <= 6 { old(self).frame.state } else { 1u64 }),
+            reduction.parent == (old(self).frame.state != 1),
+            value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
         ensures r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
@@ -8182,24 +8176,24 @@ impl<'s> Expression<'s> {
                     _ => false,
                 },
                 Err(_) => true,
-                Ok(Delivery::Resume(v)) => {
-                    &&& old(self).parents.len() > 0
-                    &&& final(self).frame == old(self).parents@.last()
-                    &&& final(self).parents@ == old(self).parents@.drop_last()
-                    &&& final(self).saved == old(self).saved
-                    &&& final(c).position == old(c).position + 1
-                    &&& v.lanes.len() > 0 && v.bits <= 4096
-                    &&& if old(self).frame.state == 2 {
-                        old(c).tokens[0].operand == 5 && v == value
-                    } else {
-                        &&& old(c).tokens[0].operand == 10 && v.reg
-                        &&& match old(self).frame.work {
-                            Work::Register(reg) => v.lanes@ == reg.lanes@.push(value.lanes[0]),
-                            _ => false,
+                Ok(step) => match step {
+                    ExprStep::Resume(v) => {
+                        &&& old(self).parents.len() > 0
+                        &&& final(self).frame == old(self).parents@.last()
+                        &&& final(self).parents@ == old(self).parents@.drop_last()
+                        &&& final(self).saved == old(self).saved
+                        &&& final(c).position == old(c).position + 1
+                        &&& v.lanes.len() > 0 && v.bits <= 4096
+                        &&& if old(self).frame.state == 2 {
+                            old(c).tokens[0].operand == 5 && v == value
+                        } else {
+                            &&& old(c).tokens[0].operand == 10 && v.reg
+                            &&& match old(self).frame.work {
+                                Work::Register(reg) => v.lanes@ == reg.lanes@.push(value.lanes[0]),
+                                _ => false,
+                            }
                         }
-                    }
-                },
-                Ok(Delivery::Emit(step)) => match step {
+                    },
                     ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
                     ExprStep::Apply(pos,x,op,y) => old(self).frame.pending == Some((x,op,pos))
                         && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c)
@@ -8274,44 +8268,43 @@ impl<'s> Expression<'s> {
                 },
             },
     ))]
-    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value)
-        -> Result<Delivery<'a,'s>, ExprError<'s>>
+    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, reduction: Reduction)
+        -> Result<ExprStep<'a,'s>, ExprError<'s>>
     {
         let f = &mut self.frame;
-        let reduction = f.reduction();
         if reduction.mode == 0 {
             let (x, op, at) = f.pending.take().unwrap();
-            return Ok(Delivery::Emit(ExprStep::Apply(at, x, op, value)));
+            return Ok(ExprStep::Apply(at, x, op, value));
         }
         let at = c.position;
         let end = match c.infix(reduction.mode) {
             Infix::Reject => return Err(ExprError::Delimiter),
             Infix::Extend(op) => {
                 f.pending = Some((value, op, at));
-                return Ok(Delivery::Emit(ExprStep::Read));
+                return Ok(ExprStep::Read);
             }
             Infix::Return(end) => end,
         };
         let action = child(f.state, value.reg, end, f.equal);
         let step = match action {
             Child::Complete => {
-                if !reduction.parent { return Ok(Delivery::Emit(ExprStep::Return(value))); }
-                Delivery::Resume(value)
+                if !reduction.parent { return Ok(ExprStep::Return(value)); }
+                ExprStep::Resume(value)
             }
             Child::InvalidComparison => return Err(ExprError::Comparison),
             Child::Save(next, eq) => {
                 f.save(&mut self.saved, value, next, eq);
-                return Ok(Delivery::Emit(ExprStep::Read));
+                return Ok(ExprStep::Read);
             }
-            Child::Select => Delivery::Emit(ExprStep::Select(f.token, f.equal, select_parts(&mut self.saved, value))),
+            Child::Select => ExprStep::Select(f.token, f.equal, select_parts(&mut self.saved, value)),
             Child::Lane => {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };
                 match reg.lane(c, value)? {
-                    Some(register) => Delivery::Resume(register),
-                    None => return Ok(Delivery::Emit(ExprStep::Read)),
+                    Some(register) => ExprStep::Resume(register),
+                    None => return Ok(ExprStep::Read),
                 }
             }
-            Child::Byte => Delivery::Emit(ExprStep::Byte(f.token, value.lanes[0], c.byte_tail(value.reg,value.bits)?)),
+            Child::Byte => ExprStep::Byte(f.token, value.lanes[0], c.byte_tail(value.reg,value.bits)?),
             Child::Argument => {
                 let mut work = Work::Plain;
                 std::mem::swap(&mut f.work, &mut work);
@@ -8337,11 +8330,11 @@ impl<'s> Expression<'s> {
                     Some(CallItem::Argument(mark,_)) => {
                         f.work = Work::Argument(call);
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        return Ok(Delivery::Emit(ExprStep::Argument(f.token, None)));
+                        return Ok(ExprStep::Argument(f.token, None));
                     }
                     Some(CallItem::Close(mark)) => {
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        Delivery::Emit(ExprStep::Argument(f.token, Some(call)))
+                        ExprStep::Argument(f.token, Some(call))
                     }
                     _ => unreachable!(),
                 }
@@ -8361,72 +8354,13 @@ impl<'s> Expression<'s> {
                     f.work = Work::Fold(slot as usize, count, ty);
                     if let Child::Start(next) = action { f.state = next; }
                     let round = (slot-1) as usize;
-                    return Ok(Delivery::Emit(ExprStep::Fold(Some(round), value)));
+                    return Ok(ExprStep::Fold(Some(round), value));
                 }
-                Delivery::Emit(ExprStep::Fold(None, value))
+                ExprStep::Fold(None, value)
             }
         };
         self.restore();
         Ok(step)
-    }
-
-    // A completed parent pops a frame. Arithmetic alone stays at the same depth and clears pending.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), old(scope).valid(), value.lanes.len() > 0, value.bits <= 4096, marked_types(*old(c)),
-        ensures final(scope).valid(), r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
-            && marked_types(*final(c)) && final(self).parents.len() <= old(self).parents.len(),
-            match r {
-                Ok(Progress::Return(_)) => final(self).parents.len() == 0 && final(self).saved.len() == 0,
-                Ok(Progress::Repeat(round,v)) => round < 64
-                    && match final(self).frame.work {
-                        Work::Fold(d,n,t) => d == round+1 && d <= n && v.bits == t.bits
-                            && v.reg == t.reg && v.lanes.len() == t.slots,
-                        _ => false,
-                    },
-                _ => true,
-            },
-    ))]
-    fn advance<'a,H: EvalHost>(&mut self, c: &mut Cursor<'a>, value: Value, host: &mut H, scope: &mut Lexical<'a>)
-        -> Result<Progress, ExprError<'s>>
-    {
-        let mut child = value;
-        loop {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                verus_proof_expr!(scope.valid() && self.valid() && child.lanes.len() > 0 && child.bits <= 4096),
-                verus_proof_expr!(suffix_of(*old(c),*c) && marked_types(*old(c)) && marked_types(*c)),
-                verus_proof_expr!(self.parents.len() <= old(self).parents.len()),
-                verus_proof_expr!(self.parents@ == old(self).parents@.take(self.parents.len() as int)),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((self.parents.len(), if self.frame.pending.is_some() { 1usize } else { 0usize }));
-            #[cfg(verus_keep_ghost)]
-            let before: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
-            let result = self.reduce_child(c, child)?;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                type_suffix(*old(c),before@,*c);
-                assert(ext_equal(self.parents@,old(self).parents@.take(self.parents.len() as int)));
-            }
-            let task = match result {
-                Delivery::Resume(next) => { child = next; continue; }
-                Delivery::Emit(step) => match step {
-                    ExprStep::Read | ExprStep::Argument(_,None) => return Ok(Progress::Read),
-                    ExprStep::Return(v) => return Ok(Progress::Return(v)),
-                    ExprStep::Apply(at,x,op,y) => EvalRequest::Apply(at,x,op,y),
-                    ExprStep::Select(at,eq,parts) => EvalRequest::Select(at,eq,parts),
-                    ExprStep::Byte(at,index,text) => EvalRequest::Byte(at,index,text),
-                    ExprStep::Argument(at,Some(call)) => EvalRequest::Inline(at,call),
-                    ExprStep::Fold(Some(round),v) => return Ok(Progress::Repeat(round,v)),
-                    ExprStep::Fold(None,v) => {
-                        scope.close();
-                        child = v;
-                        continue;
-                    }
-                }
-            };
-            child = lower_request(task,host,scope.plan()[1] as u16)?;
-        }
     }
 }
 
@@ -9195,6 +9129,7 @@ impl<'s> Expression<'s> {
     ensures r.is_ok() ==> suffix_of(*old(c),*final(c))
         && marked_types(*final(c)) && final(c).position > old(c).position,
 ))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 pub(crate) fn evaluate_expression<'a,'s,H:Reader<'a,'s>>(c: &mut Cursor<'a>, host: &mut H)
     -> Result<Value,ReadError<'a,'s>>
 {
@@ -9205,34 +9140,66 @@ pub(crate) fn evaluate_expression<'a,'s,H:Reader<'a,'s>>(c: &mut Cursor<'a>, hos
     let mut started = 0u64;
     #[cfg(verus_keep_ghost)]
     proof! { assert(suffix_of(*old(c),*c)); }
+    let mut child: Option<Value> = None;
+    #[cfg(verus_keep_ghost)]
+    let mut path: Ghost<Seq<Frame<'s>>> = verus_exec_expr!(Ghost(stack.parents@));
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(scope.valid() && stack.valid() && marked_types(*old(c)) && marked_types(*c)),
             verus_proof_expr!(suffix_of(*old(c),body) && suffix_of(*old(c),*c)),
             verus_proof_expr!(started > 0 ==> body.position > old(c).position),
+            verus_proof_expr!(match &child {
+                None => true,
+                Some(v) => c.position > old(c).position && v.lanes.len() > 0 && v.bits <= 4096,
+            }),
+            verus_proof_expr!(stack.parents.len() <= path@.len()
+                && stack.parents@ == path@.take(stack.parents.len() as int)),
             body.position <= c.position, started <= 64,
         ]);
+        // Without reading or advancing the fold, a reduction either asks for an
+        // operand, pops a frame, or finishes the pending operation in this frame.
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((body.tokens.len(),64u64-started,c.tokens.len()));
+        verus_builtin::decreases((body.tokens.len(),64u64-started,c.tokens.len(),
+            child.is_some() as usize,stack.parents.len(),stack.frame.pending.is_some() as usize));
         #[cfg(verus_keep_ghost)]
         let before: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
-        let child = stack.fetch(c,host,&mut scope)?;
-        #[cfg(verus_keep_ghost)]
-        proof! { type_suffix(*old(c),before@,*c); }
-        let Some(value) = child else { continue };
-        #[cfg(verus_keep_ghost)]
-        let after: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
-        let step = match stack.advance(c,value,host,&mut scope) {
+        let plan = stack.frame.reduction(child.is_some());
+        if plan.mode == 7 {
+            child = stack.fetch(c,host,&mut scope)?;
+            #[cfg(verus_keep_ghost)]
+            {
+                path = verus_exec_expr!(Ghost(stack.parents@));
+                proof! {
+                    type_suffix(*old(c),before@,*c);
+                    assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
+                }
+            }
+            continue;
+        }
+        let step = match stack.reduce_child(c,child.take().unwrap(),plan) {
             Ok(step) => step,
             Err(e) => return Err(ReadError::Action(e)),
         };
         #[cfg(verus_keep_ghost)]
-        proof! { type_suffix(*old(c),after@,*c); }
-        match step {
-            Progress::Read => {}
-            Progress::Return(v) => return Ok(v),
-            Progress::Repeat(round,v) => {
+        proof! {
+            type_suffix(*old(c),before@,*c);
+            assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
+        }
+        let task = match step {
+            ExprStep::Read | ExprStep::Argument(_,None) => continue,
+            ExprStep::Return(v) => return Ok(v),
+            ExprStep::Resume(v) => { child = Some(v); continue; }
+            ExprStep::Apply(at,x,op,y) => EvalRequest::Apply(at,x,op,y),
+            ExprStep::Select(at,eq,parts) => EvalRequest::Select(at,eq,parts),
+            ExprStep::Byte(at,index,text) => EvalRequest::Byte(at,index,text),
+            ExprStep::Argument(at,Some(call)) => EvalRequest::Inline(at,call),
+            ExprStep::Fold(None,v) => {
+                scope.close();
+                child = Some(v);
+                continue;
+            }
+            ExprStep::Fold(Some(round),v) => {
                 let [mode,next] = scope.bind(round,v,started);
                 if mode == 0 { return Err(ReadError::State); }
                 if mode == 1 {
@@ -9243,8 +9210,13 @@ pub(crate) fn evaluate_expression<'a,'s,H:Reader<'a,'s>>(c: &mut Cursor<'a>, hos
                     proof! { type_suffix(*old(c),body,body); }
                 }
                 started = next;
+                continue;
             }
-        }
+        };
+        child = match lower_request(task,host,scope.plan()[1] as u16) {
+            Ok(v) => Some(v),
+            Err(e) => return Err(ReadError::Action(e)),
+        };
     }
 }
 
