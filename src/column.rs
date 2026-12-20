@@ -6886,6 +6886,7 @@ enum Prepared {
 }
 
 impl Procedure {
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.body_shape(), self.at == 2, input_type(ret),
             prefix == old(host).initial_nodes().len(),
