@@ -209,12 +209,12 @@ struct Reading<'a, 'src, 'env> {
 }
 
 impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
-    // verus-boundary 1306c602aa82533c0dbacd6247c49745bfdda411e43b711d2c2a4621ea7fb833 Supply the current parameter scope and retain the parser state after the explicit conditions.
-    fn explicit(&mut self, at: &mut column::Cursor<'src>) -> Result<Vec<Bound>> {
+    // verus-boundary f12de6dbfec421c7c770876b24e3fb39fb9ad28fd3e15b03418917a3345120d7 Supply the current parameter scope and retain the parser state after the explicit conditions.
+    fn predicate(&mut self, at: &mut column::Cursor<'src>, guard: bool) -> Result<Vec<Bound>> {
         self.parser.cursor = *at;
         let vars = Env { names: &self.names, context: self.context };
         let rows = self.parser.conditions(&vars, self.nodes, 0, &[])?.1;
-        self.post = *self.parser;
+        if !guard { self.post = *self.parser; }
         *at = self.parser.cursor;
         Ok(rows)
     }
@@ -226,17 +226,6 @@ impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
     fn seal(&mut self, size: usize) -> Symbols<Value> {
         self.nodes.body_len = size;
         std::mem::replace(&mut self.names, column::symbols())
-    }
-
-    // verus-boundary 8272a220358ec822eb97098b214d2e2bd5198030bfbd423daad617cfe47ceb59 Read the guard in the parameter scope and return the checked predicate prefix.
-    fn guard(&mut self, at: &mut column::Cursor<'src>, prefix: usize) -> Result<(Vec<Bound>,usize)> {
-        self.parser.cursor = *at;
-        let vars = Env { names: &self.names, context: self.context };
-        let guard = self.parser.conditions(&vars, self.nodes, 0, &[])?.1;
-        let end = column::predicate_end(&self.nodes.ordered, prefix, true)
-            .map_err(|_| "PROOF_GAP: guard arithmetic")?;
-        *at = self.parser.cursor;
-        Ok((guard,end))
     }
 
     // verus-boundary ef9964cfd37c1d3c285fe4b86b0fe7124bf55e47b451983f805b9fa261558d2a Supply a fresh local scope and the requested node store, reporting its actual final length.
@@ -282,11 +271,12 @@ impl<'src> column::ContractHost<'src> for Reading<'_, 'src, '_> {
     }
 }
 
-// verus-boundary bb76e374e4e9c8fd986a5eca46f330dbf683971a9490fe0b221b3136e9bcb7c0 Keep the original diagnostics for rejected returns and contracts.
+// verus-boundary 9a0480a1e7b3e184eec8d3b856f2ee95a63b1bfddbaabf089b351b4c91e4571f Keep the original diagnostics for rejected returns and contracts.
 fn return_error(e: column::ReturnError) -> String {
     use column::ReturnError::*;
     match e {
         Predicate => "PROOF_GAP: preconditions require scalar comparisons".into(),
+        GuardArithmetic => "PROOF_GAP: guard arithmetic".into(),
         Missing => "PARSE_ERROR: missing body".into(),
         LoopShape => "PROOF_GAP: countdown needs one scalar input and output",
         Shape => "TYPE_ERROR: return shape",

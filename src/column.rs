@@ -6839,12 +6839,23 @@ impl<T> BodyTrace for T {}
 pub(crate) trait BodyHost<'a>: ContractHost<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)),
-        ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
-            && final(at).position == final(self).clause_end() && r.unwrap()@ == final(self).explicit_rows()
-            && final(self).formals() == old(self).formals() && final(self).steps() == old(self).steps()
-            && final(self).reads() == old(self).reads(),
+        ensures r.is_ok() ==> {
+            let rows = r.unwrap();
+            let after = final(self).initial_nodes();
+            &&& suffix_of(*old(at),*final(at))
+            &&& final(self).formals() == old(self).formals() && final(self).reads() == old(self).reads()
+            &&& if guard {
+                &&& old(self).initial_nodes().len() <= after.len()
+                &&& after.take(old(self).initial_nodes().len() as int) == old(self).initial_nodes()
+                &&& final(self).steps() == old(self).steps().push(
+                    (Phase::Guard,Some(rows),None,after.len() as usize))
+            } else {
+                &&& final(at).position == final(self).clause_end() && rows@ == final(self).explicit_rows()
+                &&& final(self).steps() == old(self).steps()
+            }
+        },
     ))]
-    fn explicit(&mut self, at: &mut Cursor<'a>) -> Result<Conditions,String>;
+    fn predicate(&mut self, at: &mut Cursor<'a>, guard: bool) -> Result<Conditions,String>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r@ == self.initial_nodes(), r.len() <= 4096,
@@ -6856,15 +6867,6 @@ pub(crate) trait BodyHost<'a>: ContractHost<'a> {
             final(self).reads() == old(self).reads(),
     ))]
     fn seal(&mut self, size: usize) -> Symbols<Value>;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)),
-        ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && r.unwrap().1 >= prefix
-            && final(self).formals() == old(self).formals() && final(self).reads() == old(self).reads()
-            && final(self).steps() == old(self).steps().push(
-                (Phase::Guard,Some(r.unwrap().0),None,r.unwrap().1)),
-    ))]
-    fn guard(&mut self, at: &mut Cursor<'a>, prefix: usize) -> Result<(Conditions,usize),String>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)), mode <= 2, detached == (mode == 2),
@@ -6886,6 +6888,8 @@ enum Prepared {
 impl Procedure {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.body_shape(), self.at == 2, input_type(ret),
+            prefix == old(host).initial_nodes().len(),
+            forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(host).initial_nodes()[i]),
             well_marked(*old(body)), well_marked(*old(post)), old(host).steps().len() == 0,
         ensures r.is_ok() ==> {
             let h = final(host).steps();
@@ -6934,6 +6938,9 @@ impl Procedure {
                 verus_proof_expr!(plan.at == 2 ==> *body == *old(body)),
                 verus_proof_expr!(main.is_some() ==> host.steps()[if self.code[1] == 11 { 1int } else { 0 }].3 == size),
                 verus_proof_expr!(plan.body_prefix(host.steps(),prefix,ret,&guard,end,&main,&other)),
+                verus_proof_expr!(host.steps().len() == 0 ==> host.initial_nodes() == old(host).initial_nodes()),
+                verus_proof_expr!(prefix == old(host).initial_nodes().len()),
+                verus_proof_expr!(forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(host).initial_nodes()[i])),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(32 - plan.at);
@@ -6951,10 +6958,23 @@ impl Procedure {
             }
             match phase {
                 Phase::Matched => {}
-                Phase::Guard => match host.guard(body,prefix) {
-                    Ok((g,n)) => { guard = g; end = n; }
-                    Err(e) => return Err(Host(e)),
-                },
+                Phase::Guard => {
+                    guard = match host.predicate(body,true) {
+                        Ok(g) => g,
+                        Err(e) => return Err(Host(e)),
+                    };
+                    let nodes = host.predicate_nodes();
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|i:int| 0 <= i < prefix implies predicate_node(#[trigger] nodes@[i]) by {
+                            assert(nodes@[i] == old(host).initial_nodes()[i]);
+                        }
+                    }
+                    end = match predicate_end(nodes,prefix,true) {
+                        Ok(n) => n,
+                        Err(_) => return Err(Return(ReturnError::GuardArithmetic)),
+                    };
+                }
                 Phase::Block(calls,mode) => match host.block(body,calls,mode,false) {
                     Ok((v,n)) => { main = Some(v); size = n; }
                     Err(e) => return Err(Host(e)),
@@ -10304,6 +10324,7 @@ pub fn fallback_path(nodes: usize) -> bool {
 #[derive(Debug)]
 pub(crate) enum ReturnError {
     Predicate,
+    GuardArithmetic,
     Missing,
     LoopShape,
     Shape,
@@ -10508,7 +10529,7 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             let before = *self;
             match action {
-                1 => match host.explicit(self) {
+                1 => match host.predicate(self,false) {
                     Ok(rows) => pre = rows,
                     Err(e) => return Err(Host(e)),
                 },
@@ -10585,6 +10606,8 @@ impl Definition {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires well_marked(*old(body)), well_marked(*old(post)), input_type(ret),
         old(host).formals().valid(), old(host).steps().len() == 0, old(host).reads().len() == 0,
+        prefix == old(host).initial_nodes().len(),
+        forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(host).initial_nodes()[i]),
     ensures r.is_ok() ==> {
         let d = r.unwrap();
         let h = final(host).steps();

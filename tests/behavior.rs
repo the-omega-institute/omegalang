@@ -10744,6 +10744,20 @@ fn assembled_functions_keep_only_their_own_limits_and_obligations() {
 }
 
 #[test]
+fn definition_entry_reuses_the_wide_precondition_for_the_guard() {
+    let src = "fn read(x:Nat[128],y:Nat[128])->(bool,Nat[128])
+        witness(x=[0,1],y=[1,0]) requires x>=y
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        {if x>=y {return (true,x-y);} else {return (false,x);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.requires, f.guard);
+    assert_eq!(f.predicate_len, 2);
+    assert_eq!(native::interpret(&f,&[0,1,1,0]).unwrap(),(true,vec![u64::MAX,0]));
+    assert!(native::interpret(&f,&[0,0,1,0]).is_err());
+}
+
+#[test]
 fn definition_entry_checks_the_predicate_before_the_saved_clause() {
     let head = "fn read(x:U64)->U64 witness(x=1) requires";
     for (rest, first) in [
