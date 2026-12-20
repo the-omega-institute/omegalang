@@ -4176,6 +4176,35 @@ fn connection_binds_each_source_and_rejects_invalid_addresses() {
 }
 
 #[test]
+fn circuit_rejects_inputs_outside_the_declared_or_completed_rows() {
+    use column::{Atom::*, Node, Op, Origin};
+    let mut f = front::parse("fn inc(x:U64)->U64 witness(x=1) requires x<=3
+        ensures result==x+1 {return x+1;}").unwrap().remove(0);
+    let reject = |bad: &front::Function| {
+        let err = finite::Circuit::default().lower(bad).err().unwrap();
+        assert_eq!(err, "PROOF_GAP: invalid OC01 gate plan");
+    };
+    assert!(finite::Circuit::default().lower(&f).is_ok());
+    let original = f.nodes[0];
+    for missing in [Param(1), Temp(1), Temp(usize::MAX)] {
+        let bad = &mut f;
+        bad.nodes[0] = Node::Binary(Op::Add, missing, Const(1));
+        reject(bad);
+        bad.nodes[0] = Node::Select { left: Param(0), right: Const(3), yes: Param(0), no: missing };
+        reject(bad);
+        bad.nodes[0] = original;
+        bad.post.push((Param(0), missing));
+        reject(bad);
+        bad.post.pop();
+        bad.checks.push(((missing, Const(1)), Origin::Width));
+        reject(bad);
+        bad.checks.pop();
+    }
+    f.requires.push((Temp(0), Const(4)));
+    reject(&f);
+}
+
+#[test]
 fn circuit_obligations_visit_exact_ranges_and_stop_at_the_first_error() {
     struct Trace(Vec<(u64, u64, u64, u64)>, usize);
     impl column::WireHost for Trace {
@@ -5657,7 +5686,7 @@ fn node_wiring_keeps_the_selected_source_and_masks_the_arithmetic_fault() {
     let mut rows = Vec::new();
     let w = [2,131,1,1];
     let mut emit = |node| {
-        let result = column::emit_node(&mut circuit,node,false,1,&w,&rows,false,"full").unwrap();
+        let result = column::emit_node(&mut circuit,node,false,2,1,&w,&rows,false,"full","invalid").unwrap();
         rows.push(result.out);
         result
     };

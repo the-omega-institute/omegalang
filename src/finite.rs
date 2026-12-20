@@ -142,19 +142,6 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 621e9710daac603f36b2cf50c8d36f0c5d4a032e849928ee86bbf1349ada9cbf Store each live wire and the selected source for its LRAT proof.
-    fn record(&mut self, wire: Wire, check: Option<(Bound, &Values)>) {
-        let (same, choice) = check.map_or((false, false), |((a, b), _)| {
-            (a == b, self.choices.contains_key(&a))
-        });
-        match (column::collect(wire, same, choice), check) {
-            (0, _) => return,
-            (2, Some(((a, _), values))) => { self.reflexive.insert(wire, values.word(a)); }
-            (3, Some(((a, _), _))) => { self.call_goals.insert(wire, a); }
-            _ => {}
-        }
-        self.faults.insert(wire);
-    }
     // verus-boundary a88f44e75a355f4be259e131f732706b26e15569d1ea08a3e995d274a9c4b610 Supply the SSA dimensions, tables and initial wires to the verified traversal.
     pub(crate) fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         let lists = [&f.requires, &f.guard, &f.post, &f.otherwise];
@@ -255,49 +242,33 @@ struct Wiring<'a> {
     wires: [Wire; 4],
 }
 
+impl column::WireSink for Circuit {
+    // verus-boundary ed7ee9e33b1e5eba9773109550c6012bd4d4201e776f47c1a54c67df6f2d80ec Store the chosen operands and selector at the supplied SSA index.
+    fn remember(&mut self, index: usize, choice: (Wire, Atom, Atom)) {
+        self.choices.insert(Atom::Temp(index), choice);
+    }
+
+    // verus-boundary 1135fd3db107d64bab1d683198c20e81f8b2989ef94908bdba9d1ad2f532190a Store each live wire and the selected source for its LRAT proof.
+    fn record(&mut self, wire: Wire, check: Option<(Bound, &[Word])>) {
+        let (same, choice) = check.map_or((false, false), |((a, b), _)| {
+            (a == b, self.choices.contains_key(&a))
+        });
+        match (column::collect(wire, same, choice), check) {
+            (0, _) => return,
+            (2, Some(((a, _), values))) => { self.reflexive.insert(wire, column::operand_wires(a,values)); }
+            (3, Some(((a, _), _))) => { self.call_goals.insert(wire, a); }
+            _ => {}
+        }
+        self.faults.insert(wire);
+    }
+}
+
 impl column::WireHost for Wiring<'_> {
-    // verus-boundary e42b60e768247a923d59244514d9a8e040bf59c45cd6b35f7017c0fb394ffbe8 Supply the requested rows and store each output, selection and fault under its original index.
+    // verus-boundary b47478d0b1bb704176e7c0ba483e5f518b4a6c6d827d269a36fcc1643a96042f Supply the current circuit, SSA and mutable tables for this scheduled visit.
     fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<()> {
-        let c = &mut *self.circuit;
-        let v = &mut self.values;
-        let w = &mut self.wires;
-        use column::Visit;
-        let row = column::connection(op,i,a,b,&self.f,v.0.len(),self.words.len(),self.next)
-            .ok_or(BAD_PLAN)?;
-        let goal = match row.source {
-            Visit::Invert => row.invert(c,w)?,
-            Visit::Bound((x,y)) => row.compare(c,w,&v.word(x),&v.word(y),c.compact)?,
-            Visit::Local((x,y)) => {
-                let fault = row.compare(c,w,&v.word(x),&v.word(y),c.compact)?;
-                c.record(fault,Some(((x,y),v)));
-                return Ok(());
-            }
-            Visit::Equality((x,y)) => {
-                let (ab,ba) = column::emit_branch(c,&v.word(x),&v.word(y),w[row.enable],true)?;
-                for (l,r) in ab.into_iter().zip(ba) {
-                    c.record(l,None);
-                    c.record(r,None);
-                }
-                return Ok(());
-            }
-            Visit::State(x,y) => row.compare(c,w,&self.words[x],&self.words[y],c.compact)?,
-            Visit::Update(x,y,z) => {
-                let (out,fault) = row.decrement(c,w,&self.words[x],&self.words[y],c.compact)?;
-                self.words[z] = out;
-                fault
-            }
-            Visit::Ssa(index,node,pred) => {
-                let result = column::emit_node(c,node,pred,self.f.checks.len(),w,&v.0,c.compact,GAP)?;
-                if let Some(choice) = result.choice {
-                    c.choices.insert(Atom::Temp(index), choice);
-                }
-                c.record(result.goal,result.same.map(|bound| (bound,&*v)));
-                v.0.push(result.out);
-                return Ok(());
-            }
-        };
-        c.record(goal,None);
-        Ok(())
+        let compact = self.circuit.compact;
+        column::execute_wire(self.circuit, &self.f, &mut self.values.0, self.words, self.next,
+            &mut self.wires, op, i, a, b, compact, GAP, BAD_PLAN)
     }
 }
 
