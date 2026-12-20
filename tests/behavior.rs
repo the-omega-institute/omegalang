@@ -4209,6 +4209,29 @@ fn circuit_obligations_apply_only_on_the_corresponding_branch() {
 }
 
 #[test]
+fn circuit_obligations_keep_the_guard_separate_from_every_failed_slot() {
+    let src = "fn pay(x:Reg[2],y:Reg[2])->(bool,Reg[2])
+        witness(x=[1,1],y=[1,0]) requires forall i in 0..2 => x[i]<=2
+        ensures result.0==true ==> (forall i in 0..2 => x[i]>=y[i] && result.1[i]==x[i]-y[i])
+        ensures result.0==false ==> (exists i in 0..2 => x[i]<y[i]) && result.1==x
+        {if x>=y {return (true,x-y);} else {return (false,x);}}";
+    let mut f = front::parse(src).unwrap().remove(0);
+    let bad = (front::Atom::Const(0), front::Atom::Const(1));
+    for (x,y) in [(1,1),(1,0),(0,1),(0,0),(2,2),(3,1),(1,3)] {
+        let args = [x,y,1,1];
+        let pass = x >= 1 && y >= 1;
+        let filter = x <= 2 && y <= 2;
+        assert_eq!(circuit_flags(&f,&args), (filter,pass,false));
+        f.post.push(bad);
+        assert_eq!(circuit_flags(&f,&args), (filter,pass,pass));
+        f.post.pop();
+        f.otherwise.push(bad);
+        assert_eq!(circuit_flags(&f,&args), (filter,pass,!pass));
+        f.otherwise.pop();
+    }
+}
+
+#[test]
 fn circuit_obligations_keep_unused_arithmetic_and_call_bounds() {
     for (ty, maximum) in [("Nat[8]", 255), ("U64", u64::MAX)] {
         let src = format!("fn hidden(x:{ty})->{ty} witness(x=0) requires 0<=x

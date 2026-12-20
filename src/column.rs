@@ -15832,6 +15832,118 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     Ok((out,flag))
 }
 
+pub(crate) struct Connection {
+    pub source: u64,
+    pub step: u64,
+    prior: usize,
+    pub enable: usize,
+}
+
+// Loop rows use the iteration field for their branch and both operands for words.
+// Ordinary rows use it as a list index and the destination as their branch.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == ((op == 1 || 5 <= op <= 15)
+            && (if op >= 11 { i < 4 } else { b < 4 })
+            && ((op == 8 || op == 9) ==> a < 4)),
+        r.is_some() ==> {
+            let row = r.unwrap();
+            &&& row.prior < 4 && row.enable < 4
+            &&& row.source == (if op == 10 { 4u64 } else if op > 10 { 3 }
+                else if op >= 8 { 0 } else if op == 6 { 2 } else { 1 })
+            &&& row.step == (if 11 <= op <= 14 { op - 10 } else { op as int })
+            &&& row.enable == (if op >= 11 { i } else { b })
+            &&& row.prior == (if op == 5 { 3 } else if op == 1 { b }
+                else if op == 8 || op == 9 { a } else { 0 })
+        },
+))]
+pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64) -> Option<Connection> {
+    if op != 1 && (op < 5 || op > 15) { return None; }
+    let (_, [source, step, prior, enable]) = generated_lrat::omega_connection([op,i,a,b]);
+    if prior >= 4 || enable >= 4 { return None; }
+    Some(Connection { source, step, prior: prior as usize, enable: enable as usize })
+}
+
+impl Connection {
+    // A premise can accumulate into the very slot it reads. A failed guard
+    // accumulates separately, leaving the active branch intact.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(host).levels()), self.enable < 4, self.prior < 4,
+            1 <= self.step <= 6, self.step == 2 ==> self.enable != self.prior,
+        ensures r.is_ok() ==> {
+            let t = old(host).levels();
+            let le = lane_value(*left,t,64) <= lane_value(*right,t,64);
+            let on = t[old(w)[self.enable as int] as int];
+            let p = t[old(w)[self.prior as int] as int];
+            &&& final(host).levels() == t
+            &&& forall|j:int| 0 <= j < 4 ==> {
+                let wire = #[trigger] final(w)[j];
+                if j == self.prior && self.step == 1 { t[wire as int] == (p && le) }
+                else if j == self.prior && self.step == 5 { t[wire as int] == (p || !le) }
+                else if j == self.enable && self.step == 2 { t[wire as int] == le }
+                else { wire == old(w)[j] }
+            }
+            &&& if self.step <= 2 { r.unwrap() == 1 }
+                else { t[r.unwrap() as int] == (on && (if self.step == 3 { le } else { !le })) }
+        },
+    ))]
+    pub(crate) fn compare<H: GateHost>(&self, host: &mut H, w: &mut [u16;4],
+        left: &[u16;64], right: &[u16;64], compact: bool) -> Result<u16,String>
+    {
+        let (acc, branch, fault) = emit_compare(host, self.step, left, right,
+            w[self.prior], w[self.enable], compact)?;
+        w[self.prior] = acc;
+        if self.enable != self.prior { w[self.enable] = branch; }
+        Ok(fault)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(host).levels()), self.enable < 4, self.prior < 4,
+            self.step == 8 || self.step == 9,
+        ensures r.is_ok() ==> {
+            let t = old(host).levels();
+            let absent = !t[old(w)[self.prior as int] as int];
+            &&& final(host).levels() == t
+            &&& forall|j:int| 0 <= j < 4 ==> {
+                let wire = #[trigger] final(w)[j];
+                if j == self.enable && self.step == 8 { t[wire as int] == absent }
+                else { wire == old(w)[j] }
+            }
+            &&& if self.step == 8 { r.unwrap() == 1 }
+                else { t[r.unwrap() as int] == (t[old(w)[self.enable as int] as int] && absent) }
+        },
+    ))]
+    pub(crate) fn invert<H: GateHost>(&self, host: &mut H, w: &mut [u16;4]) -> Result<u16,String> {
+        let x = w[self.prior];
+        let absent = emit_gate(host,0,x,x)?;
+        if self.step == 8 {
+            w[self.enable] = absent;
+            Ok(1)
+        } else {
+            emit_gate(host,1,w[self.enable],absent)
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(host).levels()), self.enable < 4, self.step == 15,
+        ensures r.is_ok() ==> {
+            let t = old(host).levels();
+            let (out, fault) = r.unwrap();
+            let x = lane_value(*left,t,64);
+            let y = lane_value(*right,t,64);
+            &&& final(host).levels() == t
+            &&& t[fault as int] == (t[w[self.enable as int] as int] && x < y)
+            &&& x >= y ==> lane_value(out,t,64) == x-y
+        },
+    ))]
+    pub(crate) fn decrement<H: GateHost>(&self, host: &mut H, w: &[u16;4],
+        left: &[u16;64], right: &[u16;64], compact: bool) -> Result<([u16;64],u16),String>
+    {
+        let (out, borrow) = emit_lane(host,left,right,0,true,false,1,compact)?;
+        Ok((out, emit_gate(host,1,w[self.enable],borrow)?))
+    }
+}
+
 // One comparison updates the running condition, a branch wire, and a
 // fault. Unused outputs retain their original wires or the false wire.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

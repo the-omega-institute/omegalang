@@ -1,5 +1,21 @@
 module compiler::lrat;
 
+// Decode one visit. Sources: 0 no words, 1 bound, 2 local check,
+// 3 independent loop words, 4 SSA. Then action, accumulator and enable.
+fn connection(op:U64,i:U64,a:U64,b:U64) -> Reg[4]
+    witness(op=5,i=0,a=1,b=1) requires 1<=op && op<=15
+    ensures result==[select(op<=7,select(op==6,2,1),select(op<=9,0,select(op==10,4,3))),
+        select(op<=10,op,select(op==15,15,select(op<=11,1,select(op==12,2,select(op==13,3,4))))),
+        select(op==1,b,select(op==5,3,select(op==8,a,select(op==9,a,0)))),
+        select(op<=10,b,i)]
+{
+    let source=select(op<=7,select(op==6,2,1),select(op<=9,0,select(op==10,4,3)));
+    let test=select(op<=11,1,select(op==12,2,select(op==13,3,4)));
+    let action=select(op<=10,op,select(op==15,15,test));
+    let acc=select(op==1,b,select(op==5,3,select(op==8,a,select(op==9,a,0))));
+    return [source,action,acc,select(op<=10,b,i)];
+}
+
 // The caller supplies each wire and its signed negative as word bits.
 // Equal inputs still have two forward clause IDs.
 fn nand(a:U64,b:U64,z:U64,na:U64,nb:U64,nz:U64) -> Reg[9]
