@@ -168,14 +168,14 @@ impl Circuit {
         self.execute_plan(f, &steps, &mut [], 0)
     }
 
-    // verus-boundary 8f59322f0706b8079fe4bc069b86d05b2fffde708a45a4ca2981cc71a8a4d06c Bind the SSA, check cursor and optional countdown words to one wire traversal.
+    // verus-boundary ea93c8aa458d443844110cdbdde31149a7722606831e61f74ec142782debfbed Bind the SSA, ordered checks and optional countdown words to one wire traversal.
     fn execute_plan(&mut self, f: &Function, steps: &[u64], words: &mut [Word], next: usize)
         -> Result<(Wire, Wire, Values)>
     {
         // Slot 3 accumulates guard failures or enables unconditional induction checks.
         let wires = [T, T, F, if words.is_empty() { F } else { T }];
         let mut run = Wiring {
-            circuit: self, f, values: Values::default(), checks: f.checks.keys(),
+            circuit: self, f, values: Values::default(),
             lists: [&f.requires, &f.guard, &f.post, &f.otherwise], wires, words, next,
         };
         column::run_wires(&mut run, steps)?;
@@ -251,7 +251,6 @@ struct Wiring<'a> {
     circuit: &'a mut Circuit,
     f: &'a Function,
     values: Values,
-    checks: std::collections::btree_map::Keys<'a, Bound, &'static str>,
     words: &'a mut [Word],
     next: usize,
     lists: [&'a Vec<Bound>; 4],
@@ -259,7 +258,7 @@ struct Wiring<'a> {
 }
 
 impl column::WireHost for Wiring<'_> {
-    // verus-boundary 948f204e66e74c8c0158ed258555ae94b8e1dd5e5d1fdeb58269f05b29b594bc Supply the requested rows and store each output, selection and fault under its original index.
+    // verus-boundary 6fa2cc46ed6ff127b47be786de3c300471824e10f13a5d2f095fe177a22db4c9 Supply the requested rows and store each output, selection and fault under its original index.
     fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<()> {
         let c = &mut *self.circuit;
         let v = &mut self.values;
@@ -270,7 +269,7 @@ impl column::WireHost for Wiring<'_> {
             0 => row.invert(c,w)?,
             1 | 2 => {
                 let local = row.source == 2;
-                let &(x,y) = if local { self.checks.next().ok_or(BAD_PLAN)? }
+                let &(x,y) = if local { &self.f.checks.get(i).ok_or(BAD_PLAN)?.0 }
                     else { &self.lists[a][i] };
                 let (left,right) = (v.word(x),v.word(y));
                 if row.step == 7 {

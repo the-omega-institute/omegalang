@@ -89,7 +89,7 @@ fn define(i: usize, node: Node, pred: bool, text: &mut String, failures: &mut Ve
     }
 }
 
-// verus-boundary 1c784483860c35371ee1a58c2c12ef359f3714fc4319b4dafb7b3d49a8f55a8b Traverse the selected query sections, collecting terms in SSA order.
+// verus-boundary e1250e41036c01d3f09a8b8ce2d8fac63d40f0b4e80ac38bfbca8203d1992c2a Traverse the selected query sections, collecting terms in SSA order.
 fn query(f: &Function, bug: bool) -> String {
     let mut text = String::new();
     let mut failures = vec![];
@@ -129,7 +129,7 @@ fn query(f: &Function, bug: bool) -> String {
                     failures.push(expand(omega_smt_clause, phase, &[&term(a), &term(b)]));
                 };
                 match phase {
-                    6 => f.checks.keys().for_each(&mut append),
+                    6 => f.checks.iter().map(|r| &r.0).for_each(&mut append),
                     7 => f.post.iter().for_each(&mut append),
                     _ => f.otherwise.iter().for_each(&mut append),
                 }
@@ -185,7 +185,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
 }
 
 // Replay inputs with widened arithmetic and stop at the first concrete failure.
-// verus-boundary e99988b59ef2f5962dd9157ccd66b9564c31f654ac84a6f84a6d7befb526c2f7 Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
+// verus-boundary 1b231c802b63eb4319356904d9a3c8737b0f65455eddcefa641b3cc4ff80a65d Translate a solver model to an SSA diagnostic using the widened Verus reference evaluator.
 fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     let read = |a: Atom, t: &[u64]| match a {
         Atom::Param(i) => args[i],
@@ -230,7 +230,7 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
         }
     }
     if active {
-        for (&(a, b), &reason) in &f.checks {
+        for &((a, b), reason) in &f.checks {
             if read(a, &values) > read(b, &values) {
                 return Ok(Some(reason.into()));
             }

@@ -39,10 +39,10 @@ fn order_pair(f: &Function, source: OrderSource) -> Option<Bound> {
     column::order_pair(source, f.inputs, f.predicate_len, !f.fallback.is_empty(), f.countdown.is_some())
 }
 
-// verus-boundary af77a3bcf47ec02851dd38f4d98c9c867ab93ee7c86233bb5aa3c8aad7633b73 Enumerate candidate nodes and checks in the same order as validation for the finite producer.
+// verus-boundary cd1b499c2b11739975431ed15e5a1e2ccaf64c6f3bd1e9d0e11de79b27724412 Enumerate candidate nodes and checks in the same order as validation for the finite producer.
 pub fn order_targets(f: &Function) -> impl Iterator<Item = Bound> + '_ {
     f.nodes.iter().enumerate().map(|(i, &n)| OrderSource::Node(i, n))
-        .chain(f.checks.iter().map(|(&pair, &why)| OrderSource::Check(pair, why == "call precondition")))
+        .chain(f.checks.iter().map(|&(pair, why)| OrderSource::Check(pair, why == "call precondition")))
         .filter_map(|source| order_pair(f, source))
 }
 
@@ -57,7 +57,7 @@ pub fn validate(f: &Function) -> Result<()> {
     f.backend().validate().map_err(|e| validation_error(f, e))
 }
 
-// verus-boundary 129337cea6b5465efc307dced74cab96e3d375f58d768bda265031fcfac875a6 Resolve the first failing check against the original ordered diagnostic table.
+// verus-boundary ddbbc867f97f5d18ad973f24027e08c19bac142544929f37cdd49cc25d4f257e Resolve the first failing check against the original ordered diagnostic table.
 fn validation_error(f: &Function, error: column::ValidationError) -> String {
     use column::ValidationError::*;
     match error {
@@ -70,7 +70,7 @@ fn validation_error(f: &Function, error: column::ValidationError) -> String {
         Node(_,3) => "PROOF_GAP: invalid carry".into(),
         Node(_,_) => "PROOF_GAP: invalid operand".into(),
         Check(i) => {
-            let (&(a,b),reason) = f.checks.iter().nth(i).unwrap();
+            let ((a,b),reason) = f.checks[i];
             format!("PROOF_GAP: {reason} {a:?} <= {b:?}")
         }
     }

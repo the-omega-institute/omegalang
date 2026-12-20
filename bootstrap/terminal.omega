@@ -40,6 +40,19 @@ fn name_order(a:U64,b:U64) -> U64
     return select(a<=b,select(b<=a,0,1),2);
 }
 
+// Order local checks by the tag and value of each endpoint.
+fn edge_order(a:Reg[4],b:Reg[4]) -> U64
+    witness(a=[0,3,1,7],b=[0,3,1,8]) requires 0<=a[0]
+    ensures result==select(name_order(a[0],b[0])==0,
+        select(name_order(a[1],b[1])==0,select(name_order(a[2],b[2])==0,
+        name_order(a[3],b[3]),name_order(a[2],b[2])),name_order(a[1],b[1])),name_order(a[0],b[0]))
+{
+    let x=name_order(a[0],b[0]);
+    let y=name_order(a[1],b[1]);
+    let z=name_order(a[2],b[2]);
+    return select(x==0,select(y==0,select(z==0,name_order(a[3],b[3]),z),y),x);
+}
+
 // Compare SSA keys from the first word to the ninth. A match on
 // a proper prefix requests the next word (3), never an exact hit.
 fn key_order(i:U64,a:U64,b:U64) -> U64

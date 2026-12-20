@@ -10946,26 +10946,19 @@ verus! {
         }
     }
 
-    pub(crate) closed spec fn local_recorded<H: BoundStore>(a: &H, b: &H, req: Local, ok: bool) -> bool {
-        &&& forall|n:usize| n <= 4096 && ((a.prefix() <= n) == covered_checks(a.reasons(),n))
-            ==> ((b.prefix() <= n) == #[trigger] covered_checks(b.reasons(),n))
-        &&& match intended(req) {
+    pub(crate) closed spec fn local_recorded(a: &Checks, b: &Checks, req: Local, ok: bool) -> bool {
+        match intended(req) {
             None => ok && *b == *a,
-            Some((k,reason)) => {
-                &&& ok == (a.reasons().len() < 4096 ||
-                    (a.reasons().len() == 4096 && a.reasons().contains_key(k)))
-                &&& if !ok || a.reasons().contains_key(k) { *b == *a }
-                    else { b.reasons() == a.reasons().insert(k,reason) }
-            },
+            Some(row) => a.registered(b,row,ok),
         }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires match req { Local::Word(_,WordLimit::Bits(b)) => b <= 4096, _ => true },
-    ensures local_recorded(old(table),final(table),req,r),
+    requires old(table).valid(), match req { Local::Word(_,WordLimit::Bits(b)) => b <= 4096, _ => true },
+    ensures final(table).valid(), local_recorded(old(table),final(table),req,r),
 ))]
-pub(crate) fn apply_local<H: BoundStore>(table: &mut H, req: Local) -> bool {
+pub(crate) fn apply_local(table: &mut Checks, req: Local) -> bool {
     let (key, reason) = match req {
         Local::Width(Some(k)) => (k,"bit width"),
         Local::Width(None) => return true,
@@ -10990,16 +10983,16 @@ pub(crate) enum Full { Nodes, Bounds }
 
 impl NodeIndex {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires ssa_indexed(old(self),old(nodes)@), body <= old(nodes).len(),
+        requires old(table).valid(), ssa_indexed(old(self),old(nodes)@), body <= old(nodes).len(),
             base + old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
             match width { Some(bits) => bits <= 4096, None => true },
-        ensures ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
+        ensures final(table).valid(), ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
             final(cache).aligned(final(nodes)@.take(body as int)),
             final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
             match r {
                 Err(Full::Nodes) => *final(table) == *old(table) && final(nodes)@ == old(nodes)@
                     && base + old(nodes).len() == 4096,
-                Err(Full::Bounds) => *final(table) == *old(table) && old(table).reasons().len() >= 4096,
+                Err(Full::Bounds) => *final(table) == *old(table) && old(table).reasons.len() >= 4096,
                 Ok(a) => {
                     &&& final(nodes)@ == old(nodes)@ ||
                         (final(nodes)@ == old(nodes)@.push(node) && a == Atom::Temp(old(nodes).len()))
@@ -11013,9 +11006,9 @@ impl NodeIndex {
                 },
             },
     ))]
-    pub(crate) fn bind_checked<H: BoundStore>(&mut self, nodes: &mut Vec<Node>, node: Node,
+    pub(crate) fn bind_checked(&mut self, nodes: &mut Vec<Node>, node: Node,
         base: usize, body: usize, cache: &mut WordCache, views: &Projections, retry: bool,
-        width: Option<u16>, table: &mut H) -> Result<Atom,Full>
+        width: Option<u16>, table: &mut Checks) -> Result<Atom,Full>
     {
         let Some((a,k)) = self.bind_ssa(nodes,node,base,body,cache,views,retry,width)
             else { return Err(Full::Nodes) };
@@ -11055,42 +11048,214 @@ fn needed(a: Atom) -> usize {
     generated_decl::omega_needed([tag,i]).1[0] as usize
 }
 
+pub type Check = (Edge, &'static str);
+
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
+pub(crate) struct Checks {
+    reasons: Vec<Check>,
+    order: Vec<u16>,
+    pub prefix: usize,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) trait BoundState {
-        spec fn reasons(&self) -> Map<(Atom,Atom), &'static str>;
-        spec fn prefix(&self) -> usize;
-    }
-
     pub open spec fn depth_needed(a: Atom) -> int {
         match a { Atom::Temp(i) => if i < 4096 { i + 1 } else { 4097 }, _ => 0 }
     }
 
-    pub open spec fn covered_checks(m: Map<(Atom,Atom), &'static str>, n: usize) -> bool {
-        forall|k:(Atom,Atom)| #[trigger] m.contains_key(k) ==> retained(k.0,n) && retained(k.1,n)
+    pub open spec fn rank(a: Atom) -> int {
+        match a {
+            Atom::Param(i) => i as int,
+            Atom::Const(n) => 18446744073709551616 + n,
+            Atom::Temp(i) => 36893488147419103232 + i,
+        }
+    }
+
+    pub open spec fn edge_before(a: Edge, b: Edge) -> bool {
+        rank(a.0) < rank(b.0) || (rank(a.0) == rank(b.0) && rank(a.1) < rank(b.1))
+    }
+
+    pub open spec fn covered_checks(rows: Seq<Check>, n: usize) -> bool {
+        forall|i:int| 0 <= i < rows.len() ==> retained(#[trigger] rows[i].0.0,n) && retained(rows[i].0.1,n)
+    }
+
+    impl Checks {
+        pub closed spec fn rows(&self) -> Seq<Check> {
+            Seq::new(self.order.len() as nat, |i:int| self.reasons@[self.order@[i] as int])
+        }
+
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.reasons.len() <= 4096
+            &&& self.order.len() == self.reasons.len()
+            &&& forall|i:int| 0 <= i < self.order.len() ==>
+                #[trigger] self.order@[i] < self.reasons.len()
+            &&& forall|i:int,j:int| 0 <= i < j < self.reasons.len() ==>
+                edge_before(#[trigger] self.rows()[i].0, #[trigger] self.rows()[j].0)
+            &&& forall|n:usize| n <= 4096 ==>
+                (self.prefix <= n) == #[trigger] covered_checks(self.rows(),n)
+        }
+
+        closed spec fn contains(&self, k: Edge) -> bool {
+            exists|i:int| 0 <= i < self.reasons.len() && #[trigger] self.rows()[i].0 == k
+        }
+
+        closed spec fn gap(&self, k: Edge, p: int) -> bool {
+            &&& 0 <= p <= self.reasons.len()
+            &&& forall|i:int| 0 <= i < p ==> edge_before(#[trigger] self.rows()[i].0,k)
+            &&& forall|i:int| p <= i < self.reasons.len() ==> edge_before(k,#[trigger] self.rows()[i].0)
+        }
+
+        closed spec fn registered(&self, next: &Self, row: Check, ok: bool) -> bool {
+            &&& next.valid()
+            &&& ok == (self.reasons.len() < 4096 || self.contains(row.0))
+            &&& if !ok || self.contains(row.0) { *next == *self }
+                else { exists|p:int| self.gap(row.0,p) &&
+                    next.rows() == #[trigger] self.rows().insert(p,row) }
+        }
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait BoundState {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> BoundState for T {}
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.valid(), r.reasons.len() == 0, r.prefix == 0,
+))]
+pub(crate) fn empty_checks() -> Checks {
+    Checks { reasons: Vec::new(), order: Vec::new(), prefix: 0 }
+}
 
-pub(crate) trait BoundStore: BoundState + Sized {
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <= 2, (r == 0) == (a == b), (r == 1) == edge_before(a,b), (r == 2) == edge_before(b,a),
+))]
+pub(crate) fn edge_order(a: Edge, b: Edge) -> u64 {
+    let (i,x) = key(a.0);
+    let (j,y) = key(a.1);
+    let (s,u) = key(b.0);
+    let (t,v) = key(b.1);
+    generated_terminal::omega_edge_order([i,x,j,y,s,u,t,v]).1[0]
+}
+
+impl Checks {
+    // Only 16-bit indices move during insertion. The parser freezes the rows once.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.0 == self.reasons().len(), r.1 == self.prefix(),
+        requires self.valid(),
+        ensures r@ == self.rows(),
     ))]
-    fn dimensions(&self) -> (usize,usize);
+    pub(crate) fn ordered(&self) -> Vec<Check> {
+        let mut out = Vec::with_capacity(self.order.len());
+        while out.len() < self.order.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                self.valid(), out.len() <= self.order.len(),
+                verus_proof_expr!(forall|i:int| 0 <= i < out.len() ==> #[trigger] out@[i] == self.reasons@[self.order@[i] as int]),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.order.len()-out.len(),));
+            let slot = self.order[out.len()] as usize;
+            out.push(self.reasons[slot]);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(out@,self.rows())); }
+        out
+    }
 
-    // The host probes the exact key once, inserting only into an allowed vacant slot.
-    #[cfg_attr(verus_keep_ghost, verus_spec(known =>
-        requires allow ==> old(self).reasons().len() < 4096,
-        ensures known == old(self).reasons().contains_key(key),
-            if known || !allow { *final(self) == *old(self) }
-            else { final(self).reasons() == old(self).reasons().insert(key,reason)
-                && final(self).prefix() == prefix },
+    // Probe the tail first. Checks on successive SSA outputs usually append.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r.is_none() == self.contains(k), r.is_some() ==> self.gap(k,r.unwrap() as int),
     ))]
-    fn entry(&mut self, key: (Atom,Atom), reason: &'static str, allow: bool, prefix: usize) -> bool;
+    fn vacancy(&self, k: Edge) -> Option<usize> {
+        let rows = &self.order;
+        #[cfg(verus_keep_ghost)]
+        let sorted: Ghost<Seq<Check>> = verus_exec_expr!(Ghost(self.rows()));
+        let mut lo = 0;
+        let mut hi = rows.len();
+        while lo < hi {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                self.valid(), lo <= hi, hi <= rows.len(),
+                verus_proof_expr!(rows@ == self.order@),
+                verus_proof_expr!(sorted@ == self.rows()),
+                verus_proof_expr!(forall|i:int| 0 <= i < lo ==> edge_before(#[trigger] sorted@[i].0,k)),
+                verus_proof_expr!(forall|i:int| hi <= i < rows.len() ==> edge_before(k,#[trigger] sorted@[i].0)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((hi-lo,));
+            let mid = if hi == rows.len() { hi-1 } else { (lo+hi)/2 };
+            let index = rows[mid] as usize;
+            let cmp = edge_order(k,self.reasons[index].0);
+            let [a,b,hit] = generated_terminal::omega_probe([
+                lo as u64,mid as u64,hi as u64,cmp,
+            ]).1;
+            if hit == 1 {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(self.rows()[mid as int].0 == k); }
+                return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|i:int| 0 <= i < a implies edge_before(#[trigger] self.rows()[i].0,k) by {
+                    if cmp == 2 && i < mid { assert(edge_before(self.rows()[i].0,self.rows()[mid as int].0)); }
+                }
+                assert forall|i:int| b <= i < rows.len() implies edge_before(k,#[trigger] self.rows()[i].0) by {
+                    if cmp == 1 && mid < i { assert(edge_before(self.rows()[mid as int].0,self.rows()[i].0)); }
+                }
+            }
+            lo = a as usize;
+            hi = b as usize;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < rows.len() implies #[trigger] self.rows()[i].0 != k by {}
+        }
+        Some(lo)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).reasons.len() < 4096, old(self).gap(row.0,p as int),
+            prefix == vstd::math::max(old(self).prefix as int,
+                vstd::math::max(depth_needed(row.0.0),depth_needed(row.0.1))),
+        ensures final(self).valid(), final(self).rows() == old(self).rows().insert(p as int,row),
+    ))]
+    fn add(&mut self, p: usize, row: Check, prefix: usize) {
+        self.order.insert(p,self.reasons.len() as u16);
+        self.reasons.push(row);
+        self.prefix = prefix;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let a = old(self).rows();
+            let b = self.rows();
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                #[trigger] self.order@[i] < self.reasons.len() by {
+                if i != p { assert(old(self).order@[if i < p {i} else {i-1}] < a.len()); }
+            }
+            assert(ext_equal(b,a.insert(p as int,row)));
+            assert forall|i:int,j:int| 0 <= i < j < b.len() implies
+                edge_before(#[trigger] b[i].0, #[trigger] b[j].0) by {
+                if i != p && j != p {
+                    assert(edge_before(a[if i < p {i} else {i-1}].0,a[if j < p {j} else {j-1}].0));
+                }
+            }
+            assert forall|n:usize| n <= 4096 implies
+                (prefix <= n) == #[trigger] covered_checks(b,n) by {
+                assert((prefix <= n) == (old(self).prefix <= n &&
+                    retained(row.0.0,n) && retained(row.0.1,n)));
+                if prefix <= n {
+                    assert(covered_checks(a,n));
+                    assert forall|i:int| 0 <= i < b.len() implies
+                        retained(#[trigger] b[i].0.0,n) && retained(b[i].0.1,n) by {
+                        if i != p { assert(retained(a[if i < p {i} else {i-1}].0.0,n)); }
+                    }
+                } else if covered_checks(b,n) {
+                    assert(retained(b[p as int].0.0,n) && retained(b[p as int].0.1,n));
+                    assert forall|i:int| 0 <= i < a.len() implies
+                        retained(#[trigger] a[i].0.0,n) && retained(a[i].0.1,n) by {
+                        assert(retained(b[if i < p {i} else {i+1}].0.0,n));
+                    }
+                    assert(covered_checks(a,n));
+                    assert(old(self).prefix <= n);
+                }
+            }
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11105,47 +11270,19 @@ pub(crate) fn registration(used: usize, prior: usize, pair: (Atom,Atom)) -> (boo
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == (old(table).reasons().len() < 4096 ||
-            (old(table).reasons().len() == 4096 && old(table).reasons().contains_key(key))),
-        if !r || old(table).reasons().contains_key(key) {
-            *final(table) == *old(table)
-        } else {
-            final(table).reasons() == old(table).reasons().insert(key,reason)
-        },
-        forall|n:usize| n <= 4096 &&
-            ((old(table).prefix() <= n) == covered_checks(old(table).reasons(),n))
-            ==> ((final(table).prefix() <= n) == #[trigger] covered_checks(final(table).reasons(),n)),
+    requires old(table).valid(),
+    ensures final(table).valid(), old(table).registered(final(table),(key,reason),r),
 ))]
-pub(crate) fn register<H: BoundStore>(table: &mut H, key: (Atom,Atom), reason: &'static str) -> bool {
-    let (used, prior) = table.dimensions();
-    let (fresh, duplicate, prefix) = registration(used,prior,key);
-    if table.entry(key,reason,fresh,prefix) { return duplicate; }
-    if fresh {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|n:usize| n <= 4096 &&
-                ((old(table).prefix() <= n) == covered_checks(old(table).reasons(),n))
-                implies ((table.prefix() <= n) == #[trigger] covered_checks(table.reasons(),n)) by {
-                assert(n <= 4096);
-                assert((prefix <= n) == (prior <= n && retained(key.0,n) && retained(key.1,n)));
-                if table.prefix() <= n {
-                    assert(covered_checks(old(table).reasons(),n));
-                    assert forall|k:(Atom,Atom)| #[trigger] table.reasons().contains_key(k)
-                        implies retained(k.0,n) && retained(k.1,n) by {
-                        if k != key { assert(old(table).reasons().contains_key(k)); }
-                    }
-                } else if covered_checks(table.reasons(),n) {
-                    assert(table.reasons().contains_key(key));
-                    assert forall|k:(Atom,Atom)| #[trigger] old(table).reasons().contains_key(k)
-                        implies retained(k.0,n) && retained(k.1,n) by {
-                        assert(table.reasons().contains_key(k));
-                    }
-                }
-            }
-        }
+pub(crate) fn register(table: &mut Checks, key: Edge, reason: &'static str) -> bool {
+    let (fresh, duplicate, prefix) = registration(table.reasons.len(),table.prefix,key);
+    let Some(p) = table.vacancy(key) else { return duplicate; };
+    if !fresh { return false; }
+    table.add(p,(key,reason),prefix);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(table.rows() == old(table).rows().insert(p as int,(key,reason)));
     }
-    fresh
+    true
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -19218,6 +19355,21 @@ pub(crate) fn replacement_demand(first: usize, end: usize, sites: &[[u16;5]], ro
     Some(m)
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn wake_inputs(a: Seq<u16>, b: Seq<u16>, z: int, mode: u16, x: int, y: int)
+        requires
+            0 <= x < z < a.len(), 0 <= y < z,
+            b == a.update(z,mode).update(x,REBUILD).update(y,REBUILD),
+            a[z] != 0 ==> mode != 0,
+        ensures
+            b.len() == a.len(), b[z] == mode, b[x] == REBUILD, b[y] == REBUILD,
+            forall|i:int| 0 <= i < a.len() && a[i] != 0 ==> #[trigger] b[i] != 0,
+            forall|i:int| z < i < a.len() ==> #[trigger] b[i] == a[i],
+            forall|i:int| 0 <= i < z && #[trigger] b[i] != REBUILD ==> b[i] == a[i],
+    {}
+}
+
 /// Merge two descending sequences. Waking an input can only modify
 /// a lower wire, so no processed output changes again.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -19295,10 +19447,8 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
         images[y as usize] = REBUILD;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|w:int| 0 <= w < images.len() && prev@[w] != 0 implies
-                #[trigger] images@[w] != 0 by {
-                if w == z { assert(prev@[w] == REBUILD); }
-            }
+            assert(prev@[z as int] != 0 ==> prev@[z as int] == REBUILD);
+            wake_inputs(prev@, images@, z as int, mode, x as int, y as int);
             assert forall|k:int| i <= k < gates.len() && images@[first+k] == REBUILD implies
                 images@[#[trigger] gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {
                 if k == i { assert(mode == REBUILD && x == a && y == b); }

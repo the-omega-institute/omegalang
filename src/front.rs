@@ -3,7 +3,7 @@ use crate::{
     Result,
     column::{self, DeclError, SignatureError, Symbols, TypeError, Vocabulary, WordCache},
 };
-use std::{cell::RefCell, collections::BTreeMap, sync::LazyLock};
+use std::{cell::RefCell, sync::LazyLock};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
@@ -76,16 +76,16 @@ impl Value {
     }
 }
 
-pub type Function = column::Function<BTreeMap<Bound, &'static str>>;
+pub type Function = column::Function<Vec<column::Check>>;
 
 impl Function {
-    // verus-boundary 63d2979e569caba619e049f3a0664a26956f6ab6a972205ba4c72bd22c2d900f Borrow the shared SSA and bind ordered check keys and their call provenance once per definition.
+    // verus-boundary fa1b6b40172d337701171db4b53f428b615e2eabcaebdd3badd13c60588aaf2b Borrow the shared SSA and bind ordered check keys and their call provenance once per definition.
     pub(crate) fn backend(&self) -> column::BackendFunction<'_> {
         column::BackendFunction {
             name: &self.name, inputs: self.inputs, nodes: &self.nodes, predicate_len: self.predicate_len,
             pre: &self.requires, guard: &self.guard, result: &self.result, fallback: &self.fallback,
             countdown: self.countdown, witness: &self.witness, post: &self.post, otherwise: &self.otherwise,
-            checks: self.checks.iter().map(|(&key, &why)| (key, why == "call precondition")).collect(),
+            checks: self.checks.iter().map(|&(key, why)| (key, why == "call precondition")).collect(),
         }
     }
 }
@@ -97,11 +97,7 @@ struct Scope<'a> {
     first: usize,
     limit: usize,
 }
-#[derive(Default)]
-pub(crate) struct Checks {
-    pub(crate) reasons: BTreeMap<Bound, &'static str>,
-    pub(crate) prefix: usize,
-}
+pub(crate) use column::Checks;
 
 struct Env<'a> {
     names: &'a Symbols<Value>,
@@ -123,28 +119,6 @@ impl column::Callee for Function {
     fn layout(&self) -> (bool, bool, [usize; 5]) {
         (self.countdown.is_some(), !self.fallback.is_empty(),
             [self.params.len(), self.nodes.len(), self.requires.len(), self.checks.len(), self.result.len()])
-    }
-}
-
-impl column::BoundStore for Checks {
-    // verus-boundary 5fc28f45bca9876b595441313311a18b9118ba5152bac7a7778b5ee4d81d82d7 Read the count and prefix under the same exclusive table borrow.
-    fn dimensions(&self) -> (usize,usize) {
-        (self.reasons.len(), self.prefix)
-    }
-
-    // verus-boundary c2b9f11294501ed17e91b77aa5bf468fa960f63521267494f96c8d2409cfedb3 Probe the complete bound once and update the prefix only with a fresh insertion.
-    fn entry(&mut self, key: Bound, reason: &'static str, allow: bool, prefix: usize) -> bool {
-        use std::collections::btree_map::Entry;
-        match self.reasons.entry(key) {
-            Entry::Occupied(_) => true,
-            Entry::Vacant(slot) => {
-                if allow {
-                    slot.insert(reason);
-                    self.prefix = prefix;
-                }
-                false
-            }
-        }
     }
 }
 
@@ -367,9 +341,9 @@ impl column::CallHost for Evaluation<'_, '_, '_> {
         self.parser.intern(self.outer, self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
     }
 
-    // verus-boundary 3adc63c484cd50321b00c9e469758c0d5f84cfaa1e40d99a39d4fc2111a2a0d0 Read each ordered local check with its original reason.
+    // verus-boundary f87c7a3a3fc303e4d0249a04d085a4f79ef76e92a2b23ada1bc101854569a971 Read each ordered local check with its original reason.
     fn local(&mut self, i: usize) -> Option<(Bound, &'static str)> {
-        let (index, (&key, &reason)) = self.checks.next()?;
+        let (index, &(key, reason)) = self.checks.next()?;
         (i == index).then_some((key, reason))
     }
 
@@ -384,7 +358,7 @@ struct Evaluation<'a, 'src, 's> {
     parser: &'a mut Parser<'src>,
     outer: &'a Env<'s>,
     outer_lane: Option<(&'a str, usize)>,
-    checks: std::iter::Enumerate<std::collections::btree_map::Iter<'s, Bound, &'static str>>,
+    checks: std::iter::Enumerate<std::slice::Iter<'s, column::Check>>,
     nodes: &'a mut Nodes,
     token: usize,
     retry: bool,
@@ -531,7 +505,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary 3554a45fb64522111f9764d2c1d3cca452c5602cd10d3819e1407773adbeb236 Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary d107497f2c4119c677bc86552549572e91513db0102092f3cb2028584f9a9c01 Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -543,7 +517,7 @@ impl<'a> Parser<'a> {
         let token = at.position;
         let answer = column::evaluate_expression(&mut at, &mut Evaluation {
             parser: self, outer, outer_lane, nodes, token, retry: false,
-            checks: std::collections::btree_map::Iter::default().enumerate(),
+            checks: std::slice::Iter::default().enumerate(),
         });
         self.cursor = at;
         answer.map_err(|err| match err {
@@ -650,12 +624,12 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         }
     }
-    // verus-boundary 14d788e280e1ff486e4274ec6b4a9e881e5eae6d589daadc25ff3391d69d8f21 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary 1d887466f259745bb32d5435995b36d3e5865e27bb02468afea45e9c58703385 Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
         let column::Opening { name, input, open, same } = self.cursor.opening(types,binding,self.used_width)
             .map_err(|e| self.header_error(e))?;
-        let checks = RefCell::new(Checks::default());
+        let checks = RefCell::new(column::empty_checks());
         let column::Inputs { sig, symbols, count, witness, implicit } = input;
         let column::Signature { output: ret, pair, .. } = sig;
         self.used_width = sig.used;
@@ -688,7 +662,7 @@ impl<'a> Parser<'a> {
             })?;
         self.cursor = body;
         Ok(def.assemble(name.to_owned(), sig, count, witness, pre, nodes.ordered,
-            checks.into_inner().reasons, BTreeMap::new()))
+            checks.into_inner().ordered(), Vec::new()))
     }
 }
 
