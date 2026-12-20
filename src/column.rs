@@ -4709,7 +4709,7 @@ fn declaration_action(state: u64) -> u64 {
         else { state + 1 }),
 ))]
 pub fn declaration(state: u64, word: &[u8], exports: usize) -> u64 {
-    let (_, [look]) = generated_decl::omega_lead([
+    let (_, [look]) = generated_scanner::omega_lead([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
         decl_byte(word, 3), decl_byte(word, 4), decl_byte(word, 5),
     ]);
@@ -4865,7 +4865,7 @@ pub fn parameter(same: bool, role: u64, used: bool) -> (u64, bool) {
 pub enum Heading<'a> {
     End,
     Module(&'a [Token<'a>], usize),
-    Alias(&'a str),
+    Alias(&'a str, Type),
     Group(&'a str, Vec<u64>, usize, usize),
 }
 
@@ -4902,6 +4902,14 @@ verus! {
         }
     }
 
+    pub open spec fn pending_alias<'a>(head: Cursor<'a>, types: &Symbols<Type>, ty: Type, i: usize) -> bool {
+        exists|a: Cursor<'a>, b: Cursor<'a>| {
+            &&& suffix_of(head,a) && a.position == head.position + 3
+            &&& #[trigger] reads(a,b,None,*types,false,ty,false)
+            &&& suffix_of(head,b) && b.position == head.position + i
+        }
+    }
+
     pub open spec fn declared_widths(ts: Seq<Token<'_>>, ws: Seq<u64>) -> bool {
         &&& ws.no_duplicates()
         &&& forall|j: int| 0 <= j < ws.len() ==> {
@@ -4913,10 +4921,10 @@ verus! {
 }
 
 impl<'a> Cursor<'a> {
-    // Scan without publishing intermediates. An alias stops before its
-    // type so a bad type still takes priority over a missing semicolon.
+    // Resolve the type on a private cursor. Only the closing operation
+    // can commit the whole alias to the declaration stream.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires first <= exports <= 4096,
+        requires first <= exports <= 4096, types.checked_types(),
             old(self).position + old(self).tokens.len() <= 4096,
             forall|k: int| 0 <= k < old(self).tokens.len() ==>
                 #[trigger] old(self).tokens[k].operand <= 20
@@ -4933,8 +4941,10 @@ impl<'a> Cursor<'a> {
                     Heading::Module(path, begin) => n >= 3 && begin == exports
                         && path@ == ts.subrange(1, n - 1)
                         && ts[n - 1].raw.spec_bytes() == seq![b';'],
-                    Heading::Alias(name) => n == 3 && name == ts[1].raw
-                        && ts[2].raw.spec_bytes() == seq![b'='],
+                    Heading::Alias(name,ty) => n >= 5 && name == ts[1].raw
+                        && ts[2].raw.spec_bytes() == seq![b'='] && input_type(ty)
+                        && ts[n-1].raw.spec_bytes() == seq![b';']
+                        && pending_alias(*old(self),types,ty,(n-1) as usize),
                     Heading::Group(key, widths, start, limit) => start == first && limit == exports
                         && if widths.len() == 0 { n == 1 && ts[0].raw.spec_bytes() == seq![b'f',b'n'] }
                         else {
@@ -4947,7 +4957,11 @@ impl<'a> Cursor<'a> {
                 }
             },
     ))]
-    pub fn heading(&mut self, first: usize, exports: usize) -> Result<Heading<'a>, DeclError<'a>> {
+    pub(crate) fn heading(&mut self, first: usize, exports: usize, types: &Symbols<Type>)
+        -> Result<Heading<'a>, StreamError<'a>>
+    {
+        use StreamError::{Grammar, Signature};
+        let mut alias = None;
         let ts = self.tokens;
         let mut state = 0u64;
         let mut i = 0usize;
@@ -4958,12 +4972,15 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 first <= exports, exports <= 4096, i <= ts.len(),
+                verus_proof_expr!(types.checked_types() && alias.is_some() == (state == 8)),
+                verus_proof_expr!(state == 8 ==> i >= 4 && ts[2].raw.spec_bytes() == seq![b'=']
+                    && input_type(alias.unwrap()) && pending_alias(*self,types,alias.unwrap(),i)),
                 verus_proof_expr!(*self == *old(self) && ts == self.tokens),
                 verus_proof_expr!(self.position + ts.len() <= 4096),
                 verus_proof_expr!(forall|k: int| 0 <= k < ts.len() ==>
                     #[trigger] ts[k].operand <= 20 && ts[k].raw.spec_bytes().len() > 0),
                 verus_proof_expr!(state == 0 && i == 0 || 1 <= state <= 3 && i >= state
-                    || 5 <= state <= 7 && i == state - 4
+                    || 5 <= state <= 7 && i == state - 4 || state == 8 && i >= 4
                     || 10 <= state <= 15 && i == state - 9
                     || 16 <= state <= 17 && i == state - 11 + 2 * widths.len()
                     || 18 <= state <= 25 && i == state - 12 + 2 * widths.len()),
@@ -4991,11 +5008,24 @@ impl<'a> Cursor<'a> {
                 assert(next <= 4096);
             }
             match op {
-                0 => return Err(DeclError::Terminal(state, word)),
+                0 => return Err(Grammar(DeclError::Terminal(state, word))),
                 1 => {}
                 4 => {
-                    self.take(next, Slot::Span).unwrap();
-                    return Ok(Heading::Alias(ts[1].raw));
+                    let mut at = *self;
+                    at.take(next, Slot::Span).unwrap();
+                    #[cfg(verus_keep_ghost)]
+                    let start = at;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { type_suffix(*self,*self,at); }
+                    let (ty,_) = at.resolved_type(types,None,false).map_err(|e| Signature(e,word))?;
+                    alias = Some(ty);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        type_suffix(*self,start,at);
+                        assert(reads(start,at,None,*types,false,ty,false));
+                    }
+                    i = at.position - self.position;
+                    continue;
                 }
                 5 => key = word,
                 6 => {
@@ -5007,7 +5037,7 @@ impl<'a> Cursor<'a> {
                     seen[w as usize - 1] = true;
                     widths.push(w);
                 }
-                7 => return Err(DeclError::Binder(key, word)),
+                7 => return Err(Grammar(DeclError::Binder(key, word))),
                 8 => {
                     #[cfg(verus_keep_ghost)]
                     proof! {
@@ -5017,7 +5047,7 @@ impl<'a> Cursor<'a> {
                     }
                     return Ok(Heading::End);
                 }
-                9 => return Err(DeclError::Empty),
+                9 => return Err(Grammar(DeclError::Empty)),
                 10 => {
                     #[cfg(verus_keep_ghost)]
                     proof! { assert(state == 4 && i >= 2 && next == i + 1); }
@@ -5025,39 +5055,32 @@ impl<'a> Cursor<'a> {
                     self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Module(path, begin));
                 }
+                11 => {
+                    let ty = alias.unwrap();
+                    self.take(next, Slot::Span).unwrap();
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(pending_alias(*old(self),types,ty,i));
+                        assert(self.position == old(self).position + i + 1);
+                        assert(ts[i as int].raw.spec_bytes() == seq![b';']);
+                    }
+                    return Ok(Heading::Alias(ts[1].raw,ty));
+                }
                 12 => {
                     self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Group(key, widths, begin, limit));
                 }
-                13 => return Err(DeclError::MissingBinder),
-                14 => return Err(DeclError::Eof),
-                15 => return Err(DeclError::Builtin(word)),
-                16 => return Err(DeclError::Identifier(word)),
-                17 => return Err(DeclError::Number),
-                18 => return Err(DeclError::Range(w)),
-                19 => return Err(DeclError::Duplicate(w)),
+                13 => return Err(Grammar(DeclError::MissingBinder)),
+                14 => return Err(Grammar(DeclError::Eof)),
+                15 => return Err(Grammar(DeclError::Builtin(word))),
+                16 => return Err(Grammar(DeclError::Identifier(word))),
+                17 => return Err(Grammar(DeclError::Number)),
+                18 => return Err(Grammar(DeclError::Range(w))),
+                19 => return Err(Grammar(DeclError::Duplicate(w))),
                 _ => unreachable!(),
             }
             i = next;
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).position + old(self).tokens.len() <= 4096,
-        ensures
-            r.is_ok() == (old(self).tokens.len() > 0 && old(self).tokens[0].raw.spec_bytes() == seq![b';']),
-            r.is_err() ==> *final(self) == *old(self),
-            r.is_ok() ==> final(self).position == old(self).position + 1
-                && final(self).tokens@ == old(self).tokens@.skip(1),
-    ))]
-    pub fn end_alias(&mut self) -> Result<(), DeclError<'a>> {
-        if self.tokens.is_empty() { return Err(DeclError::Terminal(9, "")); }
-        let word = self.tokens[0].raw;
-        if declaration_read(9, word.as_bytes(), &[], 0, 0).0 != 11 {
-            return Err(DeclError::Terminal(9, word));
-        }
-        self.take(1, Slot::Span).unwrap();
-        Ok(())
     }
 }
 
@@ -5329,9 +5352,10 @@ impl<'a> Cursor<'a> {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum StreamError<'a> {
     Grammar(DeclError<'a>),
-    Signature(SignatureError<'a>),
+    Signature(SignatureError<'a>, &'a str),
     Duplicate,
     Body(String),
 }
@@ -5368,21 +5392,21 @@ impl<'a> Cursor<'a> {
         use StreamError::*;
         let mut types: Symbols<Type> = symbols();
         let mut module: &'a [Token<'a>] = &[];
-        let (mut first, mut exports, mut nodes) = (0usize,0usize,0usize);
+        let (mut first, mut nodes) = (0usize,0usize);
         let mut size = self.tokens.len();
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(marked_stream(*self) && types.checked_types()),
                 verus_proof_expr!(self.position + self.tokens.len() == old(self).tokens.len()),
-                verus_proof_expr!(host.aligned() && host.widths().len() == exports),
-                first <= exports, exports <= self.position, size <= 4096, nodes <= 4096,
+                verus_proof_expr!(host.aligned() && first <= host.widths().len() <= self.position),
+                size <= 4096, nodes <= 4096,
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(self.tokens.len());
             #[cfg(verus_keep_ghost)]
             let before = *self;
-            let head = self.heading(first,exports).map_err(|e| Grammar(e))?;
+            let head = self.heading(first,host.paths.len(),&types)?;
             #[cfg(verus_keep_ghost)]
             proof! { stream_suffix(before,*self); }
             #[cfg(verus_keep_ghost)]
@@ -5394,15 +5418,7 @@ impl<'a> Cursor<'a> {
                     module = path;
                     first = begin;
                 }
-                Heading::Alias(name) => {
-                    let (ty,_) = self.resolved_type(&types,None,false).map_err(|e| Signature(e))?;
-                    #[cfg(verus_keep_ghost)]
-                    proof! { stream_suffix(rest,*self); }
-                    #[cfg(verus_keep_ghost)]
-                    let end = *self;
-                    self.end_alias().map_err(|e| Grammar(e))?;
-                    #[cfg(verus_keep_ghost)]
-                    proof! { stream_suffix(end,*self); }
+                Heading::Alias(name,ty) => {
                     let mut key = Vec::new();
                     key.extend_from_slice(name.as_bytes());
                     if types.bind(key,ty).is_none() { return Err(Duplicate); }
@@ -5414,7 +5430,6 @@ impl<'a> Cursor<'a> {
                     proof! { stream_suffix(rest,*self); }
                     size = totals.0;
                     nodes = totals.1;
-                    exports += if widths.is_empty() { 1 } else { widths.len() };
                 }
             }
         }
@@ -9073,6 +9088,7 @@ impl<'s> Expression<'s> {
             }
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn fetch<'a,H:Reader<'a,'s>>(&mut self, c: &mut Cursor<'a>, host: &mut H, scope: &mut Lexical<'a>)
         -> Result<Option<Value>,ReadError<'a,'s>>
     {
@@ -9413,25 +9429,24 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).position + old(self).tokens.len() <= 4096,
+        requires old(self).position + old(self).tokens.len() <= 4096, at <= 1, open == at + 1,
         ensures
-            r == witness_entry(old(self).tokens@, pair),
+            r == witness_entry(old(self).tokens@, at == 1),
             r.is_err() ==> *final(self) == *old(self),
             r.is_ok() ==> {
-                let span = pair as int + 2 * (r.unwrap() as int);
+                let span = at as int + 2 * (r.unwrap() as int);
                 &&& span <= old(self).tokens.len()
                 &&& final(self).tokens@ == old(self).tokens@.skip(span)
                 &&& final(self).position == old(self).position + span
             },
     ))]
-    pub fn after_result(&mut self, pair: bool) -> Result<bool, (u64, usize)> {
+    pub fn after_result(&mut self, at: usize, open: usize) -> Result<bool, (u64, usize)> {
         let ts = self.tokens;
-        let at = pair as usize;
         let closed = !ts.is_empty() && ts[0].operand == 5;
         let given = at < ts.len() && ts[at].look.witness;
-        let opened = at + 1 < ts.len() && ts[at + 1].operand == 1;
+        let opened = open < ts.len() && ts[open].operand == 1;
         let (_, [mark, offset, span]) = generated_operand::omega_result_header([
-            pair as u64, closed as u64, given as u64, opened as u64,
+            at as u64, closed as u64, given as u64, opened as u64,
         ]);
         if mark != 0 { return Err((mark, offset as usize)); }
         if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
@@ -20969,7 +20984,7 @@ impl Symbols<Type> {
     }
 }
 
-enum Field<'a> { Parameter(&'a str), Output(bool) }
+enum Field<'a> { Parameter(&'a str), Output(usize,usize) }
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -20980,7 +20995,8 @@ impl<'a> Cursor<'a> {
             match r {
                 Ok(Field::Parameter(name)) => field_start(old(self).tokens@,binding,prior,name)
                     && final(self).position == old(self).position + (if prior == 0 { 3int } else { 2 }),
-                Ok(Field::Output(pair)) => prior >= 2 && pair == (prior == 3) && *old(self) == *final(self),
+                Ok(Field::Output(i,j)) => prior >= 2 && i == prior - 2 && j == i+1
+                    && *old(self) == *final(self),
                 _ => prior <= 1,
             },
     ))]
@@ -20988,30 +21004,32 @@ impl<'a> Cursor<'a> {
         -> Result<Field<'a>,SignatureError<'a>>
     {
         let ts = self.tokens;
-        let i = (prior == 0) as usize;
+        let [offset,second,span] = generated_decl::omega_window([prior]).1;
+        let (i,j) = (offset as usize,second as usize);
+        if span == 0 { return Ok(Field::Output(i,j)); }
         let marks = layout(0);
         let first = if ts.is_empty() { "" } else { ts[0].raw };
         let open = !ts.is_empty() && ts[0].operand == marks[0];
         let name = if i < ts.len() { ts[i].raw } else { "" };
-        let id = if prior <= 1 && i < ts.len() {
+        let id = if i < ts.len() {
             identifier(ts[i].kind, ts[i].operand, bound_spelling(name, binding))
         } else { 0 };
-        let colon = i+1 < ts.len() && ts[i+1].operand == marks[1];
-        let (_, [op]) = generated_decl::omega_field([prior,open as u64,
+        let colon = j < ts.len() && ts[j].operand == marks[1];
+        let (_, [op]) = generated_decl::omega_field([offset,open as u64,
             (i < ts.len()) as u64,id,colon as u64]);
         match op {
             0 => Err(SignatureError::Mark(marks[0], first)),
             1 => Err(SignatureError::Type(TypeError::Eof)),
             2 => Err(SignatureError::Shadow(name)),
             3 => Err(SignatureError::Identifier(name)),
-            4 => Err(SignatureError::Mark(marks[1], if i+1 < ts.len() { ts[i+1].raw } else { "" })),
+            4 => Err(SignatureError::Mark(marks[1], if j < ts.len() { ts[j].raw } else { "" })),
             5 => {
-                self.take(i+2, Slot::Span).unwrap();
+                self.take(span as usize, Slot::Span).unwrap();
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(self), *old(self), *self); }
                 Ok(Field::Parameter(name))
             }
-            _ => Ok(Field::Output(op == 7)),
+            _ => unreachable!(),
         }
     }
 }
@@ -21242,8 +21260,9 @@ impl<'a> Cursor<'a> {
                     used = seen;
                     prior = action;
                 }
-                Field::Output(pair) => {
-                    let given = match self.after_result(pair) {
+                Field::Output(at,open) => {
+                    let pair = at != 0;
+                    let given = match self.after_result(at,open) {
                         Ok(given) => given,
                         Err((mark,i)) => return Err(SignatureError::Mark(mark,
                             if i < self.tokens.len() { self.tokens[i].raw } else { "" })),
