@@ -442,13 +442,19 @@ Thus `type T=Unknown` reports the unknown type first. A later module can
 call an earlier export by its qualified name.
 
 [Omega](bootstrap/decl.omega) selects each width, the next instance,
-the expansion charge and the retained node total. Each instance starts
-at the same body with the same visible exports. Verus checks progress,
-the exported width sequence and capacity bounds. The proof assumes
-nonempty spellings and correct token codes. [Rust](src/front.rs) must
-parse the body in the supplied scope, report its span and retained
-nodes, and append exactly the accepted export with its module path.
-Rust also formats errors.
+the expansion charge, the retained node total and the first export error.
+Each instance starts at the same body with the same visible exports.
+For example, width `008` adds the suffix `_b8` to `copy`, so an existing
+`copy_b8` prevents publication even in a different module.
+
+Verus checks progress, width order, capacity and the complete export key.
+The declaration loop and call lookup share one table. Each successful
+insertion appends a function and its module path at the same index.
+A rejected insertion leaves the previous entries intact. The proof assumes
+nonempty spellings and correct token codes. [Rust](src/front.rs) parses the
+body in the supplied scope, reports its span and retained nodes, reads the
+original name, replaces just that name with the supplied UTF-8 spelling
+for an instance, and formats errors.
 
 Within a block, [Omega](bootstrap/body.omega) selects the action and
 the exact tokens before and after each expression. A `let` evaluates

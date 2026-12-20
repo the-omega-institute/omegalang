@@ -7323,28 +7323,52 @@ fn exported_names_keep_the_whole_spelling_and_canonical_width() {
 #[test]
 fn declaration_replays_use_the_same_scope_but_accumulate_retained_nodes() {
     use column::{Cursor, GroupHost, Slot};
-    struct Host(Vec<(usize, u64)>);
-    impl<'a> GroupHost<'a, usize> for Host {
-        fn read_body(&self, at: &mut Cursor<'a>, _: &column::Symbols<column::Type>, binding: Option<(&'a str, u64)>,
-            first: usize, limit: usize, base: usize) -> Result<(usize, bool, usize)>
+    struct Host { name: String, base: usize, width: u64 }
+    impl<'a> GroupHost<'a> for Host {
+        fn read_body(_: &column::Exports<'a,Self>, at: &mut Cursor<'a>, _: &column::Symbols<column::Type>, binding: Option<(&'a str, u64)>,
+            first: usize, limit: usize, base: usize) -> Result<(Self, bool, usize)>
         {
             assert_eq!((at.position, first, limit), (0, 1, 4));
             assert_eq!(at.take(2, Slot::Span).unwrap()[0].raw, "body");
             let Some(("B", width)) = binding else { panic!() };
-            Ok((base, true, width as usize))
+            Ok((Host { name: "copy".into(), base, width }, true, width as usize))
         }
-        fn export(&mut self, base: usize, _: &'a [column::Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<()> {
-            assert_eq!((key, action), ("B", 3));
-            self.0.push((base, width.unwrap()));
-            Ok(())
-        }
+        fn name(&self) -> &str { &self.name }
+        fn rename(&mut self, name: &[u8]) { self.name = std::str::from_utf8(name).unwrap().into(); }
+        fn export_error(e: column::ExportError, _: &str, _: &[u8]) -> String { panic!("{e:?}") }
     }
     let tokens = front::lex("body ; next").unwrap();
     let mut at = Cursor { tokens: &tokens, position: 0 };
-    let mut host = Host(Vec::new());
+    let mut host = column::exports::<Host>();
+    for i in 0..4 {
+        let h = Host { name: format!("f{i}"), base: 0, width: 0 };
+        host.export(h, &[], "", None, 2).unwrap();
+    }
     assert_eq!(at.expand_group(&mut host, &column::symbols(), &[], "B", &[16, 8, 32], 1, 4, 4092, 3), Ok((4096, 59)));
-    assert_eq!(host.0, [(3, 16), (19, 8), (27, 32)]);
+    let list = host.finish();
+    assert_eq!(list[4..].iter().map(|h| (h.base, h.width, h.name.as_str())).collect::<Vec<_>>(),
+               [(3, 16, "copy_b16"), (19, 8, "copy_b8"), (27, 32, "copy_b32")]);
     assert_eq!((at.position, at.tokens[0].raw), (2, "next"));
+}
+
+#[test]
+fn rejected_exports_leave_the_original_path_and_next_index_intact() {
+    let a = front::lex("lib::a").unwrap();
+    let b = front::lex("lib::b").unwrap();
+    let unit = || front::parse("fn copy(x:U64)->U64 witness(x=1) requires x<=5 ensures result==x {return x;}").unwrap().remove(0);
+    let mut table = column::exports();
+    table.export(unit(), &a, "B", Some(8), 3).unwrap();
+    for (action, message) in [(3, "TYPE_ERROR: duplicate function copy_b8"),
+                              (0, "TYPE_ERROR: B must specify a lane width"),
+                              (1, "CAPACITY: expanded token 4096 at copy")] {
+        assert_eq!(table.export(unit(), &b, "B", Some(8), action).unwrap_err(), message);
+    }
+    table.export(unit(), &b, "B", Some(16), 3).unwrap();
+    for (name, here, elsewhere) in [("copy_b8", &a, &b), ("copy_b16", &b, &a)] {
+        assert_eq!(table.resolve_call(2, 2, name, here).unwrap().0.name, name);
+        assert!(matches!(table.resolve_call(2, 2, name, elsewhere), Err(column::CallError::Hidden)));
+    }
+    assert_eq!(table.finish().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["copy_b8", "copy_b16"]);
 }
 
 #[test]

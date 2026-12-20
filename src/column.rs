@@ -4228,15 +4228,29 @@ impl<T> Symbols<T> {
                 && final(self).values@ == old(self).values@.push(value),
     ))]
     pub(crate) fn bind(&mut self, name: Vec<u8>, value: T) -> Option<usize> {
+        self.try_bind(name,value).ok()
+    }
+
+    // Report the rejected key without copying every successful insertion.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(),
+            r.is_ok() == (!old(self).contains(name@) && old(self).values.len() < 4096),
+            r.is_err() ==> *old(self) == *final(self) && r.unwrap_err() == name,
+            r.is_ok() ==> r.unwrap() == old(self).values.len()
+                && final(self).keys@ == old(self).keys@.push(name)
+                && final(self).values@ == old(self).values@.push(value),
+    ))]
+    fn try_bind(&mut self, name: Vec<u8>, value: T) -> Result<usize,Vec<u8>> {
         let p = match self.find(&name) {
-            Ok(_) => return None,
+            Ok(_) => return Err(name),
             Err(p) => p,
         };
         #[cfg(verus_keep_ghost)]
         proof! { self.absent(name@,p as int); }
-        let i = symbol_slot(0, 0, self.values.len(), true)?;
+        let Some(i) = symbol_slot(0, 0, self.values.len(), true) else { return Err(name) };
         self.insert(p, name, value);
-        Some(i)
+        Ok(i)
     }
 }
 
@@ -4930,7 +4944,7 @@ impl<'a> Cursor<'a> {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) trait GroupTrace {
-        spec fn widths(&self) -> Seq<Option<u64>>;
+        spec fn spelling(&self) -> Seq<u8>;
     }
     pub open spec fn group_width(ws: Seq<u64>, i: int) -> Option<u64> {
         if ws.len() == 0 { None } else { Some(ws[i]) }
@@ -4942,7 +4956,7 @@ pub(crate) trait GroupTrace {}
 impl<T> GroupTrace for T {}
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ExportError { Unused, Capacity }
+pub(crate) enum ExportError { Unused, Capacity, Duplicate }
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -5001,21 +5015,107 @@ pub(crate) fn export_key(name: &str, width: Option<u64>, action: u64) -> Result<
     Ok(key)
 }
 
-pub(crate) trait GroupHost<'a,T>: GroupTrace {
+pub(crate) struct Exports<'a,T> {
+    funcs: Symbols<T>,
+    paths: Vec<&'a [Token<'a>]>,
+    #[cfg(verus_keep_ghost)]
+    history: Ghost<Seq<Option<u64>>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a,T:GroupTrace> Exports<'a,T> {
+        pub closed spec fn widths(&self) -> Seq<Option<u64>> { self.history@ }
+
+        pub closed spec fn aligned(&self) -> bool {
+            &&& self.funcs.valid()
+            &&& self.funcs.values.len() == self.paths.len() == self.widths().len()
+            &&& forall|i:int| 0 <= i < self.paths.len() ==>
+                #[trigger] self.funcs.keys@[i]@ == self.funcs.values@[i].spelling()
+        }
+    }
+}
+
+pub(crate) trait GroupHost<'a>: GroupTrace + Sized {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires base <= 4096, first <= limit <= 4096,
+        requires prior.aligned(), base <= 4096, first <= limit <= 4096,
             old(at).position + old(at).tokens.len() <= 4096,
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
             && final(at).position > old(at).position && r.unwrap().2 + base <= 4096,
     ))]
-    fn read_body(&self, at: &mut Cursor<'a>, types: &Symbols<Type>, binding: Option<(&'a str,u64)>,
-        first: usize, limit: usize, base: usize) -> Result<(T,bool,usize),String>;
+    fn read_body(prior: &Exports<'a,Self>, at: &mut Cursor<'a>, types: &Symbols<Type>,
+        binding: Option<(&'a str,u64)>, first: usize, limit: usize, base: usize)
+        -> Result<(Self,bool,usize),String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.spec_bytes() == self.spelling(),))]
+    fn name(&self) -> &str;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).spelling() == bytes@,))]
+    fn rename(&mut self, bytes: &[u8]);
+
+    fn export_error(reason: ExportError, key: &str, name: &[u8]) -> String;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.aligned(), r.widths().len() == 0,
+))]
+pub(crate) fn exports<'a,T:GroupHost<'a>>() -> Exports<'a,T> {
+    Exports {
+        funcs: symbols(), paths: Vec::new(),
+        #[cfg(verus_keep_ghost)]
+        history: verus_exec_expr!(Ghost(Seq::empty())),
+    }
+}
+
+impl<'a,T:GroupHost<'a>> Exports<'a,T> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires action <= 3, action == 2 ==> width.is_none(), action == 3 ==> width.is_some(),
-        ensures r.is_ok() ==> action >= 2 && final(self).widths() == old(self).widths().push(width),
+        ensures r@ == self.funcs.values@,
     ))]
-    fn export(&mut self, item: T, module: &'a [Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<(),String>;
+    pub(crate) fn finish(self) -> Vec<T> { self.funcs.values }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).aligned(), action <= 3,
+            action == 2 ==> width.is_none(), action == 3 ==> width.is_some(),
+        ensures final(self).aligned(),
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> {
+                let i = old(self).paths.len() as int;
+                &&& action >= 2
+                &&& final(self).widths() == old(self).widths().push(width)
+                &&& final(self).paths@ == old(self).paths@.push(module)
+                &&& final(self).funcs.values@.take(i) == old(self).funcs.values@
+                &&& final(self).funcs.keys@.take(i) == old(self).funcs.keys@
+                &&& named_export(item.spelling(),width,final(self).funcs.keys@[i]@)
+                &&& width.is_none() ==> final(self).funcs.values@[i] == item
+            },
+    ))]
+    pub(crate) fn export(&mut self, item: T, module: &'a [Token<'a>], key: &str,
+        width: Option<u64>, action: u64) -> Result<(),String>
+    {
+        let bytes = match export_key(item.name(),width,action) {
+            Ok(bytes) => bytes,
+            Err(e) => return Err(T::export_error(e,key,item.name().as_bytes())),
+        };
+        let mut unit = item;
+        if width.is_some() { unit.rename(&bytes); }
+        if let Err(taken) = self.funcs.try_bind(bytes,unit) {
+            return Err(T::export_error(ExportError::Duplicate,key,&taken));
+        }
+        self.paths.push(module);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.history = Ghost(old(self).widths().push(width));
+            let n = old(self).paths.len() as int;
+            assert(ext_equal(self.funcs.values@.take(n),old(self).funcs.values@));
+            assert(ext_equal(self.funcs.keys@.take(n),old(self).funcs.keys@));
+            assert forall|i:int| 0 <= i < self.paths.len() implies
+                #[trigger] self.funcs.keys@[i]@ == self.funcs.values@[i].spelling() by {
+                if i < n { assert(old(self).funcs.keys@[i]@ == old(self).funcs.values@[i].spelling()); }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5053,19 +5153,20 @@ fn publish(named: bool, used: bool, size: usize, copies: usize, body: usize,
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).position + old(self).tokens.len() <= 4096,
-            first <= limit <= 4096, ws.len() <= 4096, size <= 4096, base <= 4096,
+            old(host).aligned(), first <= limit <= 4096, ws.len() <= 4096, size <= 4096, base <= 4096,
         ensures r.is_ok() ==> {
             let n = if ws.len() == 0 { 1int } else { ws.len() as int };
             let start = old(host).widths().len();
             &&& suffix_of(*old(self),*final(self))
             &&& final(self).position > old(self).position
             &&& size <= r.unwrap().0 <= 4096 && base <= r.unwrap().1 <= 4096
+            &&& final(host).aligned()
             &&& final(host).widths().len() == start + n
             &&& final(host).widths().take(start as int) == old(host).widths()
             &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).widths()[start+j] == group_width(ws@,j)
         },
     ))]
-    pub(crate) fn expand_group<T,H: GroupHost<'a,T>>(&mut self, host: &mut H,
+    pub(crate) fn expand_group<T: GroupHost<'a>>(&mut self, host: &mut Exports<'a,T>,
         types: &Symbols<Type>, module: &'a [Token<'a>], key: &'a str,
         ws: &[u64], first: usize, limit: usize, size: usize, base: usize) -> Result<(usize,usize),String>
     {
@@ -5073,6 +5174,7 @@ impl<'a> Cursor<'a> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.aligned()),
                 first <= limit, limit <= 4096, ws.len() <= 4096,
                 i < ws.len() || (i == 0 && ws.len() == 0),
                 size <= total, total <= 4096, base <= nodes, nodes <= 4096,
@@ -5087,7 +5189,7 @@ impl<'a> Cursor<'a> {
             let (width, copies, next) = instance(ws,i);
             let mut end = *self;
             let binding = match width { Some(w) => Some((key,w)), None => None };
-            let (item, used, added) = host.read_body(&mut end,types,binding,first,limit,nodes)?;
+            let (item, used, added) = T::read_body(host,&mut end,types,binding,first,limit,nodes)?;
             let (action, charged, after) = publish(width.is_some(),used,total,copies,
                 end.position - self.position,nodes,added);
             host.export(item,module,key,width,action)?;
@@ -5135,12 +5237,12 @@ verus! {
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires marked_stream(*old(self)), old(self).position == 0, old(host).widths().len() == 0,
+        requires marked_stream(*old(self)), old(self).position == 0, old(host).widths().len() == 0, old(host).aligned(),
         ensures r.is_ok() ==> final(self).tokens.len() == 0
             && final(self).position == old(self).tokens.len()
-            && 0 < final(host).widths().len() <= final(self).position,
+            && final(host).aligned() && 0 < final(host).widths().len() <= final(self).position,
     ))]
-    pub(crate) fn declarations<T,H: GroupHost<'a,T>>(&mut self, host: &mut H)
+    pub(crate) fn declarations<T: GroupHost<'a>>(&mut self, host: &mut Exports<'a,T>)
         -> Result<(),StreamError<'a>>
     {
         use StreamError::*;
@@ -5153,7 +5255,7 @@ impl<'a> Cursor<'a> {
             verus_builtin::invariant([
                 verus_proof_expr!(marked_stream(*self) && types.checked_types()),
                 verus_proof_expr!(self.position + self.tokens.len() == old(self).tokens.len()),
-                verus_proof_expr!(host.widths().len() == exports),
+                verus_proof_expr!(host.aligned() && host.widths().len() == exports),
                 first <= exports, exports <= self.position, size <= 4096, nodes <= 4096,
             ]);
             #[cfg(verus_keep_ghost)]
@@ -8298,7 +8400,7 @@ verus! {
     pub(crate) trait CallShape {
         spec fn shape(&self) -> (bool,bool,[usize;5]);
     }
-    spec fn accessible(paths: &[&[Token<'_>]], first: usize, limit: usize, i: int, p: &[Token<'_>]) -> bool {
+    spec fn accessible(paths: Seq<&[Token<'_>]>, first: usize, limit: usize, i: int, p: &[Token<'_>]) -> bool {
         &&& first <= limit <= 4096 && 0 <= i < limit
         &&& if p.len() == 0 { first <= i }
             else { i < paths.len() && paths[i].len() == p.len()
@@ -8318,15 +8420,15 @@ pub(crate) trait Callee: CallShape {
     fn layout(&self) -> (bool,bool,[usize;5]);
 }
 
-impl<T> Symbols<T> {
+impl<'a,T:GroupTrace> Exports<'a,T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(),
+        requires self.aligned(),
         ensures
-            !self.contains(name.spec_bytes()) ==> r == Err(CallError::Hidden),
-            forall|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == name.spec_bytes()
+            !self.funcs.contains(name.spec_bytes()) ==> r == Err(CallError::Hidden),
+            forall|i:int| 0 <= i < self.funcs.keys.len() && #[trigger] self.funcs.keys@[i]@ == name.spec_bytes()
                 ==> {
-                    let target = self.values[i];
-                    let visible = accessible(paths,first,limit,i,path);
+                    let target = self.funcs.values[i];
+                    let visible = accessible(self.paths@,first,limit,i,path);
                     let (looped,paired,sizes) = target.shape();
                     &&& (r == Err(CallError::Hidden)) == !visible
                     &&& (r == Err(CallError::Shape)) == (visible && (looped || paired))
@@ -8335,15 +8437,15 @@ impl<T> Symbols<T> {
                 },
             r.is_ok() ==> r.unwrap().1.valid() && r.unwrap().1.rank() == 0,
     ))]
-    pub(crate) fn resolve_call(&self, paths: &[&[Token<'_>]], first: usize, limit: usize,
+    pub(crate) fn resolve_call(&self, first: usize, limit: usize,
         name: &str, path: &[Token<'_>]) -> Result<(&T,Call),CallError> where T: Callee
     {
-        let Some(slot) = self.slot(name) else { return Err(CallError::Hidden) };
+        let Some(slot) = self.funcs.slot(name) else { return Err(CallError::Hidden) };
         let index = slot - 1;
         let qualified = !path.is_empty();
-        let exact = qualified && index < paths.len() && same_path(paths[index],path);
+        let exact = qualified && same_path(self.paths[index],path);
         let visible = call_slot(slot,first,limit,qualified,exact).is_some();
-        let target = &self.values[index];
+        let target = &self.funcs.values[index];
         let (looped,paired,sizes) = target.layout();
         match start_call(visible,looped,paired,sizes) {
             Ok(schedule) => Ok((target,schedule)),
@@ -15148,6 +15250,26 @@ verus! {
         match op { 0 => !x, 1 => x && y, 2 => x || y, _ => x != y }
     }
 
+    proof fn extend_gate(p: [u64;8], s: [u16;7], n: int, t: Seq<bool>, z: u16,
+        l: u64, r: u64, after: [u16;7])
+        requires
+            gate_prefix(p,s,n,t), 2 <= n < 6, l == p[(n-2)*2], r == p[(n-2)*2+1],
+            l <= n, r <= n, l != 0 || r != 0,
+            after@ == s@.update(n+1,z),
+            t[z as int] == (if l == 0 { t[s[r as int] as int] }
+                else if r == 0 { !t[s[l as int] as int] }
+                else { !(t[s[l as int] as int] && t[s[r as int] as int]) }),
+        ensures gate_prefix(p,after,n+1,t),
+    {
+        let x = t[s[1] as int];
+        let y = t[s[2] as int];
+        let c = if n >= 3 { t[s[3] as int] } else { false };
+        let d = if n >= 4 { t[s[4] as int] } else { false };
+        let e = if n >= 5 { t[s[5] as int] } else { false };
+        assert(t[z as int] == gate_value(l,r,x,y,c,d,e));
+        if n == 2 {} else if n == 3 {} else if n == 4 {} else {}
+    }
+
     pub open spec fn gate_prefix(p: [u64;8], s: [u16;7], last: int, t: Seq<bool>) -> bool {
         let x = t[s[1] as int];
         let y = t[s[2] as int];
@@ -15252,6 +15374,12 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         let i = (last-2)*2;
         let l = p[i];
         let r = p[i+1];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(l <= last && r <= last) by {
+                if last == 2 {} else if last == 3 {} else if last == 4 {} else {}
+            }
+        }
         let Some(z) = gate_pair(host,l,r,slots[l as usize],slots[r as usize])? else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -15261,8 +15389,14 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
             }
             return Ok(slots[last]);
         };
+        #[cfg(verus_keep_ghost)]
+        let before = slots;
         last += 1;
         slots[last] = z;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            extend_gate(p,before,last-1,host.levels(),z,l,r,slots);
+        }
     }
     let z = slots[last];
     #[cfg(verus_keep_ghost)]
@@ -20123,12 +20257,38 @@ verus! {
     }
 
     impl Symbols<Value> {
-        proof fn checked_formals(&self, names: Seq<&str>, params: Seq<Type>)
-            requires forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])
-                && self.keys@[i]@ == names[i].spec_bytes()
-                && input_row(params,i,self.values@[i],false),
-            ensures self.formal_rows(names,params,false),
-        {}
+        proof fn append_formal(&self, prior: Symbols<Value>, names: Seq<&str>, params: Seq<Type>,
+            name: &str, ty: Type)
+            requires
+                prior.formal_rows(names,params,false), input_type(ty),
+                names.len() == params.len() == prior.values.len() == prior.keys.len(),
+                self.keys@.drop_last() == prior.keys@, self.values@.drop_last() == prior.values@,
+                self.keys.len() == self.values.len() == params.len()+1,
+                self.keys@.last()@ == name.spec_bytes(),
+                self.values@.last().reg == ty.reg, self.values@.last().bits == ty.bits,
+                self.values@.last().lanes.len() == 0,
+            ensures self.formal_rows(names.push(name),params.push(ty),false),
+        {
+            let ps = params.push(ty);
+            let ns = names.push(name);
+            assert forall|i:int| 0 <= i < ps.len() implies {
+                &&& input_type(#[trigger] ps[i])
+                &&& self.keys@[i]@ == ns[i].spec_bytes()
+                &&& input_row(ps,i,self.values@[i],false)
+            } by {
+                if i < params.len() {
+                    assert(ps[i] == params[i]);
+                    assert(ns[i] == names[i]);
+                    assert(self.keys@[i] == prior.keys@[i]);
+                    assert(self.values@[i] == prior.values@[i]);
+                    assert(input_row(params,i,prior.values@[i],false));
+                } else {
+                    assert(i == params.len());
+                    assert(self.keys@[i]@ == name.spec_bytes());
+                    assert(self.values@[i].lanes.len() == 0);
+                }
+            }
+        }
 
         pub closed spec fn formal_rows(&self, names: Seq<&str>, params: Seq<Type>, ready: bool) -> bool {
             forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])
@@ -20189,6 +20349,8 @@ impl Symbols<Value> {
     fn formal<'a>(&mut self, names: &mut Vec<&'a str>, params: &mut Vec<Type>, name: &'a str, ty: Type) -> bool {
         let mut key = Vec::new();
         key.extend_from_slice(name.as_bytes());
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(key@,name.spec_bytes())); }
         let value = Value { reg: ty.reg, bits: ty.bits, lanes: Vec::with_capacity(ty.slots) };
         if self.bind(key, value).is_none() { return false; }
         params.push(ty);
@@ -20197,24 +20359,9 @@ impl Symbols<Value> {
         proof! {
             assert(ext_equal(names@.drop_last(),old(names)@));
             assert(ext_equal(params@.drop_last(),old(params)@));
-            assert forall|i:int| 0 <= i < params@.len() implies
-                input_type(#[trigger] params@[i]) && self.keys@[i]@ == names@[i].spec_bytes()
-                && input_row(params@,i,self.values@[i],false) by {
-                if i < old(params).len() {
-                    assert(params@[i] == old(params)@[i]);
-                    assert(names@[i] == old(names)@[i]);
-                    assert(self.keys@[i] == old(self).keys@[i]);
-                    assert(self.values@[i] == old(self).values@[i]);
-                    assert(input_row(old(params)@,i,old(self).values@[i],false));
-                } else {
-                    assert(i == old(params).len());
-                    assert(names@[i] == name && params@[i] == ty);
-                    assert(self.keys@[i]@ == name.spec_bytes());
-                    assert(self.values@[i].lanes.len() == 0);
-                }
-                assert(input_row(params@,i,self.values@[i],false));
-            }
-            self.checked_formals(names@,params@);
+            assert(ext_equal(self.keys@.drop_last(),old(self).keys@));
+            assert(ext_equal(self.values@.drop_last(),old(self).values@));
+            self.append_formal(*old(self),old(names)@,old(params)@,name,ty);
         }
         true
     }
