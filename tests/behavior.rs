@@ -7321,6 +7321,42 @@ fn declaration_cursor_returns_exact_paths_aliases_and_ordered_instances() {
 }
 
 #[test]
+fn rewrite_site_preserves_both_comparisons_and_all_output_lanes() {
+    use front::{Atom::{Const, Param, Temp}, Node::Select};
+    let f = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap().remove(0);
+    assert_eq!(f.name, "xor_site");
+    proof::validate(&f).unwrap();
+    let select = |left, right, yes, no| Select { left, right, yes, no };
+    assert_eq!(f.nodes, [
+        select(Param(6), Param(5), Const(0), Param(6)),
+        select(Param(5), Param(4), Const(0), Temp(0)),
+        select(Param(4), Param(2), Const(0), Temp(1)),
+        select(Param(2), Const(2), Const(0), Temp(2)),
+        select(Param(3), Param(2), Temp(3), Const(0)),
+        select(Param(2), Param(3), Temp(4), Const(0)),
+        select(Const(6), Param(1), Temp(5), Const(0)),
+        select(Const(3), Param(0), Temp(6), Const(0)),
+    ]);
+    assert_eq!(f.result, [Temp(7), Param(2), Param(4), Param(5), Param(6)]);
+    let circuit = finite::encode(&f).unwrap();
+    for op in [2, 3] {
+        for last in [5, 6] {
+            for a in 2..=5 {
+                for b in 2..=5 {
+                    for out in [6, 7, u64::MAX] {
+                        let input = [op, last, a, b, 5, 6, out];
+                        let valid = op == 3 && last == 6 && a == b && (3..5).contains(&a) && out > 6;
+                        let expected = (true, vec![if valid { out } else { 0 }, a, 5, 6, out]);
+                        assert_eq!(native::interpret(&f, &input).unwrap(), expected);
+                        assert_eq!(circuit.observe(&input).unwrap(), expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
     use column::{Cursor, Heading};
     let ts = front::lex(include_str!("../bootstrap/rewrite.omega")).unwrap();

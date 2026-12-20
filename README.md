@@ -228,10 +228,14 @@ leaves the cursor in place and identifies the first failing slot.
 The [expression stack](src/column.rs) reads the operand head and suffix
 together. It uses the [Omega rules](bootstrap/operand.omega) to distinguish
 a call, a whole value, a lane and a subscript. Verus checks the consumed
-tokens, operand sources, saved stack prefix and operand order. The inner
-loop dispatches arithmetic, selection, byte lookup and inline requests.
-Each pass that continues either removes a parent or clears a pending
-operation at the same depth.
+tokens, operand sources, saved stack prefix and operand order. One loop
+uses [reduction](bootstrap/terminal.omega) to read an operand, apply
+pending arithmetic, or check a delimiter. For `x + (y - z)`, the outer
+addition must wait for the grouped value. Rust holds the stack and
+dispatches typed requests. Without reading tokens or advancing a fold,
+each step requests an operand, removes a parent or clears a pending
+operation at the same depth. Verus checks this progress measure and
+assumes the host supplies the actual tokens and binds the returned SSA values.
 
 [Call resolution](src/column.rs) matches the full name and module path
 against the visible exports. The [call rule](bootstrap/operand.omega)
@@ -239,7 +243,7 @@ rejects a hidden export before checking whether its body loops or has
 two exits. Both errors precede argument parsing.
 
 For a fold, the rules select the first binding after `=>`, an update on
-replay, or scope exit after the final `)`. The outer loop uses
+replay, or scope exit after the final `)`. The same loop uses
 [resume](bootstrap/expr.omega) to save the first body token or rewind
 to it. A fresh seed starts at zero. Replay requires the next index of
 both the saved span and the accumulator. Verus proves termination.
