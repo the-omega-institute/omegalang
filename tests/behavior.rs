@@ -4373,6 +4373,60 @@ fn circuit_obligations_visit_exact_ranges_and_stop_at_the_first_error() {
 }
 
 #[test]
+fn wire_fault_sources_preserve_identity_and_priority() {
+    use column::{Atom::*, FaultSource::*, fault_source};
+    for a in [Param(0), Temp(0), Const(0), Const(u64::MAX)] {
+        for b in [Param(0), Temp(0), Const(0), Const(u64::MAX)] {
+            for known in [false,true] {
+                let edge = Some((a,b));
+                let source = if a == b { Reflexive(a) } else if known { Choice(a) } else { Plain };
+                assert_eq!(fault_source(1,edge,known),None);
+                assert_eq!(fault_source(2,edge,known),Some(source));
+                assert_eq!(fault_source(u16::MAX,edge,known),Some(source));
+            }
+        }
+    }
+    assert_eq!(fault_source(1,None,true),None);
+    assert_eq!(fault_source(3,None,true),Some(Plain));
+}
+
+#[test]
+fn violation_matches_any_live_fault_and_preserves_gate_errors() {
+    for pins in [&[][..], &[1], &[3,3], &[1,4,5,3], &[3,5,1,4,2]] {
+        let mut c = finite::Circuit::default();
+        c.inputs = 3;
+        let out = column::violation(&mut c,pins).unwrap();
+        let bytes = c.bytes(2,out);
+        for args in 0..8 {
+            let v = nand_values(&bytes,&[args & 1 != 0, args & 2 != 0, args & 4 != 0]);
+            assert_eq!(v[out as usize],pins.iter().any(|&p| v[p as usize]));
+        }
+    }
+    let mut full = finite::Circuit::default();
+    full.inputs = u16::MAX - 2;
+    assert_eq!(column::violation(&mut full,&[3,4]).unwrap_err(),"PROOF_GAP: OC01 wire capacity");
+}
+
+#[test]
+fn circuit_faults_keep_both_directions_and_only_the_enabled_exit() {
+    use column::Atom::{Const,Param};
+    let mut f = front::Function { inputs: 3, guard: vec![(Param(2),Const(0))],
+        ..Default::default() };
+    let hi = 1u64 << 63;
+    for (on,off) in [(false,false),(true,false),(false,true),(true,true)] {
+        f.post = if on { vec![(Param(0),Param(1))] } else { vec![] };
+        f.otherwise = if off { vec![(Param(1),Param(0))] } else { vec![] };
+        for (x,y) in [(0,0),(1,0),(0,1),(hi,0),(0,hi),(1,hi),(hi,1),(hi+1,0),(hi,hi)] {
+            for branch in [0,1] {
+                let enabled = if branch == 0 { on } else { off };
+                assert_eq!(circuit_flags(&f,&[x,y,branch]),(true,branch == 0,enabled && x != y),
+                    "on={on} off={off} x={x} y={y} branch={branch}");
+            }
+        }
+    }
+}
+
+#[test]
 fn circuit_obligations_apply_only_on_the_corresponding_branch() {
     let src = "fn take(x:U64,d:U64)->(bool,U64)
         witness(x=3,d=2) requires x<=3 && d<=3
