@@ -241,3 +241,16 @@ fn position(first:U64,words:U64,pos:U64,given:U64,written:U64,
     return [select(given==1,mark,0),index,select(pos==words,0,pos+1),
         select(given==1,read,select(pos==words,0,1)),select(pos==words,0,narrow)];
 }
+
+// The last completed request is the cursor. Read explicit clauses first,
+// then only the nonempty tables. Save the contract before reading the body.
+fn entrance(done:U64,widths:U64,nodes:U64) -> U64
+    witness(done=1,widths=0,nodes=2)
+    requires done<=4
+    ensures result==select(done==0,1,select(done==1,select(widths==0,
+        select(nodes==0,4,3),2),select(done==2,select(nodes==0,4,3),select(done==3,4,5))))
+{
+    let check=select(nodes==0,4,3);
+    return select(done==0,1,select(done==1,select(widths==0,check,2),
+        select(done==2,check,select(done==3,4,5))));
+}
