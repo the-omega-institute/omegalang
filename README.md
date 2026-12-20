@@ -489,9 +489,15 @@ width binding and branch mode, and builds the dynamic selection in SSA.
 
 The function name uses the same binder as the parameter names. The
 [opening rule](bootstrap/body.omega) tests the exact count, register tag,
-word count and bit width for a single state parameter. The reader keeps
-explicit preconditions first, appends missing narrow bounds and checks
-the predicate prefix before splitting at the first opening brace.
+word count and bit width for a single state parameter.
+[Omega](bootstrap/decl.omega) uses the last completed request to choose
+the next one. It reads the explicit conditions first, skips empty tables
+of narrow bounds or predicate nodes, then saves the clause up to the
+first opening brace. Only then can the body reader start. A bad name in
+the precondition takes precedence over a missing body. A bad name in
+the saved clause is reported only after the body has been read.
+Verus checks the request order, the appended bounds and the predicate
+prefix against the host's reported rows, nodes and cursor.
 The body plan retains local checks for ordinary and flagged returns.
 A countdown carries its own exit proof. [Verus](src/column.rs) checks
 the cursor split and the final binding of the signature, witness,

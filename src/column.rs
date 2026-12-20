@@ -6793,6 +6793,9 @@ impl Procedure {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) trait BodyTrace {
+        spec fn explicit_rows(&self) -> Seq<(Atom,Atom)>;
+        spec fn initial_nodes(&self) -> Seq<Node>;
+        spec fn clause_end(&self) -> usize;
         spec fn steps(&self) -> Seq<(Phase, Option<Conditions>, Option<Value>, usize)>;
         spec fn formals(&self) -> Symbols<Value>;
         spec fn reads(&self) -> Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>;
@@ -6834,6 +6837,20 @@ pub(crate) trait BodyTrace {}
 impl<T> BodyTrace for T {}
 
 pub(crate) trait BodyHost<'a>: ContractHost<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(at)),
+        ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
+            && final(at).position == final(self).clause_end() && r.unwrap()@ == final(self).explicit_rows()
+            && final(self).formals() == old(self).formals() && final(self).steps() == old(self).steps()
+            && final(self).reads() == old(self).reads(),
+    ))]
+    fn explicit(&mut self, at: &mut Cursor<'a>) -> Result<Conditions,String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r@ == self.initial_nodes(), r.len() <= 4096,
+    ))]
+    fn predicate_nodes(&self) -> &[Node];
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r == old(self).formals(), final(self).steps() == old(self).steps(),
             final(self).reads() == old(self).reads(),
@@ -10405,53 +10422,129 @@ pub struct Function<C> {
     pub countdown: Option<Countdown>,
 }
 
-// Complete the precondition before exposing either cursor to the body reader.
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), open == 12, nodes.len() <= 4096,
+        requires well_marked(*old(self)), open == 12, input_type(sig.output), sig.names.len() > 0,
+            old(host).formals().valid(), old(host).steps().len() == 0, old(host).reads().len() == 0,
         ensures r.is_ok() ==> {
-            let post = r.unwrap().0;
-            let n = post.tokens.len() as int;
-            let src = old(self).tokens@;
-            &&& r.unwrap().1 == nodes.len()
-            &&& forall|i:int| 0 <= i < nodes.len() ==> predicate_node(#[trigger] nodes[i])
-            &&& final(pre)@ == with_limits(old(pre)@,implicit@,implicit.len() as int)
-            &&& well_marked(post) && well_marked(*final(self)) && suffix_of(*old(self),*final(self))
-            &&& post.position == old(self).position && post.tokens@ == src.take(n)
-            &&& n < src.len() && src[n].body == 12
-            &&& forall|i:int| 0 <= i < n ==> #[trigger] src[i].body != 12
-            &&& final(self).position == old(self).position + n + 1
+            let d = r.unwrap().1;
+            &&& suffix_of(*old(self),*final(self)) && final(self).position > old(self).position
+            &&& d.keep == d.countdown.is_none()
+            &&& d.countdown.is_some() ==> !sig.pair && !sig.output.reg && same && count == 1
+            &&& !sig.pair ==> d.guard.len() == 0 && d.out.fallback.len() == 0
+            &&& final(host).reads().len() == (if sig.pair { 3int } else if d.keep { 1int } else { 0int })
         },
     ))]
-    pub(crate) fn split_body(&mut self, open: u64, pre: &mut Conditions, implicit: &[(usize,u8)],
-        nodes: &[Node]) -> Result<(Self,usize),ReturnError>
+    pub(crate) fn read_definition<H: BodyHost<'a>>(&mut self, open: u64, implicit: &[(usize,u8)],
+        sig: &Signature<'a>, count: usize, same: bool, binding: Option<(&[u8],u64)>, key: &[u8],
+        host: &mut H) -> Result<(Conditions,Definition),ContractError<'a>>
     {
-        append_limits(pre,implicit);
-        let prefix = match predicate_end(nodes,0,false) {
-            Ok(n) => n,
-            Err(_) => return Err(ReturnError::Predicate),
-        };
-        let post = match self.defer(open) {
-            Some(post) => post,
-            None => return Err(ReturnError::Missing),
-        };
+        let (pre,mut post,prefix) = self.enter_definition(open,implicit,host)?;
         #[cfg(verus_keep_ghost)]
-        proof! {
-            suffix_step(*old(self),*old(self),*self);
-            assert forall|i:int| 0 <= i < post.tokens.len() implies
-                #[trigger] post.tokens[i].body <= 33 && post.tokens[i].raw.spec_bytes().len() > 0 by {
-                assert(post.tokens[i] == old(self).tokens[i]);
+        let first = *self;
+        let def = definition(self,&mut post,sig.output,sig.pair,count,same,prefix,sig.names[0],binding,key,host)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { suffix_step(*old(self),first,*self); }
+        Ok((pre,def))
+    }
+
+    // Commit the deferred clause only after the explicit conditions, narrow
+    // input limits and predicate prefix have all been accepted.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), open == 12,
+        ensures r.is_ok() ==> {
+            let (pre,post,nodes) = r.unwrap();
+            let src = old(self).tokens@;
+            let start = post.position - old(self).position;
+            let end = start + post.tokens.len();
+            &&& final(host).formals() == old(host).formals()
+            &&& final(host).steps() == old(host).steps() && final(host).reads() == old(host).reads()
+            &&& pre@ == with_limits(final(host).explicit_rows(),implicit@,implicit.len() as int)
+            &&& nodes == final(host).initial_nodes().len()
+            &&& forall|i:int| 0 <= i < nodes ==> predicate_node(#[trigger] final(host).initial_nodes()[i])
+            &&& well_marked(post) && well_marked(*final(self)) && suffix_of(*old(self),*final(self))
+            &&& post.position == final(host).clause_end() && 0 <= start <= end < src.len()
+            &&& ext_equal(post.tokens@,src.subrange(start,end))
+            &&& src[end].body == 12 && final(self).position == old(self).position + end + 1
+            &&& forall|i:int| 0 <= i < post.tokens.len() ==> #[trigger] post.tokens[i].body != 12
+        },
+    ))]
+    fn enter_definition<H: BodyHost<'a>>(&mut self, open: u64, implicit: &[(usize,u8)], host: &mut H)
+        -> Result<(Conditions,Self,usize),ContractError<'a>>
+    {
+        use ContractError::*;
+        let mut done = 0u64;
+        let mut pre = Vec::new();
+        let mut prefix = 0usize;
+        let mut post = *self;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                done <= 4, open == 12,
+                verus_proof_expr!(well_marked(*old(self)) && well_marked(*self) && suffix_of(*old(self),*self)),
+                verus_proof_expr!(host.formals() == old(host).formals() && host.steps() == old(host).steps()
+                    && host.reads() == old(host).reads()),
+                verus_proof_expr!(done == 0 ==> *self == *old(self)),
+                verus_proof_expr!(done == 1 ==> pre@ == host.explicit_rows()),
+                verus_proof_expr!(done >= 2 ==> pre@ == with_limits(host.explicit_rows(),implicit@,implicit.len() as int)),
+                verus_proof_expr!(0 < done < 4 ==> self.position == host.clause_end()),
+                verus_proof_expr!(done < 3 ==> prefix == 0),
+                verus_proof_expr!(done >= 3 ==> prefix == host.initial_nodes().len()
+                    && forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] host.initial_nodes()[i])),
+                verus_proof_expr!(done == 4 ==> {
+                    let start = post.position - old(self).position;
+                    let end = start + post.tokens.len();
+                    &&& post.position == host.clause_end() && well_marked(post)
+                    &&& 0 <= start <= end < old(self).tokens.len()
+                    &&& ext_equal(post.tokens@,old(self).tokens@.subrange(start,end))
+                    &&& old(self).tokens[end].body == 12 && self.position == old(self).position + end + 1
+                    &&& forall|i:int| 0 <= i < post.tokens.len() ==> #[trigger] post.tokens[i].body != 12
+                }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(4 - done);
+            let nodes = host.predicate_nodes();
+            let action = generated_decl::omega_entrance([done,implicit.len() as u64,nodes.len() as u64]).1[0];
+            #[cfg(verus_keep_ghost)]
+            let before = *self;
+            match action {
+                1 => match host.explicit(self) {
+                    Ok(rows) => pre = rows,
+                    Err(e) => return Err(Host(e)),
+                },
+                2 => append_limits(&mut pre,implicit),
+                3 => match predicate_end(nodes,0,false) {
+                    Ok(n) => prefix = n,
+                    Err(_) => return Err(Return(ReturnError::Predicate)),
+                },
+                4 => {
+                    post = match self.defer(open) {
+                        Some(saved) => saved,
+                        None => return Err(Return(ReturnError::Missing)),
+                    };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|i:int| 0 <= i < post.tokens.len() implies
+                            #[trigger] post.tokens[i].body <= 33 && post.tokens[i].raw.spec_bytes().len() > 0 by {
+                            assert(post.tokens[i] == before.tokens[i]);
+                        }
+                        let start = post.position - old(self).position;
+                        assert(ext_equal(post.tokens@,old(self).tokens@.subrange(start,start + post.tokens.len())));
+                        assert(before.tokens[post.tokens.len() as int] == old(self).tokens[start + post.tokens.len()]);
+                    }
+                }
+                _ => return Ok((pre,post,prefix)),
             }
-            assert(well_marked(post) && well_marked(*self));
-            assert forall|i:int| 0 <= i < post.tokens.len() implies
-                #[trigger] old(self).tokens@[i].body != 12 by {
-                assert(post.tokens[i].body != open);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                suffix_step(*old(self),before,*self);
+                if done == 1 && action > 2 {
+                    assert(implicit.len() == 0);
+                    assert(with_limits(host.explicit_rows(),implicit@,0) == host.explicit_rows());
+                }
             }
-            assert forall|j:int| 0 <= j < nodes.len() implies predicate_node(#[trigger] nodes[j]) by {
-                assert(predicate_node(nodes@[j]));
-            }
+            done = action;
         }
-        Ok((post,prefix))
     }
 }
 
@@ -10542,7 +10635,7 @@ impl Definition {
         }
     },
 ))]
-pub(crate) fn definition<'a,H: BodyHost<'a>>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+fn definition<'a,H: BodyHost<'a>>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
     ret: Type, pair: bool, inputs: usize, same: bool, prefix: usize,
     name: &str, binding: Option<(&[u8],u64)>, key: &[u8], host: &mut H)
     -> Result<Definition,ContractError<'a>>

@@ -10744,6 +10744,54 @@ fn assembled_functions_keep_only_their_own_limits_and_obligations() {
 }
 
 #[test]
+fn definition_entry_checks_the_predicate_before_the_saved_clause() {
+    let head = "fn read(x:U64)->U64 witness(x=1) requires";
+    for (rest, first) in [
+        ("lost<=2 ensures result==x", "TYPE_ERROR: unbound lost"),
+        ("lost<=2 ensures result==x {let x=x; return x;}", "TYPE_ERROR: unbound lost"),
+        ("x<=2 ensures result==unknown", "PARSE_ERROR: missing body"),
+        ("x<=2 ensures result==unknown {return bad;}", "TYPE_ERROR: unbound bad"),
+        ("x<=2 ensures result==unknown {return x;}", "TYPE_ERROR: unbound unknown"),
+    ] {
+        let src = format!("{head} {rest}");
+        assert_eq!(front::parse(&src).unwrap_err(), first, "{src}");
+    }
+}
+
+#[test]
+fn definition_entry_preserves_wide_preconditions_across_adjacent_functions() {
+    use front::Atom::{Const, Param};
+    let src = "fn low(x:Nat[65],i:Nat[8])->Nat[8] witness(x=[0,1],i=7)
+            requires i<=255 && 1<=x && i<=255 ensures result==i {return i;}
+        fn pass(y:U64)->U64 witness(y=2) requires y<=3 ensures result==y {return y;}";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs.len(), 2);
+    let first = &fs[0];
+    assert_eq!(first.requires[0], (Param(2),Const(255)));
+    assert_eq!(&first.requires[2..], &[(Param(2),Const(255)),(Param(1),Const(1))]);
+    assert!(first.predicate_len > 0);
+    assert_eq!(first.nodes.len(),first.predicate_len);
+    assert_eq!(first.result, [Param(2)]);
+    assert_eq!(fs[1].requires, [(Param(0),Const(3))]);
+    assert_eq!(fs[1].predicate_len,0);
+    assert_eq!(fs[1].result,[Param(0)]);
+    let proof = finite::encode(first).unwrap();
+    for (args, ok) in [
+        ([0,0,7],false), ([1,0,7],true), ([0,1,255],true),
+        ([3,2,0],false), ([1,0,256],false),
+    ] {
+        let native = native::interpret(first, &args);
+        let circuit = proof.observe(&args);
+        if ok {
+            assert_eq!(native.unwrap(), (true,vec![args[2]]));
+            assert_eq!(circuit.unwrap(), (true,vec![args[2]]));
+        } else {
+            assert!(native.is_err() && circuit.is_err());
+        }
+    }
+}
+
+#[test]
 fn opening_binds_the_exact_state_type_and_stops_after_requires() {
     let cases = [
         ("x:Nat[8]", "Nat[8]", true),

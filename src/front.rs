@@ -209,6 +209,19 @@ struct Reading<'a, 'src, 'env> {
 }
 
 impl<'src> column::BodyHost<'src> for Reading<'_, 'src, '_> {
+    // verus-boundary 1306c602aa82533c0dbacd6247c49745bfdda411e43b711d2c2a4621ea7fb833 Supply the current parameter scope and retain the parser state after the explicit conditions.
+    fn explicit(&mut self, at: &mut column::Cursor<'src>) -> Result<Vec<Bound>> {
+        self.parser.cursor = *at;
+        let vars = Env { names: &self.names, context: self.context };
+        let rows = self.parser.conditions(&vars, self.nodes, 0, &[])?.1;
+        self.post = *self.parser;
+        *at = self.parser.cursor;
+        Ok(rows)
+    }
+
+    // verus-boundary 020e703b6d64a3531aeffac0dc3eb77c56a0e2e2d2516d6f450215ba599f0c5e Borrow the ordered predicate nodes produced by the current read.
+    fn predicate_nodes(&self) -> &[Node] { &self.nodes.ordered }
+
     // verus-boundary 6dc232b551c99cf131d1d5c945bf8b30656fb2c1613e1206d7031fd999a5932e Record the actual body length and transfer the original formal parameter table.
     fn seal(&mut self, size: usize) -> Symbols<Value> {
         self.nodes.body_len = size;
@@ -550,7 +563,7 @@ impl<'a> Parser<'a> {
             Suffix => "PROOF_GAP: unsupported loop postcondition".into(),
         }
     }
-    // verus-boundary b1e242d4f28a424a716c20d73dfa44c20df1b77dcc8eed048a1ba771c40d603f Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
+    // verus-boundary 3128fe3817fe26c344cb9b0afcb63a69dc6c385729d96e43e4af3ddf8be4553f Supply scope and consume the checked signature, witness and input layout before reading the body and contract.
     fn function(&mut self, types: &Types, scope: Scope) -> Result<Function> {
         let binding = self.binding.map(|(k, v)| (k.as_bytes(), v));
         let column::Opening { name, input, open, same } = self.cursor.opening(types,binding,self.used_width)
@@ -570,14 +583,10 @@ impl<'a> Parser<'a> {
         let result_name = column::layout(0)[3];
 
         let mut nodes = Nodes::new();
-        let vars = Env { names: &symbols, context };
-        let mut pre = self.conditions(&vars, &mut nodes, 0, &[])?.1;
-        let (mut post, prefix) = self.cursor.split_body(open, &mut pre, &implicit, &nodes.ordered)
-            .map_err(return_error)?;
         let mut body = self.cursor;
-        let mut reader = Reading { post: Self { cursor: post, ..*self }, parser: self, names: symbols, context, scope, nodes: &mut nodes };
+        let mut reader = Reading { post: *self, parser: self, names: symbols, context, scope, nodes: &mut nodes };
         let state = sig.names[0];
-        let def = column::definition(&mut body, &mut post, ret, pair, count, same, prefix, state, binding,
+        let (pre,def) = body.read_definition(open, &implicit, &sig, count, same, binding,
             WORDS.word(0, result_name as usize), &mut reader)
             .map_err(|e| match e {
                 column::ContractError::Mark(code, got) =>
