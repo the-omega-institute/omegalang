@@ -4944,11 +4944,7 @@ impl<'a> Cursor<'a> {
                     Heading::Alias(name,ty) => n >= 5 && name == ts[1].raw
                         && ts[2].raw.spec_bytes() == seq![b'='] && input_type(ty)
                         && ts[n-1].raw.spec_bytes() == seq![b';']
-                        && exists|a: Cursor<'a>, b: Cursor<'a>| {
-                            &&& suffix_of(*old(self),a) && a.position == old(self).position + 3
-                            &&& #[trigger] reads(a,b,None,*types,false,ty,false)
-                            &&& suffix_of(b,*final(self)) && final(self).position == b.position + 1
-                        },
+                        && pending_alias(*old(self),types,ty,(n-1) as usize),
                     Heading::Group(key, widths, start, limit) => start == first && limit == exports
                         && if widths.len() == 0 { n == 1 && ts[0].raw.spec_bytes() == seq![b'f',b'n'] }
                         else {
@@ -5021,7 +5017,7 @@ impl<'a> Cursor<'a> {
                     let start = at;
                     #[cfg(verus_keep_ghost)]
                     proof! { type_suffix(*self,*self,at); }
-                    let (ty,_) = at.resolved_type(types,None,false).map_err(|e| Signature(e))?;
+                    let (ty,_) = at.resolved_type(types,None,false).map_err(|e| Signature(e,word))?;
                     alias = Some(ty);
                     #[cfg(verus_keep_ghost)]
                     proof! {
@@ -5065,19 +5061,8 @@ impl<'a> Cursor<'a> {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert(pending_alias(*old(self),types,ty,i));
-                        assert(exists|a: Cursor<'a>, b: Cursor<'a>| {
-                            &&& suffix_of(*old(self),a) && a.position == old(self).position + 3
-                            &&& #[trigger] reads(a,b,None,*types,false,ty,false)
-                            &&& suffix_of(b,*self) && self.position == b.position + 1
-                        }) by {
-                            let (a,b) = choose|a: Cursor<'a>, b: Cursor<'a>| {
-                                &&& suffix_of(*old(self),a) && a.position == old(self).position + 3
-                                &&& #[trigger] reads(a,b,None,*types,false,ty,false)
-                                &&& suffix_of(*old(self),b) && b.position == old(self).position + i
-                            };
-                            assert(ext_equal(self.tokens@, b.tokens@.skip(1)));
-                            assert(suffix_of(b,*self));
-                        }
+                        assert(self.position == old(self).position + i + 1);
+                        assert(ts[i as int].raw.spec_bytes() == seq![b';']);
                     }
                     return Ok(Heading::Alias(ts[1].raw,ty));
                 }
@@ -5370,7 +5355,7 @@ impl<'a> Cursor<'a> {
 #[derive(Debug)]
 pub(crate) enum StreamError<'a> {
     Grammar(DeclError<'a>),
-    Signature(SignatureError<'a>),
+    Signature(SignatureError<'a>, &'a str),
     Duplicate,
     Body(String),
 }

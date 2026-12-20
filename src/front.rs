@@ -374,8 +374,8 @@ impl<'a> Parser<'a> {
     fn peek(&self) -> &'a str {
         self.cursor.tokens.first().map_or("", |t| t.raw)
     }
-    // verus-boundary 0eb99736ed213f45fba3388db04705cfb2ce7f172dd7015ffd5bfb4ed4d7971c Render the first rejected signature field or type at the supplied cursor.
-    fn signature_error(&self, e: SignatureError<'_>) -> String {
+    // verus-boundary 885028c88d0e404db3cb3f6f23b4e8586b50411c0ff1c27e3a7d004ac98bc7da Render the first rejected signature field or type using its original token.
+    fn signature_error(word: &str, e: SignatureError<'_>) -> String {
         match e {
             SignatureError::Mark(n, got) => format!("PARSE_ERROR: expected {}, got {got:?}", spelling(0, n as usize)),
             SignatureError::Identifier(s) => format!("PARSE_ERROR: invalid identifier {s}"),
@@ -384,17 +384,17 @@ impl<'a> Parser<'a> {
             SignatureError::Duplicate => "TYPE_ERROR: duplicate parameter".into(),
             SignatureError::Continuation => "PARSE_ERROR: expected another parameter or a return type".into(),
             SignatureError::Witness(name, error) => match error {
-                column::InputError::Name => format!("PARSE_ERROR: expected {}, got {:?}", name, self.peek()),
-                column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", spelling(0, n as usize), self.peek()),
+                column::InputError::Name => format!("PARSE_ERROR: expected {}, got {:?}", name, word),
+                column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", spelling(0, n as usize), word),
                 column::InputError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
                 column::InputError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
                 column::InputError::Shape => "TYPE_ERROR: invalid witness shape".to_owned(),
             },
             SignatureError::Type(error) => match error {
                 TypeError::Eof => "PARSE_ERROR: unexpected end of file".to_owned(),
-                TypeError::Malformed => format!("PARSE_ERROR: malformed {} type", self.peek()),
-                TypeError::Shadow => format!("TYPE_ERROR: cannot shadow width parameter {}", self.peek()),
-                TypeError::Identifier => format!("PARSE_ERROR: invalid identifier {}", self.peek()),
+                TypeError::Malformed => format!("PARSE_ERROR: malformed {} type", word),
+                TypeError::Shadow => format!("TYPE_ERROR: cannot shadow width parameter {}", word),
+                TypeError::Identifier => format!("PARSE_ERROR: invalid identifier {}", word),
                 TypeError::Literal => "TYPE_ERROR: expected U64 literal".to_owned(),
                 TypeError::Extent => "TYPE_ERROR: expected Nat[1..4096] or Reg with 1..64 slots of 1..64 bits".to_owned(),
             },
@@ -487,11 +487,11 @@ impl<'a> Parser<'a> {
             },
         })
     }
-    // verus-boundary 0deedb2148d7de05c4df9b71f85455166ff33a97501cb6b20f0f617975661da7 Render range and type failures at the first rejected token.
+    // verus-boundary 98df653abbb2bd54da882e43ae84cc24f4ed877eec6871d2ab4d48b67314bca2 Render range and type failures at the first rejected token.
     fn header_error(&self, error: column::HeaderError<'_>) -> String {
         use column::HeaderError::*;
         match error {
-            Signature(e) => self.signature_error(e),
+            Signature(e) => Self::signature_error(self.peek(), e),
             Body(n) => format!("PARSE_ERROR: expected {}, got {:?}", spelling(1, n as usize), self.peek()),
             Index(key) => format!("TYPE_ERROR: range index {key} shadows an existing name"),
             State => "TYPE_ERROR: fold binding shadows an existing name".into(),
@@ -647,7 +647,7 @@ impl<'a> column::GroupHost<'a> for Function {
     }
 }
 
-// verus-boundary 41144acbc2bf082e267f5ce1b6b2eb2cb78ae4f25612ab74adabac2d34391f90 Supply the source and empty export table to the checked declaration stream and format failures.
+// verus-boundary 2a7662555df60b5e108f9f6cd550c8c7f68ede1a6807fef0af58fe15f26c10a4 Supply the source and empty export table to the checked declaration stream and format failures.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
     use column::StreamError;
     let tokens = lex(src)?;
@@ -656,9 +656,7 @@ pub fn parse(src: &str) -> Result<Vec<Function>> {
     match at.declarations(&mut host) {
         Ok(()) => Ok(host.finish()),
         Err(StreamError::Grammar(e)) => Err(declaration_error(e)),
-        Err(StreamError::Signature(e)) => Err(Parser {
-            cursor: at, node_base: 0, binding: None, used_width: false,
-        }.signature_error(e)),
+        Err(StreamError::Signature(e, word)) => Err(Parser::signature_error(word, e)),
         Err(StreamError::Duplicate) => Err("TYPE_ERROR: duplicate type".into()),
         Err(StreamError::Body(e)) => Err(e),
     }
