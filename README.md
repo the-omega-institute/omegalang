@@ -998,8 +998,12 @@ node, including the high output and the order of both selection arms.
 
 `emit_plan` reads the original SSA node before any
 sorting for lookup. It chooses the executable Rust and Verus statements,
-the incoming bit check and the concrete proof operation. `trace_kind`
-selects live sources and a result mode. `trace_value` detects a wrap in
+the incoming bit check and the concrete proof operation.
+[trace_kind](bootstrap/word.omega) prepares each node once. It sets the
+operand count, arithmetic direction, result mode and recording policy.
+Witnesses and replays use these same rules. Each replay reads the current
+inputs and temporaries before computing low words, selecting an arm and
+writing the result. `trace_value` detects a wrap in
 either operation on the low words. An exact sum or difference rejects a
 wrap. A selection uses the second conversion. For MAX + 1 the carry is 1
 and the low word is 0. Each gets a temporary even though the body records

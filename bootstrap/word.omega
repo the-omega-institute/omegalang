@@ -166,25 +166,27 @@ fn trace_key(kind:U64,at:U64,prefix:U64,x:Reg[2],y:Reg[2],bit:Reg[2]) -> Reg[9]
     return [select(prefix<=at,word,0),x[0],x[1],y[0],y[1],bit[0],bit[1],0,0];
 }
 
-// Operation to record (5 covered, 6 invalid), live operand count, result.
+// Operation to record (5 covered, 6 invalid), live operand count, result and direction.
 // A covered limb still needs all three sources and its own result.
 // Output 0 is exact, 1 selects, 2 returns a low word, 3 an outgoing bit.
-fn trace_kind(kind:U64, high:U64, predicate:U64, seen:U64) -> Reg[3]
-    witness(kind=3,high=1,predicate=0,seen=1)
-    requires kind<=4 && high<=1 && predicate<=1 && seen<=1
+fn trace_kind(kind:U64, stmt:U64, predicate:U64, seen:U64) -> Reg[4]
+    witness(kind=3,stmt=4,predicate=0,seen=1)
+    requires kind<=4 && stmt<=4 && predicate<=1 && seen<=1
     ensures result==[
-        select(predicate==1,select(kind==3,select(high==1,3,6),6),
+        select(predicate==1,select(kind==3,select(stmt==4,3,6),6),
             select(seen==1,select(kind==2,5,select(kind==3,5,kind)),kind)),
         select(kind<=1,2,select(kind==4,4,3)),
-        select(kind<=1,0,select(kind==4,1,select(high==1,3,2)))]
+        select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
+        select(kind==1,1,select(kind==3,1,0))]
 {
-    let prefix=select(kind==3,select(high==1,3,6),6);
+    let prefix=select(kind==3,select(stmt==4,3,6),6);
     let repeat=select(kind==2,5,select(kind==3,5,kind));
     let record=select(predicate==1,prefix,select(seen==1,repeat,kind));
     let count=select(kind<=1,2,select(kind==4,4,3));
-    let word=select(high==1,3,2);
+    let word=select(stmt==4,3,2);
     let output=select(kind<=1,0,select(kind==4,1,word));
-    return [record,count,output];
+    let sub=select(kind==1,1,select(kind==3,1,0));
+    return [record,count,output,sub];
 }
 
 // A wrap in either suboperation contributes to the outgoing bit.

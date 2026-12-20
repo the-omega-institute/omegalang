@@ -69,42 +69,14 @@ pub struct Cell {
     pub y: u64,
 }
 
-#[derive(Clone, Copy)]
-pub enum Record {
-    Binary(Op),
-    Word(Op),
-    Select,
-    Covered,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 <= 2,
-        match kind {
-            Record::Binary(op) => r.0 == 1 && r.1 == (Cell { op, x, y }),
-            Record::Word(op) => r.0 == 2 && r.1 == (Cell { op, x, y })
-                && r.2.op == op && r.2.y == a
-                && r.2.x == (if op == Op::Add { (x + y) % 18446744073709551616int }
-                             else { (x - y) % 18446744073709551616int }),
-            Record::Select => r.0 == 2 && r.1 == (Cell { op: Op::Sub, x: y, y: x })
-                && r.2 == (Cell { op: Op::Add, x: if x <= y { a } else { b }, y: 0 }),
-            Record::Covered => r.0 == 0,
-        },
-))]
-pub fn proof_cells(kind: Record, x: u64, y: u64, a: u64, b: u64) -> (usize, Cell, Cell) {
-    // Only the explicitly reduced low word is used as a second operand.
-    let (tag, low) = match kind {
-        Record::Binary(Op::Add) => (0, 0),
-        Record::Binary(Op::Sub) => (1, 0),
-        Record::Word(Op::Add) => (2, x.wrapping_add(y)),
-        Record::Word(Op::Sub) => (3, x.wrapping_sub(y)),
-        Record::Select => (4, 0),
-        Record::Covered => (5, 0),
-    };
-    let (_, [n, s, l, r, t, p, q]) =
-        generated_emit::omega_proof_cells([tag, x, y, a, b, low]);
-    (n as usize,
-        Cell { op: if s == 0 { Op::Add } else { Op::Sub }, x: l, y: r },
-        Cell { op: if t == 0 { Op::Add } else { Op::Sub }, x: p, y: q })
+// The same row is used for the witness and every replay. Only source
+// identities and the operation are fixed here, never concrete input values.
+pub struct TraceStep {
+    pub(crate) args: [Atom; 4],
+    pub(crate) record: u64,
+    pub(crate) count: u64,
+    pub(crate) output: u64,
+    pub(crate) sub: bool,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -151,7 +123,7 @@ fn row_phase(state: u64, inputs: usize, width: usize, loops: bool, active: bool,
 pub struct TraceProgram<'a> {
     pub inputs: usize,
     pub prefix: usize,
-    pub nodes: Vec<(Emission, bool)>,
+    pub nodes: Vec<TraceStep>,
     pub countdown: Option<Countdown>,
     pub premises: &'a [(Atom, Atom)],
     pub guards: &'a [(Atom, Atom)],
@@ -168,9 +140,18 @@ pub enum RowError {
     Loop(CountdownError),
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl TraceProgram<'_> {
+        pub open spec fn ready(&self) -> bool {
+            forall|j:int| 0 <= j < self.nodes.len() ==> (#[trigger] self.nodes@[j]).ready()
+        }
+    }
+}
+
 impl TraceProgram<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires first <= end <= self.nodes.len(), old(temps).len() == first,
+        requires self.ready(), first <= end <= self.nodes.len(), old(temps).len() == first,
         ensures r != Err(RowError::Arity),
             r.is_ok() ==> final(temps).len() == end,
             first <= final(temps).len() <= end,
@@ -184,6 +165,7 @@ impl TraceProgram<'_> {
         while i < end {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(self.ready()),
                 first <= i, i <= end, end <= self.nodes.len(), temps.len() == i,
                 verus_proof_expr!(forall|j:int| 0 <= j < first ==> #[trigger] temps@[j] == old(temps)@[j]),
                 verus_proof_expr!(old(cells).len() <= cells.len()),
@@ -191,11 +173,10 @@ impl TraceProgram<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((end - i,));
-            let (plan, seen) = &self.nodes[i];
-            if plan.kind > 4 { return Err(RowError::Shape); }
+            let plan = &self.nodes[i];
             #[cfg(verus_keep_ghost)]
             let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
-            if let Err(e) = plan.trace(i < self.prefix, *seen, witness, temps, cells) {
+            if let Err(e) = plan.trace(witness, temps, cells) {
                 return Err(RowError::Node(e));
             }
             #[cfg(verus_keep_ghost)]
@@ -211,7 +192,7 @@ impl TraceProgram<'_> {
 
     // No previous row supplies a temporary or a comparison.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(temps).len() == 0, old(cells).len() == 0,
+        requires self.ready(), old(temps).len() == 0, old(cells).len() == 0,
         ensures r.is_ok() ==> witness.len() == self.inputs,
             self.prefix <= self.nodes.len() ==> (r == Err(RowError::Arity)) == (witness.len() != self.inputs),
             r == Ok(true) ==> final(temps).len() == self.nodes.len(),
@@ -233,6 +214,7 @@ impl TraceProgram<'_> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(self.ready()),
                 n == self.nodes.len(), self.prefix <= n, state <= 7,
                 state == 0 || witness.len() == self.inputs,
                 state != 3 || self.countdown.is_some(),
@@ -1212,7 +1194,7 @@ verus! {
 // The caller validates and consumes one completed part before requesting
 // another. A pending row has already passed all its comparisons.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires *old(next) < rows.len(), start + rows.len() <= usize::MAX,
+    requires program.ready(), *old(next) < rows.len(), start + rows.len() <= usize::MAX,
         old(pending).len() == 0 || 2 <= old(pending).len() <= 4072,
     ensures r.is_ok() ==> *old(next) < *final(next) <= rows.len(),
         r.is_ok() ==> (*final(next) == rows.len()) == (final(pending).len() == 0),
@@ -1238,6 +1220,7 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
     while *next < rows.len() && !full {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
+            verus_proof_expr!(program.ready()),
             verus_proof_expr!(*old(next) <= *next <= rows.len() && *old(next) < rows.len()),
             verus_proof_expr!(start + rows.len() <= usize::MAX),
             verus_proof_expr!(if *next == *old(next) {
@@ -2339,10 +2322,10 @@ impl<'a> BackendFunction<'a> {
             &&& p.countdown == self.countdown
             &&& p.premises == self.pre && p.guards == self.guard && p.post == self.post
             &&& p.checks == self.checks
-            &&& p.nodes.len() == self.nodes.len()
+            &&& p.ready() && p.nodes.len() == self.nodes.len()
             &&& forall|i:int| 0 <= i < self.nodes.len() ==> {
                 let row = #[trigger] p.nodes@[i];
-                row.0.emits(self.nodes[i], false) && row.1 == repeated_word(self.nodes@, self.predicate_len, i)
+                row.plans(self.nodes[i], i < self.predicate_len, repeated_word(self.nodes@, self.predicate_len, i))
             }
         },
     ))]
@@ -15412,32 +15395,6 @@ pub enum TraceError {
     Carry,
 }
 
-// Only low words are computed by the host. Omega distinguishes an exact
-// result, a chosen arm and the two possible limb projections.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 3, mode == 0 ==> a == 0,
-    ensures ({
-        let op = if sub { Op::Sub } else { Op::Add };
-        let n = if sub { x - y } else { x + y };
-        &&& (r == Err(TraceError::Carry)) == (mode >= 2 && a > 1)
-        &&& (r == Err(TraceError::Overflow)) == (mode == 0 && !(0 <= n <= u64::MAX))
-        &&& r.is_ok() == (if mode == 0 { 0 <= n <= u64::MAX } else { mode == 1 || a <= 1 })
-        &&& r.is_ok() ==> r.unwrap() == if mode == 0 { n } else if mode == 1 { pick as int }
-            else { word_output(op, Some(mode == 3), x, y, a) }
-    }),
-))]
-fn trace_value(mode: u64, sub: bool, x: u64, y: u64, a: u64, pick: u64) -> Result<u64, TraceError> {
-    let base = if sub { x.wrapping_sub(y) } else { x.wrapping_add(y) };
-    let low = if sub { base.wrapping_sub(a) } else { base.wrapping_add(a) };
-    let (_, [code, value]) = generated_word::omega_trace_value([
-        mode, sub as u64, x, base, low, a, pick,
-    ]);
-    match code {
-        0 => Ok(value),
-        1 => Err(TraceError::Overflow),
-        _ => Err(TraceError::Carry),
-    }
-}
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -15461,23 +15418,68 @@ pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl TraceStep {
+        pub closed spec fn ready(&self) -> bool {
+            &&& self.record <= 6
+            &&& match self.record {
+                0 | 1 => self.count == 2 && self.output == 0 && self.sub == (self.record == 1),
+                2 | 3 | 5 => self.count == 3 && 2 <= self.output <= 3
+                    && (self.record != 5 ==> self.sub == (self.record == 3)),
+                4 => self.count == 4 && self.output == 1 && !self.sub,
+                _ => true,
+            }
+        }
+
+        pub closed spec fn plans(&self, n: Node, predicate: bool, seen: bool) -> bool {
+            &&& self.ready()
+            &&& (self.record == 6) == (predicate && !predicate_node(n))
+            &&& self.record != 6 ==> match n {
+                Node::Binary(op,x,y) => self.args[0] == x && self.args[1] == y
+                    && self.record == (op == Op::Sub) as int,
+                Node::Select { left,right,yes,no } => self.record == 4
+                    && self.args == [left,right,yes,no],
+                Node::Limb { op,x,y,carry,high } => self.args[0] == x && self.args[1] == y
+                    && self.args[2] == carry && self.output == 2 + high as int
+                    && self.sub == (op == Op::Sub)
+                    && self.record == if seen && !predicate { 5int } else { 2 + (op == Op::Sub) as int },
+            }
+        }
+    }
+}
+
 impl Emission {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.kind <= 4, self.statement <= 4,
+        ensures r.ready(),
+            forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,seen),
+    ))]
+    pub fn step(&self, predicate: bool, seen: bool) -> TraceStep {
+        let (_, [record, count, output, sub]) = generated_word::omega_trace_kind([
+            self.kind, self.statement, predicate as u64, seen as u64,
+        ]);
+        TraceStep { args: self.args, record, count, output, sub: sub == 1 }
+    }
+}
+
+impl TraceStep {
     // The unused slots in ordered() need not denote valid inputs.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.kind <= 4,
+        requires self.ready(),
         ensures ({
             let x = source_value(self.args[0], inputs, old(temps)@);
             let y = source_value(self.args[1], inputs, old(temps)@);
             let a = source_value(self.args[2], inputs, old(temps)@);
             let b = source_value(self.args[3], inputs, old(temps)@);
-            let valid = !predicate || (self.kind == 3 && self.statement == 4);
-            let bound = x.is_some() && y.is_some() && (self.kind <= 1 || a.is_some())
-                && (self.kind != 4 || b.is_some());
-            let op = if self.kind == 0 || self.kind == 2 { Op::Add } else { Op::Sub };
+            let valid = self.record != 6;
+            let bound = x.is_some() && y.is_some() && (self.count == 2 || a.is_some())
+                && (self.count != 4 || b.is_some());
+            let op = if !self.sub { Op::Add } else { Op::Sub };
             let (l, h) = (x.unwrap(), y.unwrap());
             let exact = if op == Op::Add { l + h } else { l - h };
-            let limb = self.kind == 2 || self.kind == 3;
-            let bad = self.kind <= 1 && !(0 <= exact <= u64::MAX);
+            let limb = self.count == 3;
+            let bad = self.count == 2 && !(0 <= exact <= u64::MAX);
             let carry = limb && a.unwrap() > 1;
             &&& (r == Err(TraceError::Predicate)) == !valid
             &&& (r == Err(TraceError::Operand)) == (valid && !bound)
@@ -15492,15 +15494,15 @@ impl Emission {
                 let pair = final(cells)@.skip(k);
                 &&& final(temps)@ == old(temps)@.push(write)
                 &&& final(cells)@.take(k) == old(cells)@
-                &&& if self.kind <= 1 {
+                &&& if self.count == 2 {
                     n == 1 && write == exact && pair[0] == (Cell { op, x: l, y: h })
-                } else if self.kind == 4 {
+                } else if self.count == 4 {
                     n == 2 && write == pair[1].x
                     && pair[0] == (Cell { op: Op::Sub, x: h, y: l })
                     && pair[1] == (Cell { op: Op::Add, x: if l <= h { a.unwrap() } else { b.unwrap() }, y: 0 })
                 } else {
-                    &&& write == word_output(op, Some(self.statement == 4), l, h, a.unwrap())
-                    &&& if seen && !predicate { n == 0 } else {
+                    &&& write == word_output(op, Some(self.output == 3), l, h, a.unwrap())
+                    &&& if self.record == 5 { n == 0 } else {
                         n == 2 && pair[0] == (Cell { op, x: l, y: h })
                         && pair[1].op == op && pair[1].y == a.unwrap()
                         && pair[1].x == (if op == Op::Add { l + h } else { l - h }) % 18446744073709551616int
@@ -15509,21 +15511,11 @@ impl Emission {
             }
         }),
     ))]
-    pub fn trace(&self, predicate: bool, seen: bool, inputs: &[u64],
-                 temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(), TraceError>
+    pub(crate) fn trace(&self, inputs: &[u64], temps: &mut Vec<u64>,
+                        cells: &mut Vec<Cell>) -> Result<(), TraceError>
     {
-        let (_, [kind, count, output]) = generated_word::omega_trace_kind([
-            self.kind, (self.statement == 4) as u64, predicate as u64, seen as u64,
-        ]);
-        let record = match kind {
-            0 => Record::Binary(Op::Add),
-            1 => Record::Binary(Op::Sub),
-            2 => Record::Word(Op::Add),
-            3 => Record::Word(Op::Sub),
-            4 => Record::Select,
-            5 => Record::Covered,
-            _ => return Err(TraceError::Predicate),
-        };
+        if self.record == 6 { return Err(TraceError::Predicate); }
+        let count = self.count;
         let [left, right, third, fourth] = self.args;
         let Some(x) = concrete(left, inputs, temps) else { return Err(TraceError::Operand) };
         let Some(y) = concrete(right, inputs, temps) else { return Err(TraceError::Operand) };
@@ -15531,13 +15523,20 @@ impl Emission {
             else { return Err(TraceError::Operand) };
         let Some(b) = (if count == 4 { concrete(fourth, inputs, temps) } else { Some(0) })
             else { return Err(TraceError::Operand) };
-        let (n, first, second) = proof_cells(record, x, y, a, b);
-        let write = match trace_value(output, self.kind == 1 || self.kind == 3, x, y, a, second.x) {
-            Ok(value) => value,
-            Err(e) => return Err(e),
-        };
-        if n > 0 { cells.push(first); }
-        if n > 1 { cells.push(second); }
+        let base = if self.sub { x.wrapping_sub(y) } else { x.wrapping_add(y) };
+        let low = if self.sub { base.wrapping_sub(a) } else { base.wrapping_add(a) };
+        let (_, [n, s, l, r, t, pick, q]) =
+            generated_emit::omega_proof_cells([self.record, x, y, a, b, base]);
+        let (_, [code, write]) = generated_word::omega_trace_value([
+            self.output, self.sub as u64, x, base, low, a, pick,
+        ]);
+        match code {
+            0 => (),
+            1 => return Err(TraceError::Overflow),
+            _ => return Err(TraceError::Carry),
+        }
+        if n > 0 { cells.push(Cell { op: if s == 0 { Op::Add } else { Op::Sub }, x: l, y: r }); }
+        if n > 1 { cells.push(Cell { op: if t == 0 { Op::Add } else { Op::Sub }, x: pick, y: q }); }
         temps.push(write);
         Ok(())
     }
@@ -22235,13 +22234,13 @@ fn trace_entry(n: Node, i: usize, prefix: usize) -> (Emission, NodeKey) {
         r.is_some() ==> r.unwrap().len() == nodes.len(),
         r.is_some() ==> forall|j:int| 0 <= j < nodes.len() ==> {
             let row = #[trigger] r.unwrap()@[j];
-            row.0.emits(nodes[j], false) && row.1 == repeated_word(nodes@, prefix, j)
+            row.plans(nodes[j], j < prefix, repeated_word(nodes@, prefix, j))
         },
 ))]
-pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<(Emission,bool)>> {
+pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
     if nodes.len() > 4096 { return None; }
     let mut words = node_index();
-    let mut out: Vec<(Emission, bool)> = Vec::with_capacity(nodes.len());
+    let mut out: Vec<TraceStep> = Vec::with_capacity(nodes.len());
     let mut i = 0usize;
     while i < nodes.len() {
         #[cfg(verus_keep_ghost)]
@@ -22250,7 +22249,7 @@ pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<(Emission,bool)>
             verus_proof_expr!(words.valid() && history_ok(nodes@, prefix, i as int, words.entries())),
             verus_proof_expr!(forall|j:int| 0 <= j < i ==> {
                 let row = #[trigger] out@[j];
-                row.0.emits(nodes[j], false) && row.1 == repeated_word(nodes@, prefix, j)
+                row.plans(nodes[j], j < prefix, repeated_word(nodes@, prefix, j))
             }),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -22273,7 +22272,7 @@ pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<(Emission,bool)>
         proof! {
             history_step(nodes@, prefix, i, k, before@, words.entries(), seen);
         }
-        out.push((plan,seen));
+        out.push(plan.step(i < prefix, seen));
         i += 1;
     }
     Some(out)

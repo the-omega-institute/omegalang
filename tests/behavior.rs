@@ -1706,46 +1706,50 @@ fn inline(x:Nat[128])->Nat[128]
 
 #[test]
 fn proof_rows_record_only_the_ordered_conversions() {
-    use column::{Cell, Op::*, Record::*, proof_cells};
+    use column::{Atom::Param, Cell, Node, Op::*};
+    let binary = |op| Node::Binary(op, Param(0), Param(1));
+    let word = |op| Node::Limb { op, x: Param(0), y: Param(1), carry: Param(2), high: false };
+    let select = Node::Select { left: Param(0), right: Param(1), yes: Param(2), no: Param(3) };
 
     let max = u64::MAX;
     let cell = |op, x, y| Cell { op, x, y };
-    let check = |kind, [x, y, a, b]: [u64; 4], expected: &[Cell]| {
-        let (count, first, second) = proof_cells(kind, x, y, a, b);
-        assert_eq!(count, expected.len(), "inputs: {x}, {y}, {a}, {b}");
-        assert_eq!(&[first, second][..count], expected);
+    let check = |node: Node, inputs: [u64; 4], expected: &[Cell]| {
+        let step = node.emission(false).step(false, expected.is_empty());
+        let mut cells = Vec::new();
+        step.trace(&inputs, &mut Vec::new(), &mut cells).unwrap();
+        assert_eq!(cells, expected, "inputs: {inputs:?}");
     };
 
-    check(Binary(Add), [0, 0, 7, 9], &[cell(Add, 0, 0)]);
-    check(Binary(Sub), [max, max, 7, 9], &[cell(Sub, max, max)]);
+    check(binary(Add), [0, 0, 7, 9], &[cell(Add, 0, 0)]);
+    check(binary(Sub), [max, max, 7, 9], &[cell(Sub, max, max)]);
     check(
-        Word(Add),
+        word(Add),
         [max, 2, 1, 9],
         &[cell(Add, max, 2), cell(Add, 1, 1)],
     );
     check(
-        Word(Add),
+        word(Add),
         [max, 0, 1, 9],
         &[cell(Add, max, 0), cell(Add, max, 1)],
     );
     check(
-        Word(Sub),
+        word(Sub),
         [0, 1, 1, 9],
         &[cell(Sub, 0, 1), cell(Sub, max, 1)],
     );
     check(
-        Word(Sub),
+        word(Sub),
         [0, 0, 1, 9],
         &[cell(Sub, 0, 0), cell(Sub, 0, 1)],
     );
-    check(Select, [0, max, 7, 9], &[cell(Sub, max, 0), cell(Add, 7, 0)]);
-    check(Select, [max, 0, 7, 9], &[cell(Sub, 0, max), cell(Add, 9, 0)]);
-    check(Select, [max, max, 7, 9], &[cell(Sub, max, max), cell(Add, 7, 0)]);
+    check(select, [0, max, 7, 9], &[cell(Sub, max, 0), cell(Add, 7, 0)]);
+    check(select, [max, 0, 7, 9], &[cell(Sub, 0, max), cell(Add, 9, 0)]);
+    check(select, [max, max, 7, 9], &[cell(Sub, max, max), cell(Add, 7, 0)]);
     let mut bounds = Vec::new();
     column::record_bounds(2, column::Bounds::Plain(&[(column::Atom::Const(0), column::Atom::Const(max))]),
         &[], &[], &mut bounds).unwrap();
     assert_eq!(bounds, [cell(Sub, max, 0)]);
-    check(Covered, [max, 0, 7, 9], &[]);
+    check(word(Add), [max, 0, 1, 9], &[]);
 }
 
 #[test]
@@ -1889,7 +1893,7 @@ fn trace_history_keeps_order_and_carry_identity_across_both_projections() {
         ..Function::default()
     };
     let flags = column::trace_nodes(&f.nodes, 1).unwrap();
-    assert_eq!(flags.iter().enumerate().filter_map(|(i, p)| p.1.then_some(i))
+    assert_eq!(flags.iter().enumerate().filter_map(|(i, p)| (p.record == 5).then_some(i))
         .collect::<Vec<_>>(), [5, 6, 7, 8]);
     let (_, script) = single_replay("", &f, &[vec![3, 2], vec![2, 3]], 0).unwrap();
     for (i, rows) in [
@@ -1911,9 +1915,9 @@ fn trace_history_keeps_full_literals_through_the_last_slot() {
     }).collect();
     let plans = column::trace_nodes(&nodes, 0).unwrap();
     assert_eq!(plans.len(), nodes.len());
-    assert!(plans.iter().all(|(_, seen)| !seen));
+    assert!(plans.iter().all(|p| p.record != 5));
     *nodes.last_mut().unwrap() = nodes[0];
-    assert!(column::trace_nodes(&nodes, 0).unwrap().last().unwrap().1);
+    assert_eq!(column::trace_nodes(&nodes, 0).unwrap().last().unwrap().record, 5);
     nodes.push(nodes[0]);
     assert!(column::trace_nodes(&nodes, 0).is_none());
 }
@@ -1952,26 +1956,56 @@ fn trace_writes_both_limb_results_and_keeps_equal_sources_distinct() {
 }
 
 #[test]
+fn one_trace_plan_reads_each_row_and_recovers_from_a_missing_operand() {
+    use column::{Atom::Param, Cell, Node, Op::*, TraceError};
+    let node = Node::Select { left: Param(0), right: Param(1), yes: Param(2), no: Param(3) };
+    let steps = column::trace_nodes(&[node], 0).unwrap();
+    let mut temps = Vec::new();
+    let mut cells = Vec::new();
+    for (inputs, value) in [
+        (&[3, 3, 7, 9][..], Some(7)),
+        (&[5, 3, 7, 9], Some(9)),
+        (&[1, 2, 5], None),
+        (&[0, u64::MAX, 17, 8], Some(17)),
+    ] {
+        let result = steps[0].trace(inputs, &mut temps, &mut cells);
+        if let Some(v) = value {
+            result.unwrap();
+            assert_eq!(temps, [v]);
+            assert_eq!(cells, [
+                Cell { op: Sub, x: inputs[1], y: inputs[0] },
+                Cell { op: Add, x: v, y: 0 },
+            ]);
+        } else {
+            assert_eq!(result, Err(TraceError::Operand));
+            assert!(temps.is_empty() && cells.is_empty());
+        }
+        temps.clear();
+        cells.clear();
+    }
+}
+
+#[test]
 fn trace_reads_live_sources_even_without_a_new_record() {
     use column::{Cell, TraceError};
     use front::{Atom::*, Node::*, Op::*};
     let scalar = Binary(Add, Const(7), Const(5)).emission(false);
     let (mut values, mut cells) = (vec![], vec![]);
-    scalar.trace(false, false, &[], &mut values, &mut cells).unwrap();
+    scalar.step(false, false).trace(&[], &mut values, &mut cells).unwrap();
     assert_eq!(values, [12]);
     assert_eq!(cells, [Cell { op: Add, x: 7, y: 5 }]);
     let limb = Limb { op: Sub, x: Const(0), y: Const(1), carry: Temp(1), high: true }
         .emission(false);
-    assert_eq!(limb.trace(false, true, &[], &mut values, &mut cells), Err(TraceError::Operand));
+    assert_eq!(limb.step(false, true).trace(&[], &mut values, &mut cells), Err(TraceError::Operand));
     values.push(1);
-    limb.trace(false, true, &[], &mut values, &mut cells).unwrap();
+    limb.step(false, true).trace(&[], &mut values, &mut cells).unwrap();
     assert_eq!(values, [12, 1, 1]);
     assert_eq!(cells.len(), 1);
-    limb.trace(true, true, &[], &mut values, &mut cells).unwrap();
+    limb.step(true, true).trace(&[], &mut values, &mut cells).unwrap();
     let select = Select { left: Const(0), right: Const(1), yes: Const(3), no: Param(0) }
         .emission(false);
-    assert_eq!(select.trace(false, false, &[], &mut values, &mut cells), Err(TraceError::Operand));
-    assert_eq!(select.trace(true, false, &[], &mut values, &mut cells), Err(TraceError::Predicate));
+    assert_eq!(select.step(false, false).trace(&[], &mut values, &mut cells), Err(TraceError::Operand));
+    assert_eq!(select.step(true, false).trace(&[], &mut values, &mut cells), Err(TraceError::Predicate));
     assert_eq!(cells.len(), 3);
     assert_eq!(values, [12, 1, 1, 1]);
 }
@@ -1988,7 +2022,7 @@ fn trace_writes_back_both_word_projections_and_preserves_rejected_rows() {
                 let prev = Cell { op, x: 9, y: 7 };
                 let (mut values, mut cells) = (vec![7], vec![prev]);
                 let scalar = Binary(op, Param(0), Param(1)).emission(false);
-                let got = scalar.trace(false, false, &[x, y], &mut values, &mut cells);
+                let got = scalar.step(false, false).trace(&[x, y], &mut values, &mut cells);
                 if let Ok(exact) = u64::try_from(raw) {
                     assert_eq!(got, Ok(()));
                     assert_eq!(values, [7, exact]);
@@ -2004,7 +2038,7 @@ fn trace_writes_back_both_word_projections_and_preserves_rejected_rows() {
                         let mut expected = vec![bit];
                         for (seen, high) in [(false, first_high), (true, !first_high)] {
                             let node = Limb { op, x: Param(0), y: Param(1), carry: Temp(0), high };
-                            let got = node.emission(false).trace(false, seen, &[x,y], &mut values, &mut cells);
+                            let got = node.emission(false).step(false, seen).trace(&[x,y], &mut values, &mut cells);
                             if bit > 1 {
                                 assert_eq!(got, Err(TraceError::Carry));
                                 assert_eq!(cells, [prev]);
