@@ -774,7 +774,7 @@ In `report.json`, each function's `finite` entry maps its name to the three file
 
 In `decimal_append`, three doublings such as `n + n` each use the same wire twice for a bitwise XOR. With `--finite`, the compiler retains the original OC01 and replaces each such XOR with false. Shared internal gates stay available to other expressions. Functions without a match keep their ordinary files.
 
-[Omega](bootstrap/column.omega) recognizes a complete XOR with equal
+[Omega](bootstrap/rewrite.omega) recognizes a complete XOR with equal
 nonconstant inputs and ordered rule wires. For example, calling a two-lane
 mediant with the same pair twice produces 128 sites. Distinct input pairs
 produce none. Gates run in descending wire order. At each gate, `pull_site`
@@ -787,14 +787,20 @@ Each match retains its rule input and maps its output to wire 1 (false).
 A retained NAND needs both inputs. A private gate with no remaining
 consumer or output gets image 0 (absent).
 
-[Verus](src/column.rs) checks the bindings and the reverse traversal.
-It assumes that site outputs are strictly increasing gate numbers and
-that gate inputs and bound wires precede their outputs. Under these
-conditions the cursor consumes every site and the pass selects wire 1
-exactly at those outputs. [Rust](src/finite.rs) builds the ordered site
-list, supplies valid backward references and marks the initial demand
-for wires, including public outputs and proof goals. It rebuilds requested
-NANDs in forward order and skips both passes when the site table is empty.
+[Omega](bootstrap/rewrite.omega) marks only the two internal gates of a
+site as candidates for removal. A public output or proof goal keeps its
+wire live. The reverse pass consumes each site once, keeps its bound input
+and selects wire 1 exactly at site outputs. Both inputs of every retained
+NAND stay live. The forward pass preserves input numbers and reuses the
+same table to store new wire numbers. A request to rebuild from a dropped
+operand stops compilation.
+
+[Verus](src/column.rs) checks these passes under the supplied graph and
+site ordering. It checks each rebuilt NAND against the host's Boolean
+values. [Rust](src/finite.rs) supplies complete output and proof roots,
+strictly increasing site outputs and backward references. It must bind
+each gate to a wire with the requested value. When there are no sites
+the compiler skips substitution.
 
 L0 checks the one-bit rule with its filter set to true. It replays the OS01 map and each site against both graphs, including the filter and violation wires. The compiler uses the returned wire images for the active branch, both sets of result lanes and proof goals. Missing images stop compilation. The optimized circuit still needs its own witness and LRAT proof.
 

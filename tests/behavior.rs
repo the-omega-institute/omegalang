@@ -11534,6 +11534,59 @@ fn os01_reverse_walk_preserves_shared_inputs_and_consumes_every_site() {
 }
 
 #[test]
+fn os01_public_and_proof_roots_keep_every_required_gate() {
+    let gates = [(3,3), (3,4), (5,5), (4,4), (4,7), (8,8)];
+    let sites = [[6,3,4,5,6], [9,4,7,8,9]];
+    for mask in 0..64 {
+        let mut roots = vec![2,3];
+        for i in 0..6 {
+            if mask & (1 << i) != 0 { roots.extend([i+4,i+4]); }
+        }
+        let demand = column::replacement_demand(4, 10, &sites, &roots).unwrap();
+        let plan = column::replacement_modes(4, &gates, &sites, demand).unwrap();
+        // The second site binds wire 4 even if neither root mentions it.
+        let keep = |z| if roots.contains(&z) { 2 } else { 0 };
+        assert_eq!(plan[4..], [2, keep(5), 1, keep(7) | keep(8), keep(8), 1]);
+        let mut dest = finite::Circuit::default();
+        dest.inputs = 1;
+        let images = column::rebuild_images(&mut dest,4,&gates,plan,"gap").unwrap();
+        for w in roots { assert_ne!(images[w as usize], 0); }
+    }
+    for bad in [0,10,65535] {
+        assert!(column::replacement_demand(4,10,&sites,&[bad]).is_none());
+    }
+    for bad in [[6,3,3,5,6], [6,3,4,4,6], [6,3,4,6,6], [10,3,4,5,10]] {
+        assert!(column::replacement_demand(4,10,&[bad],&[]).is_none());
+    }
+}
+
+#[test]
+fn os01_rebuild_binds_live_dependencies_and_rejects_a_deleted_operand() {
+    let rules = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_rewrite.rs"));
+    let gates = [(3, 3), (3, 5), (6, 6), (4, 4), (4, 8), (9, 9), (5, 10), (10, 5)];
+    let rebuild = |mut modes: Vec<u16>| {
+        let mut dest = finite::Circuit::default();
+        dest.inputs = 2;
+        modes.splice(..0, [2; 5]);
+        column::rebuild_images(&mut dest, 5, &gates, modes, "missing input")
+    };
+    // The final two gates share the same unordered pair after translation.
+    assert_eq!(rebuild(vec![2,0,1,0,0,1,2,2]).unwrap(), [0,1,2,3,4,5,0,1,0,0,1,6,6]);
+    for invalid in [0, 3, u16::MAX] {
+        assert_eq!(rebuild(vec![invalid,0,1,0,0,1,2,2]).unwrap_err(), "missing input");
+    }
+    let mut dest = finite::Circuit::default();
+    dest.inputs = 65532;
+    let mut modes = vec![2; 65536];
+    let result = column::rebuild_images(&mut dest, 65535, &[(65534,1)], modes.clone(), "gap").unwrap();
+    assert_eq!(result[65534..], [65534,65535]);
+    modes.push(2);
+    assert_eq!(column::rebuild_images(&mut dest, 65535, &[(65534,1),(65535,2)], modes, "gap")
+        .unwrap_err(), "PROOF_GAP: OC01 wire capacity");
+}
+
+#[test]
 fn os01_table_starts_sites_at_the_end_of_the_gate_map() {
     assert_eq!(column::substitution_bytes(&[], &[]), b"OS01");
     let sites = [[257, 3, 255, 256, 257], [65535, 256, 257, 65280, 65535]];

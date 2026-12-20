@@ -220,34 +220,20 @@ impl Circuit {
 
     // Drop internal NANDs only when no retained consumer or public output
     // still uses them. Other gates keep their original operation.
-    // verus-boundary b703741445f45a4c3c6fed39b5f20e94dc19d126848c1180ac19b76eb481f606 Serialize an untrusted OC01 proposal and the OS01 table for independent L0 validation.
+    // verus-boundary 899373b114cc598f31bb7c4ea8d527a047cdb847378d1c74b4d98ffb3419ddeb Supply the ordered graph and roots to the verified passes and serialize the proposal for L0.
     fn replace(&self, roots: &[Wire], sites: &[[Wire; 5]]) -> Result<(Self, Vec<Wire>, Vec<u8>)> {
         let first = self.inputs as usize + 3;
         // A single table holds demand, then the chosen action, then the
         // final image. Only the two private wires of a site can be dropped.
-        let mut images = vec![column::REBUILD; first + self.gates.len()];
-        for &[_, _, neg, taut, _] in sites {
-            images[neg as usize] = 0;
-            images[taut as usize] = 0;
-        }
-        for &root in roots.iter().chain(&self.faults) {
-            images[root as usize] = column::REBUILD;
-        }
-        let mut images = column::replacement_modes(first, &self.gates, sites, images)
+        let demand = column::replacement_demand(first, first + self.gates.len(), sites, roots)
+            .ok_or(BAD_PLAN)?;
+        let modes = column::replacement_modes(first, &self.gates, sites, demand)
             .ok_or_else(|| BAD_PLAN.to_string())?;
         let mut dest = Self {
             inputs: self.inputs,
             ..Self::default()
         };
-        for (i, image) in images[..first].iter_mut().enumerate() {
-            *image = i as Wire;
-        }
-        for (i, &(a, b)) in self.gates.iter().enumerate() {
-            let z = first + i;
-            if images[z] == column::REBUILD {
-                images[z] = dest.nand(images[a as usize], images[b as usize])?;
-            }
-        }
+        let images = column::rebuild_images(&mut dest, first, &self.gates, modes, BAD_PLAN)?;
         let plan = column::substitution_bytes(&images[first..], sites);
         Ok((dest, images, plan))
     }
@@ -536,7 +522,7 @@ impl Substitution {
     }
 }
 
-// verus-boundary eb2ef9f73aa24226c1ae0d14e98eaffdf72cb74c9e9b8f11c57bea5e574d8e8d Select a fitting layout, serialize OC01 and LRAT and use checked images for observable wires.
+// verus-boundary b64ecd71b539433cd8e0ed1a27865887af5aaaa5cef9b057ad6c0d41d1a3746f Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(&f.witness, f.countdown.is_some());
@@ -575,6 +561,13 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         roots.extend(c.choices.values().map(|&(w, _, _)| w));
         roots.extend(order.iter().flat_map(|s| s.borrow));
         roots.extend(c.debits.iter().flatten().copied());
+        roots.extend(&split);
+        roots.extend(&c.faults);
+        roots.extend(c.call_goals.keys());
+        for (&w, word) in &c.reflexive {
+            roots.push(w);
+            roots.extend(word);
+        }
         // Recognition keys each site by its output. Keep that order for both passes.
         let sites: Vec<_> = std::mem::take(&mut c.sites).into_values().collect();
         let (mut dest, images, plan) = c.replace(&roots, &sites)?;

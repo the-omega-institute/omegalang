@@ -137,52 +137,6 @@ fn witness_record(w:Reg[8,8]) -> Reg[8,8]
     return [low[0],low[1],low[2],low[3],high[0],high[1],high[2],high[3]];
 }
 
-// OS01 stores the replaced output followed by rule wires 3 through 6.
-// A zero header rejects the site, including constant-folded XORs.
-fn xor_site(op:U64,last:U64,a:U64,b:U64,neg:U64,taut:U64,out:U64) -> Reg[5]
-    witness(op=3,last=6,a=3,b=3,neg=4,taut=5,out=6)
-    requires op<=3 && last<=6
-    ensures result==[select(3<=op,select(6<=last,select(a==b,select(a<=2,0,
-        select(neg<=a,0,select(taut<=neg,0,select(out<=taut,0,out)))),0),0),0),
-        a,neg,taut,out]
-{
-    let ordered=select(neg<=a,0,select(taut<=neg,0,select(out<=taut,0,out)));
-    let same=select(a==b,select(a<=2,0,ordered),0);
-    return [select(3<=op,select(6<=last,same,0),0),a,neg,taut,out];
-}
-
-// Match the last unconsumed site to a descending gate number.
-// Return validity, the new count and the bound input (zero on a miss).
-fn pull_site(z:U64,remaining:U64,last:U64,x:U64) -> Reg[3]
-    witness(z=6,remaining=1,last=6,x=3)
-    requires 1<=z && z<=65535 && remaining<=65535 && last<=65535 && x<=65535
-    ensures result==[select(remaining<=0,1,select(last<=0,0,select(x<=0,0,select(last<=z,1,0)))),
-        select(z<=last,select(remaining<=1,1,remaining)-1,remaining),
-        select(remaining<=0,0,select(z<=last,x,0))]
-{
-    let valid=select(last<=0,0,select(x<=0,0,select(last<=z,1,0)));
-    // Both arms execute. Clamp before decrementing the empty cursor.
-    let previous=select(remaining<=1,1,remaining)-1;
-    // For valid nonempty input last<=z, so z<=last means a match.
-    return [select(remaining<=0,1,valid),select(z<=last,previous,remaining),
-        select(remaining<=0,0,select(z<=last,x,0))];
-}
-
-// The reverse pass chooses the forward image and up to two dependencies.
-// A site needs its bound input even when the original NAND is unused.
-// Zero drops a wire, one maps to false, two requests a translated NAND.
-fn rewire(a:U64,b:U64,site:U64,live:U64) -> Reg[3]
-    witness(a=5,b=5,site=3,live=1)
-    requires live<=1
-    ensures result==[select(site<=0,select(live<=0,0,2),1),
-        select(site<=0,select(live<=0,0,a),site),
-        select(site<=0,select(live<=0,0,b),0)]
-{
-    let mode=select(site<=0,select(live<=0,0,2),1);
-    return [mode,select(site<=0,select(live<=0,0,a),site),
-        select(site<=0,select(live<=0,0,b),0)];
-}
-
 // A parameter occupies 64 consecutive wires. A literal uses wires 1 and 2.
 // The host supplies the word offset in bits and extracts the literal bit.
 fn input_wire(literal:U64,offset:U64,pos:U64,value:U64) -> U64
