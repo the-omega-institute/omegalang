@@ -12,25 +12,6 @@ fn fold_scope(bits:U64,ready:U64,rows:U64,outer:U64) -> Reg[3]
     return [phase,select(bits==0,outer,bits),select(rows<=4095,1,0)];
 }
 
-// Only these exact spellings branch the grammar. 0 EOF, 1 module,
-// 2 type, 3 @, 4 ::, 5 comma, 6 other (including fn).
-fn lead(n:U64,a:U64,b:U64,c:U64,d:U64,e:U64,f:U64) -> U64
-    witness(n=6,a=109,b=111,c=100,d=117,e=108,f=101)
-    requires a<=255 && b<=255 && c<=255 && d<=255 && e<=255 && f<=255
-    ensures result==select(n<=0,0,select(n==1,select(a==64,3,select(a==44,5,6)),
-        select(n==2,select(a==58,select(b==58,4,6),6),
-        select(n==4,select(a==116,select(b==121,select(c==112,select(d==101,2,6),6),6),6),
-        select(n==6,select(a==109,select(b==111,select(c==100,select(d==117,
-        select(e==108,select(f==101,1,6),6),6),6),6),6),6)))))
-{
-    let path=select(a==58,select(b==58,4,6),6);
-    let alias=select(a==116,select(b==121,select(c==112,select(d==101,2,6),6),6),6);
-    let head=select(a==109,select(b==111,select(c==100,select(d==117,
-        select(e==108,select(f==101,1,6),6),6),6),6),6);
-    return select(n<=0,0,select(n==1,select(a==64,3,select(a==44,5,6)),
-        select(n==2,path,select(n==4,alias,select(n==6,head,6)))));
-}
-
 // State is the preceding action. Paths use 1..4, aliases 5..9,
 // annotations 10..26, a plain function 27. 28 ends and 29 rejects EOF.
 fn step(state:U64,look:U64,exports:U64) -> U64
@@ -166,19 +147,29 @@ fn regroup(enabled:U64,body:U64,size:U64,checks:U64,left:U64,right:U64) -> U64
     return select(enabled==1,select(needed_checks<=body,side,0),0);
 }
 
-// From the start (0) or the previous header (1 comma, 2 single,
-// 3 pair), choose the field before reading its type. Codes 0..4 reject
-// the opening, EOF, shadow, identifier or colon. Only 5 binds a name.
-fn field(prior:U64,opened:U64,present:U64,id:U64,colon:U64) -> U64
-    witness(prior=0,opened=1,present=1,id=1,colon=1)
-    requires prior<=3 && opened<=1 && present<=1 && id<=2 && colon<=1
-    ensures result==select(prior<=1,select(prior==0,select(opened==1,
-        select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5)))),0),
-        select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5))))),prior+4)
+// A field begins at the opening parenthesis (0), after a comma (1)
+// or at the result type (2 single, 3 pair). Return the two lookahead
+// offsets and the prefix length. A zero prefix reads the result type
+// first, then checks for a witness at these offsets in the suffix.
+fn window(prior:U64) -> Reg[3]
+    witness(prior=3) requires prior<=3
+    ensures result==[select(prior==0,1,select(prior==3,1,0)),
+        select(prior==0,1,select(prior==3,1,0))+1,
+        select(prior<=1,select(prior==0,1,select(prior==3,1,0))+2,0)]
+{
+    let at=select(prior==0,1,select(prior==3,1,0));
+    return [at,at+1,select(prior<=1,at+2,0)];
+}
+
+// Check the opening, name, shadow and colon before reading a type.
+fn field(first:U64,opened:U64,present:U64,id:U64,colon:U64) -> U64
+    witness(first=1,opened=1,present=1,id=1,colon=1)
+    requires first<=1 && opened<=1 && present<=1 && id<=2 && colon<=1
+    ensures result==select(first<=opened,
+        select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5)))),0)
 {
     let head=select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5))));
-    let arg=select(prior==0,select(opened==1,head,0),head);
-    return select(prior<=1,arg,prior+4);
+    return select(first<=opened,head,0);
 }
 
 // The tail of a scalar constrains only its final word. Every register

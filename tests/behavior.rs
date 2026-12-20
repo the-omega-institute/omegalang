@@ -10552,6 +10552,20 @@ fn signature_field_errors_precede_later_delimiter_errors() {
 }
 
 #[test]
+fn signature_windows_distinguish_a_type_from_the_following_witness() {
+    let src = "type Pair=Reg[2,8]; fn f(a:Pair,b:U64)->(bool,Pair) witness(a=[3,5],b=7)";
+    for (input, expected) in [
+        (src.replace("Pair) witness(", "Pair witness("), "PARSE_ERROR: expected ), got \"witness\""),
+        (src.replace("witness(", "witness "), "PARSE_ERROR: expected (, got \"a\""),
+        (src.replace("b:U64", "a:Missing"), "TYPE_ERROR: unknown type"),
+        (src.replace("b:U64)->", "a:U64 "), "TYPE_ERROR: duplicate parameter"),
+        (src.replace("(bool,Pair)", "Pair").replace("witness(", "witness "), "PARSE_ERROR: expected (, got \"a\""),
+    ] {
+        assert_eq!(front::parse(&input).unwrap_err(), expected, "{input}");
+    }
+}
+
+#[test]
 fn signature_cursor_checks_arity_and_reports_the_first_wrong_delimiter() {
     use column::Cursor;
     let ts = front::lex(") -> ( bool , U64 ) witness ( x = 1 )").unwrap();
@@ -10564,7 +10578,7 @@ fn signature_cursor_checks_arity_and_reports_the_first_wrong_delimiter() {
     }
     for (n, expected) in [(0, Err((5,0))), (1, Ok(false)), (2, Err((1,2))), (3, Ok(true))] {
         let mut at = Cursor { tokens: &ts[6..6+n], position: 70 };
-        assert_eq!(at.after_result(true), expected);
+        assert_eq!(at.after_result(1, 2), expected);
         assert_eq!(at.position, if expected.is_ok() { 70+n } else { 70 });
     }
     for (pair, text, error) in [

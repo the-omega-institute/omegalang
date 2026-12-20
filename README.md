@@ -436,9 +436,11 @@ The cursor reads the declaration head on the actual token slice.
 [advance](bootstrap/decl.omega) selects the first error, the binding to
 store and the token count to consume. For example, `module compiler::`
 needs an identifier, while `module compiler::rewrite` needs a semicolon.
-An alias leaves the next token for the type reader. Rust supplies the
-requested spelling, identifier and width facts, stores bindings and
-executes the cursor loop. Verus checks the exact
+For an alias, Omega requests the type on a private cursor and resumes
+at its terminator. Only a matching semicolon commits the whole declaration.
+The next group reads the actual export table length. All its instances
+use the same starting range. Rust supplies spelling, identifier and width
+facts, stores bindings and runs the cursor loop. Verus checks the exact
 path span, the original interval visible to every instance, the repeated
 binder and the ordered list of distinct numeric widths against their
 source tokens. A rejected head leaves the cursor unchanged.
@@ -607,6 +609,12 @@ function body and signature counts against the shared token and SSA
 limits. Each proof covers its own declared domain.
 
 ## Function signatures
+
+[Omega](bootstrap/decl.omega) supplies both lookahead offsets and the
+number of tokens before the type. The first parameter consumes three
+tokens and later ones consume two. A zero prefix requests the result
+type immediately. The offsets then locate the optional witness in the
+remaining tokens, skipping the closing parenthesis for a pair.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
