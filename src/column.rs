@@ -6446,6 +6446,28 @@ verus! {
             &&& finish == end + 3 && ts[end].body == 9 && ts[end+1].body == 3 && ts[end+2].body == 10
         }
     }
+
+    // Shift a return from the current statement to offsets in its block.
+    proof fn lift_return(block: Cursor<'_>, at: Cursor<'_>, branch: u64, start: int, end: int, finish: int)
+        requires suffix_of(block,at),
+            start == at.position + if branch == 0 { 1int } else { 4 },
+            block_return(at.tokens@,branch,start-at.position,end-at.position,finish-at.position),
+        ensures block_return(block.tokens@,branch,start-block.position,end-block.position,finish-block.position),
+    {
+        let i = at.position - block.position;
+        let j = end - at.position;
+        let ts = at.tokens;
+        let all = block.tokens;
+        assert(ts[0] == all[i]);
+        assert(ts[j] == all[i+j]);
+        assert(ts[j+1] == all[i+j+1]);
+        if branch != 0 {
+            assert(ts[1] == all[i+1]);
+            assert(ts[2] == all[i+2]);
+            assert(ts[3] == all[i+3]);
+            assert(ts[j+2] == all[i+j+2]);
+        }
+    }
 }
 
 impl<'a> Cursor<'a> {
@@ -6608,13 +6630,8 @@ impl<'a> Cursor<'a> {
                         reveal(local_rows);
                     }
                 } else {
-                    assert(ts[j+1] == all[i+j+1]);
-                    if branch != 0 {
-                        assert(ts[1] == all[i+1]);
-                        assert(ts[2] == all[i+2]);
-                        assert(ts[3] == all[i+3]);
-                        assert(ts[j+2] == all[i+j+2]);
-                    }
+                    let (start,end,_,_) = host.evaluations().last();
+                    lift_return(*old(self),entry@,branch,start as int,end as int,self.position as int);
                 }
             }
             if let Some(v) = result {
@@ -10760,6 +10777,42 @@ verus! {
         &&& table.keys@.last()@ == key
         &&& table.values@ == base.values@.push(v)
     }
+
+    type Bindings = (Symbols<Value>,Seq<u8>,Value,Option<Value>);
+
+    impl Procedure {
+        pub closed spec fn contract_prefix(&self, rows: Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>,
+            initial: Bindings, pair: bool, done: u64, names: &Symbols<Value>, spare: &Option<Value>,
+            guard: Seq<(Atom,Atom)>, equations: &Conditions, otherwise: &Conditions, observed: usize) -> bool {
+            let (base,key,success,fallback) = initial;
+            let names = *names;
+            let equations = *equations;
+            let otherwise = *otherwise;
+            let limit = if pair { 3int } else { 1 };
+            &&& pair == fallback.is_some() && rows.len() <= limit
+            &&& rows.len() == if done == 4 { limit } else { done as int }
+            &&& names.valid() && names.values.len() > 0
+            &&& if rows.len() <= 1 {
+                publishes(names,base,key,success) && *spare == fallback
+            } else {
+                publishes(names,base,key,fallback.unwrap()) && *spare == Some(success)
+            }
+            &&& rows.len() > 0 ==> {
+                let row = rows[0];
+                &&& row.0 == equality_clause(!pair) && publishes(row.1,base,key,success)
+                &&& row.2 == equations && equations.len() > 0 && row.3@ == guard
+                &&& rows.len() == 1 ==> observed == row.4
+            }
+            &&& rows.len() >= 2 ==> {
+                let row = rows[1];
+                row.0 == complement_clause() && row.1 == names && row.4 == observed
+            }
+            &&& if rows.len() == 3 {
+                let row = rows[2];
+                row.0 == fallback_clause() && row.1 == names && row.2 == otherwise && row.4 == 0
+            } else { otherwise.len() == 0 }
+        }
+    }
 }
 
 pub(crate) trait ContractHost<'a>: BodyTrace {
@@ -10838,6 +10891,26 @@ impl Symbols<Value> {
         current
     }
 }
+// The procedure decoder admits exactly one contract read per mode.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires done <= 3,
+        match phase {
+            Phase::Clause(q) => q == equality_clause(true) || q == equality_clause(false)
+                || q == complement_clause() || q == fallback_clause(),
+            Phase::Finish => true,
+            _ => false,
+        },
+    ensures r <= 4,
+        (r == 1) == (done == 0 && phase == Phase::Clause(equality_clause(!pair))),
+        (r == 2) == (done == 1 && pair && phase == Phase::Clause(complement_clause())),
+        (r == 3) == (done == 2 && pair && phase == Phase::Clause(fallback_clause())),
+        (r == 4) == (done == (if pair { 3int } else { 1 }) && phase == Phase::Finish),
+))]
+fn clause_action(pair: bool, done: u64, phase: Phase) -> u64 {
+    let mode = match phase { Phase::Clause(q) => q.mode, _ => 0 };
+    generated_ssa::omega_clause([pair as u64, done, mode]).1[0]
+}
+
 
 impl Procedure {
     // The only live result occupies the last row. Keep the displaced
@@ -10845,7 +10918,7 @@ impl Procedure {
     // the exchange. Ordinary returns use just the first clause.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.at >= self.code[1], well_marked(*old(body)),
-            well_marked(*old(post)), names.valid(), old(host).reads().len() == 0,
+            well_marked(*old(post)), base.valid(), old(host).reads().len() == 0,
         ensures r.is_ok() ==> {
             let o = r.unwrap();
             let rows = final(host).reads();
@@ -10853,13 +10926,13 @@ impl Procedure {
             &&& *final(body) == *old(body) && final(post).tokens.len() == 0
             &&& rows.len() == if fallback.is_some() { 3int } else { 1 }
             &&& rows[0].0 == if fallback.is_some() { equality_clause(false) } else { equality_clause(true) }
-            &&& publishes(rows[0].1,names,key@,success)
+            &&& publishes(rows[0].1,base,key@,success)
             &&& rows[0].2 == o.post && o.post.len() > 0
             &&& rows[0].3@ == guard@
             &&& o.result == success.lanes
             &&& if fallback.is_some() {
                 &&& rows[1].0 == complement_clause() && rows[2].0 == fallback_clause()
-                &&& publishes(rows[1].1,names,key@,fallback.unwrap())
+                &&& publishes(rows[1].1,base,key@,fallback.unwrap())
                 &&& rows[1].1 == rows[2].1 && rows[1].4 == size
                 &&& rows[2].2 == o.otherwise && rows[2].4 == 0
                 &&& o.fallback == fallback.unwrap().lanes
@@ -10867,95 +10940,91 @@ impl Procedure {
         },
     ))]
     fn contract<'a,H: ContractHost<'a>>(mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
-        mut names: Symbols<Value>, key: Vec<u8>, success: Value, fallback: Option<Value>,
+        base: Symbols<Value>, key: Vec<u8>, success: Value, fallback: Option<Value>,
         guard: &[(Atom,Atom)], size: usize, host: &mut H) -> Result<Outputs,ContractError<'a>>
     {
         use ContractError::*;
         use ReturnError::*;
         #[cfg(verus_keep_ghost)]
-        let base: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(names));
+        let initial: Ghost<Bindings> = verus_exec_expr!(Ghost((base,key@,success,fallback)));
+        let mut names = base;
         if names.bind(key,success).is_none() { return Err(Return(Duplicate)); }
-        let Phase::Clause(equal) = self.request(body,post)? else { return Err(Return(Suffix)); };
-        if !equal.views || equal.calls == fallback.is_some() {
-            return Err(Return(Suffix));
-        }
-        #[cfg(verus_keep_ghost)]
-        let start = *post;
-        let (equations,enabled,mut observed) = match host.clause(equal,post,&names,guard) {
-            Ok(v) => v,
-            Err(e) => return Err(Host(e)),
-        };
+        let pair = fallback.is_some();
+        let mut spare = fallback;
+        let mut done = 0u64;
+        let mut equations = Vec::new();
+        let mut otherwise = Vec::new();
+        let mut observed = size;
         #[cfg(verus_keep_ghost)]
         proof! {
-            suffix_step(start,start,*post);
-            assert(ext_equal(names.keys@.drop_last(),base@.keys@));
+            assert(ext_equal(names.keys@.drop_last(),base.keys@));
             assert(names.keys@.last()@ == key@);
-            assert(publishes(names,base@,key@,success));
-            assert(host.reads()[0].1 == names);
+            assert(publishes(names,base,key@,success));
         }
-        if !contract_accept(false,equations.len(),1,success_guard(guard,&enabled) as usize) {
-            return Err(Return(Guard));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(ext_equal(enabled@,guard@));
-        }
-        let (result,failed,otherwise) = match fallback {
-            None => (names.values.pop().unwrap().lanes,Vec::new(),Vec::new()),
-            Some(other) => {
-                let Phase::Clause(complement) = self.request(body,post)? else { return Err(Return(Suffix)); };
-                if complement.views || complement.detached { return Err(Return(Suffix)); }
-                let primary = names.switch_result(other);
-                #[cfg(verus_keep_ghost)]
-                let before = *post;
-                match host.clause(complement,post,&names,guard) {
-                    Ok((_,_,n)) => observed = n,
-                    Err(e) => return Err(Host(e)),
-                }
+        while done < 4 {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && self.at >= self.code[1]),
+                verus_proof_expr!(*body == *old(body) && well_marked(*body) && well_marked(*post)),
+                verus_proof_expr!(host.steps() == old(host).steps() && done <= 4),
+                verus_proof_expr!(self.contract_prefix(host.reads(),initial@,pair,done,&names,&spare,
+                    guard@,&equations,&otherwise,observed)),
+                verus_proof_expr!(done == 4 ==> post.tokens.len() == 0 && size == observed),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(4 - done);
+            let phase = self.request(body,post)?;
+            let action = clause_action(pair,done,phase);
+            if action == 0 { return Err(Return(Suffix)); }
+            if action == 4 {
+                if !contract_accept(true,post.tokens.len(),size,observed) { return Err(Return(Suffix)); }
+                done = action;
+                continue;
+            }
+            let Phase::Clause(read) = phase else { return Err(Return(Suffix)); };
+            if action == 2 {
+                let other = spare.take().unwrap();
+                spare = Some(names.switch_result(other));
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    suffix_step(before,before,*post);
-                    assert(ext_equal(names.values@.drop_last(),base@.values@));
-                    assert(ext_equal(base@.values@.push(success).drop_last(),base@.values@));
-                    assert(publishes(names,base@,key@,other));
-                    assert(host.reads()[1].1 == names);
+                    let (start,k,primary,_) = initial@;
+                    assert(ext_equal(start.values@.push(primary).drop_last(),start.values@));
+                    assert(publishes(names,start,k,other));
                 }
-                let Phase::Clause(detached) = self.request(body,post)? else { return Err(Return(Suffix)); };
-                if !detached.detached { return Err(Return(Suffix)); }
+            }
+            #[cfg(verus_keep_ghost)]
+            let before = *post;
+            let scope: &[(Atom,Atom)] = if read.detached { &[] } else { guard };
+            let (values,enabled,nodes) = match host.clause(read,post,&names,scope) {
+                Ok(v) => v,
+                Err(e) => return Err(Host(e)),
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                suffix_step(before,before,*post);
+                assert(host.reads()[done as int].1 == names);
+            }
+            if action == 1 {
+                if !contract_accept(false,values.len(),1,success_guard(guard,&enabled) as usize) {
+                    return Err(Return(Guard));
+                }
                 #[cfg(verus_keep_ghost)]
-                let tail = *post;
-                let (other_eq,_,nodes) = match host.clause(detached,post,&names,&[]) {
-                    Ok(v) => v,
-                    Err(e) => return Err(Host(e)),
-                };
+                proof! { assert(ext_equal(enabled@,guard@)); }
+                equations = values;
+                observed = nodes;
+            } else if read.detached {
                 if !fallback_path(nodes) { return Err(Return(Otherwise)); }
-                #[cfg(verus_keep_ghost)]
-                proof! { suffix_step(tail,tail,*post); }
-                (primary.lanes,names.values.pop().unwrap().lanes,other_eq)
-            }
-        };
-        if !matches!(self.request(body,post)?,Phase::Finish)
-            || !contract_accept(true,post.tokens.len(),size,observed) {
-            return Err(Return(Suffix));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let rows = host.reads();
-            assert(result == success.lanes);
-            assert(rows[0].2 == equations && rows[0].3@ == guard@);
-            assert(publishes(rows[0].1,base@,key@,success));
-            if fallback.is_some() {
-                assert(rows.len() == 3 && rows[0].0 == equality_clause(false));
-                assert(rows[1].0 == complement_clause() && rows[2].0 == fallback_clause());
-                assert(publishes(rows[1].1,base@,key@,fallback.unwrap()));
-                assert(rows[1].1 == rows[2].1 && rows[1].4 == size);
-                assert(rows[2].2 == otherwise && rows[2].4 == 0);
-                assert(failed == fallback.unwrap().lanes);
+                otherwise = values;
             } else {
-                assert(rows.len() == 1 && rows[0].0 == equality_clause(true));
-                assert(rows[0].4 == size && failed.len() == 0 && otherwise.len() == 0);
+                observed = nodes;
             }
+            done = action;
         }
+        let live = names.values.pop().unwrap().lanes;
+        let (result,failed) = match spare {
+            Some(primary) => (primary.lanes,live),
+            None => (live,Vec::new()),
+        };
         Ok(Outputs { result, fallback: failed, post: equations, otherwise })
     }
 }

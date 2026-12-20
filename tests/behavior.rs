@@ -70,6 +70,36 @@ fn block_locals_are_private_to_each_return() {
 }
 
 #[test]
+fn contract_reads_switch_once_and_keep_the_first_error() {
+    use front::Atom::{Param, Temp};
+    let source = "fn before(a:U64)->U64 witness(a=1) requires a<=3 ensures result==a {return a;}
+        fn debit(a:U64,b:U64)->(bool,U64) witness(a=3,b=1) requires a<=3 && b<=3
+            ensures result.0==true ==> (a>=b && result.1==a-b)
+            ensures result.0==false ==> (exists i in 0..1 => result.1<b) && result.1==a
+            {if a>=b {return (true,a-b);} else {return (false,a);}}
+        fn after(b:U64)->U64 witness(b=2) requires b<=3 ensures result==b {return b;}";
+    let functions = front::parse(source).unwrap();
+    let [before, debit, after] = functions.as_slice() else { panic!() };
+    for f in &functions {
+        proof::validate(f).unwrap();
+    }
+    for f in [before,after] {
+        assert_eq!(f.result, [Param(0)]);
+        assert!(f.fallback.is_empty() && f.otherwise.is_empty());
+    }
+    assert_eq!(debit.result, [Temp(0)]);
+    assert_eq!(debit.fallback, [Param(0)]);
+    assert_eq!(debit.otherwise, [(Param(0), Param(0))]);
+    let bad_success = source.replace("a>=b &&", "b>=a &&").replace("result.1<b", "missing<b");
+    let bad_failure = source.replace("result.1<b", "b<result.1").replace("==a\n", "==missing\n");
+    assert_eq!(front::parse(&bad_success).unwrap_err(), "PROOF_GAP: success guard differs from contract");
+    assert_eq!(front::parse(&bad_failure).unwrap_err(), "PROOF_GAP: failure guard differs from contract");
+    for bad in [source.replace("==a-b", "==b"), source.replace("==a\n", "==b\n")] {
+        assert!(proof::validate(&front::parse(&bad).unwrap()[1]).is_err());
+    }
+}
+
+#[test]
 fn block_restores_parameters_across_interleaved_local_names() {
     use front::Atom::{Param, Temp};
     let src = "fn debit(z:U64,b:U64)->(bool,U64) witness(z=5,b=2)
