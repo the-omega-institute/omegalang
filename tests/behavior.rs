@@ -7308,15 +7308,12 @@ fn declaration_cursor_returns_exact_paths_aliases_and_ordered_instances() {
     use column::{Cursor, Heading};
     let ts = front::lex("module a::b::c; type T=U64; @instantiate(W=[4096,01,8]) fn<const W:usize> f").unwrap();
     let mut at = Cursor { tokens: &ts, position: 33 };
-    let Heading::Module(path, first) = at.heading(1, 4).unwrap() else { panic!() };
+    let Heading::Module(path, first) = at.heading(1, 4, &column::symbols()).unwrap() else { panic!() };
     assert!(std::ptr::eq(path, &ts[1..6]));
     assert_eq!((first, at.position), (4, 40));
-    let Heading::Alias(name) = at.heading(first, 4).unwrap() else { panic!() };
-    assert_eq!((name, at.tokens[0].raw), ("T", "U64"));
-    assert!(at.end_alias().is_err());
-    assert_eq!(at.take(1, column::Slot::Span).unwrap()[0].raw, "U64");
-    at.end_alias().unwrap();
-    let Heading::Group(key, widths, begin, limit) = at.heading(first, 7).unwrap() else { panic!() };
+    let Heading::Alias(name, ty) = at.heading(first, 4, &column::symbols()).unwrap() else { panic!() };
+    assert_eq!((name, ty.reg, ty.bits, at.tokens[0].raw), ("T", false, 64, "@"));
+    let Heading::Group(key, widths, begin, limit) = at.heading(first, 7, &column::symbols()).unwrap() else { panic!() };
     assert_eq!((key, begin, limit), ("W", 4, 7));
     assert_eq!(widths, [4096, 1, 8]);
     assert_eq!((at.tokens.len(), at.tokens[0].raw), (1, "f"));
@@ -7328,10 +7325,10 @@ fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
     use column::{Cursor, Heading};
     let ts = front::lex(include_str!("../bootstrap/rewrite.omega")).unwrap();
     let mut at = Cursor { tokens: &ts, position: 0 };
-    let Heading::Module(path, 3) = at.heading(1, 3).unwrap() else { panic!() };
+    let Heading::Module(path, 3) = at.heading(1, 3, &column::symbols()).unwrap() else { panic!() };
     assert_eq!(path.iter().map(|t| t.raw).collect::<Vec<_>>(), ["compiler", "::", "rewrite"]);
     assert_eq!((at.position, at.tokens[0].raw), (5, "fn"));
-    let Heading::Group("", widths, 3, 3) = at.heading(3, 3).unwrap() else { panic!() };
+    let Heading::Group("", widths, 3, 3) = at.heading(3, 3, &column::symbols()).unwrap() else { panic!() };
     assert!(widths.is_empty());
     assert_eq!((at.position, at.tokens[0].raw), (6, "xor_site"));
 
@@ -7350,16 +7347,28 @@ fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
     ] {
         let ts = front::lex(src).unwrap();
         let mut at = Cursor { tokens: &ts, position: 11 };
-        if let Ok(Heading::Module(..)) = at.heading(0, 0) {
+        if let Ok(Heading::Module(..)) = at.heading(0, 0, &column::symbols()) {
             assert_eq!(src, "module compiler::rewrite;");
             assert!(at.tokens.is_empty());
-            assert!(at.heading(0, 0).is_err());
+            assert!(at.heading(0, 0, &column::symbols()).is_err());
             assert_eq!(at.position, 11 + ts.len());
         } else {
             assert_eq!(at.position, 11);
             assert!(std::ptr::eq(at.tokens, ts.as_slice()));
         }
         assert_eq!(front::parse(src).unwrap_err(), first, "{src}");
+    }
+}
+
+#[test]
+fn incomplete_alias_never_commits_the_declaration_prefix() {
+    use column::Cursor;
+    for text in ["type T=", "type T=Unknown", "type T=U64", "type T=Reg[1,8] fn"] {
+        let ts = front::lex(text).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 7 };
+        assert!(at.heading(0, 0, &column::symbols()).is_err(), "{text}");
+        assert_eq!(at.position, 7);
+        assert!(std::ptr::eq(at.tokens, ts.as_slice()));
     }
 }
 
@@ -7376,7 +7385,7 @@ fn rejected_declarations_keep_the_cursor_and_the_first_error() {
     ] {
         let ts = front::lex(text).unwrap();
         let mut at = Cursor { tokens: &ts, position: 21 };
-        assert!(at.heading(1, 3).is_err());
+        assert!(at.heading(1, 3, &column::symbols()).is_err());
         assert_eq!(at.position, 21);
         assert!(std::ptr::eq(at.tokens, ts.as_slice()));
         assert_eq!(front::parse(text).unwrap_err(), error);

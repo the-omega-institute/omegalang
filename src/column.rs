@@ -4865,7 +4865,7 @@ pub fn parameter(same: bool, role: u64, used: bool) -> (u64, bool) {
 pub enum Heading<'a> {
     End,
     Module(&'a [Token<'a>], usize),
-    Alias(&'a str),
+    Alias(&'a str, Type),
     Group(&'a str, Vec<u64>, usize, usize),
 }
 
@@ -4902,6 +4902,14 @@ verus! {
         }
     }
 
+    pub open spec fn pending_alias<'a>(head: Cursor<'a>, types: &Symbols<Type>, ty: Type, i: usize) -> bool {
+        exists|a: Cursor<'a>, b: Cursor<'a>| {
+            &&& suffix_of(head,a) && a.position == head.position + 3
+            &&& #[trigger] reads(a,b,None,*types,false,ty,false)
+            &&& suffix_of(head,b) && b.position == head.position + i
+        }
+    }
+
     pub open spec fn declared_widths(ts: Seq<Token<'_>>, ws: Seq<u64>) -> bool {
         &&& ws.no_duplicates()
         &&& forall|j: int| 0 <= j < ws.len() ==> {
@@ -4913,10 +4921,10 @@ verus! {
 }
 
 impl<'a> Cursor<'a> {
-    // Scan without publishing intermediates. An alias stops before its
-    // type so a bad type still takes priority over a missing semicolon.
+    // Resolve the type on a private cursor. Only the closing operation
+    // can commit the whole alias to the declaration stream.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires first <= exports <= 4096,
+        requires first <= exports <= 4096, types.checked_types(),
             old(self).position + old(self).tokens.len() <= 4096,
             forall|k: int| 0 <= k < old(self).tokens.len() ==>
                 #[trigger] old(self).tokens[k].operand <= 20
@@ -4933,8 +4941,14 @@ impl<'a> Cursor<'a> {
                     Heading::Module(path, begin) => n >= 3 && begin == exports
                         && path@ == ts.subrange(1, n - 1)
                         && ts[n - 1].raw.spec_bytes() == seq![b';'],
-                    Heading::Alias(name) => n == 3 && name == ts[1].raw
-                        && ts[2].raw.spec_bytes() == seq![b'='],
+                    Heading::Alias(name,ty) => n >= 5 && name == ts[1].raw
+                        && ts[2].raw.spec_bytes() == seq![b'='] && input_type(ty)
+                        && ts[n-1].raw.spec_bytes() == seq![b';']
+                        && exists|a: Cursor<'a>, b: Cursor<'a>| {
+                            &&& suffix_of(*old(self),a) && a.position == old(self).position + 3
+                            &&& #[trigger] reads(a,b,None,*types,false,ty,false)
+                            &&& suffix_of(b,*final(self)) && final(self).position == b.position + 1
+                        },
                     Heading::Group(key, widths, start, limit) => start == first && limit == exports
                         && if widths.len() == 0 { n == 1 && ts[0].raw.spec_bytes() == seq![b'f',b'n'] }
                         else {
@@ -4947,7 +4961,11 @@ impl<'a> Cursor<'a> {
                 }
             },
     ))]
-    pub fn heading(&mut self, first: usize, exports: usize) -> Result<Heading<'a>, DeclError<'a>> {
+    pub(crate) fn heading(&mut self, first: usize, exports: usize, types: &Symbols<Type>)
+        -> Result<Heading<'a>, StreamError<'a>>
+    {
+        use StreamError::{Grammar, Signature};
+        let mut alias = None;
         let ts = self.tokens;
         let mut state = 0u64;
         let mut i = 0usize;
@@ -4958,12 +4976,15 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 first <= exports, exports <= 4096, i <= ts.len(),
+                verus_proof_expr!(types.checked_types() && alias.is_some() == (state == 8)),
+                verus_proof_expr!(state == 8 ==> i >= 4 && ts[2].raw.spec_bytes() == seq![b'=']
+                    && input_type(alias.unwrap()) && pending_alias(*self,types,alias.unwrap(),i)),
                 verus_proof_expr!(*self == *old(self) && ts == self.tokens),
                 verus_proof_expr!(self.position + ts.len() <= 4096),
                 verus_proof_expr!(forall|k: int| 0 <= k < ts.len() ==>
                     #[trigger] ts[k].operand <= 20 && ts[k].raw.spec_bytes().len() > 0),
                 verus_proof_expr!(state == 0 && i == 0 || 1 <= state <= 3 && i >= state
-                    || 5 <= state <= 7 && i == state - 4
+                    || 5 <= state <= 7 && i == state - 4 || state == 8 && i >= 4
                     || 10 <= state <= 15 && i == state - 9
                     || 16 <= state <= 17 && i == state - 11 + 2 * widths.len()
                     || 18 <= state <= 25 && i == state - 12 + 2 * widths.len()),
@@ -4991,11 +5012,24 @@ impl<'a> Cursor<'a> {
                 assert(next <= 4096);
             }
             match op {
-                0 => return Err(DeclError::Terminal(state, word)),
+                0 => return Err(Grammar(DeclError::Terminal(state, word))),
                 1 => {}
                 4 => {
-                    self.take(next, Slot::Span).unwrap();
-                    return Ok(Heading::Alias(ts[1].raw));
+                    let mut at = *self;
+                    at.take(next, Slot::Span).unwrap();
+                    #[cfg(verus_keep_ghost)]
+                    let start = at;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { type_suffix(*self,*self,at); }
+                    let (ty,_) = at.resolved_type(types,None,false).map_err(|e| Signature(e))?;
+                    alias = Some(ty);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        type_suffix(*self,start,at);
+                        assert(reads(start,at,None,*types,false,ty,false));
+                    }
+                    i = at.position - self.position;
+                    continue;
                 }
                 5 => key = word,
                 6 => {
@@ -5007,7 +5041,7 @@ impl<'a> Cursor<'a> {
                     seen[w as usize - 1] = true;
                     widths.push(w);
                 }
-                7 => return Err(DeclError::Binder(key, word)),
+                7 => return Err(Grammar(DeclError::Binder(key, word))),
                 8 => {
                     #[cfg(verus_keep_ghost)]
                     proof! {
@@ -5017,7 +5051,7 @@ impl<'a> Cursor<'a> {
                     }
                     return Ok(Heading::End);
                 }
-                9 => return Err(DeclError::Empty),
+                9 => return Err(Grammar(DeclError::Empty)),
                 10 => {
                     #[cfg(verus_keep_ghost)]
                     proof! { assert(state == 4 && i >= 2 && next == i + 1); }
@@ -5025,39 +5059,34 @@ impl<'a> Cursor<'a> {
                     self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Module(path, begin));
                 }
+                11 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let (a,b) = choose|a: Cursor<'a>, b: Cursor<'a>| {
+                            &&& suffix_of(*self,a) && a.position == self.position + 3
+                            &&& #[trigger] reads(a,b,None,*types,false,alias.unwrap(),false)
+                            &&& suffix_of(*self,b) && b.position == self.position + i
+                        };
+                        assert(ext_equal(ts@.skip(next as int), b.tokens@.skip(1)));
+                    }
+                    self.take(next, Slot::Span).unwrap();
+                    return Ok(Heading::Alias(ts[1].raw,alias.unwrap()));
+                }
                 12 => {
                     self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Group(key, widths, begin, limit));
                 }
-                13 => return Err(DeclError::MissingBinder),
-                14 => return Err(DeclError::Eof),
-                15 => return Err(DeclError::Builtin(word)),
-                16 => return Err(DeclError::Identifier(word)),
-                17 => return Err(DeclError::Number),
-                18 => return Err(DeclError::Range(w)),
-                19 => return Err(DeclError::Duplicate(w)),
+                13 => return Err(Grammar(DeclError::MissingBinder)),
+                14 => return Err(Grammar(DeclError::Eof)),
+                15 => return Err(Grammar(DeclError::Builtin(word))),
+                16 => return Err(Grammar(DeclError::Identifier(word))),
+                17 => return Err(Grammar(DeclError::Number)),
+                18 => return Err(Grammar(DeclError::Range(w))),
+                19 => return Err(Grammar(DeclError::Duplicate(w))),
                 _ => unreachable!(),
             }
             i = next;
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).position + old(self).tokens.len() <= 4096,
-        ensures
-            r.is_ok() == (old(self).tokens.len() > 0 && old(self).tokens[0].raw.spec_bytes() == seq![b';']),
-            r.is_err() ==> *final(self) == *old(self),
-            r.is_ok() ==> final(self).position == old(self).position + 1
-                && final(self).tokens@ == old(self).tokens@.skip(1),
-    ))]
-    pub fn end_alias(&mut self) -> Result<(), DeclError<'a>> {
-        if self.tokens.is_empty() { return Err(DeclError::Terminal(9, "")); }
-        let word = self.tokens[0].raw;
-        if declaration_read(9, word.as_bytes(), &[], 0, 0).0 != 11 {
-            return Err(DeclError::Terminal(9, word));
-        }
-        self.take(1, Slot::Span).unwrap();
-        Ok(())
     }
 }
 
@@ -5329,6 +5358,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum StreamError<'a> {
     Grammar(DeclError<'a>),
     Signature(SignatureError<'a>),
@@ -5368,21 +5398,21 @@ impl<'a> Cursor<'a> {
         use StreamError::*;
         let mut types: Symbols<Type> = symbols();
         let mut module: &'a [Token<'a>] = &[];
-        let (mut first, mut exports, mut nodes) = (0usize,0usize,0usize);
+        let (mut first, mut nodes) = (0usize,0usize);
         let mut size = self.tokens.len();
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(marked_stream(*self) && types.checked_types()),
                 verus_proof_expr!(self.position + self.tokens.len() == old(self).tokens.len()),
-                verus_proof_expr!(host.aligned() && host.widths().len() == exports),
-                first <= exports, exports <= self.position, size <= 4096, nodes <= 4096,
+                verus_proof_expr!(host.aligned() && first <= host.widths().len() <= self.position),
+                size <= 4096, nodes <= 4096,
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(self.tokens.len());
             #[cfg(verus_keep_ghost)]
             let before = *self;
-            let head = self.heading(first,exports).map_err(|e| Grammar(e))?;
+            let head = self.heading(first,host.paths.len(),&types)?;
             #[cfg(verus_keep_ghost)]
             proof! { stream_suffix(before,*self); }
             #[cfg(verus_keep_ghost)]
@@ -5394,15 +5424,7 @@ impl<'a> Cursor<'a> {
                     module = path;
                     first = begin;
                 }
-                Heading::Alias(name) => {
-                    let (ty,_) = self.resolved_type(&types,None,false).map_err(|e| Signature(e))?;
-                    #[cfg(verus_keep_ghost)]
-                    proof! { stream_suffix(rest,*self); }
-                    #[cfg(verus_keep_ghost)]
-                    let end = *self;
-                    self.end_alias().map_err(|e| Grammar(e))?;
-                    #[cfg(verus_keep_ghost)]
-                    proof! { stream_suffix(end,*self); }
+                Heading::Alias(name,ty) => {
                     let mut key = Vec::new();
                     key.extend_from_slice(name.as_bytes());
                     if types.bind(key,ty).is_none() { return Err(Duplicate); }
@@ -5414,7 +5436,6 @@ impl<'a> Cursor<'a> {
                     proof! { stream_suffix(rest,*self); }
                     size = totals.0;
                     nodes = totals.1;
-                    exports += if widths.is_empty() { 1 } else { widths.len() };
                 }
             }
         }
