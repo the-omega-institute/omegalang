@@ -7302,6 +7302,25 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
 }
 
 #[test]
+fn exported_names_keep_the_whole_spelling_and_canonical_width() {
+    use column::{ExportError,export_key};
+    for name in ["copy","copy_b8","width_0",&"a".repeat(4096)] {
+        assert_eq!(export_key(name,None,2).unwrap(),name.as_bytes());
+        for w in [0,1,8,9,10,99,100,4096,u64::MAX] {
+            assert_eq!(export_key(name,Some(w),3).unwrap(),format!("{name}_b{w}").as_bytes());
+        }
+    }
+    assert_eq!(export_key("f",Some(8),0),Err(ExportError::Unused));
+    assert_eq!(export_key("f",Some(8),1),Err(ExportError::Capacity));
+    let generic = "@instantiate(B=[008]) fn<const B:usize> copy(x:Nat[B])->Nat[B]
+        witness(x=1) requires x<=5 ensures result==x {return x;}";
+    let plain = "fn copy_b8(x:U64)->U64 witness(x=1) requires x<=5 ensures result==x {return x;}";
+    for src in [format!("{generic} {plain}"),format!("{plain} {generic}")] {
+        assert_eq!(front::parse(&src).unwrap_err(),"TYPE_ERROR: duplicate function copy_b8");
+    }
+}
+
+#[test]
 fn declaration_replays_use_the_same_scope_but_accumulate_retained_nodes() {
     use column::{Cursor, GroupHost, Slot};
     struct Host(Vec<(usize, u64)>);

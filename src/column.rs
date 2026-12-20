@@ -4941,6 +4941,66 @@ pub(crate) trait GroupTrace {}
 #[cfg(not(verus_keep_ghost))]
 impl<T> GroupTrace for T {}
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExportError { Unused, Capacity }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn named_export(name: Seq<u8>, width: Option<u64>, key: Seq<u8>) -> bool {
+        match width {
+            None => key == name,
+            Some(w) => {
+                let prefix = name + seq![95u8,98u8];
+                let digits = key.skip(prefix.len() as int);
+                &&& key.len() > prefix.len()
+                &&& key.take(prefix.len() as int) == prefix
+                &&& decimal_read(digits,0,w as int)
+                &&& digits.len() == 1 || digits[0] != 48
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires action <= 3, action == 2 ==> width.is_none(), action == 3 ==> width.is_some(),
+    ensures
+        (r == Err(ExportError::Unused)) == (action == 0),
+        (r == Err(ExportError::Capacity)) == (action == 1),
+        r.is_ok() == (action >= 2),
+        r.is_ok() ==> named_export(name.spec_bytes(),width,r.unwrap()@),
+))]
+pub(crate) fn export_key(name: &str, width: Option<u64>, action: u64) -> Result<Vec<u8>,ExportError> {
+    if action == 0 { return Err(ExportError::Unused); }
+    if action == 1 { return Err(ExportError::Capacity); }
+    let (digits,first) = match width {
+        Some(w) => decimal(w as u128,false),
+        None => ([0u8;40],40usize),
+    };
+    let [sep,letter,offset] = generated_decl::omega_export_name([action,first as u64]).1;
+    let mut key = Vec::new();
+    key.extend_from_slice(name.as_bytes());
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(key@,name.spec_bytes())); }
+    if offset < 40 {
+        key.push(sep as u8);
+        key.push(letter as u8);
+        key.extend_from_slice(&digits[offset as usize..]);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = name.spec_bytes().len() + 2;
+            assert(ext_equal(key@.take(n as int), name.spec_bytes() + seq![95u8,98u8]));
+            let suffix = key@.skip(n as int);
+            assert(ext_equal(suffix, digits@.subrange(first as int,40)));
+            assert(width.is_some());
+            assert(suffix[0] == digits[first as int]);
+            assert(decimal_read(suffix,0,width.unwrap() as int));
+            assert(suffix.len() == 1 || suffix[0] != 48);
+            assert(named_export(name.spec_bytes(),width,key@));
+        }
+    }
+    Ok(key)
+}
+
 pub(crate) trait GroupHost<'a,T>: GroupTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires base <= 4096, first <= limit <= 4096,

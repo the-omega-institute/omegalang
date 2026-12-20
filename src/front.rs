@@ -697,20 +697,15 @@ impl<'a> column::GroupHost<'a, Function> for Declarations<'a> {
         Ok((f,parser.used_width,n))
     }
 
-    // verus-boundary 34ac2fc1605553d7aab78fae36a7359140f818a965cd39c64373d18901d3be7c Record one accepted instance and its module path or format the first publication error.
+    // verus-boundary 12cc3e34e7d80e99d3107c522f29cf79f30889f6ab290f4e64ed3853b969661c Record one accepted instance and its module path or format the first publication error.
     fn export(&mut self, mut f: Function, module: &'a [Token<'a>], key: &str, width: Option<u64>, action: u64) -> Result<()> {
-        match action {
-            0 => return Err(format!("TYPE_ERROR: {key} must specify a lane width")),
-            1 => return Err(format!("CAPACITY: expanded token {TOKENS} at {}", f.name)),
-            2 => {}
-            3 => f.name = crate::emit::expand(
-                column::generated_decl::omega_export_name, 0,
-                &[&f.name, &crate::emit::decimal(width.unwrap() as u128)],
-            ),
-            _ => unreachable!("invalid export action"),
-        }
-        let name = f.name.clone();
-        self.funcs.bind(name.as_bytes().to_vec(), f)
+        let bytes = column::export_key(&f.name,width,action).map_err(|e| match e {
+            column::ExportError::Unused => format!("TYPE_ERROR: {key} must specify a lane width"),
+            column::ExportError::Capacity => format!("CAPACITY: expanded token {TOKENS} at {}", f.name),
+        })?;
+        let name = String::from_utf8(bytes.clone()).expect("source name and decimal suffix");
+        if width.is_some() { f.name = name.clone(); }
+        self.funcs.bind(bytes, f)
             .ok_or_else(|| format!("TYPE_ERROR: duplicate function {name}"))?;
         self.paths.push(module);
         Ok(())
