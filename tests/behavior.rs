@@ -5611,6 +5611,43 @@ fn ssa_intern_accounts_for_the_preceding_functions_at_every_split() {
 }
 
 #[test]
+fn ssa_binding_checks_materialized_slots_and_preserves_borrowed_sources() {
+    use column::{Atom::*, Intern::*};
+    for width in (0..=4096u16).map(Some).chain([None]) {
+        assert_eq!(Full.binding(width), None);
+        for a in [Const(0), Const(u64::MAX), Param(0), Param(4095), Temp(0), Temp(4095)] {
+            assert_eq!(Source(a).binding(width), Some((a, None)));
+        }
+        for i in [0, 1, 4095] {
+            let limit = width.filter(|&bits| bits < 64).map(|bits| (Temp(i), Const((1u64 << bits) - 1)));
+            for action in [Reuse(i), Append(i)] {
+                assert_eq!(action.binding(width), Some((Temp(i), limit)));
+            }
+        }
+    }
+}
+
+#[test]
+fn ssa_equation_reads_only_frozen_distinct_contract_sources() {
+    use column::{Atom::*, Intern::Append, WordCache, Node::Binary, Op::*};
+    let mut idx = column::node_index();
+    let mut nodes = Vec::new();
+    let views = column::projections();
+    let first = Binary(Add, Param(0), Const(0));
+    assert_eq!(idx.record(&mut nodes, first, 4095, 0, &mut WordCache::Off), Append(0));
+    let pair = (Temp(0), Param(0));
+    for (mode, equal) in [(false, false), (true, true), (true, false)] {
+        let mut cache = if mode { WordCache::Pending } else { WordCache::Off };
+        let input = if equal { (Temp(0), Temp(0)) } else { pair };
+        let eq = idx.equation(&mut nodes, 1, &mut cache, &views, 0, input, false);
+        assert_eq!(eq.0 == eq.1, mode);
+        if !mode { assert_eq!(eq, pair); }
+        assert_eq!(matches!(cache, WordCache::Ready(_)), mode && !equal);
+        assert_eq!(nodes, [first]);
+    }
+}
+
+#[test]
 fn ssa_intern_probes_only_the_unextended_contract_and_preserves_bounds() {
     use column::{Atom::*, Intern::*, WordCache, Node::Binary, Op::*};
     let mut idx = column::node_index();
