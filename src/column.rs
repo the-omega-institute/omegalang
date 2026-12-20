@@ -12,7 +12,7 @@ mod generated_program;
 #[path = "generated_rust.rs"]
 pub mod generated_rust;
 #[path = "generated_decl.rs"]
-pub mod generated_decl;
+mod generated_decl;
 #[path = "generated_validation.rs"]
 mod generated_validation;
 #[path = "generated_body.rs"]
@@ -29,6 +29,7 @@ mod generated_rewrite;
 pub mod generated_scout;
 #[path = "generated_scanner.rs"]
 mod generated_scanner;
+pub(crate) use generated_scanner::omega_terminal;
 #[path = "generated_terminal.rs"]
 mod generated_terminal;
 #[path = "generated_expr.rs"]
@@ -4740,7 +4741,7 @@ verus! {
         i < declaration_text(state).len() ==> r == declaration_text(state)[i as int],
 ))]
 fn declaration_byte(state: u64, i: usize) -> u64 {
-    generated_decl::omega_terminal([state, i as u64]).1[0]
+    generated_scanner::omega_terminal([state, i as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4759,7 +4760,7 @@ fn declaration_matches(state: u64, word: &[u8]) -> bool {
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((word.len() - i,));
         let want = declaration_byte(state, i);
-        let (_, [event]) = generated_decl::omega_probe([
+        let (_, [event]) = generated_scanner::omega_probe([
             want, decl_byte(word, i), i as u64, word.len() as u64,
         ]);
         if event != 2 {
@@ -4805,11 +4806,50 @@ pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, ex
     (read, begin as usize, limit as usize)
 }
 
+// Request only the facts needed by this declaration slot. The generated
+// transition owns error precedence and how far the cursor advances.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if width == 0 || width > 4096 { 0int } else if duplicate { 2 } else { 1 }),
+    requires read <= 12, mark <= 20,
+    ensures
+        r.0 == (if read == 0 || read == 4 || read == 7 || read == 8 || read == 9 { read as int }
+            else if word.len() == 0 { if read == 5 { 13 } else { 14 } }
+            else if read == 3 && parsed_form(word@, true, 0, 0, 0) == TypeForm::Invalid { 15 }
+            else if read == 2 || read == 3 || read == 5 {
+                if kind != 1 || mark == 14 { 16 } else if read == 5 { 5 } else { 1 }
+            } else if read == 6 {
+                if !(exists|w: u64| #[trigger] decimal_read(word@, 0, w as int)) { 17 }
+                else if r.2 == 0 || r.2 > 4096 { 18 }
+                else if seen[(r.2 - 1) as int] { 19 } else { 6 }
+            } else { read as int }),
+        r.0 == 6 || r.0 == 18 || r.0 == 19 ==> decimal_read(word@, 0, r.2 as int),
+        10 <= r.0 <= 12 ==> read == r.0 && r.1 == 1,
+        r.0 == 6 ==> read == 6 && 1 <= r.2 <= 4096 && !seen[(r.2 - 1) as int],
+        r.1 == (if r.0 == 1 || r.0 == 5 || r.0 == 6 || 10 <= r.0 <= 12 { 1int } else { 0 }),
+        r.1 > 0 ==> word.len() > 0,
 ))]
-pub fn instance_width(width: u64, duplicate: bool) -> u64 {
-    generated_decl::omega_width([width, duplicate as u64]).1[0]
+fn declaration_advance(read: u64, word: &[u8], kind: u64, mark: u64, seen: &[bool; 4096])
+    -> (u64, usize, u64)
+{
+    let valid = matches!(read, 2 | 3 | 5) && identifier(kind, mark, false) == 1;
+    let builtin = read == 3 && matches!(type_form(word, true, 0, 0, 0), TypeForm::Invalid);
+    let number = if read == 6 { read_decimal(word) } else { None };
+    let w = match number { Some(w) => w, None => 0 };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if read == 6 && word.len() > 0 {
+            if number.is_some() {
+                assert(decimal_read(word@, 0, w as int));
+            } else {
+                assert forall|v: u64| !#[trigger] decimal_read(word@, 0, v as int) by {};
+            }
+        }
+    }
+    let duplicate = w > 0 && w <= 4096 && seen[w as usize - 1];
+    let [op, step] = generated_decl::omega_advance([
+        read, word.is_empty() as u64, valid as u64, builtin as u64,
+        number.is_some() as u64, w, duplicate as u64,
+    ]).1;
+    (op, step as usize, w)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4937,14 +4977,35 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(ts.len() - i);
-            let word = if i == ts.len() { "" } else { ts[i].raw };
+            let (word, kind, mark) = if i == ts.len() { ("", 0, 0) }
+                else { (ts[i].raw, ts[i].kind, ts[i].operand) };
             state = declaration(state, word.as_bytes(), exports);
-            let (op, begin, limit) = declaration_read(state, word.as_bytes(), key.as_bytes(), first, exports);
+            let (read, begin, limit) = declaration_read(state, word.as_bytes(), key.as_bytes(), first, exports);
+            let (op, step, w) = declaration_advance(read, word.as_bytes(), kind, mark, &seen);
+            let next = i + step;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                reveal_strlit("");
+                if i == ts.len() { assert(word.spec_bytes().len() == 0 && step == 0); }
+                assert(next <= ts.len());
+                assert(next <= 4096);
+            }
             match op {
                 0 => return Err(DeclError::Terminal(state, word)),
+                1 => {}
                 4 => {
-                    self.take(i, Slot::Span).unwrap();
+                    self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Alias(ts[1].raw));
+                }
+                5 => key = word,
+                6 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(!widths@.contains(w));
+                        extended_widths(widths@, w);
+                    }
+                    seen[w as usize - 1] = true;
+                    widths.push(w);
                 }
                 7 => return Err(DeclError::Binder(key, word)),
                 8 => {
@@ -4957,50 +5018,27 @@ impl<'a> Cursor<'a> {
                     return Ok(Heading::End);
                 }
                 9 => return Err(DeclError::Empty),
-                _ => {}
-            }
-            if i == ts.len() {
-                return Err(if op == 5 { DeclError::MissingBinder } else { DeclError::Eof });
-            }
-            match op {
-                2 | 3 | 5 => {
-                    if op == 3 && matches!(type_form(word.as_bytes(), true, 0, 0, 0), TypeForm::Invalid) {
-                        return Err(DeclError::Builtin(word));
-                    }
-                    if identifier(ts[i].kind, ts[i].operand, false) != 1 {
-                        return Err(DeclError::Identifier(word));
-                    }
-                    if op == 5 { key = word; }
-                }
-                6 => {
-                    let Some(w) = read_decimal(word.as_bytes()) else { return Err(DeclError::Number) };
-                    let duplicate = w > 0 && w <= 4096 && seen[w as usize - 1];
-                    match instance_width(w, duplicate) {
-                        1 => {
-                            #[cfg(verus_keep_ghost)]
-                            proof! {
-                                assert(!widths@.contains(w));
-                                extended_widths(widths@, w);
-                            }
-                            seen[w as usize - 1] = true;
-                            widths.push(w);
-                        }
-                        2 => return Err(DeclError::Duplicate(w)),
-                        _ => return Err(DeclError::Range(w)),
-                    }
-                }
                 10 => {
-                    let path = self.path(self.position + i + 1, true).unwrap();
-                    self.take(i + 1, Slot::Span).unwrap();
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(state == 4 && i >= 2 && next == i + 1); }
+                    let path = self.path(self.position + next, true).unwrap();
+                    self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Module(path, begin));
                 }
                 12 => {
-                    self.take(i + 1, Slot::Span).unwrap();
+                    self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Group(key, widths, begin, limit));
                 }
-                _ => {}
+                13 => return Err(DeclError::MissingBinder),
+                14 => return Err(DeclError::Eof),
+                15 => return Err(DeclError::Builtin(word)),
+                16 => return Err(DeclError::Identifier(word)),
+                17 => return Err(DeclError::Number),
+                18 => return Err(DeclError::Range(w)),
+                19 => return Err(DeclError::Duplicate(w)),
+                _ => unreachable!(),
             }
-            i += 1;
+            i = next;
         }
     }
 
@@ -5943,6 +5981,7 @@ impl<'a> Cursor<'a> {
             }
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn clause_prefix(&mut self, names: &Symbols<Value>, binding: Option<(&[u8],u64)>, mode: u64)
         -> Result<(&'a str,usize,u64,u64), ClauseError<'a>>
     {
@@ -21145,6 +21184,7 @@ impl<'a> Cursor<'a> {
             &&& s.aligned(*final(table)) && input_type(s.output)
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn read_signature(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
         binding: Option<(&[u8],u64)>, initial: bool) -> Result<Signature<'a>,SignatureError<'a>>
     {

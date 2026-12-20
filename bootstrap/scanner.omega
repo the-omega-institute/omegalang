@@ -150,3 +150,31 @@ fn dictionary(g:U64,i:U64,n:U64,c:U64) -> Reg[6]
     let table=select(g<=0,0,select(g<=2,1,2));
     return [select(c==0,g+1,g),select(c==0,0,i+1),next,table,n,select(c==32,0,c)];
 }
+
+// Exact terminals required after branching. State 23 uses the captured name.
+fn terminal(state:U64,i:U64) -> U64
+    witness(state=11,i=0)
+    requires state<=27 && i<=128
+    ensures result==select(state==4,byte(i,";"),select(state==7,byte(i,"="),
+        select(state==9,byte(i,";"),select(state==11,byte(i,"instantiate"),
+        select(state==12,byte(i,"("),select(state==14,byte(i,"="),select(state==15,byte(i,"["),
+        select(state==18,byte(i,"]"),select(state==19,byte(i,")"),select(state==20,byte(i,"fn"),
+        select(state==21,byte(i,"<"),select(state==22,byte(i,"const"),select(state==24,byte(i,":"),
+        select(state==25,byte(i,"usize"),select(state==26,byte(i,">"),byte(i,"fn"))))))))))))))))
+{
+    let tail=select(state==24,byte(i,":"),select(state==25,byte(i,"usize"),select(state==26,byte(i,">"),byte(i,"fn"))));
+    let binder=select(state==20,byte(i,"fn"),select(state==21,byte(i,"<"),select(state==22,byte(i,"const"),tail)));
+    let list=select(state==15,byte(i,"["),select(state==18,byte(i,"]"),select(state==19,byte(i,")"),binder)));
+    let annotation=select(state==11,byte(i,"instantiate"),select(state==12,byte(i,"("),select(state==14,byte(i,"="),list)));
+    return select(state==4,byte(i,";"),select(state==7,byte(i,"="),select(state==9,byte(i,";"),annotation)));
+}
+
+// 0 mismatch, 1 exact end, 2 advance. A zero in the input is not EOF.
+fn probe(want:U64,seen:U64,i:U64,size:U64) -> U64
+    witness(want=105,seen=105,i=0,size=11)
+    requires want<=255 && seen<=255 && i<=size
+    ensures result==select(want==0,select(i==size,1,0),select(i==size,0,select(want==seen,2,0)))
+{
+    let more=select(i==size,0,select(want==seen,2,0));
+    return select(want==0,select(i==size,1,0),more);
+}

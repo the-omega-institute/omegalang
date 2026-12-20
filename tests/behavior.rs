@@ -7324,6 +7324,46 @@ fn declaration_cursor_returns_exact_paths_aliases_and_ordered_instances() {
 }
 
 #[test]
+fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
+    use column::{Cursor, Heading};
+    let ts = front::lex(include_str!("../bootstrap/rewrite.omega")).unwrap();
+    let mut at = Cursor { tokens: &ts, position: 0 };
+    let Heading::Module(path, 3) = at.heading(1, 3).unwrap() else { panic!() };
+    assert_eq!(path.iter().map(|t| t.raw).collect::<Vec<_>>(), ["compiler", "::", "rewrite"]);
+    assert_eq!((at.position, at.tokens[0].raw), (5, "fn"));
+    let Heading::Group("", widths, 3, 3) = at.heading(3, 3).unwrap() else { panic!() };
+    assert!(widths.is_empty());
+    assert_eq!((at.position, at.tokens[0].raw), (6, "xor_site"));
+
+    for (src, first) in [
+        ("module compiler::", "PARSE_ERROR: unexpected end of file"),
+        ("module compiler::rewrite", "PARSE_ERROR: expected ;, got \"\""),
+        ("module compiler::rewrite;", "PARSE_ERROR: no functions"),
+        ("module compiler::7;", "PARSE_ERROR: invalid identifier 7"),
+        ("@instantiate(", "PARSE_ERROR: missing width name"),
+        ("type U64 = U64;", "TYPE_ERROR: cannot redefine built-in type U64"),
+        ("type result =", "PARSE_ERROR: invalid identifier result"),
+        ("@instantiate(W=[08,8]) fn<const X", "TYPE_ERROR: duplicate instance width 8"),
+        ("@instantiate(W=[8,0", "TYPE_ERROR: instance width 0 outside 1..4096"),
+        ("@instantiate(W=[8,", "PARSE_ERROR: unexpected end of file"),
+        ("@instantiate(W=[8,]", "TYPE_ERROR: expected U64 literal"),
+    ] {
+        let ts = front::lex(src).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 11 };
+        if let Ok(Heading::Module(..)) = at.heading(0, 0) {
+            assert_eq!(src, "module compiler::rewrite;");
+            assert!(at.tokens.is_empty());
+            assert!(at.heading(0, 0).is_err());
+            assert_eq!(at.position, 11 + ts.len());
+        } else {
+            assert_eq!(at.position, 11);
+            assert!(std::ptr::eq(at.tokens, ts.as_slice()));
+        }
+        assert_eq!(front::parse(src).unwrap_err(), first, "{src}");
+    }
+}
+
+#[test]
 fn rejected_declarations_keep_the_cursor_and_the_first_error() {
     use column::Cursor;
     for (text, error) in [
