@@ -290,9 +290,9 @@ impl column::LratHost for Search<'_> {
         self.circuit.choices.get(&atom).copied()
     }
 
-    // verus-boundary 291dcccbfe04952ab37bab51696ba1f7ecf0eca9ee8ba9e8c1209c79ff180f56 Supply the open input dependencies of the retained comparison prefix.
+    // verus-boundary e234e594064f1b276ad534e16f8137b83ec2dcd6a3fecdea9790b96a22db4d9c Bind topologically ordered gates and valid root wires to their matching propagation states.
     fn inputs(&self, states: &[[u8;2]], roots: &[Wire]) -> (Vec<Wire>,usize) {
-        (Cnf::live_inputs(self.circuit,states,roots.iter().copied()),3+self.circuit.inputs as usize)
+        column::cone_inputs(self.circuit.inputs,&self.circuit.gates,states,roots)
     }
 
     // verus-boundary acede6f32e9d2e3bc644f3879301b8889c058613d2c8f1e39582386c10d40218 Bind the occurrence index to its corresponding literal state vector for a descending sweep.
@@ -337,24 +337,6 @@ impl Cnf {
     pub(crate) fn from(c: &Circuit, filter: Wire, bad: Wire) -> Self {
         column::circuit_cnf(c.inputs,&c.gates,filter,bad)
     }
-
-    // verus-boundary acafc5ea605edab7c13d63d49eecbad775594f1849c6091bd4ce9fdd36f04f91 Trace the supplied goal wires backwards and retain only open input dependencies.
-    fn live_inputs(c: &Circuit, states: &[[u8; 2]], roots: impl Iterator<Item = Wire>) -> Vec<Wire> {
-        let end = 3 + c.inputs as usize;
-        let mut live = vec![false; states.len()];
-        for wire in roots {
-            live[wire as usize] = true;
-        }
-        for (i, &(a, b)) in c.gates.iter().enumerate().rev() {
-            if live[end + i] {
-                live[a as usize] = true;
-                live[b as usize] = true;
-            }
-        }
-        (3..end).filter(|&i| column::focus(false, live[i], states[i][0]))
-            .map(|i| i as Wire).collect()
-    }
-
 
     // verus-boundary 9a0c2d2118879001a558c7e4245a4b71eec101f7e54709c0443ef8962a871c5b Bind the ordered circuit tables to the proof schedule and return the recorded LRAT bytes.
     fn proof(&mut self, c: &Circuit, bits: &[Wire], order: &[OrderBit]) -> Result<Vec<u8>> {

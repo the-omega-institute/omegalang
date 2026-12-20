@@ -17188,6 +17188,122 @@ pub(crate) fn circuit_cnf(inputs: u16, gates: &[(u16,u16)], filter: u16, bad: u1
     }
 }
 
+// Both the final fault set and a comparison path use the same open inputs.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn cone_seed(roots: Seq<u16>, n: nat, count: int) -> Seq<bool>
+        decreases count
+    {
+        if count <= 0 { Seq::new(n, |_: int| false) }
+        else { cone_seed(roots,n,count-1).update(roots[count-1] as int,true) }
+    }
+
+    pub closed spec fn cone_marks(first: int, gates: Seq<(u16,u16)>, seed: Seq<bool>, left: int)
+        -> Seq<bool>
+        decreases gates.len()-left
+    {
+        if left >= gates.len() { seed }
+        else {
+            let live = cone_marks(first,gates,seed,left+1);
+            if live[first+left] {
+                live.update(gates[left].0 as int,true).update(gates[left].1 as int,true)
+            } else { live }
+        }
+    }
+
+    pub closed spec fn cone_list(live: Seq<bool>, states: Seq<[u8;2]>, end: int) -> Seq<u16>
+        decreases end
+    {
+        if end <= 3 { Seq::empty() }
+        else {
+            let s = cone_list(live,states,end-1);
+            if live[end-1] && states[end-1][0] == 1 { s.push((end-1) as u16) } else { s }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires cnf_wires(inputs,gates@), states.len() == 3+inputs+gates.len(),
+        lrat_states(states@),
+        forall|i:int| 0 <= i < roots.len() ==> 0 < #[trigger] roots@[i] < states.len(),
+    ensures r.1 == 3+inputs,
+        r.0@ == cone_list(cone_marks(3+inputs,gates@,
+            cone_seed(roots@,states@.len(),roots.len() as int),0),states@,3+inputs),
+        forall|j:int| 0 <= j < r.0.len() ==>
+            3 <= #[trigger] r.0@[j] < r.1 && states@[r.0@[j] as int][0] == 1,
+        forall|j:int,k:int| 0 <= j < k < r.0.len() ==> #[trigger] r.0@[j] < #[trigger] r.0@[k],
+))]
+pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], roots: &[u16])
+    -> (Vec<u16>,usize) {
+    let first = 3+inputs as usize;
+    let mut live = vec![false; states.len()];
+    let mut at = 0usize;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(live@,Seq::new(states@.len(),|_:int| false))); }
+    while at < roots.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            at <= roots.len(), live.len() == states.len(),
+            verus_proof_expr!(forall|j:int| 0 <= j < roots.len() ==> 0 < #[trigger] roots@[j] < states.len()),
+            verus_proof_expr!(live@ == cone_seed(roots@,states@.len(),at as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((roots.len()-at,));
+        live[roots[at] as usize] = true;
+        at += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(live@ == cone_seed(roots@,states@.len(),at as int)); }
+    }
+
+    #[cfg(verus_keep_ghost)]
+    let seed: Ghost<Seq<bool>> = verus_exec_expr!(Ghost(live@));
+    let mut left = gates.len();
+    while left != 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            left <= gates.len(), live.len() == states.len(),
+            verus_proof_expr!(first == 3+inputs && states.len() == first+gates.len()),
+            verus_proof_expr!(cnf_wires(inputs,gates@)),
+            verus_proof_expr!(live@ == cone_marks(first as int,gates@,seed@,left as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((left,));
+        left = lrat_previous(left);
+        let (a,b) = gates[left];
+        let [mode,x,y] = rewire(a,b,0,live[first+left]);
+        if mode == REBUILD {
+            live[x as usize] = true;
+            live[y as usize] = true;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(live@ == cone_marks(first as int,gates@,seed@,left as int)); }
+    }
+
+    let mut out = Vec::new();
+    let mut i = 3usize;
+    while i < first {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            3 <= i, i <= first, first <= 65536, first <= live.len(), live.len() == states.len(),
+            verus_proof_expr!(lrat_states(states@)),
+            verus_proof_expr!(out@ == cone_list(live@,states@,i as int)),
+            verus_proof_expr!(forall|j:int| 0 <= j < out.len() ==>
+                3 <= #[trigger] out@[j] < i && states@[out@[j] as int][0] == 1),
+            verus_proof_expr!(forall|j:int,k:int| 0 <= j < k < out.len() ==>
+                #[trigger] out@[j] < #[trigger] out@[k]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((first-i,));
+        if focus(false,live[i],states[i][0]) {
+            out.push(i as u16);
+        }
+        i += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(out@ == cone_list(live@,states@,i as int)); }
+    }
+    (out,first)
+}
+
 // Carry the exact i32 bit pattern through the unsigned Omega interface.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r as i32 == lit,

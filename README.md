@@ -756,7 +756,7 @@ visits other relevant words in descending wire order and can still use
 any remaining open input in the clauses. The full filter stays in force.
 
 At a leaf of a nested selection, an unresolved call obligation can still
-depend on the comparison inputs. Rust follows the comparison wires
+depend on the comparison inputs. The compiler follows the comparison wires
 back through the NAND gates and splits open inputs on those paths first.
 For `select(x<=x+1,0,1)` this prioritizes `x` even when other parameters
 come first. The same proof limits and independent LRAT check apply.
@@ -768,9 +768,10 @@ comes first. After the explicit or comparison list runs out, the search
 can still use the remaining incident inputs in descending order.
 [Verus](src/column.rs) checks the pass order, word boundary, decreasing
 list index and the last eligible input over the entire fallback range.
-Rust supplies ordered live wires, occurrence lists and assignment states,
-writes proof rows and indexes proved clauses. These checks assume valid
-tables and do not establish completeness of proof search.
+The fault and comparison passes both use [rewire](bootstrap/rewrite.omega)
+with no replacement site. They trace each live gate to both of its inputs.
+Verus checks the open inputs in strictly increasing wire order against a
+reverse scan of the supplied graph. The search may still fail to find a proof.
 
 A call can move a requirement such as `x <= x` onto the second input.
 Splitting the first input cannot settle that word's borrow chain.
@@ -1518,7 +1519,11 @@ child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including
 the last newline.
 
-Rust keeps clause order in the two occurrence lists selected by Omega.
+Omega's `cnf_step` schedules the false and true wires, three clauses per
+gate in circuit order, the filter and the violation. Verus checks the
+entire table and both signed occurrence lists against that order. When
+a learned row follows child deductions, the index retains the actual proof
+ID even if it differs from the local row number.
 After queuing initial units, the generated `queue` rule advances through
 three phases. The first assigns all assumptions. The second revisits them
 in their original order using the final value of each variable. The third
@@ -1543,10 +1548,10 @@ termination and preservation of the last value of each assumption. On
 conflict, `trace` walks the trail backwards. Verus checks the selected
 reasons against a suffix fold, their restoration to propagation order
 and the last proof ID against the conflicting clause.
-[Rust](src/finite.rs) must supply in-range clauses and nonzero assumptions,
-the ordered occurrence lists, initial units and accurate learned IDs in a
-valid map. Rust stores the queue, assignments and trail, binds wire and
-comparison lookups, and indexes written rows. The generated layout selects
+[Rust](src/finite.rs) supplies topologically ordered gates, valid filter,
+violation and root wires, matching states, nonzero in-range assumptions
+and the IDs of successfully written rows. Rust traverses and stores the
+tables and binds wire and comparison lookups. The generated layout selects
 negated literals, earlier reasons and terminators. Verus checks the row's
 decimal values, spaces, final newline and byte budget. Rejection preserves
 the entire previous buffer. The host updates the ID only on success.
