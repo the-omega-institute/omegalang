@@ -270,7 +270,7 @@ checks its comparison before pairing the arms. The projection proof
 requires an index over the original body and sound stored views.
 
 The proof assumes correct token marks, valid name and type tables,
-and the actual export paths, flags and lengths. Rust supplies the
+and an aligned export table with the current visibility bounds. Rust supplies the
 outer default width and a fresh binding trace per request, retains
 the checked projection and retry flag for that request, binds SSA
 results and records checks at the operator.
@@ -279,9 +279,10 @@ Once all arguments are bound, the [layout rule](bootstrap/validation.omega)
 checks the flattened word count, nodes, premises, local checks and result
 slots. The expression loop substitutes nodes and checks in order and
 returns the original slot order to the parent. Verus checks the expansion
-and return length. The proof assumes Rust supplies the selected function's
-actual arrays and binds nodes and checks in the active environment.
-The expansion reads the original local checks directly by index.
+and return length. The call frame holds one reference to the selected
+definition. Its formal parameters, body, checks and results stay together
+even if another function has the same dimensions. Rust still binds the
+substituted nodes and records checks in the active environment.
 
 `Reg[K,B]` has 1 to 64 independent lanes of 1 to 64 bits each. Carry
 and borrow cannot cross lanes. `U64` and `Reg[K]` use 64 bits per lane.
@@ -1394,7 +1395,7 @@ The generated `visit` step skips disabled actions and empty ranges. Definitions 
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. A selection with such a condition reads its already computed true arm. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks each successful file write from the supplied initial bytes through the last visit. The proof follows both plans, including the bytes appended by each definition, statement, local check and dispatch arm. The [front end](src/front.rs) binds each function's name, witness, SSA, predicate boundary and ordered local checks once. The proof writer and all three Rust writers read this same table in declaration order. The generated [output plan](bootstrap/emit.omega) places the standalone program in slot 7 and, with `--emit-module`, the library and driver in slots 2 and 3. Verus checks these choices. Rust supplies the table and template cache, checks final UTF-8 and invokes external tools. The plans use one row number for each of 43 templates. For example, rows 24 and 25 both take three fields but emit `checked_add` and `checked_sub` respectively. [rust_cell](bootstrap/program.omega) selects the value for that row from nine groups of Omega functions. Verus checks all positions from 0 through 128 against the generated functions' contracts, including the transpose into complete rows. Template text and the meaning of the resulting Rust still need separate checks. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
+[Verus](src/column.rs) checks each successful file write from the supplied initial bytes through the last visit. The proof follows both plans, including the bytes appended by each definition, statement, local check and dispatch arm. [backend_functions](src/column.rs) projects each definition once. Verus checks all 13 fields and their position in the table, including the name, witness, SSA, predicate boundary and ordered local checks. The proof writer and all three Rust writers read this same table in declaration order. The generated [output plan](bootstrap/emit.omega) places the standalone program in slot 7 and, with `--emit-module`, the library and driver in slots 2 and 3. Verus checks these choices. Rust supplies the ordered definitions and template cache, checks final UTF-8 and invokes external tools. The plans use one row number for each of 43 templates. For example, rows 24 and 25 both take three fields but emit `checked_add` and `checked_sub` respectively. [rust_cell](bootstrap/program.omega) selects the value for that row from nine groups of Omega functions. Verus checks all positions from 0 through 128 against the generated functions' contracts, including the transpose into complete rows. Template text and the meaning of the resulting Rust still need separate checks. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of

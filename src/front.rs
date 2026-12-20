@@ -76,26 +76,9 @@ impl Value {
     }
 }
 
-pub type Function = column::Function<Vec<column::Check>>;
+pub use column::Compiled as Function;
 
-impl Function {
-    // verus-boundary 671e3abb39df145efbecac6671f249de40aaaa25579b8deee15a6777765ed5db Borrow SSA and original ordered checks from the same definition.
-    pub(crate) fn backend(&self) -> column::BackendFunction<'_> {
-        column::BackendFunction {
-            name: &self.name, inputs: self.inputs, nodes: &self.nodes, predicate_len: self.predicate_len,
-            pre: &self.requires, guard: &self.guard, result: &self.result, fallback: &self.fallback,
-            countdown: self.countdown, witness: &self.witness, post: &self.post, otherwise: &self.otherwise,
-            checks: &self.checks,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Scope<'a> {
-    exports: &'a column::Exports<'a,Function>,
-    first: usize,
-    limit: usize,
-}
+use column::Scope;
 pub(crate) use column::Checks;
 
 struct Env<'a> {
@@ -111,14 +94,6 @@ struct Context<'a> {
     pair_result: bool,
     contract_mode: u64,
     checks: &'a RefCell<Checks>,
-}
-
-impl column::Callee for Function {
-    // verus-boundary f52934d846de193a158bf09975b45ecf0f9e87c4b1e600d155b99190a35f13c6 Expose the flags and actual lengths of the five arrays used for expansion.
-    fn layout(&self) -> (bool, bool, [usize; 5]) {
-        (self.countdown.is_some(), !self.fallback.is_empty(),
-            [self.params.len(), self.nodes.len(), self.requires.len(), self.checks.len(), self.result.len()])
-    }
 }
 
 impl Env<'_> {
@@ -378,7 +353,7 @@ impl column::WordHost for Evaluation<'_, '_, '_> {
     }
 }
 
-impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
+impl column::EvalHost for Evaluation<'_, '_, '_> {
     // verus-boundary 1d65bcd30de2959168921b9024bfd70e96633e08588fe360390e001de1dabf2d Reset the token and projection retry flag before binding a node.
     fn begin(&mut self, token: usize) {
         self.token = token;
@@ -393,18 +368,9 @@ impl<'s> column::EvalHost<'s, Function> for Evaluation<'_, '_, 's> {
         self.retry = retry;
         cached
     }
-
-    // verus-boundary b42ba4cc1bf3f341951d864dae62ab47c056ae4fb95208d7383d3cb5e7759fa7 Bind the resolved callee's arrays including ordered local checks at the call token.
-    fn open_call(&mut self, token: usize, callee: &'s Function) -> column::CallBody<'s> {
-        self.token = token;
-        column::CallBody {
-            inputs: callee.inputs, nodes: &callee.nodes, pre: &callee.requires,
-            checks: &callee.checks, results: &callee.result, output: callee.output,
-        }
-    }
 }
 
-impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
+impl<'src,'s> column::Reader<'src,'s> for Evaluation<'_, 'src, 's> {
     // verus-boundary 80684ed983f3517be3245e88ee845c816a2c8402bba71ed1e8f5fc8a1f74f0f9 Borrow the current lexical environment without copying the symbol table.
     fn inputs(&self) -> column::OperandScope<'_> {
         let vars = self.outer;
@@ -422,19 +388,8 @@ impl<'src,'s> column::Reader<'src,'s,Function> for Evaluation<'_, 'src, 's> {
         self.parser.used_width = used;
     }
 
-    // verus-boundary af5e181f2966f3644ee23a695b56907897979bd5383b18ca654120ed1ddf891a Bind the resolved export to its formal array and native input count.
-    fn call(&self, name: &str, path: &[Token<'_>], token: usize)
-        -> Result<(&'s Function,&'s [Type],usize,column::Call)>
-    {
-        use column::CallError::*;
-        let (callee, schedule) = self.outer.context.prior.ok_or(Hidden)
-            .and_then(|s| s.exports.resolve_call(s.first, s.limit, name, path))
-            .map_err(|e| match e {
-                Hidden => format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
-                Shape => format!("TYPE_ERROR: {name} is not a straight-line function"),
-            })?;
-        Ok((callee, &callee.params, callee.inputs, schedule))
-    }
+    // verus-boundary deacb873b62ebb64194a75c4b7d329a79eb51fc39141b87003b30906142d4177 Supply the current module scope and the table of well-typed earlier definitions.
+    fn scope(&self) -> Option<Scope<'s>> { self.outer.context.prior }
 }
 
 impl<'a> Parser<'a> {
@@ -496,7 +451,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // verus-boundary d5f43635ee6e29ecb063b9c39757e85f6ac8e012430b7a70fa2241d56d10abbb Supply the lexical environment and format the first rejected operand or evaluation.
+    // verus-boundary 67a909dd9c8557722a4db9fcbf9eb3b903edc394e7c4539f0f6c13bed054056f Supply the lexical environment and format the first rejected operand or evaluation.
     fn expr(
         &mut self,
         outer: &Env,
@@ -511,6 +466,10 @@ impl<'a> Parser<'a> {
         });
         self.cursor = at;
         answer.map_err(|err| match err {
+            ReadError::Call(column::CallError::Hidden, name, token) =>
+                format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
+            ReadError::Call(column::CallError::Shape, name, _) =>
+                format!("TYPE_ERROR: {name} is not a straight-line function"),
             ReadError::State => "TYPE_ERROR: duplicate fold state".into(),
             ReadError::Header(e) => self.header_error(e),
             ReadError::Operand(e) => match e {
