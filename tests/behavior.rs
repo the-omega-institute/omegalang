@@ -4143,6 +4143,68 @@ fn circuit_flags(f: &front::Function, args: &[u64]) -> (bool, bool, bool) {
 }
 
 #[test]
+fn connection_binds_each_source_and_rejects_invalid_addresses() {
+    use column::{Atom::Const, Visit::*};
+    let mut f = front::parse("fn inc(x:U64)->U64 witness(x=1) requires x<=3
+        ensures result==x+1 {return x+1;}").unwrap().remove(0);
+    let edge = |n| (Const(n), Const(n + 1));
+    f.requires = vec![edge(10), edge(11)];
+    f.guard = vec![edge(20)];
+    f.checks = vec![(edge(30), column::Origin::Index)];
+    f.post = vec![edge(40)];
+    f.otherwise = vec![edge(50)];
+    let tables = f.backend();
+    let request = |op,i,a,b| column::connection(op,i,a,b,&tables,0,7,6).map(|r| r.source);
+    for ((op,i,a,b),source) in [
+        ((1,1,0,0), Bound(edge(11))), ((5,0,1,1), Bound(edge(20))),
+        ((6,0,0,1), Local(edge(30))), ((7,0,2,1), Equality(edge(40))),
+        ((7,0,3,2), Equality(edge(50))), ((9,0,3,2), Invert),
+        ((10,0,0,0), Ssa(0,f.nodes[0],false)), ((10,0,1,0), Ssa(0,f.nodes[0],true)),
+        ((12,1,3,1), State(3,1)), ((15,1,1,4), Update(1,4,6)),
+    ] {
+        assert_eq!(request(op,i,a,b), Some(source));
+    }
+    for (op,i,a,b) in [
+        (0,0,0,0), (4,0,0,0), (16,0,0,0), (1,2,0,0), (5,u64::MAX,1,1),
+        (6,1,0,1), (7,0,4,1), (8,0,4,2), (9,0,3,4), (10,0,2,0),
+        (11,4,1,2), (12,0,3,1), (13,1,7,2), (14,1,0,u64::MAX), (15,1,1,7),
+    ] {
+        assert_eq!(request(op,i,a,b), None);
+    }
+    assert!(column::connection(10,0,0,0,&tables,1,0,0).is_none());
+    assert!(column::connection(15,1,1,4,&tables,0,6,6).is_none());
+}
+
+#[test]
+fn circuit_rejects_inputs_outside_the_declared_or_completed_rows() {
+    use column::{Atom::*, Node, Op, Origin};
+    let mut f = front::parse("fn inc(x:U64)->U64 witness(x=1) requires x<=3
+        ensures result==x+1 {return x+1;}").unwrap().remove(0);
+    let reject = |bad: &front::Function| {
+        let err = finite::Circuit::default().lower(bad).err().unwrap();
+        assert_eq!(err, "PROOF_GAP: invalid OC01 gate plan");
+    };
+    assert!(finite::Circuit::default().lower(&f).is_ok());
+    let original = f.nodes[0];
+    for missing in [Param(1), Temp(1), Temp(usize::MAX)] {
+        let bad = &mut f;
+        bad.nodes[0] = Node::Binary(Op::Add, missing, Const(1));
+        reject(bad);
+        bad.nodes[0] = Node::Select { left: Param(0), right: Const(3), yes: Param(0), no: missing };
+        reject(bad);
+        bad.nodes[0] = original;
+        bad.post.push((Param(0), missing));
+        reject(bad);
+        bad.post.pop();
+        bad.checks.push(((missing, Const(1)), Origin::Width));
+        reject(bad);
+        bad.checks.pop();
+    }
+    f.requires.push((Temp(0), Const(4)));
+    reject(&f);
+}
+
+#[test]
 fn circuit_obligations_visit_exact_ranges_and_stop_at_the_first_error() {
     struct Trace(Vec<(u64, u64, u64, u64)>, usize);
     impl column::WireHost for Trace {
@@ -5624,7 +5686,7 @@ fn node_wiring_keeps_the_selected_source_and_masks_the_arithmetic_fault() {
     let mut rows = Vec::new();
     let w = [2,131,1,1];
     let mut emit = |node| {
-        let result = column::emit_node(&mut circuit,node,false,1,&w,&rows,false,"full").unwrap();
+        let result = column::emit_node(&mut circuit,node,false,2,1,&w,&rows,false,"full","invalid").unwrap();
         rows.push(result.out);
         result
     };

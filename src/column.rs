@@ -16184,20 +16184,38 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires levels_ok(old(host).levels()), wired_node(node,table@),
+    ensures r ==> available_wire(a,rows as nat),
+))]
+fn readable_pin(a: Atom, inputs: usize, rows: usize) -> bool {
+    match a {
+        Atom::Param(i) => i < inputs && i < 1023,
+        Atom::Temp(i) => i < rows,
+        Atom::Const(_) => true,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
     ensures r.is_ok() ==> {
         let t = old(host).levels();
         &&& final(host).levels() == t
+        &&& wired_node(node,table@)
         &&& !predicate || predicate_node(node)
         &&& node_output(node,table@,t,t[w[1] as int],checks,r.unwrap())
     },
 ))]
-pub(crate) fn emit_node<H: GateHost>(host: &mut H, node: Node, predicate: bool, checks: usize,
-    w: &[u16;4], table: &[[u16;64]], compact: bool, gap: &str) -> Result<NodeWires,String>
+pub(crate) fn emit_node<H: GateHost>(host: &mut H, node: Node, predicate: bool, inputs: usize, checks: usize,
+    w: &[u16;4], table: &[[u16;64]], compact: bool, gap: &str, invalid: &str) -> Result<NodeWires,String>
 {
     let ([a,b,c,d],[mode,sub,high,branch,save]) = circuit_node(node,predicate,checks);
     if mode == 3 { return Err(gap.to_string()); }
+    if !readable_pin(a,inputs,table.len()) || !readable_pin(b,inputs,table.len())
+        || (mode != 0 && !readable_pin(c,inputs,table.len()))
+        || (mode == 2 && !readable_pin(d,inputs,table.len())) {
+        return Err(invalid.to_string());
+    }
     let input = if mode == 1 { operand_wires(c,table)[0] } else { 1 };
+    if input == 0 { return Err(invalid.to_string()); }
     let (mut out,flag) = emit_lane(host,&operand_wires(a,table),&operand_wires(b,table),
         mode,sub == 1,high == 1,input,compact)?;
     let choice = if save == 1 { Some((flag,c,d)) } else { None };
@@ -16219,35 +16237,96 @@ pub(crate) fn emit_node<H: GateHost>(host: &mut H, node: Node, predicate: bool, 
     Ok(NodeWires { out, choice, goal, same })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visit {
+    Bound(Edge),
+    Local(Edge),
+    Equality(Edge),
+    Invert,
+    Ssa(usize, Node, bool),
+    State(usize, usize),
+    Update(usize, usize, usize),
+}
+
 pub(crate) struct Connection {
-    pub source: u64,
+    pub source: Visit,
     pub step: u64,
     prior: usize,
     pub enable: usize,
 }
 
-// Loop rows use the iteration field for their branch and both operands for words.
-// Ordinary rows use it as a list index and the destination as their branch.
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Read the original request independently of the generated record layout.
+    spec fn requested_wire(f: &BackendFunction, op: u64, i: u64, a: u64, b: u64,
+        filled: usize, words: usize, next: usize) -> Option<Visit>
+    {
+        let table = if a == 0 { f.pre } else if a == 1 { f.guard }
+            else if a == 2 { f.post } else { f.otherwise };
+        if (if op >= 11 { i } else { b }) >= 4 { None }
+        else if op == 1 || op == 5 || op == 7 {
+            if a >= 4 || i >= table.len() { None }
+            else if op == 7 { Some(Visit::Equality(table[i as int])) }
+            else { Some(Visit::Bound(table[i as int])) }
+        } else if op == 6 && i < f.checks.len() {
+            Some(Visit::Local(f.checks[i as int].0))
+        } else if (op == 8 || op == 9) && a < 4 { Some(Visit::Invert) }
+        else if op == 10 && i == filled && i < f.nodes.len() && a <= 1 {
+            Some(Visit::Ssa(filled, f.nodes[i as int], a == 1))
+        } else if 11 <= op <= 14 && (op != 12 || i != 0) && a < words && b < words {
+            Some(Visit::State(a as usize,b as usize))
+        } else if op == 15 && a < words && b < words && next < words {
+            Some(Visit::Update(a as usize,b as usize,next))
+        } else { None }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r.is_some() == ((op == 1 || 5 <= op <= 15)
-            && (if op >= 11 { i < 4 } else { b < 4 })
-            && ((op == 8 || op == 9) ==> a < 4)),
+        r.is_some() == requested_wire(f,op,i,a,b,filled,words,next).is_some(),
         r.is_some() ==> {
             let row = r.unwrap();
+            &&& Some(row.source) == requested_wire(f,op,i,a,b,filled,words,next)
             &&& row.prior < 4 && row.enable < 4
-            &&& row.source == (if op == 10 { 4u64 } else if op > 10 { 3 }
-                else if op >= 8 { 0 } else if op == 6 { 2 } else { 1 })
             &&& row.step == (if 11 <= op <= 14 { op - 10 } else { op as int })
             &&& row.enable == (if op >= 11 { i } else { b })
             &&& row.prior == (if op == 5 { 3 } else if op == 1 { b }
                 else if op == 8 || op == 9 { a } else { 0 })
+            &&& match row.source {
+                Visit::Bound(_) => row.step == 1 || row.step == 5,
+                Visit::Local(_) => row.step == 6,
+                Visit::Equality(_) => row.step == 7,
+                Visit::Invert => row.step == 8 || row.step == 9,
+                Visit::Ssa(j,_,_) => j == filled && j < f.nodes.len(),
+                Visit::State(x,y) => x < words && y < words && 1 <= row.step <= 4
+                    && (row.step == 2 ==> row.enable != row.prior),
+                Visit::Update(x,y,z) => x < words && y < words && z == next && z < words && row.step == 15,
+            }
         },
 ))]
-pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64) -> Option<Connection> {
-    if op != 1 && (op < 5 || op > 15) { return None; }
-    let (_, [source, step, prior, enable]) = generated_lrat::omega_connection([op,i,a,b]);
-    if prior >= 4 || enable >= 4 { return None; }
+pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64, f: &BackendFunction<'_>,
+    filled: usize, words: usize, next: usize) -> Option<Connection>
+{
+    let (_, [kind, step, prior, enable, left, right, valid]) =
+        generated_lrat::omega_connection([op,i,a,b]);
+    if valid == 0 || (kind != 4 && (left > usize::MAX as u64 || right > usize::MAX as u64)) {
+        return None;
+    }
+    let (x,y) = (left as usize,right as usize);
+    let source = match kind {
+        1 | 3 => {
+            let tables = [f.pre,f.guard,f.post,f.otherwise];
+            if x >= 4 || y >= tables[x].len() { return None; }
+            let edge = tables[x][y];
+            if kind == 1 { Visit::Bound(edge) } else { Visit::Equality(edge) }
+        }
+        2 if x < f.checks.len() => Visit::Local(f.checks[x].0),
+        4 => Visit::Invert,
+        5 if x == filled && x < f.nodes.len() => Visit::Ssa(x,f.nodes[x],y == 1),
+        6 if x < words && y < words => Visit::State(x,y),
+        7 if x < words && y < words && next < words => Visit::Update(x,y,next),
+        _ => return None,
+    };
     Some(Connection { source, step, prior: prior as usize, enable: enable as usize })
 }
 
@@ -16329,6 +16408,121 @@ impl Connection {
         let (out, borrow) = emit_lane(host,left,right,0,true,false,1,compact)?;
         Ok((out, emit_gate(host,1,w[self.enable],borrow)?))
     }
+}
+
+// These callbacks store the supplied evidence. They must leave the gate
+// interpretation intact, just like a successful NAND allocation.
+pub(crate) trait WireSink: GateHost {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).levels() == old(self).levels(),
+    ))]
+    fn remember(&mut self, index: usize, choice: (u16,Atom,Atom));
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).levels() == old(self).levels(),
+    ))]
+    fn record(&mut self, wire: u16, check: Option<(Edge,&[[u16;64]])>);
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let request = requested_wire(f,op,i,a,b,old(values).len(),old(words).len(),next);
+        &&& request.is_some()
+        &&& final(host).levels() == t
+        &&& match request.unwrap() {
+            Visit::Ssa(j,node,_) => {
+                &&& final(words)@ == old(words)@
+                &&& *final(w) == *old(w)
+                &&& j == old(values).len()
+                &&& exists|result:NodeWires|
+                    #[trigger] node_output(node,old(values)@,t,t[old(w)[1] as int],f.checks.len(),result)
+                    && final(values)@ == old(values)@.push(result.out)
+            }
+            Visit::Update(x,y,z) => {
+                let left = lane_value(old(words)[x as int],t,64);
+                let right = lane_value(old(words)[y as int],t,64);
+                &&& *final(w) == *old(w)
+                &&& final(values)@ == old(values)@
+                &&& z == next && z < old(words).len()
+                &&& final(words)@ == old(words)@.update(z as int,final(words)[z as int])
+                &&& left >= right ==> lane_value(final(words)[z as int],t,64) == left-right
+            }
+            _ => {
+                &&& final(words)@ == old(words)@
+                &&& final(values)@ == old(values)@
+                &&& forall|j:int| 0 <= j < 4 && !(op == 1 && j == b || op == 5 && j == 3
+                    || op == 8 && j == b || op == 11 && j == 0 || op == 12 && j == i)
+                    ==> #[trigger] final(w)[j] == old(w)[j]
+            }
+        }
+    },
+))]
+pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
+    values: &mut Vec<[u16;64]>, words: &mut [[u16;64]], next: usize, w: &mut [u16;4],
+    op: u64, i: u64, a: u64, b: u64, compact: bool, gap: &str, invalid: &str) -> Result<(),String>
+{
+    let Some(row) = connection(op,i,a,b,f,values.len(),words.len(),next)
+        else { return Err(invalid.to_string()); };
+    let goal = match row.source {
+        Visit::Invert => row.invert(host,w)?,
+        Visit::Bound((x,y)) | Visit::Local((x,y)) | Visit::Equality((x,y)) => {
+            if !readable_pin(x,f.inputs,values.len()) || !readable_pin(y,f.inputs,values.len()) {
+                return Err(invalid.to_string());
+            }
+            let left = operand_wires(x,values);
+            let right = operand_wires(y,values);
+            if let Visit::Equality(_) = row.source {
+                let (ab,ba) = emit_branch(host,&left,&right,w[row.enable],true)?;
+                let mut j: usize = 0;
+                while j < 64 {
+                    #[cfg(verus_keep_ghost)]
+                    verus_builtin::invariant([
+                        j <= 64, verus_proof_expr!(host.levels() == old(host).levels()),
+                    ]);
+                    #[cfg(verus_keep_ghost)]
+                    verus_builtin::decreases((64-j,));
+                    host.record(ab[j],None);
+                    host.record(ba[j],None);
+                    j += 1;
+                }
+                return Ok(());
+            }
+            let fault = row.compare(host,w,&left,&right,compact)?;
+            if let Visit::Local(edge) = row.source {
+                host.record(fault,Some((edge,values)));
+                return Ok(());
+            }
+            fault
+        }
+        Visit::State(x,y) => row.compare(host,w,&words[x],&words[y],compact)?,
+        Visit::Update(x,y,z) => {
+            let (out,fault) = row.decrement(host,w,&words[x],&words[y],compact)?;
+            words[z] = out;
+            fault
+        }
+        Visit::Ssa(index,node,pred) => {
+            let result = emit_node(host,node,pred,f.inputs,f.checks.len(),w,values,compact,gap,invalid)?;
+            if let Some(choice) = result.choice { host.remember(index,choice); }
+            match result.same {
+                Some(edge) => host.record(result.goal,Some((edge,values))),
+                None => host.record(result.goal,None),
+            }
+            values.push(result.out);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(requested_wire(f,op,i,a,b,old(values).len(),old(words).len(),next)
+                    == Some(Visit::Ssa(index,node,pred)));
+                assert(node_output(node,old(values)@,old(host).levels(),
+                    old(host).levels()[old(w)[1] as int],f.checks.len(),result));
+                assert(values@ == old(values)@.push(result.out));
+            }
+            return Ok(());
+        }
+    };
+    host.record(goal,None);
+    Ok(())
 }
 
 // One comparison updates the running condition, a branch wire, and a
@@ -19513,6 +19707,11 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
         proof! {
             assert(prev@[z as int] != 0 ==> prev@[z as int] == REBUILD);
             wake_inputs(prev@, images@, z as int, mode, x as int, y as int);
+            assert forall|k:int| z <= k < images.len() implies
+                (#[trigger] images@[k] == 1) == replaced(sites@,k) by {
+                if k == z { assert(images@[k] == mode); }
+                else { assert(images@[k] == prev@[k]); }
+            }
             assert forall|k:int| i <= k < gates.len() && images@[first+k] == REBUILD implies
                 images@[#[trigger] gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {
                 if k == i { assert(mode == REBUILD && x == a && y == b); }
@@ -19864,6 +20063,13 @@ verus! {
     }
 
     impl Symbols<Value> {
+        proof fn checked_formals(&self, names: Seq<&str>, params: Seq<Type>)
+            requires forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])
+                && self.keys@[i]@ == names[i].spec_bytes()
+                && input_row(params,i,self.values@[i],false),
+            ensures self.formal_rows(names,params,false),
+        {}
+
         pub closed spec fn formal_rows(&self, names: Seq<&str>, params: Seq<Type>, ready: bool) -> bool {
             forall|i:int| 0 <= i < params.len() ==> input_type(#[trigger] params[i])
                 && self.keys@[i]@ == names[i].spec_bytes()
@@ -19948,7 +20154,7 @@ impl Symbols<Value> {
                 }
                 assert(input_row(params@,i,self.values@[i],false));
             }
-            assert(self.formal_rows(names@,params@,false));
+            self.checked_formals(names@,params@);
         }
         true
     }

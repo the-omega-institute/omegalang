@@ -1210,18 +1210,20 @@ end and two operands. The same [loop](src/column.rs) skips empty ranges and
 stops on the first error. Verus proves that successful traversal issues each
 call in order, assuming the host records one call per visit.
 
-The [connection rule](bootstrap/lrat.omega) selects the input table, action,
-accumulator and enable wire for each visit. Failed guards accumulate separately
-from the active branch. A countdown subtraction reports a borrow only while
-running. Verus checks the actual wire updates and untouched slots, and each
-SSA node's arithmetic, carry, borrow, selection and branch-gated faults.
-A saved choice retains both sources and the comparison flag. Subtracting a
-value from itself retains the source for the reflexivity proof.
+The [connection rule](bootstrap/lrat.omega) selects an action, two addresses,
+an accumulator and an enable wire. It checks branch slots and predicate tags.
+[Verus](src/column.rs) relates each lookup to the original request and the
+actual length of the selected table. Execution rejects missing arguments
+and forward references before reading their wires. A step can append one
+SSA result or update the countdown destination. Verus checks the appended
+value, the decrement without borrow and which slots remain untouched.
 
-[Rust](src/finite.rs) supplies actual lengths, earlier SSA rows and ordered
-checks, and stores results and faults under the original indices. The proofs
-depend on those bindings, nonzero incoming wires and the NAND cache contract.
-Equivalence of the whole circuit to the source remains unproved.
+Failed guards accumulate separately from the active branch. Each equality
+reports both directions of inequality. A countdown subtraction reports a
+borrow only while running. [Rust](src/finite.rs) supplies the tables and
+stores choices and faults. The proofs assume faithful storage, the original
+schedule and the NAND cache contract. Whole-circuit equivalence to the
+source remains unproved.
 
 [OC01 wiring](bootstrap/wiring.omega) chooses the word order, incoming
 flag and gate sequence. To test `x <= y`, it subtracts `x` from `y` and
