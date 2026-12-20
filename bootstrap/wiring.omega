@@ -1,15 +1,5 @@
 module compiler::wiring;
 
-// Node tags match expr.node_key, but all source slots are in original
-// order. Forms 0, 1, 2 emit binary, low and high outputs respectively.
-fn arithmetic(sub:U64,form:U64,swap:U64) -> Reg[4]
-    witness(sub=1,form=2,swap=1)
-    requires sub<=1 && form<=2 && swap<=1
-    ensures result==[select(sub==1,form+3,form),swap,select(swap==1,0,1),select(form<=0,0,2)]
-{
-    return [select(sub==1,form+3,form),swap,select(swap==1,0,1),select(form<=0,0,2)];
-}
-
 // Read one-word representatives, including zero produced by subtraction.
 // 1 and 2 keep an operand, 3 uses the full key, 4 denotes a proven zero.
 // 5 and 6 select a branch only for a comparison of two known constants.
@@ -97,23 +87,6 @@ fn select_word(byte_lookup:U64) -> Reg[4]
         select(byte_lookup==1,2,6),select(byte_lookup==1,3,7)];
 }
 
-// Copy only live operands from the original, unsorted node. A zero
-// is padding, never a reference to the first parameter.
-fn inline_node(tag:U64) -> Reg[5]
-    witness(tag=4) requires tag<=6
-    ensures result==[tag,1,2,select(tag<=0,0,select(tag==3,0,3)),select(tag==6,4,0)]
-{
-    return [tag,1,2,select(tag<=0,0,select(tag==3,0,3)),select(tag==6,4,0)];
-}
-
-// A predicate can execute only the high output of subtraction.
-fn input_borrow(tag:U64) -> U64
-    witness(tag=5) requires tag<=6
-    ensures result==select(tag==5,1,0)
-{
-    return select(tag==5,1,0);
-}
-
 // A fallback has no arithmetic path or success temporaries.
 fn available(origin:U64,nodes:U64) -> Reg[2]
     witness(origin=0,nodes=0)
@@ -135,24 +108,6 @@ fn obligations(inputs:U64,prefix:U64,nodes:U64,checks:U64,pre:U64,guards:U64,pos
     let width=select(inputs<=1023,select(prefix<=nodes,inputs,0),0);
     return [width,10,0,prefix,1,0, 1,0,pre,0,0, 1,0,guards,1,1, 8,0,1,1,2, 5,0,guards,1,1,
         9,0,1,3,2, 10,prefix,nodes,0,0, 6,0,checks,0,1, 7,0,post,2,1, 7,0,other,3,2];
-}
-
-// Lane mode 0 binary, 1 limb, 2 compare and select, 3 reject. Then subtract, high,
-// branch for an arithmetic fault (zero skips), and save a choice.
-fn circuit_node(tag:U64,pred:U64,checks:U64) -> Reg[5]
-    witness(tag=5,pred=1,checks=0) requires tag<=6 && pred<=1
-    ensures result==[select(pred==1,select(select(tag==5,1,0)==1,1,3),
-        select(tag==6,2,select(tag<=0,0,select(tag==3,0,1)))),
-        select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,select(tag==5,1,0)),
-        select(pred==1,0,select(tag<=0,1,select(tag==3,1,0))),
-        select(pred==1,0,select(tag==6,select(checks<=0,0,1),0))]
-{
-    let allowed=input_borrow(tag);
-    let binary=select(tag<=0,1,select(tag==3,1,0));
-    let body=select(tag==6,2,select(tag<=0,0,select(tag==3,0,1)));
-    return [select(pred==1,select(allowed==1,1,3),body),
-        select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,allowed),
-        select(pred==1,0,binary),select(pred==1,0,select(tag==6,select(checks<=0,0,1),0))];
 }
 
 // Wire 1 is false. Keep every other goal. A reflexive comparison

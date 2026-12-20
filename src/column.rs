@@ -3127,7 +3127,7 @@ impl Node {
         ensures r == predicate_node(*self),
     ))]
     pub fn input_borrow(&self) -> bool {
-        generated_wiring::omega_input_borrow([self.ordered().0]).1[0] == 1
+        generated_ssa::omega_parts([self.ordered().0]).1[3] == 1
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3143,15 +3143,13 @@ impl Node {
     ))]
     fn ordered(self) -> (u64, Atom, Atom, Atom, Atom) {
         let pad = Atom::Param(0);
-        match self {
-            Node::Binary(op, a, b) =>
-                (match op { Op::Add => 0u64, Op::Sub => 3 }, a, b, pad, pad),
-            Node::Limb { op, x, y, carry, high } => {
-                let tag = match op { Op::Add => 1u64, Op::Sub => 4 };
-                (tag + high as u64, x, y, carry, pad)
-            }
-            Node::Select { left, right, yes, no } => (6, left, right, yes, no),
-        }
+        let (kind, sub, high, a, b, c, d) = match self {
+            Node::Binary(op, a, b) => (0, matches!(op, Op::Sub), false, a, b, pad, pad),
+            Node::Limb { op, x, y, carry, high } => (1, matches!(op, Op::Sub), high, x, y, carry, pad),
+            Node::Select { left, right, yes, no } => (2, false, false, left, right, yes, no),
+        };
+        let tag = generated_ssa::omega_opcode([kind, sub as u64, high as u64]).1[0];
+        (tag, a, b, c, d)
     }
 
     // The caller must discharge the returned zero obligation before
@@ -11060,11 +11058,12 @@ fn branch(post: bool, action: u64) -> Phase {
             x: a, y: b, carry: c, high: tag == 2 || tag == 5 } }),
 ))]
 fn decode_node(tag: u64, a: Atom, b: Atom, c: Atom, d: Atom) -> Node {
-    let op = if tag < 3 { Op::Add } else { Op::Sub };
-    match tag {
-        0 | 3 => Node::Binary(op, a, b),
-        6 => Node::Select { left: a, right: b, yes: c, no: d },
-        _ => Node::Limb { op, x: a, y: b, carry: c, high: tag == 2 || tag == 5 },
+    let (_, [kind,sub,high,_]) = generated_ssa::omega_parts([tag]);
+    let op = if sub == 1 { Op::Sub } else { Op::Add };
+    match kind {
+        0 => Node::Binary(op, a, b),
+        2 => Node::Select { left: a, right: b, yes: c, no: d },
+        _ => Node::Limb { op, x: a, y: b, carry: c, high: high == 1 },
     }
 }
 
@@ -11079,7 +11078,7 @@ fn decode_node(tag: u64, a: Atom, b: Atom, c: Atom, d: Atom) -> Node {
 ))]
 pub fn arithmetic_node(op: Op, form: u64, swap: bool, a: Atom, b: Atom, carry: Atom) -> Node {
     let sub = match op { Op::Add => 0, Op::Sub => 1 };
-    let (_, [tag, x, y, c]) = generated_wiring::omega_arithmetic([sub, form, swap as u64]);
+    let (_, [tag, x, y, c]) = generated_ssa::omega_arithmetic([sub, form, swap as u64]);
     let source = [a, b, carry];
     decode_node(tag, source[x as usize], source[y as usize], source[c as usize], Atom::Param(0))
 }
@@ -12701,7 +12700,7 @@ fn inline_slot(slot: u64, source: [Atom; 4], args: &[Atom], temps: &[Atom]) -> O
 pub fn inline_node(node: Node, args: &[Atom], temps: &[Atom]) -> Option<Node> {
     let (kind, left, right, third, fourth) = node.ordered();
     let source = [left, right, third, fourth];
-    let (_, [tag, a, b, c, d]) = generated_wiring::omega_inline_node([kind]);
+    let (_, [tag, a, b, c, d]) = generated_ssa::omega_inline_node([kind]);
     Some(decode_node(tag, inline_slot(a, source, args, temps)?, inline_slot(b, source, args, temps)?,
         inline_slot(c, source, args, temps)?, inline_slot(d, source, args, temps)?))
 }
@@ -15229,7 +15228,7 @@ impl Node {
         let (tag, a, b, c, d) = self.ordered();
         let (origin, value) = key(c);
         let (_, [statement, mode, check, kind]) =
-            generated_word::omega_emit_plan([tag, spec as u64, origin, value]);
+            generated_ssa::omega_emit_plan([tag, spec as u64, origin, value]);
         Emission { args: [a, b, c, d], statement, mode, check: check == 1, kind }
     }
 
@@ -16163,7 +16162,7 @@ pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
 ))]
 pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 5]) {
     let (tag, a, b, c, d) = node.ordered();
-    let (_, plan) = generated_wiring::omega_circuit_node([tag, predicate as u64, checks as u64]);
+    let (_, plan) = generated_ssa::omega_circuit_node([tag, predicate as u64, checks as u64]);
     ([a, b, c, d], plan)
 }
 

@@ -964,7 +964,15 @@ carry or borrow. The low word and its flag share a single recording of
 the same operation, operands and carry, whichever appears first in the
 body. An inlined condition with no low result still records both operations.
 
-[emit_plan](bootstrap/word.omega) reads the original SSA node before any
+[The SSA rules](bootstrap/ssa.omega) encode ordinary addition, its low
+word and carry as 0 through 2. Subtraction, its low word and borrow use
+3 through 5. Selection uses 6. Inlining, predicate admission, Rust and
+proof emission, and circuit lowering use the same decoded fields. Rust
+supplies the node variant and operands, then binds the returned fields.
+[Verus](src/column.rs) checks each interpretation against the original
+node, including the high output and the order of both selection arms.
+
+`emit_plan` reads the original SSA node before any
 sorting for lookup. It chooses the executable Rust and Verus statements,
 the incoming bit check and the concrete proof operation. `trace_kind`
 selects live sources and a result mode. `trace_value` detects a wrap in
