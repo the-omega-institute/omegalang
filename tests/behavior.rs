@@ -1772,6 +1772,46 @@ fn proof_rows_slots_reserve_first_and_last_at_capacity() {
 }
 
 #[test]
+fn ordered_nodes_keep_their_meaning_across_inlining_and_both_backends() {
+    use column::{Atom::*, Node::*, Op::*};
+    let (x,y,bit) = (Param(1),Param(0),Temp(0));
+    for op in [Add,Sub] {
+        let sub = (op == Sub) as u64;
+        for form in 0..=2 {
+            let high = form == 2;
+            let n = column::arithmetic_node(op,form,true,y,x,bit);
+            let expected = if form == 0 { Binary(op,x,y) } else { Limb { op,x,y,carry:bit,high } };
+            assert_eq!(n,expected);
+            assert_eq!(column::inline_node(n,&[y,x],&[bit]),Some(expected));
+            let (args,plan) = column::circuit_node(n,false,1);
+            assert_eq!(plan,[(form != 0) as u64,sub,high as u64,(form == 0) as u64,0]);
+            assert_eq!(column::circuit_node(n,true,1).1[0],if high && op == Sub {1} else {3});
+            for spec in [false,true] {
+                let p = n.emission(spec);
+                assert_eq!(p.args,args);
+                assert_eq!(&args[..2],&[x,y]);
+                assert_eq!(p.statement,if form == 0 { sub } else { 3 + high as u64 });
+                assert_eq!(p.kind,if form == 0 { sub } else { 2 + sub });
+                assert_eq!(p.check,!spec && form != 0);
+                if form != 0 {
+                    assert_eq!(args[2],bit);
+                }
+            }
+        }
+    }
+    let n = Select { left:x, right:y, yes:bit, no:Const(u64::MAX) };
+    assert_eq!(column::inline_node(n,&[y,x],&[bit]),Some(n));
+    for count in [0,1] {
+        let (args,plan) = column::circuit_node(n,false,count);
+        assert_eq!(args,[x,y,bit,Const(u64::MAX)]);
+        assert_eq!(plan,[2,0,0,0,count as u64]);
+        assert_eq!(column::circuit_node(n,true,count).1[0],3);
+        assert_eq!(n.emission(false).args,args);
+        assert_eq!(n.emission(true).kind,4);
+    }
+}
+
+#[test]
 fn emission_preserves_unsorted_inputs_and_records_each_word_once() {
     use front::{Atom::*, Function, Node::*, Op::*};
     let word = |op, high| Limb {

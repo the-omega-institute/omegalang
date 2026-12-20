@@ -89,3 +89,84 @@ fn clause(pair:U64,done:U64,mode:U64) -> U64
     let rest=select(pair==1,select(done==2,select(mode==1,3,0),finish),0);
     return select(done==0,begin,select(done==1,switch,rest));
 }
+
+// A node has two (binary), three (limb) or four (selection) live
+// operands. These numbers encode the operation before key sorting.
+fn opcode(kind:U64,sub:U64,high:U64) -> U64
+    witness(kind=1,sub=1,high=1) requires kind<=2 && sub<=1 && high<=1
+    ensures result==select(kind==2,6,select(sub==1,3,0)+select(kind==1,1+high,0))
+{
+    let base=select(sub==1,3,0);
+    return select(kind==2,6,base+select(kind==1,1+high,0));
+}
+
+// Family, subtraction, high word and permission in a predicate.
+fn parts(tag:U64) -> Reg[4]
+    witness(tag=5) requires tag<=6
+    ensures result==[select(tag==6,2,select(tag==0,0,select(tag==3,0,1))),
+        select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,select(tag==5,1,0)),select(tag==5,1,0)]
+{
+    let binary=select(tag==0,0,select(tag==3,0,1));
+    let borrow=select(tag==5,1,0);
+    return [select(tag==6,2,binary),select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,borrow),borrow];
+}
+
+// Arithmetic construction can reorder the inputs. The tag itself is
+// identical to the one recovered later from the stored node.
+fn arithmetic(sub:U64,form:U64,swap:U64) -> Reg[4]
+    witness(sub=1,form=2,swap=1)
+    requires sub<=1 && form<=2 && swap<=1
+    ensures result==[select(select(form==0,0,1)==2,6,
+        select(sub==1,3,0)+select(select(form==0,0,1)==1,1+select(form==2,1,0),0)),
+        swap,select(swap==1,0,1),select(form<=0,0,2)]
+{
+    let tag=opcode(select(form==0,0,1),sub,select(form==2,1,0));
+    return [tag,swap,select(swap==1,0,1),select(form<=0,0,2)];
+}
+
+// Slot zero supplies padding. Never look up an unused operand.
+fn inline_node(tag:U64) -> Reg[5]
+    witness(tag=4) requires tag<=6
+    ensures result==[tag,1,2,select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==0,0,3),
+        select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==2,4,0)]
+{
+    let p=parts(tag);
+    return [tag,1,2,select(p[0]==0,0,3),select(p[0]==2,4,0)];
+}
+
+// Return the circuit mode, arithmetic direction and output, fault
+// branch and choice flag. Predicate mode accepts only a borrow.
+fn circuit_node(tag:U64,pred:U64,checks:U64) -> Reg[5]
+    witness(tag=5,pred=1,checks=0) requires tag<=6 && pred<=1
+    ensures result==[select(pred==1,select(select(tag==5,1,0)==1,1,3),
+        select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))),
+        select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,select(tag==5,1,0)),
+        select(pred==1,0,select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==0,1,0)),
+        select(pred==1,0,select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==2,select(checks<=0,0,1),0))]
+{
+    let p=parts(tag);
+    return [select(pred==1,select(p[3]==1,1,3),p[0]),p[1],p[2],
+        select(pred==1,0,select(p[0]==0,1,0)),
+        select(pred==1,0,select(p[0]==2,select(checks<=0,0,1),0))];
+}
+
+// Statement, arithmetic mode, dynamic bit check and concrete proof row.
+fn emit_plan(tag:U64,spec:U64,origin:U64,value:U64) -> Reg[4]
+    witness(tag=5,spec=0,origin=2,value=9) requires tag<=6 && spec<=1 && origin<=2
+    ensures result==[
+        select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==0,select(tag<=2,0,select(tag<=5,1,0)),
+            select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==2,2,select(select(tag==2,1,select(tag==5,1,0))==1,4,3))),
+        select(spec<=0,select(tag<=2,0,1),select(tag<=2,2,3)),
+        select(spec<=0,select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==1,
+            select(origin==1,select(value<=1,0,1),1),0),0),
+        select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==0,select(tag<=2,0,select(tag<=5,1,0)),
+            select(select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))==2,4,select(select(tag<=2,0,select(tag<=5,1,0))==1,3,2)))]
+{
+    let p=parts(tag);
+    let stmt=select(p[0]==0,p[1],select(p[0]==2,2,select(p[2]==1,4,3)));
+    let mode=select(spec<=0,select(tag<=2,0,1),select(tag<=2,2,3));
+    let dynamic=select(origin==1,select(value<=1,0,1),1);
+    let check=select(spec<=0,select(p[0]==1,dynamic,0),0);
+    let record=select(p[0]==0,p[1],select(p[0]==2,4,select(p[1]==1,3,2)));
+    return [stmt,mode,check,record];
+}

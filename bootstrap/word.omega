@@ -154,30 +154,6 @@ fn select_join(order:U64,on:Reg[2],off:Reg[2]) -> Reg[2]
         select(order==1,on[1],select(order<=0,high,off[1]))];
 }
 
-// Use the original node tag before addition operands are sorted for lookup.
-// Statement 0..4 selects add, subtract, select, low word or outgoing bit.
-// Modes 0/1 use executable arithmetic, 2/3 mathematical integers.
-// The last two fields select the carry check and proof_cells operation.
-fn emit_plan(tag:U64, spec:U64, origin:U64, value:U64) -> Reg[4]
-    witness(tag=5,spec=0,origin=2,value=9)
-    requires tag<=6 && spec<=1 && origin<=2
-    ensures result==[
-        select(tag<=0,0,select(tag==3,1,select(tag==6,2,
-            select(tag==2,4,select(tag==5,4,3))))),
-        select(spec<=0,select(tag<=2,0,1),select(tag<=2,2,3)),
-        select(spec<=0,select(tag<=0,0,select(tag==3,0,select(tag==6,0,
-            select(origin==1,select(value<=1,0,1),1)))),0),
-        select(tag<=0,0,select(tag==3,1,select(tag==6,4,select(tag<=2,2,3))))]
-{
-    let output=select(tag==2,4,select(tag==5,4,3));
-    let stmt=select(tag<=0,0,select(tag==3,1,select(tag==6,2,output)));
-    let mode=select(spec<=0,select(tag<=2,0,1),select(tag<=2,2,3));
-    let dynamic=select(origin==1,select(value<=1,0,1),1);
-    let check=select(spec<=0,select(tag<=0,0,select(tag==3,0,select(tag==6,0,dynamic))),0);
-    let record=select(tag<=0,0,select(tag==3,1,select(tag==6,4,select(tag<=2,2,3))));
-    return [stmt,mode,check,record];
-}
-
 // Only body limbs share a record. Discard the projection but keep
 // the operation, source order and full identities including carry.
 fn trace_key(kind:U64,at:U64,prefix:U64,x:Reg[2],y:Reg[2],bit:Reg[2]) -> Reg[9]
