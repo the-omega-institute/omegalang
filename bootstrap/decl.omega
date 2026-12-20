@@ -90,16 +90,6 @@ fn scope(state:U64,first:U64,exports:U64,action:U64,same:U64) -> Reg[3]
     return [read,begin,exports];
 }
 
-// For a qualified call, the full path must match. A mismatched path
-// makes the visible interval empty. Keep the original group limit.
-fn call_start(first:U64,limit:U64,qualified:U64,exact:U64) -> U64
-    witness(first=1,limit=2,qualified=1,exact=1)
-    requires first<=limit && limit<=4096 && qualified<=1 && exact<=1
-    ensures result==select(qualified==1,select(exact==1,0,limit),first)
-{
-    return select(qualified==1,select(exact==1,0,limit),first);
-}
-
 fn width(value:U64,duplicate:U64) -> U64
     witness(value=8,duplicate=0)
     requires duplicate<=1

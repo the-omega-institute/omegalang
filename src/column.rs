@@ -3899,22 +3899,6 @@ pub fn symbol_slot(slot: usize, first: usize, limit: usize, bind: bool) -> Optio
     if id == 0 { None } else { Some((id - 1) as usize) }
 }
 
-/// The host compares full module token sequences. Qualification never
-/// extends the frozen upper limit of a template's export group.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.is_some() == (first <= limit <= 4096 && 0 < slot <= limit &&
-            if qualified { exact } else { first < slot }),
-        r.is_some() ==> r.unwrap() < limit && r.unwrap() + 1 == slot,
-))]
-pub fn call_slot(slot: usize, first: usize, limit: usize, qualified: bool, exact: bool) -> Option<usize> {
-    if first > limit || limit > 4096 { return None; }
-    let start = generated_decl::omega_call_start([
-        first as u64, limit as u64, qualified as u64, exact as u64,
-    ]).1[0];
-    symbol_slot(slot, start as usize, limit, false)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeForm {
     Invalid,
@@ -8381,13 +8365,21 @@ pub(crate) enum CallError { Hidden, Shape }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires forall|k:int| 0 <= k < 5 ==> #[trigger] sizes[k] < usize::MAX,
-    ensures r.is_ok() == (visible && !looped && !paired),
-        (r == Err(CallError::Hidden)) == !visible,
-        (r == Err(CallError::Shape)) == (visible && (looped || paired)),
-        r.is_ok() ==> r.unwrap().valid() && r.unwrap().lengths() == sizes && r.unwrap().rank() == 0,
+    ensures {
+        let visible = first <= limit <= 4096 && 0 < slot <= limit &&
+            if qualified { exact } else { first < slot };
+        &&& r.is_ok() == (visible && !looped && fallback == 0)
+        &&& (r == Err(CallError::Hidden)) == !visible
+        &&& (r == Err(CallError::Shape)) == (visible && (looped || fallback > 0))
+        &&& r.is_ok() ==> r.unwrap().valid() && r.unwrap().lengths() == sizes && r.unwrap().rank() == 0
+    },
 ))]
-pub(crate) fn start_call(visible: bool, looped: bool, paired: bool, sizes: [usize; 5]) -> Result<Call,CallError> {
-    let phase = generated_operand::omega_call([visible as u64, looped as u64, paired as u64]).1[0];
+pub(crate) fn start_call(slot: usize, first: usize, limit: usize, qualified: bool, exact: bool,
+    looped: bool, fallback: usize, sizes: [usize;5]) -> Result<Call,CallError> {
+    let phase = generated_operand::omega_call([
+        slot as u64, first as u64, limit as u64, qualified as u64, exact as u64,
+        looped as u64, fallback as u64,
+    ]).1[0];
     match phase {
         0 => Err(CallError::Hidden),
         2 => Err(CallError::Shape),
@@ -8395,11 +8387,20 @@ pub(crate) fn start_call(visible: bool, looped: bool, paired: bool, sizes: [usiz
     }
 }
 
+pub type Compiled = Function<Vec<Check>>;
+
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) trait CallShape {
-        spec fn shape(&self) -> (bool,bool,[usize;5]);
+    impl<C> GroupTrace for Function<C> {
+        closed spec fn spelling(&self) -> Seq<u8> { vstd::utf8::encode_utf8(self.name@) }
     }
+
+    impl Compiled {
+        pub closed spec fn sizes(&self) -> [usize;5] {
+            [self.params.len(), self.nodes.len(), self.requires.len(), self.checks.len(), self.result.len()]
+        }
+    }
+
     spec fn accessible(paths: Seq<&[Token<'_>]>, first: usize, limit: usize, i: int, p: &[Token<'_>]) -> bool {
         &&& first <= limit <= 4096 && 0 <= i < limit
         &&& if p.len() == 0 { first <= i }
@@ -8408,28 +8409,21 @@ verus! {
                     #[trigger] paths[i][k].raw.spec_bytes() == p[k].raw.spec_bytes() }
     }
 }
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait CallShape {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> CallShape for T {}
 
-pub(crate) trait Callee: CallShape {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == self.shape(), forall|k:int| 0 <= k < 5 ==> #[trigger] r.2[k] < usize::MAX,
-    ))]
-    fn layout(&self) -> (bool,bool,[usize;5]);
-}
-
-impl<'a,T:GroupTrace> Exports<'a,T> {
+impl<'a> Exports<'a,Compiled> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.aligned(),
+            forall|i:int,k:int| 0 <= i < self.funcs.values.len() && 0 <= k < 5 ==>
+                #[trigger] self.funcs.values@[i].sizes()[k] < usize::MAX,
         ensures
             !self.funcs.contains(name.spec_bytes()) ==> r == Err(CallError::Hidden),
             forall|i:int| 0 <= i < self.funcs.keys.len() && #[trigger] self.funcs.keys@[i]@ == name.spec_bytes()
                 ==> {
                     let target = self.funcs.values[i];
                     let visible = accessible(self.paths@,first,limit,i,path);
-                    let (looped,paired,sizes) = target.shape();
+                    let looped = target.countdown.is_some();
+                    let paired = target.fallback.len() > 0;
+                    let sizes = target.sizes();
                     &&& (r == Err(CallError::Hidden)) == !visible
                     &&& (r == Err(CallError::Shape)) == (visible && (looped || paired))
                     &&& r.is_ok() == (visible && !looped && !paired)
@@ -8438,16 +8432,19 @@ impl<'a,T:GroupTrace> Exports<'a,T> {
             r.is_ok() ==> r.unwrap().1.valid() && r.unwrap().1.rank() == 0,
     ))]
     pub(crate) fn resolve_call(&self, first: usize, limit: usize,
-        name: &str, path: &[Token<'_>]) -> Result<(&T,Call),CallError> where T: Callee
+        name: &str, path: &[Token<'_>]) -> Result<(&Compiled,Call),CallError>
     {
         let Some(slot) = self.funcs.slot(name) else { return Err(CallError::Hidden) };
         let index = slot - 1;
         let qualified = !path.is_empty();
         let exact = qualified && same_path(self.paths[index],path);
-        let visible = call_slot(slot,first,limit,qualified,exact).is_some();
         let target = &self.funcs.values[index];
-        let (looped,paired,sizes) = target.layout();
-        match start_call(visible,looped,paired,sizes) {
+        let sizes = [target.params.len(),target.nodes.len(),target.requires.len(),
+            target.checks.len(),target.result.len()];
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(sizes,target.sizes())); }
+        match start_call(slot,first,limit,qualified,exact,target.countdown.is_some(),
+            target.fallback.len(),sizes) {
             Ok(schedule) => Ok((target,schedule)),
             Err(error) => Err(error),
         }

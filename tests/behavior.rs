@@ -22,6 +22,27 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
+    use column::CallError::{Hidden, Shape};
+    let edges = [0, 1, 2, 3, 4095, 4096, 4097, usize::MAX];
+    for first in edges {
+        for limit in edges {
+            for slot in edges {
+                for (qualified, exact) in [(false, false), (true, false), (true, true)] {
+                    let in_scope = first <= limit && limit <= 4096 && slot != 0 && slot <= limit
+                        && if qualified { exact } else { slot > first };
+                    for (looped, fallback) in [(false,0), (true,0), (false,3), (true,1)] {
+                        let got = column::start_call(slot,first,limit,qualified,exact,looped,fallback,[1;5]);
+                        assert_eq!(got.err(), if !in_scope { Some(Hidden) }
+                            else if looped || fallback != 0 { Some(Shape) } else { None });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn block_locals_are_private_to_each_return() {
     let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
         requires x<=9 && y<=9
@@ -6553,7 +6574,7 @@ fn inline_events_cover_empty_phases_and_the_last_check() {
             for pre in 0..=2 {
                 for local in [0, 1, 3, 4096] {
                     for lanes in [1, 3, 64] {
-                        let mut call = column::start_call(true, false, false, [args,nodes,pre,local,lanes]).unwrap();
+                        let mut call = column::start_call(1, 0, 1, false, false, false, 0, [args,nodes,pre,local,lanes]).unwrap();
                         for i in 0..args {
                             assert_eq!(call.next(), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
                         }

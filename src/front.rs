@@ -76,7 +76,7 @@ impl Value {
     }
 }
 
-pub type Function = column::Function<Vec<column::Check>>;
+pub use column::Compiled as Function;
 
 impl Function {
     // verus-boundary 671e3abb39df145efbecac6671f249de40aaaa25579b8deee15a6777765ed5db Borrow SSA and original ordered checks from the same definition.
@@ -111,14 +111,6 @@ struct Context<'a> {
     pair_result: bool,
     contract_mode: u64,
     checks: &'a RefCell<Checks>,
-}
-
-impl column::Callee for Function {
-    // verus-boundary f52934d846de193a158bf09975b45ecf0f9e87c4b1e600d155b99190a35f13c6 Expose the flags and actual lengths of the five arrays used for expansion.
-    fn layout(&self) -> (bool, bool, [usize; 5]) {
-        (self.countdown.is_some(), !self.fallback.is_empty(),
-            [self.params.len(), self.nodes.len(), self.requires.len(), self.checks.len(), self.result.len()])
-    }
 }
 
 impl Env<'_> {
