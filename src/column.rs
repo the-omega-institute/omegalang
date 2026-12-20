@@ -21,6 +21,8 @@ pub mod generated_body;
 pub mod generated_operand;
 #[path = "generated_wiring.rs"]
 mod generated_wiring;
+#[path = "generated_ssa.rs"]
+mod generated_ssa;
 #[path = "generated_lrat.rs"]
 mod generated_lrat;
 #[path = "generated_rewrite.rs"]
@@ -2932,26 +2934,27 @@ impl WordCache {
     requires base + used <= 4096, earlier <= used, body <= used,
         match lookup { Lookup::Equivalent(i) => i < body, _ => true },
     ensures ({
-        let fresh = if base + used < 4096 { used } else { 4096usize };
-        r == if earlier < used { earlier } else if used != body { fresh }
+        let fresh = (if base + used < 4096 { 4u64 } else { 0u64 }, used);
+        r == if earlier < used { (3u64,earlier) } else if used != body { fresh }
             else { match lookup {
                 Lookup::Direct => fresh,
-                Lookup::Contract => 4097,
-                Lookup::Source(_) => 4098,
-                Lookup::Equivalent(i) => i,
+                Lookup::Contract => (1u64,used),
+                Lookup::Source(_) => (2u64,used),
+                Lookup::Equivalent(i) => (3u64,i),
             } }
     }),
 ))]
-fn position(base: usize, used: usize, earlier: usize, body: usize, lookup: Lookup) -> usize {
+fn position(base: usize, used: usize, earlier: usize, body: usize, lookup: Lookup) -> (u64,usize) {
     let (mode, other) = match lookup {
         Lookup::Direct => (0u64, 0usize),
         Lookup::Contract => (1, 0),
         Lookup::Source(_) => (2, 0),
         Lookup::Equivalent(i) => (3, i),
     };
-    generated_expr::omega_intern([
+    let (_, [action,slot]) = generated_ssa::omega_intern([
         base as u64, used as u64, earlier as u64, body as u64, mode, other as u64,
-    ]).1[0] as usize
+    ]);
+    (action,slot as usize)
 }
 
 // Retain the exact search result across the one optional read of the
@@ -2980,21 +2983,22 @@ pub fn intern(nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
 {
     let used = nodes.len();
     let mut view = if matches!(cache, WordCache::Off) { Lookup::Direct } else { Lookup::Contract };
-    let mut slot = position(base, used, earlier, body, view);
-    if slot == 4097 {
+    let mut step = position(base, used, earlier, body, view);
+    if step.0 == 1 {
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(nodes@.take(body as int), nodes@)); }
         cache.prepare(nodes);
         let WordCache::Ready(w) = cache else { unreachable!() };
         view = w.lookup(node);
-        slot = position(base, used, earlier, body, view);
+        step = position(base, used, earlier, body, view);
     }
-    if slot == 4096 { return Intern::Full; }
-    if slot == 4098 {
+    let (action,slot) = step;
+    if action == 0 { return Intern::Full; }
+    if action == 2 {
         let Lookup::Source(a) = view else { unreachable!() };
         return Intern::Source(a);
     }
-    if slot < used { return Intern::Reuse(slot); }
+    if action == 3 { return Intern::Reuse(slot); }
     nodes.push(node);
     #[cfg(verus_keep_ghost)]
     proof! { assert(ext_equal(nodes@.take(body as int), old(nodes)@.take(body as int))); }
@@ -11033,7 +11037,7 @@ pub fn select_seed(ty: Type, yes: Atom, no: Atom, hit: bool) -> (Atom, Atom, usi
         (r == 2) == (body == used && (mode == 2 || mode == 3) && ty.reg && ty.bits <= 64),
 ))]
 pub fn project(mode: u64, ty: Type, body: usize, used: usize) -> u64 {
-    generated_wiring::omega_project([mode, ty.reg as u64, ty.bits as u64, body as u64, used as u64]).1[0]
+    generated_ssa::omega_project([mode, ty.reg as u64, ty.bits as u64, body as u64, used as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11048,7 +11052,7 @@ pub fn project(mode: u64, ty: Type, body: usize, used: usize) -> u64 {
 pub fn reuse(
     plan: u64, shared: Option<Atom>, direct: Option<Atom>,
 ) -> (Option<Atom>, Option<(Atom, Atom)>) {
-    let (_, [source, both]) = generated_wiring::omega_reuse([
+    let (_, [source, both]) = generated_ssa::omega_reuse([
         plan, shared.is_some() as u64, direct.is_some() as u64,
     ]);
     let pair = if both == 1 { Some((shared.unwrap(), direct.unwrap())) } else { None };
@@ -11326,14 +11330,6 @@ impl Projections {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires plan <= 2,
-    ensures r.0 == (plan == 2 || (plan == 1 && hit)), r.1 == (plan == 1 && hit),
-))]
-pub(crate) fn seek(plan: u64, hit: bool) -> (bool, bool) {
-    let [probe, retry] = generated_wiring::omega_seek([plan,hit as u64]).1;
-    (probe == 1, retry == 1)
-}
 
 impl Projections {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -12225,7 +12221,7 @@ impl Pair<'_> {
             Some(f) => views.probe(idx,result_node(f,on,off)),
             None => None,
         };
-        if !seek(plan,shared.is_some()).0 { return None; }
+        if generated_ssa::omega_seek([plan,shared.is_some() as u64]).1[0] == 0 { return None; }
         let direct = self.probe_chain(idx,views,equal,on,off);
         let (output, pair) = reuse(plan,shared,direct);
         #[cfg(verus_keep_ghost)]
@@ -12261,7 +12257,7 @@ impl Pair<'_> {
         let plan = project(mode,ty,body,used);
         if plan == 0 { return (None,false); }
         let cached = self.projected(idx,views,equal,out,plan);
-        let retry = seek(plan,!views.is_empty()).1;
+        let retry = generated_ssa::omega_retry([plan,(!views.is_empty()) as u64]).1[0] == 1;
         (cached,retry)
     }
 
@@ -12276,9 +12272,9 @@ impl Pair<'_> {
         equal: bool, out: &Pair, plan: u64) -> Option<Vec<Atom>>
     {
         let flag = self.probe_chain(idx,views,equal,Atom::Const(1),Atom::Const(0));
-        if !seek(plan,flag.is_some()).0 { return None; }
-        let mut lanes = Vec::with_capacity(out.count);
-        while lanes.len() < out.count {
+        let mut lanes = Vec::new();
+        let mut ok = true;
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid()), verus_proof_expr!(out.valid()),
@@ -12287,11 +12283,18 @@ impl Pair<'_> {
                 verus_proof_expr!(self.projected_prefix(idx,&old(views).snapshot(),views,equal,out,flag,lanes@)),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((out.count - lanes.len(),));
-            let i = lanes.len();
-            let (a,b) = out.at(i);
-            let Some(word) = self.probe_output(idx,views,equal,plan,flag,a,b)
-                else { return None; };
+            verus_builtin::decreases((out.count - lanes.len(), ok as usize));
+            let (_, [action,i]) = generated_ssa::omega_walk([
+                plan,out.count as u64,lanes.len() as u64,flag.is_some() as u64,ok as u64,
+            ]);
+            if action == 0 { return None; }
+            if action == 1 { return Some(lanes); }
+            let (a,b) = out.at(i as usize);
+            let shared = if action == 2 { flag } else { None };
+            let Some(word) = self.probe_output(idx,views,equal,plan,shared,a,b) else {
+                ok = false;
+                continue;
+            };
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read) implies
@@ -12299,9 +12302,10 @@ impl Pair<'_> {
                     projection_equivalent(*self.left,*self.right,read,equal,self.count as int,a,b);
                 }
             }
+            // A miss on the first lane needs no output allocation.
+            if lanes.is_empty() { lanes = Vec::with_capacity(out.count); }
             lanes.push(word);
         }
-        Some(lanes)
     }
 
     // Every emitted node advances a word or consumes its reverse test.

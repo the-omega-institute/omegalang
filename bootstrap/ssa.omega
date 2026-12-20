@@ -1,0 +1,74 @@
+module compiler::ssa;
+
+// Only ordinary and guarded success contracts can reuse another layout.
+// 1 probes the complete flag followed by a projection. 2 probes one
+// direct comparison chain per lane. Wide scalar results keep their layout.
+fn project(mode:U64,reg:U64,bits:U64,body:U64,used:U64) -> U64
+    witness(mode=2,reg=1,bits=8,body=3,used=3) requires mode<=4 && reg<=1 && bits<=4096
+    ensures result==select(body==used,select(mode<=1,0,select(mode<=3,select(bits<=64,reg+1,0),0)),0)
+{
+    let layout=select(bits<=64,reg+1,0);
+    return select(body==used,select(mode<=1,0,select(mode<=3,layout,0)),0);
+}
+
+// 0 discards the partial result. 1 returns it only after all slots.
+// 2 reads the shared output before the direct chain. 3 goes straight
+// to the chain. A previous miss never advances to another slot.
+fn walk(plan:U64,slots:U64,done:U64,flag:U64,ok:U64) -> Reg[2]
+    witness(plan=2,slots=2,done=1,flag=0,ok=1)
+    requires 1<=plan && plan<=2 && done<=slots && slots<=64 && flag<=1 && ok<=1
+    ensures result==[select(ok==0,0,select(done==slots,1,
+        select(flag==1,2,select(plan==2,3,0)))),done]
+{
+    let probe=select(flag==1,2,select(plan==2,3,0));
+    return [select(ok==0,0,select(done==slots,1,probe)),done];
+}
+
+// The direct chain is still needed after a shared hit to establish
+// equivalence. Without a shared output only a register can continue.
+fn seek(plan:U64,hit:U64) -> U64
+    witness(plan=2,hit=0) requires 1<=plan && plan<=2 && hit<=1
+    ensures result==select(plan==1,hit,1)
+{
+    return select(plan==1,hit,1);
+}
+
+// Keep an existing scalar chain on the ordinary path so each intermediate
+// retains its bound. Record an equivalence only for two complete hits.
+fn reuse(plan:U64,shared:U64,direct:U64) -> Reg[2]
+    witness(plan=1,shared=1,direct=1) requires plan<=2 && shared<=1 && direct<=1
+    ensures result==[select(plan<=0,0,select(plan<=1,select(direct<=0,shared,0),
+        select(shared<=0,direct+direct,1))),select(plan<=0,0,select(shared<=0,0,direct))]
+{
+    let scalar=select(direct<=0,shared,0);
+    let lane=select(shared<=0,direct+direct,1);
+    return [select(plan<=0,0,select(plan<=1,scalar,lane)),
+        select(plan<=0,0,select(shared<=0,0,direct))];
+}
+
+// A scalar may retry a comparison after recording equivalent outputs.
+// Other nodes always take the ordinary index path.
+fn retry(plan:U64,known:U64) -> U64
+    witness(plan=1,known=1) requires plan<=2 && known<=1
+    ensures result==select(plan==1,known,0)
+{
+    return select(plan==1,known,0);
+}
+
+// Return (action, slot). 0 full, 1 read the frozen body, 2 return a
+// typed source, 3 use an existing node, 4 append to both tables.
+// An exact hit takes precedence even when no space remains.
+fn intern(base:U64,used:U64,earlier:U64,body:U64,view:U64,other:U64) -> Reg[2]
+    witness(base=4095,used=1,earlier=1,body=1,view=3,other=0)
+    requires base<=4096 && used<=4096 && earlier<=used && body<=4096 && view<=3
+    ensures result==[select(earlier==used,select(body==used,
+        select(view==0,select(base+used<=4095,4,0),view),
+        select(base+used<=4095,4,0)),3),
+        select(earlier==used,select(body==used,select(view==3,other,used),used),earlier)]
+{
+    let fresh=select(base+used<=4095,4,0);
+    let lookup=select(view==0,fresh,view);
+    let slot=select(view==3,other,used);
+    return [select(earlier==used,select(body==used,lookup,fresh),3),
+        select(earlier==used,select(body==used,slot,used),earlier)];
+}

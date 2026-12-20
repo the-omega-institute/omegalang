@@ -8220,6 +8220,44 @@ fn selection_chains_read_nonzero_limbs_and_real_carries() {
 }
 
 #[test]
+fn selection_stops_at_the_first_missing_projection_up_to_64_slots() {
+    use column::{Atom::*, Intern, Node::Select, Value, WordCache};
+    let rules = front::parse(include_str!("../bootstrap/ssa.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_ssa.rs"));
+    let v = |reg, lanes| Value { reg, bits: 8, lanes };
+    let (x, y) = (v(false, vec![Param(0)]), v(false, vec![Const(7)]));
+    let cond = column::pair(&x, &y, 8).unwrap();
+    let yes = v(true, (2..66).map(Const).collect());
+    let no = v(true, (66..130).map(Const).collect());
+    let mut index = column::node_index();
+    let mut nodes = Vec::new();
+    let mut insert = |left, right, yes, no| {
+        let n = Select { left, right, yes, no };
+        let slot = nodes.len();
+        assert_eq!(index.record(&mut nodes, n, 0, 0, &mut WordCache::Off), Intern::Append(slot));
+    };
+    insert(Param(0), Const(7), Const(1), Const(0));
+    for i in 0..64 {
+        insert(Param(0), Const(7), yes.lanes[i], no.lanes[i]);
+        insert(Const(1), Temp(0), yes.lanes[i], no.lanes[i]);
+    }
+    for missing in 0..=64 {
+        let mut other = v(true, no.lanes.clone());
+        if missing < 64 { other.lanes[missing] = Const(255); }
+        let out = column::pair(&yes, &other, 8).unwrap();
+        let mut views = column::projections();
+        let (hit, retry) = cond.selection(&out, false, 2, nodes.len(), nodes.len(), &index, &mut views);
+        assert!(!retry);
+        assert_eq!(hit, (missing == 64).then(|| (1..=64).map(|i| Temp(2*i)).collect()));
+        for i in 0..64 {
+            let (direct, shared) = (Temp(2*i+1), Temp(2*i+2));
+            assert_eq!(views.get(direct), (i < missing).then_some(shared));
+            assert_eq!(views.get(shared), (i < missing).then_some(direct));
+        }
+    }
+}
+
+#[test]
 fn selection_partial_match_keeps_only_complete_pairs() {
     use column::{Atom::*, Intern, WordCache, Node::Select, Value};
     let v = |reg,lanes| Value { reg, bits:8, lanes };
