@@ -82,14 +82,6 @@ impl GateHost for Circuit {
     }
 }
 impl Circuit {
-    // verus-boundary c9859dfca348c5d1728d13c8c4d50c122cb8ee056489551fc4875affb305b237 Encode a complemented Boolean wire with a tied NAND input.
-    fn not(&mut self, a: Wire) -> Result<Wire> {
-        column::emit_gate(self, 0, a, a)
-    }
-    // verus-boundary 5cd1599699859fd6af96cbab1a70804620ac029ba11e90680bff22f369f2dba9 Translate a Boolean conjunction to OC01 wire references.
-    fn and(&mut self, a: Wire, b: Wire) -> Result<Wire> {
-        column::emit_gate(self, 1, a, b)
-    }
     // verus-boundary fb2cced1f881d92039f8abfa8f11fda89481a7040a1f98ebe81883034bbe490c Translate a Boolean disjunction to OC01 wire references.
     fn or(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         column::emit_gate(self, 2, a, b)
@@ -163,39 +155,6 @@ impl Circuit {
         }
         self.faults.insert(wire);
     }
-    // verus-boundary d87afa864c5a37044a128cfa641b9e0fea0c21eb5bc89b3ae626b29d883dc4b9 Gate a violation on the selected branch before recording it.
-    fn fault(&mut self, branch: Wire, violation: Wire) -> Result<()> {
-        let wire = self.and(branch, violation)?;
-        self.record(wire, None);
-        Ok(())
-    }
-    // verus-boundary 711b4abbc01db37c90d5b78072495efd1155abf2a699854afd0067e462715f1f Execute one ordered SSA operation and store the selected output and proof inputs.
-    fn node(
-        &mut self, node: Node, predicate: bool, checks: usize, wires: &[Wire; 4], values: &mut Values,
-    ) -> Result<()> {
-        let ([x, y, c, d], [mode, sub, high, branch, save]) =
-            column::circuit_node(node, predicate, checks);
-        if mode == 3 {
-            return Err(GAP.into());
-        }
-        let input = if mode == 1 { values.word(c)[0] } else { F };
-        let (mut out, flag) = column::emit_lane(self, &values.word(x), &values.word(y),
-            mode, sub == 1, high == 1, input, self.compact)?;
-        if mode == 2 {
-            if save == 1 {
-                self.choices.insert(Atom::Temp(values.0.len()), (flag, c, d));
-            }
-            out = column::emit_branch(self, &values.word(c), &values.word(d), flag, false)?.0;
-        }
-        if branch != 0 {
-            // A same-source subtraction has the same borrow chain as x <= x.
-            let goal = self.and(wires[branch as usize], flag)?;
-            self.record(goal, node.zero_source().map(|_| ((x, y), &*values)));
-        }
-        values.0.push(out);
-        Ok(())
-    }
-
     // verus-boundary a88f44e75a355f4be259e131f732706b26e15569d1ea08a3e995d274a9c4b610 Supply the SSA dimensions, tables and initial wires to the verified traversal.
     pub(crate) fn lower(&mut self, f: &Function) -> Result<(Wire, Wire, Values)> {
         let lists = [&f.requires, &f.guard, &f.post, &f.otherwise];
@@ -314,59 +273,58 @@ struct Wiring<'a> {
 }
 
 impl column::WireHost for Wiring<'_> {
-    // verus-boundary dda9a293c0f45d3564ed3be7b521ac2756c4423ebaec22f561abcfd03c0ddc91 Apply one scheduled operation to the actual SSA, ordered check keys and circuit wires.
+    // verus-boundary 948f204e66e74c8c0158ed258555ae94b8e1dd5e5d1fdeb58269f05b29b594bc Supply the requested rows and store each output, selection and fault under its original index.
     fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<()> {
         let c = &mut *self.circuit;
         let v = &mut self.values;
         let w = &mut self.wires;
-        let (i, a, b) = (i as usize, a as usize, b as usize);
-        match op {
-            10 => c.node(self.f.nodes[i], a == 1, self.f.checks.len(), w, v)?,
-            11..=14 => {
-                let (keep, branch, goal) = column::emit_compare(c, op - 10,
-                    &self.words[a], &self.words[b], w[0], w[i], c.compact)?;
-                w[0] = keep;
-                w[i] = branch;
-                c.record(goal, None);
+        let row = column::connection(op,i,a,b).ok_or(BAD_PLAN)?;
+        let (i,a,b) = (i as usize,a as usize,b as usize);
+        let goal = match row.source {
+            0 => row.invert(c,w)?,
+            1 | 2 => {
+                let local = row.source == 2;
+                let &(x,y) = if local { self.checks.next().ok_or(BAD_PLAN)? }
+                    else { &self.lists[a][i] };
+                let (left,right) = (v.word(x),v.word(y));
+                if row.step == 7 {
+                    let (ab,ba) = column::emit_branch(c,&left,&right,w[row.enable],true)?;
+                    for (l,r) in ab.into_iter().zip(ba) {
+                        c.record(l,None);
+                        c.record(r,None);
+                    }
+                    return Ok(());
+                }
+                let fault = row.compare(c,w,&left,&right,c.compact)?;
+                if local {
+                    c.record(fault,Some(((x,y),v)));
+                    return Ok(());
+                }
+                fault
             }
-            15 => {
-                let (out, borrow) = column::emit_lane(c,
-                    &self.words[a], &self.words[b], 0, true, false, F, c.compact)?;
-                self.words[self.next] = out;
-                c.fault(w[i], borrow)?;
-            }
-            1 | 5 => {
-                let (x, y) = self.lists[a][i];
-                // Failed guards share a disjunction while the active wire stays live.
-                let target = if op == 5 { 3 } else { b };
-                let (updated, _, goal) = column::emit_compare(c, op,
-                    &v.word(x), &v.word(y), w[target], w[b], c.compact)?;
-                w[target] = updated;
-                if op == 5 {
-                    c.record(goal, None);
+            3 => {
+                let (left,right) = (&self.words[a],&self.words[b]);
+                if row.step == 15 {
+                    let (out,fault) = row.decrement(c,w,left,right,c.compact)?;
+                    self.words[self.next] = out;
+                    fault
+                } else {
+                    row.compare(c,w,left,right,c.compact)?
                 }
             }
-            8 => w[b] = c.not(w[a])?,
-            9 => {
-                let absent = c.not(w[a])?;
-                c.fault(w[b], absent)?;
-            }
-            6 => {
-                let &(x, y) = self.checks.next().ok_or(BAD_PLAN)?;
-                let (_, _, goal) = column::emit_compare(c, op,
-                    &v.word(x), &v.word(y), F, w[b], c.compact)?;
-                c.record(goal, Some(((x, y), v)));
-            }
-            7 => {
-                let (x, y) = self.lists[a][i];
-                let (ab, ba) = column::emit_branch(c, &v.word(x), &v.word(y), w[b], true)?;
-                for (left, right) in ab.into_iter().zip(ba) {
-                    c.record(left, None);
-                    c.record(right, None);
+            4 => {
+                let result = column::emit_node(c,self.f.nodes[i],a == 1,self.f.checks.len(),
+                    w,&v.0,c.compact,GAP)?;
+                if let Some(choice) = result.choice {
+                    c.choices.insert(Atom::Temp(v.0.len()), choice);
                 }
+                c.record(result.goal,result.same.map(|bound| (bound,&*v)));
+                v.0.push(result.out);
+                return Ok(());
             }
             _ => return Err(BAD_PLAN.into()),
-        }
+        };
+        c.record(goal,None);
         Ok(())
     }
 }

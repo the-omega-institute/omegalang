@@ -4209,6 +4209,29 @@ fn circuit_obligations_apply_only_on_the_corresponding_branch() {
 }
 
 #[test]
+fn circuit_obligations_keep_the_guard_separate_from_every_failed_slot() {
+    let src = "fn pay(x:Reg[2],y:Reg[2])->(bool,Reg[2])
+        witness(x=[1,1],y=[1,0]) requires forall i in 0..2 => x[i]<=2
+        ensures result.0==true ==> (forall i in 0..2 => x[i]>=y[i] && result.1[i]==x[i]-y[i])
+        ensures result.0==false ==> (exists i in 0..2 => x[i]<y[i]) && result.1==x
+        {if x>=y {return (true,x-y);} else {return (false,x);}}";
+    let mut f = front::parse(src).unwrap().remove(0);
+    let bad = (front::Atom::Const(0), front::Atom::Const(1));
+    for (x,y) in [(1,1),(1,0),(0,1),(0,0),(2,2),(3,1),(1,3)] {
+        let args = [x,y,1,1];
+        let pass = x >= 1 && y >= 1;
+        let filter = x <= 2 && y <= 2;
+        assert_eq!(circuit_flags(&f,&args), (filter,pass,false));
+        f.post.push(bad);
+        assert_eq!(circuit_flags(&f,&args), (filter,pass,pass));
+        f.post.pop();
+        f.otherwise.push(bad);
+        assert_eq!(circuit_flags(&f,&args), (filter,pass,!pass));
+        f.otherwise.pop();
+    }
+}
+
+#[test]
 fn circuit_obligations_keep_unused_arithmetic_and_call_bounds() {
     for (ty, maximum) in [("Nat[8]", 255), ("U64", u64::MAX)] {
         let src = format!("fn hidden(x:{ty})->{ty} witness(x=0) requires 0<=x
@@ -5589,6 +5612,45 @@ fn operand_words_distinguish_neighbors_constants_and_saved_results() {
     let bundle = finite::encode(&f).unwrap();
     for (x,y) in [(1<<63,1),(1,1<<63),(1<<63,0),(u64::MAX,u64::MAX),(0,1)] {
         assert_eq!(bundle.observe(&[x,y]).unwrap(), (true,vec![x.min(y)]));
+    }
+}
+
+#[test]
+fn node_wiring_keeps_the_selected_source_and_masks_the_arithmetic_fault() {
+    use front::{Atom::{Const, Param, Temp}, Node, Op};
+    let mut circuit = finite::Circuit::default();
+    circuit.inputs = 129;
+    let mut rows = Vec::new();
+    let w = [2,131,1,1];
+    let mut emit = |node| {
+        let result = column::emit_node(&mut circuit,node,false,1,&w,&rows,false,"full").unwrap();
+        rows.push(result.out);
+        result
+    };
+    let carry = emit(Node::Limb { op: Op::Add, x: Param(0), y: Param(1), carry: Const(0), high: true });
+    let borrow = emit(Node::Limb { op: Op::Sub, x: Param(0), y: Param(1), carry: Temp(0), high: true });
+    let pick = emit(Node::Select { left: Temp(1), right: Const(0), yes: Param(1), no: Param(0) });
+    let sub = emit(Node::Binary(Op::Sub,Temp(2),Param(0)));
+    let zero = emit(Node::Binary(Op::Sub,Temp(2),Temp(2)));
+    assert_eq!(zero.same,Some((Temp(2),Temp(2))));
+    assert!(sub.same.is_none());
+    let (flag,yes,no) = pick.choice.unwrap();
+    assert_eq!((yes,no),(Param(1),Param(0)));
+    let bytes = circuit.bytes(2,sub.goal);
+    for (x,y) in [(0,0),(1,0),(0,1),(u64::MAX,1),(1,u64::MAX),(u64::MAX,u64::MAX)] {
+        for active in [true,false] {
+            let values = nand_values(&bytes,&lane_inputs(x,y,active));
+            let c = x.checked_add(y).is_none();
+            let b = (x as u128) < y as u128 + c as u128;
+            assert_eq!(read_lane(&carry.out,&values),c as u64);
+            assert_eq!(read_lane(&borrow.out,&values),b as u64);
+            assert_eq!(values[flag as usize],!b);
+            let selected = if b { x } else { y };
+            assert_eq!(read_lane(&pick.out,&values),selected);
+            assert_eq!(read_lane(&sub.out,&values),selected.wrapping_sub(x));
+            assert_eq!(values[sub.goal as usize],active && selected < x);
+            assert_eq!(read_lane(&zero.out,&values),0);
+        }
     }
 }
 
