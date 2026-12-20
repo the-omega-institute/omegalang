@@ -146,6 +146,44 @@ pub fn omega_units(x: [u64; 2]) -> (bool, [u64; 5]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 65533u64 && x[1] <= 65533u64 && x[2] <= 65537u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[1] as int) + (2u64 as int);
+                let t1 = (x[1] as int) + (3u64 as int);
+                let t2 = if (t1 as int) <= (x[2] as int) { 3u64 as int } else { 5u64 as int };
+                let t3 = if (x[2] as int) <= (t1 as int) { t2 as int } else { 5u64 as int };
+                let t4 = if (t0 as int) <= (x[2] as int) { 2u64 as int } else { t3 as int };
+                let t5 = if (x[2] as int) <= (t0 as int) { t4 as int } else { t3 as int };
+                let t6 = (x[1] as int) + (1u64 as int);
+                let t7 = if (x[2] as int) <= (t6 as int) { 4u64 as int } else { t5 as int };
+                let t8 = if (x[2] as int) <= (1u64 as int) { x[2] as int } else { t7 as int };
+                let t9 = (x[2] as int) + (1u64 as int);
+                let t10 = if (x[2] as int) <= (t1 as int) { t9 as int } else { x[2] as int };
+                let t11 = (x[0] as int) + (x[2] as int);
+                let t12 = (t11 as int) + (1u64 as int);
+                r.1[0] == t8 && r.1[1] == t10 && r.1[2] == t12
+            },
+))]
+pub fn omega_cnf_step(x: [u64; 3]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= 65533u64 && x[1] <= 65533u64 && x[2] <= 65537u64);
+    let t0 = x[1].checked_add(2u64).unwrap();
+    let t1 = x[1].checked_add(3u64).unwrap();
+    let t2 = if t1 <= x[2] { 3u64 } else { 5u64 };
+    let t3 = if x[2] <= t1 { t2 } else { 5u64 };
+    let t4 = if t0 <= x[2] { 2u64 } else { t3 };
+    let t5 = if x[2] <= t0 { t4 } else { t3 };
+    let t6 = x[1].checked_add(1u64).unwrap();
+    let t7 = if x[2] <= t6 { 4u64 } else { t5 };
+    let t8 = if x[2] <= 1u64 { x[2] } else { t7 };
+    let t9 = x[2].checked_add(1u64).unwrap();
+    let t10 = if x[2] <= t1 { t9 } else { x[2] };
+    let t11 = x[0].checked_add(x[2]).unwrap();
+    let t12 = t11.checked_add(1u64).unwrap();
+    (true, [t8, t10, t12])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[1] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

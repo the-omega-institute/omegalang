@@ -290,9 +290,9 @@ impl column::LratHost for Search<'_> {
         self.circuit.choices.get(&atom).copied()
     }
 
-    // verus-boundary 291dcccbfe04952ab37bab51696ba1f7ecf0eca9ee8ba9e8c1209c79ff180f56 Supply the open input dependencies of the retained comparison prefix.
+    // verus-boundary e234e594064f1b276ad534e16f8137b83ec2dcd6a3fecdea9790b96a22db4d9c Bind topologically ordered gates and valid root wires to their matching propagation states.
     fn inputs(&self, states: &[[u8;2]], roots: &[Wire]) -> (Vec<Wire>,usize) {
-        (Cnf::live_inputs(self.circuit,states,roots.iter().copied()),3+self.circuit.inputs as usize)
+        column::cone_inputs(self.circuit.inputs,&self.circuit.gates,states,roots)
     }
 
     // verus-boundary acede6f32e9d2e3bc644f3879301b8889c058613d2c8f1e39582386c10d40218 Bind the occurrence index to its corresponding literal state vector for a descending sweep.
@@ -330,82 +330,12 @@ impl column::LratTarget for Search<'_> {
     }
 }
 
-// A fixed clause order lets L0 rederive IDs without accepting a compiler CNF.
-pub(crate) struct Cnf {
-    clauses: Vec<[i32; 3]>,
-    incident: Vec<[Vec<u32>; 2]>,
-    units: Vec<u32>,
-    learned: BTreeMap<usize, usize>,
-}
+pub(crate) use column::Cnf;
+
 impl Cnf {
-    // verus-boundary 836a8df1bd1f76c5f0791aba0675597ab306867d49bc742e278e6cf61441a451 Index outgoing proof clauses by occurrence and clause number.
-    fn push(&mut self, clause: [i32; 3]) {
-        // Three clauses per gate plus four units and at most 16384 learned rows.
-        let id = self.clauses.len() as u32;
-        let (unit, width) = column::clause_arity(clause[1], clause[2]);
-        if unit {
-            self.units.push(id);
-        }
-        for &lit in &clause[..width] {
-            self.incident[lit.unsigned_abs() as usize][column::occurrence(lit)].push(id);
-        }
-        self.clauses.push(clause);
-    }
-    // verus-boundary f35a14cd386efae41710ed6162e060c057d0f217150520494bc1ee83611c3781 Translate OC01 to the numbered clauses used by the LRAT wire protocol.
+    // verus-boundary 699c863b90bed6cfb5cacfd004001432cb13aedb701264eaf3c577c93dfcdeea Supply the ordered OC01 gates, filter and violation wires to the checked CNF index.
     pub(crate) fn from(c: &Circuit, filter: Wire, bad: Wire) -> Self {
-        let mut cnf = Self {
-            clauses: vec![],
-            incident: vec![[vec![], vec![]]; 3 + c.inputs as usize + c.gates.len()],
-            units: vec![],
-            learned: BTreeMap::new(),
-        };
-        let [f, t, filter, bad] = column::cnf_units(filter, bad);
-        cnf.push([f, 0, 0]);
-        cnf.push([t, 0, 0]);
-        for (i, &(a, b)) in c.gates.iter().enumerate() {
-            let z = (i + c.inputs as usize + 3) as Wire;
-            for row in column::nand_clauses(a, b, z) {
-                cnf.push(row);
-            }
-        }
-        cnf.push([filter, 0, 0]);
-        cnf.push([bad, 0, 0]);
-        cnf
-    }
-    // verus-boundary 9e4099841d26694d0b3e3c697107f787a2321e977a0c54c161f8ccc39929453a Supply the ordered unit and occurrence indexes, in-range clauses, nonzero assumptions and learned proof IDs.
-    pub(crate) fn propagate(&self, assumed: &[i32]) -> std::result::Result<Vec<usize>, Vec<[u8; 2]>> {
-        column::lrat_propagate(&self.clauses, &self.incident, &self.units, &self.learned, assumed)
-    }
-
-    // verus-boundary acafc5ea605edab7c13d63d49eecbad775594f1849c6091bd4ce9fdd36f04f91 Trace the supplied goal wires backwards and retain only open input dependencies.
-    fn live_inputs(c: &Circuit, states: &[[u8; 2]], roots: impl Iterator<Item = Wire>) -> Vec<Wire> {
-        let end = 3 + c.inputs as usize;
-        let mut live = vec![false; states.len()];
-        for wire in roots {
-            live[wire as usize] = true;
-        }
-        for (i, &(a, b)) in c.gates.iter().enumerate().rev() {
-            if live[end + i] {
-                live[a as usize] = true;
-                live[b as usize] = true;
-            }
-        }
-        (3..end).filter(|&i| column::focus(false, live[i], states[i][0]))
-            .map(|i| i as Wire).collect()
-    }
-
-
-    // verus-boundary 64c809f9887cbd1a86687e28279b4b0ea4952840543b5391fe9bdb3ea7eb80e9 Index the checked parent clause with its proof ID after any child derivations.
-    pub(crate) fn index_lemma(&mut self, assumed: &[i32], id: usize) {
-        let index = self.clauses.len();
-        if column::displaced(index, id) {
-            self.learned.insert(index, id);
-        }
-        let mut row = [0; 3];
-        for (i,&lit) in assumed.iter().enumerate() {
-            row[i] = column::learned_literal(lit);
-        }
-        self.push(row);
+        column::circuit_cnf(c.inputs,&c.gates,filter,bad)
     }
 
     // verus-boundary 9a0c2d2118879001a558c7e4245a4b71eec101f7e54709c0443ef8962a871c5b Bind the ordered circuit tables to the proof schedule and return the recorded LRAT bytes.

@@ -5960,6 +5960,65 @@ fn finite_subtraction_uses_unassigned_inputs_after_the_first_word() {
 }
 
 #[test]
+fn cnf_order_keeps_tied_gate_ids_and_displaced_learning() {
+    let empty = column::circuit_cnf(0, &[], 2, 1);
+    assert_eq!(empty.clauses, [[-1,0,0],[2,0,0],[2,0,0],[1,0,0]]);
+    assert_eq!(empty.units, [0,1,2,3]);
+    let mut cnf = column::circuit_cnf(2, &[(3,3),(4,5)], 3, 6);
+    assert_eq!(cnf.clauses, [
+        [-1,0,0],[2,0,0],[3,5,0],[3,5,0],[-3,-5,0],
+        [4,6,0],[5,6,0],[-4,-5,-6],[3,0,0],[6,0,0],
+    ]);
+    assert_eq!(cnf.incident[3], [vec![2,3,8],vec![4]]);
+    assert_eq!(cnf.incident[5], [vec![2,3,6],vec![4,7]]);
+    cnf.index_lemma(&[3,-4,5], 13);
+    cnf.index_lemma(&[6], 17);
+    assert_eq!(cnf.units, [0,1,8,9,11]);
+    assert!(cnf.incident[0].iter().all(Vec::is_empty));
+    assert_eq!(cnf.incident[5][1], [4,7,10]);
+    assert_eq!(cnf.incident[6][1], [7,11]);
+    assert_eq!(cnf.propagate(&[]).unwrap(), [10,17]);
+    let top = column::circuit_cnf(65532, &[(3,65534)], 2, 65535);
+    assert_eq!(top.clauses[4], [-3,-65534,-65535]);
+    assert_eq!(top.incident[65535], [vec![2,3,6],vec![4]]);
+}
+
+#[test]
+fn lrat_open_inputs_match_forward_dependencies() {
+    // Propagate an input bit set forward, independently of the reverse walk.
+    for a in 1..=4 {
+        for b in 1..=4 {
+            for c in 1..=5 {
+                for d in 1..=5 {
+                    let gates = [(a,b),(c,d)];
+                    let mut mask = [0u8,0,0,1,2,0,0];
+                    for (i,(x,y)) in gates.iter().enumerate() {
+                        mask[5+i] = mask[*x as usize] | mask[*y as usize];
+                    }
+                    for roots in [&[][..], &[6], &[5,6], &[4,3,4], &[2,6,1,6]] {
+                        let bits = roots.iter().fold(0, |m,&w| m | mask[w as usize]);
+                        for x in 0..=2 {
+                            for y in 0..=2 {
+                                let states = [[0,0],[0,2],[2,0],[x,2-x],[y,2-y],[0,2],[1,1]];
+                                let mut expected = Vec::new();
+                                if bits & 1 != 0 && x == 1 { expected.push(3); }
+                                if bits & 2 != 0 && y == 1 { expected.push(4); }
+                                assert_eq!(column::cone_inputs(2,&gates,&states,roots),
+                                           (expected,5), "{gates:?} {roots:?} {x} {y}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut states = vec![[1,1]; 65536];
+    states[0] = [0,0];
+    assert_eq!(column::cone_inputs(65533,&[],&states,&[65535,3,65535]), (vec![3,65535],65536));
+    assert_eq!(column::cone_inputs(0,&[],&states[..3],&[1,2]), (vec![],3));
+}
+
+#[test]
 fn lrat_nand_rows_keep_signed_order_and_tied_gate_ids() {
     for (a,b,z) in [(1,2,3),(1,1,3),(65533,65534,65535),(65534,65534,65535)] {
         let rows = column::nand_clauses(a,b,z);
