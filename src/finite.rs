@@ -416,52 +416,103 @@ impl column::WireImages for omegamm0_core::WireMap<'_> {
     }
 }
 
-// verus-boundary cda2d526f9ce8e21842ab0463d3c5ced0c3e5b6da36a5a03bc20ff5056bff081 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+// verus-boundary 7325bfa120aaded536305783b512f809d5067a529211b23f798dbe941ddc3b13 Enumerate each proof table in stable order for both demand collection and L0 rebinding.
+fn proof_links(c: &mut Circuit, mut dest: Option<&mut Circuit>, groups: [u64;7],
+    split: &mut [Wire], order: &mut [OrderBit], roots: &mut Vec<Wire>, mut pos: usize,
+) -> Result<()> {
+    let bind = dest.is_some();
+    let mut row = |pins: &mut [Wire]| -> Result<()> {
+        column::proof_row(roots, &mut pos, pins, bind).then_some(()).ok_or_else(|| BAD_PLAN.into())
+    };
+    for group in groups {
+        match group {
+            0 => {}
+            1 => row(split)?,
+            2 => for step in &mut *order { row(&mut step.borrow)?; },
+            3 => {
+                for debit in &mut c.debits { row(debit)?; }
+                if let Some(d) = &mut dest { d.debits = std::mem::take(&mut c.debits); }
+            }
+            4 => for &key in &c.faults {
+                let mut w = key;
+                row(std::slice::from_mut(&mut w))?;
+                if let Some(d) = &mut dest { d.faults.insert(w); }
+            },
+            5 => for (&atom, &(wire, yes, no)) in &c.choices {
+                let mut w = wire;
+                row(std::slice::from_mut(&mut w))?;
+                if let Some(d) = &mut dest { d.choices.insert(atom, (w, yes, no)); }
+            },
+            6 => for (&key, &atom) in &c.call_goals {
+                let mut w = key;
+                row(std::slice::from_mut(&mut w))?;
+                if let Some(d) = &mut dest { d.call_goals.insert(w, atom); }
+            },
+            7 => for (&key, &original) in &c.reflexive {
+                let (mut w, mut word) = (key, original);
+                row(&mut word)?;
+                row(std::slice::from_mut(&mut w))?;
+                if let Some(d) = &mut dest { d.reflexive.insert(w, word); }
+            },
+            _ => return Err(BAD_PLAN.into()),
+        }
+    }
+    if pos != roots.len() { return Err(BAD_PLAN.into()); }
+    Ok(())
+}
+
+// verus-boundary 67a6b2fec694e1bc36b41ff4babc22fcd9490a2c5efaca0eb5a37dfbb1ebf761 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(&f.witness, f.countdown.is_some());
     let mut countdown_bound = None;
     let mut split = Vec::new();
-    let (filter, active, values, state) = if let Some(loop_spec) = f.countdown {
-        crate::proof::validate(f)?;
-        let bound = crate::proof::interval(Atom::Param(0), f, &[]).hi;
-        let (filter, active, next, state) = c.countdown(f, loop_spec, bound)?;
-        countdown_bound = Some(bound);
-        // At most 11 state bits for the accepted bound of 1024. The
-        // comparator forces all remaining bits to zero during propagation.
-        split.extend_from_slice(&state[..(64 - bound.leading_zeros()) as usize]);
-        (filter, active, Values::default(), Some((next, state)))
-    } else {
-        // Preserve every fitting layout. Rebuild a full table only once.
-        let (filter, active, values) = match c.lower(f) {
-            Err(e) if e == GAP && 2 + c.inputs as usize + c.gates.len() == u16::MAX as usize
-                && f.nodes.iter().any(|n| matches!(n, Node::Select { .. })) =>
-            {
-                c = Circuit { compact: true, ..Circuit::default() };
-                c.lower(f)?
+    let mut order = Vec::new();
+    let (mut filter, mut active, mut bad) = (0, 0, 0);
+    let mut values = Values::default();
+    let mut state = None;
+    for op in column::circuit_path(f.countdown.is_some()) {
+        match op {
+            1 => {
+                (filter, active, values) = match c.lower(f) {
+                    Err(e) if column::retry_compact(op, e == GAP,
+                        2 + c.inputs as usize + c.gates.len(), &f.nodes) =>
+                    {
+                        c = Circuit { compact: true, ..Circuit::default() };
+                        c.lower(f)?
+                    }
+                    other => other?,
+                };
             }
-            other => other?,
-        };
-        c.debit_bits(f, &values)?;
-        (filter, active, values, None)
-    };
-    let mut order = c.order_bits(f)?;
-    let bad = c.violation()?;
+            2 => {
+                let spec = f.countdown.ok_or(BAD_PLAN)?;
+                crate::proof::validate(f)?;
+                let bound = crate::proof::interval(Atom::Param(0), f, &[]).hi;
+                let (a, b, next, stopped) = c.countdown(f, spec, bound)?;
+                (filter, active) = (a, b);
+                state = Some((next, stopped));
+                countdown_bound = Some(bound);
+            }
+            3 => c.debit_bits(f, &values)?,
+            4 => {
+                let bound = countdown_bound.ok_or(BAD_PLAN)?;
+                let (_, stopped) = state.as_ref().ok_or(BAD_PLAN)?;
+                split.extend_from_slice(&stopped[..(64 - bound.leading_zeros()) as usize]);
+            }
+            5 => order = c.order_bits(f)?,
+            6 => bad = c.violation()?,
+            _ => return Err(BAD_PLAN.into()),
+        }
+    }
     let (mut roots, mid) = column::public_wires(filter, bad, active, &f.result,
         &f.fallback, &values.0, state);
     let end = roots.len();
     let mut substitution = None;
-    if !c.sites.is_empty() {
-        roots.extend(c.choices.values().map(|&(w, _, _)| w));
-        roots.extend(order.iter().flat_map(|s| s.borrow));
-        roots.extend(c.debits.iter().flatten().copied());
-        roots.extend(&split);
-        roots.extend(&c.faults);
-        roots.extend(c.call_goals.keys());
-        for (&w, word) in &c.reflexive {
-            roots.push(w);
-            roots.extend(word);
-        }
+    if let Some(groups) = column::proof_ports(c.sites.len(), [
+        split.len(), order.len(), c.debits.len(), c.faults.len(),
+        c.choices.len(), c.call_goals.len(), c.reflexive.len(),
+    ]) {
+        proof_links(&mut c, None, groups, &mut split, &mut order, &mut roots, end)?;
         // Recognition keys each site by its output. Keep that order for both passes.
         let sites: Vec<_> = std::mem::take(&mut c.sites).into_values().collect();
         let (mut dest, images, plan) = c.replace(&roots, &sites)?;
@@ -482,32 +533,8 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         let after = dest.bytes(images[filter as usize], images[bad as usize]);
         let map = sub.checked(&after)?;
         let missing = |wire| format!("L0_REJECTED: missing OS01 image for {wire}");
-        column::map_ports(&mut roots[..end], &map).map_err(missing)?;
-        let image = |wire| map.image(wire).ok_or_else(|| missing(wire));
-        for wire in split.iter_mut()
-            .chain(order.iter_mut().flat_map(|s| &mut s.borrow))
-        {
-            *wire = image(*wire)?;
-        }
-        dest.debits = c.debits;
-        for wire in dest.debits.iter_mut().flatten() {
-            *wire = image(*wire)?;
-        }
-        for &fault in &c.faults {
-            dest.faults.insert(image(fault)?);
-        }
-        for (a, (w, yes, no)) in c.choices {
-            dest.choices.insert(a, (image(w)?, yes, no));
-        }
-        for (w, a) in c.call_goals {
-            dest.call_goals.insert(image(w)?, a);
-        }
-        for (w, mut word) in c.reflexive {
-            for bit in &mut word {
-                *bit = image(*bit)?;
-            }
-            dest.reflexive.insert(image(w)?, word);
-        }
+        column::map_ports(&mut roots, &map).map_err(missing)?;
+        proof_links(&mut c, Some(&mut dest), groups, &mut split, &mut order, &mut roots, end)?;
         c = dest;
         substitution = Some(sub);
     }
