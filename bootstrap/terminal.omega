@@ -1,14 +1,5 @@
 module compiler::terminal;
 
-// Additional header tokens. Operand and body marks keep their original
-// numbering, including tokens that appear in both vocabularies.
-fn extra(group:U64,i:U64) -> U64
-    witness(group=0,i=1) requires group<=0 && i<=128
-    ensures result==byte(i,"-> bool witness")
-{
-    return byte(i,"-> bool witness");
-}
-
 // Slot zero excludes lengths outside the three fixed vocabularies.
 fn word_slot(size:U64,first:U64,last:U64) -> U64
     witness(size=6,first=114,last=116) requires first<=255 && last<=255

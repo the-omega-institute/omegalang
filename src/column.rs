@@ -4269,14 +4269,50 @@ pub fn name_order(a: &[u8], b: &[u8]) -> u64 {
     }
 }
 
+/// The generated stream selects the fragment, ordinal and word boundary.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] == 0, x[1] <= 128,
-    ensures r.0, r.1[0] == (if x[1] < 15 {
-        [45u64,62,32,98,111,111,108,32,119,105,116,110,101,115,115][x[1] as int] as int
-    } else { 0int }),
+    requires g <= 3, i <= 128, 1 <= n <= 33,
+    ensures g <= r[0] <= g + 1, r[1] <= 128, 1 <= r[2] <= 34,
+        r[0] == g ==> r[1] == i + 1,
+        r[0] != g ==> r[1] == 0 && r[5] == 0,
+        r[3] == (if g == 0 { 0int } else if g == 3 { 2 } else { 1 }),
+        r[4] == n, r[5] <= 255,
+        r[2] == (if r[0] > g && g != 1 { 1int } else if r[5] == 0 { n+1 } else { n as int }),
 ))]
-pub fn header_words(x: [u64; 2]) -> (bool, [u64; 1]) {
-    generated_terminal::omega_extra(x)
+fn dictionary_step(g: u64, i: u64, n: u64) -> [u64; 6] {
+    let (_, [c]) = generated_scanner::omega_spelling([g, i]);
+    generated_scanner::omega_dictionary([g, i, n, c]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() ==> r.unwrap().valid(),
+))]
+pub fn grammar() -> Option<Vocabulary> {
+    let mut words = vocabulary(57);
+    let mut buf = Vec::new();
+    let (mut g, mut i, mut n) = (0, 0, 1);
+    while g < 4 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            g <= 4, i <= 128, 1 <= n, n <= 34, buf.len() <= 9,
+            verus_proof_expr!(words.valid()),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((4 - g, 128 - i));
+        if n > 33 { return None; }
+        let [group, at, next, table, pos, byte] = dictionary_step(g, i, n);
+        if byte == 0 {
+            if !words.register(&buf, table as usize, pos as usize) { return None; }
+            buf.clear();
+        } else {
+            if buf.len() == 9 { return None; }
+            buf.push(byte as u8);
+        }
+        g = group;
+        i = at;
+        n = next;
+    }
+    Some(words)
 }
 
 #[derive(Clone, Copy)]
@@ -4294,7 +4330,8 @@ const WORD_SLOTS: usize = 1084;
 
 pub struct Vocabulary {
     slots: [u8; WORD_SLOTS],
-    entries: Vec<(&'static str, [u8; 3])>,
+    entries: Vec<(Vec<u8>, [u8; 3])>,
+    reverse: [u8; 102],
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4303,11 +4340,20 @@ verus! {
         pub closed spec fn valid(&self) -> bool {
             &&& 1 <= self.entries.len() <= 256
             &&& self.slots[0] == 0
+            &&& self.entries@[0].0.len() == 0
+            &&& forall|j: int| 0 <= j < 102 ==> (#[trigger] self.reverse[j]) < self.entries.len()
+            &&& forall|t: int, p: int| 0 <= t < 3 && 0 <= p < 34 &&
+                (#[trigger] self.reverse[34*t+p]) != 0 ==>
+                p > 0 && 1 <= self.spelling(34*t+p).len() <= 9 && self.marks(self.spelling(34*t+p))[t] == p
             &&& forall|i: int| 0 <= i < 1084 ==> (#[trigger] self.slots[i]) < self.entries.len()
             &&& forall|i: int| 0 <= i < self.entries.len() ==> {
                 let m = (#[trigger] self.entries@[i]).1;
                 m[0] <= 20 && m[1] <= 33 && m[2] <= 3
             }
+        }
+
+        pub closed spec fn spelling(&self, k: int) -> Seq<u8> {
+            self.entries@[self.reverse[k] as int].0@
         }
 
         pub closed spec fn marks(&self, raw: Seq<u8>) -> [u64; 3] {
@@ -4316,7 +4362,7 @@ verus! {
             } else { 0int };
             let id = self.slots[slot];
             let (word, m) = self.entries@[id as int];
-            if id != 0 && 1 <= raw.len() <= 9 && raw == word.spec_bytes() {
+            if id != 0 && 1 <= raw.len() <= 9 && raw == word@ {
                 [m[0] as u64, m[1] as u64, m[2] as u64]
             } else { [0u64,0,0] }
         }
@@ -4338,8 +4384,8 @@ verus! {
 ))]
 pub fn vocabulary(capacity: usize) -> Vocabulary {
     let mut entries = Vec::with_capacity(capacity);
-    entries.push(("", [0u8; 3]));
-    Vocabulary { slots: [0; WORD_SLOTS], entries }
+    entries.push((Vec::new(), [0u8; 3]));
+    Vocabulary { slots: [0; WORD_SLOTS], entries, reverse: [0; 102] }
 }
 
 impl Vocabulary {
@@ -4350,12 +4396,14 @@ impl Vocabulary {
             final(self).valid(),
             !ok ==> *final(self) == *old(self),
             ok ==> table < 3 && 0 < pos <= 33 &&
-                final(self).marks(word.spec_bytes())[table as int] == pos,
+                final(self).marks(raw@)[table as int] == pos &&
+                final(self).spelling(table*34 + pos) == raw@,
+            ok ==> forall|j:int| 0 <= j < 102 && j != table*34 + pos ==>
+                #[trigger] final(self).spelling(j) == old(self).spelling(j),
             ok ==> forall|k: int| 0 <= k < 3 && k != table ==>
-                #[trigger] final(self).marks(word.spec_bytes())[k] == old(self).marks(word.spec_bytes())[k],
+                #[trigger] final(self).marks(raw@)[k] == old(self).marks(raw@)[k],
     ))]
-    pub fn register(&mut self, word: &'static str, table: usize, pos: usize) -> bool {
-        let raw = word.as_bytes();
+    pub fn register(&mut self, raw: &[u8], table: usize, pos: usize) -> bool {
         let slot = word_slot(raw);
         if slot == 0 { return false; }
         let id = self.slots[slot] as usize;
@@ -4363,23 +4411,72 @@ impl Vocabulary {
             if self.entries.len() >= 256 { return false; }
             [0u8; 3]
         } else {
-            let (prior, marks) = self.entries[id];
-            if !word_match(raw, prior.as_bytes()) { return false; }
-            marks
+            if !word_match(raw, &self.entries[id].0) { return false; }
+            self.entries[id].1
         };
         let (_, [ok, a, b, c]) = generated_terminal::omega_register([
             table as u64, pos as u64, current[0] as u64, current[1] as u64, current[2] as u64,
         ]);
         if ok == 0 { return false; }
-        let entry = (word, [a as u8, b as u8, c as u8]);
-        if id == 0 {
+        let index = table * 34 + pos;
+        if self.reverse[index] != 0 { return false; }
+        let marks = [a as u8, b as u8, c as u8];
+        let key = if id == 0 {
             let next = self.entries.len();
-            self.entries.push(entry);
+            let mut word = Vec::new();
+            word.extend_from_slice(raw);
+            self.entries.push((word, marks));
             self.slots[slot] = next as u8;
+            next
         } else {
-            self.entries[id] = entry;
+            self.entries[id].1 = marks;
+            id
+        };
+        self.reverse[index] = key as u8;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(old(self).marks(raw@)[table as int] == 0);
+            assert(self.slots[slot as int] == key);
+            assert(self.entries@[key as int].0@ == raw@);
+            assert(self.entries@[key as int].1[table as int] == pos);
+            assert(self.spelling(index as int) == raw@);
+            assert(self.marks(raw@)[table as int] == pos);
+            assert forall|t: int, p: int| 0 <= t < 3 && 0 <= p < 34 &&
+                (#[trigger] self.reverse[34*t+p]) != 0 implies
+                p > 0 && 1 <= self.spelling(34*t+p).len() <= 9 && self.marks(self.spelling(34*t+p))[t] == p by {
+                let k = 34*t+p;
+                if k != index {
+                    let prev = old(self).spelling(k);
+                    assert(old(self).reverse[k] != 0);
+                    assert(old(self).marks(prev)[t] == p);
+                    assert(self.spelling(k) == prev);
+                    if prev == raw@ {
+                        assert(t != table);
+                    } else {
+                        assert(self.marks(prev) == old(self).marks(prev));
+                    }
+                }
+            }
         }
         true
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), table < 3, pos <= 33,
+        ensures r@ == self.spelling(table*34 + pos),
+            r.len() > 0 ==> self.marks(r@)[table as int] == pos,
+    ))]
+    pub fn word(&self, table: usize, pos: usize) -> &[u8] {
+        let id = self.reverse[table * 34 + pos];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let k = 34 * (table as int) + pos;
+            assert(self.reverse[k] == id);
+            if id != 0 {
+                assert(self.marks(self.spelling(k))[table as int] == pos);
+            }
+        }
+        &self.entries[id as usize].0
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4389,8 +4486,8 @@ impl Vocabulary {
     ))]
     pub fn recognize(&self, raw: &[u8]) -> ([u64; 3], Look) {
         let id = self.slots[word_slot(raw)];
-        let (word, m) = self.entries[id as usize];
-        let hit = id != 0 && word_match(raw, word.as_bytes());
+        let m = self.entries[id as usize].1;
+        let hit = id != 0 && word_match(raw, &self.entries[id as usize].0);
         let (_, [operand, body, extra, sep, arrow, open, flag, witness, comma]) =
             generated_terminal::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]);
         ([operand, body, extra], Look { sep: sep as u8, arrow: arrow == 1, open: open == 1,

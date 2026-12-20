@@ -11508,25 +11508,51 @@ fn bit_proof_nests_alternating_branches_around_the_exact_remainder() {
 #[test]
 fn grammar_registration_preserves_prior_marks_on_rejection() {
     let mut words = column::vocabulary(0);
-    assert!(words.register("result", 0, 14));
-    assert!(words.register("result", 1, 23));
+    assert!(words.register(b"result", 0, 14));
+    assert!(words.register(b"result", 1, 23));
     assert_eq!(column::word_slot(b"result"), column::word_slot(b"resxlt"));
     for (word, table, pos) in [
-        ("resxlt", 2, 2), ("result", 0, 1), ("result", 1, 22),
+        ("resxlt", 2, 2), ("other", 0, 14), ("result", 0, 1), ("result", 1, 22),
         ("result", 2, 4), ("x", 0, 21), ("x", 1, 34), ("x", 2, 0),
         ("x", 3, 1), ("x", usize::MAX, usize::MAX), ("", 2, 1), ("0123456789", 2, 1),
     ] {
-        assert!(!words.register(word, table, pos));
+        assert!(!words.register(word.as_bytes(), table, pos));
         assert_eq!(words.recognize(b"result").0, [14, 23, 0]);
+        assert_eq!(words.word(0, 14), b"result");
+        assert_eq!(words.word(1, 23), b"result");
+        assert_eq!(words.recognize(b"other").0, [0; 3]);
         assert_eq!(words.recognize(b"resxlt").0, [0; 3]);
         assert_eq!(words.recognize(b"x").0, [0; 3]);
     }
-    assert!(words.register("x", 0, 20));
-    assert!(words.register("x", 1, 33));
-    assert!(words.register("x", 2, 3));
+    assert!(words.register(b"x", 0, 20));
+    assert!(words.register(b"x", 1, 33));
+    assert!(words.register(b"x", 2, 3));
     let (m, look) = words.recognize(b"x");
     assert_eq!(m, [20, 33, 3]);
     assert!(look.witness);
+}
+
+#[test]
+fn grammar_crosses_body_fragments_without_resetting_marks() {
+    let words = &*front::WORDS;
+    assert_eq!(words.word(1, 21), b"-");
+    assert_eq!(words.word(1, 22), b"ensures");
+    assert_eq!(words.word(1, 23), words.word(0, 14));
+    for (table, last) in [(0, 20), (1, 33), (2, 3)] {
+        for pos in 1..=last {
+            let raw = words.word(table, pos);
+            assert!(!raw.is_empty());
+            assert_eq!(words.recognize(raw).0[table], pos as u64);
+        }
+        for unused in last+1..=33 { assert!(words.word(table, unused).is_empty()); }
+    }
+    let src = "module sample; fn unit(x:U64) -> U64 witness(x=1) requires x<=2 ensures result==x {return x;}";
+    let valid = front::parse(src).unwrap();
+    assert_eq!(valid[0].post, vec![(front::Atom::Param(0), front::Atom::Param(0))]);
+    assert_eq!(front::parse(&src.replace("ensures", "enxures")).unwrap_err(),
+               "PARSE_ERROR: expected ensures, got \"enxures\"");
+    assert_eq!(front::parse(&src.replace("result", "resxlt")).unwrap_err(),
+               "TYPE_ERROR: unbound resxlt");
 }
 
 #[test]
@@ -11562,7 +11588,9 @@ fn grammar_marks_require_exact_spelling_across_all_three_tables() {
         "let = ; return ( true false , ) } if { else while >= <= == < invariant decreases - ensures result . 0 ==> exists => && forall in .. requires",
         "-> bool witness",
     ].iter().enumerate() {
+        assert_eq!(front::WORDS.word(group, 0), b"");
         for (i, word) in table.split_ascii_whitespace().enumerate() {
+            assert_eq!(front::WORDS.word(group, i+1), word.as_bytes());
             words.entry(word.as_bytes()).or_insert([0; 3])[group] = (i + 1) as u64;
         }
     }

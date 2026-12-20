@@ -1471,14 +1471,16 @@ applies only to the fixed words. Longer identifiers remain valid.
 `result` and `resxlt` share a slot, so Omega compares the length and
 every byte before accepting a candidate.
 
-[Rust](src/front.rs) loads the three generated lists in order. The
-registration proof assumes those lists supply the intended words and
-positions. Omega chooses the updated row. Registering `result` in the
-body table preserves its operand mark. A duplicate, an out-of-range
-position or a collision leaves the vocabulary unchanged. [Verus](src/column.rs)
-checks table bounds from initialization through insertion, the slot
-formula, exact spelling for lengths 1 to 9 and the three marks and
-lookahead on every collected token. A miss clears all marks.
+[Omega](bootstrap/scanner.omega) reads four fragments, separates words
+and assigns positions in three tables. The second body fragment continues
+at 22 with `ensures`. The two marks for `result` (operand 14 and body 23)
+refer to one spelling. Parsing, result binding and diagnostics share this
+index. Rust stores the bytes and uses the generated positions for lookup.
+A duplicate mark, out-of-range position or collision leaves the table
+unchanged. [Verus](src/column.rs) checks stream progress, bounds, slot
+selection and the lookup of every registered spelling in both directions.
+The exact words and their intended order are checked against independent
+examples. The host still initializes the index and formats diagnostic text.
 
 Binding names use [the same comparison](bootstrap/terminal.omega) for
 symbol table keys, witness names, width parameters, quantifier and fold

@@ -25,20 +25,6 @@ fn obligation(lt:U64,l:U64,rt:U64,r:U64,inputs:U64,prior:U64,local:U64) -> Reg[3
     return [x,y,select(x<=0,0,select(y<=0,0,select(local==1,2,1)))];
 }
 
-// Terminals 1..21 and 22..33. Zero pads a production. Actions from
-// 40 up are local to each production and consume typed parser values.
-fn terminal(group:U64,i:U64) -> U64
-    witness(group=1,i=2)
-    requires group<=1 && i<=128
-    ensures result==select(group<=0,
-        byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
-        byte(i,"ensures result . 0 ==> exists => && forall in .. requires"))
-{
-    return select(group<=0,
-        byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
-        byte(i,"ensures result . 0 ==> exists => && forall in .. requires"));
-}
-
 // The precondition and the body delimiter bracket the deferred contract.
 // Ranges share three marks before the bound. Only quantifiers consume an arrow.
 fn frame(kind:U64) -> Reg[4]
