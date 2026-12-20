@@ -84,11 +84,11 @@ fn templates() -> &'static column::ProofTemplates {
     TABLE.get_or_init(column::proof_templates)
 }
 
-// verus-boundary 099a3a20fdb064dc22f9e590d87f26c2598a0b0dd1d04b8e2b372caaec3c5c02 Bind each function name to its own prepared witness and preserve declaration order.
+// verus-boundary 6c81eea97ce60d89cca4f26375c2266c0894976a83241a741b6c7a6cd55d3831 Supply the verified ordered table to proof generation and format the first error.
 pub fn generate<'a>(genesis: &str, funcs: &'a [Function])
     -> Result<((String, String), Vec<column::BackendFunction<'a>>)>
 {
-    let units: Vec<_> = funcs.iter().map(Function::backend).collect();
+    let units = column::backend_functions(funcs);
     let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, &units)
         .map_err(|e| match e {
             column::UnitError::Pair(err) => pair_error(err),

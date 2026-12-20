@@ -9333,6 +9333,48 @@ fn child_calls_resume_in_the_right_frame_across_fold_updates() {
 }
 
 #[test]
+fn nested_calls_and_backend_keep_equal_shape_definitions_distinct() {
+    let sample = r#"module mm3::octarcon;
+
+fn cycle_axes(p: Reg[3,8]) -> Reg[3,8]
+    witness(p=[1,2,3])
+    requires forall i in 0..3 => p[i] <= 255
+    ensures result[0] == p[1] && result[1] == p[2] && result[2] == p[0]
+{
+    return [p[1], p[2], p[0]];
+}
+fn back(p: Reg[3,8]) -> Reg[3,8]
+    witness(p=[1,2,3])
+    requires forall i in 0..3 => p[i] <= 255
+    ensures result[0] == p[2] && result[1] == p[0] && result[2] == p[1]
+{
+    return [p[2], p[0], p[1]];
+}
+module example::end;
+fn twice(p:Reg[3,8])->Reg[3,8] witness(p=[1,2,3])
+    requires forall i in 0..3 => p[i]<=255
+    ensures result[0]==p[0] && result[1]==p[1] && result[2]==p[2]
+{
+    return mm3::octarcon::back(mm3::octarcon::cycle_axes(p));
+}"#;
+    let fs = front::parse(sample).unwrap();
+    let units = column::backend_functions(&fs);
+    assert_eq!(units.len(), 3);
+    for (i, out) in [[2, 3, 1], [3, 1, 2], [1, 2, 3]].into_iter().enumerate() {
+        let expected = (true, out.to_vec());
+        assert_eq!(units[i].name, fs[i].name);
+        assert_eq!(units[i].result, fs[i].result);
+        proof::validate(&fs[i]).unwrap();
+        assert_eq!(native::interpret(&fs[i], &[1, 2, 3]).unwrap(), expected);
+        let circuit = finite::encode(&fs[i]).unwrap();
+        assert_eq!(circuit.observe(&[1, 2, 3]).unwrap(), expected);
+    }
+    let wrong = front::parse(&sample.replace("::back(", "::cycle_axes(")).unwrap();
+    assert_eq!(native::interpret(&wrong[2], &[1, 2, 3]).unwrap(), (true, vec![3, 1, 2]));
+    assert!(proof::validate(&wrong[2]).is_err());
+}
+
+#[test]
 fn call_sources_require_matching_word_counts_and_each_schedule_length() {
     let fs = front::parse(r#"fn pair(a:Nat[65],b:U64)->Reg[2] witness(a=[3,0],b=5)
     requires b<=9 ensures result==[a[0],b] {return [a[0],b];}
@@ -9340,12 +9382,9 @@ fn flip(p:Reg[2])->Reg[2] witness(p=[3,5])
     requires p[1]<=9 ensures result==[p[1],p[0]] {return [p[1],p[0]];}
 fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
     ensures result==[3,x] {return flip(flip(pair(3,x)));}"#).unwrap();
-    let f = &fs[0];
-    let mut body = column::CallBody {
-        inputs: f.inputs, nodes: &f.nodes, pre: &f.requires,
-        checks: &f.checks, results: &f.result, output: f.output,
-    };
-    let sizes = [f.params.len(), f.nodes.len(), f.requires.len(), f.checks.len(), f.result.len()];
+    let mut body = fs.into_iter().next().unwrap();
+    let output = body.output;
+    let sizes = [body.params.len(), body.nodes.len(), body.requires.len(), body.checks.len(), body.result.len()];
     assert!(body.aligned(3, sizes));
     assert!(!body.aligned(2, sizes));
     for i in 1..5 {
@@ -9355,7 +9394,7 @@ fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
     }
     body.output.slots = 1;
     assert!(!body.aligned(3, sizes));
-    body.output = f.output;
+    body.output = output;
     for bits in [0, 4097] {
         body.output.bits = bits;
         assert!(!body.aligned(3, sizes));
