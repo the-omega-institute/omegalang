@@ -1,46 +1,43 @@
 module compiler::scanner;
 
-// Phase 0 single, 1 batch permitted, 2 quoted token, 3 standalone quote.
-// A standalone quote can start anywhere, outside the source size limit.
-// Routes 0 source error, 1 single, 2 block, 3 finished, 4 decode.
-fn dispatch(cursor:U64,phase:U64,full:U64) -> U64
-    witness(cursor=1,phase=1,full=1)
-    requires cursor<=2 && phase<=3 && full<=1
-    ensures result==select(2<=phase,4,select(cursor<=0,0,
-        select(2<=cursor,3,select(phase<=0,1,select(full<=0,1,2)))))
+// Only request an entire eight-byte window when it fits the source.
+fn batch(size:U64,pos:U64) -> U64
+    witness(size=11,pos=3)
+    requires size<=65535 && pos<=65543
+    ensures result==select(pos+8<=size,1,0)
 {
-    let scan=select(phase<=0,1,select(full<=0,1,2));
-    return select(2<=phase,4,select(cursor<=0,0,select(2<=cursor,3,scan)));
+    return select(pos+8<=size,1,0);
 }
 
 // Commit mode, cursor, origin, event, phase and depth. A pending word
 // leaves the delimiter for the next scan, including a bracket or quote.
-// Events 0 invalid, 1 continue, 2 emit, 3 enter text, 4 full, 5 span, 6 depth.
-fn commit(mode:U64,pos:U64,start:U64,event:U64,valid:U64,at:U64,depth:U64,nested:U64) -> Reg[6]
-    witness(mode=0,pos=3,start=0,event=2,valid=1,at=3,depth=1,nested=2)
-    requires mode<=2 && event<=4 && valid<=1 && depth<=64 && nested<=65
+// Events 0 invalid, 1 continue, 2 emit, 3 enter text, 4 full, 5 span, 6 depth, 7 EOF.
+fn commit(mode:U64,pos:U64,start:U64,event:U64,valid:U64,at:U64,depth:U64,nested:U64,size:U64) -> Reg[6]
+    witness(mode=0,pos=3,start=0,event=2,valid=1,at=3,depth=1,nested=2,size=3)
+    requires mode<=2 && event<=7 && valid<=1 && depth<=64 && nested<=65
+        && pos<=65539 && size<=65535
     ensures result==[mode,select(event==1,pos,select(event==2,pos,at)),start,
         select(event==1,select(valid==1,1,5),select(event==2,select(valid==1,
             select(select(pos<=at,depth,nested)<=64,2,6),5),event)),
-        select(event==3,2,select(event==1,valid,0)),
+        select(event==3,2,select(event==1,select(valid==1,batch(size,pos),0),0)),
         select(event==2,select(valid==1,select(pos<=at,depth,nested),depth),depth)]
 {
     let level=select(pos<=at,depth,nested);
     let emit=select(event==2,select(valid==1,select(level<=64,2,6),5),event);
     let action=select(event==1,select(valid==1,1,5),emit);
-    let phase=select(event==3,2,select(event==1,valid,0));
+    let phase=select(event==3,2,select(event==1,select(valid==1,batch(size,pos),0),0));
     return [mode,select(event==1,pos,select(event==2,pos,at)),start,action,phase,
         select(event==2,select(valid==1,level,depth),depth)];
 }
 
 // run_end returns 0 for an invalid span, 1 for a prefix and 2 for
 // eight bytes. Even a zero-length prefix leaves batch mode.
-fn block(mode:U64,pos:U64,start:U64,kind:U64) -> Reg[5]
-    witness(mode=1,pos=9,start=0,kind=2)
-    requires mode<=2 && kind<=2
-    ensures result==[mode,pos,start,select(kind<=0,5,1),select(kind==2,1,0)]
+fn block(mode:U64,pos:U64,start:U64,kind:U64,size:U64) -> Reg[5]
+    witness(mode=1,pos=9,start=0,kind=2,size=17)
+    requires mode<=2 && kind<=2 && pos<=65543 && size<=65535
+    ensures result==[mode,pos,start,select(kind<=0,5,1),select(kind==2,batch(size,pos),0)]
 {
-    return [mode,pos,start,select(kind<=0,5,1),select(kind==2,1,0)];
+    return [mode,pos,start,select(kind<=0,5,1),select(kind==2,batch(size,pos),0)];
 }
 
 // text_step provides the raw event. Only hexadecimal events consume
