@@ -16874,6 +16874,320 @@ verus! {
     }
 }
 
+// Indices are local to the propagation table. The proof can also
+// contain unindexed children, so only displaced IDs need a map entry.
+pub(crate) struct Cnf {
+    pub(crate) clauses: Vec<[i32;3]>,
+    pub(crate) incident: Vec<[Vec<u32>;2]>,
+    pub(crate) units: Vec<u32>,
+    learned: std::collections::BTreeMap<usize,usize>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn cnf_hits(list: Seq<u32>, row: [i32;3], n: int, id: u32, w: int, b: int) -> Seq<u32>
+        decreases n
+    {
+        if n <= 0 { list } else {
+            let prefix = cnf_hits(list,row,n-1,id,w,b);
+            let lit = row[n-1];
+            if lit != 0 && lrat_var(lit) == w && occurrence_slot(lit) == b { prefix.push(id) }
+            else { prefix }
+        }
+    }
+
+    // Wire zero is padding and never has an occurrence. Use that key
+    // in the specification only to describe the initial unit queue.
+    pub closed spec fn cnf_ids(rows: Seq<[i32;3]>, w: int, b: int) -> Seq<u32>
+        decreases rows.len()
+    {
+        if rows.len() == 0 { Seq::empty() } else {
+            let prior = cnf_ids(rows.drop_last(),w,b);
+            let id = (rows.len()-1) as u32;
+            if w == 0 {
+                if rows.last()[1] == 0 { prior.push(id) } else { prior }
+            } else { cnf_hits(prior,rows.last(),3,id,w,b) }
+        }
+    }
+
+    impl Cnf {
+        pub closed spec fn indexed(&self) -> bool {
+            &&& lrat_bounds(self.clauses@,self.incident.len())
+            &&& lrat_queue(self.units@,self.clauses.len())
+            &&& lrat_index(self.incident@,self.clauses.len())
+            &&& self.units@ == cnf_ids(self.clauses@,0,0)
+            &&& forall|w:int,b:int| 0 <= w < self.incident.len() && 0 <= b < 2 ==>
+                #[trigger] self.incident@[w][b]@ == if w == 0 { Seq::empty() } else { cnf_ids(self.clauses@,w,b) }
+            &&& vstd::std_specs::btree::btree_map_inv(&self.learned)
+            &&& forall|k:usize| #[trigger] self.learned@.contains_key(k) ==> k < self.clauses.len()
+        }
+    }
+    pub closed spec fn cnf_row(row: [i32;3], n: int) -> bool {
+        &&& row[0] != 0 && (row[1] == 0 ==> row[2] == 0)
+        &&& forall|i:int| 0 <= i < 3 ==> lrat_var(#[trigger] row[i]) < n
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires id < 262144, cnf_row(row,old(rows).len() as int), lrat_index(old(rows)@,id as usize),
+        width == (if row[1]==0 {1int} else if row[2]==0 {2} else {3}),
+    ensures final(rows).len() == old(rows).len(),
+        lrat_index(final(rows)@,(id+1) as usize),
+        forall|w:int,b:int| 0 <= w < old(rows).len() && 0 <= b < 2 ==>
+            #[trigger] final(rows)@[w][b]@ == cnf_hits(old(rows)@[w][b]@,row,3,id,w,b),
+))]
+fn cnf_insert(rows: &mut Vec<[Vec<u32>;2]>, row: [i32;3], id: u32, width: usize) {
+    let mut k = 0;
+    while k < width {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            id < 262144, k <= width, width <= 3,
+            verus_proof_expr!(width == (if row[1]==0 {1int} else if row[2]==0 {2} else {3})),
+            rows.len() == old(rows).len(),
+            verus_proof_expr!(cnf_row(row,rows.len() as int)),
+            verus_proof_expr!(lrat_index(rows@,(id+1) as usize)),
+            verus_proof_expr!(forall|w:int,b:int| 0 <= w < rows.len() && 0 <= b < 2 ==>
+                #[trigger] rows@[w][b]@ == cnf_hits(old(rows)@[w][b]@,row,k as int,id,w,b)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((width-k,));
+        let lit = row[k];
+        let var = lrat_variable(lit);
+        let side = occurrence(lit);
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<Seq<[Vec<u32>;2]>> = verus_exec_expr!(Ghost(rows@));
+        rows[var][side].push(id);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(lit != 0);
+            assert forall|w:int,b:int| 0 <= w < rows.len() && 0 <= b < 2 implies
+                #[trigger] rows@[w][b]@ == cnf_hits(old(rows)@[w][b]@,row,k+1,id,w,b) &&
+                lrat_queue(rows@[w][b]@,(id+1) as usize) by {
+                if w == var && b == side {
+                    assert(rows@[w][b]@ == before@[w][b]@.push(id));
+                } else { assert(rows@[w][b]@ == before@[w][b]@); }
+                assert(lrat_queue(before@[w][b]@,(id+1) as usize));
+            }
+        }
+        k += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal_with_fuel(cnf_hits,4); }
+}
+
+impl Cnf {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).indexed(), old(self).clauses.len() < 262144,
+            cnf_row(row,old(self).incident.len() as int),
+        ensures final(self).indexed(), final(self).incident.len() == old(self).incident.len(),
+            final(self).clauses@ == old(self).clauses@.push(row),
+            final(self).learned@ == old(self).learned@,
+    ))]
+    fn cnf_push(&mut self, row: [i32;3]) {
+        let id = self.clauses.len() as u32;
+        let (unit, width) = clause_arity(row[1],row[2]);
+        if unit { self.units.push(id); }
+        cnf_insert(&mut self.incident,row,id,width);
+        self.clauses.push(row);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.clauses@.drop_last(),old(self).clauses@));
+            reveal_with_fuel(cnf_hits,4);
+        }
+    }
+
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0 < count <= 65536,
+    ensures r.indexed(), r.clauses.len() == 0, r.incident.len() == count, r.learned@ == Map::empty(),
+))]
+fn cnf_empty(count: usize) -> Cnf {
+    let mut incident: Vec<[Vec<u32>;2]> = Vec::with_capacity(count);
+    while incident.len() < count {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            incident.len() <= count,
+            verus_proof_expr!(forall|i:int,j:int| 0 <= i < incident.len() && 0 <= j < 2 ==>
+                (#[trigger] incident@[i][j]@).len() == 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((count-incident.len(),));
+        incident.push([Vec::new(),Vec::new()]);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i:int,j:int| 0 <= i < incident.len() && 0 <= j < 2 implies
+            #[trigger] incident@[i][j]@ == Seq::<u32>::empty() by {
+            assert(ext_equal(incident@[i][j]@,Seq::<u32>::empty()));
+        }
+    }
+    Cnf { clauses: Vec::new(), incident, units: Vec::new(), learned: std::collections::BTreeMap::new() }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn cnf_gate(rows: Seq<[i32;3]>, i: int, inputs: int, gate: (u16,u16)) -> bool {
+        let (x,y) = gate;
+        let z = 3+inputs+i;
+        let k = 2+3*i;
+        &&& rows[k] == [x as i32,z as i32,0]
+        &&& rows[k+1] == [y as i32,z as i32,0]
+        &&& rows[k+2] == if x == y { [(-(x as int)) as i32,(-(z as int)) as i32,0] }
+            else { [(-(x as int)) as i32,(-(y as int)) as i32,(-(z as int)) as i32] }
+    }
+
+    pub closed spec fn cnf_wires(inputs: u16, gates: Seq<(u16,u16)>) -> bool {
+        &&& inputs+gates.len() <= 65533
+        &&& forall|i:int| 0 <= i < gates.len() ==> {
+            let pair = #[trigger] gates[i];
+            0 < pair.0 < 3+inputs+i && 0 < pair.1 < 3+inputs+i
+        }
+    }
+
+    pub closed spec fn cnf_prefix(rows: Seq<[i32;3]>, inputs: u16, gates: Seq<(u16,u16)>,
+        filter: u16, bad: u16, at: int) -> bool {
+        let k = if at < 2 { 0int } else if at < 2+gates.len() { at-2 } else { gates.len() as int };
+        &&& rows.len() == at+2*k
+        &&& at >= 1 ==> rows[0] == [(-1) as i32,0,0]
+        &&& at >= 2 ==> rows[1] == [2,0,0]
+        &&& forall|i:int| 0 <= i < k ==>
+            #[trigger] cnf_gate(rows,i,inputs as int,gates[i])
+        &&& at >= 3+gates.len() ==> rows[2+3*k] == [filter as i32,0,0]
+        &&& at >= 4+gates.len() ==> rows[3+3*k] == [bad as i32,0,0]
+    }
+}
+
+impl Cnf {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).indexed(), old(self).clauses.len()+3 <= 262144,
+            0 < a < z, 0 < b < z, z < old(self).incident.len(),
+        ensures final(self).indexed(), final(self).incident.len() == old(self).incident.len(),
+            final(self).learned@ == old(self).learned@,
+            final(self).clauses@.take(old(self).clauses.len() as int) == old(self).clauses@,
+            final(self).clauses.len() == old(self).clauses.len()+3,
+            forall|i:int,n:int| 2+3*i == old(self).clauses.len() && n+3+i == z ==>
+                #[trigger] cnf_gate(final(self).clauses@,i,n,(a,b)),
+    ))]
+    fn cnf_nand(&mut self, a: u16, b: u16, z: u16) {
+        let [first,second,third] = nand_clauses(a,b,z);
+        self.cnf_push(first);
+        self.cnf_push(second);
+        self.cnf_push(third);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.clauses@.take(old(self).clauses.len() as int),old(self).clauses@));
+            assert(ext_equal(first,[a as i32,z as i32,0]));
+            assert(ext_equal(second,[b as i32,z as i32,0]));
+            if a == b {
+                assert(ext_equal(third,[(-(a as int)) as i32,(-(z as int)) as i32,0]));
+            } else {
+                assert(ext_equal(third,[(-(a as int)) as i32,(-(b as int)) as i32,(-(z as int)) as i32]));
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).indexed(), old(self).clauses.len() < 262144, id > 0,
+            1 <= assumed.len() <= 3,
+            forall|i:int| 0 <= i < assumed.len() ==>
+                0 < lrat_var(#[trigger] assumed@[i]) < old(self).incident.len(),
+        ensures final(self).indexed(), final(self).incident.len() == old(self).incident.len(),
+            final(self).clauses.len() == old(self).clauses.len()+1,
+            final(self).clauses@.drop_last() == old(self).clauses@,
+            forall|i:int| 0 <= i < 3 ==> #[trigger] final(self).clauses@.last()[i]
+                == if i < assumed.len() { -(assumed@[i] as int) } else { 0int },
+            lrat_id(final(self).learned@,old(self).clauses.len()) == id,
+            forall|k:usize| k < old(self).clauses.len() ==>
+                #[trigger] lrat_id(final(self).learned@,k) == lrat_id(old(self).learned@,k),
+    ))]
+    pub(crate) fn index_lemma(&mut self, assumed: &[i32], id: usize) {
+        let index = self.clauses.len();
+        let mut row = [0;3];
+        let mut i = 0;
+        while i < assumed.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= assumed.len(), assumed.len() <= 3,
+                verus_proof_expr!(forall|j:int| 0 <= j < 3 ==>
+                    #[trigger] row[j] == if j < i { -(assumed@[j] as int) } else { 0int }),
+                verus_proof_expr!(forall|j:int| 0 <= j < assumed.len() ==>
+                    0 < lrat_var(#[trigger] assumed@[j]) < self.incident.len() <= 65536),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((assumed.len()-i,));
+            row[i] = learned_literal(assumed[i]);
+            i += 1;
+        }
+        self.cnf_push(row);
+        if displaced(index,id) { self.learned.insert(index,id); }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(self.clauses@.drop_last(),old(self).clauses@)); }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.indexed(),
+            forall|i:int| 0 <= i < assumed.len() ==> 0 < lrat_var(#[trigger] assumed@[i]) < self.incident.len(),
+        ensures match r {
+            Err(v) => v.len() == self.incident.len() && lrat_states(v@)
+                && lrat_final(assumed@,v@,assumed.len() as int),
+            Ok(hints) => hints.len() > 0,
+        },
+    ))]
+    pub(crate) fn propagate(&self, assumed: &[i32]) -> Result<Vec<usize>, Vec<[u8;2]>> {
+        lrat_propagate(&self.clauses,&self.incident,&self.units,&self.learned,assumed)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires cnf_wires(inputs,gates@),
+        0 < filter < 3+inputs+gates.len(), 0 < bad < 3+inputs+gates.len(),
+    ensures r.indexed(), r.incident.len() == 3+inputs+gates.len(), r.learned@ == Map::empty(),
+        cnf_prefix(r.clauses@,inputs,gates@,filter,bad,gates.len()+4),
+        r.clauses.len() == 3*gates.len()+4,
+))]
+pub(crate) fn circuit_cnf(inputs: u16, gates: &[(u16,u16)], filter: u16, bad: u16) -> Cnf {
+    let mut table = cnf_empty(3+inputs as usize+gates.len());
+    let units = cnf_units(filter,bad);
+    let mut at: usize = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            at <= gates.len()+4,
+            verus_proof_expr!(cnf_wires(inputs,gates@)),
+            verus_proof_expr!(0 < filter < 3+inputs+gates.len() && 0 < bad < 3+inputs+gates.len()),
+            verus_proof_expr!(units == [(-1) as i32,2,filter as i32,bad as i32]),
+            verus_proof_expr!(table.indexed() && table.learned@ == Map::empty()),
+            verus_proof_expr!(table.incident.len() == 3+inputs+gates.len()),
+            verus_proof_expr!(cnf_prefix(table.clauses@,inputs,gates@,filter,bad,at as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((gates.len()+4-at,));
+        let (_, [action,next,z]) = generated_lrat::omega_cnf_step([inputs as u64,gates.len() as u64,at as u64]);
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<[i32;3]>> = verus_exec_expr!(Ghost(table.clauses@));
+        match action {
+            5 => return table,
+            4 => {
+                let (a,b) = gates[at-2];
+                table.cnf_nand(a,b,z as u16);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(cnf_gate(table.clauses@,at-2,inputs as int,gates@[at-2])); }
+            }
+            _ => table.cnf_push([units[action as usize],0,0]),
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let k = if at < 2 {0int} else if at < gates.len()+2 {at-2} else {gates.len() as int};
+            assert forall|i:int| 0 <= i < k implies
+                #[trigger] cnf_gate(table.clauses@,i,inputs as int,gates@[i]) by {
+                assert(cnf_gate(prior@,i,inputs as int,gates@[i]));
+            }
+        }
+        at = next as usize;
+    }
+}
+
 // Carry the exact i32 bit pattern through the unsigned Omega interface.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r as i32 == lit,
