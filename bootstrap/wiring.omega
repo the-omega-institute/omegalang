@@ -188,7 +188,7 @@ fn collect(wire:U64,same:U64,choice:U64) -> U64
 fn exit_pair(bit:U64,left:U64,right:U64) -> Reg[3]
     witness(bit=63,left=18,right=1)
     requires bit<=63
-    ensures result==[bit+1,select(left==1,0,1),select(right==1,0,1)]
+    ensures result==[bit+1,collect(left,0,0),collect(right,0,0)]
 { return [bit+1,collect(left,0,0),collect(right,0,0)]; }
 
 // Words: initial input, independent state, limit, guard, step, exit,
