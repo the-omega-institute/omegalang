@@ -409,13 +409,20 @@ impl Substitution {
     }
 }
 
-// verus-boundary b64ecd71b539433cd8e0ed1a27865887af5aaaa5cef9b057ad6c0d41d1a3746f Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+impl column::WireImages for omegamm0_core::WireMap<'_> {
+    // verus-boundary dd60062fc32ac7c79edbb3326915e69e71ddb9055567ab11ff6ef673c4543491 Read only the map returned by L0 after it verified the entire substitution.
+    fn lookup(&self, wire: Wire) -> Option<Wire> {
+        self.image(wire)
+    }
+}
+
+// verus-boundary cda2d526f9ce8e21842ab0463d3c5ced0c3e5b6da36a5a03bc20ff5056bff081 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
 pub fn encode(f: &Function) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(&f.witness, f.countdown.is_some());
     let mut countdown_bound = None;
     let mut split = Vec::new();
-    let (mut filter, mut active, mut result, mut fallback) = if let Some(loop_spec) = f.countdown {
+    let (filter, active, values, state) = if let Some(loop_spec) = f.countdown {
         crate::proof::validate(f)?;
         let bound = crate::proof::interval(Atom::Param(0), f, &[]).hi;
         let (filter, active, next, state) = c.countdown(f, loop_spec, bound)?;
@@ -423,7 +430,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         // At most 11 state bits for the accepted bound of 1024. The
         // comparator forces all remaining bits to zero during propagation.
         split.extend_from_slice(&state[..(64 - bound.leading_zeros()) as usize]);
-        (filter, active, vec![next.to_vec()], vec![state.to_vec()])
+        (filter, active, Values::default(), Some((next, state)))
     } else {
         // Preserve every fitting layout. Rebuild a full table only once.
         let (filter, active, values) = match c.lower(f) {
@@ -436,15 +443,15 @@ pub fn encode(f: &Function) -> Result<Bundle> {
             other => other?,
         };
         c.debit_bits(f, &values)?;
-        let lanes = |args: &[Atom]| args.iter().map(|&a| values.word(a).to_vec()).collect();
-        (filter, active, lanes(&f.result), lanes(&f.fallback))
+        (filter, active, values, None)
     };
     let mut order = c.order_bits(f)?;
-    let mut bad = c.violation()?;
+    let bad = c.violation()?;
+    let (mut roots, mid) = column::public_wires(filter, bad, active, &f.result,
+        &f.fallback, &values.0, state);
+    let end = roots.len();
     let mut substitution = None;
     if !c.sites.is_empty() {
-        let mut roots = vec![filter, bad, active];
-        roots.extend(result.iter().chain(&fallback).flatten().copied());
         roots.extend(c.choices.values().map(|&(w, _, _)| w));
         roots.extend(order.iter().flat_map(|s| s.borrow));
         roots.extend(c.debits.iter().flatten().copied());
@@ -459,6 +466,7 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         let sites: Vec<_> = std::mem::take(&mut c.sites).into_values().collect();
         let (mut dest, images, plan) = c.replace(&roots, &sites)?;
         let (lemma, lrat) = xor_lemma()?;
+        let (active, result, fallback) = column::report_ports(&roots[..end], mid);
         let sub = Substitution {
             before: c.bytes(filter, bad),
             plan,
@@ -466,21 +474,17 @@ pub fn encode(f: &Function) -> Result<Bundle> {
             lrat,
             sites: sites.len(),
             active,
-            result: result.clone(),
-            fallback: fallback.clone(),
+            result,
+            fallback,
         };
         // Proposed wire numbers supply the new header only. Accept every
         // observable wire, including auxiliary LRAT goals, via L0.
         let after = dest.bytes(images[filter as usize], images[bad as usize]);
         let map = sub.checked(&after)?;
-        let image = |wire| {
-            map.image(wire)
-                .ok_or_else(|| format!("L0_REJECTED: missing OS01 image for {wire}"))
-        };
-        for wire in [&mut filter, &mut bad, &mut active]
-            .into_iter()
-            .chain(result.iter_mut().chain(&mut fallback).flatten())
-            .chain(&mut split)
+        let missing = |wire| format!("L0_REJECTED: missing OS01 image for {wire}");
+        column::map_ports(&mut roots[..end], &map).map_err(missing)?;
+        let image = |wire| map.image(wire).ok_or_else(|| missing(wire));
+        for wire in split.iter_mut()
             .chain(order.iter_mut().flat_map(|s| &mut s.borrow))
         {
             *wire = image(*wire)?;
@@ -507,8 +511,10 @@ pub fn encode(f: &Function) -> Result<Bundle> {
         c = dest;
         substitution = Some(sub);
     }
+    let (filter, bad) = (roots[0], roots[1]);
     let mut cnf = Cnf::from(&c, filter, bad);
     let lrat = cnf.proof(&c, &split, &order)?;
+    let (active, result, fallback) = column::report_ports(&roots[..end], mid);
     Ok(Bundle {
         substitution,
         ocirc: c.bytes(filter, bad),

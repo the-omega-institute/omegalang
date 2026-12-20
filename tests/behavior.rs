@@ -5698,6 +5698,55 @@ fn decimal_carry_proof_checks_the_whole_input_range() {
     assert!(check(&b.ocirc, &b.witness, &b.lrat[..b.lrat.len() / 2]).is_err());
 }
 
+#[test]
+fn public_outputs_keep_both_exits_and_the_first_missing_image() {
+    use column::{Atom::*, map_ports, public_wires, report_ports};
+    let t = std::array::from_fn(|i| (900-i) as u16);
+    let (w, mid) = public_wires(7, 6, 5, &[Temp(0), Param(2)], &[Const(1 << 63), Param(1)], &[t], None);
+    assert_eq!(&w[..3], &[7, 6, 5]);
+    assert_eq!(mid, 131);
+    let (active, good, fallback) = report_ports(&w, mid);
+    assert_eq!(active, 5);
+    assert_eq!(good, [t.to_vec(), (131..195).collect()]);
+    assert_eq!(fallback[1], (67..131).collect::<Vec<_>>());
+    assert_eq!(fallback[0], [vec![1; 63], vec![2]].concat());
+
+    struct Map(Option<u16>);
+    impl column::WireImages for Map {
+        fn lookup(&self, wire: u16) -> Option<u16> {
+            (self.0 != Some(wire)).then_some(1000 - wire)
+        }
+    }
+    for missing in [7, 6, 5, 900, 837, 131, 194, 1, 2, 67, 130] {
+        let mut copy = w.clone();
+        assert_eq!(map_ports(&mut copy, &Map(Some(missing))), Err(missing));
+        let at = w.iter().position(|x| *x == missing).unwrap();
+        assert_eq!(&copy[at..], &w[at..]);
+    }
+    let mut copy = w.clone();
+    map_ports(&mut copy, &Map(None)).unwrap();
+    assert_eq!(copy, w.iter().map(|i| 1000-i).collect::<Vec<_>>());
+
+    let (looped, split) = public_wires(4, 1, 3, &[], &[], &[], Some((t, [65535;64])));
+    assert_eq!(report_ports(&looped, split), (3, vec![t.to_vec()], vec![vec![65535;64]]));
+}
+
+#[test]
+fn rewrite_observes_a_swapped_result_or_wrong_active_wire() {
+    let fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
+    let mut b = finite::encode(fs.iter().find(|f| f.name == "rewire").unwrap()).unwrap();
+    let input = [14, 20, 0, 1];
+    assert!(b.fallback.is_empty());
+    assert_eq!(b.observe(&input).unwrap(), (true, vec![2,14,20]));
+    b.result.swap(1,2);
+    assert_eq!(b.observe(&input).unwrap(), (true, vec![2,20,14]));
+    let mut fire = finite::encode(&front::parse(FIRE).unwrap()[0]).unwrap();
+    let args = &front::parse(FIRE).unwrap()[0].witness;
+    assert!(fire.observe(args).unwrap().0);
+    fire.active = 1;
+    assert!(!fire.observe(args).unwrap().0);
+}
+
 fn assert_public_images(b: &finite::Bundle) {
     let s = b.substitution.as_ref().unwrap();
     let map = s.checked(&b.ocirc).unwrap();

@@ -16648,6 +16648,209 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     Ok((out,flag))
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn source_ready(args: Seq<Atom>, table: Seq<[u16;64]>) -> bool {
+        forall|i:int| 0 <= i < args.len() ==> available_wire(#[trigger] args[i],table.len())
+    }
+
+    pub open spec fn output_row(tag: u64, i: int, yes: Seq<Atom>, no: Seq<Atom>,
+        table: Seq<[u16;64]>, state: Option<([u16;64],[u16;64])>) -> [u16;64] {
+        match tag {
+            1 => pins(yes[i],table),
+            2 => pins(no[i],table),
+            3 => state.unwrap().0,
+            _ => state.unwrap().1,
+        }
+    }
+
+    pub open spec fn rows_at(w: Seq<u16>, base: int, n: int, tag: u64,
+        yes: Seq<Atom>, no: Seq<Atom>, table: Seq<[u16;64]>, state: Option<([u16;64],[u16;64])>) -> bool {
+        forall|i:int,j:int| 0 <= i < n && 0 <= j < 64 ==>
+            #[trigger] w[base + 64*i + j] == output_row(tag,i,yes,no,table,state)[j]
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(out).len() + count*64 <= usize::MAX,
+        match tag {
+            1 => count == yes.len() && source_ready(yes@,table@),
+            2 => count == no.len() && source_ready(no@,table@),
+            _ => (tag == 3 || tag == 4) && count == 1 && state.is_some(),
+        },
+    ensures
+        final(out).len() == old(out).len() + count*64,
+        forall|i:int| 0 <= i < old(out).len() ==> #[trigger] final(out)@[i] == old(out)@[i],
+        rows_at(final(out)@,old(out).len() as int,count as int,tag,yes@,no@,table@,state),
+))]
+fn append_ports(out: &mut Vec<u16>, tag: u64, count: usize, yes: &[Atom], no: &[Atom],
+    table: &[[u16;64]], state: Option<([u16;64],[u16;64])>)
+{
+    let mut i = 0;
+    while i < count {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= count,
+            verus_proof_expr!(out.len() == old(out).len() + i*64),
+            verus_proof_expr!(match tag {
+                1 => count == yes.len() && source_ready(yes@,table@),
+                2 => count == no.len() && source_ready(no@,table@),
+                _ => (tag == 3 || tag == 4) && count == 1 && state.is_some(),
+            }),
+            verus_proof_expr!(forall|k:int| 0 <= k < old(out).len() ==> #[trigger] out@[k] == old(out)@[k]),
+            verus_proof_expr!(rows_at(out@,old(out).len() as int,i as int,tag,yes@,no@,table@,state)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((count-i,));
+        let row = match tag {
+            1 => operand_wires(yes[i],table),
+            2 => operand_wires(no[i],table),
+            3 => state.unwrap().0,
+            _ => state.unwrap().1,
+        };
+        out.extend_from_slice(&row);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|k:int,j:int| 0 <= k <= i && 0 <= j < 64 implies
+                #[trigger] out@[old(out).len() + 64*k + j] ==
+                    output_row(tag,k,yes@,no@,table@,state)[j] by {
+                if k == i { assert(row == output_row(tag,k,yes@,no@,table@,state)); }
+            }
+        }
+        i += 1;
+    }
+}
+
+// The same flat prefix supplies liveness, checked images and both reports.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        3 + (yes.len() + no.len())*64 <= usize::MAX,
+        state.is_none() ==> source_ready(yes@,table@) && source_ready(no@,table@),
+    ensures
+        r.0@[0] == filter, r.0@[1] == bad, r.0@[2] == active,
+        r.1 == 3 + 64*(if state.is_some() {1int} else {yes.len() as int}),
+        r.0.len() == r.1 + 64*(if state.is_some() {1int} else {no.len() as int}),
+        rows_at(r.0@,3,if state.is_some() {1int} else {yes.len() as int},
+            if state.is_some() {3u64} else {1u64},yes@,no@,table@,state),
+        rows_at(r.0@,r.1 as int,if state.is_some() {1int} else {no.len() as int},
+            if state.is_some() {4u64} else {2u64},yes@,no@,table@,state),
+))]
+pub(crate) fn public_wires(filter: u16, bad: u16, active: u16, yes: &[Atom], no: &[Atom],
+    table: &[[u16;64]], state: Option<([u16;64],[u16;64])>) -> (Vec<u16>,usize)
+{
+    let (_, [a,b,c,left,n,right,m]) = generated_wiring::omega_ports([
+        state.is_some() as u64,yes.len() as u64,no.len() as u64,filter as u64,bad as u64,active as u64,
+    ]);
+    let mut out = Vec::with_capacity(3 + 64*(n as usize + m as usize));
+    out.extend_from_slice(&[a as u16,b as u16,c as u16]);
+    append_ports(&mut out,left,n as usize,yes,no,table,state);
+    let split = out.len();
+    append_ports(&mut out,right,m as usize,yes,no,table,state);
+    (out,split)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires w.len() % 64 == 0,
+    ensures r.len()*64 == w.len(),
+        forall|i:int| 0 <= i < r.len() ==>
+            (#[trigger] r@[i])@ == w@.subrange(64*i,64*i+64),
+))]
+fn output_rows(w: &[u16]) -> Vec<Vec<u16>> {
+    let mut rows: Vec<Vec<u16>> = Vec::with_capacity(w.len()/64);
+    let mut pos = 0;
+    while pos < w.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            pos <= w.len(), pos % 64 == 0, w.len() % 64 == 0,
+            verus_proof_expr!(pos == rows.len()*64),
+            verus_proof_expr!(forall|i:int| 0 <= i < rows.len() ==>
+                (#[trigger] rows@[i])@ == w@.subrange(64*i,64*i+64)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((w.len()-pos,));
+        let mut row = Vec::with_capacity(64);
+        row.extend_from_slice(&w[pos..pos+64]);
+        rows.push(row);
+        pos += 64;
+    }
+    rows
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 3 <= mid <= w.len(), (mid-3) % 64 == 0, (w.len()-mid) % 64 == 0,
+    ensures r.0 == w[2], 3 + 64*r.1.len() == mid, mid + 64*r.2.len() == w.len(),
+        forall|i:int| 0 <= i < r.1.len() ==>
+            (#[trigger] r.1@[i])@ == w@.subrange(3+64*i,67+64*i),
+        forall|i:int| 0 <= i < r.2.len() ==>
+            (#[trigger] r.2@[i])@ == w@.subrange(mid+64*i,mid+64*i+64),
+))]
+pub(crate) fn report_ports(w: &[u16], mid: usize) -> (u16,Vec<Vec<u16>>,Vec<Vec<u16>>) {
+    let success = output_rows(&w[3..mid]);
+    let fallback = output_rows(&w[mid..]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i:int| 0 <= i < success.len() implies
+            (#[trigger] success@[i])@ == w@.subrange(3+64*i,67+64*i) by {
+            assert(ext_equal(w@.subrange(3,mid as int).subrange(64*i,64*i+64),w@.subrange(3+64*i,67+64*i)));
+        }
+        assert forall|i:int| 0 <= i < fallback.len() implies
+            (#[trigger] fallback@[i])@ == w@.subrange(mid+64*i,mid+64*i+64) by {
+            assert(ext_equal(w@.subrange(mid as int,w.len() as int).subrange(64*i,64*i+64),
+                w@.subrange(mid+64*i,mid+64*i+64)));
+        }
+    }
+    (w[2],success,fallback)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait ImageSpec {
+        spec fn at(&self, wire: u16) -> Option<u16>;
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait ImageSpec {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> ImageSpec for T {}
+
+pub(crate) trait WireImages: ImageSpec {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.at(wire),))]
+    fn lookup(&self, wire: u16) -> Option<u16>;
+}
+
+// Report the first absent image. A partial prefix is never published.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        final(w).len() == old(w).len(),
+        r.is_ok() <==> (forall|i:int| 0 <= i < old(w).len() ==>
+            #[trigger] map.at(old(w)@[i]).is_some()),
+        r.is_ok() ==> forall|i:int| 0 <= i < old(w).len() ==>
+            map.at(old(w)@[i]) == Some(#[trigger] final(w)@[i]),
+        r.is_err() ==> exists|k:int| 0 <= k < old(w).len() &&
+            r.unwrap_err() == old(w)@[k] && #[trigger] map.at(old(w)@[k]).is_none() &&
+            forall|i:int| 0 <= i < k ==> #[trigger] map.at(old(w)@[i]).is_some(),
+))]
+pub(crate) fn map_ports<M: WireImages>(w: &mut [u16], map: &M) -> Result<(),u16> {
+    let mut i = 0;
+    while i < w.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= w.len(), w.len() == old(w).len(),
+            verus_proof_expr!(forall|k:int| i <= k < w.len() ==> #[trigger] w@[k] == old(w)@[k]),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> map.at(old(w)@[k]) == Some(#[trigger] w@[k])),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] map.at(old(w)@[k]).is_some()),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((w.len()-i,));
+        let wire = w[i];
+        let Some(image) = map.lookup(wire) else { return Err(wire); };
+        w[i] = image;
+        i += 1;
+    }
+    Ok(())
+}
+
 pub(crate) struct NodeWires {
     pub out: [u16;64],
     pub choice: Option<(u16,Atom,Atom)>,
