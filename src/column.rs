@@ -6446,6 +6446,28 @@ verus! {
             &&& finish == end + 3 && ts[end].body == 9 && ts[end+1].body == 3 && ts[end+2].body == 10
         }
     }
+
+    // Shift a return from the current statement to offsets in its block.
+    proof fn lift_return(block: Cursor<'_>, at: Cursor<'_>, branch: u64, start: int, end: int, finish: int)
+        requires suffix_of(block,at),
+            start == at.position + if branch == 0 { 1int } else { 4 },
+            block_return(at.tokens@,branch,start-at.position,end-at.position,finish-at.position),
+        ensures block_return(block.tokens@,branch,start-block.position,end-block.position,finish-block.position),
+    {
+        let i = at.position - block.position;
+        let j = end - at.position;
+        let ts = at.tokens;
+        let all = block.tokens;
+        assert(ts[0] == all[i]);
+        assert(ts[j] == all[i+j]);
+        assert(ts[j+1] == all[i+j+1]);
+        if branch != 0 {
+            assert(ts[1] == all[i+1]);
+            assert(ts[2] == all[i+2]);
+            assert(ts[3] == all[i+3]);
+            assert(ts[j+2] == all[i+j+2]);
+        }
+    }
 }
 
 impl<'a> Cursor<'a> {
@@ -6608,13 +6630,8 @@ impl<'a> Cursor<'a> {
                         reveal(local_rows);
                     }
                 } else {
-                    assert(ts[j+1] == all[i+j+1]);
-                    if branch != 0 {
-                        assert(ts[1] == all[i+1]);
-                        assert(ts[2] == all[i+2]);
-                        assert(ts[3] == all[i+3]);
-                        assert(ts[j+2] == all[i+j+2]);
-                    }
+                    let (start,end,_,_) = host.evaluations().last();
+                    lift_return(*old(self),entry@,branch,start as int,end as int,self.position as int);
                 }
             }
             if let Some(v) = result {
@@ -10763,36 +10780,38 @@ verus! {
 
     type Bindings = (Symbols<Value>,Seq<u8>,Value,Option<Value>);
 
-    pub(crate) closed spec fn contract_prefix(rows: Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>,
-        initial: Bindings, pair: bool, done: u64, names: &Symbols<Value>, spare: &Option<Value>,
-        guard: Seq<(Atom,Atom)>, equations: &Conditions, otherwise: &Conditions, observed: usize) -> bool {
-        let (base,key,success,fallback) = initial;
-        let names = *names;
-        let equations = *equations;
-        let otherwise = *otherwise;
-        let limit = if pair { 3int } else { 1 };
-        &&& pair == fallback.is_some() && rows.len() <= limit
-        &&& rows.len() == if done == 4 { limit } else { done as int }
-        &&& names.valid() && names.values.len() > 0
-        &&& if rows.len() <= 1 {
-            publishes(names,base,key,success) && *spare == fallback
-        } else {
-            publishes(names,base,key,fallback.unwrap()) && *spare == Some(success)
+    impl Procedure {
+        pub closed spec fn contract_prefix(&self, rows: Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>,
+            initial: Bindings, pair: bool, done: u64, names: &Symbols<Value>, spare: &Option<Value>,
+            guard: Seq<(Atom,Atom)>, equations: &Conditions, otherwise: &Conditions, observed: usize) -> bool {
+            let (base,key,success,fallback) = initial;
+            let names = *names;
+            let equations = *equations;
+            let otherwise = *otherwise;
+            let limit = if pair { 3int } else { 1 };
+            &&& pair == fallback.is_some() && rows.len() <= limit
+            &&& rows.len() == if done == 4 { limit } else { done as int }
+            &&& names.valid() && names.values.len() > 0
+            &&& if rows.len() <= 1 {
+                publishes(names,base,key,success) && *spare == fallback
+            } else {
+                publishes(names,base,key,fallback.unwrap()) && *spare == Some(success)
+            }
+            &&& rows.len() > 0 ==> {
+                let row = rows[0];
+                &&& row.0 == equality_clause(!pair) && publishes(row.1,base,key,success)
+                &&& row.2 == equations && equations.len() > 0 && row.3@ == guard
+                &&& rows.len() == 1 ==> observed == row.4
+            }
+            &&& rows.len() >= 2 ==> {
+                let row = rows[1];
+                row.0 == complement_clause() && row.1 == names && row.4 == observed
+            }
+            &&& if rows.len() == 3 {
+                let row = rows[2];
+                row.0 == fallback_clause() && row.1 == names && row.2 == otherwise && row.4 == 0
+            } else { otherwise.len() == 0 }
         }
-        &&& rows.len() > 0 ==> {
-            let row = rows[0];
-            &&& row.0 == equality_clause(!pair) && publishes(row.1,base,key,success)
-            &&& row.2 == equations && equations.len() > 0 && row.3@ == guard
-            &&& rows.len() == 1 ==> observed == row.4
-        }
-        &&& rows.len() >= 2 ==> {
-            let row = rows[1];
-            row.0 == complement_clause() && row.1 == names && row.4 == observed
-        }
-        &&& if rows.len() == 3 {
-            let row = rows[2];
-            row.0 == fallback_clause() && row.1 == names && row.2 == otherwise && row.4 == 0
-        } else { otherwise.len() == 0 }
     }
 }
 
@@ -10948,7 +10967,7 @@ impl Procedure {
                 verus_proof_expr!(self.valid() && self.at >= self.code[1]),
                 verus_proof_expr!(*body == *old(body) && well_marked(*body) && well_marked(*post)),
                 verus_proof_expr!(host.steps() == old(host).steps() && done <= 4),
-                verus_proof_expr!(contract_prefix(host.reads(),initial@,pair,done,&names,&spare,
+                verus_proof_expr!(self.contract_prefix(host.reads(),initial@,pair,done,&names,&spare,
                     guard@,&equations,&otherwise,observed)),
                 verus_proof_expr!(done == 4 ==> post.tokens.len() == 0 && size == observed),
             ]);
