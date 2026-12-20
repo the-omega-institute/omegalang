@@ -2498,6 +2498,28 @@ fn rust_templates_expand_all_rows_and_reject_wrong_field_counts() {
 }
 
 #[test]
+fn sliced_statements_and_full_traces_keep_the_same_node_numbers() {
+    use column::{Atom::*, Node::*, Op::*, node_step};
+    for first in [0, 1, 4094, usize::MAX - 2] {
+        let end = first + 2;
+        for split in [first, first + 1, end] {
+            for pos in first..end {
+                let body = node_step(first, pos, end, split).unwrap();
+                assert_eq!(body, (pos - first, pos, pos < split, pos + 1));
+                let trace = node_step(0, pos, end, split).unwrap();
+                assert_eq!(trace, (pos, body.1, body.2, body.3));
+            }
+            assert_eq!(node_step(first, end, end, split), None);
+        }
+    }
+    let mut out = Vec::new();
+    let last = usize::MAX - 1;
+    column::write_statements(&mut out, &[Binary(Add, Param(0), Const(2))],
+                             last, false, native::templates()).unwrap();
+    assert_eq!(out, format!("    let t{last} = x[0].checked_add(2u64).unwrap();\n").as_bytes());
+}
+
+#[test]
 fn statement_stream_numbers_slices_and_rolls_back_only_the_failing_row() {
     use column::{Atom::*, Node::*, Op::*};
     let nodes = [
@@ -2825,7 +2847,9 @@ fn rust_visits_each_definition_and_its_matching_driver_ordinal() {
 fn rust_visits_all_checks_between_body_and_return() {
     for bits in 0..16 {
         let flags = |mask: u8| bits & mask != 0;
-        let plan = column::function_plan(flags(1), flags(2), flags(4), flags(8));
+        let prefix = if flags(8) { 3 } else { 0 };
+        let (plan, end) = column::function_plan(flags(1), flags(2), flags(4), prefix);
+        assert_eq!(end, if flags(1) { prefix } else { 0 });
         for checks in [0, 1, 3, 4096] {
             let mut rows = column::visits(&plan, false, checks);
             for action in plan {

@@ -149,6 +149,27 @@ verus! {
     }
 }
 
+// A sliced Rust body and a full trace table share the absolute SSA cursor.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first <= pos <= end,
+    ensures r.is_none() == (pos == end),
+        r.is_some() ==> {
+            let (index,id,predicate,next) = r.unwrap();
+            &&& index == pos - first
+            &&& id == pos
+            &&& predicate == (pos < split)
+            &&& next == pos + 1
+        },
+))]
+pub(crate) fn node_step(first: usize, pos: usize, end: usize, split: usize)
+    -> Option<(usize,usize,bool,usize)>
+{
+    let [read,index,id,predicate,next] = generated_ssa::omega_node_step([
+        first as u64, pos as u64, end as u64, split as u64,
+    ]).1;
+    if read == 0 { None } else { Some((index as usize,id as usize,predicate == 1,next as usize)) }
+}
+
 impl TraceProgram<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), first <= end <= self.nodes.len(), old(temps).len() == first,
@@ -162,7 +183,7 @@ impl TraceProgram<'_> {
     fn visit(&self, first: usize, end: usize, witness: &[u64],
              temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(), RowError> {
         let mut i = first;
-        while i < end {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
@@ -173,7 +194,8 @@ impl TraceProgram<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((end - i,));
-            let plan = &self.nodes[i];
+            let Some((index,_,_,next)) = node_step(0,i,end,self.prefix) else { return Ok(()); };
+            let plan = &self.nodes[index];
             #[cfg(verus_keep_ghost)]
             let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
             if let Err(e) = plan.trace(witness, temps, cells) {
@@ -185,9 +207,8 @@ impl TraceProgram<'_> {
                     assert(cells@.take(prior@.len() as int)[j] == cells@[j]);
                 }
             });
-            i += 1;
+            i = next;
         }
-        Ok(())
     }
 
     // No previous row supplies a temporary or a comparison.
@@ -1060,7 +1081,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
     };
     let mut cells = Vec::new();
     let mut temps = Vec::new();
-    let plan = [4u64];
+    let plan = generated_program::omega_definitions([3]).1;
     let mut rows = visits(&plan, true, fs.len());
     #[cfg(verus_keep_ghost)]
     proof! { reveal(definitions); }
@@ -14401,8 +14422,14 @@ verus! {
     ensures r@ == file_sequence(file,loops),
 ))]
 pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
-    let mode = match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 };
-    generated_program::omega_file_plan([mode, loops as u64]).1
+    generated_program::omega_file_plan([file_mode(file), loops as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match file { RustFile::Program => 0u64, RustFile::Module => 1, RustFile::Driver => 2 },
+))]
+fn file_mode(file: RustFile) -> u64 {
+    match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 }
 }
 
 pub enum FileFields<'a, T> {
@@ -14453,12 +14480,16 @@ verus! {
 /// The first six slots carry the contract. Predicate statements and
 /// preconditions precede a possible early return, then body and local checks.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r@ == function_order(module, countdown, guard, prefix),
+    ensures r.0@ == function_order(module, countdown, guard, prefix != 0),
+        r.1 == (if module { prefix } else { 0usize }),
 ))]
-pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: bool) -> [u64; 16] {
-    generated_program::omega_function_plan([
+pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: usize)
+    -> ([u64; 16], usize)
+{
+    let [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,end] = generated_program::omega_function_plan([
         module as u64, countdown as u64, guard as u64, prefix as u64,
-    ]).1
+    ]).1;
+    ([a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p],end as usize)
 }
 
 // Each form has a fixed arity, independent of the values it carries.
@@ -19879,19 +19910,20 @@ pub fn write_statements(
     out: &mut Vec<u8>, nodes: &[Node], base: usize, spec: bool, layouts: &RustTemplates,
 ) -> Result<(), (usize, usize, bool)> {
     let mut text = Vec::new();
-    let mut i = 0;
+    let mut pos = base;
+    let end = base + nodes.len();
     #[cfg(verus_keep_ghost)]
     proof! { empty_nodes(nodes@, base, spec, layouts@, out@); }
-    while i < nodes.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            verus_proof_expr!(i <= nodes.len() && base + nodes.len() <= usize::MAX),
-            verus_proof_expr!(nodes_output(nodes@, base, spec, i as int, layouts@, old(out)@, out@)),
+            verus_proof_expr!(base <= pos <= end && end == base + nodes.len()),
+            verus_proof_expr!(nodes_output(nodes@, base, spec, pos - base, layouts@, old(out)@, out@)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((nodes.len() - i,));
+        verus_builtin::decreases((end - pos,));
+        let Some((i,id,_,next)) = node_step(base,pos,end,0) else { return Ok(()); };
         let p = nodes[i].statements(spec);
-        let id = base + i;
         let spans = p.bind(id, &mut text);
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
@@ -19904,9 +19936,8 @@ pub fn write_statements(
             assert(rows_output(p, id, p.end as int, layouts@, prior@, out@));
             append_node(nodes@, base, spec, i as int, layouts@, old(out)@, prior@, out@, p);
         }
-        i += 1;
+        pos = next;
     }
-    Ok(())
 }
 
 type LayoutResult = Result<(), (usize, usize, bool)>;
@@ -20264,10 +20295,10 @@ impl<'a> BackendFunction<'a> {
         ensures r.is_ok() ==> self.definition_text(module,t@,old(out)@,final(out)@),
     ))]
     fn definition(&self, out: &mut Vec<u8>, t: &RustTemplates, module: bool) -> LayoutResult {
-        let plan = function_plan(module, self.countdown.is_some(), !self.guard.is_empty(), self.predicate_len != 0);
+        let (plan,end) = function_plan(module, self.countdown.is_some(), !self.guard.is_empty(), self.predicate_len);
         let mut prefix = Vec::new();
-        if plan[0] == 2 {
-            write_statements(&mut prefix, &self.nodes[..self.predicate_len], 0, true, t)?;
+        if end != 0 {
+            write_statements(&mut prefix, &self.nodes[..end], 0, true, t)?;
         }
         let mut rows = visits(&plan, false, self.checks.len());
         #[cfg(verus_keep_ghost)]
@@ -20337,33 +20368,50 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires valid_functions(fs),
-    ensures r.is_ok() ==> finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t@),old(out)@,final(out)@),
+    ensures r@ == file_order(fs,mode),
 ))]
-pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>], mode: RustFile) -> LayoutResult {
+fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> [u64; 8] {
+    let code = file_mode(mode);
     let mut i = 0;
-    while i < fs.len() && fs[i].countdown.is_none() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= fs.len(),
+            verus_proof_expr!(code == match mode { RustFile::Program => 0u64, RustFile::Module => 1, RustFile::Driver => 2 }),
             verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] fs[k].countdown.is_none()),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((fs.len() - i,));
+        let present = i < fs.len() && fs[i].countdown.is_some();
+        let action = generated_program::omega_feature_scan([
+            code, i as u64, fs.len() as u64, present as u64,
+        ]).1[0];
+        if action != 2 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if code == 1 {
+                    if i < fs.len() {
+                        assert(fs[i as int].countdown.is_some());
+                    } else {
+                        assert forall|k:int| 0 <= k < fs.len() implies !(#[trigger] fs[k].countdown.is_some()) by {
+                            assert(fs[k].countdown.is_none());
+                        }
+                    }
+                    assert((action == 1) == (exists|k:int| 0 <= k < fs.len() && #[trigger] fs[k].countdown.is_some()));
+                }
+            }
+            return file_plan(mode, action == 1);
+        }
         i += 1;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if i < fs.len() {
-            assert(fs[i as int].countdown.is_some());
-        } else {
-            assert forall|k:int| 0 <= k < fs.len() implies !(#[trigger] fs[k].countdown.is_some()) by {
-                assert(fs[k].countdown.is_none());
-            }
-        }
-        assert((i < fs.len()) == (exists|k:int| 0 <= k < fs.len() && #[trigger] fs[k].countdown.is_some()));
-    }
-    let plan = file_plan(mode, i < fs.len());
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid_functions(fs),
+    ensures r.is_ok() ==> finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t@),old(out)@,final(out)@),
+))]
+pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>], mode: RustFile) -> LayoutResult {
+    let plan = header_plan(fs,mode);
     let mut rows = visits(&plan, true, fs.len());
     #[cfg(verus_keep_ghost)]
     let effect: Ghost<Effect> = verus_exec_expr!(Ghost(file_effect(fs,mode,t@)));
@@ -22242,7 +22290,7 @@ pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
     let mut words = node_index();
     let mut out: Vec<TraceStep> = Vec::with_capacity(nodes.len());
     let mut i = 0usize;
-    while i < nodes.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             nodes.len() <= 4096, out.len() == i, i <= nodes.len(),
@@ -22254,11 +22302,14 @@ pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((nodes.len() - i,));
-        let (plan, k) = trace_entry(nodes[i], i, prefix);
+        let Some((index,id,predicate,next)) = node_step(0,i,nodes.len(),prefix) else {
+            return Some(out);
+        };
+        let (plan, k) = trace_entry(nodes[index], id, prefix);
         #[cfg(verus_keep_ghost)]
         let before: Ghost<Seq<(NodeKey,usize)>> = verus_exec_expr!(Ghost(words.entries()));
         let seen = if k[0] == 0 { false } else {
-            let slot = words.first(k, i);
+            let slot = words.first(k, id);
             #[cfg(verus_keep_ghost)]
             proof! {
                 if exists|r:int| 0 <= r < before@.len() && before@[r].0 == k {
@@ -22272,8 +22323,7 @@ pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
         proof! {
             history_step(nodes@, prefix, i, k, before@, words.entries(), seen);
         }
-        out.push(plan.step(i < prefix, seen));
-        i += 1;
+        out.push(plan.step(predicate, seen));
+        i = next;
     }
-    Some(out)
 }

@@ -1,5 +1,17 @@
 module compiler::ssa;
 
+// An empty suffix can start at the largest representable index.
+fn node_step(first:U64,pos:U64,end:U64,split:U64) -> Reg[5]
+    witness(first=3,pos=4,end=8,split=3)
+    requires first<=pos && pos<=end
+    ensures result==[select(pos==end,0,1),pos-first,pos,select(split<=pos,0,1),
+        select(pos==end,pos,select(pos<=18446744073709551614,pos,0)+1)]
+{
+    let next=select(pos<=18446744073709551614,pos,0)+1;
+    return [select(pos==end,0,1),pos-first,pos,select(split<=pos,0,1),
+        select(pos==end,pos,next)];
+}
+
 // Only ordinary and guarded success contracts can reuse another layout.
 // 1 probes the complete flag followed by a projection. 2 probes one
 // direct comparison chain per lane. Wide scalar results keep their layout.
