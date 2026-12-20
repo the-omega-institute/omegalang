@@ -41,7 +41,8 @@ pub use self::generated_tokens::{omega_ascii_run, omega_kind};
 #[cfg(test)]
 pub use self::generated_tokens::{omega_action, omega_advance, omega_compound, omega_scan};
 use self::generated::{omega_reduce, omega_total};
-pub use self::generated::omega_take;
+#[cfg(test)]
+pub use self::generated_scanner::{omega_span, omega_block, omega_deliver};
 
 // Exact keys index both local bounds and the graph of parameter premises.
 #[cfg_attr(not(verus_keep_ghost), derive(PartialOrd, Ord))]
@@ -13604,16 +13605,6 @@ fn scan_window(size: usize, x: [u64; 9]) -> [u64; 4] {
     ]).1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires size <= 65535, mode <= 2, step[0] <= 2, step[3] <= 7,
-    ensures r == (step[2] <= pos && pos <= step[1] && step[1] <= size &&
-        (pos < step[1] || (mode == 1 && step[3] == 2 && step[0] == 0))),
-))]
-pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
-    let [after, end, start, event] = step;
-    let (_, [ok]) = generated_tokens::omega_span([mode, event, after, start, pos as u64, end]);
-    ok == 1 && omega_take([size as u64, end]).0
-}
 
 /// A delimiter can remain at the cursor only after delivering a word.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -13641,36 +13632,24 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
         x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
 ))]
 pub fn scanner_step(size: usize, x: [u64; 9], depth: u64) -> [u64; 6] {
-    let step = scan_window(size, x);
-    let ok = valid_span(size, x[6] as usize, x[0], step);
-    let (_, [nested]) = generated_tokens::omega_nesting([depth,x[1]]);
-    generated_scanner::omega_commit([
-        step[0], step[1], step[2], step[3], ok as u64, x[6], depth, nested, size as u64,
+    let [mode, end, start, event] = scan_window(size, x);
+    generated_scanner::omega_deliver([
+        mode, end, start, event, x[0], x[6], size as u64, depth, x[1],
     ]).1
 }
 
-/// A partial block always leaves batch mode, including a zero-byte run.
+/// Even an empty ASCII prefix returns to a single window at the same byte.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 2, start <= pos, pos + 8 <= size <= 65535,
-    ensures r[0] == mode, r[2] == start, r[3] == 1,
+    requires mode <= 2, start <= pos, pos + 8 <= size <= 65535, depth <= 64,
+    ensures r[0] == mode, r[2] == start, r[3] == 1, r[5] == depth,
         pos <= r[1] <= pos + 8, r[1] <= size,
         r[4] == (if r[1] == pos + 8 && r[1]+8 <= size { 1int } else { 0 }),
         r[1] == pos ==> scan_rank(r[0], r[4]) < scan_rank(mode, 1),
 ))]
-pub fn scanner_block(size: usize, pos: usize, start: usize, mode: u64, b: [u8; 8]) -> [u64; 5] {
+pub fn scanner_block(size: usize, pos: usize, start: usize, mode: u64, b: [u8; 8], depth: u64) -> [u64; 6] {
     let (_, [len]) = omega_ascii_run([mode, b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64,
         b[4] as u64, b[5] as u64, b[6] as u64, b[7] as u64]);
-    let [kind, end] = run_end(pos, len, size);
-    generated_scanner::omega_block([mode, end, start as u64, kind, size as u64]).1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos <= size <= 65535, len <= 8,
-    ensures r[1] == pos + len,
-        r[0] == (if pos + len > size { 0int } else if len == 8 { 2 } else { 1 }),
-))]
-pub fn run_end(pos: usize, len: u64, size: usize) -> [u64; 2] {
-    generated_tokens::omega_run_end([pos as u64, len, size as u64]).1
+    generated_scanner::omega_block([mode, pos as u64, start as u64, len, size as u64, depth]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -13681,7 +13660,7 @@ pub fn run_end(pos: usize, len: u64, size: usize) -> [u64; 2] {
                 else if (c == 41 || c == 93) && depth > 0 { depth - 1 } else { depth as int }),
 ))]
 pub fn nesting(depth: u64, c: u8) -> Option<u64> {
-    let (_, [action]) = generated_tokens::omega_nesting([depth, c as u64]);
+    let (_, [action]) = generated_scanner::omega_nesting([depth, c as u64]);
     match action {
         65 => None,
         _ => Some(action),
@@ -13803,23 +13782,9 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
             r.3 == (if high == 0 { u as int } else { 65536 + (high-55296)*1024 + (u-56320) }),
 ))]
 pub fn finish_unit(high: u64, u: u64) -> (u64, u64, u64, u64) {
-    let (_, [action, state, pending]) = generated_text::omega_finish([high, u]);
-    let (event, value) = match action {
-        1 => (1, u),
-        2 => (2, 0),
-        3 => (1, generated_text::omega_join([high, u]).1[0]),
-        4 => (3, 0),
-        _ => (0, 0),
-    };
+    let (_, [event, state, pending, value]) =
+        generated_text::omega_finish([high, u, high % 1024, u % 1024]);
     (event, state, pending, value)
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires used <= 128, 1 <= width <= 4,
-    ensures r == (used + width <= 128),
-))]
-pub fn text_room(used: usize, width: usize) -> bool {
-    generated_text::omega_text_room([used as u64, width as u64]).1[0] == 1
 }
 
 /// Feed one byte, including the zero sentinel. The prefix never includes
@@ -13837,11 +13802,12 @@ pub fn text_room(used: usize, width: usize) -> bool {
 ))]
 pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
     let [next, event, value] = text_step(state, c);
-    let unit = match event {
-        4 | 5 => generated_text::omega_hex_append([prefix, value]).1[0],
-        _ => 0,
+    let (_, [unit]) = generated_text::omega_partial([event, prefix, value]);
+    let (action, mode, pending, scalar) = if event == 5 {
+        finish_unit(high, unit)
+    } else {
+        (0, 0, 0, 0)
     };
-    let (action, mode, pending, scalar) = finish_unit(high, unit);
     generated_scanner::omega_decode([event, next, high, unit, value, action, mode, pending, scalar]).1
 }
 
@@ -13863,16 +13829,16 @@ pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
     }),
 ))]
 fn quote_write(event: u64, value: u64, used: usize, phase: u64, next: u64) -> ([u64; 4], [u8; 4]) {
-    let (bytes, width, fits) = if event == 4 {
-        let (buf, n) = scalar_bytes(value).unwrap();
-        (buf, n, text_room(used, n))
+    let (b, width) = if event == 4 {
+        scalar_bytes(value).unwrap()
     } else {
-        ([(value % 256) as u8, 0, 0, 0], 0, false)
+        ([0; 4], 0)
     };
-    let (_, step) = generated_scanner::omega_output([
-        event, text_room(used, 1) as u64, fits as u64, width as u64, phase, next,
+    let (_, [action, advance, decoder, count, a, b, c, d]) = generated_scanner::omega_output([
+        event, used as u64, width as u64, phase, next, value % 256,
+        b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64,
     ]);
-    (step, bytes)
+    ([action, advance, decoder, count], [a as u8, b as u8, c as u8, d as u8])
 }
 
 /// One quoted input byte. Only a continuing step can append to the buffer.
@@ -18884,49 +18850,44 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             size == src.len(), size <= 65535, used <= 4096, depth <= 64,
-            from <= start, start <= pos, pos <= size, mode <= 2, phase <= 2,
+            from <= start, start <= pos, pos <= size, mode <= 2, phase <= 1,
             mode != 1 || (start < pos && used < 4096),
             verus_proof_expr!(phase == 1 ==> pos+8 <= size),
-            verus_proof_expr!(phase == 2 ==> start == pos && pos < size && used < 4096
-                && src[pos as int] == 34),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((size - pos, verus_proof_expr!(scan_rank(mode, phase))));
-        match phase {
-            0 => {
-                let window = [look_byte(src, pos, 0), look_byte(src, pos, 1),
-                    look_byte(src, pos, 2), look_byte(src, pos, 3)];
-                let (scalar, width) = source_scalar(window);
-                let [after, end, origin, action, next, level] = scanner_step(size, [
-                    mode, window[0] as u64, window[1] as u64, window[2] as u64,
-                    scalar as u64, width, pos as u64, start as u64, used as u64,
-                ], depth);
-                start = origin as usize;
-                match action {
-                    1 | 3 => {
-                        mode = after;
-                        pos = end as usize;
-                        phase = next;
-                    }
-                    2 => return Ok(Some(Lexeme { start, end: end as usize, depth: level, decoded: None })),
-                    4 => return Err(ScanError::Tokens(start)),
-                    5 => return Err(ScanError::Span(start)),
-                    6 => return Err(ScanError::Depth(start)),
-                    7 => return Ok(None),
-                    _ => return Err(ScanError::Symbol(pos, scalar)),
-                }
-            }
+        let mut scalar = 0;
+        let [after, end, origin, action, next, level] = if phase == 1 {
+            let block = [src[pos], src[pos+1], src[pos+2], src[pos+3],
+                src[pos+4], src[pos+5], src[pos+6], src[pos+7]];
+            scanner_block(size, pos, start, mode, block, depth)
+        } else {
+            let window = [look_byte(src, pos, 0), look_byte(src, pos, 1),
+                look_byte(src, pos, 2), look_byte(src, pos, 3)];
+            let (code, width) = source_scalar(window);
+            scalar = code;
+            scanner_step(size, [
+                mode, window[0] as u64, window[1] as u64, window[2] as u64,
+                code as u64, width, pos as u64, start as u64, used as u64,
+            ], depth)
+        };
+        start = origin as usize;
+        match action {
             1 => {
-                let block = [src[pos], src[pos+1], src[pos+2], src[pos+3],
-                    src[pos+4], src[pos+5], src[pos+6], src[pos+7]];
-                let [_, end, _, _, batch] = scanner_block(size, pos, start, mode, block);
+                mode = after;
                 pos = end as usize;
-                phase = batch;
+                phase = next;
             }
-            _ => return match read_quote(src, pos, phase) {
+            2 => return Ok(Some(Lexeme { start, end: end as usize, depth: level, decoded: None })),
+            3 => return match read_quote(src, start, next) {
                 Ok((end, bytes)) => Ok(Some(Lexeme { start, end, depth, decoded: Some(bytes) })),
                 Err(e) => Err(e),
             },
+            4 => return Err(ScanError::Tokens(start)),
+            5 => return Err(ScanError::Span(start)),
+            6 => return Err(ScanError::Depth(start)),
+            7 => return Ok(None),
+            _ => return Err(ScanError::Symbol(pos, scalar)),
         }
     }
 }

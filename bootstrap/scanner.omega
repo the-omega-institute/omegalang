@@ -30,14 +30,52 @@ fn commit(mode:U64,pos:U64,start:U64,event:U64,valid:U64,at:U64,depth:U64,nested
         select(event==2,select(valid==1,level,depth),depth)];
 }
 
-// run_end returns 0 for an invalid span, 1 for a prefix and 2 for
-// eight bytes. Even a zero-length prefix leaves batch mode.
-fn block(mode:U64,pos:U64,start:U64,kind:U64,size:U64) -> Reg[5]
-    witness(mode=1,pos=9,start=0,kind=2,size=17)
-    requires mode<=2 && kind<=2 && pos<=65543 && size<=65535
-    ensures result==[mode,pos,start,select(kind<=0,5,1),select(kind==2,batch(size,pos),0)]
+// Only a word flush can leave the delimiter for the next transition.
+fn span(mode:U64,event:U64,after:U64,start:U64,pos:U64,end:U64,size:U64) -> U64
+    witness(mode=1,event=2,after=0,start=1,pos=2,end=2,size=2)
+    requires mode<=2 && event<=7 && after<=2 && size<=65535
+    ensures result==select(start<=pos,select(pos<=end,select(end<=size,
+        select(pos==end,select(mode==1,select(event==2,select(after<=0,1,0),0),0),1),0),0),0)
 {
-    return [mode,pos,start,select(kind<=0,5,1),select(kind==2,batch(size,pos),0)];
+    let flush=select(mode==1,select(event==2,select(after<=0,1,0),0),0);
+    let progress=select(pos==end,flush,1);
+    return select(start<=pos,select(pos<=end,select(end<=size,progress,0),0),0);
+}
+
+// Closing at depth zero saturates. Opening at 64 reports overflow.
+fn nesting(depth:U64,c:U64) -> U64
+    witness(depth=64,c=40) requires depth<=64 && c<=255
+    ensures result==select(c==40,depth+1,select(c==91,depth+1,
+        select(c==41,select(depth<=0,1,depth)-1,select(c==93,select(depth<=0,1,depth)-1,depth))))
+{
+    let close=select(depth<=0,1,depth)-1;
+    let other=select(c==41,close,select(c==93,close,depth));
+    return select(c==40,depth+1,select(c==91,depth+1,other));
+}
+
+// Consume the window result as one unit. An unconsumed delimiter keeps
+// the old depth until the next window actually emits that delimiter.
+fn deliver(r:Reg[4],mode:U64,pos:U64,size:U64,depth:U64,a:U64) -> Reg[6]
+    witness(r=[0,2,1,2],mode=0,pos=1,size=3,depth=1,a=40)
+    requires r[0]<=2 && r[1]<=65539 && r[3]<=7 && mode<=2 && size<=65535 && depth<=64 && a<=255
+    ensures result==commit(r[0],r[1],r[2],r[3],span(mode,r[3],r[0],r[2],pos,r[1],size),
+        pos,depth,nesting(depth,a),size)
+{
+    let fit=span(mode,r[3],r[0],r[2],pos,r[1],size);
+    return commit(r[0],r[1],r[2],r[3],fit,pos,depth,nesting(depth,a),size);
+}
+
+// Same six fields as deliver. A short block, including an empty
+// prefix, always requests a single window at the first unread byte.
+fn block(mode:U64,pos:U64,start:U64,n:U64,size:U64,depth:U64) -> Reg[6]
+    witness(mode=1,pos=1,start=0,n=8,size=17,depth=2)
+    requires mode<=2 && pos<=65535 && n<=8 && size<=65535 && depth<=64
+    ensures result==[mode,pos+n,start,select(pos+n<=size,1,5),
+        select(pos+n<=size,select(n==8,batch(size,pos+n),0),0),depth]
+{
+    let end=pos+n;
+    let next=select(n==8,batch(size,end),0);
+    return [mode,end,start,select(end<=size,1,5),select(end<=size,next,0),depth];
 }
 
 // text_step provides the raw event. Only hexadecimal events consume
@@ -57,25 +95,32 @@ fn decode(event:U64,next:U64,high:U64,unit:U64,value:U64,action:U64,
         select(event==4,unit,0),write,select(event==5,scalar,value)];
 }
 
-// Action, advance, decoder and byte count. A raw byte and a completed
-// scalar need different amounts of space. Event 3 consumes only input.
-fn output(event:U64,raw:U64,scalar:U64,width:U64,phase:U64,next:U64) -> Reg[4]
-    witness(event=4,raw=1,scalar=1,width=4,phase=2,next=0)
-    requires event<=5 && raw<=1 && scalar<=1 && width<=4 && 2<=phase && phase<=3 && next<=7
+// A raw byte copies exactly one byte, even when it is not ASCII.
+// Only a decoded scalar uses the proposed UTF-8 encoding.
+fn output(event:U64,used:U64,width:U64,phase:U64,next:U64,raw:U64,b:Reg[4]) -> Reg[8]
+    witness(event=4,used=124,width=4,phase=2,next=0,raw=0,b=[240,159,152,128])
+    requires event<=5 && used<=128 && width<=4 && 2<=phase && phase<=3 && next<=7 && raw<=255
+        && b[0]<=255 && b[1]<=255 && b[2]<=255 && b[3]<=255
     ensures result==[
         select(event<=0,0,select(event==1,select(phase<=2,1,7),
-            select(event==2,select(raw<=0,6,2),select(event==3,2,
-                select(event==4,select(scalar<=0,6,2),5))))),
-        select(event<=0,0,select(event==5,0,select(event==2,raw,select(event==4,scalar,1)))),
+            select(event==2,select(used<=127,2,6),select(event==3,2,
+                select(event==4,select(used+width<=128,2,6),5))))),
+        select(event<=0,0,select(event==5,0,select(event==2,select(used<=127,1,0),
+            select(event==4,select(used+width<=128,1,0),1)))),
         select(event==1,8,next),
-        select(event==2,raw,select(event==4,select(scalar<=0,0,width),0))]
+        select(event==2,select(used<=127,1,0),select(event==4,select(used+width<=128,width,0),0)),
+        select(event==4,b[0],raw),select(event==4,b[1],0),
+        select(event==4,b[2],0),select(event==4,b[3],0)]
 {
-    let write=select(event==2,select(raw<=0,6,2),select(event==3,2,
-        select(event==4,select(scalar<=0,6,2),5)));
-let action=select(event<=0,0,select(event==1,select(phase<=2,1,7),write));
-    let advance=select(event==2,raw,select(event==4,scalar,1));
-    let count=select(event==2,raw,select(event==4,select(scalar<=0,0,width),0));
-    return [action,select(event<=0,0,select(event==5,0,advance)),select(event==1,8,next),count];
+    let write=select(event==2,select(used<=127,2,6),select(event==3,2,
+        select(event==4,select(used+width<=128,2,6),5)));
+    let action=select(event<=0,0,select(event==1,select(phase<=2,1,7),write));
+    let advance=select(event<=0,0,select(event==5,0,select(event==2,select(used<=127,1,0),
+        select(event==4,select(used+width<=128,1,0),1))));
+    let count=select(event==2,select(used<=127,1,0),select(event==4,select(used+width<=128,width,0),0));
+    return [action,advance,select(event==1,8,next),count,
+        select(event==4,b[0],raw),select(event==4,b[1],0),
+        select(event==4,b[2],0),select(event==4,b[3],0)];
 }
 
 // Operands, both halves of the body vocabulary and the header.

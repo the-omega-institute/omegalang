@@ -18,17 +18,6 @@ fn reduce(s: Reg[1], threshold: Reg[1]) -> (bool, Reg[1])
     else { return (false, s); }
 }
 
-// The lexer advances only when the entire byte span fits in the source.
-fn take(remaining: Reg[1], span: Reg[1]) -> (bool, Reg[1])
-    witness(remaining=[7],span=[3])
-    requires remaining[0] <= 65535 && span[0] <= 65535
-    ensures result.0 == true ==> (forall i in 0..1 => remaining[i] >= span[i] && result.1[i] == remaining[i] - span[i])
-    ensures result.0 == false ==> (exists i in 0..1 => remaining[i] < span[i]) && result.1 == remaining
-{
-    if remaining >= span { return (true, remaining - span); }
-    else { return (false, remaining); }
-}
-
 // OC01 wires 1 and 2 are false and true. Operations 0..3 are NOT,
 // AND, OR and XOR. Keep equal nonconstant XOR inputs for the OS01 proof.
 fn gate_route(op:U64, a:U64, b:U64) -> U64

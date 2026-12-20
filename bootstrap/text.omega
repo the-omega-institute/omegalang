@@ -62,14 +62,13 @@ fn scale32(n:U64) -> U64
     return sixteen+sixteen;
 }
 
+// The caller supplies the low ten bits of each UTF-16 code unit.
 fn join(hi:U64,lo:U64) -> U64
-    witness(hi=55357,lo=56832)
-    requires 55296<=hi && hi<=56319 && 56320<=lo && lo<=57343
-    ensures result==65536+scale32(scale32(hi-55296))+(lo-56320)
+    witness(hi=61,lo=512)
+    requires hi<=1023 && lo<=1023
+    ensures result==65536+scale32(scale32(hi))+lo
 {
-    let h=hi-55296;
-    let l=lo-56320;
-    return 65536+scale32(scale32(h))+l;
+    return 65536+scale32(scale32(hi))+lo;
 }
 
 // A continuation contributes six bits to the accumulated scalar.
@@ -144,26 +143,39 @@ fn text_step(mode:U64,c:U64) -> Reg[3]
     return [next,event,select(mode<=0,c,select(mode==1,escape(c),hex(c)))];
 }
 
-// Return the operation, next scanner state and pending high surrogate.
+// Only digit events extend the partial code unit. Both select arms
+// execute, so keep the nibble in range even on an invalid escape.
+fn partial(event:U64,prefix:U64,value:U64) -> U64
+    witness(event=5,prefix=3459,value=13)
+    requires event<=5 && prefix<=4095
+    ensures result==select(event<=3,0,hex_append(prefix,select(value<=15,value,0)))
+{
+    let digit=select(value<=15,value,0);
+    return select(event<=3,0,hex_append(prefix,digit));
+}
+
 // Route 4 distinguishes an escaped zero from an invalid surrogate pair.
-fn finish(high:U64,u:U64) -> Reg[3]
+fn route(high:U64,u:U64) -> U64
     witness(high=55357,u=56832) requires high<=65535 && u<=65535
-    ensures result==[
-        select(high<=0,select(u<=0,4,unit(0,u)),
-            select(55296<=high,select(high<=56319,unit(1,u),0),0)),
-        select(high<=0,select(unit(0,u)==2,6,0),0),
-        select(high<=0,select(unit(0,u)==2,u,0),0)]
+    ensures result==select(high<=0,select(u<=0,4,unit(0,u)),
+            select(55296<=high,select(high<=56319,unit(1,u),0),0))
 {
     let first=select(u<=0,4,unit(0,u));
     let second=select(55296<=high,select(high<=56319,unit(1,u),0),0);
-    return [select(high<=0,first,second),
-        select(high<=0,select(unit(0,u)==2,6,0),0),
-        select(high<=0,select(unit(0,u)==2,u,0),0)];
+    return select(high<=0,first,second);
 }
 
-fn text_room(used:U64,width:U64) -> U64
-    witness(used=124,width=4) requires used<=128 && 1<=width && width<=4
-    ensures result==select(used+width<=128,1,0)
+// A joined pair and a single scalar have the same delivery action.
+fn finish(high:U64,u:U64,hi:U64,lo:U64) -> Reg[4]
+    witness(high=55357,u=56832,hi=61,lo=512)
+    requires high<=65535 && u<=65535 && hi<=1023 && lo<=1023
+    ensures result==[
+        select(route(high,u)==3,1,select(route(high,u)==4,3,route(high,u))),
+        select(route(high,u)==2,6,0),select(route(high,u)==2,u,0),
+        select(route(high,u)==1,u,select(route(high,u)==3,join(hi,lo),0))]
 {
-    return select(used+width<=128,1,0);
+    let kind=route(high,u);
+    let action=select(kind==3,1,select(kind==4,3,kind));
+    let scalar=select(kind==1,u,select(kind==3,join(hi,lo),0));
+    return [action,select(kind==2,6,0),select(kind==2,u,0),scalar];
 }
