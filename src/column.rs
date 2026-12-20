@@ -13480,27 +13480,23 @@ verus! {
     pub open spec fn scan_rank(mode: u64, phase: u64) -> int {
         if phase >= 2 { 0 } else if phase == 1 { 3 } else if mode == 1 { 2 } else { 1 }
     }
+
+    pub open spec fn unicode_blank(c: u64) -> bool {
+        c == 133 || c == 160 || c == 5760 || 8192 <= c <= 8202 ||
+        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires c <= 1114111,
-    ensures r == (c == 133 || c == 160 || c == 5760 || 8192 <= c <= 8202 ||
-        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288),
-))]
-pub fn unicode_space(c: u32) -> bool {
-    generated_tokens::omega_unicode_space([c as u64]).1[0] == 1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 1,
-        x[4] == 1 ==> x[1] >= 128,
+    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 4294967295,
+        x[1] < 128 ==> x[4] < 128,
         1 <= x[5] <= 4, x[6] <= size <= 65535, x[7] <= 65535, x[8] <= 4096,
     ensures r[0] <= 2, r[3] <= 4 || r[3] == 7,
         (r[3] == 7) == (x[6] == size && x[0] != 1), x[6] <= r[1] <= x[6] + 4,
         r[2] == (if x[0] == 0 && r[3] != 7 { x[6] } else { x[7] }),
-        (r[3] == 4) == (x[6] < size && x[0] == 0 && x[8] == 4096 && x[4] == 0
+        (r[3] == 4) == (x[6] < size && x[0] == 0 && x[8] == 4096 && !unicode_blank(x[4])
             && !(9 <= x[1] <= 13) && x[1] != 32 && !(x[1] == 47 && x[2] == 47)),
-        (r[3] == 3) == (x[6] < size && x[0] == 0 && x[1] == 34 && x[4] == 0 && x[8] < 4096),
+        (r[3] == 3) == (x[6] < size && x[0] == 0 && x[1] == 34 && x[8] < 4096),
         r[3] == 3 || r[3] == 2 ==> r[0] == 0,
         x[0] != 1 && (r[3] == 2 || (r[0] == 1 && r[3] == 1)) ==> x[8] < 4096,
         x[0] == 1 && x[1] == 0 ==> r[0] == 0 && r[1] == x[6] && r[3] == 2,
@@ -13524,8 +13520,8 @@ pub fn valid_span(size: usize, pos: usize, mode: u64, step: [u64; 4]) -> bool {
 
 /// A delimiter can remain at the cursor only after delivering a word.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 1,
-        x[4] == 1 ==> x[1] >= 128,
+    requires x[0] <= 2, x[1] <= 255, x[2] <= 255, x[3] <= 255, x[4] <= 4294967295,
+        x[1] < 128 ==> x[4] < 128,
         1 <= x[5] <= 4, x[7] <= x[6] <= size <= 65535, x[8] <= 4096,
         x[0] == 1 ==> x[7] < x[6] && x[8] < 4096, depth <= 64,
     ensures r[0] <= 2, r[3] <= 7,
@@ -18804,10 +18800,9 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
                 let window = [look_byte(src, pos, 0), look_byte(src, pos, 1),
                     look_byte(src, pos, 2), look_byte(src, pos, 3)];
                 let (scalar, width) = source_scalar(window);
-                let space = scalar <= 0x10ffff && unicode_space(scalar);
                 let [after, end, origin, action, next, level] = scanner_step(size, [
                     mode, window[0] as u64, window[1] as u64, window[2] as u64,
-                    space as u64, width, pos as u64, start as u64, used as u64,
+                    scalar as u64, width, pos as u64, start as u64, used as u64,
                 ], depth);
                 start = origin as usize;
                 match action {

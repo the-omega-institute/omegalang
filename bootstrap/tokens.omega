@@ -105,7 +105,7 @@ fn decimal_last(d: U64) -> U64
 
 // Unicode White_Space outside ASCII. The ASCII classes belong to kind.
 fn unicode_space(c:U64) -> U64
-    witness(c=12288) requires c<=1114111
+    witness(c=12288) requires c<=4294967295
     ensures result==select(c==133,1,select(c==160,1,select(c==5760,1,
         select(c<=8191,0,select(c<=8202,1,select(c==8232,1,select(c==8233,1,
         select(c==8239,1,select(c==8287,1,select(c==12288,1,0))))))))))
@@ -163,14 +163,14 @@ fn advance(mode:U64,a:U64,b:U64,c:U64,space:U64,width:U64,pos:U64,start:U64,coun
 }
 
 // End of source is event 7. An unfinished word still has one delivery.
-fn window(mode:U64,a:U64,b:U64,c:U64,space:U64,width:U64,pos:U64,start:U64,count:U64,size:U64) -> Reg[4]
-    witness(mode=1,a=0,b=0,c=0,space=0,width=1,pos=3,start=0,count=1,size=3)
-    requires mode<=2 && a<=255 && b<=255 && c<=255 && space<=1 && 1<=width && width<=4
+fn window(mode:U64,a:U64,b:U64,c:U64,scalar:U64,width:U64,pos:U64,start:U64,count:U64,size:U64) -> Reg[4]
+    witness(mode=1,a=0,b=0,c=0,scalar=0,width=1,pos=3,start=0,count=1,size=3)
+    requires mode<=2 && a<=255 && b<=255 && c<=255 && scalar<=4294967295 && 1<=width && width<=4
         && pos<=65535 && start<=65535 && count<=4096 && size<=65535 && pos<=size
     ensures result==select(cursor(size,pos,mode)==2,[0,pos,start,7],
-        advance(mode,a,b,c,space,width,pos,start,count))
+        advance(mode,a,b,c,unicode_space(scalar),width,pos,start,count))
 {
-    let row=advance(mode,a,b,c,space,width,pos,start,count);
+    let row=advance(mode,a,b,c,unicode_space(scalar),width,pos,start,count);
     return select(cursor(size,pos,mode)==2,[0,pos,start,7],row);
 }
 
