@@ -426,14 +426,19 @@ interval for unqualified calls. Every instance sees only functions that
 precede the entire group. Widths are compared numerically,
 so `[8,08]` repeats the same width and fails.
 
-The declaration rules compare fixed words byte by byte and require both
+The [scanner](bootstrap/scanner.omega) compares fixed words byte by byte and requires both
 ends to coincide. For example, `@instantiateX` fails at `instantiateX`.
 [Omega](bootstrap/terminal.omega) compares the captured width name.
 A mismatch preserves the visible interval. [Verus](src/column.rs) checks
 the complete spellings, the read and scope decisions, path and list
 transitions, width use, instance order and expansion cost.
-The cursor reads the declaration head on the actual token slice. Omega
-combines the last match with the scope decision. Verus checks the exact
+The cursor reads the declaration head on the actual token slice.
+[advance](bootstrap/decl.omega) selects the first error, the binding to
+store and the token count to consume. For example, `module compiler::`
+needs an identifier, while `module compiler::rewrite` needs a semicolon.
+An alias leaves the next token for the type reader. Rust supplies the
+requested spelling, identifier and width facts, stores bindings and
+executes the cursor loop. Verus checks the exact
 path span, the original interval visible to every instance, the repeated
 binder and the ordered list of distinct numeric widths against their
 source tokens. A rejected head leaves the cursor unchanged.

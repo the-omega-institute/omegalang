@@ -117,7 +117,7 @@ fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
 
 [声明规则](bootstrap/decl.omega) 决定下一步读取什么词元、执行什么声明动作。新模块清空局部别名，重新确定可见函数的起点。同组实例只能看到本模块中先于整组声明的函数。位宽按数值比较，`[8,08]` 会报重复。
 
-声明规则逐字节比较固定词，要求两边同时结束。例如 `@instantiateX` 会在 `instantiateX` 处报错。[Omega](bootstrap/terminal.omega) 比较先前捕获的位宽名。匹配失败时可见区间保持原样。[Verus](src/column.rs) 核对完整拼写、读取动作、作用域变化、路径和列表的转移、位宽参数用途、实例次序和展开用量。游标直接从词元切片读取声明头。Omega 把最后一个词元的匹配和作用域决定合在一起。Verus 核对路径切片、整组实例可见的原区间、两次写出的参数名以及按原序读取且数值互异的位宽列表。声明头被拒绝时游标保持原位。
+[扫描器](bootstrap/scanner.omega)逐字节比较固定词，要求两边同时结束。例如 `@instantiateX` 会在 `instantiateX` 处报错。[Omega](bootstrap/terminal.omega) 比较先前捕获的位宽名。匹配失败时可见区间保持原样。[Verus](src/column.rs) 核对完整拼写、读取动作、作用域变化、路径和列表的转移、位宽参数用途、实例次序和展开用量。游标直接从词元切片读取声明头。[advance](bootstrap/decl.omega) 选择首个错误、要记录的绑定和消费的词元数。`module compiler::` 缺少名称，`module compiler::rewrite` 缺少分号。别名把下一个词元留给类型读取器。Rust 提供请求的拼写、名称与位宽信息，保存绑定并执行游标循环。Verus 核对路径切片、整组实例可见的原区间、两次写出的参数名以及按原序读取且数值互异的位宽列表。声明头被拒绝时游标保持原位。
 
 [声明循环](src/column.rs) 在模块切换时清空别名表。读取别名时先解析类型，再检查分号，最后绑定名称。因此 `type T=Unknown` 会先报告未知类型。后续模块可以用完整路径调用先前模块导出的函数。
 
