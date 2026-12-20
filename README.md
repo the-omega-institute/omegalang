@@ -166,8 +166,15 @@ use a chain of premises. Rust supplies the operands and reports capacity
 at the original operator. Inlining, validation, Rust output, proof rows
 and circuits read the same ordered records.
 
-[bind_ssa](src/column.rs) connects projection lookup, insertion and the
-width check. With a full table an existing sum still binds its original
+[SSA rules](bootstrap/ssa.omega) choose the next result slot, stop on the
+first miss, and allow a scalar retry using proven pairs. With two slots,
+if only the first matches, its equivalence remains available but the
+partial result is discarded. Rust reads the actual keys and stores the
+pairs. Verus checks the loop and the returned slots against the index.
+
+[bind_ssa](src/column.rs) uses the action and slot returned by `intern`.
+An exact hit precedes a lookup in the frozen body or a new insertion.
+With a full table an existing sum still binds its original
 slot and retains its width check. A projected selection reuses the value
 of an existing slot. The proof assumes the supplied projections agree
 under evaluation and the index describes the current ordered nodes.
@@ -1113,7 +1120,7 @@ arithmetic conversions for MM0 verification on the witness.
 
 An ordinary or guarded success contract can describe
 `select(n==1,[0,2],[2,0])` as `[select(n==1,0,2),select(n==1,2,0)]`,
-or use the two forms in reverse. [Omega](bootstrap/wiring.omega) enables
+or use the two forms in reverse. [Omega](bootstrap/ssa.omega) enables
 reuse only while the body node count is unchanged. When both forms
 exist, the compiler records a pair for nested selections and equality
 checks. [Omega](bootstrap/terminal.omega) tries the original operands
@@ -1121,7 +1128,7 @@ first. After a miss it advances the last operand with an unused
 alternative, in the order left, right, true arm, false arm. At most
 16 complete keys can be tried. No lookup creates a node.
 
-[Omega](bootstrap/wiring.omega) permits a register contract to try direct
+[Omega](bootstrap/ssa.omega) permits a register contract to try direct
 comparisons even without a shared flag. A missing scalar projection
 resumes ordinary elaboration with all intermediate width checks.
 [Verus](src/column.rs) checks the whole comparison from low to high
