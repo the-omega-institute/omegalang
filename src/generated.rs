@@ -576,3 +576,57 @@ pub fn omega_bit_action(x: [u64; 4]) -> (bool, [u64; 1]) {
     (true, [t2])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 63u64 && x[1] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { x[5] as int };
+                let t1 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { x[5] as int };
+                let t2 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { x[6] as int };
+                let t3 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { x[6] as int };
+                let t4 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { x[7] as int };
+                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { x[7] as int };
+                let t6 = (x[0] as int) + (1u64 as int);
+                let t7 = if (1u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
+                let t8 = if (x[1] as int) <= (1u64 as int) { t7 as int } else { 0u64 as int };
+                let t9 = if (1u64 as int) <= (t8 as int) { t6 as int } else { t6 as int };
+                let t10 = if (1u64 as int) <= (t8 as int) { 1u64 as int } else { 0u64 as int };
+                let t11 = if (1u64 as int) <= (t8 as int) { x[2] as int } else { x[3] as int };
+                let t12 = if (1u64 as int) <= (t8 as int) { x[3] as int } else { x[2] as int };
+                let t13 = if (1u64 as int) <= (t8 as int) { t1 as int } else { t1 as int };
+                let t14 = if (1u64 as int) <= (t8 as int) { 0u64 as int } else { x[4] as int };
+                let t15 = if (1u64 as int) <= (t8 as int) { x[3] as int } else { x[3] as int };
+                let t16 = if (1u64 as int) <= (t8 as int) { t3 as int } else { t3 as int };
+                let t17 = if (1u64 as int) <= (t8 as int) { 0u64 as int } else { x[2] as int };
+                let t18 = if (1u64 as int) <= (t8 as int) { 0u64 as int } else { t5 as int };
+                let t19 = if (1u64 as int) <= (t8 as int) { x[2] as int } else { x[2] as int };
+                let t20 = if (1u64 as int) <= (t8 as int) { t1 as int } else { x[4] as int };
+                r.1[0] == t9 && r.1[1] == t10 && r.1[2] == t11 && r.1[3] == t12 && r.1[4] == t13 && r.1[5] == t14 && r.1[6] == t15 && r.1[7] == t16 && r.1[8] == t14 && r.1[9] == t17 && r.1[10] == t18 && r.1[11] == t19 && r.1[12] == t15 && r.1[13] == t20
+            },
+))]
+pub fn omega_chain(x: [u64; 8]) -> (bool, [u64; 14]) {
+    assert!(x[0] <= 63u64 && x[1] <= 1u64);
+    let t0 = 1u64;
+    let t1 = if x[0] <= 0u64 { t0 } else { x[5] };
+    let t2 = 1u64;
+    let t3 = if x[0] <= 0u64 { t2 } else { x[6] };
+    let t4 = 1u64;
+    let t5 = if x[0] <= 0u64 { t4 } else { x[7] };
+    let t6 = x[0].checked_add(1u64).unwrap();
+    let t7 = if 1u64 <= x[1] { 1u64 } else { 0u64 };
+    let t8 = if x[1] <= 1u64 { t7 } else { 0u64 };
+    let t9 = if 1u64 <= t8 { t6 } else { t6 };
+    let t10 = if 1u64 <= t8 { 1u64 } else { 0u64 };
+    let t11 = if 1u64 <= t8 { x[2] } else { x[3] };
+    let t12 = if 1u64 <= t8 { x[3] } else { x[2] };
+    let t13 = if 1u64 <= t8 { t1 } else { t1 };
+    let t14 = if 1u64 <= t8 { 0u64 } else { x[4] };
+    let t15 = if 1u64 <= t8 { x[3] } else { x[3] };
+    let t16 = if 1u64 <= t8 { t3 } else { t3 };
+    let t17 = if 1u64 <= t8 { 0u64 } else { x[2] };
+    let t18 = if 1u64 <= t8 { 0u64 } else { t5 };
+    let t19 = if 1u64 <= t8 { x[2] } else { x[2] };
+    let t20 = if 1u64 <= t8 { t1 } else { x[4] };
+    (true, [t9, t10, t11, t12, t13, t14, t15, t16, t14, t17, t18, t19, t15, t20])
+}
+

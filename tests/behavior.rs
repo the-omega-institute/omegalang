@@ -5942,6 +5942,50 @@ fn assert_public_images(b: &finite::Bundle) {
 }
 
 #[test]
+fn proof_chains_match_every_unsigned_prefix_and_split_pin() {
+    let wire = |b: bool| 1 + u16::from(b);
+    let word = |v: u64| std::array::from_fn(|i| wire((v >> i) & 1 != 0));
+    let max = u64::MAX;
+    let high = 1u64 << 63;
+    for (a,b,c) in [
+        (0,0,0), (1,1,0), (1,2,3), (3,2,1), (max,max,max), (high,high-1,high),
+        (1,high-1,max), (high-1,1,high), (max,1,0), (max/3,max/5,max/7),
+    ] {
+        let mut circuit = finite::Circuit::default();
+        let (x,y,z) = (word(a),word(b),word(c));
+        let order = column::proof_chain(&mut circuit,false,&x,&y,&z).unwrap();
+        let debit = column::proof_chain(&mut circuit,true,&x,&y,&z).unwrap();
+        for i in 0..64 {
+            let base = 1u128 << (i+1);
+            let [l,m,h] = [a,b,c].map(|v| v as u128 % base);
+            assert_eq!(order[i], [wire(m<l),wire(h<m),wire(h<l),x[i],y[i],z[i]]);
+            let half = base/2;
+            let incoming = l%half + m%half >= half;
+            assert_eq!(debit[i], [wire(l+m>=base),wire((l+m)%base<m),1,x[i],y[i],wire(incoming)]);
+        }
+    }
+}
+
+#[test]
+fn proof_chains_stop_at_the_first_failed_nand() {
+    struct Stop(usize);
+    impl GateHost for Stop {
+        fn nand(&mut self, _: u16, _: u16) -> Result<u16> {
+            self.0 += 1;
+            assert!(self.0 <= 37);
+            if self.0 == 37 { Err("wire table full".into()) } else { Ok(self.0 as u16 + 5) }
+        }
+        fn complement(&self, _: u16) -> u16 { 0 }
+        fn save_site(&mut self, _: [u16;5]) {}
+    }
+    for debit in [false,true] {
+        let mut host = Stop(0);
+        let err = column::proof_chain(&mut host,debit,&[3;64],&[4;64],&[5;64]).unwrap_err();
+        assert_eq!((host.0,err.as_str()),(37,"wire table full"));
+    }
+}
+
+#[test]
 fn finite_bit_plans_propagate_flags_and_gate_both_mismatches() {
     let wire = |bit: bool| 1 + u16::from(bit);
     let mut circuit = finite::Circuit::default();

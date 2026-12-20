@@ -358,8 +358,14 @@ Omega matches either addend by its complete identity. Both operations
 and their width checks stay in the program. This rule excludes wrapping
 limbs. When the input bounds alone do not establish the subtraction,
 the finite proof uses the fact that each prefix borrow implies the
-corresponding carry. Verus checks this step on the ripple plans. Rust
-supplies earlier SSA definitions and binds the wires in bit order.
+corresponding carry. [Omega](bootstrap/column.omega) selects each
+column's operands, initial flags, next index and three LRAT split pins.
+For a debit, the low sum feeds the subtraction. For an order path
+`a <= b <= c`, the same loop propagates the borrows of `b-a`, `c-b`
+and `c-a`. [Verus](src/column.rs) checks the actual 64 rows, including
+the implication from the third borrow to at least one of the first two.
+This assumes the host supplies the right SSA words, preserves the rows
+and implements the NAND and complement cache contracts.
 L0 checks the resulting LRAT proof against the emitted circuit.
 
 If direct comparisons and intervals do not suffice, Omega selects

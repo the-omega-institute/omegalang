@@ -17531,7 +17531,7 @@ pub(crate) fn emit_compare<H: GateHost>(host: &mut H, step: u64, a: &[u16;64], b
 // is bounded by the carry, subtracting a summand preserves that order.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        ordered_gates(r.0), ordered_gates(r.1),
+        ripple_ok(r.0,false,false), ripple_ok(r.1,true,true),
         forall|x:bool,y:bool,c:bool,b:bool| (b ==> c) ==> {
             let add = bit_outputs(r.0,x,y,c);
             (#[trigger] bit_outputs(r.1,bit_outputs(r.0,x,y,c).0,y,b)).1 ==> add.1
@@ -17539,6 +17539,106 @@ pub(crate) fn emit_compare<H: GateHost>(host: &mut H, step: u64, a: &[u16;64], b
 ))]
 pub fn debit_plans() -> (BitPlan, BitPlan) {
     (ripple_plan(false, false), ripple_plan(true, true))
+}
+
+// Three output flags followed by three local split pins. Debit rows
+// reserve the third flag and use the low sum as the next left input.
+type ProofPins = [u16;6];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn chain_safe(t: Seq<bool>, debit: bool, row: ProofPins) -> bool {
+        let a = t[row[0] as int];
+        let b = t[row[1] as int];
+        let c = t[row[2] as int];
+        if debit { b ==> a } else { c ==> a || b }
+    }
+
+    pub open spec fn chain_link(t: Seq<bool>, debit: bool, w: [u16;3], prev: ProofPins, row: ProofPins) -> bool {
+        let a = t[w[0] as int] as int;
+        let b = t[w[1] as int] as int;
+        let c = t[w[2] as int] as int;
+        let x = t[prev[0] as int] as int;
+        let y = t[prev[1] as int] as int;
+        let z = t[prev[2] as int] as int;
+        &&& row[3] == w[0] && row[4] == w[1]
+        &&& chain_safe(t,debit,row)
+        &&& if debit {
+            let total = a+b+x;
+            &&& row[5] == prev[0] && row[2] == 1
+            &&& t[row[0] as int] == (total >= 2)
+            &&& t[row[1] as int] == (total - (if total >= 2 { 2int } else { 0int }) < b+y)
+        } else {
+            &&& row[5] == w[2]
+            &&& t[row[0] as int] == (b < a+x)
+            &&& t[row[1] as int] == (c < b+y)
+            &&& t[row[2] as int] == (c < a+z)
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), i < 64,
+        ripple_ok(*add,false,false), ripple_ok(*sub,true,true),
+        i == 0 ==> prior == [1u16,1,1,1,1,1], chain_safe(old(host).levels(),debit,prior),
+    ensures r.is_ok() ==> {
+        &&& final(host).levels() == old(host).levels()
+        &&& r.unwrap().0 == i+1
+        &&& chain_link(old(host).levels(),debit,w,prior,r.unwrap().1)
+    },
+))]
+fn chain_bit<H: GateHost>(host: &mut H, i: usize, debit: bool, w: [u16;3],
+    prior: ProofPins, add: &BitPlan, sub: &BitPlan) -> Result<(usize,ProofPins),String>
+{
+    let (_, [next,mode,l,r,x,m,n,y,p,q,z,a,b,c]) = generated::omega_chain([
+        i as u64,debit as u64,w[0] as u64,w[1] as u64,w[2] as u64,
+        prior[0] as u64,prior[1] as u64,prior[2] as u64,
+    ]);
+    let first = if mode == 1 { add } else { sub };
+    let (low,h) = emit_bits(host,first,l as u16,r as u16,x as u16)?.unwrap();
+    let left = if mode == 1 { low } else { m as u16 };
+    let k = emit_bits(host,sub,left,n as u16,y as u16)?.unwrap().1;
+    let last = if mode == 1 { 1 } else {
+        emit_bits(host,sub,p as u16,q as u16,z as u16)?.unwrap().1
+    };
+    Ok((next as usize,[h,k,last,a as u16,b as u16,c as u16]))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let rows = r.unwrap();
+        &&& final(host).levels() == old(host).levels()
+        &&& forall|i:int| 0 <= i < 64 ==> chain_link(old(host).levels(),debit,
+            [a[i],b[i],c[i]],if i == 0 { [1u16,1,1,1,1,1] } else { rows[i-1] },#[trigger] rows[i])
+    },
+))]
+pub(crate) fn proof_chain<H: GateHost>(host: &mut H, debit: bool, a: &[u16;64],
+    b: &[u16;64], c: &[u16;64]) -> Result<[ProofPins;64],String>
+{
+    let (add,sub) = debit_plans();
+    let mut rows = [[1u16,1,1,1,1,1];64];
+    let mut prior = [1u16,1,1,1,1,1];
+    let mut i = 0usize;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(ripple_ok(add,false,false) && ripple_ok(sub,true,true)),
+            verus_proof_expr!(prior == if i == 0 { [1u16,1,1,1,1,1] } else { rows[i-1] }),
+            verus_proof_expr!(chain_safe(host.levels(),debit,prior)),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> chain_link(host.levels(),debit,
+                [a[j],b[j],c[j]],if j == 0 { [1u16,1,1,1,1,1] } else { rows[j-1] },#[trigger] rows[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let (next,row) = chain_bit(host,i,debit,[a[i],b[i],c[i]],prior,&add,&sub)?;
+        rows[i] = row;
+        prior = row;
+        i = next;
+    }
+    Ok(rows)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
