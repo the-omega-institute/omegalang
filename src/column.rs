@@ -2877,17 +2877,23 @@ impl Intern {
         },
     ))]
     pub fn binding(self, width: Option<u16>) -> Option<(Atom, Option<(Atom, Atom)>)> {
-        match self {
-            Self::Full => None,
-            Self::Source(a) => Some((a,None)),
-            Self::Reuse(i) | Self::Append(i) => {
-                let a = Atom::Temp(i);
-                Some((a, match width {
-                    Some(bits) => local_bound(a,bits),
-                    None => None,
-                }))
-            }
-        }
+        let (action, slot, src) = match self {
+            Self::Full => (0u64, 0usize, (0u64, 0u64)),
+            Self::Source(a) => (2, 0, key(a)),
+            Self::Reuse(i) => (3, i, (0, 0)),
+            Self::Append(i) => (4, i, (0, 0)),
+        };
+        let (given, bits) = match width { Some(w) => (1u64, w as u64), None => (0, 0) };
+        let (_, [kind, value, check]) = generated_ssa::omega_bind_value([
+            action, slot as u64, src.0, src.1, given, bits,
+        ]);
+        let atom = match kind {
+            0 => Atom::Param(value as usize),
+            1 => Atom::Const(value),
+            2 => Atom::Temp(value as usize),
+            _ => return None,
+        };
+        Some((atom, local_bound(atom, check as u16)))
     }
 }
 
@@ -11486,7 +11492,7 @@ impl NodeIndex {
                         assert(read(t) == selected_word(node,read));
                     }
                 }
-                return Some((t,None));
+                return Intern::Source(t).binding(width);
             }
         }
         self.record(nodes,node,base,body,cache).binding(width)
@@ -11901,6 +11907,19 @@ fn sum_order(enabled: bool, body: usize, size: usize, checks: usize, pair: (Atom
 
 impl WordCache {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == if *self is Off || pair.0 == pair.1 { 0u64 }
+            else if after { if sum { 2u64 } else { 0u64 } }
+            else if body == size { 1u64 } else { 0u64 },
+    ))]
+    fn equation_step(&self, after: bool, body: usize, size: usize, sum: bool, pair: (Atom,Atom)) -> u64 {
+        let same = same_bound(pair, (pair.1, pair.0));
+        generated_ssa::omega_equation_step([
+            after as u64, body as u64, size as u64, !matches!(self, Self::Off) as u64,
+            sum as u64, same as u64,
+        ]).1[0]
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires body <= nodes.len() <= 4096, old(self).aligned(nodes@.take(body as int)),
         ensures final(self).aligned(nodes@.take(body as int)),
             (*final(self) is Off) == (*old(self) is Off),
@@ -11914,7 +11933,7 @@ impl WordCache {
     {
         let x = pair.0;
         let y = bind_view(x,pair.1,view);
-        if body == nodes.len() && !same_bound((x,y),(y,x)) {
+        if self.equation_step(false, body, nodes.len(), false, (x,y)) == 1 {
             #[cfg(verus_keep_ghost)]
             proof! { assert(ext_equal(nodes@.take(body as int),nodes@)); }
             self.prepare(nodes);
@@ -11971,9 +11990,8 @@ impl NodeIndex {
             assert(ext_equal(nodes@.take(nodes.len() as int),nodes@));
             assert(ext_equal(self.entries().take(nodes.len() as int),self.entries()));
         }
-        if !sum || same_bound(eq,(eq.1,eq.0)) { return eq; }
-        let Some((checked,written)) = sum_order(!matches!(cache,WordCache::Off),
-            body,nodes.len(),checks,eq) else { return eq };
+        let enabled = cache.equation_step(true, body, nodes.len(), sum, eq) == 2;
+        let Some((checked,written)) = sum_order(enabled,body,nodes.len(),checks,eq) else { return eq };
         if !same_sum(nodes,body,checked,written) { return eq; }
         #[cfg(verus_keep_ghost)]
         proof! {

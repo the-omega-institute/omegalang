@@ -1442,6 +1442,14 @@ checks that exchanging the two inputs of an addition preserves its key
 and exact sum. [Rust](src/front.rs) supplies the local body, binds each
 temporary to its definition and records each new local check.
 
+[bind_value](bootstrap/ssa.omega) preserves a borrowed source's kind and
+full value. Both a reused and a new temporary keep the requested width
+check. For example, reusing an eight-bit sum still requires `t0 <= 255`.
+Borrowing the source of a proven identity such as `x+0` reuses the
+existing checks. `equation_step` consults the body's representatives only
+for distinct sources at the original body length. After normalization it
+allows regrouping only for a remaining distinct sum in an enabled contract.
+
 [Omega](bootstrap/decl.omega) determines how many initial nodes each
 operand needs. The compiler keeps the largest count across both ends of
 all recorded checks. Given this count and the original body length,
