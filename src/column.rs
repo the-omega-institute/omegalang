@@ -499,6 +499,7 @@ pub fn row_space(kind: u64, used: usize, count: usize) -> (u64, usize) {
 }
 
 struct ProofOutput {
+    value: i128,
     index_count: usize,
     mm0: (usize, u64),
     mm1: (usize, u64),
@@ -521,12 +522,16 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2,
     ensures r.ordered(), r.index_count == (if slot == 1 { 1int } else { 0 }),
-        (r.wrapper == 1) == (c.op == Op::Sub && c.x < c.y),
+        r.value == conversion(c.op,c.x as int,c.y as int,0),
+        (r.wrapper == 1) == (r.value < 0),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
+    let [low,high] = trace_word(matches!(c.op, Op::Sub),c.x,c.y);
+    let value = (high as i128 - 1) * 18446744073709551616i128 + low as i128;
     let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1]) =
-        generated_emit::omega_row_output([slot, matches!(c.op, Op::Sub) as u64, c.x, c.y]);
+        generated_emit::omega_row_output([slot,high]);
     ProofOutput {
+        value,
         index_count: index as usize,
         mm0: (r0 as usize,b0),
         mm1: (r1 as usize,b1),
@@ -820,10 +825,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
     let Some(slot) = proof_slot(i,len) else { return Err(PairError::Slot) };
     let plan = row_output(slot,c);
     let name = trace_name(t,&plan,slot,i,label)?;
-    let n = match c.op {
-        Op::Add => c.x as i128 + c.y as i128,
-        Op::Sub => c.x as i128 - c.y as i128,
-    };
+    let n = plan.value;
     expected.clear();
     actual.clear();
     let tag = [match write_terms(c.op,c.x,c.y,0,n,expected,actual) {
@@ -832,7 +834,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
     }];
     let (x,left) = decimal(c.x as u128,false);
     let (y,right) = decimal(c.y as u128,false);
-    let (z,at) = decimal(if n < 0 { (-n) as u128 } else { n as u128 },false);
+    let (z,at) = decimal(if plan.wrapper == 1 { (-n) as u128 } else { n as u128 },false);
     let mag = &z[at..];
     let mut wrapped = Vec::new();
     if plan.wrapper == 1 {
@@ -15710,6 +15712,7 @@ impl Emission {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures ({
         let exact = if sub { x - y } else { x + y };
+        &&& r[0] + 18446744073709551616int * r[1] == 18446744073709551616int + exact
         &&& r[0] == exact % 18446744073709551616int
         &&& r[1] == (if exact < 0 { 0int } else if exact > u64::MAX { 2int } else { 1int })
     }),

@@ -2618,6 +2618,35 @@ fn paired_trace_uses_the_same_name_and_actual_operands_on_both_sides() {
 }
 
 #[test]
+fn paired_conversions_distinguish_equal_low_words_across_signed_ranges() {
+    use column::{Cell, Op::*};
+    let max = u64::MAX;
+    let rows = [
+        Cell { op: Add, x: 0, y: 0 },
+        Cell { op: Add, x: max, y: 1 },
+        Cell { op: Add, x: max, y: 0 },
+        Cell { op: Sub, x: 0, y: 1 },
+        Cell { op: Add, x: max, y: max },
+    ];
+    let (mut target, mut script) = (Vec::new(), Vec::new());
+    column::write_trace(&column::proof_templates(), b"wide", &rows, &mut target, &mut script).unwrap();
+    let target = String::from_utf8(target).unwrap();
+    let results: Vec<_> = target.lines().map(|line| line.split(" $ > $ ").next().unwrap()
+        .split_once("$ claim ").unwrap().1).collect();
+    assert_eq!(results[0], "n0");
+    assert_ne!(results[0], results[1]);
+    assert_ne!(results[2], results[3]);
+    assert!(results[3].contains("deficit"));
+    assert_eq!(String::from_utf8(script).unwrap(), concat!(
+        "  (arithmetic 'wide_witness 'a 0 0 0)\n",
+        "  (arithmetic 'wide_trace1 'a 18446744073709551615 1 18446744073709551616)\n",
+        "  (arithmetic 'wide_trace2 'a 18446744073709551615 0 18446744073709551615)\n",
+        "  (arithmetic 'wide_trace3 's 0 1 {0 - 1})\n",
+        "  (arithmetic 'wide_sound 'a 18446744073709551615 18446744073709551615 36893488147419103230)\n",
+    ));
+}
+
+#[test]
 fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
     use column::{Cell, Op, PairError, proof_templates, write_trace};
     let cells = [Cell { op: Op::Add, x: 1, y: 2 }, Cell { op: Op::Sub, x: 1, y: 2 }];
