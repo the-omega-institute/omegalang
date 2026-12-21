@@ -3,6 +3,32 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 9223372036854775807u64 && x[1] <= 1u64 && x[2] <= 9223372036854775807u64 && x[4] <= x[3],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) + (x[1] as int);
+                let t1 = if (0u64 as int) <= (x[4] as int) { 0u64 as int } else { 1u64 as int };
+                let t2 = if (x[4] as int) <= (0u64 as int) { t1 as int } else { 1u64 as int };
+                let t3 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { t2 as int };
+                let t4 = if (x[0] as int) <= (0u64 as int) { t3 as int } else { t2 as int };
+                let t5 = (t0 as int) + (x[2] as int);
+                let t6 = (x[3] as int) - (x[4] as int);
+                r.1[0] == t4 && r.1[1] == t0 && r.1[2] == t5 && r.1[3] == t6
+            },
+))]
+pub fn omega_coverage(x: [u64; 5]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 9223372036854775807u64 && x[1] <= 1u64 && x[2] <= 9223372036854775807u64 && x[4] <= x[3]);
+    let t0 = x[0].checked_add(x[1]).unwrap();
+    let t1 = 0u64;
+    let t2 = if x[4] <= 0u64 { t1 } else { 1u64 };
+    let t3 = 1u64;
+    let t4 = if x[0] <= 0u64 { t3 } else { t2 };
+    let t5 = t0.checked_add(x[2]).unwrap();
+    let t6 = x[3].checked_sub(x[4]).unwrap();
+    (true, [t4, t0, t5, t6])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

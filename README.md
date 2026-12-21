@@ -1076,6 +1076,8 @@ For example, a slice starting at 99 writes `t99` and then `t100`. A
 template error rolls back just the failing row. The proof records of
 prior output do not exist at runtime.
 
+The Rust writer, proof generator, finite encoder and replay all borrow the same ordered SSA views. The independent integer evaluator reads the original definitions. [finite_files](bootstrap/emit.omega) orders the files for each function. If two functions use substitution, each has its own original circuit and map, but only the first writes the shared lemma. [coverage](bootstrap/scout.omega) counts nodes, obligations and fallback cases. A function with arithmetic must take the active branch at least once. A loop contributes one node to the report. Verus checks the per-function choices given the actual counts and the previous publication state. The host binds slots to paths and bytes and only advances the state after successful writes.
+
 [Proof generation](src/proof.rs) walks the shared function table once.
 For each definition, the [verified writer](src/column.rs) validates the
 function, prepares the node plans and writes the witness into both MM0 and

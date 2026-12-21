@@ -14410,6 +14410,38 @@ pub fn render_step(pos: usize, slot: usize, count: usize, raw: u64) -> (u8, usiz
     (event as u8, next as usize, field as usize)
 }
 
+// A function's substitution is optional. Its shared comparison certificate
+// is emitted just once, on the first substitution in declaration order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (seen || changed),
+        r.1 == [
+            if changed { 1u64 } else { 0u64 }, if changed { 2u64 } else { 0u64 },
+            if changed && !seen { 3u64 } else { 0u64 },
+            if changed && !seen { 4u64 } else { 0u64 },
+            if changed && !seen { 5u64 } else { 0u64 }, 6u64, 7u64, 8u64,
+        ],
+))]
+pub fn finite_files(changed: bool, seen: bool) -> (bool, [u64; 8]) {
+    let (_, [next, a,b,c,d,e,f,g,h]) = generated_emit::omega_finite_files([changed as u64, seen as u64]);
+    (next == 1, [a,b,c,d,e,f,g,h])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires nodes <= i64::MAX, checks <= i64::MAX, active <= cases,
+    ensures
+        r.is_none() == (nodes != 0 && active == 0),
+        r.is_some() ==> r.unwrap().0 == nodes + looped as int
+            && r.unwrap().1 == nodes + looped as int + checks && r.unwrap().2 == cases - active,
+))]
+pub fn coverage(nodes: usize, looped: bool, checks: usize, cases: usize, active: usize)
+    -> Option<(u64, u64, u64)>
+{
+    let (_, [ok, count, obligations, fallback]) = generated_scout::omega_coverage([
+        nodes as u64, looped as u64, checks as u64, cases as u64, active as u64,
+    ]);
+    if ok == 0 { None } else { Some((count, obligations, fallback)) }
+}
+
 pub struct OutputPlan {
     pub slots: [bool; 10],
     pub sources: [Option<(usize, RustFile)>; 3],

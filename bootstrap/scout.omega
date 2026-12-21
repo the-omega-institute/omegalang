@@ -1,5 +1,15 @@
 module compiler::scout;
 
+// Only body arithmetic needs an active sample. Count the loop separately.
+fn coverage(nodes:U64,looped:U64,checks:U64,n:U64,hits:U64) -> Reg[4]
+    witness(nodes=1,looped=0,checks=2,n=5,hits=4)
+    requires nodes<=9223372036854775807 && looped<=1 && checks<=9223372036854775807 && hits<=n
+    ensures result==[select(nodes==0,1,select(hits==0,0,1)),nodes+looped,nodes+looped+checks,n-hits]
+{
+    let size=nodes+looped;
+    return [select(nodes==0,1,select(hits==0,0,1)),size,size+checks,n-hits];
+}
+
 // Shared prefix: declarations, predicate borrows and preconditions.
 // Only a violation query includes guards, body, checks and both contracts.
 fn smt_steps(bug:U64) -> Reg[10]
