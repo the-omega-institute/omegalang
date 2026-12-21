@@ -86,39 +86,33 @@ impl Circuit {
     pub(crate) fn bits(&mut self, plan: &column::BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary 20ee3acc27f3f6a259d3c70dce69a7df8374cecf43db05c033583a9f33f0e603 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
+    // verus-boundary 8c4042ce2d309ef2ac16cd037f8b0af1b5aed412e591db83ef0325502a65c32b Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
     pub(crate) fn order_bits(&mut self, f: &column::BackendFunction) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
         let mut done = BTreeSet::new();
         let values = Values::default();
-        for (low, high) in crate::proof::order_targets(f) {
-            let Some(path) = crate::proof::order_path(f, low, high) else { continue };
-            for (at, edge) in path.windows(2).enumerate() {
-                let (mid, end) = (edge[0], edge[1]);
-                let triple = (low, mid, end);
-                if !column::chain_edge(at, done.contains(&triple)) {
-                    continue;
-                }
+        for (low,high) in f.proof_targets(false) {
+            let Some(path) = f.order_path(low,high) else { continue };
+            let mut at = 0;
+            while let Some((triple,next)) = column::chain_span(&path,at) {
+                let take = column::chain_edge(at,done.contains(&triple));
+                at = next;
+                if !take { continue; }
                 done.insert(triple);
-                let [a, b, c] = [low, mid, end].map(|x| values.word(x));
+                let (x,y,z) = triple;
+                let [a,b,c] = [x,y,z].map(|v| values.word(v));
                 let rows = column::proof_chain(self, false, &a, &b, &c)?;
-                steps.extend(rows.map(|[ab,bc,ac,x,y,z]| OrderBit {
-                    borrow: [ab,bc,ac], inputs: [x,y,z],
-                }));
+                steps.extend(rows.map(column::order_bit));
             }
         }
         Ok(steps)
     }
-    // verus-boundary 5ab5e49b30ce1bdb43f2522b3ed18201e36e52bbf9327658ecf7fe26f40d95ee Resolve the existing ripple wires for each checked sum and matching subtraction.
+    // verus-boundary d54e823c724e05f9203301e9f91c3dd36a81e9cdacfe4d46354350b930a9d058 Resolve the existing ripple wires for each checked sum and matching subtraction.
     fn debit_bits(&mut self, f: &column::BackendFunction, values: &Values) -> Result<()> {
-        let inputs = std::cell::OnceCell::new();
-        for (i, &node) in f.nodes.iter().enumerate() {
-            let Some(other) = column::remainder(&f.nodes[..i], node) else { continue };
-            let limits = inputs.get_or_init(|| column::premise_ranges(f.inputs, f.pre));
-            let Some(paid) = column::debit_input(node, other, limits) else { continue };
+        for (other,paid) in f.proof_targets(true) {
             let (x, y) = (values.word(other), values.word(paid));
             let rows = column::proof_chain(self, true, &x, &y, &[F;64])?;
-            self.debits.extend(rows.map(|[carry,borrow,_,a,b,incoming]| [carry,borrow,a,b,incoming]));
+            self.debits.extend(rows.map(column::debit_bit));
         }
         Ok(())
     }

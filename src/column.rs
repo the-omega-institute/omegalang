@@ -1368,9 +1368,11 @@ pub enum OrderSource {
     Guard((Atom, Atom)),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == (if looped { None } else {
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn order_goal(source: OrderSource, size: usize, prefix: usize,
+                                paired: bool, looped: bool) -> Option<Edge> {
+        if looped { None } else {
             let pair = match source {
                 OrderSource::Node(i, Node::Binary(Op::Sub, x, y)) if i >= prefix => Some((y,x)),
                 OrderSource::Check(bound, true) | OrderSource::Premise(bound) => Some(bound),
@@ -1381,7 +1383,12 @@ pub enum OrderSource {
                 Some((x,y)) if input_atom(x,size) && input_atom(y,size) => Some((x,y)),
                 _ => None,
             }
-        }),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == order_goal(source,size,prefix,paired,looped),
 ))]
 pub fn order_pair(source: OrderSource, size: usize, prefix: usize, paired: bool, looped: bool)
     -> Option<(Atom, Atom)>
@@ -12133,19 +12140,26 @@ pub struct Term {
     pub range: Interval,
 }
 
-// A checked exact sum still has both of its original operands. Limb
-// outputs can wrap and therefore cannot supply this equality.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == match node {
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn left_over(prefix: Seq<Node>, node: Node) -> Option<Atom> {
+        match node {
             Node::Binary(Op::Sub, Atom::Temp(i), y) if i < prefix.len() =>
-                match prefix@[i as int] {
+                match prefix[i as int] {
                     Node::Binary(Op::Add, a, b) =>
                         if y == b { Some(a) } else if y == a { Some(b) } else { None },
                     _ => None,
                 },
             _ => None,
-        },
+        }
+    }
+}
+
+// A checked exact sum still has both of its original operands. Limb
+// outputs can wrap and therefore cannot supply this equality.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == left_over(prefix@,node),
         r.is_some() ==> match node {
             Node::Binary(Op::Sub, Atom::Temp(i), y) => i < prefix.len()
                 && forall|read: spec_fn(Atom) -> u64|
@@ -12171,6 +12185,165 @@ pub fn remainder(prefix: &[Node], node: Node) -> Option<Atom> {
 ))]
 pub(crate) fn chain_edge(at: usize, seen: bool) -> bool {
     generated_ssa::omega_chain_edge([at as u64, seen as u64]).1[0] == 1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl BackendFunction<'_> {
+        pub closed spec fn base_ranges(&self) -> Seq<Interval> {
+            passes(self.pre@,seq![],Seq::new(self.inputs as nat, |i:int| Interval { lo:0, hi:u64::MAX }),self.inputs as int)
+        }
+
+        pub closed spec fn ranges_ok(&self, ranges: &Option<Vec<Interval>>) -> bool {
+            ranges.is_some() ==> ranges.unwrap()@ == self.base_ranges()
+        }
+
+        pub closed spec fn proof_item(&self, kind: u64, i: int) -> Option<Edge> {
+            if kind == 1 {
+                let node = self.nodes@[i];
+                let rs = self.base_ranges();
+                match (left_over(self.nodes@.take(i),node),node) {
+                    (Some(other),Node::Binary(Op::Sub,sum,paid)) if sum != paid &&
+                        endpoint(paid,rs).hi > endpoint(other,rs).lo + endpoint(paid,rs).lo =>
+                            Some((other,paid)),
+                    _ => None,
+                }
+            } else {
+                let src = if kind == 2 {
+                    OrderSource::Node(i as usize,self.nodes@[i])
+                } else {
+                    let (pair,why) = self.checks@[i];
+                    OrderSource::Check(pair,why == Origin::Call)
+                };
+                order_goal(src,self.inputs,self.predicate_len,self.fallback.len()>0,self.countdown.is_some())
+            }
+        }
+
+        pub closed spec fn proof_prefix(&self, kind: u64, n: int, seed: Seq<Edge>) -> Seq<Edge>
+            decreases n
+        {
+            if n <= 0 { seed } else {
+                let prev = self.proof_prefix(kind,n-1,seed);
+                match self.proof_item(kind,n-1) {
+                    Some(e) => prev.push(e),
+                    None => prev,
+                }
+            }
+        }
+    }
+}
+
+impl BackendFunction<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires kind == 0 && end == 0 || (kind == 1 || kind == 2) && end == self.nodes.len()
+            || kind == 3 && end == self.checks.len(),
+        ensures final(out)@ == self.proof_prefix(kind,end as int,old(out)@),
+    ))]
+    fn proof_pass(&self, kind: u64, end: usize, out: &mut Vec<Edge>) {
+        let mut ranges: Option<Vec<Interval>> = None;
+        let mut i = 0usize;
+        while i < end {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= end,
+                verus_proof_expr!(kind == 0 && end == 0 || (kind == 1 || kind == 2) && end == self.nodes.len()
+                    || kind == 3 && end == self.checks.len()),
+                verus_proof_expr!(self.ranges_ok(&ranges)),
+                verus_proof_expr!(out@ == self.proof_prefix(kind,i as int,old(out)@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(end-i);
+            let (_,idx,_,next) = node_step(0,i,end,0).unwrap();
+            let item = if kind == 1 {
+                let node = self.nodes[idx];
+                let (prefix,_) = self.nodes.split_at(idx);
+                if let Some(other) = remainder(prefix,node) {
+                    if ranges.is_none() {
+                        ranges = Some(premise_ranges(self.inputs,self.pre));
+                    }
+                    match debit_input(node,other,ranges.as_ref().unwrap()) {
+                        Some(paid) => Some((other,paid)),
+                        None => None,
+                    }
+                } else { None }
+            } else {
+                let src = if kind == 2 {
+                    OrderSource::Node(idx,self.nodes[idx])
+                } else {
+                    let (pair,why) = self.checks[idx];
+                    OrderSource::Check(pair,matches!(why,Origin::Call))
+                };
+                order_pair(src,self.inputs,self.predicate_len,!self.fallback.is_empty(),self.countdown.is_some())
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(item == self.proof_item(kind,i as int)); }
+            if let Some(pair) = item { out.push(pair); }
+            i = next;
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r@ == if debit {
+            self.proof_prefix(1,self.nodes.len() as int,seq![])
+        } else {
+            self.proof_prefix(3,self.checks.len() as int,self.proof_prefix(2,self.nodes.len() as int,seq![]))
+        },
+    ))]
+    pub(crate) fn proof_targets(&self, debit: bool) -> Vec<Edge> {
+        let [first,n,second,m] = generated_ssa::omega_proof_passes([
+            debit as u64,self.nodes.len() as u64,self.checks.len() as u64,
+        ]).1;
+        let mut out = Vec::new();
+        self.proof_pass(first,n as usize,&mut out);
+        self.proof_pass(second,m as usize,&mut out);
+        out
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some() ==> {
+            let path = r.unwrap()@;
+            &&& path.len() >= 2 && path[0] == low && path.last() == high
+            &&& path_steps(path,self.pre@,if self.fallback.len()>0 && self.countdown.is_none()
+                && self.predicate_len <= self.nodes.len() { self.guard@ } else { seq![] })
+        },
+    ))]
+    pub(crate) fn order_path(&self, low: Atom, high: Atom) -> Option<Vec<Atom>> {
+        let (_,count) = input_scope(self.nodes.len(),self.predicate_len,
+            !self.fallback.is_empty(),self.countdown.is_some(),self.guard.len());
+        let (active,_) = self.guard.split_at(count);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if count == self.guard.len() { assert(ext_equal(active@,self.guard@)); }
+            if count == 0 { assert(ext_equal(active@,seq![])); }
+        }
+        order_path(low,high,self.inputs,self.countdown.is_some(),self.pre,active)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_none() == (at+1 >= path.len()),
+        r.is_some() ==> r.unwrap().0 == (path@[0],path@[at as int],path@[at+1]) && r.unwrap().1 == at+1,
+))]
+pub(crate) fn chain_span(path: &[Atom], at: usize) -> Option<((Atom,Atom,Atom),usize)> {
+    if at >= path.len() || at+1 == path.len() { return None; }
+    let [start,mid,end] = generated_ssa::omega_chain_span([at as u64]).1;
+    Some(((path[start as usize],path[mid as usize],path[end as usize]),end as usize))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.borrow == [row[0],row[1],row[2]], r.inputs == [row[3],row[4],row[5]],
+))]
+pub(crate) fn order_bit(row: ProofPins) -> OrderBit {
+    let [ab,bc,ac,x,y,z] = row;
+    OrderBit { borrow: [ab,bc,ac], inputs: [x,y,z] }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == [row[0],row[1],row[3],row[4],row[5]],
+))]
+pub(crate) fn debit_bit(row: ProofPins) -> [u16;5] {
+    let [carry,borrow,_,a,b,incoming] = row;
+    [carry,borrow,a,b,incoming]
 }
 
 // Only called for a matched exact subtraction. Unguarded ranges can

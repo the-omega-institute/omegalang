@@ -1530,7 +1530,7 @@ fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
         }
         for (i,row) in distances.iter().enumerate() {
             for (j,&dist) in row.iter().enumerate() {
-                let result = proof::order_path(&f.backend(),Param(i),Param(j));
+                let result = f.backend().order_path(Param(i),Param(j));
                 if (2..4).contains(&dist) {
                     let path = result.unwrap();
                     assert_eq!((path[0],path[dist],path.len()),(Param(i),Param(j),dist+1));
@@ -1543,11 +1543,11 @@ fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
     }
     let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
     f.requires = vec![(a,c),(a,b),(b,d),(a,b),(c,d)];
-    assert_eq!(proof::order_path(&f.backend(),a,d),Some(vec![a,c,d]));
+    assert_eq!(f.backend().order_path(a,d),Some(vec![a,c,d]));
     f.requires.swap(0,1);
-    assert_eq!(proof::order_path(&f.backend(),a,d),Some(vec![a,b,d]));
+    assert_eq!(f.backend().order_path(a,d),Some(vec![a,b,d]));
     f.requires = vec![(a,b),(a,c),(b,c),(c,d)];
-    assert_eq!(proof::order_path(&f.backend(),a,d),Some(vec![a,c,d]));
+    assert_eq!(f.backend().order_path(a,d),Some(vec![a,c,d]));
 }
 
 #[test]
@@ -1582,11 +1582,11 @@ fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
         ensures result==last-first {return last-first;}";
     let mut f = front::parse(src).unwrap().remove(0);
     let [a, b, c] = [Param(0), Param(1), Param(2)];
-    let path = |f: &front::Function| proof::order_path(&f.backend(), a, c);
+    let path = |f: &front::Function| f.backend().order_path(a, c);
     let original = f.requires.clone();
     assert_eq!(path(&f), Some(vec![a,b,c]));
-    assert_eq!(proof::order_path(&f.backend(), c, a), None);
-    assert_eq!(proof::order_path(&f.backend(), b, b), None);
+    assert_eq!(f.backend().order_path(c, a), None);
+    assert_eq!(f.backend().order_path(b, b), None);
     proof::validate(&f).unwrap();
     let bundle = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
@@ -1613,6 +1613,31 @@ fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
 }
 
 #[test]
+fn proof_targets_preserve_mixed_sources_and_project_only_adjacent_steps() {
+    use column::{Atom::*, Node::Binary, Op::*, Origin};
+    let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
+    let mut f = front::Function {
+        inputs: 4, requires: vec![(a,b),(b,c),(c,d)],
+        nodes: vec![Binary(Add,a,b),Binary(Sub,Temp(0),a),Binary(Sub,d,a)],
+        checks: vec![((b,d),Origin::Width),((a,c),Origin::Call),((a,d),Origin::Call)],
+        ..front::Function::default()
+    };
+    assert_eq!(f.backend().proof_targets(true), [(b,a)]);
+    assert_eq!(f.backend().proof_targets(false), [(a,d),(a,c),(a,d)]);
+    let path = f.backend().order_path(a,d).unwrap();
+    assert_eq!(column::chain_span(&path,0),Some(((a,a,b),1)));
+    assert_eq!(column::chain_span(&path,1),Some(((a,b,c),2)));
+    assert_eq!(column::chain_span(&path,2),Some(((a,c,d),3)));
+    for (p,i) in [(&path[..0],0),(&path[..1],0),(&path[..],3),(&path[..],usize::MAX)] {
+        assert_eq!(column::chain_span(p,i),None);
+    }
+    f.requires.push((a,Const(0)));
+    assert!(f.backend().proof_targets(true).is_empty());
+    f.nodes.clear();
+    assert_eq!(f.backend().proof_targets(false), [(a,c),(a,d)]);
+}
+
+#[test]
 fn order_targets_join_success_edges_without_restricting_fallback() {
     use column::Atom::Param;
     let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
@@ -1628,9 +1653,9 @@ fn order_targets_join_success_edges_without_restricting_fallback() {
             ensures result.0==false ==> (exists i in 0..1 => {failure}) && result.1==0
             {{if {guard} {{return (true,d-a);}} else {{return (false,0);}}}}");
         let f = front::parse(&src).unwrap().remove(0);
-        assert_eq!(proof::order_targets(&f.backend()).collect::<Vec<_>>(), [(a,d)]);
-        assert_eq!(proof::order_path(&f.backend(), a, d), Some(vec![a,b,c,d]));
-        assert_eq!(proof::order_path(&f.backend(), d, a), None);
+        assert_eq!(f.backend().proof_targets(false), [(a,d)]);
+        assert_eq!(f.backend().order_path(a, d), Some(vec![a,b,c,d]));
+        assert_eq!(f.backend().order_path(d, a), None);
         assert!(!f.requires.contains(&(a,d)));
         proof::validate(&f).unwrap();
         let bundle = finite::encode(&f).unwrap();
@@ -1655,7 +1680,7 @@ fn order_targets_include_call_checks_without_arithmetic_and_reject_reversed_edge
         {if b<=c {return (true,echo(a,c));} else {return (false,0);}}";
     let f = front::parse(src).unwrap().pop().unwrap();
     assert!(f.nodes.is_empty());
-    assert_eq!(proof::order_targets(&f.backend()).collect::<Vec<_>>(), [(Param(0),Param(2))]);
+    assert_eq!(f.backend().proof_targets(false), [(Param(0),Param(2))]);
     proof::validate(&f).unwrap();
     let b = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
@@ -1710,15 +1735,15 @@ fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
         f.requires.extend(premises);
         f.guard = guard;
         if !f.guard.is_empty() {
-            assert_eq!(proof::order_path(&f.backend(), a, c), Some(vec![a,b,c]));
+            assert_eq!(f.backend().order_path(a, c), Some(vec![a,b,c]));
             f.fallback = vec![Const(0)];
         }
-        assert_eq!(proof::order_path(&f.backend(), a, c), None);
+        assert_eq!(f.backend().order_path(a, c), None);
         proof::validate(&f).unwrap();
         f.fallback.clear();
     }
     f.requires = vec![(a,b),(b,c),(b,Const(2)),(Const(2),b)];
-    assert_eq!(proof::order_path(&f.backend(), a, c), Some(vec![a,b,c]));
+    assert_eq!(f.backend().order_path(a, c), Some(vec![a,b,c]));
     proof::validate(&f).unwrap();
 }
 

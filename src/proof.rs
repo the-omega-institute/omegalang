@@ -2,9 +2,9 @@
 //! decisions; the MMB format records arithmetic on the particular witness.
 use crate::{
     Result,
-    column::{self, BlockError, BoundError, CountdownError, Interval, OrderSource, PairError,
+    column::{self, BlockError, BoundError, CountdownError, Interval, PairError,
         ReplayError, RowError, TermError, TraceError},
-    front::{Atom, Bound, Function},
+    front::{Atom, Function},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
 // The L0 name table already contains eight primitive terms and sixteen definitions.
@@ -21,31 +21,6 @@ pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
 // verus-boundary 7d39c8d1531bf43063e730b226145cef079ff196405e8d19fe4a7f503d433726 Resolve an initial bound without assuming that the success branch executes.
 pub(crate) fn interval(x: Atom, f: &column::BackendFunction, limits: &[Interval]) -> Interval {
     column::validation_limit(x, &column::premise_ranges(f.inputs, f.pre), limits).expect("known earlier node")
-}
-
-// verus-boundary 072c8171db0ee7b9ad3dff91437ec813f0943d5f4c8ccd5e340d822739074f79 Slice the success premises at the generated boundary shared by arithmetic and order proofs.
-fn scope<'a>(f: &column::BackendFunction<'a>) -> (usize, &'a [Bound]) {
-    let (split, count) = column::input_scope(f.nodes.len(), f.predicate_len,
-        !f.fallback.is_empty(), f.countdown.is_some(), f.guard.len());
-    (split, &f.guard[..count])
-}
-
-// verus-boundary 53c5dbf03f1d3dbfc3a16be0e25701f79927a9861940fb5524e3a03cd4a90df5 Supply the stored input count, predicate boundary and function form to the generated rule.
-fn order_pair(f: &column::BackendFunction, source: OrderSource) -> Option<Bound> {
-    column::order_pair(source, f.inputs, f.predicate_len, !f.fallback.is_empty(), f.countdown.is_some())
-}
-
-// verus-boundary d95df13cb5d73a90f7e0be14da6d27924578b711a186bf1084c388b1f53de3cc Enumerate candidate nodes and checks in the same order as validation for the finite producer.
-pub fn order_targets<'a>(f: &'a column::BackendFunction<'_>) -> impl Iterator<Item = Bound> + 'a {
-    f.nodes.iter().enumerate().map(|(i, &n)| OrderSource::Node(i, n))
-        .chain(f.checks.iter().map(|&(pair, why)| OrderSource::Check(pair, matches!(why, column::Origin::Call))))
-        .filter_map(move |source| order_pair(f, source))
-}
-
-// verus-boundary cedf2f2c59b90cc0c20f7c8724c7b53db9d1eafa420ec34582cef0e1ba3be810 Supply original premises and only the active guard slice to the checked path search.
-pub fn order_path(f: &column::BackendFunction, small: Atom, large: Atom) -> Option<Vec<Atom>> {
-    let (_, active) = scope(f);
-    column::order_path(small,large,f.inputs,f.countdown.is_some(),f.pre,active)
 }
 
 // verus-boundary 5ed04745fee49d4e552ebae0ada2a24aa8fe8e2e948297c2a652cbe00e712be1 Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.

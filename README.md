@@ -409,12 +409,19 @@ temporaries cannot link edges.
 
 [Verus](src/column.rs) checks both endpoints, strictly decreasing
 parent positions and the source of each directed edge in a returned
-path. The caller supplies the input count, premises and active guards.
+path. The caller supplies the original function tables.
 Tests compare reachability and minimum distance on every four-input
 directed graph and check source order on ties. General completeness
 and shortest distance remain unproved. The finite proof uses the same
 paths to derive borrow relations bit by bit.
-proof uses the same goals and paths to derive borrow relations bit by bit.
+
+[Omega](bootstrap/ssa.omega) schedules one scan of the nodes for exact
+sum cancellation. For order proofs it schedules nodes then local checks,
+including calls in a body with no arithmetic. Verus checks the selected
+sequence with duplicates, the guard slice for success, the adjacent
+positions on each path and the wire fields of each bit. Rust supplies
+the function tables, tracks previously emitted triples, looks up wires
+and appends the rows in order.
 
 The sampler and proof checker share [input bounds](bootstrap/scout.omega).
 Each differential batch computes these bounds once from the function's
