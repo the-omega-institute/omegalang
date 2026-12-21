@@ -1990,9 +1990,10 @@ pub(crate) struct Inspection {
 ))]
 pub(crate) fn inspect(n: Node) -> Inspection {
     let (tag,x,y,c,d) = n.ordered();
-    let [kind,form,query,count,probe] = generated_validation::omega_inspection([tag]).1;
-    let op = match kind { 0 => Some(Op::Add), 1 => Some(Op::Sub), _ => None };
-    let limb = if form == 0 { None } else { Some(form == 2) };
+    let [family,sub,high,_,count] = generated_ssa::omega_parts([tag]).1;
+    let [query,probe] = generated_validation::omega_inspection([tag]).1;
+    let op = if family == 2 { None } else if sub == 1 { Some(Op::Sub) } else { Some(Op::Add) };
+    let limb = if family == 1 { Some(high == 1) } else { None };
     Inspection { words: [x,y,c,d], used: count as usize, op, limb, query, probe }
 }
 
@@ -11147,7 +11148,7 @@ fn branch(post: bool, action: u64) -> Phase {
             x: a, y: b, carry: c, high: tag == 2 || tag == 5 } }),
 ))]
 fn decode_node(tag: u64, a: Atom, b: Atom, c: Atom, d: Atom) -> Node {
-    let (_, [kind,sub,high,_]) = generated_ssa::omega_parts([tag]);
+    let (_, [kind,sub,high,_,_]) = generated_ssa::omega_parts([tag]);
     let op = if sub == 1 { Op::Sub } else { Op::Add };
     match kind {
         0 => Node::Binary(op, a, b),
@@ -12783,23 +12784,16 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot <= 4,
-    ensures r == (if slot == 0 { Some(Atom::Param(0)) }
-        else { actual(source[(slot - 1) as int], args@, temps@) }),
-))]
-fn inline_slot(slot: u64, source: [Atom; 4], args: &[Atom], temps: &[Atom]) -> Option<Atom> {
-    if slot == 0 { Some(Atom::Param(0)) } else { call_source(source[(slot - 1) as usize], args, temps) }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == applied(node,args@,temps@),
 ))]
 pub fn inline_node(node: Node, args: &[Atom], temps: &[Atom]) -> Option<Node> {
-    let (kind, left, right, third, fourth) = node.ordered();
-    let source = [left, right, third, fourth];
-    let (_, [tag, a, b, c, d]) = generated_ssa::omega_inline_node([kind]);
-    Some(decode_node(tag, inline_slot(a, source, args, temps)?, inline_slot(b, source, args, temps)?,
-        inline_slot(c, source, args, temps)?, inline_slot(d, source, args, temps)?))
+    let (tag, left, right, third, fourth) = node.ordered();
+    let used = generated_ssa::omega_parts([tag]).1[4];
+    let a = call_source(left,args,temps)?;
+    let b = call_source(right,args,temps)?;
+    let c = if used >= 3 { call_source(third,args,temps)? } else { third };
+    let d = if used >= 4 { call_source(fourth,args,temps)? } else { fourth };
+    Some(decode_node(tag,a,b,c,d))
 }
 
 // The trace records requests before the caller deduplicates them.
@@ -14111,6 +14105,8 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
         assert(v == 64 * (v / 64) + v % 64);
         assert(v / 64 == 64 * (v / 4096) + v / 64 % 64);
         assert(v / 4096 == 64 * (v / 262144) + v / 4096 % 64);
+        let bytes = [b0 as u8,b1 as u8,b2 as u8,b3 as u8];
+        assert((width != 0) == unicode_scalar(v));
         if width == 4 {
             assert(65536 <= v <= 1114111);
             assert(v / 262144 % 8 == v / 262144);
@@ -14119,6 +14115,7 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
             assert(v == (b0-240)*262144 + (b1-128)*4096 + (b2-128)*64 + (b3-128));
             assert(b0 == 240 ==> b1 >= 144);
             assert(b0 == 244 ==> b1 < 144);
+            assert(utf8_value(bytes,v,4));
         } else if width == 3 {
             assert(2048 <= v < 65536);
             assert(v / 4096 % 64 == v / 4096);
@@ -14127,14 +14124,19 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
             assert(v == (b0-224)*4096 + (b1-128)*64 + (b2-128));
             assert(b0 == 224 ==> b1 >= 160);
             assert(b0 == 237 ==> b1 < 160);
+            assert(utf8_value(bytes,v,3));
         } else if width == 2 {
             assert(128 <= v < 2048);
             assert(v / 64 % 64 == v / 64);
             assert(b0 == 192 + v / 64);
             assert(b1 == 128 + v % 64 && b2 == 0 && b3 == 0);
             assert(v == (b0-192)*64 + (b1-128));
+            assert(utf8_value(bytes,v,2));
         } else if width == 1 {
             assert(b0 == v && b1 == 0 && b2 == 0 && b3 == 0);
+            assert(utf8_value(bytes,v,1));
+        } else {
+            assert(width == 0);
         }
     }
     if width == 0 { None } else { Some(([b0 as u8, b1 as u8, b2 as u8, b3 as u8], width as usize)) }
@@ -16292,18 +16294,20 @@ pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
             Node::Limb { op: Op::Sub, high: true, .. })),
         r.1[0] != 3 ==> match node {
             Node::Binary(op, x, y) => r.0[0] == x && r.0[1] == y &&
-                ext_equal(r.1, [0u64, (op == Op::Sub) as u64, 0, 1, 0]),
+                ext_equal(r.1, [0u64, (op == Op::Sub) as u64, 0, 1, 0, 2, 0, 0, (op == Op::Sub && x == y) as u64]),
             Node::Limb { op, x, y, carry, high } =>
                 r.0[0] == x && r.0[1] == y && r.0[2] == carry &&
-                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, high as u64, 0, 0]),
+                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, high as u64, 0, 0, 3, 3, 0, 0]),
             Node::Select { left, right, yes, no } =>
                 ext_equal(r.0, [left, right, yes, no]) &&
-                ext_equal(r.1, [2u64, 0, 0, 0, (checks > 0) as u64]),
+                ext_equal(r.1, [2u64, 0, 0, 0, (checks > 0) as u64, 4, 0, 1, 0]),
         },
 ))]
-pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 5]) {
+pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 9]) {
     let (tag, a, b, c, d) = node.ordered();
-    let (_, plan) = generated_ssa::omega_circuit_node([tag, predicate as u64, checks as u64]);
+    let (_, plan) = generated_ssa::omega_circuit_node([
+        tag, predicate as u64, checks as u64, node.zero_source().is_some() as u64,
+    ]);
     ([a, b, c, d], plan)
 }
 
@@ -17148,12 +17152,53 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (available_wire(a,rows as nat) &&
-        match a { Atom::Param(i) => i < inputs, _ => true }),
+    ensures r == wire_arg(a,inputs,rows as nat),
 ))]
 fn readable_pin(a: Atom, inputs: usize, rows: usize) -> bool {
     let (tag,value) = key(a);
     generated_body::omega_wire_source([tag,value,inputs as u64,rows as u64]).1[0] != 0
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn wire_arg(a: Atom, inputs: usize, rows: nat) -> bool {
+        available_wire(a,rows) && match a { Atom::Param(i) => i < inputs, _ => true }
+    }
+}
+
+// Resolve the entire requested prefix before allocating any gates.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires used <= 4,
+    ensures r.is_some() <==> (forall|i:int| 0 <= i < used ==>
+            wire_arg(#[trigger] args[i],inputs,table.len() as nat)),
+        r.is_some() ==> forall|i:int| 0 <= i < used ==>
+            #[trigger] r.unwrap()[i] == pins(args[i],table@),
+))]
+fn wire_inputs(args: [Atom;4], used: usize, inputs: usize, table: &[[u16;64]])
+    -> Option<[[u16;64];4]>
+{
+    let mut out = [[1u16;64];4];
+    let mut i = 0usize;
+    while i < used {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= used, used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                wire_arg(#[trigger] args[j],inputs,table.len() as nat)
+                && out[j] == pins(args[j],table@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(used-i);
+        let a = args[i];
+        if !readable_pin(a,inputs,table.len()) {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(!wire_arg(args[i as int],inputs,table.len() as nat)); }
+            return None;
+        }
+        out[i] = operand_wires(a,table);
+        i += 1;
+    }
+    Some(out)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -17169,27 +17214,23 @@ fn readable_pin(a: Atom, inputs: usize, rows: usize) -> bool {
 pub(crate) fn emit_node<H: GateHost>(host: &mut H, node: Node, predicate: bool, inputs: usize, checks: usize,
     w: &[u16;4], table: &[[u16;64]], compact: bool, gap: &str, invalid: &str) -> Result<NodeWires,String>
 {
-    let ([a,b,c,d],[mode,sub,high,branch,save]) = circuit_node(node,predicate,checks);
+    let (args,[mode,sub,high,branch,save,used,carry,project,reflexive]) =
+        circuit_node(node,predicate,checks);
     if mode == 3 { return Err(gap.to_string()); }
-    if !readable_pin(a,inputs,table.len()) || !readable_pin(b,inputs,table.len())
-        || (mode != 0 && !readable_pin(c,inputs,table.len()))
-        || (mode == 2 && !readable_pin(d,inputs,table.len())) {
+    let Some(pins_in) = wire_inputs(args,used as usize,inputs,table) else {
         return Err(invalid.to_string());
-    }
-    let input = if mode == 1 { operand_wires(c,table)[0] } else { 1 };
+    };
+    let input = if carry == 0 { 1 } else { pins_in[(carry-1) as usize][0] };
     if input == 0 { return Err(invalid.to_string()); }
-    let (mut out,flag) = emit_lane(host,&operand_wires(a,table),&operand_wires(b,table),
+    let (mut out,flag) = emit_lane(host,&pins_in[0],&pins_in[1],
         mode,sub == 1,high == 1,input,compact)?;
+    let [a,b,c,d] = args;
     let choice = if save == 1 { Some((flag,c,d)) } else { None };
-    if mode == 2 {
-        out = emit_branch(host,&operand_wires(c,table),&operand_wires(d,table),flag,false)?.0;
+    if project == 1 {
+        out = emit_branch(host,&pins_in[2],&pins_in[3],flag,false)?.0;
     }
-    let mut goal = 1;
-    let mut same = None;
-    if branch != 0 {
-        goal = emit_gate(host,1,w[branch as usize],flag)?;
-        if node.zero_source().is_some() { same = Some((a,b)); }
-    }
+    let goal = if branch == 0 { 1 } else { emit_gate(host,1,w[branch as usize],flag)? };
+    let same = if reflexive == 1 { Some((a,b)) } else { None };
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(lane_weight(64) == 18446744073709551616int) by(compute);

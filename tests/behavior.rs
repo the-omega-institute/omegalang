@@ -1883,7 +1883,9 @@ fn ordered_nodes_keep_their_meaning_across_inlining_and_both_backends() {
             assert_eq!(n,expected);
             assert_eq!(column::inline_node(n,&[y,x],&[bit]),Some(expected));
             let (args,plan) = column::circuit_node(n,false,1);
-            assert_eq!(plan,[(form != 0) as u64,sub,high as u64,(form == 0) as u64,0]);
+            let (used,carry) = if form == 0 { (2,0) } else { (3,3) };
+            assert_eq!(plan,[(form != 0) as u64,sub,high as u64,(form == 0) as u64,0,used,carry,0,0]);
+            assert_eq!(column::inspect(n).used,used as usize);
             assert_eq!(column::circuit_node(n,true,1).1[0],if high && op == Sub {1} else {3});
             for spec in [false,true] {
                 let p = n.emission(spec);
@@ -1903,7 +1905,8 @@ fn ordered_nodes_keep_their_meaning_across_inlining_and_both_backends() {
     for count in [0,1] {
         let (args,plan) = column::circuit_node(n,false,count);
         assert_eq!(args,[x,y,bit,Const(u64::MAX)]);
-        assert_eq!(plan,[2,0,0,0,count as u64]);
+        assert_eq!(plan,[2,0,0,0,count as u64,4,0,1,0]);
+        assert_eq!(column::inspect(n).used,4);
         assert_eq!(column::circuit_node(n,true,count).1[0],3);
         assert_eq!(n.emission(false).args,args);
         assert_eq!(n.emission(true).kind,4);
@@ -6325,6 +6328,47 @@ fn operand_words_distinguish_neighbors_constants_and_saved_results() {
     for (x,y) in [(1<<63,1),(1,1<<63),(1<<63,0),(u64::MAX,u64::MAX),(0,1)] {
         assert_eq!(bundle.observe(&[x,y]).unwrap(), (true,vec![x.min(y)]));
     }
+}
+
+#[test]
+fn node_wiring_reads_only_declared_operands_before_writing_gates() {
+    use column::{Atom::*, Node::*, Op::*};
+    let zero = Const(0);
+    let one = Const(1);
+    let limb = |op,carry| Limb { op, x: one, y: zero, carry, high: true };
+    let select = |[left,right,yes,no]: [column::Atom;4]| Select { left, right, yes, no };
+    let emit = |node, predicate, inputs, rows: &[[u16;64]]| {
+        let mut circuit = finite::Circuit::default();
+        let empty = circuit.bytes(2,1);
+        let result = column::emit_node(&mut circuit,node,predicate,inputs,0,
+            &[2,2,1,1],rows,false,"gap","invalid");
+        if result.is_err() {
+            assert_eq!(circuit.bytes(2,1),empty);
+        }
+        result
+    };
+    for n in [Binary(Add,one,zero),limb(Sub,one),select([zero,one,one,zero])] {
+        assert_eq!(column::inline_node(n,&[],&[]),Some(n));
+        assert!(emit(n,false,0,&[]).unwrap().choice.is_none());
+    }
+    let rows = [[1u16;64]];
+    for i in 0..4 {
+        for bad in [Param(1),Temp(1)] {
+            let mut slots = [zero,one,one,zero];
+            slots[i] = bad;
+            let n = select(slots);
+            assert_eq!(column::inline_node(n,&[zero],&[one]),None);
+            assert_eq!(emit(n,false,1,&rows).err().as_deref(),Some("invalid"));
+            assert_eq!(emit(n,true,1,&rows).err().as_deref(),Some("gap"));
+        }
+    }
+    assert_eq!(emit(Binary(Sub,one,Param(1023)),false,1024,&[]).err().as_deref(),Some("invalid"));
+    assert_eq!(emit(limb(Add,Temp(0)),true,0,&[]).err().as_deref(),Some("gap"));
+    assert_eq!(emit(limb(Sub,Temp(0)),true,0,&[]).err().as_deref(),Some("invalid"));
+    assert_eq!(emit(limb(Sub,Temp(0)),true,0,&[[0;64]]).err().as_deref(),Some("invalid"));
+    assert!(emit(limb(Sub,Temp(0)),true,0,&rows).is_ok());
+    let diff = emit(Binary(Sub,Temp(0),zero),false,0,&rows).unwrap();
+    assert!(diff.same.is_none());
 }
 
 #[test]

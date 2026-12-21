@@ -171,21 +171,15 @@ fn zero_link(kind:U64,value:U64,end:U64) -> U64
     return select(kind==2,select(end<=value,0,2),select(kind==1,select(value==0,1,0),0));
 }
 
-// The ordered prefix has two words, a third for carry, or all four
-// for a choice. Probe 2 tries cancellation before ordinary evidence.
-fn inspection(tag:U64) -> Reg[5]
+// Subtraction evidence. Probe 2 tries cancellation before ordinary evidence.
+fn inspection(tag:U64) -> Reg[2]
     witness(tag=4) requires tag<=6
-    ensures result==[select(tag==6,2,select(tag<=2,0,1)),
-        select(tag<=2,tag,select(tag==6,0,select(tag==3,0,select(tag==4,1,2)))),
-        select(tag==3,1,select(tag==4,2,select(tag==5,3,0))),
-        select(tag==6,4,select(tag==0,2,select(tag==3,2,3))),
+    ensures result==[select(tag==3,1,select(tag==4,2,select(tag==5,3,0))),
         select(tag==3,2,select(tag<=2,0,select(tag==6,0,1)))]
 {
-    let form=select(tag<=2,tag,select(tag==6,0,select(tag==3,0,select(tag==4,1,2))));
     let query=select(tag==3,1,select(tag==4,2,select(tag==5,3,0)));
-    let used=select(tag==6,4,select(tag==0,2,select(tag==3,2,3)));
     let probe=select(tag==3,2,select(tag<=2,0,select(tag==6,0,1)));
-    return [select(tag==6,2,select(tag<=2,0,1)),form,query,used,probe];
+    return [query,probe];
 }
 
 // 0 absent, 1 direct, 2 ordered path, 3 matching borrow.
