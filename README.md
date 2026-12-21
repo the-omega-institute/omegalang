@@ -1038,11 +1038,13 @@ sorting for lookup. It chooses the executable Rust and Verus statements,
 the incoming bit check and the concrete proof operation.
 [trace_kind](bootstrap/word.omega) prepares each node once. It sets the
 operand count, arithmetic direction, result mode and recording policy.
-Witnesses and replays use these same rules. Each replay reads the current
-inputs and temporaries before computing low words, selecting an arm and
-writing the result. `trace_value` detects a wrap in
-either operation on the low words. An exact sum or difference rejects a
-wrap. A selection uses the second conversion. For MAX + 1 the carry is 1
+Witnesses and replays read only the declared operands. For each of the
+two arithmetic steps Rust supplies the words `[x,1]` and `[y,0]` to
+[trace_word](bootstrap/word.omega). Both eager branches fit in 128 bits.
+The low word is the sum or difference modulo 2^64. A high word of 0, 1
+or 2 indicates a borrow, no wrap or a carry. `trace_value` combines both
+high words and rejects a wrap for exact arithmetic.
+A selection uses the second conversion. For MAX + 1 the carry is 1
 and the low word is 0. Each gets a temporary even though the body records
 the pair once. A predicate borrow always has its own record.
 [Verus](src/column.rs) checks operand lookup, arithmetic, error priority
