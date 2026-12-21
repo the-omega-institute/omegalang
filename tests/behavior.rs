@@ -1862,6 +1862,29 @@ fn witness_and_contract_are_checked() {
     assert!(front::parse(&format!("{ADD}{ADD}")).is_err());
 }
 #[test]
+fn proof_units_bind_each_witness_even_when_the_shape_and_bounds_match() {
+    let plan = column::proof_plan();
+    for n in [0, 1, 2, 129] {
+        let mut rows = column::visits(&plan, true, n);
+        assert_eq!(rows.next(), Some((10, 0)));
+        for i in 0..n {
+            assert_eq!(rows.next(), Some((4, i)));
+        }
+        assert_eq!(rows.next(), Some((11, 0)));
+        assert_eq!(rows.next(), None);
+    }
+    let mut fs = front::parse("fn first(x:U64)->U64 witness(x=3) requires x<=9 ensures result==x+1 {return x+1;}
+        fn second(x:U64)->U64 witness(x=7) requires x<=9 ensures result==x+2 {return x+2;}").unwrap();
+    let first = "  (arithmetic 'first_witness 's 9 3 6)\n  (arithmetic 'first_sound 'a 3 1 4)\n";
+    let second = "  (arithmetic 'second_witness 's 9 7 2)\n  (arithmetic 'second_sound 'a 7 2 9)\n";
+    for (a, b) in [(first, second), (second, first)] {
+        let (_, script) = proof::emit("", &fs).unwrap();
+        assert!(script.ends_with(&format!("do {{\n{a}{b}}};\n")));
+        fs.reverse();
+    }
+}
+
+#[test]
 fn proof_units_follow_definitions_and_stop_at_the_first_invalid_witness() {
     let (empty, script) = proof::emit("begin", &[]).unwrap();
     assert_eq!(empty, "begin");

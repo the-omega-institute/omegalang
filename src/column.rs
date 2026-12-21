@@ -118,7 +118,7 @@ fn row_phase(state: u64, inputs: usize, width: usize, loops: bool, active: bool,
 }
 
 pub struct TraceProgram<'a> {
-    pub inputs: usize,
+    pub witness: &'a [u64],
     pub prefix: usize,
     pub nodes: Vec<TraceStep>,
     pub countdown: Option<Countdown>,
@@ -211,20 +211,23 @@ impl TraceProgram<'_> {
     // No previous row supplies a temporary or a comparison.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), old(temps).len() == 0, old(cells).len() == 0,
-        ensures r.is_ok() ==> witness.len() == self.inputs,
-            self.prefix <= self.nodes.len() ==> (r == Err(RowError::Arity)) == (witness.len() != self.inputs),
+        ensures r.is_ok() ==> replay.is_some() ==> replay.unwrap().len() == self.witness.len(),
+            self.prefix <= self.nodes.len() ==> (r == Err(RowError::Arity)) ==
+                (replay.is_some() && replay.unwrap().len() != self.witness.len()),
             r == Ok(true) ==> final(temps).len() == self.nodes.len(),
             r == Ok(false) ==> {
                 &&& final(temps).len() == self.prefix
                 &&& final(cells).len() > 0
                 &&& exists|k:int| 0 <= k < self.guards.len() &&
-                    recorded_comparison(4, #[trigger] self.guards@[k], witness,
+                    recorded_comparison(4, #[trigger] self.guards@[k],
+                        if replay.is_some() { replay.unwrap() } else { self.witness },
                         final(temps)@, final(cells)@.last(), false)
             },
     ))]
-    pub fn collect(&self, witness: &[u64], temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
+    fn collect(&self, replay: Option<&[u64]>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
         -> Result<bool, RowError>
     {
+        let witness = match replay { Some(input) => input, None => self.witness };
         let n = self.nodes.len();
         if self.prefix > n { return Err(RowError::Shape); }
         let mut state = 0u64;
@@ -234,7 +237,8 @@ impl TraceProgram<'_> {
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
                 n == self.nodes.len(), self.prefix <= n, state <= 7,
-                state == 0 || witness.len() == self.inputs,
+                state == 0 || witness.len() == self.witness.len(),
+                verus_proof_expr!(witness == if replay.is_some() { replay.unwrap() } else { self.witness }),
                 state != 3 || self.countdown.is_some(),
                 verus_proof_expr!(temps.len() == if state == 0 { 0int }
                     else if state <= 4 { self.prefix as int } else { n as int }),
@@ -245,7 +249,7 @@ impl TraceProgram<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((8 - state,));
-            let (next, first, end) = row_phase(state, self.inputs, witness.len(),
+            let (next, first, end) = row_phase(state, self.witness.len(), witness.len(),
                 self.countdown.is_some(), active, cells.len(), n, self.prefix);
             match next {
                 0 => return Err(RowError::Arity),
@@ -1082,8 +1086,76 @@ verus! {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r@ == seq![10u64,0,4,11,0,0,0,0],
+))]
+pub(crate) fn proof_plan() -> [u64; 8] {
+    generated_program::omega_file_plan([3,0]).1
+}
+
+// The row has access to one definition. Only replay supplies a separate input.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(block).used <= 4072, f.from_definition(f.source),
+    ensures match r {
+        Ok(()) => {
+            &&& 2 <= final(cells).len()
+            &&& final(block).used == old(block).used + final(cells).len()
+            &&& final(block).used <= 4072
+            &&& pairs(t@,final(cells)@,vstd::utf8::encode_utf8(f.source.name@),final(cells).len() as int,
+                old(block).target@,final(block).target@,old(block).script@,final(block).script@)
+        },
+        Err(UnitError::Pair(_)) => false,
+        Err(UnitError::Invalid(j,_)) => i == j,
+        Err(UnitError::Row(j,_)) => i == j,
+        Err(UnitError::Block(j,_)) => i == j,
+    },
+))]
+fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &BackendFunction<'_>,
+    temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(),UnitError>
+{
+    let mut loaded: Option<TraceProgram> = None;
+    let mut recorded = false;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(block.used == old(block).used &&
+                block.target@ == old(block).target@ && block.script@ == old(block).script@),
+            block.used <= 4072,
+            !recorded || loaded.is_some(),
+            verus_proof_expr!(match &loaded {
+                Some(p) => p.ready() && p.witness == f.witness,
+                None => true,
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((loaded.is_none() as u8, (!recorded) as u8,));
+        let step = generated_emit::omega_proof_step([loaded.is_some() as u64, recorded as u64]).1[0];
+        match step {
+            1 => match f.trace() {
+                Ok(p) => loaded = Some(p),
+                Err(e) => return Err(UnitError::Invalid(i,e)),
+            },
+            2 => {
+                let program = loaded.as_ref().unwrap();
+                cells.clear();
+                temps.clear();
+                if let Err(e) = program.collect(None, temps, cells) {
+                    return Err(UnitError::Row(i,e));
+                }
+                recorded = true;
+            }
+            _ => return match block.witness(t, f.source.name.as_str().as_bytes(), cells) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(UnitError::Block(i,e)),
+            },
+        }
+    }
+}
+
 // Action 4 visits each definition in the same order as the Rust writer.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires forall|i:int| 0 <= i < fs.len() ==>
+        #[trigger] fs[i].from_definition(fs[i].source),
     ensures match r {
         Ok(pair) => complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@),
         Err(UnitError::Pair(_)) => true,
@@ -1095,13 +1167,10 @@ verus! {
 pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
     fs: &[BackendFunction<'_>]) -> Result<(Vec<u8>,Vec<u8>),UnitError>
 {
-    let mut block = match proof_block(t, genesis, tactic) {
-        Ok(b) => b,
-        Err(e) => return Err(UnitError::Pair(e)),
-    };
+    let mut open: Option<ProofBlock> = None;
     let mut cells = Vec::new();
     let mut temps = Vec::new();
-    let plan = generated_program::omega_definitions([3]).1;
+    let plan = proof_plan();
     let mut rows = visits(&plan, true, fs.len());
     #[cfg(verus_keep_ghost)]
     proof! { reveal(definitions); }
@@ -1109,19 +1178,47 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(rows.valid() && rows.file && rows.count == fs.len()
-                && rows.plan@ == seq![4u64]),
-            block.used <= 4072,
-            verus_proof_expr!(definitions(t@,fs,if rows.pos == 0 { rows.item as int }
-                else { fs.len() as int },block.used as int,genesis@,tactic@,block.target@,block.script@)),
+                && rows.plan@ == seq![10u64,0,4,11,0,0,0,0] && rows.pos <= 3),
+            verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==>
+                #[trigger] fs[i].from_definition(fs[i].source)),
+            verus_proof_expr!(match &open {
+                None => rows.pos == 0,
+                Some(b) => rows.pos > 0 && b.used <= 4072 &&
+                    definitions(t@,fs,if rows.pos == 3 { fs.len() as int } else { rows.item as int },
+                        b.used as int,genesis@,tactic@,b.target@,b.script@),
+            }),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item,));
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Visits> = verus_exec_expr!(Ghost(rows));
-        let Some((_, i)) = rows.next() else {
+        let event = rows.next();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(prior@.width(0) == 1);
+            assert(prior@.width(1) == 0);
+            assert(prior@.width(2) == fs.len());
+            assert(prior@.width(3) == 1);
+        }
+        let (action,i) = event.unwrap();
+        if action == 10 {
+            let b = match proof_block(t,genesis,tactic) {
+                Ok(b) => b,
+                Err(e) => return Err(UnitError::Pair(e)),
+            };
             #[cfg(verus_keep_ghost)]
             proof! {
-                if prior@.pos == 0 { assert(prior@.width(0) == 0); }
+                assert(rows.pos == 1 && rows.item == 0);
+                reveal(definitions);
+                assert(definitions(t@,fs,0,b.used as int,genesis@,tactic@,b.target@,b.script@));
+            }
+            open = Some(b);
+            continue;
+        }
+        let mut block = open.unwrap();
+        if action == 11 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
                 assert(definitions(t@,fs,fs.len() as int,block.used as int,
                     genesis@,tactic@,block.target@,block.script@));
             }
@@ -1141,22 +1238,10 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
                 }
                 Err(e) => Err(UnitError::Pair(e)),
             };
-        };
-        let f = &fs[i];
-        let program = match f.trace() {
-            Ok(p) => p,
-            Err(e) => return Err(UnitError::Invalid(i,e)),
-        };
-        cells.clear();
-        temps.clear();
-        if let Err(e) = program.collect(f.witness, &mut temps, &mut cells) {
-            return Err(UnitError::Row(i,e));
         }
         #[cfg(verus_keep_ghost)]
         let old_block: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
-        if let Err(e) = block.witness(t, f.source.name.as_str().as_bytes(), &cells) {
-            return Err(UnitError::Block(i,e));
-        }
+        proof_definition(t, &mut block, i, &fs[i], &mut temps, &mut cells)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(definitions(t@,fs,i as int,old_block@.used as int,genesis@,tactic@,
@@ -1167,6 +1252,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
             assert(definitions(t@,fs,i+1,block.used as int,genesis@,tactic@,
                 block.target@,block.script@));
         }
+        open = Some(block);
     }
 }
 
@@ -1281,7 +1367,7 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
         }
         if pending.is_empty() {
             temps.clear();
-            if let Err(e) = program.collect(&rows[*next], &mut temps, pending) {
+            if let Err(e) = program.collect(Some(&rows[*next]), &mut temps, pending) {
                 return Err(ReplayError::Row(name, e));
             }
         }
@@ -2459,7 +2545,7 @@ impl<'a> BackendFunction<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> {
             let p = r.unwrap();
-            &&& p.inputs == self.inputs == self.witness.len()
+            &&& p.witness == self.witness && p.witness.len() == self.inputs
             &&& p.prefix == self.predicate_len
             &&& p.countdown == self.countdown
             &&& p.premises == self.pre && p.guards == self.guard && p.post == self.post
@@ -2475,7 +2561,7 @@ impl<'a> BackendFunction<'a> {
         self.validate()?;
         let nodes = trace_nodes(self.nodes, self.predicate_len).ok_or(ValidationError::Size)?;
         Ok(TraceProgram {
-            inputs: self.inputs, prefix: self.predicate_len, nodes, countdown: self.countdown,
+            witness: self.witness, prefix: self.predicate_len, nodes, countdown: self.countdown,
             premises: self.pre, guards: self.guard, checks: self.checks, post: self.post,
         })
     }

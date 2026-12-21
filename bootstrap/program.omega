@@ -15,19 +15,22 @@ fn feature_scan(mode:U64,pos:U64,size:U64,looped:U64) -> U64
 { return select(mode==1,select(pos==size,0,select(looped==1,1,2)),0); }
 
 // Zero skips a slot. The driver reads a row before dispatching by index.
+// The proof pair uses a prologue (10), the same definitions and an epilogue (11).
 fn file_plan(mode:U64,loops:U64) -> Reg[8]
     witness(mode=1,loops=1)
-    requires mode<=2 && loops<=1
-    ensures result==[select(mode==1,select(loops==1,1,0),0),
+    requires mode<=3 && loops<=1
+    ensures result==[select(mode==3,10,select(mode==1,select(loops==1,1,0),0)),
         select(mode<=0,3,select(mode==1,2,0)),select(mode==2,0,4),
-        select(mode==1,0,5),select(mode==1,0,6),select(mode==1,0,7),
-        select(mode==1,0,8),select(mode==1,0,9)]
+        select(mode==3,11,select(mode==1,0,5)),
+        select(mode==3,0,select(mode==1,0,6)),select(mode==3,0,select(mode==1,0,7)),
+        select(mode==3,0,select(mode==1,0,8)),select(mode==3,0,select(mode==1,0,9))]
 {
-    let feature=select(mode==1,select(loops==1,1,0),0);
+    let first=select(mode==3,10,select(mode==1,select(loops==1,1,0),0));
     let header=select(mode<=0,3,select(mode==1,2,0));
-    return [feature,header,definitions(mode),
-        select(mode==1,0,5),select(mode==1,0,6),select(mode==1,0,7),
-        select(mode==1,0,8),select(mode==1,0,9)];
+    return [first,header,definitions(mode),
+        select(mode==3,11,select(mode==1,0,5)),
+        select(mode==3,0,select(mode==1,0,6)),select(mode==3,0,select(mode==1,0,7)),
+        select(mode==3,0,select(mode==1,0,8)),select(mode==3,0,select(mode==1,0,9))];
 }
 
 // Contract: requires (1/2), exit or active flag (3..6), SSA and
