@@ -582,13 +582,15 @@ selects the first return error from the type, source and number of new
 operations. Verus checks the width and each output word, including zero
 extension. A fallback can use only inputs and constants.
 
-[Omega](bootstrap/ssa.omega) checks each contract request against the
-return type and the number of clauses already read. Ordinary returns
-finish after one set of equations. For a flagged return, the reader
-exchanges the success value for the fallback before reading the failure
-guard. The same binding stays live for the fallback equality. Verus
-checks the actual sequence, preservation of the parameters and both
-sets of equations against the results passed to SSA.
+[Omega](bootstrap/tokens.omega) checks the return type, completed reads
+and next contract request. The resulting step selects the result binding,
+the equation table and whether the shared SSA length is updated. An ordinary
+return reads one set of equations and takes the live value. For a flagged
+return the reader saves the success value and binds the fallback before
+checking the failure guard. That binding stays live for the failure
+equations. At exit the saved value comes first. Verus checks this order,
+the original parameters, both equation tables and both SSA outputs. Rust
+owns the tables and executes the requested reads.
 [Branch rules](bootstrap/validation.omega) select the scope, clause and
 node store. Only the success clause enables reuse of equivalent body
 expressions. Its guard complement reads the same store with reuse

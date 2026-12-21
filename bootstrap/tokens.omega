@@ -215,3 +215,36 @@ fn procedure_step(at:U64,end:U64,split:U64,op:U64,body:U64,post:U64) -> Reg[3]
     let event=select(end<=at,0,select(op<=39,token,3));
     return [event,select(split<=at,1,0),select(2<=event,at+1,at)];
 }
+
+// Mode 0 ends a contract. Modes 2 and 3 read ordinary and guarded
+// equations, 4 the complement, 1 the detached failure equations.
+// Only action 2 exchanges the live result, before reading the guard.
+// 0 rejects a misplaced request. 4 checks the final suffix.
+fn clause(pair:U64,done:U64,mode:U64) -> U64
+    witness(pair=1,done=1,mode=4) requires pair<=1 && done<=3 && mode<=4
+    ensures result==select(done==0,select(mode==2+pair,1,0),
+        select(done==1,select(pair==1,select(mode==4,2,0),select(mode==0,4,0)),
+            select(pair==1,select(done==2,select(mode==1,3,0),select(mode==0,4,0)),0)))
+{
+    let finish=select(mode==0,4,0);
+    let begin=select(mode==2+pair,1,0);
+    let switch=select(pair==1,select(mode==4,2,0),finish);
+    let rest=select(pair==1,select(done==2,select(mode==1,3,0),finish),0);
+    return select(done==0,begin,select(done==1,switch,rest));
+}
+
+// Keep the shared SSA length on the success and complement reads.
+// The complement only checks the exchanged binding. At a paired exit
+// the displaced value becomes the first output.
+fn contract(pair:U64,done:U64,mode:U64) -> Reg[5]
+    witness(pair=1,done=1,mode=4) requires pair<=1 && done<=3 && mode<=4
+    ensures result==[clause(pair,done,mode),select(clause(pair,done,mode)==2,1,0),
+        select(clause(pair,done,mode)==1,1,select(clause(pair,done,mode)==3,2,0)),
+        select(clause(pair,done,mode)==1,1,select(clause(pair,done,mode)==2,1,0)),
+        select(clause(pair,done,mode)==4,pair,0)]
+{
+    let next=clause(pair,done,mode);
+    let swap=select(next==2,1,0);
+    let dest=select(next==1,1,select(next==3,2,0));
+    return [next,swap,dest,select(next==1,1,swap),select(next==4,pair,0)];
+}
