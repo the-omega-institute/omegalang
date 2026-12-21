@@ -85,24 +85,21 @@ fn templates() -> &'static column::ProofTemplates {
     TABLE.get_or_init(column::proof_templates)
 }
 
-// verus-boundary 25e7604f061b8b007dc4887a8c518946c16b403c1c591d74945fb0c0414cfd18 Supply the verified ordered table to proof generation and format the first error.
-pub fn generate<'a>(genesis: &str, funcs: &'a [Function])
-    -> Result<((String, String), Vec<column::BackendFunction<'a>>)>
-{
-    let units = column::backend_functions(funcs);
-    let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, &units)
+// verus-boundary d019fb537e7831f607fd75757bc01bbe338f1226c79fe9d29c456024635c4204 Supply the verified ordered table to proof generation and format the first error.
+pub fn generate(genesis: &str, units: &[column::BackendFunction]) -> Result<(String, String)> {
+    let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, units)
         .map_err(|e| match e {
             column::UnitError::Pair(err) => pair_error(err),
             column::UnitError::Invalid(i, err) => validation_error(&units[i], err),
-            column::UnitError::Row(i, err) => row_error(units[i].name, err),
-            column::UnitError::Block(i, err) => block_error(units[i].name, err),
+            column::UnitError::Row(i, err) => row_error(&units[i].source.name, err),
+            column::UnitError::Block(i, err) => block_error(&units[i].source.name, err),
         })?;
-    Ok((proof_text(pair)?, units))
+    proof_text(pair)
 }
 
 #[cfg(test)]
 pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
-    generate(genesis, funcs).map(|(pair, _)| pair)
+    generate(genesis, &column::backend_functions(funcs))
 }
 
 // Read exactly the function's arity. Decoding a Vec first would let one

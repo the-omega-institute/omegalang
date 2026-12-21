@@ -1065,7 +1065,7 @@ verus! {
         } else {
             exists|cs: Seq<Cell>, a: Seq<u8>, b: Seq<u8>| {
                 &&& 2 <= cs.len() <= used
-                &&& #[trigger] pairs(t,cs,fs[end-1].name.spec_bytes(),cs.len() as int,a,target,b,script)
+                &&& #[trigger] pairs(t,cs,vstd::utf8::encode_utf8(fs[end-1].source.name@),cs.len() as int,a,target,b,script)
                 &&& definitions(t,fs,end-1,used-cs.len(),genesis,tactic,a,b)
             }
         }
@@ -1154,7 +1154,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
         }
         #[cfg(verus_keep_ghost)]
         let old_block: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
-        if let Err(e) = block.witness(t, f.name.as_bytes(), &cells) {
+        if let Err(e) = block.witness(t, f.source.name.as_str().as_bytes(), &cells) {
             return Err(UnitError::Block(i,e));
         }
         #[cfg(verus_keep_ghost)]
@@ -1162,7 +1162,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
             assert(definitions(t@,fs,i as int,old_block@.used as int,genesis@,tactic@,
                 old_block@.target@,old_block@.script@));
             reveal(definitions);
-            assert(pairs(t@,cells@,fs[i as int].name.spec_bytes(),cells.len() as int,
+            assert(pairs(t@,cells@,vstd::utf8::encode_utf8(fs[i as int].source.name@),cells.len() as int,
                 old_block@.target@,block.target@,old_block@.script@,block.script@));
             assert(definitions(t@,fs,i+1,block.used as int,genesis@,tactic@,
                 block.target@,block.script@));
@@ -14480,33 +14480,58 @@ pub fn coverage(nodes: usize, looped: bool, checks: usize, cases: usize, active:
     ]);
     if ok == 0 { None } else { Some((count, obligations, fallback)) }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    Proof,
+    Rust(usize, RustFile),
+}
 
 pub struct OutputPlan {
     pub slots: [bool; 10],
-    pub sources: [Option<(usize, RustFile)>; 3],
+    pub writers: [Option<Writer>; 4],
 }
 
-// Source entries select both the writer and its publication slot.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires slot == 0 || slot == 2 || slot == 3 || slot == 4 || slot == 7,
+    ensures r == match slot {
+        2 => Some(Writer::Rust(2usize, RustFile::Module)),
+        3 => Some(Writer::Rust(3usize, RustFile::Driver)),
+        4 => Some(Writer::Proof),
+        7 => Some(Writer::Rust(7usize, RustFile::Program)),
+        _ => None,
+    },
+))]
+fn writer(slot: u64) -> Option<Writer> {
+    let mode = match slot {
+        2 => RustFile::Module,
+        3 => RustFile::Driver,
+        4 => return Some(Writer::Proof),
+        7 => RustFile::Program,
+        _ => return None,
+    };
+    Some(Writer::Rust(slot as usize,mode))
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_none() == (replay && (!finite || functions != 1)),
         r.is_some() ==> {
             let p = r.unwrap();
+            let program = Some(Writer::Rust(7usize, RustFile::Program));
             &&& p.slots == [replay, finite, module, module, true, true, true, true, true, true]
-            &&& p.sources[0] == if module { Some((2usize, RustFile::Module)) } else { None }
-            &&& p.sources[1] == if module { Some((3usize, RustFile::Driver)) } else { None }
-            &&& p.sources[2] == Some((7usize, RustFile::Program))
+            &&& p.writers[0] == Some(Writer::Proof)
+            &&& p.writers[1] == if module { Some(Writer::Rust(2usize,RustFile::Module)) } else { program }
+            &&& p.writers[2] == if module { Some(Writer::Rust(3usize,RustFile::Driver)) } else { None }
+            &&& p.writers[3] == if module { program } else { None }
         },
 ))]
 pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<OutputPlan> {
-    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report]) =
+    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report, a,b,c,d]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
     Some(OutputPlan {
-        slots: [rows == 1, circuits == 1, lib != 0, driver != 0, mm0 == 1,
-            mm1 == 1, mmb == 1, program != 0, native == 1, report == 1],
-        sources: [if lib != 0 { Some((lib as usize, RustFile::Module)) } else { None },
-            if driver != 0 { Some((driver as usize, RustFile::Driver)) } else { None },
-            Some((program as usize, RustFile::Program))],
+        slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
+            mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],
+        writers: [writer(a),writer(b),writer(c),writer(d)],
     })
 }
 
@@ -20610,7 +20635,7 @@ fn write_numbers(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
 
 // A borrowed projection of the same definition used by the inliner.
 pub struct BackendFunction<'a> {
-    pub name: &'a str,
+    pub source: &'a Compiled,
     pub inputs: usize,
     pub nodes: &'a [Node],
     pub predicate_len: usize,
@@ -20629,7 +20654,7 @@ pub struct BackendFunction<'a> {
 verus! {
     impl BackendFunction<'_> {
         pub closed spec fn from_definition(&self, f: &Compiled) -> bool {
-            &&& self.name@ == f.name@ && self.inputs == f.inputs
+            &&& self.source == f && self.inputs == f.inputs
             &&& self.nodes@ == f.nodes@ && self.predicate_len == f.predicate_len
             &&& self.pre@ == f.requires@ && self.guard@ == f.guard@
             &&& self.result@ == f.result@ && self.fallback@ == f.fallback@
@@ -20644,7 +20669,7 @@ impl Compiled {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.from_definition(self),))]
     pub(crate) fn backend(&self) -> BackendFunction<'_> {
         BackendFunction {
-            name: self.name.as_str(), inputs: self.inputs, nodes: &self.nodes, predicate_len: self.predicate_len,
+            source: self, inputs: self.inputs, nodes: &self.nodes, predicate_len: self.predicate_len,
             pre: &self.requires, guard: &self.guard, result: &self.result, fallback: &self.fallback,
             countdown: self.countdown, witness: &self.witness, post: &self.post, otherwise: &self.otherwise,
             checks: &self.checks,
@@ -20803,7 +20828,7 @@ verus! {
                 7 => nodes_output(self.nodes@, 0, true, end, t, before, after),
                 8 | 9 => self.list_output(t, a+5, (a+6) as u64, prefix, before, after),
                 10 => row_text(t, 15, Seq::empty(), before, after),
-                11 => numeric_row(t, 16, self.name.spec_bytes(), self.inputs as int,
+                11 => numeric_row(t, 16, vstd::utf8::encode_utf8(self.source.name@), self.inputs as int,
                                   self.result.len() as int, before, after),
                 12 => nodes_output(self.nodes@.take(p), 0, false, p, t, before, after),
                 13 => self.condition_output(t, 17, 10, before, after),
@@ -20827,7 +20852,7 @@ impl<'a> BackendFunction<'a> {
     ))]
     fn write_action(&self, out: &mut Vec<u8>, t: &RustTemplates, action: u64,
                     i: usize, prefix: &[u8]) -> LayoutResult {
-        let (row, fields) = function_fields(action, self.name, self.inputs, self.result.len(),
+        let (row, fields) = function_fields(action, self.source.name.as_str(), self.inputs, self.result.len(),
                                             self.nodes, self.predicate_len, self.countdown);
         match fields {
             FunctionFields::Fixed => write_frame(out, t, row, "", &[], &[]),
@@ -20925,7 +20950,7 @@ verus! {
     requires valid_functions(fs), 1 <= action <= 9,
         action == 4 || action == 8 ==> i < fs.len(),
     ensures r.is_ok() && action == 4 ==> fs[i as int].definition_text(mode == RustFile::Module,t@,old(out)@,final(out)@),
-        r.is_ok() && action == 8 ==> numeric_row(t@, 6, fs[i as int].name.spec_bytes(),
+        r.is_ok() && action == 8 ==> numeric_row(t@, 6, vstd::utf8::encode_utf8(fs[i as int].source.name@),
         i as int, 0, old(out)@, final(out)@),
         r.is_ok() && action != 4 && action != 8 ==> row_text(t@,
             if action <= 3 { action - 1 } else { action - 2 }, Seq::empty(), old(out)@, final(out)@),
@@ -20936,7 +20961,7 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
     match fields {
         FileFields::Fixed => write_frame(out, t, row, "", &[], &[]),
         FileFields::Define(module, f) => f.definition(out, t, module),
-        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.name, number as u64, None),
+        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.source.name.as_str(), number as u64, None),
     }
 }
 
@@ -21098,7 +21123,7 @@ verus! {
     pub closed spec fn file_effect(fs: &[BackendFunction], mode: RustFile, t: Templates) -> Effect {
         |a:u64,i:usize,b:Seq<u8>,c:Seq<u8>| match a {
             4 => i < fs.len() && fs[i as int].definition_text(mode == RustFile::Module,t,b,c),
-            8 => i < fs.len() && numeric_row(t,6,fs[i as int].name.spec_bytes(),i as int,0,b,c),
+            8 => i < fs.len() && numeric_row(t,6,vstd::utf8::encode_utf8(fs[i as int].source.name@),i as int,0,b,c),
             _ => row_text(t,if a <= 3 { a-1 } else { a-2 },Seq::empty(),b,c),
         }
     }

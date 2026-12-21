@@ -100,9 +100,8 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary a0a2f824d68147148f642d7eee716d84682672b629d5c5917e2e5388edd4285f Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary a7b01509275dfac3047e6021e820e4e8f34aa4693ea342ea07ddeaf6df3928ba Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
-    functions: &[front::Function],
     units: &[column::BackendFunction],
     n: usize,
     out: &Path,
@@ -143,13 +142,12 @@ fn differential(
             let status = child.wait().map_err(io)?;
             status.success().then_some(()).ok_or_else(|| format!("driver exited {status}"))
         },
-        |drivers| compare(functions, units, n, out, finite, replay, drivers),
+        |drivers| compare(units, n, out, finite, replay, drivers),
     )
 }
 
-// verus-boundary f93e724c25754f333d9b2911f54bba7bd274d59627b1b1115b8335e7c09a7b3b Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary b3d27b7baa9ebf7a255b93a1b786f20558e788071bed031af0471562a7667512 Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
-    functions: &[front::Function],
     units: &[column::BackendFunction],
     n: usize,
     out: &Path,
@@ -167,7 +165,7 @@ fn compare(
         fs::create_dir(&dest).map_err(io)?;
     }
     for (id, unit) in units.iter().enumerate() {
-        let f = &functions[id];
+        let f = unit.source;
         let bundle = if finite {
             let b = finite::encode_unit(unit).map_err(|e| format!("{e} ({})", f.name))?;
             omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat)
@@ -177,14 +175,14 @@ fn compare(
                 let substitution = || b.substitution.as_ref().ok_or("PROOF_GAP: missing OS01 substitution");
                 let (name, data): (String, &[u8]) = match slot {
                     0 => continue,
-                    1 => (format!("{}.before.ocirc", unit.name), &substitution()?.before),
-                    2 => (format!("{}.os01", unit.name), &substitution()?.plan),
+                    1 => (format!("{}.before.ocirc", f.name), &substitution()?.before),
+                    2 => (format!("{}.os01", f.name), &substitution()?.plan),
                     3 => ("xor-self.ocirc".into(), &substitution()?.lemma),
                     4 => ("xor-self.witness".into(), finite::LEMMA_WITNESS),
                     5 => ("xor-self.lrat".into(), &substitution()?.lrat),
-                    6 => (format!("{}.ocirc", unit.name), &b.ocirc),
-                    7 => (format!("{}.lrat", unit.name), &b.lrat),
-                    8 => (format!("{}.witness", unit.name), &b.witness),
+                    6 => (format!("{}.ocirc", f.name), &b.ocirc),
+                    7 => (format!("{}.lrat", f.name), &b.lrat),
+                    8 => (format!("{}.witness", f.name), &b.witness),
                     _ => return Err("PROOF_GAP: invalid finite file slot".into()),
                 };
                 fs::write(dest.join(name), data).map_err(io)?;
@@ -228,11 +226,11 @@ fn compare(
         }
         let (nodes, obligations, fallback) = column::coverage(
             unit.nodes.len(), unit.countdown.is_some(), unit.checks.len(), n, active,
-        ).ok_or_else(|| format!("DIFF_COVERAGE: {} did not execute its arithmetic", unit.name))?;
-        stats.push(json!({"name":unit.name,"witness":unit.witness,"nodes":nodes,"obligations":obligations,"cases":n,"active":active,"fallback":fallback}));
+        ).ok_or_else(|| format!("DIFF_COVERAGE: {} did not execute its arithmetic", f.name))?;
+        stats.push(json!({"name":f.name,"witness":unit.witness,"nodes":nodes,"obligations":obligations,"cases":n,"active":active,"fallback":fallback}));
         if let Some(b) = bundle {
             stats[id]["finite"] = json!({
-                "format":"OC01","prefix":format!("finite/{}",unit.name),
+                "format":"OC01","prefix":format!("finite/{}",f.name),
                 "input_bits":b.witness.len()*8,"active":b.active,"result":b.result,"fallback":b.fallback
             });
             if let Some(bound) = b.countdown_bound {
@@ -317,7 +315,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary 1f14498cab83a6eb3f2307b5a4be0dc0bf6c0d8a558b128c98c6603d03f8c816 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 4e6b8630eaf142d9ec7e1135f7cf5a88340ab4af126aa5335912a0ec0b89e8c1 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -363,28 +361,39 @@ fn build(o: Options) -> Result<Value> {
         })?;
     }
     let prefix = std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
-    let (initial, units) = proof::generate(prefix, &funcs)?;
-    let parent = o
-        .out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).map_err(io)?;
-    let stage = tempfile::Builder::new()
-        .prefix("omega-")
-        .tempdir_in(parent)
-        .map_err(io)?;
-    let dir = stage.path();
-    compile_proof(dir, initial)?;
-    for (slot, mode) in plan.sources.into_iter().flatten() {
-        let name = OUTPUTS[slot];
-        let body = native::file(&units, mode);
-        if body.len() > proof::OUTPUT_BYTES {
-            return Err(format!("CAPACITY: {name} byte {}", proof::OUTPUT_BYTES));
+    let units = column::backend_functions(&funcs);
+    let mut stage = None;
+    for writer in plan.writers.into_iter().flatten() {
+        match writer {
+            column::Writer::Proof => {
+                let initial = proof::generate(prefix, &units)?;
+                let parent = o
+                    .out
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                fs::create_dir_all(parent).map_err(io)?;
+                let temp = tempfile::Builder::new()
+                    .prefix("omega-")
+                    .tempdir_in(parent)
+                    .map_err(io)?;
+                compile_proof(temp.path(), initial)?;
+                stage = Some(temp);
+            }
+            column::Writer::Rust(slot, mode) => {
+                let dir = stage.as_ref().ok_or("PROOF_GAP: missing proof stage")?.path();
+                let name = OUTPUTS[slot];
+                let body = native::file(&units, mode);
+                if body.len() > proof::OUTPUT_BYTES {
+                    return Err(format!("CAPACITY: {name} byte {}", proof::OUTPUT_BYTES));
+                }
+                fs::write(dir.join(name), body).map_err(io)?;
+            }
         }
-        fs::write(dir.join(name), body).map_err(io)?;
     }
-    let report = differential(&funcs, &units, o.count, dir, finite, module, replay)?;
+    let stage = stage.ok_or("PROOF_GAP: missing proof stage")?;
+    let dir = stage.path();
+    let report = differential(&units, o.count, dir, finite, module, replay)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     publish(stage, &o.out, plan.slots)?;
     Ok(report)
@@ -434,6 +443,31 @@ fn main() {
 #[cfg(test)]
 mod publication {
     use super::*;
+
+    #[test]
+    fn comparison_follows_the_definition_borrowed_by_each_unit() {
+        let functions = front::parse(
+            "module m::n;\n\
+             fn plus_one(x: U64) -> U64 witness(x=3) requires x <= 7\n\
+                 ensures result == x + 1 { return x + 1; }\n\
+             fn plus_two(x: U64) -> U64 witness(x=3) requires x <= 7\n\
+                 ensures result == x + 2 { return x + 2; }",
+        )
+        .unwrap();
+        let mut units = column::backend_functions(&functions);
+        units.reverse();
+        let root = tempfile::tempdir().unwrap();
+        let mut drivers = [("native", Vec::new(), &b"true [5]\ntrue [4]\n"[..])];
+        let report = compare(&units, 1, root.path(), false, None, &mut drivers).unwrap();
+        assert_eq!(report["functions"][0]["name"], "plus_two");
+        assert_eq!(report["functions"][1]["name"], "plus_one");
+        assert_eq!(drivers[0].1, b"0 3\n1 3\n");
+
+        let mut stale = [("native", Vec::new(), &b"true [4]\ntrue [5]\n"[..])];
+        let error = compare(&units, 1, root.path(), false, None, &mut stale).unwrap_err();
+        assert!(error.starts_with("DIFF_MISMATCH: native case 0, expected true [5]"));
+        assert_eq!(stale[0].1, b"0 3\n");
+    }
 
     fn staged(root: &Path) -> tempfile::TempDir {
         let stage = tempfile::tempdir_in(root).unwrap();

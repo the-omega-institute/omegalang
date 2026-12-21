@@ -886,10 +886,16 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 expected[..4].copy_from_slice(&[false, finite, module, module]);
                 let plan = column::outputs(module, finite, false, count).unwrap();
                 assert_eq!(plan.slots, expected);
-                use column::RustFile::*;
-                assert_eq!(plan.sources, [
-                    module.then_some((2, Module)), module.then_some((3, Driver)), Some((7, Program)),
-                ]);
+                use column::{RustFile::*, Writer::*};
+                let expected_writers = if module {
+                    [Some(Proof), Some(Rust(2, Module)), Some(Rust(3, Driver)), Some(Rust(7, Program))]
+                } else {
+                    [Some(Proof), Some(Rust(7, Program)), None, None]
+                };
+                assert_eq!(plan.writers, expected_writers);
+                if let Some(replay) = column::outputs(module, finite, true, count) {
+                    assert_eq!(replay.writers, expected_writers);
+                }
                 expected[0] = true;
                 assert_eq!(
                     column::outputs(module, finite, true, count).map(|p| p.slots),
@@ -1814,11 +1820,16 @@ fn proof_units_follow_definitions_and_stop_at_the_first_invalid_witness() {
 fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
     let mut fs = front::parse(ADD).unwrap();
     fs.reverse();
-    let ((target, _), units) = proof::generate("", &fs).unwrap();
+    let units = column::backend_functions(&fs);
+    let (target, _) = proof::generate("", &units).unwrap();
     let plan = column::outputs(true, true, false, fs.len()).unwrap();
-    let [lib, driver, program] = plan.sources.map(|source| native::file(&units, source.unwrap().1));
+    let [_, lib, driver, program] = plan.writers.map(|w| match w.unwrap() {
+        column::Writer::Rust(_, mode) => native::file(&units, mode),
+        column::Writer::Proof => String::new(),
+    });
     let mut positions = [0; 5];
     for (i, f) in fs.iter().enumerate() {
+        assert!(std::ptr::eq(units[i].source, f));
         let bundle = finite::encode_unit(&units[i]).unwrap();
         let (taken, result) = native::interpret(f, &f.witness).unwrap();
         assert_eq!(bundle.observe(&f.witness).unwrap(), (taken, result));
@@ -3134,15 +3145,16 @@ fn rust_dispatch_keeps_name_and_ordinal_even_for_equal_signatures() {
 
 #[test]
 fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
-    use column::{Atom::*, RustFile::*, BackendFunction, write_file};
-    let mut fs = [BackendFunction {
-        name: "opaque@text", inputs: 12, nodes: &[], predicate_len: 0,
-        pre: &[(Const(0), Param(1))], guard: &[(Param(0), Const(0))],
-        result: &[Param(9)], fallback: &[Const(7)], countdown: None,
-        witness: &[], post: &[], otherwise: &[],
-        checks: &[((Param(1), Const(9)), column::Origin::Width), ((Const(0), Param(2)), column::Origin::Width),
+    use column::{Atom::*, RustFile::*, write_file};
+    let mut source = front::Function {
+        name: "opaque@text".into(), inputs: 12,
+        requires: vec![(Const(0), Param(1))], guard: vec![(Param(0), Const(0))],
+        result: vec![Param(9)], fallback: vec![Const(7)],
+        checks: vec![((Param(1), Const(9)), column::Origin::Width), ((Const(0), Param(2)), column::Origin::Width),
             ((Param(3), Const(u64::MAX-1)), column::Origin::Call)],
-    }];
+        ..front::Function::default()
+    };
+    let fs = [source.backend()];
     let mut t = *native::templates();
     let mut out = Vec::new();
     write_file(&mut out, &t, &fs, Program).unwrap();
@@ -3166,7 +3178,8 @@ fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
     let mut bytes = Vec::new();
     write_file(&mut bytes, &t, &fs, Driver).unwrap();
     assert!(String::from_utf8(bytes).unwrap().contains("0:opaque@text"));
-    fs[0].name = "";
+    source.name.clear();
+    let fs = [source.backend()];
     let mut empty = Vec::new();
     write_file(&mut empty, &t, &fs, Driver).unwrap();
     assert!(String::from_utf8(empty).unwrap().contains("0:            _ =>"));
@@ -10731,7 +10744,7 @@ fn twice(p:Reg[3,8])->Reg[3,8] witness(p=[1,2,3])
     assert_eq!(units.len(), 3);
     for (i, out) in [[2, 3, 1], [3, 1, 2], [1, 2, 3]].into_iter().enumerate() {
         let expected = (true, out.to_vec());
-        assert_eq!(units[i].name, fs[i].name);
+        assert_eq!(units[i].source.name, fs[i].name);
         assert_eq!(units[i].result, fs[i].result);
         proof::validate(&fs[i]).unwrap();
         assert_eq!(native::interpret(&fs[i], &[1, 2, 3]).unwrap(), expected);
