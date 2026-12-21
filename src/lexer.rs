@@ -5,10 +5,7 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 #[path = "generated_scanner.rs"]
 pub(crate) mod generated_scanner;
-#[path = "generated_terminal.rs"]
-pub(crate) mod generated_terminal;
-#[path = "generated_text.rs"]
-pub mod generated_text;
+use super::{generated_terminal, generated_text};
 #[path = "generated_tokens.rs"]
 pub(crate) mod generated_tokens;
 pub use self::generated_tokens::{omega_ascii_run, omega_kind};
@@ -474,6 +471,7 @@ pub fn source_scalar(bytes: [u8; 4]) -> (u32, u64) {
     (c as u32, width)
 }
 
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_some() == unicode_scalar(c as int),
         r.is_some() ==> utf8_value(r.unwrap().0, c as int, r.unwrap().1 as int),

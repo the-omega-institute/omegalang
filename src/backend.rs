@@ -1,0 +1,10644 @@
+//! Composition is specified independently of the generated arithmetic.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+#[path = "generated.rs"]
+mod generated;
+#[path = "generated_emit.rs"]
+pub mod generated_emit;
+use super::ir::*;
+#[path = "generated_program.rs"]
+mod generated_program;
+#[path = "generated_rust.rs"]
+pub mod generated_rust;
+#[path = "generated_lrat.rs"]
+mod generated_lrat;
+#[path = "generated_rewrite.rs"]
+mod generated_rewrite;
+#[path = "generated_scout.rs"]
+pub mod generated_scout;
+use self::generated::omega_reduce;
+
+/// Concrete conversions, in their serialization order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub op: Op,
+    pub x: u64,
+    pub y: u64,
+}
+
+// The same row is used for the witness and every replay. Only source
+// identities and the operation are fixed here, never concrete input values.
+pub struct TraceStep {
+    pub(crate) args: [Atom; 4],
+    pub(crate) record: u64,
+    pub(crate) count: u64,
+    pub(crate) output: u64,
+    pub(crate) sub: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if count > 4072 || count < 2 || i >= count { None }
+        else if i == 0 { Some(0u64) }
+        else if i + 1 == count { Some(2u64) }
+        else { Some(1u64) }),
+))]
+pub fn proof_slot(i: usize, count: usize) -> Option<u64> {
+    let (_, [slot]) = generated_emit::omega_proof_slot([i as u64, count as u64]);
+    if slot == 3 { None } else { Some(slot) }
+}
+
+// Intervals are half open. Only phases 1 and 5 visit SSA nodes.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 7, prefix <= nodes,
+    ensures (r.0 == 0) == (state == 0 && width != inputs),
+        r.0 != 0 ==> state < r.0 <= 8,
+        r.0 == match state {
+            0 => if width == inputs { 1int } else { 0 },
+            1 => 2,
+            2 => if loops { 3 } else { 4 },
+            3 => 4,
+            4 => if active { 5 } else { 8 },
+            5 => 6,
+            6 => if active && !loops && nodes == 0 && cells == 1 { 7 } else { 8 },
+            _ => 8,
+        },
+        r.1 == (if r.0 == 5 { prefix as int } else { 0 }),
+        r.2 == (if r.0 == 5 { nodes as int } else if r.0 == 1 { prefix as int } else { 0 }),
+))]
+fn row_phase(state: u64, inputs: usize, width: usize, loops: bool, active: bool,
+             cells: usize, nodes: usize, prefix: usize) -> (u64, usize, usize) {
+    let (_, [next, first, end]) = generated_emit::omega_row([
+        state, inputs as u64, width as u64, loops as u64, active as u64, cells as u64,
+        nodes as u64, prefix as u64,
+    ]);
+    (next, first as usize, end as usize)
+}
+
+pub struct TraceProgram<'a> {
+    pub witness: &'a [u64],
+    pub prefix: usize,
+    pub nodes: Vec<TraceStep>,
+    pub countdown: Option<Countdown>,
+    pub premises: &'a [(Atom, Atom)],
+    pub guards: &'a [(Atom, Atom)],
+    pub checks: &'a [Check],
+    pub post: &'a [(Atom, Atom)],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RowError {
+    Shape,
+    Arity,
+    Node(TraceError),
+    Bound(BoundError),
+    Loop(CountdownError),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl TraceProgram<'_> {
+        pub open spec fn ready(&self) -> bool {
+            forall|j:int| 0 <= j < self.nodes.len() ==> (#[trigger] self.nodes@[j]).ready()
+        }
+    }
+}
+
+// A sliced Rust body and a full trace table share the absolute SSA cursor.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first <= pos <= end,
+    ensures r.is_none() == (pos == end),
+        r.is_some() ==> {
+            let (index,id,predicate,next) = r.unwrap();
+            &&& index == pos - first
+            &&& id == pos
+            &&& predicate == (pos < split)
+            &&& next == pos + 1
+        },
+))]
+pub(crate) fn node_step(first: usize, pos: usize, end: usize, split: usize)
+    -> Option<(usize,usize,bool,usize)>
+{
+    let [read,index,id,predicate,next] = generated_ssa::omega_node_step([
+        first as u64, pos as u64, end as u64, split as u64,
+    ]).1;
+    if read == 0 { None } else { Some((index as usize,id as usize,predicate == 1,next as usize)) }
+}
+
+impl TraceProgram<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(), first <= end <= self.nodes.len(), old(temps).len() == first,
+        ensures r != Err(RowError::Arity),
+            r.is_ok() ==> final(temps).len() == end,
+            first <= final(temps).len() <= end,
+            forall|j:int| 0 <= j < first ==> #[trigger] final(temps)@[j] == old(temps)@[j],
+            old(cells).len() <= final(cells).len(),
+            forall|j:int| 0 <= j < old(cells).len() ==> #[trigger] final(cells)@[j] == old(cells)@[j],
+    ))]
+    fn visit(&self, first: usize, end: usize, witness: &[u64],
+             temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(), RowError> {
+        let mut i = first;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.ready()),
+                first <= i, i <= end, end <= self.nodes.len(), temps.len() == i,
+                verus_proof_expr!(forall|j:int| 0 <= j < first ==> #[trigger] temps@[j] == old(temps)@[j]),
+                verus_proof_expr!(old(cells).len() <= cells.len()),
+                verus_proof_expr!(forall|j:int| 0 <= j < old(cells).len() ==> #[trigger] cells@[j] == old(cells)@[j]),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((end - i,));
+            let Some((index,_,_,next)) = node_step(0,i,end,self.prefix) else { return Ok(()); };
+            let plan = &self.nodes[index];
+            #[cfg(verus_keep_ghost)]
+            let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
+            if let Err(e) = plan.trace(witness, temps, cells) {
+                return Err(RowError::Node(e));
+            }
+            #[cfg(verus_keep_ghost)]
+            verus_exec_expr!(proof {
+                assert forall|j:int| 0 <= j < prior@.len() implies #[trigger] cells@[j] == prior@[j] by {
+                    assert(cells@.take(prior@.len() as int)[j] == cells@[j]);
+                }
+            });
+            i = next;
+        }
+    }
+
+    // No previous row supplies a temporary or a comparison.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(), old(temps).len() == 0, old(cells).len() == 0,
+        ensures r.is_ok() ==> replay.is_some() ==> replay.unwrap().len() == self.witness.len(),
+            self.prefix <= self.nodes.len() ==> (r == Err(RowError::Arity)) ==
+                (replay.is_some() && replay.unwrap().len() != self.witness.len()),
+            r == Ok(true) ==> final(temps).len() == self.nodes.len(),
+            r == Ok(false) ==> {
+                &&& final(temps).len() == self.prefix
+                &&& final(cells).len() > 0
+                &&& exists|k:int| 0 <= k < self.guards.len() &&
+                    recorded_comparison(4, #[trigger] self.guards@[k],
+                        if replay.is_some() { replay.unwrap() } else { self.witness },
+                        final(temps)@, final(cells)@.last(), false)
+            },
+    ))]
+    fn collect(&self, replay: Option<&[u64]>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
+        -> Result<bool, RowError>
+    {
+        let witness = match replay { Some(input) => input, None => self.witness };
+        let n = self.nodes.len();
+        if self.prefix > n { return Err(RowError::Shape); }
+        let mut state = 0u64;
+        let mut active = true;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.ready()),
+                n == self.nodes.len(), self.prefix <= n, state <= 7,
+                state == 0 || witness.len() == self.witness.len(),
+                verus_proof_expr!(witness == if replay.is_some() { replay.unwrap() } else { self.witness }),
+                state != 3 || self.countdown.is_some(),
+                verus_proof_expr!(temps.len() == if state == 0 { 0int }
+                    else if state <= 4 { self.prefix as int } else { n as int }),
+                verus_proof_expr!(!active ==> state == 4 && cells.len() > 0 &&
+                    exists|k:int| 0 <= k < self.guards.len() &&
+                    recorded_comparison(4, #[trigger] self.guards@[k], witness,
+                        temps@, cells@.last(), false)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((8 - state,));
+            let (next, first, end) = row_phase(state, self.witness.len(), witness.len(),
+                self.countdown.is_some(), active, cells.len(), n, self.prefix);
+            match next {
+                0 => return Err(RowError::Arity),
+                1 | 5 => self.visit(first, end, witness, temps, cells)?,
+                2 | 4 | 6 | 7 => {
+                    let bounds = match next {
+                        2 => Bounds::Plain(self.premises),
+                        4 => Bounds::Plain(self.guards),
+                        6 => Bounds::Local(self.checks),
+                        _ => Bounds::Plain(self.post),
+                    };
+                    match record_bounds(next, bounds, witness, temps, cells) {
+                        Ok(pass) => active = pass,
+                        Err(e) => return Err(RowError::Bound(e)),
+                    }
+                }
+                3 => {
+                    let c = self.countdown.unwrap();
+                    if c.guard == 0 || witness.is_empty() { return Err(RowError::Shape); }
+                    if let Err(e) = record_countdown(c, witness[0], cells) {
+                        return Err(RowError::Loop(e));
+                    }
+                }
+                _ => return Ok(active),
+            }
+            state = next;
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BoundError {
+    Operand,
+    Premise(u64, u64),
+    Local,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // A failed guard is itself the last recorded comparison.
+    pub open spec fn recorded_comparison(phase: u64, b: (Atom, Atom), inputs: &[u64], temps: Seq<u64>,
+                               cell: Cell, pass: bool) -> bool {
+        let l = source_value(b.0, inputs, temps);
+        let r = source_value(b.1, inputs, temps);
+        let (x, y) = (l.unwrap(), r.unwrap());
+        &&& l.is_some() && r.is_some()
+        &&& pass == (phase == 7 || x <= y)
+        &&& cell == if phase == 7 { Cell { op: Op::Sub, x, y } }
+                    else { Cell { op: Op::Sub, x: y, y: x } }
+    }
+
+    pub open spec fn tested(phase: u64, bs: Seq<(Atom,Atom)>, inputs: &[u64], temps: &[u64],
+                            before: Seq<Cell>, after: Seq<Cell>, n: int) -> bool {
+        &&& 0 <= n <= bs.len()
+        &&& before.len() + n <= after.len()
+        &&& forall|j: int| 0 <= j < before.len() ==> #[trigger] after[j] == before[j]
+        &&& forall|j: int| 0 <= j < n ==>
+            recorded_comparison(phase, bs[j], inputs, temps@, #[trigger] after[before.len()+j], true)
+    }
+}
+
+pub enum Bounds<'a> {
+    Plain(&'a [Edge]),
+    Local(&'a [Check]),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Bounds<'_> {
+        pub open spec fn edges(&self) -> Seq<Edge> {
+            match self {
+                Bounds::Plain(rows) => rows@,
+                Bounds::Local(rows) => Seq::new(rows.len() as nat, |i:int| rows@[i].0),
+            }
+        }
+    }
+}
+
+// Phase numbers come directly from row_phase. Only the first failing guard
+// contributes a deficit. Invalid inputs and local violations stop before it.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase == 2 || phase == 4 || phase == 6 || phase == 7,
+    ensures ({
+        let n = final(cells)@.len() - old(cells)@.len();
+        let k = if r == Ok(false) { n - 1 } else { n };
+        &&& tested(phase, bounds.edges(), inputs, temps, old(cells)@, final(cells)@, k)
+        &&& if r == Ok(true) { k == bounds.edges().len() } else {
+            let b = bounds.edges()[k];
+            let l = source_value(b.0, inputs, temps@);
+            let h = source_value(b.1, inputs, temps@);
+            &&& k < bounds.edges().len()
+            &&& match r {
+                Ok(_) => phase == 4 && recorded_comparison(phase,b,inputs,temps@,final(cells)@.last(),false),
+                Err(BoundError::Operand) => l.is_none() || h.is_none(),
+                Err(e) => l.is_some() && h.is_some() && l.unwrap() > h.unwrap() &&
+                    ((phase == 2 && e == BoundError::Premise(l.unwrap(), h.unwrap()))
+                     || (phase == 6 && e == BoundError::Local)),
+            }
+        }
+    }),
+))]
+pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u64],
+                     cells: &mut Vec<Cell>) -> Result<bool, BoundError> {
+    let mut i = 0;
+    let count = match bounds {
+        Bounds::Plain(rows) => rows.len(),
+        Bounds::Local(rows) => rows.len(),
+    };
+    while i < count {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase == 2 || phase == 4 || phase == 6 || phase == 7,
+            i <= count,
+            verus_proof_expr!(count == bounds.edges().len()),
+            verus_proof_expr!(cells@.len() == old(cells)@.len() + i),
+            verus_proof_expr!(tested(phase,bounds.edges(),inputs,temps,old(cells)@,cells@,i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((count-i,));
+        let (a,b) = match bounds {
+            Bounds::Plain(rows) => rows[i],
+            Bounds::Local(rows) => rows[i].0,
+        };
+        let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
+        let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
+        let (_, [action,x,y]) = generated_emit::omega_row_test([phase,left,right]);
+        if action == 0 { return Err(BoundError::Premise(left, right)); }
+        if action == 3 { return Err(BoundError::Local); }
+        cells.push(Cell { op: Op::Sub, x, y });
+        if action == 2 { return Ok(false); }
+        i += 1;
+    }
+    Ok(true)
+}
+
+/// Each accepted iteration preserves the invariant and decreases the measure.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (x <= invariant && 0 < step <= guard <= x),
+        r.is_some() ==> r.unwrap() < x && r.unwrap() <= invariant,
+        r.is_some() ==> r.unwrap() + step == x,
+))]
+fn countdown_step(x: u64, invariant: u64, guard: u64, step: u64) -> Option<u64> {
+    if x <= invariant && step > 0 && step <= guard && guard <= x {
+        Some(x - step)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (x <= invariant && x < guard && x < exit),
+))]
+fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
+    x <= invariant && x < guard && x < exit
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CountdownError {
+    Step,
+    Exit,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn loop_prefix(c: Countdown, start: u64, before: Seq<Cell>,
+                                 after: Seq<Cell>, n: int) -> bool {
+        &&& n >= 0
+        &&& before.len() + 2*n <= after.len()
+        &&& forall|i: int| 0 <= i < before.len() ==> #[trigger] after[i] == before[i]
+        &&& forall|i: int| 0 <= i < n ==> {
+            let x = start - i * c.step;
+            let a = #[trigger] after[before.len()+2*i];
+            let b = after[before.len()+2*i+1];
+            &&& c.guard <= x <= c.invariant
+            &&& a.op == Op::Sub && a.x == x && a.y == c.guard
+            &&& b.op == Op::Sub && b.x == x && b.y == c.step
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires c.guard > 0,
+    ensures
+        start <= c.invariant && 0 < c.step <= c.guard <= c.exit ==> r.is_ok(),
+        r.is_ok() ==> {
+            let cs = final(cells)@;
+            let n = (cs.len() - old(cells)@.len() - 1) / 2;
+            let x = start - n * c.step;
+            &&& cs.len() == old(cells)@.len() + 2*n + 1
+            &&& loop_prefix(c,start,old(cells)@,cs,n)
+            &&& n > 0 ==> 0 < c.step <= c.guard
+            &&& x <= c.invariant && x < c.guard && x < c.exit
+            &&& cs.last().op == Op::Sub && cs.last().x == x && cs.last().y == c.guard
+        },
+))]
+pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Result<(), CountdownError> {
+    let mut x = start;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            c.guard > 0,
+            x <= start,
+            verus_proof_expr!({
+                let n = (cells@.len() - old(cells)@.len()) / 2;
+                &&& cells@.len() == old(cells)@.len() + 2*n
+                &&& x == start - n*c.step
+                &&& n > 0 ==> 0 < c.step <= c.guard
+                &&& loop_prefix(c,start,old(cells)@,cells@,n)
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((x,));
+        let (_, [count, value, guard, step]) = generated_emit::omega_row_loop([c.guard, x, c.step]);
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
+        cells.push(Cell { op: Op::Sub, x: value, y: guard });
+        if count == 1 {
+            return if countdown_exit(x, c.invariant, c.guard, c.exit) { Ok(()) }
+                else { Err(CountdownError::Exit) };
+        }
+        let Some(next) = countdown_step(x, c.invariant, c.guard, c.step)
+            else { return Err(CountdownError::Step) };
+        cells.push(Cell { op: Op::Sub, x: value, y: step });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = (prior@.len() - old(cells)@.len()) / 2;
+            assert((n + 1) * c.step == n * c.step + c.step) by(nonlinear_arith);
+        }
+        x = next;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 3,
+    ensures r.0 == match kind {
+        0 => if count < 2 { 0int } else if used + count <= 4072 { 1 } else { 2 },
+        1 => if used + count <= 8388608 { 1 } else { 3 },
+        2 => if used + count + 3 <= 8388608 { 1 } else { 4 },
+        _ => if count < 2 { 0int } else if count > 4072 { 2 }
+             else if used + count <= 4072 { 1 } else { 5 },
+    },
+        r.1 == (if (kind == 0 || kind == 3) && r.0 == 1 { used + count } else { 0int }),
+        r.0 == 5 ==> kind == 3 && used > 0 && 2 <= count <= 4072 && used + count > 4072,
+))]
+pub fn row_space(kind: u64, used: usize, count: usize) -> (u64, usize) {
+    // Even a saturated total exceeds every output budget.
+    let total = used.saturating_add(count);
+    let (_, [action, next]) = generated_emit::omega_row_space([kind, total as u64, count as u64]);
+    (action, next as usize)
+}
+
+struct ProofOutput {
+    value: i128,
+    index_count: usize,
+    mm0: (usize, u64),
+    mm1: (usize, u64),
+    wrapper: u64,
+    rows: [(u64, usize, [usize; 5]); 2],
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl ProofOutput {
+        spec fn ordered(self) -> bool {
+            self.wrapper <= 1 && self.mm0 == (5usize,1u64) && self.mm1 == (6usize,2u64) &&
+            ext_equal(self.rows[0], (0u64, 3usize, [0usize, 1, 2, 0, 0])) &&
+            ext_equal(self.rows[1], (1u64, 5usize, [0usize, 3, 4, 5,
+                if self.wrapper == 1 { 7usize } else { 6usize }]))
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires slot <= 2,
+    ensures r.ordered(), r.index_count == (if slot == 1 { 1int } else { 0 }),
+        r.value == conversion(c.op,c.x as int,c.y as int,0),
+        (r.wrapper == 1) == (r.value < 0),
+))]
+fn row_output(slot: u64, c: Cell) -> ProofOutput {
+    let [low,high] = trace_word(matches!(c.op, Op::Sub),c.x,c.y);
+    let value = (high as i128 - 1) * 18446744073709551616i128 + low as i128;
+    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1]) =
+        generated_emit::omega_row_output([slot,high]);
+    ProofOutput {
+        value,
+        index_count: index as usize,
+        mm0: (r0 as usize,b0),
+        mm1: (r1 as usize,b1),
+        wrapper,
+        rows: [
+            (t, n as usize, [a as usize, b as usize, c as usize, 0, 0]),
+            (p, m as usize, [d as usize, e as usize, f as usize, g as usize, h as usize]),
+        ],
+    }
+}
+
+impl ProofOutput {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ordered(),
+        ensures r[0].0 == 0 && r[0].1 == 3 && r[1].0 == 1 && r[1].1 == 5,
+            r[0].2[0] == name && r[1].2[0] == name,
+            r[0].2[1] == expected && r[0].2[2] == actual,
+            r[1].2[1] == tag && r[1].2[2] == left && r[1].2[3] == right,
+            r[1].2[4] == (if self.wrapper == 1 { wrapped } else { magnitude }),
+    ))]
+    fn bind<'a>(&self, name: &'a [u8], expected: &'a [u8], actual: &'a [u8], tag: &'a [u8],
+        left: &'a [u8], right: &'a [u8], magnitude: &'a [u8], wrapped: &'a [u8],
+    ) -> [(u64, usize, [&'a [u8]; 5]); 2] {
+        let fields = [name, expected, actual, tag, left, right, magnitude, wrapped];
+        let (t, n, [a, b, c, _, _]) = self.rows[0];
+        let (p, m, [d, e, f, g, h]) = self.rows[1];
+        [
+            (t, n, [fields[a], fields[b], fields[c], &[], &[]]),
+            (p, m, [fields[d], fields[e], fields[f], fields[g], fields[h]]),
+        ]
+    }
+}
+
+pub type ProofTemplates = [[u64; 129]; 10];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn proof_at(t: Templates, i: int) -> [u64; 10] {
+        [t[0][i], t[1][i], t[2][i], t[3][i], t[4][i], t[5][i], t[6][i], t[7][i], t[8][i], t[9][i]]
+    }
+
+    #[verifier::prophetic]
+    pub open spec fn proof_column(t: Templates, i: int) -> bool {
+        generated_emit::omega_proof_rows.ensures(([i as u64],), (true, proof_at(t,i)))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(t =>
+    ensures forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(t@,i),
+))]
+pub fn proof_templates() -> ProofTemplates {
+    let mut t = [[0; 129]; 10];
+    let mut i = 0;
+    while i < 129 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 129,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] proof_column(t@,j)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((129-i,));
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<Templates> = verus_exec_expr!(Ghost(t@));
+        let col = generated_emit::omega_proof_rows([i as u64]).1;
+        t[0][i] = col[0];
+        t[1][i] = col[1];
+        t[2][i] = col[2];
+        t[3][i] = col[3];
+        t[4][i] = col[4];
+        t[5][i] = col[5];
+        t[6][i] = col[6];
+        t[7][i] = col[7];
+        t[8][i] = col[8];
+        t[9][i] = col[9];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(proof_at(t@, i as int),col));
+            assert(proof_column(t@,i as int));
+            assert forall|j:int| 0 <= j < i implies #[trigger] proof_column(t@,j) by {
+                assert(proof_column(prev@,j));
+                assert(ext_equal(proof_at(prev@,j),proof_at(t@,j)));
+            }
+        }
+        i += 1;
+    }
+    t
+}
+
+#[derive(Debug)]
+pub enum PairError {
+    Slot,
+    Term(TermError),
+    Layout(usize, usize, bool),
+    Capacity(u64, Vec<u8>),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn preserves(a: Seq<u8>, b: Seq<u8>) -> bool {
+        a.len() <= b.len() && ext_equal(b.take(a.len() as int),a)
+    }
+
+    proof fn still_present(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>)
+        requires preserves(a,b), preserves(b,c),
+        ensures preserves(a,c),
+    { assert(ext_equal(c.take(a.len() as int),a)); }
+
+    pub open spec fn digits(s: Seq<u8>, n: int) -> bool {
+        s.len() > 0 && (s.len() > 1 ==> s[0] != b'0') && decimal_read(s, 0, n)
+    }
+
+    pub open spec fn named_suffix(t: Templates, label: Seq<u8>, suffix: Seq<u8>, name: Seq<u8>) -> bool {
+        row_text(t, 4, seq![label, suffix], seq![], name)
+    }
+
+    #[verifier::opaque]
+    pub open spec fn theorem_name(t: Templates, slot: int, i: int,
+                                 label: Seq<u8>, name: Seq<u8>) -> bool {
+        exists|index: Seq<u8>, suffix: Seq<u8>| {
+            &&& #[trigger] digits(index, i)
+            &&& row_text(t, slot, if slot == 1 { seq![index] } else { seq![] }, seq![], suffix)
+            &&& #[trigger] named_suffix(t,label,suffix,name)
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn result_text(t: Templates, n: int, text: Seq<u8>) -> bool {
+        if n >= 0 { digits(text, n) }
+        else {
+            exists|m: Seq<u8>| #[trigger] digits(m, -n)
+                && row_text(t, 3, seq![m], seq![], text)
+        }
+    }
+}
+
+const THEOREM_NAME: u64 = 0;
+const NEGATIVE: u64 = 1;
+const PROLOGUE: u64 = 2;
+const EPILOGUE: u64 = 3;
+const REPLAY_LABEL: u64 = 4;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires form <= 4,
+    ensures preserves(old(out)@,final(out)@),
+        r.is_ok() ==> match form {
+            0 => row_text(t@,4,seq![x@,y@],old(out)@,final(out)@),
+            1 => row_text(t@,3,seq![x@],old(out)@,final(out)@),
+            2 => row_text(t@,7,seq![x@,y@],old(out)@,final(out)@),
+            3 => row_text(t@,8,seq![],old(out)@,final(out)@),
+            _ => row_text(t@,9,seq![x@],old(out)@,final(out)@),
+        },
+))]
+fn proof_frame(out: &mut Vec<u8>, t: &ProofTemplates, form: u64, x: &[u8], y: &[u8])
+    -> Result<(), PairError>
+{
+    let [row,n,a,b] = generated_emit::omega_proof_frame([form]).1;
+    let sources = [x,y];
+    let ordered = [sources[a as usize], sources[b as usize]];
+    let fields = &ordered[..n as usize];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(Fields::Parts(fields).values(), match form {
+            0 | 2 => seq![x@,y@], 3 => seq![], _ => seq![x@],
+        }));
+    }
+    proof_line(out, t, row as usize, fields)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires slot <= 2, plan.index_count == (if slot == 1 { 1int } else { 0 }),
+    ensures r.is_ok() ==> theorem_name(t@,slot as int,i as int,label@,r.unwrap()@),
+))]
+fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label: &[u8])
+    -> Result<Vec<u8>, PairError>
+{
+    let (index, at) = decimal(i as u128, false);
+    let inputs = [&index[at..]];
+    let mut suffix = Vec::new();
+    let args = Fields::Parts(&inputs[..plan.index_count]);
+    if let Err((p,s,b)) = render_row(&mut suffix, &t[slot as usize], args) {
+        return Err(PairError::Layout(p,s,b));
+    }
+    let mut name = Vec::new();
+    proof_frame(&mut name, t, THEOREM_NAME, label, &suffix)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        reveal(row_text);
+        reveal(theorem_name);
+        let ds = inputs[0]@;
+        assert(digits(ds, i as int));
+        assert(ext_equal(args.values(), if slot == 1 { seq![ds] } else { seq![] }));
+        assert(row_text(t@,slot as int,args.values(),seq![],suffix@));
+        assert(row_text(t@,4,seq![label@,suffix@],seq![],name@));
+        assert(named_suffix(t@,label@,suffix@,name@));
+        assert(theorem_name(t@,slot as int,i as int,label@,name@));
+    }
+    Ok(name)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row < 10,
+    ensures preserves(old(out)@,final(out)@),
+        r.is_ok() ==> row_text(t@, row as int, Fields::Parts(fields).values(),
+                                    old(out)@, final(out)@),
+))]
+fn proof_line(out: &mut Vec<u8>, t: &ProofTemplates, row: usize, fields: &[&[u8]])
+    -> Result<(), PairError>
+{
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(row_text); }
+    match render_row(out, &t[row], Fields::Parts(fields)) {
+        Ok(()) => {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(out@.take(old(out)@.len() as int),old(out)@)); }
+            Ok(())
+        }
+        Err((p,s,b)) => Err(PairError::Layout(p,s,b)),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn mm0_line(t: Templates, c: Cell, name: Seq<u8>, a: Seq<u8>, b: Seq<u8>) -> bool {
+        let x = c.x as int;
+        let y = c.y as int;
+        row_text(t, 5, seq![name, mm0_term(c.op,x,y,0,true), mm0_term(c.op,x,y,0,false)], a,b)
+    }
+
+    #[verifier::opaque]
+    pub open spec fn mm1_line(t: Templates, c: Cell, name: Seq<u8>, a: Seq<u8>, b: Seq<u8>) -> bool {
+        let op = if c.op == Op::Sub { b's' } else { b'a' };
+        exists|x: Seq<u8>, y: Seq<u8>, z: Seq<u8>| {
+            &&& #[trigger] digits(x,c.x as int)
+            &&& #[trigger] digits(y,c.y as int)
+            &&& #[trigger] result_text(t, conversion(c.op,c.x as int,c.y as int,0),z)
+            &&& row_text(t,6,seq![name, seq![op], x,y,z], a,b)
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn paired(t: Templates, c: Cell, label: Seq<u8>, i: int, len: int,
+                            a: Seq<u8>, b: Seq<u8>, p: Seq<u8>, q: Seq<u8>) -> bool {
+        let slot = if i == 0 { 0int } else if i + 1 == len { 2 } else { 1 };
+        &&& b.len() <= 8388608 && q.len() + 3 <= 8388608
+        &&& exists|name: Seq<u8>| {
+            &&& theorem_name(t,slot,i,label,name)
+            &&& #[trigger] mm0_line(t,c,name,a,b)
+            &&& mm1_line(t,c,name,p,q)
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn pairs(t: Templates, cs: Seq<Cell>, label: Seq<u8>, n: int,
+                           a: Seq<u8>, b: Seq<u8>, p: Seq<u8>, q: Seq<u8>) -> bool
+        decreases n,
+    {
+        if n <= 0 { a == b && p == q }
+        else {
+            exists|m: Seq<u8>, s: Seq<u8>| {
+                &&& #[trigger] paired(t,cs[n-1],label,n-1,cs.len() as int,m,b,s,q)
+                &&& pairs(t,cs,label,n-1,a,m,p,s)
+            }
+        }
+    }
+
+    proof fn more_pairs(t: Templates, cs: Seq<Cell>, label: Seq<u8>, i: int,
+                        a: Seq<u8>, m: Seq<u8>, b: Seq<u8>, p: Seq<u8>, s: Seq<u8>, q: Seq<u8>)
+        requires 0 <= i < cs.len(), pairs(t,cs,label,i,a,m,p,s),
+            paired(t,cs[i],label,i,cs.len() as int,m,b,s,q),
+        ensures pairs(t,cs,label,i+1,a,b,p,q),
+    {
+        reveal_with_fuel(pairs,2);
+        assert(paired(t,cs[(i+1)-1],label,(i+1)-1,cs.len() as int,m,b,s,q));
+        assert(pairs(t,cs,label,(i+1)-1,a,m,p,s));
+        assert(exists|x: Seq<u8>, y: Seq<u8>| {
+            &&& #[trigger] paired(t,cs[i],label,i,cs.len() as int,x,b,y,q)
+            &&& pairs(t,cs,label,i,a,x,p,y)
+        });
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i < len, 2 <= len <= 4072,
+    ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
+        r.is_ok() ==> paired(t@,c,label@,i as int,len as int,
+            old(target)@,final(target)@,old(proof)@,final(proof)@),
+))]
+fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
+              target: &mut Vec<u8>, proof: &mut Vec<u8>,
+              expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<(), PairError> {
+    let Some(slot) = proof_slot(i,len) else { return Err(PairError::Slot) };
+    let plan = row_output(slot,c);
+    let name = trace_name(t,&plan,slot,i,label)?;
+    let n = plan.value;
+    expected.clear();
+    actual.clear();
+    let tag = [match write_terms(c.op,c.x,c.y,0,n,expected,actual) {
+        Ok(tag) => tag,
+        Err(e) => return Err(PairError::Term(e)),
+    }];
+    let (x,left) = decimal(c.x as u128,false);
+    let (y,right) = decimal(c.y as u128,false);
+    let (z,at) = decimal(if plan.wrapper == 1 { (-n) as u128 } else { n as u128 },false);
+    let mag = &z[at..];
+    let mut wrapped = Vec::new();
+    if plan.wrapper == 1 {
+        proof_frame(&mut wrapped, t, NEGATIVE, mag, &[])?;
+    }
+    let [(a,l,fields),(b,r,args)] = plan.bind(
+        &name,expected,actual,&tag,&x[left..],&y[right..],mag,&wrapped,
+    );
+    let before = target.len();
+    let mm0 = &fields[..l];
+    proof_line(target,t,plan.mm0.0,mm0)?;
+    if row_space(plan.mm0.1,before,target.len()-before).0 != 1 {
+        return Err(PairError::Capacity(a,name));
+    }
+    let start = proof.len();
+    let mm1 = &args[..r];
+    proof_line(proof,t,plan.mm1.0,mm1)?;
+    if row_space(plan.mm1.1,start,proof.len()-start).0 != 1 {
+        return Err(PairError::Capacity(b,name));
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let k = conversion(c.op,c.x as int,c.y as int,0);
+        let sign = if c.op == Op::Sub { b's' } else { b'a' };
+        let (u,v,w) = (args[2]@,args[3]@,args[4]@);
+        assert(k == n);
+        assert(ext_equal(tag@,seq![sign]));
+        assert(ext_equal(args[1]@,tag@));
+        assert(digits(u,c.x as int));
+        assert(digits(v,c.y as int));
+        assert(digits(mag@,if k < 0 { -k } else { k }));
+        reveal(result_text);
+        if k < 0 {
+            assert(plan.wrapper == 1);
+            assert(w == wrapped@);
+            assert(row_text(t@,3,seq![mag@],seq![],w));
+        }
+        assert(result_text(t@,k,w));
+        assert(ext_equal(Fields::Parts(mm0).values(), seq![name@,expected@,actual@]));
+        assert(ext_equal(Fields::Parts(mm1).values(), seq![name@,seq![sign],u,v,w]));
+        assert(mm0_line(t@,c,name@,old(target)@,target@));
+        reveal(mm1_line);
+        assert(mm1_line(t@,c,name@,old(proof)@,proof@));
+        assert(theorem_name(t@,slot as int,i as int,label@,name@));
+        assert(target.len() <= 8388608 && proof.len()+3 <= 8388608);
+        assert(slot == if i == 0 { 0int } else if i+1 == len { 2 } else { 1 });
+        reveal(paired);
+        assert(paired(t@,c,label@,i as int,len as int,old(target)@,target@,old(proof)@,proof@));
+    }
+    Ok(())
+}
+
+// Both files commit the entire conversion sequence, or neither does.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> 2 <= cells.len() <= 4072 && pairs(t@,cells@,label@,cells.len() as int,
+            old(target)@,final(target)@,old(proof)@,final(proof)@),
+        r.is_err() ==> final(target)@ == old(target)@ && final(proof)@ == old(proof)@,
+))]
+pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
+                   target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<(), PairError> {
+    if cells.len() < 2 || cells.len() > 4072 { return Err(PairError::Slot); }
+    let (a,p) = (target.len(),proof.len());
+    // At most 64 binary frames plus a nine-byte terminal per conversion.
+    let mut expected = Vec::with_capacity(64 * 7 + 9);
+    let mut actual = Vec::with_capacity(64 * 14 + 9);
+    let mut i = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(pairs); }
+    while i < cells.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            2 <= cells.len(), cells.len() <= 4072, i <= cells.len(),
+            verus_proof_expr!(a == old(target)@.len() && p == old(proof)@.len()),
+            verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
+            verus_proof_expr!(pairs(t@,cells@,label@,i as int,old(target)@,target@,old(proof)@,proof@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((cells.len()-i,));
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
+        let r = write_pair(t,label,cells[i],i,cells.len(),target,proof,&mut expected,&mut actual);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            still_present(old(target)@,prev@.0,target@);
+            still_present(old(proof)@,prev@.1,proof@);
+        }
+        if let Err(e) = r {
+            target.truncate(a);
+            proof.truncate(p);
+            return Err(e);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            more_pairs(t@,cells@,label@,i as int,old(target)@,prev@.0,target@,old(proof)@,prev@.1,proof@);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+pub struct ProofBlock {
+    pub target: Vec<u8>,
+    pub script: Vec<u8>,
+    pub used: usize,
+}
+
+#[derive(Debug)]
+pub enum BlockError {
+    Missing,
+    Capacity(usize),
+    Pair(PairError),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> r.unwrap().used == 0 && r.unwrap().target@ == genesis@
+        && row_text(t@, 7, seq![genesis@, tactic@], seq![], r.unwrap().script@),
+))]
+pub fn proof_block(t: &ProofTemplates, genesis: &[u8], tactic: &[u8]) -> Result<ProofBlock, PairError> {
+    let mut target = Vec::new();
+    target.extend_from_slice(genesis);
+    let mut script = Vec::new();
+    proof_frame(&mut script, t, PROLOGUE, genesis, tactic)?;
+    Ok(ProofBlock { target, script, used: 0 })
+}
+
+impl ProofBlock {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> r.unwrap().0@ == self.target@
+            && row_text(t@, 8, seq![], self.script@, r.unwrap().1@),
+    ))]
+    pub fn finish(self, t: &ProofTemplates) -> Result<(Vec<u8>, Vec<u8>), PairError> {
+        let mut script = self.script;
+        proof_frame(&mut script, t, EPILOGUE, &[], &[])?;
+        Ok((self.target, script))
+    }
+
+    // False leaves the entire row for the next block. No ordinary
+    // witness can roll over into another proof.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).used <= 4072,
+        ensures final(self).used <= 4072,
+            (r == Ok(false)) == (replay && 2 <= cells.len() <= 4072
+                                  && old(self).used + cells.len() > 4072),
+            r == Ok(false) ==> old(self).used > 0,
+            r == Ok(true) ==> {
+                &&& 2 <= cells.len()
+                &&& final(self).used == old(self).used + cells.len()
+                &&& pairs(t@, cells@, label@, cells.len() as int,
+                    old(self).target@, final(self).target@, old(self).script@, final(self).script@)
+            },
+            r != Ok(true) ==> final(self).target@ == old(self).target@
+                && final(self).script@ == old(self).script@ && final(self).used == old(self).used,
+            (r == Err(BlockError::Missing)) == (cells.len() < 2),
+            (r == Err(BlockError::Capacity((4072 - old(self).used) as usize))) ==
+                (cells.len() >= 2 && old(self).used + cells.len() > 4072
+                                  && (!replay || cells.len() > 4072)),
+    ))]
+    fn append(&mut self, t: &ProofTemplates, label: &[u8], cells: &[Cell], replay: bool)
+        -> Result<bool, BlockError>
+    {
+        let (action, next) = row_space(if replay { 3 } else { 0 }, self.used, cells.len());
+        match action {
+            0 => Err(BlockError::Missing),
+            1 => match write_trace(t, label, cells, &mut self.target, &mut self.script) {
+                Ok(()) => { self.used = next; Ok(true) }
+                Err(e) => Err(BlockError::Pair(e)),
+            },
+            5 => Ok(false),
+            _ => Err(BlockError::Capacity(4072 - self.used)),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).used <= 4072,
+        ensures final(self).used <= 4072,
+            r.is_ok() ==> 2 <= cells.len() && final(self).used == old(self).used + cells.len()
+                && pairs(t@, cells@, label@, cells.len() as int,
+                    old(self).target@, final(self).target@, old(self).script@, final(self).script@),
+    ))]
+    pub fn witness(&mut self, t: &ProofTemplates, label: &[u8], cells: &[Cell]) -> Result<(), BlockError> {
+        self.append(t, label, cells, false)?;
+        Ok(())
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn replay_label(t: Templates, index: int, name: Seq<u8>) -> bool {
+        exists|ds: Seq<u8>| #[trigger] digits(ds,index) && row_text(t,9,seq![ds],seq![],name)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> replay_label(t@, index as int, final(name)@),
+))]
+fn replay_name(t: &ProofTemplates, index: usize, name: &mut Vec<u8>) -> Result<(), PairError> {
+    name.clear();
+    let (decimal, at) = decimal(index as u128, false);
+    let suffix = &decimal[at..];
+    proof_frame(name, t, REPLAY_LABEL, suffix, &[])?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(digits(suffix@,index as int));
+        assert(row_text(t@,9,seq![suffix@],seq![],name@));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(crate) enum UnitError {
+    Pair(PairError),
+    Invalid(usize, ValidationError),
+    Row(usize, RowError),
+    Block(usize, BlockError),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    #[verifier::opaque]
+    pub open spec fn definitions(t: Templates, fs: &[BackendFunction], end: int,
+        used: int, genesis: Seq<u8>, tactic: Seq<u8>, target: Seq<u8>, script: Seq<u8>) -> bool
+        decreases end
+    {
+        if end <= 0 {
+            end == 0 && used == 0 && target == genesis &&
+                row_text(t,7,seq![genesis,tactic],seq![],script)
+        } else {
+            exists|cs: Seq<Cell>, a: Seq<u8>, b: Seq<u8>| {
+                &&& 2 <= cs.len() <= used
+                &&& #[trigger] pairs(t,cs,vstd::utf8::encode_utf8(fs[end-1].source.name@),cs.len() as int,a,target,b,script)
+                &&& definitions(t,fs,end-1,used-cs.len(),genesis,tactic,a,b)
+            }
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn complete_proofs(t: Templates, fs: &[BackendFunction], genesis: Seq<u8>,
+        tactic: Seq<u8>, target: Seq<u8>, script: Seq<u8>) -> bool {
+        exists|body: Seq<u8>, used:int| {
+            &&& 0 <= used <= 4072
+            &&& #[trigger] definitions(t,fs,fs.len() as int,used,genesis,tactic,target,body)
+            &&& row_text(t,8,seq![],body,script)
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r@ == seq![10u64,0,4,11,0,0,0,0],
+))]
+pub(crate) fn proof_plan() -> [u64; 8] {
+    generated_program::omega_file_plan([3,0]).1
+}
+
+// The row has access to one definition. Only replay supplies a separate input.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(block).used <= 4072, f.from_definition(f.source),
+    ensures match r {
+        Ok(()) => {
+            &&& 2 <= final(cells).len()
+            &&& final(block).used == old(block).used + final(cells).len()
+            &&& final(block).used <= 4072
+            &&& pairs(t@,final(cells)@,vstd::utf8::encode_utf8(f.source.name@),final(cells).len() as int,
+                old(block).target@,final(block).target@,old(block).script@,final(block).script@)
+        },
+        Err(UnitError::Pair(_)) => false,
+        Err(UnitError::Invalid(j,_)) => i == j,
+        Err(UnitError::Row(j,_)) => i == j,
+        Err(UnitError::Block(j,_)) => i == j,
+    },
+))]
+fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &BackendFunction<'_>,
+    temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(),UnitError>
+{
+    let mut loaded: Option<TraceProgram> = None;
+    let mut recorded = false;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(block.used == old(block).used &&
+                block.target@ == old(block).target@ && block.script@ == old(block).script@),
+            block.used <= 4072,
+            !recorded || loaded.is_some(),
+            verus_proof_expr!(match &loaded {
+                Some(p) => p.ready() && p.witness == f.witness,
+                None => true,
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((loaded.is_none() as u8, (!recorded) as u8,));
+        let step = generated_emit::omega_proof_step([loaded.is_some() as u64, recorded as u64]).1[0];
+        match step {
+            1 => match f.trace() {
+                Ok(p) => loaded = Some(p),
+                Err(e) => return Err(UnitError::Invalid(i,e)),
+            },
+            2 => {
+                let program = loaded.as_ref().unwrap();
+                cells.clear();
+                temps.clear();
+                if let Err(e) = program.collect(None, temps, cells) {
+                    return Err(UnitError::Row(i,e));
+                }
+                recorded = true;
+            }
+            _ => return match block.witness(t, f.source.name.as_str().as_bytes(), cells) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(UnitError::Block(i,e)),
+            },
+        }
+    }
+}
+
+// Action 4 visits each definition in the same order as the Rust writer.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires forall|i:int| 0 <= i < fs.len() ==>
+        #[trigger] fs[i].from_definition(fs[i].source),
+    ensures match r {
+        Ok(pair) => complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@),
+        Err(UnitError::Pair(_)) => true,
+        Err(UnitError::Invalid(j,_)) => j < fs.len(),
+        Err(UnitError::Row(j,_)) => j < fs.len(),
+        Err(UnitError::Block(j,_)) => j < fs.len(),
+    },
+))]
+pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
+    fs: &[BackendFunction<'_>]) -> Result<(Vec<u8>,Vec<u8>),UnitError>
+{
+    let mut open: Option<ProofBlock> = None;
+    let mut cells = Vec::new();
+    let mut temps = Vec::new();
+    let plan = proof_plan();
+    let mut rows = visits(&plan, true, fs.len());
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(definitions); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(rows.valid() && rows.file && rows.count == fs.len()
+                && rows.plan@ == seq![10u64,0,4,11,0,0,0,0] && rows.pos <= 3),
+            verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==>
+                #[trigger] fs[i].from_definition(fs[i].source)),
+            verus_proof_expr!(match &open {
+                None => rows.pos == 0,
+                Some(b) => rows.pos > 0 && b.used <= 4072 &&
+                    definitions(t@,fs,if rows.pos == 3 { fs.len() as int } else { rows.item as int },
+                        b.used as int,genesis@,tactic@,b.target@,b.script@),
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item,));
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Visits> = verus_exec_expr!(Ghost(rows));
+        let event = rows.next();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(prior@.width(0) == 1);
+            assert(prior@.width(1) == 0);
+            assert(prior@.width(2) == fs.len());
+            assert(prior@.width(3) == 1);
+        }
+        let (action,i) = event.unwrap();
+        if action == 10 {
+            let b = match proof_block(t,genesis,tactic) {
+                Ok(b) => b,
+                Err(e) => return Err(UnitError::Pair(e)),
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(rows.pos == 1 && rows.item == 0);
+                reveal(definitions);
+                assert(definitions(t@,fs,0,b.used as int,genesis@,tactic@,b.target@,b.script@));
+            }
+            open = Some(b);
+            continue;
+        }
+        let mut block = open.unwrap();
+        if action == 11 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(definitions(t@,fs,fs.len() as int,block.used as int,
+                    genesis@,tactic@,block.target@,block.script@));
+            }
+            #[cfg(verus_keep_ghost)]
+            let before: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
+            return match block.finish(t) {
+                Ok(pair) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(definitions(t@,fs,fs.len() as int,before@.used as int,
+                            genesis@,tactic@,pair.0@,before@.script@));
+                        assert(row_text(t@,8,seq![],before@.script@,pair.1@));
+                        reveal(complete_proofs);
+                        assert(complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@));
+                    }
+                    Ok(pair)
+                }
+                Err(e) => Err(UnitError::Pair(e)),
+            };
+        }
+        #[cfg(verus_keep_ghost)]
+        let old_block: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
+        proof_definition(t, &mut block, i, &fs[i], &mut temps, &mut cells)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(definitions(t@,fs,i as int,old_block@.used as int,genesis@,tactic@,
+                old_block@.target@,old_block@.script@));
+            reveal(definitions);
+            assert(pairs(t@,cells@,vstd::utf8::encode_utf8(fs[i as int].source.name@),cells.len() as int,
+                old_block@.target@,block.target@,old_block@.script@,block.script@));
+            assert(definitions(t@,fs,i+1,block.used as int,genesis@,tactic@,
+                block.target@,block.script@));
+        }
+        open = Some(block);
+    }
+}
+
+#[derive(Debug)]
+pub enum ReplayError {
+    Pair(PairError),
+    Row(Vec<u8>, RowError),
+    Block(Vec<u8>, BlockError),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Fold the paired row proofs into one consecutive interval. If a
+    // split carried a row over, the first pair must use those very cells.
+    #[verifier::opaque]
+    pub open spec fn packed(t: Templates, first: int, end: int, pending: Seq<Cell>,
+                            used: int, a: Seq<u8>, b: Seq<u8>, p: Seq<u8>, q: Seq<u8>) -> bool
+        decreases end - first
+    {
+        if end <= first {
+            first == end && used == 0 && a == b && p == q
+        } else {
+            exists|cs: Seq<Cell>, name: Seq<u8>, m: Seq<u8>, s: Seq<u8>| {
+                &&& 2 <= cs.len() <= used
+                &&& end == first + 1 && pending.len() > 0 ==> cs == pending
+                &&& replay_label(t,end - 1,name)
+                &&& #[trigger] pairs(t,cs,name,cs.len() as int,m,b,s,q)
+                &&& packed(t,first,end - 1,pending,used - cs.len(),a,m,p,s)
+            }
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn closed_part(t: Templates, genesis: Seq<u8>, tactic: Seq<u8>,
+                                 first: int, end: int, prior: Seq<Cell>, waiting: int,
+                                 target: Seq<u8>, script: Seq<u8>) -> bool {
+        exists|open: Seq<u8>, body: Seq<u8>, used: int| {
+            &&& 2 <= used <= 4072
+            &&& waiting > 0 ==> used + waiting > 4072
+            &&& row_text(t,7,seq![genesis,tactic],seq![],open)
+            &&& #[trigger] packed(t,first,end,prior,used,genesis,target,open,body)
+            &&& row_text(t,8,seq![],body,script)
+        }
+    }
+
+    proof fn pack_one(t: Templates, first: int, i: int, pending: Seq<Cell>, used: int,
+                      a: Seq<u8>, m: Seq<u8>, b: Seq<u8>, p: Seq<u8>, s: Seq<u8>, q: Seq<u8>,
+                      cs: Seq<Cell>, name: Seq<u8>)
+        requires first <= i, used >= 0, cs.len() >= 2,
+            i == first && pending.len() > 0 ==> cs == pending,
+            packed(t,first,i,pending,used,a,m,p,s), replay_label(t,i,name),
+            pairs(t,cs,name,cs.len() as int,m,b,s,q),
+        ensures packed(t,first,i+1,pending,used+cs.len(),a,b,p,q),
+    {
+        reveal_with_fuel(packed,2);
+        assert(exists|x: Seq<Cell>, y: Seq<u8>, u: Seq<u8>, v: Seq<u8>| {
+            &&& 2 <= x.len() <= used + cs.len()
+            &&& i == first && pending.len() > 0 ==> x == pending
+            &&& replay_label(t,i,y)
+            &&& #[trigger] pairs(t,x,y,x.len() as int,u,b,v,q)
+            &&& packed(t,first,i,pending,used+cs.len()-x.len(),a,u,p,v)
+        });
+    }
+}
+
+// The caller validates and consumes one completed part before requesting
+// another. A pending row has already passed all its comparisons.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires program.ready(), *old(next) < rows.len(), start + rows.len() <= usize::MAX,
+        old(pending).len() == 0 || 2 <= old(pending).len() <= 4072,
+    ensures r.is_ok() ==> *old(next) < *final(next) <= rows.len(),
+        r.is_ok() ==> (*final(next) == rows.len()) == (final(pending).len() == 0),
+        r.is_ok() && *final(next) < rows.len() ==> 2 <= final(pending).len() <= 4072,
+        r.is_ok() ==> closed_part(t@,genesis@,tactic@,start + *old(next),start + *final(next),
+                         old(pending)@,final(pending).len() as int,r.unwrap().0@,r.unwrap().1@),
+))]
+pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &TraceProgram<'_>,
+                   start: usize, rows: &[Vec<u64>], next: &mut usize, pending: &mut Vec<Cell>)
+    -> Result<(Vec<u8>,Vec<u8>), ReplayError>
+{
+    let mut block = match proof_block(t, genesis, tactic) {
+        Ok(b) => b,
+        Err(e) => return Err(ReplayError::Pair(e)),
+    };
+    let mut temps = Vec::new();
+    let mut name = Vec::new();
+    #[cfg(verus_keep_ghost)]
+    let opening: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(block.script@));
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(packed); }
+    let mut full = false;
+    while *next < rows.len() && !full {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(program.ready()),
+            verus_proof_expr!(*old(next) <= *next <= rows.len() && *old(next) < rows.len()),
+            verus_proof_expr!(start + rows.len() <= usize::MAX),
+            verus_proof_expr!(if *next == *old(next) {
+                block.used == 0 && pending@ == old(pending)@
+                    && (pending.len() == 0 || 2 <= pending.len() <= 4072)
+            } else { 2 <= block.used <= 4072 && (full || pending.len() == 0) }),
+            verus_proof_expr!(full ==> *old(next) < *next < rows.len()
+                && 2 <= pending.len() <= 4072 && block.used + pending.len() > 4072),
+            verus_proof_expr!(row_text(t@,7,seq![genesis@,tactic@],seq![],opening@)),
+            verus_proof_expr!(packed(t@,start + *old(next),start + *next,old(pending)@,
+                block.used as int,genesis@,block.target@,opening@,block.script@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((rows.len() - *next, !full as u64));
+        if let Err(e) = replay_name(t, start + *next, &mut name) {
+            return Err(ReplayError::Pair(e));
+        }
+        if pending.is_empty() {
+            temps.clear();
+            if let Err(e) = program.collect(Some(&rows[*next]), &mut temps, pending) {
+                return Err(ReplayError::Row(name, e));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<(usize, Seq<u8>, Seq<u8>)> =
+            verus_exec_expr!(Ghost((block.used, block.target@, block.script@)));
+        match block.append(t, &name, pending, true) {
+            Err(e) => return Err(ReplayError::Block(name, e)),
+            Ok(false) => { full = true; continue; },
+            Ok(true) => {}
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            pack_one(t@,start + *old(next),start + *next,old(pending)@,prev@.0 as int,
+                genesis@,prev@.1,block.target@,opening@,prev@.2,block.script@,pending@,name@);
+        }
+        pending.clear();
+        *next += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    let body: Ghost<(usize, Seq<u8>)> = verus_exec_expr!(Ghost((block.used, block.script@)));
+    match block.finish(t) {
+        Err(e) => Err(ReplayError::Pair(e)),
+        Ok(files) => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                reveal(closed_part);
+                assert(packed(t@,start + *old(next),start + *next,old(pending)@,
+                    body@.0 as int,genesis@,files.0@,opening@,body@.1));
+                assert(closed_part(t@,genesis@,tactic@,start + *old(next),start + *next,
+                    old(pending)@,pending.len() as int,files.0@,files.1@));
+            }
+            Ok(files)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum OrderSource {
+    Node(usize, Node),
+    Check((Atom, Atom), bool),
+    Premise((Atom, Atom)),
+    Guard((Atom, Atom)),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn order_goal(source: OrderSource, size: usize, prefix: usize,
+                                paired: bool, looped: bool) -> Option<Edge> {
+        if looped { None } else {
+            let pair = match source {
+                OrderSource::Node(i, Node::Binary(Op::Sub, x, y)) if i >= prefix => Some((y,x)),
+                OrderSource::Check(bound, true) | OrderSource::Premise(bound) => Some(bound),
+                OrderSource::Guard(bound) if paired => Some(bound),
+                _ => None,
+            };
+            match pair {
+                Some((x,y)) if input_atom(x,size) && input_atom(y,size) => Some((x,y)),
+                _ => None,
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == order_goal(source,size,prefix,paired,looped),
+))]
+pub fn order_pair(source: OrderSource, size: usize, prefix: usize, paired: bool, looped: bool)
+    -> Option<(Atom, Atom)>
+{
+    let (tag, at, a, b) = match source {
+        OrderSource::Node(i, n) => {
+            let (tag, a, b, _, _) = n.ordered();
+            (tag, i, a, b)
+        }
+        OrderSource::Check((a,b), call) => (if call { 7 } else { 8 }, 0, a, b),
+        OrderSource::Premise((a,b)) => (9, 0, a, b),
+        OrderSource::Guard((a,b)) => (10, 0, a, b),
+    };
+    let (x, y) = (key(a), key(b));
+    match generated_word::omega_order_pair([
+        tag, at as u64, prefix as u64, paired as u64, looped as u64,
+        x.0, x.1, y.0, y.1, size as u64,
+    ]).1[0] {
+        1 => Some((a,b)),
+        2 => Some((b,a)),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (size >= 3 && !looped && low != high
+        && input_atom(low,size) && input_atom(high,size)),
+        r.is_some() ==> low == Atom::Param(r.unwrap().0) && high == Atom::Param(r.unwrap().1),
+))]
+fn path_start(low: Atom, high: Atom, size: usize, looped: bool) -> Option<(usize,usize)> {
+    let (x,y) = (key(low), key(high));
+    if generated_validation::omega_path_start([x.0,x.1,y.0,y.1,size as u64,looped as u64]).1[0] == 0 {
+        None
+    } else {
+        Some((x.1 as usize,y.1 as usize))
+    }
+}
+
+// A certificate for a direct comparison always takes precedence over a chain.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (edge == (Atom::Param(lo),Atom::Param(hi))),
+        r.1 == match edge {
+            (Atom::Param(i),Atom::Const(n)) if i == lo && n < top => n,
+            _ => top,
+        },
+        r.2 == match edge {
+            (Atom::Const(n),Atom::Param(i)) if i == hi && n > bottom => n,
+            _ => bottom,
+        },
+))]
+fn path_edge(lo: usize, hi: usize, edge: (Atom,Atom), top: u64, bottom: u64) -> (bool,u64,u64) {
+    let (a,b) = (key(edge.0),key(edge.1));
+    let [direct,upper,lower] = generated_validation::omega_path_edge([
+        lo as u64,hi as u64,a.0,a.1,b.0,b.1,top,bottom,
+    ]).1;
+    (direct == 1,upper,lower)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r ==> size >= 3 && !looped && low != high && input_atom(low,size) && input_atom(high,size)
+        && !premises@.contains((low,high)) && !active@.contains((low,high)),
+))]
+pub(crate) fn needs_path(low: Atom, high: Atom, size: usize, looped: bool,
+    premises: &[(Atom,Atom)], active: &[(Atom,Atom)]) -> bool
+{
+    let Some((lo,hi)) = path_start(low,high,size,looped) else { return false; };
+    let (mut top,mut bottom) = (u64::MAX,0u64);
+    let mut part = 0usize;
+    while part < 2 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            part <= 2, size >= 3, !looped,
+            verus_proof_expr!(low == Atom::Param(lo) && high == Atom::Param(hi) && low != high),
+            verus_proof_expr!(lo < size && hi < size),
+            verus_proof_expr!(part >= 1 ==> !premises@.contains((low,high))),
+            verus_proof_expr!(part >= 2 ==> !active@.contains((low,high))),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-part);
+        let list = if part == 0 { premises } else { active };
+        let mut i = 0usize;
+        while i < list.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= list.len(),
+                verus_proof_expr!(low == Atom::Param(lo) && high == Atom::Param(hi)),
+                verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] list[k] != (low,high)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(list.len()-i);
+            let (direct,upper,lower) = path_edge(lo,hi,list[i],top,bottom);
+            if direct || upper <= lower { return false; }
+            top = upper;
+            bottom = lower;
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(!list@.contains((low,high))); }
+        part += 1;
+    }
+    true
+}
+
+
+pub struct OrderRow {
+    out: Vec<usize>,
+    seen: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn supplied(p: Seq<Edge>, g: Seq<Edge>, x: usize, y: usize) -> bool {
+        let edge = (Atom::Param(x),Atom::Param(y));
+        p.contains(edge) || g.contains(edge)
+    }
+
+    pub closed spec fn order_indexed(rows: Seq<OrderRow>, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        forall|i:int,j:int| #![trigger rows[i].out@[j]] 0 <= i < rows.len() && 0 <= j < rows[i].out.len() ==> {
+            let y = rows[i].out@[j];
+            &&& y < rows.len()
+            &&& supplied(p,g,i as usize,y)
+        }
+    }
+
+    pub closed spec fn order_rooted(q: Seq<(usize,usize)>, n: usize, start: usize, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        &&& q.len() > 0 && q[0] == (start,0usize)
+        &&& forall|i:int| #![trigger q[i]] 0 <= i < q.len() ==> {
+            let t = q[i];
+            &&& t.0 < n
+            &&& i > 0 ==> t.1 < i && supplied(p,g,q[t.1 as int].0,t.0)
+        }
+    }
+
+    pub open spec fn path_steps(path: Seq<Atom>, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        forall|i:int| 0 <= i && i+1 < path.len() ==>
+            p.contains((#[trigger] path[i],path[i+1])) || g.contains((path[i],path[i+1]))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos < end,
+    ensures r.0 == (if back { parent < pos } else { pos+1 < end }),
+        r.1 == if back { parent as int } else { pos+1 },
+))]
+fn path_cursor(back: bool, pos: usize, end: usize, parent: usize) -> (bool,usize) {
+    let [more,next] = generated_validation::omega_path_cursor([
+        back as u64,pos as u64,end as u64,parent as u64,
+    ]).1;
+    (more == 1,next as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.len() == n && order_indexed(r@,p@,g@),
+))]
+fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
+    let mut rows: Vec<OrderRow> = Vec::with_capacity(n);
+    while rows.len() < n {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            rows.len() <= n,
+            verus_proof_expr!(forall|i:int| 0 <= i < rows.len() ==> #[trigger] rows@[i].out.len() == 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(n-rows.len());
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<OrderRow>> = verus_exec_expr!(Ghost(rows@));
+        rows.push(OrderRow { out: Vec::new(), seen: false });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < rows.len() implies #[trigger] rows@[i].out.len() == 0 by {
+                if i < prior@.len() {
+                    assert(rows@[i] == prior@[i]);
+                    assert(prior@[i].out.len() == 0);
+                } else {
+                    assert(i == rows.len()-1);
+                }
+            }
+        }
+    }
+    let mut part = 0usize;
+    while part < 2 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            part <= 2, rows.len() == n, verus_proof_expr!(order_indexed(rows@,p@,g@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-part);
+        let list = if part == 0 { p } else { g };
+        let mut k = 0usize;
+        while k < list.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                k <= list.len(), rows.len() == n,
+                verus_proof_expr!(list@ == p@ || list@ == g@),
+                verus_proof_expr!(order_indexed(rows@,p@,g@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(list.len()-k);
+            let pair = list[k];
+            let source = if part == 0 { OrderSource::Premise(pair) } else { OrderSource::Guard(pair) };
+            if let Some((Atom::Param(x),Atom::Param(y))) = order_pair(source,n,0,true,false) {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(list@.contains(pair)); assert(supplied(p@,g@,x,y)); }
+                rows[x].out.push(y);
+            }
+            k += 1;
+        }
+        part += 1;
+    }
+    rows
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Reveal the parent invariant only for the one edge being followed.
+    #[verifier::opaque]
+    pub closed spec fn retrace_queue(q: Seq<(usize,usize)>, n: usize, start: usize, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        order_rooted(q,n,start,p,g)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires order_rooted(q@,size,start,premises@,guards@), at < q.len(), supplied(premises@,guards@,q[at as int].0,goal),
+    ensures r.len() >= 2, r[0] == Atom::Param(start), r@.last() == Atom::Param(goal),
+        path_steps(r@,premises@,guards@),
+))]
+fn order_retrace(q: &[(usize,usize)], at: usize, goal: usize,
+    size: usize, start: usize, premises: &[Edge], guards: &[Edge]) -> Vec<Atom>
+{
+    let _ = (size,start,premises,guards);
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(retrace_queue); }
+    let mut rev = Vec::new();
+    rev.push(Atom::Param(goal));
+    let mut pos = at;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(retrace_queue(q@,size,start,premises@,guards@)), pos < q.len(), rev.len() > 0,
+            verus_proof_expr!(rev@[0] == Atom::Param(goal)),
+            verus_proof_expr!(premises@.contains((Atom::Param(q[pos as int].0),rev@.last()))
+                || guards@.contains((Atom::Param(q[pos as int].0),rev@.last()))),
+            verus_proof_expr!(forall|i:int| 0 <= i && i+1 < rev.len() ==>
+                premises@.contains((rev@[i+1],#[trigger] rev@[i])) || guards@.contains((rev@[i+1],rev@[i]))),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(pos);
+        let (x,parent) = q[pos];
+        rev.push(Atom::Param(x));
+        let (more,next) = path_cursor(true,pos,q.len(),parent);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(q@[pos as int] == (x,parent));
+            if pos > 0 {
+                assert(parent < pos && supplied(premises@,guards@,q@[parent as int].0,x))
+                    by { reveal(retrace_queue); }
+            } else {
+                assert(x == start) by { reveal(retrace_queue); }
+            }
+        }
+        if !more { return order_forward(&rev,premises,guards); }
+        pos = next;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires rev.len() >= 2, forall|i:int| 0 <= i && i+1 < rev.len() ==>
+        premises@.contains((rev@[i+1],#[trigger] rev@[i])) || guards@.contains((rev@[i+1],rev@[i])),
+    ensures r.len() == rev.len(), r[0] == rev@.last(), r@.last() == rev[0],
+        path_steps(r@,premises@,guards@),
+))]
+fn order_forward(rev: &[Atom], premises: &[Edge], guards: &[Edge]) -> Vec<Atom> {
+    let _ = (premises,guards);
+    let mut result = Vec::with_capacity(rev.len());
+    let mut i = rev.len();
+    while i > 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= rev.len(), verus_proof_expr!(result.len() + i == rev.len()),
+            verus_proof_expr!(forall|k:int| 0 <= k < result.len() ==>
+                #[trigger] result@[k] == rev@[rev.len()-1-k]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(i);
+        i -= 1;
+        result.push(rev[i]);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k:int| 0 <= k && k+1 < result.len() implies
+            premises@.contains((#[trigger] result@[k],result@[k+1]))
+            || guards@.contains((result@[k],result@[k+1])) by {
+            assert(result@[k+1] == rev@[rev.len()-2-k]);
+        }
+    }
+    result
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() ==> {
+        let path = r.unwrap()@;
+        &&& path.len() >= 2 && path[0] == low && path.last() == high
+        &&& path_steps(path,premises@,guards@)
+    },
+))]
+pub(crate) fn order_path(low: Atom, high: Atom, size: usize, looped: bool, premises: &[Edge], guards: &[Edge])
+    -> Option<Vec<Atom>>
+{
+    if !needs_path(low,high,size,looped,premises,guards) { return None; }
+    let (Atom::Param(start), Atom::Param(goal)) = (low,high) else { return None; };
+    let mut rows = order_index(size,premises,guards);
+    let mut q = Vec::new();
+    q.push((start,0usize));
+    rows[start].seen = true;
+    let mut at = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            at < q.len(), at < size, rows.len() == size,
+            verus_proof_expr!(low == Atom::Param(start) && high == Atom::Param(goal)),
+            verus_proof_expr!(order_indexed(rows@,premises@,guards@) && order_rooted(q@,size,start,premises@,guards@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(size-at);
+        let here = q[at].0;
+        let mut k = 0usize;
+        while k < rows[here].out.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                at < q.len(), here < size, rows.len() == size, verus_proof_expr!(k <= rows@[here as int].out.len()),
+                verus_proof_expr!(q@[at as int].0 == here),
+                verus_proof_expr!(low == Atom::Param(start) && high == Atom::Param(goal)),
+                verus_proof_expr!(order_indexed(rows@,premises@,guards@) && order_rooted(q@,size,start,premises@,guards@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(verus_proof_expr!(rows@[here as int].out.len()-k));
+            let y = rows[here].out[k];
+            let from = Atom::Param(here);
+            match order_link(from,high,(from,Atom::Param(y)),rows[y].seen) {
+                1 => {
+                    #[cfg(verus_keep_ghost)]
+                    let before: Ghost<Seq<OrderRow>> = verus_exec_expr!(Ghost(rows@));
+                    #[cfg(verus_keep_ghost)]
+                    let pending: Ghost<Seq<(usize,usize)>> = verus_exec_expr!(Ghost(q@));
+                    rows[y].seen = true;
+                    q.push((y,at));
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|i:int,j:int| #![trigger rows@[i].out@[j]]
+                            0 <= i < rows.len() && 0 <= j < rows@[i].out.len() implies
+                            rows@[i].out@[j] < rows.len() &&
+                            supplied(premises@,guards@,i as usize,rows@[i].out@[j]) by {
+                            assert(rows@[i].out@ == before@[i].out@);
+                            assert(rows@[i].out@[j] == before@[i].out@[j]);
+                        }
+                        assert(order_indexed(rows@,premises@,guards@));
+                        assert(supplied(premises@,guards@,here,y));
+                        assert forall|i:int| 0 < i < q.len() implies
+                            #[trigger] q@[i].0 < size && q@[i].1 < i &&
+                            supplied(premises@,guards@,q@[q@[i].1 as int].0,q@[i].0) by {
+                            if i < pending@.len() {
+                                assert(q@[i] == pending@[i]);
+                                assert(q@[q@[i].1 as int] == pending@[pending@[i].1 as int]);
+                            } else {
+                                assert(q@[i] == (y,at));
+                            }
+                        }
+                        assert(order_rooted(q@,size,start,premises@,guards@));
+                    }
+                }
+                2 => return Some(order_retrace(&q,at,goal,size,start,premises,guards)),
+                _ => {}
+            }
+            k += 1;
+        }
+        let (more,next) = path_cursor(false,at,q.len(),0);
+        if !more || next >= size { return None; }
+        at = next;
+    }
+}
+
+// A successful step extends any established lower bound on the cursor.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r <= 2,
+        (r != 0) == (!seen && here == edge.0),
+        r != 0 ==> (r == 2) == (edge.1 == goal),
+        r != 0 ==> forall|read: spec_fn(Atom) -> u64, first: Atom|
+            #[trigger] read(first) <= read(here) && read(edge.0) <= read(edge.1) ==>
+            read(first) <= read(edge.1),
+))]
+pub fn order_link(here: Atom, goal: Atom, edge: (Atom, Atom), seen: bool) -> u64 {
+    let (x, y, a, b) = (key(here), key(goal), key(edge.0), key(edge.1));
+    generated_word::omega_order_link([
+        x.0, x.1, y.0, y.1, a.0, a.1, b.0, b.1, seen as u64,
+    ]).1[0]
+}
+
+// A borrowed unit requires strict separation. Equal atom payloads
+// count as a direct comparison only when their kinds also match.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (carry <= 1 && (small.1 + carry <= large.1 ||
+            (carry == 0 && (small.0 == large.0 || premise || guard)))),
+        r ==> forall|read: spec_fn(Atom) -> u64|
+            #[trigger] read(small.0) <= small.1 && read(large.0) >= large.1 &&
+            ((premise || guard) ==> read(small.0) <= read(large.0)) ==>
+            read(small.0) + carry <= read(large.0),
+))]
+pub fn covered(
+    small: (Atom, u64), large: (Atom, u64), premise: bool, guard: bool, carry: u64,
+) -> bool {
+    let (a, b) = (key(small.0), key(large.0));
+    generated_word::omega_covered([
+        a.0, a.1, b.0, b.1, premise as u64, guard as u64, small.1, large.1, carry,
+    ]).1[0] == 1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn word_output(op: Op, limb: Option<bool>, x: u64, y: u64, c: u64) -> int {
+        let raw = if op == Op::Add { x + y + c } else { x - y - c };
+        if limb == Some(true) { (raw < 0 || raw > u64::MAX) as int }
+        else if raw < 0 { raw + 18446744073709551616int }
+        else if raw > u64::MAX { raw - 18446744073709551616int }
+        else { raw }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+// None denotes an exact single word. A limb returns either its low
+// word or its outgoing bit, even when the full result does not fit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires limb.is_none() ==> carry == 0,
+    ensures
+        (r.0 == 3) == (carry > 1),
+        (r.0 == 1) == (limb.is_none() && op == Op::Add && a.hi + b.hi > u64::MAX),
+        (r.0 == 2) == (limb.is_none() && op == Op::Sub && !ordered),
+        r.0 <= 3,
+        r.0 == 0 && limb.is_some() ==> {
+            let flag = if op == Op::Add { a.hi + b.hi + carry > u64::MAX } else { !ordered };
+            r.1.lo == 0 &&
+            r.1.hi == if limb == Some(true) { flag as int } else if flag { u64::MAX as int }
+                else if op == Op::Add { a.hi + b.hi + carry } else { a.hi as int }
+        },
+        r.0 == 0 && limb.is_none() && a.lo <= a.hi && b.lo <= b.hi ==> {
+            if op == Op::Add {
+                r.1.lo == a.lo + b.lo && r.1.hi == a.hi + b.hi
+            } else {
+                r.1.lo == if a.lo >= b.hi { a.lo - b.hi } else { 0int } &&
+                r.1.hi == if a.hi >= b.lo { a.hi - b.lo } else { 0int }
+            }
+        },
+        r.0 == 0 ==> forall|x:u64,y:u64,c:u64|
+            a.lo <= x <= a.hi && b.lo <= y <= b.hi && c <= carry &&
+            (op == Op::Sub && ordered ==> x >= y + c) ==>
+            r.1.lo <= #[trigger] word_output(op, limb, x, y, c) <= r.1.hi,
+))]
+pub fn arithmetic_bound(
+    op: Op, limb: Option<bool>, a: Interval, b: Interval, carry: u64, ordered: bool,
+) -> (u64, Interval) {
+    let sub = match op { Op::Add => 0, Op::Sub => 1 };
+    let form = match limb { None => 0, Some(false) => 1, Some(true) => 2 };
+    let sum = a.hi as u128 + b.hi as u128 + carry as u128;
+    let (_, [error, lo, hi]) = generated_word::omega_arithmetic_bound([
+        sub, form, a.hi, carry, ordered as u64, sum as u64, (sum / 18446744073709551616u128) as u64,
+        a.lo.saturating_add(b.lo), a.lo.saturating_sub(b.hi), a.hi.saturating_sub(b.lo),
+    ]);
+    (error, Interval { lo, hi })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if size > 4096 { Err(ValidationError::Size) }
+        else if got != inputs { Err(ValidationError::Witness) } else { Ok(()) },
+))]
+fn admission(size: usize, got: usize, inputs: usize) -> Result<(), ValidationError> {
+    match generated_validation::omega_admission([size as u64, got as u64, inputs as u64]).1[0] {
+        0 => Ok(()),
+        1 => Err(ValidationError::Size),
+        _ => Err(ValidationError::Witness),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match countdown {
+        Some(c) => high <= c.invariant && high <= 1024 && 0 < c.step
+            && c.step <= c.guard && c.guard <= c.exit,
+        None => true,
+    },
+))]
+fn loop_check(countdown: Option<Countdown>, high: u64) -> bool {
+    let params = match countdown {
+        None => [0,0,0,0],
+        Some(c) => [c.invariant,c.guard,c.step,c.exit],
+    };
+    generated_validation::omega_loop_check([countdown.is_some() as u64,
+        high, params[0], params[1], params[2], params[3]]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if a == b { Ok(None) } else if failed { Err(()) }
+        else if a == Atom::Const(0) { Ok(Some(b)) }
+        else if b == Atom::Const(0) { Ok(Some(a)) } else { Err(()) },
+))]
+pub(crate) fn equality(a: Atom, b: Atom, failed: bool) -> Result<Option<Atom>,()> {
+    let (x,y) = (key(a),key(b));
+    match generated_validation::omega_equality([failed as u64,x.0,x.1,y.0,y.1]).1[0] {
+        1 => Ok(None),
+        2 => Ok(Some(a)),
+        3 => Ok(Some(b)),
+        _ => Err(()),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // The ordinary body model excludes limbs. For zero reasoning the
+    // only additional fact needed is the matching-subtraction case.
+    pub open spec fn zero_row(ns: Seq<Node>, i: usize, read: spec_fn(Atom) -> u64) -> bool {
+        match ns[i as int] {
+            Node::Binary(Op::Sub,x,y) => read(x) == read(y) ==> read(Atom::Temp(i)) == 0,
+            Node::Limb { op: Op::Sub,x,y,carry,.. } => read(x) == read(y) && read(carry) == 0 ==>
+                read(Atom::Temp(i)) == 0,
+            _ => true,
+        }
+    }
+
+    pub open spec fn zero_model(ns: Seq<Node>, roots: Seq<Atom>, read: spec_fn(Atom) -> u64) -> bool {
+        &&& read(Atom::Const(0)) == 0
+        &&& represents(roots,read)
+        &&& forall|i:usize| i < ns.len() ==> #[trigger] zero_row(ns,i,read)
+    }
+}
+
+// None requests the lazy representative table. Every successful link
+// decreases the exclusive upper bound, including across multiword borrows.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures roots.len() != 0 ==> r.is_some(),
+        r == Some(true) ==> forall|read:spec_fn(Atom) -> u64|
+            #[trigger] zero_model(nodes@,roots@,read) ==> read(start) == 0,
+))]
+pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<bool> {
+    let mut a = start;
+    let mut end = nodes.len();
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            end <= nodes.len(),
+            verus_proof_expr!(forall|read:spec_fn(Atom) -> u64|
+                read(a) == 0 && read(start) != 0 ==> !#[trigger] zero_model(nodes@,roots@,read)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(end);
+        let (tag,p) = key(a);
+        match generated_validation::omega_zero_link([tag,p,end as u64]).1[0] {
+            0 => return Some(false),
+            1 => return Some(true),
+            _ => {}
+        }
+        let i = p as usize;
+        let n = nodes[i];
+        if let Some(source) = n.zero_source() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
+                    && read(source) == 0 implies read(a) == 0 by {
+                    assert(zero_row(nodes@,i,read));
+                    match n { Node::Binary(..) => {}, Node::Limb { .. } => {}, _ => {} }
+                }
+            }
+            a = source;
+        } else {
+            if roots.is_empty() { return None; }
+            let source = word_root(a,roots);
+            if source == a {
+                let Node::Binary(Op::Sub,x,y) = n else { return Some(false) };
+                let difference = Node::Binary(Op::Sub,word_root(x,roots),word_root(y,roots));
+                if difference.zero_source().is_none() { return Some(false); }
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(root_of(x,roots@) == root_of(y,roots@)); }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
+                        implies read(start) == 0 by {
+                        root_value(x,roots@,read);
+                        root_value(y,roots@,read);
+                        assert(read(x) == read(y));
+                        assert(zero_row(nodes@,i,read));
+                        assert(read(Atom::Temp(i)) == 0);
+                    }
+                }
+                return Some(true);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
+                    implies read(source) == read(a) by { root_value(a,roots@,read); }
+            }
+            a = source;
+        }
+        end = i;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Inspection {
+    pub words: [Atom;4],
+    pub used: usize,
+    pub op: Option<Op>,
+    pub limb: Option<bool>,
+    pub query: u64,
+    pub probe: u64,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.used <= 4, r.query <= 3,
+        r.op.is_some() && r.limb.is_none() ==> r.used == 2,
+        r == match n {
+            Node::Binary(op,x,y) => Inspection {
+                words: [x,y,Atom::Param(0),Atom::Param(0)], used: 2, op: Some(op), limb: None,
+                query: if op == Op::Sub { 1u64 } else { 0u64 },
+                probe: if op == Op::Sub { 2u64 } else { 0u64 },
+            },
+            Node::Limb {op,x,y,carry,high} => Inspection {
+                words: [x,y,carry,Atom::Param(0)], used: 3, op: Some(op), limb: Some(high),
+                query: if op == Op::Add { 0u64 } else if high { 3u64 } else { 2u64 },
+                probe: if op == Op::Sub { 1u64 } else { 0u64 },
+            },
+            Node::Select {left,right,yes,no} => Inspection {
+                words: [left,right,yes,no], used: 4, op: None, limb: None, query: 0, probe: 0,
+            },
+        },
+))]
+pub(crate) fn inspect(n: Node) -> Inspection {
+    let (tag,x,y,c,d) = n.ordered();
+    let [family,sub,high,_,count] = generated_ssa::omega_parts([tag]).1;
+    let [query,probe] = generated_validation::omega_inspection([tag]).1;
+    let op = if family == 2 { None } else if sub == 1 { Some(Op::Sub) } else { Some(Op::Add) };
+    let limb = if family == 1 { Some(high == 1) } else { None };
+    Inspection { words: [x,y,c,d], used: count as usize, op, limb, query, probe }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if call { 4u64 } else { 3u64 },
+))]
+pub(crate) fn local_query(call: bool) -> u64 {
+    generated_validation::omega_local_query([call as u64]).1[0]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Evidence { Absent, Direct, Path, Borrow }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires query <= 4,
+    ensures (r == Evidence::Direct) == (query != 0 && direct),
+        (r == Evidence::Path) == (!direct && (query == 1 || query == 4)),
+        (r == Evidence::Borrow) == (!direct && query == 2),
+        (r == Evidence::Absent) == (query == 0 || query == 3 && !direct),
+))]
+pub(crate) fn evidence(query: u64, direct: bool) -> Evidence {
+    match generated_validation::omega_evidence([query,direct as u64]).1[0] {
+        1 => Evidence::Direct,
+        2 => Evidence::Path,
+        3 => Evidence::Borrow,
+        _ => Evidence::Absent,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ValidationPass {
+    Skip, Equalities(bool), Nodes(bool), Guard, Checks,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match code {
+        1 => ValidationPass::Equalities(false),
+        2 => ValidationPass::Equalities(true),
+        3 => ValidationPass::Nodes(false),
+        4 => ValidationPass::Guard,
+        5 => ValidationPass::Nodes(true),
+        6 => ValidationPass::Checks,
+        _ => ValidationPass::Skip,
+    },
+))]
+fn validation_pass(code: u64) -> ValidationPass {
+    use ValidationPass::*;
+    match code {
+        1 => Equalities(false),
+        2 => Equalities(true),
+        3 => Nodes(false),
+        4 => Guard,
+        5 => Nodes(true),
+        6 => Checks,
+        _ => Skip,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires prefix <= size,
+    ensures
+        r[0] == if post > 0 { ValidationPass::Equalities(false) } else { ValidationPass::Skip },
+        r[1] == if failed > 0 { ValidationPass::Equalities(true) } else { ValidationPass::Skip },
+        r[2] == if prefix > 0 { ValidationPass::Nodes(false) } else { ValidationPass::Skip },
+        r[3] == if guards > 0 { ValidationPass::Guard } else { ValidationPass::Skip },
+        r[4] == if size > prefix { ValidationPass::Nodes(true) } else { ValidationPass::Skip },
+        r[5] == if checks > 0 { ValidationPass::Checks } else { ValidationPass::Skip },
+))]
+pub(crate) fn validation_plan(post: usize, failed: usize, prefix: usize, size: usize,
+    guards: usize, checks: usize) -> [ValidationPass;6]
+{
+    let [a,b,c,d,e,f] = generated_validation::omega_schedule([
+        post as u64, failed as u64, prefix as u64, size as u64, guards as u64, checks as u64,
+    ]).1;
+    [validation_pass(a),validation_pass(b),validation_pass(c),
+        validation_pass(d),validation_pass(e),validation_pass(f)]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos < usize::MAX,
+    ensures r.0 == if state.is_none() { 2int } else if state == Some(true) { 1 } else { 0 },
+        r.1 == if state == Some(true) { pos+1 } else { pos as int },
+))]
+fn validation_verdict(pos: usize, state: Option<bool>) -> (u64,usize) {
+    let [action,next] = generated_validation::omega_verdict([
+        pos as u64,state.unwrap_or(false) as u64,state.is_none() as u64,
+    ]).1;
+    (action,next as usize)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn limit_at(a: Atom, inputs: Seq<Interval>, limits: Seq<Interval>) -> Option<Interval> {
+        match a {
+            Atom::Temp(i) => if i < limits.len() { Some(limits[i as int]) } else { None },
+            Atom::Param(i) if i >= inputs.len() => None,
+            _ => Some(if endpoint(a,inputs).lo <= endpoint(a,inputs).hi { endpoint(a,inputs) }
+                else { Interval { lo: 0, hi: u64::MAX } }),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == limit_at(a,inputs@,limits@),
+))]
+pub(crate) fn validation_limit(a: Atom, inputs: &[Interval], limits: &[Interval]) -> Option<Interval> {
+    let (source,n) = operand_source(a,inputs.len(),limits.len());
+    let interval = read_source(source,n,Interval { lo: n, hi: n },inputs,limits)?;
+    Some(if source == 1 { input_limit(interval) } else { interval })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires nodes.len() <= 4096,
+    ensures old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
+        final(roots).len() > 0 || nodes.len() == 0,
+))]
+fn validation_roots(nodes: &[Node], roots: &mut Vec<Atom>) {
+    if roots.is_empty() { *roots = words(nodes).roots; }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires nodes.len() <= 4096,
+    ensures r.is_some() ==> r.unwrap() < rows.len(),
+        failed ==> forall|j:int| 0 <= j < (if r.is_some() { r.unwrap() as int } else { rows.len() as int })
+            ==> #[trigger] rows[j].0 == rows[j].1,
+        failed && r.is_some() ==> rows[r.unwrap() as int].0 != rows[r.unwrap() as int].1,
+        old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
+        failed ==> final(roots)@ == old(roots)@,
+))]
+pub(crate) fn validation_equalities(rows: &[Edge], failed: bool, nodes: &[Node],
+    roots: &mut Vec<Atom>) -> Option<usize>
+{
+    let mut i = 0usize;
+    while i < rows.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= rows.len(), nodes.len() <= 4096,
+            verus_proof_expr!(failed ==> forall|j:int| 0 <= j < i ==> #[trigger] rows[j].0 == rows[j].1),
+            verus_proof_expr!(failed || old(roots).len() > 0 ==> roots@ == old(roots)@),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(rows.len()-i);
+        let (a,b) = rows[i];
+        let state = match equality(a,b,failed) {
+            Ok(None) => Some(true),
+            Err(()) => Some(false),
+            Ok(Some(source)) => {
+                let state = zero_chain(nodes,source,roots);
+                if validation_verdict(i,state).0 == 2 {
+                    validation_roots(nodes,roots);
+                    zero_chain(nodes,source,roots)
+                } else { state }
+            }
+        };
+        let (action,next) = validation_verdict(i,state);
+        if action != 1 { return Some(i); }
+        i = next;
+    }
+    None
+}
+
+pub(crate) struct ValidationScope<'a> {
+    pub(crate) pre: &'a [Edge],
+    pub(crate) active: &'a [Edge],
+    pub(crate) prefix: usize,
+    pub(crate) paired: bool,
+    pub(crate) looped: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires split <= size,
+    ensures r == if success { (split,size,count) } else { (0usize,split,0usize) },
+))]
+fn validation_span(success: bool, split: usize, size: usize, count: usize) -> (usize,usize,usize) {
+    let [a,b,c] = generated_validation::omega_span([
+        success as u64,split as u64,size as u64,count as u64,
+    ]).1;
+    (a as usize,b as usize,c as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires query <= 3,
+    ensures r.0 == (query == 1 && (x is Temp || y is Temp)),
+        r.1 == if query != 1 { 0int } else if same { 1 } else if found { 2 } else { 0 },
+))]
+fn validation_difference(query: u64, x: Atom, y: Atom, same: bool, found: bool) -> (bool,u64) {
+    let [lookup,route] = generated_validation::omega_difference([
+        query,key(x).0,key(y).0,same as u64,found as u64,
+    ]).1;
+    (lookup == 1,route)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn term_origin(atom: Atom, source: Option<Node>) -> (Atom,u64) {
+        match source {
+            Some(Node::Binary(Op::Add, a, Atom::Const(c))) => (a, c),
+            Some(Node::Binary(Op::Add, Atom::Const(c), b)) => (b, c),
+            _ => (atom, 0u64),
+        }
+    }
+
+    pub open spec fn binds_arg(t: Term, a: Atom, choice: bool, prior: Seq<Node>,
+        inputs: Seq<Interval>, limits: Seq<Interval>) -> bool
+    {
+        let source = match a {
+            Atom::Temp(j) if choice && j < prior.len() => Some(prior[j as int]),
+            _ => None,
+        };
+        Some(t.range) == limit_at(a,inputs,limits) && (t.base,t.add) == term_origin(a,source)
+    }
+}
+
+// Read only the requested prefix. Padding has no source, even for a
+// zero-input function. A missing carry is distinct from an unused slot.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires prior.len() == limits.len(), plan.used <= 4,
+    ensures r.is_some() <==> (forall|j:int| 0 <= j < plan.used ==>
+            limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some()),
+        r.is_some() ==> forall|j:int| 0 <= j < plan.used ==>
+            binds_arg(#[trigger] r.unwrap()[j],plan.words[j],plan.op.is_none(),prior@,inputs@,limits@),
+        r.is_some() && plan.used == 2 ==> r.unwrap()[2].range.hi == 0,
+))]
+fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], prior: &[Node])
+    -> Option<[Term;4]>
+{
+    let mut args = [Term { base: Atom::Const(0), add: 0, range: Interval { lo: 0, hi: 0 } }; 4];
+    let mut i = 0usize;
+    while i < plan.used {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            prior.len() == limits.len(), i <= plan.used, plan.used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                binds_arg(#[trigger] args[j],plan.words[j],plan.op.is_none(),prior@,inputs@,limits@)),
+            verus_proof_expr!(i <= 2 ==> args[2].range.hi == 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(plan.used-i);
+        let atom = plan.words[i];
+        let Some(range) = validation_limit(atom,inputs,limits) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(limit_at(plan.words[i as int],inputs@,limits@).is_none()); }
+            return None;
+        };
+        let source = match atom {
+            Atom::Temp(j) if plan.op.is_none() => Some(prior[j]),
+            _ => None,
+        };
+        args[i] = term(atom,range,source);
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < plan.used implies
+            limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some() by {
+            assert(Some(args[j].range) == limit_at(plan.words[j],inputs@,limits@));
+        }
+    }
+    Some(args)
+}
+
+impl ValidationScope<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires limits.len() < nodes.len() <= 4096, split <= nodes.len(),
+        ensures r.is_err() ==> 1 <= r.unwrap_err() <= 4,
+            old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
+    ))]
+    fn validation_node(&self, nodes: &[Node], split: usize, inputs: &[Interval],
+        limits: &[Interval], roots: &mut Vec<Atom>) -> Result<Interval,u64>
+    {
+        let i = limits.len();
+        let node = nodes[i];
+        let (prior,_) = nodes.split_at(i);
+        let plan = inspect(node);
+        let Some(args) = validation_args(&plan,inputs,limits,prior) else { return Err(4); };
+        let Some(op) = plan.op else {
+            return Ok(select_interval(args[0],args[1],args[2],args[3]));
+        };
+        let (limb,query) = (plan.limb,plan.query);
+        let (x,y) = (plan.words[0],plan.words[1]);
+        let (a,b) = (args[0].range,args[1].range);
+        if plan.probe == 2 {
+            if roots.is_empty() && validation_difference(query,x,y,false,false).0 {
+                validation_roots(nodes,roots);
+            }
+            let diff = Node::Binary(Op::Sub,word_root(x,roots),word_root(y,roots));
+            let source = remainder(prior,node);
+            match validation_difference(query,x,y,diff.zero_source().is_some(),source.is_some()).1 {
+                1 => return Ok(Interval { lo: 0, hi: 0 }),
+                2 => return match validation_limit(source.unwrap(),inputs,limits) {
+                    Some(bound) => Ok(bound), None => Err(4),
+                },
+                _ => {}
+            }
+        }
+        let c = args[2].range.hi;
+        let direct = plan.probe != 0 && self.validation_direct((y,b.hi),(x,a.lo),c);
+        let ordered = match evidence(query,direct) {
+            Evidence::Absent => false,
+            Evidence::Direct => true,
+            Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Node(i,node)),
+            Evidence::Borrow => {
+                let bit = plan.words[2];
+                let (prefix,_) = nodes.split_at(split);
+                cleared_borrow(prefix,self.pre,x,y,bit) || cleared_borrow(prefix,self.active,x,y,bit)
+            }
+        };
+        let (code,bound) = arithmetic_bound(op,limb,a,b,c,ordered);
+        if code == 0 { Ok(bound) } else { Err(code) }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires split <= nodes.len() <= 4096,
+            old(limits).len() == if success { split } else { 0usize },
+        ensures r.is_none() ==> final(limits).len() == if success { nodes.len() } else { split },
+            r.is_some() ==> r.unwrap().0 == final(limits).len()
+                && old(limits).len() <= r.unwrap().0 < (if success { nodes.len() } else { split })
+                && 1 <= r.unwrap().1 <= 4,
+            final(limits)@.take(old(limits).len() as int) == old(limits)@,
+    ))]
+    fn validation_nodes(&self, nodes: &[Node], split: usize, success: bool, inputs: &[Interval],
+        limits: &mut Vec<Interval>, roots: &mut Vec<Atom>) -> Option<(usize,u64)>
+    {
+        let (mut i,end,count) = validation_span(success,split,nodes.len(),self.active.len());
+        let (active,_) = self.active.split_at(count);
+        let scope = ValidationScope { active, ..*self };
+        while i < end {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                limits.len() == i, i <= end, end <= nodes.len(), nodes.len() <= 4096,
+                split <= nodes.len(), scope.active.len() == count,
+                verus_proof_expr!(end == if success { nodes.len() } else { split }),
+                verus_proof_expr!(scope.active@ == if success { self.active@ } else { Seq::empty() }),
+                verus_proof_expr!(old(limits).len() <= i),
+                verus_proof_expr!(limits@.take(old(limits).len() as int) == old(limits)@),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(end-i);
+            let result = scope.validation_node(nodes,split,inputs,limits,roots);
+            let (_,next) = validation_verdict(i,Some(result.is_ok()));
+            match result {
+                Ok(bound) => limits.push(bound),
+                Err(code) => return Some((i,code)),
+            }
+            i = next;
+        }
+        None
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r ==> !self.looped && match source {
+            OrderSource::Node(i,Node::Binary(Op::Sub,x,y)) => i >= self.prefix
+                && input_atom(x,size) && input_atom(y,size),
+            OrderSource::Check((a,b),call) => call && input_atom(a,size) && input_atom(b,size),
+            _ => true,
+        },
+    ))]
+    fn validation_chain(&self, size: usize, source: OrderSource) -> bool {
+        let Some((low,high)) = order_pair(source,size,self.prefix,self.paired,self.looped)
+            else { return false; };
+        order_path(low,high,size,self.looped,self.pre,self.active).is_some()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == (carry <= 1 && (x.1 + carry <= y.1 || (carry == 0 &&
+            (x.0 == y.0 || self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0)))))),
+    ))]
+    fn validation_direct(&self, x: (Atom,u64), y: (Atom,u64), carry: u64) -> bool {
+        let pair = (x.0,y.0);
+        covered(x,y,has_bound(self.pre,pair),has_bound(self.active,pair),carry)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some() ==> r.unwrap() < checks.len(),
+    ))]
+    pub(crate) fn validation_checks(&self, checks: &[Check], inputs: &[Interval],
+        limits: &[Interval]) -> Option<usize>
+    {
+        let mut i = 0usize;
+        while i < checks.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([i <= checks.len()]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(checks.len()-i);
+            let ((a,b),origin) = checks[i];
+            let call = matches!(origin,Origin::Call);
+            let Some(x) = validation_limit(a,inputs,limits) else { return Some(i); };
+            let Some(y) = validation_limit(b,inputs,limits) else { return Some(i); };
+            let direct = self.validation_direct((a,x.hi),(b,y.lo),0);
+            let ok = match evidence(local_query(call),direct) {
+                Evidence::Direct => true,
+                Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Check((a,b),call)),
+                _ => false,
+            };
+            let (action,next) = validation_verdict(i,Some(ok));
+            if action != 1 { return Some(i); }
+            i = next;
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ValidationError {
+    Size, Witness, Countdown, Post, Node(usize,u64), Check(usize),
+}
+
+impl<'a> BackendFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> self.nodes.len() <= 4096 && self.witness.len() == self.inputs,
+            r == Err(ValidationError::Size) <==> self.nodes.len() > 4096,
+            r == Err(ValidationError::Witness) <==> self.nodes.len() <= 4096 && self.witness.len() != self.inputs,
+            forall|i:usize| r == Err(ValidationError::Check(i)) ==> i < self.checks.len(),
+    ))]
+    pub(crate) fn validate(&self) -> Result<(), ValidationError> {
+        admission(self.nodes.len(), self.witness.len(), self.inputs)?;
+        let mut ranges = premise_ranges(self.inputs, self.pre);
+        validation_run(self.nodes, self.pre, self.guard, !self.fallback.is_empty(),
+            self.predicate_len, self.post, self.otherwise, self.checks,
+            self.countdown, &mut ranges)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> {
+            let p = r.unwrap();
+            &&& p.witness == self.witness && p.witness.len() == self.inputs
+            &&& p.prefix == self.predicate_len
+            &&& p.countdown == self.countdown
+            &&& p.premises == self.pre && p.guards == self.guard && p.post == self.post
+            &&& p.checks == self.checks
+            &&& p.ready() && p.nodes.len() == self.nodes.len()
+            &&& forall|i:int| 0 <= i < self.nodes.len() ==> {
+                let row = #[trigger] p.nodes@[i];
+                row.plans(self.nodes[i], i < self.predicate_len, repeated_word(self.nodes@, self.predicate_len, i))
+            }
+        },
+    ))]
+    pub(crate) fn trace(&self) -> Result<TraceProgram<'a>, ValidationError> {
+        self.validate()?;
+        let nodes = trace_nodes(self.nodes, self.predicate_len).ok_or(ValidationError::Size)?;
+        Ok(TraceProgram {
+            witness: self.witness, prefix: self.predicate_len, nodes, countdown: self.countdown,
+            premises: self.pre, guards: self.guard, checks: self.checks, post: self.post,
+        })
+    }
+}
+
+// Inputs hold the bounds from the premises alone. Guard refinement happens
+// after the predicate prefix, even when no ordinary arithmetic follows it.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires nodes.len() <= 4096,
+    ensures r != Err(ValidationError::Size), r != Err(ValidationError::Witness),
+        match r {
+        Err(ValidationError::Check(i)) => i < checks.len(),
+        Err(ValidationError::Node(i,code)) => i < nodes.len() && 1 <= code <= 4,
+        _ => true,
+    },
+))]
+pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paired: bool,
+    prefix: usize, post: &[Edge], failed: &[Edge], checks: &[Check],
+    countdown: Option<Countdown>, ranges: &mut [Interval]) -> Result<(),ValidationError>
+{
+    use ValidationPass::*;
+    let high = input_limit(input_range(Atom::Param(0),ranges)).hi;
+    if !loop_check(countdown, high) { return Err(ValidationError::Countdown); }
+    let looped = countdown.is_some();
+    let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
+    let (active,_) = guard.split_at(count);
+    let scope = ValidationScope { pre,active,prefix,paired,looped };
+    let plan = validation_plan(post.len(),failed.len(),split,nodes.len(),count,checks.len());
+    let mut roots = Vec::new();
+    let mut limits = Vec::with_capacity(nodes.len());
+    let mut p = 0usize;
+    while p < 6 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            p <= 6, split <= nodes.len(), nodes.len() <= 4096,
+            verus_proof_expr!(old(ranges).len() == ranges.len()),
+            verus_proof_expr!(limits.len() == if p <= 2 { 0usize } else if p <= 4 { split } else { nodes.len() }),
+            verus_proof_expr!(plan[0] == if post.len() > 0 { Equalities(false) } else { Skip }),
+            verus_proof_expr!(plan[1] == if failed.len() > 0 { Equalities(true) } else { Skip }),
+            verus_proof_expr!(plan[2] == if split > 0 { Nodes(false) } else { Skip }),
+            verus_proof_expr!(plan[3] == if count > 0 { Guard } else { Skip }),
+            verus_proof_expr!(plan[4] == if split < nodes.len() { Nodes(true) } else { Skip }),
+            verus_proof_expr!(plan[5] == if checks.len() > 0 { Checks } else { Skip }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(6-p);
+        match plan[p] {
+            Skip => {}
+            Equalities(other) => {
+                let rows = if other { failed } else { post };
+                if validation_equalities(rows,other,nodes,&mut roots).is_some() {
+                    return Err(ValidationError::Post);
+                }
+            }
+            Nodes(success) => {
+                if let Some((i,code)) = scope.validation_nodes(nodes,split,success,ranges,
+                    &mut limits,&mut roots) {
+                    return Err(ValidationError::Node(i,code));
+                }
+            }
+            Guard => propagate(pre,active,ranges),
+            Checks => {
+                if let Some(i) = scope.validation_checks(checks,ranges,&limits) {
+                    return Err(ValidationError::Check(i));
+                }
+            }
+        }
+        p += 1;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub struct Term {
+    pub base: Atom,
+    pub add: u64,
+    pub range: Interval,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn left_over(prefix: Seq<Node>, node: Node) -> Option<Atom> {
+        match node {
+            Node::Binary(Op::Sub, Atom::Temp(i), y) if i < prefix.len() =>
+                match prefix[i as int] {
+                    Node::Binary(Op::Add, a, b) =>
+                        if y == b { Some(a) } else if y == a { Some(b) } else { None },
+                    _ => None,
+                },
+            _ => None,
+        }
+    }
+}
+
+// A checked exact sum still has both of its original operands. Limb
+// outputs can wrap and therefore cannot supply this equality.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == left_over(prefix@,node),
+        r.is_some() ==> match node {
+            Node::Binary(Op::Sub, Atom::Temp(i), y) => i < prefix.len()
+                && forall|read: spec_fn(Atom) -> u64|
+                    read(Atom::Temp(i)) == word_value(prefix@[i as int], read) ==>
+                        read(Atom::Temp(i)) >= read(y) && word_value(node, read) == #[trigger] read(r.unwrap()),
+            _ => false,
+        },
+))]
+pub fn remainder(prefix: &[Node], node: Node) -> Option<Atom> {
+    let (op, sum, y, _, _) = node.ordered();
+    let (src, idx) = key(sum);
+    if generated_validation::omega_sum_index([op, src, idx, prefix.len() as u64]).1[0] == 0 {
+        return None;
+    }
+    let i = idx as usize;
+    let (tag, a, b, _, _) = prefix[i].ordered();
+    let (x, z, d) = (key(a), key(b), key(y));
+    let slot = generated_word::omega_remainder([tag, x.0, x.1, z.0, z.1, d.0, d.1]).1[0];
+    [None, Some(a), Some(b)][slot as usize]
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (at > 0 && !seen),
+))]
+pub(crate) fn chain_edge(at: usize, seen: bool) -> bool {
+    generated_ssa::omega_chain_edge([at as u64, seen as u64]).1[0] == 1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl BackendFunction<'_> {
+        pub closed spec fn base_ranges(&self) -> Seq<Interval> {
+            passes(self.pre@,seq![],Seq::new(self.inputs as nat, |i:int| Interval { lo:0, hi:u64::MAX }),self.inputs as int)
+        }
+
+        pub closed spec fn ranges_ok(&self, ranges: &Option<Vec<Interval>>) -> bool {
+            ranges.is_some() ==> ranges.unwrap()@ == self.base_ranges()
+        }
+
+        pub closed spec fn proof_item(&self, kind: u64, i: int) -> Option<Edge> {
+            if kind == 1 {
+                let node = self.nodes@[i];
+                let rs = self.base_ranges();
+                match (left_over(self.nodes@.take(i),node),node) {
+                    (Some(other),Node::Binary(Op::Sub,sum,paid)) if sum != paid &&
+                        endpoint(paid,rs).hi > endpoint(other,rs).lo + endpoint(paid,rs).lo =>
+                            Some((other,paid)),
+                    _ => None,
+                }
+            } else {
+                let src = if kind == 2 {
+                    OrderSource::Node(i as usize,self.nodes@[i])
+                } else {
+                    let (pair,why) = self.checks@[i];
+                    OrderSource::Check(pair,why == Origin::Call)
+                };
+                order_goal(src,self.inputs,self.predicate_len,self.fallback.len()>0,self.countdown.is_some())
+            }
+        }
+
+        pub closed spec fn proof_prefix(&self, kind: u64, n: int, seed: Seq<Edge>) -> Seq<Edge>
+            decreases n
+        {
+            if n <= 0 { seed } else {
+                let prev = self.proof_prefix(kind,n-1,seed);
+                match self.proof_item(kind,n-1) {
+                    Some(e) => prev.push(e),
+                    None => prev,
+                }
+            }
+        }
+    }
+}
+
+impl BackendFunction<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires kind == 0 && end == 0 || (kind == 1 || kind == 2) && end == self.nodes.len()
+            || kind == 3 && end == self.checks.len(),
+        ensures final(out)@ == self.proof_prefix(kind,end as int,old(out)@),
+    ))]
+    fn proof_pass(&self, kind: u64, end: usize, out: &mut Vec<Edge>) {
+        let mut ranges: Option<Vec<Interval>> = None;
+        let mut i = 0usize;
+        while i < end {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= end,
+                verus_proof_expr!(kind == 0 && end == 0 || (kind == 1 || kind == 2) && end == self.nodes.len()
+                    || kind == 3 && end == self.checks.len()),
+                verus_proof_expr!(self.ranges_ok(&ranges)),
+                verus_proof_expr!(out@ == self.proof_prefix(kind,i as int,old(out)@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(end-i);
+            let (_,idx,_,next) = node_step(0,i,end,0).unwrap();
+            let item = if kind == 1 {
+                let node = self.nodes[idx];
+                let (prefix,_) = self.nodes.split_at(idx);
+                if let Some(other) = remainder(prefix,node) {
+                    if ranges.is_none() {
+                        ranges = Some(premise_ranges(self.inputs,self.pre));
+                    }
+                    match debit_input(node,other,ranges.as_ref().unwrap()) {
+                        Some(paid) => Some((other,paid)),
+                        None => None,
+                    }
+                } else { None }
+            } else {
+                let src = if kind == 2 {
+                    OrderSource::Node(idx,self.nodes[idx])
+                } else {
+                    let (pair,why) = self.checks[idx];
+                    OrderSource::Check(pair,matches!(why,Origin::Call))
+                };
+                order_pair(src,self.inputs,self.predicate_len,!self.fallback.is_empty(),self.countdown.is_some())
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(item == self.proof_item(kind,i as int)); }
+            if let Some(pair) = item { out.push(pair); }
+            i = next;
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r@ == if debit {
+            self.proof_prefix(1,self.nodes.len() as int,seq![])
+        } else {
+            self.proof_prefix(3,self.checks.len() as int,self.proof_prefix(2,self.nodes.len() as int,seq![]))
+        },
+    ))]
+    pub(crate) fn proof_targets(&self, debit: bool) -> Vec<Edge> {
+        let [first,n,second,m] = generated_ssa::omega_proof_passes([
+            debit as u64,self.nodes.len() as u64,self.checks.len() as u64,
+        ]).1;
+        let mut out = Vec::new();
+        self.proof_pass(first,n as usize,&mut out);
+        self.proof_pass(second,m as usize,&mut out);
+        out
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some() ==> {
+            let path = r.unwrap()@;
+            &&& path.len() >= 2 && path[0] == low && path.last() == high
+            &&& path_steps(path,self.pre@,if self.fallback.len()>0 && self.countdown.is_none()
+                && self.predicate_len <= self.nodes.len() { self.guard@ } else { seq![] })
+        },
+    ))]
+    pub(crate) fn order_path(&self, low: Atom, high: Atom) -> Option<Vec<Atom>> {
+        let (_,count) = input_scope(self.nodes.len(),self.predicate_len,
+            !self.fallback.is_empty(),self.countdown.is_some(),self.guard.len());
+        let (active,_) = self.guard.split_at(count);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if count == self.guard.len() { assert(ext_equal(active@,self.guard@)); }
+            if count == 0 { assert(ext_equal(active@,seq![])); }
+        }
+        order_path(low,high,self.inputs,self.countdown.is_some(),self.pre,active)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_none() == (at+1 >= path.len()),
+        r.is_some() ==> r.unwrap().0 == (path@[0],path@[at as int],path@[at+1]) && r.unwrap().1 == at+1,
+))]
+pub(crate) fn chain_span(path: &[Atom], at: usize) -> Option<((Atom,Atom,Atom),usize)> {
+    if at >= path.len() || at+1 == path.len() { return None; }
+    let [start,mid,end] = generated_ssa::omega_chain_span([at as u64]).1;
+    Some(((path[start as usize],path[mid as usize],path[end as usize]),end as usize))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.borrow == [row[0],row[1],row[2]], r.inputs == [row[3],row[4],row[5]],
+))]
+pub(crate) fn order_bit(row: ProofPins) -> OrderBit {
+    let [ab,bc,ac,x,y,z] = row;
+    OrderBit { borrow: [ab,bc,ac], inputs: [x,y,z] }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == [row[0],row[1],row[3],row[4],row[5]],
+))]
+pub(crate) fn debit_bit(row: ProofPins) -> [u16;5] {
+    let [carry,borrow,_,a,b,incoming] = row;
+    [carry,borrow,a,b,incoming]
+}
+
+// Only called for a matched exact subtraction. Unguarded ranges can
+// already justify it, even if the lower bound would exceed one word.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires matches!(node, Node::Binary(Op::Sub, _, _)),
+    ensures match node {
+        Node::Binary(Op::Sub, sum, paid) =>
+            r == if sum != paid && endpoint(paid, rs@).hi > endpoint(other, rs@).lo + endpoint(paid, rs@).lo {
+                Some(paid)
+            } else { None },
+        _ => false,
+    },
+))]
+pub(crate) fn debit_input(node: Node, other: Atom, rs: &[Interval]) -> Option<Atom> {
+    let (_, sum, paid, _, _) = node.ordered();
+    let a = input_range(other, rs);
+    let b = input_range(paid, rs);
+    if covered((paid, b.hi), (sum, a.lo.saturating_add(b.lo)), false, false, 0) {
+        None
+    } else {
+        Some(paid)
+    }
+}
+
+
+// The caller supplies the defining node only for a checked earlier temporary.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.range == range,
+        (r.base, r.add) == term_origin(atom,source),
+))]
+pub fn term(atom: Atom, range: Interval, source: Option<Node>) -> Term {
+    let (base, add) = if let Some(node) = source {
+        let (tag, a, b, _, _) = node.ordered();
+        let (x, y) = (key(a), key(b));
+        let slot = generated_word::omega_offset_source([tag, x.0, y.0]).1[0] as usize;
+        [(atom, 0), (a, y.1), (b, x.1)][slot]
+    } else { (atom, 0) };
+    Term { base, add, range }
+}
+
+// Apply the offset difference and strict step before clamping either end.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures {
+        let n = bound + to - from - strict as int;
+        r == if n < 0 { 0int } else if n > u64::MAX { u64::MAX as int } else { n }
+    },
+))]
+fn translate(bound: u64, from: u64, to: u64, strict: bool) -> u64 {
+    let wide = bound as u128 + to as u128;
+    wide.saturating_sub(from as u128 + strict as u128).min(u64::MAX as u128) as u64
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 == (if yes.0 == left && inclusive < yes.1 { inclusive } else { yes.1 }),
+        r.1 == (if no.0 == right && strict < no.1 { strict } else { no.1 }),
+))]
+fn select_caps(
+    left: Atom, right: Atom, yes: (Atom, u64), no: (Atom, u64), inclusive: u64, strict: u64,
+) -> (u64, u64) {
+    let (a, b, y, n) = (key(left), key(right), key(yes.0), key(no.0));
+    let (_, [on, off]) = generated_wiring::omega_select_caps([
+        a.0, a.1, b.0, b.1, y.0, y.1, n.0, n.1, yes.1, no.1, inclusive, strict,
+    ]);
+    (on, off)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn value(t: Term, read: spec_fn(Atom) -> u64) -> int {
+        read(t.base) + t.add
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures forall|read: spec_fn(Atom) -> u64|
+        left.range.lo <= #[trigger] value(left, read) <= left.range.hi &&
+        right.range.lo <= value(right, read) <= right.range.hi &&
+        yes.range.lo <= value(yes, read) <= yes.range.hi &&
+        no.range.lo <= value(no, read) <= no.range.hi ==>
+        r.lo <= (if value(left, read) <= value(right, read) {
+            value(yes, read)
+        } else { value(no, read) }) <= r.hi,
+))]
+pub fn select_interval(left: Term, right: Term, yes: Term, no: Term) -> Interval {
+    let (on_hi, off_hi) = select_caps(
+        left.base, right.base, (yes.base, yes.range.hi), (no.base, no.range.hi),
+        translate(right.range.hi, left.add, yes.add, false),
+        translate(left.range.hi, right.add, no.add, true),
+    );
+    // MAX - y <= MAX - x reverses the offsets as well as the comparison.
+    let (on, off) = select_caps(
+        right.base, left.base, (yes.base, u64::MAX - yes.range.lo), (no.base, u64::MAX - no.range.lo),
+        translate(u64::MAX - left.range.lo, yes.add, right.add, false),
+        translate(u64::MAX - right.range.lo, no.add, left.add, true),
+    );
+    let (a, b) = (key(left.base), key(right.base));
+    let order = generated_word::omega_select_order([
+        a.0, a.1, b.0, b.1, left.add, right.add, left.range.lo, left.range.hi,
+        right.range.lo, right.range.hi,
+    ]).1[0];
+    let (_, [lo, hi]) = generated_word::omega_select_join([
+        order, u64::MAX - on, on_hi, u64::MAX - off, off_hi,
+    ]);
+    Interval { lo, hi }
+}
+
+pub enum BitStep {
+    More { name: [u8; 4], layout: u64, digit: u64, next: u64, rest: i128 },
+    End { tag: u8, layout: u64 },
+}
+
+/// Each live step preserves the signed remainder after removing its low bit.
+/// Terminal layouts encode the remaining signed value plus four.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires c <= 1,
+    ensures match r {
+        Err(TermError::Digit) => (x > 0 || y > 0) && n % 2 != conversion(op,x as int,y as int,c as int) % 2,
+        Err(TermError::Terminal) => x == 0 && y == 0 && n != conversion(op,0,0,c as int),
+        Ok(BitStep::End { tag, layout }) => n == conversion(op,0,0,c as int) &&
+            x == 0 && y == 0 && tag == (if op == Op::Sub { 115int } else { 97int })
+            && layout == (if op == Op::Sub { 4 - c } else { 4 + c }),
+        Ok(BitStep::More { name, layout, digit, next, rest }) => n == digit + 2 * rest &&
+            (x > 0 || y > 0) && next <= 1 && digit <= 1 && layout == 1 + next
+            && name[0] == (if op == Op::Sub { 115int } else { 97int })
+            && name[1] == 48 + x % 2 && name[2] == 48 + y % 2 && name[3] == 48 + c
+            && (if op == Op::Sub {
+                (next == 1) == (x % 2 < y % 2 + c)
+                && x - y - c == digit + 2 * (x / 2 - y / 2 - next)
+            } else {
+                (next == 1) == (x % 2 + y % 2 + c >= 2)
+                && x + y + c == digit + 2 * (x / 2 + y / 2 + next)
+            }),
+    },
+))]
+pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, TermError> {
+    let sub = match op { Op::Sub => 1u64, Op::Add => 0 };
+    let [end, tag, left, right, incoming, sum, threshold] =
+        generated::omega_bit_route([sub, x, y, x % 2, y % 2, c]).1;
+    let (high, [digit]) = omega_reduce([sum, threshold]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(x == 2 * (x / 2) + x % 2 && y == 2 * (y / 2) + y % 2);
+        if op == Op::Sub {
+            assert(!high == (x % 2 < y % 2 + c));
+            assert(x % 2 - y % 2 - c == digit - (if high { 0int } else { 2int }));
+        } else {
+            assert(high == (x % 2 + y % 2 + c >= 2));
+            assert(x % 2 + y % 2 + c == digit + (if high { 2int } else { 0int }));
+        }
+    }
+    let (seen, rest, neg, lo, hi) = signed_half(n);
+    let [action, next, layout] = generated_emit::omega_bit_check([
+        end, sub, high as u64, digit, seen, neg, lo, hi,
+    ]).1;
+    match action {
+        0 => Err(TermError::Digit),
+        1 => Ok(BitStep::More {
+            name: [tag as u8, left as u8, right as u8, incoming as u8],
+            layout, digit, next, rest,
+        }),
+        2 => Ok(BitStep::End { tag: tag as u8, layout }),
+        _ => Err(TermError::Terminal),
+    }
+}
+
+/// Insert the child at byte 5 of the result and byte r.3 of the cell.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= layout <= 2, digit <= 1,
+    ensures
+        r.0 == [b'(', b' ', b'b', if digit == 0 { b'0' } else { b'1' }, b' ', b' ', b')'],
+        r.1 == (if layout == 1 {
+            [b'(', b' ', name[0], name[1], name[2], name[3], b' ', b' ', b'd', b'e', b'a', b'd', b' ', b')']
+        } else {
+            [b'(', b' ', name[0], name[1], name[2], name[3], b' ', b'd', b'e', b'a', b'd', b' ', b' ', b')']
+        }),
+        r.2 == 5 && r.3 == (if layout == 1 { 7int } else { 12 }),
+        r.2 < r.0.len() && r.3 < r.1.len(),
+))]
+pub fn bit_frame(name: [u8; 4], layout: u64, digit: u64) -> ([u8; 7], [u8; 14], usize, usize) {
+    let (_, bytes) = generated_emit::omega_bit_frame([
+        name[0] as u64, name[1] as u64, name[2] as u64, name[3] as u64, layout, digit,
+    ]);
+    (
+        [bytes[0] as u8, bytes[1] as u8, bytes[2] as u8, bytes[3] as u8,
+         bytes[4] as u8, bytes[5] as u8, bytes[6] as u8],
+        [bytes[7] as u8, bytes[8] as u8, bytes[9] as u8, bytes[10] as u8,
+         bytes[11] as u8, bytes[12] as u8, bytes[13] as u8, bytes[14] as u8,
+         bytes[15] as u8, bytes[16] as u8, bytes[17] as u8, bytes[18] as u8,
+         bytes[19] as u8, bytes[20] as u8],
+        bytes[21] as usize, bytes[22] as usize,
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 3 <= layout <= 5,
+    ensures r.1 <= r.0.len(),
+        r == (match layout {
+            3 => ([b'd', b'e', b'f', b'i', b'c', b'i', b't', 0, 0], 7usize),
+            4 => ([b'n', b'0', 0, 0, 0, 0, 0, 0, 0], 2usize),
+            _ => ([b'(', b' ', b'b', b'1', b' ', b'n', b'0', b' ', b')'], 9usize),
+        }),
+))]
+pub fn bit_tail(layout: u64) -> ([u8; 9], usize) {
+    let (_, [a, b, c, d, e, f, g, h, i, len]) = generated_emit::omega_bit_tail([layout]);
+    ([a as u8, b as u8, c as u8, d as u8, e as u8, f as u8, g as u8, h as u8, i as u8], len as usize)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn conversion(op: Op, x: int, y: int, c: int) -> int {
+        if op == Op::Sub { x - y - c } else { x + y + c }
+    }
+
+    // The arithmetic definition fixes both child positions independently
+    // of the generated layouts. The digit of a negative difference is mod 2.
+    #[verifier::opaque]
+    pub open spec fn mm0_term(op: Op, x: int, y: int, c: int, number: bool) -> Seq<u8>
+        decreases x + y,
+    {
+        if x <= 0 && y <= 0 {
+            if c == 0 { seq![b'n',b'0'] }
+            else if op == Op::Sub { seq![b'd',b'e',b'f',b'i',b'c',b'i',b't'] }
+            else { seq![b'(',b' ',b'b',b'1',b' ',b'n',b'0',b' ',b')'] }
+        } else if x < 0 || y < 0 { Seq::empty() }
+        else {
+            let t = conversion(op, x % 2, y % 2, c);
+            let high = t < 0 || t >= 2;
+            let child = mm0_term(op, x / 2, y / 2, if high { 1 } else { 0 }, number);
+            let close = seq![b' ',b')'];
+            if number { seq![b'(',b' ',b'b',(48 + t % 2) as u8,b' '] + child + close }
+            else {
+                let open = seq![b'(',b' ',if op == Op::Sub { b's' } else { b'a' },
+                    (48 + x % 2) as u8,(48 + y % 2) as u8,(48 + c) as u8,b' '];
+                if high { open + seq![b'd',b'e',b'a',b'd',b' '] + child + close }
+                else { open + child + seq![b' ',b'd',b'e',b'a',b'd'] + close }
+            }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn leaf_text(op: Op, carry: u64, layout: u64, tail: [u8; 9], len: usize)
+        requires carry <= 1,
+            layout == (if op == Op::Sub { 4 - carry } else { 4 + carry }),
+            (tail, len) == match layout {
+                3 => ([b'd',b'e',b'f',b'i',b'c',b'i',b't',0,0], 7usize),
+                4 => ([b'n',b'0',0,0,0,0,0,0,0], 2usize),
+                _ => ([b'(',b' ',b'b',b'1',b' ',b'n',b'0',b' ',b')'], 9usize),
+            },
+        ensures
+            tail@.take(len as int) == mm0_term(op, 0, 0, carry as int, true),
+            tail@.take(len as int) == mm0_term(op, 0, 0, carry as int, false),
+    {
+        reveal(mm0_term);
+        vstd::assert_seqs_equal!(tail@.take(len as int), mm0_term(op, 0, 0, carry as int, true));
+    }
+
+    proof fn frame_text(op: Op, x: int, y: int, c: int, next: int, digit: int,
+        bits: [u8; 7], cell: [u8; 14], split: int)
+        requires x >= 0, y >= 0, x + y > 0, 0 <= c <= 1, 0 <= next <= 1, 0 <= digit <= 1,
+            conversion(op,x % 2,y % 2,c) == digit + (if op == Op::Sub { -2 * next } else { 2 * next }),
+            bits == [b'(',b' ',b'b',(48 + digit) as u8,b' ',b' ',b')'],
+            cell[0] == 40, cell[1] == 32, cell[2] == (if op == Op::Sub { 115int } else { 97 }),
+            cell[3] == 48 + x%2, cell[4] == 48 + y%2, cell[5] == 48 + c, cell[6] == 32,
+            cell[7] == (if next == 0 { 32int } else { 100 }),
+            cell[8] == (if next == 0 { 100int } else { 101 }),
+            cell[9] == (if next == 0 { 101int } else { 97 }),
+            cell[10] == (if next == 0 { 97int } else { 100 }),
+            cell[11] == (if next == 0 { 100int } else { 32 }),
+            cell[12] == 32, cell[13] == 41, split == (if next == 0 { 7int } else { 12 }),
+        ensures
+            mm0_term(op,x,y,c,true) == bits@.take(5) + mm0_term(op,x/2,y/2,next,true) + bits@.skip(5),
+            mm0_term(op,x,y,c,false) == cell@.take(split) + mm0_term(op,x/2,y/2,next,false) + cell@.skip(split),
+    {
+        reveal(mm0_term);
+        let t = conversion(op,x%2,y%2,c);
+        assert(t%2 == digit);
+        assert((t < 0 || t >= 2) == (next == 1));
+        vstd::assert_seqs_equal!(bits@.take(5), seq![b'(',b' ',b'b',(48+digit) as u8,b' ']);
+        vstd::assert_seqs_equal!(bits@.skip(5), seq![b' ',b')']);
+        let open = seq![b'(',b' ',cell[2],cell[3],cell[4],cell[5],b' '];
+        if next == 1 {
+            vstd::assert_seqs_equal!(cell@.take(12), open + seq![b'd',b'e',b'a',b'd',b' ']);
+            vstd::assert_seqs_equal!(cell@.skip(12), seq![b' ',b')']);
+        } else {
+            vstd::assert_seqs_equal!(cell@.take(7), open);
+            vstd::assert_seqs_equal!(cell@.skip(7), seq![b' ',b'd',b'e',b'a',b'd',b' ',b')']);
+        }
+    }
+}
+
+// Complement a negative n before halving so i128::MIN fits as well.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 <= 1, n == r.0 + 2 * r.1,
+        r.2 == (if n < 0 { 1int } else { 0int }),
+        r.3 + 18446744073709551616int * r.4 == (if n < 0 { -1 - n } else { n as int }),
+))]
+fn signed_half(n: i128) -> (u64, i128, u64, u64, u64) {
+    let m = if n < 0 { (-(n + 1)) as u128 } else { n as u128 };
+    let digit = (m % 2) as u64;
+    let half = (m / 2) as i128;
+    let low = (m % 18446744073709551616u128) as u64;
+    let high = (m / 18446744073709551616u128) as u64;
+    if n < 0 { (1 - digit, -1 - half, 1, low, high) }
+    else { (digit, half, 0, low, high) }
+}
+
+#[derive(Debug)]
+pub enum TermError { Digit, Terminal }
+
+/// Only the caller's private buffers can contain a rejected prefix.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires carry <= 1,
+    ensures
+        r.is_ok() == (n == conversion(op, x as int, y as int, carry as int)),
+        r.is_ok() ==> r == Ok(if op == Op::Sub { b's' } else { b'a' }),
+        r.is_ok() ==> final(expected)@ == old(expected)@ + mm0_term(op, x as int, y as int, carry as int, true),
+        r.is_ok() ==> final(actual)@ == old(actual)@ + mm0_term(op, x as int, y as int, carry as int, false),
+    decreases x as int + y,
+))]
+pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
+    expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<u8, TermError>
+{
+    match bit_step(op, x, y, carry, n)? {
+        BitStep::End { tag, layout } => {
+            let (tail, len) = bit_tail(layout);
+            #[cfg(verus_keep_ghost)]
+            proof! { leaf_text(op, carry, layout, tail, len); }
+            expected.extend_from_slice(&tail[..len]);
+            actual.extend_from_slice(&tail[..len]);
+            Ok(tag)
+        }
+        BitStep::More { name, layout, digit, next, rest } => {
+            let (bits, cell, cut, split) = bit_frame(name, layout, digit);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                frame_text(op, x as int, y as int, carry as int, next as int, digit as int,
+                    bits, cell, split as int);
+            }
+            expected.extend_from_slice(&bits[..cut]);
+            actual.extend_from_slice(&cell[..split]);
+            let tag = write_terms(op, x / 2, y / 2, next, rest, expected, actual)?;
+            expected.extend_from_slice(&bits[cut..]);
+            actual.extend_from_slice(&cell[split..]);
+            Ok(tag)
+        }
+    }
+}
+
+
+
+/// Events 1 and 2 advance, 3 finishes, 4 reports a non-byte before any field error.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 <= 4,
+        (r.0 == 1) == (pos < 128 && slot <= 128 && count <= 128 && 1 <= raw <= 255 && raw != 64),
+        (r.0 == 2) == (pos < 128 && slot < count <= 128 && raw == 64),
+        (r.0 == 3) == (pos <= 128 && count <= 128 && slot == count && raw == 0),
+        (r.0 == 4) == (pos <= 128 && slot <= 128 && raw > 255),
+        raw > 255 || count > 128 ==> r.1 == pos && r.2 == slot,
+        r.0 == 1 || r.0 == 2 ==> r.1 == pos + 1 && r.1 <= 128,
+        r.0 == 1 ==> r.2 == slot,
+        r.0 == 2 ==> r.2 == slot + 1 && r.2 <= count,
+))]
+pub fn render_step(pos: usize, slot: usize, count: usize, raw: u64) -> (u8, usize, usize) {
+    if pos > 128 || slot > 128 { return (0, pos, slot); }
+    let (_, [event, next, field]) = generated_emit::omega_render_step([
+        pos as u64, slot as u64, count as u64, raw,
+    ]);
+    (event as u8, next as usize, field as usize)
+}
+
+// A function's substitution is optional. Its shared comparison certificate
+// is emitted just once, on the first substitution in declaration order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (seen || changed),
+        r.1 == [
+            if changed { 1u64 } else { 0u64 }, if changed { 2u64 } else { 0u64 },
+            if changed && !seen { 3u64 } else { 0u64 },
+            if changed && !seen { 4u64 } else { 0u64 },
+            if changed && !seen { 5u64 } else { 0u64 }, 6u64, 7u64, 8u64,
+        ],
+))]
+pub fn finite_files(changed: bool, seen: bool) -> (bool, [u64; 8]) {
+    let (_, [next, a,b,c,d,e,f,g,h]) = generated_emit::omega_finite_files([changed as u64, seen as u64]);
+    (next == 1, [a,b,c,d,e,f,g,h])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires nodes <= i64::MAX, checks <= i64::MAX, active <= cases,
+    ensures
+        r.is_none() == (nodes != 0 && active == 0),
+        r.is_some() ==> r.unwrap().0 == nodes + looped as int
+            && r.unwrap().1 == nodes + looped as int + checks && r.unwrap().2 == cases - active,
+))]
+pub fn coverage(nodes: usize, looped: bool, checks: usize, cases: usize, active: usize)
+    -> Option<(u64, u64, u64)>
+{
+    let (_, [ok, count, obligations, fallback]) = generated_scout::omega_coverage([
+        nodes as u64, looped as u64, checks as u64, cases as u64, active as u64,
+    ]);
+    if ok == 0 { None } else { Some((count, obligations, fallback)) }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    Proof,
+    Rust(usize, RustFile),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckStage {
+    Circuit,
+    Sample,
+    Replay,
+    Report,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires code <= 4,
+    ensures r == match code {
+        1 => Some(CheckStage::Circuit),
+        2 => Some(CheckStage::Sample),
+        3 => Some(CheckStage::Replay),
+        4 => Some(CheckStage::Report),
+        _ => None,
+    },
+))]
+fn check_stage(code: u64) -> Option<CheckStage> {
+    match code {
+        1 => Some(CheckStage::Circuit),
+        2 => Some(CheckStage::Sample),
+        3 => Some(CheckStage::Replay),
+        4 => Some(CheckStage::Report),
+        _ => None,
+    }
+}
+
+pub struct OutputPlan {
+    pub slots: [bool; 10],
+    pub writers: [Option<Writer>; 4],
+    pub stages: [Option<CheckStage>; 4],
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires slot == 0 || slot == 2 || slot == 3 || slot == 4 || slot == 7,
+    ensures r == match slot {
+        2 => Some(Writer::Rust(2usize, RustFile::Module)),
+        3 => Some(Writer::Rust(3usize, RustFile::Driver)),
+        4 => Some(Writer::Proof),
+        7 => Some(Writer::Rust(7usize, RustFile::Program)),
+        _ => None,
+    },
+))]
+fn writer(slot: u64) -> Option<Writer> {
+    let mode = match slot {
+        2 => RustFile::Module,
+        3 => RustFile::Driver,
+        4 => return Some(Writer::Proof),
+        7 => RustFile::Program,
+        _ => return None,
+    };
+    Some(Writer::Rust(slot as usize,mode))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_none() == (replay && (!finite || functions != 1)),
+        r.is_some() ==> {
+            let p = r.unwrap();
+            let program = Some(Writer::Rust(7usize, RustFile::Program));
+            &&& p.slots == [replay, finite, module, module, true, true, true, true, true, true]
+            &&& p.writers[0] == Some(Writer::Proof)
+            &&& p.writers[1] == if module { Some(Writer::Rust(2usize,RustFile::Module)) } else { program }
+            &&& p.writers[2] == if module { Some(Writer::Rust(3usize,RustFile::Driver)) } else { None }
+            &&& p.writers[3] == if module { program } else { None }
+            &&& p.stages[0] == if finite { Some(CheckStage::Circuit) } else { None }
+            &&& p.stages[1] == Some(CheckStage::Sample)
+            &&& p.stages[2] == if replay { Some(CheckStage::Replay) } else { None }
+            &&& p.stages[3] == Some(CheckStage::Report)
+            &&& p.stages[2].is_some() ==> functions == 1 && p.stages[0].is_some()
+        },
+))]
+pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<OutputPlan> {
+    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report, a,b,c,d,e,f,g,h]) =
+        generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
+    if ok == 0 { return None; }
+    Some(OutputPlan {
+        slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
+            mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],
+        writers: [writer(a),writer(b),writer(c),writer(d)],
+        stages: [check_stage(e),check_stage(f),check_stage(g),check_stage(h)],
+    })
+}
+
+// The definition table is unsliced. Preparation, projection and the driver
+// consume the same absolute ordinal, including when there is no next row.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires *old(at) <= end,
+    ensures r.is_none() == (*old(at) == end),
+        r.is_none() ==> *final(at) == end,
+        r.is_some() ==> r.unwrap() == *old(at) && r.unwrap() < end &&
+            *final(at) == *old(at) + 1 && *final(at) <= end,
+))]
+pub(crate) fn next_function(at: &mut usize, end: usize) -> Option<usize> {
+    let (_, id, _, next) = node_step(0,*at,end,0)?;
+    *at = next;
+    Some(id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RustFile {
+    Program,
+    Module,
+    Driver,
+}
+
+/// A position in the file or function plan. Only definition, dispatch
+/// and check rows can contain more than one item.
+pub struct Visits<'a> {
+    plan: &'a [u64],
+    file: bool,
+    count: usize,
+    pos: usize,
+    item: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> Visits<'a> {
+        pub closed spec fn width(&self, p: int) -> int {
+            let a = self.plan[p];
+            if a == 0 { 0 }
+            else if (if self.file { a == 4 || a == 8 } else { a == 19 }) { self.count as int }
+            else { 1 }
+        }
+
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.pos <= self.plan.len() <= 16
+            &&& self.item == 0 || (self.pos < self.plan.len() && self.item < self.width(self.pos as int))
+        }
+
+        pub closed spec fn first(&self, plan: &[u64], file: bool, count: usize) -> bool {
+            self.plan == plan && self.file == file && self.count == count && self.pos == 0 && self.item == 0
+        }
+
+        pub closed spec fn hit(&self, next: &Self, p: int, a: u64, i: usize) -> bool {
+            &&& self.pos <= p < self.plan.len()
+            &&& forall|k: int| self.pos <= k < p ==> #[trigger] self.width(k) == 0
+            &&& a == self.plan[p] && i == self.item && i < self.width(p)
+            &&& if i+1 == self.width(p) { next.pos == p+1 && next.item == 0 }
+                else { next.pos == p && next.item == i+1 }
+        }
+
+        pub closed spec fn progress(&self, next: &Self, r: Option<(u64,usize)>) -> bool {
+            &&& next.plan == self.plan && next.file == self.file && next.count == self.count
+            &&& match r {
+                None => next.pos == self.plan.len() &&
+                    forall|k: int| self.pos <= k < self.plan.len() ==> #[trigger] self.width(k) == 0,
+                Some((a,i)) => {
+                    &&& next.pos > self.pos || (next.pos == self.pos && next.item > self.item)
+                    &&& self.hit(next, if next.item == 0 { next.pos - 1 } else { next.pos as int }, a, i)
+                },
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires plan.len() <= 16,
+    ensures r.valid(), r.first(plan, file, count),
+))]
+pub fn visits(plan: &[u64], file: bool, count: usize) -> Visits<'_> {
+    Visits { plan, file, count, pos: 0, item: 0 }
+}
+
+impl<'a> Visits<'a> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(), old(self).progress(final(self), r),
+    ))]
+    pub fn next(&mut self) -> Option<(u64, usize)> {
+        while self.pos < self.plan.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && self.plan == old(self).plan),
+                verus_proof_expr!(self.file == old(self).file && self.count == old(self).count),
+                verus_proof_expr!(old(self).pos <= self.pos && self.item == old(self).item),
+                verus_proof_expr!(forall|k: int| old(self).pos <= k < self.pos ==>
+                    #[trigger] old(self).width(k) == 0),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.plan.len() - self.pos,));
+            let p = self.pos;
+            let a = self.plan[p];
+            let i = self.item;
+            let [emit, pos, item] = generated_program::omega_visit([
+                self.file as u64, a, p as u64, i as u64, self.count as u64,
+            ]).1;
+            self.pos = pos as usize;
+            self.item = item as usize;
+            if emit != 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(old(self).hit(self, p as int, a, i)); }
+                return Some((a, i));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(old(self).width(p as int) == 0); }
+        }
+        None
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn file_sequence(file: RustFile, loops: bool) -> Seq<u64> {
+        match file {
+            RustFile::Program => seq![0u64,3,4,5,6,7,8,9],
+            RustFile::Module => seq![if loops { 1u64 } else { 0 },2,4,0,0,0,0,0],
+            RustFile::Driver => seq![0u64,0,0,5,6,7,8,9],
+        }
+    }
+}
+
+/// A module never emits main. Only a module with a loop needs the feature.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r@ == file_sequence(file,loops),
+))]
+pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
+    generated_program::omega_file_plan([file_mode(file), loops as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match file { RustFile::Program => 0u64, RustFile::Module => 1, RustFile::Driver => 2 },
+))]
+fn file_mode(file: RustFile) -> u64 {
+    match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 }
+}
+
+pub enum FileFields<'a, T> {
+    Fixed,
+    Define(bool, &'a T),
+    Dispatch(usize, &'a T),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= action <= 9, action == 4 || action == 8 ==> i < functions.len(),
+    ensures r.0 < 8, r.0 == (if action <= 4 { action - 1 } else { action - 2 }),
+        match action {
+            4 => r.1 == FileFields::Define(file == RustFile::Module, &functions[i as int]),
+            8 => r.1 == FileFields::Dispatch(i, &functions[i as int]),
+            _ => r.1 == FileFields::Fixed,
+        },
+))]
+pub fn file_fields<T>(action: u64, file: RustFile, i: usize, functions: &[T])
+    -> (usize, FileFields<'_, T>)
+{
+    let lib = match file { RustFile::Module => 1, _ => 0 };
+    let [kind, layout, number, index] =
+        generated_program::omega_file_fields([action, lib, i as u64]).1;
+    let fields = match kind {
+        0 => FileFields::Fixed,
+        3 => FileFields::Dispatch(number as usize, &functions[index as usize]),
+        _ => FileFields::Define(kind == 2, &functions[index as usize]),
+    };
+    (layout as usize, fields)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn function_order(module: bool, looped: bool, guard: bool, pred: bool) -> Seq<u64> {
+        seq![
+            if !module { 0u64 } else if pred { 2 } else { 1 },
+            if !module { 0u64 } else if looped { 3 } else if !guard { 4 } else if pred { 6 } else { 5 },
+            if module && !looped { 7u64 } else { 0 },
+            if module && !looped { 8u64 } else { 0 },
+            if module && !looped && guard { 9u64 } else { 0 },
+            if module { 10u64 } else { 0 }, 11u64, if pred { 12u64 } else { 0 }, 13u64,
+            if looped { 14u64 } else { 0 }, if module && looped { 15u64 } else { 0 },
+            if looped { 16u64 } else { 0 }, if guard { 17u64 } else { 0 }, 18u64,19u64,20u64
+        ]
+    }
+}
+
+/// The first six slots carry the contract. Predicate statements and
+/// preconditions precede a possible early return, then body and local checks.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0@ == function_order(module, countdown, guard, prefix != 0),
+        r.1 == (if module { prefix } else { 0usize }),
+))]
+pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: usize)
+    -> ([u64; 16], usize)
+{
+    let [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,end] = generated_program::omega_function_plan([
+        module as u64, countdown as u64, guard as u64, prefix as u64,
+    ]).1;
+    ([a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p],end as usize)
+}
+
+// Each form has a fixed arity, independent of the values it carries.
+pub enum FunctionFields<'a> {
+    Fixed,
+    Checks,
+    Statements(bool, usize, &'a [Node]),
+    Condition(u64, Option<u64>),
+    Signature(&'a str, u64, u64),
+    Number(u64),
+    Pair(u64, u64),
+    List(u64),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= action <= 20, prefix <= nodes.len(),
+        action == 3 || action == 15 || action == 16 ==> countdown.is_some(),
+    ensures r.0 < 24,
+        match action {
+            1 | 2 => r == (8usize, FunctionFields::List((9 + action) as u64)),
+            3 => r == (10usize, FunctionFields::Number(countdown.unwrap().exit)),
+            4 => r == (11usize, FunctionFields::Fixed),
+            5 | 6 => r == (12usize, FunctionFields::List((7 + action) as u64)),
+            7 | 12 | 18 => match r.1 {
+                FunctionFields::Statements(spec, start, body) => {
+                    &&& r.0 == (if action == 7 { 1int } else { 0 })
+                    &&& spec == (action == 7)
+                    &&& start == (if action == 18 { prefix as int } else { 0 })
+                    &&& body@ == nodes@.subrange(start as int,
+                        if action == 12 { prefix as int } else { nodes.len() as int })
+                },
+                _ => false,
+            },
+            8 | 9 => r == ((action + 5) as usize, FunctionFields::List((6 + action) as u64)),
+            10 => r == (15usize, FunctionFields::Fixed),
+            11 => r == (16usize, FunctionFields::Signature(name, inputs as u64, outputs as u64)),
+            13 => r == (17usize, FunctionFields::Condition(10, None)),
+            14 => r == (18usize, FunctionFields::Fixed),
+            15 => r == (19usize, FunctionFields::Number(countdown.unwrap().invariant)),
+            16 => r == (20usize, FunctionFields::Pair(countdown.unwrap().guard, countdown.unwrap().step)),
+            17 => r == (21usize, FunctionFields::Condition(12, Some(17))),
+            19 => r == (22usize, FunctionFields::Checks),
+            _ => r == (23usize, FunctionFields::List(16)),
+        },
+))]
+pub fn function_fields<'a>(
+    action: u64, name: &'a str, inputs: usize, outputs: usize,
+    nodes: &'a [Node], prefix: usize, countdown: Option<Countdown>,
+) -> (usize, FunctionFields<'a>) {
+    let d = match countdown {
+        Some(d) => d,
+        None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
+    };
+    let [form, template, x, y] = generated_program::omega_function_fields([
+        action, inputs as u64, outputs as u64, prefix as u64, nodes.len() as u64,
+        d.exit, d.invariant, d.guard, d.step,
+    ]).1;
+    let fields = match form {
+        0 => FunctionFields::Fixed,
+        1 => FunctionFields::Checks,
+        2 => FunctionFields::Statements(template != 0, x as usize, &nodes[x as usize..y as usize]),
+        3 => FunctionFields::Condition(x, if y == 0 { None } else { Some(y) }),
+        4 => FunctionFields::Signature(name, x, y),
+        5 => FunctionFields::Number(x),
+        6 => FunctionFields::Pair(x, y),
+        _ => FunctionFields::List(x),
+    };
+    (template as usize, fields)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (native && (left == Atom::Const(0) || right == Atom::Const(u64::MAX))),
+        r ==> forall|read: spec_fn(Atom) -> u64|
+            read(Atom::Const(0)) == 0 && read(Atom::Const(u64::MAX)) == u64::MAX ==>
+                #[trigger] read(left) <= read(right),
+))]
+pub fn always_le(native: bool, left: Atom, right: Atom) -> bool {
+    let (a, b) = (key(left), key(right));
+    generated_rust::omega_always_le([native as u64, a.0, a.1, b.0, b.1]).1[0] == 1
+}
+
+// A list has one set of punctuation, even when there are many lanes.
+// Only the field keys vary per item.
+#[derive(Clone, Copy)]
+struct ListPlan {
+    data: u64,
+    prefix: Option<usize>,
+    open: u8,
+    close: u8,
+    sep: [u8; 4],
+    ns: usize,
+    head: [u8; 4],
+    nh: usize,
+    gap: [u8; 5],
+    ng: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl ListPlan {
+        pub closed spec fn fits(self, field: u64) -> bool {
+            &&& 10 <= field <= 17
+            &&& self.data == (if field <= 11 { 0int } else if field <= 13 { 1 }
+                else if field == 14 || field == 16 { 2 } else { 3 })
+            &&& self.prefix == (if field == 11 || field == 13 { Some(9usize) } else { None })
+            &&& self.open == (if field >= 16 { b'[' } else { 0u8 })
+            &&& self.close == (if field >= 16 { b']' } else { 0u8 })
+            &&& self.ns <= 4 && self.nh <= 4 && self.ng <= 5
+            &&& self.sep@.take(self.ns as int) == list_separator(field)
+            &&& self.head@.take(self.nh as int) == list_head(field)
+            &&& self.gap@.take(self.ng as int) == list_gap(field)
+        }
+    }
+
+    pub open spec fn list_separator(field: u64) -> Seq<u8> {
+        if field >= 16 { seq![b',',b' '] } else { seq![b' ',b'&',b'&',b' '] }
+    }
+
+    pub open spec fn list_head(field: u64) -> Seq<u8> {
+        if field == 14 || field == 15 { seq![b'r',b'.',b'1',b'['] } else { Seq::empty() }
+    }
+
+    pub open spec fn list_gap(field: u64) -> Seq<u8> {
+        if field <= 13 { seq![b' ',b'<',b'=',b' '] }
+        else if field <= 15 { seq![b']',b' ',b'=',b'=',b' '] }
+        else { Seq::empty() }
+    }
+
+    pub open spec fn list_keys(field: u64, i: int, x: Atom, y: Atom)
+        -> ((int,int), (int,int))
+    {
+        if field <= 13 { (rust_key(x), rust_key(y)) }
+        else if field <= 15 { ((3, i), rust_key(x)) }
+        else { (rust_key(x), (0,0)) }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 10 <= field <= 17,
+    ensures r.fits(field),
+))]
+fn list_fields(field: u64) -> ListPlan {
+    let [data, p, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
+        generated_rust::omega_list_fields([field]).1;
+    let plan = ListPlan {
+        data, prefix: if p == 0 { None } else { Some(p as usize) }, open: l as u8, close: r as u8,
+        sep: [a as u8,b as u8,c as u8,d as u8], ns: ns as usize,
+        head: [e as u8,f as u8,g as u8,h as u8], nh: nh as usize,
+        gap: [i as u8,j as u8,k as u8,m as u8,n as u8], ng: ng as usize,
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(plan.sep@.take(plan.ns as int), list_separator(field)));
+        assert(ext_equal(plan.head@.take(plan.nh as int), list_head(field)));
+        assert(ext_equal(plan.gap@.take(plan.ng as int), list_gap(field)));
+    }
+    plan
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 10 <= field <= 17,
+    ensures r[0] <= 3, r[2] <= 2,
+        ((r[0] as int, r[1] as int), (r[2] as int, r[3] as int))
+            == list_keys(field, i as int, x, y),
+))]
+fn list_item(field: u64, i: usize, x: Atom, y: Atom) -> [u64; 4] {
+    let (a, b) = (key(x), key(y));
+    generated_rust::omega_list_item([field, i as u64, a.0, a.1, b.0, b.1]).1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn entry_parts(field: u64, i: int, x: Atom, y: Atom, more: bool,
+                                 before: Seq<u8>, after: Seq<u8>, first: Seq<u8>, second: Seq<u8>) -> bool {
+        let (a, b) = list_keys(field, i, x, y);
+        let head = (if more { before + list_separator(field) } else { before }) + list_head(field);
+        &&& spells(first, a)
+        &&& if field <= 15 { spells(second, b) } else { second.len() == 0 }
+        &&& after == head + first + list_gap(field) + second
+    }
+
+    #[verifier::opaque]
+    pub open spec fn list_entry(field: u64, i: int, x: Atom, y: Atom, more: bool,
+                                before: Seq<u8>, after: Seq<u8>) -> bool {
+        exists|a, b| entry_parts(field, i, x, y, more, before, after, a, b)
+    }
+
+    proof fn finish_entry(field: u64, i: int, x: Atom, y: Atom, more: bool,
+                          before: Seq<u8>, after: Seq<u8>, left: Seq<u8>, right: Seq<u8>)
+        requires entry_parts(field, i, x, y, more, before, after, left, right),
+        ensures list_entry(field, i, x, y, more, before, after),
+    {
+        reveal(list_entry);
+    }
+}
+
+impl ListPlan {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires self.fits(field),
+        ensures list_entry(field, i as int, x, y, more, old(out)@, final(out)@),
+    ))]
+    fn append(&self, out: &mut Vec<u8>, field: u64, i: usize, x: Atom, y: Atom, more: bool) {
+        let [first, a, second, b] = list_item(field, i, x, y);
+        if more { out.extend_from_slice(&self.sep[..self.ns]); }
+        out.extend_from_slice(&self.head[..self.nh]);
+        #[cfg(verus_keep_ghost)]
+        let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+        write_field(out, first, a);
+        #[cfg(verus_keep_ghost)]
+        let left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@.skip(head@.len() as int)));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let pre = if more { old(out)@ + list_separator(field) } else { old(out)@ };
+            assert(ext_equal(head@, pre + list_head(field)));
+            assert(ext_equal(out@, head@ + left@));
+        }
+        if self.ng != 0 {
+            out.extend_from_slice(&self.gap[..self.ng]);
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(out@, head@ + left@ + list_gap(field))); }
+            write_field(out, second, b);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let pre = head@ + left@ + list_gap(field);
+            let right = out@.skip(pre.len() as int);
+            if field <= 15 {
+                assert(self.ng != 0);
+                assert(out@.take(pre.len() as int) == pre);
+                assert(spells(right, (second as int, b as int)));
+            } else {
+                assert(self.ng == 0);
+                assert(ext_equal(out@, pre));
+                assert(right.len() == 0);
+            }
+            assert(ext_equal(out@, pre + right));
+            finish_entry(field, i as int, x, y, more, old(out)@, out@, left@, right);
+        }
+    }
+}
+
+pub enum ListRow {
+    Item(usize, bool),
+    Done,
+    Omit,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn omitted(bounds: Seq<(Atom, Atom)>, i: int, native: bool) -> bool {
+        native && (bounds[i].0 == Atom::Const(0) || bounds[i].1 == Atom::Const(u64::MAX))
+    }
+}
+
+/// Find exactly the first retained slot. Only native bounds may be skipped.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires *old(cursor) <= size, native ==> size == bounds.len(),
+    ensures match r {
+        ListRow::Item(i, sep) => *old(cursor) <= i < size && sep == (*old(cursor) > 0)
+            && *final(cursor) == i + 1
+            && !omitted(bounds@, i as int, native)
+            && (forall|j:int| *old(cursor) <= j < i ==> omitted(bounds@, j, native))
+            && (!native ==> i == *old(cursor)),
+        ListRow::Done => (!native || *old(cursor) > 0) && *final(cursor) == *old(cursor)
+            && (forall|j:int| *old(cursor) <= j < size ==> omitted(bounds@, j, native)),
+        ListRow::Omit => native && *old(cursor) == 0 && *final(cursor) == 0
+            && (forall|j:int| 0 <= j < size ==> omitted(bounds@, j, native)),
+    },
+))]
+pub fn list_next(bounds: &[(Atom, Atom)], size: usize, cursor: &mut usize, native: bool)
+    -> ListRow
+{
+    let from = *cursor;
+    let mut i = from;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            from <= i, i <= size, !native || size == bounds.len(), native || i == from,
+            verus_proof_expr!(from == *old(cursor) && from == *cursor),
+            verus_proof_expr!(forall|j:int| from <= j < i ==> omitted(bounds@, j, native)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((size - i,));
+        let (left, right) = if i < bounds.len() {
+            bounds[i]
+        } else {
+            (Atom::Const(0), Atom::Const(0))
+        };
+        let (a, b) = (key(left), key(right));
+        let (_, [event, next]) = generated_rust::omega_list_step([
+            i as u64, size as u64, from as u64, native as u64, a.0, a.1, b.0, b.1,
+        ]);
+        match event {
+            0 => return ListRow::Done,
+            1 => i = next as usize,
+            4 => return ListRow::Omit,
+            _ => {
+                *cursor = next as usize;
+                return ListRow::Item(i, event == 3);
+            }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    #[verifier::opaque]
+    pub open spec fn list_record(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                  from: int, i: int, more: bool, prior: Seq<u8>, next: Seq<u8>) -> bool {
+        let (x,y) = if field <= 13 { bs[i] } else { (vs[i],Atom::Const(0)) };
+        &&& 0 <= from <= i < (if field <= 13 { bs.len() } else { vs.len() })
+        &&& !omitted(bs, i, native)
+        &&& forall|j: int| from <= j < i ==> #[trigger] omitted(bs, j, native)
+        &&& list_entry(field, i, x, y, more, prior, next)
+    }
+
+    // A record stores the input index and the output immediately before
+    // that entry. The gaps must contain exactly the omitted comparisons.
+    pub open spec fn list_history(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                  cursor: int, text: Seq<u8>, log: Seq<(int,Seq<u8>)>) -> bool {
+        let initial = if field >= 16 { seq![b'['] } else { Seq::empty() };
+        &&& if log.len() == 0 { cursor == 0 && text == initial }
+            else { log[0].1 == initial && log.last().0 + 1 == cursor }
+        &&& forall|k: int| 0 <= k < log.len() ==> {
+            let (i, prior) = #[trigger] log[k];
+            let from = if k == 0 { 0int } else { log[k-1].0 + 1 };
+            let next = if k+1 == log.len() { text } else { log[k+1].1 };
+            &&& list_record(field, native, bs, vs, from, i, k > 0, prior, next)
+        }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn list_prefix(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                 cursor: int, text: Seq<u8>) -> bool {
+        exists|log| list_history(field, native, bs, vs, cursor, text, log)
+    }
+
+    proof fn start_list(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>, text: Seq<u8>)
+        requires text == (if field >= 16 { seq![b'['] } else { Seq::empty() }),
+        ensures list_prefix(field, native, bs, vs, 0, text),
+    {
+        reveal(list_prefix);
+        assert(list_history(field, native, bs, vs, 0, text, Seq::empty()));
+    }
+
+    proof fn extend_list(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                         cursor: int, i: int, before: Seq<u8>, after: Seq<u8>, x: Atom, y: Atom)
+        requires
+            list_prefix(field, native, bs, vs, cursor, before),
+            0 <= cursor <= i < (if field <= 13 { bs.len() } else { vs.len() }),
+            (x,y) == (if field <= 13 { bs[i] } else { (vs[i],Atom::Const(0)) }),
+            !omitted(bs, i, native),
+            forall|j: int| cursor <= j < i ==> #[trigger] omitted(bs, j, native),
+            list_entry(field, i, x, y, cursor > 0, before, after),
+        ensures list_prefix(field, native, bs, vs, i + 1, after),
+    {
+        reveal(list_prefix);
+        let prev = choose|l| list_history(field, native, bs, vs, cursor, before, l);
+        let log = prev.push((i,before));
+        if prev.len() > 0 {
+            assert(prev[prev.len()-1].0 >= 0) by { reveal(list_record); }
+            assert(log[0] == prev[0]);
+        }
+        assert(log.last() == (i,before));
+        assert forall|k: int| 0 <= k < log.len() implies {
+            let (index, prior) = #[trigger] log[k];
+            let from = if k == 0 { 0int } else { log[k-1].0 + 1 };
+            let next = if k+1 == log.len() { after } else { log[k+1].1 };
+            &&& list_record(field, native, bs, vs, from, index, k > 0, prior, next)
+        } by {
+            if k > 0 { assert(log[k-1] == prev[k-1]); }
+            if k < prev.len() {
+                assert(log[k] == prev[k]);
+                if k+1 < prev.len() { assert(log[k+1] == prev[k+1]); }
+                else { assert(log[k+1].1 == before); }
+            } else {
+                assert(log[k] == (i,before));
+                assert((cursor > 0) == (k > 0));
+                assert(list_record(field, native, bs, vs, cursor, i, k > 0, before, after))
+                    by { reveal(list_record); }
+            }
+        }
+        assert(list_history(field, native, bs, vs, i+1, after, log));
+    }
+
+    pub open spec fn list_result(field: u64, native: bool, bs: Seq<(Atom,Atom)>, vs: Seq<Atom>,
+                                 r: Option<Vec<u8>>) -> bool {
+        let size = if field <= 13 { bs.len() } else { vs.len() };
+        match r {
+            None => native && forall|j: int| 0 <= j < size ==> #[trigger] omitted(bs, j, native),
+            Some(bytes) => exists|cursor: int, text: Seq<u8>|
+                0 <= cursor <= size && (!native || cursor > 0) &&
+                (forall|j: int| cursor <= j < size ==> #[trigger] omitted(bs, j, native)) &&
+                #[trigger] list_prefix(field, native, bs, vs, cursor, text) &&
+                bytes@ == (if field >= 16 { text.push(b']') } else { text }),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires plan.fits(field), native ==> field <= 13,
+    ensures list_result(field, native, bounds@, values@, r),
+))]
+fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], values: &[Atom])
+    -> Option<Vec<u8>>
+{
+    let mut text = Vec::new();
+    if plan.open != 0 { text.push(plan.open); }
+    let size = if plan.data < 2 { bounds.len() } else { values.len() };
+    let mut cursor = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! { start_list(field, native, bounds@, values@, text@); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(plan.fits(field)),
+            verus_proof_expr!(native ==> field <= 13),
+            verus_proof_expr!(size == (if field <= 13 { bounds.len() } else { values.len() })),
+            cursor <= size,
+            verus_proof_expr!(list_prefix(field, native, bounds@, values@, cursor as int, text@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((size - cursor,));
+        #[cfg(verus_keep_ghost)]
+        let from = cursor;
+        match list_next(bounds, size, &mut cursor, native) {
+            ListRow::Item(i, more) => {
+                let (x,y) = if plan.data < 2 { bounds[i] } else { (values[i],Atom::Const(0)) };
+                #[cfg(verus_keep_ghost)]
+                let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(text@));
+                plan.append(&mut text, field, i, x, y, more);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    extend_list(field, native, bounds@, values@, from as int, i as int, prior@, text@, x, y);
+                }
+            }
+            ListRow::Done => {
+                if plan.close != 0 { text.push(plan.close); }
+                return Some(text);
+            }
+            ListRow::Omit => return None,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 10 <= field <= 17, native ==> field == 10 || field == 12,
+    ensures
+        r.is_some() ==> r.unwrap().1 == (if field == 11 || field == 13 { Some(9usize) } else { None }),
+        list_result(field, native, if field <= 11 { pre@ } else { guard@ },
+            if field == 14 || field == 16 { result@ } else { fallback@ },
+            match r { None => None, Some((bytes,_)) => Some(bytes) }),
+))]
+pub fn list_text(field: u64, native: bool, pre: &[(Atom,Atom)], guard: &[(Atom,Atom)],
+                 result: &[Atom], fallback: &[Atom]) -> Option<(Vec<u8>,Option<usize>)> {
+    let plan = list_fields(field);
+    let bounds = if plan.data == 0 { pre } else { guard };
+    let values = if plan.data == 2 { result } else { fallback };
+    match write_list(plan, field, native, bounds, values) {
+        None => None,
+        Some(text) => Some((text,plan.prefix)),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures bug ==> ext_equal(r, [1u64,2,3,4,5,6,7,8,9,10]),
+        !bug ==> ext_equal(r, [1u64,2,3,0,0,0,0,0,0,10]),
+))]
+pub fn smt_steps(bug: bool) -> [u64; 10] {
+    generated_scout::omega_smt_steps([bug as u64]).1
+}
+
+// Failure 1 selects [result, x] and 2 selects [x, y] for bvult.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires !pred || matches!(node, Node::Limb { op: Op::Sub, high: true, .. }),
+    ensures match node {
+        Node::Binary(op, x, y) => r.0[0] == x && r.0[1] == y &&
+            if op == Op::Add { ext_equal(r.1, [0u64,2,0,1]) }
+            else { ext_equal(r.1, [1u64,2,0,2]) },
+        Node::Select { left, right, yes, no } =>
+            ext_equal(r.0, [left,right,yes,no]) && ext_equal(r.1, [2u64,4,0,0]),
+        Node::Limb { op, x, y, carry, high } =>
+            r.0[0] == x && r.0[1] == y && r.0[2] == carry &&
+            if pred { ext_equal(r.1, [5u64,3,0,0]) }
+            else { ext_equal(r.1, [if high { 4u64 } else { 3 }, 3,
+                if op == Op::Add { 1 } else { 2 }, 0]) },
+    },
+))]
+pub fn smt_node(node: Node, pred: bool) -> ([Atom; 4], [u64; 4]) {
+    let p = node.emission(false);
+    (p.args, generated_scout::omega_smt_node([p.statement, p.kind, pred as u64]).1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 2, token <= 6,
+    ensures r == if !ok { 7int }
+        else if state == 0 && token == 1 { 1 }
+        else if state == 0 && token == 2 && !more { 5 }
+        else if state == 0 && token == 3 { 6 }
+        else if state == 1 && token == 4 { 2 }
+        else if state == 2 && token == 6 { 3 }
+        else if state == 2 && token == 5 && complete && !more { 4 }
+        else { 0 },
+))]
+pub fn model_line(state: u64, token: u64, ok: bool, more: bool, complete: bool) -> u64 {
+    generated_scout::omega_model_line([state, token, ok as u64, more as u64, complete as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (size > 0 && (size == 1 || first != 48) && index < inputs),
+        r.is_some() ==> r.unwrap() == index,
+))]
+pub fn model_slot(size: usize, first: u8, index: u64, inputs: usize) -> Option<usize> {
+    let (_, [ok]) = generated_scout::omega_model_slot([size as u64, first as u64, index, inputs as u64]);
+    if ok == 1 { Some(index as usize) } else { None }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (!used && width == 64),
+))]
+pub fn model_value(used: bool, width: usize) -> bool {
+    generated_scout::omega_model_value([used as u64, width as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires n <= u64::MAX / 2,
+    ensures r.is_some() == (c == 48 || c == 49),
+        r.is_some() ==> r.unwrap() == n * 2 + (c - 48),
+))]
+pub fn model_bit(n: u64, c: u8) -> Option<u64> {
+    let (_, [ok, value]) = generated_scout::omega_model_bit([n, c as u64]);
+    if ok == 1 { Some(value) } else { None }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 4,
+    ensures state < r <= 9,
+        r == match state {
+            0 => if words == 0 { 1int } else { 2 },
+            1 => if ok { 2 } else { 6 },
+            2 => if ok { 5 } else if loops { 7 } else if words == inputs { 3 } else { 4 },
+            3 => if hit { 8 } else { 4 },
+            _ => if !ok { 7 } else if hit { 8 } else { 9 },
+        },
+        r == 8 ==> hit && (state == 3 || state == 4 && ok),
+))]
+pub fn scout_step(state: u64, words: usize, inputs: usize, loops: bool, ok: bool, hit: bool) -> u64 {
+    generated_scout::omega_scout([state, words as u64, inputs as u64, loops as u64,
+        ok as u64, hit as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (if k < 5 { k as int } else { 5int }),
+        r.1 == (if k >= 5 && k % 2 == 1 { guards } else { 0usize }),
+))]
+pub fn sample_plan(k: usize, guards: usize) -> (u64, usize) {
+    let (_, [mode, count]) = generated_scout::omega_sample_plan([
+        k as u64, (k % 2) as u64, guards as u64,
+    ]);
+    (mode, count as usize)
+}
+
+// None rejects the interval. A true flag requests the full-span random selector.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= mode <= 5,
+    ensures r.is_some() == (lo <= hi),
+        r.is_some() ==> lo <= r.unwrap().1 <= hi,
+        r.is_some() ==> r.unwrap().0 == (mode == 5),
+        r.is_some() && mode == 1 ==> r.unwrap().1 == lo,
+        r.is_some() && mode == 2 ==> r.unwrap().1 == hi,
+        lo < hi && mode == 3 ==> r.unwrap().1 == lo + 1,
+        lo < hi && mode == 4 ==> r.unwrap().1 + 1 == hi,
+))]
+pub fn sample_pick(mode: u64, lo: u64, hi: u64) -> Option<(bool, u64)> {
+    let (_, [action, point]) = generated_scout::omega_sample_pick([
+        mode, lo, hi, lo.saturating_add(1), hi.saturating_sub(1),
+    ]);
+    if action == 0 { None } else { Some((action == 2, point)) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == match a { Atom::Param(_) => 1int, Atom::Temp(_) => 2, _ => 0 },
+        r.1 == (!matches!(a, Atom::Temp(_)) && matches!(b, Atom::Param(_))),
+))]
+pub fn sample_path(a: Atom, b: Atom) -> (u64, bool) {
+    let (_, [path, lower]) = generated_scout::omega_sample_path([key(a).0, key(b).0]);
+    (path, lower == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires floor <= value,
+    ensures raise ==> r == (if limit > value { limit } else { value }),
+        !raise ==> r == (if limit < floor { floor } else if limit < value { limit } else { value }),
+))]
+pub fn sample_clip(value: u64, limit: u64, floor: u64, raise: bool) -> u64 {
+    generated_scout::omega_sample_clip([value, limit, floor, raise as u64]).1[0]
+}
+
+// One in-place relaxation of a <= b. The two writes use the same snapshot,
+// even when both operands name the same lane.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 == (if matches!(a, Atom::Param(_)) && !matches!(b, Atom::Temp(_)) &&
+            y.hi < x.hi { y.hi } else { x.hi }),
+        r.1 == (if matches!(b, Atom::Param(_)) && !matches!(a, Atom::Temp(_)) &&
+            y.lo < x.lo { x.lo } else { y.lo }),
+        r.0 <= x.hi, r.1 >= y.lo,
+        forall|read: spec_fn(Atom) -> u64|
+            x.lo <= #[trigger] read(a) <= x.hi && y.lo <= read(b) <= y.hi &&
+            read(a) <= read(b) ==> x.lo <= read(a) <= r.0 && r.1 <= read(b) <= y.hi,
+))]
+pub fn tighten(a: Atom, b: Atom, x: Interval, y: Interval) -> (u64, u64) {
+    let (_, [cap, floor]) = generated_scout::omega_tighten([
+        key(a).0, key(b).0, x.lo, x.hi, y.lo, y.hi,
+    ]);
+    (cap, floor)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 <= size, r.1 <= guards,
+        r.1 == (if paired && !looped && prefix <= size { guards as int } else { 0 }),
+        r.0 == (if r.1 > 0 { prefix } else { size }),
+))]
+pub fn input_scope(size: usize, prefix: usize, paired: bool, looped: bool, guards: usize)
+    -> (usize, usize)
+{
+    let (_, [split, count]) = generated_scout::omega_input_scope([
+        size as u64, prefix as u64, paired as u64, looped as u64, guards as u64,
+    ]);
+    (split as usize, count as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.lo <= r.hi,
+        x.lo <= x.hi ==> r == x,
+        x.lo > x.hi ==> r.lo == 0 && r.hi == u64::MAX,
+))]
+pub fn input_limit(x: Interval) -> Interval {
+    let (_, [lo, hi]) = generated_scout::omega_input_limit([x.lo, x.hi]);
+    Interval { lo, hi }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x <= top, bottom <= y,
+    ensures x <= r.0 <= top, bottom <= r.1 <= y,
+        y <= x ==> r.0 == x && r.1 == y,
+        x < y ==> r.1 == (if x >= bottom { x } else { bottom })
+            && r.0 == (if top < r.1 { top } else { r.1 }),
+        (r.1 <= r.0) == (bottom <= top),
+        r.2 == (r.0 == r.1),
+))]
+pub fn sample_word(x: u64, y: u64, top: u64, bottom: u64) -> (u64, u64, bool) {
+    let (_, [left, right, next]) = generated_scout::omega_sample_word([x, y, top, bottom]);
+    (left, right, next == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures (r == 1) == valid, (r == 2) == (!valid && guards > 0),
+        (r == 0) == (!valid && guards == 0),
+))]
+pub fn sample_result(valid: bool, guards: usize) -> u64 {
+    generated_scout::omega_sample_result([valid as u64, guards as u64]).1[0]
+}
+
+pub struct Emission {
+    pub args: [Atom; 4],
+    pub statement: u64,
+    pub mode: u64,
+    pub check: bool,
+    pub kind: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Statements {
+    pub args: [Atom; 4],
+    pub first: usize,
+    pub end: usize,
+    pub fields: usize,
+    pub rows: [[u64; 3]; 3],
+    pub sources: [u64; 7],
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Statements {
+        pub open spec fn describes(self, node: Node, spec: bool) -> bool {
+            match node {
+                Node::Binary(op, a, b) =>
+                    self.first == 1 && self.end == 2 && self.args[0] == a && self.args[1] == b &&
+                    self.emits(1, (if spec { 28int } else { 24int }) + (op == Op::Sub) as int, seq![0u64,1,2]),
+                Node::Select { left, right, yes, no } =>
+                    self.first == 1 && self.end == 2 && self.args == [left, right, yes, no] &&
+                    (if !spec && (left == Atom::Const(0) || right == Atom::Const(u64::MAX)) {
+                        self.emits(1, 27, seq![0u64,3])
+                    } else { self.emits(1, if spec { 30int } else { 26int }, seq![0u64,1,2,3,4]) }),
+                Node::Limb { op, x, y, carry, high } => {
+                    let variant = (if spec { 2int } else { 0int }) + (op == Op::Sub) as int;
+                    self.args[0] == x && self.args[1] == y && self.args[2] == carry &&
+                    (self.first == 0) == (!spec && carry != Atom::Const(0) && carry != Atom::Const(1)) &&
+                    self.end == 3 && self.emits(0, 31, seq![3u64]) &&
+                    self.emits(1, 32 + variant, seq![0u64,1,2,3]) &&
+                    if high { self.emits(2, 39 + variant, seq![0u64,0]) }
+                    else { self.emits(2, if spec { 35 + variant } else { 36int }, seq![0u64,0,0,0]) }
+                },
+            }
+        }
+
+        pub open spec fn ready(&self) -> bool {
+            &&& self.first <= 1 && 2 <= self.end <= 3
+            &&& self.fields <= 7
+            &&& forall|j: int| 0 <= j < self.fields ==> #[trigger] self.sources[j] <= 4
+            &&& forall|i: int| self.first <= i < self.end ==> {
+                let r = #[trigger] self.rows[i];
+                &&& 24 <= r[0] < 43
+                &&& r[1] <= r[2] <= self.fields
+                &&& r[2] - r[1] <= 5
+            }
+        }
+
+        pub open spec fn emits(self, index: int, template: int, fields: Seq<u64>) -> bool {
+            let row = self.rows[index];
+            row[0] == template && row[1] <= row[2] <= self.fields &&
+                ext_equal(self.sources@.subrange(row[1] as int, row[2] as int), fields)
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Emission {
+        pub open spec fn emits(self, n: Node, spec: bool) -> bool {
+            let p = self;
+            &&& p.kind <= 4 && p.statement <= 4 && p.mode <= 3
+            &&& match n {
+                Node::Binary(op, a, b) =>
+                    p.statement == (if op == Op::Add { 0int } else { 1int })
+                    && p.kind == p.statement && !p.check && p.args[0] == a && p.args[1] == b,
+                Node::Select { left, right, yes, no } =>
+                    p.statement == 2 && p.kind == 4 && !p.check
+                    && p.args == [left, right, yes, no],
+                Node::Limb { op, x, y, carry, high } =>
+                    p.statement == (if high { 4int } else { 3int })
+                    && p.kind == (if op == Op::Add { 2int } else { 3int })
+                    && p.mode == (if spec { 2int } else { 0int }) + (if op == Op::Sub { 1int } else { 0int })
+                    && p.check == (!spec && carry != Atom::Const(0) && carry != Atom::Const(1))
+                    && p.args[0] == x && p.args[1] == y && p.args[2] == carry,
+            }
+        }
+    }
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(p => ensures p.emits(self, spec)))]
+    pub fn emission(self, spec: bool) -> Emission {
+        let (tag, a, b, c, d) = self.ordered();
+        let (origin, value) = key(c);
+        let (_, [statement, mode, check, kind]) =
+            generated_ssa::omega_emit_plan([tag, spec as u64, origin, value]);
+        Emission { args: [a, b, c, d], statement, mode, check: check == 1, kind }
+    }
+
+    // Source zero is the current temporary number. The other sources
+    // index the ordered operands, including the guard and both arms.
+    #[cfg_attr(verus_keep_ghost, verus_spec(p =>
+        ensures
+            p.ready(), p.describes(self, spec),
+    ))]
+    pub fn statements(self, spec: bool) -> Statements {
+        let p = self.emission(spec);
+        let (left, right) = (key(p.args[0]), key(p.args[1]));
+        let (_, [first, end, fields, c0,c1,c2, m0,m1,m2, r0,r1,r2, a,b,c,d,e,f,g]) =
+            generated_rust::omega_statement_plan([
+                p.statement, p.mode, p.check as u64, spec as u64, left.0, left.1, right.0, right.1,
+            ]);
+        Statements {
+            args: p.args,
+            first: first as usize,
+            end: end as usize,
+            fields: fields as usize,
+            rows: [[c0,c1,c2], [m0,m1,m2], [r0,r1,r2]],
+            sources: [a,b,c,d,e,f,g],
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn rust_key(a: Atom) -> (int, int) {
+        match a {
+            Atom::Param(i) => (0, i as int),
+            Atom::Const(n) => (1, n as int),
+            Atom::Temp(i) => (2, i as int),
+        }
+    }
+
+    pub open spec fn field_key(args: [Atom; 4], id: usize, source: u64) -> (int, int)
+        recommends source <= 4
+    {
+        if source == 0 { (3, id as int) } else { rust_key(args[source - 1]) }
+    }
+
+    // Read the decimal digits independently of the writer, excluding the
+    // brackets, type suffix or temporary prefix for this exact source.
+    pub open spec fn spells(s: Seq<u8>, key: (int, int)) -> bool {
+        let (kind, value) = key;
+        let prefix = if kind == 0 { seq![b'x', b'['] }
+            else if kind == 2 { seq![b't'] } else { Seq::empty() };
+        let suffix = if kind == 0 { seq![b']'] }
+            else if kind == 1 { seq![b'u', b'6', b'4'] } else { Seq::empty() };
+        let i = prefix.len() as int;
+        let j = s.len() - suffix.len();
+        &&& i < j
+        &&& ext_equal(s.take(i), prefix)
+        &&& ext_equal(s.skip(j), suffix)
+        &&& (i + 1 < j ==> s[i] != b'0')
+        &&& decimal_read(s.subrange(i, j), 0, value)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires source <= 4, prior <= 5,
+    ensures r.0 == (prior == source), r.1 <= 3, (r.1 as int, r.2 as int) == field_key(args, id, source),
+))]
+fn statement_field(args: [Atom; 4], id: usize, source: u64, prior: u64) -> (bool, u64, u64) {
+    let (a, b, c, d) = (key(args[0]), key(args[1]), key(args[2]), key(args[3]));
+    let (_, [reuse, kind, value]) = generated_rust::omega_field([
+        source, prior, id as u64, a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1,
+    ]);
+    (reuse == 1, kind, value)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires kind <= 3,
+    ensures final(out)@.take(old(out)@.len() as int) == old(out)@,
+        old(out)@.len() < final(out)@.len(),
+        spells(final(out)@.skip(old(out)@.len() as int), (kind as int, value as int)),
+))]
+fn write_field(out: &mut Vec<u8>, kind: u64, value: u64) {
+    let (_, [p, a, b, q, c, d, e]) = generated_rust::omega_operand([kind]);
+    let left = [a as u8, b as u8];
+    let right = [c as u8, d as u8, e as u8];
+    let (digits, at) = decimal(value as u128, false);
+    out.extend_from_slice(&left[..p as usize]);
+    out.extend_from_slice(&digits[at..]);
+    out.extend_from_slice(&right[..q as usize]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let s = out@.skip(old(out)@.len() as int);
+        assert(ext_equal(out@.take(old(out)@.len() as int), old(out)@));
+        assert(ext_equal(s.subrange(p as int, s.len() - q), digits@.skip(at as int)));
+        assert(s[p as int] == digits[at as int]);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures spells(r@, rust_key(a)),
+))]
+pub fn rust_operand(a: Atom) -> Vec<u8> {
+    let (kind, n) = key(a);
+    let mut out = Vec::new();
+    write_field(&mut out, kind, n);
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(out@.skip(0), out@)); }
+    out
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Statements {
+        pub open spec fn bound(&self, id: usize, j: int, text: Seq<u8>, span: (usize, usize)) -> bool {
+            &&& span.0 < span.1 <= text.len()
+            &&& spells(text.subrange(span.0 as int, span.1 as int),
+                       field_key(self.args, id, self.sources[j]))
+        }
+    }
+}
+
+impl Statements {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires i < 3,
+        ensures r == self.rows[i as int],
+    ))]
+    fn row(&self, i: usize) -> [u64; 3] {
+        let [a,b,c] = self.rows[0];
+        let [e,f,g] = self.rows[1];
+        let [j,k,l] = self.rows[2];
+        generated_rust::omega_statement_row([i as u64, a,b,c, e,f,g, j,k,l]).1
+    }
+
+    // Adjacent fields may share a spelling only when the generated
+    // plan identifies the same source. Sentinel 5 begins a fresh span.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(),
+        ensures
+            forall|j: int| 0 <= j < self.fields ==>
+                self.bound(id, j, final(text)@, #[trigger] r[j]),
+            forall|j: int| 0 < j < self.fields && self.sources[j] == self.sources[j-1]
+                ==> #[trigger] r[j] == r[j-1],
+    ))]
+    pub fn bind(&self, id: usize, text: &mut Vec<u8>) -> [(usize, usize); 7] {
+        text.clear();
+        let mut spans = [(0usize, 0usize); 7];
+        let mut prior = 5u64;
+        let mut i = 0usize;
+        while i < self.fields {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.ready()),
+                verus_proof_expr!(i <= self.fields <= 7),
+                verus_proof_expr!(prior == if i == 0 { 5u64 } else { self.sources[i-1] }),
+                verus_proof_expr!(forall|j: int| 0 <= j < i ==>
+                    self.bound(id, j, text@, #[trigger] spans[j])),
+                verus_proof_expr!(forall|j: int| 0 < j < i && self.sources[j] == self.sources[j-1]
+                    ==> #[trigger] spans[j] == spans[j-1]),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.fields - i,));
+            let source = self.sources[i];
+            let (reuse, kind, value) = statement_field(self.args, id, source, prior);
+            if reuse {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(self.bound(id, i-1, text@, spans[i-1])); }
+                spans[i] = spans[i-1];
+            } else {
+                let start = text.len();
+                write_field(text, kind, value);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|j: int| 0 <= j < i implies
+                        self.bound(id, j, text@, #[trigger] spans[j]) by {
+                        let (a, b) = spans[j];
+                        assert(ext_equal(text@.subrange(a as int, b as int), text@.take(start as int).subrange(a as int, b as int)));
+                    }
+                    assert(ext_equal(text@.subrange(start as int, text@.len() as int), text@.skip(start as int)));
+                }
+                spans[i] = (start, text.len());
+            }
+            prior = source;
+            i += 1;
+        }
+        spans
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TraceError {
+    Predicate,
+    Operand,
+    Overflow,
+    Carry,
+}
+
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn source_value(a: Atom, inputs: &[u64], temps: Seq<u64>) -> Option<u64> {
+        match a {
+            Atom::Const(v) => Some(v),
+            Atom::Param(i) => if i < inputs.len() { Some(inputs@[i as int]) } else { None },
+            Atom::Temp(i) => if i < temps.len() { Some(temps[i as int]) } else { None },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == source_value(a, inputs, temps@),
+))]
+pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
+    let (source,n) = operand_source(a,inputs.len(),temps.len());
+    read_source(source,n,n,inputs,temps)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl TraceStep {
+        pub closed spec fn ready(&self) -> bool {
+            &&& self.record <= 6
+            &&& match self.record {
+                0 | 1 => self.count == 2 && self.output == 0 && self.sub == (self.record == 1),
+                2 | 3 | 5 => self.count == 3 && 2 <= self.output <= 3
+                    && (self.record != 5 ==> self.sub == (self.record == 3)),
+                4 => self.count == 4 && self.output == 1 && !self.sub,
+                _ => true,
+            }
+        }
+
+        pub closed spec fn plans(&self, n: Node, predicate: bool, seen: bool) -> bool {
+            &&& self.ready()
+            &&& (self.record == 6) == (predicate && !predicate_node(n))
+            &&& self.record != 6 ==> match n {
+                Node::Binary(op,x,y) => self.args[0] == x && self.args[1] == y
+                    && self.record == (op == Op::Sub) as int,
+                Node::Select { left,right,yes,no } => self.record == 4
+                    && self.args == [left,right,yes,no],
+                Node::Limb { op,x,y,carry,high } => self.args[0] == x && self.args[1] == y
+                    && self.args[2] == carry && self.output == 2 + high as int
+                    && self.sub == (op == Op::Sub)
+                    && self.record == if seen && !predicate { 5int } else { 2 + (op == Op::Sub) as int },
+            }
+        }
+    }
+}
+
+impl Emission {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.kind <= 4, self.statement <= 4,
+        ensures r.ready(),
+            forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,seen),
+    ))]
+    pub fn step(&self, predicate: bool, seen: bool) -> TraceStep {
+        let (_, [record, count, output, sub]) = generated_word::omega_trace_kind([
+            self.kind, self.statement, predicate as u64, seen as u64,
+        ]);
+        TraceStep { args: self.args, record, count, output, sub: sub == 1 }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ({
+        let exact = if sub { x - y } else { x + y };
+        &&& r[0] + 18446744073709551616int * r[1] == 18446744073709551616int + exact
+        &&& r[0] == exact % 18446744073709551616int
+        &&& r[1] == (if exact < 0 { 0int } else if exact > u64::MAX { 2int } else { 1int })
+    }),
+))]
+pub(crate) fn trace_word(sub: bool, x: u64, y: u64) -> [u64;2] {
+    generated_word::omega_trace_word([sub as u64,x,1,y,0]).1
+}
+
+impl TraceStep {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires i < 4,
+        ensures r == if i < self.count { source_value(self.args[i as int],inputs,temps@) } else { Some(0u64) },
+    ))]
+    fn input(&self, i: usize, inputs: &[u64], temps: &[u64]) -> Option<u64> {
+        if (i as u64) < self.count { concrete(self.args[i],inputs,temps) } else { Some(0) }
+    }
+
+    // The unused slots in ordered() need not denote valid inputs.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(),
+        ensures ({
+            let x = source_value(self.args[0], inputs, old(temps)@);
+            let y = source_value(self.args[1], inputs, old(temps)@);
+            let a = source_value(self.args[2], inputs, old(temps)@);
+            let b = source_value(self.args[3], inputs, old(temps)@);
+            let valid = self.record != 6;
+            let bound = x.is_some() && y.is_some() && (self.count == 2 || a.is_some())
+                && (self.count != 4 || b.is_some());
+            let op = if !self.sub { Op::Add } else { Op::Sub };
+            let (l, h) = (x.unwrap(), y.unwrap());
+            let exact = if op == Op::Add { l + h } else { l - h };
+            let limb = self.count == 3;
+            let bad = self.count == 2 && !(0 <= exact <= u64::MAX);
+            let carry = limb && a.unwrap() > 1;
+            &&& (r == Err(TraceError::Predicate)) == !valid
+            &&& (r == Err(TraceError::Operand)) == (valid && !bound)
+            &&& (r == Err(TraceError::Carry)) == (valid && bound && carry)
+            &&& (r == Err(TraceError::Overflow)) == (valid && bound && bad)
+            &&& r.is_ok() == (valid && bound && !bad && !carry)
+            &&& r.is_err() ==> final(temps)@ == old(temps)@ && final(cells)@ == old(cells)@
+            &&& r.is_ok() ==> {
+                let write = final(temps)@.last();
+                let k = old(cells)@.len() as int;
+                let n = final(cells)@.len() - k;
+                let pair = final(cells)@.skip(k);
+                &&& final(temps)@ == old(temps)@.push(write)
+                &&& final(cells)@.take(k) == old(cells)@
+                &&& if self.count == 2 {
+                    n == 1 && write == exact && pair[0] == (Cell { op, x: l, y: h })
+                } else if self.count == 4 {
+                    n == 2 && write == pair[1].x
+                    && pair[0] == (Cell { op: Op::Sub, x: h, y: l })
+                    && pair[1] == (Cell { op: Op::Add, x: if l <= h { a.unwrap() } else { b.unwrap() }, y: 0 })
+                } else {
+                    &&& write == word_output(op, Some(self.output == 3), l, h, a.unwrap())
+                    &&& if self.record == 5 { n == 0 } else {
+                        n == 2 && pair[0] == (Cell { op, x: l, y: h })
+                        && pair[1].op == op && pair[1].y == a.unwrap()
+                        && pair[1].x == (if op == Op::Add { l + h } else { l - h }) % 18446744073709551616int
+                    }
+                }
+            }
+        }),
+    ))]
+    pub(crate) fn trace(&self, inputs: &[u64], temps: &mut Vec<u64>,
+                        cells: &mut Vec<Cell>) -> Result<(), TraceError>
+    {
+        if self.record == 6 { return Err(TraceError::Predicate); }
+        let Some(x) = self.input(0,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(y) = self.input(1,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(a) = self.input(2,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(b) = self.input(3,inputs,temps) else { return Err(TraceError::Operand) };
+        let [base,first] = trace_word(self.sub,x,y);
+        let [low,second] = trace_word(self.sub,base,a);
+        let (_, [n, s, l, r, t, pick, q]) =
+            generated_emit::omega_proof_cells([self.record, x, y, a, b, base]);
+        let (_, [code, write]) = generated_word::omega_trace_value([
+            self.output, first, low, second, a, pick,
+        ]);
+        match code {
+            0 => (),
+            1 => return Err(TraceError::Overflow),
+            _ => return Err(TraceError::Carry),
+        }
+        if n > 0 { cells.push(Cell { op: if s == 0 { Op::Add } else { Op::Sub }, x: l, y: r }); }
+        if n > 1 { cells.push(Cell { op: if t == 0 { Op::Add } else { Op::Sub }, x: pick, y: q }); }
+        temps.push(write);
+        Ok(())
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn pin(id: u64, a: bool, b: bool, c: bool, d: bool, e: bool) -> bool {
+        match id { 1 => a, 2 => b, 3 => c, 4 => d, _ => e }
+    }
+
+    pub open spec fn gate_value(l: u64, r: u64, a: bool, b: bool, c: bool, d: bool, e: bool) -> bool {
+        let x = pin(l,a,b,c,d,e);
+        let y = pin(r,a,b,c,d,e);
+        if l == 0 { y } else if r == 0 { !x } else { !(x && y) }
+    }
+
+    pub open spec fn evaluate(p: [u64;8], a: bool, b: bool) -> bool {
+        let c = gate_value(p[0],p[1],a,b,false,false,false);
+        let d = gate_value(p[2],p[3],a,b,c,false,false);
+        let e = gate_value(p[4],p[5],a,b,c,d,false);
+        if p[2] == 0 && p[3] == 0 { c }
+        else if p[4] == 0 && p[5] == 0 { d }
+        else if p[6] == 0 && p[7] == 0 { e }
+        else { gate_value(p[6],p[7],a,b,c,d,e) }
+    }
+
+    pub open spec fn correct(p: [u64;8], op: u8, a: u16, b: u16, x: bool, y: bool) -> bool {
+        (a == 1 ==> !x) && (a == 2 ==> x) &&
+        (b == 1 ==> !y) && (b == 2 ==> y) && (a == b ==> x == y)
+        ==> evaluate(p,x,y) == match op {
+            0 => !x, 1 => x && y, 2 => x || y, _ => x != y,
+        }
+    }
+}
+
+// Interpret a completed circuit at any fixed input. The host supplies the
+// NAND table, its exact complements and storage for substitution records.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait GateTrace {
+        spec fn levels(&self) -> Seq<bool>;
+    }
+
+    pub open spec fn levels_ok(t: Seq<bool>) -> bool {
+        t.len() == 65536 && !t[1] && t[2]
+    }
+
+    pub open spec fn logic(op: u8, x: bool, y: bool) -> bool {
+        match op { 0 => !x, 1 => x && y, 2 => x || y, _ => x != y }
+    }
+
+    proof fn extend_gate(p: [u64;8], s: [u16;7], n: int, t: Seq<bool>, z: u16,
+        l: u64, r: u64, after: [u16;7])
+        requires
+            gate_prefix(p,s,n,t), 2 <= n < 6, l == p[(n-2)*2], r == p[(n-2)*2+1],
+            l <= n, r <= n, l != 0 || r != 0,
+            after@ == s@.update(n+1,z),
+            t[z as int] == (if l == 0 { t[s[r as int] as int] }
+                else if r == 0 { !t[s[l as int] as int] }
+                else { !(t[s[l as int] as int] && t[s[r as int] as int]) }),
+        ensures gate_prefix(p,after,n+1,t),
+    {
+        let x = t[s[1] as int];
+        let y = t[s[2] as int];
+        let c = if n >= 3 { t[s[3] as int] } else { false };
+        let d = if n >= 4 { t[s[4] as int] } else { false };
+        let e = if n >= 5 { t[s[5] as int] } else { false };
+        assert(t[z as int] == gate_value(l,r,x,y,c,d,e));
+        if n == 2 {} else if n == 3 {} else if n == 4 {} else {}
+    }
+
+    pub open spec fn gate_prefix(p: [u64;8], s: [u16;7], last: int, t: Seq<bool>) -> bool {
+        let x = t[s[1] as int];
+        let y = t[s[2] as int];
+        let c = t[s[3] as int];
+        let d = t[s[4] as int];
+        let e = t[s[5] as int];
+        &&& 2 <= last <= 6
+        &&& last >= 3 ==> c == gate_value(p[0],p[1],x,y,false,false,false)
+        &&& last >= 4 ==> (p[2] != 0 || p[3] != 0) && d == gate_value(p[2],p[3],x,y,c,false,false)
+        &&& last >= 5 ==> (p[4] != 0 || p[5] != 0) && e == gate_value(p[4],p[5],x,y,c,d,false)
+        &&& last >= 6 ==> (p[6] != 0 || p[7] != 0) && t[s[6] as int] == gate_value(p[6],p[7],x,y,c,d,e)
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait GateTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> GateTrace for T {}
+
+pub(crate) trait GateHost: GateTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(self).levels()),
+        ensures r.is_ok() ==> {
+            let v = old(self).levels();
+            &&& final(self).levels() == v
+            &&& r.unwrap() != 0 && v[r.unwrap() as int] == !(v[a as int] && v[b as int])
+        },
+    ))]
+    fn nand(&mut self, a: u16, b: u16) -> Result<u16,String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(self.levels()),
+        ensures r != 0 ==> self.levels()[r as int] != self.levels()[x as int],
+    ))]
+    fn complement(&self, x: u16) -> u16;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires site[0] == site[4], 2 < site[1] < site[2] < site[3] < site[4],
+        ensures final(self).levels() == old(self).levels(),
+    ))]
+    fn save_site(&mut self, site: [u16;5]);
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(z =>
+    requires l <= 5, r <= 5, levels_ok(old(host).levels()),
+    ensures z.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& z.unwrap().is_none() == (l == 0 && r == 0)
+        &&& z.unwrap().is_some() ==> {
+            let a = t[x as int];
+            let b = t[y as int];
+            t[z.unwrap().unwrap() as int] == if l == 0 { b } else if r == 0 { !a } else { !(a && b) }
+        }
+    },
+))]
+#[inline]
+fn gate_pair<H: GateHost>(host: &mut H, l: u64, r: u64, x: u16, y: u16)
+    -> Result<Option<u16>,String>
+{
+    let (_, [action]) = generated::omega_gate_action([l,r]);
+    let z = match action {
+        0 => return Ok(None),
+        1 => y,
+        2 => match inverse(x,host.complement(x)) {
+            Some(w) => w,
+            None => host.nand(x,x)?,
+        },
+        _ => host.nand(x,y)?,
+    };
+    Ok(Some(z))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires op <= 3, levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& t[r.unwrap() as int] == logic(op,t[a as int],t[b as int])
+    },
+))]
+pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Result<u16,String> {
+    let p = gate_plan(op,a,b);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(correct(p,op,a,b,t[a as int],t[b as int]));
+    }
+    let mut slots = [0,a,b,0,0,0,0];
+    let mut last: usize = 2;
+    while last < 6 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(gate_prefix(p,slots,last as int,host.levels())),
+            verus_proof_expr!(correct(p,op,a,b,host.levels()[a as int],host.levels()[b as int])),
+            verus_proof_expr!(slots[1] == a && slots[2] == b),
+            verus_proof_expr!(p[0] <= 2 && p[1] <= 2 && (p[0] != 0 || p[1] != 0)),
+            verus_proof_expr!(p[2] <= 3 && p[3] <= 3 && p[4] <= 4 && p[5] <= 4 && p[6] <= 5 && p[7] <= 5),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((6-last,));
+        let i = (last-2)*2;
+        let l = p[i];
+        let r = p[i+1];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(l <= last && r <= last) by {
+                if last == 2 {} else if last == 3 {} else if last == 4 {} else {}
+            }
+        }
+        let Some(z) = gate_pair(host,l,r,slots[l as usize],slots[r as usize])? else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let t = host.levels();
+                assert(3 <= last <= 5);
+                assert(t[slots[last as int] as int] == evaluate(p,t[a as int],t[b as int]));
+            }
+            return Ok(slots[last]);
+        };
+        #[cfg(verus_keep_ghost)]
+        let before = slots;
+        last += 1;
+        slots[last] = z;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            extend_gate(p,before,last-1,host.levels(),z,l,r,slots);
+        }
+    }
+    let z = slots[last];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(gate_prefix(p,slots,last as int,t));
+        assert(last == 6);
+        assert(t[z as int] == evaluate(p,t[a as int],t[b as int]));
+        assert(correct(p,op,a,b,t[a as int],t[b as int]));
+    }
+    if let Some(site) = xor_site(op,last,a,b,slots[3],slots[4],z) {
+        host.save_site(site);
+    }
+    Ok(z)
+}
+
+/// A pair may only read input slots or already produced wires.
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    requires op <= 3,
+    ensures
+        p[0] <= 2 && p[1] <= 2 && (p[0] != 0 || p[1] != 0),
+        p[2] <= 3 && p[3] <= 3 && p[4] <= 4 && p[5] <= 4 && p[6] <= 5 && p[7] <= 5,
+        correct(p,op,a,b,false,false), correct(p,op,a,b,false,true),
+        correct(p,op,a,b,true,false), correct(p,op,a,b,true,true),
+        op == 3 && 2 < a && a == b ==> p == [1u64,2,1,3,2,3,4,5],
+))]
+pub fn gate_plan(op: u8, a: u16, b: u16) -> [u64; 8] {
+    let (_, [route]) = generated::omega_gate_route([op as u64, a as u64, b as u64]);
+    generated::omega_gate_plan([route]).1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn wire_at(b: Seq<u8>, i: int, v: u16) -> bool {
+        0 <= i && i + 1 < b.len() && b[i] as int + 256 * (b[i+1] as int) == v as int
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == v / 256, r[1] == v % 256,
+))]
+fn parts(v: u16) -> [u64; 2] {
+    [(v / 256) as u64, (v % 256) as u64]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures wire_at(r@, 0, w), r[0] == w % 256, r[1] == w / 256,
+))]
+pub fn wire_record(w: u16) -> [u8; 2] {
+    let (_, [a,b]) = generated::omega_wire_record(parts(w));
+    [a as u8, b as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures wire_at(r@, 0, a), wire_at(r@, 2, b),
+))]
+pub fn gate_record(a: u16, b: u16) -> [u8; 4] {
+    let [ah, al] = parts(a);
+    let [bh, bl] = parts(b);
+    let (_, [w,x,y,z]) = generated::omega_gate_record([ah,al,bh,bl]);
+    [w as u8, x as u8, y as u8, z as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == b'O', r[1] == b'C', r[2] == b'0', r[3] == b'1',
+        wire_at(r@, 4, inputs), wire_at(r@, 6, gates),
+        wire_at(r@, 8, filter), wire_at(r@, 10, bad),
+))]
+pub fn oc_header(inputs: u16, gates: u16, filter: u16, bad: u16) -> [u8; 12] {
+    let [ih, il] = parts(inputs);
+    let [gh, gl] = parts(gates);
+    let [fh, fl] = parts(filter);
+    let [bh, bl] = parts(bad);
+    let (_, [a,b,c,d,e,f,g,h,i,j,k,l]) =
+        generated::omega_oc_header([ih,il,gh,gl,fh,fl,bh,bl]);
+    [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,
+     g as u8,h as u8,i as u8,j as u8,k as u8,l as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == [b'O', b'S', b'0', b'1'],
+))]
+pub fn os_header() -> [u8; 4] {
+    let (_, [a,b,c,d]) = generated::omega_magic([1]);
+    [a as u8, b as u8, c as u8, d as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures wire_at(r@, 0, s[0]), wire_at(r@, 2, s[1]), wire_at(r@, 4, s[2]),
+        wire_at(r@, 6, s[3]), wire_at(r@, 8, s[4]),
+))]
+pub fn site_record(s: [u16; 5]) -> [u8; 10] {
+    let [ih, il] = parts(s[0]);
+    let [xh, xl] = parts(s[1]);
+    let [nh, nl] = parts(s[2]);
+    let [th, tl] = parts(s[3]);
+    let [zh, zl] = parts(s[4]);
+    let (_, [a,b,c,d,e,f,g,h,i,j]) =
+        generated::omega_site_record([ih,il,xh,xl,nh,nl,th,tl,zh,zl]);
+    [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,g as u8,h as u8,i as u8,j as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures w == 256 * r.0 + r.1, r.1 < 256,
+))]
+fn split_byte(w: u64) -> (u64, u64) {
+    (w / 256, w % 256)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn witness_at(b: Seq<u8>, i: int, w: u64) -> bool {
+        let p = 8 * i;
+        0 <= p && p + 7 < b.len() &&
+        w == b[p] + b[p+1]*256 + b[p+2]*65536 + b[p+3]*16777216 +
+            b[p+4]*4294967296 + b[p+5]*1099511627776 +
+            b[p+6]*281474976710656 + b[p+7]*72057594037927936
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures witness_at(r@, 0, w),
+))]
+pub fn witness_record(w: u64) -> [u8; 8] {
+    let (q, b0) = split_byte(w);
+    let (q, b1) = split_byte(q);
+    let (q, b2) = split_byte(q);
+    let (q, b3) = split_byte(q);
+    let (q, b4) = split_byte(q);
+    let (q, b5) = split_byte(q);
+    let (b7, b6) = split_byte(q);
+    let (_, [a,b,c,d,e,f,g,h]) = generated::omega_witness_record([b7,b6,b5,b4,b3,b2,b1,b0]);
+    [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,g as u8,h as u8]
+}
+
+/// OS01 header and bindings for rule wires 3 through 6 of a full XOR.
+#[cfg_attr(verus_keep_ghost, verus_spec(s =>
+    requires op <= 3, last <= 6,
+    ensures
+        s.is_some() == (op == 3 && last == 6 && a == b && 2 < a < neg < taut < out),
+        s.is_some() ==> s.unwrap() == [out, b, neg, taut, out],
+))]
+pub fn xor_site(op: u8, last: usize, a: u16, b: u16, neg: u16, taut: u16, out: u16) -> Option<[u16; 5]> {
+    let (_, [id, x, n, t, z]) = generated_rewrite::omega_xor_site([
+        op as u64, last as u64, a as u64, b as u64, neg as u64, taut as u64, out as u64,
+    ]);
+    if id == 0 { None } else { Some([id as u16, x as u16, n as u16, t as u16, z as u16]) }
+}
+
+/// Take the largest pending OS01 site only at its own output gate.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires z > 0, remaining <= 65535,
+    ensures
+        r.is_none() == (remaining > 0 && (last == 0 || x == 0 || last > z)),
+        r.is_some() ==> r.unwrap().0 <= remaining,
+        r.is_some() && remaining > 0 && last == z ==>
+            r.unwrap().0 + 1 == remaining && r.unwrap().1 == x,
+        r.is_some() && (remaining == 0 || last < z) ==> r.unwrap() == (remaining, 0u16),
+        r.is_some() ==> (r.unwrap().1 != 0) == (remaining > 0 && last == z),
+))]
+pub fn pull_site(z: u16, remaining: usize, last: u16, x: u16) -> Option<(usize, u16)> {
+    let (_, [valid, next, input]) = generated_rewrite::omega_pull_site([
+        z as u64, remaining as u64, last as u64, x as u64,
+    ]);
+    if valid == 0 { None } else { Some((next as usize, input as u16)) }
+}
+
+// Only unresolved gates use this marker. Their final image is zero
+// (discarded), wire 1 (false), or the output of a rebuilt NAND.
+pub const REBUILD: u16 = 2;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (r[0] == REBUILD) == (site == 0 && live),
+        (r[0] == 0) == (site == 0 && !live),
+        (r[0] == 1) == (site != 0),
+        site != 0 ==> r[1] == site && r[2] == 0,
+        site == 0 && live ==> r[1] == a && r[2] == b,
+        site == 0 && !live ==> r[1] == 0 && r[2] == 0,
+        r[1] <= a || r[1] <= site, r[2] <= b,
+))]
+pub fn rewire(a: u16, b: u16, site: u16, live: bool) -> [u16; 3] {
+    let (_, [mode, x, y]) = generated_rewrite::omega_rewire([a as u64, b as u64, site as u64, live as u64]);
+    [mode as u16, x as u16, y as u16]
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn borrow_value(p: [u64; 10], x: bool, y: bool, bin: bool) -> bool {
+        if p[0] == 0 { bin } else {
+            let s = seq![false, x, y, bin];
+            let s = s.push(!(s[p[0] as int] && s[p[1] as int]));
+            let s = s.push(!(s[p[2] as int] && s[p[3] as int]));
+            let s = s.push(!(s[p[4] as int] && s[p[5] as int]));
+            let s = s.push(!(s[p[6] as int] && s[p[7] as int]));
+            !(s[p[8] as int] && s[p[9] as int])
+        }
+    }
+}
+
+/// Wire 1 is false. Every pair reads only inputs or earlier NAND results.
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    requires bin > 0,
+    ensures
+        p[0] <= 3 && 1 <= p[1] <= 3 && 1 <= p[2] <= 4 && 1 <= p[3] <= 4,
+        1 <= p[4] <= 5 && 1 <= p[5] <= 5 && 1 <= p[6] <= 6 && 1 <= p[7] <= 6,
+        1 <= p[8] <= 7 && 1 <= p[9] <= 7,
+        forall|x: bool, y: bool, b: bool|
+            (bin == 1 ==> !b) && (right == 1 ==> !y) && (left == right ==> x == y) ==>
+            #[trigger] borrow_value(p, x, y, b) == ((x as int) < (y as int) + (b as int)),
+))]
+pub fn borrow_gates(left: u16, right: u16, bin: u16) -> [u64; 10] {
+    generated::omega_borrow_gates([left as u64, right as u64, bin as u64]).1
+}
+
+// Wires 0..3 hold the filter, guard, negated guard and disjunction
+// of violations. Lists 0..3 are requires, guard, post and otherwise.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn branch_faults(
+        p: [u64;51], active: bool, failed: bool, local: bool, post: bool, otherwise: bool,
+    ) -> Seq<bool> {
+        let wires = seq![true, active, !active, failed];
+        let mismatches = seq![false, false, post, otherwise];
+        seq![
+            wires[p[25] as int] && failed,
+            wires[p[30] as int] && !wires[p[29] as int],
+            p[38] != 0 && wires[p[40] as int] && local,
+            wires[p[45] as int] && mismatches[p[44] as int],
+            wires[p[50] as int] && mismatches[p[49] as int],
+        ]
+    }
+
+    pub(crate) trait WireTrace {
+        spec fn calls(&self) -> Seq<(u64,u64,u64,u64)>;
+    }
+
+    pub open spec fn expand_row(p: Seq<u64>, k: int, end: int) -> Seq<(u64,u64,u64,u64)>
+        decreases end
+    {
+        if end <= p[k+1] { Seq::empty() }
+        else { expand_row(p,k,end-1).push((p[k],(end-1) as u64,p[k+3],p[k+4])) }
+    }
+
+    pub open spec fn wire_calls(p: Seq<u64>, end: int) -> Seq<(u64,u64,u64,u64)>
+        decreases end
+    {
+        if end < 5 { Seq::empty() }
+        else { wire_calls(p,end-5) + expand_row(p,end-5,p[end-3] as int) }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures
+        (p[0] != 0) == (1 <= inputs <= 1023 && prefix <= nodes),
+        p[0] != 0 ==> p[0] == inputs && p[0] * 64 + 2 <= u16::MAX,
+        p@.subrange(1,16) == seq![10u64,0,prefix as u64,1,0,
+            1,0,sizes[0] as u64,0,0, 1,0,sizes[1] as u64,1,1],
+        p@.subrange(16,31) == seq![8u64,0,1,1,2, 5,0,sizes[1] as u64,1,1, 9,0,1,3,2],
+        p@.subrange(31,41) == seq![10u64,prefix as u64,nodes as u64,0,0, 6,0,checks as u64,0,1],
+        p@.subrange(41,51) == seq![7u64,0,sizes[2] as u64,2,1, 7,0,sizes[3] as u64,3,2],
+        forall|on:bool, failed:bool, local:bool, yes:bool, no:bool|
+            #[trigger] branch_faults(p,on,failed,local,yes,no) == seq![
+                on && failed, !on && !failed, on && checks > 0 && local, on && yes, !on && no,
+            ],
+))]
+pub(crate) fn obligations(inputs: usize, prefix: usize, nodes: usize, checks: usize,
+    sizes: [usize;4]) -> [u64;51]
+{
+    generated_wiring::omega_obligations([
+        inputs as u64, prefix as u64, nodes as u64, checks as u64,
+        sizes[0] as u64,sizes[1] as u64,sizes[2] as u64,sizes[3] as u64,
+    ]).1
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait WireTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> WireTrace for T {}
+
+pub(crate) trait WireHost: WireTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures final(self).calls() == old(self).calls().push((op,i,a,b)),
+    ))]
+    fn execute(&mut self, op: u64, i: u64, a: u64, b: u64) -> Result<(),String>;
+}
+
+// The table consists of complete five-field rows. No expanded list is allocated.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires p.len() % 5 == 0,
+    ensures r.is_ok() ==> final(host).calls() == old(host).calls() + wire_calls(p@,p.len() as int),
+))]
+pub(crate) fn run_wires<H: WireHost>(host: &mut H, p: &[u64]) -> Result<(),String> {
+    let mut k: usize = 0;
+    while k < p.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            k <= p.len(), k % 5 == 0, p.len() % 5 == 0,
+            verus_proof_expr!(host.calls() == old(host).calls() + wire_calls(p@,k as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((p.len()-k,));
+        let mut i = p[k+1];
+        while i < p[k+2] {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(k+5 <= p.len()), k % 5 == 0, p.len() % 5 == 0,
+                verus_proof_expr!(p[k as int+1] <= i && (i == p[k as int+1] || i <= p[k as int+2])),
+                verus_proof_expr!(host.calls() == old(host).calls() +
+                    wire_calls(p@,k as int) + expand_row(p@,k as int,i as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((u64::MAX-i,));
+            host.execute(p[k],i,p[k+3],p[k+4])?;
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(expand_row(p@,k as int,i as int) == expand_row(p@,k as int,p[k as int+2] as int));
+            assert(ext_equal(host.calls(), old(host).calls() + wire_calls(p@,k+5)));
+        }
+        k += 5;
+    }
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn available_wire(a: Atom, len: nat) -> bool {
+        match a {
+            Atom::Param(i) => i < 1023,
+            Atom::Temp(i) => i < len,
+            _ => true,
+        }
+    }
+
+    pub open spec fn pin_vector(a: Atom, w: [u16;64]) -> bool {
+        forall|j:int| 0 <= j < 64 ==> routed_pin(a,j,#[trigger] w[j])
+    }
+
+    pub open spec fn pins(a: Atom, table: Seq<[u16;64]>) -> [u16;64] {
+        match a {
+            Atom::Temp(i) => table[i as int],
+            _ => choose|w:[u16;64]| pin_vector(a,w),
+        }
+    }
+
+    pub open spec fn routed_pin(a: Atom, n: int, pin: u16) -> bool {
+        match a {
+            Atom::Param(i) => pin == 3 + 64 * i + n,
+            Atom::Const(k) => pin == 1 + ((k >> n) & 1u64),
+            _ => false,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires match a {
+        Atom::Param(i) => i < 1023,
+        Atom::Temp(i) => i < table.len(),
+        _ => true,
+    },
+    ensures r == pins(a,table@), match a {
+        Atom::Temp(i) => r == table[i as int],
+        _ => forall|j:int| 0 <= j < 64 ==> routed_pin(a,j,#[trigger] r[j]),
+    },
+))]
+pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
+    // The caller already knows the operand exists. Keep the OC01 word cap.
+    checked_wires(a,usize::MAX,table).unwrap()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == wire_arg(a,inputs,table.len() as nat),
+        r.is_some() ==> r.unwrap() == pins(a,table@),
+        r.is_some() ==> match a {
+            Atom::Temp(i) => r.unwrap() == table[i as int],
+            _ => pin_vector(a,r.unwrap()),
+        },
+))]
+pub(crate) fn checked_wires(a: Atom, inputs: usize, table: &[[u16;64]]) -> Option<[u16;64]> {
+    let (tag,n) = key(a);
+    let (_, [source]) = generated_body::omega_wire_source([tag,n,inputs as u64,table.len() as u64]);
+    let (_, [literal,offset,value]) = generated_word::omega_pin_location([source,n]);
+    match source {
+        0 => return None,
+        3 => return Some(table[value as usize]),
+        _ => (),
+    }
+    let mut out = [0u16;64];
+    let mut i: usize = 0;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(offset <= 65408 && match a {
+                Atom::Const(n) => literal == 1 && value == n,
+                Atom::Param(n) => literal == 0 && offset == 64 * n,
+                _ => false,
+            }),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> routed_pin(a,j,#[trigger] out[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let bit = (value >> i) & 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(bit <= 1) by(bit_vector) requires bit == ((value >> i) & 1u64); }
+        let (_, [wire]) = generated::omega_input_wire([literal,offset,i as u64,bit]);
+        out[i] = wire as u16;
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(pin_vector(a,out));
+        assert(exists|w:[u16;64]| pin_vector(a,w));
+        let actual = pins(a,table@);
+        assert forall|j:int| 0 <= j < 64 implies #[trigger] out[j] == actual[j] by {
+            assert(routed_pin(a,j,actual[j]));
+        }
+        assert(ext_equal(out,actual));
+    }
+    Some(out)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (r.1[0] == 3) == (predicate && !matches!(node,
+            Node::Limb { op: Op::Sub, high: true, .. })),
+        r.1[0] != 3 ==> match node {
+            Node::Binary(op, x, y) => r.0[0] == x && r.0[1] == y &&
+                ext_equal(r.1, [0u64, (op == Op::Sub) as u64, 0, 1, 0, 2, 0, 0, (op == Op::Sub && x == y) as u64]),
+            Node::Limb { op, x, y, carry, high } =>
+                r.0[0] == x && r.0[1] == y && r.0[2] == carry &&
+                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, high as u64, 0, 0, 3, 3, 0, 0]),
+            Node::Select { left, right, yes, no } =>
+                ext_equal(r.0, [left, right, yes, no]) &&
+                ext_equal(r.1, [2u64, 0, 0, 0, (checks > 0) as u64, 4, 0, 1, 0]),
+        },
+))]
+pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 9]) {
+    let (tag, a, b, c, d) = node.ordered();
+    let (_, plan) = generated_ssa::omega_circuit_node([
+        tag, predicate as u64, checks as u64, node.zero_source().is_some() as u64,
+    ]);
+    ([a, b, c, d], plan)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures (r != 0) == (wire != 1),
+        (r == 2) == (wire != 1 && same),
+        (r == 3) == (wire != 1 && !same && choice),
+        r <= 3,
+))]
+pub fn collect(wire: u16, same: bool, choice: bool) -> u64 {
+    generated_wiring::omega_collect([wire as u64, same as u64, choice as u64]).1[0]
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn induction_checks(
+        p: [u64; 49], x: u64, state: u64, guard: u64, step: u64, exit: u64, next: u64,
+    ) -> Seq<bool> {
+        let w = seq![x, state, p[1], guard, step, exit, next];
+        let running = w[p[22] as int] <= w[p[23] as int];
+        let branch = seq![false, running, !running, true];
+        seq![
+            w[p[12] as int] <= w[p[13] as int],
+            branch[p[15] as int] && w[p[17] as int] > w[p[18] as int],
+            branch[p[25] as int] && w[p[27] as int] < w[p[28] as int],
+            branch[p[30] as int] && w[p[32] as int] <= w[p[33] as int],
+            branch[p[35] as int] && w[p[37] as int] > w[p[38] as int],
+            branch[p[45] as int] && w[p[47] as int] <= w[p[48] as int],
+        ]
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures
+        p[0] == 128 && p[1] == (if bound < invariant { bound } else { invariant }),
+        p[2] == 6 && p[3] == 1,
+        p@.subrange(4,19) == seq![1u64,0,pre as u64,0,0, 11,3,4,1,2, 14,3,4,0,2],
+        p@.subrange(19,34) == seq![12u64,1,2,3,1, 15,1,2,1,4, 13,1,2,1,6],
+        p@.subrange(34,49) == seq![14u64,1,2,6,2, 8,0,1,1,2, 13,2,3,5,1],
+        forall|x:u64, s:u64, g:u64, d:u64, e:u64, n:u64|
+            #[trigger] induction_checks(p,x,s,g,d,e,n) == seq![
+                s <= bound && s <= invariant,
+                x > bound || x > invariant,
+                s >= g && s < d,
+                s >= g && n >= s,
+                s >= g && (n > bound || n > invariant),
+                s < g && s >= e,
+            ],
+))]
+pub fn induction(bound: u64, invariant: u64, pre: usize) -> [u64; 49] {
+    generated_wiring::omega_induction([bound, invariant, pre as u64]).1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn append_nand(w: Seq<bool>, i: int, a: int, b: int)
+        requires 0 < i < w.len(), 0 < a < i, 0 < b < i, w[i] == !(w[a] && w[b]),
+        ensures w.take(i+1) == w.take(i).push(!(w.take(i)[a] && w.take(i)[b])),
+    {
+        assert(ext_equal(w.take(i+1), w.take(i).push(w[i])));
+    }
+
+    proof fn close_nands(p: [u64; 10], w: Seq<bool>)
+        requires w.len() == 9, !w[0], p[0] > 0,
+            w.take(5) == w.take(4).push(!(w.take(4)[p[0] as int] && w.take(4)[p[1] as int])),
+            w.take(6) == w.take(5).push(!(w.take(5)[p[2] as int] && w.take(5)[p[3] as int])),
+            w.take(7) == w.take(6).push(!(w.take(6)[p[4] as int] && w.take(6)[p[5] as int])),
+            w.take(8) == w.take(7).push(!(w.take(7)[p[6] as int] && w.take(7)[p[7] as int])),
+            w.take(9) == w.take(8).push(!(w.take(8)[p[8] as int] && w.take(8)[p[9] as int])),
+        ensures w[8] == borrow_value(p,w[1],w[2],w[3]),
+    {
+        assert(ext_equal(w.take(4), seq![false,w[1],w[2],w[3]]));
+        assert(w.take(9)[8] == w[8]);
+    }
+
+    proof fn read_borrow(p: [u64; 10], s: [u16; 9], t: Seq<bool>)
+        requires
+            1 <= p[0] <= 3, 1 <= p[1] <= 3, 1 <= p[2] <= 4, 1 <= p[3] <= 4,
+            1 <= p[4] <= 5, 1 <= p[5] <= 5, 1 <= p[6] <= 6, 1 <= p[7] <= 6,
+            1 <= p[8] <= 7, 1 <= p[9] <= 7,
+            forall|j:int| 4 <= j < 9 ==> {
+                let k = 2*(j-4);
+                t[#[trigger] s[j] as int] == !(t[s[p[k] as int] as int] && t[s[p[k+1] as int] as int])
+            },
+        ensures t[s[8] as int] == borrow_value(p,t[s[1] as int],t[s[2] as int],t[s[3] as int]),
+    {
+        hide(borrow_value);
+        let w = Seq::new(9, |i:int| i != 0 && t[s[i] as int]);
+        append_nand(w,4,p[0] as int,p[1] as int);
+        append_nand(w,5,p[2] as int,p[3] as int);
+        append_nand(w,6,p[4] as int,p[5] as int);
+        append_nand(w,7,p[6] as int,p[7] as int);
+        append_nand(w,8,p[8] as int,p[9] as int);
+        close_nands(p,w);
+    }
+}
+
+// The compact path emits raw NANDs, without the logical gate simplifications.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), input > 0,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t && r.unwrap() > 0
+        &&& t[r.unwrap() as int] ==
+            ((t[x as int] as int) < (t[y as int] as int) + (t[input as int] as int))
+    },
+))]
+pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
+    -> Result<u16,String>
+{
+    let p = borrow_gates(x,y,input);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(borrow_value(p,t[x as int],t[y as int],t[input as int]) ==
+            ((t[x as int] as int) < (t[y as int] as int) + (t[input as int] as int)));
+    }
+    if p[0] == 0 { return Ok(input); }
+    let mut s = [0,x,y,input,0,0,0,0,0];
+    let mut i: usize = 0;
+    while i < 5 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 5,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(s[1] == x && s[2] == y && s[3] == input),
+            verus_proof_expr!(1 <= p[0] <= 3 && 1 <= p[1] <= 3 && 1 <= p[2] <= 4 && 1 <= p[3] <= 4),
+            verus_proof_expr!(1 <= p[4] <= 5 && 1 <= p[5] <= 5 && 1 <= p[6] <= 6 && 1 <= p[7] <= 6),
+            verus_proof_expr!(1 <= p[8] <= 7 && 1 <= p[9] <= 7),
+            verus_proof_expr!(forall|j:int| 4 <= j < 4+i ==> {
+                let k = 2*(j-4);
+                &&& 0 < #[trigger] s[j]
+                &&& host.levels()[s[j] as int] ==
+                    !(host.levels()[s[p[k] as int] as int] && host.levels()[s[p[k+1] as int] as int])
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((5-i,));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(1 <= p[2*i] < 4+i && 1 <= p[2*i+1] < 4+i);
+        }
+        let z = host.nand(s[p[2*i] as usize],s[p[2*i+1] as usize])?;
+        #[cfg(verus_keep_ghost)]
+        let before = s;
+        s[4+i] = z;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = host.levels();
+            assert forall|j:int| 4 <= j <= 4+i implies {
+                let k = 2*(j-4);
+                &&& 0 < #[trigger] s[j]
+                &&& t[s[j] as int] == !(t[s[p[k] as int] as int] && t[s[p[k+1] as int] as int])
+            } by {
+                let k = 2*(j-4);
+                assert(1 <= p[k] < j && 1 <= p[k+1] < j);
+                if j < 4+i { assert(s[j] == before[j]); }
+            }
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = host.levels();
+        assert(s[4] > 0 && s[5] > 0 && s[6] > 0 && s[7] > 0 && s[8] > 0);
+        read_borrow(p,s,t);
+    }
+    Ok(s[8])
+}
+
+pub type BitPlan = [u64; 23];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn filled(p: BitPlan, s: [u16;11], j: int, t: Seq<bool>) -> bool {
+        let i = 2+3*(j-4);
+        let l = p[i+1] as int;
+        let r = p[i+2] as int;
+        &&& p[i] <= 4 && l < j && r < j
+        &&& t[s[j] as int] == (p[i] != 4 && logic(p[i] as u8,t[s[l] as int],t[s[r] as int]))
+    }
+
+    proof fn filled_bits(p: BitPlan, s: [u16;11], t: Seq<bool>)
+        requires levels_ok(t), p[0] <= 10, p[1] <= 10, s[0] == 1,
+            forall|j:int| 4 <= j < 11 ==> #[trigger] filled(p,s,j,t),
+        ensures ordered_gates(p),
+            (t[s[p[0] as int] as int], t[s[p[1] as int] as int]) ==
+                bit_outputs(p,t[s[1] as int],t[s[2] as int],t[s[3] as int])
+    {
+        assert forall|i:int| 0 <= i < 7 implies
+            #[trigger] p[2+3*i] <= 4 && p[3+3*i] < 4+i && p[4+3*i] < 4+i by {
+            assert(filled(p,s,4+i,t));
+        }
+        let v = Seq::new(11, |i:int| t[s[i] as int]);
+        assert(ext_equal(v.take(4),seq![false,t[s[1] as int],t[s[2] as int],t[s[3] as int]]));
+        assert forall|end:int| 5 <= end <= 11 implies
+            #[trigger] v.take(end) == v.take(end-1).push(bit_gate(p,2+3*(end-5),v.take(end-1))) by {
+            let j = end-1;
+            assert(filled(p,s,j,t));
+            assert(v.take(j)[p[3+3*(j-4)] as int] == v[p[3+3*(j-4)] as int]);
+            assert(v.take(j)[p[4+3*(j-4)] as int] == v[p[4+3*(j-4)] as int]);
+            assert(v[j] == bit_gate(p,2+3*(j-4),v.take(j)));
+            assert(ext_equal(v.take(j+1),v.take(j).push(v[j])));
+        }
+        assert(v.take(5) == v.take(4).push(bit_gate(p,2,v.take(4))));
+        assert(v.take(6) == v.take(5).push(bit_gate(p,5,v.take(5))));
+        assert(v.take(7) == v.take(6).push(bit_gate(p,8,v.take(6))));
+        assert(v.take(8) == v.take(7).push(bit_gate(p,11,v.take(7))));
+        assert(v.take(9) == v.take(8).push(bit_gate(p,14,v.take(8))));
+        assert(v.take(10) == v.take(9).push(bit_gate(p,17,v.take(9))));
+        assert(v.take(11) == v.take(10).push(bit_gate(p,20,v.take(10))));
+        assert(ext_equal(v.take(11),v));
+    }
+}
+
+// None denotes an invalid plan. A host failure instead propagates its original error.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& r.unwrap().is_some() == ordered_gates(*p)
+        &&& r.unwrap().is_some() ==> {
+            let z = r.unwrap().unwrap();
+            (t[z.0 as int],t[z.1 as int]) == bit_outputs(*p,t[x as int],t[y as int],t[input as int])
+        }
+    },
+))]
+pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, input: u16)
+    -> Result<Option<(u16,u16)>,String>
+{
+    let mut slots = [1,x,y,input,1,1,1,1,1,1,1];
+    let mut next: usize = 4;
+    while next < 11 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            4 <= next, next <= 11,
+            verus_proof_expr!(slots[0] == 1 && slots[1] == x && slots[2] == y && slots[3] == input),
+            verus_proof_expr!(forall|j:int| 4 <= j < next ==>
+                #[trigger] filled(*p,slots,j,host.levels())),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((11-next,));
+        let i = 2+3*(next-4);
+        let l = p[i+1];
+        let r = p[i+2];
+        let (_, [op]) = generated::omega_bit_action([p[i],l,r,(next-1) as u64]);
+        if op == 5 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ordered_gates(*p) ==> p[i as int] <= 4 && l < next && r < next);
+            }
+            return Ok(None);
+        }
+        let left = slots[l as usize];
+        let right = slots[r as usize];
+        let out = if op == 4 { 1 } else { emit_gate(host,op as u8,left,right)? };
+        #[cfg(verus_keep_ghost)]
+        let before = slots;
+        slots[next] = out;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j:int| 4 <= j < next+1 implies #[trigger] filled(*p,slots,j,host.levels()) by {
+                if j < next { assert(filled(*p,before,j,host.levels())); }
+            }
+        }
+        next += 1;
+    }
+    if generated::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
+    #[cfg(verus_keep_ghost)]
+    proof! { filled_bits(*p,slots,host.levels()); }
+    Ok(Some((slots[p[0] as usize],slots[p[1] as usize])))
+}
+
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn bit_gate(p: BitPlan, i: int, s: Seq<bool>) -> bool {
+        let a = s[p[i+1] as int];
+        let b = s[p[i+2] as int];
+        match p[i] { 0 => !a, 1 => a && b, 2 => a || b, 3 => a != b, _ => false }
+    }
+
+    pub open spec fn bit_outputs(p: BitPlan, a: bool, b: bool, c: bool) -> (bool, bool) {
+        let s = seq![false, a, b, c];
+        let s = s.push(bit_gate(p, 2, s));
+        let s = s.push(bit_gate(p, 5, s));
+        let s = s.push(bit_gate(p, 8, s));
+        let s = s.push(bit_gate(p, 11, s));
+        let s = s.push(bit_gate(p, 14, s));
+        let s = s.push(bit_gate(p, 17, s));
+        let s = s.push(bit_gate(p, 20, s));
+        (s[p[0] as int], s[p[1] as int])
+    }
+
+    pub open spec fn ordered_gates(p: BitPlan) -> bool {
+        p[0] <= 10 && p[1] <= 10 && forall|i:int| 0 <= i < 7 ==>
+            #[trigger] p[2+3*i] <= 4 && p[3+3*i] < 4+i && p[4+3*i] < 4+i
+    }
+
+    pub open spec fn lane_weight(n: int) -> int
+        decreases n
+    {
+        if n <= 0 { 1 } else { 2 * lane_weight(n-1) }
+    }
+
+    // Low n positions of an actual little-endian wire vector.
+    pub open spec fn lane_value(w: [u16;64], t: Seq<bool>, n: int) -> int
+        decreases n
+    {
+        if n <= 0 { 0 } else {
+            lane_value(w,t,n-1) + if t[w[n-1] as int] { lane_weight(n-1) } else { 0 }
+        }
+    }
+
+    proof fn same_low(a: [u16;64], b: [u16;64], t: Seq<bool>, n: int)
+        requires 0 <= n <= 64, forall|i:int| 0 <= i < n ==> #[trigger] a[i] == b[i],
+        ensures lane_value(a,t,n) == lane_value(b,t,n),
+        decreases n
+    {
+        if n > 0 {
+            assert(a[n-1] == b[n-1]);
+            same_low(a,b,t,n-1);
+        }
+    }
+
+    pub open spec fn residue(a: [u16;64], b: [u16;64], input: u16,
+        minus: bool, flag: u16, t: Seq<bool>, n: int) -> int
+    {
+        let y = lane_value(b,t,n) + (t[input as int] as int)
+            - if t[flag as int] { lane_weight(n) } else { 0 };
+        lane_value(a,t,n) + if minus { -y } else { y }
+    }
+
+    pub open spec fn ripple_ok(p: BitPlan, minus: bool, only: bool) -> bool {
+        ordered_gates(p) && forall|x:bool,y:bool,c:bool| {
+            let r = #[trigger] bit_outputs(p,x,y,c);
+            let a = x as int;
+            let b = y as int + c as int;
+            (r.1 == (if minus { a < b } else { a+b >= 2 })) &&
+            (if only { !r.0 } else if minus { r.0 as int - 2*(r.1 as int) == a-b }
+                else { r.0 as int + 2*(r.1 as int) == a+b })
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures ripple_ok(p,sub,high),
+        high ==> p[2] == 4 && p[5] == 4,
+))]
+pub fn ripple_plan(sub: bool, high: bool) -> BitPlan {
+    let plan = generated_wiring::omega_ripple([sub as u64, high as u64]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ordered_gates(plan));
+        assert forall|x:bool,y:bool,c:bool| {
+            let r = #[trigger] bit_outputs(plan,x,y,c);
+            let a = x as int;
+            let b = y as int + c as int;
+            (r.1 == (if sub { a < b } else { a+b >= 2 })) &&
+            (if high { !r.0 } else if sub { r.0 as int - 2*(r.1 as int) == a-b }
+                else { r.0 as int + 2*(r.1 as int) == a+b })
+        } by {
+            let r = bit_outputs(plan,x,y,c);
+            if sub { assert(r.1 == ((x as int) < y as int + c as int)); }
+            else { assert(r.1 == (x as int + y as int + c as int >= 2)); }
+        }
+    }
+    plan
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), input > 0, compact ==> minus && only,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (out,flag) = r.unwrap();
+        let z = residue(*a,*b,input,minus,flag,t,64);
+        &&& final(host).levels() == t
+        &&& 0 <= z < 18446744073709551616int
+        &&& !only ==> lane_value(out,t,64) == z
+        &&& only ==> forall|j:int| 0 <= j < 64 ==> !t[#[trigger] out[j] as int]
+    },
+))]
+fn emit_chain<H: GateHost>(host: &mut H, a: &[u16;64], b: &[u16;64], input: u16,
+    minus: bool, only: bool, compact: bool) -> Result<([u16;64],u16),String>
+{
+    let mut flag = input;
+    let mut out = [1u16;64];
+    let plan = ripple_plan(minus,only);
+    let mut i: usize = 0;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(compact ==> flag > 0 && minus && only),
+            verus_proof_expr!(ripple_ok(plan,minus,only)),
+            verus_proof_expr!(0 <= residue(*a,*b,input,minus,flag,host.levels(),i as int) < lane_weight(i as int)),
+            verus_proof_expr!(!only ==> lane_value(out,host.levels(),i as int) ==
+                residue(*a,*b,input,minus,flag,host.levels(),i as int)),
+            verus_proof_expr!(only ==> forall|j:int| 0 <= j < i ==> !host.levels()[#[trigger] out[j] as int]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let (bit,next) = if compact {
+            (1,emit_borrow(host,a[i],b[i],flag)?)
+        } else {
+            emit_bits(host,&plan,a[i],b[i],flag)?.unwrap()
+        };
+        #[cfg(verus_keep_ghost)]
+        let before = out;
+        out[i] = bit;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = host.levels();
+            let x = t[a[i as int] as int];
+            let y = t[b[i as int] as int];
+            let c = t[flag as int];
+            if !compact {
+                assert(bit_outputs(plan,x,y,c) == (t[bit as int],t[next as int]));
+            }
+            let s = residue(*a,*b,input,minus,flag,t,i as int);
+            let z = residue(*a,*b,input,minus,next,t,i+1);
+            assert(lane_weight(i+1) == 2*lane_weight(i as int));
+            assert(z == s || z == s+lane_weight(i as int));
+            if !only {
+                same_low(out,before,t,i as int);
+                assert(z == s + if t[bit as int] { lane_weight(i as int) } else { 0 });
+            }
+        }
+        flag = next;
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(lane_weight(64) == 18446744073709551616int) by(compute); }
+    Ok((out,flag))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), mode <= 3, input > 0,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (out,flag) = r.unwrap();
+        let x = lane_value(*left,t,64);
+        let y = lane_value(*right,t,64);
+        let c = (mode == 1 && t[input as int]) as int;
+        let high_only = mode >= 2 || (mode == 1 && high);
+        &&& final(host).levels() == t
+        &&& t[flag as int] == (if mode == 2 { x <= y } else if mode == 3 { x > y }
+            else if sub { x < y+c } else { x+y+c > u64::MAX })
+        &&& high_only ==> out[0] == flag &&
+            (forall|j:int| 1 <= j < 64 ==> !t[#[trigger] out[j] as int])
+        &&& !high_only ==> lane_value(out,t,64) == residue(*left,*right,
+            if mode == 1 { input } else { 1u16 },sub,flag,t,64)
+    },
+))]
+pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16;64],
+    mode: u64, sub: bool, high: bool, input: u16, compact: bool) -> Result<([u16;64],u16),String>
+{
+    let (_, [l,r,seed,minus,only,invert,short]) = generated::omega_lane(
+        [mode,sub as u64,high as u64,compact as u64,input as u64]);
+    let words = [left,right];
+    let (mut out, raw) = emit_chain(host,words[l as usize],words[r as usize],
+        seed as u16,minus == 1,only == 1,short == 1)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(lane_weight(64) == 18446744073709551616int) by(compute);
+        let t = host.levels();
+        let x = lane_value(*left,t,64);
+        let y = lane_value(*right,t,64);
+        let c = (mode == 1 && t[input as int]) as int;
+        if mode >= 2 {
+            assert(t[raw as int] == (x > y));
+        } else if sub {
+            assert(t[raw as int] == (x < y+c));
+        } else {
+            assert(t[raw as int] == (x+y+c > u64::MAX));
+        }
+    }
+    let flag = if invert == 1 { emit_gate(host,0,raw,raw)? } else { raw };
+    if only == 1 { out[0] = flag; }
+    Ok((out,flag))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r@ == if looped { seq![2u64,4,5,6] } else { seq![1u64,3,5,6] },
+))]
+pub(crate) fn circuit_path(looped: bool) -> [u64;4] {
+    generated_wiring::omega_circuit_path([looped as u64]).1
+}
+
+// Consulted only on a failed lowering. The capacity diagnostic alone
+// also covers invalid input dimensions and predicate prefixes.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <==> layout == 1 && capacity && last == u16::MAX &&
+        (exists|i:int| 0 <= i < nodes.len() && (#[trigger] nodes@[i]) is Select),
+))]
+pub(crate) fn retry_compact(layout: u64, capacity: bool, last: usize, nodes: &[Node]) -> bool {
+    let mut i = 0;
+    while i < nodes.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= nodes.len(),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> !(#[trigger] nodes@[k] is Select)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((nodes.len()-i,));
+        if matches!(nodes[i], Node::Select { .. }) {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(nodes@[i as int] is Select); }
+            return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 1]).1[0] != 0;
+        }
+        i += 1;
+    }
+    generated_wiring::omega_retry([layout, capacity as u64, last as u64, 0]).1[0] != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProofGroup {
+    pub kind: u64,
+    pub(crate) rows: usize,
+    pub(crate) width: u8,
+}
+
+impl ProofGroup {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.is_some() <==> start + self.rows * self.width <= usize::MAX,
+            r.is_some() ==> r.unwrap() == start + self.rows * self.width,
+    ))]
+    pub(crate) fn end(&self, start: usize) -> Option<usize> {
+        let n = self.rows.checked_mul(self.width as usize)?;
+        start.checked_add(n)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() <==> sites > 0,
+        r.is_some() ==> forall|i:int| 0 <= i < 7 ==> {
+            let g = #[trigger] r.unwrap()[i];
+            &&& g.kind == if sizes[i] == 0 { 0 } else { i + 1 }
+            &&& g.rows == sizes[i]
+            &&& g.width == if i == 1 { 3u8 } else if i == 2 { 5 } else if i == 6 { 65 } else { 1 }
+        },
+))]
+pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[ProofGroup;7]> {
+    let (_, [replace,a,b,c,d,e,f,g,u,v,w,x,y,z,t]) = generated_wiring::omega_proof_ports([
+        sites as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
+        sizes[4] as u64, sizes[5] as u64, sizes[6] as u64,
+    ]);
+    if replace == 0 { return None; }
+    Some([
+        ProofGroup { kind: a, rows: sizes[0], width: u as u8 },
+        ProofGroup { kind: b, rows: sizes[1], width: v as u8 },
+        ProofGroup { kind: c, rows: sizes[2], width: w as u8 },
+        ProofGroup { kind: d, rows: sizes[3], width: x as u8 },
+        ProofGroup { kind: e, rows: sizes[4], width: y as u8 },
+        ProofGroup { kind: f, rows: sizes[5], width: z as u8 },
+        ProofGroup { kind: g, rows: sizes[6], width: t as u8 },
+    ])
+}
+
+// Save a row in the demand list, or bind exactly that row after map_ports.
+// Neither a short tail nor a changed public prefix can shift a later row.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures
+        ok ==> *final(pos) == *old(pos) + old(row).len(),
+        !ok ==> *final(pos) == *old(pos) && final(row)@ == old(row)@ && final(w)@ == old(w)@,
+        bind ==> (ok <==> *old(pos) + old(row).len() <= old(w).len()
+            && *old(pos) + old(row).len() <= limit),
+        !bind ==> (ok <==> *old(pos) == old(w).len() && old(w).len() + old(row).len() <= limit),
+        ok && bind ==> final(w)@ == old(w)@ &&
+            final(row)@ == old(w)@.subrange(*old(pos) as int, *final(pos) as int),
+        ok && !bind ==> final(row)@ == old(row)@ && final(w)@ == old(w)@ + old(row)@,
+))]
+pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind: bool, limit: usize) -> bool {
+    if *pos > limit || row.len() > limit - *pos { return false; }
+    let end = *pos + row.len();
+    if bind {
+        if end > w.len() { return false; }
+        let mut i = 0;
+        while i < row.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= row.len(), row.len() == old(row).len(), end <= w.len(),
+                verus_proof_expr!(end == *pos as int + row.len()),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] row@[j] == w@[*pos + j]),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((row.len()-i,));
+            row[i] = w[*pos+i];
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(row@, w@.subrange(*pos as int, end as int))); }
+    } else {
+        if *pos != w.len() { return false; }
+        w.extend_from_slice(row);
+    }
+    *pos = end;
+    true
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn source_ready(args: Seq<Atom>, table: Seq<[u16;64]>) -> bool {
+        forall|i:int| 0 <= i < args.len() ==> available_wire(#[trigger] args[i],table.len())
+    }
+
+    pub open spec fn output_row(tag: u64, i: int, yes: Seq<Atom>, no: Seq<Atom>,
+        table: Seq<[u16;64]>, state: Option<([u16;64],[u16;64])>) -> [u16;64] {
+        match tag {
+            1 => pins(yes[i],table),
+            2 => pins(no[i],table),
+            3 => state.unwrap().0,
+            _ => state.unwrap().1,
+        }
+    }
+
+    pub open spec fn rows_at(w: Seq<u16>, base: int, n: int, tag: u64,
+        yes: Seq<Atom>, no: Seq<Atom>, table: Seq<[u16;64]>, state: Option<([u16;64],[u16;64])>) -> bool {
+        forall|i:int,j:int| 0 <= i < n && 0 <= j < 64 ==>
+            #[trigger] w[base + 64*i + j] == output_row(tag,i,yes,no,table,state)[j]
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(out).len() + count*64 <= usize::MAX,
+        match tag {
+            1 => count == yes.len() && source_ready(yes@,table@),
+            2 => count == no.len() && source_ready(no@,table@),
+            _ => (tag == 3 || tag == 4) && count == 1 && state.is_some(),
+        },
+    ensures
+        final(out).len() == old(out).len() + count*64,
+        forall|i:int| 0 <= i < old(out).len() ==> #[trigger] final(out)@[i] == old(out)@[i],
+        rows_at(final(out)@,old(out).len() as int,count as int,tag,yes@,no@,table@,state),
+))]
+fn append_ports(out: &mut Vec<u16>, tag: u64, count: usize, yes: &[Atom], no: &[Atom],
+    table: &[[u16;64]], state: Option<([u16;64],[u16;64])>)
+{
+    let mut i = 0;
+    while i < count {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= count,
+            verus_proof_expr!(out.len() == old(out).len() + i*64),
+            verus_proof_expr!(match tag {
+                1 => count == yes.len() && source_ready(yes@,table@),
+                2 => count == no.len() && source_ready(no@,table@),
+                _ => (tag == 3 || tag == 4) && count == 1 && state.is_some(),
+            }),
+            verus_proof_expr!(forall|k:int| 0 <= k < old(out).len() ==> #[trigger] out@[k] == old(out)@[k]),
+            verus_proof_expr!(rows_at(out@,old(out).len() as int,i as int,tag,yes@,no@,table@,state)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((count-i,));
+        let row = match tag {
+            1 => operand_wires(yes[i],table),
+            2 => operand_wires(no[i],table),
+            3 => state.unwrap().0,
+            _ => state.unwrap().1,
+        };
+        out.extend_from_slice(&row);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|k:int,j:int| 0 <= k <= i && 0 <= j < 64 implies
+                #[trigger] out@[old(out).len() + 64*k + j] ==
+                    output_row(tag,k,yes@,no@,table@,state)[j] by {
+                if k == i { assert(row == output_row(tag,k,yes@,no@,table@,state)); }
+            }
+        }
+        i += 1;
+    }
+}
+
+// The same flat prefix supplies liveness, checked images and both reports.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        3 + (yes.len() + no.len())*64 <= usize::MAX,
+        state.is_none() ==> source_ready(yes@,table@) && source_ready(no@,table@),
+    ensures
+        r.0@[0] == filter, r.0@[1] == bad, r.0@[2] == active,
+        r.1 == 3 + 64*(if state.is_some() {1int} else {yes.len() as int}),
+        r.0.len() == r.1 + 64*(if state.is_some() {1int} else {no.len() as int}),
+        rows_at(r.0@,3,if state.is_some() {1int} else {yes.len() as int},
+            if state.is_some() {3u64} else {1u64},yes@,no@,table@,state),
+        rows_at(r.0@,r.1 as int,if state.is_some() {1int} else {no.len() as int},
+            if state.is_some() {4u64} else {2u64},yes@,no@,table@,state),
+))]
+pub(crate) fn public_wires(filter: u16, bad: u16, active: u16, yes: &[Atom], no: &[Atom],
+    table: &[[u16;64]], state: Option<([u16;64],[u16;64])>) -> (Vec<u16>,usize)
+{
+    let (_, [a,b,c,left,n,right,m]) = generated_wiring::omega_ports([
+        state.is_some() as u64,yes.len() as u64,no.len() as u64,filter as u64,bad as u64,active as u64,
+    ]);
+    let mut out = Vec::with_capacity(3 + 64*(n as usize + m as usize));
+    out.extend_from_slice(&[a as u16,b as u16,c as u16]);
+    append_ports(&mut out,left,n as usize,yes,no,table,state);
+    let split = out.len();
+    append_ports(&mut out,right,m as usize,yes,no,table,state);
+    (out,split)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires w.len() % 64 == 0,
+    ensures r.len()*64 == w.len(),
+        forall|i:int| 0 <= i < r.len() ==>
+            (#[trigger] r@[i])@ == w@.subrange(64*i,64*i+64),
+))]
+fn output_rows(w: &[u16]) -> Vec<Vec<u16>> {
+    let mut rows: Vec<Vec<u16>> = Vec::with_capacity(w.len()/64);
+    let mut pos = 0;
+    while pos < w.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            pos <= w.len(), pos % 64 == 0, w.len() % 64 == 0,
+            verus_proof_expr!(pos == rows.len()*64),
+            verus_proof_expr!(forall|i:int| 0 <= i < rows.len() ==>
+                (#[trigger] rows@[i])@ == w@.subrange(64*i,64*i+64)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((w.len()-pos,));
+        let mut row = Vec::with_capacity(64);
+        row.extend_from_slice(&w[pos..pos+64]);
+        rows.push(row);
+        pos += 64;
+    }
+    rows
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 3 <= mid <= w.len(), (mid-3) % 64 == 0, (w.len()-mid) % 64 == 0,
+    ensures r.0 == w[2], 3 + 64*r.1.len() == mid, mid + 64*r.2.len() == w.len(),
+        forall|i:int| 0 <= i < r.1.len() ==>
+            (#[trigger] r.1@[i])@ == w@.subrange(3+64*i,67+64*i),
+        forall|i:int| 0 <= i < r.2.len() ==>
+            (#[trigger] r.2@[i])@ == w@.subrange(mid+64*i,mid+64*i+64),
+))]
+pub(crate) fn report_ports(w: &[u16], mid: usize) -> (u16,Vec<Vec<u16>>,Vec<Vec<u16>>) {
+    let success = output_rows(&w[3..mid]);
+    let fallback = output_rows(&w[mid..]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i:int| 0 <= i < success.len() implies
+            (#[trigger] success@[i])@ == w@.subrange(3+64*i,67+64*i) by {
+            assert(ext_equal(w@.subrange(3,mid as int).subrange(64*i,64*i+64),w@.subrange(3+64*i,67+64*i)));
+        }
+        assert forall|i:int| 0 <= i < fallback.len() implies
+            (#[trigger] fallback@[i])@ == w@.subrange(mid+64*i,mid+64*i+64) by {
+            assert(ext_equal(w@.subrange(mid as int,w.len() as int).subrange(64*i,64*i+64),
+                w@.subrange(mid+64*i,mid+64*i+64)));
+        }
+    }
+    (w[2],success,fallback)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait ImageSpec {
+        spec fn at(&self, wire: u16) -> Option<u16>;
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait ImageSpec {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> ImageSpec for T {}
+
+pub(crate) trait WireImages: ImageSpec {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.at(wire),))]
+    fn lookup(&self, wire: u16) -> Option<u16>;
+}
+
+// Report the first absent image. A partial prefix is never published.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        final(w).len() == old(w).len(),
+        r.is_ok() <==> (forall|i:int| 0 <= i < old(w).len() ==>
+            #[trigger] map.at(old(w)@[i]).is_some()),
+        r.is_ok() ==> forall|i:int| 0 <= i < old(w).len() ==>
+            map.at(old(w)@[i]) == Some(#[trigger] final(w)@[i]),
+        r.is_err() ==> exists|k:int| 0 <= k < old(w).len() &&
+            r.unwrap_err() == old(w)@[k] && #[trigger] map.at(old(w)@[k]).is_none() &&
+            forall|i:int| 0 <= i < k ==> #[trigger] map.at(old(w)@[i]).is_some(),
+))]
+pub(crate) fn map_ports<M: WireImages>(w: &mut [u16], map: &M) -> Result<(),u16> {
+    let mut i = 0;
+    while i < w.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= w.len(), w.len() == old(w).len(),
+            verus_proof_expr!(forall|k:int| i <= k < w.len() ==> #[trigger] w@[k] == old(w)@[k]),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> map.at(old(w)@[k]) == Some(#[trigger] w@[k])),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] map.at(old(w)@[k]).is_some()),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((w.len()-i,));
+        let wire = w[i];
+        let Some(image) = map.lookup(wire) else { return Err(wire); };
+        w[i] = image;
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(crate) struct NodeWires {
+    pub out: [u16;64],
+    pub choice: Option<(u16,Atom,Atom)>,
+    pub goal: u16,
+    pub same: Option<(Atom,Atom)>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn word_range(w: [u16;64], t: Seq<bool>, n: int)
+        requires levels_ok(t), 0 <= n <= 64,
+        ensures 0 <= lane_value(w,t,n) < lane_weight(n),
+        decreases n
+    {
+        if n > 0 { word_range(w,t,n-1); }
+    }
+
+    pub open spec fn wired_node(n: Node, rows: Seq<[u16;64]>) -> bool {
+        let ok = |a:Atom| available_wire(a,rows.len());
+        match n {
+            Node::Binary(_,x,y) => ok(x) && ok(y),
+            Node::Limb { x,y,carry,.. } => ok(x) && ok(y) && ok(carry) && pins(carry,rows)[0] != 0,
+            Node::Select { left,right,yes,no } => ok(left) && ok(right) && ok(yes) && ok(no),
+        }
+    }
+
+    pub(crate) open spec fn node_output(n: Node, rows: Seq<[u16;64]>, t: Seq<bool>,
+        active: bool, checks: usize, out: NodeWires) -> bool {
+        let value = |a:Atom| lane_value(pins(a,rows),t,64);
+        let bad = t[out.goal as int];
+        &&& out.same == match n {
+            Node::Binary(Op::Sub,a,b) if a == b => Some((a,b)),
+            _ => None,
+        }
+        &&& match n {
+            Node::Binary(op,a,b) => {
+                let result = if op == Op::Add { value(a)+value(b) } else { value(a)-value(b) };
+                let valid = 0 <= result <= u64::MAX;
+                &&& out.choice.is_none()
+                &&& bad == (active && !valid)
+                &&& valid ==> lane_value(out.out,t,64) == result
+            }
+            Node::Limb { op,x,y,carry,high } => {
+                let rhs = value(y) + t[pins(carry,rows)[0] as int] as int;
+                let total = if op == Op::Add { value(x)+rhs } else { value(x)-rhs };
+                let overflow = total < 0 || total > u64::MAX;
+                &&& out.choice.is_none() && out.goal == 1
+                &&& if high {
+                    &&& t[out.out[0] as int] == overflow
+                    &&& forall|j:int| 1 <= j < 64 ==> !t[#[trigger] out.out[j] as int]
+                } else {
+                    lane_value(out.out,t,64) == total +
+                        if !overflow { 0int } else if op == Op::Add { -lane_weight(64) } else { lane_weight(64) }
+                }
+            }
+            Node::Select { left,right,yes,no } => {
+                let on = value(left) <= value(right);
+                let selected = pins(if on { yes } else { no },rows);
+                &&& out.goal == 1
+                &&& match out.choice {
+                    Some((flag,a,b)) => checks > 0 && t[flag as int] == on && a == yes && b == no,
+                    None => checks == 0,
+                }
+                &&& forall|j:int| 0 <= j < 64 ==> t[#[trigger] out.out[j] as int] == t[selected[j] as int]
+            }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn wire_arg(a: Atom, inputs: usize, rows: nat) -> bool {
+        available_wire(a,rows) && match a { Atom::Param(i) => i < inputs, _ => true }
+    }
+}
+
+// Resolve the entire requested prefix before allocating any gates.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires used <= 4,
+    ensures r.is_some() <==> (forall|i:int| 0 <= i < used ==>
+            wire_arg(#[trigger] args[i],inputs,table.len() as nat)),
+        r.is_some() ==> forall|i:int| 0 <= i < used ==>
+            #[trigger] r.unwrap()[i] == pins(args[i],table@),
+))]
+fn wire_inputs(args: [Atom;4], used: usize, inputs: usize, table: &[[u16;64]])
+    -> Option<[[u16;64];4]>
+{
+    let mut out = [[1u16;64];4];
+    let mut i = 0usize;
+    while i < used {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= used, used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                wire_arg(#[trigger] args[j],inputs,table.len() as nat)
+                && out[j] == pins(args[j],table@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(used-i);
+        let a = args[i];
+        let Some(word) = checked_wires(a,inputs,table) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(!wire_arg(args[i as int],inputs,table.len() as nat)); }
+            return None;
+        };
+        out[i] = word;
+        i += 1;
+    }
+    Some(out)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& wired_node(node,table@)
+        &&& !predicate || predicate_node(node)
+        &&& node_output(node,table@,t,t[w[1] as int],checks,r.unwrap())
+    },
+))]
+pub(crate) fn emit_node<H: GateHost>(host: &mut H, node: Node, predicate: bool, inputs: usize, checks: usize,
+    w: &[u16;4], table: &[[u16;64]], compact: bool, gap: &str, invalid: &str) -> Result<NodeWires,String>
+{
+    let (args,[mode,sub,high,branch,save,used,carry,project,reflexive]) =
+        circuit_node(node,predicate,checks);
+    if mode == 3 { return Err(gap.to_string()); }
+    let Some(pins_in) = wire_inputs(args,used as usize,inputs,table) else {
+        return Err(invalid.to_string());
+    };
+    let input = if carry == 0 { 1 } else { pins_in[(carry-1) as usize][0] };
+    if input == 0 { return Err(invalid.to_string()); }
+    let (mut out,flag) = emit_lane(host,&pins_in[0],&pins_in[1],
+        mode,sub == 1,high == 1,input,compact)?;
+    let [a,b,c,d] = args;
+    let choice = if save == 1 { Some((flag,c,d)) } else { None };
+    if project == 1 {
+        out = emit_branch(host,&pins_in[2],&pins_in[3],flag,false)?.0;
+    }
+    let goal = if branch == 0 { 1 } else { emit_gate(host,1,w[branch as usize],flag)? };
+    let same = if reflexive == 1 { Some((a,b)) } else { None };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(lane_weight(64) == 18446744073709551616int) by(compute);
+        word_range(pins(a,table@),host.levels(),64);
+        word_range(pins(b,table@),host.levels(),64);
+    }
+    Ok(NodeWires { out, choice, goal, same })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visit {
+    Bound(Edge),
+    Local(Edge),
+    Equality(Edge),
+    Invert,
+    Ssa(usize, Node, bool),
+    State(usize, usize),
+    Update(usize, usize, usize),
+}
+
+pub(crate) struct Connection {
+    pub source: Visit,
+    pub step: u64,
+    pub(crate) prior: usize,
+    pub enable: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Read the original request independently of the generated record layout.
+    pub(crate) open spec fn requested_wire(f: &BackendFunction, op: u64, i: u64, a: u64, b: u64,
+        filled: usize, words: usize, next: usize) -> Option<Visit>
+    {
+        let table = if a == 0 { f.pre } else if a == 1 { f.guard }
+            else if a == 2 { f.post } else { f.otherwise };
+        if (if op >= 11 { i } else { b }) >= 4 { None }
+        else if op == 1 || op == 5 || op == 7 {
+            if a >= 4 || i >= table.len() { None }
+            else if op == 7 { Some(Visit::Equality(table[i as int])) }
+            else { Some(Visit::Bound(table[i as int])) }
+        } else if op == 6 && i < f.checks.len() {
+            Some(Visit::Local(f.checks[i as int].0))
+        } else if (op == 8 || op == 9) && a < 4 { Some(Visit::Invert) }
+        else if op == 10 && i == filled && i < f.nodes.len() && a <= 1 {
+            Some(Visit::Ssa(filled, f.nodes[i as int], a == 1))
+        } else if 11 <= op <= 14 && (op != 12 || i != 0) && a < words && b < words {
+            Some(Visit::State(a as usize,b as usize))
+        } else if op == 15 && a < words && b < words && next < words {
+            Some(Visit::Update(a as usize,b as usize,next))
+        } else { None }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == requested_wire(f,op,i,a,b,filled,words,next).is_some(),
+        r.is_some() ==> {
+            let row = r.unwrap();
+            &&& Some(row.source) == requested_wire(f,op,i,a,b,filled,words,next)
+            &&& row.prior < 4 && row.enable < 4
+            &&& row.step == (if 11 <= op <= 14 { op - 10 } else { op as int })
+            &&& row.enable == (if op >= 11 { i } else { b })
+            &&& row.prior == (if op == 5 { 3 } else if op == 1 { b }
+                else if op == 8 || op == 9 { a } else { 0 })
+            &&& match row.source {
+                Visit::Bound(_) => row.step == 1 || row.step == 5,
+                Visit::Local(_) => row.step == 6,
+                Visit::Equality(_) => row.step == 7,
+                Visit::Invert => row.step == 8 || row.step == 9,
+                Visit::Ssa(j,_,_) => j == filled && j < f.nodes.len(),
+                Visit::State(x,y) => x < words && y < words && 1 <= row.step <= 4
+                    && (row.step == 2 ==> row.enable != row.prior),
+                Visit::Update(x,y,z) => x < words && y < words && z == next && z < words && row.step == 15,
+            }
+        },
+))]
+pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64, f: &BackendFunction<'_>,
+    filled: usize, words: usize, next: usize) -> Option<Connection>
+{
+    let (_, [kind, step, prior, enable, left, right, valid]) =
+        generated_lrat::omega_connection([op,i,a,b]);
+    if valid == 0 { return None; }
+    let tables = [f.pre,f.guard,f.post,f.otherwise];
+    let [action] = generated_ssa::omega_wire_access([
+        kind,left,right,tables[0].len() as u64,tables[1].len() as u64,
+        tables[2].len() as u64,tables[3].len() as u64,f.checks.len() as u64,
+        f.nodes.len() as u64,filled as u64,words as u64,next as u64,
+    ]).1;
+    let (x,y) = (left as usize,right as usize);
+    let source = match action {
+        1 => Visit::Bound(tables[x][y]),
+        2 => Visit::Local(f.checks[x].0),
+        3 => Visit::Equality(tables[x][y]),
+        4 => Visit::Invert,
+        5 => Visit::Ssa(x,f.nodes[x],y == 1),
+        6 => Visit::State(x,y),
+        7 => Visit::Update(x,y,next),
+        _ => return None,
+    };
+    Some(Connection { source, step, prior: prior as usize, enable: enable as usize })
+}
+
+impl Connection {
+    // A premise can accumulate into the very slot it reads. A failed guard
+    // accumulates separately, leaving the active branch intact.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(host).levels()), self.enable < 4, self.prior < 4,
+            1 <= self.step <= 7, self.step == 2 ==> self.enable != self.prior,
+        ensures r.is_ok() ==> {
+            let t = old(host).levels();
+            let le = lane_value(*left,t,64) <= lane_value(*right,t,64);
+            let on = t[old(w)[self.enable as int] as int];
+            let p = t[old(w)[self.prior as int] as int];
+            &&& final(host).levels() == t
+            &&& forall|j:int| 0 <= j < 4 ==> {
+                let wire = #[trigger] final(w)[j];
+                if j == self.prior && self.step == 1 { t[wire as int] == (p && le) }
+                else if j == self.prior && self.step == 5 { t[wire as int] == (p || !le) }
+                else if j == self.enable && self.step == 2 { t[wire as int] == le }
+                else { wire == old(w)[j] }
+            }
+            &&& r.unwrap().1 == if self.step == 6 { edge } else { None }
+            &&& if self.step <= 2 || self.step == 7 { r.unwrap().0 == 1 }
+                else { t[r.unwrap().0 as int] == (on && (if self.step == 3 { le } else { !le })) }
+        },
+    ))]
+    fn compare<H: WireSink>(&self, host: &mut H, w: &mut [u16;4],
+        left: &[u16;64], right: &[u16;64], compact: bool, values: &[[u16;64]],
+        edge: Option<Edge>) -> Result<(u16,Option<Edge>),String>
+    {
+        let [bits,local,write] = generated_wiring::omega_compare_target([self.step]).1;
+        if bits != 0 {
+            let (ab,ba) = emit_branch(host,left,right,w[self.enable],true)?;
+            record_exits(host,bits as usize,&ab,&ba,values);
+            return Ok((1,None));
+        }
+        let (acc, branch, fault) = emit_compare(host, self.step, left, right,
+            w[self.prior], w[self.enable], compact)?;
+        if write == 1 { w[self.prior] = acc; }
+        if write == 2 { w[self.enable] = branch; }
+        Ok((fault,if local == 1 { edge } else { None }))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(host).levels()), self.enable < 4, self.prior < 4,
+            self.step == 8 || self.step == 9,
+        ensures r.is_ok() ==> {
+            let t = old(host).levels();
+            let absent = !t[old(w)[self.prior as int] as int];
+            &&& final(host).levels() == t
+            &&& forall|j:int| 0 <= j < 4 ==> {
+                let wire = #[trigger] final(w)[j];
+                if j == self.enable && self.step == 8 { t[wire as int] == absent }
+                else { wire == old(w)[j] }
+            }
+            &&& if self.step == 8 { r.unwrap() == 1 }
+                else { t[r.unwrap() as int] == (t[old(w)[self.enable as int] as int] && absent) }
+        },
+    ))]
+    pub(crate) fn invert<H: GateHost>(&self, host: &mut H, w: &mut [u16;4]) -> Result<u16,String> {
+        let [invert,gate] = generated_ssa::omega_guard_route([self.step]).1;
+        let x = w[self.prior];
+        let absent = emit_gate(host,invert as u8,x,x)?;
+        if gate == 0 {
+            w[self.enable] = absent;
+            Ok(1)
+        } else {
+            emit_gate(host,gate as u8,w[self.enable],absent)
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires levels_ok(old(host).levels()), self.enable < 4, self.step == 15,
+        ensures r.is_ok() ==> {
+            let t = old(host).levels();
+            let (out, fault) = r.unwrap();
+            let x = lane_value(*left,t,64);
+            let y = lane_value(*right,t,64);
+            &&& final(host).levels() == t
+            &&& t[fault as int] == (t[w[self.enable as int] as int] && x < y)
+            &&& x >= y ==> lane_value(out,t,64) == x-y
+        },
+    ))]
+    pub(crate) fn decrement<H: GateHost>(&self, host: &mut H, w: &[u16;4],
+        left: &[u16;64], right: &[u16;64], compact: bool) -> Result<([u16;64],u16),String>
+    {
+        let (out, borrow) = emit_lane(host,left,right,0,true,false,1,compact)?;
+        Ok((out, emit_gate(host,1,w[self.enable],borrow)?))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == 2, r[1] == 2, r[2] == 1, r[3] == if looped { 2u16 } else { 1u16 },
+))]
+pub(crate) fn initial_wires(looped: bool) -> [u16;4] {
+    let [a,b,c,d] = generated_wiring::omega_initial_wires([looped as u64]).1;
+    [a as u16,b as u16,c as u16,d as u16]
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn any_fault(t: Seq<bool>, faults: Seq<u16>, n: int) -> bool {
+        exists|i:int| 0 <= i < n && t[#[trigger] faults[i] as int]
+    }
+}
+
+// Fold the actual pins in the same order as the proof table.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        &&& final(host).levels() == t
+        &&& t[r.unwrap() as int] == any_fault(t,faults@,faults.len() as int)
+    },
+))]
+pub(crate) fn violation<H: GateHost>(host: &mut H, faults: &[u16]) -> Result<u16,String> {
+    let mut i = 0usize;
+    let mut prior = 0u16;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= faults.len(),
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(i > 0 ==> host.levels()[prior as int] == any_fault(host.levels(),faults@,i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((faults.len()-i,));
+        let [op,acc,next] = generated_wiring::omega_fault_step([
+            i as u64, faults.len() as u64, prior as u64,
+        ]).1;
+        let wire = acc as u16;
+        if op == 0 { return Ok(wire); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = host.levels();
+            assert(t[wire as int] == any_fault(t,faults@,i as int));
+            assert(any_fault(t,faults@,i+1) == (any_fault(t,faults@,i as int) || t[faults@[i as int] as int])) by {
+                if any_fault(t,faults@,i+1) {
+                    let j = choose|j:int| 0 <= j < i+1 && t[#[trigger] faults@[j] as int];
+                    if j < i { assert(any_fault(t,faults@,i as int)); }
+                }
+            }
+        }
+        prior = emit_gate(host,op as u8,wire,faults[i])?;
+        i = next as usize;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultSource {
+    Plain,
+    Reflexive(Atom),
+    Choice(Atom),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if wire == 1 { None } else {
+        Some(match edge {
+            Some((a,b)) if a == b => FaultSource::Reflexive(a),
+            Some((a,_)) if known => FaultSource::Choice(a),
+            _ => FaultSource::Plain,
+        })
+    },
+))]
+pub(crate) fn fault_source(wire: u16, edge: Option<Edge>, known: bool) -> Option<FaultSource> {
+    let Some((a,b)) = edge else {
+        return if collect(wire,false,false) == 0 { None } else { Some(FaultSource::Plain) };
+    };
+    let (k,x) = key(a);
+    let (l,y) = key(b);
+    let same = generated_word::omega_same_key([k,x,l,y]).1[0] == 1;
+    match collect(wire,same,known) {
+        0 => None,
+        2 => Some(FaultSource::Reflexive(a)),
+        3 => Some(FaultSource::Choice(a)),
+        _ => Some(FaultSource::Plain),
+    }
+}
+
+// These callbacks store the supplied evidence. They must leave the gate
+// interpretation intact, just like a successful NAND allocation.
+pub(crate) trait WireSink: GateHost + FaultTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).levels() == old(self).levels(),
+    ))]
+    fn remember(&mut self, index: usize, choice: (u16,Atom,Atom));
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).levels() == old(self).levels(),
+            final(self).records() == old(self).records().push((wire,source)),
+    ))]
+    fn record(&mut self, wire: u16, source: FaultSource, values: &[[u16;64]]);
+
+    fn has_choice(&self, atom: Atom) -> bool;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(host).levels() == old(host).levels(),
+))]
+fn note_fault<H: WireSink>(host: &mut H, wire: u16, edge: Option<Edge>, values: &[[u16;64]]) {
+    let known = match edge { Some((a,_)) => host.has_choice(a), None => false };
+    if let Some(source) = fault_source(wire,edge,known) {
+        host.record(wire,source,values);
+    }
+}
+
+// This trace counts calls before the host coalesces duplicate fault wires.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait FaultTrace {
+        spec fn records(&self) -> Seq<(u16,FaultSource)>;
+    }
+
+    pub closed spec fn exit_records(start: Seq<(u16,FaultSource)>, ab: [u16;64], ba: [u16;64],
+        end: int) -> Seq<(u16,FaultSource)>
+        decreases end
+    {
+        if end <= 0 { start } else {
+            let prev = exit_records(start,ab,ba,end-1);
+            let a = ab[end-1];
+            let b = ba[end-1];
+            let first = if a == 1 { prev } else { prev.push((a,FaultSource::Plain)) };
+            if b == 1 { first } else { first.push((b,FaultSource::Plain)) }
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait FaultTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> FaultTrace for T {}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires bits == 64,
+    ensures final(host).levels() == old(host).levels(),
+        final(host).records() == exit_records(old(host).records(),*ab,*ba,64),
+))]
+fn record_exits<H: WireSink>(host: &mut H, bits: usize, ab: &[u16;64], ba: &[u16;64],
+    values: &[[u16;64]])
+{
+    let mut j = 0usize;
+    while j < bits {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            bits == 64, j <= bits,
+            verus_proof_expr!(host.levels() == old(host).levels()),
+            verus_proof_expr!(host.records() == exit_records(old(host).records(),*ab,*ba,j as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((bits-j,));
+        let [next,count,first,second] = generated_wiring::omega_exit_pair([
+            j as u64,ab[j] as u64,ba[j] as u64,
+        ]).1;
+        if count >= 1 { host.record(first as u16,FaultSource::Plain,values); }
+        if count == 2 { host.record(second as u16,FaultSource::Plain,values); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(host.records() == exit_records(old(host).records(),*ab,*ba,j+1));
+        }
+        j = next as usize;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let request = requested_wire(f,op,i,a,b,old(values).len(),old(words).len(),next);
+        &&& request.is_some()
+        &&& final(host).levels() == t
+        &&& match request.unwrap() {
+            Visit::Ssa(j,node,_) => {
+                &&& final(words)@ == old(words)@
+                &&& *final(w) == *old(w)
+                &&& j == old(values).len()
+                &&& exists|result:NodeWires|
+                    #[trigger] node_output(node,old(values)@,t,t[old(w)[1] as int],f.checks.len(),result)
+                    && final(values)@ == old(values)@.push(result.out)
+            }
+            Visit::Update(x,y,z) => {
+                let left = lane_value(old(words)[x as int],t,64);
+                let right = lane_value(old(words)[y as int],t,64);
+                &&& *final(w) == *old(w)
+                &&& final(values)@ == old(values)@
+                &&& z == next && z < old(words).len()
+                &&& final(words)@ == old(words)@.update(z as int,final(words)[z as int])
+                &&& left >= right ==> lane_value(final(words)[z as int],t,64) == left-right
+            }
+            _ => {
+                &&& final(words)@ == old(words)@
+                &&& final(values)@ == old(values)@
+                &&& forall|j:int| 0 <= j < 4 && !(op == 1 && j == b || op == 5 && j == 3
+                    || op == 8 && j == b || op == 11 && j == 0 || op == 12 && j == i)
+                    ==> #[trigger] final(w)[j] == old(w)[j]
+            }
+        }
+    },
+))]
+pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
+    values: &mut Vec<[u16;64]>, words: &mut [[u16;64]], next: usize, w: &mut [u16;4],
+    op: u64, i: u64, a: u64, b: u64, compact: bool, gap: &str, invalid: &str) -> Result<(),String>
+{
+    let Some(row) = connection(op,i,a,b,f,values.len(),words.len(),next)
+        else { return Err(invalid.to_string()); };
+    let (goal,source) = match row.source {
+        Visit::Invert => (row.invert(host,w)?,None),
+        Visit::Bound((x,y)) | Visit::Local((x,y)) | Visit::Equality((x,y)) => {
+            let Some(left) = checked_wires(x,f.inputs,values) else { return Err(invalid.to_string()); };
+            let Some(right) = checked_wires(y,f.inputs,values) else { return Err(invalid.to_string()); };
+            row.compare(host,w,&left,&right,compact,values,Some((x,y)))?
+        }
+        Visit::State(x,y) => row.compare(host,w,&words[x],&words[y],compact,values,None)?,
+        Visit::Update(x,y,z) => {
+            let (out,fault) = row.decrement(host,w,&words[x],&words[y],compact)?;
+            words[z] = out;
+            (fault,None)
+        }
+        Visit::Ssa(index,node,pred) => {
+            let result = emit_node(host,node,pred,f.inputs,f.checks.len(),w,values,compact,gap,invalid)?;
+            if let Some(choice) = result.choice { host.remember(index,choice); }
+            note_fault(host,result.goal,result.same,values);
+            values.push(result.out);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(requested_wire(f,op,i,a,b,old(values).len(),old(words).len(),next)
+                    == Some(Visit::Ssa(index,node,pred)));
+                assert(node_output(node,old(values)@,old(host).levels(),
+                    old(host).levels()[old(w)[1] as int],f.checks.len(),result));
+                assert(values@ == old(values)@.push(result.out));
+            }
+            return Ok(());
+        }
+    };
+    note_fault(host,goal,source,values);
+    Ok(())
+}
+
+// One comparison updates the running condition, a branch wire, and a
+// fault. Unused outputs retain their original wires or the false wire.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), 1 <= step <= 6,
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (acc,branch,bad) = r.unwrap();
+        let le = lane_value(*a,t,64) <= lane_value(*b,t,64);
+        let on = t[enable as int];
+        &&& final(host).levels() == t
+        &&& (if step == 1 { t[acc as int] == (t[prior as int] && le) }
+            else if step == 5 { t[acc as int] == (t[prior as int] || !le) }
+            else { acc == prior })
+        &&& (if step == 2 { t[branch as int] == le } else { branch == enable })
+        &&& (if step <= 2 { bad == 1 }
+            else { t[bad as int] == (on && (if step == 3 { le } else { !le })) })
+    },
+))]
+pub(crate) fn emit_compare<H: GateHost>(host: &mut H, step: u64, a: &[u16;64], b: &[u16;64],
+    prior: u16, enable: u16, compact: bool) -> Result<(u16,u16,u16),String>
+{
+    let (_, [mode,fold,route]) = generated::omega_compare_step([step]);
+    let (_,test) = emit_lane(host,a,b,mode,false,false,1,compact)?;
+    let acc = if fold == 0 { prior } else { emit_gate(host,fold as u8,prior,test)? };
+    let branch = if route == 1 { test } else { enable };
+    let bad = if route >= 2 {
+        let violation = if route == 3 { emit_gate(host,0,test,test)? } else { test };
+        emit_gate(host,1,enable,violation)?
+    } else { 1 };
+    Ok((acc,branch,bad))
+}
+
+// Prefix induction on the actual ripple plans. If the incoming borrow
+// is bounded by the carry, subtracting a summand preserves that order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        ripple_ok(r.0,false,false), ripple_ok(r.1,true,true),
+        forall|x:bool,y:bool,c:bool,b:bool| (b ==> c) ==> {
+            let add = bit_outputs(r.0,x,y,c);
+            (#[trigger] bit_outputs(r.1,bit_outputs(r.0,x,y,c).0,y,b)).1 ==> add.1
+        },
+))]
+pub fn debit_plans() -> (BitPlan, BitPlan) {
+    (ripple_plan(false, false), ripple_plan(true, true))
+}
+
+// Three output flags followed by three local split pins. Debit rows
+// reserve the third flag and use the low sum as the next left input.
+type ProofPins = [u16;6];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn chain_safe(t: Seq<bool>, debit: bool, row: ProofPins) -> bool {
+        let a = t[row[0] as int];
+        let b = t[row[1] as int];
+        let c = t[row[2] as int];
+        if debit { b ==> a } else { c ==> a || b }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn chain_link(t: Seq<bool>, debit: bool, w: [u16;3], prev: ProofPins, row: ProofPins) -> bool {
+        let a = t[w[0] as int] as int;
+        let b = t[w[1] as int] as int;
+        let c = t[w[2] as int] as int;
+        let x = t[prev[0] as int] as int;
+        let y = t[prev[1] as int] as int;
+        let z = t[prev[2] as int] as int;
+        &&& row[3] == w[0] && row[4] == w[1]
+        &&& chain_safe(t,debit,row)
+        &&& if debit {
+            let total = a+b+x;
+            &&& row[5] == prev[0] && row[2] == 1
+            &&& t[row[0] as int] == (total >= 2)
+            &&& t[row[1] as int] == (total - (if total >= 2 { 2int } else { 0int }) < b+y)
+        } else {
+            &&& row[5] == w[2]
+            &&& t[row[0] as int] == (b < a+x)
+            &&& t[row[1] as int] == (c < b+y)
+            &&& t[row[2] as int] == (c < a+z)
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), i < 64,
+        ripple_ok(*add,false,false), ripple_ok(*sub,true,true),
+        i == 0 ==> prior == [1u16,1,1,1,1,1], chain_safe(old(host).levels(),debit,prior),
+    ensures r.is_ok() ==> {
+        &&& final(host).levels() == old(host).levels()
+        &&& r.unwrap().0 == i+1
+        &&& chain_safe(old(host).levels(),debit,r.unwrap().1)
+        &&& chain_link(old(host).levels(),debit,w,prior,r.unwrap().1)
+    },
+))]
+fn chain_bit<H: GateHost>(host: &mut H, i: usize, debit: bool, w: [u16;3],
+    prior: ProofPins, add: &BitPlan, sub: &BitPlan) -> Result<(usize,ProofPins),String>
+{
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(chain_link); }
+    let (_, [next,mode,l,r,x,m,n,y,p,q,z,a,b,c]) = generated::omega_chain([
+        i as u64,debit as u64,w[0] as u64,w[1] as u64,w[2] as u64,
+        prior[0] as u64,prior[1] as u64,prior[2] as u64,
+    ]);
+    let first = if mode == 1 { add } else { sub };
+    let (low,h) = emit_bits(host,first,l as u16,r as u16,x as u16)?.unwrap();
+    let left = if mode == 1 { low } else { m as u16 };
+    let k = emit_bits(host,sub,left,n as u16,y as u16)?.unwrap().1;
+    let last = if mode == 1 { 1 } else {
+        emit_bits(host,sub,p as u16,q as u16,z as u16)?.unwrap().1
+    };
+    Ok((next as usize,[h,k,last,a as u16,b as u16,c as u16]))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let rows = r.unwrap();
+        &&& final(host).levels() == old(host).levels()
+        &&& forall|i:int| 0 <= i < 64 ==> chain_link(old(host).levels(),debit,
+            [a[i],b[i],c[i]],if i == 0 { [1u16,1,1,1,1,1] } else { rows[i-1] },#[trigger] rows[i])
+    },
+))]
+pub(crate) fn proof_chain<H: GateHost>(host: &mut H, debit: bool, a: &[u16;64],
+    b: &[u16;64], c: &[u16;64]) -> Result<[ProofPins;64],String>
+{
+    let (add,sub) = debit_plans();
+    let mut rows = [[1u16,1,1,1,1,1];64];
+    let mut prior = [1u16,1,1,1,1,1];
+    let mut i = 0usize;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(ripple_ok(add,false,false) && ripple_ok(sub,true,true)),
+            verus_proof_expr!(prior == if i == 0 { [1u16,1,1,1,1,1] } else { rows[i-1] }),
+            verus_proof_expr!(chain_safe(host.levels(),debit,prior)),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> chain_link(host.levels(),debit,
+                [a[j],b[j],c[j]],if j == 0 { [1u16,1,1,1,1,1] } else { rows[j-1] },#[trigger] rows[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let (next,row) = chain_bit(host,i,debit,[a[i],b[i],c[i]],prior,&add,&sub)?;
+        rows[i] = row;
+        prior = row;
+        i = next;
+    }
+    Ok(rows)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires carry > 0, borrow > 0,
+    ensures r == (if carry == borrow || carry == 2 || borrow == 1 {
+        None
+    } else { Some([(-(carry as int)) as i32, borrow as i32]) }),
+))]
+pub fn debit_assumptions(carry: u16, borrow: u16) -> Option<[i32; 2]> {
+    let (_, [off, on]) = generated_lrat::omega_debit([carry as u64, borrow as u64]);
+    if off == 0 { None } else { Some([-(off as i32), on as i32]) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures ordered_gates(p),
+        forall|x:bool,y:bool,on:bool| #[trigger] bit_outputs(p,x,y,on) ==
+            (if post { (on && x && !y, on && y && !x) } else { (if on { x } else { y }, false) }),
+))]
+pub fn branch_plan(post: bool) -> BitPlan {
+    generated_wiring::omega_branch_bits([post as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()),
+    ensures r.is_ok() ==> {
+        let t = old(host).levels();
+        let (first,second) = r.unwrap();
+        let on = t[branch as int];
+        &&& final(host).levels() == t
+        &&& forall|j:int| 0 <= j < 64 ==> {
+            let x = t[left[j] as int];
+            let y = t[right[j] as int];
+            (t[#[trigger] first[j] as int],t[second[j] as int]) ==
+                (if post { (on && x && !y,on && !x && y) } else { (if on { x } else { y },false) })
+        }
+    },
+))]
+pub(crate) fn emit_branch<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16;64],
+    branch: u16, post: bool) -> Result<([u16;64],[u16;64]),String>
+{
+    let plan = branch_plan(post);
+    let mut first = [1u16;64];
+    let mut second = [1u16;64];
+    let mut i: usize = 0;
+    while i < 64 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64,
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(ordered_gates(plan)),
+            verus_proof_expr!(forall|x:bool,y:bool,on:bool| #[trigger] bit_outputs(plan,x,y,on) ==
+                (if post { (on && x && !y, on && y && !x) } else { (if on { x } else { y }, false) })),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> {
+                (host.levels()[#[trigger] first[j] as int],host.levels()[second[j] as int]) ==
+                    bit_outputs(plan,host.levels()[left[j] as int],host.levels()[right[j] as int],
+                        host.levels()[branch as int])
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-i,));
+        let (a,b) = emit_bits(host,&plan,left[i],right[i],branch)?.unwrap();
+        first[i] = a;
+        second[i] = b;
+        i += 1;
+    }
+    Ok((first,second))
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn literal_true(lit: i32, read: spec_fn(int) -> bool) -> bool {
+        if lit < 0 { !read(-lit) } else { lit > 0 && read(lit as int) }
+    }
+
+    pub open spec fn clause_true(row: [i32;3], read: spec_fn(int) -> bool) -> bool {
+        literal_true(row[0], read) || literal_true(row[1], read) || literal_true(row[2], read)
+    }
+
+    pub open spec fn nand_cnf(p: [[i32;3];3], read: spec_fn(int) -> bool) -> bool {
+        clause_true(p[0],read) && clause_true(p[1],read) && clause_true(p[2],read)
+    }
+}
+
+// Indices are local to the propagation table. The proof can also
+// contain unindexed children, so only displaced IDs need a map entry.
+pub(crate) struct Cnf {
+    pub(crate) clauses: Vec<[i32;3]>,
+    pub(crate) incident: Vec<[Vec<u32>;2]>,
+    pub(crate) units: Vec<u32>,
+    pub(crate) learned: std::collections::BTreeMap<usize,usize>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn cnf_hits(list: Seq<u32>, row: [i32;3], n: int, id: u32, w: int, b: int) -> Seq<u32>
+        decreases n
+    {
+        if n <= 0 { list } else {
+            let prefix = cnf_hits(list,row,n-1,id,w,b);
+            let lit = row[n-1];
+            if lit != 0 && lrat_var(lit) == w && occurrence_slot(lit) == b { prefix.push(id) }
+            else { prefix }
+        }
+    }
+
+    // Wire zero is padding and never has an occurrence. Use that key
+    // in the specification only to describe the initial unit queue.
+    pub closed spec fn cnf_ids(rows: Seq<[i32;3]>, w: int, b: int) -> Seq<u32>
+        decreases rows.len()
+    {
+        if rows.len() == 0 { Seq::empty() } else {
+            let prior = cnf_ids(rows.drop_last(),w,b);
+            let id = (rows.len()-1) as u32;
+            if w == 0 {
+                if rows.last()[1] == 0 { prior.push(id) } else { prior }
+            } else { cnf_hits(prior,rows.last(),3,id,w,b) }
+        }
+    }
+
+    impl Cnf {
+        pub closed spec fn indexed(&self) -> bool {
+            &&& lrat_bounds(self.clauses@,self.incident.len())
+            &&& lrat_queue(self.units@,self.clauses.len())
+            &&& lrat_index(self.incident@,self.clauses.len())
+            &&& self.units@ == cnf_ids(self.clauses@,0,0)
+            &&& forall|w:int,b:int| 0 <= w < self.incident.len() && 0 <= b < 2 ==>
+                #[trigger] self.incident@[w][b]@ == if w == 0 { Seq::empty() } else { cnf_ids(self.clauses@,w,b) }
+            &&& vstd::std_specs::btree::btree_map_inv(&self.learned)
+            &&& forall|k:usize| #[trigger] self.learned@.contains_key(k) ==> k < self.clauses.len()
+        }
+    }
+    pub closed spec fn cnf_row(row: [i32;3], n: int) -> bool {
+        &&& row[0] != 0 && (row[1] == 0 ==> row[2] == 0)
+        &&& forall|i:int| 0 <= i < 3 ==> lrat_var(#[trigger] row[i]) < n
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires id < 262144, cnf_row(row,old(rows).len() as int), lrat_index(old(rows)@,id as usize),
+        width == (if row[1]==0 {1int} else if row[2]==0 {2} else {3}),
+    ensures final(rows).len() == old(rows).len(),
+        lrat_index(final(rows)@,(id+1) as usize),
+        forall|w:int,b:int| 0 <= w < old(rows).len() && 0 <= b < 2 ==>
+            #[trigger] final(rows)@[w][b]@ == cnf_hits(old(rows)@[w][b]@,row,3,id,w,b),
+))]
+fn cnf_insert(rows: &mut Vec<[Vec<u32>;2]>, row: [i32;3], id: u32, width: usize) {
+    let mut k = 0;
+    while k < width {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            id < 262144, k <= width, width <= 3,
+            verus_proof_expr!(width == (if row[1]==0 {1int} else if row[2]==0 {2} else {3})),
+            rows.len() == old(rows).len(),
+            verus_proof_expr!(cnf_row(row,rows.len() as int)),
+            verus_proof_expr!(lrat_index(rows@,(id+1) as usize)),
+            verus_proof_expr!(forall|w:int,b:int| 0 <= w < rows.len() && 0 <= b < 2 ==>
+                #[trigger] rows@[w][b]@ == cnf_hits(old(rows)@[w][b]@,row,k as int,id,w,b)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((width-k,));
+        let lit = row[k];
+        let var = lrat_variable(lit);
+        let side = occurrence(lit);
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<Seq<[Vec<u32>;2]>> = verus_exec_expr!(Ghost(rows@));
+        rows[var][side].push(id);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(lit != 0);
+            assert forall|w:int,b:int| 0 <= w < rows.len() && 0 <= b < 2 implies
+                #[trigger] rows@[w][b]@ == cnf_hits(old(rows)@[w][b]@,row,k+1,id,w,b) &&
+                lrat_queue(rows@[w][b]@,(id+1) as usize) by {
+                if w == var && b == side {
+                    assert(rows@[w][b]@ == before@[w][b]@.push(id));
+                } else { assert(rows@[w][b]@ == before@[w][b]@); }
+                assert(lrat_queue(before@[w][b]@,(id+1) as usize));
+            }
+        }
+        k += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal_with_fuel(cnf_hits,4); }
+}
+
+impl Cnf {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).indexed(), old(self).clauses.len() < 262144,
+            cnf_row(row,old(self).incident.len() as int),
+        ensures final(self).indexed(), final(self).incident.len() == old(self).incident.len(),
+            final(self).clauses@ == old(self).clauses@.push(row),
+            final(self).learned@ == old(self).learned@,
+    ))]
+    fn cnf_push(&mut self, row: [i32;3]) {
+        let id = self.clauses.len() as u32;
+        let (unit, width) = clause_arity(row[1],row[2]);
+        if unit { self.units.push(id); }
+        cnf_insert(&mut self.incident,row,id,width);
+        self.clauses.push(row);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.clauses@.drop_last(),old(self).clauses@));
+            reveal_with_fuel(cnf_hits,4);
+        }
+    }
+
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0 < count <= 65536,
+    ensures r.indexed(), r.clauses.len() == 0, r.incident.len() == count, r.learned@ == Map::empty(),
+))]
+fn cnf_empty(count: usize) -> Cnf {
+    let mut incident: Vec<[Vec<u32>;2]> = Vec::with_capacity(count);
+    while incident.len() < count {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            incident.len() <= count,
+            verus_proof_expr!(forall|i:int,j:int| 0 <= i < incident.len() && 0 <= j < 2 ==>
+                (#[trigger] incident@[i][j]@).len() == 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((count-incident.len(),));
+        incident.push([Vec::new(),Vec::new()]);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i:int,j:int| 0 <= i < incident.len() && 0 <= j < 2 implies
+            #[trigger] incident@[i][j]@ == Seq::<u32>::empty() by {
+            assert(ext_equal(incident@[i][j]@,Seq::<u32>::empty()));
+        }
+    }
+    Cnf { clauses: Vec::new(), incident, units: Vec::new(), learned: std::collections::BTreeMap::new() }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn cnf_gate(rows: Seq<[i32;3]>, i: int, inputs: int, gate: (u16,u16)) -> bool {
+        let (x,y) = gate;
+        let z = 3+inputs+i;
+        let k = 2+3*i;
+        &&& rows[k] == [x as i32,z as i32,0]
+        &&& rows[k+1] == [y as i32,z as i32,0]
+        &&& rows[k+2] == if x == y { [(-(x as int)) as i32,(-(z as int)) as i32,0] }
+            else { [(-(x as int)) as i32,(-(y as int)) as i32,(-(z as int)) as i32] }
+    }
+
+    pub closed spec fn cnf_wires(inputs: u16, gates: Seq<(u16,u16)>) -> bool {
+        &&& inputs+gates.len() <= 65533
+        &&& forall|i:int| 0 <= i < gates.len() ==> {
+            let pair = #[trigger] gates[i];
+            0 < pair.0 < 3+inputs+i && 0 < pair.1 < 3+inputs+i
+        }
+    }
+
+    pub closed spec fn cnf_prefix(rows: Seq<[i32;3]>, inputs: u16, gates: Seq<(u16,u16)>,
+        filter: u16, bad: u16, at: int) -> bool {
+        let k = if at < 2 { 0int } else if at < 2+gates.len() { at-2 } else { gates.len() as int };
+        &&& rows.len() == at+2*k
+        &&& at >= 1 ==> rows[0] == [(-1) as i32,0,0]
+        &&& at >= 2 ==> rows[1] == [2,0,0]
+        &&& forall|i:int| 0 <= i < k ==>
+            #[trigger] cnf_gate(rows,i,inputs as int,gates[i])
+        &&& at >= 3+gates.len() ==> rows[2+3*k] == [filter as i32,0,0]
+        &&& at >= 4+gates.len() ==> rows[3+3*k] == [bad as i32,0,0]
+    }
+}
+
+impl Cnf {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).indexed(), old(self).clauses.len()+3 <= 262144,
+            0 < a < z, 0 < b < z, z < old(self).incident.len(),
+        ensures final(self).indexed(), final(self).incident.len() == old(self).incident.len(),
+            final(self).learned@ == old(self).learned@,
+            final(self).clauses@.take(old(self).clauses.len() as int) == old(self).clauses@,
+            final(self).clauses.len() == old(self).clauses.len()+3,
+            forall|i:int,n:int| 2+3*i == old(self).clauses.len() && n+3+i == z ==>
+                #[trigger] cnf_gate(final(self).clauses@,i,n,(a,b)),
+    ))]
+    fn cnf_nand(&mut self, a: u16, b: u16, z: u16) {
+        let [first,second,third] = nand_clauses(a,b,z);
+        self.cnf_push(first);
+        self.cnf_push(second);
+        self.cnf_push(third);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.clauses@.take(old(self).clauses.len() as int),old(self).clauses@));
+            assert(ext_equal(first,[a as i32,z as i32,0]));
+            assert(ext_equal(second,[b as i32,z as i32,0]));
+            if a == b {
+                assert(ext_equal(third,[(-(a as int)) as i32,(-(z as int)) as i32,0]));
+            } else {
+                assert(ext_equal(third,[(-(a as int)) as i32,(-(b as int)) as i32,(-(z as int)) as i32]));
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).indexed(), old(self).clauses.len() < 262144, id > 0,
+            1 <= assumed.len() <= 3,
+            forall|i:int| 0 <= i < assumed.len() ==>
+                0 < lrat_var(#[trigger] assumed@[i]) < old(self).incident.len(),
+        ensures final(self).indexed(), final(self).incident.len() == old(self).incident.len(),
+            final(self).clauses.len() == old(self).clauses.len()+1,
+            final(self).clauses@.drop_last() == old(self).clauses@,
+            forall|i:int| 0 <= i < 3 ==> #[trigger] final(self).clauses@.last()[i]
+                == if i < assumed.len() { -(assumed@[i] as int) } else { 0int },
+            lrat_id(final(self).learned@,old(self).clauses.len()) == id,
+            forall|k:usize| k < old(self).clauses.len() ==>
+                #[trigger] lrat_id(final(self).learned@,k) == lrat_id(old(self).learned@,k),
+    ))]
+    pub(crate) fn index_lemma(&mut self, assumed: &[i32], id: usize) {
+        let index = self.clauses.len();
+        let mut row = [0;3];
+        let mut i = 0;
+        while i < assumed.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= assumed.len(), assumed.len() <= 3,
+                verus_proof_expr!(forall|j:int| 0 <= j < 3 ==>
+                    #[trigger] row[j] == if j < i { -(assumed@[j] as int) } else { 0int }),
+                verus_proof_expr!(forall|j:int| 0 <= j < assumed.len() ==>
+                    0 < lrat_var(#[trigger] assumed@[j]) < self.incident.len() <= 65536),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((assumed.len()-i,));
+            row[i] = learned_literal(assumed[i]);
+            i += 1;
+        }
+        self.cnf_push(row);
+        if displaced(index,id) { self.learned.insert(index,id); }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(self.clauses@.drop_last(),old(self).clauses@)); }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.indexed(),
+            forall|i:int| 0 <= i < assumed.len() ==> 0 < lrat_var(#[trigger] assumed@[i]) < self.incident.len(),
+        ensures match r {
+            Err(v) => v.len() == self.incident.len() && lrat_states(v@)
+                && lrat_final(assumed@,v@,assumed.len() as int),
+            Ok(hints) => hints.len() > 0,
+        },
+    ))]
+    pub(crate) fn propagate(&self, assumed: &[i32]) -> Result<Vec<usize>, Vec<[u8;2]>> {
+        lrat_propagate(&self.clauses,&self.incident,&self.units,&self.learned,assumed)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires cnf_wires(inputs,gates@),
+        0 < filter < 3+inputs+gates.len(), 0 < bad < 3+inputs+gates.len(),
+    ensures r.indexed(), r.incident.len() == 3+inputs+gates.len(), r.learned@ == Map::empty(),
+        cnf_prefix(r.clauses@,inputs,gates@,filter,bad,gates.len()+4),
+        r.clauses.len() == 3*gates.len()+4,
+))]
+pub(crate) fn circuit_cnf(inputs: u16, gates: &[(u16,u16)], filter: u16, bad: u16) -> Cnf {
+    let mut table = cnf_empty(3+inputs as usize+gates.len());
+    let units = cnf_units(filter,bad);
+    let mut at: usize = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            at <= gates.len()+4,
+            verus_proof_expr!(cnf_wires(inputs,gates@)),
+            verus_proof_expr!(0 < filter < 3+inputs+gates.len() && 0 < bad < 3+inputs+gates.len()),
+            verus_proof_expr!(units == [(-1) as i32,2,filter as i32,bad as i32]),
+            verus_proof_expr!(table.indexed() && table.learned@ == Map::empty()),
+            verus_proof_expr!(table.incident.len() == 3+inputs+gates.len()),
+            verus_proof_expr!(cnf_prefix(table.clauses@,inputs,gates@,filter,bad,at as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((gates.len()+4-at,));
+        let (_, [action,next,z]) = generated_lrat::omega_cnf_step([inputs as u64,gates.len() as u64,at as u64]);
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<[i32;3]>> = verus_exec_expr!(Ghost(table.clauses@));
+        match action {
+            5 => return table,
+            4 => {
+                let (a,b) = gates[at-2];
+                table.cnf_nand(a,b,z as u16);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(cnf_gate(table.clauses@,at-2,inputs as int,gates@[at-2])); }
+            }
+            _ => table.cnf_push([units[action as usize],0,0]),
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let k = if at < 2 {0int} else if at < gates.len()+2 {at-2} else {gates.len() as int};
+            assert forall|i:int| 0 <= i < k implies
+                #[trigger] cnf_gate(table.clauses@,i,inputs as int,gates@[i]) by {
+                assert(cnf_gate(prior@,i,inputs as int,gates@[i]));
+            }
+        }
+        at = next as usize;
+    }
+}
+
+// Both the final fault set and a comparison path use the same open inputs.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn cone_seed(roots: Seq<u16>, n: nat, count: int) -> Seq<bool>
+        decreases count
+    {
+        if count <= 0 { Seq::new(n, |_: int| false) }
+        else { cone_seed(roots,n,count-1).update(roots[count-1] as int,true) }
+    }
+
+    pub closed spec fn cone_marks(first: int, gates: Seq<(u16,u16)>, seed: Seq<bool>, left: int)
+        -> Seq<bool>
+        decreases gates.len()-left
+    {
+        if left >= gates.len() { seed }
+        else {
+            let live = cone_marks(first,gates,seed,left+1);
+            if live[first+left] {
+                live.update(gates[left].0 as int,true).update(gates[left].1 as int,true)
+            } else { live }
+        }
+    }
+
+    pub closed spec fn cone_list(live: Seq<bool>, states: Seq<[u8;2]>, end: int) -> Seq<u16>
+        decreases end
+    {
+        if end <= 3 { Seq::empty() }
+        else {
+            let s = cone_list(live,states,end-1);
+            if live[end-1] && states[end-1][0] == 1 { s.push((end-1) as u16) } else { s }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires cnf_wires(inputs,gates@), states.len() == 3+inputs+gates.len(),
+        lrat_states(states@),
+        forall|i:int| 0 <= i < roots.len() ==> 0 < #[trigger] roots@[i] < states.len(),
+    ensures r.1 == 3+inputs,
+        r.0@ == cone_list(cone_marks(3+inputs,gates@,
+            cone_seed(roots@,states@.len(),roots.len() as int),0),states@,3+inputs),
+        forall|j:int| 0 <= j < r.0.len() ==>
+            3 <= #[trigger] r.0@[j] < r.1 && states@[r.0@[j] as int][0] == 1,
+        forall|j:int,k:int| 0 <= j < k < r.0.len() ==> #[trigger] r.0@[j] < #[trigger] r.0@[k],
+))]
+pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], roots: &[u16])
+    -> (Vec<u16>,usize) {
+    let first = 3+inputs as usize;
+    let mut live = vec![false; states.len()];
+    let mut at = 0usize;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(live@,Seq::new(states@.len(),|_:int| false))); }
+    while at < roots.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            at <= roots.len(), live.len() == states.len(),
+            verus_proof_expr!(forall|j:int| 0 <= j < roots.len() ==> 0 < #[trigger] roots@[j] < states.len()),
+            verus_proof_expr!(live@ == cone_seed(roots@,states@.len(),at as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((roots.len()-at,));
+        live[roots[at] as usize] = true;
+        at += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(live@ == cone_seed(roots@,states@.len(),at as int)); }
+    }
+
+    #[cfg(verus_keep_ghost)]
+    let seed: Ghost<Seq<bool>> = verus_exec_expr!(Ghost(live@));
+    let mut left = gates.len();
+    while left != 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            left <= gates.len(), live.len() == states.len(),
+            verus_proof_expr!(first == 3+inputs && states.len() == first+gates.len()),
+            verus_proof_expr!(cnf_wires(inputs,gates@)),
+            verus_proof_expr!(live@ == cone_marks(first as int,gates@,seed@,left as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((left,));
+        left = lrat_previous(left);
+        let (a,b) = gates[left];
+        let [mode,x,y] = rewire(a,b,0,live[first+left]);
+        if mode == REBUILD {
+            live[x as usize] = true;
+            live[y as usize] = true;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(live@ == cone_marks(first as int,gates@,seed@,left as int)); }
+    }
+
+    let mut out = Vec::new();
+    let mut i = 3usize;
+    while i < first {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            3 <= i, i <= first, first <= 65536, first <= live.len(), live.len() == states.len(),
+            verus_proof_expr!(lrat_states(states@)),
+            verus_proof_expr!(out@ == cone_list(live@,states@,i as int)),
+            verus_proof_expr!(forall|j:int| 0 <= j < out.len() ==>
+                3 <= #[trigger] out@[j] < i && states@[out@[j] as int][0] == 1),
+            verus_proof_expr!(forall|j:int,k:int| 0 <= j < k < out.len() ==>
+                #[trigger] out@[j] < #[trigger] out@[k]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((first-i,));
+        if focus(false,live[i],states[i][0]) {
+            out.push(i as u16);
+        }
+        i += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(out@ == cone_list(live@,states@,i as int)); }
+    }
+    (out,first)
+}
+
+// Carry the exact i32 bit pattern through the unsigned Omega interface.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r as i32 == lit,
+))]
+fn literal_word(lit: i32) -> u64 {
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(lit as u32 as u64 as i32 == lit) by(bit_vector); }
+    lit as u32 as u64
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    requires a > 0, b > 0, z > 0,
+    ensures p[0][0] == a && p[0][1] == z && p[0][2] == 0,
+        p[1][0] == b && p[1][1] == z && p[1][2] == 0,
+        p[2][0] == -(a as int),
+        p[2][1] == (if a == b { -(z as int) } else { -(b as int) }),
+        p[2][2] == (if a == b { 0int } else { -(z as int) }),
+        forall|read: spec_fn(int) -> bool| #[trigger] nand_cnf(p,read) ==
+            (read(z as int) == !(read(a as int) && read(b as int))),
+))]
+pub fn nand_clauses(a: u16, b: u16, z: u16) -> [[i32; 3]; 3] {
+    let (_, [p,q,r,s,t,u,v,w,x]) = generated_lrat::omega_nand([
+        a as u64, b as u64, z as u64,
+        literal_word(-(a as i32)), literal_word(-(b as i32)), literal_word(-(z as i32)),
+    ]);
+    [[p as i32, q as i32, r as i32], [s as i32, t as i32, u as i32],
+        [v as i32, w as i32, x as i32]]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == -1, r[1] == 2, r[2] == filter, r[3] == bad,
+))]
+pub fn cnf_units(filter: u16, bad: u16) -> [i32; 4] {
+    let (_, [f, t, a, b, sign]) = generated_lrat::omega_units([filter as u64, bad as u64]);
+    [[f as i32, -(f as i32)][sign as usize], t as i32, a as i32, b as i32]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (second == 0),
+        r.1 == (if second == 0 { 1int } else if third == 0 { 2 } else { 3 }),
+))]
+pub fn clause_arity(second: i32, third: i32) -> (bool, usize) {
+    let (_, [unit, count]) = generated_lrat::omega_arity([(second != 0) as u64, (third != 0) as u64]);
+    (unit == 1, count as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if n < 0 { 2int } else if n > 0 { 1 } else { 0 }),
+))]
+fn polarity(n: i32) -> u64 {
+    if n < 0 { 2 } else if n > 0 { 1 } else { 0 }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn occurrence_slot(lit: i32) -> int {
+        if lit < 0 { 1 } else { 0 }
+    }
+
+    pub open spec fn literal_state(lit: i32, value: i32) -> int {
+        if lit == 0 { 0 }
+        else if value == 0 { 1 }
+        else if (lit > 0) == (value > 0) { 2 }
+        else { 0 }
+    }
+}
+
+/// Cache both polarities once per assignment. Slot zero is padding.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == (if padding || value < 0 { 0int } else if value == 0 { 1 } else { 2 }),
+        r[1] == (if padding || value > 0 { 0int } else if value == 0 { 1 } else { 2 }),
+        forall|lit: i32| (lit == 0) == padding ==>
+            r[occurrence_slot(lit)] == #[trigger] literal_state(lit, value),
+))]
+pub fn assigned(padding: bool, value: i32) -> [u8; 2] {
+    let (_, [pos, neg]) = generated_lrat::omega_assigned([padding as u64, polarity(value)]);
+    [pos as u8, neg as u8]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == occurrence_slot(lit), r < 2,
+))]
+pub fn occurrence(lit: i32) -> usize {
+    generated_lrat::omega_bucket([polarity(lit)]).1[0] as usize
+}
+
+// In a bucket for this variable, every nonzero literal left out of the
+// queue is true. Its clause cannot be a unit or a conflict.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires positive == 0 || positive == 2,
+    ensures r < 2, (r == 1) == (positive == 2),
+        forall|lit: i32| lit != 0 ==>
+            (#[trigger] occurrence_slot(lit) != r) == ((lit > 0) == (positive == 2)),
+))]
+pub fn wake(positive: u8) -> usize {
+    generated_lrat::omega_bucket([positive as u64]).1[0] as usize
+}
+
+/// Two open literals cannot be a reason, even if the third is false.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires states[0] <= 2, states[1] <= 2, states[2] <= 2,
+    ensures r.0 <= 4,
+        (r.0 == 0) == (states[0] == 0 && states[1] == 0 && states[2] == 0),
+        (r.0 == 1) == (states[0] == 1 && states[1] == 0 && states[2] == 0),
+        (r.0 == 2) == (states[0] == 0 && states[1] == 1 && states[2] == 0),
+        (r.0 == 3) == (states[0] == 0 && states[1] == 0 && states[2] == 1),
+        (r.0 == 4) == (states[0] == 2 || states[1] == 2 || states[2] == 2 ||
+            (states[0] == 1 && states[1] == 1) || (states[0] == 1 && states[2] == 1) ||
+            (states[1] == 1 && states[2] == 1)),
+        r.1 == (if 1 <= r.0 <= 3 { ids[r.0 - 1] as int } else { 0int }),
+))]
+pub fn propagation(ids: [i32; 3], states: [u64; 3]) -> (u64, i32) {
+    let (_, [pos, unit]) = generated_lrat::omega_propagate([
+        states[0], states[1], states[2],
+        literal_word(ids[0]), literal_word(ids[1]), literal_word(ids[2]),
+    ]);
+    (pos, unit as i32)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires index <= 262144,
+    ensures r == (if !needed { 0int } else if learned != 0 { learned as int } else { index+1 }),
+))]
+pub fn reason(needed: bool, index: usize, learned: usize) -> usize {
+    generated_lrat::omega_reason([needed as u64, index as u64, learned as u64]).1[0] as usize
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires index <= 262144,
+    ensures r == (id != index+1),
+))]
+pub fn displaced(index: usize, id: usize) -> bool {
+    generated_lrat::omega_displaced([index as u64, id as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires left > 0,
+    ensures r + 1 == left,
+))]
+fn lrat_previous(left: usize) -> usize {
+    generated_lrat::omega_trace([left as u64]).1[0] as usize
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn lrat_var(x: i32) -> int { if x < 0 { -(x as int) } else { x as int } }
+
+    pub open spec fn lrat_bounds(c: Seq<[i32;3]>, n: usize) -> bool {
+        &&& 0 < n <= 65536 && c.len() <= 262144
+        &&& forall|i:int, j:int| 0 <= i < c.len() && 0 <= j < 3 ==>
+            lrat_var(#[trigger] c[i][j]) < n
+    }
+
+    pub open spec fn lrat_trail(t: Seq<(usize,usize)>, n: usize, m: usize) -> bool {
+        forall|i:int| 0 <= i < t.len() ==> (#[trigger] t[i]).0 < n && t[i].1 < m
+    }
+
+    pub open spec fn lrat_id(ids: Map<usize,usize>, id: usize) -> usize {
+        if ids.contains_key(id) && ids[id] != 0 { ids[id] } else { (id+1) as usize }
+    }
+
+    // Follow dependencies from the final conflict back through its causes.
+    pub closed spec fn lrat_suffix(c: Seq<[i32;3]>, ids: Map<usize,usize>,
+                                  n: usize, t: Seq<(usize,usize)>, i: int)
+        -> (Seq<bool>,Seq<usize>)
+        decreases t.len() - i,
+    {
+        if i >= t.len() { (Seq::new(n as nat, |k:int| k == 0), Seq::empty()) }
+        else {
+            let (need, out) = lrat_suffix(c, ids, n, t, i+1);
+            let (v,id) = t[i];
+            let row = c[id as int];
+            let hint = lrat_id(ids,id);
+            if need[v as int] {
+                (need.update(lrat_var(row[0]),true).update(lrat_var(row[1]),true)
+                    .update(lrat_var(row[2]),true),out.push(hint))
+            } else { (need,out) }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == lrat_var(x),
+))]
+fn lrat_variable(x: i32) -> usize {
+    if x < 0 { (-(x as i64)) as usize } else { x as usize }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(out).len() == old(out).len(),
+        forall|i:int| 0 <= i < old(out).len() ==>
+            #[trigger] final(out)@[i] == old(out)@[old(out).len()-1-i],
+))]
+fn lrat_restore(out: &mut Vec<usize>) {
+    let mut left = 0;
+    let mut right = out.len();
+    while left < right {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(out.len() == old(out).len() && left + right == out.len()),
+            verus_proof_expr!(forall|i:int| 0 <= i < out.len() ==> #[trigger] out@[i] ==
+                if left <= i < right { old(out)@[i] } else { old(out)@[out.len()-1-i] }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((right,));
+        right = lrat_previous(right);
+        let x = out[left];
+        out[left] = out[right];
+        out[right] = x;
+        left += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires lrat_bounds(clauses@,wires), lrat_trail(trail@,wires,clauses.len()),
+        vstd::std_specs::btree::btree_map_inv(learned),
+    ensures ({
+        let rev = lrat_suffix(clauses@,learned@,wires,trail@,0).1;
+        &&& trail.len() > 0 && trail@.last().0 == 0 ==>
+            r.len() > 0 && r@.last() == lrat_id(learned@,trail@.last().1)
+        &&& r.len() == rev.len()
+        &&& forall|i:int| 0 <= i < r.len() ==> #[trigger] r@[i] == rev[r.len()-1-i]
+    }),
+))]
+pub(crate) fn lrat_hints(clauses: &[[i32;3]], learned: &std::collections::BTreeMap<usize,usize>,
+                        wires: usize, trail: &[(usize,usize)]) -> Vec<usize> {
+    let mut needed = vec![false; wires];
+    needed[0] = true;
+    let mut hints = Vec::new();
+    let mut left = trail.len();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(needed@, Seq::new(wires as nat, |k:int| k == 0)));
+        reveal(lrat_suffix);
+    }
+    while left != 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            left <= trail.len(), needed.len() == wires,
+            verus_proof_expr!(left == trail.len() ==> needed@[0] && hints.len() == 0),
+            verus_proof_expr!(left < trail.len() && trail@.last().0 == 0 ==>
+                hints.len() > 0 && hints@[0] == lrat_id(learned@,trail@.last().1)),
+            verus_proof_expr!(vstd::std_specs::btree::btree_map_inv(learned)),
+            verus_proof_expr!(lrat_bounds(clauses@,wires) && lrat_trail(trail@,wires,clauses.len())),
+            verus_proof_expr!((needed@, hints@) == lrat_suffix(clauses@,learned@,wires,trail@,left as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((left,));
+        left = lrat_previous(left);
+        let (variable, id) = trail[left];
+        let entry = learned.get(&id);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::std_specs::btree::lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq(learned, &id, entry);
+        }
+        let prior = match entry { Some(&x) => x, None => 0 };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((needed@, hints@) == lrat_suffix(clauses@,learned@,wires,trail@,left+1));
+            assert(prior == if learned@.contains_key(id) { learned@[id] } else { 0usize });
+            reveal_with_fuel(lrat_suffix, 1);
+        }
+        let hint = reason(needed[variable], id, prior);
+        if hint != 0 {
+            hints.push(hint);
+            let [a,b,c] = clauses[id];
+            needed[lrat_variable(a)] = true;
+            needed[lrat_variable(b)] = true;
+            needed[lrat_variable(c)] = true;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(needed@ == lrat_suffix(clauses@,learned@,wires,trail@,left as int).0);
+            assert(hints@ == lrat_suffix(clauses@,learned@,wires,trail@,left as int).1);
+        }
+    }
+    lrat_restore(&mut hints);
+    hints
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn lrat_queue(q: Seq<u32>, m: usize) -> bool {
+        forall|i:int| 0 <= i < q.len() ==> #[trigger] q[i] < m
+    }
+
+    pub open spec fn lrat_index(rows: Seq<[Vec<u32>;2]>, m: usize) -> bool {
+        forall|i:int, j:int| 0 <= i < rows.len() && 0 <= j < 2 ==>
+            lrat_queue(#[trigger] rows[i][j]@, m)
+    }
+
+    pub open spec fn lrat_states(s: Seq<[u8;2]>) -> bool {
+        &&& 0 < s.len() && s[0][0] == 0 && s[0][1] == 0
+        &&& forall|i:int| 0 < i < s.len() ==> (#[trigger] s[i])[0] + s[i][1] == 2
+    }
+
+    pub open spec fn lrat_conflict(s: Seq<[u8;2]>, row: [i32;3]) -> bool {
+        forall|j:int| 0 <= j < 3 ==>
+            s[lrat_var(#[trigger] row[j])][occurrence_slot(row[j])] == 0
+    }
+
+    pub open spec fn lrat_final(a: Seq<i32>, s: Seq<[u8;2]>, end: int) -> bool {
+        forall|i:int| 0 <= i < end &&
+            (forall|j:int| i < j < end ==> lrat_var(a[i]) != lrat_var(#[trigger] a[j]))
+            ==> s[lrat_var(#[trigger] a[i])][0] == (if a[i] > 0 { 2int } else { 0int })
+    }
+
+    pub closed spec fn lrat_free(s: Seq<[u8;2]>) -> nat
+        decreases s.len()
+    {
+        if s.len() == 0 { 0 }
+        else { lrat_free(s.drop_last()) + if s.last()[0] == 1 { 1nat } else { 0nat } }
+    }
+
+    proof fn lrat_fewer(s: Seq<[u8;2]>, i: int, v: [u8;2])
+        requires 0 <= i < s.len(), s[i][0] == 1, v[0] != 1,
+        ensures lrat_free(s.update(i,v)) < lrat_free(s),
+        decreases s.len()
+    {
+        if i == s.len()-1 {
+            assert(ext_equal(s.update(i,v).drop_last(), s.drop_last()));
+        } else {
+            assert(ext_equal(s.update(i,v).drop_last(), s.drop_last().update(i,v)));
+            lrat_fewer(s.drop_last(),i,v);
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 2, at <= end,
+    ensures at == end ==> r.0 == phase+1 && r.1 == 0,
+        at < end ==> r.0 == phase && r.1 == at+1,
+))]
+fn lrat_advance(phase: u64, at: usize, end: usize) -> (u64,usize) {
+    let (_, [next,left]) = generated_lrat::omega_queue([phase, (end-at) as u64]);
+    (next, if next == phase { end-left as usize } else { 0 })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires i < rows.len(), positive == 0 || positive == 2,
+    ensures final(q)@ == old(q)@ + rows@[i as int][if positive == 2 { 1int } else { 0 }]@,
+))]
+fn lrat_wake(q: &mut Vec<u32>, rows: &[[Vec<u32>;2]], i: usize, positive: u8) {
+    q.extend_from_slice(&rows[i][wake(positive)]);
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires lrat_states(values@), lrat_var(lit) < values.len(),
+    ensures r <= 2, r == values@[lrat_var(lit)][occurrence_slot(lit)],
+        r == 1 ==> lit != 0 && values@[lrat_var(lit)][0] == 1,
+))]
+fn lrat_state(values: &[[u8;2]], lit: i32) -> u64 {
+    values[lrat_variable(lit)][occurrence(lit)] as u64
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires lrat_bounds(clauses@,rows.len()), lrat_index(rows@,clauses.len()),
+        lrat_queue(units@,clauses.len()), vstd::std_specs::btree::btree_map_inv(learned),
+        forall|i:int| 0 <= i < assumed.len() ==> 0 < lrat_var(#[trigger] assumed@[i]) < rows.len(),
+    ensures match r {
+        Err(v) => v.len() == rows.len() && lrat_states(v@) && lrat_final(assumed@,v@,assumed.len() as int),
+        Ok(hints) => hints.len() > 0 && exists|id:usize,s:Seq<[u8;2]>|
+            id < clauses.len() && lrat_states(s) && s.len() == rows.len() &&
+            lrat_final(assumed@,s,assumed.len() as int) &&
+            #[trigger] lrat_conflict(s,clauses@[id as int]) && hints@.last() == lrat_id(learned@,id),
+    },
+))]
+pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: &[u32],
+    learned: &std::collections::BTreeMap<usize,usize>, assumed: &[i32])
+    -> Result<Vec<usize>, Vec<[u8;2]>>
+{
+    let mut values = vec![assigned(false,0); rows.len()];
+    values[0] = assigned(true,0);
+    let mut q = Vec::new();
+    q.extend_from_slice(units);
+    let (mut phase, mut cursor) = (0,0);
+    while phase < 2 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase <= 2, cursor <= assumed.len(), phase != 2 || cursor == 0,
+            verus_proof_expr!(lrat_final(assumed@,values@,if phase == 0 {cursor as int} else {assumed.len() as int})),
+            values.len() == rows.len(),
+            verus_proof_expr!(lrat_states(values@) && lrat_queue(q@,clauses.len())),
+            verus_proof_expr!(lrat_index(rows@,clauses.len())),
+            verus_proof_expr!(forall|i:int| 0 <= i < assumed.len() ==>
+                0 < lrat_var(#[trigger] assumed@[i]) < rows.len()),
+            verus_proof_expr!(forall|i:int| 0 <= i < assumed.len() && (phase > 0 || i < cursor) ==>
+                values@[lrat_var(#[trigger] assumed@[i])][0] != 1),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((2-phase,assumed.len()-cursor));
+        let (next,at) = lrat_advance(phase,cursor,assumed.len());
+        if next == phase {
+            let lit = assumed[cursor];
+            let i = lrat_variable(lit);
+            if phase == 0 { values[i] = assigned(false,lit); }
+            else { lrat_wake(&mut q,rows,i,values[i][0]); }
+        }
+        phase = next;
+        cursor = at;
+    }
+    let mut trail = Vec::new();
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            cursor <= q.len(), values.len() == rows.len(),
+            verus_proof_expr!(lrat_states(values@) && lrat_queue(q@,clauses.len())),
+            verus_proof_expr!(lrat_index(rows@,clauses.len()) && lrat_bounds(clauses@,rows.len())),
+            verus_proof_expr!(lrat_trail(trail@,rows.len(),clauses.len())),
+            verus_proof_expr!(lrat_final(assumed@,values@,assumed.len() as int)),
+            verus_proof_expr!(vstd::std_specs::btree::btree_map_inv(learned)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((verus_proof_expr!(lrat_free(values@)),q.len()-cursor));
+        let (next,at) = lrat_advance(2,cursor,q.len());
+        if next == 3 { return Err(values); }
+        let id = q[cursor] as usize;
+        cursor = at;
+        let row = clauses[id];
+        let states = [lrat_state(&values,row[0]),lrat_state(&values,row[1]),lrat_state(&values,row[2])];
+        let (pos,lit) = propagation(row,states);
+        if pos == 4 { continue; }
+        let i = lrat_variable(lit);
+        trail.push((i,id));
+        if pos == 0 {
+            let hints = lrat_hints(clauses,learned,values.len(),&trail);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(trail@.last().0 == 0);
+                assert(lrat_conflict(values@,clauses@[id as int]));
+                assert(hints@.last() == lrat_id(learned@,id));
+            }
+            return Ok(hints);
+        }
+        let pair = assigned(false,lit);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lrat_fewer(values@,i as int,pair);
+        }
+        values[i] = pair;
+        lrat_wake(&mut q,rows,i,pair[0]);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (if conflict { 1int } else if !available { if choice { 6 } else { 0 } } else if yes { 2 }
+        else if no { 3 } else if width >= 128 { 5 } else { 4 }),
+        r.0 == 4 ==> width + 1 <= 128 && !yes && !no,
+        r.1[0] == wire, r.1[1] == -(wire as int),
+))]
+pub fn rup_split(conflict: bool, available: bool, choice: bool, yes: bool, no: bool, width: usize, wire: u16)
+    -> (u64, [i32; 2])
+{
+    let (_, [action, a, b]) = generated_lrat::omega_split([
+        conflict as u64, available as u64, choice as u64, yes as u64, no as u64, width as u64,
+    ]);
+    let signs = [wire as i32, -(wire as i32)];
+    (action, [signs[a as usize], signs[b as usize]])
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Probe {
+    Empty,
+    Choice,
+    Listed(usize),
+    Comparison(usize),
+    Sweep(usize, usize),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 2,
+    ensures match r {
+        Probe::Choice => kind == 0,
+        Probe::Listed(i) => kind == 1 && i + 1 == left,
+        Probe::Comparison(i) => kind == 2 && i + 1 == left,
+        Probe::Sweep(start, stop) => kind > 0 && left == 0 && start == 3 && start < stop == end,
+        Probe::Empty => kind > 0 && left == 0 && end <= 3,
+    },
+))]
+pub fn probe(kind: u64, left: usize, end: usize) -> Probe {
+    let [action, last, start] = generated_lrat::omega_probe([kind, left as u64, end as u64]).1;
+    match action {
+        1 => Probe::Choice,
+        2 => Probe::Listed(last as usize),
+        3 => Probe::Comparison(last as usize),
+        4 => Probe::Sweep(start as usize, end),
+        _ => Probe::Empty,
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn eligible_input(lists: Seq<[Vec<u32>; 2]>, values: Seq<[u8; 2]>, i: int) -> bool {
+        values[i][0] == 1 && (lists[i][0]@.len() > 0 || lists[i][1]@.len() > 0)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start <= end <= 65536, end <= lists.len(), end <= values.len(),
+        forall|i: int| start <= i < end ==> (#[trigger] values@[i])[0] <= 2,
+    ensures match r {
+        Some(w) => start <= w < end && eligible_input(lists@,values@,w as int)
+            && forall|i: int| w < i < end ==> !#[trigger] eligible_input(lists@,values@,i),
+        None => forall|i: int| start <= i < end ==> !#[trigger] eligible_input(lists@,values@,i),
+    },
+))]
+pub fn open_input(lists: &[[Vec<u32>; 2]], values: &[[u8; 2]], start: usize, end: usize) -> Option<u16> {
+    let mut i = end;
+    while start < i {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            start <= i, i <= end, end <= 65536, end <= lists.len(), end <= values.len(),
+            verus_proof_expr!(forall|k: int| start <= k < end ==> (#[trigger] values@[k])[0] <= 2),
+            verus_proof_expr!(forall|k: int| i <= k < end ==> !#[trigger] eligible_input(lists@,values@,k)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((i,));
+        i -= 1;
+        let live = !lists[i][0].is_empty() || !lists[i][1].is_empty();
+        if focus(false, live, values[i][0]) {
+            return Some(i as u16);
+        }
+    }
+    None
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Resume {
+    Invalid,
+    Done(usize),
+    Negative(usize),
+    Merge([usize; 2]),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r {
+        Resume::Invalid => depth > 128 || prior >= child || (depth == 0 && prior != 0),
+        Resume::Done(id) => depth == 0 && prior == 0 && id == child && child > 0,
+        Resume::Negative(id) => 1 <= depth <= 128 && prior == 0 && id == child && child > 0,
+        Resume::Merge(ids) => 1 <= depth <= 128 && ids[0] == prior && ids[1] == child
+            && 0 < prior < child,
+    },
+))]
+pub fn resume(depth: usize, prior: usize, child: usize) -> Resume {
+    let (_, [action, first, second]) = generated_lrat::omega_resume([
+        depth as u64, prior as u64, child as u64,
+    ]);
+    match action {
+        1 => Resume::Done(first as usize),
+        2 => Resume::Negative(first as usize),
+        3 => Resume::Merge([first as usize, second as usize]),
+        _ => Resume::Invalid,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LratSource {
+    Choice(Atom),
+    Bits(bool, usize, usize),
+}
+
+pub(crate) trait LratHost {
+    fn propagate(&self, assumed: &[i32]) -> Result<Vec<usize>,Vec<[u8;2]>>;
+    fn choice(&self, atom: Atom) -> Option<(u16,Atom,Atom)>;
+    fn inputs(&self, states: &[[u8;2]], roots: &[u16]) -> (Vec<u16>,usize);
+    fn open(&self, states: &[[u8;2]], start: usize, end: usize) -> Option<u16>;
+    fn record(&mut self, assumed: &[i32], hints: Vec<usize>) -> Result<usize,String>;
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LratError {
+    Conflict, Width, Reason, Record(String),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match parent {
+        Atom::Temp(i) => match child { Atom::Temp(j) => j < i, _ => true },
+        _ => false,
+    },
+))]
+fn lrat_edge(parent: Atom, child: Atom) -> bool {
+    let (p,c) = (key(parent),key(child));
+    generated_lrat::omega_choice_edge([p.0,p.1,c.0,c.1]).1[0] == 1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub closed spec fn lrat_phase(s: LratSource) -> int {
+        match s {
+            LratSource::Choice(Atom::Temp(_)) => 2,
+            LratSource::Choice(_) => 1,
+            LratSource::Bits(..) => 0,
+        }
+    }
+    pub closed spec fn lrat_left(s: LratSource) -> int {
+        match s {
+            LratSource::Choice(Atom::Temp(i)) => i as int,
+            LratSource::Choice(_) => 0,
+            LratSource::Bits(_,n,_) => n as int,
+        }
+    }
+    pub closed spec fn lrat_end(s: LratSource) -> int {
+        match s { LratSource::Choice(_) => 0, LratSource::Bits(_,_,end) => end as int }
+    }
+}
+
+// Follow known values without a second propagation. Keep every encountered
+// comparison, including tests whose values follow from the assumptions.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(stack).frames.len() <= old(stack).assumed.len(),
+    ensures r.is_ok() ==> final(stack).frames.len() == old(stack).frames.len()+1
+        && final(stack).assumed.len() == old(stack).assumed.len()+1
+        && final(stack).assumed.len() <= 128
+        && final(stack).assumed@.drop_last() == old(stack).assumed@
+        && final(stack).frames@.last().lit as int == -(final(stack).assumed@.last() as int)
+        && final(stack).frames@.last().seen == final(stack).comparisons.len(),
+))]
+fn lrat_next<H: LratHost>(host: &H, stack: &mut LratStack<LratSource>,
+    mut source: LratSource, bits: &[u16], priority: &mut Vec<u16>, states: &[[u8;2]])
+    -> Result<LratSource,LratError>
+{
+    use LratSource::*;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(stack.frames@ == old(stack).frames@),
+            verus_proof_expr!(stack.assumed@ == old(stack).assumed@),
+            stack.frames.len() <= stack.assumed.len(),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((verus_proof_expr!(lrat_phase(source)),
+            verus_proof_expr!(lrat_left(source)),verus_proof_expr!(lrat_end(source))));
+        let request = match source {
+            Choice(_) => probe(0,0,0),
+            Bits(comp,n,end) => probe(if comp { 2 } else { 1 },n,end),
+        };
+        let item = match (request,source) {
+            (Probe::Choice,Choice(atom)) => match host.choice(atom) {
+                Some((bit,yes,no)) => {
+                    if !lrat_edge(atom,yes) || !lrat_edge(atom,no) { return Err(LratError::Reason); }
+                    stack.comparisons.push(bit);
+                    Some((bit,Choice(yes),Choice(no)))
+                }
+                None => None,
+            },
+            (Probe::Listed(i),Bits(false,_,end)) if i < bits.len() =>
+                Some((bits[i],Bits(false,i,end),Bits(false,i,end))),
+            (Probe::Comparison(i),Bits(true,_,end)) if i < priority.len() =>
+                Some((priority[i],Bits(true,i,end),Bits(true,i,end))),
+            (Probe::Sweep(start,end),_) => match host.open(states,start,end) {
+                Some(i) if start <= i as usize && (i as usize) < end =>
+                    Some((i,Bits(false,0,i as usize),Bits(false,0,i as usize))),
+                Some(_) => return Err(LratError::Reason),
+                None => None,
+            },
+            (Probe::Empty,_) => None,
+            _ => return Err(LratError::Reason),
+        };
+        let (bit,yes,no) = item.unwrap_or((0,source,source));
+        let value = if item.is_none() { 1u8 } else if (bit as usize) < states.len() {
+            states[bit as usize][0]
+        } else { return Err(LratError::Reason); };
+        let (action,signs) = rup_split(false,item.is_some(),matches!(source,Choice(_)),
+            value == 2,value == 0,stack.assumed.len(),bit);
+        match action {
+            0 => return Err(LratError::Conflict),
+            2 => source = yes,
+            3 => source = no,
+            4 => {
+                stack.lrat_fork(no,signs);
+                return Ok(yes);
+            }
+            6 => {
+                let (live,end) = host.inputs(states,&stack.comparisons);
+                *priority = live;
+                source = Bits(true,priority.len(),end);
+            }
+            _ => return Err(LratError::Width),
+        }
+    }
+}
+
+// Each fresh branch consumes one of the 128 assumption slots. Visiting
+// a sibling requires a newly recorded proof row with a strictly larger ID.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> r.unwrap() > 0,
+))]
+pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
+    mut source: LratSource, bits: &[u16]) -> Result<usize,LratError>
+{
+    if prefix.len() > 128 { return Err(LratError::Width); }
+    let mut stack = lrat_start(prefix);
+    let mut priority = Vec::new();
+    let mut last = 0usize;
+    let mut pending = None;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            stack.assumed.len() <= 128,
+            verus_proof_expr!(stack.assumed.len() == prefix.len() + stack.frames.len()),
+            verus_proof_expr!(stack.assumed@.take(prefix.len() as int) == prefix@),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((usize::MAX-last,128-stack.assumed.len()));
+        let hints = match pending {
+            Some(hints) => hints,
+            None => match host.propagate(&stack.assumed) {
+                Ok(conflict) => conflict,
+                Err(states) => {
+                    match lrat_next(host,&mut stack,source,bits,&mut priority,&states) {
+                        Ok(next) => source = next,
+                        Err(err) => return Err(err),
+                    }
+                    continue;
+                }
+            },
+        };
+        let id = match host.record(&stack.assumed,hints) {
+            Ok(id) if id > last => id,
+            Ok(_) => return Err(LratError::Reason),
+            Err(err) => return Err(LratError::Record(err)),
+        };
+        last = id;
+        pending = match stack.lrat_return(id) {
+            LratReturn::Root(root) => return Ok(root),
+            LratReturn::Sibling(next) => {
+                source = next;
+                None
+            }
+            LratReturn::Parent(pair) => {
+                let mut hints = Vec::with_capacity(2);
+                hints.push(pair[0]);
+                hints.push(pair[1]);
+                Some(hints)
+            }
+            LratReturn::Invalid => return Err(LratError::Reason),
+        };
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LratFrame<T> {
+    pub(crate) negative: T,
+    pub(crate) lit: i32,
+    pub(crate) first: usize,
+    pub(crate) seen: usize,
+}
+
+pub(crate) struct LratStack<T> {
+    pub(crate) assumed: Vec<i32>,
+    pub(crate) comparisons: Vec<u16>,
+    pub(crate) frames: Vec<LratFrame<T>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LratReturn<T> {
+    Invalid,
+    Root(usize),
+    Sibling(T),
+    Parent([usize;2]),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.assumed@ == prefix@, r.comparisons.len() == 0, r.frames.len() == 0,
+))]
+pub(crate) fn lrat_start<T: Copy>(prefix: &[i32]) -> LratStack<T> {
+    let mut assumed = Vec::new();
+    assumed.extend_from_slice(prefix);
+    LratStack { assumed, comparisons: Vec::new(), frames: Vec::new() }
+}
+
+impl<T: Copy> LratStack<T> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).assumed.len() < 128, old(self).frames.len() <= old(self).assumed.len(),
+            signs[1] as int == -(signs[0] as int),
+        ensures final(self).assumed@ == old(self).assumed@.push(signs[0]),
+            final(self).comparisons@ == old(self).comparisons@,
+            final(self).frames@ == old(self).frames@.push(LratFrame {
+                negative, lit: signs[1], first: 0, seen: old(self).comparisons.len(),
+            }),
+    ))]
+    pub(crate) fn lrat_fork(&mut self, negative: T, signs: [i32;2]) {
+        self.frames.push(LratFrame {
+            negative, lit: signs[1], first: 0, seen: self.comparisons.len(),
+        });
+        self.assumed.push(signs[0]);
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures match r {
+            LratReturn::Invalid => *final(self) == *old(self),
+            LratReturn::Root(id) => *final(self) == *old(self)
+                && old(self).frames.len() == 0 && id == child && id > 0,
+            LratReturn::Sibling(next) => {
+                let f = old(self).frames@.last();
+                &&& old(self).frames.len() > 0 && old(self).assumed.len() > 0
+                &&& f.first == 0 && child > 0 && next == f.negative
+                &&& final(self).frames@ == old(self).frames@.drop_last().push(LratFrame { first: child, ..f })
+                &&& final(self).assumed@ == old(self).assumed@.drop_last().push(f.lit)
+                &&& f.seen <= old(self).comparisons.len()
+                &&& final(self).comparisons@ == old(self).comparisons@.take(f.seen as int)
+            },
+            LratReturn::Parent(ids) => {
+                &&& old(self).frames.len() > 0 && old(self).assumed.len() > 0
+                &&& ids[0] == old(self).frames@.last().first && 0 < ids[0] < ids[1] == child
+                &&& final(self).frames@ == old(self).frames@.drop_last()
+                &&& final(self).assumed@ == old(self).assumed@.drop_last()
+                &&& final(self).comparisons@ == old(self).comparisons@
+            },
+        },
+    ))]
+    pub(crate) fn lrat_return(&mut self, child: usize) -> LratReturn<T> {
+        let depth = self.frames.len();
+        let (prior,saved) = if depth > 0 {
+            let frame = self.frames[depth-1];
+            (frame.first,frame.seen)
+        } else { (0,0) };
+        let result = resume(depth,prior,child);
+        let action = match result {
+            Resume::Invalid => 0, Resume::Done(_) => 1,
+            Resume::Negative(_) => 2, Resume::Merge(_) => 3,
+        };
+        let [step,width,keep] = generated_lrat::omega_restore([
+            action,self.assumed.len() as u64,saved as u64,self.comparisons.len() as u64,
+        ]).1;
+        match (step,result) {
+            (1,Resume::Done(id)) => LratReturn::Root(id),
+            (2,Resume::Negative(first)) => {
+                let frame = self.frames[depth-1];
+                self.frames[depth-1] = LratFrame { first, ..frame };
+                self.comparisons.truncate(keep as usize);
+                self.assumed[width as usize] = frame.lit;
+                LratReturn::Sibling(frame.negative)
+            }
+            (3,Resume::Merge(hints)) => {
+                self.frames.pop();
+                self.assumed.truncate(width as usize);
+                LratReturn::Parent(hints)
+            }
+            _ => LratReturn::Invalid,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == (if bits == 0 {orders as int} else {0}),
+        r[1] == (if bits == 0 {debits as int} else {0}),
+        r[2] == (if bits == 0 {faults as int} else {0}),
+        r[3] == (if bits == 0 {reflexive as int} else {0}),
+        r[4] == (if bits == 0 {5int} else {6}),
+))]
+pub fn proof_passes(bits: usize, orders: usize, debits: usize, faults: usize, reflexive: usize)
+    -> [u64; 5]
+{
+    generated_lrat::omega_passes([
+        bits as u64, orders as u64, debits as u64, faults as u64, reflexive as u64,
+    ]).1
+}
+
+pub(crate) struct OrderBit {
+    pub(crate) borrow: [u16;3],
+    pub(crate) inputs: [u16;3],
+}
+
+pub(crate) trait LratTarget: LratHost {
+    fn retain(&mut self, assumed: &[i32], id: usize);
+    fn call_goal(&self, wire: u16) -> Option<Atom>;
+    fn comparison(&mut self) -> Option<(u16,[u16;64])>;
+    fn complement(&self, x: u16) -> Option<u16>;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == -(b[0] as int), r[1] == -(b[1] as int), r[2] == b[2],
+))]
+fn lrat_order(b: [u16;3]) -> [i32;3] {
+    let (_, [ab,bc,ac]) = generated_lrat::omega_order_row([b[0] as u64,b[1] as u64,b[2] as u64]);
+    [(ab as i64 - 4294967296) as i32,(bc as i64 - 4294967296) as i32,ac as i32]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r {
+        Ok(id) => id > 0,
+        Err(LratError::Reason) | Err(LratError::Record(_)) => true,
+        _ => false,
+    },
+))]
+fn lrat_record<H:LratHost>(host: &mut H, assumed: &[i32], hints: Vec<usize>) -> Result<usize,LratError> {
+    match host.record(assumed,hints) {
+        Ok(0) => Err(LratError::Reason),
+        Ok(id) => Ok(id),
+        Err(err) => Err(LratError::Record(err)),
+    }
+}
+
+// A fault without a derivation stays in the violation circuit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures direct || choice.is_none() ==> match r {
+        Err(LratError::Conflict) | Err(LratError::Width) => false,
+        _ => true,
+    },
+))]
+fn lrat_unit<H:LratTarget>(host: &mut H, lit: i32, choice: Option<Atom>, direct: bool)
+    -> Result<(),LratError>
+{
+    let hints = host.propagate(&[lit]);
+    let id = match learn(if direct {3} else {1},hints.is_ok(),choice.is_some()) {
+        1 => lrat_record(host,&[lit],hints.unwrap())?,
+        2 => lrat_search(host,&[lit],LratSource::Choice(choice.unwrap()),&[])?,
+        _ => return Ok(()),
+    };
+    host.retain(&[lit],id);
+    Ok(())
+}
+
+// Consume the first live word from its high end before other inputs.
+// The fallback still covers the whole input range.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.len() == bits.len(),
+        exists|k:int| 0 <= k <= bits.len() &&
+            r@ == bits@.skip(k) + bits@.take(k),
+))]
+fn lrat_rotate(bits: &[u16], stop: usize) -> Vec<u16> {
+    let mut count = 0;
+    while count < bits.len() && (bits[count] as usize) < stop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([count <= bits.len()]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((bits.len()-count,));
+        count += 1;
+    }
+    let mut result = Vec::with_capacity(bits.len());
+    result.extend_from_slice(&bits[count..]);
+    result.extend_from_slice(&bits[..count]);
+    result
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires forall|i:int| 0 <= i < debit.len() ==> (#[trigger] debit@[i])[0] > 0 && debit@[i][1] > 0,
+    ensures r.is_ok() ==> r.unwrap() > 0,
+))]
+pub(crate) fn lrat_proof<H:LratTarget>(host: &mut H, bits: &[u16], order: &[OrderBit],
+    debit: &[[u16;5]], faults: &[u16], reflexive: usize, inputs: u16) -> Result<usize,LratError>
+{
+    use LratSource::Bits;
+    let [edges,pairs,goals,words,last] = proof_passes(bits.len(),order.len(),debit.len(),faults.len(),reflexive);
+    if last == 6 {
+        return lrat_search(host,&[],Bits(false,bits.len(),0),bits);
+    }
+    let mut i = 0usize;
+    while i < edges as usize {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([edges as usize == order.len(), i <= order.len()]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((order.len()-i,));
+        let row = lrat_order(order[i].borrow);
+        let id = lrat_search(host,&row,Bits(false,3,0),&order[i].inputs)?;
+        host.retain(&row,id);
+        i += 1;
+    }
+    let mut j = 0usize;
+    while j < pairs as usize {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            pairs as usize == debit.len(), j <= debit.len(),
+            verus_proof_expr!(forall|k:int| 0 <= k < debit.len() ==> (#[trigger] debit@[k])[0] > 0 && debit@[k][1] > 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((debit.len()-j,));
+        let [carry,borrow,x,y,prior] = debit[j];
+        if let Some(row) = debit_assumptions(carry,borrow) {
+            let id = lrat_search(host,&row,Bits(false,3,0),&[x,y,prior])?;
+            host.retain(&row,id);
+        }
+        j += 1;
+    }
+    let mut g = 0usize;
+    while g < goals as usize {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([goals as usize == faults.len(), g <= faults.len()]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((faults.len()-g,));
+        let wire = faults[g];
+        let choice = host.call_goal(wire);
+        lrat_unit(host,wire as i32,choice,false)?;
+        g += 1;
+    }
+    let mut left = words;
+    while left != 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((left,));
+        let Some((goal,word)) = host.comparison() else { return Err(LratError::Reason) };
+        left -= 1;
+        if learn(2,host.propagate(&[goal as i32]).is_ok(),false) != 3 { continue; }
+        let mut bit = 0;
+        while bit < 64 {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([bit <= 64]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((64-bit,));
+            if let Some(wire) = host.complement(word[bit]) {
+                lrat_unit(host,-(wire as i32),None,true)?;
+            }
+            bit += 1;
+        }
+    }
+    let states = match host.propagate(&[]) {
+        Ok(hints) => return lrat_record(host,&[],hints),
+        Err(states) => states,
+    };
+    let mut roots = Vec::new();
+    let mut k = 0usize;
+    while k < faults.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([k <= faults.len()]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((faults.len()-k,));
+        let w = faults[k];
+        if w as usize >= states.len() || states[w as usize][0] > 2 { return Err(LratError::Reason); }
+        if focus(true,false,states[w as usize][0]) { roots.push(w); }
+        k += 1;
+    }
+    let (live,_) = host.inputs(&states,&roots);
+    let first = if live.is_empty() { 3 } else { live[0] };
+    if first < 3 { return Err(LratError::Reason); }
+    let (stop,end) = root_limits(first,inputs);
+    let priority = lrat_rotate(&live,stop);
+    lrat_search(host,&[],Bits(false,priority.len(),end),&priority)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first >= 3,
+    ensures r.0 == 3 + 64 * ((first - 3) / 64 + 1),
+        first < r.0 <= first + 64, r.1 == inputs + 3,
+))]
+pub fn root_limits(first: u16, inputs: u16) -> (usize, usize) {
+    let n = first as u64 - 3;
+    let (_, [stop, end]) = generated_lrat::omega_root([first as u64, n % 64, inputs as u64]);
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(n == 64 * (n / 64) + n % 64); }
+    (stop as usize, end as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= mode <= 3,
+    ensures r == (if mode == 2 { if conflict { 0int } else { 3 } }
+        else if conflict { 1 } else if mode == 1 && choice { 2 } else { 0 }),
+))]
+pub fn learn(mode: u64, conflict: bool, choice: bool) -> u64 {
+    generated_lrat::omega_learn([mode, conflict as u64, choice as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base <= 262144, last <= 524288,
+    ensures r[0] == (if last >= base+16384 { 0int } else if width > 128 { 2 }
+        else if hints == 0 { 3 } else { 1 }),
+        r[1] == last+1,
+))]
+pub fn lrat_line(base: usize, last: usize, width: usize, hints: usize) -> [u64; 2] {
+    generated_lrat::omega_line([base as u64, last as u64, width as u64, hints as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (0 < hint <= last), r.1 == (bytes <= 16*1024*1024),
+))]
+pub fn lrat_check(hint: usize, last: usize, bytes: usize) -> (bool, bool) {
+    let (_, [valid, fits]) = generated_lrat::omega_check([hint as u64, last as u64, bytes as u64]);
+    (valid == 1, fits == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires state <= 2,
+    ensures r == (if fault { state != 0 } else { live && state == 1 }),
+))]
+pub fn focus(fault: bool, live: bool, state: u8) -> bool {
+    generated_lrat::omega_focus([fault as u64, live as u64, state as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ext_equal(r, [if left == 0 { if reasons {4u64} else {3} }
+        else if reasons {2u64} else {1},32,48,10,1]),
+))]
+fn lrat_layout(reasons: bool, left: usize) -> [u64; 5] {
+    generated_lrat::omega_layout([reasons as u64,left as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires -65535 <= lit <= 65535,
+    ensures r == -(lit as int),
+))]
+pub fn learned_literal(lit: i32) -> i32 {
+    [lit, -lit][lrat_layout(false,1)[4] as usize]
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LratWrite { Clauses, Width, Missing, Invalid, Bytes }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn lrat_integer(s: Seq<u8>, n: int) -> bool {
+        if n < 0 { s.len() > 1 && s[0] == 45 && digits(s.drop_first(),-n) }
+        else { digits(s,n) }
+    }
+
+    // Each step consumes one space and a signed decimal, from the right.
+    pub closed spec fn lrat_fields(start: Seq<u8>, text: Seq<u8>, args: Seq<i32>,
+                                   ids: Seq<usize>, reasons: bool, n: int) -> bool
+        decreases n,
+    {
+        if n <= 0 { start == text }
+        else {
+            let value = if reasons { ids[n-1] as int } else { -(args[n-1] as int) };
+            exists|i:int| 0 <= i < text.len() && text[i] == 32 &&
+                lrat_integer(text.skip(i+1),value) &&
+                lrat_fields(start,#[trigger] text.take(i),args,ids,reasons,n-1)
+        }
+    }
+
+    proof fn lrat_extend(start: Seq<u8>, text: Seq<u8>, args: Seq<i32>, ids: Seq<usize>,
+                         reasons: bool, n: int, split: int)
+        requires n >= 0, 0 <= split < text.len(), text[split] == 32,
+            lrat_fields(start,text.take(split),args,ids,reasons,n),
+            lrat_integer(text.skip(split+1),if reasons { ids[n] as int } else { -(args[n] as int) }),
+        ensures lrat_fields(start,text,args,ids,reasons,n+1),
+    {
+        assert(exists|i:int| 0 <= i < text.len() && text[i] == 32 &&
+            lrat_integer(text.skip(i+1),if reasons { ids[n] as int } else { -(args[n] as int) }) &&
+            lrat_fields(start,#[trigger] text.take(i),args,ids,reasons,n));
+    }
+
+    pub closed spec fn lrat_row(old_text: Seq<u8>, text: Seq<u8>, id: int,
+                                args: Seq<i32>, ids: Seq<usize>) -> bool {
+        exists|start:Seq<u8>, end:Seq<u8>|
+            preserves(old_text,start) && lrat_integer(start.skip(old_text.len() as int),id)
+            && #[trigger] lrat_fields(start,end,args,ids,false,args.len() as int)
+            && text.len() >= 3 && text.skip(text.len()-3) == seq![32u8,48u8,10u8]
+            && lrat_fields(end + seq![32u8,48u8],text.take(text.len()-3),args,ids,true,ids.len() as int)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures preserves(old(out)@,final(out)@),
+        lrat_integer(final(out)@.skip(old(out).len() as int), value as int),
+))]
+fn lrat_integer_bytes(out: &mut Vec<u8>, value: i64) {
+    let magnitude = if value < 0 { (-(value as i128)) as u128 } else { value as u128 };
+    let (word,at) = decimal(magnitude,value < 0);
+    out.extend_from_slice(&word[at..]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let s = out@.skip(old(out).len() as int);
+        assert(ext_equal(out@.take(old(out).len() as int),old(out)@));
+        assert(ext_equal(s,word@.skip(at as int)));
+        if value < 0 {
+            assert(ext_equal(s.drop_first(),word@.subrange(at+1,40)));
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    requires last <= 524288,
+        forall|i:int| 0 <= i < args.len() ==> -65535 <= #[trigger] args@[i] <= 65535,
+    ensures preserves(old(out)@,final(out)@),
+        ok == (!reasons || forall|i:int| 0 <= i < ids.len() ==> 0 < #[trigger] ids@[i] <= last),
+        ok ==> lrat_fields(old(out)@,final(out)@,args@,ids@,reasons,
+            if reasons { ids.len() as int } else { args.len() as int }),
+))]
+fn lrat_list(out: &mut Vec<u8>, args: &[i32], ids: &[usize], last: usize, reasons: bool) -> bool {
+    let len = if reasons { ids.len() } else { args.len() };
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= len, last <= 524288,
+            len == if reasons { ids.len() } else { args.len() },
+            verus_proof_expr!(preserves(old(out)@,out@)),
+            verus_proof_expr!(forall|k:int| 0 <= k < args.len() ==> -65535 <= #[trigger] args@[k] <= 65535),
+            verus_proof_expr!(reasons ==> forall|k:int| 0 <= k < i ==> 0 < #[trigger] ids@[k] <= last),
+            verus_proof_expr!(lrat_fields(old(out)@,out@,args@,ids@,reasons,i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((len-i,));
+        let [kind,space,_,_,_] = lrat_layout(reasons,len-i);
+        let value = match kind {
+            1 => learned_literal(args[i]) as i64,
+            2 => {
+                let id = ids[i];
+                if !lrat_check(id,last,0).0 { return false; }
+                id as i64
+            }
+            _ => return true,
+        };
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+        out.push(space as u8);
+        lrat_integer_bytes(out,value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = before@.len() as int;
+            assert(ext_equal(out@.take(n),before@));
+            still_present(old(out)@,before@,out@);
+            assert(lrat_fields(old(out)@,out@.take(n),args@,ids@,reasons,i as int));
+            assert(out@.take(n+1) == before@.push(32u8));
+            assert(out@.take(n+1)[n] == before@.push(32u8)[n]);
+            lrat_extend(old(out)@,out@,args@,ids@,reasons,i as int,n);
+        }
+        i += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base <= 262144, last <= 524288,
+        forall|i:int| 0 <= i < args.len() ==> -65535 <= #[trigger] args@[i] <= 65535,
+    ensures match r {
+        Ok(id) => id == last+1 && id <= base+16384 && args.len() <= 128 &&
+            ids.len() > 0 && final(out).len() <= 16777216 && preserves(old(out)@,final(out)@) &&
+            (forall|i:int| 0 <= i < ids.len() ==> 0 < #[trigger] ids@[i] <= last) &&
+            lrat_row(old(out)@,final(out)@,id as int,args@,ids@),
+        Err(_) => final(out)@ == old(out)@,
+    },
+))]
+pub(crate) fn lrat_append(out: &mut Vec<u8>, base: usize, last: usize, args: &[i32], ids: &[usize])
+    -> Result<usize,LratWrite>
+{
+    use LratWrite::*;
+    let [status,number] = lrat_line(base,last,args.len(),ids.len());
+    match status {
+        0 => return Err(Clauses),
+        2 => return Err(Width),
+        3 => return Err(Missing),
+        _ => {}
+    }
+    let start = out.len();
+    let [_,space,zero,lf,_] = lrat_layout(false,0);
+    lrat_integer_bytes(out,number as i64);
+    #[cfg(verus_keep_ghost)]
+    let header: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+    lrat_list(out,args,ids,last,false);
+    #[cfg(verus_keep_ghost)]
+    let literals: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+    out.extend_from_slice(&[space as u8,zero as u8]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        still_present(old(out)@,header@,literals@);
+        assert(out@ == literals@ + seq![32u8,48u8]);
+        assert(preserves(literals@,out@));
+        still_present(old(out)@,literals@,out@);
+    }
+    let valid = lrat_list(out,args,ids,last,true);
+    #[cfg(verus_keep_ghost)]
+    proof! { still_present(old(out)@,literals@ + seq![32u8,48u8],out@); }
+    if !valid {
+        out.truncate(start);
+        return Err(Invalid);
+    }
+    #[cfg(verus_keep_ghost)]
+    let fields: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+    out.extend_from_slice(&[space as u8,zero as u8,lf as u8]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(out@.take(out.len()-3),fields@));
+        assert(ext_equal(out@.skip(out.len()-3),seq![32u8,48u8,10u8]));
+        still_present(old(out)@,fields@,out@);
+        reveal(lrat_row);
+        assert(lrat_row(old(out)@,out@,number as int,args@,ids@));
+    }
+    if !lrat_check(0,last,out.len()).1 {
+        out.truncate(start);
+        return Err(Bytes);
+    }
+    Ok(number as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 <= r.1,
+        (r.0 == a && r.1 == b) || (r.0 == b && r.1 == a),
+))]
+pub fn wire_key(a: u16, b: u16) -> (u16, u16) {
+    let (_, [lo, hi]) = generated::omega_wire_key([a as u64, b as u64]);
+    (lo as u16, hi as u16)
+}
+
+// L0 checks the final four NANDs as an ordered comparator with false.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 == 2, r.1 == 10, r.2 == 3,
+        ext_equal(r.3, [(3u16,3u16),(3,4),(5,5),(6,1),(6,7),(1,7),(8,9)]),
+))]
+pub(crate) fn xor_rule() -> (u16, u16, u16, [(u16,u16); 7]) {
+    let (_, [filter,bad,bit,a,b,c,d,e,f,g,h,i,j,k,l,m,n]) = generated_lrat::omega_xor_rule([1,2]);
+    (filter as u16, bad as u16, bit as u16, [
+        (a as u16,b as u16), (c as u16,d as u16), (e as u16,f as u16), (g as u16,h as u16),
+        (i as u16,j as u16), (k as u16,l as u16), (m as u16,n as u16),
+    ])
+}
+
+/// The lookup supplies zero on a miss. A full table can still serve a hit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (0 < key.0 <= key.1 <= inputs + used + 2 <= u16::MAX &&
+            if cached == 0 { inputs + used + 3 <= u16::MAX }
+            else { inputs + 2 < cached && key.1 < cached <= inputs + used + 2 }),
+        r.is_some() ==> key.1 < r.unwrap().0,
+        r.is_some() && cached == 0 ==> r.unwrap().0 == inputs + used + 3,
+        r.is_some() && cached != 0 ==> r.unwrap().0 == cached,
+        r.is_some() ==> r.unwrap().1 == if cached != 0 { 0int } else if key.0 == key.1 { 2int } else { 1int },
+))]
+pub fn wire_slot(inputs: u16, used: usize, key: (u16, u16), cached: u16) -> Option<(u16, u64)> {
+    if used > u16::MAX as usize { return None; }
+    let (_, [id, action]) = generated::omega_wire_slot([
+        inputs as u64, used as u64, key.0 as u64, key.1 as u64, cached as u64,
+    ]);
+    if id == 0 { None } else { Some((id as u16, action)) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_none() == (x != 1 && x != 2 && cached == 0),
+        r.is_some() ==> r.unwrap() == if x == 1 { 2int } else if x == 2 { 1int }
+            else { cached as int },
+))]
+pub fn inverse(x: u16, cached: u16) -> Option<u16> {
+    let (_, [id]) = generated::omega_inverse([x as u64, cached as u64]);
+    if id == 0 { None } else { Some(id as u16) }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn gate_at(bytes: Seq<u8>, i: int, gate: (u16, u16)) -> bool {
+        wire_at(bytes, 12 + 4 * i, gate.0) && wire_at(bytes, 14 + 4 * i, gate.1)
+    }
+
+    pub open spec fn oc_prefix(bytes: Seq<u8>, inputs: u16, gates: Seq<(u16, u16)>,
+        filter: u16, bad: u16, done: int) -> bool {
+        0 <= done <= gates.len() && bytes.len() == 12 + 4 * done
+        && bytes[0] == 79 && bytes[1] == 67 && bytes[2] == 48 && bytes[3] == 49
+        && wire_at(bytes, 4, inputs) && wire_at(bytes, 6, gates.len() as u16)
+        && wire_at(bytes, 8, filter) && wire_at(bytes, 10, bad)
+        && forall|i: int| 0 <= i < done ==> gate_at(bytes, i, #[trigger] gates[i])
+    }
+}
+
+/// Write each NAND exactly once in its original wire order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires gates.len() <= u16::MAX,
+    ensures oc_prefix(r@, inputs, gates@, filter, bad, gates.len() as int),
+))]
+pub fn circuit_bytes(inputs: u16, gates: &[(u16, u16)], filter: u16, bad: u16) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(12 + 4 * gates.len());
+    bytes.extend_from_slice(&oc_header(inputs, gates.len() as u16, filter, bad));
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(oc_prefix(bytes@, inputs, gates@, filter, bad, i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((gates.len() - i,));
+        if i == gates.len() { return bytes; }
+        let (a, b) = gates[i];
+        bytes.extend_from_slice(&gate_record(a, b));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j <= i implies
+                gate_at(bytes@, j, #[trigger] gates@[j]) by {
+                if j == i { assert(gates@[j] == (a, b)); }
+            }
+        }
+        i += 1;
+    }
+}
+
+/// A countdown starts its independent state at the same input.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires words.len() <= usize::MAX / 16,
+    ensures
+        r.len() == words.len() * (if countdown { 16int } else { 8int }),
+        forall|j: int| 0 <= j < words.len() ==> witness_at(r@, j, #[trigger] words@[j]),
+        countdown ==> forall|j: int| 0 <= j < words.len() ==>
+            witness_at(r@, j + words.len(), #[trigger] words@[j]),
+))]
+pub fn witness_bytes(words: &[u64], countdown: bool) -> Vec<u8> {
+    let n = words.len();
+    let end = if countdown { 2 * n } else { n };
+    let mut bytes = Vec::with_capacity(8 * end);
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            n == words.len(), i <= end,
+            verus_proof_expr!(end == (if countdown { 2 * n } else { n as int })),
+            verus_proof_expr!(bytes.len() == 8 * i),
+            verus_proof_expr!(forall|j: int| 0 <= j < n && j < i ==>
+                witness_at(bytes@, j, #[trigger] words@[j])),
+            verus_proof_expr!(forall|j: int| 0 <= j < n && j + n < i ==>
+                witness_at(bytes@, j + n, #[trigger] words@[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((end - i,));
+        if i == end { return bytes; }
+        let slot = if i < n { i } else { i - n };
+        bytes.extend_from_slice(&witness_record(words[slot]));
+        i += 1;
+    }
+}
+
+
+
+
+// Each Omega producer returns one column for a contiguous set of rows.
+// Transpose once so that rendering reads each row in order.
+pub type RustTemplates = [[u64; 129]; 43];
+
+struct RustColumn {
+    heading: [u64; 4],
+    input: [u64; 2],
+    dispatch: [u64; 2],
+    contract: [u64; 8],
+    body: [u64; 8],
+    statement: [u64; 7],
+    wide: [u64; 5],
+    low: [u64; 3],
+    flag: [u64; 4],
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub type Templates = Seq<[u64; 129]>;
+    impl RustColumn {
+        pub closed spec fn at(&self, k: int) -> u64 {
+            if k < 4 { self.heading[k] }
+            else if k < 6 { self.input[k - 4] }
+            else if k < 8 { self.dispatch[k - 6] }
+            else if k < 16 { self.contract[k - 8] }
+            else if k < 24 { self.body[k - 16] }
+            else if k < 31 { self.statement[k - 24] }
+            else if k < 36 { self.wide[k - 31] }
+            else if k < 39 { self.low[k - 36] }
+            else { self.flag[k - 39] }
+        }
+
+        #[verifier::prophetic]
+        pub closed spec fn generated(&self, i: int) -> bool {
+            let args = ([i as u64],);
+            &&& generated_program::omega_heading_rows.ensures(args, (true, self.heading))
+            &&& generated_program::omega_input_rows.ensures(args, (true, self.input))
+            &&& generated_program::omega_dispatch_rows.ensures(args, (true, self.dispatch))
+            &&& generated_rust::omega_contract_rows.ensures(args, (true, self.contract))
+            &&& generated_rust::omega_body_rows.ensures(args, (true, self.body))
+            &&& generated_rust::omega_statement_rows.ensures(args, (true, self.statement))
+            &&& generated_word::omega_wide_rows.ensures(args, (true, self.wide))
+            &&& generated_word::omega_low_rows.ensures(args, (true, self.low))
+            &&& generated_word::omega_flag_rows.ensures(args, (true, self.flag))
+        }
+    }
+
+    #[verifier::prophetic]
+    pub closed spec fn generated_at(t: Templates, i: int) -> bool {
+        exists|c: RustColumn| #[trigger] c.generated(i)
+            && forall|k:int| 0 <= k < 43 ==> #[trigger] t[k][i] == c.at(k)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i <= 128,
+    ensures r.generated(i as int),
+))]
+fn read_column(i: u64) -> RustColumn {
+    RustColumn {
+        heading: generated_program::omega_heading_rows([i]).1,
+        input: generated_program::omega_input_rows([i]).1,
+        dispatch: generated_program::omega_dispatch_rows([i]).1,
+        contract: generated_rust::omega_contract_rows([i]).1,
+        body: generated_rust::omega_body_rows([i]).1,
+        statement: generated_rust::omega_statement_rows([i]).1,
+        wide: generated_word::omega_wide_rows([i]).1,
+        low: generated_word::omega_low_rows([i]).1,
+        flag: generated_word::omega_flag_rows([i]).1,
+    }
+}
+
+impl RustColumn {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires k < 43,
+        ensures r == self.at(k as int),
+    ))]
+    fn value(&self, k: usize) -> u64 {
+        let [h0, h1, h2, h3] = self.heading;
+        let [i4, i5] = self.input;
+        let [d6, d7] = self.dispatch;
+        let [c8, c9, c10, c11, c12, c13, c14, c15] = self.contract;
+        let [b16, b17, b18, b19, b20, b21, b22, b23] = self.body;
+        let [s24, s25, s26, s27, s28, s29, s30] = self.statement;
+        let [w31, w32, w33, w34, w35] = self.wide;
+        let [l36, l37, l38] = self.low;
+        let [f39, f40, f41, f42] = self.flag;
+        generated_program::omega_rust_cell([
+            k as u64,
+            h0, h1, h2, h3,
+            i4, i5,
+            d6, d7,
+            c8, c9, c10, c11, c12, c13, c14, c15,
+            b16, b17, b18, b19, b20, b21, b22, b23,
+            s24, s25, s26, s27, s28, s29, s30,
+            w31, w32, w33, w34, w35,
+            l36, l37, l38,
+            f39, f40, f41, f42,
+        ]).1[0]
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires i < 129,
+    ensures forall|k:int, j:int| 0 <= k < 43 && 0 <= j < 129 ==>
+        #[trigger] final(t)[k][j] == (if j == i { col.at(k) } else { old(t)[k][j] }),
+))]
+fn set_column(t: &mut RustTemplates, i: usize, col: &RustColumn) {
+    let mut k = 0;
+    while k < 43 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            k <= 43, i < 129,
+            verus_proof_expr!(forall|r:int, j:int| 0 <= r < 43 && 0 <= j < 129 ==>
+                #[trigger] t[r][j] == (if r < k && j == i { col.at(r) } else { old(t)[r][j] })),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((43-k,));
+        t[k][i] = col.value(k);
+        k += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(t =>
+    ensures forall|i:int| 0 <= i < 129 ==> #[trigger] generated_at(t@, i),
+))]
+pub fn rust_templates() -> RustTemplates {
+    let mut t = [[0u64; 129]; 43];
+    let mut i = 0;
+    while i < 129 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 129,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] generated_at(t@, j)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((129-i,));
+        let col = read_column(i as u64);
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<Templates> = verus_exec_expr!(Ghost(t@));
+        set_column(&mut t, i, &col);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j:int| 0 <= j < i implies #[trigger] generated_at(t@, j) by {
+                assert(generated_at(prev@, j));
+                let old_col = choose|c: RustColumn| #[trigger] c.generated(j)
+                    && forall|k:int| 0 <= k < 43 ==> #[trigger] prev@[k][j] == c.at(k);
+                assert forall|k:int| 0 <= k < 43 implies #[trigger] t[k][j] == old_col.at(k) by {
+                    assert(prev@[k][j] == old_col.at(k));
+                }
+            }
+            assert(col.generated(i as int));
+            assert(generated_at(t@, i as int));
+        }
+        i += 1;
+    }
+    t
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+    // Every placeholder must receive the complete spelling of the
+    // corresponding source, including repeated temporary numbers.
+    #[verifier::opaque]
+    pub open spec fn statement_output(p: Statements, id: usize, row: int, t: Templates,
+                                before: Seq<u8>, after: Seq<u8>, args: Seq<Seq<u8>>) -> bool {
+        let r = p.rows[row];
+        let template = t[r[0] as int]@;
+        &&& args.len() == r[2] - r[1]
+        &&& forall|j: int| 0 <= j < args.len() ==> spells(#[trigger] args[j],
+                field_key(p.args, id, p.sources[r[1] + j]))
+        &&& exists|n: int| 0 <= n <= 128 && template[n] == 0
+            && #[trigger] rendered(template, args, n).is_some()
+            && rendered(template, args, n).unwrap().0 == args.len()
+            && after == before + rendered(template, args, n).unwrap().1
+    }
+
+    // Ghost records store the prefix immediately before each write.
+    pub open spec fn row_prefix(p: Statements, id: usize, end: int, t: Templates,
+                                 before: Seq<u8>, after: Seq<u8>, log: Seq<(Seq<u8>, Seq<Seq<u8>>)>) -> bool {
+        log.len() == end - p.first &&
+            (if log.len() == 0 { before == after } else { log[0].0 == before }) &&
+            (forall|k: int| 0 <= k < log.len() ==> statement_output(p, id, p.first + k, t,
+                (#[trigger] log[k]).0, if k+1 == log.len() { after } else { log[k+1].0 }, log[k].1))
+    }
+
+    #[verifier::opaque]
+    pub open spec fn rows_output(p: Statements, id: usize, end: int, t: Templates,
+                                 before: Seq<u8>, after: Seq<u8>) -> bool {
+        exists|l| row_prefix(p, id, end, t, before, after, l)
+    }
+
+    proof fn empty_rows(p: Statements, id: usize, t: Templates, b: Seq<u8>)
+        ensures rows_output(p, id, p.first as int, t, b, b),
+    {
+        reveal(rows_output);
+        assert(row_prefix(p, id, p.first as int, t, b, b, Seq::empty()));
+    }
+
+    proof fn append_row(p: Statements, id: usize, i: int, t: Templates,
+                        start: Seq<u8>, middle: Seq<u8>, end: Seq<u8>, args: Seq<Seq<u8>>)
+        requires p.first <= i, rows_output(p, id, i, t, start, middle),
+            statement_output(p, id, i, t, middle, end, args),
+        ensures rows_output(p, id, i + 1, t, start, end),
+    {
+        reveal(rows_output);
+        let prev = choose|l| row_prefix(p, id, i, t, start, middle, l);
+        let log = prev.push((middle, args));
+        assert(log.len() == i + 1 - p.first);
+        assert(log[0].0 == start);
+        assert forall|k: int| 0 <= k < log.len() implies statement_output(p, id, p.first + k, t,
+                (#[trigger] log[k]).0, if k+1 == log.len() { end } else { log[k+1].0 }, log[k].1) by {
+            if k < prev.len() {
+                assert(prev[k] == log[k]);
+                if k+1 < prev.len() {
+                    assert(prev[k+1] == log[k+1]);
+                } else {
+                    assert(log[k+1].0 == middle);
+                }
+            } else {
+                assert(p.first + k == i);
+                assert(log[k] == (middle, args));
+            }
+        }
+        assert(row_prefix(p, id, i + 1, t, start, end, log));
+    }
+
+    pub open spec fn node_prefix(nodes: Seq<Node>, base: usize, spec: bool, end: int, t: Templates,
+                                  before: Seq<u8>, after: Seq<u8>, log: Seq<(Seq<u8>, Statements)>) -> bool {
+        log.len() == end &&
+            (if end == 0 { before == after } else { log[0].0 == before }) &&
+            (forall|k: int| 0 <= k < end ==> {
+                let (b, p) = #[trigger] log[k];
+                p.ready() && p.describes(nodes[k], spec) &&
+                rows_output(p, (base+k) as usize, p.end as int, t, b,
+                    if k+1 == end { after } else { log[k+1].0 })
+            })
+    }
+
+    #[verifier::opaque]
+    pub open spec fn nodes_output(nodes: Seq<Node>, base: usize, spec: bool, end: int, t: Templates,
+                                  before: Seq<u8>, after: Seq<u8>) -> bool {
+        exists|l| node_prefix(nodes, base, spec, end, t, before, after, l)
+    }
+
+    proof fn empty_nodes(nodes: Seq<Node>, base: usize, spec: bool, t: Templates, b: Seq<u8>)
+        ensures nodes_output(nodes, base, spec, 0, t, b, b),
+    {
+        reveal(nodes_output);
+        assert(node_prefix(nodes, base, spec, 0, t, b, b, Seq::empty()));
+    }
+
+    proof fn append_node(nodes: Seq<Node>, base: usize, spec: bool, i: int, t: Templates,
+                         start: Seq<u8>, middle: Seq<u8>, end: Seq<u8>, p: Statements)
+        requires 0 <= i < nodes.len(), base + i <= usize::MAX,
+            p.ready(), p.describes(nodes[i], spec),
+            nodes_output(nodes, base, spec, i, t, start, middle),
+            rows_output(p, (base + i) as usize, p.end as int, t, middle, end),
+        ensures nodes_output(nodes, base, spec, i + 1, t, start, end),
+    {
+        reveal(nodes_output);
+        let prev = choose|l| node_prefix(nodes, base, spec, i, t, start, middle, l);
+        let log = prev.push((middle, p));
+        assert(log.len() == i+1 && log[0].0 == start);
+        assert forall|k: int| 0 <= k < i+1 implies {
+            let (b, q) = #[trigger] log[k];
+            q.ready() && q.describes(nodes[k], spec) &&
+            rows_output(q, (base+k) as usize, q.end as int, t, b,
+                if k+1 == i+1 { end } else { log[k+1].0 })
+        } by {
+            if k < i { assert(prev[k] == log[k]); }
+        }
+        assert(node_prefix(nodes, base, spec, i + 1, t, start, end, log));
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires p.ready(),
+        forall|j: int| 0 <= j < p.fields ==> p.bound(id, j, text@, #[trigger] spans[j]),
+    ensures result.is_ok() ==> rows_output(*p, id, p.end as int, layouts@, old(out)@, final(out)@),
+))]
+fn write_rows(
+    out: &mut Vec<u8>, layouts: &RustTemplates, p: &Statements, id: usize,
+    text: &[u8], spans: &[(usize, usize); 7],
+) -> Result<(), (usize, usize, bool)> {
+    let mut i = p.first;
+    #[cfg(verus_keep_ghost)]
+    proof! { empty_rows(*p, id, layouts@, out@); }
+    while i < p.end {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(p.ready() && p.first <= i <= p.end),
+            verus_proof_expr!(forall|j: int| 0 <= j < p.fields ==>
+                p.bound(id, j, text@, #[trigger] spans[j])),
+            verus_proof_expr!(rows_output(*p, id, i as int, layouts@, old(out)@, out@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((3 - i,));
+        let [k, a, z] = p.row(i);
+        let fields = Fields::Bound(text, &spans[a as usize..z as usize]);
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < z - a implies
+                p.bound(id, a + j, text@, #[trigger] spans[a + j]) by {}
+            assert(fields.valid());
+            assert forall|j: int| 0 <= j < fields.values().len() implies
+                spells(#[trigger] fields.values()[j], field_key(p.args, id, p.sources[a + j])) by {
+                assert(p.bound(id, a + j, text@, spans[a + j]));
+            }
+        }
+        match render_row(out, &layouts[k as usize], fields) {
+            Err(e) => return Err(e),
+            Ok(()) => {}
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal(statement_output);
+            assert(statement_output(*p, id, i as int, layouts@, prior@, out@, fields.values()));
+            append_row(*p, id, i as int, layouts@, old(out)@, prior@, out@, fields.values());
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires base + nodes.len() <= usize::MAX,
+    ensures result.is_ok() ==> nodes_output(nodes@, base, spec, nodes.len() as int, layouts@, old(out)@, final(out)@),
+))]
+pub fn write_statements(
+    out: &mut Vec<u8>, nodes: &[Node], base: usize, spec: bool, layouts: &RustTemplates,
+) -> Result<(), (usize, usize, bool)> {
+    let mut text = Vec::new();
+    let mut pos = base;
+    let end = base + nodes.len();
+    #[cfg(verus_keep_ghost)]
+    proof! { empty_nodes(nodes@, base, spec, layouts@, out@); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(base <= pos <= end && end == base + nodes.len()),
+            verus_proof_expr!(nodes_output(nodes@, base, spec, pos - base, layouts@, old(out)@, out@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((end - pos,));
+        let Some((i,id,_,next)) = node_step(base,pos,end,0) else { return Ok(()); };
+        let p = nodes[i].statements(spec);
+        let spans = p.bind(id, &mut text);
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+        match write_rows(out, layouts, &p, id, &text, &spans) {
+            Err(e) => return Err(e),
+            Ok(()) => {}
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(rows_output(p, id, p.end as int, layouts@, prior@, out@));
+            append_node(nodes@, base, spec, i as int, layouts@, old(out)@, prior@, out@, p);
+        }
+        pos = next;
+    }
+}
+
+type LayoutResult = Result<(), (usize, usize, bool)>;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn row_args(row: int, name: Seq<u8>, first: Seq<u8>, second: Seq<u8>)
+        -> Seq<Seq<u8>>
+    {
+        if row == 6 { seq![first, name] }
+        else if row == 16 { seq![name, first, second] }
+        else if row == 9 || 20 <= row <= 22 { seq![first, second] }
+        else if row <= 7 || row == 11 || row == 15 || row == 18 { Seq::empty() }
+        else { seq![first] }
+    }
+
+    #[verifier::opaque]
+    pub open spec fn row_text(t: Templates, row: int, fields: Seq<Seq<u8>>,
+                              before: Seq<u8>, after: Seq<u8>) -> bool {
+        let template = t[row]@;
+        exists|n: int| 0 <= n <= 128 && template[n] == 0
+            && #[trigger] rendered(template, fields, n).is_some()
+            && rendered(template, fields, n).unwrap().0 == fields.len()
+            && after == before + rendered(template, fields, n).unwrap().1
+    }
+}
+
+// The row selects both the length and the order, even for empty arguments.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row < 24,
+    ensures r.is_ok() ==> row_text(t@, row as int,
+        row_args(row as int, name.spec_bytes(), first@, second@), old(out)@, final(out)@),
+        r.is_err() ==> final(out)@ == old(out)@,
+))]
+fn write_frame(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+               name: &str, first: &[u8], second: &[u8]) -> LayoutResult {
+    let [n,a,b,c] = generated_rust::omega_arguments([row as u64]).1;
+    let sources = [name.as_bytes(), first, second];
+    let ordered = [sources[a as usize], sources[b as usize], sources[c as usize]];
+    let args = Fields::Parts(&ordered[..n as usize]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(args.values(),row_args(row as int,name.spec_bytes(),first@,second@)));
+        reveal(row_text);
+    }
+    render_row(out, &t[row], args)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn numbers(row: int, name: Seq<u8>, a: int, b: int, args: Seq<Seq<u8>>) -> bool {
+        if row == 6 {
+            args.len() == 2 && spells(args[0], (3,a)) && args[1] == name
+        } else if row == 16 {
+            args.len() == 3 && args[0] == name && spells(args[1], (3,a)) && spells(args[2], (3,b))
+        } else if row == 20 {
+            args.len() == 2 && spells(args[0], (3,a)) && spells(args[1], (3,b))
+        } else {
+            args.len() == 1 && spells(args[0], (3,a))
+        }
+    }
+
+    pub open spec fn numeric_row(t: Templates, row: int, name: Seq<u8>, a: int, b: int,
+                                 before: Seq<u8>, after: Seq<u8>) -> bool {
+        exists|fields| numbers(row, name, a, b, fields)
+            && #[trigger] row_text(t, row, fields, before, after)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row == 6 || row == 10 || row == 16 || row == 19 || row == 20,
+        second_number.is_some() == (row == 16 || row == 20),
+    ensures r.is_ok() ==> numeric_row(t@, row as int, name.spec_bytes(), a as int, (if second_number.is_some() { second_number.unwrap() as int } else { 0 }),
+                                      old(out)@, final(out)@),
+        r.is_err() ==> final(out)@ == old(out)@,
+))]
+fn write_numbers(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+                 name: &str, a: u64, second_number: Option<u64>) -> LayoutResult {
+    let (x,i) = decimal(a as u128, false);
+    let (y,j) = match second_number {
+        Some(b) => decimal(b as u128, false),
+        None => ([0u8;40],40usize),
+    };
+    let first = &x[i..];
+    let second = &y[j..];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let b = if second_number.is_some() { second_number.unwrap() } else { 0u64 };
+        assert(ext_equal(first@.subrange(0,first@.len() as int), x@.subrange(i as int,40)));
+        assert(first@[0] == x[i as int]);
+        assert(spells(first@, (3,a as int)));
+        if row == 16 || row == 20 {
+            assert(ext_equal(second@.subrange(0,second@.len() as int), y@.subrange(j as int,40)));
+            assert(second@[0] == y[j as int]);
+            assert(spells(second@, (3,b as int)));
+        }
+        assert(numbers(row as int, name.spec_bytes(), a as int, b as int,
+            row_args(row as int, name.spec_bytes(), first@, second@)));
+    }
+    write_frame(out, t, row, name, first, second)
+}
+
+// A borrowed projection of the same definition used by the inliner.
+pub struct BackendFunction<'a> {
+    pub source: &'a Compiled,
+    pub inputs: usize,
+    pub nodes: &'a [Node],
+    pub predicate_len: usize,
+    pub pre: &'a [(Atom, Atom)],
+    pub guard: &'a [(Atom, Atom)],
+    pub result: &'a [Atom],
+    pub fallback: &'a [Atom],
+    pub countdown: Option<Countdown>,
+    pub checks: &'a [Check],
+    pub witness: &'a [u64],
+    pub post: &'a [Edge],
+    pub otherwise: &'a [Edge],
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl BackendFunction<'_> {
+        pub closed spec fn from_definition(&self, f: &Compiled) -> bool {
+            &&& self.source == f && self.inputs == f.inputs
+            &&& self.nodes@ == f.nodes@ && self.predicate_len == f.predicate_len
+            &&& self.pre@ == f.requires@ && self.guard@ == f.guard@
+            &&& self.result@ == f.result@ && self.fallback@ == f.fallback@
+            &&& self.countdown == f.countdown && self.checks@ == f.checks@
+            &&& self.witness@ == f.witness@ && self.post@ == f.post@
+            &&& self.otherwise@ == f.otherwise@
+        }
+    }
+}
+
+impl Compiled {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.from_definition(self),))]
+    pub(crate) fn backend(&self) -> BackendFunction<'_> {
+        BackendFunction {
+            source: self, inputs: self.inputs, nodes: &self.nodes, predicate_len: self.predicate_len,
+            pre: &self.requires, guard: &self.guard, result: &self.result, fallback: &self.fallback,
+            countdown: self.countdown, witness: &self.witness, post: &self.post, otherwise: &self.otherwise,
+            checks: &self.checks,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.len() == fs.len(), forall|i:int| 0 <= i < fs.len() ==>
+        #[trigger] r@[i].from_definition(&fs[i]),
+))]
+pub(crate) fn backend_functions(fs: &[Compiled]) -> Vec<BackendFunction<'_>> {
+    let mut units: Vec<BackendFunction<'_>> = Vec::with_capacity(fs.len());
+    let mut at = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            units.len() <= fs.len(),
+            at == units.len(),
+            verus_proof_expr!(forall|i:int| 0 <= i < units.len() ==>
+                #[trigger] units@[i].from_definition(&fs[i])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(fs.len()-units.len());
+        let Some(id) = next_function(&mut at, fs.len()) else { return units; };
+        let unit = fs[id].backend();
+        units.push(unit);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn one_value(t: Templates, row: int, value: Seq<u8>,
+                               before: Seq<u8>, after: Seq<u8>) -> bool {
+        row_text(t, row, seq![value], before, after)
+    }
+
+    pub open spec fn local_text(t: Templates, check: (Atom, Atom), before: Seq<u8>, after: Seq<u8>) -> bool {
+        if check.0 == Atom::Const(0) || check.1 == Atom::Const(u64::MAX) { after == before }
+        else { exists|left,right| #[trigger] spells(left, rust_key(check.0)) && #[trigger] spells(right, rust_key(check.1))
+                && row_text(t, 22, seq![left,right], before, after) }
+    }
+
+    impl<'a> BackendFunction<'a> {
+        pub open spec fn list_ok(&self, id: u64, native: bool, list: Option<Vec<u8>>) -> bool {
+            list_result(id, native, if id <= 11 { self.pre@ } else { self.guard@ },
+                        if id == 14 || id == 16 { self.result@ } else { self.fallback@ }, list)
+        }
+
+        pub open spec fn list_output(&self, t: Templates, row: int, field: u64, prefix: Seq<u8>,
+                                     before: Seq<u8>, after: Seq<u8>) -> bool {
+            exists|text: Vec<u8>, value: Seq<u8>| {
+                &&& #[trigger] self.list_ok(field, false, Some(text))
+                &&& (if field == 11 || field == 13 {
+                    row_text(t, 9, seq![prefix, text@], Seq::empty(), value)
+                } else { value == text@ })
+                &&& #[trigger] one_value(t, row, value, before, after)
+            }
+        }
+
+        pub open spec fn condition_output(&self, t: Templates, row: int, field: u64,
+                                         before: Seq<u8>, after: Seq<u8>) -> bool {
+            (self.list_ok(field, true, None) && before == after) ||
+                exists|cond: Vec<u8>| #[trigger] self.list_ok(field, true, Some(cond)) &&
+                    (if field == 10 { row_text(t, row, seq![cond@], before, after) }
+                     else { exists|fallback: Vec<u8>| #[trigger] self.list_ok(17, false, Some(fallback))
+                         && row_text(t, row, seq![cond@,fallback@], before, after) })
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row == 22,
+    ensures r.is_ok() ==> local_text(t@, check, old(out)@, final(out)@),
+        r.is_err() ==> final(out)@ == old(out)@,
+))]
+fn write_check(out: &mut Vec<u8>, t: &RustTemplates, row: usize, check: (Atom, Atom)) -> LayoutResult {
+    let (a,b) = check;
+    if always_le(true,a,b) { return Ok(()); }
+    let left = rust_operand(a);
+    let right = rust_operand(b);
+    write_frame(out, t, row, "", &left, &right)
+}
+
+impl<'a> BackendFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires 10 <= field <= 16, row == 8 || row == 12 || row == 13 || row == 14 || row == 23,
+        ensures r.is_ok() ==> self.list_output(t@, row as int, field, prefix@, old(out)@, final(out)@),
+            r.is_err() ==> final(out)@ == old(out)@,
+    ))]
+    fn write_list_row(&self, out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+                      field: u64, prefix: &[u8]) -> LayoutResult {
+        let (text, wrapper) = list_text(field, false, self.pre, self.guard, self.result, self.fallback).unwrap();
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(self.list_ok(field, false, Some(text))); }
+        match wrapper {
+            Some(k) => {
+                let mut wrapped = Vec::new();
+                write_frame(&mut wrapped, t, k, "", prefix, &text)?;
+                write_frame(out, t, row, "", &wrapped, &[])?;
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(one_value(t@, row as int, wrapped@, old(out)@, out@)); }
+            }
+            None => {
+                write_frame(out, t, row, "", &text, &[])?;
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(one_value(t@, row as int, text@, old(out)@, out@)); }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires (row == 17 && field == 10 && fallback.is_none()) ||
+                 (row == 21 && field == 12 && fallback == Some(17u64)),
+        ensures r.is_ok() ==> self.condition_output(t@, row as int, field, old(out)@, final(out)@),
+            r.is_err() ==> final(out)@ == old(out)@,
+    ))]
+    fn write_condition(&self, out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+                       field: u64, fallback: Option<u64>) -> LayoutResult {
+        let Some((cond, _)) = list_text(field, true, self.pre, self.guard, self.result, self.fallback)
+            else { return Ok(()) };
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(self.list_ok(field, true, Some(cond))); }
+        if let Some(id) = fallback {
+            let (other, _) = list_text(id, false, self.pre, self.guard, self.result, self.fallback).unwrap();
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(self.list_ok(17, false, Some(other))); }
+            write_frame(out, t, row, "", &cond, &other)
+        } else {
+            write_frame(out, t, row, "", &cond, &[])
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> BackendFunction<'a> {
+        pub open spec fn valid(&self) -> bool {
+            self.predicate_len <= self.nodes.len()
+        }
+
+        pub open spec fn accepts(&self, action: u64, item: usize) -> bool {
+            &&& 1 <= action <= 20
+            &&& action == 3 || action == 15 || action == 16 ==> self.countdown.is_some()
+            &&& action == 19 ==> item < self.checks.len()
+        }
+
+        pub open spec fn action_text(&self, t: Templates, a: u64, i: usize, prefix: Seq<u8>,
+                                    before: Seq<u8>, after: Seq<u8>) -> bool {
+            let end = self.nodes.len() as int;
+            let p = self.predicate_len as int;
+            match a {
+                1 | 2 => self.list_output(t, 8, (a+9) as u64, prefix, before, after),
+                3 => numeric_row(t, 10, Seq::empty(), self.countdown.unwrap().exit as int, 0, before, after),
+                4 => row_text(t, 11, Seq::empty(), before, after),
+                5 | 6 => self.list_output(t, 12, (a+7) as u64, prefix, before, after),
+                7 => nodes_output(self.nodes@, 0, true, end, t, before, after),
+                8 | 9 => self.list_output(t, a+5, (a+6) as u64, prefix, before, after),
+                10 => row_text(t, 15, Seq::empty(), before, after),
+                11 => numeric_row(t, 16, vstd::utf8::encode_utf8(self.source.name@), self.inputs as int,
+                                  self.result.len() as int, before, after),
+                12 => nodes_output(self.nodes@.take(p), 0, false, p, t, before, after),
+                13 => self.condition_output(t, 17, 10, before, after),
+                14 => row_text(t, 18, Seq::empty(), before, after),
+                15 => numeric_row(t, 19, Seq::empty(), self.countdown.unwrap().invariant as int, 0, before, after),
+                16 => numeric_row(t, 20, Seq::empty(), self.countdown.unwrap().guard as int,
+                                  self.countdown.unwrap().step as int, before, after),
+                17 => self.condition_output(t, 21, 12, before, after),
+                18 => nodes_output(self.nodes@.skip(p), self.predicate_len, false, end-p, t, before, after),
+                19 => local_text(t, self.checks@[i as int].0, before, after),
+                _ => self.list_output(t, 23, 16, prefix, before, after),
+            }
+        }
+    }
+}
+
+impl<'a> BackendFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), self.accepts(action, i),
+        ensures r.is_ok() ==> self.action_text(t@, action, i, prefix@, old(out)@, final(out)@),
+    ))]
+    fn write_action(&self, out: &mut Vec<u8>, t: &RustTemplates, action: u64,
+                    i: usize, prefix: &[u8]) -> LayoutResult {
+        let (row, fields) = function_fields(action, self.source.name.as_str(), self.inputs, self.result.len(),
+                                            self.nodes, self.predicate_len, self.countdown);
+        match fields {
+            FunctionFields::Fixed => write_frame(out, t, row, "", &[], &[]),
+            FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, Some(y)),
+            FunctionFields::Number(x) => write_numbers(out, t, row, "", x, None),
+            FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, Some(y)),
+            FunctionFields::List(field) => self.write_list_row(out, t, row, field, prefix),
+            FunctionFields::Checks => write_check(out, t, row, self.checks[i].0),
+            FunctionFields::Statements(spec, start, nodes) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let p = self.predicate_len as int;
+                    if action == 7 { assert(ext_equal(nodes@, self.nodes@)); }
+                    if action == 12 { assert(ext_equal(nodes@, self.nodes@.take(p))); }
+                    if action == 18 { assert(ext_equal(nodes@, self.nodes@.skip(p))); }
+                }
+                write_statements(out, nodes, start, spec, t)
+            }
+            FunctionFields::Condition(field, fallback) => self.write_condition(out, t, row, field, fallback),
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> BackendFunction<'a> {
+        pub open spec fn valid_plan(&self, plan: Seq<u64>) -> bool {
+            forall|p:int| 0 <= p < plan.len() && #[trigger] plan[p] != 0 ==>
+                1 <= plan[p] <= 20 && (plan[p] == 3 || plan[p] == 15 || plan[p] == 16
+                                       ==> self.countdown.is_some())
+        }
+    }
+}
+
+impl<'a> BackendFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r.is_ok() ==> self.definition_text(module,t@,old(out)@,final(out)@),
+    ))]
+    fn definition(&self, out: &mut Vec<u8>, t: &RustTemplates, module: bool) -> LayoutResult {
+        let (plan,end) = function_plan(module, self.countdown.is_some(), !self.guard.is_empty(), self.predicate_len);
+        let mut prefix = Vec::new();
+        if end != 0 {
+            write_statements(&mut prefix, &self.nodes[..end], 0, true, t)?;
+        }
+        let mut rows = visits(&plan, false, self.checks.len());
+        #[cfg(verus_keep_ghost)]
+        let effect: Ghost<Effect> = verus_exec_expr!(Ghost(self.actions(t@,prefix@)));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.valid_plan(plan@));
+            assert(ext_equal(plan@,self.plan(module)));
+            assert(self.prefix_text(module,t@,prefix@));
+            begin_walk(rows,effect@,out@);
+        }
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid() && self.valid_plan(plan@)),
+                verus_proof_expr!(plan@ == self.plan(module) && self.prefix_text(module,t@,prefix@)),
+                verus_proof_expr!(effect@ == self.actions(t@,prefix@)),
+                verus_proof_expr!(rows.written(effect@,old(out)@,out@)),
+                verus_proof_expr!(rows.valid() && !rows.file && rows.plan@ == plan@ &&
+                    rows.count == self.checks.len() && rows.item <= rows.count),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item));
+            #[cfg(verus_keep_ghost)]
+            let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
+            let Some((action, i)) = rows.next() else {
+                #[cfg(verus_keep_ghost)]
+                proof! { finish_walk(prior@.0, rows, effect@, old(out)@, out@); }
+                return Ok(());
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
+                assert(plan@[p] == action && action != 0);
+            }
+            self.write_action(out, t, action, i, &prefix)?;
+            #[cfg(verus_keep_ghost)]
+            proof! { extend_walk(prior@.0, rows, action, i, effect@, old(out)@, prior@.1, out@); }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn valid_functions(fs: &[BackendFunction]) -> bool {
+        forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].valid()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid_functions(fs), 1 <= action <= 9,
+        action == 4 || action == 8 ==> i < fs.len(),
+    ensures r.is_ok() && action == 4 ==> fs[i as int].definition_text(mode == RustFile::Module,t@,old(out)@,final(out)@),
+        r.is_ok() && action == 8 ==> numeric_row(t@, 6, vstd::utf8::encode_utf8(fs[i as int].source.name@),
+        i as int, 0, old(out)@, final(out)@),
+        r.is_ok() && action != 4 && action != 8 ==> row_text(t@,
+            if action <= 3 { action - 1 } else { action - 2 }, Seq::empty(), old(out)@, final(out)@),
+))]
+fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
+               mode: RustFile, action: u64, i: usize) -> LayoutResult {
+    let (row, fields) = file_fields(action, mode, i, fs);
+    match fields {
+        FileFields::Fixed => write_frame(out, t, row, "", &[], &[]),
+        FileFields::Define(module, f) => f.definition(out, t, module),
+        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.source.name.as_str(), number as u64, None),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r@ == file_order(fs,mode),
+))]
+fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> [u64; 8] {
+    let code = file_mode(mode);
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= fs.len(),
+            verus_proof_expr!(code == match mode { RustFile::Program => 0u64, RustFile::Module => 1, RustFile::Driver => 2 }),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] fs[k].countdown.is_none()),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((fs.len() - i,));
+        let present = i < fs.len() && fs[i].countdown.is_some();
+        let action = generated_program::omega_feature_scan([
+            code, i as u64, fs.len() as u64, present as u64,
+        ]).1[0];
+        if action != 2 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if code == 1 {
+                    if i < fs.len() {
+                        assert(fs[i as int].countdown.is_some());
+                    } else {
+                        assert forall|k:int| 0 <= k < fs.len() implies !(#[trigger] fs[k].countdown.is_some()) by {
+                            assert(fs[k].countdown.is_none());
+                        }
+                    }
+                    assert((action == 1) == (exists|k:int| 0 <= k < fs.len() && #[trigger] fs[k].countdown.is_some()));
+                }
+            }
+            return file_plan(mode, action == 1);
+        }
+        i += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid_functions(fs),
+    ensures r.is_ok() ==> finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t@),old(out)@,final(out)@),
+))]
+pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>], mode: RustFile) -> LayoutResult {
+    let plan = header_plan(fs,mode);
+    let mut rows = visits(&plan, true, fs.len());
+    #[cfg(verus_keep_ghost)]
+    let effect: Ghost<Effect> = verus_exec_expr!(Ghost(file_effect(fs,mode,t@)));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(plan@,file_order(fs,mode)));
+        begin_walk(rows,effect@,out@);
+    }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(valid_functions(fs)),
+            verus_proof_expr!(plan@ == file_order(fs,mode) && effect@ == file_effect(fs,mode,t@)),
+            verus_proof_expr!(rows.written(effect@,old(out)@,out@)),
+            verus_proof_expr!(forall|k:int| 0 <= k < plan.len() ==> #[trigger] plan[k] <= 9),
+            verus_proof_expr!(rows.valid() && rows.file && rows.plan@ == plan@ &&
+                rows.count == fs.len() && rows.item <= rows.count),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item));
+        #[cfg(verus_keep_ghost)]
+        let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
+        let Some((action, item)) = rows.next() else {
+            #[cfg(verus_keep_ghost)]
+            proof! { finish_walk(prior@.0, rows, effect@, old(out)@, out@); }
+            return Ok(());
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
+            assert(plan@[p] == action && action != 0);
+        }
+        file_action(out, t, fs, mode, action, item)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { extend_walk(prior@.0, rows, action, item, effect@, old(out)@, prior@.1, out@); }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    type Effect = spec_fn(u64, usize, Seq<u8>, Seq<u8>) -> bool;
+
+    // Each step explains exactly the bytes between successive visits.
+    // Empty and disabled rows can be crossed only by the visit relation.
+    impl<'a> Visits<'a> {
+        pub closed spec fn cursor(&self) -> (int,int) { (self.pos as int,self.item as int) }
+
+        #[verifier::opaque]
+        pub closed spec fn written(&self, effect: Effect, start: Seq<u8>, end: Seq<u8>) -> bool
+            decreases self.cursor().0, self.cursor().1,
+        {
+            (self.pos == 0 && self.item == 0 && start == end) ||
+            exists|prev: Visits<'a>, a: u64, i: usize, middle: Seq<u8>| {
+                &&& prev.valid()
+                &&& #[trigger] prev.progress(self, Some((a,i)))
+                &&& #[trigger] effect(a,i,middle,end)
+                &&& prev.written(effect,start,middle)
+            }
+        }
+    }
+
+    pub closed spec fn finished(plan: Seq<u64>, file: bool, count: usize,
+                                effect: Effect, start: Seq<u8>, end: Seq<u8>) -> bool {
+        exists|v: Visits| v.valid() && v.plan@ == plan && v.file == file && v.count == count
+            && #[trigger] v.written(effect,start,end)
+            && forall|k:int| v.pos <= k < plan.len() ==> #[trigger] v.width(k) == 0
+    }
+
+    proof fn begin_walk(v: Visits, effect: Effect, start: Seq<u8>)
+        requires v.pos == 0, v.item == 0,
+        ensures v.written(effect,start,start),
+    { reveal(Visits::written); }
+
+    proof fn extend_walk(v: Visits, next: Visits, a: u64, i: usize,
+                         effect: Effect, start: Seq<u8>, middle: Seq<u8>, end: Seq<u8>)
+        requires v.valid(), v.progress(&next, Some((a,i))), v.written(effect,start,middle),
+                 effect(a,i,middle,end),
+        ensures next.written(effect,start,end),
+    { reveal(Visits::written); }
+
+    proof fn finish_walk(v: Visits, next: Visits, effect: Effect, start: Seq<u8>, end: Seq<u8>)
+        requires v.valid(), v.progress(&next,None), v.written(effect,start,end),
+        ensures finished(v.plan@,v.file,v.count,effect,start,end),
+    {
+        assert forall|k:int| v.pos <= k < v.plan.len() implies #[trigger] v.width(k) == 0 by {}
+    }
+
+    impl<'a> BackendFunction<'a> {
+        pub closed spec fn actions(&self, t: Templates, prefix: Seq<u8>) -> Effect {
+            |a,i,b,c| self.action_text(t,a,i,prefix,b,c)
+        }
+
+        pub closed spec fn plan(&self, module: bool) -> Seq<u64> {
+            function_order(module,self.countdown.is_some(),self.guard.len() != 0,self.predicate_len != 0)
+        }
+
+        pub closed spec fn prefix_text(&self, module: bool, t: Templates, text: Seq<u8>) -> bool {
+            if module && self.predicate_len > 0 {
+                let p = self.predicate_len as int;
+                nodes_output(self.nodes@.take(p), 0, true, p, t, Seq::empty(), text)
+            } else { text.len() == 0 }
+        }
+
+        pub closed spec fn definition_text(&self, module: bool, t: Templates,
+                                           start: Seq<u8>, end: Seq<u8>) -> bool {
+            exists|prefix| #[trigger] self.prefix_text(module,t,prefix)
+                && finished(self.plan(module),false,self.checks.len(),self.actions(t,prefix),start,end)
+        }
+    }
+
+    pub closed spec fn file_effect(fs: &[BackendFunction], mode: RustFile, t: Templates) -> Effect {
+        |a:u64,i:usize,b:Seq<u8>,c:Seq<u8>| match a {
+            4 => i < fs.len() && fs[i as int].definition_text(mode == RustFile::Module,t,b,c),
+            8 => i < fs.len() && numeric_row(t,6,vstd::utf8::encode_utf8(fs[i as int].source.name@),i as int,0,b,c),
+            _ => row_text(t,if a <= 3 { a-1 } else { a-2 },Seq::empty(),b,c),
+        }
+    }
+
+    pub closed spec fn file_order(fs: &[BackendFunction], mode: RustFile) -> Seq<u64> {
+        let loops = exists|k:int| 0 <= k < fs.len() && #[trigger] fs[k].countdown.is_some();
+        file_sequence(mode,loops)
+    }
+}
+
+// Statements use a shared buffer. Other rows borrow fields directly.
+#[derive(Clone, Copy)]
+pub enum Fields<'a> {
+    Text(&'a [&'a str]),
+    Parts(&'a [&'a [u8]]),
+    Bound(&'a [u8], &'a [(usize, usize)]),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> Fields<'a> {
+        pub open spec fn valid(self) -> bool {
+            match self {
+                Fields::Text(_) | Fields::Parts(_) => true,
+                Fields::Bound(b, spans) => forall|j: int| 0 <= j < spans.len() ==>
+                    (#[trigger] spans[j]).0 <= spans[j].1 <= b.len(),
+            }
+        }
+
+        pub open spec fn values(self) -> Seq<Seq<u8>> {
+            match self {
+                Fields::Text(t) => Seq::new(t@.len(), |j: int| t[j].spec_bytes()),
+                Fields::Parts(p) => Seq::new(p@.len(), |j: int| p[j]@),
+                Fields::Bound(b, spans) => Seq::new(spans@.len(), |j: int|
+                    b@.subrange(spans[j].0 as int, spans[j].1 as int)),
+            }
+        }
+    }
+}
+
+impl<'a> Fields<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == self.values().len(),
+    ))]
+    fn len(&self) -> usize {
+        match self {
+            Fields::Text(t) => t.len(),
+            Fields::Parts(p) => p.len(),
+            Fields::Bound(_, spans) => spans.len(),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(), slot < self.values().len(),
+        ensures r@ == self.values()[slot as int],
+    ))]
+    fn get(&self, slot: usize) -> &'a [u8] {
+        match self {
+            Fields::Text(t) => t[slot].as_bytes(),
+            Fields::Parts(p) => p[slot],
+            Fields::Bound(b, spans) => {
+                let (a, z) = spans[slot];
+                &b[a..z]
+            }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // A prefix stops before the terminating zero. Only a template byte
+    // consumes a field, so a literal '@' in the inserted bytes is opaque.
+    pub open spec fn rendered(t: Seq<u64>, args: Seq<Seq<u8>>, n: int) -> Option<(int, Seq<u8>)>
+        decreases n,
+    {
+        if n <= 0 { Some((0, Seq::empty())) }
+        else {
+            match rendered(t, args, n - 1) {
+                None => None,
+                Some((slot, bytes)) => {
+                    let b = t[n - 1];
+                    if b == 0 || b > 255 { None }
+                    else if b != 64 { Some((slot, bytes.push(b as u8))) }
+                    else if slot >= args.len() { None }
+                    else { Some((slot + 1, bytes + args[slot])) }
+                },
+            }
+        }
+    }
+
+    #[verifier::prophetic]
+    pub open spec fn supplies<F: Fn([u64; 2]) -> (bool, [u64; 1])>(
+        layout: F, kind: u64, t: Seq<u64>
+    ) -> bool {
+        t.len() == 129
+        && (forall|x: [u64; 2]| x[0] == kind && x[1] <= 128 ==> #[trigger] layout.requires((x,)))
+        && (forall|x: [u64; 2], v: (bool, [u64; 1])| x[0] == kind && x[1] <= 128
+            && #[trigger] layout.ensures((x,), v) ==> v.1[0] == t[x[1] as int])
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires args.valid(),
+    ensures match r {
+        Ok(()) => args.values().len() <= 128 && exists|n: int| 0 <= n <= 128 && row@[n] == 0
+            && #[trigger] rendered(row@, args.values(), n).is_some()
+            && rendered(row@, args.values(), n).unwrap().0 == args.values().len()
+            && final(out)@ == old(out)@ + rendered(row@, args.values(), n).unwrap().1,
+        Err((pos, slot, nonbyte)) => final(out)@ == old(out)@ && pos <= 128 && slot <= args.values().len()
+            && rendered(row@, args.values(), pos as int).is_some()
+            && rendered(row@, args.values(), pos as int).unwrap().0 == slot
+            && nonbyte == (row@[pos as int] > 255)
+            && (nonbyte || args.values().len() > 128
+                || (row@[pos as int] == 0 && slot != args.values().len())
+                || (row@[pos as int] != 0 && pos == 128)
+                || (row@[pos as int] == 64 && slot == args.values().len())),
+    },
+))]
+pub fn render_row(out: &mut Vec<u8>, row: &[u64; 129], args: Fields<'_>)
+    -> Result<(), (usize, usize, bool)>
+{
+    let read = |x: [u64; 2]| {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures(|r: (bool, [u64; 1])| [
+            verus_proof_expr!(x[1] <= 128 ==> r.1[0] == row[x[1] as int])
+        ]);
+        (true, [if x[1] < 129 { row[x[1] as usize] } else { 0 }])
+    };
+    render(out, read, 0, args, #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(row@)))
+}
+
+/// Read only the requested layout positions. The host supplies the
+/// selected layout and the ordered fields and checks final UTF-8.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires supplies(layout, kind, template@), args.valid(),
+    ensures match r {
+        Ok(()) => args.values().len() <= 128 && exists|n: int| 0 <= n <= 128 && template@[n] == 0
+            && #[trigger] rendered(template@, args.values(), n).is_some()
+            && rendered(template@, args.values(), n).unwrap().0 == args.values().len()
+            && final(out)@ == old(out)@ + rendered(template@, args.values(), n).unwrap().1,
+        Err((pos, slot, nonbyte)) => final(out)@ == old(out)@ && pos <= 128 && slot <= args.values().len()
+            && rendered(template@, args.values(), pos as int).is_some()
+            && rendered(template@, args.values(), pos as int).unwrap().0 == slot
+            && nonbyte == (template@[pos as int] > 255)
+            && (nonbyte || args.values().len() > 128
+                || (template@[pos as int] == 0 && slot != args.values().len())
+                || (template@[pos as int] != 0 && pos == 128)
+                || (template@[pos as int] == 64 && slot == args.values().len())),
+    },
+))]
+pub fn render<F: Fn([u64; 2]) -> (bool, [u64; 1]) + Copy>(
+    out: &mut Vec<u8>, layout: F, kind: u64, args: Fields<'_>,
+    #[cfg(verus_keep_ghost)] template: Ghost<Seq<u64>>,
+) -> Result<(), (usize, usize, bool)> {
+    let count = args.len();
+    let start = out.len();
+    let (mut pos, mut slot) = (0usize, 0usize);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(supplies(layout, kind, template@)),
+            verus_proof_expr!(args.valid() && count == args.values().len()),
+            pos <= 128, slot <= pos, slot <= count,
+            verus_proof_expr!(start == old(out)@.len()),
+            verus_proof_expr!(rendered(template@, args.values(), pos as int).is_some()),
+            verus_proof_expr!(rendered(template@, args.values(), pos as int).unwrap().0 == slot),
+            verus_proof_expr!(out@ == old(out)@ + rendered(template@, args.values(), pos as int).unwrap().1),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((128 - pos,));
+        let (_, [raw]) = layout([kind, pos as u64]);
+        let (event, next, field) = render_step(pos, slot, count, raw);
+        match event {
+            1 => out.push(raw as u8),
+            2 => out.extend_from_slice(args.get(slot)),
+            3 => return Ok(()),
+            _ => {
+                out.truncate(start);
+                return Err((pos, slot, event == 4));
+            }
+        }
+        pos = next;
+        slot = field;
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn site_at(b: Seq<u8>, offset: int, s: [u16; 5]) -> bool {
+        wire_at(b, offset, s[0]) && wire_at(b, offset + 2, s[1])
+        && wire_at(b, offset + 4, s[2]) && wire_at(b, offset + 6, s[3])
+        && wire_at(b, offset + 8, s[4])
+    }
+
+    pub open spec fn os_prefix(b: Seq<u8>, map: Seq<u16>, n: int) -> bool {
+        0 <= n <= map.len() && 4 + 2 * n <= b.len()
+        && b[0] == 79 && b[1] == 83 && b[2] == 48 && b[3] == 49
+        && forall|i: int| 0 <= i < n ==> wire_at(b, 4 + 2 * i, #[trigger] map[i])
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires map.len() <= 65535, count <= 65535,
+    ensures r.len() == 4 + 2 * map.len(), os_prefix(r@, map@, map.len() as int),
+))]
+fn image_bytes(map: &[u16], count: usize) -> Vec<u8> {
+    let mut b = Vec::with_capacity(4 + 2 * map.len() + 10 * count);
+    b.extend_from_slice(&os_header());
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            map.len() <= 65535,
+            verus_proof_expr!(b.len() == 4 + 2 * i),
+            verus_proof_expr!(os_prefix(b@, map@, i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((map.len() - i,));
+        if i == map.len() { return b; }
+        b.extend_from_slice(&wire_record(map[i]));
+        i += 1;
+    }
+}
+
+/// Only gate images appear on disk. Input and constant wires are implicit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires map.len() <= 65535, sites.len() <= 65535,
+    ensures r.len() == 4 + 2 * map.len() + 10 * sites.len(),
+        os_prefix(r@, map@, map.len() as int),
+        forall|j: int| 0 <= j < sites.len() ==>
+            site_at(r@, 4 + 2 * map.len() + 10 * j, #[trigger] sites@[j]),
+))]
+pub fn substitution_bytes(map: &[u16], sites: &[[u16; 5]]) -> Vec<u8> {
+    let mut b = image_bytes(map, sites.len());
+    let mut j = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            map.len() <= 65535, sites.len() <= 65535, j <= sites.len(),
+            verus_proof_expr!(b.len() == 4 + 2 * map.len() + 10 * j),
+            verus_proof_expr!(os_prefix(b@, map@, map.len() as int)),
+            verus_proof_expr!(forall|k: int| 0 <= k < j ==>
+                site_at(b@, 4 + 2 * map.len() + 10 * k, #[trigger] sites@[k])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((sites.len() - j,));
+        if j == sites.len() { return b; }
+        b.extend_from_slice(&site_record(sites[j]));
+        j += 1;
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn ordered_sites(s: Seq<[u16; 5]>, first: int, end: int) -> bool {
+        (forall|j: int| 0 <= j < s.len() ==> first <= #[trigger] s[j][0] < end
+            && 0 < s[j][1] < s[j][0])
+        && (forall|j: int| 0 < j < s.len() ==> s[j-1][0] < #[trigger] s[j][0])
+    }
+
+    pub open spec fn replaced(s: Seq<[u16; 5]>, z: int) -> bool {
+        exists|i: int| 0 <= i < s.len() && #[trigger] s[i][0] == z
+    }
+
+    proof fn site_boundary(s: Seq<[u16; 5]>, first: int, end: int,
+        z: int, pending: int, next: int, found: bool)
+        requires
+            ordered_sites(s,first,end), 0 <= pending <= s.len(),
+            forall|j:int| 0 <= j < s.len() ==> (j < pending) == (#[trigger] s[j][0] <= z),
+            found == (pending > 0 && s[pending-1][0] == z),
+            next == if found { pending-1 } else { pending },
+        ensures
+            forall|j:int| 0 <= j < s.len() ==> (j < next) == (#[trigger] s[j][0] < z),
+            found == replaced(s,z),
+    {
+        assert forall|j:int| 0 <= j < s.len() implies (j < next) == (#[trigger] s[j][0] < z) by {
+            if j < pending - 1 { assert(s[j][0] < s[j+1][0] <= z); }
+        }
+        if found { assert(s[next][0] == z); }
+        else { assert forall|j:int| 0 <= j < s.len() implies #[trigger] s[j][0] != z by {} }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn rebuilt(g: Seq<(u16,u16)>, first: int, mode: Seq<u16>,
+        m: Seq<u16>, t: Seq<bool>, z: int) -> bool
+    {
+        if z < first { m[z] == z }
+        else if mode[z] <= 1 { m[z] == mode[z] }
+        else {
+            let (a,b) = g[z-first];
+            let x = m[a as int];
+            let y = m[b as int];
+            mode[z] == REBUILD && x != 0 && y != 0 && m[z] != 0
+                && t[m[z] as int] == !(t[x as int] && t[y as int])
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires levels_ok(old(host).levels()), 3 <= first, first + gates.len() == modes.len() <= 65536,
+        forall|i:int| 0 <= i < gates.len() ==> #[trigger] gates@[i].0 < first + i
+            && gates@[i].1 < first + i,
+    ensures r.is_ok() ==> {
+        &&& final(host).levels() == old(host).levels()
+        &&& r.unwrap().len() == modes.len()
+        &&& forall|z:int| 0 <= z < modes.len() ==>
+            #[trigger] rebuilt(gates@,first as int,modes@,r.unwrap()@,old(host).levels(),z)
+    },
+))]
+pub(crate) fn rebuild_images<H: GateHost>(host: &mut H, first: usize, gates: &[(u16,u16)],
+    modes: Vec<u16>, gap: &str) -> Result<Vec<u16>,String>
+{
+    #[cfg(verus_keep_ghost)]
+    let plan: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(modes@));
+    let mut images = modes;
+    let mut z = 0;
+    while z < images.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
+            verus_proof_expr!(3 <= first && first + gates.len() == plan@.len() <= 65536),
+            verus_proof_expr!(z <= images.len() == plan@.len()),
+            verus_proof_expr!(forall|i:int| 0 <= i < gates.len() ==>
+                #[trigger] gates@[i].0 < first + i && gates@[i].1 < first + i),
+            verus_proof_expr!(forall|i:int| z <= i < plan@.len() ==> #[trigger] images@[i] == plan@[i]),
+            verus_proof_expr!(forall|i:int| 0 <= i < z ==>
+                #[trigger] rebuilt(gates@,first as int,plan@,images@,host.levels(),i)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((images.len() - z,));
+        let image = if z < first {
+            z as u16
+        } else {
+            let (a,b) = gates[z-first];
+            let x = images[a as usize];
+            let y = images[b as usize];
+            let action = generated_rewrite::omega_rebuild([images[z] as u64,x as u64,y as u64]).1[0];
+            match action {
+                0 | 1 => action as u16,
+                2 => host.nand(x,y)?,
+                _ => return Err(gap.to_string()),
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(images@));
+        images[z] = image;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i <= z implies
+                #[trigger] rebuilt(gates@,first as int,plan@,images@,host.levels(),i) by {
+                if i < z {
+                    assert(rebuilt(gates@,first as int,plan@,prev@,host.levels(),i));
+                    if i >= first { assert(gates@[i-first].0 < i && gates@[i-first].1 < i); }
+                }
+            }
+        }
+        z += 1;
+    }
+    Ok(images)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn internal(s: Seq<[u16;5]>, z: int) -> bool {
+        exists|i:int| 0 <= i < s.len() && (#[trigger] s[i][2] == z || s[i][3] == z)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 3 <= first <= end <= 65536,
+    ensures r.is_some() ==> {
+        let m = r.unwrap()@;
+        &&& m.len() == end
+        &&& forall|z:int| 0 <= z < end ==> #[trigger] m[z] == REBUILD || (m[z] == 0 && internal(sites@,z))
+        &&& forall|j:int| 0 <= j < roots.len() ==> 0 < #[trigger] roots@[j] < end
+            && m[roots@[j] as int] == REBUILD
+    },
+))]
+pub(crate) fn replacement_demand(first: usize, end: usize, sites: &[[u16;5]], roots: &[u16])
+    -> Option<Vec<u16>>
+{
+    let mut m = vec![REBUILD; end];
+    let mut i = 0;
+    while i < sites.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            first >= 3, first <= end, end <= 65536, i <= sites.len(), m.len() == end,
+            verus_proof_expr!(forall|z:int| 0 <= z < end && #[trigger] m@[z] != REBUILD ==>
+                m@[z] == 0 && internal(sites@,z)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((sites.len()-i,));
+        let s = sites[i];
+        let (_, [a,b]) = generated_rewrite::omega_private_pair([first as u64, end as u64,
+            s[0] as u64,s[1] as u64,s[2] as u64,s[3] as u64,s[4] as u64]);
+        if a == 0 { return None; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(sites@[i as int][2] == a && sites@[i as int][3] == b);
+            assert(internal(sites@,a as int));
+            assert(internal(sites@,b as int));
+        }
+        m[a as usize] = 0;
+        m[b as usize] = 0;
+        i += 1;
+    }
+    let mut j = 0;
+    while j < roots.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            m.len() == end, j <= roots.len(),
+            verus_proof_expr!(forall|z:int| 0 <= z < end && #[trigger] m@[z] != REBUILD ==>
+                m@[z] == 0 && internal(sites@,z)),
+            verus_proof_expr!(forall|k:int| 0 <= k < j ==> 0 < #[trigger] roots@[k] < end
+                && m@[roots@[k] as int] == REBUILD),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((roots.len()-j,));
+        let z = roots[j] as usize;
+        if z == 0 || z >= end { return None; }
+        m[z] = REBUILD;
+        j += 1;
+    }
+    Some(m)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn live_inputs_from(gates: Seq<(u16,u16)>, first: int, images: Seq<u16>, i: int) -> bool {
+        forall|k:int| i <= k < gates.len() && images[first+k] == REBUILD ==>
+            images[#[trigger] gates[k].0 as int] != 0 && images[gates[k].1 as int] != 0
+    }
+
+    proof fn wake_inputs(a: Seq<u16>, b: Seq<u16>, z: int, mode: u16, x: int, y: int)
+        requires
+            0 <= x < z < a.len(), 0 <= y < z,
+            b == a.update(z,mode).update(x,REBUILD).update(y,REBUILD),
+            a[z] != 0 ==> mode != 0,
+        ensures
+            b.len() == a.len(), b[z] == mode, b[x] == REBUILD, b[y] == REBUILD,
+            forall|i:int| 0 <= i < a.len() && a[i] != 0 ==> #[trigger] b[i] != 0,
+            forall|i:int| z < i < a.len() ==> #[trigger] b[i] == a[i],
+            forall|i:int| 0 <= i < z && #[trigger] b[i] != REBUILD ==> b[i] == a[i],
+    {}
+}
+
+/// Merge two descending sequences. Waking an input can only modify
+/// a lower wire, so no processed output changes again.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first >= 3, first + gates.len() == initial.len() <= 65536,
+        sites.len() <= 65535, ordered_sites(sites@, first as int, initial.len() as int),
+        forall|z:int| 0 <= z < initial.len() ==> #[trigger] initial@[z] == 0 || initial@[z] == REBUILD,
+        forall|i: int| 0 <= i < gates.len() ==> #[trigger] gates@[i].0 < first + i
+            && gates@[i].1 < first + i,
+    ensures r.is_some(), r.unwrap().len() == first + gates.len(),
+        forall|z: int| first <= z < first + gates.len() ==>
+            (#[trigger] r.unwrap()@[z] == 1) == replaced(sites@, z),
+        forall|z: int| 0 <= z < initial.len() && initial@[z] == REBUILD ==>
+            #[trigger] r.unwrap()@[z] != 0,
+        forall|k: int| 0 <= k < gates.len() && #[trigger] r.unwrap()@[first+k] == REBUILD ==>
+            r.unwrap()@[gates@[k].0 as int] != 0 && r.unwrap()@[gates@[k].1 as int] != 0,
+))]
+pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
+                         initial: Vec<u16>) -> Option<Vec<u16>> {
+    #[cfg(verus_keep_ghost)]
+    let demand: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(initial@));
+    let mut images = initial;
+    let mut remaining = sites.len();
+    let mut i = gates.len();
+    while i > 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            first >= 3, i <= gates.len(), images.len() <= 65536,
+            verus_proof_expr!(first + gates.len() == images.len()),
+            verus_proof_expr!(forall|k: int| 0 <= k < gates.len() ==>
+                #[trigger] gates@[k].0 < first + k && gates@[k].1 < first + k),
+            remaining <= sites.len(), sites.len() <= 65535,
+            verus_proof_expr!(ordered_sites(sites@, first as int, images.len() as int)),
+            verus_proof_expr!(forall|j: int| 0 <= j < sites.len() ==>
+                (j < remaining) == (#[trigger] sites@[j][0] < first + i)),
+            verus_proof_expr!(forall|z: int| first + i <= z < images.len() ==>
+                (#[trigger] images@[z] == 1) == replaced(sites@, z)),
+            verus_proof_expr!(images.len() == demand@.len()),
+            verus_proof_expr!(forall|z:int| 0 <= z < demand@.len() && demand@[z] == REBUILD ==>
+                #[trigger] images@[z] != 0),
+            verus_proof_expr!(live_inputs_from(gates@, first as int, images@, i as int)),
+            verus_proof_expr!(forall|z:int| 0 <= z < first + i && #[trigger] images@[z] != 0 ==>
+                images@[z] == REBUILD),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((i,));
+        i -= 1;
+        let z = first + i;
+        let (a, b) = gates[i];
+        let (last, input) = if remaining == 0 { (0, 0) } else {
+            let s = sites[remaining - 1];
+            (s[0], s[1])
+        };
+        let (next, site) = match pull_site(z as u16, remaining, last, input) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            site_boundary(sites@, first as int, images.len() as int, z as int,
+                remaining as int, next as int, site != 0);
+        }
+        remaining = next;
+        let [mode, x, y] = rewire(a, b, site, images[z] == REBUILD);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(a < z && b < z && site < z);
+            assert(x < z && y < z);
+            assert((mode == 1) == replaced(sites@, z as int));
+        }
+        #[cfg(verus_keep_ghost)]
+        let prev: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(images@));
+        images[z] = mode;
+        images[x as usize] = REBUILD;
+        images[y as usize] = REBUILD;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(prev@[z as int] != 0 ==> prev@[z as int] == REBUILD);
+            wake_inputs(prev@, images@, z as int, mode, x as int, y as int);
+            assert forall|k:int| z <= k < images.len() implies
+                (#[trigger] images@[k] == 1) == replaced(sites@,k) by {
+                if k == z { assert(images@[k] == mode); }
+                else { assert(images@[k] == prev@[k]); }
+            }
+            assert forall|k:int| i <= k < gates.len() && images@[first+k] == REBUILD implies
+                images@[#[trigger] gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {
+                if k == i { assert(mode == REBUILD && x == a && y == b); }
+                else { assert(prev@[first+k] == REBUILD); }
+            }
+            assert(live_inputs_from(gates@, first as int, images@, i as int));
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if remaining > 0 { assert(sites@[0][0] >= first); }
+        assert forall|z:int| 0 <= z < demand@.len() && demand@[z] == REBUILD implies
+            #[trigger] images@[z] != 0 by {}
+        assert forall|k:int| 0 <= k < gates.len() && #[trigger] images@[first+k] == REBUILD implies
+            images@[gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {}
+    }
+    if remaining == 0 { Some(images) } else { None }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn checked_borrow(prefix: Seq<Node>, bounds: Seq<(Atom, Atom)>,
+        read: spec_fn(Atom) -> u64) -> bool {
+        read(Atom::Const(0)) == 0
+        && (forall|i: int| 0 <= i < bounds.len() ==>
+            read(#[trigger] bounds[i].0) <= read(bounds[i].1))
+        && (forall|j: usize| j < prefix.len() ==> match #[trigger] prefix[j as int] {
+            Node::Limb { op: Op::Sub, x, y, carry, high: true } =>
+                read(Atom::Temp(j)) == word_output(Op::Sub, Some(true), read(x), read(y), read(carry)),
+            _ => true,
+        })
+    }
+}
+
+/// A comparison can discharge a limb bound only for the same subtraction,
+/// including its incoming borrow. The caller supplies the active premises.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (exists|i: int, j: usize| 0 <= i < bounds.len() && j < prefix.len()
+        && #[trigger] bounds@[i] == (Atom::Temp(j), Atom::Const(0))
+        && #[trigger] prefix@[j as int] == (Node::Limb { op: Op::Sub, x, y, carry, high: true })),
+        r ==> forall|read: spec_fn(Atom) -> u64| #[trigger] checked_borrow(prefix@, bounds@, read)
+            ==> read(x) >= read(y) + read(carry)
+                && word_output(Op::Sub, Some(false), read(x), read(y), read(carry)) <= read(x),
+))]
+pub fn cleared_borrow(prefix: &[Node], bounds: &[(Atom, Atom)], x: Atom, y: Atom, carry: Atom) -> bool {
+    let mut i = 0;
+    while i < bounds.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= bounds.len(),
+            verus_proof_expr!(forall|k: int, j: usize| 0 <= k < i && j < prefix.len()
+                && #[trigger] bounds@[k] == (Atom::Temp(j), Atom::Const(0))
+                ==> #[trigger] prefix@[j as int] != (Node::Limb { op: Op::Sub, x, y, carry, high: true })),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((bounds.len() - i,));
+        let (a, ceiling) = bounds[i];
+        if let Atom::Temp(j) = a {
+            if j < prefix.len() && prefix[j].input_borrow() {
+                let (_, left, right, c, _) = prefix[j].ordered();
+                if same_bound((left, right), (x, y)) && same_bound((c, ceiling), (carry, Atom::Const(0))) {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|read: spec_fn(Atom) -> u64| #[trigger] checked_borrow(prefix@, bounds@, read)
+                            implies read(x) >= read(y) + read(carry)
+                                && word_output(Op::Sub, Some(false), read(x), read(y), read(carry)) <= read(x) by {
+                            assert(read(bounds@[i as int].0) == 0);
+                            assert(read(Atom::Temp(j)) == word_output(Op::Sub, Some(true), read(x), read(y), read(carry)));
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn endpoint(a: Atom, rs: Seq<Interval>) -> Interval {
+        match a {
+            Atom::Const(n) => Interval { lo: n, hi: n },
+            Atom::Param(i) if i < rs.len() => rs[i as int],
+            _ => Interval { lo: 0, hi: u64::MAX },
+        }
+    }
+
+    pub open spec fn in_ranges(xs: Seq<u64>, rs: Seq<Interval>) -> bool {
+        xs.len() == rs.len() && forall|i: int| 0 <= i < xs.len() ==>
+            rs[i].lo <= #[trigger] xs[i] <= rs[i].hi
+    }
+
+    pub open spec fn input_value(a: Atom, xs: Seq<u64>) -> Option<u64> {
+        match a {
+            Atom::Const(n) => Some(n),
+            Atom::Param(i) if i < xs.len() => Some(xs[i as int]),
+            _ => None,
+        }
+    }
+
+    pub open spec fn allowed_input(b: (Atom, Atom), xs: Seq<u64>) -> bool {
+        match (input_value(b.0, xs), input_value(b.1, xs)) {
+            (Some(x), Some(y)) => x <= y,
+            _ => true,
+        }
+    }
+
+    pub open spec fn meets(bounds: Seq<(Atom, Atom)>, xs: Seq<u64>) -> bool {
+        forall|k: int| 0 <= k < bounds.len() ==> allowed_input(#[trigger] bounds[k], xs)
+    }
+
+    pub open spec fn retains(before: Seq<Interval>, after: Seq<Interval>, edges: Seq<(Atom, Atom)>) -> bool {
+        forall|xs: Seq<u64>| #[trigger] in_ranges(xs, before) && meets(edges, xs)
+            ==> in_ranges(xs, after)
+    }
+
+    // Mathematical effect at each index, including a comparison with itself.
+    pub open spec fn restricted(b: (Atom, Atom), rs: Seq<Interval>, i: int) -> Interval {
+        let left = endpoint(b.0, rs);
+        let right = endpoint(b.1, rs);
+        Interval {
+            lo: if b.1 == Atom::Param(i as usize) && left.lo > rs[i].lo { left.lo } else { rs[i].lo },
+            hi: if b.0 == Atom::Param(i as usize) && right.hi < rs[i].hi { right.hi } else { rs[i].hi },
+        }
+    }
+
+    pub open spec fn sweep_prefix(bounds: Seq<(Atom, Atom)>, rs: Seq<Interval>, n: int) -> Seq<Interval>
+        decreases n,
+    {
+        if n <= 0 { rs } else {
+            let last = sweep_prefix(bounds, rs, n - 1);
+            Seq::new(rs.len(), |i: int| restricted(bounds[n - 1], last, i))
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == endpoint(a, rs@),
+))]
+pub(crate) fn input_range(a: Atom, rs: &[Interval]) -> Interval {
+    let (tag, value) = key(a);
+    let (_, [read, lo, hi]) = generated_validation::omega_interval_source([tag, value, rs.len() as u64]);
+    if read == 1 { rs[value as usize] } else { Interval { lo, hi } }
+}
+
+// Begin with an as yet unbound parameter. Sampling must also cover failed guards.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.len() == n,
+        r@ == passes(pre@, seq![], Seq::new(n as nat, |i:int| Interval { lo:0, hi:u64::MAX }), n as int),
+        forall|xs: Seq<u64>| xs.len() == n && #[trigger] meets(pre@, xs) ==> in_ranges(xs, r@),
+))]
+pub(crate) fn premise_ranges(n: usize, pre: &[Edge]) -> Vec<Interval> {
+    let mut rs = vec![input_range(Atom::Param(0), &[]); n];
+    #[cfg(verus_keep_ghost)]
+    let before: Ghost<Seq<Interval>> = verus_exec_expr!(Ghost(rs@));
+    let guards: &[Edge] = &[];
+    propagate(pre, guards, &mut rs);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(guards@, seq![]));
+        assert(ext_equal(before@, Seq::new(n as nat, |i:int| Interval { lo:0, hi:u64::MAX })));
+        assert(rs@ == passes(pre@, seq![], before@, n as int));
+        assert forall|xs: Seq<u64>| xs.len() == n && #[trigger] meets(pre@, xs) implies in_ranges(xs, rs@) by {
+            assert(in_ranges(xs, before@));
+            assert(meets(seq![], xs));
+        }
+    }
+    rs
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(changed =>
+    ensures final(rs).len() == old(rs).len(),
+        !changed ==> final(rs)@ == old(rs)@,
+        forall|i: int| 0 <= i < final(rs).len() ==> #[trigger] final(rs)@[i] ==
+            restricted(edge, old(rs)@, i),
+        forall|xs: Seq<u64>| #[trigger] in_ranges(xs, old(rs)@) && allowed_input(edge, xs)
+            ==> in_ranges(xs, final(rs)@),
+))]
+fn relax_input(edge: (Atom, Atom), rs: &mut [Interval]) -> bool {
+    let (a, b) = edge;
+    let x = input_range(a, rs);
+    let y = input_range(b, rs);
+    let (hi, lo) = tighten(a, b, x, y);
+    let mut changed = false;
+    if let Atom::Param(i) = a {
+        if i < rs.len() && hi != x.hi {
+            rs[i] = Interval { lo: x.lo, hi };
+            changed = true;
+        }
+    }
+    if let Atom::Param(j) = b {
+        if j < rs.len() && lo != y.lo {
+            rs[j] = Interval { lo, hi: y.hi };
+            changed = true;
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|xs: Seq<u64>| #[trigger] in_ranges(xs, old(rs)@) && allowed_input(edge, xs)
+            implies in_ranges(xs, rs@) by {
+            if let Atom::Param(i) = a { if i < rs.len() { assert(x.lo <= xs[i as int] <= x.hi); } }
+            if let Atom::Param(j) = b { if j < rs.len() { assert(y.lo <= xs[j as int] <= y.hi); } }
+            assert forall|i: int| 0 <= i < xs.len() implies
+                rs@[i].lo <= #[trigger] xs[i] <= rs@[i].hi by {}
+        }
+    }
+    changed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(changed =>
+    ensures final(rs).len() == old(rs).len(),
+        !changed ==> final(rs)@ == old(rs)@,
+        final(rs)@ == sweep_prefix(edges@, old(rs)@, edges.len() as int),
+        retains(old(rs)@, final(rs)@, edges@),
+))]
+fn relax_list(edges: &[(Atom, Atom)], rs: &mut [Interval]) -> bool {
+    let mut changed = false;
+    let mut i = 0;
+    while i < edges.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= edges.len(),
+            verus_proof_expr!(rs.len() == old(rs).len()),
+            verus_proof_expr!(!changed ==> rs@ == old(rs)@),
+            verus_proof_expr!(rs@ == sweep_prefix(edges@, old(rs)@, i as int)),
+            verus_proof_expr!(retains(old(rs)@, rs@, edges@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((edges.len() - i,));
+        changed |= relax_input(edges[i], rs);
+        i += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(rs@, sweep_prefix(edges@, old(rs)@, i as int))); }
+    }
+    changed
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn pass(pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>, rs: Seq<Interval>)
+        -> Seq<Interval>
+    {
+        sweep_prefix(guards, sweep_prefix(pre, rs, pre.len() as int), guards.len() as int)
+    }
+
+    pub open spec fn passes(pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>, rs: Seq<Interval>, n: int)
+        -> Seq<Interval>
+        decreases n,
+    {
+        if n <= 0 { rs } else { passes(pre, guards, pass(pre, guards, rs), n - 1) }
+    }
+
+    proof fn stable_pass(pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>, rs: Seq<Interval>, n: int)
+        requires pass(pre, guards, rs) == rs,
+        ensures passes(pre, guards, rs, n) == rs,
+        decreases n,
+    {
+        if n > 0 { stable_pass(pre, guards, rs, n - 1); }
+    }
+
+    pub open spec fn retains_both(before: Seq<Interval>, after: Seq<Interval>,
+        pre: Seq<(Atom, Atom)>, guards: Seq<(Atom, Atom)>) -> bool
+    {
+        forall|xs: Seq<u64>| #[trigger] in_ranges(xs, before) && meets(pre, xs) && meets(guards, xs)
+            ==> in_ranges(xs, after)
+    }
+}
+
+// One dispatch per nonempty list, never one dispatch per comparison.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(rs).len() == old(rs).len(),
+        final(rs)@ == passes(pre@, guards@, old(rs)@, old(rs).len() as int),
+        retains_both(old(rs)@, final(rs)@, pre@, guards@),
+))]
+pub(crate) fn propagate(pre: &[(Atom, Atom)], guards: &[(Atom, Atom)], rs: &mut [Interval]) {
+    let mut left = rs.len();
+    let mut p = pre.len();
+    let mut g = guards.len();
+    let mut changed = false;
+    #[cfg(verus_keep_ghost)]
+    let mut start: Ghost<Seq<Interval>> = verus_exec_expr!(Ghost(rs@));
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            p == 0 || p == pre.len(),
+            g == 0 || g == guards.len(),
+            p == 0 || g == guards.len(),
+            verus_proof_expr!(rs.len() == old(rs).len() && start@.len() == rs.len()),
+            verus_proof_expr!(retains_both(old(rs)@, rs@, pre@, guards@)),
+            verus_proof_expr!(!changed ==> rs@ == start@),
+            verus_proof_expr!(rs@ == sweep_prefix(guards@, sweep_prefix(pre@, start@,
+                pre.len() - p), guards.len() - g)),
+            verus_proof_expr!(passes(pre@, guards@, start@, left as int) ==
+                passes(pre@, guards@, old(rs)@, old(rs).len() as int)),
+            verus_proof_expr!(left == 0 ==> rs@ == start@),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((left, p, g));
+        match generated_scout::omega_sweep([left as u64, p as u64, g as u64, changed as u64]).1[0] {
+            1 => {
+                changed |= relax_list(pre, rs);
+                p = 0;
+            }
+            2 => {
+                changed |= relax_list(guards, rs);
+                g = 0;
+            }
+            3 => {
+                #[cfg(verus_keep_ghost)]
+                { start = verus_exec_expr!(Ghost(rs@)); }
+                p = pre.len();
+                g = guards.len();
+                changed = false;
+                left -= 1;
+            }
+            _ => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if left > 1 { stable_pass(pre@, guards@, start@, left as int); }
+                    if left == 1 { reveal_with_fuel(passes, 2); }
+                }
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn limb_sources(n: Node) -> Option<(Op, Atom, Atom, Atom)> {
+        match n {
+            Node::Limb { op, x, y, carry, .. } => Some((op,x,y,carry)),
+            _ => None,
+        }
+    }
+
+    pub open spec fn repeated_word(ns: Seq<Node>, prefix: usize, i: int) -> bool {
+        limb_sources(ns[i]).is_some() && exists|j:int| prefix <= j < i &&
+            #[trigger] limb_sources(ns[j]) == limb_sources(ns[i])
+    }
+
+    #[verifier::opaque]
+    spec fn record_key(n: Node) -> NodeKey {
+        let (op,x,y,c) = limb_sources(n).unwrap();
+        let (a,b,d) = (rust_key(x),rust_key(y),rust_key(c));
+        [if op == Op::Add { 2u64 } else { 3u64 }, a.0 as u64, a.1 as u64,
+         b.0 as u64, b.1 as u64, d.0 as u64, d.1 as u64, 0, 0]
+    }
+
+    proof fn same_record(a: Node, b: Node)
+        requires limb_sources(a).is_some(), limb_sources(b).is_some(),
+        ensures (record_key(a) == record_key(b)) == (limb_sources(a) == limb_sources(b)),
+    { reveal(record_key); }
+
+    spec fn is_trace_limb(ns: Seq<Node>, j: int) -> bool {
+        limb_sources(ns[j]).is_some()
+    }
+
+    pub closed spec fn history_ok(ns: Seq<Node>, prefix: usize, i: int, rows: Seq<(NodeKey,usize)>) -> bool {
+        &&& rows.len() <= i
+        &&& forall|r:int| 0 <= r < rows.len() ==> {
+            let j = (#[trigger] rows[r]).1 as int;
+            prefix <= j < i && limb_sources(ns[j]).is_some() && rows[r].0 == record_key(ns[j])
+        }
+        &&& forall|j:int| prefix <= j < i && #[trigger] is_trace_limb(ns,j) ==>
+            exists|r:int| 0 <= r < rows.len() && (#[trigger] rows[r]).0 == record_key(ns[j])
+    }
+
+    proof fn history_step(ns: Seq<Node>, prefix: usize, i: usize, k: NodeKey,
+                          before: Seq<(NodeKey,usize)>, after: Seq<(NodeKey,usize)>, seen: bool)
+        requires
+            i < ns.len(), history_ok(ns, prefix, i as int, before),
+            (k[0] != 0) == (prefix <= i && limb_sources(ns[i as int]).is_some()),
+            k[0] != 0 ==> k == record_key(ns[i as int]),
+            if k[0] == 0 { !seen && after == before }
+            else if exists|r:int| 0 <= r < before.len() && before[r].0 == k {
+                seen && after == before
+            } else { !seen && after == before.push((k,i)) },
+        ensures seen == repeated_word(ns, prefix, i as int),
+            history_ok(ns, prefix, i+1, after),
+    {
+        assert(seen == repeated_word(ns, prefix, i as int)) by {
+            if seen {
+                let r = choose|r:int| 0 <= r < before.len() && before[r].0 == k;
+                let j = before[r].1 as int;
+                same_record(ns[j], ns[i as int]);
+                assert(limb_sources(ns[j]) == limb_sources(ns[i as int]));
+            }
+            if repeated_word(ns, prefix, i as int) {
+                let j = choose|j:int| prefix <= j < i && limb_sources(ns[j]) == limb_sources(ns[i as int]);
+                assert(is_trace_limb(ns,j));
+                same_record(ns[j], ns[i as int]);
+                assert(exists|r:int| 0 <= r < before.len() && before[r].0 == k);
+                assert(seen);
+            }
+        }
+        assert forall|r:int| 0 <= r < after.len() implies {
+            let j = (#[trigger] after[r]).1 as int;
+            prefix <= j < i+1 && limb_sources(ns[j]).is_some() && after[r].0 == record_key(ns[j])
+        } by {
+            if r < before.len() { assert(after[r] == before[r]); }
+            else { assert(after[r] == (k,i)); }
+        }
+        assert forall|j:int| prefix <= j < i+1 && #[trigger] is_trace_limb(ns,j)
+            implies exists|r:int| 0 <= r < after.len() && (#[trigger] after[r]).0 == record_key(ns[j]) by {
+            if j < i {
+                assert(is_trace_limb(ns,j));
+                let r = choose|r:int| 0 <= r < before.len() && before[r].0 == record_key(ns[j]);
+                assert(after[r] == before[r]);
+            } else if seen {
+                let r = choose|r:int| 0 <= r < before.len() && before[r].0 == k;
+                assert(after[r].0 == k);
+            } else {
+                assert(after[before.len() as int].0 == k);
+            }
+        }
+        assert(history_ok(ns, prefix, i+1, after));
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0.emits(n, false), (r.1[0] != 0) == (prefix <= i && limb_sources(n).is_some()),
+        r.1[0] != 0 ==> r.1 == record_key(n),
+))]
+fn trace_entry(n: Node, i: usize, prefix: usize) -> (Emission, NodeKey) {
+    let p = n.emission(false);
+    let ((a,x),(b,y),(d,bit)) = (key(p.args[0]),key(p.args[1]),key(p.args[2]));
+    let k = generated_word::omega_trace_key([p.kind, i as u64, prefix as u64, a,x,b,y,d,bit]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(record_key); if k[0] != 0 { assert(ext_equal(k, record_key(n))); } }
+    (p,k)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (nodes.len() <= 4096),
+        r.is_some() ==> r.unwrap().len() == nodes.len(),
+        r.is_some() ==> forall|j:int| 0 <= j < nodes.len() ==> {
+            let row = #[trigger] r.unwrap()@[j];
+            row.plans(nodes[j], j < prefix, repeated_word(nodes@, prefix, j))
+        },
+))]
+pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
+    if nodes.len() > 4096 { return None; }
+    let mut words = node_index();
+    let mut out: Vec<TraceStep> = Vec::with_capacity(nodes.len());
+    let mut i = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            nodes.len() <= 4096, out.len() == i, i <= nodes.len(),
+            verus_proof_expr!(words.valid() && history_ok(nodes@, prefix, i as int, words.entries())),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> {
+                let row = #[trigger] out@[j];
+                row.plans(nodes[j], j < prefix, repeated_word(nodes@, prefix, j))
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((nodes.len() - i,));
+        let Some((index,id,predicate,next)) = node_step(0,i,nodes.len(),prefix) else {
+            return Some(out);
+        };
+        let (plan, k) = trace_entry(nodes[index], id, prefix);
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<Seq<(NodeKey,usize)>> = verus_exec_expr!(Ghost(words.entries()));
+        let seen = if k[0] == 0 { false } else {
+            let slot = words.first(k, id);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if exists|r:int| 0 <= r < before@.len() && before@[r].0 == k {
+                    let r = choose|r:int| 0 <= r < before@.len() && before@[r] == (k, slot);
+                    assert(slot < i);
+                }
+            }
+            slot != i
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            history_step(nodes@, prefix, i, k, before@, words.entries(), seen);
+        }
+        out.push(plan.step(predicate, seen));
+        i = next;
+    }
+}
