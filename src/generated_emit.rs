@@ -840,28 +840,22 @@ pub fn omega_proof_frame(x: [u64; 1]) -> (bool, [u64; 4]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2u64 && x[1] <= 1u64,
+    requires x[0] <= 2u64 && x[1] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (x[3] as int) <= (x[2] as int) { 0u64 as int } else { 1u64 as int };
-                let t1 = if (1u64 as int) <= (x[1] as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (x[1] as int) <= (1u64 as int) { t1 as int } else { 0u64 as int };
-                let t3 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
-                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 0u64 as int };
-                let t5 = if (1u64 as int) <= (t2 as int) { 7u64 as int } else { 6u64 as int };
-                let t6 = if (t2 as int) <= (1u64 as int) { t5 as int } else { 6u64 as int };
-                r.1[0] == t4 && r.1[1] == t2 && r.1[2] == 0u64 && r.1[3] == 3u64 && r.1[4] == 0u64 && r.1[5] == 1u64 && r.1[6] == 2u64 && r.1[7] == 1u64 && r.1[8] == 5u64 && r.1[9] == 0u64 && r.1[10] == 3u64 && r.1[11] == 4u64 && r.1[12] == 5u64 && r.1[13] == t6 && r.1[14] == 5u64 && r.1[15] == 1u64 && r.1[16] == 6u64 && r.1[17] == 2u64
+                let t0 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t2 = if (x[0] as int) <= (1u64 as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { 7u64 as int } else { 6u64 as int };
+                r.1[0] == t2 && r.1[1] == t0 && r.1[2] == 0u64 && r.1[3] == 3u64 && r.1[4] == 0u64 && r.1[5] == 1u64 && r.1[6] == 2u64 && r.1[7] == 1u64 && r.1[8] == 5u64 && r.1[9] == 0u64 && r.1[10] == 3u64 && r.1[11] == 4u64 && r.1[12] == 5u64 && r.1[13] == t3 && r.1[14] == 5u64 && r.1[15] == 1u64 && r.1[16] == 6u64 && r.1[17] == 2u64
             },
 ))]
-pub fn omega_row_output(x: [u64; 4]) -> (bool, [u64; 18]) {
-    assert!(x[0] <= 2u64 && x[1] <= 1u64);
-    let t0 = if x[3] <= x[2] { 0u64 } else { 1u64 };
-    let t1 = if 1u64 <= x[1] { t0 } else { 0u64 };
-    let t2 = if x[1] <= 1u64 { t1 } else { 0u64 };
-    let t3 = if 1u64 <= x[0] { 1u64 } else { 0u64 };
-    let t4 = if x[0] <= 1u64 { t3 } else { 0u64 };
-    let t5 = if 1u64 <= t2 { 7u64 } else { 6u64 };
-    let t6 = if t2 <= 1u64 { t5 } else { 6u64 };
-    (true, [t4, t2, 0u64, 3u64, 0u64, 1u64, 2u64, 1u64, 5u64, 0u64, 3u64, 4u64, 5u64, t6, 5u64, 1u64, 6u64, 2u64])
+pub fn omega_row_output(x: [u64; 2]) -> (bool, [u64; 18]) {
+    assert!(x[0] <= 2u64 && x[1] <= 2u64);
+    let t0 = if x[1] <= 0u64 { 1u64 } else { 0u64 };
+    let t1 = if 1u64 <= x[0] { 1u64 } else { 0u64 };
+    let t2 = if x[0] <= 1u64 { t1 } else { 0u64 };
+    let t3 = if x[1] <= 0u64 { 7u64 } else { 6u64 };
+    (true, [t2, t0, 0u64, 3u64, 0u64, 1u64, 2u64, 1u64, 5u64, 0u64, 3u64, 4u64, 5u64, t3, 5u64, 1u64, 6u64, 2u64])
 }
 

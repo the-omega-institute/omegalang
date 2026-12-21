@@ -1005,8 +1005,12 @@ expression and the MM1 call. The generated `proof_rows` supplies ten
 layouts. `proof_frame` selects the template and ordered fields for the
 opening and closing lines, theorem name, negative term and replay label.
 `row_output` supplies the MM0 and MM1 templates and their respective
-capacity checks. It wraps the magnitude in `{0 - @}` exactly when a
-subtraction has a smaller left operand.
+capacity checks. Each row takes its exact value from the same
+[trace_word](bootstrap/word.omega) rule as witness evaluation.
+Rust decodes the two words as `low + (high - 1) * 2^64`.
+A high word of zero selects the MM1 wrapper `{0 - @}`. A high word of
+two preserves a carry even when the low word is zero. MM0 checks each
+digit and the final remainder against the original operation and operands.
 
 For Rust output the signature and paired fields carry two numbers.
 Driver dispatch and single numeric fields supply only one. The writer

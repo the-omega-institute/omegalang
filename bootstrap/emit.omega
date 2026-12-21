@@ -236,13 +236,15 @@ fn proof_frame(form:U64) -> Reg[4]
 // Suffix arity, result wrapper, then two [layout, arity, fields...] records.
 // 0 name, 1 expected, 2 actual, 3 operation, 4 left, 5 right, 6 magnitude,
 // 7 negative term. End with the template and byte budget for each file.
-fn row_output(slot:U64,sub:U64,x:U64,y:U64) -> Reg[18]
-    witness(slot=1,sub=1,x=0,y=1) requires slot<=2 && sub<=1
-    ensures result==[select(slot==1,1,0),select(sub==1,select(y<=x,0,1),0),
-        0,3,0,1,2,1,5,0,3,4,5,select(select(sub==1,select(y<=x,0,1),0)==1,7,6),5,1,6,2]
+// trace_word returns the exact result biased by 2^64. A zero high
+// word is the only negative case, including a low word of MAX.
+fn row_output(slot:U64,high:U64) -> Reg[18]
+    witness(slot=1,high=0) requires slot<=2 && high<=2
+    ensures result==[select(slot==1,1,0),select(high<=0,1,0),
+        0,3,0,1,2,1,5,0,3,4,5,select(high<=0,7,6),5,1,6,2]
 {
-    let negative=select(sub==1,select(y<=x,0,1),0);
+    let negative=select(high<=0,1,0);
     return [select(slot==1,1,0),negative,
         0,3,0,1,2,
-        1,5,0,3,4,5,select(negative==1,7,6),5,1,6,2];
+        1,5,0,3,4,5,select(high<=0,7,6),5,1,6,2];
 }
