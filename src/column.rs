@@ -1960,27 +1960,40 @@ pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Inspection {
-    Choice(Atom,Atom,Atom,Atom),
-    Arithmetic(Op, Option<bool>, Atom, Atom, Option<Atom>, u64),
+pub(crate) struct Inspection {
+    pub words: [Atom;4],
+    pub used: usize,
+    pub op: Option<Op>,
+    pub limb: Option<bool>,
+    pub query: u64,
+    pub probe: u64,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == match n {
-        Node::Binary(op,x,y) => Inspection::Arithmetic(op,None,x,y,None,
-            if op == Op::Sub { 1u64 } else { 0u64 }),
-        Node::Limb {op,x,y,carry,high} => Inspection::Arithmetic(op,Some(high),x,y,Some(carry),
-            if op == Op::Add { 0u64 } else if high { 3u64 } else { 2u64 }),
-        Node::Select {left,right,yes,no} => Inspection::Choice(left,right,yes,no),
-    },
+    ensures r.used <= 4, r.query <= 3,
+        r.op.is_some() && r.limb.is_none() ==> r.used == 2,
+        r == match n {
+            Node::Binary(op,x,y) => Inspection {
+                words: [x,y,Atom::Param(0),Atom::Param(0)], used: 2, op: Some(op), limb: None,
+                query: if op == Op::Sub { 1u64 } else { 0u64 },
+                probe: if op == Op::Sub { 2u64 } else { 0u64 },
+            },
+            Node::Limb {op,x,y,carry,high} => Inspection {
+                words: [x,y,carry,Atom::Param(0)], used: 3, op: Some(op), limb: Some(high),
+                query: if op == Op::Add { 0u64 } else if high { 3u64 } else { 2u64 },
+                probe: if op == Op::Sub { 1u64 } else { 0u64 },
+            },
+            Node::Select {left,right,yes,no} => Inspection {
+                words: [left,right,yes,no], used: 4, op: None, limb: None, query: 0, probe: 0,
+            },
+        },
 ))]
 pub(crate) fn inspect(n: Node) -> Inspection {
     let (tag,x,y,c,d) = n.ordered();
-    let [kind,form,query] = generated_validation::omega_inspection([tag]).1;
-    if kind == 2 { return Inspection::Choice(x,y,c,d); }
-    let op = if kind == 0 { Op::Add } else { Op::Sub };
-    let (limb,carry) = if form == 0 { (None,None) } else { (Some(form == 2),Some(c)) };
-    Inspection::Arithmetic(op,limb,x,y,carry,query)
+    let [kind,form,query,count,probe] = generated_validation::omega_inspection([tag]).1;
+    let op = match kind { 0 => Some(Op::Add), 1 => Some(Op::Sub), _ => None };
+    let limb = if form == 0 { None } else { Some(form == 2) };
+    Inspection { words: [x,y,c,d], used: count as usize, op, limb, query, probe }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2070,18 +2083,27 @@ fn validation_verdict(pos: usize, state: Option<bool>) -> (u64,usize) {
     (action,next as usize)
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn limit_at(a: Atom, inputs: Seq<Interval>, limits: Seq<Interval>) -> Option<Interval> {
+        match a {
+            Atom::Temp(i) => if i < limits.len() { Some(limits[i as int]) } else { None },
+            Atom::Param(i) if i >= inputs.len() => None,
+            _ => Some(if endpoint(a,inputs).lo <= endpoint(a,inputs).hi { endpoint(a,inputs) }
+                else { Interval { lo: 0, hi: u64::MAX } }),
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == match a {
-        Atom::Temp(i) => if i < limits.len() { Some(limits[i as int]) } else { None },
-        _ => Some(if endpoint(a,inputs@).lo <= endpoint(a,inputs@).hi { endpoint(a,inputs@) }
-            else { Interval { lo: 0, hi: u64::MAX } }),
-    },
+    ensures r == limit_at(a,inputs@,limits@),
 ))]
 pub(crate) fn validation_limit(a: Atom, inputs: &[Interval], limits: &[Interval]) -> Option<Interval> {
     let (tag,i) = key(a);
-    match generated_validation::omega_read_limit([tag,i,limits.len() as u64]).1[0] {
-        0 => Some(input_limit(input_range(a,inputs))),
-        1 => Some(limits[i as usize]),
+    match generated_body::omega_source([tag,i,inputs.len() as u64,limits.len() as u64]).1[0] {
+        1 => Some(input_limit(inputs[i as usize])),
+        2 => Some(Interval { lo: i, hi: i }),
+        3 => Some(limits[i as usize]),
         _ => None,
     }
 }
@@ -2167,14 +2189,73 @@ fn validation_difference(query: u64, x: Atom, y: Atom, same: bool, found: bool) 
     (lookup == 1,route)
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn term_origin(atom: Atom, source: Option<Node>) -> (Atom,u64) {
+        match source {
+            Some(Node::Binary(Op::Add, a, Atom::Const(c))) => (a, c),
+            Some(Node::Binary(Op::Add, Atom::Const(c), b)) => (b, c),
+            _ => (atom, 0u64),
+        }
+    }
+
+    pub open spec fn binds_arg(t: Term, a: Atom, choice: bool, prior: Seq<Node>,
+        inputs: Seq<Interval>, limits: Seq<Interval>) -> bool
+    {
+        let source = match a {
+            Atom::Temp(j) if choice && j < prior.len() => Some(prior[j as int]),
+            _ => None,
+        };
+        Some(t.range) == limit_at(a,inputs,limits) && (t.base,t.add) == term_origin(a,source)
+    }
+}
+
+// Read only the requested prefix. Padding has no source, even for a
+// zero-input function. A missing carry is distinct from an unused slot.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires prior.len() == limits.len(),
-    ensures r.is_none() == match a { Atom::Temp(j) => j >= prior.len(), _ => false },
+    requires prior.len() == limits.len(), plan.used <= 4,
+    ensures r.is_some() <==> (forall|j:int| 0 <= j < plan.used ==>
+            limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some()),
+        r.is_some() ==> forall|j:int| 0 <= j < plan.used ==>
+            binds_arg(#[trigger] r.unwrap()[j],plan.words[j],plan.op.is_none(),prior@,inputs@,limits@),
+        r.is_some() && plan.used == 2 ==> r.unwrap()[2].range.hi == 0,
 ))]
-fn validation_term(a: Atom, inputs: &[Interval], limits: &[Interval], prior: &[Node]) -> Option<Term> {
-    let Some(x) = validation_limit(a,inputs,limits) else { return None; };
-    let source = match a { Atom::Temp(j) => Some(prior[j]), _ => None };
-    Some(term(a,x,source))
+fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], prior: &[Node])
+    -> Option<[Term;4]>
+{
+    let mut args = [Term { base: Atom::Const(0), add: 0, range: Interval { lo: 0, hi: 0 } }; 4];
+    let mut i = 0usize;
+    while i < plan.used {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            prior.len() == limits.len(), i <= plan.used, plan.used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                binds_arg(#[trigger] args[j],plan.words[j],plan.op.is_none(),prior@,inputs@,limits@)),
+            verus_proof_expr!(i <= 2 ==> args[2].range.hi == 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(plan.used-i);
+        let atom = plan.words[i];
+        let Some(range) = validation_limit(atom,inputs,limits) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(limit_at(plan.words[i as int],inputs@,limits@).is_none()); }
+            return None;
+        };
+        let source = match atom {
+            Atom::Temp(j) if plan.op.is_none() => Some(prior[j]),
+            _ => None,
+        };
+        args[i] = term(atom,range,source);
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < plan.used implies
+            limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some() by {
+            assert(Some(args[j].range) == limit_at(plan.words[j],inputs@,limits@));
+        }
+    }
+    Some(args)
 }
 
 impl ValidationScope<'_> {
@@ -2189,19 +2270,15 @@ impl ValidationScope<'_> {
         let i = limits.len();
         let node = nodes[i];
         let (prior,_) = nodes.split_at(i);
-        let (op,limb,x,y,carry,query) = match inspect(node) {
-            Inspection::Choice(left,right,yes,no) => {
-                let Some(a) = validation_term(left,inputs,limits,prior) else { return Err(4); };
-                let Some(b) = validation_term(right,inputs,limits,prior) else { return Err(4); };
-                let Some(c) = validation_term(yes,inputs,limits,prior) else { return Err(4); };
-                let Some(d) = validation_term(no,inputs,limits,prior) else { return Err(4); };
-                return Ok(select_interval(a,b,c,d));
-            }
-            Inspection::Arithmetic(op,limb,x,y,carry,query) => (op,limb,x,y,carry,query),
+        let plan = inspect(node);
+        let Some(args) = validation_args(&plan,inputs,limits,prior) else { return Err(4); };
+        let Some(op) = plan.op else {
+            return Ok(select_interval(args[0],args[1],args[2],args[3]));
         };
-        let Some(a) = validation_limit(x,inputs,limits) else { return Err(4); };
-        let Some(b) = validation_limit(y,inputs,limits) else { return Err(4); };
-        if query == 1 {
+        let (limb,query) = (plan.limb,plan.query);
+        let (x,y) = (plan.words[0],plan.words[1]);
+        let (a,b) = (args[0].range,args[1].range);
+        if plan.probe == 2 {
             if roots.is_empty() && validation_difference(query,x,y,false,false).0 {
                 validation_roots(nodes,roots);
             }
@@ -2215,19 +2292,14 @@ impl ValidationScope<'_> {
                 _ => {}
             }
         }
-        let c = match carry {
-            Some(bit) => match validation_limit(bit,inputs,limits) {
-                Some(bound) => bound.hi, None => return Err(4),
-            },
-            None => 0,
-        };
-        let direct = query != 0 && self.validation_direct((y,b.hi),(x,a.lo),c);
+        let c = args[2].range.hi;
+        let direct = plan.probe != 0 && self.validation_direct((y,b.hi),(x,a.lo),c);
         let ordered = match evidence(query,direct) {
             Evidence::Absent => false,
             Evidence::Direct => true,
             Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Node(i,node)),
             Evidence::Borrow => {
-                let bit = carry.unwrap();
+                let bit = plan.words[2];
                 let (prefix,_) = nodes.split_at(split);
                 cleared_borrow(prefix,self.pre,x,y,bit) || cleared_borrow(prefix,self.active,x,y,bit)
             }
@@ -12055,11 +12127,7 @@ pub fn remainder(prefix: &[Node], node: Node) -> Option<Atom> {
 // The caller supplies the defining node only for a checked earlier temporary.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.range == range,
-        (r.base, r.add) == match source {
-            Some(Node::Binary(Op::Add, a, Atom::Const(c))) => (a, c),
-            Some(Node::Binary(Op::Add, Atom::Const(c), b)) => (b, c),
-            _ => (atom, 0u64),
-        },
+        (r.base, r.add) == term_origin(atom,source),
 ))]
 pub fn term(atom: Atom, range: Interval, source: Option<Node>) -> Term {
     let (base, add) = if let Some(node) = source {
