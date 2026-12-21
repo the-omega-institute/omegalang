@@ -2159,6 +2159,41 @@ fn one_trace_plan_reads_each_row_and_recovers_from_a_missing_operand() {
 }
 
 #[test]
+fn trace_arithmetic_keeps_the_biased_high_word_and_ignores_padding() {
+    use column::{Cell, TraceError};
+    use front::{Atom::*, Node::*, Op::*};
+    let mut ends = vec![0, u64::MAX];
+    for bit in 0..64 {
+        let n = 1u64 << bit;
+        ends.extend([n - 1, n, n + 1, u64::MAX - n]);
+    }
+    ends.sort_unstable();
+    ends.dedup();
+    let radix = 1i128 << 64;
+    for &x in &ends {
+        for &y in &ends {
+            for sub in [false, true] {
+                let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
+                let low = exact.rem_euclid(radix) as u64;
+                let high = (1 + exact.div_euclid(radix)) as u64;
+                assert_eq!(column::trace_word(sub, x, y), [low, high]);
+            }
+        }
+    }
+
+    let mut step = Binary(Sub, Param(0), Const(1)).emission(false).step(false, false);
+    step.args[2] = Temp(0);
+    step.args[3] = Param(1);
+    let mut values = Vec::new();
+    let mut cells = Vec::new();
+    assert_eq!(step.trace(&[9], &mut values, &mut cells), Ok(()));
+    step.args[1] = Temp(1);
+    assert_eq!(step.trace(&[9], &mut values, &mut cells), Err(TraceError::Operand));
+    assert_eq!(values, [8]);
+    assert_eq!(cells, [Cell { op: Sub, x: 9, y: 1 }]);
+}
+
+#[test]
 fn trace_reads_live_sources_even_without_a_new_record() {
     use column::{Cell, TraceError};
     use front::{Atom::*, Node::*, Op::*};

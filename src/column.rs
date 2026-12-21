@@ -1575,6 +1575,15 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
     rows
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Reveal the parent invariant only for the one edge being followed.
+    #[verifier::opaque]
+    pub closed spec fn retrace_queue(q: Seq<(usize,usize)>, n: usize, start: usize, p: Seq<Edge>, g: Seq<Edge>) -> bool {
+        order_rooted(q,n,start,p,g)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires order_rooted(q@,size,start,premises@,guards@), at < q.len(), supplied(premises@,guards@,q[at as int].0,goal),
     ensures r.len() >= 2, r[0] == Atom::Param(start), r@.last() == Atom::Param(goal),
@@ -1584,13 +1593,15 @@ fn order_retrace(q: &[(usize,usize)], at: usize, goal: usize,
     size: usize, start: usize, premises: &[Edge], guards: &[Edge]) -> Vec<Atom>
 {
     let _ = (size,start,premises,guards);
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(retrace_queue); }
     let mut rev = Vec::new();
     rev.push(Atom::Param(goal));
     let mut pos = at;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            verus_proof_expr!(order_rooted(q@,size,start,premises@,guards@)), pos < q.len(), rev.len() > 0,
+            verus_proof_expr!(retrace_queue(q@,size,start,premises@,guards@)), pos < q.len(), rev.len() > 0,
             verus_proof_expr!(rev@[0] == Atom::Param(goal)),
             verus_proof_expr!(premises@.contains((Atom::Param(q[pos as int].0),rev@.last()))
                 || guards@.contains((Atom::Param(q[pos as int].0),rev@.last()))),
@@ -1606,8 +1617,10 @@ fn order_retrace(q: &[(usize,usize)], at: usize, goal: usize,
         proof! {
             assert(q@[pos as int] == (x,parent));
             if pos > 0 {
-                assert(parent < pos);
-                assert(supplied(premises@,guards@,q@[parent as int].0,x));
+                assert(parent < pos && supplied(premises@,guards@,q@[parent as int].0,x))
+                    by { reveal(retrace_queue); }
+            } else {
+                assert(x == start) by { reveal(retrace_queue); }
             }
         }
         if !more { return order_forward(&rev,premises,guards); }
@@ -15685,7 +15698,26 @@ impl Emission {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ({
+        let exact = if sub { x - y } else { x + y };
+        &&& r[0] == exact % 18446744073709551616int
+        &&& r[1] == (if exact < 0 { 0int } else if exact > u64::MAX { 2int } else { 1int })
+    }),
+))]
+pub(crate) fn trace_word(sub: bool, x: u64, y: u64) -> [u64;2] {
+    generated_word::omega_trace_word([sub as u64,x,1,y,0]).1
+}
+
 impl TraceStep {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires i < 4,
+        ensures r == if i < self.count { source_value(self.args[i as int],inputs,temps@) } else { Some(0u64) },
+    ))]
+    fn input(&self, i: usize, inputs: &[u64], temps: &[u64]) -> Option<u64> {
+        if (i as u64) < self.count { concrete(self.args[i],inputs,temps) } else { Some(0) }
+    }
+
     // The unused slots in ordered() need not denote valid inputs.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(),
@@ -15737,20 +15769,16 @@ impl TraceStep {
                         cells: &mut Vec<Cell>) -> Result<(), TraceError>
     {
         if self.record == 6 { return Err(TraceError::Predicate); }
-        let count = self.count;
-        let [left, right, third, fourth] = self.args;
-        let Some(x) = concrete(left, inputs, temps) else { return Err(TraceError::Operand) };
-        let Some(y) = concrete(right, inputs, temps) else { return Err(TraceError::Operand) };
-        let Some(a) = (if count >= 3 { concrete(third, inputs, temps) } else { Some(0) })
-            else { return Err(TraceError::Operand) };
-        let Some(b) = (if count == 4 { concrete(fourth, inputs, temps) } else { Some(0) })
-            else { return Err(TraceError::Operand) };
-        let base = if self.sub { x.wrapping_sub(y) } else { x.wrapping_add(y) };
-        let low = if self.sub { base.wrapping_sub(a) } else { base.wrapping_add(a) };
+        let Some(x) = self.input(0,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(y) = self.input(1,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(a) = self.input(2,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(b) = self.input(3,inputs,temps) else { return Err(TraceError::Operand) };
+        let [base,first] = trace_word(self.sub,x,y);
+        let [low,second] = trace_word(self.sub,base,a);
         let (_, [n, s, l, r, t, pick, q]) =
             generated_emit::omega_proof_cells([self.record, x, y, a, b, base]);
         let (_, [code, write]) = generated_word::omega_trace_value([
-            self.output, self.sub as u64, x, base, low, a, pick,
+            self.output, first, low, second, a, pick,
         ]);
         match code {
             0 => (),

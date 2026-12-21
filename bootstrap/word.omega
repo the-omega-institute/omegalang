@@ -210,20 +210,27 @@ fn trace_kind(kind:U64, stmt:U64, predicate:U64, seen:U64) -> Reg[4]
     return [record,count,output,sub];
 }
 
-// A wrap in either suboperation contributes to the outgoing bit.
-// Exact arithmetic rejects a wrap (1). A non-bit input rejects a limb (2).
-fn trace_value(mode:U64,sub:U64,x:U64,base:U64,low:U64,carry:U64,pick:U64) -> Reg[2]
-    witness(mode=3,sub=0,x=18446744073709551615,base=18446744073709551615,low=0,carry=1,pick=0)
-    requires mode<=3 && sub<=1
-    ensures result==[
-        select(mode==0,select(sub==1,select(base<=x,select(low<=base,0,1),1),
-            select(x<=base,select(base<=low,0,1),1)),select(mode==1,0,select(carry<=1,0,2))),
-        select(mode==1,pick,select(mode==3,select(sub==1,
-            select(base<=x,select(low<=base,0,1),1),select(x<=base,select(base<=low,0,1),1)),low))]
+// The high words supplied by the caller are 1 and 0. Both eager
+// branches fit in 128 bits. The high word changes exactly on a wrap.
+fn trace_word(sub:U64,x:Nat[128],y:Nat[128]) -> Nat[128]
+    witness(sub=1,x=[0,1],y=[1,0])
+    requires sub<=1 && 1<=x[1] && x[1]<=1 && y[1]<=0
+    ensures result==select(sub<=0,x+y,x-y)
 {
-    let borrow=select(base<=x,select(low<=base,0,1),1);
-    let overflow=select(x<=base,select(base<=low,0,1),1);
-    let flag=select(sub==1,borrow,overflow);
+    return select(sub<=0,x+y,x-y);
+}
+
+// Each biased high word is 1 exactly when the corresponding step
+// did not wrap. An exact word rejects a wrap, a limb rejects a non-bit.
+fn trace_value(mode:U64,first:U64,low:U64,second:U64,carry:U64,pick:U64) -> Reg[2]
+    witness(mode=3,first=1,low=0,second=2,carry=1,pick=0)
+    requires mode<=3
+    ensures result==[
+        select(mode==0,select(first==1,select(second==1,0,1),1),
+            select(mode==1,0,select(carry<=1,0,2))),
+        select(mode==1,pick,select(mode==3,select(first==1,select(second==1,0,1),1),low))]
+{
+    let flag=select(first==1,select(second==1,0,1),1);
     let bad=select(mode==0,flag,select(mode==1,0,select(carry<=1,0,2)));
     return [bad,select(mode==1,pick,select(mode==3,flag,low))];
 }
