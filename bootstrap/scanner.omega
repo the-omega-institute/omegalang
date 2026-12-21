@@ -137,18 +137,22 @@ fn spelling(g:U64,i:U64) -> U64
 
 // A zero output byte commits one word. Only the body continues across
 // the end of the second fragment. Group four ends the stream.
-fn dictionary(g:U64,i:U64,n:U64,c:U64) -> Reg[6]
-    witness(g=1,i=3,n=1,c=32)
-    requires g<=3 && i<=128 && n<=33 && c<=255
+// Last field requests rejection (0), byte append (1) or registration (2).
+fn dictionary(g:U64,i:U64,n:U64,c:U64,len:U64) -> Reg[7]
+    witness(g=1,i=3,n=1,c=32,len=3)
+    requires g<=3 && i<=128 && n<=34 && c<=255 && len<=9
     ensures result==[
         select(c==0,g+1,g),select(c==0,0,i+1),
         select(c==0,select(g==1,n+1,1),select(c==32,n+1,n)),
-        select(g<=0,0,select(g<=2,1,2)),n,select(c==32,0,c)]
+        select(g<=0,0,select(g<=2,1,2)),n,select(c==32,0,c),
+        select(n<=33,select(select(c==32,0,c)==0,2,select(len<=8,1,0)),0)]
 {
     let carry=select(g==1,n+1,1);
     let next=select(c==0,carry,select(c==32,n+1,n));
     let table=select(g<=0,0,select(g<=2,1,2));
-    return [select(c==0,g+1,g),select(c==0,0,i+1),next,table,n,select(c==32,0,c)];
+    let b=select(c==32,0,c);
+    let action=select(n<=33,select(b==0,2,select(len<=8,1,0)),0);
+    return [select(c==0,g+1,g),select(c==0,0,i+1),next,table,n,b,action];
 }
 
 // Only these exact spellings branch the grammar. 0 EOF, 1 module,

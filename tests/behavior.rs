@@ -13131,6 +13131,32 @@ fn grammar_registration_preserves_prior_marks_on_rejection() {
 }
 
 #[test]
+fn grammar_registers_a_full_word_but_never_appends_a_tenth_byte() {
+    for n in [1, 33, 34] {
+        for len in [0, 8, 9] {
+            for c in 0..=255 {
+                let (_, [_, _, _, table, mark, byte, action]) =
+                    column::generated_scanner::omega_dictionary([1, 0, n, c, len]);
+                assert_eq!((table, mark), (1, n));
+                let expected = match (n, c, len) {
+                    (34, _, _) => 0,
+                    (_, 0 | 32, _) => 2,
+                    (_, _, 9) => 0,
+                    _ => 1,
+                };
+                assert_eq!(action, expected, "mark={n} c={c} len={len}");
+                if action == 1 { assert_eq!(byte, c); }
+            }
+        }
+    }
+    let words = column::grammar().unwrap();
+    let tokens = column::lex("invariant invariantX", &words).ok().unwrap();
+    assert_eq!(tokens.len(), 2);
+    assert_ne!(tokens[0].body, 0);
+    assert_eq!((tokens[1].raw, tokens[1].body), ("invariantX", 0));
+}
+
+#[test]
 fn grammar_crosses_body_fragments_without_resetting_marks() {
     let words = &*front::WORDS;
     assert_eq!(words.word(1, 21), b"-");

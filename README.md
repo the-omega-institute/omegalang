@@ -1672,13 +1672,22 @@ applies only to the fixed words. Longer identifiers remain valid.
 `result` and `resxlt` share a slot, so Omega compares the length and
 every byte before accepting a candidate.
 
+The production [lexer](src/lexer.rs) reads source bytes with just four
+generated modules (`tokens`, `text`, `scanner` and `terminal`). It can build
+without the parser or backends. Rust supplies byte windows, stores tokens
+and executes the generated actions. Omega decides when to complete a
+Unicode unit and when to write its UTF-8 bytes. The parser consumes this
+same token stream. A standalone lexer covers only the first step of
+rebuilding a compiler module.
+
 [Omega](bootstrap/scanner.omega) reads four fragments, separates words
 and assigns positions in three tables. The second body fragment continues
 at 22 with `ensures`. The two marks for `result` (operand 14 and body 23)
 refer to one spelling. Parsing, result binding and diagnostics share this
 index. Rust stores the bytes and uses the generated positions for lookup.
 A duplicate mark, out-of-range position or collision leaves the table
-unchanged. [Verus](src/column.rs) checks stream progress, bounds, slot
+unchanged. Omega lets a nine-byte word end at a delimiter and rejects a
+tenth byte or a 34th position. [Verus](src/lexer.rs) checks stream progress, bounds, slot
 selection and the lookup of every registered spelling in both directions.
 The exact words and their intended order are checked against independent
 examples. The host still initializes the index and formats diagnostic text.
