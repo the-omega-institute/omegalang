@@ -984,6 +984,14 @@ in order. The first four select `replay/`, `finite/` and the pair
 [Rust](src/main.rs) supplies the flags and count, binds each slot to
 its path and handles staging, verification and publication.
 
+Witness preparation, SSA projection and driver checks step through the same
+absolute function numbers. For each function the Omega plan schedules
+the circuit check in finite mode, then sampling, optional replay and the
+coverage report. Verus checks the cursor, the correspondence between
+definitions and SSA views, and the stage order. Rust runs these stages,
+compares native results with the interpreter, calls L0 and stops at the
+first error before publication.
+
 [The row rules](bootstrap/emit.omega) drive both witness builds and replay.
 After checking arity, they select predicate nodes, preconditions, any
 countdown (including the last failed test), then guards in order. If the

@@ -14685,9 +14685,38 @@ pub enum Writer {
     Rust(usize, RustFile),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckStage {
+    Circuit,
+    Sample,
+    Replay,
+    Report,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires code <= 4,
+    ensures r == match code {
+        1 => Some(CheckStage::Circuit),
+        2 => Some(CheckStage::Sample),
+        3 => Some(CheckStage::Replay),
+        4 => Some(CheckStage::Report),
+        _ => None,
+    },
+))]
+fn check_stage(code: u64) -> Option<CheckStage> {
+    match code {
+        1 => Some(CheckStage::Circuit),
+        2 => Some(CheckStage::Sample),
+        3 => Some(CheckStage::Replay),
+        4 => Some(CheckStage::Report),
+        _ => None,
+    }
+}
+
 pub struct OutputPlan {
     pub slots: [bool; 10],
     pub writers: [Option<Writer>; 4],
+    pub stages: [Option<CheckStage>; 4],
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -14721,17 +14750,38 @@ fn writer(slot: u64) -> Option<Writer> {
             &&& p.writers[1] == if module { Some(Writer::Rust(2usize,RustFile::Module)) } else { program }
             &&& p.writers[2] == if module { Some(Writer::Rust(3usize,RustFile::Driver)) } else { None }
             &&& p.writers[3] == if module { program } else { None }
+            &&& p.stages[0] == if finite { Some(CheckStage::Circuit) } else { None }
+            &&& p.stages[1] == Some(CheckStage::Sample)
+            &&& p.stages[2] == if replay { Some(CheckStage::Replay) } else { None }
+            &&& p.stages[3] == Some(CheckStage::Report)
+            &&& p.stages[2].is_some() ==> functions == 1 && p.stages[0].is_some()
         },
 ))]
 pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<OutputPlan> {
-    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report, a,b,c,d]) =
+    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report, a,b,c,d,e,f,g,h]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
     Some(OutputPlan {
         slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
             mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],
         writers: [writer(a),writer(b),writer(c),writer(d)],
+        stages: [check_stage(e),check_stage(f),check_stage(g),check_stage(h)],
     })
+}
+
+// The definition table is unsliced. Preparation, projection and the driver
+// consume the same absolute ordinal, including when there is no next row.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires *old(at) <= end,
+    ensures r.is_none() == (*old(at) == end),
+        r.is_none() ==> *final(at) == end,
+        r.is_some() ==> r.unwrap() == *old(at) && r.unwrap() < end &&
+            *final(at) == *old(at) + 1 && *final(at) <= end,
+))]
+pub(crate) fn next_function(at: &mut usize, end: usize) -> Option<usize> {
+    let (_, id, _, next) = node_step(0,*at,end,0)?;
+    *at = next;
+    Some(id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20888,19 +20938,21 @@ impl Compiled {
 ))]
 pub(crate) fn backend_functions(fs: &[Compiled]) -> Vec<BackendFunction<'_>> {
     let mut units: Vec<BackendFunction<'_>> = Vec::with_capacity(fs.len());
-    while units.len() < fs.len() {
+    let mut at = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             units.len() <= fs.len(),
+            at == units.len(),
             verus_proof_expr!(forall|i:int| 0 <= i < units.len() ==>
                 #[trigger] units@[i].from_definition(&fs[i])),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(fs.len()-units.len());
-        let unit = fs[units.len()].backend();
+        let Some(id) = next_function(&mut at, fs.len()) else { return units; };
+        let unit = fs[id].backend();
         units.push(unit);
     }
-    units
 }
 
 #[cfg(verus_keep_ghost)]

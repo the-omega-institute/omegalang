@@ -906,7 +906,21 @@ fn coverage_counts_loops_without_masking_unreached_arithmetic() {
 }
 
 #[test]
+fn function_cursor_uses_absolute_ordinals_and_stops_at_the_end() {
+    for (start, end) in [(0, 0), (0, 1), (0, 5), (0, 25), (usize::MAX - 2, usize::MAX)] {
+        let mut at = start;
+        for expected in start..end {
+            assert_eq!(column::next_function(&mut at, end), Some(expected));
+            assert_eq!(at, expected + 1);
+        }
+        assert_eq!(column::next_function(&mut at, end), None);
+        assert_eq!(at, end);
+    }
+}
+
+#[test]
 fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function() {
+    use column::CheckStage::*;
     for count in [0, 1, 2, usize::MAX] {
         for module in [false, true] {
             for finite in [false, true] {
@@ -921,8 +935,10 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                     [Some(Proof), Some(Rust(7, Program)), None, None]
                 };
                 assert_eq!(plan.writers, expected_writers);
+                assert_eq!(plan.stages, [finite.then_some(Circuit), Some(Sample), None, Some(Report)]);
                 if let Some(replay) = column::outputs(module, finite, true, count) {
                     assert_eq!(replay.writers, expected_writers);
+                    assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay), Some(Report)]);
                 }
                 expected[0] = true;
                 assert_eq!(
