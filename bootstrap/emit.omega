@@ -163,6 +163,13 @@ fn proof_slot(i:U64, count:U64) -> U64
     return select(count<=4072,select(count<=1,3,select(count<=i,3,slot)),3);
 }
 
+// For one definition, validate its SSA, record its own witness and append the pair.
+fn proof_step(loaded:U64,recorded:U64) -> U64
+    witness(loaded=1,recorded=0)
+    requires loaded<=1 && recorded<=loaded
+    ensures result==select(loaded==0,1,select(recorded==0,2,3))
+{ return select(loaded==0,1,select(recorded==0,2,3)); }
+
 // One step selects the next phase and its half-open SSA interval.
 // 0 rejects arity, 1 predicates, 2 premises, 3 countdown, 4 guards,
 // 5 body, 6 locals, 7 identity. 8 hands the whole row to the writer.
