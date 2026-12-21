@@ -2935,13 +2935,38 @@ fn statement_fields_preserve_kind_and_full_decimal_value() {
             let text = std::str::from_utf8(&bytes).unwrap();
             assert_eq!(text, format!("{i}x[{i}]t{i}{i}u6418446744073709551615u64"));
             let fields = spans.map(|(a,b)| &text[a..b]);
-            assert_eq!(fields[..4], [i.to_string().as_str(); 4]);
-            assert_eq!(fields[4..], [format!("x[{i}]"), format!("t{i}"),
+            assert_eq!(fields[0], i.to_string());
+            assert_eq!(fields[1..5], [format!("x[{i}]"), format!("t{i}"),
                 format!("{i}u64"), format!("{}u64", u64::MAX)]);
+            assert!(fields[5..].iter().all(|s| s.is_empty()));
         }
     }
     for n in [0, 127, 1 << 63, u64::MAX] {
         assert_eq!(column::rust_operand(Const(n)), format!("{n}u64").as_bytes());
+    }
+}
+
+#[test]
+fn statement_slots_end_at_the_last_used_field() {
+    use column::{Atom::*, Node::*, Op::*};
+    let mut text = Vec::new();
+    for op in [Add, Sub] {
+        for spec in [false, true] {
+            for (node, copies, args) in [
+                (Limb { op, high: false, x: Param(0), y: Temp(10), carry: Temp(1) }, 4, &["x[0]", "t10", "t1"][..]),
+                (Limb { op, high: true, x: Param(0), y: Temp(10), carry: Temp(1) }, 2, &["x[0]", "t10", "t1"][..]),
+                (Binary(op, Param(0), Temp(10)), 1, &["x[0]", "t10"][..]),
+            ] {
+                let plan = node.statements(spec);
+                let spans = plan.bind(100, &mut text);
+                let bytes = std::str::from_utf8(&text).unwrap();
+                let fields = spans.map(|(a,b)| &bytes[a..b]);
+                assert_eq!(fields[..copies], vec!["100"; copies]);
+                assert_eq!(fields[copies..copies+args.len()], *args);
+                assert!(fields[copies+args.len()..].iter().all(|s| s.is_empty()));
+                assert_eq!(bytes, format!("100{}", args.concat()));
+            }
+        }
     }
 }
 
