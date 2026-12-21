@@ -6488,10 +6488,10 @@ fn decimal_step_matches_wide_arithmetic() {
 #[test]
 fn decimal_circuits_compose_at_the_last_digit_and_preserve_zero_pairs() {
     let tokens = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
-    let emit = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    let text = front::parse(include_str!("../bootstrap/text.omega")).unwrap();
     let inputs = finite::encode(tokens.iter().find(|f| f.name == "digit_inputs").unwrap()).unwrap();
     let digit = finite::encode(tokens.iter().find(|f| f.name == "read_digit").unwrap()).unwrap();
-    let pair = finite::encode(emit.iter().find(|f| f.name == "decimal_pair").unwrap()).unwrap();
+    let pair = finite::encode(text.iter().find(|f| f.name == "decimal_pair").unwrap()).unwrap();
     let limit = u64::MAX / 10;
     for prefix in [0, limit - 1, limit, limit + 1, u64::MAX] {
         for c in 0..=u8::MAX {
@@ -8503,6 +8503,21 @@ fn declaration_heads_and_incomplete_paths_preserve_diagnostics() {
 }
 
 #[test]
+fn declaration_slots_request_only_the_facts_used_by_the_grammar() {
+    for read in 0..=12 {
+        let expected = match read {
+            2 | 5 => [1, 0, 0],
+            3 => [1, 1, 0],
+            6 => [0, 0, 1],
+            _ => [0, 0, 0],
+        };
+        assert_eq!(column::generated_scanner::omega_declaration_facts([read]).1, expected);
+    }
+    let missing = include_str!("../bootstrap/rewrite.omega").replacen(';', "", 1);
+    assert_eq!(front::parse(&missing).unwrap_err(), "PARSE_ERROR: expected ;, got \"fn\"");
+}
+
+#[test]
 fn declaration_reads_require_the_entire_terminal_before_changing_scope() {
     for (state, spelling, effect) in [
         (4, ";", 1), (7, "=", 0), (9, ";", 2), (11, "instantiate", 0),
@@ -8512,6 +8527,7 @@ fn declaration_reads_require_the_entire_terminal_before_changing_scope() {
     ] {
         let read = |w: &[u8]| column::declaration_read(state, w, b"WidthParameter", 2, 5);
         let word = spelling.as_bytes();
+        if state != 23 { assert_eq!(column::expected_terminal(state), word); }
         let op = match effect { 1 => 10, 2 => 11, 3 => 12, _ => 1 };
         assert_eq!(read(word), (op, if effect == 1 { 5 } else { 2 }, 5));
         let reject = (if state == 23 { 7 } else { 0 }, 2, 5);

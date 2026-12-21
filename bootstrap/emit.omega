@@ -1,18 +1,5 @@
 module compiler::emit;
 
-// Low byte, high byte, optional sign, number of digits and continuation.
-fn decimal_pair(q:Nat[128],tens:U64,ones:U64,negative:U64) -> Reg[5]
-    witness(q=[0,0],tens=3,ones=7,negative=1)
-    requires tens<=9 && ones<=9 && negative<=1
-    ensures result==[48+ones,48+tens,
-        select(q<=0,select(negative<=0,0,select(tens+ones<=0,0,45)),0),
-        select(q<=0,select(tens<=0,1,2),2),select(q<=0,0,1)]
-{
-    let sign=select(negative<=0,0,select(tens+ones<=0,0,45));
-    let count=select(q<=0,select(tens<=0,1,2),2);
-    return [48+ones,48+tens,select(q<=0,sign,0),count,select(q<=0,0,1)];
-}
-
 // Admission and the ten publication flags, then the ordered writers.
 // Slot 4 starts the MM0/MM1 pair. A zero in the schedule ends the work.
 // The last four slots schedule each definition on the live drivers.

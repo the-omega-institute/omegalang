@@ -5,7 +5,6 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 #[path = "generated_scanner.rs"]
 pub(crate) mod generated_scanner;
-pub(crate) use generated_scanner::omega_terminal;
 #[path = "generated_terminal.rs"]
 pub(crate) mod generated_terminal;
 #[path = "generated_text.rs"]
