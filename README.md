@@ -301,15 +301,16 @@ directly. The [lookup rule](bootstrap/operand.omega) caps inferred
 register lanes at 64 bits. An index past the end of a string returns
 zero. An out-of-range register index fails a local check.
 
-[Pair order](bootstrap/wiring.omega) selects the two operand positions,
-their default width and whether another pair follows. Arithmetic consumes
-one pair. A selection first compares two values with a default of 64 bits,
-then checks the arms at the enclosing width. For example, in an 8-bit
-context, `select(256<=1,0,1)` is well typed. Moving 256 into either
-unsized result arm would exceed the 8-bit limit. Verus checks the first
-error and the origin and width of both pairs. Rust supplies the actual
-values in source order. The projection proof requires an index over the
-original body and sound stored views.
+Rust passes the current value followed by the saved values in pop order.
+[Omega](bootstrap/operand.omega) records the comparison operator on its
+first delimiter and keeps it across both branches. [Pair order](bootstrap/wiring.omega)
+reads slots 1 and 0 for arithmetic. For a selection it first checks slots
+3 and 2 at a default width of 64 bits, then slots 1 and 0 at the enclosing
+width. In an 8-bit context, `select(256<=1,0,1)` is well typed. Moving
+256 into either unsized result arm would exceed the 8-bit limit. Verus
+checks the preserved stack prefix, the comparison mode, both pairs and
+the first error. The projection proof requires an index over the original
+body and sound stored views.
 
 The proof assumes correct token marks, valid name and type tables,
 and an aligned export table with the current visibility bounds. Rust supplies the

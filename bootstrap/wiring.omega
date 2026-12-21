@@ -49,17 +49,17 @@ fn pair_width(width:U64,shape:Reg[3]) -> U64
     return select(shape[0]<=64,select(shape[1]<=4096,select(shape[2]<=4096,width,0),0),0);
 }
 
-// Two operands end with arithmetic. Four start with a comparison,
-// followed by the arms only after that comparison has passed.
+// Index from the newest value. Arithmetic reads [right,left].
+// Select reads [no,yes,right,left]. Compare before checking the arms.
 fn pair_order(size:U64,done:U64,width:U64) -> Reg[4]
     witness(size=4,done=0,width=8) requires size<=4 && done<=1 && width<=4096
-    ensures result==[done+done,done+done+1,
+    ensures result==[select(select(size==4,select(done==0,1,0),0)==1,3,1),
+        select(select(size==4,select(done==0,1,0),0)==1,2,0),
         select(select(size==4,select(done==0,1,0),0)==1,64,width),
         select(size==4,select(done==0,1,0),0)]
 {
     let more=select(size==4,select(done==0,1,0),0);
-    let left=done+done;
-    return [left,left+1,select(more==1,64,width),more];
+    return [select(more==1,3,1),select(more==1,2,0),select(more==1,64,width),more];
 }
 
 // The comparison produces either the final scalar or one shared flag.

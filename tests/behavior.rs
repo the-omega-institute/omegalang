@@ -8353,16 +8353,18 @@ fn operand_order_preserves_source_width_and_first_error() {
     let reg = Value { reg: true, bits: 8, lanes: vec![Param(2); 64] };
     let long = Value { reg: true, bits: 8, lanes: vec![Param(3); 65] };
     let invalid = Value { reg: false, bits: 4097, lanes: vec![Param(4)] };
+    let operands = [low.clone(), low.clone(), low.clone(), high.clone()];
     for width in [1, 8, 64, 65, 128, 4096] {
-        let (cmp, arms) = expression_pairs(&[&high, &low, &low, &low], width).unwrap();
+        let (cmp, arms) = expression_pairs(&operands, width).unwrap();
         let cmp = cmp.unwrap();
         assert_eq!((cmp.bits, cmp.count, cmp.at(0)), (64, 1, (Const(256), Const(1))));
         assert_eq!((arms.bits, arms.count), (width, usize::from(width.div_ceil(64))));
-        let (test, sum) = expression_pairs(&[&low, &low], width).unwrap();
+        let (test, sum) = expression_pairs(&operands[..2], width).unwrap();
         assert!(test.is_none());
         assert_eq!((sum.bits, sum.count), (arms.bits, arms.count));
     }
-    let (_, lanes) = expression_pairs(&[&byte, &low, &reg, &reg], 128).unwrap();
+    let wide = [reg.clone(), reg.clone(), low.clone(), byte.clone()];
+    let (_, lanes) = expression_pairs(&wide, 128).unwrap();
     assert_eq!((lanes.bits, lanes.count, lanes.at(63)), (8, 64, (Param(2), Param(2))));
     for (args, code) in [
         ([&byte, &word, &high, &low], 0),
@@ -8374,7 +8376,33 @@ fn operand_order_preserves_source_width_and_first_error() {
         ([&high, &low, &high, &low], 1),
         ([&word, &low, &byte, &word], 0),
     ] {
-        assert_eq!(expression_pairs(&args, 8).err(), Some(code));
+        let mut stack = args.map(Value::clone);
+        stack.reverse();
+        assert_eq!(expression_pairs(&stack, 8).err(), Some(code));
+    }
+}
+
+#[test]
+fn nested_select_restores_the_comparison_and_pops_only_its_own_values() {
+    let f = front::parse(r#"fn choose(x:U64,y:U64)->U64 witness(x=3,y=2)
+        requires x<=4 && y<=4
+        ensures result==select(x==y,select(x<=2,9,8),select(y<=x,7-x,6-y))
+        { return select(x==y,select(x<=2,9,8),select(y<=x,7-x,6-y)); }"#)
+        .unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=4 {
+        for y in 0..=4 {
+            let answer = match x.cmp(&y) {
+                std::cmp::Ordering::Equal if x <= 2 => 9,
+                std::cmp::Ordering::Equal => 8,
+                std::cmp::Ordering::Greater => 7 - x,
+                std::cmp::Ordering::Less => 6 - y,
+            };
+            let expected = (true, vec![answer]);
+            assert_eq!(native::interpret(&f, &[x, y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x, y]).unwrap(), expected);
+        }
     }
 }
 
@@ -8397,6 +8425,12 @@ fn rewrite_site_preserves_both_comparisons_and_all_output_lanes() {
     ]);
     assert_eq!(f.result, [Temp(7), Param(2), Param(4), Param(5), Param(6)]);
     let circuit = finite::encode(&f).unwrap();
+    for (out, first) in [(6, 6), (5, 0), (4, 0)] {
+        let input = [3, 6, 3, 3, 4, 5, out];
+        let expected = (true, vec![first, 3, 4, 5, out]);
+        assert_eq!(native::interpret(&f, &input).unwrap(), expected);
+        assert_eq!(circuit.observe(&input).unwrap(), expected);
+    }
     for op in [2, 3] {
         for last in [5, 6] {
             for a in 2..=5 {

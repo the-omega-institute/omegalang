@@ -64,15 +64,15 @@ fn form(folding:U64) -> Reg[4]
 }
 
 // Arguments (10), fold seeds (11) and updates (12) use step for progress.
-fn child(state:U64,reg:U64,end:U64) -> Reg[2]
-    witness(state=11,reg=0,end=11)
-    requires 1<=state && state<=11 && reg<=1
+fn child(state:U64,reg:U64,end:U64,equal:U64) -> Reg[2]
+    witness(state=3,reg=0,end=9,equal=0)
+    requires 1<=state && state<=11 && reg<=1 && equal<=1
     ensures result==[select(state<=2,1,select(state<=4,select(reg==1,0,state+1),state+1)),
-        select(end==9,1,0)]
+        select(state==3,select(end==9,1,0),equal)]
 {
     let step=state+1;
     let action=select(state<=2,1,select(state<=4,select(reg==1,0,step),step));
-    return [action,select(end==9,1,0)];
+    return [action,select(state==3,select(end==9,1,0),equal)];
 }
 
 fn scalar(reg:U64,bits:U64) -> U64
