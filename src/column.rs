@@ -7621,7 +7621,7 @@ fn operand_form(fold: bool) -> [u64; 4] {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Child {
-    Complete, InvalidComparison, Save(u64, bool), Select, Lane,
+    Complete, InvalidComparison, Save(u64, bool), Select(bool), Lane,
     Byte, Argument, Start(u64), Update,
 }
 
@@ -7632,7 +7632,7 @@ enum Child {
         else if state == 3 { Child::Save(4, end == 9) }
         else if state == 4 { Child::Save(5, equal) }
         else if state == 5 { Child::Save(6, equal) }
-        else if state == 6 { Child::Select }
+        else if state == 6 { Child::Select(equal) }
         else if state == 7 { Child::Lane }
         else if state == 8 { Child::Byte }
         else if state == 9 { Child::Argument }
@@ -7640,13 +7640,12 @@ enum Child {
         else { Child::Update }),
 ))]
 fn child(state: u64, reg: bool, end: u64, equal: bool) -> Child {
-    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end]);
+    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end, equal as u64]);
     match action {
         0 => Child::InvalidComparison,
         1 => Child::Complete,
-        4 => Child::Save(action, eq == 1),
-        5 | 6 => Child::Save(action, equal),
-        7 => Child::Select,
+        4..=6 => Child::Save(action, eq == 1),
+        7 => Child::Select(eq == 1),
         8 => Child::Lane,
         9 => Child::Byte,
         10 => Child::Argument,
@@ -7810,9 +7809,9 @@ impl<'a> Lexical<'a> {
 }
 
 pub(crate) enum EvalRequest<'a,'s> {
-    Apply(usize, Value, Op, Value),
+    Apply(usize, Op, [Value; 2]),
     Lookup(usize, Value, Atom),
-    Select(usize, bool, (Value,Value,Value,Value)),
+    Select(usize, bool, [Value; 4]),
     Byte(usize, Atom, &'a [u8]),
     Inline(usize, Box<Invocation<'s>>),
 }
@@ -7848,19 +7847,19 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires (args.len() == 2 || args.len() == 4), 1 <= width <= 4096,
     ensures {
-        let n = args.len() - 2;
-        let first = if n == 2 { pair_error(args[0],args[1],64) } else { None };
+        let cmp = args.len() == 4;
+        let first = if cmp { pair_error(&args[3],&args[2],64) } else { None };
         &&& (match r { Err(e) => Some(e), Ok(_) => None }) ==
-            (if first.is_some() { first } else { pair_error(args[n],args[n+1],width) })
+            (if first.is_some() { first } else { pair_error(&args[1],&args[0],width) })
         &&& r.is_ok() ==> {
             let (test,out) = r.unwrap();
-            &&& test.is_some() == (n == 2)
-            &&& test.is_some() ==> test.unwrap().typed_operands(args[0],args[1],64)
-            &&& out.typed_operands(args[n],args[n+1],width)
+            &&& test.is_some() == cmp
+            &&& test.is_some() ==> test.unwrap().typed_operands(&args[3],&args[2],64)
+            &&& out.typed_operands(&args[1],&args[0],width)
         }
     },
 ))]
-pub(crate) fn expression_pairs<'a>(args: &[&'a Value], width: u16)
+pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
     -> Result<(Option<Pair<'a>>,Pair<'a>),u64>
 {
     let mut test: Option<Pair<'a>> = None;
@@ -7869,8 +7868,8 @@ pub(crate) fn expression_pairs<'a>(args: &[&'a Value], width: u16)
         verus_builtin::invariant([
             args.len() == 2 || args.len() == 4, 1 <= width, width <= 4096,
             verus_proof_expr!(match &test {
-                Some(p) => args.len() == 4 && p.typed_operands(args[0],args[1],64)
-                    && pair_error(args[0],args[1],64).is_none(),
+                Some(p) => args.len() == 4 && p.typed_operands(&args[3],&args[2],64)
+                    && pair_error(&args[3],&args[2],64).is_none(),
                 None => true,
             }),
         ]);
@@ -7879,8 +7878,8 @@ pub(crate) fn expression_pairs<'a>(args: &[&'a Value], width: u16)
         let (_, [i,j,fallback,more]) = generated_wiring::omega_pair_order([
             args.len() as u64,test.is_some() as u64,width as u64,
         ]);
-        let x = args[i as usize];
-        let y = args[j as usize];
+        let x = &args[i as usize];
+        let y = &args[j as usize];
         let bits = generated_wiring::omega_pair_width([
             fallback,x.lanes.len() as u64,x.bits as u64,y.bits as u64,
         ]).1[0];
@@ -7912,9 +7911,9 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
 {
     use EvalRequest::*;
     let (token,table,axis) = match item {
-        Apply(at,x,op,y) => {
+        Apply(at,op,parts) => {
             host.begin(at);
-            let operands = match expression_pairs(&[&x,&y],width) {
+            let operands = match expression_pairs(&parts,width) {
                 Ok((_,pair)) => pair,
                 Err(code) => return Err(ExprError::Pair(code)),
             };
@@ -7923,9 +7922,9 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
                 Err(e) => Err(ExprError::Host(e)),
             };
         }
-        Select(at,eq,(left,right,yes,no)) => {
+        Select(at,eq,parts) => {
             host.begin(at);
-            let (condition,out) = match expression_pairs(&[&left,&right,&yes,&no],width) {
+            let (condition,out) = match expression_pairs(&parts,width) {
                 Ok((test,out)) => (test.unwrap(),out),
                 Err(code) => return Err(ExprError::Pair(code)),
             };
@@ -8016,8 +8015,8 @@ fn copy_value(v: &Value) -> Value {
 
 enum ExprStep<'a,'s> {
     Resume(Value),
-    Read, Apply(usize, Value, Op, Value), Return(Value),
-    Select(usize, bool, (Value, Value, Value, Value)),
+    Read, Apply(usize, Op, [Value; 2]), Return(Value),
+    Select(usize, bool, [Value; 4]),
     Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s>>>),
     Fold(Option<usize>, Value),
 }
@@ -8161,23 +8160,6 @@ impl<'s> Frame<'s> {
         self.equal = equal;
         saved.push(value);
     }
-}
-
-// Selects share one stack. Reduce the innermost triple without touching its parents.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires old(saved).len() >= 3,
-    ensures
-        final(saved)@ == old(saved)@.take(old(saved).len() - 3),
-        r.0 == old(saved)@[old(saved).len() - 3],
-        r.1 == old(saved)@[old(saved).len() - 2],
-        r.2 == old(saved)@[old(saved).len() - 1],
-        r.3 == no,
-))]
-fn select_parts(saved: &mut Vec<Value>, no: Value) -> (Value, Value, Value, Value) {
-    let yes = saved.pop().unwrap();
-    let right = saved.pop().unwrap();
-    let left = saved.pop().unwrap();
-    (left, right, yes, no)
 }
 
 
@@ -8385,8 +8367,8 @@ impl<'s> Expression<'s> {
                         }
                     },
                     ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
-                    ExprStep::Apply(pos,x,op,y) => old(self).frame.pending == Some((x,op,pos))
-                        && final(self).frame.pending.is_none() && y == value && *final(c) == *old(c)
+                    ExprStep::Apply(pos,op,p) => old(self).frame.pending == Some((p[1],op,pos))
+                        && final(self).frame.pending.is_none() && p[0] == value && *final(c) == *old(c)
                         && final(self).parents == old(self).parents && final(self).saved == old(self).saved
                         && final(self).frame.work == old(self).frame.work
                         && final(self).frame.token == old(self).frame.token,
@@ -8437,7 +8419,8 @@ impl<'s> Expression<'s> {
                         let s = old(self).saved@;
                         &&& token == old(self).frame.token && eq == old(self).frame.equal
                         &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
-                        &&& p == (s[s.len()-3],s[s.len()-2],s[s.len()-1],value)
+                        &&& p[0] == value && p[1] == s[s.len()-1]
+                        &&& p[2] == s[s.len()-2] && p[3] == s[s.len()-3]
                         &&& final(self).frame == old(self).parents@.last()
                         &&& final(self).parents@ == old(self).parents@.drop_last()
                     },
@@ -8464,7 +8447,7 @@ impl<'s> Expression<'s> {
         let f = &mut self.frame;
         if reduction.mode == 0 {
             let (x, op, at) = f.pending.take().unwrap();
-            return Ok(ExprStep::Apply(at, x, op, value));
+            return Ok(ExprStep::Apply(at, op, [value, x]));
         }
         let at = c.position;
         let end = match c.infix(reduction.mode) {
@@ -8486,7 +8469,11 @@ impl<'s> Expression<'s> {
                 f.save(&mut self.saved, value, next, eq);
                 return Ok(ExprStep::Read);
             }
-            Child::Select => ExprStep::Select(f.token, f.equal, select_parts(&mut self.saved, value)),
+            Child::Select(eq) => {
+                let stack = &mut self.saved;
+                ExprStep::Select(f.token, eq, [value, stack.pop().unwrap(),
+                    stack.pop().unwrap(), stack.pop().unwrap()])
+            }
             Child::Lane => {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };
                 match reg.lane(c, value)? {
@@ -9391,7 +9378,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:Reader<'a,'s>>(c: &mut Cursor<'a>, hos
             ExprStep::Read | ExprStep::Argument(_,None) => continue,
             ExprStep::Return(v) => return Ok(v),
             ExprStep::Resume(v) => { child = Some(v); continue; }
-            ExprStep::Apply(at,x,op,y) => EvalRequest::Apply(at,x,op,y),
+            ExprStep::Apply(at,op,parts) => EvalRequest::Apply(at,op,parts),
             ExprStep::Select(at,eq,parts) => EvalRequest::Select(at,eq,parts),
             ExprStep::Byte(at,index,text) => EvalRequest::Byte(at,index,text),
             ExprStep::Argument(at,Some(call)) => EvalRequest::Inline(at,call),

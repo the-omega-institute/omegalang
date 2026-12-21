@@ -161,7 +161,7 @@ pub fn omega_form(x: [u64; 1]) -> (bool, [u64; 4]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64,
+    requires 1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64 && x[3] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = (x[0] as int) + (1u64 as int);
@@ -171,11 +171,13 @@ pub fn omega_form(x: [u64; 1]) -> (bool, [u64; 4]) {
                 let t4 = if (x[0] as int) <= (2u64 as int) { 1u64 as int } else { t3 as int };
                 let t5 = if (9u64 as int) <= (x[2] as int) { 1u64 as int } else { 0u64 as int };
                 let t6 = if (x[2] as int) <= (9u64 as int) { t5 as int } else { 0u64 as int };
-                r.1[0] == t4 && r.1[1] == t6
+                let t7 = if (3u64 as int) <= (x[0] as int) { t6 as int } else { x[3] as int };
+                let t8 = if (x[0] as int) <= (3u64 as int) { t7 as int } else { x[3] as int };
+                r.1[0] == t4 && r.1[1] == t8
             },
 ))]
-pub fn omega_child(x: [u64; 3]) -> (bool, [u64; 2]) {
-    assert!(1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64);
+pub fn omega_child(x: [u64; 4]) -> (bool, [u64; 2]) {
+    assert!(1u64 <= x[0] && x[0] <= 11u64 && x[1] <= 1u64 && x[3] <= 1u64);
     let t0 = x[0].checked_add(1u64).unwrap();
     let t1 = if 1u64 <= x[1] { 0u64 } else { t0 };
     let t2 = if x[1] <= 1u64 { t1 } else { t0 };
@@ -183,7 +185,9 @@ pub fn omega_child(x: [u64; 3]) -> (bool, [u64; 2]) {
     let t4 = if x[0] <= 2u64 { 1u64 } else { t3 };
     let t5 = if 9u64 <= x[2] { 1u64 } else { 0u64 };
     let t6 = if x[2] <= 9u64 { t5 } else { 0u64 };
-    (true, [t4, t6])
+    let t7 = if 3u64 <= x[0] { t6 } else { x[3] };
+    let t8 = if x[0] <= 3u64 { t7 } else { x[3] };
+    (true, [t4, t8])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
