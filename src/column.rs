@@ -86,9 +86,6 @@ pub struct TraceStep {
         else { Some(1u64) }),
 ))]
 pub fn proof_slot(i: usize, count: usize) -> Option<u64> {
-    if i > 4072 || count > 4072 {
-        return None;
-    }
     let (_, [slot]) = generated_emit::omega_proof_slot([i as u64, count as u64]);
     if slot == 3 { None } else { Some(slot) }
 }
@@ -503,6 +500,8 @@ pub fn row_space(kind: u64, used: usize, count: usize) -> (u64, usize) {
 
 struct ProofOutput {
     index_count: usize,
+    mm0: (usize, u64),
+    mm1: (usize, u64),
     wrapper: u64,
     rows: [(u64, usize, [usize; 5]); 2],
 }
@@ -511,7 +510,7 @@ struct ProofOutput {
 verus! {
     impl ProofOutput {
         spec fn ordered(self) -> bool {
-            self.wrapper <= 1 &&
+            self.wrapper <= 1 && self.mm0 == (5usize,1u64) && self.mm1 == (6usize,2u64) &&
             ext_equal(self.rows[0], (0u64, 3usize, [0usize, 1, 2, 0, 0])) &&
             ext_equal(self.rows[1], (1u64, 5usize, [0usize, 3, 4, 5,
                 if self.wrapper == 1 { 7usize } else { 6usize }]))
@@ -525,10 +524,12 @@ verus! {
         (r.wrapper == 1) == (c.op == Op::Sub && c.x < c.y),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
-    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h]) =
+    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1]) =
         generated_emit::omega_row_output([slot, matches!(c.op, Op::Sub) as u64, c.x, c.y]);
     ProofOutput {
         index_count: index as usize,
+        mm0: (r0 as usize,b0),
+        mm1: (r1 as usize,b1),
         wrapper,
         rows: [
             (t, n as usize, [a as usize, b as usize, c as usize, 0, 0]),
@@ -661,6 +662,39 @@ verus! {
     }
 }
 
+const THEOREM_NAME: u64 = 0;
+const NEGATIVE: u64 = 1;
+const PROLOGUE: u64 = 2;
+const EPILOGUE: u64 = 3;
+const REPLAY_LABEL: u64 = 4;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires form <= 4,
+    ensures preserves(old(out)@,final(out)@),
+        r.is_ok() ==> match form {
+            0 => row_text(t@,4,seq![x@,y@],old(out)@,final(out)@),
+            1 => row_text(t@,3,seq![x@],old(out)@,final(out)@),
+            2 => row_text(t@,7,seq![x@,y@],old(out)@,final(out)@),
+            3 => row_text(t@,8,seq![],old(out)@,final(out)@),
+            _ => row_text(t@,9,seq![x@],old(out)@,final(out)@),
+        },
+))]
+fn proof_frame(out: &mut Vec<u8>, t: &ProofTemplates, form: u64, x: &[u8], y: &[u8])
+    -> Result<(), PairError>
+{
+    let [row,n,a,b] = generated_emit::omega_proof_frame([form]).1;
+    let sources = [x,y];
+    let ordered = [sources[a as usize], sources[b as usize]];
+    let fields = &ordered[..n as usize];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(Fields::Parts(fields).values(), match form {
+            0 | 2 => seq![x@,y@], 3 => seq![], _ => seq![x@],
+        }));
+    }
+    proof_line(out, t, row as usize, fields)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2, plan.index_count == (if slot == 1 { 1int } else { 0 }),
     ensures r.is_ok() ==> theorem_name(t@,slot as int,i as int,label@,r.unwrap()@),
@@ -676,10 +710,7 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label
         return Err(PairError::Layout(p,s,b));
     }
     let mut name = Vec::new();
-    let full = Fields::Parts(&[label, suffix.as_slice()]);
-    if let Err((p,s,b)) = render_row(&mut name, &t[4], full) {
-        return Err(PairError::Layout(p,s,b));
-    }
+    proof_frame(&mut name, t, THEOREM_NAME, label, &suffix)?;
     #[cfg(verus_keep_ghost)]
     proof! {
         reveal(row_text);
@@ -687,7 +718,6 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label
         let ds = inputs[0]@;
         assert(digits(ds, i as int));
         assert(ext_equal(args.values(), if slot == 1 { seq![ds] } else { seq![] }));
-        assert(ext_equal(full.values(), seq![label@,suffix@]));
         assert(row_text(t@,slot as int,args.values(),seq![],suffix@));
         assert(row_text(t@,4,seq![label@,suffix@],seq![],name@));
         assert(named_suffix(t@,label@,suffix@,name@));
@@ -806,27 +836,21 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
     let mag = &z[at..];
     let mut wrapped = Vec::new();
     if plan.wrapper == 1 {
-        let fields = [mag];
-        proof_line(&mut wrapped,t,3,&fields)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(ext_equal(Fields::Parts(&fields).values(),seq![mag@]));
-            assert(row_text(t@,3,seq![mag@],seq![],wrapped@));
-        }
+        proof_frame(&mut wrapped, t, NEGATIVE, mag, &[])?;
     }
     let [(a,l,fields),(b,r,args)] = plan.bind(
         &name,expected,actual,&tag,&x[left..],&y[right..],mag,&wrapped,
     );
     let before = target.len();
     let mm0 = &fields[..l];
-    proof_line(target,t,5+a as usize,mm0)?;
-    if row_space(a+1,before,target.len()-before).0 != 1 {
+    proof_line(target,t,plan.mm0.0,mm0)?;
+    if row_space(plan.mm0.1,before,target.len()-before).0 != 1 {
         return Err(PairError::Capacity(a,name));
     }
     let start = proof.len();
     let mm1 = &args[..r];
-    proof_line(proof,t,5+b as usize,mm1)?;
-    if row_space(b+1,start,proof.len()-start).0 != 1 {
+    proof_line(proof,t,plan.mm1.0,mm1)?;
+    if row_space(plan.mm1.1,start,proof.len()-start).0 != 1 {
         return Err(PairError::Capacity(b,name));
     }
     #[cfg(verus_keep_ghost)]
@@ -930,10 +954,7 @@ pub fn proof_block(t: &ProofTemplates, genesis: &[u8], tactic: &[u8]) -> Result<
     let mut target = Vec::new();
     target.extend_from_slice(genesis);
     let mut script = Vec::new();
-    let args = [genesis, tactic];
-    proof_line(&mut script, t, 7, &args)?;
-    #[cfg(verus_keep_ghost)]
-    proof! { assert(ext_equal(Fields::Parts(&args).values(), seq![genesis@, tactic@])); }
+    proof_frame(&mut script, t, PROLOGUE, genesis, tactic)?;
     Ok(ProofBlock { target, script, used: 0 })
 }
 
@@ -945,10 +966,7 @@ impl ProofBlock {
     ))]
     pub fn finish(self, t: &ProofTemplates) -> Result<(Vec<u8>, Vec<u8>), PairError> {
         let mut script = self.script;
-        let args: [&[u8]; 0] = [];
-        proof_line(&mut script, t, 8, &args)?;
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(Fields::Parts(&args).values(), seq![])); }
+        proof_frame(&mut script, t, EPILOGUE, &[], &[])?;
         Ok((self.target, script))
     }
 
@@ -1014,12 +1032,12 @@ verus! {
 fn replay_name(t: &ProofTemplates, index: usize, name: &mut Vec<u8>) -> Result<(), PairError> {
     name.clear();
     let (decimal, at) = decimal(index as u128, false);
-    let fields = [&decimal[at..]];
-    proof_line(name, t, 9, &fields)?;
+    let suffix = &decimal[at..];
+    proof_frame(name, t, REPLAY_LABEL, suffix, &[])?;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(digits(fields[0]@,index as int));
-        assert(ext_equal(Fields::Parts(&fields).values(),seq![fields[0]@]));
+        assert(digits(suffix@,index as int));
+        assert(row_text(t@,9,seq![suffix@],seq![],name@));
     }
     Ok(())
 }
@@ -15518,7 +15536,7 @@ verus! {
 ))]
 fn statement_field(args: [Atom; 4], id: usize, source: u64) -> (u64, u64) {
     let (a, b, c, d) = (key(args[0]), key(args[1]), key(args[2]), key(args[3]));
-    let (_, [kind, value]) = generated_emit::omega_field([
+    let (_, [kind, value]) = generated_rust::omega_field([
         source, id as u64, a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1,
     ]);
     (kind, value)
@@ -15531,7 +15549,7 @@ fn statement_field(args: [Atom; 4], id: usize, source: u64) -> (u64, u64) {
         spells(final(out)@.skip(old(out)@.len() as int), (kind as int, value as int)),
 ))]
 fn write_field(out: &mut Vec<u8>, kind: u64, value: u64) {
-    let (_, [p, a, b, q, c, d, e]) = generated_emit::omega_operand([kind]);
+    let (_, [p, a, b, q, c, d, e]) = generated_rust::omega_operand([kind]);
     let left = [a as u8, b as u8];
     let right = [c as u8, d as u8, e as u8];
     let (digits, at) = decimal(value as u128, false);
@@ -20569,18 +20587,23 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row == 6 || row == 10 || row == 16 || row == 19 || row == 20,
-    ensures r.is_ok() ==> numeric_row(t@, row as int, name.spec_bytes(), a as int, b as int,
+        second_number.is_some() == (row == 16 || row == 20),
+    ensures r.is_ok() ==> numeric_row(t@, row as int, name.spec_bytes(), a as int, (if second_number.is_some() { second_number.unwrap() as int } else { 0 }),
                                       old(out)@, final(out)@),
         r.is_err() ==> final(out)@ == old(out)@,
 ))]
 fn write_numbers(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
-                 name: &str, a: u64, b: u64) -> LayoutResult {
+                 name: &str, a: u64, second_number: Option<u64>) -> LayoutResult {
     let (x,i) = decimal(a as u128, false);
-    let (y,j) = if row == 16 || row == 20 { decimal(b as u128, false) } else { ([0u8;40],40usize) };
+    let (y,j) = match second_number {
+        Some(b) => decimal(b as u128, false),
+        None => ([0u8;40],40usize),
+    };
     let first = &x[i..];
     let second = &y[j..];
     #[cfg(verus_keep_ghost)]
     proof! {
+        let b = if second_number.is_some() { second_number.unwrap() } else { 0u64 };
         assert(ext_equal(first@.subrange(0,first@.len() as int), x@.subrange(i as int,40)));
         assert(first@[0] == x[i as int]);
         assert(spells(first@, (3,a as int)));
@@ -20818,9 +20841,9 @@ impl<'a> BackendFunction<'a> {
                                             self.nodes, self.predicate_len, self.countdown);
         match fields {
             FunctionFields::Fixed => write_frame(out, t, row, "", &[], &[]),
-            FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, y),
-            FunctionFields::Number(x) => write_numbers(out, t, row, "", x, 0),
-            FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, y),
+            FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, Some(y)),
+            FunctionFields::Number(x) => write_numbers(out, t, row, "", x, None),
+            FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, Some(y)),
             FunctionFields::List(field) => self.write_list_row(out, t, row, field, prefix),
             FunctionFields::Checks => write_check(out, t, row, self.checks[i].0),
             FunctionFields::Statements(spec, start, nodes) => {
@@ -20923,7 +20946,7 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
     match fields {
         FileFields::Fixed => write_frame(out, t, row, "", &[], &[]),
         FileFields::Define(module, f) => f.definition(out, t, module),
-        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.name, number as u64, 0),
+        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.name, number as u64, None),
     }
 }
 

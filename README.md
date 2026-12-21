@@ -1001,8 +1001,15 @@ MM0 reads the name, expected digits and actual bit expression. MM1 reads
 the same name, operation, left operand, right operand and signed result.
 For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. The generated `proof_rows` supplies ten
-layouts, including the opening frame, closing line and `replay@` name. `row_output` wraps the magnitude in `{0 - @}` exactly when a
+layouts. `proof_frame` selects the template and ordered fields for the
+opening and closing lines, theorem name, negative term and replay label.
+`row_output` supplies the MM0 and MM1 templates and their respective
+capacity checks. It wraps the magnitude in `{0 - @}` exactly when a
 subtraction has a smaller left operand.
+
+For Rust output the signature and paired fields carry two numbers.
+Driver dispatch and single numeric fields supply only one. The writer
+formats the supplied values without checking template numbers again.
 
 [Verus](src/column.rs) checks the template columns and the entire
 `write_trace` loop. Every successful pair uses the same theorem name
@@ -1077,7 +1084,7 @@ then computes the widened difference and writes the low word or the
 outgoing flag. The contract uses signed integers and skips the bit check.
 Literal bits 0 and 1 also need no executable check. [Verus](src/column.rs)
 checks the order and exact argument sequence against the original node.
-[Omega](bootstrap/emit.omega) binds each source to the statement
+[Omega](bootstrap/rust.omega) binds each source to the statement
 number or one complete operand and supplies its prefix and suffix.
 For example, the same number can give `0`, `x[0]`, `0u64` or `t0`.
 Verus checks the byte ranges of all fields used by the plan, including
@@ -1470,7 +1477,7 @@ success path. The finite circuit still checks the actual result and carry.
 
 [Verus](src/column.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [Rust](src/front.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds and diagnostics. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
 
-[Rust templates](bootstrap/rust.omega) supply scalar statements for Rust and Verus. [Emission rules](bootstrap/emit.omega) supply operand references, MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
+[Rust templates](bootstrap/rust.omega) supply scalar statements and operand references for Rust and Verus. [Emission rules](bootstrap/emit.omega) supply MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
 The generated `decimal_pair` writes two digits at a time from right to
 left. It retains both zeros in `100`, emits `0` for either sign of zero
