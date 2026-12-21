@@ -91,7 +91,7 @@ module_name() {
 host="$work/host"
 mkdir -p "$host/src" "$host/tactics" "$work/bootstrap"
 cp Cargo.toml Cargo.lock "$host/"
-cp src/main.rs src/emit.rs src/finite.rs src/column.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$host/src/"
+cp src/main.rs src/emit.rs src/finite.rs src/column.rs src/lexer.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$host/src/"
 cp tactics/omega_norm.mm1 "$host/tactics/"
 for program in $programs; do
     cp "bootstrap/$program.omega" "$work/bootstrap/"
