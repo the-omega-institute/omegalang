@@ -149,14 +149,20 @@ A failed branch requires identical operands. A guard can narrow a body
 input even when only a local check remains. It cannot narrow its own input
 predicate.
 
-For each node, [inspection](bootstrap/validation.omega) requests two operands
-for exact arithmetic, three for a limb including its incoming bit, or four
-for a choice including both arms. Only exact subtraction tries cancellation
-or recovers a summand before asking for order evidence. The validator uses
-[source](bootstrap/body.omega) to reject undeclared inputs and references
-to future definitions. Padding never requires an input. Verus checks the
-requested prefix, the intervals and the source and offset used by a choice.
-Rust supplies the node and its previously checked definitions.
+Inlining, validation and circuit generation read the operand count from
+[parts](bootstrap/ssa.omega). Exact arithmetic reads two operands. A limb
+also reads the incoming bit. Selection reads both comparison inputs and
+both arms. Padding never requires an input. A predicate can compute only
+a borrow. The circuit checks every requested source before adding a gate.
+[Verus](src/column.rs) relates each wire to the original operand and checks
+the result, incoming bit, fault and selection against the node. Rust supplies
+the ordered node, input count and earlier wire rows.
+
+Only exact subtraction tries cancellation or recovers a summand before
+[inspection](bootstrap/validation.omega) requests order evidence. The
+validator uses [source](bootstrap/body.omega) to reject undeclared inputs
+and references to future definitions. Verus also checks intervals and the
+source and offset used by a choice.
 
 [Verus](src/column.rs) checks the six pass slots, the segment cursors,
 access to prior intervals, and the index and error code on a rejected
