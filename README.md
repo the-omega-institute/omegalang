@@ -1334,9 +1334,13 @@ the decrement without borrow and which slots remain untouched.
 
 [Wiring rules](bootstrap/wiring.omega) initialize the filter and active wires
 to true and the fallback to false. The fourth wire starts false for guard
-failures and true for unconditional induction checks. Each enabled equality
-reports both mismatch directions, skipping the constant false wire. For a
-live check, identical operands take priority over a recorded selection.
+failures and true for unconditional induction checks. `compare_target`
+selects the accumulator or branch to update, preserves the source of
+a local bound and sends equalities through 64 pairs of mismatch wires.
+For each bit, `exit_pair` lists left-only before right-only and skips wire
+1 (constant false). Verus checks the ordered calls from bit 0 through 63
+before the host merges duplicates. For a live check, identical operands
+take priority over a recorded selection.
 Verus checks these decisions and proves that the final fault wire is true
 exactly when some supplied fault is true, including an empty list. This
 assumes that [Rust](src/finite.rs) stores and returns the full ordered fault
@@ -1376,7 +1380,7 @@ unwritten residue and checks the returned flag and its polarity.
 [Rust](src/finite.rs) supplies the SSA operands, nonzero wire numbers,
 mode and consistent cache entries. The verified branch loop binds each
 selected bit and both mismatch directions to the same branch wire.
-The host records fault wires in bit order and generates the proof.
+The host stores the reported faults and generates the proof.
 The kernel checks the submitted certificates.
 
 [Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail.

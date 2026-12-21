@@ -17297,7 +17297,7 @@ impl Connection {
     // accumulates separately, leaving the active branch intact.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires levels_ok(old(host).levels()), self.enable < 4, self.prior < 4,
-            1 <= self.step <= 6, self.step == 2 ==> self.enable != self.prior,
+            1 <= self.step <= 7, self.step == 2 ==> self.enable != self.prior,
         ensures r.is_ok() ==> {
             let t = old(host).levels();
             let le = lane_value(*left,t,64) <= lane_value(*right,t,64);
@@ -17311,18 +17311,26 @@ impl Connection {
                 else if j == self.enable && self.step == 2 { t[wire as int] == le }
                 else { wire == old(w)[j] }
             }
-            &&& if self.step <= 2 { r.unwrap() == 1 }
-                else { t[r.unwrap() as int] == (on && (if self.step == 3 { le } else { !le })) }
+            &&& r.unwrap().1 == if self.step == 6 { edge } else { None }
+            &&& if self.step <= 2 || self.step == 7 { r.unwrap().0 == 1 }
+                else { t[r.unwrap().0 as int] == (on && (if self.step == 3 { le } else { !le })) }
         },
     ))]
-    pub(crate) fn compare<H: GateHost>(&self, host: &mut H, w: &mut [u16;4],
-        left: &[u16;64], right: &[u16;64], compact: bool) -> Result<u16,String>
+    fn compare<H: WireSink>(&self, host: &mut H, w: &mut [u16;4],
+        left: &[u16;64], right: &[u16;64], compact: bool, values: &[[u16;64]],
+        edge: Option<Edge>) -> Result<(u16,Option<Edge>),String>
     {
+        let [bits,local,write] = generated_wiring::omega_compare_target([self.step]).1;
+        if bits != 0 {
+            let (ab,ba) = emit_branch(host,left,right,w[self.enable],true)?;
+            record_exits(host,bits as usize,&ab,&ba,values);
+            return Ok((1,None));
+        }
         let (acc, branch, fault) = emit_compare(host, self.step, left, right,
             w[self.prior], w[self.enable], compact)?;
-        w[self.prior] = acc;
-        if self.enable != self.prior { w[self.enable] = branch; }
-        Ok(fault)
+        if write == 1 { w[self.prior] = acc; }
+        if write == 2 { w[self.enable] = branch; }
+        Ok((fault,if local == 1 { edge } else { None }))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -17463,7 +17471,7 @@ pub(crate) fn fault_source(wire: u16, edge: Option<Edge>, known: bool) -> Option
 
 // These callbacks store the supplied evidence. They must leave the gate
 // interpretation intact, just like a successful NAND allocation.
-pub(crate) trait WireSink: GateHost {
+pub(crate) trait WireSink: GateHost + FaultTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures final(self).levels() == old(self).levels(),
     ))]
@@ -17471,6 +17479,7 @@ pub(crate) trait WireSink: GateHost {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures final(self).levels() == old(self).levels(),
+            final(self).records() == old(self).records().push((wire,source)),
     ))]
     fn record(&mut self, wire: u16, source: FaultSource, values: &[[u16;64]]);
 
@@ -17487,15 +17496,61 @@ fn note_fault<H: WireSink>(host: &mut H, wire: u16, edge: Option<Edge>, values: 
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires bit < 64,
-    ensures r.0 == bit + 1, r.1 == (left != 1), r.2 == (right != 1),
+// This trace counts calls before the host coalesces duplicate fault wires.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait FaultTrace {
+        spec fn records(&self) -> Seq<(u16,FaultSource)>;
+    }
+
+    pub(crate) closed spec fn exit_records(start: Seq<(u16,FaultSource)>, ab: [u16;64], ba: [u16;64],
+        end: int) -> Seq<(u16,FaultSource)>
+        decreases end
+    {
+        if end <= 0 { start } else {
+            let prev = exit_records(start,ab,ba,end-1);
+            let a = ab[end-1];
+            let b = ba[end-1];
+            let first = if a == 1 { prev } else { prev.push((a,FaultSource::Plain)) };
+            if b == 1 { first } else { first.push((b,FaultSource::Plain)) }
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait FaultTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> FaultTrace for T {}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires bits == 64,
+    ensures final(host).levels() == old(host).levels(),
+        final(host).records() == exit_records(old(host).records(),*ab,*ba,64),
 ))]
-fn exit_pair(bit: usize, left: u16, right: u16) -> (usize,bool,bool) {
-    let [next,ab,ba] = generated_wiring::omega_exit_pair([
-        bit as u64, left as u64, right as u64,
-    ]).1;
-    (next as usize,ab != 0,ba != 0)
+fn record_exits<H: WireSink>(host: &mut H, bits: usize, ab: &[u16;64], ba: &[u16;64],
+    values: &[[u16;64]])
+{
+    let mut j = 0usize;
+    while j < bits {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            bits == 64, j <= bits,
+            verus_proof_expr!(host.levels() == old(host).levels()),
+            verus_proof_expr!(host.records() == exit_records(old(host).records(),*ab,*ba,j as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((bits-j,));
+        let [next,count,first,second] = generated_wiring::omega_exit_pair([
+            j as u64,ab[j] as u64,ba[j] as u64,
+        ]).1;
+        if count >= 1 { host.record(first as u16,FaultSource::Plain,values); }
+        if count == 2 { host.record(second as u16,FaultSource::Plain,values); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(host.records() == exit_records(old(host).records(),*ab,*ba,j+1));
+        }
+        j = next as usize;
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -17539,43 +17594,21 @@ pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
 {
     let Some(row) = connection(op,i,a,b,f,values.len(),words.len(),next)
         else { return Err(invalid.to_string()); };
-    let goal = match row.source {
-        Visit::Invert => row.invert(host,w)?,
+    let (goal,source) = match row.source {
+        Visit::Invert => (row.invert(host,w)?,None),
         Visit::Bound((x,y)) | Visit::Local((x,y)) | Visit::Equality((x,y)) => {
             if !readable_pin(x,f.inputs,values.len()) || !readable_pin(y,f.inputs,values.len()) {
                 return Err(invalid.to_string());
             }
             let left = operand_wires(x,values);
             let right = operand_wires(y,values);
-            if let Visit::Equality(_) = row.source {
-                let (ab,ba) = emit_branch(host,&left,&right,w[row.enable],true)?;
-                let mut j: usize = 0;
-                while j < 64 {
-                    #[cfg(verus_keep_ghost)]
-                    verus_builtin::invariant([
-                        j <= 64, verus_proof_expr!(host.levels() == old(host).levels()),
-                    ]);
-                    #[cfg(verus_keep_ghost)]
-                    verus_builtin::decreases((64-j,));
-                    let (next,left_only,right_only) = exit_pair(j,ab[j],ba[j]);
-                    if left_only { host.record(ab[j],FaultSource::Plain,values); }
-                    if right_only { host.record(ba[j],FaultSource::Plain,values); }
-                    j = next;
-                }
-                return Ok(());
-            }
-            let fault = row.compare(host,w,&left,&right,compact)?;
-            if let Visit::Local(edge) = row.source {
-                note_fault(host,fault,Some(edge),values);
-                return Ok(());
-            }
-            fault
+            row.compare(host,w,&left,&right,compact,values,Some((x,y)))?
         }
-        Visit::State(x,y) => row.compare(host,w,&words[x],&words[y],compact)?,
+        Visit::State(x,y) => row.compare(host,w,&words[x],&words[y],compact,values,None)?,
         Visit::Update(x,y,z) => {
             let (out,fault) = row.decrement(host,w,&words[x],&words[y],compact)?;
             words[z] = out;
-            fault
+            (fault,None)
         }
         Visit::Ssa(index,node,pred) => {
             let result = emit_node(host,node,pred,f.inputs,f.checks.len(),w,values,compact,gap,invalid)?;
@@ -17593,7 +17626,7 @@ pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
             return Ok(());
         }
     };
-    note_fault(host,goal,None,values);
+    note_fault(host,goal,source,values);
     Ok(())
 }
 

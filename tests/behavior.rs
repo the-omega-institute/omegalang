@@ -4600,6 +4600,71 @@ fn violation_matches_any_live_fault_and_preserves_gate_errors() {
 }
 
 #[test]
+fn comparison_visits_emit_ordered_faults_before_the_set_coalesces_them() {
+    use column::{Atom,Atom::*,FaultSource,FaultSource::*};
+    #[derive(Default)]
+    struct Sink(finite::Circuit,Vec<(u16,FaultSource)>);
+    impl GateHost for Sink {
+        fn nand(&mut self,a:u16,b:u16) -> Result<u16> { self.0.nand(a,b) }
+        fn complement(&self,x:u16) -> u16 { self.0.complement(x) }
+        fn save_site(&mut self,site:[u16;5]) { self.0.save_site(site); }
+    }
+    impl column::WireSink for Sink {
+        fn remember(&mut self,_:usize,_:(u16,Atom,Atom)) { unreachable!() }
+        fn record(&mut self,w:u16,source:FaultSource,_:&[[u16;64]]) { self.1.push((w,source)); }
+        fn has_choice(&self,x:Atom) -> bool { x == Temp(0) }
+    }
+    let pair = (Temp(0),Param(1));
+    let f = front::Function {
+        inputs: 2, requires: vec![(Const(2),Const(1))], guard: vec![pair],
+        checks: vec![(pair,column::Origin::Index),((Temp(0),Temp(0)),column::Origin::Index)],
+        post: vec![pair,(Const(1),Const(2)),(Const(2),Const(1))],
+        ..Default::default()
+    };
+    let visit = |sink:&mut Sink,w:&mut [u16;4],op,i,a,b| {
+        let mut values = vec![std::array::from_fn(|j| (3+j) as u16)];
+        column::execute_wire(sink,&f.backend(),&mut values,&mut [],0,w,
+            op,i,a,b,false,"full","invalid")
+    };
+    let mut sink = Sink::default();
+    sink.0.inputs = 128;
+    let mut w = [2,2,1,1];
+    visit(&mut sink,&mut w,1,0,0,0).unwrap();
+    assert_eq!(w,[1,2,1,1]);
+    visit(&mut sink,&mut w,7,0,2,2).unwrap();
+    assert!(sink.1.is_empty());
+    visit(&mut sink,&mut w,7,0,2,1).unwrap();
+    assert_eq!(w,[1,2,1,1]);
+    assert_eq!(sink.1.len(),128);
+    let bytes = sink.0.bytes(2,1);
+    for i in 0..128 {
+        let mut inputs = [false;128];
+        inputs[i] = true;
+        let v = nand_values(&bytes,&inputs);
+        for (j,&(wire,source)) in sink.1.iter().enumerate() {
+            assert_eq!(source,Plain);
+            assert_eq!(v[wire as usize],j == (i%64)*2 + i/64);
+        }
+    }
+    sink.1.clear();
+    for i in [1,2] {
+        visit(&mut sink,&mut w,7,i,2,1).unwrap();
+        assert_eq!(sink.1,[(2,Plain),(2,Plain)]);
+        sink.1.clear();
+    }
+    visit(&mut sink,&mut w,6,0,0,1).unwrap();
+    visit(&mut sink,&mut w,6,1,0,1).unwrap();
+    visit(&mut sink,&mut w,5,0,1,1).unwrap();
+    assert_eq!(sink.1.iter().map(|x| x.1).collect::<Vec<_>>(),
+        [Choice(Temp(0)),Reflexive(Temp(0)),Plain]);
+    assert_eq!(w,[1,2,1,sink.1[2].0]);
+    let mut full = Sink::default();
+    full.0.inputs = u16::MAX - 2;
+    assert!(visit(&mut full,&mut w,7,0,2,1).is_err());
+    assert!(full.1.is_empty());
+}
+
+#[test]
 fn circuit_faults_keep_both_directions_and_only_the_enabled_exit() {
     use column::Atom::{Const,Param};
     let mut f = front::Function { inputs: 3, guard: vec![(Param(2),Const(0))],
