@@ -2479,20 +2479,25 @@ fn bootstrap_cells() {
             for c in 0..=1 {
                 for (op, tag) in [(Op::Add, 'a'), (Op::Sub, 's')] {
                     // A higher bit keeps the zero/zero low column live.
-                    let BitStep::More { name, layout, digit, next } = bit_step(op, 2 + a, b, c) else {
-                        panic!("premature end");
-                    };
                     let n = match op {
                         Op::Add => (a + b + c) as i64,
                         Op::Sub => a as i64 - b as i64 - c as i64,
                     };
+                    let value = i128::from(n) + 2;
+                    let BitStep::More { name, layout, digit, next, rest } =
+                        bit_step(op, 2 + a, b, c, value).unwrap()
+                    else {
+                        panic!("premature end");
+                    };
+                    assert_eq!(rest, value.div_euclid(2));
                     let carry = !(0..2).contains(&n);
                     assert_eq!(&name, format!("{tag}{a}{b}{c}").as_bytes());
                     assert_eq!((next, digit), (u64::from(carry), (n & 1) as u64));
                     assert_eq!(layout, if carry { 2 } else { 1 });
-                    let (bits, cell, split) = column::bit_frame(name, layout, digit);
-                    assert_eq!(&bits[..5], format!("( b{} ", n & 1).as_bytes());
-                    assert_eq!(&bits[5..], b" )");
+                    let (bits, cell, cut, split) = column::bit_frame(name, layout, digit);
+                    assert_eq!(cut, 5);
+                    assert_eq!(&bits[..cut], format!("( b{} ", n & 1).as_bytes());
+                    assert_eq!(&bits[cut..], b" )");
                     let label = format!("{tag}{a}{b}{c}");
                     if carry {
                         assert_eq!(&cell[..split], format!("( {label} dead ").as_bytes());
@@ -2627,6 +2632,28 @@ fn bit_terms_preserve_both_prefixes_and_the_signed_remainder() {
         if x != 0 {
             assert!(matches!(check(n ^ (1i128 << 63)), Err(TermError::Digit)));
         }
+    }
+}
+
+#[test]
+fn bit_steps_reject_aliases_of_the_signed_remainder_and_each_wrong_digit() {
+    use column::{Op::*, TermError, write_terms};
+    for (op, carry, n) in [(Add, 0, 0i128), (Sub, 0, 0), (Add, 1, 1), (Sub, 1, -1)] {
+        let check = |value| write_terms(op, 0, 0, carry, value, &mut Vec::new(), &mut Vec::new());
+        assert!(check(n).is_ok());
+        for bad in [i128::MIN, i128::MAX, -2, 2, n + (1i128 << 64), n - (1i128 << 64)] {
+            assert!(matches!(check(bad), Err(TermError::Terminal)));
+        }
+    }
+
+    let max = u64::MAX;
+    for (op, x, y, value) in [(Add, max, 1, 1i128 << 64), (Sub, 0, max, -(max as i128))] {
+        let check = |n| write_terms(op, x, y, 0, n, &mut Vec::new(), &mut Vec::new());
+        assert!(check(value).is_ok());
+        for i in 0..64 {
+            assert!(matches!(check(value ^ (1i128 << i)), Err(TermError::Digit)));
+        }
+        assert!(matches!(check(value ^ (1i128 << 64)), Err(TermError::Terminal)));
     }
 }
 

@@ -44,28 +44,6 @@ fn finite_files(changed:U64,seen:U64) -> Reg[9]
 // Read offset i of the selected layout. Zero terminates the stream.
 // Each @ consumes the next argument, in order, without rescanning it.
 
-// Rows 24..30: executable scalars, identity and mathematical scalars.
-fn statement_rows(i:U64) -> Reg[7]
-    witness(i=7) requires i<=128
-    ensures result==[
-        byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
-        byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
-        byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
-        byte(i,"    let t@ = @;\n"),
-        byte(i,"                let t@ = (@ as int) + (@ as int);\n"),
-        byte(i,"                let t@ = (@ as int) - (@ as int);\n"),
-        byte(i,"                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")]
-{
-    return [
-        byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
-        byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
-        byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
-        byte(i,"    let t@ = @;\n"),
-        byte(i,"                let t@ = (@ as int) + (@ as int);\n"),
-        byte(i,"                let t@ = (@ as int) - (@ as int);\n"),
-        byte(i,"                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")];
-}
-
 // Suffixes, negative result, theorem name, MM0 and MM1 lines, proof block and replay label.
 fn proof_rows(i:U64) -> Reg[10]
     witness(i=1)
@@ -78,33 +56,40 @@ fn proof_rows(i:U64) -> Reg[10]
         byte(i,"theorem @: $ claim @ $ > $ claim @ $;\n"),
         byte(i,"  (arithmetic '@ '@ @ @ @)\n"),byte(i,"@\n@\ndo {\n"),byte(i,"};\n"),byte(i,"replay@")];
 }
-
-// For a frame compare the independent low digit. At the leaf compare
-// the signed remainder code (3 deficit, 4 zero, 5 carry, 0 otherwise).
-// 0 bad digit, 1 descend, 2 finish, 3 bad remainder.
-fn bit_check(layout:U64,digit:U64,seen:U64,rest:U64) -> U64
-    witness(layout=2,digit=0,seen=0,rest=0)
-    requires 1<=layout && layout<=5 && digit<=1 && seen<=1 && rest<=5
-    ensures result==select(layout<=2,select(digit==seen,1,0),select(layout==rest,2,3))
+// The signed reference is m for nonnegative values and -1-m otherwise.
+// Both words matter even at the leaf. Action 0/3 rejects a digit/tail,
+// 1 descends with the returned flag, 2 accepts the terminal layout.
+fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:U64,neg:U64,m:Reg[2]) -> Reg[3]
+    witness(end=3,sub=1,high=0,digit=1,seen=1,neg=1,m=[0,0])
+    requires end<=5 && sub<=1 && high<=1 && digit<=1 && seen<=1 && neg<=1
+    ensures result==[
+        select(end<=0,select(digit==seen,1,0),
+            select(m[1]<=0,select(m[0]<=0,select(end==4-neg,2,3),
+                select(m[0]==1,select(neg<=0,select(end==5,2,3),3),3)),3)),
+        select(sub==1,1-high,high),
+        select(end<=0,1+select(sub==1,1-high,high),end)]
 {
-    let leaf=select(layout==rest,2,3);
-    return select(layout<=2,select(digit==seen,1,0),leaf);
+    let zero=select(end==4-neg,2,3);
+    let one=select(neg<=0,select(end==5,2,3),3);
+    let leaf=select(m[1]<=0,select(m[0]<=0,zero,select(m[0]==1,one,3)),3);
+    let next=select(sub==1,1-high,high);
+    return [select(end<=0,select(digit==seen,1,0),leaf),next,select(end<=0,1+next,end)];
 }
 
 // ASCII frames "( b0  )" and "( a110  dead )" or "( s010 dead  )".
 // Insert the child between adjacent spaces at 5 and the final slot's offset.
-fn bit_frame(name:Reg[4],layout:U64,digit:U64) -> Reg[22]
+fn bit_frame(name:Reg[4],layout:U64,digit:U64) -> Reg[23]
     witness(name=[97,49,49,48],layout=2,digit=0)
     requires 1<=layout && layout<=2 && digit<=1
     ensures result==[40,32,98,48+digit,32,32,41,
         40,32,name[0],name[1],name[2],name[3],32,
         select(layout==1,32,100),select(layout==1,100,101),select(layout==1,101,97),
-        select(layout==1,97,100),select(layout==1,100,32),32,41,select(layout==1,7,12)]
+        select(layout==1,97,100),select(layout==1,100,32),32,41,5,select(layout==1,7,12)]
 {
     return [40,32,98,48+digit,32,32,41,
         40,32,name[0],name[1],name[2],name[3],32,
         select(layout==1,32,100),select(layout==1,100,101),select(layout==1,101,97),
-        select(layout==1,97,100),select(layout==1,100,32),32,41,select(layout==1,7,12)];
+        select(layout==1,97,100),select(layout==1,100,32),32,41,5,select(layout==1,7,12)];
 }
 
 // "deficit", "n0" or "( b1 n0 )", zero padded, followed by length.
@@ -115,15 +100,6 @@ fn bit_tail(layout:U64) -> Reg[10]
 {
     let natural=select(layout==4,[110,48,0,0,0,0,0,0,0,2],[40,32,98,49,32,110,48,32,41,9]);
     return select(layout==3,[100,101,102,105,99,105,116,0,0,7],natural);
-}
-
-// Each active row binds its template number and a field range.
-fn statement_row(i:U64,check:Reg[3],main:Reg[3],word:Reg[3]) -> Reg[3]
-    witness(i=1,check=[31,6,7],main=[33,3,7],word=[36,0,4])
-    requires i<=2
-    ensures result==select(i==0,check,select(i==1,main,word))
-{
-    return select(i==0,check,select(i==1,main,word));
 }
 
 // Source zero is the bare statement number. Sources 1..4 carry

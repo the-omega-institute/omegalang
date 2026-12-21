@@ -43,7 +43,7 @@ mod generated_tokens;
 pub use self::generated_tokens::{omega_ascii_run, omega_kind};
 #[cfg(test)]
 pub use self::generated_tokens::{omega_action, omega_advance, omega_compound, omega_scan};
-use self::generated::{omega_reduce, omega_total};
+use self::generated::omega_reduce;
 #[cfg(test)]
 pub use self::generated_scanner::{omega_span, omega_block, omega_deliver};
 
@@ -13747,7 +13747,7 @@ impl Pair<'_> {
 }
 
 pub enum BitStep {
-    More { name: [u8; 4], layout: u64, digit: u64, next: u64 },
+    More { name: [u8; 4], layout: u64, digit: u64, next: u64, rest: i128 },
     End { tag: u8, layout: u64 },
 }
 
@@ -13756,10 +13756,12 @@ pub enum BitStep {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires c <= 1,
     ensures match r {
-        BitStep::End { tag, layout } =>
+        Err(TermError::Digit) => (x > 0 || y > 0) && n % 2 != conversion(op,x as int,y as int,c as int) % 2,
+        Err(TermError::Terminal) => x == 0 && y == 0 && n != conversion(op,0,0,c as int),
+        Ok(BitStep::End { tag, layout }) => n == conversion(op,0,0,c as int) &&
             x == 0 && y == 0 && tag == (if op == Op::Sub { 115int } else { 97int })
             && layout == (if op == Op::Sub { 4 - c } else { 4 + c }),
-        BitStep::More { name, layout, digit, next } =>
+        Ok(BitStep::More { name, layout, digit, next, rest }) => n == digit + 2 * rest &&
             (x > 0 || y > 0) && next <= 1 && digit <= 1 && layout == 1 + next
             && name[0] == (if op == Op::Sub { 115int } else { 97int })
             && name[1] == 48 + x % 2 && name[2] == 48 + y % 2 && name[3] == 48 + c
@@ -13772,24 +13774,27 @@ pub enum BitStep {
             }),
     },
 ))]
-pub fn bit_step(op: Op, x: u64, y: u64, c: u64) -> BitStep {
+pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, TermError> {
     let sub = match op { Op::Sub => 1u64, Op::Add => 0 };
-    let a = x % 2;
-    let (_, [end, tag, left, right, incoming, b, carry]) =
-        generated::omega_bit_route([sub, x, y, a, y % 2, c]);
-    if end != 0 {
-        return BitStep::End { tag: tag as u8, layout: end };
-    }
-    let (_, [sum]) = omega_total([a, b, carry]);
-    let (high, [digit]) = omega_reduce([sum, 2]);
-    let (_, [next, layout]) = generated::omega_bit_branch([sub, high as u64]);
-    BitStep::More {
-        name: [tag as u8, left as u8, right as u8, incoming as u8],
-        layout, digit, next,
+    let [end, tag, left, right, incoming, sum, threshold] =
+        generated::omega_bit_route([sub, x, y, x % 2, y % 2, c]).1;
+    let (high, [digit]) = omega_reduce([sum, threshold]);
+    let (seen, rest, neg, lo, hi) = signed_half(n);
+    let [action, next, layout] = generated_emit::omega_bit_check([
+        end, sub, high as u64, digit, seen, neg, lo, hi,
+    ]).1;
+    match action {
+        0 => Err(TermError::Digit),
+        1 => Ok(BitStep::More {
+            name: [tag as u8, left as u8, right as u8, incoming as u8],
+            layout, digit, next, rest,
+        }),
+        2 => Ok(BitStep::End { tag: tag as u8, layout }),
+        _ => Err(TermError::Terminal),
     }
 }
 
-/// Insert the child at byte 5 of the result and byte r.2 of the cell.
+/// Insert the child at byte 5 of the result and byte r.3 of the cell.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= layout <= 2, digit <= 1,
     ensures
@@ -13799,10 +13804,10 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64) -> BitStep {
         } else {
             [b'(', b' ', name[0], name[1], name[2], name[3], b' ', b'd', b'e', b'a', b'd', b' ', b' ', b')']
         }),
-        r.2 == (if layout == 1 { 7int } else { 12 }),
-        5 < r.0.len() && r.2 < r.1.len(),
+        r.2 == 5 && r.3 == (if layout == 1 { 7int } else { 12 }),
+        r.2 < r.0.len() && r.3 < r.1.len(),
 ))]
-pub fn bit_frame(name: [u8; 4], layout: u64, digit: u64) -> ([u8; 7], [u8; 14], usize) {
+pub fn bit_frame(name: [u8; 4], layout: u64, digit: u64) -> ([u8; 7], [u8; 14], usize, usize) {
     let (_, bytes) = generated_emit::omega_bit_frame([
         name[0] as u64, name[1] as u64, name[2] as u64, name[3] as u64, layout, digit,
     ]);
@@ -13813,7 +13818,7 @@ pub fn bit_frame(name: [u8; 4], layout: u64, digit: u64) -> ([u8; 7], [u8; 14], 
          bytes[11] as u8, bytes[12] as u8, bytes[13] as u8, bytes[14] as u8,
          bytes[15] as u8, bytes[16] as u8, bytes[17] as u8, bytes[18] as u8,
          bytes[19] as u8, bytes[20] as u8],
-        bytes[21] as usize,
+        bytes[21] as usize, bytes[22] as usize,
     )
 }
 
@@ -13916,16 +13921,20 @@ verus! {
     }
 }
 
+// Complement a negative n before halving so i128::MIN fits as well.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.0 <= 1, n == r.0 + 2 * r.1,
+        r.2 == (if n < 0 { 1int } else { 0int }),
+        r.3 + 18446744073709551616int * r.4 == (if n < 0 { -1 - n } else { n as int }),
 ))]
-fn signed_half(n: i128) -> (u64, i128) {
-    if n < 0 {
-        let m = (-(n + 1)) as u128;
-        (1 - (m % 2) as u64, -1 - (m / 2) as i128)
-    } else {
-        ((n as u128 % 2) as u64, (n as u128 / 2) as i128)
-    }
+fn signed_half(n: i128) -> (u64, i128, u64, u64, u64) {
+    let m = if n < 0 { (-(n + 1)) as u128 } else { n as u128 };
+    let digit = (m % 2) as u64;
+    let half = (m / 2) as i128;
+    let low = (m % 18446744073709551616u128) as u64;
+    let high = (m / 18446744073709551616u128) as u64;
+    if n < 0 { (1 - digit, -1 - half, 1, low, high) }
+    else { (digit, half, 0, low, high) }
 }
 
 #[derive(Debug)]
@@ -13944,12 +13953,8 @@ pub enum TermError { Digit, Terminal }
 pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
     expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<u8, TermError>
 {
-    match bit_step(op, x, y, carry) {
+    match bit_step(op, x, y, carry, n)? {
         BitStep::End { tag, layout } => {
-            let rest = match n { -1 => 3, 0 => 4, 1 => 5, _ => 0 };
-            if generated_emit::omega_bit_check([layout, 0, 0, rest]).1[0] != 2 {
-                return Err(TermError::Terminal);
-            }
             let (tail, len) = bit_tail(layout);
             #[cfg(verus_keep_ghost)]
             proof! { leaf_text(op, carry, layout, tail, len); }
@@ -13957,21 +13962,17 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
             actual.extend_from_slice(&tail[..len]);
             Ok(tag)
         }
-        BitStep::More { name, layout, digit, next } => {
-            let (seen, rest) = signed_half(n);
-            if generated_emit::omega_bit_check([layout, digit, seen, 0]).1[0] != 1 {
-                return Err(TermError::Digit);
-            }
-            let (bits, cell, split) = bit_frame(name, layout, digit);
+        BitStep::More { name, layout, digit, next, rest } => {
+            let (bits, cell, cut, split) = bit_frame(name, layout, digit);
             #[cfg(verus_keep_ghost)]
             proof! {
                 frame_text(op, x as int, y as int, carry as int, next as int, digit as int,
                     bits, cell, split as int);
             }
-            expected.extend_from_slice(&bits[..5]);
+            expected.extend_from_slice(&bits[..cut]);
             actual.extend_from_slice(&cell[..split]);
             let tag = write_terms(op, x / 2, y / 2, next, rest, expected, actual)?;
-            expected.extend_from_slice(&bits[5..]);
+            expected.extend_from_slice(&bits[cut..]);
             actual.extend_from_slice(&cell[split..]);
             Ok(tag)
         }
@@ -15575,7 +15576,7 @@ impl Statements {
         let [a,b,c] = self.rows[0];
         let [e,f,g] = self.rows[1];
         let [j,k,l] = self.rows[2];
-        generated_emit::omega_statement_row([i as u64, a,b,c, e,f,g, j,k,l]).1
+        generated_rust::omega_statement_row([i as u64, a,b,c, e,f,g, j,k,l]).1
     }
 
     // The low-word row uses the same ID four times. The optional carry
@@ -20170,7 +20171,7 @@ verus! {
             &&& generated_program::omega_dispatch_rows.ensures(args, (true, self.dispatch))
             &&& generated_rust::omega_contract_rows.ensures(args, (true, self.contract))
             &&& generated_rust::omega_body_rows.ensures(args, (true, self.body))
-            &&& generated_emit::omega_statement_rows.ensures(args, (true, self.statement))
+            &&& generated_rust::omega_statement_rows.ensures(args, (true, self.statement))
             &&& generated_word::omega_wide_rows.ensures(args, (true, self.wide))
             &&& generated_word::omega_low_rows.ensures(args, (true, self.low))
             &&& generated_word::omega_flag_rows.ensures(args, (true, self.flag))
@@ -20195,7 +20196,7 @@ fn read_column(i: u64) -> RustColumn {
         dispatch: generated_program::omega_dispatch_rows([i]).1,
         contract: generated_rust::omega_contract_rows([i]).1,
         body: generated_rust::omega_body_rows([i]).1,
-        statement: generated_emit::omega_statement_rows([i]).1,
+        statement: generated_rust::omega_statement_rows([i]).1,
         wide: generated_word::omega_wide_rows([i]).1,
         low: generated_word::omega_low_rows([i]).1,
         flag: generated_word::omega_flag_rows([i]).1,
