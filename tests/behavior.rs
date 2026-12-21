@@ -70,6 +70,34 @@ fn block_locals_are_private_to_each_return() {
 }
 
 #[test]
+fn contract_result_sources_hold_for_distinct_register_orders() {
+    use front::Atom::Param;
+    let src = "fn order(a:U64,b:U64)->(bool,Reg[2]) witness(a=1,b=2)
+        requires a<=3 && b<=3
+        ensures result.0==true ==> (a<=b && result.1==[a,b])
+        ensures result.0==false ==> (exists i in 0..1 => result.1[0]<a) && result.1==[b,a]
+        { if a<=b {return (true,[a,b]);} else {return (false,[b,a]);} }";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.result,[Param(0),Param(1)]);
+    assert_eq!(f.fallback,[Param(1),Param(0)]);
+    assert_eq!(f.post,[(Param(0),Param(0)),(Param(1),Param(1))]);
+    assert_eq!(f.otherwise,[(Param(1),Param(1)),(Param(0),Param(0))]);
+    proof::validate(&f).unwrap();
+    let bundle = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&bundle.ocirc,&bundle.witness,&bundle.lrat).unwrap();
+    for a in 0..=3u64 {
+        for b in 0..=3u64 {
+            let expected = (a<=b,vec![a.min(b),a.max(b)]);
+            assert_eq!(native::interpret(&f,&[a,b]).unwrap(),expected);
+            assert_eq!(bundle.observe(&[a,b]).unwrap(),expected);
+        }
+    }
+    for wrong in [src.replace("==[a,b]","==[b,a]"),src.replace("==[b,a]","==[a,b]")] {
+        assert!(proof::validate(&front::parse(&wrong).unwrap()[0]).is_err());
+    }
+}
+
+#[test]
 fn contract_reads_switch_once_and_keep_the_first_error() {
     use front::Atom::{Param, Temp};
     let source = "fn before(a:U64)->U64 witness(a=1) requires a<=3 ensures result==a {return a;}

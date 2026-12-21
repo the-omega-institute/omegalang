@@ -11024,6 +11024,14 @@ impl Symbols<Value> {
         current
     }
 }
+struct ClauseStep {
+    next: u64,
+    exchange: bool,
+    table: u64,
+    observe: bool,
+    saved: bool,
+}
+
 // The procedure decoder admits exactly one contract read per mode.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires done <= 3,
@@ -11033,15 +11041,20 @@ impl Symbols<Value> {
             Phase::Finish => true,
             _ => false,
         },
-    ensures r <= 4,
-        (r == 1) == (done == 0 && phase == Phase::Clause(equality_clause(!pair))),
-        (r == 2) == (done == 1 && pair && phase == Phase::Clause(complement_clause())),
-        (r == 3) == (done == 2 && pair && phase == Phase::Clause(fallback_clause())),
-        (r == 4) == (done == (if pair { 3int } else { 1 }) && phase == Phase::Finish),
+    ensures r.next <= 4,
+        r.exchange == (r.next == 2),
+        r.table == if r.next == 1 { 1int } else if r.next == 3 { 2int } else { 0int },
+        r.observe == (r.next == 1 || r.next == 2),
+        r.saved == (r.next == 4 && pair),
+        (r.next == 1) == (done == 0 && phase == Phase::Clause(equality_clause(!pair))),
+        (r.next == 2) == (done == 1 && pair && phase == Phase::Clause(complement_clause())),
+        (r.next == 3) == (done == 2 && pair && phase == Phase::Clause(fallback_clause())),
+        (r.next == 4) == (done == (if pair { 3int } else { 1 }) && phase == Phase::Finish),
 ))]
-fn clause_action(pair: bool, done: u64, phase: Phase) -> u64 {
+fn clause_step(pair: bool, done: u64, phase: Phase) -> ClauseStep {
     let mode = match phase { Phase::Clause(q) => q.mode, _ => 0 };
-    generated_ssa::omega_clause([pair as u64, done, mode]).1[0]
+    let [next,swap,table,observe,saved] = generated_tokens::omega_contract([pair as u64, done, mode]).1;
+    ClauseStep { next, exchange: swap == 1, table, observe: observe == 1, saved: saved == 1 }
 }
 
 
@@ -11088,6 +11101,7 @@ impl Procedure {
         let mut equations = Vec::new();
         let mut otherwise = Vec::new();
         let mut observed = size;
+        let mut saved = false;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(names.keys@.drop_last(),base.keys@));
@@ -11102,20 +11116,22 @@ impl Procedure {
                 verus_proof_expr!(host.steps() == old(host).steps() && done <= 4),
                 verus_proof_expr!(self.contract_prefix(host.reads(),initial@,pair,done,&names,&spare,
                     guard@,&equations,&otherwise,observed)),
-                verus_proof_expr!(done == 4 ==> post.tokens.len() == 0 && size == observed),
+                verus_proof_expr!(done == 4 ==> post.tokens.len() == 0 && size == observed && saved == pair),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(4 - done);
             let phase = self.request(body,post)?;
-            let action = clause_action(pair,done,phase);
+            let step = clause_step(pair,done,phase);
+            let action = step.next;
             if action == 0 { return Err(Return(Suffix)); }
             if action == 4 {
                 if !contract_accept(true,post.tokens.len(),size,observed) { return Err(Return(Suffix)); }
+                saved = step.saved;
                 done = action;
                 continue;
             }
             let Phase::Clause(read) = phase else { return Err(Return(Suffix)); };
-            if action == 2 {
+            if step.exchange {
                 let other = spare.take().unwrap();
                 spare = Some(names.switch_result(other));
                 #[cfg(verus_keep_ghost)]
@@ -11137,26 +11153,25 @@ impl Procedure {
                 suffix_step(before,before,*post);
                 assert(host.reads()[done as int].1 == names);
             }
-            if action == 1 {
+            if step.table == 1 {
                 if !contract_accept(false,values.len(),1,success_guard(guard,&enabled) as usize) {
                     return Err(Return(Guard));
                 }
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(ext_equal(enabled@,guard@)); }
                 equations = values;
-                observed = nodes;
-            } else if read.detached {
+            } else if step.table == 2 {
                 if !fallback_path(nodes) { return Err(Return(Otherwise)); }
                 otherwise = values;
-            } else {
-                observed = nodes;
             }
+            if step.observe { observed = nodes; }
             done = action;
         }
         let live = names.values.pop().unwrap().lanes;
-        let (result,failed) = match spare {
-            Some(primary) => (primary.lanes,live),
-            None => (live,Vec::new()),
+        let (result,failed) = if saved {
+            (spare.unwrap().lanes,live)
+        } else {
+            (live,Vec::new())
         };
         Ok(Outputs { result, fallback: failed, post: equations, otherwise })
     }
@@ -13962,6 +13977,17 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, Term
     let [end, tag, left, right, incoming, sum, threshold] =
         generated::omega_bit_route([sub, x, y, x % 2, y % 2, c]).1;
     let (high, [digit]) = omega_reduce([sum, threshold]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(x == 2 * (x / 2) + x % 2 && y == 2 * (y / 2) + y % 2);
+        if op == Op::Sub {
+            assert(!high == (x % 2 < y % 2 + c));
+            assert(x % 2 - y % 2 - c == digit - (if high { 0int } else { 2int }));
+        } else {
+            assert(high == (x % 2 + y % 2 + c >= 2));
+            assert(x % 2 + y % 2 + c == digit + (if high { 2int } else { 0int }));
+        }
+    }
     let (seen, rest, neg, lo, hi) = signed_half(n);
     let [action, next, layout] = generated_emit::omega_bit_check([
         end, sub, high as u64, digit, seen, neg, lo, hi,
