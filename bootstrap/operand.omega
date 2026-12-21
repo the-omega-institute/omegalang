@@ -25,17 +25,12 @@ fn named(mark:U64,next:U64,third:U64,lane:U64,nested:U64) -> U64
     return select(mark==14,1,select(next==1,select(mark==13,2,select(mark==12,foldcase,0)),0));
 }
 
-// Shift and projection marks are read before the name. The remaining
-// action selects a whole value, call, lane, invalid lane or subscript.
-fn suffix(mark:U64,local:U64) -> Reg[3]
-    witness(mark=9,local=0) requires mark<=20 && local<=1
-    ensures result==[select(mark==11,11,0),select(mark==15,15,0),
-        select(mark==1,1,select(local==1,select(mark==9,3,2),select(mark==9,4,0)))]
+// Shift and projection marks are read before resolving a name.
+fn suffix(mark:U64) -> Reg[2]
+    witness(mark=11) requires mark<=20
+    ensures result==[select(mark==11,11,0),select(mark==15,15,0)]
 {
-    let lane=select(mark==9,3,2);
-    let named=select(mark==9,4,0);
-    return [select(mark==11,11,0),select(mark==15,15,0),
-        select(mark==1,1,select(local==1,lane,named))];
+    return [select(mark==11,11,0),select(mark==15,15,0)];
 }
 
 // The host supplies MAX >> (amount mod 64) and shifts only on success.
@@ -122,17 +117,18 @@ fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64,named:U64,
 
 // Preserve the first failure. An invalid operand precedes a missing
 // closing bracket, which in turn precedes a fixed index out of range.
-fn finish_index(source:U64,valid:U64,number:U64,project:U64,closed:U64) -> U64
-    witness(source=2,valid=1,number=0,project=1,closed=1)
-    requires source<=5 && valid<=1 && number<=1 && project<=1 && closed<=1
-    ensures result==select(source==1,select(number==0,6,select(closed==0,8,select(valid==0,9,source))),
+fn finish_index(source:U64,valid:U64,present:U64,number:U64,fits:U64,project:U64,closed:U64,one:U64) -> U64
+    witness(source=2,valid=1,present=1,number=0,fits=1,project=1,closed=1,one=0)
+    requires source<=5 && valid<=1 && present<=1 && number<=1 && fits<=1 && project<=1 && closed<=1 && one<=1
+    ensures result==select(source==1,select(present==0,10,select(number==0,6,select(fits==0,11,
+        select(closed==0,8,select(valid==0,9,source))))),
         select(source==2,select(closed==0,8,select(valid==0,9,source)),
-        select(source==3,select(project==0,7,select(closed==0,8,3)),source)))
+        select(source==3,select(project==0,7,select(closed==0,8,select(one==0,4,3))),source)))
 {
     let fixed=select(closed==0,8,select(valid==0,9,source));
-    let dynamic=select(project==0,7,select(closed==0,8,3));
-    return select(source==1,select(number==0,6,fixed),
-        select(source==2,fixed,select(source==3,dynamic,source)));
+    let literal=select(present==0,10,select(number==0,6,select(fits==0,11,fixed)));
+    let dynamic=select(project==0,7,select(closed==0,8,select(one==0,4,3)));
+    return select(source==1,literal,select(source==2,fixed,select(source==3,dynamic,source)));
 }
 
 // A register starts at its last slot and checks that inclusive bound.

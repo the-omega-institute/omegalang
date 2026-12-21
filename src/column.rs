@@ -7306,19 +7306,6 @@ pub fn named(mark: u64, next: u64, third: u64, lane: bool, nested: bool) -> u64 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mark <= 20,
-    ensures
-        r[0] == (if mark == 11 { 11int } else { 0 }),
-        r[1] == (if mark == 15 { 15int } else { 0 }),
-        r[2] == (if mark == 1 { 1int } else if local {
-            if mark == 9 { 3 } else { 2 }
-        } else if mark == 9 { 4 } else { 0 }),
-))]
-fn suffix(mark: u64, local: bool) -> [u64; 3] {
-    generated_operand::omega_suffix([mark, local as u64]).1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (amount < 64 && value <= (u64::MAX >> amount)),
 ))]
 pub fn can_shift(value: u64, amount: u64) -> bool {
@@ -7349,16 +7336,21 @@ fn subscript(value: Type, pos: u64, local: bool, index: Option<Type>, calls: boo
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires source <= 5,
     ensures r == match source {
-        1 if !number => 6int,
+        1 if !present => 10int,
+        1 if !number => 6,
+        1 if !fits => 11,
         3 if !project => 7,
         _ if 1 <= source <= 3 && !closed => 8,
         _ if 1 <= source <= 2 && !valid => 9,
+        3 if !one => 4,
         _ => source as int,
     },
 ))]
-fn finish_index(source: u64, valid: bool, number: bool, project: bool, closed: bool) -> u64 {
+fn finish_index(source: u64, valid: bool, present: bool, number: bool, fits: bool,
+    project: bool, closed: bool, one: bool) -> u64 {
     generated_operand::omega_finish_index([
-        source, valid as u64, number as u64, project as u64, closed as u64,
+        source, valid as u64, present as u64, number as u64, fits as u64,
+        project as u64, closed as u64, one as u64,
     ]).1[0]
 }
 
@@ -7382,17 +7374,33 @@ struct Visible<'v> {
 
 impl<'v> Visible<'v> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(),
-        ensures match r {
+        requires self.valid(), mark <= 20,
+        ensures match r.1 {
             Some(v) => self.binding(name.spec_bytes()) == Some(*v),
             None => self.binding(name.spec_bytes()).is_none(),
         },
+        r.0 == (if axis {
+            if lane { 2int } else if self.binding(name.spec_bytes()).is_some() { 7 } else { 6 }
+        } else if mark == 1 { 1 }
+        else if lane { if mark == 9 { 3 } else { 2 } }
+        else if self.binding(name.spec_bytes()).is_none() { 5 }
+        else if mark == 9 { 4 } else { 0 }),
     ))]
-    fn get(&self, name: &str) -> Option<&'v Value> {
-        if let Some((key,v)) = self.local {
-            if name_order(name.as_bytes(),key.as_bytes()) == 0 { return Some(v); }
-        }
-        self.outer.get(name)
+    fn resolve(&self, name: &str, mark: u64, axis: bool, lane: bool) -> (u64,Option<&'v Value>) {
+        let state = match self.local {
+            Some((key,_)) => name_order(name.as_bytes(),key.as_bytes()) == 0,
+            None => false,
+        };
+        let outer = self.outer.get(name);
+        let [action,slot] = generated_decl::omega_reference([
+            mark, axis as u64, lane as u64, state as u64, outer.is_some() as u64,
+        ]).1;
+        let value = match slot {
+            1 => Some(self.local.unwrap().1),
+            2 => outer,
+            _ => None,
+        };
+        (action,value)
     }
 }
 
@@ -7463,32 +7471,34 @@ impl<'a> Cursor<'a> {
         use ReferenceError::*;
         let ts = self.tokens;
         let raw = if ts.len() > 1 { ts[1].raw } else { "" };
-        let local = bound_spelling(raw,lane);
-        let index = if !local && ts.len() > 1 { names.get(raw) } else { None };
-        let number = if local { Some(lane.unwrap().1) } else if index.is_none() && ts.len() > 1 {
-            number_argument(raw.as_bytes(),binding,false,false).0
-        } else { None };
+        let (kind, binding_value) = names.resolve(raw,0,true,bound_spelling(raw,lane));
+        let (number,index) = match kind {
+            2 => (Some(lane.unwrap().1),None),
+            7 => (None,binding_value),
+            _ => (number_argument(raw.as_bytes(),binding,false,false).0,None),
+        };
         let i = match number { Some(n) => n, None => 0 };
-        let shape = match index { Some(t) => Some(t.ty()), None => None };
-        let [source,valid,width] = subscript(v.ty(),i,local,shape,calls,mode);
+        let (shape,one) = match index {
+            Some(t) => (Some(t.ty()),t.lanes.len() == 1),
+            None => (None,false),
+        };
+        let [source,valid,width] = subscript(v.ty(),i,kind == 2,shape,calls,mode);
         let marks = layout(0);
         let project = ts.len() <= 1 || ts[1].operand != marks[3] || projection(pair,false,false);
         let closed = ts.len() >= 3 && ts[2].operand == marks[4];
-        let result = match finish_index(source,valid == 1,number.is_some() && i <= usize::MAX as u64,
-            project,closed)
+        let result = match finish_index(source,valid == 1,ts.len() > 1,number.is_some(),
+            i <= usize::MAX as u64,project,closed,one)
         {
             0 => return Err(Scalar),
             1 | 2 => Operand::Word(v.lanes[i as usize],width as u16),
-            3 => {
-                let axis = index.unwrap();
-                if axis.lanes.len() != 1 { return Err(Shape); }
-                Operand::Dynamic(v,axis.lanes[0])
-            }
+            3 => Operand::Dynamic(v,index.unwrap().lanes[0]),
             4 => return Err(Shape),
             5 => return Err(Unchecked),
-            6 => return Err(if ts.len() <= 1 { Eof } else if number.is_none() { Literal } else { Overflow }),
+            6 => return Err(Literal),
             7 => return Err(Projection),
             8 => return Err(Close(if ts.len() > 2 { ts[2].raw } else { "" })),
+            10 => return Err(Eof),
+            11 => return Err(Overflow),
             _ => return Err(Range),
         };
         self.take(3,Slot::Span).unwrap();
@@ -7505,21 +7515,19 @@ impl<'a> Cursor<'a> {
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
         let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
-        let [_,_,source] = suffix(mark,bound_spelling(name,lane));
+        let (source, base) = names.resolve(name,mark,false,bound_spelling(name,lane));
         #[cfg(verus_keep_ghost)]
         proof! { assert(suffix_of(*self,*self)); }
         match source {
+            0 => Ok(Operand::Whole(base.unwrap())),
             1 => {
                 self.take(1,Slot::Operand(source)).unwrap();
                 Ok(Operand::Call(name,&[]))
             }
             2 => Ok(Operand::Word(Atom::Const(lane.unwrap().1),0)),
             3 => Err(ReferenceError::Scalar),
-            _ => {
-                let Some(v) = names.get(name) else { return Err(ReferenceError::Unbound); };
-                if source == 0 { return Ok(Operand::Whole(v)); }
-                self.read_index(names,v,lane,binding,pair,calls,mode)
-            }
+            4 => self.read_index(names,base.unwrap(),lane,binding,pair,calls,mode),
+            _ => Err(ReferenceError::Unbound),
         }
     }
 }
@@ -8934,7 +8942,7 @@ fn opening(ts: &[Token<'_>], binding: Option<(&[u8], u64)>, pair: bool, lane: bo
     let path = ts.len() > 1 && declaration(2, ts[1].raw.as_bytes(), 0) == 3;
     let third = if ts.len() > 3 { ts[3].operand } else { 0 };
     let form = named(a, b, third, lane, folding);
-    let [shift, dot, _] = suffix(b, false);
+    let [shift, dot] = generated_operand::omega_suffix([b]).1;
     let valid = projection(pair, dot != 0, ts.len() > 2 && ts[2].operand == 16);
     let (_, [kind, span]) = generated_terminal::omega_opening([
         action, path as u64, form, (shift != 0) as u64, (dot != 0) as u64, valid as u64,

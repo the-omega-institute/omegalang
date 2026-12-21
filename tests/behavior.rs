@@ -5263,6 +5263,42 @@ fn total(x:Reg[2])->U64 witness(x=[1,2]) requires forall i in 0..2 => x[i]<=2
 }
 
 #[test]
+fn subscript_bindings_keep_width_lane_and_previous_value_distinct() {
+    let src = "@instantiate(B=[1,2]) fn<const B:usize> walk(p:Reg[3,B])->Nat[B]
+    witness(p=[1,0,1]) requires forall i in 0..3 => p[i]<=1
+    ensures result==fold(i in 0..3,s:Nat[B]=p[B]=>select(p[i]<=0,s,p[s]))
+    {return fold(i in 0..3,s:Nat[B]=p[B]=>select(p[i]<=0,s,p[s]));}";
+    let functions = front::parse(src).unwrap();
+    assert_eq!(functions.len(), 2);
+    for (f, width) in functions.iter().zip([1, 2]) {
+        proof::validate(f).unwrap();
+        let circuit = finite::encode(f).unwrap();
+        for mask in 0u64..8 {
+            let p = [mask & 1, (mask >> 1) & 1, mask >> 2];
+            let mut state = p[width];
+            for bit in p {
+                if bit == 1 {
+                    state = p[state as usize];
+                }
+            }
+            let expected = (true, vec![state]);
+            assert_eq!(native::interpret(f, &p).unwrap(), expected);
+            assert_eq!(circuit.observe(&p).unwrap(), expected);
+        }
+    }
+    for (bad, expected) in [
+        ("p[s", "PARSE_ERROR: expected ], got \")\""),
+        ("p[sx", "TYPE_ERROR: expected U64 literal"),
+        ("p[i[0]]", "PARSE_ERROR: expected ], got \"[\""),
+        ("p[B0]", "TYPE_ERROR: expected U64 literal"),
+        ("s[0]", "TYPE_ERROR: indexing a scalar"),
+    ] {
+        let input = src.replace("p[s]", bad);
+        assert_eq!(front::parse(&input).unwrap_err(), format!("{expected} (walk B=1)"), "{bad}");
+    }
+}
+
+#[test]
 fn local_register_and_axis_resolve_before_the_closing_bracket() {
     let src = "fn coord(p:Reg[3,8],axis:Nat[8])->Nat[8] witness(p=[3,5,8],axis=1)
         requires axis<=2 ensures result==p[axis] {let q=p; let k=axis; return q[k];}";
