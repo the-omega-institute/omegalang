@@ -1827,19 +1827,31 @@ pub fn arithmetic_bound(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == if got != inputs { 1u64 } else { match countdown {
-        Some(c) if high > c.invariant || high > 1024 || c.step == 0
-            || c.step > c.guard || c.guard > c.exit => 2u64,
-        _ => 0u64,
-    }},
+    ensures r == if size > 4096 { Err(ValidationError::Size) }
+        else if got != inputs { Err(ValidationError::Witness) } else { Ok(()) },
 ))]
-pub(crate) fn admission(got: usize, inputs: usize, countdown: Option<Countdown>, high: u64) -> u64 {
+fn admission(size: usize, got: usize, inputs: usize) -> Result<(), ValidationError> {
+    match generated_validation::omega_admission([size as u64, got as u64, inputs as u64]).1[0] {
+        0 => Ok(()),
+        1 => Err(ValidationError::Size),
+        _ => Err(ValidationError::Witness),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match countdown {
+        Some(c) => high <= c.invariant && high <= 1024 && 0 < c.step
+            && c.step <= c.guard && c.guard <= c.exit,
+        None => true,
+    },
+))]
+fn loop_check(countdown: Option<Countdown>, high: u64) -> bool {
     let params = match countdown {
         None => [0,0,0,0],
         Some(c) => [c.invariant,c.guard,c.step,c.exit],
     };
-    generated_validation::omega_admission([got as u64, inputs as u64, countdown.is_some() as u64,
-        high, params[0], params[1], params[2], params[3]]).1[0]
+    generated_validation::omega_loop_check([countdown.is_some() as u64,
+        high, params[0], params[1], params[2], params[3]]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2324,14 +2336,14 @@ impl<'a> BackendFunction<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> self.nodes.len() <= 4096 && self.witness.len() == self.inputs,
             r == Err(ValidationError::Size) <==> self.nodes.len() > 4096,
+            r == Err(ValidationError::Witness) <==> self.nodes.len() <= 4096 && self.witness.len() != self.inputs,
             forall|i:usize| r == Err(ValidationError::Check(i)) ==> i < self.checks.len(),
     ))]
     pub(crate) fn validate(&self) -> Result<(), ValidationError> {
-        if self.nodes.len() > 4096 { return Err(ValidationError::Size); }
-        let mut ranges = vec![Interval { lo: 0, hi: u64::MAX }; self.inputs];
-        propagate(self.pre, &[], &mut ranges);
+        admission(self.nodes.len(), self.witness.len(), self.inputs)?;
+        let mut ranges = premise_ranges(self.inputs, self.pre);
         validation_run(self.nodes, self.pre, self.guard, !self.fallback.is_empty(),
-            self.predicate_len, self.post, self.otherwise, self.checks, self.witness.len(),
+            self.predicate_len, self.post, self.otherwise, self.checks,
             self.countdown, &mut ranges)
     }
 
@@ -2364,25 +2376,20 @@ impl<'a> BackendFunction<'a> {
 // after the predicate prefix, even when no ordinary arithmetic follows it.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires nodes.len() <= 4096,
-    ensures r != Err(ValidationError::Size),
+    ensures r != Err(ValidationError::Size), r != Err(ValidationError::Witness),
         match r {
         Err(ValidationError::Check(i)) => i < checks.len(),
         Err(ValidationError::Node(i,code)) => i < nodes.len() && 1 <= code <= 4,
-        Err(ValidationError::Witness) => got != old(ranges).len(),
-        _ => got == old(ranges).len(),
+        _ => true,
     },
 ))]
 pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paired: bool,
     prefix: usize, post: &[Edge], failed: &[Edge], checks: &[Check],
-    got: usize, countdown: Option<Countdown>, ranges: &mut [Interval]) -> Result<(),ValidationError>
+    countdown: Option<Countdown>, ranges: &mut [Interval]) -> Result<(),ValidationError>
 {
     use ValidationPass::*;
     let high = input_limit(input_range(Atom::Param(0),ranges)).hi;
-    match admission(got,ranges.len(),countdown,high) {
-        1 => return Err(ValidationError::Witness),
-        2 => return Err(ValidationError::Countdown),
-        _ => {}
-    }
+    if !loop_check(countdown, high) { return Err(ValidationError::Countdown); }
     let looped = countdown.is_some();
     let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
     let (active,_) = guard.split_at(count);
@@ -2394,8 +2401,8 @@ pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paire
     while p < 6 {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            p <= 6, split <= nodes.len(), nodes.len() <= 4096, ranges.len() == got,
-            verus_proof_expr!(old(ranges).len() == got),
+            p <= 6, split <= nodes.len(), nodes.len() <= 4096,
+            verus_proof_expr!(old(ranges).len() == ranges.len()),
             verus_proof_expr!(limits.len() == if p <= 2 { 0usize } else if p <= 4 { split } else { nodes.len() }),
             verus_proof_expr!(plan[0] == if post.len() > 0 { Equalities(false) } else { Skip }),
             verus_proof_expr!(plan[1] == if failed.len() > 0 { Equalities(true) } else { Skip }),
@@ -22255,11 +22262,34 @@ verus! {
     ensures r == endpoint(a, rs@),
 ))]
 pub(crate) fn input_range(a: Atom, rs: &[Interval]) -> Interval {
-    match a {
-        Atom::Const(n) => Interval { lo: n, hi: n },
-        Atom::Param(i) if i < rs.len() => rs[i],
-        _ => Interval { lo: 0, hi: u64::MAX },
+    let (tag, value) = key(a);
+    let (_, [read, lo, hi]) = generated_validation::omega_interval_source([tag, value, rs.len() as u64]);
+    if read == 1 { rs[value as usize] } else { Interval { lo, hi } }
+}
+
+// Begin with an as yet unbound parameter. Sampling must also cover failed guards.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.len() == n,
+        r@ == passes(pre@, seq![], Seq::new(n as nat, |i:int| Interval { lo:0, hi:u64::MAX }), n as int),
+        forall|xs: Seq<u64>| xs.len() == n && #[trigger] meets(pre@, xs) ==> in_ranges(xs, r@),
+))]
+pub(crate) fn premise_ranges(n: usize, pre: &[Edge]) -> Vec<Interval> {
+    let mut rs = vec![input_range(Atom::Param(0), &[]); n];
+    #[cfg(verus_keep_ghost)]
+    let before: Ghost<Seq<Interval>> = verus_exec_expr!(Ghost(rs@));
+    let guards: &[Edge] = &[];
+    propagate(pre, guards, &mut rs);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(guards@, seq![]));
+        assert(ext_equal(before@, Seq::new(n as nat, |i:int| Interval { lo:0, hi:u64::MAX })));
+        assert(rs@ == passes(pre@, seq![], before@, n as int));
+        assert forall|xs: Seq<u64>| xs.len() == n && #[trigger] meets(pre@, xs) implies in_ranges(xs, rs@) by {
+            assert(in_ranges(xs, before@));
+            assert(meets(seq![], xs));
+        }
     }
+    rs
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(changed =>

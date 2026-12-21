@@ -11,15 +11,11 @@ use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
 pub const TRACE_CELLS: usize = 4096 - 24;
 pub const OUTPUT_BYTES: usize = 4096 * 2048;
 
-const FULL: Interval = Interval { lo: 0, hi: u64::MAX };
-
 pub(crate) use column::input_range;
 
-// verus-boundary 785d83f6dddbcc448b9b61c7e685e16451b0f86028b1f63e2e3d0031fb48d60a Share the unguarded endpoints with sampling, including conflicts for the draw to reject.
+// verus-boundary e7b5d87a7f5f179c6f849b0dd0120cae8169feba8c8e6047843026e4b1b10abb Share the unguarded endpoints with sampling, including conflicts for the draw to reject.
 pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
-    let mut inputs = vec![FULL; f.inputs];
-    column::propagate(&f.requires, &[], &mut inputs);
-    inputs
+    column::premise_ranges(f.inputs, &f.requires)
 }
 
 // verus-boundary 64c7b19b8ab940b55d3d0dad3d27dd348491dcc9e5e2a6ecf61ddcaee41490e7 Resolve an initial bound without assuming that the success branch executes.

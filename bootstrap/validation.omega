@@ -117,16 +117,35 @@ fn path_cursor(back:U64,pos:U64,end:U64,parent:U64) -> Reg[2]
     return [select(back==1,rewind,advance),select(back==1,parent,next)];
 }
 
-// Witness mismatch (1) takes priority over the countdown bounds (2).
-fn admission(got:U64,inputs:U64,looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
-    witness(got=1,inputs=1,looped=1,high=11,inv=11,guard=3,step=3,exit=3)
-    requires looped<=1
-    ensures result==select(got==inputs,select(looped==1,
-        select(high<=inv,select(high<=1024,select(step==0,2,select(step<=guard,select(guard<=exit,0,2),2)),2),2),0),1)
+// Reject oversized tables before a missing witness, both before allocating inputs.
+fn admission(size:U64,got:U64,inputs:U64) -> U64
+    witness(size=4096,got=0,inputs=1)
+    requires 0<=size
+    ensures result==select(size<=4096,select(got==inputs,0,2),1)
 {
-    let progress=select(step==0,2,select(step<=guard,select(guard<=exit,0,2),2));
-    let bounded=select(high<=inv,select(high<=1024,progress,2),2);
-    return select(got==inputs,select(looped==1,bounded,0),1);
+    return select(size<=4096,select(got==inputs,0,2),1);
+}
+
+fn loop_check(looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
+    witness(looped=1,high=11,inv=11,guard=3,step=3,exit=3)
+    requires looped<=1
+    ensures result==select(looped==1,
+        select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1)
+{
+    let progress=select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0));
+    let bounded=select(high<=inv,select(high<=1024,progress,0),0);
+    return select(looped==1,bounded,1);
+}
+
+// Read a known parameter. Literals are singletons and unknowns start at full width.
+fn interval_source(tag:U64,value:U64,count:U64) -> Reg[3]
+    witness(tag=0,value=1,count=2)
+    requires tag<=2
+    ensures result==[select(tag==0,select(count<=value,0,1),0),
+        select(tag==1,value,0),select(tag==1,value,18446744073709551615)]
+{
+    return [select(tag==0,select(count<=value,0,1),0),
+        select(tag==1,value,0),select(tag==1,value,18446744073709551615)];
 }
 
 // Only the success contract can ask for a zero derivation. Codes 2 and 3

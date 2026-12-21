@@ -559,6 +559,47 @@ fn validation_preserves_the_first_failure_across_passes_and_node_forms() {
 }
 
 #[test]
+fn validation_admits_sizes_and_witness_before_allocating_ranges() {
+    use column::{Atom::*, Node::Binary, Op::Add, ValidationError::*};
+    let node = Binary(Add, Param(0), Const(0));
+    let mut f = front::Function {
+        nodes: vec![node; 4097], inputs: usize::MAX, ..Default::default()
+    };
+    assert_eq!(f.backend().validate(), Err(Size));
+    f.nodes.pop();
+    assert_eq!(f.backend().validate(), Err(Witness));
+    f.inputs = 1;
+    f.witness.push(3);
+    assert_eq!(f.backend().validate(), Ok(()));
+    f.nodes.push(node);
+    assert_eq!(f.backend().validate(), Err(Size));
+}
+
+#[test]
+fn validation_keeps_the_sample_domain_when_only_success_is_narrow() {
+    use column::{Atom::*, Interval, Node::Binary, Op::Add, ValidationError::*};
+    let mut f = front::Function {
+        inputs: 3, witness: vec![5, 255, 250],
+        requires: vec![(Param(0), Param(1)), (Const(5), Param(0)),
+                       (Param(2), Const(250)), (Param(1), Const(255))],
+        guard: vec![(Param(1), Param(2))], fallback: vec![Const(0)],
+        nodes: vec![Binary(Add, Param(1), Const(5))], ..Default::default()
+    };
+    f.checks.push(((Temp(0), Const(255)), column::Origin::Width));
+    let expected = [Interval { lo: 5, hi: 255 }, Interval { lo: 5, hi: 255 },
+                    Interval { lo: 0, hi: 250 }];
+    assert_eq!(proof::input_ranges(&f), expected);
+    assert_eq!(f.backend().validate(), Ok(()));
+    assert_eq!(proof::input_ranges(&f), expected);
+    f.fallback.clear();
+    assert_eq!(f.backend().validate(), Err(Check(0)));
+    f.requires.push((Param(1), Const(4)));
+    let raw = proof::input_ranges(&f);
+    assert_eq!(raw[1], Interval { lo: 5, hi: 4 });
+    assert_eq!(proof::interval(Param(1), &f, &[]), Interval { lo: 0, hi: u64::MAX });
+}
+
+#[test]
 fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
     use column::{Atom::*, ValidationPass::*};
     for mask in 0usize..64 {

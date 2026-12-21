@@ -135,11 +135,19 @@ the whole-number equation by induction. A failed binding or check ends
 the loop with that error and no further requests. Rust looks up complete keys,
 binds the actual atoms and supplies the operator position.
 
-[Validation](bootstrap/validation.omega) decides witness and loop admission,
-which success equality needs a zero derivation, and the order in which
-predicates, guards, body nodes and local checks may use bounds. A failed
-branch requires identical operands. A guard can narrow a body input even
-when only a local check remains. It cannot narrow its own input predicate.
+[Validation](bootstrap/validation.omega) rejects more than 4096 nodes first,
+then a mismatched witness length, before Rust allocates the input ranges.
+Sampling, validation and the countdown circuit use the same initial ranges.
+Omega selects a known input, a literal or the full word range. Verus proves
+that propagating the premises preserves every input satisfying them.
+For example, a tick of 255 can still take the fallback when the last tick is
+250. Only the success branch can use the guard to bound the tick by 250.
+
+Omega checks countdown bounds, selects the zero derivation for a success
+equality and orders predicates, guards, body nodes and local checks.
+A failed branch requires identical operands. A guard can narrow a body
+input even when only a local check remains. It cannot narrow its own input
+predicate.
 
 [Verus](src/column.rs) checks the six pass slots, the segment cursors,
 access to prior intervals, and the index and error code on a rejected
