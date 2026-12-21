@@ -1,0 +1,1716 @@
+//! Typed SSA, exact node identities and operands shared by both halves of the compiler.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[path = "generated_word.rs"]
+pub mod generated_word;
+#[path = "generated_validation.rs"]
+pub(crate) mod generated_validation;
+#[path = "generated_body.rs"]
+pub mod generated_body;
+#[path = "generated_wiring.rs"]
+pub(crate) mod generated_wiring;
+#[path = "generated_ssa.rs"]
+pub(crate) mod generated_ssa;
+#[path = "generated_terminal.rs"]
+pub(crate) mod generated_terminal;
+#[path = "generated_text.rs"]
+pub mod generated_text;
+#[path = "generated_expr.rs"]
+pub(crate) mod generated_expr;
+// Exact keys index both local bounds and the graph of parameter premises.
+#[cfg_attr(not(verus_keep_ghost), derive(PartialOrd, Ord))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Atom {
+    Param(usize),
+    Const(u64),
+    Temp(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Add,
+    Sub,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Node {
+    Binary(Op, Atom, Atom),
+    // low word and outgoing carry/borrow of the same exact operation
+    Limb {
+        op: Op,
+        x: Atom,
+        y: Atom,
+        carry: Atom,
+        high: bool,
+    },
+    Select {
+        left: Atom,
+        right: Atom,
+        yes: Atom,
+        no: Atom,
+    },
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match a {
+        Atom::Param(i) => r.0 == 0 && r.1 == i,
+        Atom::Const(n) => r.0 == 1 && r.1 == n,
+        Atom::Temp(i) => r.0 == 2 && r.1 == i,
+    },
+))]
+pub fn key(a: Atom) -> (u64, u64) {
+    match a {
+        Atom::Param(i) => (0, i as u64),
+        Atom::Const(n) => (1, n),
+        Atom::Temp(i) => (2, i as u64),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn input_atom(a: Atom, size: usize) -> bool {
+        match a { Atom::Param(i) => i < size, _ => false }
+    }
+}
+
+pub(crate) type Edge = (Atom,Atom);
+
+pub type NodeKey = [u64; 9];
+
+// Rows follow insertion order. Only the small directory moves on insert.
+// A representative can point to an earlier SSA slot, so keep its value
+// separate from the row number.
+pub struct NodeIndex {
+    rows: Vec<(NodeKey, usize)>,
+    order: Vec<u16>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn less_at(a: NodeKey, b: NodeKey, i: int) -> bool {
+        0 <= i < 9 && a[i] < b[i] && forall|j: int| 0 <= j < i ==> a[j] == b[j]
+    }
+
+    pub open spec fn key_lt(a: NodeKey, b: NodeKey) -> bool {
+        exists|i: int| #[trigger] less_at(a,b,i)
+    }
+
+    proof fn key_transitive(a: NodeKey, b: NodeKey, c: NodeKey)
+        requires key_lt(a,b), key_lt(b,c),
+        ensures key_lt(a,c),
+    {
+        let i = choose|i: int| less_at(a,b,i);
+        let j = choose|j: int| less_at(b,c,j);
+        if i <= j {
+            assert(less_at(a,c,i));
+        } else {
+            assert(less_at(a,c,j));
+        }
+    }
+
+    impl NodeIndex {
+        pub closed spec fn entries(&self) -> Seq<(NodeKey,usize)> { self.rows@ }
+        pub proof fn capacity(&self)
+            requires self.valid(),
+            ensures self.entries().len() <= 4096,
+        {}
+        pub closed spec fn at(&self, i: int) -> NodeKey { self.rows@[self.order@[i] as int].0 }
+        closed spec fn listed(&self, i: int) -> bool {
+            exists|j: int| 0 <= j < self.order.len() && #[trigger] self.order@[j] == i
+        }
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.rows.len() == self.order.len() <= 4096
+            &&& forall|i: int| 0 <= i < self.order.len() ==>
+                self.order@[i] < self.rows.len()
+            &&& forall|i: int| 0 <= i < self.rows.len() ==> self.listed(i)
+            &&& forall|i: int, j: int| 0 <= i < j < self.order.len() ==>
+                key_lt(#[trigger] self.at(i), #[trigger] self.at(j))
+        }
+
+        closed spec fn gap(&self, key: NodeKey, p: int) -> bool {
+            &&& 0 <= p <= self.order.len()
+            &&& forall|i:int| 0 <= i < p ==> key_lt(self.at(i), key)
+            &&& forall|i:int| p <= i < self.order.len() ==> key_lt(key, self.at(i))
+        }
+
+        proof fn locate(&self, n: int) -> (p: int)
+            requires self.valid(), 0 <= n < self.rows.len(),
+            ensures 0 <= p < self.order.len(), self.order@[p] == n,
+        {
+            assert(self.listed(n));
+            choose|p:int| 0 <= p < self.order.len() && self.order@[p] == n
+        }
+
+        proof fn unique(&self, p: int, i: int)
+            requires self.valid(), 0 <= p < self.order.len(), 0 <= i < self.order.len(),
+                self.at(i) == self.at(p),
+            ensures i == p,
+        {
+            if i != p {
+                assert(key_lt(self.at(i), self.at(i)));
+                let k = choose|k:int| less_at(self.at(i),self.at(i),k);
+            }
+        }
+
+        proof fn absent(&self, key: NodeKey, p: int)
+            requires self.valid(), self.gap(key,p),
+            ensures forall|i:int| 0 <= i < self.rows.len() ==> self.rows@[i].0 != key,
+        {
+            assert forall|i:int| 0 <= i < self.rows.len() implies self.rows@[i].0 != key by {
+                let j = self.locate(i);
+                if self.at(j) == key {
+                    assert(key_lt(key,key));
+                    let k = choose|k:int| less_at(key,key,k);
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r <= 2, (r == 0) == (*a == *b), (r == 1) == key_lt(*a,*b),
+        (r == 2) == key_lt(*b,*a),
+))]
+fn key_order(a: &NodeKey, b: &NodeKey) -> u64 {
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i < 9, verus_proof_expr!(forall|j:int| 0 <= j < i ==> a[j] == b[j]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((9usize-i,));
+        let cmp = generated_terminal::omega_key_order([i as u64, a[i], b[i]]).1[0];
+        if cmp != 3 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if cmp == 0 { assert(ext_equal(*a,*b)); }
+                if cmp == 1 { assert(less_at(*a,*b,i as int)); }
+                if cmp == 2 { assert(less_at(*b,*a,i as int)); }
+                assert forall|j:int| less_at(*a,*b,j) implies cmp == 1 by {
+                    if i < j { assert(a[i as int] == b[i as int]); }
+                }
+                assert forall|j:int| less_at(*b,*a,j) implies cmp == 2 by {
+                    if i < j { assert(a[i as int] == b[i as int]); }
+                }
+            }
+            return cmp;
+        }
+        i += 1;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.valid(), r.entries().len() == 0,
+))]
+pub fn node_index() -> NodeIndex {
+    NodeIndex { rows: Vec::new(), order: Vec::new() }
+}
+
+impl NodeIndex {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Ok(i) => i < self.order.len() && self.at(i as int) == *key,
+            Err(p) => self.gap(*key, p as int),
+        },
+    ))]
+    fn find(&self, key: &NodeKey) -> Result<usize, usize> {
+        let (mut lo, mut hi) = (0usize, self.order.len());
+        while lo < hi {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                lo <= hi, hi <= self.order.len(),
+                verus_proof_expr!(self.valid()),
+                verus_proof_expr!(forall|i:int| 0 <= i < lo ==> key_lt(self.at(i), *key)),
+                verus_proof_expr!(forall|i:int| hi <= i < self.order.len() ==> key_lt(*key, self.at(i))),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((hi-lo,));
+            let mid = (lo+hi)/2;
+            let row = self.order[mid] as usize;
+            let cmp = key_order(key, &self.rows[row].0);
+            let [a,b,hit] = generated_terminal::omega_probe([
+                lo as u64,mid as u64,hi as u64,cmp,
+            ]).1;
+            if hit == 1 { return Ok(mid); }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|i:int| 0 <= i < a implies key_lt(self.at(i), *key) by {
+                    if cmp == 2 && i < mid { key_transitive(self.at(i), self.at(mid as int), *key); }
+                }
+                assert forall|i:int| b <= i < self.order.len() implies key_lt(*key, self.at(i)) by {
+                    if cmp == 1 && mid < i { key_transitive(*key, self.at(mid as int), self.at(i)); }
+                }
+            }
+            lo = a as usize;
+            hi = b as usize;
+        }
+        Err(lo)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).rows.len() < 4096, old(self).gap(key, p as int),
+        ensures final(self).valid(), final(self).entries() == old(self).entries().push((key,slot)),
+    ))]
+    fn insert(&mut self, p: usize, key: NodeKey, slot: usize) {
+        let n = self.rows.len();
+        self.rows.push((key, slot));
+        self.order.insert(p, n as u16);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                self.order@[i] < self.rows.len() && self.at(i) == (
+                    if i == p { key } else { old(self).at(if i < p { i } else { i-1 }) }
+                ) by {
+                if i != p {
+                    let j = if i < p { i } else { i-1 };
+                    assert(self.order@[i] == old(self).order@[j]);
+                }
+            }
+            assert forall|i:int| 0 <= i < self.rows.len() implies self.listed(i) by {
+                if i == n {
+                    assert(self.order@[p as int] == i);
+                } else {
+                    let j = old(self).locate(i);
+                    assert(self.order@[if j < p {j} else {j+1}] == i);
+                }
+            }
+            assert forall|i:int,j:int| 0 <= i < j < self.order.len() implies
+                key_lt(#[trigger] self.at(i), #[trigger] self.at(j)) by {
+                if i != p && j != p {
+                    assert(key_lt(old(self).at(if i < p { i } else { i-1 }),
+                        old(self).at(if j < p { j } else { j-1 })));
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).rows.len() > 0,
+        ensures final(self).valid(), final(self).entries() == old(self).entries().drop_last(),
+    ))]
+    fn pop(&mut self) {
+        let n = self.rows.len()-1;
+        let key = self.rows[n].0;
+        let p = match self.find(&key) {
+            Ok(p) => p,
+            Err(_gap) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.absent(key, _gap as int); }
+                unreachable!()
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let j = self.locate(n as int);
+            self.unique(p as int, j);
+            assert(self.order@[p as int] == n);
+        }
+        self.order.remove(p);
+        self.rows.pop();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                self.order@[i] < self.rows.len() && self.at(i) ==
+                    old(self).at(if i < p { i } else { i+1 }) by {
+                let j = if i < p { i } else { i+1 };
+                assert(self.order@[i] == old(self).order@[j]);
+                if self.order@[i] == n { old(self).unique(p as int,j); }
+            }
+            assert(self.order.len() == self.rows.len() <= 4096);
+            assert forall|i:int| 0 <= i < self.order.len() implies
+                self.order@[i] < self.rows.len() by {
+                let j = if i < p { i } else { i+1 };
+                assert(self.at(i) == old(self).at(j));
+            }
+            assert forall|i:int| 0 <= i < self.rows.len() implies self.listed(i) by {
+                let j = old(self).locate(i);
+                assert(j != p);
+                assert(self.order@[if j < p {j} else {j-1}] == i);
+            }
+            assert forall|i:int,j:int| 0 <= i < j < self.order.len() implies
+                key_lt(#[trigger] self.at(i), #[trigger] self.at(j)) by {
+                assert(key_lt(old(self).at(if i < p { i } else { i+1 }),
+                    old(self).at(if j < p { j } else { j+1 })));
+            }
+            assert(self.valid());
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Ok(slot) => exists|i:int| 0 <= i < self.rows.len() && #[trigger] self.rows@[i] == (*key,slot),
+            Err(p) => self.gap(*key,p as int)
+                && forall|i:int| 0 <= i < self.rows.len() ==> self.rows@[i].0 != *key,
+        },
+    ))]
+    fn lookup(&self, key: &NodeKey) -> Result<usize,usize> {
+        match self.find(key) {
+            Ok(p) => {
+                let i = self.order[p] as usize;
+                let slot = self.rows[i].1;
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(self.rows@[i as int] == (*key,slot)); }
+                Ok(slot)
+            }
+            Err(p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.absent(*key,p as int); }
+                Err(p)
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Some(slot) => exists|i:int| 0 <= i < self.entries().len() && #[trigger] self.entries()[i] == (*key,slot),
+            None => forall|i:int| 0 <= i < self.entries().len() ==> self.entries()[i].0 != *key,
+        },
+    ))]
+    pub fn get(&self, key: &NodeKey) -> Option<usize> {
+        match self.lookup(key) {
+            Ok(slot) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let i = choose|i:int| 0 <= i < self.rows.len() && self.rows@[i] == (*key,slot);
+                    assert(self.entries()[i] == (*key,slot));
+                }
+                Some(slot)
+            }
+            Err(_) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|i:int| 0 <= i < self.entries().len() implies
+                        self.entries()[i].0 != *key by { assert(self.rows@[i].0 != *key); }
+                }
+                None
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), old(self).entries().len() < 4096,
+        ensures final(self).valid(),
+            if exists|i:int| 0 <= i < old(self).entries().len() && old(self).entries()[i].0 == key {
+                final(self).entries() == old(self).entries()
+                && exists|i:int| 0 <= i < old(self).entries().len() && old(self).entries()[i] == (key,r)
+            } else {
+                r == slot && final(self).entries() == old(self).entries().push((key,slot))
+            },
+    ))]
+    pub fn first(&mut self, key: NodeKey, slot: usize) -> usize {
+        match self.lookup(&key) {
+            Ok(first) => first,
+            Err(p) => {
+                self.insert(p, key, slot);
+                slot
+            }
+        }
+    }
+
+    // The ordinary table records the local SSA position. An equivalent
+    // representative is only considered when the exact key is absent.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
+            forall|i:int| 0 <= i < old(nodes).len() ==>
+                old(self).entries()[i].1 == i && old(nodes)@[i].has_key(old(self).entries()[i].0),
+            base + old(nodes).len() <= 4096, body <= old(nodes).len(),
+            old(cache).aligned(old(nodes)@.take(body as int)),
+        ensures final(self).valid(), final(self).entries().len() == final(nodes).len(),
+            forall|i:int| 0 <= i < final(nodes).len() ==>
+                final(self).entries()[i].1 == i && final(nodes)@[i].has_key(final(self).entries()[i].0),
+            base + final(nodes).len() <= 4096,
+            final(cache).aligned(final(nodes)@.take(body as int)),
+            final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+            (*old(cache) is Off || old(nodes).len() != body) ==> *final(cache) == *old(cache),
+            match r {
+                Intern::Source(_) => *final(cache) is Ready && old(nodes).len() == body && alternate(r,node,old(nodes)@),
+                Intern::Reuse(i) => old(nodes)@[i as int] == node || old(nodes)@[i as int] == node.exchanged()
+                    || alternate(r,node,old(nodes)@),
+                Intern::Full => base + old(nodes).len() == 4096,
+                _ => true,
+            },
+            match r {
+                Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
+                Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
+                _ => final(nodes)@ == old(nodes)@,
+            },
+            forall|i:int| 0 <= i < old(nodes).len()
+                && (old(nodes)@[i] == node || old(nodes)@[i] == node.exchanged())
+                ==> r == Intern::Reuse(i as usize),
+    ))]
+    pub fn record(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
+                  cache: &mut WordCache) -> Intern {
+        let key = node.lookup_key();
+        let found = self.lookup(&key);
+        let earlier = match found { Ok(slot) => slot, Err(_) => nodes.len() };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Ok(slot) = found {
+                let j = choose|j:int| 0 <= j < self.rows.len() && self.rows@[j] == (key,slot);
+                assert(j == slot);
+                node_key_iff(node,nodes@[j],key,self.rows@[j].0);
+            }
+            assert forall|i:int| 0 <= i < nodes.len()
+                && (nodes@[i] == node || nodes@[i] == node.exchanged()) implies earlier == i by {
+                node_key_iff(node,nodes@[i],key,self.rows@[i].0);
+                if let Ok(slot) = found {
+                    let x = self.locate(i);
+                    let y = self.locate(slot as int);
+                    self.unique(x, y);
+                }
+            }
+        }
+        let action = intern(nodes, node, base, body, earlier, cache);
+        if let (Intern::Append(i), Err(p)) = (&action, found) {
+            self.insert(p, key, *i);
+        }
+        action
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), count <= old(self).entries().len(),
+        ensures final(self).valid(), final(self).entries() == old(self).entries().take(count as int),
+    ))]
+    pub fn rewind(&mut self, count: usize) {
+        while self.rows.len() > count {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.valid()),
+                count <= self.rows.len(),
+                verus_proof_expr!(self.rows.len() <= old(self).entries().len()),
+                verus_proof_expr!(self.entries() == old(self).entries().take(self.rows.len() as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.rows.len(),));
+            self.pop();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lookup {
+    Direct,
+    Contract,
+    Source(Atom),
+    Equivalent(usize),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Intern {
+    Full,
+    Source(Atom),
+    Reuse(usize),
+    Append(usize),
+}
+
+pub enum WordCache {
+    Off,
+    Pending,
+    Ready(Words),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl WordCache {
+        pub open spec fn aligned(&self, body: Seq<Node>) -> bool {
+            match self {
+                Self::Ready(w) => w.valid() && w.representatives().len() == body.len()
+                    && forall|read: spec_fn(Atom) -> u64| #[trigger] reads_body(body,body.len() as int,read)
+                        ==> w.reflects(read),
+                _ => true,
+            }
+        }
+    }
+
+    pub open spec fn alternate(r: Intern, n: Node, body: Seq<Node>) -> bool {
+        !matches!(n, Node::Limb { .. }) && match r {
+            Intern::Source(a) => forall|read: spec_fn(Atom) -> u64|
+                #[trigger] reads_body(body,body.len() as int,read) ==> read(a) == word_value(n,read),
+            Intern::Reuse(i) => i < body.len() && forall|read: spec_fn(Atom) -> u64|
+                #[trigger] reads_body(body,body.len() as int,read) ==> read(Atom::Temp(i)) == word_value(n,read),
+            _ => false,
+        }
+    }
+}
+
+impl WordCache {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires body.len() <= 4096, old(self).aligned(body@),
+        ensures final(self).aligned(body@),
+            if *old(self) is Pending { *final(self) is Ready } else { *final(self) == *old(self) },
+    ))]
+    pub fn prepare(&mut self, body: &[Node]) {
+        if matches!(self, Self::Pending) {
+            *self = Self::Ready(words(body));
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base + used <= 4096, earlier <= used, body <= used,
+        match lookup { Lookup::Equivalent(i) => i < body, _ => true },
+    ensures ({
+        let fresh = (if base + used < 4096 { 4u64 } else { 0u64 }, used);
+        r == if earlier < used { (3u64,earlier) } else if used != body { fresh }
+            else { match lookup {
+                Lookup::Direct => fresh,
+                Lookup::Contract => (1u64,used),
+                Lookup::Source(_) => (2u64,used),
+                Lookup::Equivalent(i) => (3u64,i),
+            } }
+    }),
+))]
+fn position(base: usize, used: usize, earlier: usize, body: usize, lookup: Lookup) -> (u64,usize) {
+    let (mode, other) = match lookup {
+        Lookup::Direct => (0u64, 0usize),
+        Lookup::Contract => (1, 0),
+        Lookup::Source(_) => (2, 0),
+        Lookup::Equivalent(i) => (3, i),
+    };
+    let (_, [action,slot]) = generated_ssa::omega_intern([
+        base as u64, used as u64, earlier as u64, body as u64, mode, other as u64,
+    ]);
+    (action,slot as usize)
+}
+
+// Retain the exact search result across the one optional read of the
+// frozen body's representatives. The directory is unchanged until append.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base + old(nodes).len() <= 4096, body <= old(nodes).len(), earlier <= old(nodes).len(),
+        old(cache).aligned(old(nodes)@.take(body as int)),
+    ensures final(cache).aligned(final(nodes)@.take(body as int)),
+        final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+        ({
+            let n = old(nodes).len();
+            let fresh = if base + n < 4096 { Intern::Append(n as usize) } else { Intern::Full };
+            if earlier < n { r == Intern::Reuse(earlier) && *final(cache) == *old(cache) }
+            else if n != body || *old(cache) is Off { r == fresh && *final(cache) == *old(cache) }
+            else { *final(cache) is Ready && (r == fresh || alternate(r,node,old(nodes)@)) }
+        }),
+        match r {
+            Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
+            Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
+            _ => final(nodes)@ == old(nodes)@,
+        },
+        base + final(nodes).len() <= 4096,
+))]
+pub fn intern(nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
+    earlier: usize, cache: &mut WordCache) -> Intern
+{
+    let used = nodes.len();
+    let mut view = if matches!(cache, WordCache::Off) { Lookup::Direct } else { Lookup::Contract };
+    let mut step = position(base, used, earlier, body, view);
+    if step.0 == 1 {
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(nodes@.take(body as int), nodes@)); }
+        cache.prepare(nodes);
+        let WordCache::Ready(w) = cache else { unreachable!() };
+        view = w.lookup(node);
+        step = position(base, used, earlier, body, view);
+    }
+    let (action,slot) = step;
+    if action == 0 { return Intern::Full; }
+    if action == 2 {
+        let Lookup::Source(a) = view else { unreachable!() };
+        return Intern::Source(a);
+    }
+    if action == 3 { return Intern::Reuse(slot); }
+    nodes.push(node);
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(nodes@.take(body as int), old(nodes)@.take(body as int))); }
+    Intern::Append(slot)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn decode_atom(tag: u64, value: u64) -> Atom {
+        if tag == 0 { Atom::Param(value as usize) }
+        else if tag == 1 { Atom::Const(value) }
+        else { Atom::Temp(value as usize) }
+    }
+
+    pub open spec fn decode(k: NodeKey) -> Node {
+        let a = decode_atom(k[1], k[2]);
+        let b = decode_atom(k[3], k[4]);
+        let c = decode_atom(k[5], k[6]);
+        let d = decode_atom(k[7], k[8]);
+        let op = if k[0] < 3 { Op::Add } else { Op::Sub };
+        if k[0] == 6 { Node::Select { left: a, right: b, yes: c, no: d } }
+        else if k[0] == 0 || k[0] == 3 { Node::Binary(op, a, b) }
+        else { Node::Limb { op, x: a, y: b, carry: c, high: k[0] == 2 || k[0] == 5 } }
+    }
+
+    pub open spec fn valid_atom(tag: u64, value: u64) -> bool {
+        tag <= 2 && (tag == 1 || value <= usize::MAX)
+    }
+
+    // Unique padding and source tags make the decoded fields lossless.
+    pub open spec fn canonical(k: NodeKey) -> bool {
+        &&& k[0] <= 6
+        &&& valid_atom(k[1], k[2]) && valid_atom(k[3], k[4])
+        &&& valid_atom(k[5], k[6]) && valid_atom(k[7], k[8])
+        &&& (k[0] == 0 || k[0] == 3) ==> (k[5] == 0 && k[6] == 0)
+        &&& k[0] != 6 ==> (k[7] == 0 && k[8] == 0)
+        &&& k[0] <= 2 ==> (k[1] < k[3] || (k[1] == k[3] && k[2] <= k[4]))
+    }
+
+    impl Node {
+        // The exact sum determines both the output word and its overflow.
+        pub open spec fn sum(self, value: spec_fn(Atom) -> int) -> Option<int> {
+            match self {
+                Node::Binary(Op::Add, a, b) => Some(value(a) + value(b)),
+                Node::Limb { op: Op::Add, x, y, carry, .. } =>
+                    Some(value(x) + value(y) + value(carry)),
+                _ => None,
+            }
+        }
+
+        pub open spec fn exchanged(self) -> Self {
+            match self {
+                Node::Binary(Op::Add, a, b) => Node::Binary(Op::Add, b, a),
+                Node::Limb { op: Op::Add, x, y, carry, high } =>
+                    Node::Limb { op: Op::Add, x: y, y: x, carry, high },
+                _ => self,
+            }
+        }
+
+        pub open spec fn has_key(self, k: NodeKey) -> bool {
+            canonical(k) && (decode(k) == self || decode(k) == self.exchanged())
+        }
+    }
+
+    pub proof fn node_key_iff(a: Node, b: Node, p: NodeKey, q: NodeKey)
+        requires a.has_key(p), b.has_key(q),
+        ensures
+            (p == q) == (a == b || a.exchanged() == b),
+            p == q ==> forall |value: spec_fn(Atom) -> int|
+                #[trigger] a.sum(value) == b.sum(value),
+    {
+        if a == b || a.exchanged() == b {
+            assert(decode(p) == decode(q) || decode(p).exchanged() == decode(q));
+            assert(p[0] == q[0]);
+            assert(p[1] == q[1] && p[2] == q[2] && p[3] == q[3] && p[4] == q[4]);
+            assert(p[5] == q[5] && p[6] == q[6] && p[7] == q[7] && p[8] == q[8]);
+            assert(ext_equal(p, q));
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn predicate_node(n: Node) -> bool {
+        match n {
+            Node::Limb { op, high, .. } => op == Op::Sub && high,
+            _ => false,
+        }
+    }
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == predicate_node(*self),
+    ))]
+    pub fn input_borrow(&self) -> bool {
+        generated_ssa::omega_parts([self.ordered().0]).1[3] == 1
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.0 <= 6, match self {
+            Node::Binary(op, a, b) => r.0 == (if op == Op::Add { 0int } else { 3int })
+                && r.1 == a && r.2 == b && r.3 == Atom::Param(0) && r.4 == Atom::Param(0),
+            Node::Limb { op, x, y, carry, high } =>
+                r.0 == (if op == Op::Add { 1int } else { 4int }) + high as int
+                && r.1 == x && r.2 == y && r.3 == carry && r.4 == Atom::Param(0),
+            Node::Select { left, right, yes, no } =>
+                r.0 == 6 && r.1 == left && r.2 == right && r.3 == yes && r.4 == no,
+        },
+    ))]
+    pub(crate) fn ordered(self) -> (u64, Atom, Atom, Atom, Atom) {
+        let pad = Atom::Param(0);
+        let (kind, sub, high, a, b, c, d) = match self {
+            Node::Binary(op, a, b) => (0, matches!(op, Op::Sub), false, a, b, pad, pad),
+            Node::Limb { op, x, y, carry, high } => (1, matches!(op, Op::Sub), high, x, y, carry, pad),
+            Node::Select { left, right, yes, no } => (2, false, false, left, right, yes, no),
+        };
+        let tag = generated_ssa::omega_opcode([kind, sub as u64, high as u64]).1[0];
+        (tag, a, b, c, d)
+    }
+
+    // The caller must discharge the returned zero obligation before
+    // concluding that either output of a subtraction vanishes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == match self {
+                Node::Binary(Op::Sub, a, b) if a == b => Some(Atom::Const(0)),
+                Node::Limb { op: Op::Sub, x, y, carry, .. } if x == y => Some(carry),
+                _ => None,
+            },
+            r.is_some() ==> forall|v: spec_fn(Atom) -> int|
+                #[trigger] v(r.unwrap()) == 0 ==> match self {
+                    Node::Binary(Op::Sub, x, y) => v(x) - v(y) == 0,
+                    Node::Limb { op: Op::Sub, x, y, carry, .. } =>
+                        v(x) - v(y) - v(carry) == 0,
+                    _ => false,
+                },
+    ))]
+    pub fn zero_source(self) -> Option<Atom> {
+        let (tag, a, b, c, _) = self.ordered();
+        let ((ta, a), (tb, b)) = (key(a), key(b));
+        match generated_expr::omega_sub_zero([tag, ta, a, tb, b]).1[0] {
+            1 => Some(Atom::Const(0)),
+            2 => Some(c),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures self.has_key(r)))]
+    pub fn lookup_key(self) -> NodeKey {
+        let (tag, a, b, c, d) = self.ordered();
+        let ((ta, a), (tb, b), (tc, c), (td, d)) = (key(a), key(b), key(c), key(d));
+        generated_expr::omega_node_key([tag, ta, a, tb, b, tc, c, td, d]).1
+    }
+}
+
+enum SumNode {
+    Reject,
+    Keep,
+    Split(Atom, Atom),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // read interprets the contract over naturals before any word bound is assumed.
+    pub open spec fn weight(term: (Atom, u64), read: spec_fn(Atom) -> nat) -> nat {
+        read(term.0) * term.1 as nat
+    }
+
+    proof fn initial_weight(a: Atom, read: spec_fn(Atom) -> nat)
+        ensures weight((a,0),read) == 0, weight((a,1),read) == read(a),
+    {
+        let n = read(a);
+        assert(n * 0 == 0 && n * 1 == n) by(nonlinear_arith);
+    }
+
+    proof fn split_weight(n: u64, x: nat, y: nat)
+        ensures (x + y) * n == x * n + y * n, n > 0 ==> x + y <= (x + y) * n,
+    {
+        assert((x + y) * n == x * n + y * n) by(nonlinear_arith);
+        if n > 0 {
+            assert(x + y <= (x + y) * n) by(nonlinear_arith)
+                requires n > 0;
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (match node {
+        Node::Binary(Op::Add, a, b) if (at < body && (left > 0 || right > 0))
+            || (at >= body && left == 0 && right > 0) => SumNode::Split(a, b),
+        _ if at < body => SumNode::Keep,
+        _ => SumNode::Reject,
+    }),
+))]
+fn sum_node(node: Node, at: usize, body: usize, left: u64, right: u64) -> SumNode {
+    let (tag, a, b, _, _) = node.ordered();
+    match generated_word::omega_sum_node([tag, at as u64, body as u64, left, right]).1[0] {
+        2 => SumNode::Split(a, b),
+        1 => SumNode::Keep,
+        _ => SumNode::Reject,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (match atom {
+        Atom::Const(0) => Some(old),
+        Atom::Temp(i) if i >= limit => None,
+        _ if old + count <= u64::MAX => Some((old + count) as u64),
+        _ => None,
+    }),
+        r.is_some() ==> forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 ==>
+            #[trigger] weight((atom, r.unwrap()), read) ==
+                weight((atom, old), read) + weight((atom, count), read),
+))]
+pub fn sum_source(atom: Atom, limit: usize, old: u64, count: u64) -> Option<u64> {
+    let (tag, value) = key(atom);
+    match generated_word::omega_sum_source([tag, value, limit as u64, old, count]).1[0] {
+        1 => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(atom == Atom::Const(0));
+                assert forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 implies
+                    #[trigger] weight((atom, count), read) == 0 by {
+                    assert(read(atom) == 0);
+                    assert(read(atom) * count == 0) by(nonlinear_arith)
+                        requires read(atom) == 0;
+                }
+            }
+            Some(old)
+        }
+        2 => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|read: spec_fn(Atom) -> nat|
+                    #[trigger] weight((atom, (old + count) as u64), read) ==
+                        weight((atom, old), read) + weight((atom, count), read) by {
+                    let x = read(atom);
+                    assert(x * (old + count) == x * old + x * count) by(nonlinear_arith);
+                }
+            }
+            Some(old + count)
+        }
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (left == right)))]
+fn sum_term(left: u64, right: u64) -> bool {
+    generated_word::omega_sum_term([left, right]).1[0] == 1
+}
+
+// The directory only proposes a position. Before changing a row,
+// check its source against the actual SSA operand, including its tag.
+type SumRow = (Atom, u64, u64);
+struct SumTable {
+    slots: std::collections::BTreeMap<u128, usize>,
+    rows: Vec<SumRow>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn contribution(row: SumRow, right: bool, read: spec_fn(Atom) -> nat) -> nat {
+        weight((row.0, if right { row.2 } else { row.1 }), read)
+    }
+
+    spec fn total_weight(rows: Seq<SumRow>, right: bool, read: spec_fn(Atom) -> nat) -> nat
+        decreases rows.len(),
+    {
+        if rows.len() == 0 { 0 }
+        else { contribution(rows.last(), right, read) + total_weight(rows.drop_last(), right, read) }
+    }
+
+    proof fn change_weight(rows: Seq<SumRow>, i: int, row: SumRow,
+                           right: bool, read: spec_fn(Atom) -> nat)
+        requires 0 <= i < rows.len(),
+        ensures total_weight(rows.update(i,row), right, read) + contribution(rows[i],right,read)
+            == total_weight(rows,right,read) + contribution(row,right,read),
+        decreases rows.len(),
+    {
+        let next = rows.update(i,row);
+        if i + 1 == rows.len() {
+            assert(ext_equal(next.drop_last(), rows.drop_last()));
+        } else {
+            assert(ext_equal(next.drop_last(), rows.drop_last().update(i,row)));
+            change_weight(rows.drop_last(), i, row, right, read);
+            assert(next.last() == rows.last());
+        }
+    }
+
+    proof fn add_weight(rows: Seq<SumRow>, next: Seq<SumRow>, i: int, prior: SumRow,
+                        row: SumRow, right: bool, read: spec_fn(Atom) -> nat)
+        requires
+            0 <= i <= rows.len(),
+            if i < rows.len() {
+                rows[i] == prior && next == rows.update(i,row)
+            } else {
+                prior.1 == 0 && prior.2 == 0 && (next == rows.push(row)
+                    || (next == rows && row.1 == 0 && row.2 == 0))
+            },
+        ensures total_weight(next,right,read) + contribution(prior,right,read)
+            == total_weight(rows,right,read) + contribution(row,right,read),
+    {
+        if i < rows.len() { change_weight(rows, i, row, right, read); }
+        else {
+            initial_weight(prior.0, read);
+            assert(contribution(prior,right,read) == 0);
+            if next == rows.push(row) {
+                assert(ext_equal(next.drop_last(),rows));
+                assert(next.last() == row);
+                assert(total_weight(next,right,read)
+                    == contribution(row,right,read) + total_weight(rows,right,read));
+            } else {
+                initial_weight(row.0, read);
+                assert(contribution(row,right,read) == 0);
+            }
+        }
+    }
+
+    pub open spec fn zero_read(read: spec_fn(Atom) -> nat) -> bool { read(Atom::Const(0)) == 0 }
+
+    pub open spec fn sum_interpretation(nodes: Seq<Node>, read: spec_fn(Atom) -> nat) -> bool {
+        zero_read(read) && forall|j:int| 0 <= j < nodes.len() ==>
+            match #[trigger] nodes[j] {
+                Node::Binary(Op::Add, x, y) => read(Atom::Temp(j as usize)) == read(x) + read(y),
+                _ => true,
+            }
+    }
+
+    pub open spec fn sum_bounded(nodes: Seq<Node>, from: int, body: usize,
+                                  written: Atom, read: spec_fn(Atom) -> nat) -> bool {
+        forall|j:int| from <= j < nodes.len() && body <= j ==>
+            (match #[trigger] nodes[j] { Node::Binary(Op::Add, _, _) => true, _ => false })
+            && read(Atom::Temp(j as usize)) <= read(written)
+    }
+
+    proof fn equal_sums(rows: Seq<SumRow>, read: spec_fn(Atom) -> nat)
+        requires forall|j:int| 0 <= j < rows.len() ==> (#[trigger] rows[j]).1 == rows[j].2,
+        ensures total_weight(rows,false,read) == total_weight(rows,true,read),
+        decreases rows.len(),
+    {
+        if rows.len() > 0 {
+            equal_sums(rows.drop_last(),read);
+            assert(rows.last().1 == rows.last().2);
+        }
+    }
+
+    pub closed spec fn sum_state(rows: Seq<SumRow>, ns: Seq<Node>, i: int, body: usize,
+                                x: Atom, y: Atom) -> bool {
+        forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(ns,read) ==>
+            total_weight(rows,false,read) == read(x) && total_weight(rows,true,read) == read(y)
+            && sum_bounded(ns,i,body,y,read)
+    }
+}
+
+impl SumTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some() ==> {
+            let (i,l,b) = r.unwrap();
+            (i == self.rows.len() && l == 0 && b == 0) ||
+                (i < self.rows.len() && self.rows@[i as int] == (a,l,b))
+        },
+    ))]
+    fn find(&self, a: Atom) -> Option<(usize, u64, u64)> {
+        let (tag, id) = key(a);
+        let k = ((tag as u128) << 64) | id as u128;
+        let Some(&i) = self.slots.get(&k) else { return Some((self.rows.len(), 0, 0)); };
+        if i >= self.rows.len() { return None; }
+        let (stored, l, r) = self.rows[i];
+        let (t, v) = key(stored);
+        if generated_word::omega_same_key([tag, id, t, v]).1[0] != 1 { return None; }
+        Some((i, l, r))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret.is_some() ==> forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) ==> {
+            &&& total_weight(final(self).rows@, false, read)
+                == total_weight(old(self).rows@, false, read) + weight((a,l), read)
+            &&& total_weight(final(self).rows@, true, read)
+                == total_weight(old(self).rows@, true, read) + weight((a,r), read)
+        },
+    ))]
+    fn add(&mut self, a: Atom, limit: usize, l: u64, r: u64) -> Option<()> {
+        let (i, left, right) = self.find(a)?;
+        let row = (a, sum_source(a, limit, left, l)?, sum_source(a, limit, right, r)?);
+        if i < self.rows.len() {
+            self.rows[i] = row;
+        } else if row.1 != 0 || row.2 != 0 {
+            let (tag, id) = key(a);
+            self.slots.insert(((tag as u128) << 64) | id as u128, i);
+            self.rows.push(row);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) implies {
+                &&& total_weight(self.rows@,false,read)
+                    == total_weight(old(self).rows@,false,read) + weight((a,l),read)
+                &&& total_weight(self.rows@,true,read)
+                    == total_weight(old(self).rows@,true,read) + weight((a,r),read)
+            } by {
+                add_weight(old(self).rows@, self.rows@, i as int, (a,left,right), row, false, read);
+                add_weight(old(self).rows@, self.rows@, i as int, (a,left,right), row, true, read);
+            }
+        }
+        Some(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret.is_some() ==> {
+            &&& i >= body ==> (match node { Node::Binary(Op::Add, _, _) => true, _ => false })
+            &&& forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) &&
+                (match node {
+                    Node::Binary(Op::Add, a, b) => read(Atom::Temp(i)) == read(a) + read(b),
+                    _ => true,
+                }) ==> {
+                &&& total_weight(final(self).rows@,false,read)
+                    == total_weight(old(self).rows@,false,read)
+                &&& total_weight(final(self).rows@,true,read)
+                    == total_weight(old(self).rows@,true,read)
+                &&& i >= body ==> read(Atom::Temp(i)) <= total_weight(old(self).rows@,true,read)
+            }
+        },
+    ))]
+    fn expand(&mut self, node: Node, i: usize, body: usize) -> Option<()> {
+        let here = Atom::Temp(i);
+        let (at, l, r) = self.find(here)?;
+        match sum_node(node, i, body, l, r) {
+            SumNode::Reject => None,
+            SumNode::Keep => Some(()),
+            SumNode::Split(a, b) => {
+                self.rows[at] = (here, 0, 0);
+                #[cfg(verus_keep_ghost)]
+                let cleared: Ghost<Seq<SumRow>> = verus_exec_expr!(Ghost(self.rows@));
+                self.add(a, i, l, r)?;
+                self.add(b, i, l, r)?;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) &&
+                        read(here) == read(a) + read(b) implies {
+                        &&& total_weight(self.rows@,false,read)
+                            == total_weight(old(self).rows@,false,read)
+                        &&& total_weight(self.rows@,true,read)
+                            == total_weight(old(self).rows@,true,read)
+                        &&& i >= body ==> read(here) <= total_weight(old(self).rows@,true,read)
+                    } by {
+                        change_weight(old(self).rows@,at as int,(here,0,0),false,read);
+                        change_weight(old(self).rows@,at as int,(here,0,0),true,read);
+                        assert(total_weight(cleared@,true,read) + weight((here,r),read)
+                            == total_weight(old(self).rows@,true,read));
+                        assert(total_weight(self.rows@,false,read) == total_weight(cleared@,false,read)
+                            + weight((a,l),read) + weight((b,l),read));
+                        assert(total_weight(self.rows@,true,read) == total_weight(cleared@,true,read)
+                            + weight((a,r),read) + weight((b,r),read));
+                        split_weight(l,read(a),read(b));
+                        split_weight(r,read(a),read(b));
+                        assert(read(here) == read(a) + read(b));
+                        assert(weight((here,l),read) == weight((a,l),read) + weight((b,l),read));
+                        assert(weight((here,r),read) == weight((a,r),read) + weight((b,r),read));
+                    }
+                }
+                Some(())
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r ==> forall|read:spec_fn(Atom) -> nat|
+            #[trigger] total_weight(self.rows@,false,read) == total_weight(self.rows@,true,read),
+    ))]
+    fn equal(&self) -> bool {
+        let mut i = 0usize;
+        while i < self.rows.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                i <= self.rows.len(),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                    (#[trigger] self.rows@[j]).1 == self.rows@[j].2),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.rows.len() - i,));
+            let (_, l, r) = self.rows[i];
+            if !sum_term(l, r) { return false; }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|read:spec_fn(Atom) -> nat| #[trigger] total_weight(self.rows@,false,read)
+                == total_weight(self.rows@,true,read) by { equal_sums(self.rows@,read); }
+        }
+        true
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r ==> body <= nodes.len(),
+        r ==> forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(nodes@, read) ==>
+            read(checked) == read(written) && sum_bounded(nodes@,0,body,written,read),
+))]
+pub fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom) -> bool {
+    let mut i = nodes.len();
+    if body > i { return false; }
+    let mut table = SumTable { slots: std::collections::BTreeMap::new(), rows: Vec::new() };
+    #[cfg(verus_keep_ghost)]
+    let empty: Ghost<Seq<SumRow>> = verus_exec_expr!(Ghost(table.rows@));
+    if table.add(checked, body, 1, 0).is_none() { return false; }
+    #[cfg(verus_keep_ghost)]
+    let left: Ghost<Seq<SumRow>> = verus_exec_expr!(Ghost(table.rows@));
+    if table.add(written, i, 0, 1).is_none() { return false; }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(nodes@,read) implies
+            total_weight(table.rows@,false,read) == read(checked)
+            && total_weight(table.rows@,true,read) == read(written)
+            && sum_bounded(nodes@,i as int,body,written,read) by {
+            assert(zero_read(read));
+            initial_weight(checked,read);
+            initial_weight(written,read);
+            assert(total_weight(empty@,false,read) == 0 && total_weight(empty@,true,read) == 0);
+            assert(total_weight(left@,false,read) == read(checked));
+            assert(total_weight(left@,true,read) == 0);
+            assert(total_weight(table.rows@,false,read)
+                == total_weight(left@,false,read) + weight((written,0),read));
+            assert(total_weight(table.rows@,true,read)
+                == total_weight(left@,true,read) + weight((written,1),read));
+            assert(weight((written,1),read) == read(written));
+        }
+    }
+    while i > 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= nodes.len(),
+            verus_proof_expr!(sum_state(table.rows@, nodes@, i as int, body, checked, written)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((i,));
+        i -= 1;
+        if table.expand(nodes[i], i, body).is_none() { return false; }
+    }
+    table.equal()
+}
+
+pub enum WordView {
+    Exact,
+    Source(Atom),
+    Operation(NodeKey),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn root_of(a: Atom, roots: Seq<Atom>) -> Atom {
+        match a {
+            Atom::Temp(i) if i < roots.len() => roots[i as int],
+            _ => a,
+        }
+    }
+
+    pub open spec fn rooted(n: Node, roots: Seq<Atom>) -> Node {
+        match n {
+            Node::Binary(op, x, y) => Node::Binary(op, root_of(x, roots), root_of(y, roots)),
+            Node::Select { left, right, yes, no } => Node::Select {
+                left: root_of(left, roots), right: root_of(right, roots),
+                yes: root_of(yes, roots), no: root_of(no, roots),
+            },
+            _ => n,
+        }
+    }
+
+    pub open spec fn word_value(n: Node, read: spec_fn(Atom) -> u64) -> int {
+        match n {
+            Node::Binary(Op::Add, x, y) => read(x) + read(y),
+            Node::Binary(Op::Sub, x, y) => read(x) - read(y),
+            Node::Select { left, right, yes, no } =>
+                if read(left) <= read(right) { read(yes) as int } else { read(no) as int },
+            Node::Limb { .. } => 0, // Excluded from alternate lookups.
+        }
+    }
+
+    // An appended representative may point anywhere in the earlier prefix.
+    pub open spec fn represents(roots: Seq<Atom>, read: spec_fn(Atom) -> u64) -> bool {
+        forall|i: usize| i < roots.len() ==> read(Atom::Temp(i)) == read(#[trigger] roots[i as int])
+    }
+
+    pub proof fn root_value(a: Atom, roots: Seq<Atom>, read: spec_fn(Atom) -> u64)
+        requires represents(roots, read),
+        ensures read(root_of(a, roots)) == read(a),
+    {
+        if let Atom::Temp(i) = a {
+            if i < roots.len() { assert(read(Atom::Temp(i)) == read(roots[i as int])); }
+        }
+    }
+
+    // Two complete keys from different prefixes have the same decoding.
+    // Only addition can have exchanged arguments.
+    pub proof fn keyed_word(n: Node, roots: Seq<Atom>, k: NodeKey, read: spec_fn(Atom) -> u64)
+        requires represents(roots, read), rooted(n, roots).has_key(k),
+        ensures word_value(n, read) == word_value(decode(k), read),
+    {
+        match n {
+            Node::Binary(_, x, y) => { root_value(x, roots, read); root_value(y, roots, read); },
+            Node::Select { left, right, yes, no } => {
+                root_value(left, roots, read); root_value(right, roots, read);
+                root_value(yes, roots, read); root_value(no, roots, read);
+            },
+            _ => {},
+        }
+    }
+
+    pub open spec fn reads_literals(read: spec_fn(Atom) -> u64) -> bool {
+        forall|v:u64| #[trigger] read(Atom::Const(v)) == v
+    }
+
+    // The same interpretation is used for every prefix. Arithmetic obligations
+    // are discharged by validate, including computations with a zero result.
+    pub open spec fn reads_body(body: Seq<Node>, count: int, read: spec_fn(Atom) -> u64) -> bool {
+        0 <= count <= body.len() && reads_literals(read) &&
+        forall|i:usize| i < count && !(body[i as int] is Limb) ==>
+            read(Atom::Temp(i)) == word_value(#[trigger] body[i as int],read)
+    }
+
+    pub open spec fn indexed(rows: Seq<(NodeKey,usize)>, read: spec_fn(Atom) -> u64) -> bool {
+        forall|j:int| 0 <= j < rows.len() ==>
+            read(Atom::Temp(#[trigger] rows[j].1)) == word_value(decode(rows[j].0),read)
+    }
+
+    impl Words {
+        pub closed spec fn representatives(&self) -> Seq<Atom> { self.roots@ }
+        pub closed spec fn faithful(&self, body: Seq<Node>) -> bool {
+            forall|p:int,read: spec_fn(Atom) -> u64| #[trigger] reads_body(body,p,read) ==>
+                if p < self.roots.len() { represents(self.roots@.take(p),read) }
+                else { self.reflects(read) }
+        }
+        pub closed spec fn valid(&self) -> bool {
+            &&& self.index.valid()
+            &&& self.index.entries().len() <= self.roots.len()
+            &&& forall|j:int| 0 <= j < self.index.entries().len() ==>
+                self.index.entries()[j].1 < self.roots.len()
+        }
+        pub closed spec fn reflects(&self, read: spec_fn(Atom) -> u64) -> bool {
+            represents(self.roots@,read) && indexed(self.index.entries(),read)
+        }
+        pub(crate) proof fn root_values(&self, read: spec_fn(Atom) -> u64)
+            requires self.reflects(read),
+            ensures represents(self.roots@, read),
+        {}
+    }
+
+    proof fn extend_index(
+        old_rows: Seq<(NodeKey,usize)>, rows: Seq<(NodeKey,usize)>, k: NodeKey,
+        i: usize, slot: usize, read: spec_fn(Atom) -> u64,
+    )
+        requires indexed(old_rows,read), read(Atom::Temp(i)) == word_value(decode(k),read),
+            (rows == old_rows && exists|j:int| 0 <= j < old_rows.len() && old_rows[j] == (k,slot))
+                || (rows == old_rows.push((k,i)) && slot == i),
+        ensures indexed(rows,read), read(Atom::Temp(slot)) == read(Atom::Temp(i)),
+    {
+        if rows == old_rows {
+            let j = choose|j:int| 0 <= j < old_rows.len() && old_rows[j] == (k,slot);
+            assert(read(Atom::Temp(old_rows[j].1)) == word_value(decode(old_rows[j].0),read));
+        } else {
+            assert forall|j:int| 0 <= j < rows.len() implies
+                read(Atom::Temp(#[trigger] rows[j].1)) == word_value(decode(rows[j].0),read) by {
+                if j < old_rows.len() { assert(old_rows[j] == rows[j]); }
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == root_of(a, roots@),
+))]
+pub fn word_root(a: Atom, roots: &[Atom]) -> Atom {
+    match a {
+        Atom::Temp(i) if i < roots.len() => roots[i],
+        _ => a,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if root_of(x, roots@) == root_of(y, roots@) {
+        (root_of(x, roots@), root_of(y, roots@))
+    } else { (x, y) }),
+        forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@, read) ==>
+            read(r.0) == read(x) && read(r.1) == read(y),
+))]
+pub fn word_equation(x: Atom, y: Atom, roots: &[Atom]) -> (Atom, Atom) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@, read) implies
+            read(root_of(x, roots@)) == read(x) && read(root_of(y, roots@)) == read(y) by {
+            root_value(x, roots@, read);
+            root_value(y, roots@, read);
+        }
+    }
+    let (a, b) = (word_root(x, roots), word_root(y, roots));
+    if same_bound((a, b), (b, a)) { (a, b) } else { (x, y) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r {
+        WordView::Source(a) => !matches!(n, Node::Limb { .. }) &&
+            forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@,read)
+                && reads_literals(read) ==> read(a) == word_value(n,read),
+        WordView::Exact => matches!(n, Node::Limb { .. }),
+        WordView::Operation(k) => !matches!(n, Node::Limb { .. }) && rooted(n,roots@).has_key(k),
+    },
+))]
+fn word_view(n: Node, roots: &[Atom]) -> WordView {
+    let (tag, x, y, c, d) = n.ordered();
+    let (left, right) = (word_root(x, roots), word_root(y, roots));
+    let (a, b) = (key(left), key(right));
+    let action = generated_wiring::omega_neutral([tag, a.0, a.1, b.0, b.1]).1[0];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@,read)
+            implies read(left) == read(x) && read(right) == read(y)
+                && read(root_of(c,roots@)) == read(c) && read(root_of(d,roots@)) == read(d) by {
+            root_value(x,roots@,read);
+            root_value(y,roots@,read);
+            root_value(c,roots@,read);
+            root_value(d,roots@,read);
+        }
+    }
+    match action {
+        1 => WordView::Source(left),
+        2 => WordView::Source(right),
+        3 => WordView::Operation(decode_node(tag, left, right,
+            word_root(c, roots), word_root(d, roots)).lookup_key()),
+        4 => WordView::Source(Atom::Const(0)),
+        5 => WordView::Source(word_root(c, roots)),
+        6 => WordView::Source(word_root(d, roots)),
+        _ => WordView::Exact,
+    }
+}
+
+pub struct Words {
+    pub(crate) roots: Vec<Atom>,
+    pub(crate) index: NodeIndex,
+}
+
+impl Words {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).roots.len() < 4096,
+        ensures final(self).valid(), final(self).roots.len() == old(self).roots.len()+1,
+            final(self).roots@.drop_last() == old(self).roots@,
+            forall|read: spec_fn(Atom) -> u64| #[trigger] old(self).reflects(read)
+                && reads_literals(read) && (!matches!(n, Node::Limb { .. }) ==>
+                    read(Atom::Temp(old(self).roots.len())) == word_value(n,read))
+                ==> final(self).reflects(read),
+    ))]
+    fn push(&mut self, n: Node) {
+        let i = self.roots.len();
+        let view = word_view(n, &self.roots);
+        let next = match view {
+            WordView::Exact => Atom::Temp(i),
+            WordView::Source(a) => a,
+            WordView::Operation(k) => Atom::Temp(self.index.first(k,i)),
+        };
+        self.roots.push(next);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let rows = self.index.entries();
+            let before = old(self).index.entries();
+            assert forall|j:int| 0 <= j < rows.len() implies rows[j].1 < self.roots.len() by {
+                if j < before.len() { assert(rows[j] == before[j]); }
+            }
+            assert forall|read: spec_fn(Atom) -> u64| #[trigger] old(self).reflects(read)
+                && reads_literals(read) && (!matches!(n, Node::Limb { .. }) ==>
+                    read(Atom::Temp(i)) == word_value(n,read)) implies self.reflects(read) by {
+                if let WordView::Operation(k) = view {
+                    keyed_word(n,old(self).roots@,k,read);
+                    let slot = match next { Atom::Temp(j) => j, _ => i };
+                    extend_index(before,rows,k,i,slot,read);
+                }
+                assert forall|j:usize| j < self.roots.len() implies
+                    read(Atom::Temp(j)) == read(#[trigger] self.roots@[j as int]) by {
+                    if j < i { assert(self.roots@[j as int] == old(self).roots@[j as int]); }
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires body.len() <= 4096,
+    ensures r.valid(), r.representatives().len() == body.len(), r.roots.len() == body.len(),
+        forall|p:int,read: spec_fn(Atom) -> u64| #[trigger] reads_body(body@,p,read) ==>
+            represents(r.representatives().take(p),read) && (p == body.len() ==> r.reflects(read)),
+))]
+pub(crate) fn words(body: &[Node]) -> Words {
+    let mut words = Words { roots: Vec::with_capacity(body.len()), index: node_index() };
+    while words.roots.len() < body.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            words.roots.len() <= body.len(), body.len() <= 4096,
+            verus_proof_expr!(words.valid()),
+            verus_proof_expr!(words.faithful(body@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((body.len()-words.roots.len(),));
+        let i = words.roots.len();
+        let node = body[i];
+        words.push(node);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|p:int,read: spec_fn(Atom) -> u64| #[trigger] reads_body(body@,p,read)
+                implies if p < words.roots.len() { represents(words.roots@.take(p),read) }
+                else { words.reflects(read) } by {
+                if p <= i {
+                    let before = words.roots@.drop_last();
+                    assert(ext_equal(words.roots@.take(p), before.take(p)));
+                    if p == i { assert(ext_equal(before.take(p), before)); }
+                } else if !matches!(node, Node::Limb { .. }) {
+                    assert(read(Atom::Temp(i)) == word_value(body@[i as int],read));
+                }
+            }
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(words.roots@.take(body.len() as int), words.roots@)); }
+    words
+}
+
+impl Words {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures match r {
+            Lookup::Direct => true,
+            Lookup::Source(a) => !matches!(n, Node::Limb { .. }) &&
+                forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
+                && reads_literals(read) ==> read(a) == word_value(n,read),
+            Lookup::Equivalent(i) => !matches!(n, Node::Limb { .. }) && i < self.representatives().len() &&
+                forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
+                    ==> read(Atom::Temp(i)) == word_value(n,read),
+            _ => false,
+        },
+    ))]
+    fn lookup(&self, n: Node) -> Lookup {
+        match word_view(n,&self.roots) {
+            WordView::Exact => Lookup::Direct,
+            WordView::Source(a) => Lookup::Source(a),
+            WordView::Operation(k) => match self.index.get(&k) {
+                None => Lookup::Direct,
+                Some(i) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let rows = self.index.entries();
+                        let j = choose|j:int| 0 <= j < rows.len() && rows[j] == (k,i);
+                        assert forall|read: spec_fn(Atom) -> u64| #[trigger] self.reflects(read)
+                            implies read(Atom::Temp(i)) == word_value(n,read) by {
+                            keyed_word(n,self.roots@,k,read);
+                            assert(read(Atom::Temp(rows[j].1)) == word_value(decode(rows[j].0),read));
+                        }
+                    }
+                    Lookup::Equivalent(i)
+                }
+            },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == prefix@.contains(pair),
+))]
+pub(crate) fn has_bound(prefix: &[(Atom, Atom)], pair: (Atom, Atom)) -> bool {
+    let mut i = 0;
+    while i < prefix.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= prefix.len(),
+            verus_proof_expr!(forall|j: int| 0 <= j < i ==> prefix@[j] != pair),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(prefix.len() - i);
+        if same_bound(prefix[i], pair) { return true; }
+        i += 1;
+    }
+    false
+}
+
+// Decode an ordered node. Only lookup_key may commute an addition.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires tag <= 6,
+    ensures r == (if tag == 6 { Node::Select { left: a, right: b, yes: c, no: d } }
+        else if tag == 0 || tag == 3 {
+            Node::Binary(if tag == 0 { Op::Add } else { Op::Sub }, a, b)
+        } else { Node::Limb { op: if tag < 3 { Op::Add } else { Op::Sub },
+            x: a, y: b, carry: c, high: tag == 2 || tag == 5 } }),
+))]
+pub(crate) fn decode_node(tag: u64, a: Atom, b: Atom, c: Atom, d: Atom) -> Node {
+    let (_, [kind,sub,high,_,_]) = generated_ssa::omega_parts([tag]);
+    let op = if sub == 1 { Op::Sub } else { Op::Add };
+    match kind {
+        0 => Node::Binary(op, a, b),
+        2 => Node::Select { left: a, right: b, yes: c, no: d },
+        _ => Node::Limb { op, x: a, y: b, carry: c, high: high == 1 },
+    }
+}
+
+pub(crate) type Conditions = Vec<(Atom, Atom)>;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (a.0 == b.0 && a.1 == b.1),
+))]
+pub(crate) fn same_bound(a: (Atom, Atom), b: (Atom, Atom)) -> bool {
+    let (x, y) = (key(a.0), key(a.1));
+    let (u, v) = (key(b.0), key(b.1));
+    generated_body::omega_matches([x.0, x.1, y.0, y.1, u.0, u.1, v.0, v.1]).1[0] == 1
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Countdown {
+    pub guard: u64,
+    pub invariant: u64,
+    pub step: u64,
+    pub exit: u64,
+}
+
+pub type Compiled = Function<Vec<Check>>;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match a {
+        Atom::Param(i) => r.1 == i && r.0 == (if i < inputs { 1int } else { 0 }),
+        Atom::Const(n) => r.1 == n && r.0 == 2,
+        Atom::Temp(i) => r.1 == i && r.0 == (if i < prior { 3int } else { 0 }),
+    },
+))]
+pub(crate) fn operand_source(a: Atom, inputs: usize, prior: usize) -> (u64,u64) {
+    let (tag,n) = key(a);
+    let (_, [source]) = generated_body::omega_source([tag,n,inputs as u64,prior as u64]);
+    (source,n)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires source == 1 ==> n < inputs.len(), source == 3 ==> n < prior.len(),
+    ensures r == match source {
+        1 => Some(inputs[n as int]),
+        2 => Some(literal),
+        3 => Some(prior[n as int]),
+        _ => None,
+    },
+))]
+pub(crate) fn read_source<T: Copy>(source: u64, n: u64, literal: T, inputs: &[T], prior: &[T]) -> Option<T> {
+    match source {
+        1 => Some(inputs[n as usize]),
+        2 => Some(literal),
+        3 => Some(prior[n as usize]),
+        _ => None,
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Type {
+    pub reg: bool,
+    pub slots: usize,
+    pub bits: u16,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
+#[derive(Debug)]
+pub struct Function<C> {
+    pub name: String,
+    pub inputs: usize,
+    pub params: Vec<Type>,
+    pub output: Type,
+    pub checks: C,
+    pub witness: Vec<u64>,
+    pub requires: Conditions,
+    pub guard: Conditions,
+    // Initial SSA nodes evaluate only input comparisons, even on fallback.
+    pub predicate_len: usize,
+    pub nodes: Vec<Node>,
+    pub result: Vec<Atom>,
+    pub fallback: Vec<Atom>,
+    pub post: Conditions,
+    pub otherwise: Conditions,
+    pub countdown: Option<Countdown>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Origin { Width, Index, Overflow, Underflow, Call }
+
+impl Origin {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == match self {
+            Origin::Width => "bit width",
+            Origin::Index => "register index",
+            Origin::Overflow => "multiword overflow",
+            Origin::Underflow => "multiword underflow",
+            Origin::Call => "call precondition",
+        },
+    ))]
+    pub fn text(self) -> &'static str {
+        match self {
+            Origin::Width => "bit width",
+            Origin::Index => "register index",
+            Origin::Overflow => "multiword overflow",
+            Origin::Underflow => "multiword underflow",
+            Origin::Call => "call precondition",
+        }
+    }
+}
+
+pub type Check = (Edge, Origin);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Read left to right, independently of the writer's two-digit groups.
+    pub open spec fn decimal_read(s: Seq<u8>, acc: int, value: int) -> bool
+        decreases s.len(),
+    {
+        if s.len() == 0 { acc == value }
+        else { 48 <= s[0] <= 57 && decimal_read(s.drop_first(), 10 * acc + s[0] - 48, value) }
+    }
+
+    pub open spec fn decimal_text(b: [u8; 40], start: int, value: int, negative: bool) -> bool {
+        let sign = negative && value != 0;
+        let first = if sign { start + 1 } else { start };
+        0 <= start < 40 && 1 <= first < 40
+            && (sign ==> b[start] == 45)
+            && (value == 0 ==> first == 39 && b[first] == 48)
+            && (value > 0 ==> 49 <= b[first] <= 57)
+            && decimal_read(b@.subrange(first, 40), 0, value)
+    }
+
+    pub open spec fn decimal_limit(k: int) -> int
+        decreases k,
+    {
+        if k <= 0 { 1 } else { 10 * decimal_limit(k - 1) }
+    }
+}
+
+/// Write a signed magnitude into the suffix of a fixed buffer.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures decimal_text(r.0, r.1 as int, magnitude as int, negative),
+))]
+pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
+    let mut out = [0u8; 40];
+    let mut at = 40usize;
+    let mut n = magnitude;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(u128::MAX < decimal_limit(39)) by(compute); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            2 <= at && at <= 40,
+            verus_proof_expr!(n < decimal_limit(at - 1)),
+            (n == 0) == (magnitude == 0),
+            verus_proof_expr!(n == 0 ==> at == 40),
+            verus_proof_expr!(decimal_read(out@.subrange(at as int, 40), n as int, magnitude as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((at,));
+        let pair = (n % 100) as u64;
+        let q = n / 100;
+        let (_, [lo, hi, sign, count, more]) = generated_text::omega_decimal_pair([
+            (q % 18446744073709551616u128) as u64, (q / 18446744073709551616u128) as u64,
+            pair / 10, pair % 10, negative as u64,
+        ]);
+        #[cfg(verus_keep_ghost)]
+        let before = out;
+        out[at - 1] = lo as u8;
+        out[at - 2] = hi as u8;
+        let first = at - count as usize;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal_with_fuel(decimal_limit, 3);
+            assert(at == 2 ==> n < 10);
+            assert(at == 3 ==> n < 100);
+            assert((count == 1) == (n < 10));
+            assert((more == 1) == (q > 0));
+        }
+        let mut start = first;
+        if sign != 0 {
+            start -= 1;
+            out[start] = sign as u8;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal_with_fuel(decimal_limit, 3);
+            reveal_with_fuel(decimal_read, 3);
+            let suffix = out@.subrange(first as int, 40);
+            let rest = before@.subrange(at as int, 40);
+            if count == 1 {
+                vstd::assert_seqs_equal!(suffix.drop_first(), rest);
+            } else {
+                vstd::assert_seqs_equal!(suffix.drop_first().drop_first(), rest);
+            }
+            assert(decimal_read(suffix, q as int, magnitude as int));
+        }
+        if more == 0 { return (out, start); }
+        at = first;
+        n = q;
+    }
+}

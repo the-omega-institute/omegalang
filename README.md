@@ -154,7 +154,7 @@ Inlining, validation and circuit generation read the operand count from
 also reads the incoming bit. Selection reads both comparison inputs and
 both arms. Padding never requires an input. A predicate can compute only
 a borrow. The circuit checks every requested source before adding a gate.
-[Verus](src/column.rs) relates each wire to the original operand and checks
+[Verus](src/backend.rs) relates each wire to the original operand and checks
 the result, incoming bit, fault and selection against the node. Rust supplies
 the ordered node, input count and earlier wire rows.
 
@@ -164,7 +164,7 @@ validator uses [source](bootstrap/body.omega) to reject undeclared inputs
 and references to future definitions. Verus also checks intervals and the
 source and offset used by a choice.
 
-[Verus](src/column.rs) checks the six pass slots, the segment cursors,
+[Verus](src/backend.rs) checks the six pass slots, the segment cursors,
 access to prior intervals, and the index and error code on a rejected
 node. Omega sets the guard visibility and selects cancellation, recovery
 of a summand or ordinary arithmetic. The validator builds representatives
@@ -350,7 +350,7 @@ For three slots the [SSA wiring](bootstrap/wiring.omega) produces
 `select(axis<=0,p[0],select(axis<=1,p[1],p[2]))`. It needs at most
 `K-1` new selections and retains the checks on all lanes.
 The same loop builds `byte(i, text)` with a zero default and one test
-per decoded byte. [Verus](src/column.rs) checks the initial value,
+per decoded byte. [Verus](src/backend.rs) checks the initial value,
 reverse order, binding of each prior result and the sequence of local
 checks. Induction gives the requested register lane or the byte at the
 index, with zero past the end of the text. This relies on the host
@@ -386,7 +386,7 @@ corresponding carry. [Omega](bootstrap/column.omega) selects each
 column's operands, initial flags, next index and three LRAT split pins.
 For a debit, the low sum feeds the subtraction. For an order path
 `a <= b <= c`, the same loop propagates the borrows of `b-a`, `c-b`
-and `c-a`. [Verus](src/column.rs) checks the actual 64 rows, including
+and `c-a`. [Verus](src/backend.rs) checks the actual 64 rows, including
 the implication from the third borrow to at least one of the first two.
 This assumes the host supplies the right SSA words, preserves the rows
 and implements the NAND and complement cache contracts.
@@ -407,7 +407,7 @@ order followed by the available success guards. Predicates, loops and
 multiword borrows cannot use success guards here. Literals and
 temporaries cannot link edges.
 
-[Verus](src/column.rs) checks both endpoints, strictly decreasing
+[Verus](src/backend.rs) checks both endpoints, strictly decreasing
 parent positions and the source of each directed edge in a returned
 path. The caller supplies the original function tables.
 Tests compare reachability and minimum distance on every four-input
@@ -434,7 +434,7 @@ Constants have a single value. A borrow temporary supplies no such edge.
 in this phase. A change triggers another pass if one remains. For example,
 reading `a<=b`, `b<=c`, `c<=250` in order first gives `a<=250` on pass three.
 Rust supplies the comparison lists and stores the intervals. Given the
-correct lists for the phase, [Verus](src/column.rs) checks the update order,
+correct lists for the phase, [Verus](src/backend.rs) checks the update order,
 proves early exit gives the same result as one pass per input word, and
 shows that every input in the initial ranges satisfying those comparisons
 remains in range.
@@ -454,7 +454,7 @@ endpoints, flooring differences at zero only after proving order.
 With `5 <= x` on `Nat[8]`, `x-5` lies in `[0,250]`, so `(x-5)+5` fits
 and `(x-5)+6` can overflow. For limbs it bounds the
 outgoing bit separately and uses the full word range when a carry or
-borrow is possible. [Verus](src/column.rs) checks the decisions against
+borrow is possible. [Verus](src/backend.rs) checks the decisions against
 integer arithmetic. The independent evaluator still checks unused results.
 
 ## Width templates
@@ -764,7 +764,7 @@ starts a fresh block even when its name repeats. Type aliases stay local.
 For a width instance, use its exported name, such as `geom::reflect_b8`.
 Rust supplies the tokens for each path component. Omega compares each
 [name](bootstrap/terminal.omega) and selects the [visible range](bootstrap/decl.omega).
-[Verus](src/column.rs) checks that a path
+[Verus](src/backend.rs) checks that a path
 match cannot expose a later export or another instance of the current group.
 
 ## Differential inputs
@@ -782,7 +782,7 @@ only required constraints. The next case starts at the same random state.
 A second failure stops the build. Arithmetic that never runs still fails
 the coverage check.
 
-[Verus](src/column.rs) checks the decisions for each interval, word and
+[Verus](src/backend.rs) checks the decisions for each interval, word and
 case. [Rust](src/native.rs) advances the fixed random stream, computes
 endpoint neighbours and the full-width remainder, stores the lanes and
 traverses constraints. It independently evaluates the predicates and
@@ -860,7 +860,7 @@ fault and reflexive goals. Countdown proofs use induction bits directly.
 For a normal root, the highest open bit of the earliest relevant word
 comes first. After the explicit or comparison list runs out, the search
 can still use the remaining incident inputs in descending order.
-[Verus](src/column.rs) checks the pass order, word boundary, decreasing
+[Verus](src/backend.rs) checks the pass order, word boundary, decreasing
 list index and the last eligible input over the entire fallback range.
 The fault and comparison passes both use [rewire](bootstrap/rewrite.omega)
 with no replacement site. They trace each live gate to both of its inputs.
@@ -929,7 +929,7 @@ NAND stay live. The forward pass preserves input numbers and reuses the
 same table to store new wire numbers. A request to rebuild from a dropped
 operand stops compilation.
 
-[Verus](src/column.rs) checks these passes under the supplied graph and
+[Verus](src/backend.rs) checks these passes under the supplied graph and
 site ordering. It checks each rebuilt NAND against the host's Boolean
 values. [Rust](src/finite.rs) supplies complete output and proof roots,
 strictly increasing site outputs and backward references. It must bind
@@ -965,7 +965,7 @@ Limb operations first widen the operands and incoming bit to 65 bits.
 
 Model definitions may arrive in any order. Each declared name must occur
 exactly once with 64 binary digits. `x10` is valid for input 10.
-`x00` and `x+0` both fail with `SOLVER_MODEL`. [Verus](src/column.rs)
+`x00` and `x+0` both fail with `SOLVER_MODEL`. [Verus](src/backend.rs)
 checks the query plans, model decisions and witness search transitions.
 [Rust](src/scout.rs) traverses SSA, expands templates, matches tokens,
 stores values, invokes Bitwuzla and independently replays candidates.
@@ -983,7 +983,7 @@ For these entries, `finite.countdown_bound` in the report gives H. The active wi
 
 [The output plan](bootstrap/emit.omega) reads the three build flags and
 the parsed function count. Replay requires a finite build with exactly
-one function. [Verus](src/column.rs) checks admission and all ten slots
+one function. [Verus](src/backend.rs) checks admission and all ten slots
 in order. The first four select `replay/`, `finite/` and the pair
 `module.rs`, `driver.rs`. Every accepted plan includes `target.mm0`,
 `proof.mm1`, `proof.mmb`, `impl.rs`, `native` and `report.json`.
@@ -1009,7 +1009,7 @@ no nodes and just one conversion also records its output comparisons.
 For each comparison, `row_test` supplies the action and both operands.
 A test of `x <= y` records `y - x`, including the first guard deficit.
 A failed precondition or local bound stops before the offending pair.
-The supplementary identity uses `x - y`. [Verus](src/column.rs) proves
+The supplementary identity uses `x - y`. [Verus](src/backend.rs) proves
 that `record_bounds` reads each operand from the supplied inputs, constants
 or temporaries and appends exactly the indicated prefix, preserving all
 earlier cells. An invalid reference stops at the first unreadable pair.
@@ -1039,14 +1039,14 @@ For Rust output the signature and paired fields carry two numbers.
 Driver dispatch and single numeric fields supply only one. The writer
 formats the supplied values without checking template numbers again.
 
-[Verus](src/column.rs) checks the template columns and the entire
+[Verus](src/backend.rs) checks the template columns and the entire
 `write_trace` loop. Every successful pair uses the same theorem name
 at the same position, both original operands and the exact signed result.
 An error restores both buffers to their contents before this trace.
 The proof of each pair starts with the supplied label and cells.
 
 For each complete row, `row_space` returns an action and the new count.
-[Verus](src/column.rs) proves that a successful append commits exactly
+[Verus](src/backend.rs) proves that a successful append commits exactly
 that many conversions in total. A split or error leaves the count and
 both byte buffers unchanged. The `replay_part` proof links the generated
 opening and closing layouts to all the paired rows in between. Their
@@ -1069,7 +1069,7 @@ word and carry as 0 through 2. Subtraction, its low word and borrow use
 3 through 5. Selection uses 6. Inlining, predicate admission, Rust and
 proof emission, and circuit lowering use the same decoded fields. Rust
 supplies the node variant and operands, then binds the returned fields.
-[Verus](src/column.rs) checks each interpretation against the original
+[Verus](src/backend.rs) checks each interpretation against the original
 node, including the high output and the order of both selection arms.
 
 `emit_plan` reads the original SSA node before any
@@ -1086,7 +1086,7 @@ high words and rejects a wrap for exact arithmetic.
 A selection uses the second conversion. For MAX + 1 the carry is 1
 and the low word is 0. Each gets a temporary even though the body records
 the pair once. A predicate borrow always has its own record.
-[Verus](src/column.rs) checks operand lookup, arithmetic, error priority
+[Verus](src/backend.rs) checks operand lookup, arithmetic, error priority
 and the exact additions to both buffers. A rejected node changes neither.
 [trace_key](bootstrap/word.omega) indexes only body limbs. Its key keeps
 the operation and the full tag and value of each of the three sources
@@ -1110,7 +1110,7 @@ one a template number and a slice of operand sources. For a subtraction
 with an incoming borrow `t1`, executable Rust first checks `t1 <= 1`,
 then computes the widened difference and writes the low word or the
 outgoing flag. The contract uses signed integers and skips the bit check.
-Literal bits 0 and 1 also need no executable check. [Verus](src/column.rs)
+Literal bits 0 and 1 also need no executable check. [Verus](src/backend.rs)
 checks the order and exact argument sequence against the original node.
 [Omega](bootstrap/rust.omega) binds each source to the statement
 number or one complete operand and supplies its prefix and suffix.
@@ -1128,14 +1128,14 @@ prior output do not exist at runtime.
 The Rust writer, proof generator, finite encoder and replay all borrow the same ordered SSA views. The independent integer evaluator reads the original definitions. [finite_files](bootstrap/emit.omega) orders the files for each function. If two functions use substitution, each has its own original circuit and map, but only the first writes the shared lemma. [coverage](bootstrap/scout.omega) counts nodes, obligations and fallback cases. A function with arithmetic must take the active branch at least once. A loop contributes one node to the report. Verus checks the per-function choices given the actual counts and the previous publication state. The host binds slots to paths and bytes and only advances the state after successful writes.
 
 [Proof generation](src/proof.rs) walks the shared function table once.
-For each definition, the [verified writer](src/column.rs) validates the
+For each definition, the [verified writer](src/backend.rs) validates the
 function, prepares the node plans and writes the witness into both MM0 and
 MM1. It preserves function order, checks the cumulative conversion count
 and stops on the first error. Replay prepares those plans once per batch
 of up to 256 rows.
 Each row starts with empty temporary and conversion buffers. The generated
 `row` supplies the next phase and the exact SSA range to visit.
-[Verus](src/column.rs) checks the production traversal and its progress.
+[Verus](src/backend.rs) checks the production traversal and its progress.
 On success there is one temporary per node. On fallback only the predicate
 prefix has run and the last conversion records a failed guard. This assumes
 the supplied SSA, predicate boundary, comparison lists and loop parameters
@@ -1158,7 +1158,7 @@ such query builds the table. A typed identity such as `x + 0` can return
 `x` directly. Reused and newly appended operations retain the requested
 width check. Only appending spends a slot.
 
-[Verus](src/syntax.rs) checks the lookup, the optional probe, the returned
+[Verus](src/ir.rs) checks the lookup, the optional probe, the returned
 slot and width obligation, and preservation of the original body and its
 cached representatives. Equivalence assumes the values satisfy the body's
 operations and literal values. [Rust](src/front.rs) supplies the previous
@@ -1171,7 +1171,7 @@ Successful contracts try the original SSA keys first. On a miss,
 recognize `x+0`, `0+x`, `x-0` and same-source subtraction. For example,
 `x+(y-y)` retains both operations and the difference has bounds `[0,0]`.
 Equal witness values alone cannot justify replacing `y-z` with zero.
-[Verus](src/syntax.rs) checks the actual table construction for each
+[Verus](src/ir.rs) checks the actual table construction for each
 prefix, the complete operation keys and the values returned by lookup.
 Rust supplies the ordered body and binds temporaries to their definitions.
 Width, overflow and call checks remain active. Each same-wire subtraction
@@ -1194,14 +1194,14 @@ Every new node must be an addition reached from the contract sum.
 The compiler conservatively rejects regrouping if a width check or
 call precondition needs a new temporary.
 
-[Rust](src/syntax.rs) visits both sides in one reverse SSA pass and
+[Rust](src/ir.rs) visits both sides in one reverse SSA pass and
 stores two counts per source. [Omega](bootstrap/word.omega) decides
 which additions to split and compares the counts. A body addition is split
 when either side uses it. Only a live addition on the written side can
 extend the body. A count above `2^64 - 1` stops the match. Every lookup
 hit is checked for a valid slot and the complete source identity.
 
-[Verus](src/syntax.rs) interprets addition over natural numbers. Each
+[Verus](src/ir.rs) interprets addition over natural numbers. Each
 split and count update preserves both totals. On acceptance the totals
 are equal and every added node is bounded by the checked total. This
 assumes the supplied SSA and body boundary, bindings of temporaries to
@@ -1313,7 +1313,7 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 [Column arithmetic](bootstrap/column.omega) drives the concrete proof from the low bit up. `bit_route` chooses whether to stop, supplies the MM1 operation tag and names each MM0 cell with the original bits. For subtraction it complements the second input and incoming borrow before calling `total` and `reduce`. A sum of at least two then means no borrow. `bit_check` chooses the outgoing bit, the live branch and whether to descend or stop. When both inputs run out, [the terminal layout](bootstrap/emit.omega) gives `n0` for zero, `( b1 n0 )` for a carry or `deficit` for a borrow. For example, `0 - 1` produces `( s010 dead deficit )`. The borrow is valid. The conversion for `0 + 0` ends immediately.
 
-The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/column.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
+The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/backend.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
 
 [Omega](bootstrap/emit.omega) emits the two pieces around each child term.
 `bit_frame` supplies seven bytes for the expected digit and fourteen for
@@ -1324,14 +1324,14 @@ signed terminal with a separate `i128` result. Rust halves the signed
 remainder and supplies its sign and both words of `n` or `-1-n` for
 negative values. Omega checks both words, so `1` and `1 + 2^64` cannot
 both close a carry. A mismatch returns
-`PROOF_GAP`. [Verus](src/column.rs) proves that `write_terms` succeeds
+`PROOF_GAP`. [Verus](src/backend.rs) proves that `write_terms` succeeds
 exactly for the arithmetic result, appends both complete MM0 expressions
 in order and returns the MM1 operation tag. Halving the two inputs takes
 at most 64 frames before the terminal. [Rust](src/proof.rs) supplies the
 operands and reference value, checks UTF-8 and discards both private
 buffers on error. This proof covers one conversion given those inputs.
 
-The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four pairs of input slots. [Verus](src/column.rs) checks every slot bound and all Boolean assignments consistent with constant and shared wires. Equal nonconstant XOR inputs keep all four steps for the OS01 substitution proof.
+The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four pairs of input slots. [Verus](src/backend.rs) checks every slot bound and all Boolean assignments consistent with constant and shared wires. Equal nonconstant XOR inputs keep all four steps for the OS01 substitution proof.
 
 The generated `wire_key` sorts the two NAND inputs. `wire_slot` accepts only existing operands and selects reuse, append, or append with a two-way complement entry for tied inputs. At wire 65,535 a full table can reuse a gate but cannot append one. Both OC01 emission and OS01 reconstruction use these rules. `inverse` chooses a constant, a cached complement or a new tied NAND. Verus checks these decisions. [Rust](src/finite.rs) stores gates and substitution sites and looks up the entries. The proof assumes each lookup returns the correct entry.
 
@@ -1339,7 +1339,7 @@ The generated `wire_key` sorts the two NAND inputs. `wire_slot` accepts only exi
 
 [Gate actions](bootstrap/column.omega) stop, copy, invert or request a
 NAND. [Bit actions](bootstrap/wiring.omega) check each opcode and input
-against the last filled slot, including unused rows. [Verus](src/column.rs)
+against the last filled slot, including unused rows. [Verus](src/backend.rs)
 checks the values on the returned wires for the executed gate sequence,
 both outputs of a seven-row bit plan, and the compact borrow chain of
 five NANDs or its unchanged input. For each fixed input this assumes
@@ -1354,7 +1354,7 @@ order. OS01 starts with its tag, then one two-byte image per original
 gate and ten bytes per site (output ID and four bindings). Each witness
 word occupies eight bytes, least significant byte first.
 
-[Verus](src/column.rs) reads the fields back and proves the complete
+[Verus](src/backend.rs) reads the fields back and proves the complete
 OC01 header, length and every gate in order. The caller asserts that
 the gate count fits in a `u16`. Verus also checks the witness length
 and word order, including the second copy of the original inputs for
@@ -1382,7 +1382,7 @@ branch and fault returned by each comparison.
 
 For ordinary functions and countdowns, Omega supplies five fields per row
 of the wiring plan. They identify the action, the first index, the exclusive
-end and two operands. The same [loop](src/column.rs) skips empty ranges and
+end and two operands. The same [loop](src/backend.rs) skips empty ranges and
 stops on the first error. Verus proves that successful traversal issues each
 call in order, assuming the host records one call per visit.
 
@@ -1394,7 +1394,7 @@ inversion either saves the fallback flag or reports a missing guard
 failure on an enabled branch. [Operand lookup](bootstrap/body.omega)
 rejects undeclared inputs, input numbers above 1022 and unfinished SSA
 rows before reading their wires. Rust supplies the tables and their sizes,
-executes gate requests and stores results. [Verus](src/column.rs) checks
+executes gate requests and stores results. [Verus](src/backend.rs) checks
 the original request, including aliased slots, the appended SSA value,
 the decrement without borrow and which slots remain untouched.
 
@@ -1438,7 +1438,7 @@ running step, and the exit bound on a stopped step. With initial value
 state 3 must decrease, even though repeated subtraction from 11 never
 visits 3. Verus checks the order, operand sources and branch conditions.
 
-[Verus](src/column.rs) follows the actual arithmetic circuit through
+[Verus](src/backend.rs) follows the actual arithmetic circuit through
 all 64 positions. At each step the low bits plus the outgoing carry
 (or minus the outgoing borrow) at its binary weight equal the exact
 integer result so far. For flag-only chains the proof bounds the
@@ -1498,7 +1498,7 @@ a duplicate still fits and a new pair fails.
 For `x <= span`, the final borrow of `span - x` is zero. This also bounds
 the top result word by the top word of `span`. For example, subtracting
 `[3,0]` from `[0,1]` at 65 bits gives `[18446744073709551613,0]`.
-[Verus](src/column.rs) checks that both operands and the incoming borrow
+[Verus](src/backend.rs) checks that both operands and the incoming borrow
 match the constrained subtraction. The proof assumes the recorded borrow
 values follow the SSA operations and the supplied comparisons hold.
 [Rust](src/proof.rs) supplies preconditions and adds guards only on the
@@ -1515,7 +1515,7 @@ left. It retains both zeros in `100`, emits `0` for either sign of zero
 and chooses the minus sign in an LRAT literal such as `-637`. MM1 keeps
 its own negative expression `{0 - 637}`. Generated code, width instance
 names, SMT queries, theorem and replay numbers use the same decimal digits.
-[Rust](src/syntax.rs) supplies the quotient and remainders and stores
+[Rust](src/ir.rs) supplies the quotient and remainders and stores
 the bytes in a 40-byte buffer. Verus reads the suffix from left to right
 to check its full `u128` value, sign, length and absence of leading zeros.
 It also proves the loop terminates. [The writer](src/emit.rs) appends
@@ -1530,7 +1530,7 @@ backends still receive the original node order. A hit reuses the first
 slot even at the 4,096-node limit. Rewinding a temporary sum removes the
 corresponding rows and directory entries.
 
-[Verus](src/column.rs) checks the order, coverage, exact hits, misses,
+[Verus](src/backend.rs) checks the order, coverage, exact hits, misses,
 insertion, suffix removal and reuse of the first representative. It also
 checks that exchanging the two inputs of an addition preserves its key
 and exact sum. [Rust](src/front.rs) supplies the local body, binds each
@@ -1564,7 +1564,7 @@ template only after every field has been consumed. The first 128 bytes
 can contain data and position 128 must terminate a full template.
 Expanding `@/@` with `a@` and `水` produces `a@/水`.
 
-[Verus](src/column.rs) checks the entire `column::render` loop for
+[Verus](src/backend.rs) checks the entire `column::render` loop for
 termination, exact output bytes, consumption of each field once in
 order, and the position and field of each rejection. The caller supplies
 the fields in order. The proof and Rust writers use cached rows.
@@ -1591,7 +1591,7 @@ The generated `visit` step skips disabled actions and empty ranges. Definitions 
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. For a selection, `statement_plan` uses `direct_arm` to choose the already computed true arm only in executable code. The plan supplies the live field count and each row’s range. A scalar statement needs one copy of its number, a high word needs two, and a low word needs four. Omega reuses the preceding byte range only for the same source. Rust stores the ranges and fills the template. An operand such as `x[0]` still denotes an input. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 
-[Verus](src/column.rs) checks each successful file write from the supplied initial bytes through the last visit. The proof follows both plans, including the bytes appended by each definition, statement, local check and dispatch arm. [backend_functions](src/column.rs) projects each definition once. Verus checks all 13 fields and their position in the table, including the original definition, witness, SSA, predicate boundary and ordered local checks. The proof writer, Rust writers and differential check use the same table. For driver number `i`, the independent evaluator reads the original definition borrowed by entry `i`. The generated [output plan](bootstrap/emit.omega) starts with proof generation (slot 4), adds the library and driver (slots 2 and 3) for `--emit-module`, and ends with the standalone program (slot 7). Verus checks the complete sequence. Rust invokes each writer and checks the proof before staging Rust sources. Rust supplies the ordered definitions and template cache, checks final UTF-8 and invokes external tools. The plans use one row number for each of 43 templates. For example, rows 24 and 25 both take three fields but emit `checked_add` and `checked_sub` respectively. [rust_cell](bootstrap/program.omega) selects the value for that row from nine groups of Omega functions. Verus checks all positions from 0 through 128 against the generated functions' contracts, including the transpose into complete rows. Template text and the meaning of the resulting Rust still need separate checks. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
+[Verus](src/backend.rs) checks each successful file write from the supplied initial bytes through the last visit. The proof follows both plans, including the bytes appended by each definition, statement, local check and dispatch arm. [backend_functions](src/backend.rs) projects each definition once. Verus checks all 13 fields and their position in the table, including the original definition, witness, SSA, predicate boundary and ordered local checks. The proof writer, Rust writers and differential check use the same table. For driver number `i`, the independent evaluator reads the original definition borrowed by entry `i`. The generated [output plan](bootstrap/emit.omega) starts with proof generation (slot 4), adds the library and driver (slots 2 and 3) for `--emit-module`, and ends with the standalone program (slot 7). Verus checks the complete sequence. Rust invokes each writer and checks the proof before staging Rust sources. Rust supplies the ordered definitions and template cache, checks final UTF-8 and invokes external tools. The plans use one row number for each of 43 templates. For example, rows 24 and 25 both take three fields but emit `checked_add` and `checked_sub` respectively. [rust_cell](bootstrap/program.omega) selects the value for that row from nine groups of Omega functions. Verus checks all positions from 0 through 128 against the generated functions' contracts, including the transpose into complete rows. Template text and the meaning of the resulting Rust still need separate checks. Rust also retains the token buffer, grammar table initialization, recursion, node storage and lookup, parts of the grammar and type checks, SSA assembly, output buffers, proof scheduling and circuit storage.
 
 [SSA wiring](bootstrap/wiring.omega) selects the operands of arithmetic,
 byte and comparison nodes. Equal high words preserve the comparison of
@@ -1601,7 +1601,7 @@ for every output word. Inlining substitutes each live operand in its original
 order, even when the lookup key sorts a sum. Guards can compute only
 subtraction borrows. Fallbacks read inputs or constants.
 
-[Verus](src/column.rs) checks the ordered node fields, substitutions and
+[Verus](src/backend.rs) checks the ordered node fields, substitutions and
 branch restrictions. [Rust](src/front.rs) traverses words and source
 nodes, looks up names, interns nodes, stores results and reports errors.
 
@@ -1674,7 +1674,7 @@ every byte before accepting a candidate.
 
 The production [front end](src/front.rs) can parse source into typed SSA
 without the Rust writer, solver, circuits or proof generator. Its
-[syntax module](src/syntax.rs) includes the lexer. Together they use the
+[syntax module](src/syntax.rs) and [SSA definitions](src/ir.rs) use the
 generated modules for `tokens`, `scanner`, `text`, `terminal`, `word`, `decl`,
 `validation`, `body`, `operand`, `wiring`, `ssa` and `expr`. The full compiler
 reuses these definitions through [column.rs](src/column.rs). Omega selects
@@ -1684,6 +1684,14 @@ and both writers share the decimal routine in [text.omega](bootstrap/text.omega)
 Handwritten Rust still handles traversal, bindings, storage, assembly of
 typed nodes and diagnostics. Independent compilation of the front end
 does not establish independent regeneration of the compiler.
+
+Both [writers](src/backend.rs) borrow the same typed functions from
+[ir.rs](src/ir.rs). Given those functions, their contracts and complete
+witnesses, the writers can build and run without the parser or lexer.
+The proof writer also takes the pinned genesis and tactic. The complete
+[compiler](src/column.rs) joins the front end and both writers for the
+same production build and Verus check. Rust still traverses the tables
+and dispatches the generated actions.
 
 The production [lexer](src/lexer.rs) reads source bytes with just four
 generated modules (`tokens`, `text`, `scanner` and `terminal`). It can build
@@ -1738,7 +1746,7 @@ The depth-first search follows known values without propagating again.
 Omega requires both selection arms to precede their definition and chooses
 the branch order, the assumption slot and the comparison prefix to restore.
 A known test still contributes its dependencies to the input sweep. The
-[verified loop](src/column.rs) checks descent through earlier temporaries
+[verified loop](src/backend.rs) checks descent through earlier temporaries
 and decreasing input ranges. Each new assumption consumes a slot within
 the 128-literal limit. Each sibling visit or parent merge follows a
 strictly increasing proof ID. Failed writes stop the search. Omega sets
@@ -1760,7 +1768,7 @@ in their original order using the final value of each variable. The third
 consumes clauses in arrival order, including those added by new units.
 For each assumption and each derived unit, Omega wakes the opposite sign.
 For example, setting `x` true wakes `-x -y -z` and skips `x z`.
-[Verus](src/column.rs) checks that the omitted literal is true. No
+[Verus](src/backend.rs) checks that the omitted literal is true. No
 assigned value changes during that propagation pass. An exhausted queue
 still returns the partial assignment for search.
 
@@ -1769,7 +1777,7 @@ at most 65,533 gates, with three clauses per gate, four initial units
 and at most 16,384 learned clauses. Learned reasons keep their actual
 proof IDs. Search considers both lists when looking for open inputs.
 
-[Verus](src/column.rs) checks the signed word conversion, the exact
+[Verus](src/backend.rs) checks the signed word conversion, the exact
 clauses, NAND equivalence, each cached state against the signed literal's
 truth value, propagation positions and values,
 branch decisions, identifiers, signs and bounds. A unit reduces the number

@@ -984,6 +984,64 @@
       }
     },
     {
+      "path": "src/ir.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "src/column.rs",
+            "operation": "verify.columns"
+          }
+        ]
+      }
+    },
+    {
+      "path": "src/backend.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "src/column.rs",
+            "operation": "verify.columns"
+          }
+        ]
+      }
+    },
+    {
       "path": "src/syntax.rs",
       "owner": "compiler",
       "surface": "product",
