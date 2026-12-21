@@ -559,6 +559,54 @@ fn validation_preserves_the_first_failure_across_passes_and_node_forms() {
 }
 
 #[test]
+fn validation_reads_every_operand_but_skips_unused_slots() {
+    use column::{Atom::*, Node::*, Op::*, ValidationError};
+    let mut f = front::Function::default();
+    for code in 0..7 {
+        let len = match code { 0 | 3 => 2, 6 => 4, _ => 3 };
+        let node = |[x,y,c,d]: [column::Atom;4]| match code {
+            0 => Binary(Add,x,y),
+            3 => Binary(Sub,x,y),
+            6 => Select { left:x, right:y, yes:c, no:d },
+            _ => Limb { op: if code < 3 { Add } else { Sub }, x,y,carry:c,high:code == 2 || code == 5 },
+        };
+        let good = [Const(7),Const(2),Const(1),Const(5)];
+        f.nodes = vec![node(good)];
+        assert_eq!(f.backend().validate(),Ok(()));
+        for slot in 0..len {
+            for missing in [Param(0),Param(usize::MAX),Temp(0),Temp(usize::MAX)] {
+                let mut args = good;
+                args[slot] = missing;
+                f.nodes[0] = node(args);
+                assert_eq!(f.backend().validate(),Err(ValidationError::Node(0,4)),
+                    "code={code} slot={slot} missing={missing:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn validation_checks_both_arms_and_carry_before_using_evidence() {
+    use column::{Atom::*, Node::*, Op::*, ValidationError::*};
+    let mut f = front::Function {
+        inputs: 1, witness: vec![2], requires: vec![(Param(0),Const(10))],
+        nodes: vec![Binary(Add,Param(0),Const(3)), Binary(Sub,Temp(0),Param(0)),
+                    Select { left: Const(1), right: Const(2), yes: Temp(1), no: Const(9) }],
+        ..Default::default()
+    };
+    f.checks.push(((Temp(2),Const(3)),column::Origin::Width));
+    assert_eq!(f.backend().validate(),Ok(()));
+    f.nodes[2] = Select { left: Const(1), right: Const(2), yes: Temp(1), no: Param(1) };
+    assert_eq!(f.backend().validate(),Err(Node(2,4)));
+    f.nodes[1] = Limb { op: Sub, x: Temp(0), y: Temp(0), carry: Temp(1), high: true };
+    assert_eq!(f.backend().validate(),Err(Node(1,4)));
+    f.nodes[1] = Limb { op: Sub, x: Temp(0), y: Temp(0), carry: Const(2), high: true };
+    assert_eq!(f.backend().validate(),Err(Node(1,3)));
+    f.nodes[0] = Binary(Sub,Param(1),Param(1));
+    assert_eq!(f.backend().validate(),Err(Node(0,4)));
+}
+
+#[test]
 fn validation_admits_sizes_and_witness_before_allocating_ranges() {
     use column::{Atom::*, Node::Binary, Op::Add, ValidationError::*};
     let node = Binary(Add, Param(0), Const(0));
@@ -629,17 +677,23 @@ fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
 
 #[test]
 fn subtraction_and_local_checks_use_only_their_own_evidence() {
-    use column::{Atom::*, Node::*, Op::*, Inspection::*, Evidence::*};
+    use column::{Atom::*, Node::*, Op::*, Evidence::*};
     let (x,y,c) = (Param(1),Param(0),Temp(7));
     for op in [Sub,Add] {
         for high in [false,true] {
-            let Arithmetic(actual,limb,a,b,carry,q) =
-                column::inspect(Limb { op, high, x, y, carry: c }) else { panic!() };
-            assert_eq!((actual,limb,a,b,carry),(op,Some(high),x,y,Some(c)));
+            let plan = column::inspect(Limb { op, high, x, y, carry: c });
+            assert_eq!((plan.op,plan.limb),(Some(op),Some(high)));
+            assert_eq!(&plan.words[..plan.used], &[x,y,c]);
+            assert_eq!(plan.probe, u64::from(op == Sub));
+            let q = plan.query;
             assert_eq!(column::evidence(q,false),if op == Sub && !high { Borrow } else { Absent });
             assert_eq!(column::evidence(q,true),if op == Sub { Direct } else { Absent });
         }
-        let Arithmetic(_,None,_,_,None,q) = column::inspect(Binary(op,x,y)) else { panic!() };
+        let plan = column::inspect(Binary(op,x,y));
+        assert_eq!((plan.op,plan.limb),(Some(op),None));
+        assert_eq!(&plan.words[..plan.used], &[x,y]);
+        assert_eq!(plan.probe, if op == Sub { 2 } else { 0 });
+        let q = plan.query;
         assert_eq!(column::evidence(q,false),if op == Sub { Path } else { Absent });
     }
     for call in [false,true] {

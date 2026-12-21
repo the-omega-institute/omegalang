@@ -149,6 +149,15 @@ A failed branch requires identical operands. A guard can narrow a body
 input even when only a local check remains. It cannot narrow its own input
 predicate.
 
+For each node, [inspection](bootstrap/validation.omega) requests two operands
+for exact arithmetic, three for a limb including its incoming bit, or four
+for a choice including both arms. Only exact subtraction tries cancellation
+or recovers a summand before asking for order evidence. The validator uses
+[source](bootstrap/body.omega) to reject undeclared inputs and references
+to future definitions. Padding never requires an input. Verus checks the
+requested prefix, the intervals and the source and offset used by a choice.
+Rust supplies the node and its previously checked definitions.
+
 [Verus](src/column.rs) checks the six pass slots, the segment cursors,
 access to prior intervals, and the index and error code on a rejected
 node. Omega sets the guard visibility and selects cancellation, recovery
