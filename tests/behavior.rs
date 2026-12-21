@@ -244,6 +244,63 @@ fn guard_extends_the_precondition_prefix_without_evaluating_success_on_failure()
 }
 
 #[test]
+fn procedure_retries_missing_and_wrong_tokens_on_the_selected_stream() {
+    use column::{Cursor, Phase, procedure};
+    let bad = front::lex("typo").unwrap();
+    // The host reads expressions and blocks between requests. Supply only
+    // the fixed words and leave the start of the next definition in place.
+    for (first, paired, live, saved, requests) in [
+        ("return", false, "fn", "ensures", 4),
+        ("if", true, "if { else { } fn",
+         "ensures result . 0 == true ==> ensures result . 0 == false ==> ( ) &&", 8),
+        ("while", false, "fn", "", 1),
+    ] {
+        let mut plan = procedure(front::lex(first).unwrap()[0].body, paired, 1, false, true);
+        let words = front::lex(live).unwrap();
+        let contract = front::lex(saved).unwrap();
+        let mut body = Cursor { tokens: &words, position: 4096 - words.len() };
+        let mut post = Cursor { tokens: &contract, position: 13 };
+        let mut seen = 0;
+        loop {
+            // Both probes must fail at a fixed word. A request or stop
+            // succeeds with empty streams and consumes neither stream.
+            let mut a = Cursor { tokens: &[], position: body.position };
+            let mut b = Cursor { tokens: &[], position: post.position };
+            match plan.next(&mut a, &mut b) {
+                Ok(None) => break,
+                Ok(Some(phase)) => {
+                    assert_ne!(phase, Phase::Matched);
+                    assert!(seen < requests);
+                    seen += 1;
+                }
+                Err((code, raw)) => {
+                    assert_eq!(raw, "");
+                    assert_eq!((a.position, b.position), (body.position, post.position));
+                    let in_body = body.tokens[0].raw != "fn";
+                    let (mut x, mut y) = (body, post);
+                    let target = if in_body { &mut x } else { &mut y };
+                    assert_eq!(code, target.tokens[0].body);
+                    target.tokens = &bad;
+                    assert_eq!(plan.next(&mut x, &mut y), Err((code, "typo")));
+                    assert_eq!((x.position, y.position), (body.position, post.position));
+                    let (i, j) = (body.position, post.position);
+                    assert_eq!(plan.next(&mut body, &mut post), Ok(Some(Phase::Matched)));
+                    assert_eq!((body.position, post.position),
+                        if in_body { (i + 1, j) } else { (i, j + 1) });
+                    continue;
+                }
+            }
+            assert_eq!((a.position, b.position), (body.position, post.position));
+        }
+        assert_eq!(seen, requests);
+        assert_eq!(post.position, 13 + contract.len());
+        assert!(post.tokens.is_empty());
+        assert_eq!(plan.next(&mut body, &mut post), Ok(None));
+        assert_eq!((body.position, body.tokens[0].raw), (4095, "fn"));
+    }
+}
+
+#[test]
 fn procedure_reports_the_first_failure_in_execution_order() {
     let pair = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
         ensures result.0==true ==> (x>=y && result.1==x-y)

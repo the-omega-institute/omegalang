@@ -6836,7 +6836,7 @@ verus! {
             22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,1]),
         look != 14 && !pair ==> r.code@.take(7) == seq![7u64,4,43,46,22,40,44],
 ))]
-fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
+pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
     let (_, code) = generated_body::omega_procedure(
         [look, pair as u64, inputs as u64, reg as u64, same as u64]);
     #[cfg(verus_keep_ghost)]
@@ -6889,20 +6889,23 @@ impl Procedure {
     pub(crate) fn next<'a>(&mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>)
         -> Result<Option<Phase>, (u64, &'a str)>
     {
-        if self.at == self.code[0] as usize { return Ok(None); }
-        let saved = self.at >= self.code[1] as usize;
         let op = self.code[self.at];
-        let phase = if op < 40 {
-            let c = if saved { post } else { body };
-            if c.take(1, Slot::Body(op)).is_err() {
-                return Err((op, if c.tokens.is_empty() { "" } else { c.tokens[0].raw }));
+        let (_, [event, saved, next]) = generated_tokens::omega_procedure_step([
+            self.at as u64, self.code[0], self.code[1], op,
+            if body.tokens.is_empty() { 0 } else { body.tokens[0].body },
+            if post.tokens.is_empty() { 0 } else { post.tokens[0].body },
+        ]);
+        self.at = next as usize;
+        let c = if saved == 1 { post } else { body };
+        match event {
+            0 => Ok(None),
+            1 => Err((op, if c.tokens.is_empty() { "" } else { c.tokens[0].raw })),
+            2 => {
+                c.take(1, Slot::Span).unwrap();
+                Ok(Some(Phase::Matched))
             }
-            Phase::Matched
-        } else {
-            branch(saved, op)
-        };
-        self.at += 1;
-        Ok(Some(phase))
+            _ => Ok(Some(branch(saved == 1, op))),
+        }
     }
 }
 
