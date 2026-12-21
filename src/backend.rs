@@ -38,15 +38,26 @@ pub struct TraceStep {
     pub(crate) sub: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairStep {
+    Write(u64, usize),
+    Done,
+    Invalid,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if count > 4072 || count < 2 || i >= count { None }
-        else if i == 0 { Some(0u64) }
-        else if i + 1 == count { Some(2u64) }
-        else { Some(1u64) }),
+    ensures r == (if count > 4072 || count < 2 || i > count { PairStep::Invalid }
+        else if i == count { PairStep::Done }
+        else { PairStep::Write(if i == 0 { 0 } else if i + 1 == count { 2 } else { 1 },
+                               (i + 1) as usize) }),
 ))]
-pub fn proof_slot(i: usize, count: usize) -> Option<u64> {
-    let (_, [slot]) = generated_emit::omega_proof_slot([i as u64, count as u64]);
-    if slot == 3 { None } else { Some(slot) }
+pub fn proof_slot(i: usize, count: usize) -> PairStep {
+    let [slot, next] = generated_emit::omega_proof_slot([i as u64, count as u64]).1;
+    match slot {
+        3 => PairStep::Done,
+        4 => PairStep::Invalid,
+        _ => PairStep::Write(slot, next as usize),
+    }
 }
 
 // Intervals are half open. Only phases 1 and 5 visit SSA nodes.
@@ -777,15 +788,15 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires i < len, 2 <= len <= 4072,
+    requires i < _len, 2 <= _len <= 4072,
+        slot == if i == 0 { 0int } else if i + 1 == _len { 2 } else { 1 },
     ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
-        r.is_ok() ==> paired(t@,c,label@,i as int,len as int,
+        r.is_ok() ==> paired(t@,c,label@,i as int,_len as int,
             old(target)@,final(target)@,old(proof)@,final(proof)@),
 ))]
-fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
+fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, slot: u64,
               target: &mut Vec<u8>, proof: &mut Vec<u8>,
               expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<(), PairError> {
-    let Some(slot) = proof_slot(i,len) else { return Err(PairError::Slot) };
     let plan = row_output(slot,c);
     let name = trace_name(t,&plan,slot,i,label)?;
     let n = plan.value;
@@ -843,9 +854,9 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
         assert(mm1_line(t@,c,name@,old(proof)@,proof@));
         assert(theorem_name(t@,slot as int,i as int,label@,name@));
         assert(target.len() <= 8388608 && proof.len()+3 <= 8388608);
-        assert(slot == if i == 0 { 0int } else if i+1 == len { 2 } else { 1 });
+        assert(slot == if i == 0 { 0int } else if i+1 == _len { 2 } else { 1 });
         reveal(paired);
-        assert(paired(t@,c,label@,i as int,len as int,old(target)@,target@,old(proof)@,proof@));
+        assert(paired(t@,c,label@,i as int,_len as int,old(target)@,target@,old(proof)@,proof@));
     }
     Ok(())
 }
@@ -858,7 +869,6 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, len: usize,
 ))]
 pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
                    target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<(), PairError> {
-    if cells.len() < 2 || cells.len() > 4072 { return Err(PairError::Slot); }
     let (a,p) = (target.len(),proof.len());
     // At most 64 binary frames plus a nine-byte terminal per conversion.
     let mut expected = Vec::with_capacity(64 * 7 + 9);
@@ -866,19 +876,28 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
     proof! { reveal(pairs); }
-    while i < cells.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            2 <= cells.len(), cells.len() <= 4072, i <= cells.len(),
+            i <= cells.len(), i == 0 || (2 <= cells.len() && cells.len() <= 4072),
             verus_proof_expr!(a == old(target)@.len() && p == old(proof)@.len()),
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
             verus_proof_expr!(pairs(t@,cells@,label@,i as int,old(target)@,target@,old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((cells.len()-i,));
+        let (slot, next) = match proof_slot(i, cells.len()) {
+            PairStep::Invalid => {
+                #[cfg(verus_keep_ghost)]
+                proof! { reveal(pairs); }
+                return Err(PairError::Slot);
+            }
+            PairStep::Done => return Ok(()),
+            PairStep::Write(slot, next) => (slot, next),
+        };
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
-        let r = write_pair(t,label,cells[i],i,cells.len(),target,proof,&mut expected,&mut actual);
+        let r = write_pair(t,label,cells[i],i,cells.len(),slot,target,proof,&mut expected,&mut actual);
         #[cfg(verus_keep_ghost)]
         proof! {
             still_present(old(target)@,prev@.0,target@);
@@ -893,9 +912,8 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
         proof! {
             more_pairs(t@,cells@,label@,i as int,old(target)@,prev@.0,target@,old(proof)@,prev@.1,proof@);
         }
-        i += 1;
+        i = next;
     }
-    Ok(())
 }
 
 pub struct ProofBlock {

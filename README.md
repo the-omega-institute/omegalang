@@ -1058,7 +1058,11 @@ with two conversions.
 
 [proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
 operand order, number of conversions and name suffix for the concrete
-witness trace. A selection records the difference of the compared words
+witness trace. For both witnesses and replay, `proof_slot` advances one
+position per MM0/MM1 pair. It reports completion only at the exact end
+of a trace with 2 to 4,072 conversions. It rejects longer or shorter
+traces and positions past the end. Rust restores both buffers if a write
+fails. A selection records the difference of the compared words
 and the selected value. A limb records its arithmetic and the incoming
 carry or borrow. The low word and its flag share a single recording of
 the same operation, operands and carry, whichever appears first in the
