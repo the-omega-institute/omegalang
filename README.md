@@ -1451,10 +1451,11 @@ The kernel checks the submitted certificates.
 
 [Token rules](bootstrap/tokens.omega) classify bytes, choose the longest operator and decide when to extend or finish a word, skip whitespace or consume a comment. After a continue event, `ascii_run` reads full eight-byte blocks using a left fold. It stops before a delimiter, a mode change or a non-ASCII byte. The single-character scanner handles the next transition and any short tail.
 
-For each decimal byte, `decimal_path` chooses rejection, an ordinary digit,
-or the final digit at prefix 1844674407370955161. The last case permits
-only 0 through 5. The generated arithmetic computes ten times the prefix
-plus the digit with checked additions. [Verus](src/column.rs) proves that
+For each source or model byte, [digit_inputs](bootstrap/tokens.omega) uses
+`decimal_path` to select the valid range and bound both arithmetic inputs.
+`read_digit` returns the acceptance flag and value. At prefix
+1844674407370955161, only digits 0 through 5 fit. Both arms stay in range
+even for invalid bytes. [Verus](src/column.rs) proves that
 `read_decimal` accepts exactly nonempty sequences of ASCII digits whose
 value fits in a U64 and returns that value. Source literals may have leading
 zeroes. Solver model names still require the exact spelling of each index.
@@ -1507,7 +1508,9 @@ success path. The finite circuit still checks the actual result and carry.
 
 [Rust templates](bootstrap/rust.omega) supply scalar statements and operand references for Rust and Verus. [Emission rules](bootstrap/emit.omega) supply MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
-The generated `decimal_pair` writes two digits at a time from right to
+The generated [decimal_pair](bootstrap/emit.omega) supplies two bytes,
+the number of digits to keep, the sign byte and whether to continue.
+It retains both zeros in `100`, emits `0` for either sign of zero
 left. It retains both zeros in `100`, emits `0` for either sign of zero
 and chooses the minus sign in an LRAT literal such as `-637`. MM1 keeps
 its own negative expression `{0 - 637}`. Generated code, width instance

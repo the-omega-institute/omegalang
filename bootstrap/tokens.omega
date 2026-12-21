@@ -76,13 +76,6 @@ fn decimal_path(n: U64, c: U64) -> U64
     return select(c <= 47, 0, select(c <= 57, path, 0));
 }
 
-fn decimal_digit(c: U64) -> U64
-    witness(c=57)
-    requires 48 <= c && c <= 57
-    ensures result == c - 48
-{
-    return c - 48;
-}
 
 fn decimal_append(n: U64, d: U64) -> U64
     witness(n=12,d=3)
@@ -95,12 +88,27 @@ fn decimal_append(n: U64, d: U64) -> U64
     return eight + twice + d;
 }
 
-fn decimal_last(d: U64) -> U64
-    witness(d=5)
-    requires d <= 5
-    ensures result == 18446744073709551610 + d
+// Clamp both arms before arithmetic. A failed parse has no usable digit.
+fn digit_inputs(n:U64,c:U64) -> Reg[4]
+    witness(n=1844674407370955161,c=53)
+    requires c<=255
+    ensures result==[decimal_path(n,c),select(n<=1844674407370955160,n,0),
+        select(select(c<=48,48,c)-48<=9,select(c<=48,48,c)-48,0),
+        select(select(c<=48,48,c)-48<=5,select(c<=48,48,c)-48,0)]
 {
-    return 18446744073709551610 + d;
+    let code=select(c<=48,48,c)-48;
+    return [decimal_path(n,c),select(n<=1844674407370955160,n,0),
+        select(code<=9,code,0),select(code<=5,code,0)];
+}
+
+fn read_digit(path:U64,n:U64,d:U64,last:U64) -> Reg[2]
+    witness(path=2,n=0,d=5,last=5)
+    requires path<=2 && n<=1844674407370955160 && d<=9 && last<=5
+    ensures result==[select(path<=0,0,1),
+        select(path==1,decimal_append(n,d),select(path==2,18446744073709551610+last,0))]
+{
+    return [select(path<=0,0,1),
+        select(path==1,decimal_append(n,d),select(path==2,18446744073709551610+last,0))];
 }
 
 // Unicode White_Space outside ASCII. The ASCII classes belong to kind.
