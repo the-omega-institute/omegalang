@@ -559,10 +559,15 @@ the saved clause is reported only after the body has been read.
 Verus checks the request order, the appended bounds and the predicate
 prefix against the host's reported rows, nodes and cursor.
 The body plan retains local checks for ordinary and flagged returns.
-A countdown carries its own exit proof. [Verus](src/column.rs) checks
-the cursor split and the final binding of the signature, witness,
-nodes, checks and both contracts. Rust still supplies the actual scopes,
-node sequence, ordered checks and empty vector to these routines.
+A countdown carries its own exit proof. [read_function](src/column.rs)
+keeps the signature and witness while the body reader borrows the scope.
+Verus checks that the resulting function has the source name, parameter
+order, input count, output type and exact witness words read from that
+header. Swapping the inputs of a witnessed subtraction changes its meaning
+even when the types and lengths agree. The [Omega branch rule](bootstrap/validation.omega)
+requests separate storage for both the fallback body and its equality.
+The proof assumes Rust supplies the actual scopes, nodes and valid check
+table for each request. Verus checks the table order and cursor boundaries.
 
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return

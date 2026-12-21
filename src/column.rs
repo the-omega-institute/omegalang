@@ -6786,8 +6786,7 @@ pub(crate) struct Procedure {
 pub(crate) enum Phase {
     Matched,
     Guard,
-    Block(bool, u64),
-    Fallback(bool, u64),
+    Block(bool, u64, bool),
     Bind,
     Countdown,
     BadCountdown,
@@ -6843,9 +6842,9 @@ verus! {
         } else {
             match op {
                 40 => Phase::Guard,
-                41 => Phase::Block(true, 1),
-                42 => Phase::Fallback(false, 2),
-                43 => Phase::Block(true, 0),
+                41 => Phase::Block(true, 1, false),
+                42 => Phase::Block(false, 2, true),
+                43 => Phase::Block(true, 0, false),
                 44 => Phase::Countdown,
                 45 => Phase::BadCountdown,
                 _ => Phase::Bind,
@@ -6965,9 +6964,9 @@ verus! {
             &&& if guarded { h[0].0 == Phase::Guard && h[0].1 == Some(guard) && h[0].3 == end && end >= prefix }
                 else { guard.len() == 0 && end == prefix }
             &&& main.is_some() == read
-            &&& read ==> h[j].0 == Phase::Block(true,j as u64) && h[j].2 == main && main.unwrap().bits <= 4096
+            &&& read ==> h[j].0 == Phase::Block(true,j as u64,false) && h[j].2 == main && main.unwrap().bits <= 4096
             &&& other.is_some() == detached
-            &&& detached ==> h[2].0 == Phase::Fallback(false,2) && h[2].3 == 0 && h[2].2.is_some()
+            &&& detached ==> h[2].0 == Phase::Block(false,2,true) && h[2].3 == 0 && h[2].2.is_some()
                 && output_words(h[2].2.unwrap(),ret,other.unwrap()) && all_available(other.unwrap().lanes@)
         }
 
@@ -6984,7 +6983,19 @@ pub(crate) trait BodyTrace {}
 #[cfg(not(verus_keep_ghost))]
 impl<T> BodyTrace for T {}
 
-pub(crate) trait BodyHost<'a>: ContractHost<'a> {
+pub(crate) trait BodyHost<'a>: ContractHost<'a> + Sized {
+    type Storage;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires names.valid(), well_marked(at),
+        ensures r.formals() == names, r.steps().len() == 0, r.reads().len() == 0,
+    ))]
+    fn begin(store: Self::Storage, at: Cursor<'a>, names: Symbols<Value>,
+        binding: Option<(&'a [u8],u64)>, bits: u16, pair: bool, used: bool) -> Self;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.1.valid(),))]
+    fn finish(self) -> (Vec<Node>, Checks, bool);
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)),
         ensures r.is_ok() ==> {
@@ -7021,7 +7032,7 @@ pub(crate) trait BodyHost<'a>: ContractHost<'a> {
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && r.unwrap().0.bits <= 4096
             && final(self).formals() == old(self).formals() && final(self).reads() == old(self).reads()
             && final(self).steps() == old(self).steps().push(
-                (if detached { Phase::Fallback(calls,mode) } else { Phase::Block(calls,mode) },
+                (Phase::Block(calls,mode,detached),
                     None,Some(r.unwrap().0),r.unwrap().1)),
     ))]
     fn block(&mut self, at: &mut Cursor<'a>, calls: bool, mode: u64, detached: bool)
@@ -7055,11 +7066,11 @@ impl Procedure {
                     &&& self.code[1] == if paired { 11int } else { 4 }
                     &&& p.code == self.code && p.valid() && p.at == p.code[1]
                     &&& h.len() == if paired { 3int } else { 1 }
-                    &&& h[j].0 == Phase::Block(true,j as u64)
+                    &&& h[j].0 == Phase::Block(true,j as u64,false)
                     &&& h[j].3 == size && h[j].2.is_some() && output_words(h[j].2.unwrap(),ret,v)
                     &&& if paired {
                         &&& h[0].0 == Phase::Guard && Some(g) == h[0].1 && n == h[0].3 && n >= prefix
-                        &&& h[2].0 == Phase::Fallback(false,2) && h[2].3 == 0
+                        &&& h[2].0 == Phase::Block(false,2,true) && h[2].3 == 0
                         &&& f.is_some() && all_available(f.unwrap().lanes@)
                         &&& h[2].2.is_some() && output_words(h[2].2.unwrap(),ret,f.unwrap())
                     } else { g.len() == 0 && n == prefix && f.is_none() }
@@ -7124,19 +7135,20 @@ impl Procedure {
                         Err(_) => return Err(Return(ReturnError::GuardArithmetic)),
                     };
                 }
-                Phase::Block(calls,mode) => match host.block(body,calls,mode,false) {
-                    Ok((v,n)) => { main = Some(v); size = n; }
-                    Err(e) => return Err(Host(e)),
-                },
-                Phase::Fallback(calls,mode) => {
-                    let (v,n) = match host.block(body,calls,mode,true) {
+                Phase::Block(calls,mode,detached) => {
+                    let (v,n) = match host.block(body,calls,mode,detached) {
                         Ok(x) => x,
                         Err(e) => return Err(Host(e)),
                     };
-                    other = Some(match v.returned(ret,true,n) {
-                        Ok(v) => v,
-                        Err(e) => return Err(Return(e)),
-                    });
+                    if detached {
+                        other = Some(match v.returned(ret,detached,n) {
+                            Ok(v) => v,
+                            Err(e) => return Err(Return(e)),
+                        });
+                    } else {
+                        main = Some(v);
+                        size = n;
+                    }
                 }
                 Phase::Countdown => return Ok(Prepared::Countdown),
                 Phase::BadCountdown => return Err(Return(ReturnError::LoopShape)),
@@ -10635,7 +10647,7 @@ impl<'a> Cursor<'a> {
             &&& final(host).reads().len() == (if sig.pair { 3int } else if d.keep { 1int } else { 0int })
         },
     ))]
-    pub(crate) fn read_definition<H: BodyHost<'a>>(&mut self, open: u64, implicit: &[(usize,u8)],
+    fn read_definition<H: BodyHost<'a>>(&mut self, open: u64, implicit: &[(usize,u8)],
         sig: &Signature<'a>, count: usize, same: bool, binding: Option<(&[u8],u64)>, key: &[u8],
         host: &mut H) -> Result<(Conditions,Definition),ContractError<'a>>
     {
@@ -10756,6 +10768,98 @@ pub(crate) struct Definition {
     pub countdown: Option<Countdown>,
 }
 
+#[derive(Debug)]
+pub(crate) enum DefinitionError<'a> {
+    Header(HeaderError<'a>),
+    Body(&'a str, ContractError<'a>),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // The input words must be those read at the signature's own token offsets.
+    impl<'a> Opening<'a> {
+        spec fn header_for(self, origin: Cursor<'a>, next: Cursor<'a>,
+            binding: Option<(&[u8],u64)>, types: Symbols<Type>) -> bool {
+            &&& origin.tokens.len() > 0 && self.name == origin.tokens[0].raw
+            &&& suffix_of(origin,next) && next.position > origin.position
+            &&& exists|from: Cursor<'a>, to: Cursor<'a>| {
+                &&& suffix_of(origin,from) && from.position == origin.position + 1
+                &&& #[trigger] self.input.complete(from,to,binding,types,false)
+                &&& to.tokens.len() > 0 && to.tokens[0].body == 33
+                &&& suffix_of(to,next) && next.position == to.position + 1
+            }
+        }
+
+        spec fn supplies(self, f: Compiled) -> bool {
+            let i = self.input;
+            &&& f.name@ == self.name@
+            &&& f.inputs == i.count && f.witness == i.witness
+            &&& f.params == i.sig.params && f.output == i.sig.output
+            &&& !i.sig.pair ==> f.guard.len() == 0 && f.fallback.len() == 0
+            &&& f.countdown.is_some() ==> !i.sig.pair && !f.output.reg &&
+                f.inputs == 1 && f.checks.len() == 0
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), marked_types(*old(self)), types.checked_types(), words.valid(),
+        ensures r.is_ok() ==> {
+            let (f,_,n) = r.unwrap();
+            &&& n == f.nodes.len()
+            &&& suffix_of(*old(self),*final(self)) && well_marked(*final(self))
+            &&& final(self).position > old(self).position
+            &&& exists|h: Opening<'a>, at: Cursor<'a>| {
+                &&& #[trigger] h.header_for(*old(self),at,binding,*types)
+                &&& suffix_of(at,*final(self)) && final(self).position > at.position
+                &&& h.supplies(f)
+            }
+        },
+    ))]
+    pub(crate) fn read_function<H: BodyHost<'a>>(&mut self, types: &Symbols<Type>,
+        binding: Option<(&'a [u8],u64)>, words: &Vocabulary, store: H::Storage)
+        -> Result<(Compiled,bool,usize),DefinitionError<'a>>
+    {
+        let h = match self.opening(types,binding,false) {
+            Ok(h) => h,
+            Err(e) => return Err(DefinitionError::Header(e)),
+        };
+        #[cfg(verus_keep_ghost)]
+        let header: Ghost<Opening<'a>> = verus_exec_expr!(Ghost(h));
+        #[cfg(verus_keep_ghost)]
+        let at = *self;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),at,at);
+            assert(h.header_for(*old(self),at,binding,*types));
+        }
+        let Inputs { sig, symbols, count, witness, implicit } = h.input;
+        let mut host = H::begin(store,*self,symbols,binding,sig.output.bits,sig.pair,sig.used);
+        let key = words.word(0,layout(0)[3] as usize);
+        let (pre,def) = match self.read_definition(h.open,&implicit,&sig,count,h.same,binding,key,&mut host) {
+            Ok(d) => d,
+            Err(e) => return Err(DefinitionError::Body(sig.names[0],e)),
+        };
+        let (nodes,checks,used) = host.finish();
+        let n = nodes.len();
+        let f = def.assemble(h.name.to_string(),sig,count,witness,pre,nodes,checks.ordered(),Vec::new());
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),at,*self);
+            assert(header@.supplies(f));
+            assert(exists|s: Opening<'a>, a: Cursor<'a>| {
+                &&& #[trigger] s.header_for(*old(self),a,binding,*types)
+                &&& suffix_of(a,*self) && self.position > a.position
+                &&& s.supplies(f)
+            }) by {
+                assert(header@.header_for(*old(self),at,binding,*types));
+            }
+        }
+        Ok((f,used,n))
+    }
+}
+
 impl Definition {
     // The host owns the ordered map. The accepted loop plan supplies no
     // local rows, while the two ordinary plans retain the whole map.
@@ -10768,7 +10872,7 @@ impl Definition {
             f.post == self.out.post, f.otherwise == self.out.otherwise,
             f.checks == if self.countdown.is_none() { local } else { empty },
     ))]
-    pub(crate) fn assemble<C>(self, name: String, sig: Signature<'_>, count: usize, witness: Vec<u64>,
+    fn assemble<C>(self, name: String, sig: Signature<'_>, count: usize, witness: Vec<u64>,
         pre: Conditions, nodes: Vec<Node>, local: C, empty: C) -> Function<C>
     {
         let checks = if self.keep { local } else { empty };
@@ -10816,7 +10920,7 @@ impl Definition {
             let v = rows[0].1.values@.last();
             &&& final(post).tokens.len() == 0
             &&& rows.len() == h.len() && h.len() == if pair { 3int } else { 1 }
-            &&& h[j].0 == Phase::Block(true,j as u64) && h[j].2.is_some()
+            &&& h[j].0 == Phase::Block(true,j as u64,false) && h[j].2.is_some()
             &&& output_words(h[j].2.unwrap(),ret,v) && o.result == v.lanes
             &&& rows[0].0 == equality_clause(!pair) && publishes(rows[0].1,names,key@,v)
             &&& rows[0].2 == o.post && o.post.len() > 0 && rows[0].3@ == d.guard@
@@ -10824,7 +10928,7 @@ impl Definition {
                 let f = rows[1].1.values@.last();
                 &&& h[0].0 == Phase::Guard && h[0].1 == Some(d.guard)
                 &&& h[0].3 == d.prefix && d.prefix >= prefix
-                &&& h[2].0 == Phase::Fallback(false,2) && h[2].3 == 0 && h[2].2.is_some()
+                &&& h[2].0 == Phase::Block(false,2,true) && h[2].3 == 0 && h[2].2.is_some()
                 &&& output_words(h[2].2.unwrap(),ret,f) && o.fallback == f.lanes
                 &&& all_available(f.lanes@) && publishes(rows[1].1,names,key@,f)
                 &&& rows[1].0 == complement_clause() && rows[2].0 == fallback_clause()
@@ -11185,8 +11289,7 @@ fn branch(post: bool, action: u64) -> Phase {
     let (_, [scope, mode, tag, detached, views]) = generated_validation::omega_branch([post as u64, action]);
     match tag {
         1 => Phase::Guard,
-        2 => Phase::Block(scope == 1, mode),
-        3 => Phase::Fallback(scope == 1, mode),
+        2 => Phase::Block(scope == 1, mode, detached == 1),
         4 => Phase::Countdown,
         5 => Phase::BadCountdown,
         6 => Phase::Bind,
