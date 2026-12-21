@@ -15,16 +15,20 @@ fn decimal_pair(q:Nat[128],tens:U64,ones:U64,negative:U64) -> Reg[3]
 
 // Admission and the ten publication flags, then the ordered writers.
 // Slot 4 starts the MM0/MM1 pair. A zero in the schedule ends the work.
-fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[15]
+// The last four slots schedule each definition on the live drivers.
+// 1 verifies and stages its circuit, 2 samples, 3 replays, 4 reports.
+fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[19]
     witness(lib=1,finite=1,replay=1,functions=1)
     requires lib<=1 && finite<=1 && replay<=1
     ensures result==[select(replay<=0,1,select(functions==1,finite,0)),
         replay,finite,lib,lib,1,1,1,1,1,1,
-        4,select(lib==1,2,7),select(lib==1,3,0),select(lib==1,7,0)]
+        4,select(lib==1,2,7),select(lib==1,3,0),select(lib==1,7,0),
+        select(finite==1,1,0),2,select(replay==1,3,0),4]
 {
     let admitted=select(replay<=0,1,select(functions==1,finite,0));
     return [admitted,replay,finite,lib,lib,1,1,1,1,1,1,
-        4,select(lib==1,2,7),select(lib==1,3,0),select(lib==1,7,0)];
+        4,select(lib==1,2,7),select(lib==1,3,0),select(lib==1,7,0),
+        select(finite==1,1,0),2,select(replay==1,3,0),4];
 }
 
 // Next shared-lemma state and ordered file ids. No output uses id zero.
