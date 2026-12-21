@@ -3,7 +3,7 @@
 use crate::{
     Result,
     column::{self, GateHost},
-    front::{Atom, Countdown, Function, Node, Op},
+    front::{Atom, Countdown, Function},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,17 +56,17 @@ pub(crate) struct Circuit {
     sites: BTreeMap<Wire, [Wire; 5]>,
 }
 impl GateHost for Circuit {
-    // verus-boundary 6310db7195474f535da621b7e76353040aeeb8594c5defca1bd3c47b89b9517d Translate a pair of SSA wire handles to a shared OC01 NAND record.
+    // verus-boundary 9947a15bd70200eb6a3ab7ee215cf734c4f9d6a35ae4096eaf1888c60abe9761 Translate a pair of SSA wire handles to a shared OC01 NAND record.
     fn nand(&mut self, a: Wire, b: Wire) -> Result<Wire> {
         let key = crate::column::wire_key(a, b);
         let cached = self.intern.get(&key).copied().unwrap_or(0);
-        let z = crate::column::wire_slot(self.inputs, self.gates.len(), key, cached).ok_or(GAP)?;
-        if cached != 0 {
+        let (z, action) = column::wire_slot(self.inputs, self.gates.len(), key, cached).ok_or(GAP)?;
+        if action == 0 {
             return Ok(z);
         }
         self.gates.push(key);
         self.intern.insert(key, z);
-        if a == b {
+        if action == 2 {
             self.inverses.insert(a, z);
             self.inverses.insert(z, a);
         }
@@ -86,18 +86,20 @@ impl Circuit {
     pub(crate) fn bits(&mut self, plan: &column::BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary 28bb92f961c7fde4e4ba2fd1d654c7094adee326297075627d742a09b643b698 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
-    fn order_bits(&mut self, f: &Function) -> Result<Vec<OrderBit>> {
+    // verus-boundary 6c937f271b76f569f70d2f3c23715c3013643d54b9afa02d6ba58ce9d27dc504 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
+    pub(crate) fn order_bits(&mut self, f: &Function) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
         let mut done = BTreeSet::new();
         let values = Values::default();
         for (low, high) in crate::proof::order_targets(f) {
             let Some(path) = crate::proof::order_path(f, low, high) else { continue };
-            for edge in path.windows(2).skip(1) {
+            for (at, edge) in path.windows(2).enumerate() {
                 let (mid, end) = (edge[0], edge[1]);
-                if !done.insert((low, mid, end)) {
+                let triple = (low, mid, end);
+                if !column::chain_edge(at, done.contains(&triple)) {
                     continue;
                 }
+                done.insert(triple);
                 let [a, b, c] = [low, mid, end].map(|x| values.word(x));
                 let rows = column::proof_chain(self, false, &a, &b, &c)?;
                 steps.extend(rows.map(|[ab,bc,ac,x,y,z]| OrderBit {
@@ -107,19 +109,13 @@ impl Circuit {
         }
         Ok(steps)
     }
-    // verus-boundary 6d6e898affa8f1c0d07dbb5ca2024eb401c71c5ad10598fc216c856aa23bb8c9 Resolve the existing ripple wires for each checked sum and matching subtraction.
+    // verus-boundary d51531910abb317d3fed3ace469141378b9b6d1e1e24d5a95a1327b1047d401c Resolve the existing ripple wires for each checked sum and matching subtraction.
     fn debit_bits(&mut self, f: &Function, values: &Values) -> Result<()> {
         let inputs = std::cell::OnceCell::new();
         for (i, &node) in f.nodes.iter().enumerate() {
             let Some(other) = column::remainder(&f.nodes[..i], node) else { continue };
-            let Node::Binary(_, sum, paid) = node else { return Err(BAD_PLAN.into()) };
-            // Keep the ordinary proof when the unguarded bounds already suffice.
             let limits = inputs.get_or_init(|| crate::proof::input_ranges(f));
-            let [a, b] = [other, paid].map(|x| crate::proof::input_range(x, limits));
-            let (_, total) = column::arithmetic_bound(Op::Add, None, a, b, 0, false);
-            if column::covered((paid, b.hi), (sum, total.lo), false, false, 0) {
-                continue;
-            }
+            let Some(paid) = column::debit_input(node, other, limits) else { continue };
             let (x, y) = (values.word(other), values.word(paid));
             let rows = column::proof_chain(self, true, &x, &y, &[F;64])?;
             self.debits.extend(rows.map(|[carry,borrow,_,a,b,incoming]| [carry,borrow,a,b,incoming]));
@@ -365,15 +361,16 @@ impl Lrat {
 }
 // The first three gates are XOR(x,x). The final four compare that output
 // to wire 1 (false) on all inputs. L0 requires this exact comparator order.
-// verus-boundary 9b0b63e66c33a7a3e713f7907758a145f0e45bd7a440bc9343d66c24aed4232a Assemble the fixed comparator and serialize RUP hints for L0.
+// verus-boundary 120619b6dde4dee8f10a446e3ae0c0a714f76f9e3c6b3ad078222c29c4006c25 Assemble the fixed comparator and serialize RUP hints for L0.
 fn xor_lemma() -> Result<(Vec<u8>, Vec<u8>)> {
+    let (filter, bad, bit, gates) = column::xor_rule();
     let rule = Circuit {
         inputs: 1,
-        gates: vec![(3, 3), (3, 4), (5, 5), (6, 1), (6, 7), (1, 7), (8, 9)],
+        gates: gates.to_vec(),
         ..Circuit::default()
     };
-    let proof = Cnf::from(&rule, T, 10).proof(&rule, &[3], &[])?;
-    Ok((rule.bytes(T, 10), proof))
+    let proof = Cnf::from(&rule, filter, bad).proof(&rule, &[bit], &[])?;
+    Ok((rule.bytes(filter, bad), proof))
 }
 
 impl Substitution {

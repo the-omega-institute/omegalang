@@ -669,3 +669,25 @@ pub fn omega_schedule(x: [u64; 6]) -> (bool, [u64; 6]) {
     (true, [t1, t3, t5, t7, t9, t11])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 6u64 && x[1] <= 2u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[3] as int) <= (x[2] as int) { 0u64 as int } else { 1u64 as int };
+                let t1 = if (2u64 as int) <= (x[1] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[1] as int) <= (2u64 as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (3u64 as int) <= (x[0] as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[0] as int) <= (3u64 as int) { t3 as int } else { 0u64 as int };
+                r.1[0] == t4
+            },
+))]
+pub fn omega_sum_index(x: [u64; 4]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 6u64 && x[1] <= 2u64);
+    let t0 = if x[3] <= x[2] { 0u64 } else { 1u64 };
+    let t1 = if 2u64 <= x[1] { t0 } else { 0u64 };
+    let t2 = if x[1] <= 2u64 { t1 } else { 0u64 };
+    let t3 = if 3u64 <= x[0] { t2 } else { 0u64 };
+    let t4 = if x[0] <= 3u64 { t3 } else { 0u64 };
+    (true, [t4])
+}
+

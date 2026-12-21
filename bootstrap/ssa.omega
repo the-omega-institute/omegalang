@@ -237,3 +237,12 @@ fn emit_plan(tag:U64,spec:U64,origin:U64,value:U64) -> Reg[4]
     let record=select(p[0]==0,p[1],select(p[0]==2,4,select(p[1]==1,3,2)));
     return [stmt,mode,check,record];
 }
+
+// The first edge is a premise. Each later fresh triple joins two comparisons.
+fn chain_edge(at:U64,seen:U64) -> U64
+    witness(at=1,seen=0)
+    requires seen<=1
+    ensures result==select(at==0,0,select(seen==0,1,0))
+{
+    return select(at==0,0,select(seen==0,1,0));
+}

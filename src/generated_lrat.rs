@@ -3,6 +3,18 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 65535u64 && x[1] <= 65535u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                r.1[0] == x[1] && r.1[1] == 10u64 && r.1[2] == 3u64 && r.1[3] == 3u64 && r.1[4] == 3u64 && r.1[5] == 3u64 && r.1[6] == 4u64 && r.1[7] == 5u64 && r.1[8] == 5u64 && r.1[9] == 6u64 && r.1[10] == x[0] && r.1[11] == 6u64 && r.1[12] == 7u64 && r.1[13] == x[0] && r.1[14] == 7u64 && r.1[15] == 8u64 && r.1[16] == 9u64
+            },
+))]
+pub fn omega_xor_rule(x: [u64; 2]) -> (bool, [u64; 17]) {
+    assert!(x[0] <= 65535u64 && x[1] <= 65535u64);
+    (true, [x[1], 10u64, 3u64, 3u64, 3u64, 3u64, 4u64, 5u64, 5u64, 6u64, x[0], 6u64, 7u64, x[0], 7u64, 8u64, 9u64])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 0u64 <= x[0],
     ensures r.0 == (true),
             r.0 ==> {

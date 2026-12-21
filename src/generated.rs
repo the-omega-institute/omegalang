@@ -388,10 +388,14 @@ pub fn omega_wire_key(x: [u64; 2]) -> (bool, [u64; 2]) {
                 let t11 = if (x[3] as int) <= (t1 as int) { t10 as int } else { 0u64 as int };
                 let t12 = if (x[2] as int) <= (x[3] as int) { t11 as int } else { 0u64 as int };
                 let t13 = if (x[2] as int) <= (0u64 as int) { 0u64 as int } else { t12 as int };
-                r.1[0] == t13
+                let t14 = if (x[3] as int) <= (x[2] as int) { 2u64 as int } else { 1u64 as int };
+                let t15 = if (x[2] as int) <= (x[3] as int) { t14 as int } else { 1u64 as int };
+                let t16 = if (0u64 as int) <= (x[4] as int) { t15 as int } else { 0u64 as int };
+                let t17 = if (x[4] as int) <= (0u64 as int) { t16 as int } else { 0u64 as int };
+                r.1[0] == t13 && r.1[1] == t17
             },
 ))]
-pub fn omega_wire_slot(x: [u64; 5]) -> (bool, [u64; 1]) {
+pub fn omega_wire_slot(x: [u64; 5]) -> (bool, [u64; 2]) {
     assert!(x[0] <= 65535u64 && x[1] <= 65535u64 && x[2] <= 65535u64 && x[3] <= 65535u64 && x[4] <= 65535u64);
     let t0 = x[0].checked_add(x[1]).unwrap();
     let t1 = t0.checked_add(2u64).unwrap();
@@ -407,7 +411,11 @@ pub fn omega_wire_slot(x: [u64; 5]) -> (bool, [u64; 1]) {
     let t11 = if x[3] <= t1 { t10 } else { 0u64 };
     let t12 = if x[2] <= x[3] { t11 } else { 0u64 };
     let t13 = if x[2] <= 0u64 { 0u64 } else { t12 };
-    (true, [t13])
+    let t14 = if x[3] <= x[2] { 2u64 } else { 1u64 };
+    let t15 = if x[2] <= x[3] { t14 } else { 1u64 };
+    let t16 = t15;
+    let t17 = if x[4] <= 0u64 { t16 } else { 0u64 };
+    (true, [t13, t17])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
