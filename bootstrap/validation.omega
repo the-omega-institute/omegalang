@@ -22,7 +22,7 @@ fn block_names(action:U64,base:U64,rows:U64) -> U64
 // Return call visibility, mode, action and whether to detach or reuse views.
 // Body: guard, main block, detached fallback, loop, invalid loop, bind.
 // Contract: 7 reads a clause, 8 finishes. Only the two success forms may use
-// views. Only fallback equality reads from an empty store.
+// views. Both fallback reads use a fresh store.
 fn branch(post:U64,action:U64) -> Reg[5]
     witness(post=0,action=41) requires post<=1 && 40<=action && action<=46
     ensures result==[select(post==1,select(action==40,1,0),
@@ -30,18 +30,18 @@ fn branch(post:U64,action:U64) -> Reg[5]
         select(post==1,select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0)))),
         select(action==41,1,select(action==42,2,0))),
         select(post==1,select(action<=43,7,8),
-            select(action==40,1,select(action==41,2,select(action==42,3,select(action==43,2,
-                select(action==44,4,select(action==45,5,6))))))),
-        select(post==1,select(action==43,1,0),0),select(post==1,select(action<=41,1,0),0)]
+            select(action==40,1,select(action<=43,2,
+                select(action==44,4,select(action==45,5,6))))),
+        select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0)]
 {
     let scope=select(action==41,1,select(action==43,1,0));
     let mode=select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0))));
     let clause=select(action<=43,7,8);
     let tail=select(action==44,4,select(action==45,5,6));
-    let block=select(action==40,1,select(action==41,2,select(action==42,3,select(action==43,2,tail))));
+    let block=select(action==40,1,select(action<=43,2,tail));
     return [select(post==1,select(action==40,1,0),scope),
         select(post==1,mode,select(action==41,1,select(action==42,2,0))),select(post==1,clause,block),
-        select(post==1,select(action==43,1,0),0),select(post==1,select(action<=41,1,0),0)];
+        select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0)];
 }
 
 // Return the two admission bits and the prefix needed if insertion succeeds.

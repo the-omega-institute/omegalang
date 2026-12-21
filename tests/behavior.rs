@@ -12108,6 +12108,47 @@ fn definition_entry_preserves_wide_preconditions_across_adjacent_functions() {
 }
 
 #[test]
+fn definitions_preserve_their_own_slots_across_widths_branches_and_loops() {
+    let source = r#"
+        fn difference(x:U64,y:U64)->U64 witness(x=9,y=4)
+            requires y<=x && x<=15 ensures result==x-y { return x-y; }
+        @instantiate(W=[16,8]) fn<const W:usize> take(x:Nat[W],y:Nat[W])->(bool,Nat[W])
+            witness(x=4,y=9) requires x<=15 && y<=15
+            ensures result.0==true ==> (x>=y && result.1==x-y)
+            ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+            { if x>=y {return (true,x-y);} else {return (false,x);} }
+        fn clear(x:U64)->U64 witness(x=12) requires x<=64 ensures result==0 {
+            while x>=1 invariant x<=64 decreases x {x=x-1;}
+            return x;
+        }
+    "#;
+    let fs = front::parse(source).unwrap();
+    assert_eq!(fs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+               ["difference", "take_b16", "take_b8", "clear"]);
+    for (f, (bits, args, taken, answer)) in fs.iter().zip([
+        (64, vec![9,4], true, 5), (16, vec![4,9], false, 4),
+        (8, vec![4,9], false, 4), (64, vec![12], true, 0),
+    ]) {
+        assert_eq!((f.output.bits, f.inputs), (bits, args.len()));
+        assert_eq!(f.witness, args);
+        proof::validate(f).unwrap();
+        let circuit = finite::encode(f).unwrap();
+        let expected = (taken, vec![answer]);
+        assert_eq!(native::interpret(f, &args).unwrap(), expected);
+        assert_eq!(circuit.observe(&args).unwrap(), expected);
+        if !taken {
+            assert_eq!(circuit.observe(&[9,4]).unwrap(), (true, vec![5]));
+        }
+    }
+    let mut wrong = fs.into_iter().next().unwrap();
+    wrong.witness.swap(0, 1);
+    assert!(native::interpret(&wrong, &wrong.witness).is_err());
+    let malformed = source.replace("x=4,y=9", "y=9,x=4");
+    assert_eq!(front::parse(&malformed).unwrap_err(),
+               "PARSE_ERROR: expected x, got \"y\" (take W=16)");
+}
+
+#[test]
 fn opening_binds_the_exact_state_type_and_stops_after_requires() {
     let cases = [
         ("x:Nat[8]", "Nat[8]", true),
