@@ -527,13 +527,17 @@ the original parameter names, values and index intact. The expression
 reader borrows the table. [Rust](src/front.rs) supplies each expression's
 value and end position. A parse error discards the entire definition.
 
-For `let q=p; let k=axis; return q[k];`, [Omega](bootstrap/operand.omega)
-chooses the index source and the first error. An invalid operand takes
-priority over a missing `]`, which in turn precedes a fixed index outside
-the register. [Verus](src/column.rs) checks the exact bindings and the
-consumed tokens on success. A failed reference leaves the cursor just
-after the name. The caller supplies the current scope, expansion index,
-width binding and branch mode, and builds the dynamic selection in SSA.
+For `let q=p; let k=axis; return q[k];`, the [name resolver](bootstrap/decl.omega)
+selects the binding for both `q` and `k`. Inside brackets an expansion index
+takes precedence over the fold accumulator and then the surrounding
+scope. Only a miss proceeds to a width parameter or decimal literal.
+The [subscript rules](bootstrap/operand.omega) report an invalid operand
+before a missing `]`, then check the fixed index against the register.
+[Verus](src/column.rs) checks the selected binding and the consumed
+tokens on success. A failed reference leaves the cursor just after the
+name. Rust supplies the current scope, exact spelling matches, expansion
+index, width binding and branch mode, and builds the dynamic selection
+in SSA.
 
 The function name uses the same binder as the parameter names. The
 [opening rule](bootstrap/body.omega) tests the exact count, register tag,
