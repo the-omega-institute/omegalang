@@ -69,28 +69,33 @@ fn direct_arm(stmt:U64,spec:U64,left:Reg[2],right:Reg[2]) -> U64
     return select(stmt==2,always_le(select(spec==1,0,1),left,right),0);
 }
 
-// Each row supplies its final template number and a half-open field range.
-// Four copies of the node number (0) precede the ordered SSA operands (1..4).
-fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,left:Reg[2],right:Reg[2]) -> Reg[20]
+// First row, exclusive end, live field count, three (template, start, end)
+// rows and their sources. The final limb row reuses the number written
+// by the main row. A carry check reuses its last operand.
+fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,left:Reg[2],right:Reg[2]) -> Reg[19]
     witness(stmt=3,mode=1,check=1,spec=0,left=[0,1],right=[2,2])
     requires stmt<=4 && mode<=3 && check<=1 && spec<=1 && left[0]<=2 && right[0]<=2
-    ensures result==[
-        select(check==1,0,1),select(stmt<=2,2,3),4,
-        31,6,7,
-        select(direct_arm(stmt,spec,left,right)==1,27,select(stmt<=2,select(spec==1,28,24)+stmt,32+mode)),3,
-        select(direct_arm(stmt,spec,left,right)==1,5,select(stmt<=1,6,select(stmt==2,8,7))),
-        select(stmt==4,39+mode,select(mode<=1,36,select(mode==2,37,38))),
-        0,select(stmt==4,2,4),0,0,0,0,select(direct_arm(stmt,spec,left,right)==1,3,1),2,3,4]
+    ensures result==select(stmt<=2,
+        select(direct_arm(stmt,spec,left,right)==1,
+            [1,2,2,0,0,0,27,0,2,0,0,0,0,3,0,0,0,0,0],
+            [1,2,select(stmt==2,5,3),0,0,0,select(spec==1,28,24)+stmt,0,select(stmt==2,5,3),
+                0,0,0,0,1,2,3,4,0,0]),
+        select(stmt==4,
+            [select(check==1,0,1),3,5,31,4,5,32+mode,1,5,39+mode,0,2,0,0,1,2,3,0,0],
+            [select(check==1,0,1),3,7,31,6,7,32+mode,3,7,
+                select(mode<=1,36,select(mode==2,37,38)),0,4,0,0,0,0,1,2,3]))
 {
-    let fixed=direct_arm(stmt,spec,left,right);
+    let n=select(stmt==2,5,3);
     let scalar=select(spec==1,28,24)+stmt;
-    let main=select(fixed==1,27,select(stmt<=2,scalar,32+mode));
+    let simple=select(direct_arm(stmt,spec,left,right)==1,
+        [1,2,2,0,0,0,27,0,2,0,0,0,0,3,0,0,0,0,0],
+        [1,2,n,0,0,0,scalar,0,n,0,0,0,0,1,2,3,4,0,0]);
+    let begin=select(check==1,0,1);
     let low=select(mode<=1,36,select(mode==2,37,38));
-    let end=select(stmt<=1,6,select(stmt==2,8,7));
-    return [select(check==1,0,1),select(stmt<=2,2,3),4,
-        31,6,7,main,3,select(fixed==1,5,end),
-        select(stmt==4,39+mode,low),0,select(stmt==4,2,4),
-        0,0,0,0,select(fixed==1,3,1),2,3,4];
+    let limb=select(stmt==4,
+        [begin,3,5,31,4,5,32+mode,1,5,39+mode,0,2,0,0,1,2,3,0,0],
+        [begin,3,7,31,6,7,32+mode,3,7,low,0,4,0,0,0,0,1,2,3]);
+    return select(stmt<=2,simple,limb);
 }
 
 // Sources 0, 1 and 2 are the name and the two row values. The first
@@ -187,17 +192,18 @@ fn statement_row(i:U64,check:Reg[3],main:Reg[3],word:Reg[3]) -> Reg[3]
     return select(i==0,check,select(i==1,main,word));
 }
 
-// Source zero is the bare statement number. Sources 1..4 carry
-// complete (kind, value) pairs in SSA order.
-fn field(source:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[2]
-    witness(source=3,id=5,a=[0,1],b=[1,7],c=[2,0],d=[2,1])
-    requires source<=4
-    ensures result==select(source==0,[3,id],select(source==1,a,
-        select(source==2,b,select(source==3,c,d))))
+// Reuse only a preceding identical source. Sentinel 5 starts the row.
+// The other two outputs give the complete spelling key, including its kind.
+fn field(source:U64,prior:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[3]
+    witness(source=3,prior=2,id=5,a=[0,1],b=[1,7],c=[2,0],d=[2,1])
+    requires source<=4 && prior<=5
+    ensures result==[select(source==prior,1,0),
+        select(source==0,3,select(source==1,a[0],select(source==2,b[0],select(source==3,c[0],d[0])))),
+        select(source==0,id,select(source==1,a[1],select(source==2,b[1],select(source==3,c[1],d[1]))))]
 {
-    let tail=select(source==3,c,d);
-    let arg=select(source==1,a,select(source==2,b,tail));
-    return select(source==0,[3,id],arg);
+    let kind=select(source==1,a[0],select(source==2,b[0],select(source==3,c[0],d[0])));
+    let value=select(source==1,a[1],select(source==2,b[1],select(source==3,c[1],d[1])));
+    return [select(source==prior,1,0),select(source==0,3,kind),select(source==0,id,value)];
 }
 
 // Prefix length and two bytes, suffix length and three bytes.
