@@ -6484,6 +6484,43 @@ fn finite_bit_plans_propagate_flags_and_gate_both_mismatches() {
 }
 
 #[test]
+fn operand_sources_keep_their_identity_in_every_consumer() {
+    use column::{Atom::*, Interval};
+    let input = Interval { lo: 3, hi: 8 };
+    let prior = Interval { lo: 11, hi: 13 };
+    let fixed = |x| Interval { lo: x, hi: x };
+    let saved = [837u16; 64];
+    for (a, bound, value, range, pins) in [
+        (Param(0), Temp(7), 5, input, std::array::from_fn(|i| (i + 3) as u16)),
+        (Temp(0), Param(9), 12, prior, saved),
+        (Const(0), Const(0), 0, fixed(0), [1; 64]),
+        (Const(u64::MAX), Const(u64::MAX), u64::MAX, fixed(u64::MAX), [2; 64]),
+    ] {
+        assert_eq!(column::call_source(a, &[Temp(7)], &[Param(9)]), Some(bound));
+        assert_eq!(column::concrete(a, &[5], &[12]), Some(value));
+        assert_eq!(column::validation_limit(a, &[input], &[prior]), Some(range));
+        assert_eq!(column::checked_wires(a, 1, &[saved]), Some(pins));
+    }
+    let reversed = Interval { lo: 1, hi: 0 };
+    assert_eq!(column::validation_limit(Param(0), &[reversed], &[reversed]),
+        Some(Interval { lo: 0, hi: u64::MAX }));
+    assert_eq!(column::validation_limit(Temp(0), &[reversed], &[reversed]), Some(reversed));
+    for a in [Param(1), Temp(1), Param(usize::MAX), Temp(usize::MAX)] {
+        assert_eq!(column::call_source(a, &[Temp(7)], &[Param(9)]), None);
+        assert_eq!(column::concrete(a, &[5], &[12]), None);
+        assert_eq!(column::validation_limit(a, &[input], &[prior]), None);
+        assert_eq!(column::checked_wires(a, 1, &[saved]), None);
+    }
+    for i in 0..1023 {
+        let expected = std::array::from_fn(|j| (3 + 64 * i + j) as u16);
+        assert_eq!(column::checked_wires(Param(i), i + 1, &[]), Some(expected));
+        assert_eq!(column::checked_wires(Param(i), i, &[]), None);
+    }
+    assert_eq!(column::checked_wires(Param(1023), 1024, &[]), None);
+    assert_eq!(column::concrete(Param(1023), &[13; 1024], &[]), Some(13));
+}
+
+#[test]
 fn operand_words_distinguish_neighbors_constants_and_saved_results() {
     use front::Atom::*;
     let a = column::operand_wires(Param(0), &[]);

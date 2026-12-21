@@ -3,6 +3,69 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 16384u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) + (x[0] as int);
+                let t1 = (t0 as int) + (x[0] as int);
+                let t2 = (t1 as int) + (x[0] as int);
+                r.1[0] == t2
+            },
+))]
+pub fn omega_quad(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 16384u64);
+    let t0 = x[0].checked_add(x[0]).unwrap();
+    let t1 = t0.checked_add(x[0]).unwrap();
+    let t2 = t1.checked_add(x[0]).unwrap();
+    (true, [t2])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 3u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (1022u64 as int) { x[1] as int } else { 0u64 as int };
+                let t1 = if (1u64 as int) <= (x[0] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[0] as int) <= (1u64 as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (2u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t4 = if (x[0] as int) <= (2u64 as int) { t3 as int } else { 0u64 as int };
+                let t5 = (t2 as int) + (t2 as int);
+                let t6 = (t5 as int) + (t2 as int);
+                let t7 = (t6 as int) + (t2 as int);
+                let t8 = (t7 as int) + (t7 as int);
+                let t9 = (t8 as int) + (t7 as int);
+                let t10 = (t9 as int) + (t7 as int);
+                let t11 = (t10 as int) + (t10 as int);
+                let t12 = (t11 as int) + (t10 as int);
+                let t13 = (t12 as int) + (t10 as int);
+                let t14 = if (x[0] as int) <= (1u64 as int) { 0u64 as int } else { x[1] as int };
+                r.1[0] == t4 && r.1[1] == t13 && r.1[2] == t14
+            },
+))]
+pub fn omega_pin_location(x: [u64; 2]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= 3u64);
+    let t0 = if x[1] <= 1022u64 { x[1] } else { 0u64 };
+    let t1 = if 1u64 <= x[0] { t0 } else { 0u64 };
+    let t2 = if x[0] <= 1u64 { t1 } else { 0u64 };
+    let t3 = if 2u64 <= x[0] { 1u64 } else { 0u64 };
+    let t4 = if x[0] <= 2u64 { t3 } else { 0u64 };
+    let t5 = t2.checked_add(t2).unwrap();
+    let t6 = t5.checked_add(t2).unwrap();
+    let t7 = t6.checked_add(t2).unwrap();
+    let t8 = t7.checked_add(t7).unwrap();
+    let t9 = t8.checked_add(t7).unwrap();
+    let t10 = t9.checked_add(t7).unwrap();
+    let t11 = t10.checked_add(t10).unwrap();
+    let t12 = t11.checked_add(t10).unwrap();
+    let t13 = t12.checked_add(t10).unwrap();
+    let t14 = if x[0] <= 1u64 { 0u64 } else { x[1] };
+    assert!(t2 <= 16384u64);
+    assert!(t7 <= 16384u64);
+    assert!(t10 <= 16384u64);
+    (true, [t4, t13, t14])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 2u64 && x[2] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {

@@ -1,5 +1,26 @@
 module compiler::word;
 
+// Three applications cover the 64 pins of one input. Clip the unused
+// arm before scaling: a literal may contain every bit of a U64.
+fn quad(n:U64) -> U64
+    witness(n=16) requires n<=16384
+    ensures result==n+n+n+n
+{
+    return n+n+n+n;
+}
+
+// source is the checked body.wire_source result. Return the literal
+// flag, bit offset and payload (constant or previous word index).
+fn pin_location(source:U64,value:U64) -> Reg[3]
+    witness(source=1,value=1022) requires source<=3
+    ensures result==[select(source==2,1,0),
+        quad(quad(quad(select(source==1,select(value<=1022,value,0),0)))),
+        select(source<=1,0,value)]
+{
+    let input=select(source==1,select(value<=1022,value,0),0);
+    return [select(source==2,1,0),quad(quad(quad(input))),select(source<=1,0,value)];
+}
+
 fn same_key(a:Reg[2],b:Reg[2]) -> U64
     witness(a=[0,1],b=[0,0]) requires a[0]<=2 && b[0]<=2
     ensures result==select(a[0]==b[0],select(a[1]==b[1],1,0),0)

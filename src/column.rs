@@ -2100,13 +2100,9 @@ verus! {
     ensures r == limit_at(a,inputs@,limits@),
 ))]
 pub(crate) fn validation_limit(a: Atom, inputs: &[Interval], limits: &[Interval]) -> Option<Interval> {
-    let (tag,i) = key(a);
-    match generated_body::omega_source([tag,i,inputs.len() as u64,limits.len() as u64]).1[0] {
-        1 => Some(input_limit(inputs[i as usize])),
-        2 => Some(Interval { lo: i, hi: i }),
-        3 => Some(limits[i as usize]),
-        _ => None,
-    }
+    let (source,n) = operand_source(a,inputs.len(),limits.len());
+    let interval = read_source(source,n,Interval { lo: n, hi: n },inputs,limits)?;
+    Some(if source == 1 { input_limit(interval) } else { interval })
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -8792,18 +8788,32 @@ impl Call {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires match atom {
-        Atom::Param(i) => source == (if i < args.len() { 1int } else { 0 }),
-        Atom::Const(_) => source == 2,
-        Atom::Temp(i) => source == (if i < temps.len() { 3int } else { 0 }),
+    ensures match a {
+        Atom::Param(i) => r.1 == i && r.0 == (if i < inputs { 1int } else { 0 }),
+        Atom::Const(n) => r.1 == n && r.0 == 2,
+        Atom::Temp(i) => r.1 == i && r.0 == (if i < prior { 3int } else { 0 }),
     },
-    ensures r == actual(atom,args@,temps@),
 ))]
-fn read_source(source: u64, atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
-    match (source, atom) {
-        (1, Atom::Param(i)) => Some(args[i]),
-        (2, _) => Some(atom),
-        (3, Atom::Temp(i)) => Some(temps[i]),
+fn operand_source(a: Atom, inputs: usize, prior: usize) -> (u64,u64) {
+    let (tag,n) = key(a);
+    let (_, [source]) = generated_body::omega_source([tag,n,inputs as u64,prior as u64]);
+    (source,n)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires source == 1 ==> n < inputs.len(), source == 3 ==> n < prior.len(),
+    ensures r == match source {
+        1 => Some(inputs[n as int]),
+        2 => Some(literal),
+        3 => Some(prior[n as int]),
+        _ => None,
+    },
+))]
+fn read_source<T: Copy>(source: u64, n: u64, literal: T, inputs: &[T], prior: &[T]) -> Option<T> {
+    match source {
+        1 => Some(inputs[n as usize]),
+        2 => Some(literal),
+        3 => Some(prior[n as usize]),
         _ => None,
     }
 }
@@ -8812,11 +8822,8 @@ fn read_source(source: u64, atom: Atom, args: &[Atom], temps: &[Atom]) -> Option
     ensures r == actual(atom,args@,temps@),
 ))]
 pub fn call_source(atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
-    let (tag, value) = key(atom);
-    let (_, [source]) = generated_body::omega_source([
-        tag, value, args.len() as u64, temps.len() as u64,
-    ]);
-    read_source(source, atom, args, temps)
+    let (source,n) = operand_source(atom,args.len(),temps.len());
+    read_source(source,n,atom,args,temps)
 }
 
 type CallBound = (Edge, Option<Origin>);
@@ -8841,7 +8848,7 @@ fn call_bound(b: CallBound, args: &[Atom], temps: &[Atom]) -> Option<CallBound> 
         lt, l, rt, r, args.len() as u64, temps.len() as u64, reason.is_some() as u64,
     ]);
     if origin == 0 { return None; }
-    Some(((read_source(left, x, args, temps)?, read_source(right, y, args, temps)?),
+    Some(((read_source(left,l,x,args,temps)?, read_source(right,r,y,args,temps)?),
         if origin == 1 { None } else { reason }))
 }
 
@@ -15629,11 +15636,8 @@ verus! {
     ensures r == source_value(a, inputs, temps@),
 ))]
 pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
-    match a {
-        Atom::Const(v) => Some(v),
-        Atom::Param(i) => if i < inputs.len() { Some(inputs[i]) } else { None },
-        Atom::Temp(i) => if i < temps.len() { Some(temps[i]) } else { None },
-    }
+    let (source,n) = operand_source(a,inputs.len(),temps.len());
+    read_source(source,n,n,inputs,temps)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -16322,11 +16326,27 @@ verus! {
     },
 ))]
 pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
-    let (literal,offset,value) = match a {
-        Atom::Temp(i) => return table[i],
-        Atom::Const(n) => (1u64,0u64,n),
-        Atom::Param(i) => (0u64,i as u64 * 64,0u64),
-    };
+    // The caller already knows the operand exists. Keep the OC01 word cap.
+    checked_wires(a,usize::MAX,table).unwrap()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == wire_arg(a,inputs,table.len() as nat),
+        r.is_some() ==> r.unwrap() == pins(a,table@),
+        r.is_some() ==> match a {
+            Atom::Temp(i) => r.unwrap() == table[i as int],
+            _ => pin_vector(a,r.unwrap()),
+        },
+))]
+pub(crate) fn checked_wires(a: Atom, inputs: usize, table: &[[u16;64]]) -> Option<[u16;64]> {
+    let (tag,n) = key(a);
+    let (_, [source]) = generated_body::omega_wire_source([tag,n,inputs as u64,table.len() as u64]);
+    let (_, [literal,offset,value]) = generated_word::omega_pin_location([source,n]);
+    match source {
+        0 => return None,
+        3 => return Some(table[value as usize]),
+        _ => (),
+    }
     let mut out = [0u16;64];
     let mut i: usize = 0;
     while i < 64 {
@@ -16359,7 +16379,7 @@ pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
         }
         assert(ext_equal(out,actual));
     }
-    out
+    Some(out)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -17258,14 +17278,6 @@ verus! {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == wire_arg(a,inputs,rows as nat),
-))]
-fn readable_pin(a: Atom, inputs: usize, rows: usize) -> bool {
-    let (tag,value) = key(a);
-    generated_body::omega_wire_source([tag,value,inputs as u64,rows as u64]).1[0] != 0
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn wire_arg(a: Atom, inputs: usize, rows: nat) -> bool {
@@ -17297,12 +17309,12 @@ fn wire_inputs(args: [Atom;4], used: usize, inputs: usize, table: &[[u16;64]])
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(used-i);
         let a = args[i];
-        if !readable_pin(a,inputs,table.len()) {
+        let Some(word) = checked_wires(a,inputs,table) else {
             #[cfg(verus_keep_ghost)]
             proof! { assert(!wire_arg(args[i as int],inputs,table.len() as nat)); }
             return None;
-        }
-        out[i] = operand_wires(a,table);
+        };
+        out[i] = word;
         i += 1;
     }
     Some(out)
@@ -17745,11 +17757,8 @@ pub(crate) fn execute_wire<H: WireSink>(host: &mut H, f: &BackendFunction<'_>,
     let (goal,source) = match row.source {
         Visit::Invert => (row.invert(host,w)?,None),
         Visit::Bound((x,y)) | Visit::Local((x,y)) | Visit::Equality((x,y)) => {
-            if !readable_pin(x,f.inputs,values.len()) || !readable_pin(y,f.inputs,values.len()) {
-                return Err(invalid.to_string());
-            }
-            let left = operand_wires(x,values);
-            let right = operand_wires(y,values);
+            let Some(left) = checked_wires(x,f.inputs,values) else { return Err(invalid.to_string()); };
+            let Some(right) = checked_wires(y,f.inputs,values) else { return Err(invalid.to_string()); };
             row.compare(host,w,&left,&right,compact,values,Some((x,y)))?
         }
         Visit::State(x,y) => row.compare(host,w,&words[x],&words[y],compact,values,None)?,
