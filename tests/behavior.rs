@@ -2624,7 +2624,7 @@ fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
     let table = proof_templates();
     let mut target = b"prefix".to_vec();
     let mut script = b"body".to_vec();
-    for (row, pos, byte) in [(3, 0, 256), (2, 0, 64), (6, 2, 0), (5, 0, 0)] {
+    for (row, pos, byte) in [(3, 0, 256), (4, 1, 64), (2, 0, 64), (6, 2, 0), (5, 0, 0)] {
         let mut broken = table;
         broken[row][pos] = byte;
         assert!(matches!(write_trace(&broken,b"x",&cells,&mut target,&mut script),
@@ -4100,6 +4100,21 @@ fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
         Err("consumer failed".into())
     }).unwrap_err();
     assert_eq!(e, "consumer failed");
+}
+
+#[test]
+fn proof_file_boundaries_check_both_fields_and_reject_extra_placeholders() {
+    use column::{PairError, proof_block, proof_templates};
+    let mut t = proof_templates();
+    let bad = b'@' as u64;
+    t[7][1] = bad;
+    assert!(matches!(proof_block(&t,b"first",b"second"), Err(PairError::Layout(..))));
+    let mut t = proof_templates();
+    t[8][0] = bad;
+    let block = proof_block(&t,b"first@",b"@second").unwrap();
+    assert_eq!(block.target, b"first@");
+    assert_eq!(block.script, b"first@\n@second\ndo {\n");
+    assert!(matches!(block.finish(&t), Err(PairError::Layout(..))));
 }
 
 #[test]

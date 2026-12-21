@@ -102,32 +102,6 @@ fn bit_tail(layout:U64) -> Reg[10]
     return select(layout==3,[100,101,102,105,99,105,116,0,0,7],natural);
 }
 
-// Source zero is the bare statement number. Sources 1..4 carry
-// complete (kind, value) pairs in SSA order.
-fn field(source:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[2]
-    witness(source=3,id=5,a=[0,1],b=[1,7],c=[2,0],d=[2,1])
-    requires source<=4
-    ensures result==select(source==0,[3,id],select(source==1,a,
-        select(source==2,b,select(source==3,c,d))))
-{
-    let tail=select(source==3,c,d);
-    let arg=select(source==1,a,select(source==2,b,tail));
-    return select(source==0,[3,id],arg);
-}
-
-// Prefix length and two bytes, suffix length and three bytes.
-// x[digits], digitsu64, tdigits or the digits alone.
-fn operand(kind:U64) -> Reg[7]
-    witness(kind=1) requires kind<=3
-    ensures result==select(kind==0,[2,120,91,1,93,0,0],
-        select(kind==1,[0,0,0,3,117,54,52],
-        select(kind==2,[1,116,0,0,0,0,0],[0,0,0,0,0,0,0])))
-{
-    let temp=select(kind==2,[1,116,0,0,0,0,0],[0,0,0,0,0,0,0]);
-    return select(kind==0,[2,120,91,1,93,0,0],
-        select(kind==1,[0,0,0,3,117,54,52],temp));
-}
-
 // One transition in a code, proof or SMT layout. Event 4 rejects a
 // non-byte before checking field count. Events 0..3 reject a malformed
 // layout, copy a byte, insert one opaque field, or finish.
@@ -175,13 +149,13 @@ fn proof_cells(kind:U64, x:U64, y:U64, a:U64, b:U64, low:U64) -> Reg[7]
 // public names. 3 rejects an invalid index or a one-cell trace.
 fn proof_slot(i:U64, count:U64) -> U64
     witness(i=1,count=2)
-    requires i<=4072 && count<=4072
-    ensures result==select(count<=1,3,select(count<=i,3,
-        select(i==0,0,select(i+1==count,2,1))))
+    requires 0<=i
+    ensures result==select(count<=4072,select(count<=1,3,select(count<=i,3,
+        select(i==0,0,select(select(i<=4072,i,4072)+1==count,2,1)))),3)
 {
-    let tail=select(i+1==count,2,1);
-    let slot=select(i==0,0,tail);
-    return select(count<=1,3,select(count<=i,3,slot));
+    let last=select(i<=4072,i,4072)+1;
+    let slot=select(i==0,0,select(last==count,2,1));
+    return select(count<=4072,select(count<=1,3,select(count<=i,3,slot)),3);
 }
 
 // One step selects the next phase and its half-open SSA interval.
@@ -247,16 +221,28 @@ fn row_space(kind:U64,total:U64,count:U64) -> Reg[2]
     return [select(kind==3,replay,select(kind<=0,trace,bytes)),next];
 }
 
+// Theorem name, negative term, prologue, epilogue and replay label.
+// Each form selects a template and an ordered slice of two input fields.
+fn proof_frame(form:U64) -> Reg[4]
+    witness(form=2) requires form<=4
+    ensures result==select(form==0,[4,2,0,1],select(form==1,[3,1,0,0],
+        select(form==2,[7,2,0,1],select(form==3,[8,0,0,0],[9,1,0,0]))))
+{
+    let tail=select(form==3,[8,0,0,0],[9,1,0,0]);
+    let file=select(form==2,[7,2,0,1],tail);
+    return select(form==0,[4,2,0,1],select(form==1,[3,1,0,0],file));
+}
+
 // Suffix arity, result wrapper, then two [layout, arity, fields...] records.
 // 0 name, 1 expected, 2 actual, 3 operation, 4 left, 5 right, 6 magnitude,
-// 7 negative term. Both layouts read the same theorem name.
-fn row_output(slot:U64,sub:U64,x:U64,y:U64) -> Reg[14]
+// 7 negative term. End with the template and byte budget for each file.
+fn row_output(slot:U64,sub:U64,x:U64,y:U64) -> Reg[18]
     witness(slot=1,sub=1,x=0,y=1) requires slot<=2 && sub<=1
     ensures result==[select(slot==1,1,0),select(sub==1,select(y<=x,0,1),0),
-        0,3,0,1,2,1,5,0,3,4,5,select(select(sub==1,select(y<=x,0,1),0)==1,7,6)]
+        0,3,0,1,2,1,5,0,3,4,5,select(select(sub==1,select(y<=x,0,1),0)==1,7,6),5,1,6,2]
 {
     let negative=select(sub==1,select(y<=x,0,1),0);
     return [select(slot==1,1,0),negative,
         0,3,0,1,2,
-        1,5,0,3,4,5,select(negative==1,7,6)];
+        1,5,0,3,4,5,select(negative==1,7,6),5,1,6,2];
 }
