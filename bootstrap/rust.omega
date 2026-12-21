@@ -151,7 +151,38 @@ fn body_rows(i:U64) -> Reg[8]
         byte(i,"    let mut x = x;\n"),
         byte(i,"    #[cfg_attr(verus_keep_ghost, verus_spec(invariant x[0] <= @, decreases x[0],))]\n"),
         byte(i,"    while x[0] >= @u64 { x[0] = x[0].checked_sub(@u64).unwrap(); }\n"),
-        byte(i,"    if !(@) { return (false, @); }\n"),
+byte(i,"    if !(@) { return (false, @); }\n"),
         byte(i,"    assert!(@ <= @);\n"),
         byte(i,"    (true, @)\n}\n\n")];
+}
+
+// Rows 24..30: executable scalars, identity and mathematical scalars.
+fn statement_rows(i:U64) -> Reg[7]
+    witness(i=7) requires i<=128
+    ensures result==[
+        byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
+        byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
+        byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
+        byte(i,"    let t@ = @;\n"),
+        byte(i,"                let t@ = (@ as int) + (@ as int);\n"),
+        byte(i,"                let t@ = (@ as int) - (@ as int);\n"),
+        byte(i,"                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")]
+{
+    return [
+        byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
+        byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
+        byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
+        byte(i,"    let t@ = @;\n"),
+        byte(i,"                let t@ = (@ as int) + (@ as int);\n"),
+        byte(i,"                let t@ = (@ as int) - (@ as int);\n"),
+        byte(i,"                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")];
+}
+
+// Each active row binds its template number and a field range.
+fn statement_row(i:U64,check:Reg[3],main:Reg[3],word:Reg[3]) -> Reg[3]
+    witness(i=1,check=[31,6,7],main=[33,3,7],word=[36,0,4])
+    requires i<=2
+    ensures result==select(i==0,check,select(i==1,main,word))
+{
+    return select(i==0,check,select(i==1,main,word));
 }
