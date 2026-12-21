@@ -190,6 +190,36 @@ fn circuit_node(tag:U64,pred:U64,checks:U64) -> Reg[5]
         select(pred==1,0,select(p[0]==2,select(checks<=0,0,1),0))];
 }
 
+// The two addresses from connection are (table,row), (node,predicate)
+// or (state,state). Only a decrement needs a writable destination.
+fn wire_access(kind:U64,x:U64,y:U64,t:Reg[4],checks:U64,nodes:U64,
+               filled:U64,words:U64,dest:U64) -> U64
+    witness(kind=7,x=0,y=1,t=[0,0,0,0],checks=0,nodes=0,filled=0,words=3,dest=2)
+    requires kind<=7
+    ensures result==select(kind<=3,
+        select(kind==2,select(checks<=x,0,kind),
+            select(select(x==0,t[0],select(x==1,t[1],select(x==2,t[2],select(x==3,t[3],0))))<=y,0,kind)),
+        select(kind==4,4,select(kind==5,select(x==filled,select(nodes<=x,0,5),0),
+            select(words<=x,0,select(words<=y,0,select(kind==6,6,select(words<=dest,0,7)))))))
+{
+    let limit=select(x==0,t[0],select(x==1,t[1],select(x==2,t[2],select(x==3,t[3],0))));
+    let bound=select(limit<=y,0,kind);
+    let edge=select(kind==2,select(checks<=x,0,kind),bound);
+    let node=select(x==filled,select(nodes<=x,0,5),0);
+    let change=select(kind==6,6,select(words<=dest,0,7));
+    let state=select(words<=x,0,select(words<=y,0,change));
+    return select(kind<=3,edge,select(kind==4,4,select(kind==5,node,state)));
+}
+
+// Invert via NAND. Either save the fallback flag or conjoin the
+// missing failure with its enable wire and report it as a fault.
+fn guard_route(step:U64) -> Reg[2]
+    witness(step=9) requires 8<=step && step<=9
+    ensures result==[0,select(step==8,0,1)]
+{
+    return [0,select(step==8,0,1)];
+}
+
 // Statement, arithmetic mode, dynamic bit check and concrete proof row.
 fn emit_plan(tag:U64,spec:U64,origin:U64,value:U64) -> Reg[4]
     witness(tag=5,spec=0,origin=2,value=9) requires tag<=6 && spec<=1 && origin<=2

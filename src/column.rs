@@ -17073,14 +17073,12 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r ==> available_wire(a,rows as nat),
+    ensures r == (available_wire(a,rows as nat) &&
+        match a { Atom::Param(i) => i < inputs, _ => true }),
 ))]
 fn readable_pin(a: Atom, inputs: usize, rows: usize) -> bool {
-    match a {
-        Atom::Param(i) => i < inputs && i < 1023,
-        Atom::Temp(i) => i < rows,
-        Atom::Const(_) => true,
-    }
+    let (tag,value) = key(a);
+    generated_body::omega_wire_source([tag,value,inputs as u64,rows as u64]).1[0] != 0
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -17198,22 +17196,22 @@ pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64, f: &BackendFunction<'_
 {
     let (_, [kind, step, prior, enable, left, right, valid]) =
         generated_lrat::omega_connection([op,i,a,b]);
-    if valid == 0 || (kind != 4 && (left > usize::MAX as u64 || right > usize::MAX as u64)) {
-        return None;
-    }
+    if valid == 0 { return None; }
+    let tables = [f.pre,f.guard,f.post,f.otherwise];
+    let [action] = generated_ssa::omega_wire_access([
+        kind,left,right,tables[0].len() as u64,tables[1].len() as u64,
+        tables[2].len() as u64,tables[3].len() as u64,f.checks.len() as u64,
+        f.nodes.len() as u64,filled as u64,words as u64,next as u64,
+    ]).1;
     let (x,y) = (left as usize,right as usize);
-    let source = match kind {
-        1 | 3 => {
-            let tables = [f.pre,f.guard,f.post,f.otherwise];
-            if x >= 4 || y >= tables[x].len() { return None; }
-            let edge = tables[x][y];
-            if kind == 1 { Visit::Bound(edge) } else { Visit::Equality(edge) }
-        }
-        2 if x < f.checks.len() => Visit::Local(f.checks[x].0),
+    let source = match action {
+        1 => Visit::Bound(tables[x][y]),
+        2 => Visit::Local(f.checks[x].0),
+        3 => Visit::Equality(tables[x][y]),
         4 => Visit::Invert,
-        5 if x == filled && x < f.nodes.len() => Visit::Ssa(x,f.nodes[x],y == 1),
-        6 if x < words && y < words => Visit::State(x,y),
-        7 if x < words && y < words && next < words => Visit::Update(x,y,next),
+        5 => Visit::Ssa(x,f.nodes[x],y == 1),
+        6 => Visit::State(x,y),
+        7 => Visit::Update(x,y,next),
         _ => return None,
     };
     Some(Connection { source, step, prior: prior as usize, enable: enable as usize })
@@ -17269,13 +17267,14 @@ impl Connection {
         },
     ))]
     pub(crate) fn invert<H: GateHost>(&self, host: &mut H, w: &mut [u16;4]) -> Result<u16,String> {
+        let [invert,gate] = generated_ssa::omega_guard_route([self.step]).1;
         let x = w[self.prior];
-        let absent = emit_gate(host,0,x,x)?;
-        if self.step == 8 {
+        let absent = emit_gate(host,invert as u8,x,x)?;
+        if gate == 0 {
             w[self.enable] = absent;
             Ok(1)
         } else {
-            emit_gate(host,1,w[self.enable],absent)
+            emit_gate(host,gate as u8,w[self.enable],absent)
         }
     }
 
