@@ -199,3 +199,19 @@ fn ascii_run(mode: U64, x: Reg[8]) -> U64
     return fold(i in 0..8, n:U64=0 =>
         select(n+continues(mode,x[i])<=i,n,i+1));
 }
+
+// Read one instruction in the body/contract schedule. The exclusive end
+// can coincide with the split. At that point the slot is just padding.
+// Events are stop, mismatch, consume one fixed token, or dispatch a request.
+fn procedure_step(at:U64,end:U64,split:U64,op:U64,body:U64,post:U64) -> Reg[3]
+    witness(at=4,end=7,split=4,op=22,body=0,post=22)
+    requires at<=32
+    ensures result==[select(end<=at,0,select(op<=39,select(op==select(split<=at,post,body),2,1),3)),
+        select(split<=at,1,0),
+        select(2<=select(end<=at,0,select(op<=39,select(op==select(split<=at,post,body),2,1),3)),at+1,at)]
+{
+    let seen=select(split<=at,post,body);
+    let token=select(op==seen,2,1);
+    let event=select(end<=at,0,select(op<=39,token,3));
+    return [event,select(split<=at,1,0),select(2<=event,at+1,at)];
+}

@@ -563,9 +563,13 @@ before binding. A countdown has one step and reads its own exit clause.
 For example, an invalid `else` is reported before a malformed `ensures`,
 even though the contract appears first in the file.
 
-[Verus](src/column.rs) checks the schedule and each advance. A fixed
-token consumes one match from the selected stream. A mismatch leaves
-both cursors and the step unchanged. [Omega](bootstrap/body.omega)
+Rust supplies the current instruction and both leading token marks,
+using zero for an empty stream. [Omega](bootstrap/tokens.omega) selects
+the body or saved contract, the next step and the action. The end of the
+schedule takes priority over the value left in that slot. [Verus](src/column.rs)
+checks the actual cursors and requests. A fixed token consumes one match
+from the selected stream. A mismatch or missing word leaves both cursors
+and the step unchanged. [Omega](bootstrap/body.omega)
 selects the first return error from the type, source and number of new
 operations. Verus checks the width and each output word, including zero
 extension. A fallback can use only inputs and constants.
