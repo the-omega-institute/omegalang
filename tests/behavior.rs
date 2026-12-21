@@ -12060,6 +12060,38 @@ fn definition_entry_reuses_the_wide_precondition_for_the_guard() {
 }
 
 #[test]
+fn function_reader_skips_only_empty_tables_and_stops_on_fault() {
+    for (widths, nodes, requests) in [
+        (0, 0, &[1, 2, 5, 6, 7][..]),
+        (1, 0, &[1, 2, 3, 5, 6, 7]),
+        (0, 4096, &[1, 2, 4, 5, 6, 7]),
+        (64, 1, &[1, 2, 3, 4, 5, 6, 7]),
+    ] {
+        let mut done = 0;
+        for &expected in requests {
+            assert_eq!(column::function_request(done, widths, nodes, true), 0);
+            done = column::function_request(done, widths, nodes, false);
+            assert_eq!(done, expected);
+        }
+    }
+}
+
+#[test]
+fn function_reader_keeps_the_first_error_and_the_next_header_separate() {
+    let prefix = "fn ok(x:U64)->U64 witness(x=1) requires x<=2 ensures result==x {return x;}";
+    let head = "fn read(x:Nat[8])->Nat[8] witness(";
+    for (input, error) in [
+        ("y=1) requires lost<=2 ensures result==unknown {return bad;}", "PARSE_ERROR: expected x, got \"y\""),
+        ("x=1) requires lost<=2 ensures result==unknown {return bad;}", "TYPE_ERROR: unbound lost"),
+        ("x=1) requires x<=2 ensures result==unknown {return bad;}", "TYPE_ERROR: unbound bad"),
+        ("x=1) requires x<=2 ensures result==unknown {return x;}", "TYPE_ERROR: unbound unknown"),
+    ] {
+        let src = format!("{prefix} {head}{input} fn invalid(");
+        assert_eq!(front::parse(&src).unwrap_err(), error, "{input}");
+    }
+}
+
+#[test]
 fn definition_entry_checks_the_predicate_before_the_saved_clause() {
     let head = "fn read(x:U64)->U64 witness(x=1) requires";
     for (rest, first) in [

@@ -262,15 +262,15 @@ fn position(first:U64,words:U64,pos:U64,given:U64,written:U64,
         select(given==1,read,select(pos==words,0,1)),select(pos==words,0,narrow)];
 }
 
-// The last completed request is the cursor. Read explicit clauses first,
-// then only the nonempty tables. Save the contract before reading the body.
-fn entrance(done:U64,widths:U64,nodes:U64) -> U64
-    witness(done=1,widths=0,nodes=2)
-    requires done<=4
-    ensures result==select(done==0,1,select(done==1,select(widths==0,
-        select(nodes==0,4,3),2),select(done==2,select(nodes==0,4,3),select(done==3,4,5))))
+// Stop on the first error. Otherwise read the header, explicit conditions,
+// nonempty width and predicate tables, saved clause, body and final function.
+fn entrance(done:U64,widths:U64,nodes:U64,failed:U64) -> U64
+    witness(done=2,widths=0,nodes=2,failed=0)
+    requires done<=6 && failed<=1
+    ensures result==select(failed==1,0,select(done==2,select(widths==0,
+        select(nodes==0,5,4),3),select(done==3,select(nodes==0,5,4),done+1)))
 {
-    let check=select(nodes==0,4,3);
-    return select(done==0,1,select(done==1,select(widths==0,check,2),
-        select(done==2,check,select(done==3,4,5))));
+    let check=select(nodes==0,5,4);
+    let next=select(done==2,select(widths==0,check,3),select(done==3,check,done+1));
+    return select(failed==1,0,next);
 }
