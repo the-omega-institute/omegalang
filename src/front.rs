@@ -572,11 +572,12 @@ impl<'a> Parser<'a> {
     }
 }
 
-// verus-boundary a5991aa97cf91f7d08cf13858e4c124d18cef6281e4adfb1d3d2a7a400c41da2 Format the first rejected declaration using the original spelling.
+// verus-boundary a72034cb9f8d81ce29358ed92282a4bb9318f9d0ee71653a11391f7bbbdfed61 Format the first rejected declaration using the original spelling.
 fn declaration_error(e: DeclError<'_>) -> String {
     match e {
         DeclError::Terminal(state, got) => {
-            let expected = crate::emit::expand(column::omega_terminal, state, &[]);
+            let bytes = column::expected_terminal(state);
+            let expected = std::str::from_utf8(&bytes).expect("ASCII terminal");
             format!("PARSE_ERROR: expected {expected}, got {got:?}")
         }
         DeclError::Binder(key, got) => format!("PARSE_ERROR: expected {key}, got {got:?}"),

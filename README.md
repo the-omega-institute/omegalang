@@ -35,7 +35,7 @@ In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
 
 The cursor reads the original tokens at the offsets selected by Omega.
-[Verus](src/column.rs) checks argument selection, defaults, width use,
+[Verus](src/syntax.rs) checks argument selection, defaults, width use,
 storage layout and the exact suffix left by each read. [Rust](src/front.rs)
 provides the current binding and the module's alias table. Verus checks
 the lookup against the complete spelling. The proof assumes correctly
@@ -72,7 +72,7 @@ predicate inputs and both the test and result arms of `select` use
 [limb_source](bootstrap/expr.omega). Only an unsized scalar literal can
 be extended with zeros. A missing word of a typed value is an error.
 
-[Verus](src/column.rs) checks the entire comparison loop. It preserves
+[Verus](src/syntax.rs) checks the entire comparison loop. It preserves
 prior conditions and appends each ordered lane, each resolved equation
 or a single bound on the last borrow. Given zero and the per-node
 [limb](src/limits.rs) semantics, `whole_order` proves that the last
@@ -90,7 +90,7 @@ and a scalar cannot fill a register. For `x:Nat[8]`, even the comparison
 
 For `ensures result == 0` with `return x - x;`, the generated
 [`sub_zero`](bootstrap/expr.omega) rule checks the operand identities.
-[Verus](src/column.rs) proves that subtracting equal words gives an exact
+[Verus](src/syntax.rs) proves that subtracting equal words gives an exact
 zero when the incoming borrow is zero. [Rust](src/proof.rs) follows
 each borrow to an earlier node until it reaches zero. The original
 operations and all intermediate bounds remain in the verification.
@@ -103,7 +103,7 @@ second and mismatched shapes third. A register constructor keeps the
 largest unsized constant until its lane width is known.
 
 Adding `[1,0]` to `[18446744073709551615,0]` gives `[0,1]` for
-`Nat[128]`. With `Reg[2,64]` the first lane overflows. [Verus](src/column.rs)
+`Nat[128]`. With `Reg[2,64]` the first lane overflows. [Verus](src/syntax.rs)
 checks the order of errors, every word of a typed binding and both
 operands at any valid position. Each side gets its own storage plan
 from Omega. Binding `7` to `Nat[65]` extends the low word to `[7,0]`.
@@ -195,7 +195,7 @@ if only the first matches, its equivalence remains available but the
 partial result is discarded. Rust reads the actual keys and stores the
 pairs. Verus checks the loop and the returned slots against the index.
 
-[bind_ssa](src/column.rs) uses the action and slot returned by `intern`.
+[bind_ssa](src/syntax.rs) uses the action and slot returned by `intern`.
 An exact hit precedes a lookup in the frozen body or a new insertion.
 With a full table an existing sum still binds its original
 slot and retains its width check. A projected selection reuses the value
@@ -212,7 +212,7 @@ branch already computed the same expression.
 The [Omega prefix rules](bootstrap/terminal.omega) choose the operand
 and its span. An opening parenthesis makes `select(x` a choice, while
 `m::select(x` calls an exported function and `select +` reads a name.
-[Verus](src/column.rs) checks the successful cursor advance, the complete
+[Verus](src/syntax.rs) checks the successful cursor advance, the complete
 path and export name, projections and shifted literals against the tokens.
 A rejected prefix leaves the cursor unchanged. This assumes correct token
 marks and the caller's width binding, return shape and fold context.
@@ -228,7 +228,7 @@ parent. A register uses the consumed separator once. At lane 64 a comma
 rejects another lane, while the closing bracket checks the largest unsized
 literal against the inferred width.
 
-[Verus](src/column.rs) relates the stack of saved operands to all enclosing
+[Verus](src/syntax.rs) relates the stack of saved operands to all enclosing
 frames. Each selection owns zero to three operands. Reducing it takes the
 innermost three in order and appends the false arm. Only the root can
 return with both stacks empty.
@@ -246,7 +246,7 @@ separator and checks the seed and updates against the fold type. Given
 unsized literal fills the low word and the high word is zero. A typed
 `U64` in the first position fails even if its value is 7.
 
-[Verus](src/column.rs) checks that each argument preserves the previous
+[Verus](src/syntax.rs) checks that each argument preserves the previous
 words, appends the right words in order and closes at the exact total
 width. The first argument starts at the current cursor. Later arguments
 consume a comma and the last one consumes the closing parenthesis.
@@ -255,7 +255,7 @@ shape, comma, decoded text and closing parenthesis in that order.
 Verus checks the slice and the three consumed tokens. A bad suffix
 leaves the cursor in place and identifies the first failing slot.
 
-The [expression stack](src/column.rs) reads the operand head and suffix
+The [expression stack](src/syntax.rs) reads the operand head and suffix
 together. It uses the [Omega rules](bootstrap/operand.omega) to distinguish
 a call, a whole value, a lane and a subscript. Verus checks the consumed
 tokens, operand sources, saved stack prefix and operand order. One loop
@@ -267,7 +267,7 @@ each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
 assumes the host supplies the actual tokens and binds the returned SSA values.
 
-[Call resolution](src/column.rs) matches the full name and module path
+[Call resolution](src/syntax.rs) matches the full name and module path
 against the visible exports. The [call rule](bootstrap/operand.omega)
 rejects a hidden export before checking whether its body loops or has
 two exits. Both errors precede argument parsing.
@@ -485,7 +485,7 @@ so `[8,08]` repeats the same width and fails.
 The [scanner](bootstrap/scanner.omega) compares fixed words byte by byte and requires both
 ends to coincide. For example, `@instantiateX` fails at `instantiateX`.
 [Omega](bootstrap/terminal.omega) compares the captured width name.
-A mismatch preserves the visible interval. [Verus](src/column.rs) checks
+A mismatch preserves the visible interval. [Verus](src/syntax.rs) checks
 the complete spellings, the read and scope decisions, path and list
 transitions, width use, instance order and expansion cost.
 The cursor reads the declaration head on the actual token slice.
@@ -500,7 +500,7 @@ facts, stores bindings and runs the cursor loop. Verus checks the exact
 path span, the original interval visible to every instance, the repeated
 binder and the ordered list of distinct numeric widths against their
 source tokens. A rejected head leaves the cursor unchanged.
-The [declaration loop](src/column.rs) resets aliases on a module change.
+The [declaration loop](src/syntax.rs) resets aliases on a module change.
 It resolves the type before checking the semicolon and binding the name.
 Thus `type T=Unknown` reports the unknown type first. A later module can
 call an earlier export by its qualified name.
@@ -529,7 +529,7 @@ At the first `let`, [Omega](bootstrap/validation.omega) requests a copy
 of the sorted index of parameter names. A successful return drops the
 local rows and restores the index. Blocks without locals skip the copy.
 
-[Verus](src/column.rs) checks the consumed spans, binding order, return
+[Verus](src/syntax.rs) checks the consumed spans, binding order, return
 value, flag and closing tokens. It proves that a successful block leaves
 the original parameter names, values and index intact. The expression
 reader borrows the table. [Rust](src/front.rs) supplies each expression's
@@ -541,7 +541,7 @@ takes precedence over the fold accumulator and then the surrounding
 scope. Only a miss proceeds to a width parameter or decimal literal.
 The [subscript rules](bootstrap/operand.omega) report an invalid operand
 before a missing `]`, then check the fixed index against the register.
-[Verus](src/column.rs) checks the selected binding and the consumed
+[Verus](src/syntax.rs) checks the selected binding and the consumed
 tokens on success. A failed reference leaves the cursor just after the
 name. Rust supplies the current scope, exact spelling matches, expansion
 index, width binding and branch mode, and builds the dynamic selection
@@ -560,7 +560,7 @@ the saved clause is reported only after the body has been read.
 Verus checks the request order, the appended bounds and the predicate
 prefix against the host's reported rows, nodes and cursor.
 The body plan retains local checks for ordinary and flagged returns.
-A countdown carries its own exit proof. [read_function](src/column.rs)
+A countdown carries its own exit proof. [read_function](src/syntax.rs)
 keeps the signature and witness while the body reader borrows the scope.
 Verus checks that the resulting function has the source name, parameter
 order, input count, output type and exact witness words read from that
@@ -580,7 +580,7 @@ even though the contract appears first in the file.
 Rust supplies the current instruction and both leading token marks,
 using zero for an empty stream. [Omega](bootstrap/tokens.omega) selects
 the body or saved contract, the next step and the action. The end of the
-schedule takes priority over the value left in that slot. [Verus](src/column.rs)
+schedule takes priority over the value left in that slot. [Verus](src/syntax.rs)
 checks the actual cursors and requests. A fixed token consumes one match
 from the selected stream. A mismatch or missing word leaves both cursors
 and the step unchanged. [Omega](bootstrap/body.omega)
@@ -604,7 +604,7 @@ disabled. Fallback equality starts from an empty store. For example,
 a body can subtract `z-b` on success, but its fallback contract cannot
 borrow that subtraction.
 
-[Verus](src/column.rs) checks the handoff from the body to the saved
+[Verus](src/syntax.rs) checks the handoff from the body to the saved
 contract. Both bindings extend the original parameters. [Omega](bootstrap/validation.omega)
 compares the final shared node count with the count at body return.
 The fallback block and its equality must each end with zero nodes.
@@ -622,7 +622,7 @@ postcondition, the reader evaluates that operand before reporting an
 unsupported relation. For example, `result < missing` reports the unbound
 name. End of input has its own diagnostic.
 
-[Verus](src/column.rs) checks the range, replay order, both operand
+[Verus](src/syntax.rs) checks the range, replay order, both operand
 spans and the pair handed to the relation reader. The host must evaluate
 the requested expressions, supply their actual SSA positions and pass
 the pair to the checked operation with the current tables.
@@ -661,7 +661,7 @@ the quantifier's outer parentheses. A closed quantified group cannot
 continue with `&&`. For an existential failure, use one strict comparison
 per guard slot.
 
-[Verus](src/column.rs) checks the complete lookahead on the parser's
+[Verus](src/syntax.rs) checks the complete lookahead on the parser's
 token slice against a recursive definition. Only consecutive opening
 parentheses can enter the prefix. A closed level cannot rejoin it.
 Omega selects the next lane, delimiter or finish and supplies the final
@@ -675,7 +675,7 @@ requested comparison, records its actual bounds and returns the remaining
 token slice. Expression parsing and SSA binding remain separate.
 Success must reproduce the entire guard in order. Failure must give
 one strict complement per index. Each comparison checks both atom
-kinds and their full payloads. [Verus](src/column.rs) checks the phase
+kinds and their full payloads. [Verus](src/syntax.rs) checks the phase
 sequence, range steps, ordered traversal and strict complement.
 Rust resolves names and types and stores the bindings and SSA nodes.
 Wide comparisons reuse the original borrow
@@ -699,9 +699,9 @@ remaining tokens, skipping the closing parenthesis for a pair.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
-[Omega](bootstrap/decl.omega) reads the opening parenthesis, each name and colon, and selects the return form after the last parameter. The [type reader](src/column.rs) resolves a type before checking for a duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64` in both positions the duplicate wins even when the final delimiter is missing. A pair closes before the optional `witness(`.
+[Omega](bootstrap/decl.omega) reads the opening parenthesis, each name and colon, and selects the return form after the last parameter. The [type reader](src/syntax.rs) resolves a type before checking for a duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64` in both positions the duplicate wins even when the final delimiter is missing. A pair closes before the optional `witness(`.
 
-[Verus](src/column.rs) checks the complete read from the opening parenthesis
+[Verus](src/syntax.rs) checks the complete read from the opening parenthesis
 through the optional witness. The proof assumes correctly marked tokens
 and a valid table of aliases in scope. The reader creates the parameter
 table and returns each name with its resolved type and assigned input slots.
@@ -732,7 +732,7 @@ For `Nat[65]`, only the high word is limited to one bit. The witness
 limit of 255. For `Nat[4095]` the last word holds at most
 `9223372036854775807`. A `Nat[4096]` uses all 64 bits of that word.
 
-[Verus](src/column.rs) checks the generated layout and bound decisions.
+[Verus](src/syntax.rs) checks the generated layout and bound decisions.
 [Rust](src/front.rs) supplies the quotient and remainder by 64, looks up
 existing bounds, computes masks with [limit](src/limits.rs), stores the
 words and reports errors. [Proof validation](src/proof.rs) still checks
@@ -1158,7 +1158,7 @@ such query builds the table. A typed identity such as `x + 0` can return
 `x` directly. Reused and newly appended operations retain the requested
 width check. Only appending spends a slot.
 
-[Verus](src/column.rs) checks the lookup, the optional probe, the returned
+[Verus](src/syntax.rs) checks the lookup, the optional probe, the returned
 slot and width obligation, and preservation of the original body and its
 cached representatives. Equivalence assumes the values satisfy the body's
 operations and literal values. [Rust](src/front.rs) supplies the previous
@@ -1171,7 +1171,7 @@ Successful contracts try the original SSA keys first. On a miss,
 recognize `x+0`, `0+x`, `x-0` and same-source subtraction. For example,
 `x+(y-y)` retains both operations and the difference has bounds `[0,0]`.
 Equal witness values alone cannot justify replacing `y-z` with zero.
-[Verus](src/column.rs) checks the actual table construction for each
+[Verus](src/syntax.rs) checks the actual table construction for each
 prefix, the complete operation keys and the values returned by lookup.
 Rust supplies the ordered body and binds temporaries to their definitions.
 Width, overflow and call checks remain active. Each same-wire subtraction
@@ -1194,14 +1194,14 @@ Every new node must be an addition reached from the contract sum.
 The compiler conservatively rejects regrouping if a width check or
 call precondition needs a new temporary.
 
-[Rust](src/column.rs) visits both sides in one reverse SSA pass and
+[Rust](src/syntax.rs) visits both sides in one reverse SSA pass and
 stores two counts per source. [Omega](bootstrap/word.omega) decides
 which additions to split and compares the counts. A body addition is split
 when either side uses it. Only a live addition on the written side can
 extend the body. A count above `2^64 - 1` stops the match. Every lookup
 hit is checked for a valid slot and the complete source identity.
 
-[Verus](src/column.rs) interprets addition over natural numbers. Each
+[Verus](src/syntax.rs) interprets addition over natural numbers. Each
 split and count update preserves both totals. On acceptance the totals
 are equal and every added node is bounded by the checked total. This
 assumes the supplied SSA and body boundary, bindings of temporaries to
@@ -1229,7 +1229,7 @@ single Boolean result across the words of a wide scalar or register.
 On a complete projection hit it skips the comparison nodes and requests
 a width check for every reused word, including a single scalar.
 
-[Verus](src/column.rs) checks advancement, the effect of each emitted node
+[Verus](src/syntax.rs) checks advancement, the effect of each emitted node
 on the selected arm, and the complete comparison against unsigned integers
 with up to 64 words. Both construction and contract lookup use the same
 output positions and operand pairs. Rust starts at word zero with the true
@@ -1250,7 +1250,7 @@ alternative, in the order left, right, true arm, false arm. At most
 [Omega](bootstrap/ssa.omega) permits a register contract to try direct
 comparisons even without a shared flag. A missing scalar projection
 resumes ordinary elaboration with all intermediate width checks.
-[Verus](src/column.rs) checks the whole comparison from low to high
+[Verus](src/syntax.rs) checks the whole comparison from low to high
 words, the selected value of every returned lane, and preservation of
 equivalent pairs even when a later lane is missing. For example, if
 `x + y` is a 128-bit addition, the low word of `1 + 2` is 3. The
@@ -1455,14 +1455,14 @@ For each source or model byte, [digit_inputs](bootstrap/tokens.omega) uses
 `decimal_path` to select the valid range and bound both arithmetic inputs.
 `read_digit` returns the acceptance flag and value. At prefix
 1844674407370955161, only digits 0 through 5 fit. Both arms stay in range
-even for invalid bytes. [Verus](src/column.rs) proves that
+even for invalid bytes. [Verus](src/syntax.rs) proves that
 `read_decimal` accepts exactly nonempty sequences of ASCII digits whose
 value fits in a U64 and returns that value. Source literals may have leading
 zeroes. Solver model names still require the exact spelling of each index.
 
 Tests cover every byte at each of eight positions in all three modes. They compare the linked classifier with an independent grammar on all 256 bytes and all 16,777,216 three-byte inputs.
 
-[Expression rules](bootstrap/expr.omega) choose what to read next inside a group or a `select` call. They check declaration bounds before narrowing, infer the width of a literal from its partner or the surrounding expression, and reject incompatible widths and storage shapes. A two-word natural and a pair of register lanes have different carry rules. [Verus contracts](src/column.rs) independently specify these decisions. Tests cover 84 parser state and symbol pairs, all supported widths, and every lane count in scalar and register contexts. The generated rules also permit reusing an existing node when the table is full.
+[Expression rules](bootstrap/expr.omega) choose what to read next inside a group or a `select` call. They check declaration bounds before narrowing, infer the width of a literal from its partner or the surrounding expression, and reject incompatible widths and storage shapes. A two-word natural and a pair of register lanes have different carry rules. [Verus contracts](src/syntax.rs) independently specify these decisions. Tests cover 84 parser state and symbol pairs, all supported widths, and every lane count in scalar and register contexts. The generated rules also permit reusing an existing node when the table is full.
 
 [Operand rules](bootstrap/operand.omega) distinguish names from built-ins
 using complete tokens and lookahead. For instance, `fold(x)` can call
@@ -1481,7 +1481,7 @@ nodes. An unused call still carries its preconditions and all checked arithmetic
 distinguishes a call precondition from an inherited check. For example,
 a caller may have computed `q` before inlining a body that computes
 `p` then `q`. Substituting `p<=q` must then check slot 1 against slot 0.
-[Verus](src/column.rs) checks the expansion loop from the closing
+[Verus](src/syntax.rs) checks the expansion loop from the closing
 parenthesis to the last result. On success each node uses only preceding
 bindings, every premise precedes the inherited checks, and all returned
 words use the same substitution. The proof trace records requests before
@@ -1504,18 +1504,18 @@ values follow the SSA operations and the supplied comparisons hold.
 [Rust](src/proof.rs) supplies preconditions and adds guards only on the
 success path. The finite circuit still checks the actual result and carry.
 
-[Verus](src/column.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [Rust](src/front.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds and diagnostics. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
+[Verus](src/syntax.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [Rust](src/front.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds and diagnostics. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
 
 [Rust templates](bootstrap/rust.omega) supply scalar statements and operand references for Rust and Verus. [Emission rules](bootstrap/emit.omega) supply MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
-The generated [decimal_pair](bootstrap/emit.omega) supplies two bytes,
+The generated [decimal_pair](bootstrap/text.omega) supplies two bytes,
 the number of digits to keep, the sign byte and whether to continue.
 It retains both zeros in `100`, emits `0` for either sign of zero
 left. It retains both zeros in `100`, emits `0` for either sign of zero
 and chooses the minus sign in an LRAT literal such as `-637`. MM1 keeps
 its own negative expression `{0 - 637}`. Generated code, width instance
 names, SMT queries, theorem and replay numbers use the same decimal digits.
-[Rust](src/column.rs) supplies the quotient and remainders and stores
+[Rust](src/syntax.rs) supplies the quotient and remainders and stores
 the bytes in a 40-byte buffer. Verus reads the suffix from left to right
 to check its full `u128` value, sign, length and absence of leading zeros.
 It also proves the loop terminates. [The writer](src/emit.rs) appends
@@ -1549,7 +1549,7 @@ operand needs. The compiler keeps the largest count across both ends of
 all recorded checks. Given this count and the original body length,
 `regroup` selects the original side of a sum equation or denies removal.
 For example, a call that checks `y+z` in `x+cap(y+z)` still needs its
-temporary. [Verus](src/column.rs) checks the count update and the
+temporary. [Verus](src/syntax.rs) checks the count update and the
 preservation of the body, directory and required slots when removing
 a proven equivalent sum. The host must register every check and supply
 the correct projection pairs and contract phase.
@@ -1616,7 +1616,7 @@ windows, runs one loop over these rows, handles requests for quoted text
 and checks UTF-8 slice boundaries.
 In `abc"water"` a batch can read zero bytes at the quote.
 The scanner delivers `abc` and starts the next token at that same quote.
-[Verus](src/column.rs) checks the loops and the nonempty span returned
+[Verus](src/lexer.rs) checks the loops and the nonempty span returned
 for each token. Within a token each continuing step consumes input or
 lowers the rank at the current byte. The ranks are batch (3), pending
 word (2), ordinary scan (1) and text (0).
@@ -1633,7 +1633,7 @@ An invalid escape or escaped zero still takes precedence over a full
 buffer. The standalone `quoted` entry starts at the given byte offset
 and permits surrounding input beyond the source limit.
 
-[Verus](src/column.rs) checks `source_scalar` and `scalar_bytes` against
+[Verus](src/lexer.rs) checks `source_scalar` and `scalar_bytes` against
 UTF-8 lead and continuation byte ranges, place values and minimum widths.
 The encoder accepts zero and rejects surrogates and values above U+10FFFF.
 The text grammar rejects escaped zero separately. The scalar and width
@@ -1655,7 +1655,7 @@ A misspelling such as `boolean` rejects that form. Empty grammar slots
 consume nothing, even at EOF. A mismatch or a short span leaves the cursor
 unchanged.
 
-[Verus](src/column.rs) checks the consumed prefix, the remaining suffix
+[Verus](src/syntax.rs) checks the consumed prefix, the remaining suffix
 and the absolute token position against each read. The deferred contract
 ends before the first `{` and the body starts just after it. For a module
 declaration the cursor drops `module` and the semicolon. At a qualified
@@ -1671,6 +1671,19 @@ tokens and tokens longer than nine bytes miss the table. This limit
 applies only to the fixed words. Longer identifiers remain valid.
 `result` and `resxlt` share a slot, so Omega compares the length and
 every byte before accepting a candidate.
+
+The production [front end](src/front.rs) can parse source into typed SSA
+without the Rust writer, solver, circuits or proof generator. Its
+[syntax module](src/syntax.rs) includes the lexer. Together they use the
+generated modules for `tokens`, `scanner`, `text`, `terminal`, `word`, `decl`,
+`validation`, `body`, `operand`, `wiring`, `ssa` and `expr`. The full compiler
+reuses these definitions through [column.rs](src/column.rs). Omega selects
+identifier, type and decimal checks for a declaration. A missing semicolon
+uses the same generated bytes for matching and diagnostics. Instance names
+and both writers share the decimal routine in [text.omega](bootstrap/text.omega).
+Handwritten Rust still handles traversal, bindings, storage, assembly of
+typed nodes and diagnostics. Independent compilation of the front end
+does not establish independent regeneration of the compiler.
 
 The production [lexer](src/lexer.rs) reads source bytes with just four
 generated modules (`tokens`, `text`, `scanner` and `terminal`). It can build
@@ -1697,7 +1710,7 @@ symbol table keys, witness names, width parameters, quantifier and fold
 indices, and each component of a qualified call. The first differing byte
 decides the order. If one name is a prefix, the shorter name comes first.
 For example, `axis`, `axis0` and `axis1` occupy distinct slots.
-[Verus](src/column.rs) proves equality and both directions of this order
+[Verus](src/syntax.rs) proves equality and both directions of this order
 for arbitrary byte slices, including empty slices and embedded zeros.
 The symbol table keeps names and values in declaration order. Only the
 slot numbers are sorted. For parameters `z, a`, a lookup of `a` finds
