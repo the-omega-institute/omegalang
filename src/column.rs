@@ -17439,7 +17439,7 @@ pub(crate) fn violation<H: GateHost>(host: &mut H, faults: &[u16]) -> Result<u16
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FaultSource {
+pub enum FaultSource {
     Plain,
     Reflexive(Atom),
     Choice(Atom),
@@ -17503,7 +17503,7 @@ verus! {
         spec fn records(&self) -> Seq<(u16,FaultSource)>;
     }
 
-    pub(crate) closed spec fn exit_records(start: Seq<(u16,FaultSource)>, ab: [u16;64], ba: [u16;64],
+    pub closed spec fn exit_records(start: Seq<(u16,FaultSource)>, ab: [u16;64], ba: [u16;64],
         end: int) -> Seq<(u16,FaultSource)>
         decreases end
     {
