@@ -184,12 +184,27 @@ fn collect(wire:U64,same:U64,choice:U64) -> U64
     return select(wire==1,0,select(same==1,2,select(choice==1,3,1)));
 }
 
-// Keep both directions of an enabled equality, low bit first.
-fn exit_pair(bit:U64,left:U64,right:U64) -> Reg[3]
-    witness(bit=63,left=18,right=1)
+// Equality width, keep local evidence, write back (0 neither, 1 fold, 2 branch).
+fn compare_target(step:U64) -> Reg[3]
+    witness(step=7) requires 1<=step && step<=7
+    ensures result==[select(step==7,64,0),select(step==6,1,0),
+        select(step==1,1,select(step==5,1,select(step==2,2,0)))]
+{
+    let write=select(step==1,1,select(step==5,1,select(step==2,2,0)));
+    return [select(step==7,64,0),select(step==6,1,0),write];
+}
+
+// Drop only the constant false wire. Keep left-only before right-only.
+// Count separates a live first wire from the unused suffix.
+fn exit_pair(bit:U64,left:U64,right:U64) -> Reg[4]
+    witness(bit=63,left=1,right=18)
     requires bit<=63
-    ensures result==[bit+1,collect(left,0,0),collect(right,0,0)]
-{ return [bit+1,collect(left,0,0),collect(right,0,0)]; }
+    ensures result==[bit+1,select(left==1,select(right==1,0,1),select(right==1,1,2)),
+        select(left==1,right,left),right]
+{
+    let count=select(left==1,select(right==1,0,1),select(right==1,1,2));
+    return [bit+1,count,select(left==1,right,left),right];
+}
 
 // Words: initial input, independent state, limit, guard, step, exit,
 // successor. Header: input bits, limit, next and stopped word slots.
