@@ -395,16 +395,17 @@ impl column::WireImages for omegamm0_core::WireMap<'_> {
     }
 }
 
-// verus-boundary 7325bfa120aaded536305783b512f809d5067a529211b23f798dbe941ddc3b13 Enumerate each proof table in stable order for both demand collection and L0 rebinding.
-fn proof_links(c: &mut Circuit, mut dest: Option<&mut Circuit>, groups: [u64;7],
+// verus-boundary 0eb8e93bf05ef18977c1afea117eac0b1af921a712aa654cb1334dc71b5d068b Enumerate each proof table in stable order for both demand collection and L0 rebinding.
+fn proof_links(c: &mut Circuit, mut dest: Option<&mut Circuit>, groups: [column::ProofGroup;7],
     split: &mut [Wire], order: &mut [OrderBit], roots: &mut Vec<Wire>, mut pos: usize,
 ) -> Result<()> {
     let bind = dest.is_some();
-    let mut row = |pins: &mut [Wire]| -> Result<()> {
-        column::proof_row(roots, &mut pos, pins, bind).then_some(()).ok_or_else(|| BAD_PLAN.into())
-    };
     for group in groups {
-        match group {
+        let limit = group.end(pos).ok_or(BAD_PLAN)?;
+        let mut row = |pins: &mut [Wire]| -> Result<()> {
+            column::proof_row(roots, &mut pos, pins, bind, limit).then_some(()).ok_or_else(|| BAD_PLAN.into())
+        };
+        match group.kind {
             0 => {}
             1 => row(split)?,
             2 => for step in &mut *order { row(&mut step.borrow)?; },
@@ -435,12 +436,13 @@ fn proof_links(c: &mut Circuit, mut dest: Option<&mut Circuit>, groups: [u64;7],
             },
             _ => return Err(BAD_PLAN.into()),
         }
+        if pos != limit { return Err(BAD_PLAN.into()); }
     }
     if pos != roots.len() { return Err(BAD_PLAN.into()); }
     Ok(())
 }
 
-// verus-boundary 6b6f747aa11fa365f640323ee218eae862e3cb5195bf93668bab380b8ccabc85 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+// verus-boundary 9fefd4b94490319e2e97c2d467a8917413fe1bff20bdc5cea40a733eb1e1b0f3 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
 pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(f.witness, f.countdown.is_some());
@@ -486,8 +488,7 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
     let (mut roots, mid) = column::public_wires(filter, bad, active, f.result,
         f.fallback, &values.0, state);
     let end = roots.len();
-    let mut substitution = None;
-    if let Some(groups) = column::proof_ports(c.sites.len(), [
+    let (ocirc, substitution) = if let Some(groups) = column::proof_ports(c.sites.len(), [
         split.len(), order.len(), c.debits.len(), c.faults.len(),
         c.choices.len(), c.call_goals.len(), c.reflexive.len(),
     ]) {
@@ -515,15 +516,18 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
         column::map_ports(&mut roots, &map).map_err(missing)?;
         proof_links(&mut c, Some(&mut dest), groups, &mut split, &mut order, &mut roots, end)?;
         c = dest;
-        substitution = Some(sub);
-    }
+        // L0 bound both header wires to this map. Deliver the very bytes it checked.
+        (after, Some(sub))
+    } else {
+        (c.bytes(filter, bad), None)
+    };
     let (filter, bad) = (roots[0], roots[1]);
     let mut cnf = Cnf::from(&c, filter, bad);
     let lrat = cnf.proof(&c, &split, &order)?;
     let (active, result, fallback) = column::report_ports(&roots[..end], mid);
     Ok(Bundle {
         substitution,
-        ocirc: c.bytes(filter, bad),
+        ocirc,
         witness,
         lrat,
         countdown_bound,
