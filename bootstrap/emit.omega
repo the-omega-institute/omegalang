@@ -137,17 +137,20 @@ fn proof_cells(kind:U64, x:U64, y:U64, a:U64, b:U64, low:U64) -> Reg[7]
         select(kind==4,pick,low),select(kind==4,0,a)];
 }
 
-// A trace has at least two cells. The first and last own the two
-// public names. 3 rejects an invalid index or a one-cell trace.
-fn proof_slot(i:U64, count:U64) -> U64
+// 0/1/2 write the first, interior or final pair. Only 3 commits.
+// 4 rejects an invalid length or a cursor beyond the end.
+fn proof_slot(i:U64, count:U64) -> Reg[2]
     witness(i=1,count=2)
     requires 0<=i
-    ensures result==select(count<=4072,select(count<=1,3,select(count<=i,3,
-        select(i==0,0,select(select(i<=4072,i,4072)+1==count,2,1)))),3)
+    ensures result==[select(count<=4072,select(count<=1,4,select(count<=i,select(i==count,3,4),
+        select(i==0,0,select(select(i<=4072,i,4072)+1==count,2,1)))),4),
+        select(count<=4072,select(count<=1,i,select(count<=i,i,select(i<=4072,i,4072)+1)),i)]
 {
     let last=select(i<=4072,i,4072)+1;
     let slot=select(i==0,0,select(last==count,2,1));
-    return select(count<=4072,select(count<=1,3,select(count<=i,3,slot)),3);
+    let stop=select(i==count,3,4);
+    return [select(count<=4072,select(count<=1,4,select(count<=i,stop,slot)),4),
+        select(count<=4072,select(count<=1,i,select(count<=i,i,last)),i)];
 }
 
 // For one definition, validate its SSA, record its own witness and append the pair.

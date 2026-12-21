@@ -2084,22 +2084,27 @@ fn proof_rows_record_only_the_ordered_conversions() {
 
 #[test]
 fn proof_rows_slots_reserve_first_and_last_at_capacity() {
-    use column::proof_slot;
+    use column::{PairStep::*, proof_slot};
 
     for (index, count, expected) in [
-        (0, 0, None),
-        (0, 1, None),
-        (0, 2, Some(0)),
-        (1, 2, Some(2)),
-        (2, 2, None),
-        (0, 4072, Some(0)),
-        (1, 4072, Some(1)),
-        (4070, 4072, Some(1)),
-        (4071, 4072, Some(2)),
-        (4072, 4072, None),
-        (0, 4073, None),
-        (usize::MAX, 2, None),
-        (0, usize::MAX, None),
+        (0, 0, Invalid),
+        (0, 1, Invalid),
+        (1, 1, Invalid),
+        (0, 2, Write(0,1)),
+        (1, 2, Write(2,2)),
+        (2, 2, Done),
+        (3, 2, Invalid),
+        (0, 4072, Write(0,1)),
+        (1, 4072, Write(1,2)),
+        (4070, 4072, Write(1,4071)),
+        (4071, 4072, Write(2,4072)),
+        (4072, 4072, Done),
+        (4073, 4072, Invalid),
+        (0, 4073, Invalid),
+        (4073, 4073, Invalid),
+        (usize::MAX, 2, Invalid),
+        (0, usize::MAX, Invalid),
+        (usize::MAX, usize::MAX, Invalid),
     ] {
         assert_eq!(proof_slot(index, count), expected, "slot {index} of {count}");
     }
@@ -2747,6 +2752,38 @@ fn paired_conversions_distinguish_equal_low_words_across_signed_ranges() {
         "  (arithmetic 'wide_trace3 's 0 1 {0 - 1})\n",
         "  (arithmetic 'wide_sound 'a 18446744073709551615 18446744073709551615 36893488147419103230)\n",
     ));
+}
+
+#[test]
+fn trace_writes_each_pair_once_and_rejects_invalid_lengths_before_writing() {
+    use column::{Cell, Op, PairError, proof_templates, write_trace};
+    let table = proof_templates();
+    let cells: Vec<_> = (0..4073).map(|x| Cell { op: Op::Add, x, y: 1 }).collect();
+    for n in [0, 1, 2, 4072, 4073] {
+        let mut target = b"target\n".to_vec();
+        let mut script = b"proof\n".to_vec();
+        let status = write_trace(&table, b"edge", &cells[..n], &mut target, &mut script);
+        if !(2..=4072).contains(&n) {
+            assert!(matches!(status, Err(PairError::Slot)));
+            assert_eq!(target, b"target\n");
+            assert_eq!(script, b"proof\n");
+            continue;
+        }
+        status.unwrap();
+        let mut mm0 = std::str::from_utf8(&target).unwrap().lines();
+        let mut mm1 = std::str::from_utf8(&script).unwrap().lines();
+        assert_eq!(mm0.next(), Some("target"));
+        assert_eq!(mm1.next(), Some("proof"));
+        for i in 0..n {
+            let name = if i == 0 { "edge_witness".to_owned() }
+                else if i == n - 1 { "edge_sound".to_owned() }
+                else { format!("edge_trace{i}") };
+            assert!(mm0.next().unwrap().starts_with(&format!("theorem {name}: ")));
+            assert_eq!(mm1.next().unwrap(), format!("  (arithmetic '{name} 'a {i} 1 {})", i+1));
+        }
+        assert_eq!(mm0.next(), None);
+        assert_eq!(mm1.next(), None);
+    }
 }
 
 #[test]
