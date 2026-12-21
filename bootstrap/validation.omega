@@ -247,3 +247,12 @@ fn schedule(post:U64,failed:U64,prefix:U64,size:U64,guards:U64,checks:U64) -> Re
         select(prefix==0,0,3),select(guards==0,0,4),
         select(prefix==size,0,5),select(checks==0,0,6)];
 }
+
+// Only an exact subtraction from a prior definition can cancel a summand.
+fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
+    witness(op=3,src=2,idx=0,n=1)
+    requires op<=6 && src<=2
+    ensures result==select(op==3,select(src==2,select(n<=idx,0,1),0),0)
+{
+    return select(op==3,select(src==2,select(n<=idx,0,1),0),0);
+}

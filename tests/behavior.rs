@@ -1049,6 +1049,39 @@ fn all_lanes_and_both_branches() {
     assert_eq!(covered, [true, true]);
 }
 #[test]
+fn shared_order_prefix_produces_one_borrow_chain_per_distinct_step() {
+    let src = "fn span(a:U64,b:U64,c:U64,d:U64)->U64 witness(a=0,b=1,c=2,d=3)
+        requires a<=b && b<=c && c<=d
+        ensures result==d-a { let early=c-a; return d-a; }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let mut circuit = finite::Circuit::default();
+    circuit.lower(&f).unwrap();
+    let rows = circuit.order_bits(&f).unwrap();
+    assert_eq!(rows.len(), 128);
+    for (i, row) in rows.iter().enumerate() {
+        let bit = 3 + (i % 64) as u16;
+        let mid = bit + 64 * (1 + (i / 64) as u16);
+        assert_eq!(row.inputs, [bit, mid, mid + 64]);
+    }
+    let bundle = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+}
+
+#[test]
+fn debit_chains_stop_exactly_when_the_unguarded_sum_covers_the_payment() {
+    use column::{Atom::*, Interval, Node, Op};
+    let node = Node::Binary(Op::Sub, Temp(0), Param(1));
+    for (floor, lo, hi, want) in [
+        (3, 2, 6, Some(Param(1))), (3, 2, 5, None), (u64::MAX, 1, u64::MAX, None),
+    ] {
+        let ranges = [Interval {lo: floor, hi: floor}, Interval {lo, hi}];
+        assert_eq!(column::debit_input(node, Param(0), &ranges), want);
+    }
+    assert_eq!(column::remainder(&[], Node::Binary(Op::Sub, Temp(usize::MAX), Param(1))), None);
+}
+
+#[test]
 fn exact_sum_debits_keep_checks_and_follow_the_actual_operand() {
     use front::{Atom::*, Node, Op};
     let left = Node::Binary(Op::Add, Param(0), Temp(0));
@@ -4903,13 +4936,33 @@ fn reject_tampered_circuit_witness_or_last_clause() {
 }
 
 #[test]
+fn gate_writes_share_hits_and_only_tied_inputs_bind_inverses() {
+    use column::GateHost;
+    let mut c = finite::Circuit::default();
+    c.inputs = 2;
+    assert_eq!(c.nand(3, 4).unwrap(), 5);
+    assert_eq!(c.nand(4, 3).unwrap(), 5);
+    assert_eq!(c.complement(3), 0);
+    assert_eq!(c.complement(5), 0);
+    assert_eq!(c.nand(3, 3).unwrap(), 6);
+    assert_eq!(c.nand(3, 3).unwrap(), 6);
+    assert_eq!((c.complement(3), c.complement(6)), (6, 3));
+    let bytes = c.bytes(2, 1);
+    for x in [false, true] {
+        for y in [false, true] {
+            assert_eq!(&nand_values(&bytes, &[x, y])[5..], &[!(x && y), !x]);
+        }
+    }
+}
+
+#[test]
 fn wire_capacity_cannot_wrap() {
     use column::wire_slot;
     let key = (3, 66);
-    assert_eq!(wire_slot(64, 65468, key, 0), Some(u16::MAX));
+    assert_eq!(wire_slot(64, 65468, key, 0), Some((u16::MAX, 1)));
     assert_eq!(wire_slot(64, 65469, key, 0), None);
-    assert_eq!(wire_slot(64, 65469, key, 65535), Some(65535));
-    assert_eq!(wire_slot(64, 65469, key, 67), Some(67));
+    assert_eq!(wire_slot(64, 65469, key, 65535), Some((65535, 0)));
+    assert_eq!(wire_slot(64, 65469, key, 67), Some((67, 0)));
     assert_eq!(wire_slot(64, 65470, key, 67), None);
     assert_eq!(wire_slot(64, usize::MAX, key, 0), None);
     assert_eq!(wire_slot(u16::MAX, 0, key, 0), None);
@@ -4927,8 +4980,8 @@ fn wire_table_requires_an_existing_later_gate_on_hits() {
             for cached in 0..=8 {
                 let want = match cached {
                     _ if a == 0 || b == 0 || a > 7 || b > 7 => None,
-                    0 => Some(8),
-                    5..=7 if cached > a && cached > b => Some(cached),
+                    0 => Some((8, if a == b { 2 } else { 1 })),
+                    5..=7 if cached > a && cached > b => Some((cached, 0)),
                     _ => None,
                 };
                 assert_eq!(wire_slot(2, 3, key, cached), want);

@@ -12117,13 +12117,47 @@ pub struct Term {
         },
 ))]
 pub fn remainder(prefix: &[Node], node: Node) -> Option<Atom> {
-    let Node::Binary(Op::Sub, Atom::Temp(i), y) = node else { return None; };
-    if i >= prefix.len() { return None; }
+    let (op, sum, y, _, _) = node.ordered();
+    let (src, idx) = key(sum);
+    if generated_validation::omega_sum_index([op, src, idx, prefix.len() as u64]).1[0] == 0 {
+        return None;
+    }
+    let i = idx as usize;
     let (tag, a, b, _, _) = prefix[i].ordered();
     let (x, z, d) = (key(a), key(b), key(y));
     let slot = generated_word::omega_remainder([tag, x.0, x.1, z.0, z.1, d.0, d.1]).1[0];
     [None, Some(a), Some(b)][slot as usize]
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (at > 0 && !seen),
+))]
+pub(crate) fn chain_edge(at: usize, seen: bool) -> bool {
+    generated_ssa::omega_chain_edge([at as u64, seen as u64]).1[0] == 1
+}
+
+// Only called for a matched exact subtraction. Unguarded ranges can
+// already justify it, even if the lower bound would exceed one word.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires matches!(node, Node::Binary(Op::Sub, _, _)),
+    ensures match node {
+        Node::Binary(Op::Sub, sum, paid) =>
+            r == if sum != paid && endpoint(paid, rs@).hi > endpoint(other, rs@).lo + endpoint(paid, rs@).lo {
+                Some(paid)
+            } else { None },
+        _ => false,
+    },
+))]
+pub(crate) fn debit_input(node: Node, other: Atom, rs: &[Interval]) -> Option<Atom> {
+    let (_, sum, paid, _, _) = node.ordered();
+    let a = input_range(other, rs);
+    let b = input_range(paid, rs);
+    if covered((paid, b.hi), (sum, a.lo.saturating_add(b.lo)), false, false, 0) {
+        None
+    } else {
+        Some(paid)
+    }
+}
+
 
 // The caller supplies the defining node only for a checked earlier temporary.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -19615,22 +19649,37 @@ pub fn wire_key(a: u16, b: u16) -> (u16, u16) {
     (lo as u16, hi as u16)
 }
 
+// L0 checks the final four NANDs as an ordered comparator with false.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.0 == 2, r.1 == 10, r.2 == 3,
+        ext_equal(r.3, [(3u16,3u16),(3,4),(5,5),(6,1),(6,7),(1,7),(8,9)]),
+))]
+pub(crate) fn xor_rule() -> (u16, u16, u16, [(u16,u16); 7]) {
+    let (_, [filter,bad,bit,a,b,c,d,e,f,g,h,i,j,k,l,m,n]) = generated_lrat::omega_xor_rule([1,2]);
+    (filter as u16, bad as u16, bit as u16, [
+        (a as u16,b as u16), (c as u16,d as u16), (e as u16,f as u16), (g as u16,h as u16),
+        (i as u16,j as u16), (k as u16,l as u16), (m as u16,n as u16),
+    ])
+}
+
 /// The lookup supplies zero on a miss. A full table can still serve a hit.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r.is_some() == (0 < key.0 <= key.1 <= inputs + used + 2 <= u16::MAX &&
             if cached == 0 { inputs + used + 3 <= u16::MAX }
             else { inputs + 2 < cached && key.1 < cached <= inputs + used + 2 }),
-        r.is_some() ==> key.1 < r.unwrap(),
-        r.is_some() && cached == 0 ==> r.unwrap() == inputs + used + 3,
-        r.is_some() && cached != 0 ==> r.unwrap() == cached,
+        r.is_some() ==> key.1 < r.unwrap().0,
+        r.is_some() && cached == 0 ==> r.unwrap().0 == inputs + used + 3,
+        r.is_some() && cached != 0 ==> r.unwrap().0 == cached,
+        r.is_some() ==> r.unwrap().1 == if cached != 0 { 0int } else if key.0 == key.1 { 2int } else { 1int },
 ))]
-pub fn wire_slot(inputs: u16, used: usize, key: (u16, u16), cached: u16) -> Option<u16> {
+pub fn wire_slot(inputs: u16, used: usize, key: (u16, u16), cached: u16) -> Option<(u16, u64)> {
     if used > u16::MAX as usize { return None; }
-    let (_, [id]) = generated::omega_wire_slot([
+    let (_, [id, action]) = generated::omega_wire_slot([
         inputs as u64, used as u64, key.0 as u64, key.1 as u64, cached as u64,
     ]);
-    if id == 0 { None } else { Some(id as u16) }
+    if id == 0 { None } else { Some((id as u16, action)) }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

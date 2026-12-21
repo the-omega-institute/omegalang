@@ -161,22 +161,23 @@ fn wire_key(a:U64,b:U64) -> Reg[2]
 
 // Missing gates have cached=0. A nonzero hit must follow both operands.
 // Return zero for an invalid reference or a full table on a miss.
-fn wire_slot(inputs:U64,used:U64,lo:U64,hi:U64,cached:U64) -> U64
+fn wire_slot(inputs:U64,used:U64,lo:U64,hi:U64,cached:U64) -> Reg[2]
     witness(inputs=64,used=65469,lo=3,hi=66,cached=65535)
     requires inputs<=65535 && used<=65535 && lo<=65535 && hi<=65535 && cached<=65535
-    ensures result==select(lo<=0,0,select(lo<=hi,select(hi<=inputs+used+2,
+    ensures result==[select(lo<=0,0,select(lo<=hi,select(hi<=inputs+used+2,
         select(inputs+used+2<=65535,select(cached<=0,
             select(inputs+used+3<=65535,inputs+used+3,0),
             select(inputs+3<=cached,select(hi+1<=cached,
-                select(cached<=inputs+used+2,cached,0),0),0)),0),0),0))
+                select(cached<=inputs+used+2,cached,0),0),0)),0),0),0)),
+        select(cached==0,select(lo==hi,2,1),0)]
 {
     let last=inputs+used+2;
     let fresh=select(inputs+used+3<=65535,inputs+used+3,0);
     let valid=select(cached<=last,cached,0);
     let hit=select(inputs+3<=cached,select(hi+1<=cached,valid,0),0);
-    let id=select(cached<=0,fresh,hit);
-    let live=select(hi<=last,select(last<=65535,id,0),0);
-    return select(lo<=0,0,select(lo<=hi,live,0));
+    let live=select(hi<=last,select(last<=65535,select(cached<=0,fresh,hit),0),0);
+    // For a valid wire: reuse (0), append (1), or append and index both inverses (2).
+    return [select(lo<=0,0,select(lo<=hi,live,0)),select(cached==0,select(lo==hi,2,1),0)];
 }
 
 // Wires 1 and 2 are constants. Zero requests a tied NAND.
