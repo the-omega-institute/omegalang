@@ -14783,7 +14783,7 @@ pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
         verus_builtin::decreases((at,));
         let pair = (n % 100) as u64;
         let q = n / 100;
-        let (_, [lo, hi, action]) = generated_emit::omega_decimal_pair([
+        let (_, [lo, hi, sign, count, more]) = generated_emit::omega_decimal_pair([
             (q % 18446744073709551616u128) as u64, (q / 18446744073709551616u128) as u64,
             pair / 10, pair % 10, negative as u64,
         ]);
@@ -14791,19 +14791,19 @@ pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
         let before = out;
         out[at - 1] = lo as u8;
         out[at - 2] = hi as u8;
-        let first = if hi == 0 { at - 1 } else { at - 2 };
+        let first = at - count as usize;
         #[cfg(verus_keep_ghost)]
         proof! {
             reveal_with_fuel(decimal_limit, 3);
             assert(at == 2 ==> n < 10);
             assert(at == 3 ==> n < 100);
-            assert((hi == 0) == (n < 10));
-            assert((action == 1) == (q > 0));
+            assert((count == 1) == (n < 10));
+            assert((more == 1) == (q > 0));
         }
         let mut start = first;
-        if action > 1 {
+        if sign != 0 {
             start -= 1;
-            out[start] = action as u8;
+            out[start] = sign as u8;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -14811,14 +14811,14 @@ pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
             reveal_with_fuel(decimal_read, 3);
             let suffix = out@.subrange(first as int, 40);
             let rest = before@.subrange(at as int, 40);
-            if hi == 0 {
+            if count == 1 {
                 vstd::assert_seqs_equal!(suffix.drop_first(), rest);
             } else {
                 vstd::assert_seqs_equal!(suffix.drop_first().drop_first(), rest);
             }
             assert(decimal_read(suffix, q as int, magnitude as int));
         }
-        if action != 1 { return (out, start); }
+        if more == 0 { return (out, start); }
         at = first;
         n = q;
     }
@@ -14831,20 +14831,9 @@ pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
         r.is_some() ==> r.unwrap() == 10 * prefix + c - 48,
 ))]
 pub fn decimal_step(prefix: u64, c: u8) -> Option<u64> {
-    use self::generated_tokens::{
-        omega_decimal_append, omega_decimal_digit, omega_decimal_last, omega_decimal_path,
-    };
-    let (_, [path]) = omega_decimal_path([prefix, c as u64]);
-    if path == 0 {
-        return None;
-    }
-    let (_, [digit]) = omega_decimal_digit([c as u64]);
-    let (_, [value]) = if path == 1 {
-        omega_decimal_append([prefix, digit])
-    } else {
-        omega_decimal_last([digit])
-    };
-    Some(value)
+    let (_, parts) = generated_tokens::omega_digit_inputs([prefix, c as u64]);
+    let (_, [ok, value]) = generated_tokens::omega_read_digit(parts);
+    if ok == 0 { None } else { Some(value) }
 }
 
 /// Events 1 and 2 advance, 3 finishes, 4 reports a non-byte before any field error.

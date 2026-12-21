@@ -6486,6 +6486,48 @@ fn decimal_step_matches_wide_arithmetic() {
 }
 
 #[test]
+fn decimal_circuits_compose_at_the_last_digit_and_preserve_zero_pairs() {
+    let tokens = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
+    let emit = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    let inputs = finite::encode(tokens.iter().find(|f| f.name == "digit_inputs").unwrap()).unwrap();
+    let digit = finite::encode(tokens.iter().find(|f| f.name == "read_digit").unwrap()).unwrap();
+    let pair = finite::encode(emit.iter().find(|f| f.name == "decimal_pair").unwrap()).unwrap();
+    let limit = u64::MAX / 10;
+    for prefix in [0, limit - 1, limit, limit + 1, u64::MAX] {
+        for c in 0..=u8::MAX {
+            let (active, parts) = inputs.observe(&[prefix, u64::from(c)]).unwrap();
+            assert!(active);
+            let n = c.is_ascii_digit().then(|| u128::from(prefix) * 10 + u128::from(c - b'0'))
+                .and_then(|n| u64::try_from(n).ok());
+            assert_eq!(digit.observe(&parts).unwrap(), (true, vec![n.is_some() as u64, n.unwrap_or(0)]));
+            assert_eq!(column::decimal_step(prefix, c), n);
+        }
+    }
+    for value in [0, 9, 10, 99, 100, 10001, u64::MAX as u128, u128::MAX] {
+        for negative in [false, true] {
+            let mut v = value;
+            let mut suffix = Vec::new();
+            loop {
+                let q = v / 100;
+                let row = [q as u64, (q >> 64) as u64, (v / 10 % 10) as u64, (v % 10) as u64, negative as u64];
+                let (active, fields) = pair.observe(&row).unwrap();
+                assert!(active);
+                let [low, high, sign, width, more] = fields[..] else { panic!("decimal fields") };
+                suffix.push(low as u8);
+                if width == 2 { suffix.push(high as u8); }
+                if sign != 0 { suffix.push(sign as u8); }
+                assert_eq!(more, (q != 0) as u64);
+                if more == 0 { break; }
+                v = q;
+            }
+            suffix.reverse();
+            let expected = if negative && value != 0 { format!("-{value}") } else { value.to_string() };
+            assert_eq!(suffix, expected.as_bytes());
+        }
+    }
+}
+
+#[test]
 fn decimal_tokens_reject_overflow_before_use() {
     let source = "fn value(x:U64)->U64 witness(x=MAX) requires x<=MAX
                   ensures result == MAX { return MAX; }";

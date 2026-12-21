@@ -9,33 +9,39 @@ use vstd::prelude::*;
                 let t0 = (x[2] as int) + (x[3] as int);
                 let t1 = if (t0 as int) <= (0u64 as int) { 0u64 as int } else { 45u64 as int };
                 let t2 = if (x[4] as int) <= (0u64 as int) { 0u64 as int } else { t1 as int };
-                let t3 = (48u64 as int) + (x[2] as int);
-                let t4 = if (x[2] as int) <= (0u64 as int) { 0u64 as int } else { t3 as int };
-                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { t3 as int };
-                let t6 = if (0u64 as int) <= (x[1] as int) { t5 as int } else { t4 as int };
-                let t7 = if (x[1] as int) <= (0u64 as int) { t6 as int } else { t3 as int };
-                let t8 = (48u64 as int) + (x[3] as int);
-                let t9 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { 1u64 as int };
+                let t3 = if (x[2] as int) <= (0u64 as int) { 1u64 as int } else { 2u64 as int };
+                let t4 = if (x[0] as int) <= (0u64 as int) { t3 as int } else { 2u64 as int };
+                let t5 = if (0u64 as int) <= (x[1] as int) { t4 as int } else { t3 as int };
+                let t6 = if (x[1] as int) <= (0u64 as int) { t5 as int } else { 2u64 as int };
+                let t7 = (48u64 as int) + (x[3] as int);
+                let t8 = (48u64 as int) + (x[2] as int);
+                let t9 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { 0u64 as int };
                 let t10 = if (0u64 as int) <= (x[1] as int) { t9 as int } else { t2 as int };
-                let t11 = if (x[1] as int) <= (0u64 as int) { t10 as int } else { 1u64 as int };
-                r.1[0] == t8 && r.1[1] == t7 && r.1[2] == t11
+                let t11 = if (x[1] as int) <= (0u64 as int) { t10 as int } else { 0u64 as int };
+                let t12 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
+                let t13 = if (0u64 as int) <= (x[1] as int) { t12 as int } else { 0u64 as int };
+                let t14 = if (x[1] as int) <= (0u64 as int) { t13 as int } else { 1u64 as int };
+                r.1[0] == t7 && r.1[1] == t8 && r.1[2] == t11 && r.1[3] == t6 && r.1[4] == t14
             },
 ))]
-pub fn omega_decimal_pair(x: [u64; 5]) -> (bool, [u64; 3]) {
+pub fn omega_decimal_pair(x: [u64; 5]) -> (bool, [u64; 5]) {
     assert!(x[2] <= 9u64 && x[3] <= 9u64 && x[4] <= 1u64);
     let t0 = x[2].checked_add(x[3]).unwrap();
     let t1 = if t0 <= 0u64 { 0u64 } else { 45u64 };
     let t2 = if x[4] <= 0u64 { 0u64 } else { t1 };
-    let t3 = 48u64.checked_add(x[2]).unwrap();
-    let t4 = if x[2] <= 0u64 { 0u64 } else { t3 };
-    let t5 = if x[0] <= 0u64 { t4 } else { t3 };
-    let t6 = t5;
-    let t7 = if x[1] <= 0u64 { t6 } else { t3 };
-    let t8 = 48u64.checked_add(x[3]).unwrap();
-    let t9 = if x[0] <= 0u64 { t2 } else { 1u64 };
+    let t3 = if x[2] <= 0u64 { 1u64 } else { 2u64 };
+    let t4 = if x[0] <= 0u64 { t3 } else { 2u64 };
+    let t5 = t4;
+    let t6 = if x[1] <= 0u64 { t5 } else { 2u64 };
+    let t7 = 48u64.checked_add(x[3]).unwrap();
+    let t8 = 48u64.checked_add(x[2]).unwrap();
+    let t9 = if x[0] <= 0u64 { t2 } else { 0u64 };
     let t10 = t9;
-    let t11 = if x[1] <= 0u64 { t10 } else { 1u64 };
-    (true, [t8, t7, t11])
+    let t11 = if x[1] <= 0u64 { t10 } else { 0u64 };
+    let t12 = if x[0] <= 0u64 { 0u64 } else { 1u64 };
+    let t13 = t12;
+    let t14 = if x[1] <= 0u64 { t13 } else { 1u64 };
+    (true, [t7, t8, t11, t6, t14])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
