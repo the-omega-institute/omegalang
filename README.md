@@ -550,10 +550,11 @@ in SSA.
 The function name uses the same binder as the parameter names. The
 [opening rule](bootstrap/body.omega) tests the exact count, register tag,
 word count and bit width for a single state parameter.
-[Omega](bootstrap/decl.omega) uses the last completed request to choose
-the next one. It reads the explicit conditions first, skips empty tables
-of narrow bounds or predicate nodes, then saves the clause up to the
-first opening brace. Only then can the body reader start. A bad name in
+[Omega](bootstrap/decl.omega) directs one loop from the signature through
+function assembly. It reads explicit conditions, skips empty tables of
+narrow bounds or predicate nodes, saves the clause up to the first opening
+brace and requests the body. Only a successful body can reach assembly.
+After an error the only request is to return that error. A bad name in
 the precondition takes precedence over a missing body. A bad name in
 the saved clause is reported only after the body has been read.
 Verus checks the request order, the appended bounds and the predicate
