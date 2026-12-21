@@ -6242,29 +6242,71 @@ fn private_proof_rows_follow_the_public_prefix_and_cannot_use_missing_images() {
     assert_eq!(proof_ports(0, [1;7]), None);
     let mut roots = vec![1,2,3];
     let mut pos = roots.len();
-    let mut sizes = [1;7];
+    let mut sizes = [2,1,1,1,1,1,1];
+    let all = proof_ports(1, sizes).unwrap();
     for (i,n) in [2,3,5,1,1,1,65].into_iter().enumerate() {
+        let original = sizes[i];
         sizes[i] = 0;
         let groups = proof_ports(1, sizes).unwrap();
-        assert_eq!(groups[i], 0);
-        sizes[i] = 1;
+        assert_eq!(groups[i].kind, 0);
+        assert_eq!(groups[i].end(pos), Some(pos));
+        sizes[i] = original;
+        assert_eq!(all[i].kind, (i+1) as u64);
+        let end = all[i].end(pos).unwrap();
+        assert_eq!(end,pos+n);
         let mut row: Vec<u16> = (pos+1..=pos+n).map(|x| x as u16).collect();
-        assert!(proof_row(&mut roots,&mut pos,&mut row,false));
+        assert!(proof_row(&mut roots,&mut pos,&mut row,false,end));
         assert_eq!(map_ports(&mut roots.clone(),&Map(pos as u16)),Err(pos as u16));
     }
     map_ports(&mut roots, &Map(0)).unwrap();
     pos = 3;
+    let total = roots.len();
     for n in [2,3,5,1,1,1,64,1] {
         let mut row = vec![0;n];
         let start = pos;
-        assert!(proof_row(&mut roots,&mut pos,&mut row,true));
+        assert!(proof_row(&mut roots,&mut pos,&mut row,true,total));
         assert_eq!(row, (start+4..=start+3+n).map(|i| i as u16).collect::<Vec<_>>());
     }
     assert_eq!(pos, roots.len());
     let mut short = [11];
-    assert!(!proof_row(&mut roots,&mut pos,&mut short,true));
+    assert!(!proof_row(&mut roots,&mut pos,&mut short,true,total));
     assert_eq!(short,[11]);
     assert_eq!(pos,roots.len());
+}
+
+#[test]
+fn proof_groups_cannot_borrow_the_next_groups_pins() {
+    use column::{proof_ports, proof_row};
+    let groups = proof_ports(2,[0,1,1,0,0,0,0]).unwrap();
+    let first = groups[1].end(3).unwrap();
+    let last = groups[2].end(first).unwrap();
+    assert_eq!((first,last),(6,11));
+    // Four plus four fits the table but crosses the 3 + 5 boundary.
+    for bind in [false,true] {
+        let mut roots: Vec<u16> = (1..=if bind {last as u16} else {3}).collect();
+        let saved = roots.clone();
+        let mut row = [90;4];
+        let mut pos = 3;
+        assert!(!proof_row(&mut roots,&mut pos,&mut row,bind,first));
+        assert_eq!((pos,row),(3,[90;4]));
+        assert_eq!(roots,saved);
+        assert!(proof_row(&mut roots,&mut pos,&mut row[..3],bind,first));
+        assert_eq!(pos,first);
+        assert!(proof_row(&mut roots,&mut pos,&mut [80;5],bind,last));
+        assert_eq!(pos,last);
+    }
+    for (i,width) in [1,3,5,1,1,1,65].into_iter().enumerate() {
+        let mut sizes = [0;7];
+        sizes[i] = usize::MAX / width;
+        let gap = usize::MAX % width;
+        let g = proof_ports(1,sizes).unwrap()[i];
+        assert_eq!(g.end(gap),Some(usize::MAX));
+        assert_eq!(g.end(gap+1),None);
+        if width > 1 {
+            sizes[i] += 1;
+            assert_eq!(proof_ports(1,sizes).unwrap()[i].end(0),None);
+        }
+    }
 }
 
 #[test]

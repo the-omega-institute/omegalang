@@ -867,14 +867,18 @@ by order lemmas and the violation wire. A failed ordinary lowering can
 retry once with compact comparisons only on a capacity error at wire
 65,535 with a selection in the SSA. A fitting graph keeps its layout.
 
-For a substitution, `proof_ports` schedules the same nonempty groups for
-retention and rebinding. After the public prefix come state bits, order
-borrows, debit rows, faults, choices, call goals and reflexive comparisons.
-L0 must supply an image for every wire before any row is rebound. Verus
-checks the two schedules, the retry decision on the supplied error and
-SSA, and each row's cursor and contents. Rust executes the actions, counts
-wires and enumerates the actual tables in stable order on both passes.
-Correct table membership and dispatch remain host assumptions.
+For a circuit without substitutions, `proof_ports` selects direct OC01 output.
+For a replacement it schedules the same nonempty groups for retention and
+rebinding. After the public prefix come state bits, order borrows, debit
+rows, faults, choices, call goals and reflexive comparisons. Each row takes
+1, 3, 5, 1, 1, 1 or 65 wires respectively. Both passes enforce each group’s
+end, so an extra borrow cannot consume a debit wire. L0 must supply an
+image for every wire before any row is rebound. The compiler delivers the
+exact OC01 bytes checked by L0 and uses the returned map for the LRAT goals.
+Verus checks the schedule, group widths, overflow and each row’s cursor and
+contents. It also checks the retry decision for the supplied error and SSA.
+Rust supplies the actual tables, counts and stable order, executes the
+actions and passes the checked buffer to the caller.
 
 ## Checked NAND substitution
 

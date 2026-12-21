@@ -16892,17 +16892,49 @@ pub(crate) fn retry_compact(layout: u64, capacity: bool, last: usize, nodes: &[N
     generated_wiring::omega_retry([layout, capacity as u64, last as u64, 0]).1[0] != 0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProofGroup {
+    pub kind: u64,
+    rows: usize,
+    width: u8,
+}
+
+impl ProofGroup {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.is_some() <==> start + self.rows * self.width <= usize::MAX,
+            r.is_some() ==> r.unwrap() == start + self.rows * self.width,
+    ))]
+    pub(crate) fn end(&self, start: usize) -> Option<usize> {
+        let n = self.rows.checked_mul(self.width as usize)?;
+        start.checked_add(n)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_some() <==> sites > 0,
-        r.is_some() ==> forall|i:int| 0 <= i < 7 ==>
-            #[trigger] r.unwrap()[i] == if sizes[i] == 0 { 0 } else { i + 1 },
+        r.is_some() ==> forall|i:int| 0 <= i < 7 ==> {
+            let g = #[trigger] r.unwrap()[i];
+            &&& g.kind == if sizes[i] == 0 { 0 } else { i + 1 }
+            &&& g.rows == sizes[i]
+            &&& g.width == if i == 1 { 3u8 } else if i == 2 { 5 } else if i == 6 { 65 } else { 1 }
+        },
 ))]
-pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[u64;7]> {
-    let (_, [replace,a,b,c,d,e,f,g]) = generated_wiring::omega_proof_ports([
+pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[ProofGroup;7]> {
+    let (_, [replace,a,b,c,d,e,f,g,u,v,w,x,y,z,t]) = generated_wiring::omega_proof_ports([
         sites as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
         sizes[4] as u64, sizes[5] as u64, sizes[6] as u64,
     ]);
-    if replace == 0 { None } else { Some([a,b,c,d,e,f,g]) }
+    if replace == 0 { return None; }
+    Some([
+        ProofGroup { kind: a, rows: sizes[0], width: u as u8 },
+        ProofGroup { kind: b, rows: sizes[1], width: v as u8 },
+        ProofGroup { kind: c, rows: sizes[2], width: w as u8 },
+        ProofGroup { kind: d, rows: sizes[3], width: x as u8 },
+        ProofGroup { kind: e, rows: sizes[4], width: y as u8 },
+        ProofGroup { kind: f, rows: sizes[5], width: z as u8 },
+        ProofGroup { kind: g, rows: sizes[6], width: t as u8 },
+    ])
 }
 
 // Save a row in the demand list, or bind exactly that row after map_ports.
@@ -16911,14 +16943,15 @@ pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[u64;7]> {
     ensures
         ok ==> *final(pos) == *old(pos) + old(row).len(),
         !ok ==> *final(pos) == *old(pos) && final(row)@ == old(row)@ && final(w)@ == old(w)@,
-        bind ==> (ok <==> *old(pos) + old(row).len() <= old(w).len()),
-        !bind ==> (ok <==> *old(pos) == old(w).len() && old(w).len() + old(row).len() <= usize::MAX),
+        bind ==> (ok <==> *old(pos) + old(row).len() <= old(w).len()
+            && *old(pos) + old(row).len() <= limit),
+        !bind ==> (ok <==> *old(pos) == old(w).len() && old(w).len() + old(row).len() <= limit),
         ok && bind ==> final(w)@ == old(w)@ &&
             final(row)@ == old(w)@.subrange(*old(pos) as int, *final(pos) as int),
         ok && !bind ==> final(row)@ == old(row)@ && final(w)@ == old(w)@ + old(row)@,
 ))]
-pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind: bool) -> bool {
-    if row.len() > usize::MAX - *pos { return false; }
+pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind: bool, limit: usize) -> bool {
+    if *pos > limit || row.len() > limit - *pos { return false; }
     let end = *pos + row.len();
     if bind {
         if end > w.len() { return false; }
