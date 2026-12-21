@@ -100,9 +100,10 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 6d1d0699151109e69e66e4dc8dab1f8f7c2967c9f6e85cda1377ec1d057186b5 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary a0a2f824d68147148f642d7eee716d84682672b629d5c5917e2e5388edd4285f Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     functions: &[front::Function],
+    units: &[column::BackendFunction],
     n: usize,
     out: &Path,
     finite: bool,
@@ -142,13 +143,14 @@ fn differential(
             let status = child.wait().map_err(io)?;
             status.success().then_some(()).ok_or_else(|| format!("driver exited {status}"))
         },
-        |drivers| compare(functions, n, out, finite, replay, drivers),
+        |drivers| compare(functions, units, n, out, finite, replay, drivers),
     )
 }
 
-// verus-boundary 5d24fc768698029b8f67a4c33798690c1dbe0120973943705129ec4bb79e8931 Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary f93e724c25754f333d9b2911f54bba7bd274d59627b1b1115b8335e7c09a7b3b Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     functions: &[front::Function],
+    units: &[column::BackendFunction],
     n: usize,
     out: &Path,
     finite: bool,
@@ -164,28 +166,30 @@ fn compare(
     if finite {
         fs::create_dir(&dest).map_err(io)?;
     }
-    for (id, f) in functions.iter().enumerate() {
+    for (id, unit) in units.iter().enumerate() {
+        let f = &functions[id];
         let bundle = if finite {
-            let b = finite::encode(f).map_err(|e| format!("{e} ({})", f.name))?;
+            let b = finite::encode_unit(unit).map_err(|e| format!("{e} ({})", f.name))?;
             omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat)
                 .map_err(|e| format!("L0_REJECTED: {} finite {e:?}", f.name))?;
-            if let Some(s) = &b.substitution {
-                fs::write(dest.join(format!("{}.before.ocirc", f.name)), &s.before).map_err(io)?;
-                fs::write(dest.join(format!("{}.os01", f.name)), &s.plan).map_err(io)?;
-                if !rule_written {
-                    fs::write(dest.join("xor-self.ocirc"), &s.lemma).map_err(io)?;
-                    fs::write(dest.join("xor-self.witness"), finite::LEMMA_WITNESS).map_err(io)?;
-                    fs::write(dest.join("xor-self.lrat"), &s.lrat).map_err(io)?;
-                    rule_written = true;
-                }
+            let (seen, files) = column::finite_files(b.substitution.is_some(), rule_written);
+            for slot in files {
+                let substitution = || b.substitution.as_ref().ok_or("PROOF_GAP: missing OS01 substitution");
+                let (name, data): (String, &[u8]) = match slot {
+                    0 => continue,
+                    1 => (format!("{}.before.ocirc", unit.name), &substitution()?.before),
+                    2 => (format!("{}.os01", unit.name), &substitution()?.plan),
+                    3 => ("xor-self.ocirc".into(), &substitution()?.lemma),
+                    4 => ("xor-self.witness".into(), finite::LEMMA_WITNESS),
+                    5 => ("xor-self.lrat".into(), &substitution()?.lrat),
+                    6 => (format!("{}.ocirc", unit.name), &b.ocirc),
+                    7 => (format!("{}.lrat", unit.name), &b.lrat),
+                    8 => (format!("{}.witness", unit.name), &b.witness),
+                    _ => return Err("PROOF_GAP: invalid finite file slot".into()),
+                };
+                fs::write(dest.join(name), data).map_err(io)?;
             }
-            for (ext, data) in [
-                ("ocirc", &b.ocirc),
-                ("lrat", &b.lrat),
-                ("witness", &b.witness),
-            ] {
-                fs::write(dest.join(format!("{}.{ext}", f.name)), data).map_err(io)?;
-            }
+            rule_written = seen;
             Some(b)
         } else {
             None
@@ -211,28 +215,24 @@ fn compare(
         if let Some(file) = replay.take() {
             let prefix = std::str::from_utf8(omegamm0_core::GENESIS)
                 .map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
-            replayed = proof::read_replay(file, f.inputs, |start, rows| {
+            replayed = proof::read_replay(file, unit.inputs, |start, rows| {
                 for (offset, args) in rows.iter().enumerate() {
                     compare_case(args).map_err(|e| format!("{e} (replay{})", start + offset))?;
                 }
-                proof::replay(prefix, f, rows, start, |first, pair| {
+                proof::replay(prefix, unit, rows, start, |first, pair| {
                     let part = out.join("replay").join(emit::decimal(first as u128));
                     fs::create_dir_all(&part).map_err(io)?;
                     compile_proof(&part, pair)
                 })
             })?;
         }
-        if !f.nodes.is_empty() && active == 0 {
-            return Err(format!(
-                "DIFF_COVERAGE: {} did not execute its arithmetic",
-                f.name
-            ));
-        }
-        let nodes = f.nodes.len() + usize::from(f.countdown.is_some());
-        stats.push(json!({"name":f.name,"witness":f.witness,"nodes":nodes,"obligations":nodes+f.checks.len(),"cases":n,"active":active,"fallback":n-active}));
+        let (nodes, obligations, fallback) = column::coverage(
+            unit.nodes.len(), unit.countdown.is_some(), unit.checks.len(), n, active,
+        ).ok_or_else(|| format!("DIFF_COVERAGE: {} did not execute its arithmetic", unit.name))?;
+        stats.push(json!({"name":unit.name,"witness":unit.witness,"nodes":nodes,"obligations":obligations,"cases":n,"active":active,"fallback":fallback}));
         if let Some(b) = bundle {
             stats[id]["finite"] = json!({
-                "format":"OC01","prefix":format!("finite/{}",f.name),
+                "format":"OC01","prefix":format!("finite/{}",unit.name),
                 "input_bits":b.witness.len()*8,"active":b.active,"result":b.result,"fallback":b.fallback
             });
             if let Some(bound) = b.countdown_bound {
@@ -317,7 +317,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary 6518db9b0da89055050870067e3843e99989f1d7229709d28ee1bac078280d2d Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 1f14498cab83a6eb3f2307b5a4be0dc0bf6c0d8a558b128c98c6603d03f8c816 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -384,8 +384,7 @@ fn build(o: Options) -> Result<Value> {
         }
         fs::write(dir.join(name), body).map_err(io)?;
     }
-    drop(units);
-    let report = differential(&funcs, o.count, dir, finite, module, replay)?;
+    let report = differential(&funcs, &units, o.count, dir, finite, module, replay)?;
     fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
     publish(stage, &o.out, plan.slots)?;
     Ok(report)

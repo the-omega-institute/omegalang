@@ -644,7 +644,7 @@ fn validation_keeps_the_sample_domain_when_only_success_is_narrow() {
     f.requires.push((Param(1), Const(4)));
     let raw = proof::input_ranges(&f);
     assert_eq!(raw[1], Interval { lo: 5, hi: 4 });
-    assert_eq!(proof::interval(Param(1), &f, &[]), Interval { lo: 0, hi: u64::MAX });
+    assert_eq!(proof::interval(Param(1), &f.backend(), &[]), Interval { lo: 0, hi: u64::MAX });
 }
 
 #[test]
@@ -783,6 +783,44 @@ fn zero_difference_rejects_lookalikes_and_preserves_intermediate_obligations() {
 }
 
 #[test]
+fn finite_files_keep_shared_lemma_between_interleaved_functions() {
+    for flags in 0..32 {
+        let mut seen = false;
+        let mut published = Vec::new();
+        for i in 0..5 {
+            let changed = flags & (1 << i) != 0;
+            let (next, slots) = column::finite_files(changed, seen);
+            let actual: Vec<_> = slots.into_iter().filter(|&slot| slot != 0).collect();
+            let mut want = Vec::new();
+            if changed {
+                want.extend([1, 2]);
+                if !seen {
+                    want.extend([3, 4, 5]);
+                }
+            }
+            want.extend([6, 7, 8]);
+            assert_eq!(actual, want);
+            published.extend(actual);
+            seen = next;
+        }
+        for shared in 3..=5 {
+            assert_eq!(published.iter().filter(|&&id| id == shared).count(), usize::from(flags != 0));
+        }
+    }
+}
+
+#[test]
+fn coverage_counts_loops_without_masking_unreached_arithmetic() {
+    assert_eq!(column::coverage(0, false, 0, 20, 0), Some((0, 0, 20)));
+    assert_eq!(column::coverage(0, true, 0, 20, 0), Some((1, 1, 20)));
+    assert_eq!(column::coverage(1, false, 2, 20, 0), None);
+    assert_eq!(column::coverage(3, false, 2, 20, 1), Some((3, 5, 19)));
+    assert_eq!(column::coverage(3, false, 2, 20, 20), Some((3, 5, 0)));
+    let half = i64::MAX as usize;
+    assert_eq!(column::coverage(half, true, half, 1, 1), Some((1 << 63, u64::MAX, 0)));
+}
+
+#[test]
 fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function() {
     for count in [0, 1, 2, usize::MAX] {
         for module in [false, true] {
@@ -820,7 +858,7 @@ fn single_replay(
     genesis: &str, f: &front::Function, rows: &[Vec<u64>], start: usize,
 ) -> Result<(String, String)> {
     let mut part = None;
-    proof::replay(genesis, f, rows, start, |first, pair| {
+    proof::replay(genesis, &f.backend(), rows, start, |first, pair| {
         assert_eq!(first, start);
         assert!(part.replace(pair).is_none());
         Ok(())
@@ -1056,8 +1094,8 @@ fn shared_order_prefix_produces_one_borrow_chain_per_distinct_step() {
     let f = front::parse(src).unwrap().remove(0);
     proof::validate(&f).unwrap();
     let mut circuit = finite::Circuit::default();
-    circuit.lower(&f).unwrap();
-    let rows = circuit.order_bits(&f).unwrap();
+    circuit.lower(&f.backend()).unwrap();
+    let rows = circuit.order_bits(&f.backend()).unwrap();
     assert_eq!(rows.len(), 128);
     for (i, row) in rows.iter().enumerate() {
         let bit = 3 + (i % 64) as u16;
@@ -1347,7 +1385,7 @@ fn input_ranges_keep_expired_rows_and_check_both_arithmetic_limits() {
         ensures result.0==false ==> (exists i in 0..1 => last<tick) && result.1==[0,0]
         {if last>=tick {return (true,[tick-5,tick+5]);} else {return (false,[0,0]);}}";
     let f = front::parse(src).unwrap().remove(0);
-    assert_eq!(proof::interval(Param(1), &f, &[]), Interval { lo: 5, hi: 255 });
+    assert_eq!(proof::interval(Param(1), &f.backend(), &[]), Interval { lo: 5, hi: 255 });
     let sample = native::sampler(&f);
     assert_eq!(sample(2, &mut 17).unwrap(), [255,255,250]);
     proof::validate(&f).unwrap();
@@ -1429,7 +1467,7 @@ fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
         }
         for (i,row) in distances.iter().enumerate() {
             for (j,&dist) in row.iter().enumerate() {
-                let result = proof::order_path(&f,Param(i),Param(j));
+                let result = proof::order_path(&f.backend(),Param(i),Param(j));
                 if (2..4).contains(&dist) {
                     let path = result.unwrap();
                     assert_eq!((path[0],path[dist],path.len()),(Param(i),Param(j),dist+1));
@@ -1442,11 +1480,11 @@ fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
     }
     let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
     f.requires = vec![(a,c),(a,b),(b,d),(a,b),(c,d)];
-    assert_eq!(proof::order_path(&f,a,d),Some(vec![a,c,d]));
+    assert_eq!(proof::order_path(&f.backend(),a,d),Some(vec![a,c,d]));
     f.requires.swap(0,1);
-    assert_eq!(proof::order_path(&f,a,d),Some(vec![a,b,d]));
+    assert_eq!(proof::order_path(&f.backend(),a,d),Some(vec![a,b,d]));
     f.requires = vec![(a,b),(a,c),(b,c),(c,d)];
-    assert_eq!(proof::order_path(&f,a,d),Some(vec![a,c,d]));
+    assert_eq!(proof::order_path(&f.backend(),a,d),Some(vec![a,c,d]));
 }
 
 #[test]
@@ -1481,11 +1519,11 @@ fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
         ensures result==last-first {return last-first;}";
     let mut f = front::parse(src).unwrap().remove(0);
     let [a, b, c] = [Param(0), Param(1), Param(2)];
-    let path = |f: &front::Function| proof::order_path(f, a, c);
+    let path = |f: &front::Function| proof::order_path(&f.backend(), a, c);
     let original = f.requires.clone();
     assert_eq!(path(&f), Some(vec![a,b,c]));
-    assert_eq!(proof::order_path(&f, c, a), None);
-    assert_eq!(proof::order_path(&f, b, b), None);
+    assert_eq!(proof::order_path(&f.backend(), c, a), None);
+    assert_eq!(proof::order_path(&f.backend(), b, b), None);
     proof::validate(&f).unwrap();
     let bundle = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
@@ -1527,9 +1565,9 @@ fn order_targets_join_success_edges_without_restricting_fallback() {
             ensures result.0==false ==> (exists i in 0..1 => {failure}) && result.1==0
             {{if {guard} {{return (true,d-a);}} else {{return (false,0);}}}}");
         let f = front::parse(&src).unwrap().remove(0);
-        assert_eq!(proof::order_targets(&f).collect::<Vec<_>>(), [(a,d)]);
-        assert_eq!(proof::order_path(&f, a, d), Some(vec![a,b,c,d]));
-        assert_eq!(proof::order_path(&f, d, a), None);
+        assert_eq!(proof::order_targets(&f.backend()).collect::<Vec<_>>(), [(a,d)]);
+        assert_eq!(proof::order_path(&f.backend(), a, d), Some(vec![a,b,c,d]));
+        assert_eq!(proof::order_path(&f.backend(), d, a), None);
         assert!(!f.requires.contains(&(a,d)));
         proof::validate(&f).unwrap();
         let bundle = finite::encode(&f).unwrap();
@@ -1554,7 +1592,7 @@ fn order_targets_include_call_checks_without_arithmetic_and_reject_reversed_edge
         {if b<=c {return (true,echo(a,c));} else {return (false,0);}}";
     let f = front::parse(src).unwrap().pop().unwrap();
     assert!(f.nodes.is_empty());
-    assert_eq!(proof::order_targets(&f).collect::<Vec<_>>(), [(Param(0),Param(2))]);
+    assert_eq!(proof::order_targets(&f.backend()).collect::<Vec<_>>(), [(Param(0),Param(2))]);
     proof::validate(&f).unwrap();
     let b = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
@@ -1609,15 +1647,15 @@ fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
         f.requires.extend(premises);
         f.guard = guard;
         if !f.guard.is_empty() {
-            assert_eq!(proof::order_path(&f, a, c), Some(vec![a,b,c]));
+            assert_eq!(proof::order_path(&f.backend(), a, c), Some(vec![a,b,c]));
             f.fallback = vec![Const(0)];
         }
-        assert_eq!(proof::order_path(&f, a, c), None);
+        assert_eq!(proof::order_path(&f.backend(), a, c), None);
         proof::validate(&f).unwrap();
         f.fallback.clear();
     }
     f.requires = vec![(a,b),(b,c),(b,Const(2)),(Const(2),b)];
-    assert_eq!(proof::order_path(&f, a, c), Some(vec![a,b,c]));
+    assert_eq!(proof::order_path(&f.backend(), a, c), Some(vec![a,b,c]));
     proof::validate(&f).unwrap();
 }
 
@@ -1724,6 +1762,10 @@ fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
     let [lib, driver, program] = plan.sources.map(|source| native::file(&units, source.unwrap().1));
     let mut positions = [0; 5];
     for (i, f) in fs.iter().enumerate() {
+        let bundle = finite::encode_unit(&units[i]).unwrap();
+        let (taken, result) = native::interpret(f, &f.witness).unwrap();
+        assert_eq!(bundle.observe(&f.witness).unwrap(), (taken, result));
+        omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
         let signature = format!("fn omega_{}(", f.name);
         let dispatch = format!("{i} => {{ let (b,v) = omega_{}(", f.name);
         let theorem = format!("theorem {}_sound:", f.name);
@@ -3729,7 +3771,7 @@ fn replay_preserves_the_first_bad_row_after_valid_rows() {
     let mut rows = vec![vec![1, 2]; 256];
     rows[254] = vec![101, 2];
     rows[255] = vec![3];
-    let err = |rows: &[Vec<u64>]| proof::replay("", &f, rows, 512, |_, _| panic!("partial batch"))
+    let err = |rows: &[Vec<u64>]| proof::replay("", &f.backend(), rows, 512, |_, _| panic!("partial batch"))
         .unwrap_err();
     assert_eq!(err(&rows), "INVALID_INPUT: replay766 witness violates requires (101 > 100)");
     rows[254] = vec![1, 2];
@@ -3847,7 +3889,7 @@ fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
         ..Function::default()
     };
     let mut starts = vec![];
-    proof::replay("", &f, &[vec![], vec![]], 255, |first, (target, _)| {
+    proof::replay("", &f.backend(), &[vec![], vec![]], 255, |first, (target, _)| {
         assert_eq!(target.lines().count(), TRACE_CELLS / 2 + 1);
         assert!(target.ends_with('\n'));
         assert!(target.contains(&format!("replay{first}_sound")));
@@ -3879,7 +3921,7 @@ fn replay_cuts_before_a_whole_row_and_stops_on_the_first_failed_part() {
     };
     let rows = vec![vec![]; 5];
     let mut parts = vec![];
-    proof::replay("", &f, &rows, 512, |start, (target, script)| {
+    proof::replay("", &f.backend(), &rows, 512, |start, (target, script)| {
         let mut ids = vec![];
         for i in 512..517 {
             let label = format!("replay{i}_sound");
@@ -3894,14 +3936,14 @@ fn replay_cuts_before_a_whole_row_and_stops_on_the_first_failed_part() {
     }).unwrap();
     assert_eq!(parts, [(512, vec![512,513]), (514, vec![514,515]), (516, vec![516])]);
     let mut seen = vec![];
-    let error = proof::replay("", &f, &rows, 512, |start, _| {
+    let error = proof::replay("", &f.backend(), &rows, 512, |start, _| {
         seen.push(start);
         if start == 514 { Err("rejected part".into()) } else { Ok(()) }
     }).unwrap_err();
     assert_eq!(error, "rejected part");
     assert_eq!(seen, [512,514]);
     f.requires.resize(TRACE_CELLS + 1, (Const(0), Const(0)));
-    assert_eq!(proof::replay("", &f, &rows, 512, |_, _| panic!("oversized row"))
+    assert_eq!(proof::replay("", &f.backend(), &rows, 512, |_, _| panic!("oversized row"))
         .unwrap_err(), "CAPACITY: trace replay512 cell 4072 (global 4072)");
 }
 
@@ -3913,7 +3955,7 @@ fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
     let mut rows = vec![vec![1024], vec![1010], vec![0], vec![1024], vec![1011]];
     let start = usize::MAX - rows.len();
     let mut seen = vec![];
-    proof::replay("prefix@", &f, &rows, start, |first, (target, script)| {
+    proof::replay("prefix@", &f.backend(), &rows, start, |first, (target, script)| {
         assert!(target.starts_with(&format!("prefix@theorem replay{first}_witness:")));
         assert!(script.starts_with("prefix@\n"));
         assert!(script.ends_with("};\n"));
@@ -3934,7 +3976,7 @@ fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
     // The third row is ready when the first part is returned. Never
     // evaluate the invalid fourth row if the consumer rejects that part.
     rows[3].clear();
-    let e = proof::replay("", &f, &rows, start, |first, _| {
+    let e = proof::replay("", &f.backend(), &rows, start, |first, _| {
         assert_eq!(first, start);
         Err("consumer failed".into())
     }).unwrap_err();
@@ -4437,10 +4479,10 @@ fn carry_and_guarded_subtraction_on_packed_lanes() {
 fn circuit_flags(f: &front::Function, args: &[u64]) -> (bool, bool, bool) {
     let mut circuit = finite::Circuit::default();
     let (filter, active) = if let Some(spec) = f.countdown {
-        let (filter, active, _, _) = circuit.countdown(f, spec, 11).unwrap();
+        let (filter, active, _, _) = circuit.countdown(&f.backend(), spec, 11).unwrap();
         (filter, active)
     } else {
-        let (filter, active, _) = circuit.lower(f).unwrap();
+        let (filter, active, _) = circuit.lower(&f.backend()).unwrap();
         (filter, active)
     };
     let bad = circuit.violation().unwrap();
@@ -4552,10 +4594,10 @@ fn circuit_rejects_inputs_outside_the_declared_or_completed_rows() {
     let mut f = front::parse("fn inc(x:U64)->U64 witness(x=1) requires x<=3
         ensures result==x+1 {return x+1;}").unwrap().remove(0);
     let reject = |bad: &front::Function| {
-        let err = finite::Circuit::default().lower(bad).err().unwrap();
+        let err = finite::Circuit::default().lower(&bad.backend()).err().unwrap();
         assert_eq!(err, "PROOF_GAP: invalid OC01 gate plan");
     };
-    assert!(finite::Circuit::default().lower(&f).is_ok());
+    assert!(finite::Circuit::default().lower(&f.backend()).is_ok());
     let original = f.nodes[0];
     for missing in [Param(1), Temp(1), Temp(usize::MAX)] {
         let bad = &mut f;
@@ -4758,7 +4800,7 @@ fn circuit_obligations_apply_only_on_the_corresponding_branch() {
     assert_eq!(circuit_flags(&f, &[3, 2]), (true, true, false));
     assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, true));
     f.predicate_len = 1;
-    assert!(matches!(finite::Circuit::default().lower(&f), Err(e) if e.contains("OC01 wire capacity")));
+    assert!(matches!(finite::Circuit::default().lower(&f.backend()), Err(e) if e.contains("OC01 wire capacity")));
 }
 
 #[test]
@@ -6168,7 +6210,7 @@ fn selector_capacity_keeps_a_fitting_layout_and_retries_only_a_full_one() {
             requires i<=63 ensures result==p[i] {{{extra}return p[i];}}", vec!["0";64].join(","));
         let f = front::parse(&src).unwrap().remove(0);
         proof::validate(&f).unwrap();
-        let first = finite::Circuit::default().lower(&f);
+        let first = finite::Circuit::default().lower(&f.backend());
         assert_eq!(first.is_ok(), n == 43);
         if n == 52 {
             assert!(matches!(finite::encode(&f), Err(e) if e == "PROOF_GAP: OC01 wire capacity"));

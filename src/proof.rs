@@ -18,43 +18,48 @@ pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
     column::premise_ranges(f.inputs, &f.requires)
 }
 
-// verus-boundary 64c7b19b8ab940b55d3d0dad3d27dd348491dcc9e5e2a6ecf61ddcaee41490e7 Resolve an initial bound without assuming that the success branch executes.
-pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
-    column::validation_limit(x, &input_ranges(f), limits).expect("known earlier node")
+// verus-boundary 7d39c8d1531bf43063e730b226145cef079ff196405e8d19fe4a7f503d433726 Resolve an initial bound without assuming that the success branch executes.
+pub(crate) fn interval(x: Atom, f: &column::BackendFunction, limits: &[Interval]) -> Interval {
+    column::validation_limit(x, &column::premise_ranges(f.inputs, f.pre), limits).expect("known earlier node")
 }
 
-// verus-boundary 0ccf8066fc268b911fedc511a04f527cefc21afa30e31379c643abbb5deb949a Slice the success premises at the generated boundary shared by arithmetic and order proofs.
-fn scope(f: &Function) -> (usize, &[Bound]) {
+// verus-boundary 072c8171db0ee7b9ad3dff91437ec813f0943d5f4c8ccd5e340d822739074f79 Slice the success premises at the generated boundary shared by arithmetic and order proofs.
+fn scope<'a>(f: &column::BackendFunction<'a>) -> (usize, &'a [Bound]) {
     let (split, count) = column::input_scope(f.nodes.len(), f.predicate_len,
         !f.fallback.is_empty(), f.countdown.is_some(), f.guard.len());
     (split, &f.guard[..count])
 }
 
-// verus-boundary 5f9b49d55a1ffbe354bb1385aa946c028f8da1f8f39793748111920e4deb59cd Supply the stored input count, predicate boundary and function form to the generated rule.
-fn order_pair(f: &Function, source: OrderSource) -> Option<Bound> {
+// verus-boundary 53c5dbf03f1d3dbfc3a16be0e25701f79927a9861940fb5524e3a03cd4a90df5 Supply the stored input count, predicate boundary and function form to the generated rule.
+fn order_pair(f: &column::BackendFunction, source: OrderSource) -> Option<Bound> {
     column::order_pair(source, f.inputs, f.predicate_len, !f.fallback.is_empty(), f.countdown.is_some())
 }
 
-// verus-boundary 8a0607317565a6570f7084595cc02ecdd2348dae0b7fc708d21f32552371b433 Enumerate candidate nodes and checks in the same order as validation for the finite producer.
-pub fn order_targets(f: &Function) -> impl Iterator<Item = Bound> + '_ {
+// verus-boundary d95df13cb5d73a90f7e0be14da6d27924578b711a186bf1084c388b1f53de3cc Enumerate candidate nodes and checks in the same order as validation for the finite producer.
+pub fn order_targets<'a>(f: &'a column::BackendFunction<'_>) -> impl Iterator<Item = Bound> + 'a {
     f.nodes.iter().enumerate().map(|(i, &n)| OrderSource::Node(i, n))
         .chain(f.checks.iter().map(|&(pair, why)| OrderSource::Check(pair, matches!(why, column::Origin::Call))))
-        .filter_map(|source| order_pair(f, source))
+        .filter_map(move |source| order_pair(f, source))
 }
 
-// verus-boundary 5f5d59a887eb35aa71044ff6188e5227582f1ef2e0c22cc2a8d4087b92abed88 Supply original premises and only the active guard slice to the checked path search.
-pub fn order_path(f: &Function, small: Atom, large: Atom) -> Option<Vec<Atom>> {
+// verus-boundary cedf2f2c59b90cc0c20f7c8724c7b53db9d1eafa420ec34582cef0e1ba3be810 Supply original premises and only the active guard slice to the checked path search.
+pub fn order_path(f: &column::BackendFunction, small: Atom, large: Atom) -> Option<Vec<Atom>> {
     let (_, active) = scope(f);
-    column::order_path(small,large,f.inputs,f.countdown.is_some(),&f.requires,active)
+    column::order_path(small,large,f.inputs,f.countdown.is_some(),f.pre,active)
 }
 
-// verus-boundary 9a7fdb3d843ab5395307814a26eaf7960ed22a13547f7161a943678f2b08afac Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.
+// verus-boundary 5ed04745fee49d4e552ebae0ada2a24aa8fe8e2e948297c2a652cbe00e712be1 Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.
 pub fn validate(f: &Function) -> Result<()> {
-    f.backend().validate().map_err(|e| validation_error(f, e))
+    validate_unit(&f.backend())
 }
 
-// verus-boundary bc582c88efbf640d7bd25a37417fb282494cd82061c2e663c4956abc5baf2eef Resolve the first failing check against the original ordered diagnostic table.
-fn validation_error(f: &Function, error: column::ValidationError) -> String {
+// verus-boundary 5f2c71be69c6ac281f93a719f9c72cc846bde77cffe7b7d1f6f792f48de56868 Check the borrowed function without rebuilding its tables.
+pub(crate) fn validate_unit(f: &column::BackendFunction) -> Result<()> {
+    f.validate().map_err(|e| validation_error(f, e))
+}
+
+// verus-boundary 534b4955cfc3ed2dc6f26aff90a6a76d62ebbed02beacfac45a6f2db536a418b Resolve the first failing check against the original ordered diagnostic table.
+fn validation_error(f: &column::BackendFunction, error: column::ValidationError) -> String {
     use column::ValidationError::*;
     match error {
         Size => format!("CAPACITY: SSA node {}", crate::front::SSA_NODES),
@@ -80,7 +85,7 @@ fn templates() -> &'static column::ProofTemplates {
     TABLE.get_or_init(column::proof_templates)
 }
 
-// verus-boundary 6c81eea97ce60d89cca4f26375c2266c0894976a83241a741b6c7a6cd55d3831 Supply the verified ordered table to proof generation and format the first error.
+// verus-boundary 25e7604f061b8b007dc4887a8c518946c16b403c1c591d74945fb0c0414cfd18 Supply the verified ordered table to proof generation and format the first error.
 pub fn generate<'a>(genesis: &str, funcs: &'a [Function])
     -> Result<((String, String), Vec<column::BackendFunction<'a>>)>
 {
@@ -88,7 +93,7 @@ pub fn generate<'a>(genesis: &str, funcs: &'a [Function])
     let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, &units)
         .map_err(|e| match e {
             column::UnitError::Pair(err) => pair_error(err),
-            column::UnitError::Invalid(i, err) => validation_error(&funcs[i], err),
+            column::UnitError::Invalid(i, err) => validation_error(&units[i], err),
             column::UnitError::Row(i, err) => row_error(units[i].name, err),
             column::UnitError::Block(i, err) => block_error(units[i].name, err),
         })?;
@@ -203,16 +208,16 @@ pub fn read_replay(
         .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
 }
 
-// verus-boundary 740d9d2e46336a1978c797c06e62fb994c0de26079ecd89bb6fa3dd350bcf97d Bind a single batch to absolute theorem names and one checked function
+// verus-boundary 3b8c8de41f546b30fb9a471c071d5bae9d8f86109090f4a0b6441eab29326e95 Bind a single batch to absolute theorem names and one checked function
 pub fn replay(
     genesis: &str,
-    f: &Function,
+    f: &column::BackendFunction,
     rows: &[Vec<u64>],
     start: usize,
     mut consume: impl FnMut(usize, (String, String)) -> Result<()>,
 ) -> Result<()> {
     crate::limits::replay_next(start, rows.len()).ok_or("INVALID_INPUT: invalid replay range")?;
-    let program = prepare(f)?;
+    let program = f.trace().map_err(|e| validation_error(f, e))?;
     let mut next = 0;
     let mut pending = Vec::new();
     while next < rows.len() {
@@ -226,11 +231,6 @@ pub fn replay(
         consume(first, proof_text(part)?)?;
     }
     Ok(())
-}
-
-// verus-boundary 7cf870c223a8700aa8694568446660a90d08c47ede8b2163a5b68a38641187e8 Supply immutable SSA nodes and ordered checks once per function.
-fn prepare(f: &Function) -> Result<column::TraceProgram<'_>> {
-    f.backend().trace().map_err(|e| validation_error(f, e))
 }
 
 // verus-boundary 98d9bb138c52fa3d26395c07e06a4b2181f38f9723d1fb1304f201e82842cf08 Keep the first diagnostic and the original absolute replay number.
