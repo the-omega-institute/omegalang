@@ -528,8 +528,8 @@ impl<'a> Cursor<'a> {
     ))]
     pub fn defer(&mut self, open: u64) -> Option<Self> {
         let ts = self.tokens;
-        let mut i = 0;
-        while i < ts.len() {
+        let mut i = 0usize;
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(*self == *old(self)), verus_proof_expr!(ts == self.tokens),
@@ -539,33 +539,38 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(ts.len() - i);
-            let (event, step, next) = consume(self.position, ts.len(), i + 1, open, ts[i].body);
-            if event == 1 {
-                let post = Self { tokens: &ts[..i], position: self.position };
-                self.tokens = &ts[step..];
-                self.position = next;
-                return Some(post);
+            let seen = if i < ts.len() { ts[i].body } else { 0 };
+            let [event, step, next] = generated_text::omega_defer([
+                self.position as u64, ts.len() as u64, i as u64, open, seen,
+            ]).1;
+            match event {
+                0 => return None,
+                1 => i = step as usize,
+                _ => {
+                    let post = Self { tokens: &ts[..i], position: self.position };
+                    self.tokens = &ts[step as usize..];
+                    self.position = next as usize;
+                    return Some(post);
+                }
             }
-            i += 1;
         }
-        None
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.position + self.tokens.len() <= 4096,
         ensures ({
             let start = if declaration { 1int } else { 0 };
+            let suffix = if declaration { 1int } else { 3 };
             let n = end - self.position;
-            &&& r.is_some() == (2 * start < n <= self.tokens.len())
-            &&& r.is_some() ==> r.unwrap()@ == self.tokens@.subrange(start, n - start)
+            &&& r.is_some() == (start + suffix < n <= self.tokens.len())
+            &&& r.is_some() ==> r.unwrap()@ == self.tokens@.subrange(start, n - suffix)
         }),
     ))]
-    pub fn path(&self, end: usize, declaration: bool) -> Option<&'a [Token<'a>]> {
-        if end <= self.position { return None; }
-        let count = end - self.position;
-        if count > self.tokens.len() { return None; }
-        let (_, [ok, lo, hi]) = generated_terminal::omega_capture([count as u64, declaration as u64]);
-        if ok == 0 { None } else { Some(&self.tokens[lo as usize..hi as usize]) }
+    pub fn enclosed_path(&self, end: usize, declaration: bool) -> Option<&'a [Token<'a>]> {
+        let [ok, lo, skip] = generated_text::omega_capture([
+            self.position as u64, self.tokens.len() as u64, end as u64, declaration as u64,
+        ]).1;
+        if ok == 0 { None } else { Some(&self.tokens[lo as usize..end - skip as usize]) }
     }
 }
 
@@ -574,21 +579,25 @@ impl<'a> Cursor<'a> {
         ==> #[trigger] a[k].raw.spec_bytes() == b[k].raw.spec_bytes()),
 ))]
 pub fn same_path(a: &[Token<'_>], b: &[Token<'_>]) -> bool {
-    if a.len() != b.len() { return false; }
-    let mut i = 0;
-    while i < a.len() {
+    let mut i = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            a.len() == b.len(), i <= a.len(),
+            i <= a.len(), i <= b.len(),
             verus_proof_expr!(forall|k: int| 0 <= k < i
                 ==> #[trigger] a[k].raw.spec_bytes() == b[k].raw.spec_bytes()),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(a.len() - i);
-        if name_order(a[i].raw.as_bytes(), b[i].raw.as_bytes()) != 0 { return false; }
-        i += 1;
+        let order = if i < a.len() && i < b.len() {
+            name_order(a[i].raw.as_bytes(), b[i].raw.as_bytes())
+        } else { 0 };
+        match generated_text::omega_path_step([a.len() as u64, b.len() as u64, i as u64, order]).1[0] {
+            0 => return false,
+            1 => return true,
+            _ => i += 1,
+        }
     }
-    true
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1003,7 +1012,7 @@ impl<'a> Cursor<'a> {
                 10 => {
                     #[cfg(verus_keep_ghost)]
                     proof! { assert(state == 4 && i >= 2 && next == i + 1); }
-                    let path = self.path(self.position + next, true).unwrap();
+                    let path = self.enclosed_path(self.position + next, true).unwrap();
                     self.take(next, Slot::Span).unwrap();
                     return Ok(Heading::Module(path, begin));
                 }
@@ -4766,14 +4775,15 @@ fn opening(ts: &[Token<'_>], binding: Option<(&[u8], u64)>, pair: bool, lane: bo
     requires ts.len() <= 4096, colon_pair(ts@,1),
         forall|j:int| 0 <= j < ts.len() ==> #[trigger] ts[j].operand <= 20,
     ensures r.is_ok() ==> {
-        let i = r.unwrap() as int;
+        let i = r.unwrap().0 as int;
+        &&& r.unwrap().1 == i + 2
         &&& 2 <= i && i + 1 < ts.len() && i % 2 == 0
         &&& path_prefix(ts@, binding, i)
         &&& well_named(ts[i], binding) && ts[i+1].operand == 1
     },
 ))]
 fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
-    -> Result<usize, PrefixError<'a>>
+    -> Result<(usize,usize), PrefixError<'a>>
 {
     let mut i = 0usize;
     while i < ts.len() {
@@ -4791,17 +4801,18 @@ fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
         let next = if i+1 < ts.len() { ts[i+1].raw } else { "" };
         let more = i+1 < ts.len() && declaration(2, next.as_bytes(), 0) == 3;
         let open = i+1 < ts.len() && ts[i+1].operand == 1;
-        match generated_terminal::omega_component([check, more as u64, open as u64]).1[0] {
+        let [action, end] = generated_terminal::omega_component([check, more as u64, open as u64, i as u64]).1;
+        match action {
             0 => return Err(PrefixError::Identifier(name)),
             2 => return Err(PrefixError::Shadow(name)),
-            3 => return Ok(i),
+            3 => return Ok((i, end as usize)),
             1 => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(colon_pair(ts@,i+1));
                     assert(path_prefix(ts@, binding, i+2));
                 }
-                i += 2;
+                i = end as usize;
             }
             _ => return Err(PrefixError::Open(next)),
         }
@@ -4879,9 +4890,10 @@ impl<'a> Cursor<'a> {
             3 => Primary::Group,
             4 => Primary::Select,
             5 => {
-                let i = call_head(ts, binding)?;
-                span = i + 2;
-                Primary::Qualified(ts[i].raw, &ts[..i-1])
+                let (i, end) = call_head(ts, binding)?;
+                span = end;
+                let path = self.enclosed_path(self.position + span, false).unwrap();
+                Primary::Qualified(ts[i].raw, path)
             }
             6 => Primary::Byte,
             7 => Primary::Fold,

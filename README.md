@@ -1660,11 +1660,13 @@ consume nothing, even at EOF. A mismatch or a short span leaves the cursor
 unchanged.
 
 [Verus](src/syntax.rs) checks the consumed prefix, the remaining suffix
-and the absolute token position against each read. The deferred contract
-ends before the first `{` and the body starts just after it. For a module
-declaration the cursor drops `module` and the semicolon. At a qualified
-call it takes the path before the last `::`. Comparison checks the length
-and each token's complete spelling. The parser assumes the collected
+and the absolute token position against each read. [Omega](bootstrap/text.omega)
+advances through the deferred contract to the first `{`, leaving the
+original cursor intact if the brace is missing. Its range rule takes the
+whole declaration or call head. It removes `module` and the semicolon
+from a declaration, or the final `::`, name and `(` from a call. Path
+comparison checks the length and each token's complete spelling.
+The parser assumes the collected
 tokens and a bounded span. Rust pairs offsets from the same stream,
 selects the read operation and restores checkpoints. These proofs
 leave the full parse unproved.
