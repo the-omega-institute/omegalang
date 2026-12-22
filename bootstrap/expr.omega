@@ -1,5 +1,23 @@
 module compiler::expressions;
 
+// Read a prefix of a name or SSA key (0), a path (1) or a decimal literal (2).
+// Compare actual elements before the end. Zero padding never ends a name.
+// A path needs equal lengths. A decimal needs at least one digit.
+// Return the final order (0 accepts), or 3 and a one-element advance.
+fn prefix(mode:U64,a:U64,b:U64,i:U64,order:U64) -> Reg[2]
+    witness(mode=0,a=3,b=4,i=2,order=0)
+    requires mode<=2 && order<=2
+    ensures result==[select(select(mode==1,select(a==b,0,1),select(mode==2,select(a==0,1,0),0))==1,
+        1,select(i==a,select(i==b,0,1),select(i==b,2,select(order==0,3,order)))),
+        select(result[0]==3,1,0)]
+{
+    let reject=select(mode==1,select(a==b,0,1),select(mode==2,select(a==0,1,0),0));
+    let more=select(order==0,3,order);
+    let end=select(i==a,select(i==b,0,1),select(i==b,2,more));
+    let action=select(reject==1,1,end);
+    return [action,select(action==3,1,0)];
+}
+
 // After a value, the enclosing register, byte, call or fold consumes
 // its own separator. Only a group or select consumes a delimiter here.
 fn boundary(s:U64,m:U64,reg:U64) -> U64

@@ -22,7 +22,7 @@ fn word_match(raw:Reg[10],word:Reg[10]) -> U64
     return select(raw[0]<=0,0,select(raw[0]<=9,exact,0));
 }
 
-// Compare the next byte, or the two lengths after a shared prefix.
+// Compare one pair of name bytes, SSA words or local check fields.
 // 0 equal, 1 first precedes second, 2 second precedes first.
 fn name_order(a:U64,b:U64) -> U64
     witness(a=120,b=121) requires 0<=a
@@ -42,16 +42,6 @@ fn edge_order(a:Reg[4],b:Reg[4]) -> U64
     let y=name_order(a[1],b[1]);
     let z=name_order(a[2],b[2]);
     return select(x==0,select(y==0,select(z==0,name_order(a[3],b[3]),z),y),x);
-}
-
-// Compare SSA keys from the first word to the ninth. A match on
-// a proper prefix requests the next word (3), never an exact hit.
-fn key_order(i:U64,a:U64,b:U64) -> U64
-    witness(i=0,a=6,b=6) requires i<=8
-    ensures result==select(name_order(a,b)==0,select(i<=7,3,0),name_order(a,b))
-{
-    let cmp=name_order(a,b);
-    return select(cmp==0,select(i<=7,3,0),cmp);
 }
 
 // A hit selects the existing entry. A miss keeps only the half that

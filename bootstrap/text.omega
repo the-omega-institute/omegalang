@@ -216,15 +216,6 @@ fn capture(pos:U64,size:U64,end:U64,decl:U64) -> Reg[3]
     return [select(end<=pos+decl+skip,0,select(end<=pos+size,1,0)),decl,pos+skip];
 }
 
-// Compare whole paths token by token. 0 rejects, 1 accepts, 2 continues.
-fn path_step(a:U64,b:U64,i:U64,order:U64) -> U64
-    witness(a=3,b=3,i=1,order=0)
-    requires 0<=i
-    ensures result==select(a==b,select(i==a,1,select(order==0,2,0)),0)
-{
-    return select(a==b,select(i==a,1,select(order==0,2,0)),0);
-}
-
 // Offsets of the punctuation that can affect each type. Zero skips a read.
 fn type_probe(head:U64) -> Reg[4]
     witness(head=3) requires 0<=head

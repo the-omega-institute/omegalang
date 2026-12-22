@@ -76,6 +76,72 @@ pub(crate) type Edge = (Atom,Atom);
 
 pub type NodeKey = [u64; 9];
 
+// Both symbol and node directories use the same ordered scan. Supply the
+// actual lengths separately so a zero word cannot impersonate the end.
+#[derive(Clone, Copy)]
+pub enum OrderInput<'a> { Bytes(&'a [u8]), Words(&'a NodeKey) }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<'a> OrderInput<'a> {
+        pub open spec fn length(&self) -> int {
+            match *self { Self::Bytes(s) => s.len() as int, Self::Words(_) => 9 }
+        }
+
+        pub open spec fn item(&self, i: int) -> u64 {
+            match *self { Self::Bytes(s) => s[i] as u64, Self::Words(s) => s[i] }
+        }
+    }
+}
+
+impl OrderInput<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.length()))]
+    fn len(self) -> usize {
+        match self { Self::Bytes(s) => s.len(), Self::Words(s) => s.len() }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures i < self.length() ==> r == self.item(i as int),
+    ))]
+    fn get(self, i: usize) -> u64 {
+        match self {
+            Self::Bytes(s) => if i < s.len() { s[i] as u64 } else { 0 },
+            Self::Words(s) => if i < s.len() { s[i] } else { 0 },
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ({
+        let i = r.1 as int;
+        &&& i <= a.length() && i <= b.length() && r.0 <= 2
+        &&& forall|k: int| 0 <= k < i ==> #[trigger] a.item(k) == b.item(k)
+        &&& r.0 == 0 ==> i == a.length() && i == b.length()
+        &&& r.0 == 1 ==> i < b.length() && (i == a.length() || a.item(i) < b.item(i))
+        &&& r.0 == 2 ==> i < a.length() && (i == b.length() || b.item(i) < a.item(i))
+    }),
+))]
+pub(crate) fn ordered_prefix(a: OrderInput<'_>, b: OrderInput<'_>) -> (u64,usize) {
+    let (m,n) = (a.len(),b.len());
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= m, i <= n,
+            verus_proof_expr!(m == a.length() && n == b.length()),
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] a.item(k) == b.item(k)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((m-i,));
+        let cmp = generated_terminal::omega_name_order([a.get(i), b.get(i)]).1[0];
+        let [order, step] = generated_expr::omega_prefix([
+            0, m as u64, n as u64, i as u64, cmp,
+        ]).1;
+        if step == 0 { return (order,i); }
+        i += step as usize;
+    }
+}
+
 // Rows follow insertion order. Only the small directory moves on insert.
 // A representative can point to an earlier SSA slot, so keep its value
 // separate from the row number.
@@ -171,32 +237,23 @@ verus! {
         (r == 2) == key_lt(*b,*a),
 ))]
 fn key_order(a: &NodeKey, b: &NodeKey) -> u64 {
-    let mut i = 0;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            i < 9, verus_proof_expr!(forall|j:int| 0 <= j < i ==> a[j] == b[j]),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((9usize-i,));
-        let cmp = generated_terminal::omega_key_order([i as u64, a[i], b[i]]).1[0];
-        if cmp != 3 {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if cmp == 0 { assert(ext_equal(*a,*b)); }
-                if cmp == 1 { assert(less_at(*a,*b,i as int)); }
-                if cmp == 2 { assert(less_at(*b,*a,i as int)); }
-                assert forall|j:int| less_at(*a,*b,j) implies cmp == 1 by {
-                    if i < j { assert(a[i as int] == b[i as int]); }
-                }
-                assert forall|j:int| less_at(*b,*a,j) implies cmp == 2 by {
-                    if i < j { assert(a[i as int] == b[i as int]); }
-                }
-            }
-            return cmp;
+    let (cmp,_i) = ordered_prefix(OrderInput::Words(a),OrderInput::Words(b));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k:int| 0 <= k < _i implies #[trigger] a[k] == b[k] by {
+            assert(OrderInput::Words(a).item(k) == OrderInput::Words(b).item(k));
         }
-        i += 1;
+        if cmp == 0 { assert(ext_equal(*a,*b)); }
+        if cmp == 1 { assert(less_at(*a,*b,_i as int)); }
+        if cmp == 2 { assert(less_at(*b,*a,_i as int)); }
+        assert forall|j:int| less_at(*a,*b,j) implies cmp == 1 by {
+            if _i < j { assert(a[_i as int] == b[_i as int]); }
+        }
+        assert forall|j:int| less_at(*b,*a,j) implies cmp == 2 by {
+            if _i < j { assert(a[_i as int] == b[_i as int]); }
+        }
     }
+    cmp
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
