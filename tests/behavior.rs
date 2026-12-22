@@ -6329,6 +6329,48 @@ fn expression_table_and_type_boundaries() {
 }
 
 #[test]
+fn qualified_call_distinguishes_the_last_word_after_a_shared_prefix() {
+    let src = "module m::a;
+        fn split(x:U64,x0:U64)->Reg[2] witness(x=01,x0=00)
+        requires x<=1 && x0<=1
+        ensures result==[select(x<=x0,7,0),select(x<=x0,7,18446744073709551615)]
+        { return [select(x<=x0,7,00),select(x<=x0,7,018446744073709551615)]; }
+        module m::a0;
+        fn read(x:U64,x0:U64)->Reg[2] witness(x=1,x0=0)
+        requires x<=1 && x0<=1
+        ensures result==[select(x<=x0,7,0),select(x<=x0,7,18446744073709551615)]
+        { return m::a::split(x,x0); }";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs.len(), 2);
+    for f in &fs {
+        proof::validate(f).unwrap();
+        assert_eq!(f.nodes.len(), 2);
+        let a = f.nodes[0].lookup_key();
+        let b = f.nodes[1].lookup_key();
+        assert_eq!(a[..8], b[..8]);
+        assert_eq!([a[8], b[8]], [0, u64::MAX]);
+        let circuit = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+        for x in 0..=1 {
+            for y in 0..=1 {
+                let expected = if x <= y { vec![7, 7] } else { vec![0, u64::MAX] };
+                assert_eq!(native::interpret(f, &[x, y]).unwrap().1, expected);
+                assert_eq!(circuit.observe(&[x, y]).unwrap(), (true, expected));
+            }
+        }
+    }
+    for (from, to, reason) in [
+        ("::a::split", "::a0::split", "no earlier function"),
+        ("::a::split", "::a::a::split", "no earlier function"),
+        ("018446744073709551615", "018446744073709551616", "U64 literal"),
+        ("x0=00", "x=00", "expected x0, got \"x\""),
+    ] {
+        let err = front::parse(&src.replace(from, to)).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+}
+
+#[test]
 fn ssa_directory_compares_all_fields_and_preserves_the_first_slot() {
     use std::collections::BTreeMap;
     let mut directory = column::node_index();

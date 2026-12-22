@@ -396,29 +396,15 @@ impl<T> Symbols<T> {
         (r == 1) == precedes(a@, b@), (r == 2) == precedes(b@, a@),
 ))]
 pub fn name_order(a: &[u8], b: &[u8]) -> u64 {
-    let mut i = 0;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            i <= a.len(), i <= b.len(),
-            verus_proof_expr!(forall|j: int| 0 <= j < i ==> a@[j] == b@[j]),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((a.len() - i,));
-        if i == a.len() || i == b.len() {
-            let order = generated_terminal::omega_name_order([a.len() as u64, b.len() as u64]).1[0];
-            #[cfg(verus_keep_ghost)]
-            proof! { name_decided(a@, b@, i as int, order); }
-            return order;
+    let (order,_i) = ordered_prefix(OrderInput::Bytes(a),OrderInput::Bytes(b));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k:int| 0 <= k < _i implies #[trigger] a@[k] == b@[k] by {
+            assert(OrderInput::Bytes(a).item(k) == OrderInput::Bytes(b).item(k));
         }
-        let order = generated_terminal::omega_name_order([a[i] as u64, b[i] as u64]).1[0];
-        if order != 0 {
-            #[cfg(verus_keep_ghost)]
-            proof! { name_decided(a@, b@, i as int, order); }
-            return order;
-        }
-        i += 1;
+        name_decided(a@, b@, _i as int, order);
     }
+    order
 }
 
 
@@ -589,11 +575,11 @@ pub fn same_path(a: &[Token<'_>], b: &[Token<'_>]) -> bool {
         let order = if i < a.len() && i < b.len() {
             name_order(a[i].raw.as_bytes(), b[i].raw.as_bytes())
         } else { 0 };
-        match generated_text::omega_path_step([a.len() as u64, b.len() as u64, i as u64, order]).1[0] {
-            0 => return false,
-            1 => return true,
-            _ => i += 1,
-        }
+        let [end, step] = generated_expr::omega_prefix([
+            1, a.len() as u64, b.len() as u64, i as u64, order,
+        ]).1;
+        if step == 0 { return end == 0; }
+        i += step as usize;
     }
 }
 
@@ -9447,7 +9433,6 @@ verus! {
         (s.len() > 0 && #[trigger] decimal_read(s@, 0, v as int)),
 ))]
 pub fn read_decimal(s: &[u8]) -> Option<u64> {
-    if s.is_empty() { return None; }
     let mut i = 0;
     let mut acc = 0u64;
     #[cfg(verus_keep_ghost)]
@@ -9455,34 +9440,40 @@ pub fn read_decimal(s: &[u8]) -> Option<u64> {
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            0 < s.len(), i <= s.len(),
+            i <= s.len(),
             verus_proof_expr!(forall|v: u64| #[trigger] decimal_read(s@, 0, v as int)
                 == decimal_read(s@.subrange(i as int, s@.len() as int), acc as int, v as int)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((s.len() - i,));
-        if i == s.len() { return Some(acc); }
-        let byte = s[i];
+        let byte = decl_byte(s,i) as u8;
+        let digit = decimal_step(acc, byte);
+        let [end, step] = generated_expr::omega_prefix([
+            2, s.len() as u64, s.len() as u64, i as u64, digit.is_none() as u64,
+        ]).1;
+        if end == 0 { return Some(acc); }
         #[cfg(verus_keep_ghost)]
         proof! {
-            let rest = s@.subrange(i as int, s@.len() as int);
-            assert(rest[0] == byte);
-            vstd::assert_seqs_equal!(rest.drop_first(), s@.subrange(i + 1, s@.len() as int));
+            if i < s.len() {
+                let rest = s@.subrange(i as int, s@.len() as int);
+                assert(rest[0] == byte);
+                vstd::assert_seqs_equal!(rest.drop_first(), s@.subrange(i + 1, s@.len() as int));
+            }
         }
-        acc = match decimal_step(acc, byte) {
-            Some(n) => n,
-            None => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
+        if step == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if s.len() > 0 {
                     assert forall|v: u64| #[trigger] decimal_read(s@, 0, v as int) implies false by {
                         let rest = s@.subrange(i as int, s@.len() as int);
                         decimal_lower_bound(rest.drop_first(), 10 * acc + byte - 48, v as int);
                     }
                 }
-                return None;
             }
-        };
-        i += 1;
+            return None;
+        }
+        acc = digit.unwrap();
+        i += step as usize;
     }
 }
 

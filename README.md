@@ -1601,14 +1601,16 @@ the suffix to the destination.
 
 For addition, `return x+y` can satisfy `ensures result==y+x`. The generated [node_key](bootstrap/expr.omega) rule returns nine full words. An operation tag distinguishes binary operations, low and high limb outputs and selection. Four pairs preserve operand origins and values. Only addition sorts its first two operands. The incoming carry stays in place, and subtraction and all four selection operands stay ordered.
 
-[Omega](bootstrap/terminal.omega) compares the nine words in order. A first
+[Names and SSA keys](src/ir.rs) share one ordered scan. The
+[word comparison](bootstrap/terminal.omega) reads the full value and
+[prefix](bootstrap/expr.omega) decides when to stop. A first
 difference narrows the binary search. Only a match through the ninth word
 can reuse an entry. The directory sorts 16-bit row numbers, so the
 backends still receive the original node order. A hit reuses the first
 slot even at the 4,096-node limit. Rewinding a temporary sum removes the
 corresponding rows and directory entries.
 
-[Verus](src/backend.rs) checks the order, coverage, exact hits, misses,
+[Verus](src/ir.rs) checks the order, coverage, exact hits, misses,
 insertion, suffix removal and reuse of the first representative. It also
 checks that exchanging the two inputs of an addition preserves its key
 and exact sum. [Rust](src/front.rs) supplies the local body, binds each
@@ -1799,6 +1801,14 @@ tenth byte or a 34th position. [Verus](src/lexer.rs) checks stream progress, bou
 selection and the lookup of every registered spelling in both directions.
 The exact words and their intended order are checked against independent
 examples. The host still initializes the index and formats diagnostic text.
+
+The [prefix rule](bootstrap/expr.omega) also advances qualified paths and
+decimal literals. Each step consumes one item or stops at the current
+position. Paths must have equal lengths and match token by token. A decimal
+must contain a digit and fit in a U64. For example, `00` reads as zero.
+Rust supplies the original lengths and elements, carries the parsed value
+and applies the returned step. [Verus](src/syntax.rs) checks the whole
+path and number against their respective definitions.
 
 Binding names use [the same comparison](bootstrap/terminal.omega) for
 symbol table keys, witness names, width parameters, quantifier and fold
