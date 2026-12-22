@@ -167,31 +167,18 @@ fn type_layout(form:U64) -> Reg[7]
 // 0 rejects, 1 alias, 2 U64, 3 Nat[B], 4 Reg[K], 5 Reg[K,B].
 // Assigning an alias is legal only for a non-builtin head.
 fn type_form(head:U64, bind:U64, open:U64, sep:U64, close:U64) -> Reg[7]
-    witness(head=3,bind=0,open=91,sep=44,close=93)
-    requires head<=3 && bind<=1 && open<=255 && sep<=255 && close<=255
+    witness(head=3,bind=0,open=9,sep=8,close=10)
+    requires head<=3 && bind<=1
     ensures result==type_layout(select(head<=0,1,select(bind==1,0,select(head==1,2,
-        select(open==91,select(head==2,select(sep==93,3,0),
-        select(sep==93,4,select(sep==44,select(close==93,5,0),0))),0)))))
+        select(open==9,select(head==2,select(sep==10,3,0),
+        select(sep==10,4,select(sep==8,select(close==10,5,0),0))),0)))))
 {
-    let wide=select(sep==44,select(close==93,5,0),0);
-    let reg=select(sep==93,4,wide);
-    let nat=select(sep==93,3,0);
-    let args=select(open==91,select(head==2,nat,reg),0);
+    let wide=select(sep==8,select(close==10,5,0),0);
+    let reg=select(sep==10,4,wide);
+    let nat=select(sep==10,3,0);
+    let args=select(open==9,select(head==2,nat,reg),0);
     let use_type=select(head==1,2,args);
     return type_layout(select(head<=0,1,select(bind==1,0,use_type)));
-}
-
-// After each parameter, consume "," (1), ") ->" (2) or ") -> ( bool ," (5).
-// Other tokens reject. The type reader consumes the payload that follows.
-fn signature(sep:U64, arrow:U64, open:U64, flag:U64, comma:U64) -> U64
-    witness(sep=41,arrow=1,open=1,flag=1,comma=1)
-    requires sep<=255 && arrow<=1 && open<=1 && flag<=1 && comma<=1
-    ensures result==select(sep==44,1,select(sep==41,select(arrow==1,
-        select(open==1,select(flag==1,select(comma==1,5,0),0),2),0),0))
-{
-    let pair=select(flag==1,select(comma==1,5,0),0);
-    let ret=select(arrow==1,select(open==1,pair,2),0);
-    return select(sep==44,1,select(sep==41,ret,0));
 }
 
 // In an expression a pair requires .1. Its .0 flag is read by the guard.
