@@ -8144,6 +8144,27 @@ fn local_order_matches_complete_keys_and_keeps_the_first_reason() {
 }
 
 #[test]
+fn inlined_checks_keep_the_first_origin_and_skip_empty_widths() {
+    use column::{apply_local, Local, Origin::*, WordLimit};
+    use front::Atom::*;
+    let mut table = front::Checks::default();
+    assert!(apply_local(&mut table,Local::Width(None)));
+    assert!(apply_local(&mut table,Local::Word(Temp(18),WordLimit::Bits(64))));
+    assert!(table.ordered().is_empty());
+    assert_eq!(table.prefix,0);
+    let reasons = [Width,Index,Overflow,Underflow,Call,Call];
+    for (i,reason) in reasons.into_iter().enumerate() {
+        let key = (Temp(i),Const(0));
+        let inherited = (i < 5).then_some(reason);
+        assert!(apply_local(&mut table,Local::Call((key,inherited))));
+        assert!(apply_local(&mut table,Local::Width(Some(key))));
+        assert_eq!(table.ordered()[i],(key,reason));
+    }
+    assert_eq!(table.prefix,6);
+    assert_eq!(table.ordered().len(),6);
+}
+
+#[test]
 fn bound_registration_preserves_reasons_and_both_ends_at_capacity() {
     use front::Atom::*;
     let mut table = front::Checks::default();
@@ -8156,8 +8177,8 @@ fn bound_registration_preserves_reasons_and_both_ends_at_capacity() {
         assert!(column::register(&mut table,(Param(i),Const(7)),column::Origin::Index));
     }
     let saved = table.ordered();
-    assert!(column::register(&mut table,first,column::Origin::Underflow));
-    assert!(!column::register(&mut table,(Temp(7),Temp(2)),column::Origin::Call));
+    assert!(column::apply_local(&mut table,column::Local::Call((first,Some(column::Origin::Underflow)))));
+    assert!(!column::apply_local(&mut table,column::Local::Call(((Temp(7),Temp(2)),None))));
     assert!(!column::register(&mut table,(Const(10),Temp(12)),column::Origin::Call));
     assert_eq!(table.ordered(),saved);
     assert_eq!(table.prefix,11);
@@ -12851,10 +12872,11 @@ fn neutral_operands_keep_subtraction_checks_and_zero_results() {
 #[test]
 fn regrouping_preserves_every_check_endpoint_at_the_cutoff() {
     use front::Atom::*;
-    let prefix_for = |prior, key| column::registration(4095,prior,key).2;
+    let prefix_for = |prior, key| column::registration(4095,prior,key,true).1;
     for used in [0,1,4095,4096,4097,usize::MAX] {
         let key = (Temp(4095),Temp(3));
-        assert_eq!(column::registration(used,7,key),(used<4096,used<=4096,4096));
+        assert_eq!(column::registration(used,7,key,true),if used<4096 {(2,4096)} else {(0,7)});
+        assert_eq!(column::registration(used,7,key,false),(u64::from(used<=4096),7));
     }
     for body in 0..=4096 {
         let mut prefix = prefix_for(0,(Const(u64::MAX),Param(usize::MAX)));

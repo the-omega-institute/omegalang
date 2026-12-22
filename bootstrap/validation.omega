@@ -44,15 +44,18 @@ fn branch(post:U64,action:U64) -> Reg[5]
         select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0)];
 }
 
-// Return the two admission bits and the prefix needed if insertion succeeds.
-fn register(used:U64,prior:U64,left:U64,right:U64) -> Reg[3]
-    witness(used=4095,prior=2,left=1,right=4)
-    requires left<=4097 && right<=4097
-    ensures result==[select(used<=4095,1,0),select(used<=4096,1,0),
-        select(prior<=select(left<=right,right,left),select(left<=right,right,left),prior)]
+// 0 rejects, 1 preserves the original entry, 2 inserts at the reported gap.
+fn register(used:U64,prior:U64,left:U64,right:U64,gap:U64) -> Reg[2]
+    witness(used=4095,prior=2,left=1,right=4,gap=1)
+    requires left<=4097 && right<=4097 && gap<=1
+    ensures result==[select(gap==1,select(used<=4095,2,0),select(used<=4096,1,0)),
+        select(gap==1,select(used<=4095,
+            select(prior<=select(left<=right,right,left),select(left<=right,right,left),prior),prior),prior)]
 {
     let last=select(left<=right,right,left);
-    return [select(used<=4095,1,0),select(used<=4096,1,0),select(prior<=last,last,prior)];
+    let prefix=select(prior<=last,last,prior);
+    return [select(gap==1,select(used<=4095,2,0),select(used<=4096,1,0)),
+        select(gap==1,select(used<=4095,prefix,prior),prior)];
 }
 
 // Match flattened input words, nodes, premises, local checks and outputs.

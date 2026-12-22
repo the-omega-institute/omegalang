@@ -198,9 +198,16 @@ pairs. Verus checks the loop and the returned slots against the index.
 [bind_ssa](src/syntax.rs) uses the action and slot returned by `intern`.
 An exact hit precedes a lookup in the frozen body or a new insertion.
 With a full table an existing sum still binds its original
-slot and retains its width check. A projected selection reuses the value
-of an existing slot. The proof assumes the supplied projections agree
+slot and retains its width check. [Omega](bootstrap/ssa.omega) probes a
+selection only on retry and borrows the projected slot on a hit.
+The proof assumes the supplied projections agree
 under evaluation and the index describes the current ordered nodes.
+
+An inlined check inherits its diagnostic. A bare premise becomes a call
+check. Rust looks up the exact pair of operands. Given that lookup,
+[Omega](bootstrap/validation.omega) keeps the first diagnostic even at
+4,096 entries and rejects a new pair at capacity. Only insertion can
+extend the prefix of nodes required by the checks.
 
 [predicate_step](bootstrap/decl.omega) admits only the high subtraction
 outputs used for comparisons. The guard continues at the end of the

@@ -246,3 +246,23 @@ fn chain_edge(at:U64,seen:U64) -> U64
 {
     return select(at==0,0,select(seen==0,1,0));
 }
+
+// 0 materialize normally, 1 look for a selection view, 2 borrow its source.
+fn bind_route(retry:U64,choice:U64,probed:U64,hit:U64) -> U64
+    witness(retry=1,choice=1,probed=1,hit=1)
+    requires retry<=1 && choice<=1 && probed<=1 && hit<=1
+    ensures result==select(retry==1,select(choice==1,select(probed==0,1,select(hit==1,2,0)),0),0)
+{
+    let next=select(probed==0,1,select(hit==1,2,0));
+    return select(retry==1,select(choice==1,next,0),0);
+}
+
+// A width uses code 1. Preserve word reasons and inherited local errors.
+// Only a callee premise without its own origin becomes a call check (5).
+fn local_origin(form:U64,code:U64) -> U64
+    witness(form=2,code=0)
+    requires form<=2 && code<=5
+    ensures result==select(form==0,select(code==0,0,1),select(form==2,select(code==0,5,code),code))
+{
+    return select(form==0,select(code==0,0,1),select(form==2,select(code==0,5,code),code));
+}
