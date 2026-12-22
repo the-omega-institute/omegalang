@@ -119,21 +119,23 @@ fn opcode(kind:U64,sub:U64,high:U64) -> U64
     witness(kind=1,sub=1,high=1) requires kind<=2 && sub<=1 && high<=1
     ensures result==select(kind==2,6,select(sub==1,3,0)+select(kind==1,1+high,0))
 {
-    let base=select(sub==1,3,0);
-    return select(kind==2,6,base+select(kind==1,1+high,0));
+    return select(kind==2,6,select(sub==1,3,0)+select(kind==1,1+high,0));
 }
 
-// Family, subtraction, high word, predicate permission and live operand count.
+// Family, subtraction, high word, predicate permission, live operand count
+// and arithmetic form (exact, low, flag). Selection ignores the last slot.
 // Inlining, validation and OC01 read the same ordered prefix, including both arms.
-fn parts(tag:U64) -> Reg[5]
+fn parts(tag:U64) -> Reg[6]
     witness(tag=5) requires tag<=6
     ensures result==[select(tag==6,2,select(tag==0,0,select(tag==3,0,1))),
         select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,select(tag==5,1,0)),select(tag==5,1,0),
-        select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))+2]
+        select(tag==6,2,select(tag==0,0,select(tag==3,0,1)))+2,
+        select(tag<=2,tag,select(tag==3,0,select(tag==4,1,2)))]
 {
     let family=select(tag==6,2,select(tag==0,0,select(tag==3,0,1)));
     let borrow=select(tag==5,1,0);
-    return [family,select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,borrow),borrow,family+2];
+    return [family,select(tag<=2,0,select(tag<=5,1,0)),select(tag==2,1,borrow),borrow,family+2,
+        select(tag<=2,tag,select(tag==3,0,select(tag==4,1,2)))];
 }
 
 // Arithmetic construction can reorder the inputs. The tag itself is
@@ -145,8 +147,8 @@ fn arithmetic(sub:U64,form:U64,swap:U64) -> Reg[4]
         select(sub==1,3,0)+select(select(form==0,0,1)==1,1+select(form==2,1,0),0)),
         swap,select(swap==1,0,1),select(form<=0,0,2)]
 {
-    let tag=opcode(select(form==0,0,1),sub,select(form==2,1,0));
-    return [tag,swap,select(swap==1,0,1),select(form<=0,0,2)];
+    return [opcode(select(form==0,0,1),sub,select(form==2,1,0)),
+        swap,select(swap==1,0,1),select(form<=0,0,2)];
 }
 
 // Wire mode 3 rejects a non-borrow predicate before any operand read.

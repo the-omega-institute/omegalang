@@ -789,7 +789,7 @@ fn subtraction_and_local_checks_use_only_their_own_evidence() {
     for op in [Sub,Add] {
         for high in [false,true] {
             let plan = column::inspect(Limb { op, high, x, y, carry: c });
-            assert_eq!((plan.op,plan.limb),(Some(op),Some(high)));
+            assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),1+u64::from(high)));
             assert_eq!(&plan.words[..plan.used], &[x,y,c]);
             assert_eq!(plan.probe, u64::from(op == Sub));
             let q = plan.query;
@@ -797,7 +797,7 @@ fn subtraction_and_local_checks_use_only_their_own_evidence() {
             assert_eq!(column::evidence(q,true),if op == Sub { Direct } else { Absent });
         }
         let plan = column::inspect(Binary(op,x,y));
-        assert_eq!((plan.op,plan.limb),(Some(op),None));
+        assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),0));
         assert_eq!(&plan.words[..plan.used], &[x,y]);
         assert_eq!(plan.probe, if op == Sub { 2 } else { 0 });
         let q = plan.query;
@@ -1817,9 +1817,26 @@ fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
 
 #[test]
 fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
-    use column::{Atom::*, Interval, Op::*, arithmetic_bound, covered};
+    use column::{Atom::*, Interval, Node::*, Op::*, Origin::Width, ValidationError::*,
+                 covered, validation_run};
     let max = u64::MAX;
     let cap = |hi| Interval { lo: 0, hi };
+    let (x,y,carry) = (Param(0),Param(1),Param(2));
+    let exact = |node,a,b,c,pre: &[column::Edge],expected: std::result::Result<Interval,u64>| {
+        let run = |lo,hi| {
+            let checks = [((Const(lo),Temp(0)),Width),((Temp(0),Const(hi)),Width)];
+            validation_run(&[node],pre,&[],false,0,&[],&[],&checks,None,&mut [a,b,cap(c)])
+        };
+        match expected {
+            Err(code) => assert_eq!(run(0,max),Err(Node(0,code)),"{node:?}"),
+            Ok(Interval { lo,hi }) => {
+                assert_eq!(run(lo,hi),Ok(()),"{node:?}");
+                if lo < max { assert_eq!(run(lo+1,hi),Err(Check(0)),"{node:?}"); }
+                if hi > 0 { assert_eq!(run(lo,hi-1),Err(Check(1)),"{node:?}"); }
+            }
+        }
+    };
+    let limb = |op,high| Limb { op,x,y,carry,high };
     for small in [Const(0), Temp(0), Param(1)] {
         assert!(!covered((small, 9), (Param(0), 5), false, false, 0));
     }
@@ -1834,28 +1851,52 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
                 assert_eq!(ordered, top as u128 + carry as u128 <= bottom as u128);
                 let a = Interval { lo: bottom, hi: bottom };
                 let b = cap(top);
-                assert_eq!(arithmetic_bound(Sub, Some(true), a, b, carry, ordered),
-                    (0, cap(u64::from(!ordered))));
-                assert_eq!(arithmetic_bound(Sub, Some(false), a, b, carry, ordered),
-                    (0, cap(if ordered { bottom } else { max })));
+                exact(limb(Sub,true),a,b,carry,&[],Ok(cap(u64::from(!ordered))));
+                exact(limb(Sub,false),a,b,carry,&[],Ok(cap(if ordered { bottom } else { max })));
                 let sum = top as u128 + bottom as u128 + carry as u128;
-                assert_eq!(arithmetic_bound(Add, Some(true), a, b, carry, false),
-                    (0, cap((sum >> 64) as u64)));
-                assert_eq!(arithmetic_bound(Add, Some(false), a, b, carry, false),
-                    (0, cap(sum.min(max as u128) as u64)));
+                exact(limb(Add,true),a,b,carry,&[],Ok(cap((sum >> 64) as u64)));
+                exact(limb(Add,false),a,b,carry,&[],Ok(cap(sum.min(max as u128) as u64)));
             }
         }
     }
     for op in [Add, Sub] {
-        assert_eq!(arithmetic_bound(op, Some(true), cap(max), cap(max), max, true).0, 3);
+        for high in [false,true] {
+            exact(limb(op,high),cap(max),cap(max),max,&[],Err(3));
+            let missing = Limb { op,x,y,carry: Param(3),high };
+            exact(missing,cap(max),cap(max),0,&[],Err(4));
+        }
     }
-    assert_eq!(arithmetic_bound(Add, None, cap(max), cap(1), 0, false).0, 1);
-    assert_eq!(arithmetic_bound(Sub, None, cap(max), cap(1), 0, false).0, 2);
+    exact(Binary(Add,x,y),cap(max),cap(1),0,&[],Err(1));
+    exact(Binary(Sub,x,y),cap(max),cap(1),0,&[],Err(2));
     let pair = Interval { lo: 1, hi: 2 };
-    assert_eq!(arithmetic_bound(Sub, None, pair, pair, 0, true), (0, cap(1)));
+    exact(Binary(Sub,x,y),pair,pair,0,&[(y,x)],Ok(cap(1)));
+    exact(Binary(Sub,x,y),pair,pair,0,&[(x,y)],Err(2));
     let edge = Interval { lo: max-2, hi: max-2 };
-    assert_eq!(arithmetic_bound(Add, None, edge, pair, 0, false),
-        (0, Interval { lo: max-1, hi: max }));
+    exact(Binary(Add,x,y),edge,pair,0,&[],Ok(Interval { lo: max-1, hi: max }));
+    exact(Binary(Sub,x,y),edge,pair,0,&[],Ok(Interval { lo: max-4, hi: max-3 }));
+    exact(Binary(Sub,y,x),edge,pair,0,&[],Err(2));
+}
+
+#[test]
+fn validation_low_word_needs_the_same_cleared_borrow_after_the_guard() {
+    use column::{Atom::*,Interval,Node::Limb,Op::*,Origin::Width,ValidationError::Check,validation_run};
+    let (x,y,bit) = (Param(0),Param(1),Param(2));
+    let flag = Limb { op: Sub, x, y, carry: bit, high: true };
+    let low = |x,y,carry| Limb { op: Sub, x, y, carry, high: false };
+    let guarded = |second,prefix,cap| {
+        let mut inputs = [Interval { lo: 0,hi: 7 },Interval { lo: 0,hi: 7 },Interval { lo: 0,hi: 1 }];
+        validation_run(&[flag,second],&[],&[(Temp(0),Const(0))],true,prefix,&[],&[],
+                       &[((Temp(1),Const(cap)),Width)],None,&mut inputs)
+    };
+    // x=7, y=0, bit=0 reaches 7. No smaller cap holds.
+    assert_eq!(guarded(low(x,y,bit),1,7),Ok(()));
+    assert_eq!(guarded(low(x,y,bit),1,6),Err(Check(0)));
+    // Before the guard, x=0, y=1, bit=0 still wraps. After the
+    // guard, reversing the words or changing the bit can still wrap.
+    assert_eq!(guarded(low(x,y,bit),2,7),Err(Check(0)));
+    assert_eq!(guarded(low(y,x,bit),1,7),Err(Check(0)));
+    assert_eq!(guarded(low(x,y,Const(1)),1,7),Err(Check(0)));
+    assert_eq!(guarded(Limb { op: Add,x,y,carry: bit,high: false },1,7),Err(Check(0)));
 }
 
 #[test]

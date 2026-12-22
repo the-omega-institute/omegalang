@@ -1565,7 +1565,7 @@ pub(crate) fn has_bound(prefix: &[(Atom, Atom)], pair: (Atom, Atom)) -> bool {
             x: a, y: b, carry: c, high: tag == 2 || tag == 5 } }),
 ))]
 pub(crate) fn decode_node(tag: u64, a: Atom, b: Atom, c: Atom, d: Atom) -> Node {
-    let (_, [kind,sub,high,_,_]) = generated_ssa::omega_parts([tag]);
+    let (_, [kind,sub,high,_,_,_]) = generated_ssa::omega_parts([tag]);
     let op = if sub == 1 { Op::Sub } else { Op::Add };
     match kind {
         0 => Node::Binary(op, a, b),
