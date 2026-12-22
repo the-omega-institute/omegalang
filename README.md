@@ -1214,11 +1214,14 @@ checks the order and exact argument sequence against the original node.
 [Omega](bootstrap/rust.omega) binds each source to the statement
 number or one complete operand and supplies its prefix and suffix.
 For example, the same number can give `0`, `x[0]`, `0u64` or `t0`.
-Verus checks the byte ranges of all fields used by the plan, including
-their decimal values. Repeated statement numbers share one range.
-[statement_row](bootstrap/rust.omega) selects the check, operation or
-word result. The shared renderer reads the byte ranges directly at each
-placeholder. On success Verus checks the entire append from the first
+The [same cursor](bootstrap/ssa.omega) visits nodes, live fields and
+template rows. It stops before reading the end slot. The field rule
+always writes the first value. Only adjacent repeats of the same source
+reuse a byte range. Two operand positions with identical text still
+occupy separate ranges. Verus checks every spelling, the contiguous
+ranges through the last byte and the empty unused slots. Rust stores
+the previous source and range, reads the selected row and supplies the
+ranges to the renderer. On success Verus checks the append from the first
 node through the last row, including numbering from the supplied base.
 For example, a slice starting at 99 writes `t99` and then `t100`. A
 template error rolls back just the failing row. The proof records of

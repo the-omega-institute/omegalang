@@ -190,27 +190,19 @@ fn statement_rows(i:U64) -> Reg[7]
         byte(i,"                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")];
 }
 
-// Each active row binds its template number and a field range.
-fn statement_row(i:U64,check:Reg[3],main:Reg[3],word:Reg[3]) -> Reg[3]
-    witness(i=1,check=[31,6,7],main=[33,3,7],word=[36,0,4])
-    requires i<=2
-    ensures result==select(i==0,check,select(i==1,main,word))
-{
-    return select(i==0,check,select(i==1,main,word));
-}
-
-// Reuse only a preceding identical source. Sentinel 5 starts the row.
-// The other two outputs give the complete spelling key, including its kind.
-fn field(source:U64,prior:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[3]
-    witness(source=3,prior=2,id=5,a=[0,1],b=[1,7],c=[2,0],d=[2,1])
-    requires source<=4 && prior<=5
-    ensures result==[select(source==prior,1,0),
+// A new statement writes its first field even if the previous source
+// buffer holds the same number. Only adjacent matches share a spelling.
+fn field(pos:U64,source:U64,prior:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[3]
+    witness(pos=0,source=0,prior=0,id=5,a=[0,1],b=[1,7],c=[2,0],d=[2,1])
+    requires pos<=6 && source<=4 && prior<=4
+    ensures result==[select(pos==0,0,select(source==prior,1,0)),
         select(source==0,3,select(source==1,a[0],select(source==2,b[0],select(source==3,c[0],d[0])))),
         select(source==0,id,select(source==1,a[1],select(source==2,b[1],select(source==3,c[1],d[1]))))]
 {
+    let reuse=select(pos==0,0,select(source==prior,1,0));
     let kind=select(source==1,a[0],select(source==2,b[0],select(source==3,c[0],d[0])));
     let value=select(source==1,a[1],select(source==2,b[1],select(source==3,c[1],d[1])));
-    return [select(source==prior,1,0),select(source==0,3,kind),select(source==0,id,value)];
+    return [reuse,select(source==0,3,kind),select(source==0,id,value)];
 }
 
 // Prefix length and two bytes, suffix length and three bytes.

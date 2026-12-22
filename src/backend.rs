@@ -233,7 +233,8 @@ verus! {
     }
 }
 
-// A sliced Rust body and a full trace table share the absolute SSA cursor.
+// Nodes, fields and rows share one bounded cursor. An empty suffix
+// can start at the largest representable index and performs no read.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires first <= pos <= end,
     ensures r.is_none() == (pos == end),
@@ -4614,13 +4615,13 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires source <= 4, prior <= 5,
-    ensures r.0 == (prior == source), r.1 <= 3, (r.1 as int, r.2 as int) == field_key(args, id, source),
+    requires pos < 7, source <= 4, prior <= 4,
+    ensures r.0 == (pos > 0 && prior == source), r.1 <= 3, (r.1 as int, r.2 as int) == field_key(args, id, source),
 ))]
-fn statement_field(args: [Atom; 4], id: usize, source: u64, prior: u64) -> (bool, u64, u64) {
+fn statement_field(args: [Atom; 4], id: usize, pos: usize, source: u64, prior: u64) -> (bool, u64, u64) {
     let (a, b, c, d) = (key(args[0]), key(args[1]), key(args[2]), key(args[3]));
     let (_, [reuse, kind, value]) = generated_rust::omega_field([
-        source, prior, id as u64, a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1,
+        pos as u64, source, prior, id as u64, a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1,
     ]);
     (reuse == 1, kind, value)
 }
@@ -4663,6 +4664,7 @@ pub fn rust_operand(a: Atom) -> Vec<u8> {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl Statements {
+        #[verifier::opaque]
         pub open spec fn bound(&self, id: usize, j: int, text: Seq<u8>, span: (usize, usize)) -> bool {
             &&& span.0 < span.1 <= text.len()
             &&& spells(text.subrange(span.0 as int, span.1 as int),
@@ -4672,51 +4674,57 @@ verus! {
 }
 
 impl Statements {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires i < 3,
-        ensures r == self.rows[i as int],
-    ))]
-    fn row(&self, i: usize) -> [u64; 3] {
-        let [a,b,c] = self.rows[0];
-        let [e,f,g] = self.rows[1];
-        let [j,k,l] = self.rows[2];
-        generated_rust::omega_statement_row([i as u64, a,b,c, e,f,g, j,k,l]).1
-    }
-
-    // Adjacent fields may share a spelling only when the generated
-    // plan identifies the same source. Sentinel 5 begins a fresh span.
+    // The cache has no sentinel. The first field must write even when
+    // its source matches the starting value.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(),
         ensures
             forall|j: int| 0 <= j < self.fields ==>
                 self.bound(id, j, final(text)@, #[trigger] r[j]),
-            forall|j: int| 0 < j < self.fields && self.sources[j] == self.sources[j-1]
-                ==> #[trigger] r[j] == r[j-1],
+            self.fields == 0 ==> final(text)@.len() == 0,
+            self.fields > 0 ==> r[0].0 == 0 && r[self.fields-1].1 == final(text)@.len(),
+            forall|j: int| 0 < j < self.fields ==> {
+                let span = #[trigger] r[j];
+                if self.sources[j] == self.sources[j-1] { span == r[j-1] }
+                else { span.0 == r[j-1].1 }
+            },
+            forall|j: int| self.fields <= j < 7 ==> #[trigger] r[j] == (0usize,0usize),
     ))]
     pub fn bind(&self, id: usize, text: &mut Vec<u8>) -> [(usize, usize); 7] {
         text.clear();
         let mut spans = [(0usize, 0usize); 7];
-        let mut prior = 5u64;
+        let mut cache = (0u64, (0usize,0usize));
         let mut i = 0usize;
-        while i < self.fields {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
                 verus_proof_expr!(i <= self.fields <= 7),
-                verus_proof_expr!(prior == if i == 0 { 5u64 } else { self.sources[i-1] }),
+                verus_proof_expr!(cache.0 <= 4 && cache.1.1 == text@.len()),
+                verus_proof_expr!(i == 0 ==> text@.len() == 0),
+                verus_proof_expr!(i > 0 ==> spans[0].0 == 0 &&
+                    cache == (self.sources[i-1],spans[i-1])),
+                verus_proof_expr!(forall|j: int| i <= j < 7 ==> #[trigger] spans[j] == (0usize,0usize)),
                 verus_proof_expr!(forall|j: int| 0 <= j < i ==>
                     self.bound(id, j, text@, #[trigger] spans[j])),
-                verus_proof_expr!(forall|j: int| 0 < j < i && self.sources[j] == self.sources[j-1]
-                    ==> #[trigger] spans[j] == spans[j-1]),
+                verus_proof_expr!(forall|j: int| 0 < j < i ==> {
+                    let span = #[trigger] spans[j];
+                    if self.sources[j] == self.sources[j-1] { span == spans[j-1] }
+                    else { span.0 == spans[j-1].1 }
+                }),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((self.fields - i,));
-            let source = self.sources[i];
-            let (reuse, kind, value) = statement_field(self.args, id, source, prior);
+            let Some((slot,_,_,next)) = node_step(0,i,self.fields,0) else { return spans; };
+            let source = self.sources[slot];
+            let (reuse, kind, value) = statement_field(self.args, id, slot, source, cache.0);
             if reuse {
                 #[cfg(verus_keep_ghost)]
-                proof! { assert(self.bound(id, i-1, text@, spans[i-1])); }
-                spans[i] = spans[i-1];
+                proof! {
+                    assert(self.bound(id, i-1, text@, spans[i-1]));
+                    assert(self.bound(id, i as int, text@, cache.1)) by { reveal(Statements::bound); }
+                }
+                spans[slot] = cache.1;
             } else {
                 let start = text.len();
                 write_field(text, kind, value);
@@ -4724,17 +4732,20 @@ impl Statements {
                 proof! {
                     assert forall|j: int| 0 <= j < i implies
                         self.bound(id, j, text@, #[trigger] spans[j]) by {
+                        reveal(Statements::bound);
                         let (a, b) = spans[j];
                         assert(ext_equal(text@.subrange(a as int, b as int), text@.take(start as int).subrange(a as int, b as int)));
                     }
-                    assert(ext_equal(text@.subrange(start as int, text@.len() as int), text@.skip(start as int)));
+                    assert(self.bound(id, i as int, text@, (start, text.len()))) by {
+                        reveal(Statements::bound);
+                        assert(ext_equal(text@.subrange(start as int, text@.len() as int), text@.skip(start as int)));
+                    }
                 }
-                spans[i] = (start, text.len());
+                spans[slot] = (start, text.len());
             }
-            prior = source;
-            i += 1;
+            cache = (source, spans[slot]);
+            i = next;
         }
-        spans
     }
 }
 
@@ -9364,7 +9375,7 @@ fn write_rows(
     let mut i = p.first;
     #[cfg(verus_keep_ghost)]
     proof! { empty_rows(*p, id, layouts@, out@); }
-    while i < p.end {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(p.ready() && p.first <= i <= p.end),
@@ -9374,12 +9385,14 @@ fn write_rows(
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((3 - i,));
-        let [k, a, z] = p.row(i);
+        let Some((row,_,_,next)) = node_step(0,i,p.end,0) else { return Ok(()); };
+        let [k, a, z] = p.rows[row];
         let fields = Fields::Bound(text, &spans[a as usize..z as usize]);
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
         #[cfg(verus_keep_ghost)]
         proof! {
+            reveal(Statements::bound);
             assert forall|j: int| 0 <= j < z - a implies
                 p.bound(id, a + j, text@, #[trigger] spans[a + j]) by {}
             assert(fields.valid());
@@ -9398,9 +9411,8 @@ fn write_rows(
             assert(statement_output(*p, id, i as int, layouts@, prior@, out@, fields.values()));
             append_row(*p, id, i as int, layouts@, old(out)@, prior@, out@, fields.values());
         }
-        i += 1;
+        i = next;
     }
-    Ok(())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
@@ -10465,8 +10477,8 @@ pub(crate) fn replacement_demand(first: usize, end: usize, sites: &[[u16;5]], ro
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn live_inputs_from(gates: Seq<(u16,u16)>, first: int, images: Seq<u16>, i: int) -> bool {
-        forall|k:int| i <= k < gates.len() && images[first+k] == REBUILD ==>
-            images[#[trigger] gates[k].0 as int] != 0 && images[gates[k].1 as int] != 0
+        forall|k:int| i <= k < gates.len() && #[trigger] images[first+k] == REBUILD ==>
+            images[gates[k].0 as int] != 0 && images[gates[k].1 as int] != 0
     }
 
     proof fn wake_inputs(a: Seq<u16>, b: Seq<u16>, z: int, mode: u16, x: int, y: int)
@@ -10565,10 +10577,13 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
                 if k == z { assert(images@[k] == mode); }
                 else { assert(images@[k] == prev@[k]); }
             }
-            assert forall|k:int| i <= k < gates.len() && images@[first+k] == REBUILD implies
-                images@[#[trigger] gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {
+            assert forall|k:int| i <= k < gates.len() && #[trigger] images@[first+k] == REBUILD implies
+                images@[gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {
                 if k == i { assert(mode == REBUILD && x == a && y == b); }
-                else { assert(prev@[first+k] == REBUILD); }
+                else {
+                    assert(prev@[first+k] == REBUILD);
+                    assert(prev@[gates@[k].0 as int] != 0 && prev@[gates@[k].1 as int] != 0);
+                }
             }
             assert(live_inputs_from(gates@, first as int, images@, i as int));
         }

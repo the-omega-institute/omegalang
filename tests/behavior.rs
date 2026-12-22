@@ -3159,6 +3159,36 @@ fn statement_stream_numbers_slices_and_rolls_back_only_the_failing_row() {
 }
 
 #[test]
+fn xor_site_keeps_its_last_arm_and_adjacent_equal_values_are_separate_sources() {
+    use column::{Atom::*, Node::Select};
+    let first = Select { left: Param(6), right: Param(5), yes: Const(0), no: Param(6) };
+    let mut out = Vec::new();
+    column::write_statements(&mut out, &[first], 0, false, native::templates()).unwrap();
+    assert_eq!(out, b"    let t0 = if x[6] <= x[5] { 0u64 } else { x[6] };\n");
+    let same = Select { left: Param(6), right: Param(6), yes: Param(6), no: Param(6) };
+    for spec in [true, false] {
+        let spans = same.statements(spec).bind(0, &mut out);
+        assert_eq!(out, b"0x[6]x[6]x[6]x[6]");
+        assert_eq!(spans, [(0,1),(1,5),(5,9),(9,13),(13,17),(0,0),(0,0)]);
+    }
+}
+
+#[test]
+fn limb_stops_at_the_broken_row_and_never_renders_the_skipped_check() {
+    use column::{Atom::*, Node::Limb, Op::Sub};
+    let limb = Limb { op: Sub, high: false, x: Param(0), y: Temp(3), carry: Temp(4) };
+    let mut templates = *native::templates();
+    let mut out = b"prefix\n".to_vec();
+    templates[36][0] = 256;
+    assert_eq!(column::write_statements(&mut out, &[limb], 5, false, &templates), Err((0,0,true)));
+    assert_eq!(out, b"prefix\n    assert!(t4 <= 1u64);\n    let w5 = 18446744073709551616u128 + (x[0] as u128) - (t3 as u128) - (t4 as u128);\n");
+    templates[31][0] = 256;
+    out.clear();
+    column::write_statements(&mut out, &[limb], 5, true, &templates).unwrap();
+    assert_eq!(out, b"                let w5 = (x[0] as int) - (t3 as int) - (t4 as int);\n                let t5 = if w5 < 0 { w5 + 18446744073709551616int } else { w5 };\n");
+}
+
+#[test]
 fn statement_fields_preserve_kind_and_full_decimal_value() {
     use column::{Atom::*, Node};
     let mut bytes = vec![255; 2048];
