@@ -3868,7 +3868,9 @@ pub fn always_le(native: bool, left: Atom, right: Atom) -> bool {
 // Only the field keys vary per item.
 #[derive(Clone, Copy)]
 struct ListPlan {
-    data: u64,
+    bounds: usize,
+    values: usize,
+    size: usize,
     prefix: Option<usize>,
     open: u8,
     close: u8,
@@ -3885,8 +3887,8 @@ verus! {
     impl ListPlan {
         pub closed spec fn fits(self, field: u64) -> bool {
             &&& 10 <= field <= 17
-            &&& self.data == (if field <= 11 { 0int } else if field <= 13 { 1 }
-                else if field == 14 || field == 16 { 2 } else { 3 })
+            &&& self.bounds == (if field <= 11 { 0int } else { 1 })
+            &&& self.values == (if field == 14 || field == 16 { 0int } else { 1 })
             &&& self.prefix == (if field == 11 || field == 13 { Some(9usize) } else { None })
             &&& self.open == (if field >= 16 { b'[' } else { 0u8 })
             &&& self.close == (if field >= 16 { b']' } else { 0u8 })
@@ -3923,12 +3925,17 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 10 <= field <= 17,
     ensures r.fits(field),
+        r.size == (if field <= 11 { sizes[0] } else if field <= 13 { sizes[1] }
+            else if field == 14 || field == 16 { sizes[2] } else { sizes[3] }),
 ))]
-fn list_fields(field: u64) -> ListPlan {
-    let [data, p, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
-        generated_rust::omega_list_fields([field]).1;
+fn list_fields(field: u64, sizes: [usize; 4]) -> ListPlan {
+    let [bounds, values, size, p, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
+        generated_rust::omega_list_fields([
+            field, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
+        ]).1;
     let plan = ListPlan {
-        data, prefix: if p == 0 { None } else { Some(p as usize) }, open: l as u8, close: r as u8,
+        bounds: bounds as usize, values: values as usize, size: size as usize,
+        prefix: if p == 0 { None } else { Some(p as usize) }, open: l as u8, close: r as u8,
         sep: [a as u8,b as u8,c as u8,d as u8], ns: ns as usize,
         head: [e as u8,f as u8,g as u8,h as u8], nh: nh as usize,
         gap: [i as u8,j as u8,k as u8,m as u8,n as u8], ng: ng as usize,
@@ -4025,7 +4032,7 @@ impl ListPlan {
 }
 
 pub enum ListRow {
-    Item(usize, bool),
+    Item(usize, bool, Atom, Atom),
     Done,
     Omit,
 }
@@ -4039,9 +4046,11 @@ verus! {
 
 /// Find exactly the first retained slot. Only native bounds may be skipped.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires *old(cursor) <= size, native ==> size == bounds.len(),
+    requires 10 <= field <= 17, *old(cursor) <= size, native ==> field <= 13,
+        size == (if field <= 13 { bounds.len() } else { values.len() }),
     ensures match r {
-        ListRow::Item(i, sep) => *old(cursor) <= i < size && sep == (*old(cursor) > 0)
+        ListRow::Item(i, sep, x, y) => *old(cursor) <= i < size && sep == (*old(cursor) > 0)
+            && (x,y) == (if field <= 13 { bounds@[i as int] } else { (values@[i as int],Atom::Const(0)) })
             && *final(cursor) == i + 1
             && !omitted(bounds@, i as int, native)
             && (forall|j:int| *old(cursor) <= j < i ==> omitted(bounds@, j, native))
@@ -4052,24 +4061,26 @@ verus! {
             && (forall|j:int| 0 <= j < size ==> omitted(bounds@, j, native)),
     },
 ))]
-pub fn list_next(bounds: &[(Atom, Atom)], size: usize, cursor: &mut usize, native: bool)
-    -> ListRow
+pub fn list_next(field: u64, bounds: &[(Atom, Atom)], values: &[Atom], size: usize,
+                 cursor: &mut usize, native: bool) -> ListRow
 {
     let from = *cursor;
     let mut i = from;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            from <= i, i <= size, !native || size == bounds.len(), native || i == from,
+            from <= i, i <= size, native || i == from,
+            verus_proof_expr!(10 <= field <= 17 && (native ==> field <= 13)),
+            verus_proof_expr!(size == (if field <= 13 { bounds.len() } else { values.len() })),
             verus_proof_expr!(from == *old(cursor) && from == *cursor),
             verus_proof_expr!(forall|j:int| from <= j < i ==> omitted(bounds@, j, native)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((size - i,));
-        let (left, right) = if i < bounds.len() {
-            bounds[i]
-        } else {
-            (Atom::Const(0), Atom::Const(0))
+        let (left, right) = match generated_rust::omega_list_fetch([field,i as u64,size as u64]).1[0] {
+            1 => bounds[i],
+            2 => (values[i], Atom::Const(0)),
+            _ => (Atom::Const(0), Atom::Const(0)),
         };
         let (a, b) = (key(left), key(right));
         let (_, [event, next]) = generated_rust::omega_list_step([
@@ -4081,7 +4092,7 @@ pub fn list_next(bounds: &[(Atom, Atom)], size: usize, cursor: &mut usize, nativ
             4 => return ListRow::Omit,
             _ => {
                 *cursor = next as usize;
-                return ListRow::Item(i, event == 3);
+                return ListRow::Item(i, event == 3, left, right);
             }
         }
     }
@@ -4184,6 +4195,7 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires plan.fits(field), native ==> field <= 13,
+        plan.size == (if field <= 13 { bounds.len() } else { values.len() }),
     ensures list_result(field, native, bounds@, values@, r),
 ))]
 fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], values: &[Atom])
@@ -4191,7 +4203,7 @@ fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], 
 {
     let mut text = Vec::new();
     if plan.open != 0 { text.push(plan.open); }
-    let size = if plan.data < 2 { bounds.len() } else { values.len() };
+    let size = plan.size;
     let mut cursor = 0;
     #[cfg(verus_keep_ghost)]
     proof! { start_list(field, native, bounds@, values@, text@); }
@@ -4208,9 +4220,8 @@ fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], 
         verus_builtin::decreases((size - cursor,));
         #[cfg(verus_keep_ghost)]
         let from = cursor;
-        match list_next(bounds, size, &mut cursor, native) {
-            ListRow::Item(i, more) => {
-                let (x,y) = if plan.data < 2 { bounds[i] } else { (values[i],Atom::Const(0)) };
+        match list_next(field, bounds, values, size, &mut cursor, native) {
+            ListRow::Item(i, more, x, y) => {
                 #[cfg(verus_keep_ghost)]
                 let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(text@));
                 plan.append(&mut text, field, i, x, y, more);
@@ -4238,9 +4249,9 @@ fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], 
 ))]
 pub fn list_text(field: u64, native: bool, pre: &[(Atom,Atom)], guard: &[(Atom,Atom)],
                  result: &[Atom], fallback: &[Atom]) -> Option<(Vec<u8>,Option<usize>)> {
-    let plan = list_fields(field);
-    let bounds = if plan.data == 0 { pre } else { guard };
-    let values = if plan.data == 2 { result } else { fallback };
+    let plan = list_fields(field, [pre.len(),guard.len(),result.len(),fallback.len()]);
+    let bounds = [pre,guard][plan.bounds];
+    let values = [result,fallback][plan.values];
     match write_list(plan, field, native, bounds, values) {
         None => None,
         Some(text) => Some((text,plan.prefix)),
