@@ -6031,29 +6031,41 @@ fn wiring_rejects_computation_without_a_branch_path() {
 }
 
 #[test]
-fn infix_cursor_consumes_only_its_own_separator() {
-    use column::{Cursor, Infix::*, Op};
+fn expression_reduction_owns_only_its_separators() {
+    use column::{Cursor, Child::*, Op};
     for text in ["+", "-", ")", "<=", "==", ",", "=>", "(", "select", "1", "B", "[", "]", ";", ""] {
         let source = if text.is_empty() { String::new() } else { format!("{text} rest") };
         let tokens = front::lex(&source).unwrap();
-        for state in 1..=6 {
-            let mut c = Cursor { tokens: &tokens, position: 4096 - tokens.len() };
-            let (expected, taken) = match (text, state) {
-                ("+", _) => (Extend(Op::Add), 1),
-                ("-", _) => (Extend(Op::Sub), 1),
-                (_, 1) => (Return(11), 0),
-                (")", 2 | 6) => (Return(7), 1),
-                ("<=", 3) => (Return(8), 1),
-                ("==", 3) => (Return(9), 1),
-                (",", 4 | 5) => (Return(10), 1),
-                _ => (Reject, 0),
-            };
-            assert_eq!(c.infix(state), expected, "{text} in {state}");
-            assert_eq!(c.position, 4096 - tokens.len() + taken);
-            assert!(std::ptr::eq(c.tokens, &tokens[taken..]));
+        let c = Cursor { tokens: &tokens, position: 4096 - tokens.len() };
+        for state in 1..=11 {
+            for flags in 0..16 {
+                let (reg, eq, pending, ready) =
+                    (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, flags & 8 != 0);
+                let expected = match (text, state) {
+                    _ if !ready => (Fetch, 0),
+                    _ if pending => (Apply, 0),
+                    ("+", _) => (Extend(Op::Add), 1),
+                    ("-", _) => (Extend(Op::Sub), 1),
+                    (_, 1) => (Return, 0),
+                    (")", 2) => (Resume, 1),
+                    ("<=" | "==", 3) | (",", 4) if reg => (InvalidComparison, 1),
+                    ("<=" | "==", 3) => (Save(4, text == "=="), 1),
+                    (",", 4 | 5) => (Save(state + 1, eq), 1),
+                    (")", 6) => (Select(eq), 1),
+                    (_, 7) => (Lane, 0),
+                    (_, 8) => (Byte, 0),
+                    (_, 9) => (Argument, 0),
+                    (_, 10) => (Start(11), 0),
+                    (_, 11) => (Update, 0),
+                    _ => (Reject, 0),
+                };
+                assert_eq!(c.reduction(state,reg,eq,pending,ready), expected,
+                    "{text:?} in state {state}, flags {flags}");
+            }
         }
     }
 }
+
 
 #[test]
 fn nested_operands_restore_pending_arithmetic_and_each_selection() {
@@ -6189,20 +6201,24 @@ fn expression_table_and_type_boundaries() {
         native::render(&expr, true),
         include_str!("../src/generated_expr.rs")
     );
-    for state in 0..=6 {
-        for symbol in 0..=11 {
-            let expected = match (state, symbol) {
-                (0, 1..=4) => symbol,
-                (0, 11) => 12,
-                (0, _) => 0,
-                (_, 5 | 6) => symbol,
-                (1, _) => 11,
-                (2 | 6, 7) | (3, 8 | 9) | (4 | 5, 10) => symbol,
-                _ => 0,
-            };
-            assert_eq!(column::expression_action(state, symbol), expected);
+    for mark in 0..=20 {
+        for kind in 0..=3 {
+            for next in 0..=20 {
+                let expected = match mark {
+                    1 => 3,
+                    2 if next == 1 => 4,
+                    2 => 1,
+                    3..=8 => 0,
+                    9 => 12,
+                    _ if matches!(kind, 1 | 2) => kind,
+                    _ => 0,
+                };
+                assert_eq!(column::primary_action(mark, kind, false, next), expected);
+                assert_eq!(column::primary_action(mark, kind, true, next), 2);
+            }
         }
     }
+
     for left in 0..=65 {
         for right in 0..=65 {
             for lreg in [false, true] {

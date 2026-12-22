@@ -1,38 +1,36 @@
 module compiler::expressions;
 
-// previous counts updates of the saved span. expected belongs to the
-// current accumulator and resets on a new seed, before the span moves.
-fn resume(index:U64,previous:U64,expected:U64,room:U64) -> Reg[2]
-    witness(index=1,previous=1,expected=1,room=1)
-    requires index<=63 && previous<=64 && expected<=64 && room<=1
-    ensures result==[select(index==expected,select(room==1,select(index==0,1,select(index==previous,2,0)),0),0),index+1]
+// After a value, the enclosing register, byte, call or fold consumes
+// its own separator. Only a group or select consumes a delimiter here.
+fn boundary(s:U64,m:U64,reg:U64) -> U64
+    witness(s=3,m=7,reg=0) requires 1<=s && s<=11 && reg<=1
+    ensures result==select(s==1,1,select(s==2,select(m==5,2,0),
+        select(s==3,select(m==6,select(reg==1,3,4),select(m==7,select(reg==1,3,4),0)),
+        select(s==4,select(m==8,select(reg==1,3,5),0),select(s==5,select(m==8,6,0),
+        select(s==6,select(m==5,7,0),s+1))))))
 {
-    let action=select(index==0,1,select(index==previous,2,0));
-    return [select(index==expected,select(room==1,action,0),0),index+1];
+    let compare=select(reg==1,3,4);
+    let op=select(m==6,compare,select(m==7,compare,0));
+    let arms=select(s==5,select(m==8,6,0),select(s==6,select(m==5,7,0),s+1));
+    let rhs=select(s==4,select(m==8,select(reg==1,3,5),0),arms);
+    return select(s==1,1,select(s==2,select(m==5,2,0),select(s==3,op,rhs)));
 }
 
-// State 0 reads a primary. After a value, state 1 is the outer expression,
-// 2 is a group and 3..6 are the four arguments of select.
-// Symbols 1..10 also name the consume actions. In order they are
-// name, number, group, select, plus, minus, close, le, eq and comma.
-// 0 rejects. 11 finishes without consuming. Symbol 11 opens a register with action 12.
-fn parse(state: U64, symbol: U64) -> U64
-    witness(state=3,symbol=9)
-    requires state <= 6 && symbol <= 11
-    ensures result == select(state <= 0, select(symbol <= 4, symbol, select(symbol == 11, 12, 0)),
-        select(symbol == 5, 5, select(symbol == 6, 6, select(state == 1, 11,
-        select(state == 3, select(symbol == 8, 8, select(symbol == 9, 9, 0)),
-        select(state == 4, select(symbol == 10, 10, 0),
-        select(state == 5, select(symbol == 10, 10, 0), select(symbol == 7, 7, 0))))))))
+// 16 fetches, 15 applies a pending operation, 13/14 start + or -.
+// Return action, comparison flag and the number of tokens consumed.
+fn reduction(s:U64,m:U64,reg:U64,eq:U64,pending:U64,ready:U64) -> Reg[3]
+    witness(s=6,m=5,reg=0,eq=1,pending=0,ready=1)
+    requires 1<=s && s<=11 && reg<=1 && eq<=1 && pending<=1 && ready<=1
+    ensures result==[select(ready==0,16,select(pending==1,15,select(m==3,13,select(m==4,14,boundary(s,m,reg))))),
+        select(s==3,select(m==7,1,0),eq),
+        select(result[0]<=1,0,select(result[0]<=7,1,select(result[0]<=12,0,select(result[0]<=14,1,0))))]
 {
-    let primary = select(symbol <= 4, symbol, select(symbol == 11, 12, 0));
-    let comma = select(symbol == 10, 10, 0);
-    let close = select(symbol == 7, 7, 0);
-    let comparison = select(symbol == 8, 8, select(symbol == 9, 9, 0));
-    let boundary = select(state == 3, comparison, select(state == 4, comma, select(state == 5, comma, close)));
-    let next = select(symbol == 5, 5, select(symbol == 6, 6, select(state == 1, 11, boundary)));
-    return select(state <= 0, primary, next);
+    let op=select(m==3,13,select(m==4,14,boundary(s,m,reg)));
+    let a=select(ready==0,16,select(pending==1,15,op));
+    let n=select(a<=1,0,select(a<=7,1,select(a<=12,0,select(a<=14,1,0))));
+    return [a,select(s==3,select(m==7,1,0),eq),n];
 }
+
 
 // Pair the actual storage words, preserving scalar versus register identity.
 // A scalar may span many words. Wide arithmetic forbids registers.
