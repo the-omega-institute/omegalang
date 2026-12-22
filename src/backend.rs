@@ -627,6 +627,7 @@ pub fn row_space(kind: u64, used: usize, count: usize) -> (u64, usize) {
 
 struct ProofOutput {
     value: i128,
+    magnitude: u128,
     index_count: usize,
     mm0: (usize, u64),
     mm1: (usize, u64),
@@ -651,13 +652,15 @@ verus! {
     ensures r.ordered(), r.index_count == (if slot == 1 { 1int } else { 0 }),
         r.value == conversion(c.op,c.x as int,c.y as int,0),
         (r.wrapper == 1) == (r.value < 0),
+        r.magnitude == (if r.value < 0 { -r.value } else { r.value as int }),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
-    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, low, high]) =
+    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, low, high, lo, hi]) =
         generated_emit::omega_row_output([slot,matches!(c.op, Op::Sub) as u64,c.x,1,c.y,0]);
     let value = (high as i128 - 1) * 18446744073709551616i128 + low as i128;
     ProofOutput {
         value,
+        magnitude: (hi as u128) * 18446744073709551616u128 + lo as u128,
         index_count: index as usize,
         mm0: (r0 as usize,b0),
         mm1: (r1 as usize,b1),
@@ -960,7 +963,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     }];
     let (x,left) = decimal(c.x as u128,false);
     let (y,right) = decimal(c.y as u128,false);
-    let (z,at) = decimal(if plan.wrapper == 1 { (-n) as u128 } else { n as u128 },false);
+    let (z,at) = decimal(plan.magnitude,false);
     let mag = &z[at..];
     let mut wrapped = Vec::new();
     if plan.wrapper == 1 {
@@ -3108,9 +3111,9 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, Term
             assert(x % 2 + y % 2 + c == digit + (if high { 2int } else { 0int }));
         }
     }
-    let (seen, rest, neg, lo, hi) = signed_half(n);
+    let (seen, rest, lo, hi) = signed_half(n);
     let [action, next, layout] = generated_emit::omega_bit_check([
-        end, sub, high as u64, digit, seen, neg, lo, hi,
+        end, sub, high as u64, digit, seen, lo, hi,
     ]).1;
     match action {
         0 => Err(TermError::Digit),
@@ -3250,20 +3253,30 @@ verus! {
     }
 }
 
-// Complement a negative n before halving so i128::MIN fits as well.
+// The low bit and arithmetic shift are defined even for i128::MIN.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.0 <= 1, n == r.0 + 2 * r.1,
-        r.2 == (if n < 0 { 1int } else { 0int }),
-        r.3 + 18446744073709551616int * r.4 == (if n < 0 { -1 - n } else { n as int }),
+        (n == -1) == (r.2 == u64::MAX && r.3 == u64::MAX),
+        (n == 0) == (r.2 == 0 && r.3 == 0),
+        (n == 1) == (r.2 == 1 && r.3 == 0),
 ))]
-fn signed_half(n: i128) -> (u64, i128, u64, u64, u64) {
-    let m = if n < 0 { (-(n + 1)) as u128 } else { n as u128 };
-    let digit = (m % 2) as u64;
-    let half = (m / 2) as i128;
-    let low = (m % 18446744073709551616u128) as u64;
-    let high = (m / 18446744073709551616u128) as u64;
-    if n < 0 { (1 - digit, -1 - half, 1, low, high) }
-    else { (digit, half, 0, low, high) }
+fn signed_half(n: i128) -> (u64, i128, u64, u64) {
+    let q = n >> 1;
+    let bit = (n & 1) as u64;
+    let lo = n as u64;
+    let hi = (n >> 64) as u64;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert((n == -1) == (lo == u64::MAX && hi == u64::MAX) &&
+            (n == 0) == (lo == 0 && hi == 0) &&
+            (n == 1) == (lo == 1 && hi == 0)) by(bit_vector)
+            requires lo == n as u64, hi == (n >> 64) as u64;
+        assert(bit <= 1 && q <= 85070591730234615865843651857942052863i128 &&
+            q >= -85070591730234615865843651857942052864i128 &&
+            n == ((q+q) as i128 + bit as i128) as i128) by(bit_vector)
+            requires q == n >> 1, bit == (n & 1) as u64;
+    }
+    (bit, q, lo, hi)
 }
 
 #[derive(Debug)]
@@ -6060,7 +6073,7 @@ pub(crate) fn transfer_ports<H: PortHost>(host: &mut H, sites: usize, sizes: [us
 ))]
 pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind: bool, limit: usize) -> bool {
     let Some(end) = pos.checked_add(row.len()) else { return false };
-    let action = generated_emit::omega_proof_row([
+    let action = generated_rewrite::omega_proof_row([
         *pos as u64, end as u64, w.len() as u64, limit as u64, bind as u64,
     ]).1[0];
     if action == 0 { return false; }

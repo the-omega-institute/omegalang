@@ -50,24 +50,23 @@ fn proof_rows(i:U64) -> Reg[10]
         byte(i,"theorem @: $ claim @ $ > $ claim @ $;\n"),
         byte(i,"  (arithmetic '@ '@ @ @ @)\n"),byte(i,"@\n@\ndo {\n"),byte(i,"};\n"),byte(i,"replay@")];
 }
-// The signed reference is m for nonnegative values and -1-m otherwise.
-// Both words matter even at the leaf. Action 0/3 rejects a digit/tail,
-// 1 descends with the returned flag, 2 accepts the terminal layout.
-fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:U64,neg:U64,m:Reg[2]) -> Reg[3]
-    witness(end=3,sub=1,high=0,digit=1,seen=1,neg=1,m=[0,0])
-    requires end<=5 && sub<=1 && high<=1 && digit<=1 && seen<=1 && neg<=1
+// Compare the low bit while descending. At the leaf, match both
+// words of the signed reference against -1, 0 or 1.
+fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:U64,m:Reg[2]) -> Reg[3]
+    witness(end=3,sub=1,high=0,digit=1,seen=1,m=[18446744073709551615,18446744073709551615])
+    requires end<=5 && sub<=1 && high<=1 && digit<=1 && seen<=1
     ensures result==[
         select(end<=0,select(digit==seen,1,0),
-            select(m[1]<=0,select(m[0]<=0,select(end==4-neg,2,3),
-                select(m[0]==1,select(neg<=0,select(end==5,2,3),3),3)),3)),
+            select(end==select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),
+                select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0)),2,3)),
         select(sub==1,1-high,high),
         select(end<=0,1+select(sub==1,1-high,high),end)]
 {
-    let zero=select(end==4-neg,2,3);
-    let one=select(neg<=0,select(end==5,2,3),3);
-    let leaf=select(m[1]<=0,select(m[0]<=0,zero,select(m[0]==1,one,3)),3);
+    let neg=select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0);
+    let tail=select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),neg);
     let next=select(sub==1,1-high,high);
-    return [select(end<=0,select(digit==seen,1,0),leaf),next,select(end<=0,1+next,end)];
+    return [select(end<=0,select(digit==seen,1,0),select(end==tail,2,3)),
+        next,select(end<=0,1+next,end)];
 }
 
 // ASCII frames "( b0  )" and "( a110  dead )" or "( s010 dead  )".
@@ -227,36 +226,31 @@ fn proof_frame(form:U64) -> Reg[4]
 // Suffix arity, result wrapper, then two [layout, arity, fields...] records.
 // 0 name, 1 expected, 2 actual, 3 operation, 4 left, 5 right, 6 magnitude,
 // 7 negative term. End with the template and byte budget for each file.
-// The last two fields are the exact result biased by 2^64. A zero
-// high word is the only negative case, including a low word of MAX.
-fn row_fields(slot:U64,value:Nat[128]) -> Reg[20]
+// The row stores the result biased by 2^64, then its unsigned
+// magnitude for MM1. Only high word zero denotes a negative value.
+fn row_fields(slot:U64,value:Nat[128]) -> Reg[22]
     witness(slot=1,value=[7,0]) requires slot<=2
     ensures result==[select(slot==1,1,0),select(value[1]<=0,1,0),
-        0,3,0,1,2,1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1]]
+        0,3,0,1,2,1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1],
+        select(value[1]<=0,select(value[0]<=0,0,
+            18446744073709551615-(select(value[0]<=0,1,value[0])-1)),value[0]),
+        select(value[1]==2,1,0)]
 {
     let negative=select(value[1]<=0,1,0);
+    let prev=select(value[0]<=0,1,value[0])-1;
+    let inverse=select(value[0]<=0,0,18446744073709551615-prev);
+    let high=select(value[1]==2,1,0);
     return [select(slot==1,1,0),negative,
         0,3,0,1,2,
-        1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1]];
+        1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1],
+        select(value[1]<=0,inverse,value[0]),high];
 }
 
 // A conversion has exactly two operands, even for a carry or borrow.
-fn row_output(slot:U64,sub:U64,x:Nat[128],y:Nat[128]) -> Reg[20]
+fn row_output(slot:U64,sub:U64,x:Nat[128],y:Nat[128]) -> Reg[22]
     witness(slot=1,sub=1,x=[0,1],y=[1,0])
     requires slot<=2 && sub<=1 && 1<=x[1] && x[1]<=1 && y[1]<=0
     ensures result==row_fields(slot,select(sub<=0,x+y,x-y))
 {
     return row_fields(slot,select(sub<=0,x+y,x-y));
-}
-
-// A private proof row must fit its own group. Append at the exact
-// end (1), read only a complete mapped row (2), or reject (0).
-fn proof_row(pos:U64,end:U64,size:U64,limit:U64,bind:U64) -> U64
-    witness(pos=3,end=6,size=6,limit=6,bind=1)
-    requires bind<=1
-    ensures result==select(pos<=end,select(end<=limit,
-        select(bind==1,select(end<=size,2,0),select(pos==size,1,0)),0),0)
-{
-    let action=select(bind==1,select(end<=size,2,0),select(pos==size,1,0));
-    return select(pos<=end,select(end<=limit,action,0),0);
 }

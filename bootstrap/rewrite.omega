@@ -69,3 +69,15 @@ fn rebuild(mode:U64,a:U64,b:U64) -> U64
     let gate=select(a<=0,3,select(b<=0,3,2));
     return select(mode<=1,mode,select(mode==2,gate,3));
 }
+
+// A private proof row must fit its own group. Append at the exact
+// end (1), read only a complete mapped row (2), or reject (0).
+fn proof_row(pos:U64,end:U64,size:U64,limit:U64,bind:U64) -> U64
+    witness(pos=3,end=6,size=6,limit=6,bind=1)
+    requires bind<=1
+    ensures result==select(pos<=end,select(end<=limit,
+        select(bind==1,select(end<=size,2,0),select(pos==size,1,0)),0),0)
+{
+    let action=select(bind==1,select(end<=size,2,0),select(pos==size,1,0));
+    return select(pos<=end,select(end<=limit,action,0),0);
+}
