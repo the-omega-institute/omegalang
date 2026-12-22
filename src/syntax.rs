@@ -3170,44 +3170,6 @@ pub fn can_shift(value: u64, amount: u64) -> bool {
     generated_terminal::omega_shift([value, amount, cap]).1[0] == 1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r[0] == (if !value.reg && value.bits <= 64 { 0int } else if local { 2 }
-        else if index.is_none() { 1 }
-        else if !value.reg || index.unwrap().reg || index.unwrap().bits > 64 { 4 }
-        else if calls || mode == 3 { 3 } else { 5 }),
-        (r[1] == 1) == (pos < value.slots), r[1] <= 1,
-        r[2] == (if value.bits > 64 { 64int } else { value.bits as int }),
-))]
-fn subscript(value: Type, pos: u64, local: bool, index: Option<Type>, calls: bool, mode: u64)
-    -> [u64; 3]
-{
-    let (vector, width) = match index { Some(i) => (i.reg, i.bits), None => (false, 0) };
-    generated_operand::omega_index([
-        value.reg as u64, value.bits as u64, value.slots as u64, pos, local as u64,
-        index.is_some() as u64, vector as u64, width as u64, calls as u64, mode,
-    ]).1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires source <= 5,
-    ensures r == match source {
-        1 if !present => 10int,
-        1 if !number => 6,
-        1 if !fits => 11,
-        3 if !project => 7,
-        _ if 1 <= source <= 3 && !closed => 8,
-        _ if 1 <= source <= 2 && !valid => 9,
-        3 if !one => 4,
-        _ => source as int,
-    },
-))]
-fn finish_index(source: u64, valid: bool, present: bool, number: bool, fits: bool,
-    project: bool, closed: bool, one: bool) -> u64 {
-    generated_operand::omega_finish_index([
-        source, valid as u64, present as u64, number as u64, fits as u64,
-        project as u64, closed as u64, one as u64,
-    ]).1[0]
-}
 
 pub(crate) enum Operand<'a,'v> {
     Read,
@@ -3234,6 +3196,7 @@ impl<'v> Visible<'v> {
             Some(v) => self.binding(name.spec_bytes()) == Some(*v),
             None => self.binding(name.spec_bytes()).is_none(),
         },
+        r.2 == (if r.0 == 1 { 1int } else { 0 }),
         r.0 == (if axis {
             if lane { 2int } else if self.binding(name.spec_bytes()).is_some() { 7 } else { 6 }
         } else if mark == 1 { 1 }
@@ -3241,13 +3204,13 @@ impl<'v> Visible<'v> {
         else if self.binding(name.spec_bytes()).is_none() { 5 }
         else if mark == 9 { 4 } else { 0 }),
     ))]
-    fn resolve(&self, name: &str, mark: u64, axis: bool, lane: bool) -> (u64,Option<&'v Value>) {
+    fn resolve(&self, name: &str, mark: u64, axis: bool, lane: bool) -> (u64,Option<&'v Value>,usize) {
         let state = match self.local {
             Some((key,_)) => name_order(name.as_bytes(),key.as_bytes()) == 0,
             None => false,
         };
         let outer = self.outer.get(name);
-        let [action,slot] = generated_decl::omega_reference([
+        let [action,slot,span] = generated_decl::omega_reference([
             mark, axis as u64, lane as u64, state as u64, outer.is_some() as u64,
         ]).1;
         let value = match slot {
@@ -3255,7 +3218,7 @@ impl<'v> Visible<'v> {
             2 => outer,
             _ => None,
         };
-        (action,value)
+        (action,value,span as usize)
     }
 }
 
@@ -3325,38 +3288,35 @@ impl<'a> Cursor<'a> {
     {
         use ReferenceError::*;
         let ts = self.tokens;
-        let raw = if ts.len() > 1 { ts[1].raw } else { "" };
-        let (kind, binding_value) = names.resolve(raw,0,true,bound_spelling(raw,lane));
-        let (number,index) = match kind {
-            2 => (Some(lane.unwrap().1),None),
-            7 => (None,binding_value),
-            _ => (number_argument(raw.as_bytes(),binding,false,false).0,None),
+        let (raw, mark) = if ts.len() > 1 { (ts[1].raw,ts[1].operand) } else { ("",0) };
+        let (close, end) = if ts.len() > 2 { (ts[2].raw,ts[2].operand) } else { ("",0) };
+        let (kind,index,_) = names.resolve(raw,0,true,bound_spelling(raw,lane));
+        let number = number_argument(raw.as_bytes(),binding,false,false).0;
+        let (vector,bits,count) = match index {
+            Some(t) => (t.reg, t.bits, t.lanes.len()),
+            None => (false,0,0),
         };
-        let i = match number { Some(n) => n, None => 0 };
-        let (shape,one) = match index {
-            Some(t) => (Some(t.ty()),t.lanes.len() == 1),
-            None => (None,false),
-        };
-        let [source,valid,width] = subscript(v.ty(),i,kind == 2,shape,calls,mode);
-        let marks = layout(0);
-        let project = ts.len() <= 1 || ts[1].operand != marks[3] || projection(pair,false,false);
-        let closed = ts.len() >= 3 && ts[2].operand == marks[4];
-        let result = match finish_index(source,valid == 1,ts.len() > 1,number.is_some(),
-            i <= usize::MAX as u64,project,closed,one)
-        {
+        let [action,i,width,span] = generated_operand::omega_index([
+            v.reg as u64, v.bits as u64, v.lanes.len() as u64, kind,
+            match lane { Some((_,n)) => n, None => 0 },
+            number.is_some() as u64, match number { Some(n) => n, None => 0 }, usize::MAX as u64,
+            vector as u64, bits as u64, count as u64, calls as u64, mode, pair as u64,
+            ts.len() as u64, mark, end,
+        ]).1;
+        let result = match action {
             0 => return Err(Scalar),
-            1 | 2 => Operand::Word(v.lanes[i as usize],width as u16),
+            1 => Operand::Word(v.lanes[i as usize],width as u16),
             3 => Operand::Dynamic(v,index.unwrap().lanes[0]),
             4 => return Err(Shape),
             5 => return Err(Unchecked),
             6 => return Err(Literal),
             7 => return Err(Projection),
-            8 => return Err(Close(if ts.len() > 2 { ts[2].raw } else { "" })),
+            8 => return Err(Close(close)),
             10 => return Err(Eof),
             11 => return Err(Overflow),
             _ => return Err(Range),
         };
-        self.take(3,Slot::Span).unwrap();
+        self.take(span as usize,Slot::Span).unwrap();
         Ok(result)
     }
 
@@ -3370,13 +3330,13 @@ impl<'a> Cursor<'a> {
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
         let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
-        let (source, base) = names.resolve(name,mark,false,bound_spelling(name,lane));
+        let (source, base, span) = names.resolve(name,mark,false,bound_spelling(name,lane));
         #[cfg(verus_keep_ghost)]
         proof! { assert(suffix_of(*self,*self)); }
         match source {
             0 => Ok(Operand::Whole(base.unwrap())),
             1 => {
-                self.take(1,Slot::Operand(source)).unwrap();
+                self.take(span,Slot::Operand(source)).unwrap();
                 Ok(Operand::Call(name,&[]))
             }
             2 => Ok(Operand::Word(Atom::Const(lane.unwrap().1),0)),

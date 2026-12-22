@@ -85,39 +85,35 @@ fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> U64
     return select(scalar(reg,bits)==1,suffix,0);
 }
 
-// Sources 1 and 2 are literals (including width parameters) and expanded
-// lanes. Only a register can use a named one-word index (3). Reject the
-// shape (4) or a read outside the checked body and its contract (5).
-fn index(reg:U64,bits:U64,slots:U64,pos:U64,local:U64,named:U64,
-         vector:U64,width:U64,calls:U64,mode:U64) -> Reg[3]
-    witness(reg=1,bits=8,slots=3,pos=1,local=0,named=1,vector=0,width=8,calls=1,mode=0)
-    requires reg<=1 && local<=1 && named<=1 && vector<=1 && calls<=1
-    ensures result==[select(select(reg==1,1,select(bits<=64,0,1))==1,
-        select(local==1,2,select(named==1,select(reg==1,
-            select(scalar(vector,width)==1,select(calls==1,3,select(mode==3,3,5)),4),4),1)),0),
-        select(slots<=pos,0,1),select(bits<=64,bits,64)]
+// decl.reference supplies the source: expanded lane (2), name (7) or
+// literal (6). Return the first error or read, slot, width and token count.
+fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:U64,
+    vector:U64,width:U64,count:U64,calls:U64,mode:U64,pair:U64,left:U64,mark:U64,end:U64) -> Reg[4]
+    witness(reg=1,bits=8,slots=3,source=6,lane=0,num=1,value=2,limit=65535,
+        vector=0,width=0,count=0,calls=1,mode=0,pair=0,left=3,mark=0,end=10)
+    requires reg<=1 && vector<=1 && pair<=1 && calls<=1 && num<=1
+    ensures result[1]==select(source==2,lane,value)
+        && result[2]==select(bits<=64,bits,64)
+        && result[0]==select(scalar(reg,bits)==1,0,select(source==7,
+            select(reg==1,select(scalar(vector,width)==1,
+                select(select(calls==1,1,select(mode==3,1,0))==1,
+                select(select(pair==1,select(mark==14,1,0),0)==1,7,
+                    select(end==10,select(count==1,3,4),8)),5),4),4),
+            select(source==2,select(end==10,select(slots<=result[1],9,1),8),
+                select(left<=1,10,select(num==0,6,select(value<=limit,
+                    select(end==10,select(slots<=result[1],9,1),8),11))))))
+        && result[3]==select(result[0]==1,3,select(result[0]==3,3,0))
 {
-    let checked=select(calls==1,3,select(mode==3,3,5));
-    let dynamic=select(reg==1,select(scalar(vector,width)==1,checked,4),4);
-    let source=select(local==1,2,select(named==1,dynamic,1));
-    let valid=select(reg==1,1,select(bits<=64,0,1));
-    return [select(valid==1,source,0),select(slots<=pos,0,1),select(bits<=64,bits,64)];
-}
-
-// Preserve the first failure. An invalid operand precedes a missing
-// closing bracket, which in turn precedes a fixed index out of range.
-fn finish_index(source:U64,valid:U64,present:U64,number:U64,fits:U64,project:U64,closed:U64,one:U64) -> U64
-    witness(source=2,valid=1,present=1,number=0,fits=1,project=1,closed=1,one=0)
-    requires source<=5 && valid<=1 && present<=1 && number<=1 && fits<=1 && project<=1 && closed<=1 && one<=1
-    ensures result==select(source==1,select(present==0,10,select(number==0,6,select(fits==0,11,
-        select(closed==0,8,select(valid==0,9,source))))),
-        select(source==2,select(closed==0,8,select(valid==0,9,source)),
-        select(source==3,select(project==0,7,select(closed==0,8,select(one==0,4,3))),source)))
-{
-    let fixed=select(closed==0,8,select(valid==0,9,source));
-    let literal=select(present==0,10,select(number==0,6,select(fits==0,11,fixed)));
-    let dynamic=select(project==0,7,select(closed==0,8,select(one==0,4,3)));
-    return select(source==1,literal,select(source==2,fixed,select(source==3,dynamic,source)));
+    let pos=select(source==2,lane,value);
+    let fixed=select(end==10,select(slots<=pos,9,1),8);
+    let literal=select(left<=1,10,select(num==0,6,select(value<=limit,fixed,11)));
+    let ok=select(calls==1,1,select(mode==3,1,0));
+    let dot=select(pair==1,select(mark==14,1,0),0);
+    let arg=select(dot==1,7,select(end==10,select(count==1,3,4),8));
+    let named=select(reg==1,select(scalar(vector,width)==1,select(ok==1,arg,5),4),4);
+    let action=select(scalar(reg,bits)==1,0,
+        select(source==7,named,select(source==2,fixed,literal)));
+    return [action,pos,select(bits<=64,bits,64),select(action==1,3,select(action==3,3,0))];
 }
 
 // A register starts at its last slot and checks that inclusive bound.

@@ -5671,6 +5671,31 @@ fn subscript_bindings_keep_width_lane_and_previous_value_distinct() {
 }
 
 #[test]
+fn fixed_named_and_folded_subscripts_select_their_own_slots() {
+    let src = "fn extract(p:Reg[3,8],axis:Nat[8])->Reg[3,8]
+        witness(p=[3,5,8],axis=1) requires axis<=2
+        ensures result==[p[2],p[axis],p[1]]
+        {let k=axis; return [p[002],p[k],fold(i in 0..2,s:Nat[8]=0=>p[i])];}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for (axis, value) in [(0,3), (1,5), (2,8)] {
+        let args = [3,5,8,axis];
+        let expected = (true, vec![8,value,5]);
+        assert_eq!(native::interpret(&f, &args).unwrap(), expected);
+        assert_eq!(circuit.observe(&args).unwrap(), expected);
+    }
+    for (term, message) in [
+        ("p[3", "PARSE_ERROR: expected ], got \",\""),
+        ("p[3]", "TYPE_ERROR: index out of range"),
+        ("p[18446744073709551616", "TYPE_ERROR: expected U64 literal"),
+        ("p[p", "TYPE_ERROR: register lookup requires a single-word scalar index"),
+    ] {
+        assert_eq!(front::parse(&src.replace("p[k]", term)).unwrap_err(), message, "{term}");
+    }
+}
+
+#[test]
 fn local_register_and_axis_resolve_before_the_closing_bracket() {
     let src = "fn coord(p:Reg[3,8],axis:Nat[8])->Nat[8] witness(p=[3,5,8],axis=1)
         requires axis<=2 ensures result==p[axis] {let q=p; let k=axis; return q[k];}";
