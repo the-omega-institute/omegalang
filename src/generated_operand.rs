@@ -355,10 +355,14 @@ pub fn omega_scalar(x: [u64; 2]) -> (bool, [u64; 1]) {
                 let t8 = if (x[0] as int) <= (1u64 as int) { t7 as int } else { t6 as int };
                 let t9 = if (1u64 as int) <= (t8 as int) { t5 as int } else { 0u64 as int };
                 let t10 = if (t8 as int) <= (1u64 as int) { t9 as int } else { 0u64 as int };
-                r.1[0] == t10
+                let t11 = if (1u64 as int) <= (t10 as int) { 3u64 as int } else { 0u64 as int };
+                let t12 = if (t10 as int) <= (1u64 as int) { t11 as int } else { 0u64 as int };
+                let t13 = if (x[7] as int) <= (t10 as int) { 2u64 as int } else { 0u64 as int };
+                let t14 = if (t10 as int) <= (x[7] as int) { t13 as int } else { 0u64 as int };
+                r.1[0] == t10 && r.1[1] == t12 && r.1[2] == t14
             },
 ))]
-pub fn omega_text_end(x: [u64; 8]) -> (bool, [u64; 1]) {
+pub fn omega_text_end(x: [u64; 8]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 1u64 && x[3] <= 1u64);
     let t0 = if x[7] <= x[4] { 1u64 } else { x[7] };
     let t1 = if x[4] <= x[7] { t0 } else { x[7] };
@@ -371,8 +375,12 @@ pub fn omega_text_end(x: [u64; 8]) -> (bool, [u64; 1]) {
     let t8 = if x[0] <= 1u64 { t7 } else { t6 };
     let t9 = if 1u64 <= t8 { t5 } else { 0u64 };
     let t10 = if t8 <= 1u64 { t9 } else { 0u64 };
+    let t11 = if 1u64 <= t10 { 3u64 } else { 0u64 };
+    let t12 = if t10 <= 1u64 { t11 } else { 0u64 };
+    let t13 = if x[7] <= t10 { 2u64 } else { 0u64 };
+    let t14 = if t10 <= x[7] { t13 } else { 0u64 };
     assert!(x[0] <= 1u64);
-    (true, [t10])
+    (true, [t10, t12, t14])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

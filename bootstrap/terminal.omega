@@ -166,6 +166,15 @@ fn declaration(state:U64) -> U64
     return action;
 }
 
+// Check the left literal before asking for a shift amount.
+// 0 bad literal, 1 complete, 2 missing amount, 3 read the amount.
+fn literal(valid:U64,span:U64,present:U64) -> U64
+    witness(valid=1,span=3,present=1) requires valid<=1 && present<=1
+    ensures result==select(valid==0,0,select(span==1,1,select(present==0,2,3)))
+{
+    return select(valid==0,0,select(span==1,1,select(present==0,2,3)));
+}
+
 // The host supplies MAX >> (amount mod 64) and shifts only on success.
 fn shift(value:U64,amount:U64,cap:U64) -> U64
     witness(value=1,amount=63,cap=1) requires 1<=cap
