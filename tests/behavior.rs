@@ -12522,6 +12522,57 @@ fn definition_entry_preserves_wide_preconditions_across_adjacent_functions() {
 }
 
 #[test]
+fn deferred_contracts_use_formals_and_leave_the_next_definition_intact() {
+    let source = "fn prior(x:U64)->U64 witness(x=5) requires x<=9 ensures result==x {return x;}
+        @instantiate(W=[16,8]) fn<const W:usize> take(x:Nat[W],y:Nat[W])->(bool,Nat[W])
+        witness(x=4,y=9) requires x<=15 && y<=15
+        ensures result.0==true ==> (x>=y && result.1==x-y)
+        ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
+        { if x>=y {let t=x-y; return (true,t);} else {return (false,x);} }
+        fn last(x:U64)->U64 witness(x=5) requires x<=9 ensures result==prior(x) {return prior(x);}";
+    let functions = front::parse(source).unwrap();
+    assert_eq!(functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+               ["prior", "take_b16", "take_b8", "last"]);
+    for f in &functions[1..3] {
+        proof::validate(f).unwrap();
+        assert_eq!(native::interpret(f, &[9,4]).unwrap(), (true, vec![5]));
+        assert_eq!(native::interpret(f, &[4,9]).unwrap(), (false, vec![4]));
+    }
+    assert_eq!(native::interpret(&functions[3], &[7]).unwrap(), (true, vec![7]));
+    for (from, to, error) in [
+        ("result.1==x-y", "result.1==t", "TYPE_ERROR: unbound t"),
+        ("x<y)", "x<y", "PARSE_ERROR: expected ), got \"&&\""),
+        ("&& result.1==x\n", "&& result.1==prior(x)\n",
+         "TYPE_ERROR: no earlier function prior in scope at token 133"),
+    ] {
+        assert_eq!(front::parse(&source.replace(from, to)).unwrap_err(), format!("{error} (take W=16)"));
+    }
+    let two_errors = source.replace("x-y)", "x-)").replace("x<y)", "x<y");
+    assert_eq!(front::parse(&two_errors).unwrap_err(), "PARSE_ERROR: expected operand, got \")\" (take W=16)");
+    assert_eq!(front::parse(&two_errors.replace("let t", "let W")).unwrap_err(),
+               "TYPE_ERROR: cannot shadow width parameter W (take W=16)");
+}
+
+#[test]
+fn deferred_width_use_cannot_qualify_an_otherwise_unused_parameter() {
+    let source = "@instantiate(W=[64]) fn<const W:usize> first(x:U64)->U64 witness(x=4)
+        requires x<=9 ensures result==0 { return 0; }";
+    let fold = "fold(i in 0..2,s:Nat[W]=0=>s)";
+    let post = source.replace("result==0", &format!("result=={fold}"));
+    assert_eq!(front::parse(&post).unwrap_err(), "TYPE_ERROR: W must specify a lane width");
+    for valid in [
+        source.replace("x<=9", &format!("{fold}<=x && x<=9")),
+        source.replace("return 0", &format!("let t={fold}; return 0")),
+        post.replace("return 0", &format!("let t={fold}; return 0")),
+    ] {
+        let f = front::parse(&valid).unwrap().remove(0);
+        assert_eq!(f.name, "first_b64");
+        proof::validate(&f).unwrap();
+        assert_eq!(native::interpret(&f, &[5]).unwrap(), (true, vec![0]));
+    }
+}
+
+#[test]
 fn definitions_preserve_their_own_slots_across_widths_branches_and_loops() {
     let source = r#"
         fn difference(x:U64,y:U64)->U64 witness(x=9,y=4)
