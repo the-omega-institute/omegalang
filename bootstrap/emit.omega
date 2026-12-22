@@ -20,21 +20,6 @@ fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[25]
         select(finite==1,1,0),2,select(replay==1,3,0),4];
 }
 
-// Next shared-lemma state and ordered file ids. No output uses id zero.
-// 1..2 are the original circuit and map. 3..5 form the common lemma.
-// Each function also publishes its final circuit, LRAT and witness.
-fn finite_files(changed:U64,seen:U64) -> Reg[9]
-    witness(changed=1,seen=0)
-    requires changed<=1 && seen<=1
-    ensures result==[select(changed==1,1,seen),changed,select(changed==1,2,0),
-        select(changed==1,select(seen==0,3,0),0),select(changed==1,select(seen==0,4,0),0),
-        select(changed==1,select(seen==0,5,0),0),6,7,8]
-{
-    return [select(changed==1,1,seen),changed,select(changed==1,2,0),
-        select(changed==1,select(seen==0,3,0),0),select(changed==1,select(seen==0,4,0),0),
-        select(changed==1,select(seen==0,5,0),0),6,7,8];
-}
-
 // Read offset i of the selected layout. Zero terminates the stream.
 // Each @ consumes the next argument, in order, without rescanning it.
 
@@ -51,22 +36,32 @@ fn proof_rows(i:U64) -> Reg[10]
         byte(i,"  (arithmetic '@ '@ @ @ @)\n"),byte(i,"@\n@\ndo {\n"),byte(i,"};\n"),byte(i,"replay@")];
 }
 // Compare the low bit while descending. At the leaf, match both
-// words of the signed reference against -1, 0 or 1.
-fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:U64,m:Reg[2]) -> Reg[3]
-    witness(end=3,sub=1,high=0,digit=1,seen=1,m=[18446744073709551615,18446744073709551615])
+// words of the signed reference against -1, 0 or 1. For a live step,
+// return both halved operands, the new carry and the signed quotient.
+fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:U64,m:Reg[2],upper:Reg[4]) -> Reg[7]
+    witness(end=3,sub=1,high=0,digit=1,seen=1,m=[18446744073709551615,18446744073709551615],upper=[0,0,18446744073709551615,18446744073709551615])
     requires end<=5 && sub<=1 && high<=1 && digit<=1 && seen<=1
     ensures result==[
         select(end<=0,select(digit==seen,1,0),
             select(end==select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),
                 select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0)),2,3)),
-        select(sub==1,1-high,high),
-        select(end<=0,1+select(sub==1,1-high,high),end)]
+        select(end<=0,1+select(sub==1,1-high,high),end),
+        upper[0],upper[1],select(sub==1,1-high,high),upper[2],upper[3]]
 {
     let neg=select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0);
     let tail=select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),neg);
     let next=select(sub==1,1-high,high);
     return [select(end<=0,select(digit==seen,1,0),select(end==tail,2,3)),
-        next,select(end<=0,1+next,end)];
+        select(end<=0,1+next,end),upper[0],upper[1],next,upper[2],upper[3]];
+}
+
+// A nonempty stack closes both expressions at the same frame.
+fn bit_resume(depth:U64) -> Reg[2]
+    witness(depth=3)
+    requires depth<=64
+    ensures result==[select(depth==0,0,1),select(depth<=1,1,depth)-1]
+{
+    return [select(depth==0,0,1),select(depth<=1,1,depth)-1];
 }
 
 // ASCII frames "( b0  )" and "( a110  dead )" or "( s010 dead  )".
