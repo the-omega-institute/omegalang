@@ -221,16 +221,15 @@ fn frame(kind:U64) -> U64
     return select(kind==0,1,select(kind==3,2,item));
 }
 
-// Lanes, arguments, byte and fold own their delimiters. Only a completed
-// root value may leave the expression loop without restoring a parent.
-// Mode 7 reads an operand even if arithmetic awaits its right side.
-// Once a value is ready, mode 0 reduces it before looking at a delimiter.
-fn reduction(state:U64,pending:U64,ready:U64) -> Reg[2]
-    witness(state=9,pending=0,ready=1) requires 1<=state && state<=11 && pending<=1 && ready<=1
-    ensures result==[select(ready==0,7,select(pending==1,0,select(state<=6,state,1))),select(state==1,0,1)]
+// previous counts updates of the saved span. expected belongs to the
+// current accumulator and resets on a new seed, before the span moves.
+fn resume(index:U64,previous:U64,expected:U64,room:U64) -> Reg[2]
+    witness(index=1,previous=1,expected=1,room=1)
+    requires index<=63 && previous<=64 && expected<=64 && room<=1
+    ensures result==[select(index==expected,select(room==1,select(index==0,1,select(index==previous,2,0)),0),0),index+1]
 {
-    let mode=select(pending==1,0,select(state<=6,state,1));
-    return [select(ready==0,7,mode),select(state==1,0,1)];
+    let action=select(index==0,1,select(index==previous,2,0));
+    return [select(index==expected,select(room==1,action,0),0),index+1];
 }
 
 // Only after consuming the delimiter. A comma needs room, a closing

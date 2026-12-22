@@ -1,17 +1,20 @@
 module compiler::operand;
 
-// The first result feeds expr.parse. Only a parenthesized select is
-// reserved. A width parameter takes precedence over every spelling.
-fn symbol(mark:U64,kind:U64,param:U64,next:U64) -> U64
+// A bound width takes precedence. Only a parenthesized select is reserved.
+// Ordinary identifiers and numbers are not punctuation.
+fn primary(mark:U64,kind:U64,param:U64,next:U64) -> U64
     witness(mark=2,kind=1,param=0,next=1)
     requires mark<=20 && param<=1 && next<=20
     ensures result==select(param==1,2,select(mark==2,select(next==1,4,1),
-        select(mark<=0,select(kind<=2,kind,0),select(mark<=9,mark+2,select(kind<=2,kind,0)))))
+        select(mark==1,3,select(mark==9,12,select(mark==0,select(kind<=2,kind,0),
+        select(mark<=8,0,select(kind<=2,kind,0)))))))
 {
     let ordinary=select(kind<=2,kind,0);
-    let token=select(mark<=0,ordinary,select(mark<=9,mark+2,ordinary));
+    let other=select(mark==0,ordinary,select(mark<=8,0,ordinary));
+    let token=select(mark==1,3,select(mark==9,12,other));
     return select(param==1,2,select(mark==2,select(next==1,4,1),token));
 }
+
 
 // A name introduces a projection, a special form, or an ordinary
 // call/reference. A function named fold is legal without a range.
@@ -61,18 +64,6 @@ fn form(folding:U64) -> Reg[4]
     ensures result==[1,8,select(folding==1,18,31),select(folding==1,19,5)]
 {
     return [1,8,select(folding==1,18,31),select(folding==1,19,5)];
-}
-
-// Arguments (10), fold seeds (11) and updates (12) use step for progress.
-fn child(state:U64,reg:U64,end:U64,equal:U64) -> Reg[2]
-    witness(state=3,reg=0,end=9,equal=0)
-    requires 1<=state && state<=11 && reg<=1 && equal<=1
-    ensures result==[select(state<=2,1,select(state<=4,select(reg==1,0,state+1),state+1)),
-        select(state==3,select(end==9,1,0),equal)]
-{
-    let step=state+1;
-    let action=select(state<=2,1,select(state<=4,select(reg==1,0,step),step));
-    return [action,select(state==3,select(end==9,1,0),equal)];
 }
 
 fn scalar(reg:U64,bits:U64) -> U64
@@ -197,17 +188,6 @@ fn room(count:U64,capacity:U64) -> U64
     ensures result==select(count<=capacity,1,0)
 {
     return select(count<=capacity,1,0);
-}
-
-// After a primary, reject (0), extend the left side (1/2) or return (3).
-// The outer expression leaves its delimiter for the enclosing production.
-fn continuation(action:U64) -> Reg[2]
-    witness(action=6) requires action<=11
-    ensures result==[select(action<=0,0,select(action==5,1,select(action==6,2,3))),
-        select(action<=0,0,select(action==11,0,1))]
-{
-    let route=select(action==5,1,select(action==6,2,3));
-    return [select(action<=0,0,route),select(action<=0,0,select(action==11,0,1))];
 }
 
 // Only unsized lanes need a literal check. A wide scalar starts with

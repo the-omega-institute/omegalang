@@ -3145,32 +3145,19 @@ fn contract_accept(finished: bool, count: usize, expected: usize, actual: usize)
     generated_validation::omega_accept([finished as u64, count as u64, expected as u64, actual as u64]).1[0] == 1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires state <= 6, symbol <= 11,
-    ensures r <= 12, r == (if state == 0 {
-        if symbol <= 4 { symbol as int } else if symbol == 11 { 12 } else { 0 }
-    } else if symbol == 5 || symbol == 6 { symbol as int }
-    else if state == 1 { 11 }
-    else if (state == 2 || state == 6) && symbol == 7
-        || state == 3 && (symbol == 8 || symbol == 9)
-        || (state == 4 || state == 5) && symbol == 10 { symbol as int }
-    else { 0 }),
-))]
-pub fn expression_action(state: u64, symbol: u64) -> u64 {
-    generated_expr::omega_parse([state, symbol]).1[0]
-}
-
 // Operand marks are the one-based positions in the generated vocabulary.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires mark <= 20, next <= 20,
-    ensures r <= 11, r == (if param { 2int } else if mark == 2 {
+    ensures r == (if param { 2int } else if mark == 2 {
         if next == 1 { 4 } else { 1 }
-    } else if 1 <= mark <= 9 { mark + 2 }
+    } else if mark == 1 { 3 } else if mark == 9 { 12 }
+    else if 3 <= mark <= 8 { 0 }
     else if kind == 1 || kind == 2 { kind as int } else { 0 }),
 ))]
-pub fn operand_symbol(mark: u64, kind: u64, param: bool, next: u64) -> u64 {
-    generated_operand::omega_symbol([mark, kind, param as u64, next]).1[0]
+pub(crate) fn primary_action(mark: u64, kind: u64, param: bool, next: u64) -> u64 {
+    generated_operand::omega_primary([mark, kind, param as u64, next]).1[0]
 }
+
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires mark <= 20, next <= 20, third <= 20,
@@ -3469,37 +3456,68 @@ fn operand_form(fold: bool) -> [u64; 4] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Child {
-    Complete, InvalidComparison, Save(u64, bool), Select(bool), Lane,
-    Byte, Argument, Start(u64), Update,
+pub(crate) enum Child {
+    Fetch, Apply, Extend(Op), Reject, Return, Resume, InvalidComparison,
+    Save(u64, bool), Select(bool), Lane, Byte, Argument, Start(u64), Update,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= state <= 11,
-    ensures r == (if state <= 2 { Child::Complete }
-        else if state <= 4 && reg { Child::InvalidComparison }
-        else if state == 3 { Child::Save(4, end == 9) }
-        else if state == 4 { Child::Save(5, equal) }
-        else if state == 5 { Child::Save(6, equal) }
-        else if state == 6 { Child::Select(equal) }
-        else if state == 7 { Child::Lane }
-        else if state == 8 { Child::Byte }
-        else if state == 9 { Child::Argument }
-        else if state == 10 { Child::Start(11) }
-        else { Child::Update }),
-))]
-fn child(state: u64, reg: bool, end: u64, equal: bool) -> Child {
-    let (_, [action, eq]) = generated_operand::omega_child([state, reg as u64, end, equal as u64]);
-    match action {
-        0 => Child::InvalidComparison,
-        1 => Child::Complete,
-        4..=6 => Child::Save(action, eq == 1),
-        7 => Child::Select(eq == 1),
-        8 => Child::Lane,
-        9 => Child::Byte,
-        10 => Child::Argument,
-        11 => Child::Start(action),
-        _ => Child::Update,
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) closed spec fn reduce_at(state: u64, mark: u64, reg: bool, equal: bool,
+            pending: bool, ready: bool) -> (Child,usize) {
+        if !ready { (Child::Fetch,0) }
+        else if pending { (Child::Apply,0) }
+        else if mark == 3 { (Child::Extend(Op::Add),1) }
+        else if mark == 4 { (Child::Extend(Op::Sub),1) }
+        else if state == 1 { (Child::Return,0) }
+        else if state == 2 && mark == 5 { (Child::Resume,1) }
+        else if state == 3 && (mark == 6 || mark == 7) {
+            (if reg { Child::InvalidComparison } else { Child::Save(4,mark == 7) },1)
+        }
+        else if state == 4 && mark == 8 {
+            (if reg { Child::InvalidComparison } else { Child::Save(5,equal) },1)
+        }
+        else if state == 5 && mark == 8 { (Child::Save(6,equal),1) }
+        else if state == 6 && mark == 5 { (Child::Select(equal),1) }
+        else if state == 7 { (Child::Lane,0) }
+        else if state == 8 { (Child::Byte,0) }
+        else if state == 9 { (Child::Argument,0) }
+        else if state == 10 { (Child::Start(11),0) }
+        else if state == 11 { (Child::Update,0) }
+        else { (Child::Reject,0) }
+    }
+}
+
+impl Cursor<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires 1 <= state <= 11,
+        ensures r == reduce_at(state,head_mark(self.tokens@,0),reg,equal,pending,ready),
+            r.1 <= self.tokens.len(), r.1 <= 1, (r.0 is Fetch) == !ready,
+    ))]
+    pub(crate) fn reduction(&self, state: u64, reg: bool, equal: bool,
+            pending: bool, ready: bool) -> (Child,usize) {
+        let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
+        let (_, [action,eq,count]) = generated_expr::omega_reduction([
+            state, mark, reg as u64, equal as u64, pending as u64, ready as u64,
+        ]);
+        let step = match action {
+            0 => Child::Reject,
+            1 => Child::Return,
+            2 => Child::Resume,
+            3 => Child::InvalidComparison,
+            4..=6 => Child::Save(action,eq == 1),
+            7 => Child::Select(eq == 1),
+            8 => Child::Lane,
+            9 => Child::Byte,
+            10 => Child::Argument,
+            11 => Child::Start(action),
+            12 => Child::Update,
+            13 => Child::Extend(Op::Add),
+            14 => Child::Extend(Op::Sub),
+            15 => Child::Apply,
+            _ => Child::Fetch,
+        };
+        (step,count as usize)
     }
 }
 
@@ -3533,11 +3551,6 @@ pub(crate) struct Register {
     pub(crate) bits: u16,
     pub(crate) literal: u64,
     pub(crate) lanes: Vec<Atom>,
-}
-
-struct Reduction {
-    mode: u64,
-    parent: bool,
 }
 
 pub(crate) struct Expression<'s> {
@@ -3627,7 +3640,7 @@ impl<'a> Lexical<'a> {
         let [phase,width,room] = self.plan();
         if phase == 0 || value.bits != width as u16 || value.lanes.is_empty() { return [0,0]; }
         let expected = match &self.current { None => 0, Some((i,_)) => *i as u64 + 1 };
-        let step = generated_expr::omega_resume([round as u64,started,expected,room]).1;
+        let step = generated_terminal::omega_resume([round as u64,started,expected,room]).1;
         if step[0] != 0 { self.current = Some((round,value)); }
         step
     }
@@ -3988,15 +4001,6 @@ fn new_frame<'s>(kind: u64, token: usize, work: Work<'s>) -> Frame<'s> {
 }
 
 impl<'s> Frame<'s> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires 1 <= self.state <= 11,
-        ensures r.mode == (if !ready { 7u64 } else if self.pending.is_some() { 0u64 } else if self.state <= 6 { self.state } else { 1u64 }),
-            r.mode <= 7, r.parent == (self.state != 1),
-    ))]
-    fn reduction(&self, ready: bool) -> Reduction {
-        let (_, [mode, back]) = generated_terminal::omega_reduction([self.state, self.pending.is_some() as u64, ready as u64]);
-        Reduction { mode, parent: back != 0 }
-    }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures final(saved)@ == old(saved)@.push(value),
@@ -4171,14 +4175,25 @@ impl<'s> Expression<'s> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).valid(),
-            reduction.mode == (if old(self).frame.pending.is_some() { 0u64 }
-                else if old(self).frame.state <= 6 { old(self).frame.state } else { 1u64 }),
-            reduction.parent == (old(self).frame.state != 1),
+            plan == reduce_at(old(self).frame.state,head_mark(old(c).tokens@,0),
+                value.reg,old(self).frame.equal,old(self).frame.pending.is_some(),true),
+            plan.1 <= old(c).tokens.len(),
             value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
         ensures r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
                 && final(self).parents.len() <= old(self).parents.len(),
+            match plan.0 {
+                Child::Reject => r == Err(ExprError::Delimiter) && *final(c) == *old(c),
+                Child::InvalidComparison => r == Err(ExprError::Comparison)
+                    && final(c).position == old(c).position + 1
+                    && final(c).tokens@ == old(c).tokens@.skip(1),
+                Child::Extend(op) => r == Ok(ExprStep::Read)
+                    && final(c).position == old(c).position + 1
+                    && final(c).tokens@ == old(c).tokens@.skip(1)
+                    && final(self).frame.pending == Some((value,op,old(c).position)),
+                _ => true,
+            },
             match r {
                 Err(ExprError::Argument(token,i,callee)) => {
                     &&& token == old(self).frame.token && *final(c) == *old(c)
@@ -4290,29 +4305,30 @@ impl<'s> Expression<'s> {
                 },
             },
     ))]
-    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, reduction: Reduction)
+    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, plan: (Child,usize))
         -> Result<ExprStep<'a,'s>, ExprError<'s>>
     {
         let f = &mut self.frame;
-        if reduction.mode == 0 {
-            let (x, op, at) = f.pending.take().unwrap();
-            return Ok(ExprStep::Apply(at, op, [value, x]));
-        }
         let at = c.position;
-        let end = match c.infix(reduction.mode) {
-            Infix::Reject => return Err(ExprError::Delimiter),
-            Infix::Extend(op) => {
+        let (action,count) = plan;
+        if count != 0 {
+            c.tokens = &c.tokens[count..];
+            c.position += count;
+        }
+        let step = match action {
+            Child::Fetch => unreachable!(),
+            Child::Apply => {
+                let (x, op, token) = f.pending.take().unwrap();
+                return Ok(ExprStep::Apply(token, op, [value, x]));
+            }
+            Child::Reject => return Err(ExprError::Delimiter),
+            Child::Extend(op) => {
                 f.pending = Some((value, op, at));
                 return Ok(ExprStep::Read);
             }
-            Infix::Return(end) => end,
-        };
-        let action = child(f.state, value.reg, end, f.equal);
-        let step = match action {
-            Child::Complete => {
-                if !reduction.parent { return Ok(ExprStep::Return(value)); }
-                ExprStep::Resume(value)
-            }
+            Child::Return => return Ok(ExprStep::Return(value)),
+            Child::Resume => ExprStep::Resume(value),
+
             Child::InvalidComparison => return Err(ExprError::Comparison),
             Child::Save(next, eq) => {
                 f.save(&mut self.saved, value, next, eq);
@@ -4782,7 +4798,7 @@ fn opening(ts: &[Token<'_>], binding: Option<(&[u8], u64)>, pair: bool, lane: bo
     let a = ts[0].operand;
     let b = if ts.len() > 1 { ts[1].operand } else { 0 };
     let param = parameter(bound_spelling(ts[0].raw, binding), 1, false).0 == 2;
-    let action = expression_action(0, operand_symbol(a, ts[0].kind, param, b));
+    let action = primary_action(a, ts[0].kind, param, b);
     let path = ts.len() > 1 && declaration(2, ts[1].raw.as_bytes(), 0) == 3;
     let third = if ts.len() > 3 { ts[3].operand } else { 0 };
     let form = named(a, b, third, lane, folding);
@@ -5171,8 +5187,10 @@ pub(crate) fn evaluate_expression<'a,'s,H:Reader<'a,'s>>(c: &mut Cursor<'a>, hos
             child.is_some() as usize,stack.parents.len(),stack.frame.pending.is_some() as usize));
         #[cfg(verus_keep_ghost)]
         let before: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
-        let plan = stack.frame.reduction(child.is_some());
-        if plan.mode == 7 {
+        let reg = match &child { Some(v) => v.reg, None => false };
+        let plan = c.reduction(stack.frame.state, reg, stack.frame.equal,
+            stack.frame.pending.is_some(), child.is_some());
+        if let Child::Fetch = plan.0 {
             child = stack.fetch(c,host,&mut scope)?;
             #[cfg(verus_keep_ghost)]
             {
@@ -5224,61 +5242,6 @@ pub(crate) fn evaluate_expression<'a,'s,H:Reader<'a,'s>>(c: &mut Cursor<'a>, hos
             Ok(v) => Some(v),
             Err(e) => return Err(ReadError::Action(e)),
         };
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Infix {
-    Reject,
-    Extend(Op),
-    Return(u64),
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-    // After a completed value, only the six punctuation marks can be consumed.
-    pub(crate) closed spec fn infix_at(state: u64, t: Seq<Token<'_>>) -> Infix {
-        let m = if t.len() == 0 { 0u64 } else { t[0].operand };
-        if m == 3 { Infix::Extend(Op::Add) }
-        else if m == 4 { Infix::Extend(Op::Sub) }
-        else if state == 1 { Infix::Return(11) }
-        else if (state == 2 || state == 6) && m == 5 { Infix::Return(7) }
-        else if state == 3 && m == 6 { Infix::Return(8) }
-        else if state == 3 && m == 7 { Infix::Return(9) }
-        else if (state == 4 || state == 5) && m == 8 { Infix::Return(10) }
-        else { Infix::Reject }
-    }
-}
-
-impl Cursor<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires 1 <= state <= 6, old(self).position + old(self).tokens.len() <= 4096,
-            old(self).tokens.len() > 0 ==> old(self).tokens[0].operand <= 20,
-        ensures
-            r == infix_at(state, old(self).tokens@),
-            if r == Infix::Reject || r == Infix::Return(11) {
-                *final(self) == *old(self)
-            } else {
-                &&& old(self).tokens.len() > 0
-                &&& final(self).position == old(self).position + 1
-                &&& final(self).tokens@ == old(self).tokens@.skip(1)
-            },
-    ))]
-    pub(crate) fn infix(&mut self, state: u64) -> Infix {
-        let ts = self.tokens;
-        let mark = if ts.is_empty() { 0 } else { ts[0].operand };
-        let action = expression_action(state, operand_symbol(mark, 0, false, 0));
-        let (_, [route, count]) = generated_operand::omega_continuation([action]);
-        if count != 0 {
-            self.tokens = &ts[count as usize..];
-            self.position += count as usize;
-        }
-        match route {
-            0 => Infix::Reject,
-            1 => Infix::Extend(Op::Add),
-            2 => Infix::Extend(Op::Sub),
-            _ => Infix::Return(action),
-        }
     }
 }
 

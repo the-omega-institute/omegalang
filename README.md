@@ -119,9 +119,13 @@ The [comparison rules](bootstrap/body.omega) check the last borrow of
 `y - x` for wide `x <= y`. For `x >= y` the inputs swap. Only a 64-bit
 scalar equality starting at the original body boundary can try sum regrouping.
 
-After each operand, `parse` and `continuation` select the operator or exit
-and how many tokens to consume. Only punctuation matters at that point.
-The outer expression leaves its delimiter in place. Groups and `select`
+[Omega](bootstrap/operand.omega) classifies the first token. One
+[reduction](bootstrap/expr.omega) then selects the action, comparison
+flag and cursor movement. In `x-7-3`, the first subtraction executes
+before the second minus is consumed. A wrong separator stays in place.
+A valid separator is consumed even when the comparison then rejects
+a register. The outer expression leaves its delimiter in place. Groups and `select`
+
 consume their own separators. Verus checks the cursor against the token marks.
 
 The proof of `Pair::arithmetic` covers the entire sequence of requests.
@@ -266,7 +270,7 @@ The [expression stack](src/syntax.rs) reads the operand head and suffix
 together. It uses the [Omega rules](bootstrap/operand.omega) to distinguish
 a call, a whole value, a lane and a subscript. Verus checks the consumed
 tokens, operand sources, saved stack prefix and operand order. One loop
-uses [reduction](bootstrap/terminal.omega) to read an operand, apply
+uses [reduction](bootstrap/expr.omega) to read an operand, apply
 pending arithmetic, or check a delimiter. For `x + (y - z)`, the outer
 addition must wait for the grouped value. Rust holds the stack and
 dispatches typed requests. Without reading tokens or advancing a fold,
