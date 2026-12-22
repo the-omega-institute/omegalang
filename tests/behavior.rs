@@ -12119,6 +12119,81 @@ fn completed_folds_release_their_names_before_resuming_a_call() {
 }
 
 #[test]
+fn operand_window_reads_only_the_visible_prefix() {
+    use column::{Cursor, Primary::*, PrefixError};
+    let ts = front::lex("x + fold(i in 0..2").unwrap();
+    for n in 0..=4 {
+        let visible = &ts[2..2 + n];
+        let mut at = Cursor { tokens: visible, position: 2 };
+        let result = at.read_primary(None, false, false, false);
+        let used = match (n, result) {
+            (0, Err(PrefixError::Operand)) => 0,
+            (1..=3, Ok(Name("fold"))) => 1,
+            (4, Ok(Fold)) => 2,
+            _ => panic!("wrong prefix at {n} tokens"),
+        };
+        assert_eq!(at.position, 2 + used);
+        assert!(std::ptr::eq(at.tokens, &visible[used..]));
+    }
+
+    let ts = front::lex("x + 2 << 63").unwrap();
+    for (n, error) in [(2, PrefixError::Eof), (3, PrefixError::Shift)] {
+        let visible = &ts[2..2 + n];
+        let mut at = Cursor { tokens: visible, position: 2 };
+        assert_eq!(at.read_primary(None, false, false, false).err(), Some(error));
+        assert_eq!(at.position, 2);
+        assert!(std::ptr::eq(at.tokens, visible));
+    }
+}
+
+#[test]
+fn operand_window_reports_the_bad_slot_before_the_next_expression() {
+    let start = "fn read(x:U64,a:Reg[2])->U64 witness(x=0,a=[1,2]) requires x<=1 ensures result==x { return ";
+    for (tail, message) in [
+        ("byte(x \"AB\")", "PARSE_ERROR: expected ,, got \"\\\"AB\\\"\""),
+        ("byte(x,7]", "PARSE_ERROR: byte needs a text literal"),
+        ("byte(x,\"AB\"]+1", "PARSE_ERROR: expected ), got \"]\""),
+        ("byte(x,\"AB\"", "PARSE_ERROR: expected ), got \"\""),
+        ("a[1)+1", "PARSE_ERROR: expected ], got \")\""),
+        ("a[", "PARSE_ERROR: unexpected end of file"),
+        ("words::pair::pair[0]", "PARSE_ERROR: expected (, got \"[\""),
+        ("18446744073709551616<<", "TYPE_ERROR: expected U64 literal"),
+    ] {
+        assert_eq!(front::parse(&format!("{start}{tail}")).unwrap_err(), message, "{tail}");
+    }
+}
+
+#[test]
+fn operand_window_keeps_both_indexed_texts_in_a_qualified_call() {
+    // The byte differences are 1 and 2. All four input pairs have distinct sums.
+    let src = r#"module words::pair;
+        fn pair(p:Reg[2]) -> U64 witness(p=[1,0])
+            requires p[0]<=1 && p[1]<=1
+            ensures result==byte(p[0],"AB")+byte(p[1],"CE")
+        { return byte(p[0],"AB")+byte(p[1],"CE"); }
+        module words::pairs;
+        fn project(p:Reg[2]) -> U64 witness(p=[1,0])
+            requires p[0]<=1 && p[1]<=1
+            ensures result==byte(p[0],"AB")+byte(p[1],"CE")
+        { return words::pair::pair(p); }"#;
+    let functions = front::parse(src).unwrap();
+    assert_eq!(functions.len(), 2);
+    for f in functions {
+        proof::validate(&f).unwrap();
+        let circuit = finite::encode(&f).unwrap();
+        omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+        for a in 0..=1 {
+            for b in 0..=1 {
+                let expected = (true, vec![132 + a + 2 * b]);
+                assert_eq!(native::interpret(&f, &[a, b]).unwrap(), expected);
+                assert_eq!(circuit.observe(&[a, b]).unwrap(), expected);
+            }
+        }
+        assert!(circuit.observe(&[0, 2]).is_err());
+    }
+}
+
+#[test]
 fn primary_prefix_consumes_only_the_requested_tokens() {
     use column::{Cursor, Primary::*};
     for (expr, n) in [

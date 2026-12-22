@@ -1550,6 +1550,17 @@ in reverse order. The rules also select register lanes and wide scalar
 words, check shift bounds and choose single-word or multiword arithmetic.
 For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
 
+The [Omega lookahead rule](bootstrap/text.omega) selects up to four
+tokens from the current slice. A zero slot means no token. The same
+rule supplies each qualified name, register index, shift amount and
+text argument. For example, the fourth token distinguishes `fold(i in`
+from a call starting with `fold(i`. The [literal rule](bootstrap/terminal.omega)
+reports an invalid value before a missing shift amount. For `byte(i,"AB"]`
+the text rule points to `]` and consumes none of the suffix.
+[Verus](src/syntax.rs) checks the actual tokens, literal errors and
+cursor against the original input. Rust supplies the token slice,
+follows the selected actions and performs the checked shift.
+
 For each straight-line call, [Omega](bootstrap/operand.omega) orders
 the arguments, closing parenthesis, SSA nodes, preconditions, inherited
 checks and result words. An empty stage emits no items. For example,

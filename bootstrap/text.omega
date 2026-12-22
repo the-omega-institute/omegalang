@@ -1,5 +1,14 @@
 module compiler::text;
 
+// Read up to four operand tokens from the current suffix. Slots are one-based.
+// Zero is a missing token, even when the first real token has mark zero.
+fn ahead(n:U64) -> Reg[4]
+    witness(n=3) requires n<=4096
+    ensures result==[select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)]
+{
+    return [select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)];
+}
+
 // Low byte, high byte, optional sign, number of digits and continuation.
 fn decimal_pair(q:Nat[128],tens:U64,ones:U64,negative:U64) -> Reg[5]
     witness(q=[0,0],tens=3,ones=7,negative=1)

@@ -72,17 +72,20 @@ fn scalar(reg:U64,bits:U64) -> U64
 }
 
 // Complete byte(index,text) in grammar order. The first failing slot
-// selects its own diagnostic. Only a complete suffix advances the cursor.
-fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> U64
+// selects its own diagnostic. Return the code, span and mark error offset.
+fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> Reg[3]
     witness(reg=0,bits=8,comma=8,text=1,close=5,plan=[8,31,5])
     requires reg<=1 && text<=1
-    ensures result==select(scalar(reg,bits)==1,select(comma==plan[0],
+    ensures result[0]==select(scalar(reg,bits)==1,select(comma==plan[0],
         select(text==1,select(close==plan[2],1,plan[2]),plan[1]),plan[0]),0)
+        && result[1]==select(result[0]==1,3,0)
+        && result[2]==select(result[0]==plan[2],2,0)
 {
     let end=select(close==plan[2],1,plan[2]);
     let literal=select(text==1,end,plan[1]);
     let suffix=select(comma==plan[0],literal,plan[0]);
-    return select(scalar(reg,bits)==1,suffix,0);
+    let code=select(scalar(reg,bits)==1,suffix,0);
+    return [code,select(code==1,3,0),select(code==plan[2],2,0)];
 }
 
 // decl.reference supplies the source: expanded lane (2), name (7) or
