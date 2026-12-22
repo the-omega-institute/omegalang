@@ -163,24 +163,35 @@ fn row(state:U64,inputs:U64,width:U64,loops:U64,active:U64,cells:U64,nodes:U64,p
 // Phases 2, 4 and 6 test left <= right by subtracting left from right.
 // A failed guard (2) records the deficit. Failed premises (0) and local
 // checks (3) reject before writing. Phase 7 records left - right directly.
-fn row_test(phase:U64,left:U64,right:U64) -> Reg[3]
+fn row_test(phase:U64,left:U64,right:U64) -> Reg[4]
     witness(phase=4,left=4,right=3) requires phase<=7
     ensures result==[select(phase==7,1,select(left<=right,1,
         select(phase==2,0,select(phase==4,2,3)))),
-        select(phase==7,left,right),select(phase==7,right,left)]
+        1,select(phase==7,left,right),select(phase==7,right,left)]
 {
     let fail=select(phase==2,0,select(phase==4,2,3));
     let test=select(left<=right,1,fail);
-    return [select(phase==7,1,test),select(phase==7,left,right),select(phase==7,right,left)];
+    return [select(phase==7,1,test),1,select(phase==7,left,right),select(phase==7,right,left)];
 }
 
-// Guard subtraction is unconditional. An active step also subtracts
-// the decrement. The exit record has no step, even at the initial state.
-fn row_loop(guard:U64,x:U64,step:U64) -> Reg[4]
-    witness(guard=3,x=2,step=2) requires 1<=guard
-    ensures result==[select(guard<=x,2,1),x,guard,select(guard<=x,step,0)]
+// 0 invalid exit, 1 exit, 2 advance, 3 invalid step. The guard
+// comparison is recorded even when the decrease or exit is invalid.
+fn row_loop(guard:U64,x:U64,step:U64,inv:U64,exit:U64) -> Reg[5]
+    witness(guard=3,x=2,step=2,inv=11,exit=3)
+    requires 1<=guard
+    ensures result==[select(guard<=x,
+        select(x<=inv,select(step==0,3,select(step<=guard,2,3)),3),
+        select(x<=inv,select(exit<=x,0,1),0)),1,x,guard,step]
 {
-    return [select(guard<=x,2,1),x,guard,select(guard<=x,step,0)];
+    return [select(guard<=x,
+        select(x<=inv,select(step==0,3,select(step<=guard,2,3)),3),
+        select(x<=inv,select(exit<=x,0,1),0)),1,x,guard,step];
+}
+
+fn decrease(x:U64,step:U64) -> U64
+    witness(x=5,step=2) requires step<=x ensures result==x-step
+{
+    return x-step;
 }
 
 // Resource order: at least two conversions, shared declaration slots,

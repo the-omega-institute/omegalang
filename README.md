@@ -1086,7 +1086,7 @@ the function and the actual input, independently of the generated index.
 Each stage must start with the previous words and conversions. Only an
 active row can continue. A failed guard ends the row at that comparison.
 
-For each comparison, `row_test` supplies the action and both operands.
+For each comparison, `row_test` supplies the action, operation and both operands.
 A test of `x <= y` records `y - x`, including the first guard deficit.
 A failed precondition or local bound stops before the offending pair.
 The supplementary identity uses `x - y`. [Verus](src/backend.rs) proves
@@ -1188,13 +1188,18 @@ even if other nodes intervene. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
 same sources and operation. The lookup uses the existing nine-word index.
 
-For a countdown, `row_loop` supplies the comparison and any decrement.
-Starting at 2 with guard 3 produces just the failed test. Starting at 5
-with guard 3 and step 2 records two tests with their subtractions and a
-final test at 1. Verus proves that `record_countdown` visits those states
-in order, decreases at each step and ends with exactly one failed test.
-The driver supplies the checked loop parameters. Independent arithmetic
-rechecks each transition and exit.
+For a countdown, `row_loop` selects a step, an exit or the corresponding
+error. It supplies the operation and operands. Only an accepted step
+calls `decrease`. With guard 3 and step 2, the loop tests 5, 3 and 1.
+An exclusive exit bound of 1 rejects the last test. A zero step rejects
+the first test at 5, but starting at 2 never uses the step.
+
+Given a positive guard, Verus checks `record_countdown` against the
+original loop parameters. Each accepted step preserves the invariant
+and strictly decreases the state. Both error paths preserve the previous
+records and stop immediately after the offending comparison, with the
+corresponding error. Rust appends the cells in order and dispatches
+the actions. Independent arithmetic rechecks each transition and exit.
 
 [statement_plan](bootstrap/rust.omega) uses that decision once per node
 and output mode. It selects an ordered range of fragments and gives each

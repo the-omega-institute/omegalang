@@ -2531,32 +2531,56 @@ fn trace_writes_back_both_word_projections_and_preserves_rejected_rows() {
 
 #[test]
 fn countdown_records_every_step_and_exactly_one_final_test() {
-    use column::{Cell, Countdown, CountdownError, Op::Sub, record_countdown};
-    let seed = Cell { op: Sub, x: 8, y: 1 };
+    use column::{Cell, Countdown, CountdownError, Op::{Add, Sub}, record_countdown};
+    // Compute the number of valid decreases directly, including those
+    // preceding a bad exit. An inactive step never needs to be valid.
+    let check = |c: Countdown, start: u64| {
+        let seed = Cell { op: Add, x: 8, y: 1 };
+        let mut cells = vec![seed];
+        let status = record_countdown(c, start, &mut cells);
+        let n = if start <= c.invariant && start >= c.guard && (1..=c.guard).contains(&c.step) {
+            (start - c.guard) / c.step + 1
+        } else {
+            0
+        };
+        let last = start - n * c.step;
+        let expected = if last >= c.guard {
+            Err(CountdownError::Step)
+        } else if last > c.invariant || last >= c.exit {
+            Err(CountdownError::Exit)
+        } else {
+            Ok(())
+        };
+        assert_eq!(status, expected, "{c:?} {start}");
+        assert_eq!(cells.len(), 2 * n as usize + 2, "{c:?} {start}");
+        assert_eq!(cells[0], seed);
+        for i in 0..n {
+            let x = start - i * c.step;
+            assert_eq!(cells[2 * i as usize + 1], Cell { op: Sub, x, y: c.guard });
+            assert_eq!(cells[2 * i as usize + 2], Cell { op: Sub, x, y: c.step });
+        }
+        assert_eq!(cells.last(), Some(&Cell { op: Sub, x: last, y: c.guard }));
+    };
     for (guard, step) in [(1, 1), (3, 2), (7, 7), (u64::MAX, 1)] {
         let c = Countdown { guard, step, invariant: 1024, exit: guard };
         for start in 0..=1024 {
-            let steps = if start < guard { 0 } else { (start - guard) / step + 1 };
-            let mut cells = vec![seed];
-            record_countdown(c, start, &mut cells).unwrap();
-            assert_eq!(cells.len(), 2 * steps as usize + 2);
-            assert_eq!(cells[0], seed);
-            for (i, pair) in cells[1..].chunks(2).enumerate() {
-                let x = start - step * i as u64;
-                assert_eq!(pair[0], Cell { op: Sub, x, y: guard });
-                if x >= guard {
-                    assert_eq!(pair[1], Cell { op: Sub, x, y: step });
-                } else {
-                    assert_eq!(pair.len(), 1);
+            check(c, start);
+        }
+    }
+    for guard in 1..=7 {
+        for step in 0..=7 {
+            for invariant in 0..=9 {
+                for exit in 0..=7 {
+                    for start in 0..=9 {
+                        check(Countdown { guard, step, invariant, exit }, start);
+                    }
                 }
             }
         }
     }
-    let c = Countdown { guard: 3, step: 2, invariant: 8, exit: 3 };
-    for (bad, start) in [(Countdown { step: 0, ..c }, 3), (Countdown { step: 4, ..c }, 5), (c, 9)] {
-        assert_eq!(record_countdown(bad, start, &mut vec![]), Err(CountdownError::Step));
-    }
-    assert_eq!(record_countdown(Countdown { exit: 2, ..c }, 8, &mut vec![]), Err(CountdownError::Exit));
+    let max = u64::MAX;
+    check(Countdown { guard: max, step: max, invariant: max, exit: 1 }, max);
+    check(Countdown { guard: max, step: max, invariant: max, exit: 0 }, max);
 }
 
 #[test]
