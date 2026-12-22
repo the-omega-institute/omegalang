@@ -2040,43 +2040,52 @@ pub struct Interval {
 
 // None denotes an exact single word. A limb returns either its low
 // word or its outgoing bit, even when the full result does not fit.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires limb.is_none() ==> carry == 0,
-    ensures
-        (r.0 == 3) == (carry > 1),
-        (r.0 == 1) == (limb.is_none() && op == Op::Add && a.hi + b.hi > u64::MAX),
-        (r.0 == 2) == (limb.is_none() && op == Op::Sub && !ordered),
-        r.0 <= 3,
-        r.0 == 0 && limb.is_some() ==> {
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn word_rule(op: Op, limb: Option<bool>, a: Interval, b: Interval, carry: u64,
+                      ordered: bool, r: Result<Interval,u64>) -> bool {
+        let out = r.unwrap();
+        &&& (r == Err(3u64)) == (carry > 1)
+        &&& (r == Err(1u64)) == (limb.is_none() && op == Op::Add && a.hi + b.hi > u64::MAX)
+        &&& (r == Err(2u64)) == (limb.is_none() && op == Op::Sub && !ordered)
+        &&& r.is_err() ==> 1 <= r.unwrap_err() <= 3
+        &&& r.is_ok() && limb.is_some() ==> {
             let flag = if op == Op::Add { a.hi + b.hi + carry > u64::MAX } else { !ordered };
-            r.1.lo == 0 &&
-            r.1.hi == if limb == Some(true) { flag as int } else if flag { u64::MAX as int }
+            out.lo == 0 &&
+            out.hi == if limb == Some(true) { flag as int } else if flag { u64::MAX as int }
                 else if op == Op::Add { a.hi + b.hi + carry } else { a.hi as int }
-        },
-        r.0 == 0 && limb.is_none() && a.lo <= a.hi && b.lo <= b.hi ==> {
+        }
+        &&& r.is_ok() && limb.is_none() && a.lo <= a.hi && b.lo <= b.hi ==> {
             if op == Op::Add {
-                r.1.lo == a.lo + b.lo && r.1.hi == a.hi + b.hi
+                out.lo == a.lo + b.lo && out.hi == a.hi + b.hi
             } else {
-                r.1.lo == if a.lo >= b.hi { a.lo - b.hi } else { 0int } &&
-                r.1.hi == if a.hi >= b.lo { a.hi - b.lo } else { 0int }
+                out.lo == if a.lo >= b.hi { a.lo - b.hi } else { 0int } &&
+                out.hi == if a.hi >= b.lo { a.hi - b.lo } else { 0int }
             }
-        },
-        r.0 == 0 ==> forall|x:u64,y:u64,c:u64|
+        }
+        &&& r.is_ok() ==> forall|x:u64,y:u64,c:u64|
             a.lo <= x <= a.hi && b.lo <= y <= b.hi && c <= carry &&
             (op == Op::Sub && ordered ==> x >= y + c) ==>
-            r.1.lo <= #[trigger] word_output(op, limb, x, y, c) <= r.1.hi,
+            out.lo <= #[trigger] word_output(op, limb, x, y, c) <= out.hi
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires plan.sub <= 1, plan.form <= 2, plan.form == 0 ==> args[2].range.hi == 0,
+    ensures word_rule(if plan.sub == 1 { Op::Sub } else { Op::Add },
+        if plan.form == 0 { None } else { Some(plan.form == 2) },
+        args[0].range, args[1].range, args[2].range.hi, ordered, r),
 ))]
-pub fn arithmetic_bound(
-    op: Op, limb: Option<bool>, a: Interval, b: Interval, carry: u64, ordered: bool,
-) -> (u64, Interval) {
-    let sub = match op { Op::Add => 0, Op::Sub => 1 };
-    let form = match limb { None => 0, Some(false) => 1, Some(true) => 2 };
+fn arithmetic_bound(plan: &Inspection, args: &[Term;4], ordered: bool)
+    -> Result<Interval,u64>
+{
+    let (a,b,carry) = (args[0].range,args[1].range,args[2].range.hi);
     let sum = a.hi as u128 + b.hi as u128 + carry as u128;
     let (_, [error, lo, hi]) = generated_word::omega_arithmetic_bound([
-        sub, form, a.hi, carry, ordered as u64, sum as u64, (sum / 18446744073709551616u128) as u64,
+        plan.sub, plan.form, a.hi, carry, ordered as u64, sum as u64, (sum / 18446744073709551616u128) as u64,
         a.lo.saturating_add(b.lo), a.lo.saturating_sub(b.hi), a.hi.saturating_sub(b.lo),
     ]);
-    (error, Interval { lo, hi })
+    if error == 0 { Ok(Interval { lo, hi }) } else { Err(error) }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2216,38 +2225,39 @@ pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<
 pub(crate) struct Inspection {
     pub words: [Atom;4],
     pub used: usize,
-    pub op: Option<Op>,
-    pub limb: Option<bool>,
+    pub choice: bool,
+    pub sub: u64,
+    pub form: u64,
     pub query: u64,
     pub probe: u64,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.used <= 4, r.query <= 3,
-        r.op.is_some() && r.limb.is_none() ==> r.used == 2,
+        r.sub <= 1, r.form <= 2, r.form == 0 ==> r.used == 2,
         r == match n {
             Node::Binary(op,x,y) => Inspection {
-                words: [x,y,Atom::Param(0),Atom::Param(0)], used: 2, op: Some(op), limb: None,
+                words: [x,y,Atom::Param(0),Atom::Param(0)], used: 2, choice: false,
+                sub: (op == Op::Sub) as u64, form: 0,
                 query: if op == Op::Sub { 1u64 } else { 0u64 },
                 probe: if op == Op::Sub { 2u64 } else { 0u64 },
             },
             Node::Limb {op,x,y,carry,high} => Inspection {
-                words: [x,y,carry,Atom::Param(0)], used: 3, op: Some(op), limb: Some(high),
+                words: [x,y,carry,Atom::Param(0)], used: 3, choice: false, sub: (op == Op::Sub) as u64,
+                form: if high { 2u64 } else { 1u64 },
                 query: if op == Op::Add { 0u64 } else if high { 3u64 } else { 2u64 },
                 probe: if op == Op::Sub { 1u64 } else { 0u64 },
             },
             Node::Select {left,right,yes,no} => Inspection {
-                words: [left,right,yes,no], used: 4, op: None, limb: None, query: 0, probe: 0,
+                words: [left,right,yes,no], used: 4, choice: true, sub: 0, form: 2, query: 0, probe: 0,
             },
         },
 ))]
 pub(crate) fn inspect(n: Node) -> Inspection {
     let (tag,x,y,c,d) = n.ordered();
-    let [family,sub,high,_,count] = generated_ssa::omega_parts([tag]).1;
+    let [family,sub,_,_,count,form] = generated_ssa::omega_parts([tag]).1;
     let [query,probe] = generated_validation::omega_inspection([tag]).1;
-    let op = if family == 2 { None } else if sub == 1 { Some(Op::Sub) } else { Some(Op::Add) };
-    let limb = if family == 1 { Some(high == 1) } else { None };
-    Inspection { words: [x,y,c,d], used: count as usize, op, limb, query, probe }
+    Inspection { words: [x,y,c,d], used: count as usize, choice: family == 2, sub, form, query, probe }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2442,10 +2452,47 @@ pub(crate) struct ValidationScope<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    impl ValidationScope<'_> {
-        spec fn connects(&self, low: Atom, high: Atom) -> bool {
+    pub struct OrderFacts {
+        pre: Seq<Edge>,
+        active: Seq<Edge>,
+        prefix: Seq<Node>,
+    }
+
+    impl OrderFacts {
+        spec fn connects(self, low: Atom, high: Atom) -> bool {
             exists|path: Seq<Atom>| path.len() >= 2 && path[0] == low && path.last() == high
-                && #[trigger] path_steps(path,self.pre@,self.active@)
+                && #[trigger] path_steps(path,self.pre,self.active)
+        }
+
+        // A high subtraction bit cannot justify itself. Only a low word
+        // can reuse a matching borrow bit constrained to zero.
+        spec fn supports(self, n: Node, inputs: Seq<Interval>, limits: Seq<Interval>) -> bool {
+            let (x,y,c) = match n {
+                Node::Binary(_,x,y) => (x,y,0u64),
+                Node::Limb { x,y,carry,.. } => (x,y,limit_at(carry,inputs,limits).unwrap().hi),
+                _ => (Atom::Const(0),Atom::Const(0),0u64),
+            };
+            ||| limit_at(y,inputs,limits).unwrap().hi + c <= limit_at(x,inputs,limits).unwrap().lo
+            ||| c == 0 && (x == y || self.pre.contains((y,x)) || self.active.contains((y,x)))
+            ||| match n {
+                Node::Binary(Op::Sub,_,_) => self.connects(y,x),
+                Node::Limb {op: Op::Sub,carry,high:false,..} =>
+                    exists|j:usize| j < self.prefix.len() &&
+                        #[trigger] self.prefix[j as int] == (Node::Limb {op: Op::Sub,x,y,carry,high:true})
+                        && (self.pre.contains((Atom::Temp(j),Atom::Const(0)))
+                            || self.active.contains((Atom::Temp(j),Atom::Const(0)))),
+                _ => false,
+            }
+        }
+    }
+
+    impl ValidationScope<'_> {
+        pub closed spec fn facts(&self, prefix: Seq<Node>, success: bool) -> OrderFacts {
+            OrderFacts { pre: self.pre@, active: if success { self.active@ } else { Seq::empty() }, prefix }
+        }
+
+        spec fn connects(&self, low: Atom, high: Atom) -> bool {
+            self.facts(Seq::empty(),true).connects(low,high)
         }
 
         // A local check can use a path only for a callee's precondition.
@@ -2544,10 +2591,53 @@ verus! {
         }
     }
 
-    pub closed spec fn checked_selection_ranges(nodes: Seq<Node>, start: int, inputs: Seq<Interval>,
-                                       limits: Seq<Interval>) -> bool {
+    // Read the node again in the specification. Neither the tag decoder
+    // nor the executable argument buffer supplies these operands.
+    spec fn original_word(node: Node, inputs: Seq<Interval>, limits: Seq<Interval>,
+                          ordered: bool, r: Result<Interval,u64>) -> bool {
+        match node {
+            Node::Binary(op,x,y) => {
+                let a = limit_at(x,inputs,limits);
+                let b = limit_at(y,inputs,limits);
+                if a.is_none() || b.is_none() { r == Err(4u64) }
+                else { word_rule(op,None,a.unwrap(),b.unwrap(),0,ordered,r) }
+            },
+            Node::Limb {op,x,y,carry,high} => {
+                let a = limit_at(x,inputs,limits);
+                let b = limit_at(y,inputs,limits);
+                let c = limit_at(carry,inputs,limits);
+                if a.is_none() || b.is_none() || c.is_none() { r == Err(4u64) }
+                else { word_rule(op,Some(high),a.unwrap(),b.unwrap(),c.unwrap().hi,ordered,r) }
+            },
+            _ => false,
+        }
+    }
+
+    // Ordinary arithmetic uses the actual ordering decision at its call
+    // site. The two earlier exits can only simplify an exact subtraction.
+    spec fn node_result(facts: OrderFacts, node: Node, prior: Seq<Node>, inputs: Seq<Interval>,
+                        limits: Seq<Interval>, roots: Seq<Atom>, r: Result<Interval,u64>) -> bool {
+        ||| node is Select && choice_result(node,prior,inputs,limits,r)
+        ||| original_word(node,inputs,limits,false,r)
+        ||| facts.supports(node,inputs,limits) && original_word(node,inputs,limits,true,r)
+        ||| match node {
+            Node::Binary(Op::Sub,x,y) => {
+                let source = left_over(prior,node);
+                &&& limit_at(x,inputs,limits).is_some() && limit_at(y,inputs,limits).is_some()
+                &&& (root_of(x,roots) == root_of(y,roots) && r == Ok(Interval { lo: 0, hi: 0 }))
+                    || (source.is_some() && match limit_at(source.unwrap(),inputs,limits) {
+                        Some(bound) => r == Ok(bound),
+                        None => r == Err(4u64),
+                    })
+            },
+            _ => false,
+        }
+    }
+
+    pub closed spec fn checked_node_ranges(facts: OrderFacts, nodes: Seq<Node>, start: int,
+        inputs: Seq<Interval>, limits: Seq<Interval>, roots: Seq<Atom>) -> bool {
         forall|j:int| start <= j < limits.len() ==>
-            choice_result(nodes[j],nodes.take(j),inputs,limits.take(j),Ok(#[trigger] limits[j]))
+            node_result(facts,nodes[j],nodes.take(j),inputs,limits.take(j),roots,Ok(#[trigger] limits[j]))
     }
 }
 
@@ -2558,7 +2648,7 @@ verus! {
     ensures r.is_some() <==> (forall|j:int| 0 <= j < plan.used ==>
             limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some()),
         r.is_some() ==> forall|j:int| 0 <= j < plan.used ==>
-            binds_arg(#[trigger] r.unwrap()[j],plan.words[j],plan.op.is_none(),prior@,inputs@,limits@),
+            binds_arg(#[trigger] r.unwrap()[j],plan.words[j],plan.choice,prior@,inputs@,limits@),
         r.is_some() && plan.used == 2 ==> r.unwrap()[2].range.hi == 0,
 ))]
 fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], prior: &[Node])
@@ -2571,7 +2661,7 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
         verus_builtin::invariant([
             prior.len() == limits.len(), i <= plan.used, plan.used <= 4,
             verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                binds_arg(#[trigger] args[j],plan.words[j],plan.op.is_none(),prior@,inputs@,limits@)),
+                binds_arg(#[trigger] args[j],plan.words[j],plan.choice,prior@,inputs@,limits@)),
             verus_proof_expr!(i <= 2 ==> args[2].range.hi == 0),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -2593,7 +2683,7 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
             return None;
         };
         let source = match atom {
-            Atom::Temp(j) if plan.op.is_none() => Some(prior[j]),
+            Atom::Temp(j) if plan.choice => Some(prior[j]),
             _ => None,
         };
         args[index] = term(atom,range,source);
@@ -2605,7 +2695,8 @@ impl ValidationScope<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires i == limits.len(), i < nodes.len() <= 4096, split <= nodes.len(),
         ensures r.is_err() ==> 1 <= r.unwrap_err() <= 4,
-            choice_result(nodes[i as int],nodes@.take(i as int),inputs@,limits@,r),
+            node_result(self.facts(nodes@.take(split as int),true),nodes[i as int],
+                        nodes@.take(i as int),inputs@,limits@,final(roots)@,r),
             old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
     ))]
     fn validation_node(&self, nodes: &[Node], i: usize, split: usize, inputs: &[Interval],
@@ -2617,7 +2708,7 @@ impl ValidationScope<'_> {
         proof! { assert(ext_equal(prior@, nodes@.take(i as int))); }
         let plan = inspect(node);
         let Some(args) = validation_args(&plan,inputs,limits,prior) else { return Err(4); };
-        let Some(op) = plan.op else {
+        if plan.choice {
             let bound = select_interval(args);
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -2634,8 +2725,8 @@ impl ValidationScope<'_> {
                 }
             }
             return Ok(bound);
-        };
-        let (limb,query) = (plan.limb,plan.query);
+        }
+        let query = plan.query;
         let (x,y) = (plan.words[0],plan.words[1]);
         let (a,b) = (args[0].range,args[1].range);
         if plan.probe == 2 {
@@ -2664,8 +2755,13 @@ impl ValidationScope<'_> {
                 cleared_borrow(prefix,self.pre,x,y,bit) || cleared_borrow(prefix,self.active,x,y,bit)
             }
         };
-        let (code,bound) = arithmetic_bound(op,limb,a,b,c,ordered);
-        if code == 0 { Ok(bound) } else { Err(code) }
+        let result = arithmetic_bound(&plan,&args,ordered);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ordered ==> self.facts(nodes@.take(split as int),true).supports(node,inputs@,limits@));
+            assert(original_word(nodes@[i as int],inputs@,limits@,ordered,result));
+        }
+        result
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2676,9 +2772,11 @@ impl ValidationScope<'_> {
                 && old(limits).len() <= r.unwrap().0 < (if success { nodes.len() } else { split })
                 && 1 <= r.unwrap().1 <= 4,
             final(limits)@.take(old(limits).len() as int) == old(limits)@,
-            checked_selection_ranges(nodes@,old(limits).len() as int,inputs@,final(limits)@),
-            r.is_some() ==> choice_result(nodes[r.unwrap().0 as int],nodes@.take(r.unwrap().0 as int),
-                inputs@,final(limits)@,Err(r.unwrap().1)),
+            checked_node_ranges(self.facts(nodes@.take(split as int),success),nodes@,
+                old(limits).len() as int,inputs@,final(limits)@,final(roots)@),
+            r.is_some() ==> node_result(self.facts(nodes@.take(split as int),success),
+                nodes[r.unwrap().0 as int],nodes@.take(r.unwrap().0 as int),inputs@,
+                final(limits)@,final(roots)@,Err(r.unwrap().1)),
     ))]
     fn validation_nodes(&self, nodes: &[Node], split: usize, success: bool, inputs: &[Interval],
         limits: &mut Vec<Interval>, roots: &mut Vec<Atom>) -> Option<(usize,u64)>
@@ -2686,21 +2784,40 @@ impl ValidationScope<'_> {
         let (mut i,end,count) = validation_span(success,split,nodes.len(),self.active.len());
         let (active,_) = self.active.split_at(count);
         let scope = ValidationScope { active, ..*self };
+        #[cfg(verus_keep_ghost)]
+        let facts: Ghost<OrderFacts> = verus_exec_expr!(Ghost(self.facts(nodes@.take(split as int),success)));
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(scope.active@,facts@.active)); }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 limits.len() == i, i <= end, end <= nodes.len(), nodes.len() <= 4096,
                 split <= nodes.len(), scope.active.len() == count,
                 verus_proof_expr!(end == if success { nodes.len() } else { split }),
-                verus_proof_expr!(scope.active@ == if success { self.active@ } else { Seq::empty() }),
+                verus_proof_expr!(facts@ == self.facts(nodes@.take(split as int),success)),
+                verus_proof_expr!(facts@ == scope.facts(nodes@.take(split as int),true)),
                 verus_proof_expr!(old(limits).len() <= i),
                 verus_proof_expr!(limits@.take(old(limits).len() as int) == old(limits)@),
-                verus_proof_expr!(checked_selection_ranges(nodes@,old(limits).len() as int,inputs@,limits@)),
+                verus_proof_expr!(checked_node_ranges(facts@,nodes@,old(limits).len() as int,inputs@,limits@,roots@)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(end-i);
             let Some((index,_,_,next)) = node_step(0,i,end,0) else { return None; };
-            match scope.validation_node(nodes,index,split,inputs,limits,roots) {
+            #[cfg(verus_keep_ghost)]
+            let before: Ghost<Seq<Atom>> = verus_exec_expr!(Ghost(roots@));
+            let result = scope.validation_node(nodes,index,split,inputs,limits,roots);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if before@.len() == 0 {
+                    assert forall|j:int| old(limits).len() <= j < i implies
+                        node_result(facts@,nodes@[j],nodes@.take(j),inputs@,limits@.take(j),
+                                    roots@,Ok(#[trigger] limits@[j])) by {
+                        assert(node_result(facts@,nodes@[j],nodes@.take(j),inputs@,limits@.take(j),
+                                           before@,Ok(limits@[j])));
+                    }
+                }
+            }
+            match result {
                 Ok(bound) => {
                     #[cfg(verus_keep_ghost)]
                     let prior: Ghost<Seq<Interval>> = verus_exec_expr!(Ghost(limits@));
@@ -2708,8 +2825,8 @@ impl ValidationScope<'_> {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert forall|j:int| old(limits).len() <= j < limits.len() implies
-                            choice_result(nodes@[j],nodes@.take(j),inputs@,limits@.take(j),
-                                          Ok(#[trigger] limits@[j])) by {
+                            node_result(facts@,nodes@[j],nodes@.take(j),inputs@,limits@.take(j),
+                                        roots@,Ok(#[trigger] limits@[j])) by {
                             if j < i { assert(ext_equal(limits@.take(j), prior@.take(j))); }
                             else { assert(ext_equal(limits@.take(j), prior@)); }
                         }
@@ -2724,7 +2841,7 @@ impl ValidationScope<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r ==> !self.looped && match source {
             OrderSource::Node(i,Node::Binary(Op::Sub,x,y)) => i >= self.prefix
-                && input_atom(x,size) && input_atom(y,size),
+                && input_atom(x,size) && input_atom(y,size) && self.connects(y,x),
             OrderSource::Check((a,b),call) => call && input_atom(a,size) && input_atom(b,size)
                 && self.connects(a,b),
             _ => true,
@@ -2738,6 +2855,9 @@ impl ValidationScope<'_> {
         proof! {
             if path.is_some() {
                 assert(path_steps(path.unwrap()@,self.pre@,self.active@));
+                let facts = self.facts(Seq::empty(),true);
+                assert(path_steps(path.unwrap()@,facts.pre,facts.active));
+                assert(facts.connects(low,high));
                 assert(self.connects(low,high));
             }
         }

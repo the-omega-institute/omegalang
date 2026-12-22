@@ -172,6 +172,16 @@ a borrow. The circuit checks every requested source before adding a gate.
 the result, incoming bit, fault and selection against the node. Rust supplies
 the ordered node, input count and earlier wire rows.
 
+The same [parts](bootstrap/ssa.omega) result tells the interval checker
+whether to add or subtract and whether to return the exact word, the low
+word or the outgoing bit. The checker passes the ordered operands straight
+to the [word rule](bootstrap/word.omega). Verus reads the original node
+independently and checks the result or error at the call and the intervals
+kept after each node. For example, the low word of `7 - 7 - 1` is
+`u64::MAX`. A bound of 7 for the first operand alone cannot bound that
+result. A guard that rules out the borrow can justify the bound on the
+success path only when it covers the same words and incoming bit.
+
 Only exact subtraction tries cancellation or recovers a summand before
 [inspection](bootstrap/validation.omega) requests order evidence. The
 validator uses [source](bootstrap/body.omega) to reject undeclared inputs
