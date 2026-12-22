@@ -1754,6 +1754,29 @@ verus! {
         }
     }
 
+    proof fn deferred_slice(start: Cursor<'_>, at: Cursor<'_>, post: Cursor<'_>)
+        requires
+            suffix_of(start,at), well_marked(at), post.position == at.position,
+            post.tokens.len() < at.tokens.len(),
+            post.tokens@ == at.tokens@.take(post.tokens.len() as int),
+        ensures
+            well_marked(post),
+            ({
+                let offset = post.position - start.position;
+                let end = offset + post.tokens.len();
+                &&& 0 <= offset <= end < start.tokens.len()
+                &&& ext_equal(post.tokens@,start.tokens@.subrange(offset,end))
+                &&& at.tokens[post.tokens.len() as int] == start.tokens[end]
+            }),
+    {
+        assert forall|i:int| 0 <= i < post.tokens.len() implies
+            #[trigger] post.tokens[i].body <= 33 && post.tokens[i].raw.spec_bytes().len() > 0 by {
+            assert(post.tokens[i] == at.tokens[i]);
+        }
+        let offset = post.position - start.position;
+        assert(ext_equal(post.tokens@,start.tokens@.subrange(offset,offset + post.tokens.len())));
+    }
+
     proof fn suffix_step(a: Cursor<'_>, b: Cursor<'_>, c: Cursor<'_>)
         requires suffix_of(a,b), suffix_of(b,c), well_marked(a),
         ensures suffix_of(a,c), well_marked(c),
@@ -6576,14 +6599,7 @@ impl<'a> Cursor<'a> {
                             Some(post) => {
                                 #[cfg(verus_keep_ghost)]
                                 proof! {
-                                    assert forall|i:int| 0 <= i < post.tokens.len() implies
-                                        #[trigger] post.tokens[i].body <= 33 && post.tokens[i].raw.spec_bytes().len() > 0 by {
-                                        assert(post.tokens[i] == before.tokens[i]);
-                                    }
-                                    let start = head@.unwrap().1;
-                                    let pos = post.position - start.position;
-                                    assert(ext_equal(post.tokens@,start.tokens@.subrange(pos,pos + post.tokens.len())));
-                                    assert(before.tokens[post.tokens.len() as int] == start.tokens[pos + post.tokens.len()]);
+                                    deferred_slice(head@.unwrap().1,before,post);
                                 }
                                 f.post = post;
                                 None
@@ -7466,8 +7482,15 @@ impl NodeIndex {
         body: usize, cache: &mut WordCache, views: &Projections, retry: bool, width: Option<u16>)
         -> Option<(Atom,Option<(Atom,Atom)>)>
     {
-        if retry {
-            if let Some(t) = views.probe(self,node) {
+        let choice = matches!(node, Node::Select { .. });
+        let route = generated_ssa::omega_bind_route([retry as u64,choice as u64,0,0]).1[0];
+        if route == 1 {
+            let view = views.probe(self,node);
+            let next = generated_ssa::omega_bind_route([
+                retry as u64,choice as u64,1,view.is_some() as u64,
+            ]).1[0];
+            if next == 2 {
+                let t = view.unwrap();
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert forall|read: spec_fn(Atom) -> u64| views.sound(read)
@@ -7520,23 +7543,34 @@ verus! {
     ensures final(table).valid(), local_recorded(old(table),final(table),req,r),
 ))]
 pub(crate) fn apply_local(table: &mut Checks, req: Local) -> bool {
-    let (key, reason) = match req {
-        Local::Width(Some(k)) => (k,Origin::Width),
-        Local::Width(None) => return true,
-        Local::Call((k,r)) => (k,match r { Some(text) => text, None => Origin::Call }),
-        Local::Word(a,limit) => {
-            let Some((k,code)) = obligation(a,limit) else { return true };
-            let why = match code {
-                1 => Origin::Width,
-                2 => Origin::Index,
-                3 => Origin::Overflow,
-                4 => Origin::Underflow,
-                _ => unreachable!(),
+    let (key, form, code) = match req {
+        Local::Width(k) => (k, 0u64, k.is_some() as u64),
+        Local::Word(a,limit) => match obligation(a,limit) {
+            Some((k,n)) => (Some(k),1,n),
+            None => (None,1,0),
+        },
+        Local::Call((k,r)) => {
+            let n = match r {
+                None => 0,
+                Some(Origin::Width) => 1,
+                Some(Origin::Index) => 2,
+                Some(Origin::Overflow) => 3,
+                Some(Origin::Underflow) => 4,
+                Some(Origin::Call) => 5,
             };
-            (k,why)
+            (Some(k),2,n)
         }
     };
-    register(table,key,reason)
+    let reason = match generated_ssa::omega_local_origin([form,code]).1[0] {
+        0 => return true,
+        1 => Origin::Width,
+        2 => Origin::Index,
+        3 => Origin::Overflow,
+        4 => Origin::Underflow,
+        5 => Origin::Call,
+        _ => unreachable!(),
+    };
+    register(table,key.unwrap(),reason)
 }
 
 #[derive(PartialEq,Debug)]
@@ -7818,14 +7852,17 @@ impl Checks {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == (used < 4096), r.1 == (used <= 4096),
-        r.2 == vstd::math::max(prior as int,vstd::math::max(depth_needed(pair.0),depth_needed(pair.1))),
+    ensures r.0 == if gap { if used < 4096 { 2int } else { 0 } }
+                       else { if used <= 4096 { 1int } else { 0 } },
+        r.1 == if r.0 == 2 {
+            vstd::math::max(prior as int,vstd::math::max(depth_needed(pair.0),depth_needed(pair.1)))
+        } else { prior as int },
 ))]
-pub(crate) fn registration(used: usize, prior: usize, pair: (Atom,Atom)) -> (bool,bool,usize) {
-    let (_, [fresh,duplicate,prefix]) = generated_validation::omega_register([
-        used as u64, prior as u64, needed(pair.0) as u64, needed(pair.1) as u64,
+pub(crate) fn registration(used: usize, prior: usize, pair: (Atom,Atom), gap: bool) -> (u64,usize) {
+    let (_, [action,prefix]) = generated_validation::omega_register([
+        used as u64, prior as u64, needed(pair.0) as u64, needed(pair.1) as u64, gap as u64,
     ]);
-    (fresh != 0,duplicate != 0,prefix as usize)
+    (action,prefix as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7833,9 +7870,10 @@ pub(crate) fn registration(used: usize, prior: usize, pair: (Atom,Atom)) -> (boo
     ensures final(table).valid(), old(table).registered(final(table),(key,reason),r),
 ))]
 pub(crate) fn register(table: &mut Checks, key: Edge, reason: Origin) -> bool {
-    let (fresh, duplicate, prefix) = registration(table.reasons.len(),table.prefix,key);
-    let Some(p) = table.vacancy(key) else { return duplicate; };
-    if !fresh { return false; }
+    let gap = table.vacancy(key);
+    let (action, prefix) = registration(table.reasons.len(),table.prefix,key,gap.is_some());
+    if action != 2 { return action == 1; }
+    let p = gap.unwrap();
     table.add(p,(key,reason),prefix);
     #[cfg(verus_keep_ghost)]
     proof! {
