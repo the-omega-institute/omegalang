@@ -12203,6 +12203,42 @@ fn type_cursor_binds_only_the_selected_width_and_returns_the_suffix() {
 }
 
 #[test]
+fn default_register_width_preserves_each_full_word_through_an_alias() {
+    let source = "type Regx=Reg[5]; type Words=Regx;
+        fn take(x:Words)->Reg[5,64] witness(x=[1,2,3,4,5])
+        requires x[0]<=1 ensures result==x {return x;}";
+    for text in [source.to_owned(), source.replace("Reg[5]", "Reg[5,64]")] {
+        let f = front::parse(&text).unwrap().remove(0);
+        proof::validate(&f).unwrap();
+        let x = [1, 256, 1 << 32, 1 << 63, u64::MAX];
+        let expected = (true, x.to_vec());
+        assert_eq!(native::interpret(&f, &x).unwrap(), expected);
+        assert_eq!(finite::encode(&f).unwrap().observe(&x).unwrap(), expected);
+    }
+}
+
+#[test]
+fn type_read_rejects_the_first_error_without_eating_a_following_type() {
+    use column::{Cursor, TypeError::{Extent, Literal, Malformed}};
+    for (text, error) in [
+        ("Nat[bad,0]", Malformed),
+        ("Reg[0,bad)", Malformed),
+        ("Reg[0,bad]", Literal),
+        ("Reg[bad,65]", Literal),
+        ("Reg[0,8]", Extent),
+        ("Reg[2,65]", Extent),
+        ("Nat[4097]", Extent),
+    ] {
+        let source = format!("{text}, Reg[2]");
+        let tokens = front::lex(&source).unwrap();
+        let mut at = Cursor { tokens: &tokens, position: 1 };
+        assert_eq!(at.read_type(None, false), Err(error), "{text}");
+        assert_eq!(at.position, 1);
+        assert!(std::ptr::eq(at.tokens, tokens.as_slice()));
+    }
+}
+
+#[test]
 fn signature_fields_preserve_flattened_order_and_witness_names() {
     let text = "type Wide=Nat[128]; type Duo=Reg[2,8];
         fn read(x:Wide,y:Duo,z:U64)->Wide witness(x=[1,2],y=[3,4],z=5)

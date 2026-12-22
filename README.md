@@ -27,9 +27,13 @@ A string also holds its decoded bytes, so `byte` reads them directly.
 
 Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are built-in type names. Declaring an alias with any of those names is an error, even when unused.
 
-[Type rules](bootstrap/expr.omega) recognize the name and delimiters.
-[Omega](bootstrap/operand.omega) then supplies the register flag, token
-count and positions of the length and width relative to the type name.
+[Type names](bootstrap/text.omega) select which delimiters to inspect.
+For example, `Nat` needs just the brackets. `Reg` also checks for a
+closing bracket after an optional second argument. The
+[type rules](bootstrap/expr.omega) return the form, register flag, token
+count, positions of the length and width, and defaults of one slot and
+64 bits. The cursor uses this result directly. The separate type
+enumeration is used only in the Verus specification.
 `U64` consumes one token. Both `Nat[B]` and `Reg[B]` consume four.
 In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
