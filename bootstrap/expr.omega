@@ -36,7 +36,7 @@ fn reduction(s:U64,m:U64,reg:U64,eq:U64,pending:U64,ready:U64) -> Reg[3]
 // A scalar may span many words. Wide arithmetic forbids registers.
 fn lanes(lreg: U64, left: U64, rreg: U64, right: U64, scalar: U64) -> U64
     witness(lreg=0,left=2,rreg=0,right=2,scalar=1)
-    requires lreg<=1 && rreg<=1 && scalar<=1 && left<=left && right<=right
+    requires lreg<=1 && rreg<=1 && scalar<=1
     ensures result == select(lreg==rreg,select(left==right,
         select(left<=64,select(scalar<=0,left,select(lreg<=0,left,0)),0),0),0)
 {
@@ -74,7 +74,7 @@ fn binding(bits:U64,width:U64,exact:U64,reg:U64,target:U64,slots:U64) -> U64
 // A declared destination has a fixed width and shape. Bind one value.
 fn materialize(bits:U64,reg:U64,n:U64,width:U64,target:U64,count:U64,fits:U64) -> U64
     witness(bits=0,reg=0,n=1,width=128,target=0,count=2,fits=1)
-    requires bits<=4096 && reg<=1 && n<=n && 1<=width && width<=4096 &&
+    requires bits<=4096 && reg<=1 && 1<=width && width<=4096 &&
         target<=1 && count<=64 && fits<=1
     ensures result==select(fits==1,binding(bits,common(bits,width,width),
         select(lanes(reg,n,target,count,select(width<=64,0,1))==0,0,1),reg,target,n),0)
@@ -87,7 +87,7 @@ fn materialize(bits:U64,reg:U64,n:U64,width:U64,target:U64,count:U64,fits:U64) -
 // Unsized lanes must be constants and fit before any word is copied.
 fn literal_fits(origin:U64,value:U64,cap:U64) -> U64
     witness(origin=1,value=255,cap=255)
-    requires origin<=2 && value<=value && cap<=cap
+    requires origin<=2
     ensures result==select(origin==1,select(value<=cap,1,0),0)
 {
     return select(origin==1,select(value<=cap,1,0),0);
@@ -109,7 +109,7 @@ fn sub_zero(tag:U64,ta:U64,a:U64,tb:U64,b:U64) -> U64
 // Check the original U64 values before the host narrows storage indices.
 fn extent(reg: U64, slots: U64, bits: U64) -> U64
     witness(reg=1,slots=2,bits=8)
-    requires reg<=1 && slots<=slots && bits<=bits
+    requires reg<=1
     ensures result == select(reg<=0,select(bits<=4096,bits,0),
         select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)))
 {
@@ -254,18 +254,17 @@ fn limb_source(plan:U64,pos:U64) -> U64
     return select(plan==1,1,select(pos<=0,1,2));
 }
 
-// Form 0 checks each independent lane. Forms 1 and 2 start and continue
-// a chain. Only its last flag needs an exactness check (carry 1, borrow 2).
-fn limb_plan(sub:U64, base:U64, bits:U64) -> Reg[3]
-    witness(sub=0,base=64,bits=65)
-    requires sub<=1 && 1<=bits && bits<=4096 && base<=4032 && base<=bits
-    ensures result==[select(bits<=64,0,select(base<=0,1,2)),
-        select(bits<=64,0,select(bits<=base+64,select(sub==1,2,1),0)),
-        select(bits<=64,bits,select(base+64<=bits,0,bits-base))]
+// The one-based slot and live width come from step and live.
+// Low form, high form (0 skips), previous flag, immediate width,
+// exactness check (1 carry, 2 borrow), then the partial top width.
+fn limb_plan(sub:U64,i:U64,n:U64,bits:U64,w:U64) -> Reg[6]
+    witness(sub=1,i=2,n=2,bits=65,w=1)
+    requires sub<=1
+    ensures result==[select(bits<=64,0,1),select(bits<=64,0,2),
+        select(bits<=64,0,select(i<=1,0,1)),select(bits<=64,bits,0),
+        select(bits<=64,0,select(i==n,sub+1,0)),select(bits<=64,0,select(w<=63,w,0))]
 {
-    let end=base+64;
-    let exact=select(sub==1,2,1);
-    return [select(bits<=64,0,select(base<=0,1,2)),
-            select(bits<=64,0,select(bits<=end,exact,0)),
-            select(bits<=64,bits,select(end<=bits,0,bits-base))];
+    return [select(bits<=64,0,1),select(bits<=64,0,2),
+        select(bits<=64,0,select(i<=1,0,1)),select(bits<=64,bits,0),
+        select(bits<=64,0,select(i==n,sub+1,0)),select(bits<=64,0,select(w<=63,w,0))];
 }
