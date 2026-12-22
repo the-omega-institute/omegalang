@@ -5501,17 +5501,59 @@ fn delayed_contract_and_qualified_call_keep_original_token_ranges() {
 
     let decl = front::lex("module top::math; fn").unwrap();
     let start = Cursor { tokens: &decl, position: 7 };
-    let path = start.path(12, true).unwrap();
+    let path = start.enclosed_path(12, true).unwrap();
     assert!(std::ptr::eq(path, &decl[1..4]));
-    for end in [6, 7, 9, 14] { assert!(start.path(end, true).is_none()); }
+    for end in [6, 7, 9, 14, usize::MAX] { assert!(start.enclosed_path(end, true).is_none()); }
     let call = front::lex("top::math::add(").unwrap();
     let mut ci = Cursor { tokens: &call, position: 20 };
-    assert!(column::same_path(path, ci.path(23, false).unwrap()));
-    assert!(!column::same_path(path, ci.path(21, false).unwrap()));
+    let module = ci.enclosed_path(26, false).unwrap();
+    assert!(std::ptr::eq(module, &call[..3]));
+    assert!(column::same_path(path, module));
+    for end in [0, 20, 23, 27, usize::MAX] { assert!(ci.enclosed_path(end, false).is_none()); }
+    let short = front::lex("top::add(").unwrap();
+    let single = Cursor { tokens: &short, position: 20 };
+    assert!(!column::same_path(path, single.enclosed_path(24, false).unwrap()));
     assert!(!column::same_path(path, &front::lex("top::mathx").unwrap()));
     ci.take(5, Slot::Span).unwrap();
     assert_eq!(ci.take(1, Slot::Operand(1)).unwrap()[0].raw, "(");
     assert_eq!(ci.position, 26);
+}
+
+#[test]
+fn contract_search_preserves_the_first_brace_and_the_original_cursor_on_failure() {
+    use column::Cursor;
+    let input = format!("{}{{", "x ".repeat(4095));
+    let ts = front::lex(&input).unwrap();
+    let open = ts[4095].body;
+    let mut full = Cursor { tokens: &ts, position: 0 };
+    let mut prefix = full.defer(open).unwrap();
+    assert_eq!(full.position, 4096);
+    assert!(full.tokens.is_empty());
+    assert!(full.defer(open).is_none());
+    assert_eq!(full.position, 4096);
+    assert!(prefix.defer(open).is_none());
+    assert!(std::ptr::eq(prefix.tokens, &ts[..4095]));
+    assert_eq!(prefix.position, 0);
+    let mut last = Cursor { tokens: &ts[4095..], position: 4095 };
+    let empty = last.defer(open).unwrap();
+    assert!(empty.tokens.is_empty());
+    assert_eq!((empty.position, last.position), (4095,4096));
+}
+
+#[test]
+fn module_and_call_match_only_when_all_path_components_match() {
+    use column::{Cursor, same_path};
+    let ts = front::lex("module top::math::limits;").unwrap();
+    let path = Cursor { tokens: &ts, position: 4089 }.enclosed_path(4096, true).unwrap();
+    for (s, equal) in [("top::math::limits::f(",true), ("Top::math::limits::f(",false),
+        ("top::matx::limits::f(",false), ("top::math::limitz::f(",false),
+        ("top::math::f(",false), ("top::math::limits::more::f(",false)] {
+        let call = front::lex(s).unwrap();
+        let at = Cursor { tokens: &call, position: 4096 - call.len() };
+        let value = at.enclosed_path(4096,false).unwrap();
+        assert_eq!(same_path(path,value),equal,"{s}");
+        assert_eq!(same_path(value,path),equal,"{s}");
+    }
 }
 
 #[test]

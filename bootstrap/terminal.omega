@@ -155,15 +155,6 @@ fn consume(pos:U64,left:U64,span:U64,want:U64,seen:U64) -> Reg[3]
     return [event,step,pos+step];
 }
 
-// A declaration drops 'module' and ';'. A qualified call records the
-// full path before the final separator. Neither path can be empty.
-fn capture(count:U64,decl:U64) -> Reg[3]
-    witness(count=5,decl=1) requires decl<=1 && decl<=count && count<=4096
-    ensures result==[select(count<=decl+decl,0,1),decl,count-decl]
-{
-    return [select(count<=decl+decl,0,1),decl,count-decl];
-}
-
 // Signature start, type annotation, witness assignment and result binding.
 // Translate expr.delimiter to the corresponding operand slot.
 fn layout(delimiter:U64) -> Reg[6]
@@ -210,12 +201,12 @@ fn opening(action:U64,path:U64,form:U64,shifted:U64,dot:U64,valid:U64) -> Reg[2]
 
 // At a qualified name, validate each component before looking beyond it.
 // 0 bad identifier, 2 shadow, 1 another component, 3 call, 4 missing '('.
-fn component(check:U64,more:U64,opened:U64) -> U64
-    witness(check=1,more=1,opened=0)
-    requires check<=2 && more<=1 && opened<=1
-    ensures result==select(check==1,select(more==1,1,select(opened==1,3,4)),check)
+fn component(check:U64,more:U64,opened:U64,i:U64) -> Reg[2]
+    witness(check=1,more=1,opened=0,i=2)
+    requires check<=2 && more<=1 && opened<=1 && i<=4096
+    ensures result==[select(check==1,select(more==1,1,select(opened==1,3,4)),check),i+2]
 {
-    return select(check==1,select(more==1,1,select(opened==1,3,4)),check);
+    return [select(check==1,select(more==1,1,select(opened==1,3,4)),check),i+2];
 }
 
 // Prefix tags from opening. A name enters only after call resolution.
