@@ -610,6 +610,17 @@ before binding. A countdown has one step and reads its own exit clause.
 For example, an invalid `else` is reported before a malformed `ensures`,
 even though the contract appears first in the file.
 
+Statements, predicates and expressions advance the cursor passed by
+[the syntax reader](src/syntax.rs). Each expression borrows one set of
+names, type aliases and visible functions. A fold can introduce a local
+binding, but a function body cannot lend its locals to a deferred
+contract. For example, a fold whose accumulator has type `Nat[W]` can
+establish use of the width in a precondition or body. Reading that type
+only in a postcondition leaves the parameter unused. Verus checks that
+a successful expression advances the cursor and preserves any previous
+use of the width. It assumes [Rust](src/front.rs) supplies the correct
+initial scope and binds the actual SSA nodes.
+
 Rust supplies the current instruction and both leading token marks,
 using zero for an empty stream. [Omega](bootstrap/tokens.omega) selects
 the body or saved contract, the next step and the action. The end of the
