@@ -270,19 +270,7 @@ fn compare(
     Ok(report)
 }
 
-// Host names for the slots of column::outputs. Leave private driver checks in staging.
-const OUTPUTS: [&str; 10] = [
-    "replay",
-    "finite",
-    "module.rs",
-    "driver.rs",
-    "target.mm0",
-    "proof.mm1",
-    "proof.mmb",
-    "impl.rs",
-    "native",
-    "report.json",
-];
+use column::OUTPUTS;
 
 // verus-boundary 875e3f81df53ea21f9ba2785fbf850a762d35baf3190a7b80f309f9e1363bb1d Move the planned files and restore previous outputs on a failed rename.
 fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()> {

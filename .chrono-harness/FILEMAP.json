@@ -754,6 +754,26 @@
       ]
     },
     {
+      "path": "src/selfhost.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ]
+    },
+    {
       "path": "src/limits.rs",
       "owner": "compiler",
       "surface": "product",
