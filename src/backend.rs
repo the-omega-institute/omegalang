@@ -494,36 +494,21 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
         };
         let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
         let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
-        let (_, [action,x,y]) = generated_emit::omega_row_test([phase,left,right]);
+        let (_, [action,sub,x,y]) = generated_emit::omega_row_test([phase,left,right]);
         if action == 0 { return Err(BoundError::Premise(left, right)); }
         if action == 3 { return Err(BoundError::Local); }
-        cells.push(Cell { op: Op::Sub, x, y });
+        cells.push(conversion_cell(sub,x,y));
         if action == 2 { return Ok(false); }
         i += 1;
     }
     Ok(true)
 }
 
-/// Each accepted iteration preserves the invariant and decreases the measure.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.is_some() == (x <= invariant && 0 < step <= guard <= x),
-        r.is_some() ==> r.unwrap() < x && r.unwrap() <= invariant,
-        r.is_some() ==> r.unwrap() + step == x,
+    ensures r == (Cell { op: if sub == 0 { Op::Add } else { Op::Sub }, x, y }),
 ))]
-fn countdown_step(x: u64, invariant: u64, guard: u64, step: u64) -> Option<u64> {
-    if x <= invariant && step > 0 && step <= guard && guard <= x {
-        Some(x - step)
-    } else {
-        None
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (x <= invariant && x < guard && x < exit),
-))]
-fn countdown_exit(x: u64, invariant: u64, guard: u64, exit: u64) -> bool {
-    x <= invariant && x < guard && x < exit
+fn conversion_cell(sub: u64, x: u64, y: u64) -> Cell {
+    Cell { op: if sub == 0 { Op::Add } else { Op::Sub }, x, y }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -549,14 +534,21 @@ verus! {
         }
     }
 
-    pub open spec fn counted(c: Countdown, start: u64, before: Seq<Cell>, cs: Seq<Cell>) -> bool {
+    // All outcomes stop just after a guard. A rejected step must not
+    // append the subtraction it would have performed.
+    pub open spec fn reached_guard(c: Countdown, start: u64, before: Seq<Cell>, cs: Seq<Cell>) -> bool {
         let n = (cs.len() - before.len() - 1) / 2;
         let x = start - n * c.step;
         &&& cs.len() == before.len() + 2*n + 1
         &&& loop_prefix(c,start,before,cs,n)
         &&& n > 0 ==> 0 < c.step <= c.guard
-        &&& x <= c.invariant && x < c.guard && x < c.exit
         &&& cs.last().op == Op::Sub && cs.last().x == x && cs.last().y == c.guard
+    }
+
+    pub open spec fn counted(c: Countdown, start: u64, before: Seq<Cell>, cs: Seq<Cell>) -> bool {
+        let x = cs.last().x;
+        &&& reached_guard(c,start,before,cs)
+        &&& x <= c.invariant && x < c.guard && x < c.exit
     }
 }
 
@@ -564,7 +556,17 @@ verus! {
     requires c.guard > 0,
     ensures
         start <= c.invariant && 0 < c.step <= c.guard <= c.exit ==> r.is_ok(),
-        r.is_ok() ==> counted(c,start,old(cells)@,final(cells)@),
+        reached_guard(c,start,old(cells)@,final(cells)@),
+        ({
+            let x = final(cells)@.last().x;
+            match r {
+                Ok(()) => counted(c,start,old(cells)@,final(cells)@),
+                Err(CountdownError::Step) => c.guard <= x
+                    && !(x <= c.invariant && 0 < c.step <= c.guard),
+                Err(CountdownError::Exit) => x < c.guard
+                    && !(x <= c.invariant && x < c.exit),
+            }
+        }),
 ))]
 pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Result<(), CountdownError> {
     let mut x = start;
@@ -583,17 +585,18 @@ pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Resu
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((x,));
-        let (_, [count, value, guard, step]) = generated_emit::omega_row_loop([c.guard, x, c.step]);
+        let [action,sub,value,guard,step] =
+            generated_emit::omega_row_loop([c.guard,x,c.step,c.invariant,c.exit]).1;
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
-        cells.push(Cell { op: Op::Sub, x: value, y: guard });
-        if count == 1 {
-            return if countdown_exit(x, c.invariant, c.guard, c.exit) { Ok(()) }
-                else { Err(CountdownError::Exit) };
+        cells.push(conversion_cell(sub,value,guard));
+        match action {
+            0 => return Err(CountdownError::Exit),
+            1 => return Ok(()),
+            2 => cells.push(conversion_cell(sub,value,step)),
+            _ => return Err(CountdownError::Step),
         }
-        let Some(next) = countdown_step(x, c.invariant, c.guard, c.step)
-            else { return Err(CountdownError::Step) };
-        cells.push(Cell { op: Op::Sub, x: value, y: step });
+        let [next] = generated_emit::omega_decrease([value,step]).1;
         #[cfg(verus_keep_ghost)]
         proof! {
             let n = (prior@.len() - old(cells)@.len()) / 2;
@@ -4751,8 +4754,8 @@ impl TraceStep {
             1 => return Err(TraceError::Overflow),
             _ => return Err(TraceError::Carry),
         }
-        if n > 0 { cells.push(Cell { op: if s == 0 { Op::Add } else { Op::Sub }, x: l, y: r }); }
-        if n > 1 { cells.push(Cell { op: if t == 0 { Op::Add } else { Op::Sub }, x: pick, y: q }); }
+        if n > 0 { cells.push(conversion_cell(s,l,r)); }
+        if n > 1 { cells.push(conversion_cell(t,pick,q)); }
         temps.push(write);
         #[cfg(verus_keep_ghost)]
         proof! {
