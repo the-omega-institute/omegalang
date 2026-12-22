@@ -111,26 +111,13 @@ fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
         select(table==2,select(old[2]<=0,select(pos<=3,pos,0),old[2]),old[2])];
 }
 
-// A colliding slot cannot supply any mark or lookahead bit.
-// Apply the same whole-word match to all three vocabularies.
-fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[9]
+// Apply a whole-word hit to all three vocabularies.
+fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[3]
     witness(hit=1,operand=8,body=8,header=0)
     requires hit<=1 && operand<=20 && body<=33 && header<=3
-    ensures result==[select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0),
-        select(select(hit==1,operand,0)==5,41,select(select(hit==1,operand,0)==8,44,
-            select(select(hit==1,operand,0)==9,91,select(select(hit==1,operand,0)==10,93,0)))),
-        select(select(hit==1,header,0)==1,1,0),select(select(hit==1,operand,0)==1,1,0),
-        select(select(hit==1,header,0)==2,1,0),select(select(hit==1,header,0)==3,1,0),
-        select(select(hit==1,operand,0)==8,1,0)]
+    ensures result==[select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0)]
 {
-    let mark=select(hit==1,operand,0);
-    let command=select(hit==1,body,0);
-    let extra=select(hit==1,header,0);
-    let bracket=select(mark==9,91,select(mark==10,93,0));
-    let sep=select(mark==5,41,select(mark==8,44,bracket));
-    return [mark,command,extra,sep,select(extra==1,1,0),select(mark==1,1,0),
-        select(extra==2,1,0),select(extra==3,1,0),
-        select(mark==8,1,0)];
+    return [select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0)];
 }
 
 // Binding errors take precedence over the lexical class and reserved name.
@@ -241,4 +228,21 @@ fn lane_end(sep:U64,room:U64,fits:U64) -> U64
     ensures result==select(sep==10,select(fits==1,2,3),select(room==1,1,0))
 {
     return select(sep==10,select(fits==1,2,3),select(room==1,1,0));
+}
+
+// Read up to five pairs of operand and signature marks. Missing entries
+// are zero. Return the continuation and the number of tokens to consume.
+// Duplicate parameters take priority over malformed punctuation.
+fn signature(m:Reg[10],fresh:U64) -> Reg[2]
+    witness(m=[5,0,0,1,1,0,0,2,8,0],fresh=1)
+    requires fresh<=1
+    ensures result==[select(fresh<=0,4,select(m[0]==8,1,select(m[0]==5,
+        select(m[3]==1,select(m[4]==1,select(m[7]==2,select(m[8]==8,3,0),0),2),0),0))),
+        select(result[0]==3,5,select(result[0]<=2,result[0],0))]
+{
+    let pair=select(m[7]==2,select(m[8]==8,3,0),0);
+    let ret=select(m[3]==1,select(m[4]==1,pair,2),0);
+    let step=select(m[0]==8,1,select(m[0]==5,ret,0));
+    let action=select(fresh<=0,4,step);
+    return [action,select(action==3,5,select(action<=2,action,0))];
 }

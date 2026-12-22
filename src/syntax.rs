@@ -878,6 +878,7 @@ verus! {
         }
     }
 
+    #[verifier::opaque]
     pub open spec fn pending_alias<'a>(head: Cursor<'a>, types: &Symbols<Type>, ty: Type, i: usize) -> bool {
         exists|a: Cursor<'a>, b: Cursor<'a>| {
             &&& suffix_of(head,a) && a.position == head.position + 3
@@ -933,6 +934,7 @@ impl<'a> Cursor<'a> {
                 }
             },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(crate) fn heading(&mut self, first: usize, exports: usize, types: &Symbols<Type>)
         -> Result<Heading<'a>, StreamError<'a>>
     {
@@ -995,12 +997,15 @@ impl<'a> Cursor<'a> {
                     proof! { type_suffix(*self,*self,at); }
                     let (ty,_) = at.resolved_type(types,None,false).map_err(|e| Signature(e,word))?;
                     alias = Some(ty);
+                    i = at.position - self.position;
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        type_suffix(*self,start,at);
-                        assert(reads(start,at,None,*types,false,ty,false));
+                        assert(pending_alias(*self,types,ty,i)) by {
+                            reveal(pending_alias);
+                            type_suffix(*self,start,at);
+                            assert(reads(start,at,None,*types,false,ty,false));
+                        }
                     }
-                    i = at.position - self.position;
                     continue;
                 }
                 5 => key = word,
@@ -5179,15 +5184,15 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn parsed_form(word: Seq<u8>, bind: bool, open: u8, sep: u8, close: u8) -> TypeForm {
+pub open spec fn parsed_form(word: Seq<u8>, bind: bool, open: u64, sep: u64, close: u64) -> TypeForm {
         if word.len() == 3 && word[0] == b'U' && word[1] == b'6' && word[2] == b'4' {
             if bind { TypeForm::Invalid } else { TypeForm::U64 }
         } else if word.len() == 3 && word[0] == b'N' && word[1] == b'a' && word[2] == b't' {
-            if !bind && open == 91 && sep == 93 { TypeForm::Natural } else { TypeForm::Invalid }
+            if !bind && open == 9 && sep == 10 { TypeForm::Natural } else { TypeForm::Invalid }
         } else if word.len() == 3 && word[0] == b'R' && word[1] == b'e' && word[2] == b'g' {
-            if bind || open != 91 { TypeForm::Invalid }
-            else if sep == 93 { TypeForm::Register }
-            else if sep == 44 && close == 93 { TypeForm::SizedRegister }
+            if bind || open != 9 { TypeForm::Invalid }
+            else if sep == 10 { TypeForm::Register }
+            else if sep == 8 && close == 10 { TypeForm::SizedRegister }
             else { TypeForm::Invalid }
         } else { TypeForm::Alias }
     }
@@ -5208,18 +5213,18 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if 0 < offset < ts.len() { ts[offset as int].look.sep as int } else { 0int }),
+    ensures r == (if 0 < offset < ts.len() { ts[offset as int].operand as int } else { 0int }),
 ))]
 fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
-    if offset > 0 && offset < ts.len() as u64 { ts[offset as usize].look.sep as u64 } else { 0 }
+    if offset > 0 && offset < ts.len() as u64 { ts[offset as usize].operand } else { 0 }
 }
 
 /// Declarations have no lookahead. References use the punctuation for this spelling.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures layout_for(parsed_form(word@, bind,
-        if ts.len() > 1 { ts[1].look.sep } else { 0 },
-        if ts.len() > 3 { ts[3].look.sep } else { 0 },
-        if ts.len() > 5 { ts[5].look.sep } else { 0 }), r),
+        if ts.len() > 1 { ts[1].operand } else { 0 },
+        if ts.len() > 3 { ts[3].operand } else { 0 },
+        if ts.len() > 5 { ts[5].operand } else { 0 }), r),
 ))]
 fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
     let (a, b, c) = if word.len() == 3 { (word[0], word[1], word[2]) } else { (0, 0, 0) };
@@ -5229,20 +5234,6 @@ fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
     generated_expr::omega_type_form([
         head, bind as u64, type_mark(ts, open), type_mark(ts, sep), type_mark(ts, close),
     ]).1
-}
-
-/// Token count after a parameter. Zero rejects the signature.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if sep == b',' { 1int }
-        else if sep != b')' || !arrow { 0int }
-        else if !open { 2int }
-        else if flag && comma { 5int } else { 0int }),
-))]
-pub fn signature(sep: u8, arrow: bool, open: bool, flag: bool, comma: bool) -> usize {
-    let (_, [tokens]) = generated_expr::omega_signature([
-        sep as u64, arrow as u64, open as u64, flag as u64, comma as u64,
-    ]);
-    tokens as usize
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5279,37 +5270,31 @@ pub fn storage(reg: bool, length: u64, bits: u64) -> Option<(usize, u16)> {
     Some((words as usize, width))
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.0 == (if !fresh { 4int } else if sep == b',' { 1int }
-            else if sep != b')' || !arrow { 0int } else if !open { 2int }
-            else if flag && comma { 3int } else { 0int }),
-        1 <= r.0 <= 3 ==> r.1 == (if r.0 == 3 { 5int } else { r.0 as int }),
-))]
-pub fn header(fresh: bool, sep: u8, arrow: bool, open: bool, flag: bool, comma: bool) -> (u64, usize) {
-    let span = signature(sep, arrow, open, flag, comma);
-    let (_, [action]) = generated_operand::omega_header([span as u64, fresh as u64]);
-    (action, span)
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn parameter_action(ts: Seq<Token<'_>>, fresh: bool) -> u64 {
         if !fresh { 4 }
-        else if ts.len() > 0 && ts[0].look.sep == b',' { 1 }
-        else if ts.len() < 2 || ts[0].look.sep != b')' || !ts[1].look.arrow { 0 }
-        else if ts.len() < 3 || !ts[2].look.open { 2 }
-        else if ts.len() >= 5 && ts[3].look.flag && ts[4].look.comma { 3 }
+        else if ts.len() > 0 && ts[0].operand == 8 { 1 }
+        else if ts.len() < 2 || ts[0].operand != 5 || ts[1].header != 1 { 0 }
+        else if ts.len() < 3 || ts[2].operand != 1 { 2 }
+        else if ts.len() >= 5 && ts[3].header == 2 && ts[4].operand == 8 { 3 }
         else { 0 }
     }
 
     pub open spec fn witness_entry(ts: Seq<Token<'_>>, pair: bool) -> Result<bool, (u64, usize)> {
         let at = pair as int;
         if pair && (ts.len() == 0 || ts[0].operand != 5) { Err((5, 0)) }
-        else if ts.len() <= at || !ts[at].look.witness { Ok(false) }
+        else if ts.len() <= at || ts[at].header != 3 { Ok(false) }
         else if ts.len() <= at + 1 || ts[at + 1].operand != 1 { Err((1, (at + 1) as usize)) }
         else { Ok(true) }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if pos < ts.len() { (ts[pos as int].operand,ts[pos as int].header) } else { (0u64,0u64) }),
+))]
+fn signature_marks(ts: &[Token<'_>], pos: usize) -> (u64,u64) {
+    if pos < ts.len() { (ts[pos].operand,ts[pos].header) } else { (0,0) }
 }
 
 impl<'a> Cursor<'a> {
@@ -5327,10 +5312,15 @@ impl<'a> Cursor<'a> {
     ))]
     pub fn after_parameter(&mut self, fresh: bool) -> u64 {
         let ts = self.tokens;
-        let (action, span) = header(fresh, if ts.is_empty() { 0 } else { ts[0].look.sep },
-            ts.len() >= 2 && ts[1].look.arrow, ts.len() >= 3 && ts[2].look.open,
-            ts.len() >= 4 && ts[3].look.flag, ts.len() >= 5 && ts[4].look.comma);
-        if 1 <= action && action <= 3 { self.take(span, Slot::Span).unwrap(); }
+        let (a,b) = signature_marks(ts,0);
+        let (c,d) = signature_marks(ts,1);
+        let (e,f) = signature_marks(ts,2);
+        let (g,h) = signature_marks(ts,3);
+        let (i,j) = signature_marks(ts,4);
+        let (_, [action, span]) = generated_terminal::omega_signature([
+            a,b,c,d,e,f,g,h,i,j,fresh as u64,
+        ]);
+        if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
         action
     }
 
@@ -5348,15 +5338,12 @@ impl<'a> Cursor<'a> {
     ))]
     pub fn after_result(&mut self, at: usize, open: usize) -> Result<bool, (u64, usize)> {
         let ts = self.tokens;
-        let closed = !ts.is_empty() && ts[0].operand == 5;
-        let given = at < ts.len() && ts[at].look.witness;
-        let opened = open < ts.len() && ts[open].operand == 1;
-        let (_, [mark, offset, span]) = generated_operand::omega_result_header([
-            at as u64, closed as u64, given as u64, opened as u64,
+        let (_, [mark, offset, span, given]) = generated_operand::omega_result_header([
+            at as u64, signature_marks(ts,0).0, signature_marks(ts,at).1, signature_marks(ts,open).0,
         ]);
         if mark != 0 { return Err((mark, offset as usize)); }
         if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
-        Ok(given)
+        Ok(given == 1)
     }
 }
 
@@ -9871,22 +9858,19 @@ impl<'a> Cursor<'a> {
         let [offset,second,span] = generated_decl::omega_window([prior]).1;
         let (i,j) = (offset as usize,second as usize);
         if span == 0 { return Ok(Field::Output(i,j)); }
-        let marks = layout(0);
-        let first = if ts.is_empty() { "" } else { ts[0].raw };
-        let open = !ts.is_empty() && ts[0].operand == marks[0];
         let name = if i < ts.len() { ts[i].raw } else { "" };
         let id = if i < ts.len() {
             identifier(ts[i].kind, ts[i].operand, bound_spelling(name, binding))
         } else { 0 };
-        let colon = j < ts.len() && ts[j].operand == marks[1];
-        let (_, [op]) = generated_decl::omega_field([offset,open as u64,
-            (i < ts.len()) as u64,id,colon as u64]);
+        let (_, [op]) = generated_decl::omega_field([
+            offset, signature_marks(ts, 0).0, (i < ts.len()) as u64, id, signature_marks(ts, j).0,
+        ]);
         match op {
-            0 => Err(SignatureError::Mark(marks[0], first)),
+            0 => Err(SignatureError::Mark(layout(0)[0], if ts.is_empty() { "" } else { ts[0].raw })),
             1 => Err(SignatureError::Type(TypeError::Eof)),
             2 => Err(SignatureError::Shadow(name)),
             3 => Err(SignatureError::Identifier(name)),
-            4 => Err(SignatureError::Mark(marks[1], if j < ts.len() { ts[j].raw } else { "" })),
+            4 => Err(SignatureError::Mark(layout(0)[1], if j < ts.len() { ts[j].raw } else { "" })),
             5 => {
                 self.take(span as usize, Slot::Span).unwrap();
                 #[cfg(verus_keep_ghost)]
@@ -9962,9 +9946,9 @@ verus! {
 
     pub open spec fn source_form(ts: Seq<Token<'_>>) -> TypeForm {
         parsed_form(type_arg(ts, 0), false,
-            if ts.len() > 1 { ts[1].look.sep } else { 0 },
-            if ts.len() > 3 { ts[3].look.sep } else { 0 },
-            if ts.len() > 5 { ts[5].look.sep } else { 0 })
+            if ts.len() > 1 { ts[1].operand } else { 0 },
+            if ts.len() > 3 { ts[3].operand } else { 0 },
+            if ts.len() > 5 { ts[5].operand } else { 0 })
     }
 
     pub open spec fn type_read(ts: Seq<Token<'_>>, binding: Option<(&[u8], u64)>,

@@ -12286,6 +12286,42 @@ fn signature_windows_distinguish_a_type_from_the_following_witness() {
 }
 
 #[test]
+fn signature_uses_whole_tokens_and_leaves_the_next_field_intact() {
+    use column::Cursor;
+    for (text, action, rest) in [
+        (", x:U64", 1, "x"),
+        (") -> boolx", 2, "boolx"),
+        (") -> ( bool , U64", 3, "U64"),
+        (") -> ( boolx , U64", 0, ")"),
+        (") -> ( bool [ U64", 0, ")"),
+        (") => ( bool , U64", 0, ")"),
+        ("[ x:U64", 0, "["),
+    ] {
+        let ts = front::lex(text).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 4096 - ts.len() };
+        assert_eq!(at.after_parameter(false), 4, "{text}");
+        assert_eq!(at.tokens.len(), ts.len());
+        assert_eq!(at.after_parameter(true), action, "{text}");
+        assert_eq!(at.tokens[0].raw, rest, "{text}");
+        assert_eq!(at.position + at.tokens.len(), 4096);
+    }
+    for (text, pair, entry, rest) in [
+        (") witness ( x", 1, Ok(true), "x"),
+        (") wxtness ( x", 1, Ok(false), "wxtness"),
+        ("witness ( x", 0, Ok(true), "x"),
+        ("witnessx ( x", 0, Ok(false), "witnessx"),
+        (") witness [ x", 1, Err((1,2)), ")"),
+        ("] witness ( x", 1, Err((5,0)), "]"),
+    ] {
+        let ts = front::lex(text).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 4096 - ts.len() };
+        assert_eq!(at.after_result(pair, pair+1), entry, "{text}");
+        assert_eq!(at.tokens[0].raw, rest, "{text}");
+        assert_eq!(at.position + at.tokens.len(), 4096);
+    }
+}
+
+#[test]
 fn signature_cursor_checks_arity_and_reports_the_first_wrong_delimiter() {
     use column::Cursor;
     let ts = front::lex(") -> ( bool , U64 ) witness ( x = 1 )").unwrap();
@@ -13520,19 +13556,17 @@ fn grammar_registration_preserves_prior_marks_on_rejection() {
         ("x", 3, 1), ("x", usize::MAX, usize::MAX), ("", 2, 1), ("0123456789", 2, 1),
     ] {
         assert!(!words.register(word.as_bytes(), table, pos));
-        assert_eq!(words.recognize(b"result").0, [14, 23, 0]);
+        assert_eq!(words.recognize(b"result"), [14, 23, 0]);
         assert_eq!(words.word(0, 14), b"result");
         assert_eq!(words.word(1, 23), b"result");
-        assert_eq!(words.recognize(b"other").0, [0; 3]);
-        assert_eq!(words.recognize(b"resxlt").0, [0; 3]);
-        assert_eq!(words.recognize(b"x").0, [0; 3]);
+        assert_eq!(words.recognize(b"other"), [0; 3]);
+        assert_eq!(words.recognize(b"resxlt"), [0; 3]);
+        assert_eq!(words.recognize(b"x"), [0; 3]);
     }
     assert!(words.register(b"x", 0, 20));
     assert!(words.register(b"x", 1, 33));
     assert!(words.register(b"x", 2, 3));
-    let (m, look) = words.recognize(b"x");
-    assert_eq!(m, [20, 33, 3]);
-    assert!(look.witness);
+    assert_eq!(words.recognize(b"x"), [20, 33, 3]);
 }
 
 #[test]
@@ -13571,7 +13605,7 @@ fn grammar_crosses_body_fragments_without_resetting_marks() {
         for pos in 1..=last {
             let raw = words.word(table, pos);
             assert!(!raw.is_empty());
-            assert_eq!(words.recognize(raw).0[table], pos as u64);
+            assert_eq!(words.recognize(raw)[table], pos as u64);
         }
         for unused in last+1..=33 { assert!(words.word(table, unused).is_empty()); }
     }
@@ -13601,11 +13635,7 @@ fn grammar_collection_keeps_original_slices_and_decoded_text_in_order() {
         assert_eq!((t.raw, t.operand, t.body), (raw, operand, body));
         start = offset + raw.len();
         assert_eq!(t.decoded.as_deref(), matches!(i, 2 | 3).then_some("水".as_bytes()));
-        assert_eq!(t.look.arrow, i == 5);
-        assert_eq!(t.look.open, i == 6);
-        assert_eq!(t.look.flag, i == 7);
-        assert_eq!(t.look.comma, i == 8);
-        assert_eq!(t.look.witness, i == 9);
+        assert_eq!(t.header, match i { 5 => 1, 7 => 2, 9 => 3, _ => 0 });
     }
 }
 
@@ -13625,7 +13655,7 @@ fn grammar_marks_require_exact_spelling_across_all_three_tables() {
     }
     let check = |raw: &[u8]| {
         let expected = words.get(raw).copied().unwrap_or_default();
-        assert_eq!(front::WORDS.recognize(raw).0, expected, "{raw:?}");
+        assert_eq!(front::WORDS.recognize(raw), expected, "{raw:?}");
     };
     for &word in words.keys() {
         check(word);

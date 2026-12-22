@@ -175,22 +175,21 @@ fn regroup(enabled:U64,body:U64,size:U64,checks:U64,left:U64,right:U64) -> U64
 fn window(prior:U64) -> Reg[3]
     witness(prior=3) requires prior<=3
     ensures result==[select(prior==0,1,select(prior==3,1,0)),
-        select(prior==0,1,select(prior==3,1,0))+1,
-        select(prior<=1,select(prior==0,1,select(prior==3,1,0))+2,0)]
+        result[0]+1,select(prior<=1,result[0]+2,0)]
 {
     let at=select(prior==0,1,select(prior==3,1,0));
     return [at,at+1,select(prior<=1,at+2,0)];
 }
 
-// Check the opening, name, shadow and colon before reading a type.
-fn field(first:U64,opened:U64,present:U64,id:U64,colon:U64) -> U64
-    witness(first=1,opened=1,present=1,id=1,colon=1)
-    requires first<=1 && opened<=1 && present<=1 && id<=2 && colon<=1
-    ensures result==select(first<=opened,
-        select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5)))),0)
+// Operand marks 1 and 18 are '(' and ':'. Only the first field needs '('.
+fn field(first:U64,start:U64,present:U64,id:U64,after:U64) -> U64
+    witness(first=1,start=1,present=1,id=1,after=18)
+    requires first<=1 && present<=1 && id<=2
+    ensures result==select(first<=select(start==1,1,0),
+        select(present<=0,1,select(id==2,2,select(id<=0,3,select(after==18,5,4)))),0)
 {
-    let head=select(present<=0,1,select(id==2,2,select(id<=0,3,select(colon<=0,4,5))));
-    return select(first<=opened,head,0);
+    let head=select(present<=0,1,select(id==2,2,select(id<=0,3,select(after==18,5,4))));
+    return select(first<=select(start==1,1,0),head,0);
 }
 
 // The tail of a scalar constrains only its final word. Every register

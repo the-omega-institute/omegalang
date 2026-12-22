@@ -747,7 +747,18 @@ remaining tokens, skipping the closing parenthesis for a pair.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
-[Omega](bootstrap/decl.omega) reads the opening parenthesis, each name and colon, and selects the return form after the last parameter. The [type reader](src/syntax.rs) resolves a type before checking for a duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64` in both positions the duplicate wins even when the final delimiter is missing. A pair closes before the optional `witness(`.
+[Omega](bootstrap/decl.omega) checks the opening parenthesis, name and colon.
+The [type reader](src/syntax.rs) resolves a type before checking for a
+duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64`
+in both positions the duplicate wins even when the final delimiter is missing.
+
+Rust supplies the operand and signature marks of up to five tokens, using
+zeros beyond the end. [Omega](bootstrap/terminal.omega) reads these marks
+directly. It consumes one token for `,`, two for `) ->` or five for
+`) -> (bool,`. A duplicate or malformed continuation consumes none.
+After the result type, [Omega](bootstrap/operand.omega) checks the closing
+parenthesis of a pair before the optional `witness(`. A near match such as
+`witnessx` remains available to the next reader.
 
 [Verus](src/syntax.rs) checks the complete read from the opening parenthesis
 through the optional witness. The proof assumes correctly marked tokens

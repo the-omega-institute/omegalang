@@ -219,28 +219,19 @@ fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64
     return select(reg==1,length,select(tail<=0,whole,whole+1));
 }
 
-// Duplicate names (4) take precedence over a malformed continuation (0).
-// Spans 1, 2 and 5 continue or finish with one or two results.
-fn header(span:U64,fresh:U64) -> U64
-    witness(span=5,fresh=1) requires span<=5 && fresh<=1
-    ensures result==select(fresh<=0,4,select(span==1,1,select(span==2,2,select(span==5,3,0))))
+// The close of a pair precedes its witness. Given the marks at the
+// requested offsets return expected mark, error offset, span and presence.
+fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]
+    witness(pair=1,close=5,head=3,open=1)
+    requires pair<=1
+    ensures result==[select(pair<=select(close==5,1,0),
+            select(head==3,select(open==1,0,1),0),5),
+        select(result[0]==1,pair+1,0),
+        select(result[0]==0,select(head==3,pair+2,pair),0),select(head==3,1,0)]
 {
-    let next=select(span==1,1,select(span==2,2,select(span==5,3,0)));
-    return select(fresh<=0,4,next);
-}
-
-// A missing pair close takes priority over a malformed witness.
-// Return the expected terminal (zero on success), its offset and
-// the consumed span. A pair closes before the optional witness.
-fn result_header(pair:U64,closed:U64,given:U64,opened:U64) -> Reg[3]
-    witness(pair=1,closed=1,given=1,opened=1)
-    requires pair<=1 && closed<=1 && given<=1 && opened<=1
-    ensures result==[select(pair<=closed,select(given<=opened,0,1),5),
-        select(pair<=closed,select(given<=opened,0,pair+1),0),
-        select(pair<=closed,select(given<=opened,pair+given+given,0),0)]
-{
-    let mark=select(given<=opened,0,1);
-    let offset=select(given<=opened,0,pair+1);
-    let span=select(given<=opened,pair+given+given,0);
-    return [select(pair<=closed,mark,5),select(pair<=closed,offset,0),select(pair<=closed,span,0)];
+    let given=select(head==3,1,0);
+    let bad=select(head==3,select(open==1,0,1),0);
+    let expected=select(pair<=select(close==5,1,0),bad,5);
+    let span=select(head==3,pair+2,pair);
+    return [expected,select(expected==1,pair+1,0),select(expected==0,span,0),given];
 }

@@ -108,17 +108,6 @@ pub fn grammar() -> Option<Vocabulary> {
     Some(words)
 }
 
-#[derive(Clone, Copy)]
-#[cfg_attr(not(verus_keep_ghost), derive(Default))]
-pub struct Look {
-    pub sep: u8,
-    pub arrow: bool,
-    pub open: bool,
-    pub flag: bool,
-    pub witness: bool,
-    pub comma: bool,
-}
-
 const WORD_SLOTS: usize = 1084;
 
 pub struct Vocabulary {
@@ -159,16 +148,6 @@ verus! {
                 [m[0] as u64, m[1] as u64, m[2] as u64]
             } else { [0u64,0,0] }
         }
-    }
-
-    pub open spec fn looks_like(t: Look, mark: u64, extra: u64) -> bool {
-        &&& t.sep == (if mark == 5 { b')' } else if mark == 8 { b',' }
-            else if mark == 9 { b'[' } else if mark == 10 { b']' } else { 0u8 })
-        &&& t.arrow == (extra == 1)
-        &&& t.open == (mark == 1)
-        &&& t.flag == (extra == 2)
-        &&& t.witness == (extra == 3)
-        &&& t.comma == (mark == 8)
     }
 }
 
@@ -274,17 +253,13 @@ impl Vocabulary {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(),
-        ensures r.0 == self.marks(raw@), r.0[0] <= 20, r.0[1] <= 33, r.0[2] <= 3,
-            looks_like(r.1, r.0[0], r.0[2]),
+        ensures r == self.marks(raw@), r[0] <= 20, r[1] <= 33, r[2] <= 3,
     ))]
-    pub fn recognize(&self, raw: &[u8]) -> ([u64; 3], Look) {
+    pub fn recognize(&self, raw: &[u8]) -> [u64; 3] {
         let id = self.slots[word_slot(raw)];
         let m = self.entries[id as usize].1;
         let hit = id != 0 && word_match(raw, &self.entries[id as usize].0);
-        let (_, [operand, body, extra, sep, arrow, open, flag, witness, comma]) =
-            generated_terminal::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]);
-        ([operand, body, extra], Look { sep: sep as u8, arrow: arrow == 1, open: open == 1,
-            flag: flag == 1, witness: witness == 1, comma: comma == 1 })
+        generated_terminal::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]).1
     }
 }
 
@@ -295,7 +270,7 @@ pub struct Token<'a> {
     pub operand: u64,
     pub body: u64,
     pub kind: u64,
-    pub look: Look,
+    pub header: u64,
 }
 
 /// A final word flush consumes no byte. A final comment is already complete.
@@ -778,7 +753,7 @@ verus! {
         &&& raw == src.subrange(start, end)
         &&& raw.len() > 0
         &&& t.operand == m[0] <= 20 && t.body == m[1] <= 33
-        &&& looks_like(t.look, m[0], m[2])
+        &&& t.header == m[2] <= 3
         &&& t.kind <= 5
         &&& (t.kind == 1) == (65 <= raw[0] <= 90 || 97 <= raw[0] <= 122)
         &&& (t.kind == 2) == (48 <= raw[0] <= 57)
@@ -848,7 +823,7 @@ pub fn lex<'a>(src: &'a str, words: &Vocabulary) -> Result<Vec<Token<'a>>, ScanE
         if !prefix.is_char_boundary(t.start) { return Err(ScanError::Span(t.start)); }
         let (_, raw) = prefix.split_at(t.start);
         let bytes = raw.as_bytes();
-        let ([operand, body, _], look) = words.recognize(bytes);
+        let [operand, body, header] = words.recognize(bytes);
         let kind = omega_kind([bytes[0] as u64]).1[0];
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -856,7 +831,7 @@ pub fn lex<'a>(src: &'a str, words: &Vocabulary) -> Result<Vec<Token<'a>>, ScanE
             reveal_with_fuel(in_order, 2);
             assert(in_order(tokens@, src.spec_bytes(), t.start as int, words));
         }
-        let item = Token { raw, decoded: t.decoded, operand, body, kind, look };
+        let item = Token { raw, decoded: t.decoded, operand, body, kind, header };
         push_token(&mut tokens, item, src, t.start, t.end, words);
         pos = t.end;
         depth = t.depth;
