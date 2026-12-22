@@ -327,41 +327,49 @@ pub fn omega_retry(x: [u64; 4]) -> (bool, [u64; 1]) {
             r.0 ==> {
                 let t0 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
                 let t1 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { 1u64 as int };
-                let t2 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
-                let t3 = if (x[1] as int) <= (0u64 as int) { t2 as int } else { 1u64 as int };
-                let t4 = if (0u64 as int) <= (x[2] as int) { 0u64 as int } else { 2u64 as int };
-                let t5 = if (x[2] as int) <= (0u64 as int) { t4 as int } else { 2u64 as int };
-                let t6 = if (0u64 as int) <= (x[3] as int) { 0u64 as int } else { 3u64 as int };
-                let t7 = if (x[3] as int) <= (0u64 as int) { t6 as int } else { 3u64 as int };
-                let t8 = if (0u64 as int) <= (x[4] as int) { 0u64 as int } else { 4u64 as int };
-                let t9 = if (x[4] as int) <= (0u64 as int) { t8 as int } else { 4u64 as int };
-                let t10 = if (0u64 as int) <= (x[5] as int) { 0u64 as int } else { 5u64 as int };
-                let t11 = if (x[5] as int) <= (0u64 as int) { t10 as int } else { 5u64 as int };
-                let t12 = if (0u64 as int) <= (x[6] as int) { 0u64 as int } else { 6u64 as int };
-                let t13 = if (x[6] as int) <= (0u64 as int) { t12 as int } else { 6u64 as int };
-                let t14 = if (0u64 as int) <= (x[7] as int) { 0u64 as int } else { 7u64 as int };
-                let t15 = if (x[7] as int) <= (0u64 as int) { t14 as int } else { 7u64 as int };
-                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == t5 && r.1[3] == t7 && r.1[4] == t9 && r.1[5] == t11 && r.1[6] == t13 && r.1[7] == t15 && r.1[8] == 1u64 && r.1[9] == 3u64 && r.1[10] == 5u64 && r.1[11] == 1u64 && r.1[12] == 1u64 && r.1[13] == 1u64 && r.1[14] == 65u64
+                let t2 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { 2u64 as int };
+                let t3 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { 2u64 as int };
+                let t4 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { 3u64 as int };
+                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { 3u64 as int };
+                let t6 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
+                let t7 = if (x[1] as int) <= (0u64 as int) { t6 as int } else { 1u64 as int };
+                let t8 = if (0u64 as int) <= (x[2] as int) { 0u64 as int } else { 2u64 as int };
+                let t9 = if (x[2] as int) <= (0u64 as int) { t8 as int } else { 2u64 as int };
+                let t10 = if (0u64 as int) <= (x[3] as int) { 0u64 as int } else { 3u64 as int };
+                let t11 = if (x[3] as int) <= (0u64 as int) { t10 as int } else { 3u64 as int };
+                let t12 = if (0u64 as int) <= (x[4] as int) { 0u64 as int } else { 4u64 as int };
+                let t13 = if (x[4] as int) <= (0u64 as int) { t12 as int } else { 4u64 as int };
+                let t14 = if (0u64 as int) <= (x[5] as int) { 0u64 as int } else { 5u64 as int };
+                let t15 = if (x[5] as int) <= (0u64 as int) { t14 as int } else { 5u64 as int };
+                let t16 = if (0u64 as int) <= (x[6] as int) { 0u64 as int } else { 6u64 as int };
+                let t17 = if (x[6] as int) <= (0u64 as int) { t16 as int } else { 6u64 as int };
+                let t18 = if (0u64 as int) <= (x[7] as int) { 0u64 as int } else { 7u64 as int };
+                let t19 = if (x[7] as int) <= (0u64 as int) { t18 as int } else { 7u64 as int };
+                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == t5 && r.1[3] == t7 && r.1[4] == t9 && r.1[5] == t11 && r.1[6] == t13 && r.1[7] == t15 && r.1[8] == t17 && r.1[9] == t19 && r.1[10] == 1u64 && r.1[11] == 3u64 && r.1[12] == 5u64 && r.1[13] == 1u64 && r.1[14] == 1u64 && r.1[15] == 1u64 && r.1[16] == 65u64
             },
 ))]
-pub fn omega_proof_ports(x: [u64; 8]) -> (bool, [u64; 15]) {
+pub fn omega_proof_ports(x: [u64; 8]) -> (bool, [u64; 17]) {
     let t0 = 0u64;
     let t1 = if x[0] <= 0u64 { t0 } else { 1u64 };
     let t2 = 0u64;
-    let t3 = if x[1] <= 0u64 { t2 } else { 1u64 };
+    let t3 = if x[0] <= 0u64 { t2 } else { 2u64 };
     let t4 = 0u64;
-    let t5 = if x[2] <= 0u64 { t4 } else { 2u64 };
+    let t5 = if x[0] <= 0u64 { t4 } else { 3u64 };
     let t6 = 0u64;
-    let t7 = if x[3] <= 0u64 { t6 } else { 3u64 };
+    let t7 = if x[1] <= 0u64 { t6 } else { 1u64 };
     let t8 = 0u64;
-    let t9 = if x[4] <= 0u64 { t8 } else { 4u64 };
+    let t9 = if x[2] <= 0u64 { t8 } else { 2u64 };
     let t10 = 0u64;
-    let t11 = if x[5] <= 0u64 { t10 } else { 5u64 };
+    let t11 = if x[3] <= 0u64 { t10 } else { 3u64 };
     let t12 = 0u64;
-    let t13 = if x[6] <= 0u64 { t12 } else { 6u64 };
+    let t13 = if x[4] <= 0u64 { t12 } else { 4u64 };
     let t14 = 0u64;
-    let t15 = if x[7] <= 0u64 { t14 } else { 7u64 };
-    (true, [t1, t3, t5, t7, t9, t11, t13, t15, 1u64, 3u64, 5u64, 1u64, 1u64, 1u64, 65u64])
+    let t15 = if x[5] <= 0u64 { t14 } else { 5u64 };
+    let t16 = 0u64;
+    let t17 = if x[6] <= 0u64 { t16 } else { 6u64 };
+    let t18 = 0u64;
+    let t19 = if x[7] <= 0u64 { t18 } else { 7u64 };
+    (true, [t1, t3, t5, t7, t9, t11, t13, t15, t17, t19, 1u64, 3u64, 5u64, 1u64, 1u64, 1u64, 65u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

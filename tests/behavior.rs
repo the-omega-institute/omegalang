@@ -6683,21 +6683,69 @@ fn selector_capacity_keeps_a_fitting_layout_and_retries_only_a_full_one() {
 }
 
 #[test]
+fn substitution_stops_at_the_first_failed_transfer() {
+    use column::{PortHost, ProofGroup, transfer_ports};
+    struct Host { calls: Vec<u8>, fail: u8 }
+    impl Host {
+        fn step(&mut self, id: u8) -> Result<()> {
+            self.calls.push(id);
+            if self.fail == id { Err(format!("failure {id}")) } else { Ok(()) }
+        }
+    }
+    impl PortHost for Host {
+        type Checked = Vec<u16>;
+        fn links(&mut self, groups: [ProofGroup;7], dest: Option<&mut Vec<u16>>) -> Result<()> {
+            assert_eq!(groups.map(|g| g.kind), [1,0,3,4,0,6,7]);
+            assert_eq!(groups.map(|g| g.rows), [4,0,1,2,0,1,2]);
+            assert_eq!(groups.map(|g| g.width), [1,3,5,1,1,1,65]);
+            if let Some(mapped) = dest {
+                assert_eq!(*mapped, [7,12]);
+                self.step(3)?;
+                mapped.push(18);
+                Ok(())
+            } else {
+                self.step(1)
+            }
+        }
+        fn checked(&mut self) -> Result<Self::Checked> {
+            self.step(2)?;
+            Ok(vec![7,12])
+        }
+    }
+    for sites in [0,1,128,usize::MAX] {
+        for fail in 0..=3 {
+            let mut host = Host { calls: Vec::new(), fail };
+            let result = transfer_ports(&mut host,sites,[4,0,1,2,0,1,2]);
+            if sites == 0 {
+                assert_eq!(result, Ok(None));
+                assert!(host.calls.is_empty());
+            } else if fail == 0 {
+                assert_eq!(result, Ok(Some(vec![7,12,18])));
+                assert_eq!(host.calls,[1,2,3]);
+            } else {
+                assert_eq!(result, Err(format!("failure {fail}")));
+                assert_eq!(host.calls,(1..=fail).collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
+#[test]
 fn private_proof_rows_follow_the_public_prefix_and_cannot_use_missing_images() {
     use column::{proof_ports, proof_row, map_ports, WireImages};
     struct Map(u16);
     impl WireImages for Map {
         fn lookup(&self, w: u16) -> Option<u16> { (w != self.0).then_some(w+3) }
     }
-    assert_eq!(proof_ports(0, [1;7]), None);
+    assert_eq!(proof_ports(0, [1;7]).0, [0;3]);
     let mut roots = vec![1,2,3];
     let mut pos = roots.len();
     let mut sizes = [2,1,1,1,1,1,1];
-    let all = proof_ports(1, sizes).unwrap();
+    let all = proof_ports(1, sizes).1;
     for (i,n) in [2,3,5,1,1,1,65].into_iter().enumerate() {
         let original = sizes[i];
         sizes[i] = 0;
-        let groups = proof_ports(1, sizes).unwrap();
+        let groups = proof_ports(1, sizes).1;
         assert_eq!(groups[i].kind, 0);
         assert_eq!(groups[i].end(pos), Some(pos));
         sizes[i] = original;
@@ -6722,12 +6770,19 @@ fn private_proof_rows_follow_the_public_prefix_and_cannot_use_missing_images() {
     assert!(!proof_row(&mut roots,&mut pos,&mut short,true,total));
     assert_eq!(short,[11]);
     assert_eq!(pos,roots.len());
+    let saved = roots.clone();
+    for bind in [false,true] {
+        let mut past = usize::MAX;
+        assert!(!proof_row(&mut roots,&mut past,&mut short,bind,usize::MAX));
+        assert_eq!((past,short),(usize::MAX,[11]));
+        assert_eq!(roots,saved);
+    }
 }
 
 #[test]
 fn proof_groups_cannot_borrow_the_next_groups_pins() {
     use column::{proof_ports, proof_row};
-    let groups = proof_ports(2,[0,1,1,0,0,0,0]).unwrap();
+    let groups = proof_ports(2,[0,1,1,0,0,0,0]).1;
     let first = groups[1].end(3).unwrap();
     let last = groups[2].end(first).unwrap();
     assert_eq!((first,last),(6,11));
@@ -6749,12 +6804,12 @@ fn proof_groups_cannot_borrow_the_next_groups_pins() {
         let mut sizes = [0;7];
         sizes[i] = usize::MAX / width;
         let gap = usize::MAX % width;
-        let g = proof_ports(1,sizes).unwrap()[i];
+        let g = proof_ports(1,sizes).1[i];
         assert_eq!(g.end(gap),Some(usize::MAX));
         assert_eq!(g.end(gap+1),None);
         if width > 1 {
             sizes[i] += 1;
-            assert_eq!(proof_ports(1,sizes).unwrap()[i].end(0),None);
+            assert_eq!(proof_ports(1,sizes).1[i].end(0),None);
         }
     }
 }
