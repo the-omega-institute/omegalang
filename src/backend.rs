@@ -500,10 +500,9 @@ verus! {
         (r.wrapper == 1) == (r.value < 0),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
-    let [low,high] = trace_word(matches!(c.op, Op::Sub),c.x,c.y);
+    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, low, high]) =
+        generated_emit::omega_row_output([slot,matches!(c.op, Op::Sub) as u64,c.x,1,c.y,0]);
     let value = (high as i128 - 1) * 18446744073709551616i128 + low as i128;
-    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1]) =
-        generated_emit::omega_row_output([slot,high]);
     ProofOutput {
         value,
         index_count: index as usize,
@@ -4499,18 +4498,6 @@ impl Emission {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures ({
-        let exact = if sub { x - y } else { x + y };
-        &&& r[0] + 18446744073709551616int * r[1] == 18446744073709551616int + exact
-        &&& r[0] == exact % 18446744073709551616int
-        &&& r[1] == (if exact < 0 { 0int } else if exact > u64::MAX { 2int } else { 1int })
-    }),
-))]
-pub(crate) fn trace_word(sub: bool, x: u64, y: u64) -> [u64;2] {
-    generated_word::omega_trace_word([sub as u64,x,1,y,0]).1
-}
-
 impl TraceStep {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires i < 4,
@@ -4575,12 +4562,8 @@ impl TraceStep {
         let Some(y) = self.input(1,inputs,temps) else { return Err(TraceError::Operand) };
         let Some(a) = self.input(2,inputs,temps) else { return Err(TraceError::Operand) };
         let Some(b) = self.input(3,inputs,temps) else { return Err(TraceError::Operand) };
-        let [base,first] = trace_word(self.sub,x,y);
-        let [low,second] = trace_word(self.sub,base,a);
-        let (_, [n, s, l, r, t, pick, q]) =
-            generated_emit::omega_proof_cells([self.record, x, y, a, b, base]);
-        let (_, [code, write]) = generated_word::omega_trace_value([
-            self.output, first, low, second, a, pick,
+        let (_, [code, write, n, s, l, r, t, pick, q]) = generated_word::omega_trace_node([
+            self.record, self.output, self.sub as u64, x, 2, y, 0, a, 0, b,
         ]);
         match code {
             0 => (),
@@ -8803,9 +8786,9 @@ verus! {
             &&& generated_rust::omega_contract_rows.ensures(args, (true, self.contract))
             &&& generated_rust::omega_body_rows.ensures(args, (true, self.body))
             &&& generated_rust::omega_statement_rows.ensures(args, (true, self.statement))
-            &&& generated_word::omega_wide_rows.ensures(args, (true, self.wide))
-            &&& generated_word::omega_low_rows.ensures(args, (true, self.low))
-            &&& generated_word::omega_flag_rows.ensures(args, (true, self.flag))
+            &&& generated_rust::omega_wide_rows.ensures(args, (true, self.wide))
+            &&& generated_rust::omega_low_rows.ensures(args, (true, self.low))
+            &&& generated_rust::omega_flag_rows.ensures(args, (true, self.flag))
         }
     }
 
@@ -8828,9 +8811,9 @@ fn read_column(i: u64) -> RustColumn {
         contract: generated_rust::omega_contract_rows([i]).1,
         body: generated_rust::omega_body_rows([i]).1,
         statement: generated_rust::omega_statement_rows([i]).1,
-        wide: generated_word::omega_wide_rows([i]).1,
-        low: generated_word::omega_low_rows([i]).1,
-        flag: generated_word::omega_flag_rows([i]).1,
+        wide: generated_rust::omega_wide_rows([i]).1,
+        low: generated_rust::omega_low_rows([i]).1,
+        flag: generated_rust::omega_flag_rows([i]).1,
     }
 }
 

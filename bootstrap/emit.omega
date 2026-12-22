@@ -115,30 +115,6 @@ fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
     return select(raw<=255,select(count<=128,step,[0,pos,slot]),[4,pos,slot]);
 }
 
-// The result starts with the number of cells, then two triples
-// [subtract, left, right]. 0/1 are add/subtract, 2/3 include the incoming
-// carry/borrow, 4 is select(x <= y, a, b), 5 checks x <= y.
-// 5 is a limb whose arithmetic was already recorded by its other projection.
-// low is the reduced first result for a two-cell limb operation.
-fn proof_cells(kind:U64, x:U64, y:U64, a:U64, b:U64, low:U64) -> Reg[7]
-    witness(kind=4,x=2,y=1,a=3,b=4,low=0)
-    requires kind<=5
-    ensures result==[
-        select(kind<=1,1,select(kind<=4,2,0)),
-        select(kind==0,0,select(kind==2,0,1)),
-        select(kind<=3,x,y),select(kind<=3,y,x),
-        select(kind==3,1,0),select(kind==4,select(x<=y,a,b),low),
-        select(kind==4,0,a)]
-{
-    let count=select(kind<=1,1,select(kind<=4,2,0));
-    let sub=select(kind==0,0,select(kind==2,0,1));
-    let left=select(kind<=3,x,y);
-    let right=select(kind<=3,y,x);
-    let pick=select(x<=y,a,b);
-    return [count,sub,left,right,select(kind==3,1,0),
-        select(kind==4,pick,low),select(kind==4,0,a)];
-}
-
 // 0/1/2 write the first, interior or final pair. Only 3 commits.
 // 4 rejects an invalid length or a cursor beyond the end.
 fn proof_slot(i:U64, count:U64) -> Reg[2]
@@ -240,17 +216,26 @@ fn proof_frame(form:U64) -> Reg[4]
 // Suffix arity, result wrapper, then two [layout, arity, fields...] records.
 // 0 name, 1 expected, 2 actual, 3 operation, 4 left, 5 right, 6 magnitude,
 // 7 negative term. End with the template and byte budget for each file.
-// trace_word returns the exact result biased by 2^64. A zero high
-// word is the only negative case, including a low word of MAX.
-fn row_output(slot:U64,high:U64) -> Reg[18]
-    witness(slot=1,high=0) requires slot<=2 && high<=2
-    ensures result==[select(slot==1,1,0),select(high<=0,1,0),
-        0,3,0,1,2,1,5,0,3,4,5,select(high<=0,7,6),5,1,6,2]
+// The last two fields are the exact result biased by 2^64. A zero
+// high word is the only negative case, including a low word of MAX.
+fn row_fields(slot:U64,value:Nat[128]) -> Reg[20]
+    witness(slot=1,value=[7,0]) requires slot<=2
+    ensures result==[select(slot==1,1,0),select(value[1]<=0,1,0),
+        0,3,0,1,2,1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1]]
 {
-    let negative=select(high<=0,1,0);
+    let negative=select(value[1]<=0,1,0);
     return [select(slot==1,1,0),negative,
         0,3,0,1,2,
-        1,5,0,3,4,5,select(high<=0,7,6),5,1,6,2];
+        1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1]];
+}
+
+// A conversion has exactly two operands, even for a carry or borrow.
+fn row_output(slot:U64,sub:U64,x:Nat[128],y:Nat[128]) -> Reg[20]
+    witness(slot=1,sub=1,x=[0,1],y=[1,0])
+    requires slot<=2 && sub<=1 && 1<=x[1] && x[1]<=1 && y[1]<=0
+    ensures result==row_fields(slot,select(sub<=0,x+y,x-y))
+{
+    return row_fields(slot,select(sub<=0,x+y,x-y));
 }
 
 // A private proof row must fit its own group. Append at the exact

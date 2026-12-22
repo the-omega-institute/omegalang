@@ -210,73 +210,39 @@ fn trace_kind(kind:U64, stmt:U64, predicate:U64, seen:U64) -> Reg[4]
     return [record,count,output,sub];
 }
 
-// The high words supplied by the caller are 1 and 0. Both eager
-// branches fit in 128 bits. The high word changes exactly on a wrap.
-fn trace_word(sub:U64,x:Nat[128],y:Nat[128]) -> Nat[128]
-    witness(sub=1,x=[0,1],y=[1,0])
-    requires sub<=1 && 1<=x[1] && x[1]<=1 && y[1]<=0
-    ensures result==select(sub<=0,x+y,x-y)
+// The record kind, mode and direction come from trace_kind. Write back
+// the result and zero, one or two [subtract,left,right] records together.
+// Repeated limb projections (5) still compute and check the requested word.
+fn trace_commit(kind:U64,mode:U64,x:U64,y:U64,a:U64,b:U64,base:Nat[128],total:Nat[128]) -> Reg[9]
+    witness(kind=4,mode=1,x=2,y=1,a=3,b=4,base=[3,2],total=[6,2])
+    requires kind<=5 && mode<=3
+    ensures result==[
+        select(mode==0,select(total[1]==2,0,1),select(mode==1,0,select(a<=1,0,2))),
+        select(mode==1,select(x<=y,a,b),select(mode==3,select(total[1]==2,0,1),total[0])),
+        select(kind<=1,1,select(kind<=4,2,0)),
+        select(kind==0,0,select(kind==2,0,1)),
+        select(kind<=3,x,y),select(kind<=3,y,x),
+        select(kind==3,1,0),select(kind==4,select(x<=y,a,b),base[0]),
+        select(kind==4,0,a)]
 {
-    return select(sub<=0,x+y,x-y);
+    let flag=select(total[1]==2,0,1);
+    let bad=select(mode==0,flag,select(mode==1,0,select(a<=1,0,2)));
+    let pick=select(x<=y,a,b);
+    let write=select(mode==1,pick,select(mode==3,flag,total[0]));
+    let count=select(kind<=1,1,select(kind<=4,2,0));
+    let sub=select(kind==0,0,select(kind==2,0,1));
+    return [bad,write,count,sub,select(kind<=3,x,y),select(kind<=3,y,x),
+        select(kind==3,1,0),select(kind==4,pick,base[0]),select(kind==4,0,a)];
 }
 
-// Each biased high word is 1 exactly when the corresponding step
-// did not wrap. An exact word rejects a wrap, a limb rejects a non-bit.
-fn trace_value(mode:U64,first:U64,low:U64,second:U64,carry:U64,pick:U64) -> Reg[2]
-    witness(mode=3,first=1,low=0,second=2,carry=1,pick=0)
-    requires mode<=3
-    ensures result==[
-        select(mode==0,select(first==1,select(second==1,0,1),1),
-            select(mode==1,0,select(carry<=1,0,2))),
-        select(mode==1,pick,select(mode==3,select(first==1,select(second==1,0,1),1),low))]
+// A double bias covers both eager subtractions even for a non-bit a.
+fn trace_node(kind:U64,mode:U64,sub:U64,x:Nat[128],y:Nat[128],a:Nat[128],b:U64) -> Reg[9]
+    witness(kind=3,mode=3,sub=1,x=[1,2],y=[1,0],a=[1,0],b=0)
+    requires kind<=5 && mode<=3 && sub<=1 && 2<=x[1] && x[1]<=2 && y[1]<=0 && a[1]<=0
+    ensures result==trace_commit(kind,mode,x[0],y[0],a[0],b,
+        select(sub<=0,x+y,x-y),select(sub<=0,x+(y+a),x-(y+a)))
 {
-    let flag=select(first==1,select(second==1,0,1),1);
-    let bad=select(mode==0,flag,select(mode==1,0,select(carry<=1,0,2)));
-    return [bad,select(mode==1,pick,select(mode==3,flag,low))];
-}
-
-// Rows 31..42: bit check, widened expressions, low words and flags.
-fn wide_rows(i:U64) -> Reg[5]
-    witness(i=7) requires i<=128
-    ensures result==[
-        byte(i,"    assert!(@ <= 1u64);\n"),
-        byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
-        byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
-        byte(i,"                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
-        byte(i,"                let w@ = (@ as int) - (@ as int) - (@ as int);\n")]
-{
-    return [
-        byte(i,"    assert!(@ <= 1u64);\n"),
-        byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
-        byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
-        byte(i,"                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
-        byte(i,"                let w@ = (@ as int) - (@ as int) - (@ as int);\n")];
-}
-
-fn low_rows(i:U64) -> Reg[3]
-    witness(i=7) requires i<=128
-    ensures result==[
-        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
-        byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
-        byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")]
-{
-    return [
-        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
-        byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
-        byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")];
-}
-
-fn flag_rows(i:U64) -> Reg[4]
-    witness(i=7) requires i<=128
-    ensures result==[
-        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
-        byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
-        byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
-        byte(i,"                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n")]
-{
-    return [
-        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
-        byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
-        byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
-        byte(i,"                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n")];
+    let base=select(sub<=0,x+y,x-y);
+    let total=select(sub<=0,x+(y+a),x-(y+a));
+    return trace_commit(kind,mode,x[0],y[0],a[0],b,base,total);
 }

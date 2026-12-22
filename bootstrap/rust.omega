@@ -218,3 +218,49 @@ fn operand(kind:U64) -> Reg[7]
     return select(kind==0,[2,120,91,1,93,0,0],
         select(kind==1,[0,0,0,3,117,54,52],temp));
 }
+
+// Rows 31..42: bit check, widened expressions, low words and flags.
+fn wide_rows(i:U64) -> Reg[5]
+    witness(i=7) requires i<=128
+    ensures result==[
+        byte(i,"    assert!(@ <= 1u64);\n"),
+        byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
+        byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
+        byte(i,"                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
+        byte(i,"                let w@ = (@ as int) - (@ as int) - (@ as int);\n")]
+{
+    return [
+        byte(i,"    assert!(@ <= 1u64);\n"),
+        byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
+        byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
+        byte(i,"                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
+        byte(i,"                let w@ = (@ as int) - (@ as int) - (@ as int);\n")];
+}
+
+fn low_rows(i:U64) -> Reg[3]
+    witness(i=7) requires i<=128
+    ensures result==[
+        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
+        byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
+        byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")]
+{
+    return [
+        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
+        byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
+        byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")];
+}
+
+fn flag_rows(i:U64) -> Reg[4]
+    witness(i=7) requires i<=128
+    ensures result==[
+        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
+        byte(i,"                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n")]
+{
+    return [
+        byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
+        byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
+        byte(i,"                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n")];
+}
