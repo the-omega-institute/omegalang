@@ -4762,20 +4762,20 @@ fn select_limits_keep_atom_identity_and_handle_zero_and_maximum() {
     let literal = |n| term(Const(n), Interval { lo: n, hi: n }, None);
     let x = term(Param(0), Interval { lo: 0, hi: u64::MAX }, None);
     let (zero, seven, max) = (literal(0), literal(7), literal(u64::MAX));
-    assert_eq!(select_interval(x, zero, x, zero), zero.range);
-    assert_eq!(select_interval(zero, x, zero, x), zero.range);
-    assert_eq!(select_interval(x, max, x, zero), x.range);
-    assert_eq!(select_interval(max, x, zero, x).hi, u64::MAX - 1);
-    assert_eq!(select_interval(x, max, max, x), max.range);
-    assert_eq!(select_interval(x, zero, max, x).lo, 1);
-    assert_eq!(select_interval(seven, x, x, seven).lo, 7);
-    assert_eq!(select_interval(x, seven, max, x).lo, 8);
+    assert_eq!(select_interval([x, zero, x, zero]), zero.range);
+    assert_eq!(select_interval([zero, x, zero, x]), zero.range);
+    assert_eq!(select_interval([x, max, x, zero]), x.range);
+    assert_eq!(select_interval([max, x, zero, x]).hi, u64::MAX - 1);
+    assert_eq!(select_interval([x, max, max, x]), max.range);
+    assert_eq!(select_interval([x, zero, max, x]).lo, 1);
+    assert_eq!(select_interval([seven, x, x, seven]).lo, 7);
+    assert_eq!(select_interval([x, seven, max, x]).lo, 8);
     for atom in [Temp(0), Param(1), Const(9)] {
         let other = term(atom, Interval { lo: 0, hi: 9 }, None);
-        assert_eq!(select_interval(x, seven, other, zero).hi, 9);
-        assert_eq!(select_interval(seven, x, zero, other).hi, 9);
-        assert_eq!(select_interval(x, seven, max, other).lo, 0);
-        assert_eq!(select_interval(seven, x, other, max).lo, 0);
+        assert_eq!(select_interval([x, seven, other, zero]).hi, 9);
+        assert_eq!(select_interval([seven, x, zero, other]).hi, 9);
+        assert_eq!(select_interval([x, seven, max, other]).lo, 0);
+        assert_eq!(select_interval([seven, x, other, max]).lo, 0);
     }
     for arm in ["0<=x,0,x", "x<=0,x,0", "18446744073709551615<=x,0,x"] {
         let src = format!("fn f(x:U64)->U64 witness(x=0) requires 0<=x
@@ -4819,17 +4819,9 @@ fn select_limits_cover_both_orders_and_keep_real_call_checks() {
 
 #[test]
 fn direct_offset_selection_matches_all_small_integer_ranges() {
-    use column::{Atom::*, Interval, Node, Op, select_interval, term};
+    use column::{Atom::*, Interval, Node, Op, Origin::Width, ValidationError::Check, validation_run};
     let sum = Node::Binary(Op::Add, Param(0), Const(1));
-    let terms = [
-        term(Param(0), Interval { lo: 0, hi: 3 }, None),
-        term(Param(1), Interval { lo: 2, hi: 4 }, None),
-        term(Param(2), Interval { lo: 0, hi: 2 }, None),
-        term(Const(0), Interval { lo: 0, hi: 0 }, None),
-        term(Const(1), Interval { lo: 1, hi: 1 }, None),
-        term(Const(2), Interval { lo: 2, hi: 2 }, None),
-        term(Temp(0), Interval { lo: 1, hi: 4 }, Some(sum)),
-    ];
+    let atoms = [Param(0),Param(1),Param(2),Const(0),Const(1),Const(2),Temp(0)];
     for i in 0..7usize.pow(4) {
         let [a, b, y, n] = [i%7, i/7%7, i/49%7, i/343];
         let mut expected = Interval { lo: u64::MAX, hi: 0 };
@@ -4843,8 +4835,66 @@ fn direct_offset_selection_matches_all_small_integer_ranges() {
                 }
             }
         }
-        assert_eq!(select_interval(terms[a], terms[b], terms[y], terms[n]), expected,
-            "select({a}<={b},{y},{n})");
+        let choice = Node::Select { left: atoms[a], right: atoms[b], yes: atoms[y], no: atoms[n] };
+        let check = |lo,hi| {
+            let mut ranges = [Interval { lo: 0, hi: 3 }, Interval { lo: 2, hi: 4 }, Interval { lo: 0, hi: 2 }];
+            let checks = [((Const(lo),Temp(1)),Width),((Temp(1),Const(hi)),Width)];
+            validation_run(&[sum,choice],&[],&[],false,0,&[],&[],&checks,None,&mut ranges)
+        };
+        // The real SSA pass must prove both extrema and reject either
+        // tighter bound, even if the same operand appears multiple times.
+        assert_eq!(check(expected.lo,expected.hi),Ok(()),"{choice:?}");
+        assert_eq!(check(expected.lo+1,expected.hi),Err(Check(0)),"{choice:?}");
+        if expected.hi > 0 {
+            assert_eq!(check(expected.lo,expected.hi-1),Err(Check(1)),"{choice:?}");
+        }
+    }
+}
+
+#[test]
+fn selection_offsets_use_the_correct_arm_on_each_side_of_equality() {
+    use column::{Atom::*,Node::*,Op::Add,Origin::Width,ValidationError::Check};
+    let (x,k) = (Param(0),Const(7));
+    // a=x+2 crosses 7 at x=5. The second offset changes the endpoint
+    // by one, even when the comparison and branch have the same base.
+    for (left,right,yes,no,lo,hi) in [
+        (Temp(0),k,Temp(1),Const(5),3,8),
+        (k,Temp(0),Const(5),Temp(1),3,7),
+        (k,Temp(0),Temp(1),Const(9),8,15),
+        (Temp(0),k,Const(9),Temp(1),9,15),
+    ] {
+        let mut f = front::Function {
+            inputs: 1, witness: vec![5], requires: vec![(x,Const(12))],
+            nodes: vec![Binary(Add,x,Const(2)),Binary(Add,Const(3),x),Select {left,right,yes,no}],
+            ..Default::default()
+        };
+        f.checks = vec![((Const(lo),Temp(2)),Width),((Temp(2),Const(hi)),Width)];
+        assert_eq!(f.backend().validate(),Ok(()));
+        f.checks[1] = ((Temp(2),Const(hi-1)),Width);
+        assert_eq!(f.backend().validate(),Err(Check(1)));
+        f.checks[0] = ((Const(lo+1),Temp(2)),Width);
+        assert_eq!(f.backend().validate(),Err(Check(0)));
+    }
+}
+
+#[test]
+fn pull_site_must_clamp_before_decrementing_even_when_empty() {
+    let src = include_str!("../bootstrap/rewrite.omega");
+    let site = |s: &str| front::parse(s).unwrap().into_iter().find(|f|f.name == "pull_site").unwrap();
+    let f = site(src);
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (remaining,previous,bound) in [(0,0,0),(1,0,3),(2,1,3),(65535,65534,3)] {
+        let inputs = [6,remaining,6,3];
+        let expected = (true,vec![1,previous,bound]);
+        assert_eq!(native::interpret(&f,&inputs).unwrap(),expected);
+        assert_eq!(b.observe(&inputs).unwrap(),expected);
+    }
+    for wrong in ["remaining<=1,remaining,1","1<=remaining,1,remaining"] {
+        let changed = site(&src.replace("remaining<=1,1,remaining",wrong));
+        assert_eq!(proof::validate(&changed).unwrap_err(),"PROOF_GAP: OBL_SUB_EXACT node 4");
+        assert_eq!(circuit_flags(&changed,&[6,0,6,3]),(true,true,true));
     }
 }
 
@@ -4872,11 +4922,11 @@ fn offset_selection_requires_checked_exact_addition() {
         op: Op::Add, x: Param(0), y: Const(1), carry: Const(0), high: false,
     }));
     let literal = |k| term(Const(k), Interval { lo: k, hi: k }, None);
-    assert_eq!(select_interval(x, wrapped, literal(1), literal(0)), Interval { lo: 0, hi: 1 });
+    assert_eq!(select_interval([x, wrapped, literal(1), literal(0)]), Interval { lo: 0, hi: 1 });
     let high = Interval { lo: u64::MAX-1, hi: u64::MAX };
     let t = term(Temp(0), high, Some(Node::Binary(Op::Add, Const(u64::MAX-1), Param(0))));
     let y = term(Param(1), high, None);
-    assert_eq!(select_interval(t, y, t, y), high);
+    assert_eq!(select_interval([t, y, t, y]), high);
 }
 
 #[test]

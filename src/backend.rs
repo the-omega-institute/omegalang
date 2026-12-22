@@ -2504,6 +2504,51 @@ verus! {
         };
         Some(t.range) == limit_at(a,inputs,limits) && (t.base,t.add) == term_origin(a,source)
     }
+
+    // The original operand lies in its earlier interval. A prior exact
+    // addition with a literal also fixes its value relative to the base.
+    spec fn fits_input(a: Atom, prior: Seq<Node>, inputs: Seq<Interval>, limits: Seq<Interval>,
+                       read: spec_fn(Atom) -> u64) -> bool {
+        let range = limit_at(a,inputs,limits);
+        let source = match a {
+            Atom::Temp(j) if j < prior.len() => Some(prior[j as int]),
+            _ => None,
+        };
+        let (base,add) = term_origin(a,source);
+        &&& range.is_some()
+        &&& range.unwrap().lo <= read(a) <= range.unwrap().hi
+        &&& read(a) == read(base) + add
+    }
+
+    // State the choice on the source node, without consulting the slot
+    // plan, the projected arguments or the inferred truth of the test.
+    spec fn choice_result(node: Node, prior: Seq<Node>, inputs: Seq<Interval>,
+                          limits: Seq<Interval>, r: Result<Interval,u64>) -> bool {
+        match node {
+            Node::Select {left,right,yes,no} => {
+                if limit_at(left,inputs,limits).is_none() || limit_at(right,inputs,limits).is_none()
+                    || limit_at(yes,inputs,limits).is_none() || limit_at(no,inputs,limits).is_none() {
+                    r == Err(4u64)
+                } else {
+                    &&& r.is_ok()
+                    &&& forall|read:spec_fn(Atom) -> u64|
+                        #[trigger] fits_input(left,prior,inputs,limits,read)
+                        && fits_input(right,prior,inputs,limits,read)
+                        && fits_input(yes,prior,inputs,limits,read)
+                        && fits_input(no,prior,inputs,limits,read) ==>
+                        r.unwrap().lo <= (if read(left) <= read(right) { read(yes) } else { read(no) })
+                            <= r.unwrap().hi
+                }
+            }
+            _ => true,
+        }
+    }
+
+    pub closed spec fn checked_selection_ranges(nodes: Seq<Node>, start: int, inputs: Seq<Interval>,
+                                       limits: Seq<Interval>) -> bool {
+        forall|j:int| start <= j < limits.len() ==>
+            choice_result(nodes[j],nodes.take(j),inputs,limits.take(j),Ok(#[trigger] limits[j]))
+    }
 }
 
 // Read only the requested prefix. Padding has no source, even for a
@@ -2560,6 +2605,7 @@ impl ValidationScope<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires i == limits.len(), i < nodes.len() <= 4096, split <= nodes.len(),
         ensures r.is_err() ==> 1 <= r.unwrap_err() <= 4,
+            choice_result(nodes[i as int],nodes@.take(i as int),inputs@,limits@,r),
             old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
     ))]
     fn validation_node(&self, nodes: &[Node], i: usize, split: usize, inputs: &[Interval],
@@ -2567,10 +2613,27 @@ impl ValidationScope<'_> {
     {
         let node = nodes[i];
         let (prior,_) = nodes.split_at(i);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(prior@, nodes@.take(i as int))); }
         let plan = inspect(node);
         let Some(args) = validation_args(&plan,inputs,limits,prior) else { return Err(4); };
         let Some(op) = plan.op else {
-            return Ok(select_interval(args[0],args[1],args[2],args[3]));
+            let bound = select_interval(args);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if let Node::Select {left,right,yes,no} = node {
+                    assert forall|read:spec_fn(Atom) -> u64|
+                        #[trigger] fits_input(left,prior@,inputs@,limits@,read)
+                        && fits_input(right,prior@,inputs@,limits@,read)
+                        && fits_input(yes,prior@,inputs@,limits@,read)
+                        && fits_input(no,prior@,inputs@,limits@,read)
+                        implies bound.lo <= (if read(left) <= read(right) { read(yes) } else { read(no) })
+                            <= bound.hi by {
+                        assert(value(args[0],read) == read(left));
+                    }
+                }
+            }
+            return Ok(bound);
         };
         let (limb,query) = (plan.limb,plan.query);
         let (x,y) = (plan.words[0],plan.words[1]);
@@ -2613,6 +2676,9 @@ impl ValidationScope<'_> {
                 && old(limits).len() <= r.unwrap().0 < (if success { nodes.len() } else { split })
                 && 1 <= r.unwrap().1 <= 4,
             final(limits)@.take(old(limits).len() as int) == old(limits)@,
+            checked_selection_ranges(nodes@,old(limits).len() as int,inputs@,final(limits)@),
+            r.is_some() ==> choice_result(nodes[r.unwrap().0 as int],nodes@.take(r.unwrap().0 as int),
+                inputs@,final(limits)@,Err(r.unwrap().1)),
     ))]
     fn validation_nodes(&self, nodes: &[Node], split: usize, success: bool, inputs: &[Interval],
         limits: &mut Vec<Interval>, roots: &mut Vec<Atom>) -> Option<(usize,u64)>
@@ -2629,12 +2695,26 @@ impl ValidationScope<'_> {
                 verus_proof_expr!(scope.active@ == if success { self.active@ } else { Seq::empty() }),
                 verus_proof_expr!(old(limits).len() <= i),
                 verus_proof_expr!(limits@.take(old(limits).len() as int) == old(limits)@),
+                verus_proof_expr!(checked_selection_ranges(nodes@,old(limits).len() as int,inputs@,limits@)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(end-i);
             let Some((index,_,_,next)) = node_step(0,i,end,0) else { return None; };
             match scope.validation_node(nodes,index,split,inputs,limits,roots) {
-                Ok(bound) => limits.push(bound),
+                Ok(bound) => {
+                    #[cfg(verus_keep_ghost)]
+                    let prior: Ghost<Seq<Interval>> = verus_exec_expr!(Ghost(limits@));
+                    limits.push(bound);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|j:int| old(limits).len() <= j < limits.len() implies
+                            choice_result(nodes@[j],nodes@.take(j),inputs@,limits@.take(j),
+                                          Ok(#[trigger] limits@[j])) by {
+                            if j < i { assert(ext_equal(limits@.take(j), prior@.take(j))); }
+                            else { assert(ext_equal(limits@.take(j), prior@)); }
+                        }
+                    }
+                }
                 Err(code) => return Some((index,code)),
             }
             i = next;
@@ -3074,19 +3154,51 @@ fn translate(bound: u64, from: u64, to: u64, strict: bool) -> u64 {
     wide.saturating_sub(from as u128 + strict as u128).min(u64::MAX as u128) as u64
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn capped(top: int, same: bool, limit: int) -> int {
+        if !same || top <= limit { top } else if limit < 0 { 0 } else { limit }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.0 == (if yes.0 == left && inclusive < yes.1 { inclusive } else { yes.1 }),
-        r.1 == (if no.0 == right && strict < no.1 { strict } else { no.1 }),
+    ensures r == if lower { u64::MAX - range.lo } else { range.hi as int },
 ))]
-fn select_caps(
-    left: Atom, right: Atom, yes: (Atom, u64), no: (Atom, u64), inclusive: u64, strict: u64,
-) -> (u64, u64) {
-    let (a, b, y, n) = (key(left), key(right), key(yes.0), key(no.0));
+fn cap_endpoint(range: Interval, lower: bool) -> u64 {
+    if lower { u64::MAX - range.lo } else { range.hi }
+}
+
+// In the reflected view endpoints are MAX - low. The offsets must
+// change direction too, including the strict step for the false arm.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures {
+        let (a,b,y,n) = (args[0],args[1],args[2],args[3]);
+        let m = u64::MAX as int;
+        if lower {
+            &&& r.0 == b && r.1 == a
+            &&& r.2 == capped(m - y.range.lo, y.base == b.base, m - a.range.lo + b.add - y.add)
+            &&& r.3 == capped(m - n.range.lo, n.base == a.base, m - b.range.lo + a.add - n.add - 1)
+        } else {
+            &&& r.0 == a && r.1 == b
+            &&& r.2 == capped(y.range.hi as int, y.base == a.base, b.range.hi + y.add - a.add)
+            &&& r.3 == capped(n.range.hi as int, n.base == b.base, a.range.hi + n.add - b.add - 1)
+        }
+    },
+))]
+fn select_caps(args: &[Term;4], lower: bool) -> (Term,Term,u64,u64) {
+    let (_, [l,r,t,f,from_t,to_t,from_f,to_f]) =
+        generated_validation::omega_select_view([lower as u64]);
+    let (left,right,yes,no) = (args[l as usize],args[r as usize],args[t as usize],args[f as usize]);
+    let (a,b,y,n) = (key(left.base),key(right.base),key(yes.base),key(no.base));
+    let inclusive = translate(cap_endpoint(right.range,lower),
+        args[from_t as usize].add,args[to_t as usize].add,false);
+    let strict = translate(cap_endpoint(left.range,lower),
+        args[from_f as usize].add,args[to_f as usize].add,true);
     let (_, [on, off]) = generated_wiring::omega_select_caps([
-        a.0, a.1, b.0, b.1, y.0, y.1, n.0, n.1, yes.1, no.1, inclusive, strict,
+        a.0, a.1, b.0, b.1, y.0, y.1, n.0, n.1,
+        cap_endpoint(yes.range,lower),cap_endpoint(no.range,lower),inclusive,strict,
     ]);
-    (on, off)
+    (left,right,on,off)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -3097,27 +3209,21 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures forall|read: spec_fn(Atom) -> u64|
-        left.range.lo <= #[trigger] value(left, read) <= left.range.hi &&
-        right.range.lo <= value(right, read) <= right.range.hi &&
-        yes.range.lo <= value(yes, read) <= yes.range.hi &&
-        no.range.lo <= value(no, read) <= no.range.hi ==>
-        r.lo <= (if value(left, read) <= value(right, read) {
-            value(yes, read)
-        } else { value(no, read) }) <= r.hi,
+    ensures {
+        let (left,right,yes,no) = (args[0],args[1],args[2],args[3]);
+        forall|read: spec_fn(Atom) -> u64|
+            left.range.lo <= #[trigger] value(left, read) <= left.range.hi &&
+            right.range.lo <= value(right, read) <= right.range.hi &&
+            yes.range.lo <= value(yes, read) <= yes.range.hi &&
+            no.range.lo <= value(no, read) <= no.range.hi ==>
+            r.lo <= (if value(left, read) <= value(right, read) {
+                value(yes, read)
+            } else { value(no, read) }) <= r.hi
+    },
 ))]
-pub fn select_interval(left: Term, right: Term, yes: Term, no: Term) -> Interval {
-    let (on_hi, off_hi) = select_caps(
-        left.base, right.base, (yes.base, yes.range.hi), (no.base, no.range.hi),
-        translate(right.range.hi, left.add, yes.add, false),
-        translate(left.range.hi, right.add, no.add, true),
-    );
-    // MAX - y <= MAX - x reverses the offsets as well as the comparison.
-    let (on, off) = select_caps(
-        right.base, left.base, (yes.base, u64::MAX - yes.range.lo), (no.base, u64::MAX - no.range.lo),
-        translate(u64::MAX - left.range.lo, yes.add, right.add, false),
-        translate(u64::MAX - right.range.lo, no.add, left.add, true),
-    );
+pub fn select_interval(args: [Term;4]) -> Interval {
+    let (left,right,on_hi,off_hi) = select_caps(&args,false);
+    let (_,_,on,off) = select_caps(&args,true);
     let (a, b) = (key(left.base), key(right.base));
     let order = generated_word::omega_select_order([
         a.0, a.1, b.0, b.1, left.add, right.add, left.range.lo, left.range.hi,
