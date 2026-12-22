@@ -43,6 +43,11 @@ new_destination "$PWD/.unused compiler $$"
             [ "$2" = "$before/finite" ] && [ "$3" = "$after/finite" ] || exit 1
         [ "$change" != finite ]
     }
+    change=none
+    compare_translation "$before" "$after"
+    for change in module.rs impl.rs driver.rs target.mm0 proof.mm1; do
+        if compare_translation "$before" "$after"; then exit 1; fi
+    done
     for pass in initial rebuilt next; do
         change=none
         compare_generation "$pass" "$before" "$after"

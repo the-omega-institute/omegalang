@@ -26,6 +26,12 @@ finish_bootstrap() {
     ln "$staged" "$parent"
 }
 
+compare_translation() {
+    for name in module.rs impl.rs driver.rs target.mm0 proof.mm1; do
+        cmp "$1/$name" "$2/$name" || return 1
+    done
+}
+
 # The pinned seed uses an older Rust emitter. Keep its proof and driver
 # comparisons. All three compilers built from the host use the new emitter.
 compare_generation() {
@@ -91,8 +97,16 @@ module_name() {
 host="$work/host"
 mkdir -p "$host/src" "$host/tactics" "$work/bootstrap"
 cp Cargo.toml Cargo.lock "$host/"
-cp src/main.rs src/emit.rs src/finite.rs src/column.rs src/ir.rs src/backend.rs src/lexer.rs src/syntax.rs src/front.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$host/src/"
+cp src/main.rs src/emit.rs src/finite.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$host/src/"
+translator="$work/translator"
+mkdir -p "$translator/src"
+for shared in column ir backend lexer syntax front; do
+    cp "src/$shared.rs" "$translator/src/"
+    cp "$translator/src/$shared.rs" "$host/src/"
+done
+cp src/selfhost.rs "$translator/src/"
 cp tactics/omega_norm.mm1 "$host/tactics/"
+cp -R "$host/tactics" "$translator/"
 for program in $programs; do
     cp "bootstrap/$program.omega" "$work/bootstrap/"
 done
@@ -152,26 +166,39 @@ cargo build --locked --release --manifest-path "$work/omegalang-$seed/Cargo.toml
 for program in $programs; do
     "$work/seed/release/omegalang" build "$work/bootstrap/$program.omega" --emit-module --out-dir="$work/seed-$program"
 done
+# The seed target starts with the pinned L0 genesis. Only that authenticated
+# prefix enters the translator, never the seed's generated definitions.
+head -c 962 "$work/seed-column/target.mm0" > "$translator/genesis.mm0"
+printf '%s  %s\n' b557b10b3fea4c2093cdf047bfd69127f3ec264f77ca9c9c9192e29fb3b9e825 "$translator/genesis.mm0" | sha256sum -c -
 previous=seed
+modules="$work/seed"
 for stage in initial rebuilt next; do
     root="$work/$stage-src"
+    isolated="$work/$stage-translator"
     cp -R "$host" "$root"
+    cp -R "$translator" "$isolated"
     for program in $programs; do
         module_name "$program"
-        cp "$work/$previous-$program/module.rs" "$root/src/$module"
+        cp "$modules-$program/module.rs" "$isolated/src/$module"
+        cp "$isolated/src/$module" "$root/src/$module"
     done
+    rustc --edition 2024 --error-format=short "$isolated/src/selfhost.rs" -o "$isolated/translate"
     compiler_cargo build --locked --release --offline --manifest-path "$root/Cargo.toml" --target-dir "$work/$stage"
+    modules="$work/$stage-text"
     for program in $programs; do
         out="$work/$stage-$program"
         prior="$work/$previous-$program"
+        "$isolated/translate" "$work/bootstrap/$program.omega" "$modules-$program"
         if [ "$stage" = initial ]; then
             "$work/$stage/release/omegalang" build "$work/bootstrap/$program.omega" --emit-module --out-dir="$out"
         else
             "$work/$stage/release/omegalang" build "$work/bootstrap/$program.omega" --finite --emit-module --diff-test=5000 --out-dir="$out"
         fi
+        compare_translation "$modules-$program" "$out"
         compare_generation "$stage" "$prior" "$out"
         "$work/mm0-c" "$out/proof.mmb" < "$out/target.mm0"
     done
+    echo "$stage: isolated translation matched for all bootstrap modules"
     previous=$stage
 done
 if [ -z "$dest" ]; then
