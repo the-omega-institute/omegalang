@@ -3263,13 +3263,16 @@ fn rust_conditions_use_literal_endpoints_only_in_native_code() {
 
 #[test]
 fn rust_list_stops_at_the_last_representable_cursor() {
-    use column::ListRow;
-    let mut cursor = usize::MAX - 1;
-    let row = column::list_next(&[], usize::MAX, &mut cursor, false);
-    assert!(matches!(row, ListRow::Item(i, true) if i == usize::MAX - 1));
-    assert_eq!(cursor, usize::MAX);
-    assert!(matches!(column::list_next(&[], usize::MAX, &mut cursor, false), ListRow::Done));
-    assert_eq!(cursor, usize::MAX);
+    use column::generated_rust::{omega_list_fetch, omega_list_step};
+    let end = u64::MAX;
+    for field in 10..=17 {
+        let fetch = |pos| omega_list_fetch([field, pos, end]).1[0];
+        assert_eq!(fetch(end - 1), if field <= 13 { 1 } else { 2 });
+        let [event, cursor] = omega_list_step([end - 1,end,end - 1,0,1,0,1,0]).1;
+        assert_eq!((event, cursor), (3, end));
+        assert_eq!(fetch(cursor), 0);
+        assert_eq!(omega_list_step([cursor,end,cursor,0,1,0,1,0]).1, [0, end]);
+    }
 }
 
 #[test]
@@ -3293,15 +3296,38 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                 let wanted = (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),None));
                 assert_eq!(column::list_text(10, native, &bounds, &[], &[], &[]), wanted);
                 assert_eq!(column::list_text(12, native, &[], &bounds, &[], &[]), wanted);
-                let mut next = || column::list_next(&bounds, size, &mut cursor, native);
+                let mut next = || column::list_next(10, &bounds, &[], size, &mut cursor, native);
                 for (n, index) in (0..size).filter(|i| !native || mask & (1<<i) != 0).enumerate() {
-                    let ListRow::Item(i, sep) = next() else { panic!("missing item") };
-                    assert_eq!((i, sep), (index, n != 0));
+                    let ListRow::Item(i, sep, x, y) = next() else { panic!("missing item") };
+                    assert_eq!((i, sep, (x,y)), (index, n != 0, bounds[index]));
                 }
                 assert!(matches!((next(), native && mask == 0),
                     (ListRow::Done, false) | (ListRow::Omit, true)));
             }
         }
+    }
+}
+
+#[test]
+fn rust_list_uses_the_active_length_and_the_same_items_for_equality_and_return() {
+    use column::Atom::*;
+    let pre = [(Param(0), Const(7)), (Param(1), Param(2))];
+    let result = [Temp(7), Param(2), Param(4), Param(5), Param(6)];
+    let list = |field, fallback: &[_]| {
+        String::from_utf8(column::list_text(field, false, &pre, &[], &result, fallback).unwrap().0).unwrap()
+    };
+    // xor_site has five outputs and no guard. Its last item must survive both writes.
+    assert_eq!(list(10, &[]), "x[0] <= 7u64 && x[1] <= x[2]");
+    assert_eq!(list(12, &[]), "");
+    assert_eq!(list(14, &[]), "r.1[0] == t7 && r.1[1] == x[2] && r.1[2] == x[4] && r.1[3] == x[5] && r.1[4] == x[6]");
+    assert_eq!(list(16, &[]), "[t7, x[2], x[4], x[5], x[6]]");
+    for size in 0..=64 {
+        let fallback = (0..size).rev().map(Param).collect::<Vec<_>>();
+        let names = (0..size).rev().map(|i| format!("x[{i}]")).collect::<Vec<_>>();
+        let equal = names.iter().enumerate().map(|(i,s)| format!("r.1[{i}] == {s}")).collect::<Vec<_>>();
+        assert_eq!(list(15, &fallback), equal.join(" && "));
+        assert_eq!(list(17, &fallback), format!("[{}]", names.join(", ")));
+        assert_eq!(list(16, &fallback), list(16, &[]));
     }
 }
 

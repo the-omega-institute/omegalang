@@ -14,22 +14,29 @@ fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
 }
 
 // Lists: preconditions (10/11), guards (12/13), output/fallback
-// equalities (14/15), output/fallback arrays (16/17). Return the input
-// table, predicate flag, brackets and length-prefixed punctuation for
-// the separator, the start of each entry and the gap between fields.
-fn list_fields(field:U64) -> Reg[20]
-    witness(field=14) requires 10<=field && field<=17
+// equalities (14/15), output/fallback arrays (16/17). Select the pair
+// and lane slices and the active length before the formatting fields.
+fn list_fields(field:U64,sizes:Reg[4]) -> Reg[22]
+    witness(field=14,sizes=[1,0,5,2]) requires 10<=field && field<=17
     ensures result==select(field<=13,
-        [select(field<=11,0,1),select(field==11,9,select(field==13,9,0)),
+        [select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),select(field==11,9,select(field==13,9,0)),
          0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0],
-        select(field<=15,[select(field==14,2,3),0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32],
-            [select(field==16,2,3),0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0]))
+        select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32],
+            [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0]))
 {
     let prefix=select(field==11,9,select(field==13,9,0));
-    let bound=[select(field<=11,0,1),prefix,0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0];
-    let equal=[select(field==14,2,3),0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32];
-    let array=[select(field==16,2,3),0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0];
+    let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32];
+    let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0];
     return select(field<=13,bound,select(field<=15,equal,array));
+}
+
+// No read at the end. Otherwise fetch one ordered pair or one lane.
+fn list_fetch(field:U64,pos:U64,size:U64) -> U64
+    witness(field=16,pos=4,size=5) requires 10<=field && field<=17 && pos<=size
+    ensures result==select(pos==size,0,select(field<=13,1,2))
+{
+    return select(pos==size,0,select(field<=13,1,2));
 }
 
 // An inequality takes two operands. An equality takes a bare lane
