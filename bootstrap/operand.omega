@@ -235,3 +235,15 @@ fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]
     let span=select(head==3,pair+2,pair);
     return [expected,select(expected==1,pair+1,0),select(expected==0,span,0),given];
 }
+
+// A missing word has no token to consume. A malformed literal still
+// occupies one slot in the token stream. Implicit witnesses skip both.
+fn input_number(read:U64,present:U64,valid:U64) -> Reg[2]
+    witness(read=1,present=1,valid=1)
+    requires read<=1 && present<=1 && valid<=1
+    ensures result==[select(read==0,0,select(present==0,2,select(valid==1,1,3))),
+        select(read==0,0,present)]
+{
+    let event=select(present==0,2,select(valid==1,1,3));
+    return [select(read==0,0,event),select(read==0,0,present)];
+}

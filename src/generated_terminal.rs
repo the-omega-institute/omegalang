@@ -396,27 +396,59 @@ pub fn omega_consume(x: [u64; 5]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 255u64,
+    requires x[0] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (44u64 as int) <= (x[0] as int) { 8u64 as int } else { 0u64 as int };
-                let t1 = if (x[0] as int) <= (44u64 as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (93u64 as int) <= (x[0] as int) { 10u64 as int } else { t1 as int };
-                let t3 = if (x[0] as int) <= (93u64 as int) { t2 as int } else { t1 as int };
-                let t4 = if (91u64 as int) <= (x[0] as int) { 9u64 as int } else { t3 as int };
-                let t5 = if (x[0] as int) <= (91u64 as int) { t4 as int } else { t3 as int };
-                r.1[0] == 1u64 && r.1[1] == 18u64 && r.1[2] == 19u64 && r.1[3] == 14u64 && r.1[4] == 10u64 && r.1[5] == t5
+                let t0 = if (1u64 as int) <= (x[0] as int) { 18u64 as int } else { 14u64 as int };
+                let t1 = if (x[0] as int) <= (1u64 as int) { t0 as int } else { 14u64 as int };
+                let t2 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                r.1[0] == t3
             },
 ))]
-pub fn omega_layout(x: [u64; 1]) -> (bool, [u64; 6]) {
-    assert!(x[0] <= 255u64);
-    let t0 = if 44u64 <= x[0] { 8u64 } else { 0u64 };
-    let t1 = if x[0] <= 44u64 { t0 } else { 0u64 };
-    let t2 = if 93u64 <= x[0] { 10u64 } else { t1 };
-    let t3 = if x[0] <= 93u64 { t2 } else { t1 };
-    let t4 = if 91u64 <= x[0] { 9u64 } else { t3 };
-    let t5 = if x[0] <= 91u64 { t4 } else { t3 };
-    (true, [1u64, 18u64, 19u64, 14u64, 10u64, t5])
+pub fn omega_layout(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 2u64);
+    let t0 = if 1u64 <= x[0] { 18u64 } else { 14u64 };
+    let t1 = if x[0] <= 1u64 { t0 } else { 14u64 };
+    let t2 = 1u64;
+    let t3 = if x[0] <= 0u64 { t2 } else { t1 };
+    (true, [t3])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (19u64 as int) <= (x[2] as int) { 0u64 as int } else { 19u64 as int };
+                let t1 = if (x[2] as int) <= (19u64 as int) { t0 as int } else { 19u64 as int };
+                let t2 = if (0u64 as int) <= (x[1] as int) { 1u64 as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                let t4 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { t3 as int };
+                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { t3 as int };
+                let t6 = if (19u64 as int) <= (x[2] as int) { 2u64 as int } else { 1u64 as int };
+                let t7 = if (x[2] as int) <= (19u64 as int) { t6 as int } else { 1u64 as int };
+                let t8 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { t7 as int };
+                let t9 = if (x[1] as int) <= (0u64 as int) { t8 as int } else { t7 as int };
+                let t10 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { t9 as int };
+                let t11 = if (x[0] as int) <= (0u64 as int) { t10 as int } else { t9 as int };
+                r.1[0] == t5 && r.1[1] == t11
+            },
+))]
+pub fn omega_label(x: [u64; 3]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 1u64 && x[1] <= 1u64);
+    let t0 = if 19u64 <= x[2] { 0u64 } else { 19u64 };
+    let t1 = if x[2] <= 19u64 { t0 } else { 19u64 };
+    let t2 = 1u64;
+    let t3 = if x[1] <= 0u64 { t2 } else { t1 };
+    let t4 = 0u64;
+    let t5 = if x[0] <= 0u64 { t4 } else { t3 };
+    let t6 = if 19u64 <= x[2] { 2u64 } else { 1u64 };
+    let t7 = if x[2] <= 19u64 { t6 } else { 1u64 };
+    let t8 = 0u64;
+    let t9 = if x[1] <= 0u64 { t8 } else { t7 };
+    let t10 = 0u64;
+    let t11 = if x[0] <= 0u64 { t10 } else { t9 };
+    (true, [t5, t11])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

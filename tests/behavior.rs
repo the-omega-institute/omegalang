@@ -5513,7 +5513,7 @@ fn terminal_matches_consume_only_complete_spans() {
     use column::{Cursor, Slot};
     let ts = front::lex(") -> ( bool ,").unwrap();
     let mut at = Cursor { tokens: &ts, position: 4091 };
-    for (span, slot, code) in [(1, Slot::Name("boolean"), 0), (6, Slot::Span, 2),
+    for (span, slot, code) in [(1, Slot::Operand(ts[0].operand + 1), 0), (6, Slot::Span, 2),
                                (1, Slot::Body(ts[0].body + 1), 0)] {
         assert_eq!(at.take(span, slot).err(), Some(code));
         assert!(std::ptr::eq(at.tokens, ts.as_slice()));
@@ -5523,7 +5523,7 @@ fn terminal_matches_consume_only_complete_spans() {
     for slot in [Slot::Body(0), Slot::Operand(0)] {
         assert!(at.take(1, slot).unwrap().is_empty());
     }
-    assert_eq!(at.take(1, Slot::Name("")).err(), Some(2));
+    assert_eq!(at.take(1, Slot::Operand(1)).err(), Some(2));
     assert!(at.tokens.is_empty());
     assert_eq!(at.position, 4096);
 
@@ -5548,7 +5548,7 @@ fn delayed_contract_and_qualified_call_keep_original_token_ranges() {
     assert!(std::ptr::eq(at.tokens, &ts[5..]));
     assert!(post.defer(open).is_none());
     assert!(std::ptr::eq(post.tokens, &ts[..4]));
-    assert_eq!(post.take(1, Slot::Name("ensures")).unwrap()[0].raw, "ensures");
+    assert_eq!(post.take(1, Slot::Span).unwrap()[0].raw, "ensures");
     assert_eq!((post.position, at.position), (18, 22));
 
     let decl = front::lex("module top::math; fn").unwrap();
@@ -12786,6 +12786,51 @@ fn mixed_witness_consumes_exactly_the_named_entries_or_none() {
         let used = if given { ts.len()-1 } else { 0 };
         assert_eq!(at.position, 4096-ts.len()+used);
         assert!(std::ptr::eq(at.tokens, &ts[used..]));
+    }
+}
+
+#[test]
+fn witness_names_and_values_leave_the_cursor_at_the_first_unread_token() {
+    use column::{Cursor, InputError::*, Type, Value};
+    for (text, done, want, used) in [
+        ("", 0, Err(Name), 0),
+        ("xx = 9", 0, Err(Name), 0),
+        ("x == 9", 0, Err(Mark(19)), 1),
+        ("x =", 0, Ok(1), 2),
+        ("xx = 9", 1, Err(Mark(8)), 0),
+        (", xx 9", 1, Err(Name), 1),
+        (", x 9", 1, Err(Mark(19)), 2),
+        (", x = 9", 1, Ok(2), 3),
+        (", x = 9", 2, Err(Mark(5)), 0),
+        (") requires", 2, Ok(0), 1),
+    ] {
+        let ts = front::lex(text).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 4096 - ts.len() };
+        assert_eq!(at.input_header(2, done, true, "x"), want, "{text}");
+        assert_eq!(at.position, 4096 - ts.len() + used);
+        assert!(std::ptr::eq(at.tokens, &ts[used..]));
+    }
+
+    // The second word is missing, malformed, supplied by a width binding
+    // or followed by the wrong delimiter. Keep the first word in each case.
+    let ty = Type { reg: false, bits: 65, slots: 2 };
+    for (text, want, used, high) in [
+        ("x=[3,", Err((0,Eof)), 5, false),
+        ("x=[3,] tail", Err((0,Literal)), 6, false),
+        ("x=[3,18446744073709551616] tail", Err((0,Literal)), 6, false),
+        ("x=[3,B,9] tail", Err((0,Mark(10))), 6, true),
+        ("x=[3,B]) requires", Ok(2), 8, true),
+    ] {
+        let ts = front::lex(text).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 29 };
+        let mut values = [Value { reg: false, bits: 65, lanes: vec![] }];
+        let (mut words, mut limits) = (vec![], vec![]);
+        assert_eq!(at.bind_inputs(&[ty], &["x"], true, Some((b"B",1)),
+            &mut values, &mut words, &mut limits), want, "{text}");
+        assert_eq!(at.position, 29 + used);
+        assert!(std::ptr::eq(at.tokens, &ts[used..]));
+        assert_eq!(words, if high { vec![3,1] } else { vec![3] });
+        assert_eq!(limits, if high { vec![(1,1)] } else { vec![] });
     }
 }
 
