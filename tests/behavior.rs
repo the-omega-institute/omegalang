@@ -2326,6 +2326,53 @@ fn one_trace_plan_reads_each_row_and_recovers_from_a_missing_operand() {
 }
 
 #[test]
+fn trace_sources_keep_the_fourth_word_in_witness_and_replay() {
+    let fs = front::parse("fn pick(x:U64,y:U64)->U64 witness(x=6,y=5)
+        requires y<=7 ensures result==select(x<=y,0,x)
+        { return select(x<=y,0,x); }").unwrap();
+    let (target, script) = proof::emit("", &fs).unwrap();
+    let selected = "$ claim ( b0 ( b1 ( b1 n0 ) ) ) $ > $ claim ( a000 ( a100 ( a100 n0 dead ) dead ) dead ) $;";
+    assert!(target.contains(&format!("theorem pick_sound: {selected}")));
+    assert!(script.contains("(arithmetic 'pick_sound 'a 6 0 6)"));
+    let rows = [vec![6, 5], vec![5, 5], vec![3, 5], vec![6, 5]];
+    let (target, script) = single_replay("", &fs[0], &rows, 253).unwrap();
+    let ops: Vec<_> = script.lines().map(str::trim)
+        .filter(|s| s.starts_with("(arithmetic ")).collect();
+    assert_eq!(ops.len(), 12);
+    for (i, (difference, value)) in [("{0 - 1}", 6), ("0", 0), ("2", 0), ("{0 - 1}", 6)]
+        .into_iter().enumerate()
+    {
+        let name = format!("replay{}", 253 + i);
+        let x = rows[i][0];
+        assert_eq!(ops[3*i], format!("(arithmetic '{name}_witness 's 7 5 2)"));
+        assert_eq!(ops[3*i+1], format!("(arithmetic '{name}_trace1 's 5 {x} {difference})"));
+        assert_eq!(ops[3*i+2], format!("(arithmetic '{name}_sound 'a {value} 0 {value})"));
+        assert_eq!(target.contains(&format!("theorem {name}_sound: {selected}")), value == 6);
+    }
+}
+
+#[test]
+fn trace_sources_bind_parameters_and_temporaries_with_equal_indices_separately() {
+    use column::{Cell, TraceError};
+    use front::{Atom::*, Node::*, Op::*};
+    let node = Select { left: Temp(0), right: Param(0), yes: Const(8), no: Temp(1) };
+    let plan = node.emission(false).step(false, false);
+    let initial = Cell { op: Add, x: 3, y: 4 };
+    for (x, expected) in [(6, 11), (7, 8), (9, 8)] {
+        let mut words = vec![7, 11];
+        let mut cells = vec![initial];
+        let mut broken = node.emission(false).step(false, false);
+        broken.args[if x < 7 { 2 } else { 3 }] = Temp(2);
+        assert_eq!(broken.trace(&[x], &mut words, &mut cells), Err(TraceError::Operand));
+        assert_eq!(words, [7, 11]);
+        assert_eq!(cells, [initial]);
+        plan.trace(&[x], &mut words, &mut cells).unwrap();
+        assert_eq!(words, [7, 11, expected]);
+        assert_eq!(cells, [initial, Cell { op: Sub, x, y: 7 }, Cell { op: Add, x: expected, y: 0 }]);
+    }
+}
+
+#[test]
 fn trace_arithmetic_keeps_the_biased_high_word_and_ignores_padding() {
     use column::{Cell, TraceError};
     use front::{Atom::*, Node::*, Op::*};
