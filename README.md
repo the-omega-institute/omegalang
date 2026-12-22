@@ -1384,8 +1384,19 @@ second lane still returns 7. Verus checks the comparison loop, bindings,
 projections and width requests. This assumes correctly typed pairs in
 source order, faithful lookup, interning and enforcement of checks, and
 correct reads of zero, one and selection nodes. Arithmetic and call checks
-from both arms stay in force.
-and fallback restrictions remain on the ordinary path.
+from both arms stay in force. The ordinary path still enforces fallback
+restrictions.
+
+Consider [pull_site](bootstrap/rewrite.omega). Before consuming a site it
+computes `select(remaining<=1,1,remaining)-1`. For counts 0, 1, 2 and 65535
+the subtraction gives 0, 0, 1 and 65534. Swapping the arms would let the
+subtraction see zero even if a later choice discards the result.
+[select_view](bootstrap/validation.omega) reads the comparison and both arms
+in SSA order and chooses the operand and offset slots for each bound.
+[Verus](src/backend.rs) checks each selection against the original node as
+the validated prefix grows. The guarantee assumes the operand values fit
+their incoming intervals and recorded additions. A missing operand on either
+arm fails at that node.
 
 For a single word, [select_caps](bootstrap/wiring.omega) checks the
 operand kind and full value or slot. When `a <= b` holds, an arm that
