@@ -3937,15 +3937,10 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires kind == 0 || 3 <= kind <= 7 || kind == 12,
-        work.fits(if kind == 0 { 1 } else if kind == 3 { 2 } else if kind == 4 { 3 }
-            else if kind == 12 { 7 } else if kind == 6 { 8 } else if kind == 7 { 10 } else { 9 }),
-    ensures r.work == work, r.fresh(if kind == 0 { 1 } else if kind == 3 { 2 }
-        else if kind == 4 { 3 } else if kind == 12 { 7 } else if kind == 6 { 8 }
-        else if kind == 7 { 10 } else { 9 }, token),
+    requires work.fits(state),
+    ensures r.work == work, r.fresh(state, token),
 ))]
-fn new_frame<'s>(kind: u64, token: usize, work: Work<'s>) -> Frame<'s> {
-    let state = generated_terminal::omega_frame([kind]).1[0];
+fn new_frame<'s>(state: u64, token: usize, work: Work<'s>) -> Frame<'s> {
     Frame { state, token, pending: None, equal: false, work }
 }
 
@@ -4018,7 +4013,8 @@ impl Register {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.valid(), r.frame.fresh(1,0)))]
 pub(crate) fn expression<'s>() -> Expression<'s> {
-    Expression { frame: new_frame(0, 0, Work::Plain), parents: Vec::new(), saved: Vec::new() }
+    let state = generated_terminal::omega_frame([0]).1[1];
+    Expression { frame: new_frame(state, 0, Work::Plain), parents: Vec::new(), saved: Vec::new() }
 }
 
 impl<'s> Expression<'s> {
@@ -4049,25 +4045,20 @@ impl<'s> Expression<'s> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), head is Group || head is Select || head is Register || head is Byte,
+        requires old(self).valid(), state == 2 || state == 3 || state == 7 || state == 8,
+            register == (state == 7),
         ensures final(self).valid(), final(self).parents@ == old(self).parents@.push(old(self).frame),
-            final(self).saved == old(self).saved,
-            final(self).frame.fresh(match head {
-                Primary::Group => 2, Primary::Select => 3, Primary::Register => 7, _ => 8,
-            }, token),
-            head is Register ==> match final(self).frame.work {
+            final(self).saved == old(self).saved, final(self).frame.fresh(state, token),
+            register ==> match final(self).frame.work {
                 Work::Register(v) => v.bits == 0 && v.literal == 0 && v.lanes.len() == 0,
                 _ => false,
             },
     ))]
-    pub(crate) fn enter(&mut self, head: Primary<'_>, token: usize) {
-        let (kind, work) = match head {
-            Primary::Group => (3, Work::Plain),
-            Primary::Select => (4, Work::Plain),
-            Primary::Register => (12, Work::Register(Register { bits: 0, literal: 0, lanes: Vec::new() })),
-            _ => (6, Work::Plain),
-        };
-        self.push(new_frame(kind, token, work));
+    fn enter(&mut self, state: u64, register: bool, token: usize) {
+        let work = if register {
+            Work::Register(Register { bits: 0, literal: 0, lanes: Vec::new() })
+        } else { Work::Plain };
+        self.push(new_frame(state, token, work));
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -4077,7 +4068,8 @@ impl<'s> Expression<'s> {
             final(self).frame.work == Work::Fold(0, count, ty),
     ))]
     pub(crate) fn enter_fold(&mut self, count: usize, ty: Type, token: usize) {
-        self.push(new_frame(7, token, Work::Fold(0, count, ty)));
+        let state = generated_terminal::omega_frame([7]).1[1];
+        self.push(new_frame(state, token, Work::Fold(0, count, ty)));
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4111,7 +4103,8 @@ impl<'s> Expression<'s> {
             Some(CallItem::Argument(_mark, _)) => {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(_mark == 0); }
-                self.push(new_frame(5, token, Work::Argument(invocation)));
+                let state = generated_terminal::omega_frame([5]).1[1];
+                self.push(new_frame(state, token, Work::Argument(invocation)));
                 Ok(None)
             }
             Some(CallItem::Close(mark)) => {
@@ -4664,12 +4657,9 @@ pub fn check_room(count: usize, capacity: usize) -> bool {
 
 #[derive(Clone, Copy)]
 pub enum Primary<'a> {
-    Register,
-    Group,
-    Select,
+    Child(u64, bool),
     Literal(u64),
     Qualified(&'a str, &'a [Token<'a>]),
-    Byte,
     Fold,
     Name(&'a str),
 }
@@ -4824,17 +4814,18 @@ verus! {
                     &&& x == (value.unwrap() << amount.unwrap())
                 }
             },
-            Primary::Group => tag == 3,
-            Primary::Select => tag == 4,
+            Primary::Child(state,register) => {
+                &&& register == (tag == 12)
+                &&& (tag == 3 && state == 2) || (tag == 4 && state == 3)
+                    || (tag == 6 && state == 8) || (tag == 12 && state == 7)
+            },
             Primary::Qualified(name, path) => {
                 &&& tag == 5 && n >= 4 && n % 2 == 0
                 &&& name == ts[n-2].raw && ts[n-1].operand == 1
                 &&& path@ == ts.take(n-3) && path_prefix(ts,binding,n-2)
                 &&& well_named(ts[n-2],binding)
             },
-            Primary::Byte => tag == 6,
             Primary::Fold => tag == 7,
-            Primary::Register => tag == 12,
         }
     }
 }
@@ -4858,7 +4849,8 @@ impl<'a> Cursor<'a> {
         let ts = self.tokens;
         if ts.is_empty() { return Err(PrefixError::Operand); }
         let (kind, mut span) = opening(ts, binding, pair, lane, folding);
-        let value = match kind {
+        let [action,state,register] = generated_terminal::omega_frame([kind]).1;
+        let value = match action {
             1 => Primary::Name(ts[0].raw),
             2 => {
                 let Some(value) = number_argument(ts[0].raw.as_bytes(), binding, false, false).0
@@ -4871,20 +4863,17 @@ impl<'a> Cursor<'a> {
                     Primary::Literal(value << amount)
                 }
             }
-            3 => Primary::Group,
-            4 => Primary::Select,
+            3 => Primary::Child(state,register == 1),
             5 => {
                 let (i, end) = call_head(ts, binding)?;
                 span = end;
                 let path = self.enclosed_path(self.position + span, false).unwrap();
                 Primary::Qualified(ts[i].raw, path)
             }
-            6 => Primary::Byte,
             7 => Primary::Fold,
             8 => return Err(PrefixError::Range),
             9 => return Err(PrefixError::Fold),
             10 => return Err(PrefixError::Projection),
-            12 => Primary::Register,
             _ => return Err(PrefixError::Operand),
         };
         self.take(span, Slot::Span).unwrap();
@@ -4919,13 +4908,15 @@ verus! {
             Primary::Literal(n) => prior == next && mid == end && value == Operand::Word(Atom::Const(n),0),
             Primary::Qualified(n,p) => prior == next && mid == end && value == Operand::Call(n,p),
             Primary::Fold => prior == next && mid == end && value == Operand::Fold,
-            _ => {
+            Primary::Child(state,register) => {
                 &&& value == Operand::Read
                 &&& next.parents@ == prior.parents@.push(prior.frame)
                 &&& next.saved == prior.saved
-                &&& next.frame.fresh(match head {
-                    Primary::Group => 2, Primary::Select => 3, Primary::Register => 7, _ => 8,
-                },start)
+                &&& next.frame.fresh(state,start)
+                &&& register ==> match next.frame.work {
+                    Work::Register(v) => v.bits == 0 && v.literal == 0 && v.lanes.len() == 0,
+                    _ => false,
+                }
                 &&& end == mid
             },
         }
@@ -4968,8 +4959,8 @@ impl<'s> Expression<'s> {
             Primary::Literal(n) => Operand::Word(Atom::Const(n),0),
             Primary::Qualified(name,path) => Operand::Call(name,path),
             Primary::Fold => Operand::Fold,
-            _ => {
-                self.enter(h,token);
+            Primary::Child(state,register) => {
+                self.enter(state,register,token);
                 Operand::Read
             }
         };

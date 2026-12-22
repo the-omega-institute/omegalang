@@ -3222,27 +3222,27 @@ fn check_stage(code: u64) -> Option<CheckStage> {
 
 pub struct OutputPlan {
     pub slots: [bool; 10],
+    pub proof: [usize; 3],
     pub writers: [Option<Writer>; 4],
     pub stages: [Option<CheckStage>; 4],
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot == 0 || slot == 2 || slot == 3 || slot == 4 || slot == 7,
-    ensures r == match slot {
-        2 => Some(Writer::Rust(2usize, RustFile::Module)),
-        3 => Some(Writer::Rust(3usize, RustFile::Driver)),
-        4 => Some(Writer::Proof),
-        7 => Some(Writer::Rust(7usize, RustFile::Program)),
-        _ => None,
-    },
+    requires slot < 10, mode <= 3,
+    ensures r == if slot == 0 { None } else { match mode {
+        0 => Some(Writer::Rust(slot as usize, RustFile::Program)),
+        1 => Some(Writer::Rust(slot as usize, RustFile::Module)),
+        2 => Some(Writer::Rust(slot as usize, RustFile::Driver)),
+        _ => Some(Writer::Proof),
+    } },
 ))]
-fn writer(slot: u64) -> Option<Writer> {
-    let mode = match slot {
-        2 => RustFile::Module,
-        3 => RustFile::Driver,
-        4 => return Some(Writer::Proof),
-        7 => RustFile::Program,
-        _ => return None,
+fn writer(slot: u64, mode: u64) -> Option<Writer> {
+    if slot == 0 { return None; }
+    let mode = match mode {
+        0 => RustFile::Program,
+        1 => RustFile::Module,
+        2 => RustFile::Driver,
+        _ => return Some(Writer::Proof),
     };
     Some(Writer::Rust(slot as usize,mode))
 }
@@ -3253,6 +3253,7 @@ fn writer(slot: u64) -> Option<Writer> {
             let p = r.unwrap();
             let program = Some(Writer::Rust(7usize, RustFile::Program));
             &&& p.slots == [replay, finite, module, module, true, true, true, true, true, true]
+            &&& p.proof == [4usize, 5usize, 6usize]
             &&& p.writers[0] == Some(Writer::Proof)
             &&& p.writers[1] == if module { Some(Writer::Rust(2usize,RustFile::Module)) } else { program }
             &&& p.writers[2] == if module { Some(Writer::Rust(3usize,RustFile::Driver)) } else { None }
@@ -3265,13 +3266,15 @@ fn writer(slot: u64) -> Option<Writer> {
         },
 ))]
 pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<OutputPlan> {
-    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report, a,b,c,d,e,f,g,h]) =
+    let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report,
+        a,ma,b,mb,c,mc,d,md,script,certificate,e,f,g,h]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
     Some(OutputPlan {
         slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
             mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],
-        writers: [writer(a),writer(b),writer(c),writer(d)],
+        proof: [a as usize,script as usize,certificate as usize],
+        writers: [writer(a,ma),writer(b,mb),writer(c,mc),writer(d,md)],
         stages: [check_stage(e),check_stage(f),check_stage(g),check_stage(h)],
     })
 }

@@ -10,7 +10,7 @@ use std::{env, fs, io::Read, path::PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
-// verus-boundary 7307b8a0a775055f8ddfa9b29ba9c88204a90d7bb51bbd1a9e053c87ca8a1bef Supply the frozen inputs, translate once, and stage the selected texts for comparison with the full compiler.
+// verus-boundary 26b9d109565e6ae058230b3bbd31a313398ab25e08ed13507cb2b46a47d2e13f Supply the frozen inputs, translate once, and stage the selected texts for comparison with the full compiler.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let (Some(source), Some(out), None) = (args.next(), args.next(), args.next()) else {
@@ -35,8 +35,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     &units,
                 )
                 .map_err(|err| format!("bootstrap proof: {err:?}"))?;
-                files.push((OUTPUTS[4], target));
-                files.push((OUTPUTS[5], script));
+                let [spec, proof, _] = plan.proof;
+                files.push((OUTPUTS[spec], target));
+                files.push((OUTPUTS[proof], script));
             }
             Writer::Rust(slot, mode) => {
                 let mut bytes = Vec::new();
