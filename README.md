@@ -1094,6 +1094,24 @@ that `record_bounds` reads each operand from the supplied inputs, constants
 or temporaries and appends exactly the indicated prefix, preserving all
 earlier cells. An invalid reference stops at the first unreadable pair.
 
+Seven walks use the same [Omega cursor](bootstrap/ssa.omega) to select
+an index or stop at the end of the supplied table. They cover comparison
+records, contract equalities, node arguments, nodes, local checks,
+validation stages and proof collection. When a zero comparison needs
+the representative table, [the verdict](bootstrap/validation.omega)
+requests it once and retries the same equality before advancing.
+Verus checks every equality accepted so far, including those checked
+before the table was built. This assumes that the table preserves
+values and that the supplied nodes obey the zero identities. For each
+accepted local check both operands must resolve. Their ranges, identity
+or a declared comparison must justify the order. A call outside a loop
+can also use a path through the supplied comparisons.
+
+The caller still supplies the tables. For example, dropping the second
+premise of `xor_site` removes `last <= 6` from both MM0 and MM1.
+The remaining proof can verify. Checking completeness also requires
+comparing the recorded operations against the original premises.
+
 Each row needs at least two conversions. Rows in one build or replay batch
 share 4,072 slots. Replay names keep their absolute input numbers across
 batches. For each conversion the rules check the MM0 declaration before

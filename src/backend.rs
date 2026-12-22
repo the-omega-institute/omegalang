@@ -233,8 +233,8 @@ verus! {
     }
 }
 
-// Nodes, fields and rows share one bounded cursor. An empty suffix
-// can start at the largest representable index and performs no read.
+// Comparison tables, validation, SSA and statement passes share this
+// cursor. An empty suffix never reads or increments.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires first <= pos <= end,
     ensures r.is_none() == (pos == end),
@@ -478,7 +478,7 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
         Bounds::Plain(rows) => rows.len(),
         Bounds::Local(rows) => rows.len(),
     };
-    while i < count {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             phase == 2 || phase == 4 || phase == 6 || phase == 7,
@@ -489,9 +489,10 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((count-i,));
+        let Some((index,_,_,next)) = node_step(0,i,count,0) else { return Ok(true); };
         let (a,b) = match bounds {
-            Bounds::Plain(rows) => rows[i],
-            Bounds::Local(rows) => rows[i].0,
+            Bounds::Plain(rows) => rows[index],
+            Bounds::Local(rows) => rows[index].0,
         };
         let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
         let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
@@ -500,9 +501,8 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
         if action == 3 { return Err(BoundError::Local); }
         cells.push(conversion_cell(sub,x,y));
         if action == 2 { return Ok(false); }
-        i += 1;
+        i = next;
     }
-    Ok(true)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2326,15 +2326,12 @@ pub(crate) fn validation_plan(post: usize, failed: usize, prefix: usize, size: u
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos < usize::MAX,
-    ensures r.0 == if state.is_none() { 2int } else if state == Some(true) { 1 } else { 0 },
-        r.1 == if state == Some(true) { pos+1 } else { pos as int },
+    ensures r == if state == Some(true) { 1int } else if state.is_none() && !retried { 2 } else { 0 },
 ))]
-fn validation_verdict(pos: usize, state: Option<bool>) -> (u64,usize) {
-    let [action,next] = generated_validation::omega_verdict([
-        pos as u64,state.unwrap_or(false) as u64,state.is_none() as u64,
-    ]).1;
-    (action,next as usize)
+fn validation_verdict(state: Option<bool>, retried: bool) -> u64 {
+    generated_validation::omega_verdict([
+        state.unwrap_or(false) as u64,state.is_none() as u64,retried as u64,
+    ]).1[0]
 }
 
 #[cfg(verus_keep_ghost)]
@@ -2367,9 +2364,22 @@ fn validation_roots(nodes: &[Node], roots: &mut Vec<Atom>) {
     if roots.is_empty() { *roots = words(nodes).roots; }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    // This statement refers to every original edge, even when resolving
+    // the first zero comparison allocated the table partway through.
+    pub open spec fn accepted_edges(rows: Seq<Edge>, n: int, nodes: Seq<Node>, roots: Seq<Atom>) -> bool {
+        forall|j:int, read:spec_fn(Atom) -> u64|
+            0 <= j < n && #[trigger] zero_model(nodes,roots,read) ==>
+                read(#[trigger] rows[j].0) == read(rows[j].1)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires nodes.len() <= 4096,
     ensures r.is_some() ==> r.unwrap() < rows.len(),
+        accepted_edges(rows@, if r.is_some() { r.unwrap() as int } else { rows.len() as int },
+                       nodes@, final(roots)@),
         failed ==> forall|j:int| 0 <= j < (if r.is_some() { r.unwrap() as int } else { rows.len() as int })
             ==> #[trigger] rows[j].0 == rows[j].1,
         failed && r.is_some() ==> rows[r.unwrap() as int].0 != rows[r.unwrap() as int].1,
@@ -2380,32 +2390,46 @@ pub(crate) fn validation_equalities(rows: &[Edge], failed: bool, nodes: &[Node],
     roots: &mut Vec<Atom>) -> Option<usize>
 {
     let mut i = 0usize;
-    while i < rows.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= rows.len(), nodes.len() <= 4096,
+            verus_proof_expr!(accepted_edges(rows@,i as int,nodes@,roots@)),
             verus_proof_expr!(failed ==> forall|j:int| 0 <= j < i ==> #[trigger] rows[j].0 == rows[j].1),
             verus_proof_expr!(failed || old(roots).len() > 0 ==> roots@ == old(roots)@),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(rows.len()-i);
-        let (a,b) = rows[i];
-        let state = match equality(a,b,failed) {
-            Ok(None) => Some(true),
-            Err(()) => Some(false),
+        let Some((index,_,_,next)) = node_step(0,i,rows.len(),0) else { return None; };
+        let (a,b) = rows[index];
+        #[cfg(verus_keep_ghost)]
+        let before: Ghost<Seq<Atom>> = verus_exec_expr!(Ghost(roots@));
+        let accepted = match equality(a,b,failed) {
+            Ok(None) => true,
+            Err(()) => false,
             Ok(Some(source)) => {
-                let state = zero_chain(nodes,source,roots);
-                if validation_verdict(i,state).0 == 2 {
+                let mut action = validation_verdict(zero_chain(nodes,source,roots),false);
+                if action == 2 {
                     validation_roots(nodes,roots);
-                    zero_chain(nodes,source,roots)
-                } else { state }
+                    action = validation_verdict(zero_chain(nodes,source,roots),true);
+                }
+                action == 1
             }
         };
-        let (action,next) = validation_verdict(i,state);
-        if action != 1 { return Some(i); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let count = if accepted { next } else { index };
+            assert forall|j:int, read:spec_fn(Atom) -> u64|
+                0 <= j < count && #[trigger] zero_model(nodes@,roots@,read)
+                implies read(#[trigger] rows@[j].0) == read(rows@[j].1) by {
+                if j < i {
+                    assert(zero_model(nodes@,before@,read));
+                }
+            }
+        }
+        if !accepted { return Some(index); }
         i = next;
     }
-    None
 }
 
 pub(crate) struct ValidationScope<'a> {
@@ -2414,6 +2438,28 @@ pub(crate) struct ValidationScope<'a> {
     pub(crate) prefix: usize,
     pub(crate) paired: bool,
     pub(crate) looped: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl ValidationScope<'_> {
+        spec fn connects(&self, low: Atom, high: Atom) -> bool {
+            exists|path: Seq<Atom>| path.len() >= 2 && path[0] == low && path.last() == high
+                && #[trigger] path_steps(path,self.pre@,self.active@)
+        }
+
+        // A local check can use a path only for a callee's precondition.
+        // In particular, an unreadable operand cannot pass even by identity.
+        pub closed spec fn justified(&self, check: Check, inputs: Seq<Interval>, limits: Seq<Interval>) -> bool {
+            let ((a,b),origin) = check;
+            let x = limit_at(a,inputs,limits);
+            let y = limit_at(b,inputs,limits);
+            &&& x.is_some() && y.is_some()
+            &&& x.unwrap().hi <= y.unwrap().lo || a == b
+                || self.pre@.contains((a,b)) || self.active@.contains((a,b))
+                || (origin == Origin::Call && !self.looped && self.connects(a,b))
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2475,7 +2521,7 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
 {
     let mut args = [Term { base: Atom::Const(0), add: 0, range: Interval { lo: 0, hi: 0 } }; 4];
     let mut i = 0usize;
-    while i < plan.used {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             prior.len() == limits.len(), i <= plan.used, plan.used <= 4,
@@ -2485,7 +2531,17 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(plan.used-i);
-        let atom = plan.words[i];
+        let Some((index,_,_,next)) = node_step(0,i,plan.used,0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|j:int| 0 <= j < plan.used implies
+                    limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some() by {
+                    assert(Some(args[j].range) == limit_at(plan.words[j],inputs@,limits@));
+                }
+            }
+            return Some(args);
+        };
+        let atom = plan.words[index];
         let Some(range) = validation_limit(atom,inputs,limits) else {
             #[cfg(verus_keep_ghost)]
             proof! { assert(limit_at(plan.words[i as int],inputs@,limits@).is_none()); }
@@ -2495,29 +2551,20 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
             Atom::Temp(j) if plan.op.is_none() => Some(prior[j]),
             _ => None,
         };
-        args[i] = term(atom,range,source);
-        i += 1;
+        args[index] = term(atom,range,source);
+        i = next;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|j:int| 0 <= j < plan.used implies
-            limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some() by {
-            assert(Some(args[j].range) == limit_at(plan.words[j],inputs@,limits@));
-        }
-    }
-    Some(args)
 }
 
 impl ValidationScope<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires limits.len() < nodes.len() <= 4096, split <= nodes.len(),
+        requires i == limits.len(), i < nodes.len() <= 4096, split <= nodes.len(),
         ensures r.is_err() ==> 1 <= r.unwrap_err() <= 4,
             old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
     ))]
-    fn validation_node(&self, nodes: &[Node], split: usize, inputs: &[Interval],
+    fn validation_node(&self, nodes: &[Node], i: usize, split: usize, inputs: &[Interval],
         limits: &[Interval], roots: &mut Vec<Atom>) -> Result<Interval,u64>
     {
-        let i = limits.len();
         let node = nodes[i];
         let (prior,_) = nodes.split_at(i);
         let plan = inspect(node);
@@ -2573,7 +2620,7 @@ impl ValidationScope<'_> {
         let (mut i,end,count) = validation_span(success,split,nodes.len(),self.active.len());
         let (active,_) = self.active.split_at(count);
         let scope = ValidationScope { active, ..*self };
-        while i < end {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 limits.len() == i, i <= end, end <= nodes.len(), nodes.len() <= 4096,
@@ -2585,29 +2632,36 @@ impl ValidationScope<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(end-i);
-            let result = scope.validation_node(nodes,split,inputs,limits,roots);
-            let (_,next) = validation_verdict(i,Some(result.is_ok()));
-            match result {
+            let Some((index,_,_,next)) = node_step(0,i,end,0) else { return None; };
+            match scope.validation_node(nodes,index,split,inputs,limits,roots) {
                 Ok(bound) => limits.push(bound),
-                Err(code) => return Some((i,code)),
+                Err(code) => return Some((index,code)),
             }
             i = next;
         }
-        None
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r ==> !self.looped && match source {
             OrderSource::Node(i,Node::Binary(Op::Sub,x,y)) => i >= self.prefix
                 && input_atom(x,size) && input_atom(y,size),
-            OrderSource::Check((a,b),call) => call && input_atom(a,size) && input_atom(b,size),
+            OrderSource::Check((a,b),call) => call && input_atom(a,size) && input_atom(b,size)
+                && self.connects(a,b),
             _ => true,
         },
     ))]
     fn validation_chain(&self, size: usize, source: OrderSource) -> bool {
         let Some((low,high)) = order_pair(source,size,self.prefix,self.paired,self.looped)
             else { return false; };
-        order_path(low,high,size,self.looped,self.pre,self.active).is_some()
+        let path = order_path(low,high,size,self.looped,self.pre,self.active);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if path.is_some() {
+                assert(path_steps(path.unwrap()@,self.pre@,self.active@));
+                assert(self.connects(low,high));
+            }
+        }
+        path.is_some()
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2621,31 +2675,38 @@ impl ValidationScope<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_some() ==> r.unwrap() < checks.len(),
+            forall|j:int| 0 <= j < (if r.is_some() { r.unwrap() as int } else { checks.len() as int })
+                ==> self.justified(#[trigger] checks[j],inputs@,limits@),
     ))]
     pub(crate) fn validation_checks(&self, checks: &[Check], inputs: &[Interval],
         limits: &[Interval]) -> Option<usize>
     {
         let mut i = 0usize;
-        while i < checks.len() {
+        loop {
             #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([i <= checks.len()]);
+            verus_builtin::invariant([
+                i <= checks.len(),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                    self.justified(#[trigger] checks[j],inputs@,limits@)),
+            ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(checks.len()-i);
-            let ((a,b),origin) = checks[i];
+            let Some((index,_,_,next)) = node_step(0,i,checks.len(),0) else { return None; };
+            let ((a,b),origin) = checks[index];
             let call = matches!(origin,Origin::Call);
-            let Some(x) = validation_limit(a,inputs,limits) else { return Some(i); };
-            let Some(y) = validation_limit(b,inputs,limits) else { return Some(i); };
+            let Some(x) = validation_limit(a,inputs,limits) else { return Some(index); };
+            let Some(y) = validation_limit(b,inputs,limits) else { return Some(index); };
             let direct = self.validation_direct((a,x.hi),(b,y.lo),0);
             let ok = match evidence(local_query(call),direct) {
                 Evidence::Direct => true,
                 Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Check((a,b),call)),
                 _ => false,
             };
-            let (action,next) = validation_verdict(i,Some(ok));
-            if action != 1 { return Some(i); }
+            if validation_verdict(Some(ok),false) != 1 { return Some(index); }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(self.justified(checks@[index as int],inputs@,limits@)); }
             i = next;
         }
-        None
     }
 }
 
@@ -2708,7 +2769,7 @@ pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paire
     let mut roots = Vec::new();
     let mut limits = Vec::with_capacity(nodes.len());
     let mut p = 0usize;
-    while p < 6 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             p <= 6, split <= nodes.len(), nodes.len() <= 4096,
@@ -2723,7 +2784,8 @@ pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paire
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(6-p);
-        match plan[p] {
+        let Some((index,_,_,next)) = node_step(0,p,plan.len(),0) else { return Ok(()); };
+        match plan[index] {
             Skip => {}
             Equalities(other) => {
                 let rows = if other { failed } else { post };
@@ -2744,9 +2806,8 @@ pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paire
                 }
             }
         }
-        p += 1;
+        p = next;
     }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -2858,7 +2919,7 @@ impl BackendFunction<'_> {
     fn proof_pass(&self, kind: u64, end: usize, out: &mut Vec<Edge>) {
         let mut ranges: Option<Vec<Interval>> = None;
         let mut i = 0usize;
-        while i < end {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 i <= end,
@@ -2869,7 +2930,7 @@ impl BackendFunction<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(end-i);
-            let (_,idx,_,next) = node_step(0,i,end,0).unwrap();
+            let Some((idx,_,_,next)) = node_step(0,i,end,0) else { return; };
             let item = if kind == 1 {
                 let node = self.nodes[idx];
                 let (prefix,_) = self.nodes.split_at(idx);

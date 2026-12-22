@@ -593,6 +593,28 @@ fn validation_equalities_stop_at_the_first_mismatch_and_build_roots_on_demand() 
 }
 
 #[test]
+fn validation_retries_the_current_equality_without_skipping_a_late_error() {
+    use column::{Atom::*, Node::Binary, Op::*, validation_equalities};
+    let nodes = [Binary(Add,Param(0),Const(0)), Binary(Sub,Temp(0),Param(0)),
+                 Binary(Sub,Temp(0),Param(1))];
+    let pass = (Const(0),Temp(1));
+    let miss = (Temp(2),Const(0));
+    let first = (Param(0),Param(0));
+    for (rows,expected) in [
+        ([first,pass,miss],Some(2)), ([first,miss,pass],Some(1)),
+        ([first,pass,(Temp(1),Const(0))],None),
+    ] {
+        let mut roots = Vec::new();
+        assert_eq!(validation_equalities(&rows,false,&nodes,&mut roots),expected);
+        assert_eq!(roots[0],Param(0));
+        let full = roots.clone();
+        assert_eq!(validation_equalities(&rows,false,&nodes,&mut roots),expected);
+        assert_eq!(roots,full);
+        assert_eq!(validation_equalities(&rows,true,&nodes,&mut roots),Some(1));
+    }
+}
+
+#[test]
 fn validation_checks_use_chains_only_for_calls_and_read_only_available_nodes() {
     use column::{Atom::*, Interval, ValidationScope};
     let inputs = [Interval { lo: 0, hi: u64::MAX };3];
@@ -4390,6 +4412,45 @@ fn proof_rows_include_the_last_loop_guard_and_only_supplement_active_identities(
     assert_eq!(single_replay("", &f, &[vec![0]], 0).unwrap_err(), missing);
     f.post.clear();
     assert_eq!(single_replay("", &f, &[vec![2]], 0).unwrap_err(), missing);
+}
+
+#[test]
+fn rewrite_emits_both_premises_before_selecting_and_rejects_a_bad_second_input() {
+    let mut fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
+    let (target,script) = proof::emit("", &fs).unwrap();
+    let pairs: Vec<_> = script.lines().map(str::trim)
+        .filter(|s| s.starts_with("(arithmetic ")).collect();
+    assert_eq!(&pairs[..3], [
+        "(arithmetic 'xor_site_witness 's 3 3 0)",
+        "(arithmetic 'xor_site_trace1 's 6 6 0)",
+        "(arithmetic 'xor_site_trace2 's 5 6 {0 - 1})",
+    ]);
+    assert_eq!(target.lines().nth(1).unwrap(),
+        "theorem xor_site_trace1: $ claim ( b0 ( b0 ( b0 n0 ) ) ) $ > $ claim ( s000 ( s110 ( s110 n0 dead ) dead ) dead ) $;");
+    assert!(pairs.contains(&"(arithmetic 'private_pair_trace1 's 65536 7 65529)"));
+    assert_eq!(pairs.len(),target.lines().count());
+    fs[0].witness[1] = 7;
+    assert_eq!(proof::emit("", &fs).unwrap_err(),
+        "INVALID_INPUT: xor_site witness violates requires (7 > 6)");
+}
+
+#[test]
+fn local_checks_use_the_last_pair_and_stop_before_a_missing_operand() {
+    use column::{Atom::*, BoundError::*, Bounds, Cell, Op, Origin, record_bounds};
+    let checks = [((Temp(0),Const(7)),Origin::Width),((Param(0),Temp(1)),Origin::Call),
+                  ((Temp(2),Const(255)),Origin::Width)];
+    let mut cells = Vec::new();
+    let head = Cell { op: Op::Sub, x:7, y:5 };
+    let last = Cell { op: Op::Sub, x:9, y:9 };
+    for (n,x,expected,rows) in [
+        (0,10,Ok(true),vec![]), (2,9,Ok(true),vec![head,last]),
+        (2,10,Err(Local),vec![head]), (3,10,Err(Local),vec![head]),
+        (3,9,Err(Operand),vec![head,last]),
+    ] {
+        cells.clear();
+        assert_eq!(record_bounds(6,Bounds::Local(&checks[..n]),&[x],&[5,9],&mut cells),expected);
+        assert_eq!(cells,rows);
+    }
 }
 
 #[test]

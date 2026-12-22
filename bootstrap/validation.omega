@@ -202,15 +202,14 @@ fn local_query(call:U64) -> U64
     return select(call==1,4,3);
 }
 
-// A missing zero representative retries this row. A failed check
-// stops at its own index. Only a proven row advances the cursor.
-fn verdict(pos:U64,ok:U64,needs:U64) -> Reg[2]
-    witness(pos=1,ok=1,needs=0)
-    requires pos<=18446744073709551614 && ok<=1 && needs<=1
-    ensures result==[select(needs==1,2,ok),select(needs==1,pos,select(ok==1,pos+1,pos))]
+// Only a missing representative permits one more lookup at this index.
+// The common SSA cursor provides the next index after acceptance.
+fn verdict(ok:U64,needs:U64,retried:U64) -> U64
+    witness(ok=0,needs=1,retried=0)
+    requires ok<=1 && needs<=1 && retried<=1
+    ensures result==select(needs==1,select(retried==1,0,2),ok)
 {
-    let next=select(ok==1,pos+1,pos);
-    return [select(needs==1,2,ok),select(needs==1,pos,next)];
+    return select(needs==1,select(retried==1,0,2),ok);
 }
 
 // Only the success segment may see the active guards.
