@@ -1248,8 +1248,11 @@ pub(crate) fn proof_plan() -> [u64; 8] {
 
 // The row has access to one definition. Only replay supplies a separate input.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires old(block).used <= 4072, f.from_definition(f.source),
-    ensures match r {
+    requires old(block).used <= 4072, f.from_definition(f.source), old(log)@.len() == 0,
+    ensures f.reported(final(log)@, match r {
+        Err(UnitError::Invalid(_,e)) => Err(e),
+        _ => Ok(()),
+    }), match r {
         Ok(()) => {
             &&& 2 <= final(cells).len()
             &&& f.witnessed(final(cells)@)
@@ -1265,7 +1268,9 @@ pub(crate) fn proof_plan() -> [u64; 8] {
     },
 ))]
 fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &BackendFunction<'_>,
-    temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(),UnitError>
+    temps: &mut Vec<u64>, cells: &mut Vec<Cell>,
+    #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>,
+) -> Result<(),UnitError>
 {
     let mut loaded: Option<TraceProgram> = None;
     let mut recorded = false;
@@ -1276,6 +1281,7 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
                 block.target@ == old(block).target@ && block.script@ == old(block).script@),
             block.used <= 4072,
             !recorded || loaded.is_some(),
+            verus_proof_expr!(if loaded.is_some() { f.reported(log@,Ok(())) } else { log@.len() == 0 }),
             verus_proof_expr!(recorded ==> f.witnessed(cells@)),
             verus_proof_expr!(match &loaded {
                 Some(p) => f.prepared(p),
@@ -1286,7 +1292,7 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
         verus_builtin::decreases((loaded.is_none() as u8, (!recorded) as u8,));
         let step = generated_emit::omega_proof_step([loaded.is_some() as u64, recorded as u64]).1[0];
         match step {
-            1 => match f.trace() {
+            1 => match f.trace(#[cfg(verus_keep_ghost)] log) {
                 Ok(p) => loaded = Some(p),
                 Err(e) => return Err(UnitError::Invalid(i,e)),
             },
@@ -1398,7 +1404,10 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
         }
         #[cfg(verus_keep_ghost)]
         let old_block: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
-        proof_definition(t, &mut block, i, &fs[i], &mut temps, &mut cells)?;
+        #[cfg(verus_keep_ghost)]
+        let mut log = verus_exec_expr!(Ghost(Seq::empty()));
+        proof_definition(t, &mut block, i, &fs[i], &mut temps, &mut cells,
+            #[cfg(verus_keep_ghost)] &mut log)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(definitions(t@,fs,i as int,old_block@.used as int,genesis@,tactic@,
@@ -1895,7 +1904,12 @@ fn order_forward(rev: &[Atom], premises: &[Edge], guards: &[Edge]) -> Vec<Atom> 
         assert forall|k:int| 0 <= k && k+1 < result.len() implies
             premises@.contains((#[trigger] result@[k],result@[k+1]))
             || guards@.contains((result@[k],result@[k+1])) by {
-            assert(result@[k+1] == rev@[rev.len()-2-k]);
+            let j = rev.len()-2-k;
+            assert(0 <= j && j+1 < rev.len());
+            assert(result@[k] == rev@[j+1]);
+            assert(result@[k+1] == rev@[j]);
+            assert(premises@.contains((rev@[j+1],rev@[j])) ||
+                   guards@.contains((rev@[j+1],rev@[j])));
         }
     }
     result
@@ -2286,53 +2300,16 @@ pub(crate) fn evidence(query: u64, direct: bool) -> Evidence {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ValidationPass {
-    Skip, Equalities(bool), Nodes(bool), Guard, Checks,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == match code {
-        1 => ValidationPass::Equalities(false),
-        2 => ValidationPass::Equalities(true),
-        3 => ValidationPass::Nodes(false),
-        4 => ValidationPass::Guard,
-        5 => ValidationPass::Nodes(true),
-        6 => ValidationPass::Checks,
-        _ => ValidationPass::Skip,
-    },
-))]
-fn validation_pass(code: u64) -> ValidationPass {
-    use ValidationPass::*;
-    match code {
-        1 => Equalities(false),
-        2 => Equalities(true),
-        3 => Nodes(false),
-        4 => Guard,
-        5 => Nodes(true),
-        6 => Checks,
-        _ => Skip,
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires prefix <= size,
-    ensures
-        r[0] == if post > 0 { ValidationPass::Equalities(false) } else { ValidationPass::Skip },
-        r[1] == if failed > 0 { ValidationPass::Equalities(true) } else { ValidationPass::Skip },
-        r[2] == if prefix > 0 { ValidationPass::Nodes(false) } else { ValidationPass::Skip },
-        r[3] == if guards > 0 { ValidationPass::Guard } else { ValidationPass::Skip },
-        r[4] == if size > prefix { ValidationPass::Nodes(true) } else { ValidationPass::Skip },
-        r[5] == if checks > 0 { ValidationPass::Checks } else { ValidationPass::Skip },
+    ensures r@ == scheduled(post as int,failed as int,prefix as int,size as int,guards as int,checks as int),
 ))]
 pub(crate) fn validation_plan(post: usize, failed: usize, prefix: usize, size: usize,
-    guards: usize, checks: usize) -> [ValidationPass;6]
+    guards: usize, checks: usize) -> [u64;6]
 {
-    let [a,b,c,d,e,f] = generated_validation::omega_schedule([
+    generated_validation::omega_schedule([
         post as u64, failed as u64, prefix as u64, size as u64, guards as u64, checks as u64,
-    ]).1;
-    [validation_pass(a),validation_pass(b),validation_pass(c),
-        validation_pass(d),validation_pass(e),validation_pass(f)]
+    ]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2911,30 +2888,39 @@ impl ValidationScope<'_> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ValidationError {
+pub enum ValidationError {
     Size, Witness, Countdown, Post, Node(usize,u64), Check(usize),
 }
 
 impl<'a> BackendFunction<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> self.nodes.len() <= 4096 && self.witness.len() == self.inputs,
+        requires old(log)@.len() == 0,
+        ensures self.reported(final(log)@,r),
+            r.is_ok() ==> self.nodes.len() <= 4096 && self.witness.len() == self.inputs,
             r == Err(ValidationError::Size) <==> self.nodes.len() > 4096,
             r == Err(ValidationError::Witness) <==> self.nodes.len() <= 4096 && self.witness.len() != self.inputs,
             forall|i:usize| r == Err(ValidationError::Check(i)) ==> i < self.checks.len(),
     ))]
-    pub(crate) fn validate(&self) -> Result<(), ValidationError> {
+    pub(crate) fn validate(&self, #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>)
+        -> Result<(), ValidationError>
+    {
         admission(self.nodes.len(), self.witness.len(), self.inputs)?;
         let mut ranges = premise_ranges(self.inputs, self.pre);
         validation_run(self.nodes, self.pre, self.guard, !self.fallback.is_empty(),
             self.predicate_len, self.post, self.otherwise, self.checks,
-            self.countdown, &mut ranges)
+            self.countdown, &mut ranges,
+            #[cfg(verus_keep_ghost)] log)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> self.prepared(&r.unwrap()),
+        requires old(log)@.len() == 0,
+        ensures self.reported(final(log)@,match r { Ok(_) => Ok(()), Err(e) => Err(e) }),
+            r.is_ok() ==> self.prepared(&r.unwrap()),
     ))]
-    pub(crate) fn trace(&self) -> Result<TraceProgram<'a>, ValidationError> {
-        self.validate()?;
+    pub(crate) fn trace(&self, #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>)
+        -> Result<TraceProgram<'a>, ValidationError>
+    {
+        self.validate(#[cfg(verus_keep_ghost)] log)?;
         let nodes = trace_nodes(self.nodes, self.predicate_len).ok_or(ValidationError::Size)?;
         Ok(TraceProgram {
             witness: self.witness, prefix: self.predicate_len, nodes, countdown: self.countdown,
@@ -2943,22 +2929,123 @@ impl<'a> BackendFunction<'a> {
     }
 }
 
+// Keep each pass's unmodified reply for the proof only. A postcondition
+// reports no row to callers, but its first failed row is still recorded.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub enum Reply {
+        Empty,
+        Equality(bool,Option<usize>),
+        Node(bool,Option<(usize,u64)>),
+        Guard,
+        Check(Option<usize>),
+    }
+
+    impl Reply {
+        spec fn tag(self) -> u64 {
+            match self {
+                Reply::Empty => 0,
+                Reply::Equality(failed,_) => if failed { 2 } else { 1 },
+                Reply::Node(active,_) => if active { 5 } else { 3 },
+                Reply::Guard => 4,
+                Reply::Check(_) => 6,
+            }
+        }
+
+        spec fn result(self) -> Result<(),ValidationError> {
+            match self {
+                Reply::Equality(_,Some(_)) => Err(ValidationError::Post),
+                Reply::Node(_,Some((i,c))) => Err(ValidationError::Node(i,c)),
+                Reply::Check(Some(i)) => Err(ValidationError::Check(i)),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    pub closed spec fn scheduled(post: int, failed: int, split: int, size: int, guards: int,
+                      checks: int) -> Seq<u64> {
+        seq![if post > 0 { 1u64 } else { 0 }, if failed > 0 { 2u64 } else { 0 },
+             if split > 0 { 3u64 } else { 0 }, if guards > 0 { 4u64 } else { 0 },
+             if split < size { 5u64 } else { 0 }, if checks > 0 { 6u64 } else { 0 }]
+    }
+
+    pub closed spec fn countdown_ok(c: Option<Countdown>, ranges: Seq<Interval>) -> bool {
+        let x = endpoint(Atom::Param(0),ranges);
+        let high = if x.lo > x.hi { u64::MAX } else { x.hi };
+        match c {
+            Some(k) => high <= k.invariant && high <= 1024 && 0 < k.step
+                && k.step <= k.guard && k.guard <= k.exit,
+            None => true,
+        }
+    }
+
+    pub closed spec fn completed(log: Seq<Reply>, plan: Seq<u64>, p: int) -> bool {
+        &&& log.len() == p
+        &&& forall|j:int| 0 <= j < p ==> #[trigger] log[j].tag() == plan[j]
+        &&& forall|j:int| 0 <= j < p ==> #[trigger] log[j].result().is_ok()
+    }
+
+    // Every completed position matches the independent schedule. Failure
+    // ends the prefix at that very reply, including the original payload.
+    pub(crate) closed spec fn delivered(log: Seq<Reply>, plan: Seq<u64>, result: Result<(),ValidationError>) -> bool {
+        &&& log.len() <= 6
+        &&& forall|j:int| 0 <= j < log.len() ==> #[trigger] log[j].tag() == plan[j]
+        &&& forall|j:int| 0 <= j < log.len() - 1 ==> #[trigger] log[j].result().is_ok()
+        &&& result.is_ok() ==> log.len() == 6
+        &&& log.len() > 0 && log.last().result() == result
+    }
+
+    impl BackendFunction<'_> {
+        pub closed spec fn reported(&self, log: Seq<Reply>, result: Result<(),ValidationError>) -> bool {
+            let size = self.nodes.len() as int;
+            let full = Seq::new(self.inputs as nat, |i:int| Interval { lo:0, hi:u64::MAX });
+            let rs = passes(self.pre@,seq![],full,self.inputs as int);
+            let active = self.fallback.len() > 0 && self.countdown.is_none()
+                && self.predicate_len <= size && self.guard.len() > 0;
+            if size > 4096 {
+                log.len() == 0 && result == Err(ValidationError::Size)
+            } else if self.witness.len() != self.inputs {
+                log.len() == 0 && result == Err(ValidationError::Witness)
+            } else if !countdown_ok(self.countdown,rs) {
+                log.len() == 0 && result == Err(ValidationError::Countdown)
+            } else {
+                delivered(log,scheduled(self.post.len() as int,self.otherwise.len() as int,
+                    if active { self.predicate_len as int } else { size }, size,
+                    if active { self.guard.len() as int } else { 0 }, self.checks.len() as int),result)
+            }
+        }
+    }
+}
+
 // Inputs hold the bounds from the premises alone. Guard refinement happens
 // after the predicate prefix, even when no ordinary arithmetic follows it.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires nodes.len() <= 4096,
+    requires nodes.len() <= 4096, old(log)@.len() == 0,
     ensures r != Err(ValidationError::Size), r != Err(ValidationError::Witness),
         match r {
-        Err(ValidationError::Check(i)) => i < checks.len(),
-        Err(ValidationError::Node(i,code)) => i < nodes.len() && 1 <= code <= 4,
-        _ => true,
-    },
+            Err(ValidationError::Check(i)) => i < checks.len(),
+            Err(ValidationError::Node(i,code)) => i < nodes.len() && 1 <= code <= 4,
+            _ => true,
+        },
+        ({
+            let enabled = paired && countdown.is_none() && prefix <= nodes.len() && guard.len() > 0;
+            let size = nodes.len() as int;
+            let split = if enabled { prefix as int } else { size };
+            let count = if enabled { guard.len() as int } else { 0 };
+            let plan = scheduled(post.len() as int,failed.len() as int,split,size,count,checks.len() as int);
+            &&& if countdown_ok(countdown,old(ranges)@) { delivered(final(log)@,plan,r) }
+                else { final(log)@.len() == 0 && r == Err(ValidationError::Countdown) }
+            &&& final(ranges)@ == if enabled && final(log)@.len() >= 4 {
+                passes(pre@,guard@,old(ranges)@,old(ranges).len() as int)
+            } else { old(ranges)@ }
+        }),
 ))]
 pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paired: bool,
     prefix: usize, post: &[Edge], failed: &[Edge], checks: &[Check],
-    countdown: Option<Countdown>, ranges: &mut [Interval]) -> Result<(),ValidationError>
+    countdown: Option<Countdown>, ranges: &mut [Interval],
+    #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>,
+) -> Result<(),ValidationError>
 {
-    use ValidationPass::*;
     let high = input_limit(input_range(Atom::Param(0),ranges)).hi;
     if !loop_check(countdown, high) { return Err(ValidationError::Countdown); }
     let looped = countdown.is_some();
@@ -2973,40 +3060,78 @@ pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paire
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             p <= 6, split <= nodes.len(), nodes.len() <= 4096,
-            verus_proof_expr!(old(ranges).len() == ranges.len()),
+            verus_proof_expr!(countdown_ok(countdown,old(ranges)@)),
+            verus_proof_expr!(count == if paired && countdown.is_none() && prefix <= nodes.len()
+                { guard.len() } else { 0usize }),
+            verus_proof_expr!(split == if count > 0 { prefix } else { nodes.len() }),
+            verus_proof_expr!(count > 0 ==> active@ == guard@),
+            verus_proof_expr!(completed(log@,plan@,p as int)),
+            verus_proof_expr!(ranges@ == if count > 0 && p >= 4 {
+                passes(pre@,active@,old(ranges)@,old(ranges).len() as int)
+            } else { old(ranges)@ }),
             verus_proof_expr!(limits.len() == if p <= 2 { 0usize } else if p <= 4 { split } else { nodes.len() }),
-            verus_proof_expr!(plan[0] == if post.len() > 0 { Equalities(false) } else { Skip }),
-            verus_proof_expr!(plan[1] == if failed.len() > 0 { Equalities(true) } else { Skip }),
-            verus_proof_expr!(plan[2] == if split > 0 { Nodes(false) } else { Skip }),
-            verus_proof_expr!(plan[3] == if count > 0 { Guard } else { Skip }),
-            verus_proof_expr!(plan[4] == if split < nodes.len() { Nodes(true) } else { Skip }),
-            verus_proof_expr!(plan[5] == if checks.len() > 0 { Checks } else { Skip }),
+            verus_proof_expr!(plan@ == scheduled(post.len() as int,failed.len() as int,
+                split as int,nodes.len() as int,count as int,checks.len() as int)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(6-p);
-        let Some((index,_,_,next)) = node_step(0,p,plan.len(),0) else { return Ok(()); };
-        match plan[index] {
-            Skip => {}
-            Equalities(other) => {
+        let Some((index,_,_,next)) = node_step(0,p,plan.len(),0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(log@[5].result().is_ok()); }
+            return Ok(());
+        };
+        let phase = plan[index];
+        let issue = match phase {
+            1 | 2 => {
+                let other = phase == 2;
                 let rows = if other { failed } else { post };
-                if validation_equalities(rows,other,nodes,&mut roots).is_some() {
-                    return Err(ValidationError::Post);
-                }
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(rows@ == if phase == 1 { post@ } else { failed@ }); }
+                let reply = validation_equalities(rows,other,nodes,&mut roots);
+                #[cfg(verus_keep_ghost)]
+                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Equality(other,reply)))); }
+                match reply { Some(i) => Some((i,0)), None => None }
             }
-            Nodes(success) => {
-                if let Some((i,code)) = scope.validation_nodes(nodes,split,success,ranges,
-                    &mut limits,&mut roots) {
-                    return Err(ValidationError::Node(i,code));
-                }
+            3 | 5 => {
+                let reply = scope.validation_nodes(nodes,split,phase == 5,ranges,&mut limits,&mut roots);
+                #[cfg(verus_keep_ghost)]
+                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Node(phase == 5,reply)))); }
+                reply
             }
-            Guard => propagate(pre,active,ranges),
-            Checks => {
-                if let Some(i) = scope.validation_checks(checks,ranges,&limits) {
-                    return Err(ValidationError::Check(i));
-                }
+            4 => {
+                propagate(pre,active,ranges);
+                #[cfg(verus_keep_ghost)]
+                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Guard))); }
+                None
             }
+            6 => {
+                let reply = scope.validation_checks(checks,ranges,&limits);
+                #[cfg(verus_keep_ghost)]
+                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Check(reply)))); }
+                match reply { Some(i) => Some((i,0)), None => None }
+            }
+            _ => {
+                #[cfg(verus_keep_ghost)]
+                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Empty))); }
+                None
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(log@.len() == next);
+            assert(log@.last().tag() == phase);
+            assert(phase <= 6);
+            assert(phase == 6 && issue.is_some() ==> issue.unwrap().0 < checks.len());
+            assert forall|j:int| 0 <= j < next implies #[trigger] log@[j].tag() == plan@[j] by {}
+            assert forall|j:int| 0 <= j < p implies #[trigger] log@[j].result().is_ok() by {}
         }
-        p = next;
+        let (i,code) = match issue { Some(pair) => pair, None => (0,0) };
+        match generated_validation::omega_outcome([phase,issue.is_some() as u64]).1[0] {
+            0 => p = next,
+            1 => return Err(ValidationError::Post),
+            2 => return Err(ValidationError::Node(i,code)),
+            _ => return Err(ValidationError::Check(i)),
+        }
     }
 }
 

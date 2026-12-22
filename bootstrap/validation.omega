@@ -37,8 +37,7 @@ fn branch(post:U64,action:U64) -> Reg[5]
     let scope=select(action==41,1,select(action==43,1,0));
     let mode=select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0))));
     let clause=select(action<=43,7,8);
-    let tail=select(action==44,4,select(action==45,5,6));
-    let block=select(action==40,1,select(action<=43,2,tail));
+    let block=select(action==40,1,select(action<=43,2,select(action==44,4,select(action==45,5,6))));
     return [select(post==1,select(action==40,1,0),scope),
         select(post==1,mode,select(action==41,1,select(action==42,2,0))),select(post==1,clause,block),
         select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0)];
@@ -67,14 +66,10 @@ fn aligned(plan:Reg[5],actual:Reg[5],slots:U64,bits:U64) -> U64
         select(actual[4]==slots,select(1<=slots,select(slots<=64,
         select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0),0),0),0),0)
 {
-    let width=select(1<=bits,select(bits<=4096,1,0),0);
-    let size=select(1<=slots,select(slots<=64,width,0),0);
-    let result_size=select(actual[4]==slots,size,0);
-    let outputs=select(plan[4]==actual[4],result_size,0);
-    let checks=select(plan[3]==actual[3],outputs,0);
-    let pre=select(plan[2]==actual[2],checks,0);
-    let nodes=select(plan[1]==actual[1],pre,0);
-    return select(plan[0]==actual[0],nodes,0);
+    return select(plan[0]==actual[0],select(plan[1]==actual[1],
+        select(plan[2]==actual[2],select(plan[3]==actual[3],select(plan[4]==actual[4],
+        select(actual[4]==slots,select(1<=slots,select(slots<=64,
+        select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0),0),0),0),0);
 }
 
 // A non-trivial proof needs distinct input parameters and an intermediate.
@@ -84,10 +79,8 @@ fn path_start(lo:Reg[2],hi:Reg[2],size:U64,looped:U64) -> U64
     ensures result==select(looped==1,0,select(size<=2,0,select(lo[0]==0,select(hi[0]==0,
         select(size<=lo[1],0,select(size<=hi[1],0,select(lo[1]==hi[1],0,1))),0),0)))
 {
-    let different=select(lo[1]==hi[1],0,1);
-    let inputs=select(size<=lo[1],0,select(size<=hi[1],0,different));
-    let pair=select(lo[0]==0,select(hi[0]==0,inputs,0),0);
-    return select(looped==1,0,select(size<=2,0,pair));
+    return select(looped==1,0,select(size<=2,0,select(lo[0]==0,select(hi[0]==0,
+        select(size<=lo[1],0,select(size<=hi[1],0,select(lo[1]==hi[1],0,1))),0),0)));
 }
 
 // The top and bottom come only from direct literal bounds. Propagated
@@ -116,8 +109,8 @@ fn path_cursor(back:U64,pos:U64,end:U64,parent:U64) -> Reg[2]
 {
     let next=pos+1;
     let advance=select(end<=next,0,1);
-    let rewind=select(pos<=parent,0,1);
-    return [select(back==1,rewind,advance),select(back==1,parent,next)];
+    return [select(back==1,select(pos<=parent,0,1),advance),
+        select(back==1,parent,next)];
 }
 
 // Reject oversized tables before a missing witness, both before allocating inputs.
@@ -135,9 +128,8 @@ fn loop_check(looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
     ensures result==select(looped==1,
         select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1)
 {
-    let progress=select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0));
-    let bounded=select(high<=inv,select(high<=1024,progress,0),0);
-    return select(looped==1,bounded,1);
+    return select(looped==1,
+        select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1);
 }
 
 // Read a known parameter. Literals are singletons and unknowns start at full width.
@@ -180,9 +172,8 @@ fn inspection(tag:U64) -> Reg[2]
     ensures result==[select(tag==3,1,select(tag==4,2,select(tag==5,3,0))),
         select(tag==3,2,select(tag<=2,0,select(tag==6,0,1)))]
 {
-    let query=select(tag==3,1,select(tag==4,2,select(tag==5,3,0)));
-    let probe=select(tag==3,2,select(tag<=2,0,select(tag==6,0,1)));
-    return [query,probe];
+    return [select(tag==3,1,select(tag==4,2,select(tag==5,3,0))),
+        select(tag==3,2,select(tag<=2,0,select(tag==6,0,1)))];
 }
 
 // Slots are left, right, true arm, false arm, followed by the offset
@@ -202,8 +193,8 @@ fn evidence(query:U64,direct:U64) -> U64
     ensures result==select(query==0,0,select(direct==1,1,
         select(query==1,2,select(query==2,3,select(query==4,2,0)))))
 {
-    let extra=select(query==1,2,select(query==2,3,select(query==4,2,0)));
-    return select(query==0,0,select(direct==1,1,extra));
+    return select(query==0,0,select(direct==1,1,
+        select(query==1,2,select(query==2,3,select(query==4,2,0)))));
 }
 
 fn local_query(call:U64) -> U64
@@ -258,6 +249,15 @@ fn schedule(post:U64,failed:U64,prefix:U64,size:U64,guards:U64,checks:U64) -> Re
     return [select(post==0,0,1),select(failed==0,0,2),
         select(prefix==0,0,3),select(guards==0,0,4),
         select(prefix==size,0,5),select(checks==0,0,6)];
+}
+
+// A missed equality reports a postcondition. Both node passes keep
+// the index and arithmetic reason. Only the last pass reports a check.
+fn outcome(phase:U64,failed:U64) -> U64
+    witness(phase=5,failed=1) requires phase<=6 && failed<=1
+    ensures result==select(failed==0,0,select(phase<=2,1,select(phase<=5,2,3)))
+{
+    return select(failed==0,0,select(phase<=2,1,select(phase<=5,2,3)));
 }
 
 // Only an exact subtraction from a prior definition can cancel a summand.
