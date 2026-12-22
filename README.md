@@ -1224,7 +1224,7 @@ For example, a slice starting at 99 writes `t99` and then `t100`. A
 template error rolls back just the failing row. The proof records of
 prior output do not exist at runtime.
 
-The Rust writer, proof generator, finite encoder and replay all borrow the same ordered SSA views. The independent integer evaluator reads the original definitions. [finite_files](bootstrap/emit.omega) orders the files for each function. If two functions use substitution, each has its own original circuit and map, but only the first writes the shared lemma. [coverage](bootstrap/scout.omega) counts nodes, obligations and fallback cases. A function with arithmetic must take the active branch at least once. A loop contributes one node to the report. Verus checks the per-function choices given the actual counts and the previous publication state. The host binds slots to paths and bytes and only advances the state after successful writes.
+The Rust writer, proof generator, finite encoder and replay all borrow the same ordered SSA views. The independent integer evaluator reads the original definitions. [finite_files](bootstrap/rewrite.omega) orders the files for each function. If two functions use substitution, each has its own original circuit and map, but only the first writes the shared lemma. [coverage](bootstrap/scout.omega) counts nodes, obligations and fallback cases. A function with arithmetic must take the active branch at least once. A loop contributes one node to the report. Verus checks the per-function choices given the actual counts and the previous publication state. The host binds slots to paths and bytes and only advances the state after successful writes.
 
 [Proof generation](src/proof.rs) walks the shared function table once.
 For each definition, the [verified writer](src/backend.rs) validates the
@@ -1420,14 +1420,18 @@ the cell. It sets the insertion points to 5 in the first array and 7 or 12
 in the second, before or after `dead`. `bit_tail` supplies the terminal
 bytes and their length. `bit_check` compares each low digit and the
 signed terminal with a separate `i128` result. Rust takes the low bit,
-shifts the signed remainder right and passes the two original words
-to Omega. The identity `n = bit + 2 * (n >> 1)` includes the minimum
+shifts the signed remainder right and supplies the words before and after
+the shift. The identity `n = bit + 2 * (n >> 1)` includes the minimum
 `i128`. Only two all-ones words close a borrow. A carry requires
 `[1, 0]`, so `1 + 2^64` fails. A mismatch returns
 `PROOF_GAP`. [Verus](src/backend.rs) proves that `write_terms` succeeds
 exactly for the arithmetic result, appends both complete MM0 expressions
-in order and returns the MM1 operation tag. Halving the two inputs takes
-at most 64 frames before the terminal. [Rust](src/proof.rs) supplies the
+in order and returns the MM1 operation tag. `bit_check` passes both halved
+operands, the new carry or borrow and the signed quotient to the next
+column together. For example, the second column of 5−6 borrows from the
+third. Rust stores up to 64 pairs of frames. At the terminal, `bit_resume`
+selects each pair to close, starting with the innermost. Verus checks that
+the pending suffixes complete both expressions. [Rust](src/proof.rs) supplies the
 operands and reference value, checks UTF-8 and discards both private
 buffers on error. This proof covers one conversion given those inputs.
 

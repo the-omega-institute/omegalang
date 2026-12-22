@@ -3068,7 +3068,7 @@ pub fn select_interval(left: Term, right: Term, yes: Term, no: Term) -> Interval
 }
 
 pub enum BitStep {
-    More { name: [u8; 4], layout: u64, digit: u64, next: u64, rest: i128 },
+    More { name: [u8; 4], layout: u64, digit: u64, child: (u64, u64, u64, i128) },
     End { tag: u8, layout: u64 },
 }
 
@@ -3082,7 +3082,9 @@ pub enum BitStep {
         Ok(BitStep::End { tag, layout }) => n == conversion(op,0,0,c as int) &&
             x == 0 && y == 0 && tag == (if op == Op::Sub { 115int } else { 97int })
             && layout == (if op == Op::Sub { 4 - c } else { 4 + c }),
-        Ok(BitStep::More { name, layout, digit, next, rest }) => n == digit + 2 * rest &&
+        Ok(BitStep::More { name, layout, digit, child }) => {
+            let (a,b,next,rest) = child;
+            a == x / 2 && b == y / 2 && n == digit + 2 * rest &&
             (x > 0 || y > 0) && next <= 1 && digit <= 1 && layout == 1 + next
             && name[0] == (if op == Op::Sub { 115int } else { 97int })
             && name[1] == 48 + x % 2 && name[2] == 48 + y % 2 && name[3] == 48 + c
@@ -3092,7 +3094,8 @@ pub enum BitStep {
             } else {
                 (next == 1) == (x % 2 + y % 2 + c >= 2)
                 && x + y + c == digit + 2 * (x / 2 + y / 2 + next)
-            }),
+            })
+        },
     },
 ))]
 pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, TermError> {
@@ -3112,14 +3115,21 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, Term
         }
     }
     let (seen, rest, lo, hi) = signed_half(n);
-    let [action, next, layout] = generated_emit::omega_bit_check([
-        end, sub, high as u64, digit, seen, lo, hi,
+    let [action, layout, a, b, next, qlo, qhi] = generated_emit::omega_bit_check([
+        end, sub, high as u64, digit, seen, lo, hi, x / 2, y / 2, rest as u64, (rest >> 64) as u64,
     ]).1;
+    let q = ((qhi as i128) << 64) | qlo as i128;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(q == rest) by(bit_vector)
+            requires qlo == rest as u64, qhi == (rest >> 64) as u64,
+                     q == ((qhi as i128) << 64) | qlo as i128;
+    }
     match action {
         0 => Err(TermError::Digit),
         1 => Ok(BitStep::More {
             name: [tag as u8, left as u8, right as u8, incoming as u8],
-            layout, digit, next, rest,
+            layout, digit, child: (a,b,next,q),
         }),
         2 => Ok(BitStep::End { tag: tag as u8, layout }),
         _ => Err(TermError::Terminal),
@@ -3282,6 +3292,73 @@ fn signed_half(n: i128) -> (u64, i128, u64, u64) {
 #[derive(Debug)]
 pub enum TermError { Digit, Terminal }
 
+// Both suffixes belong to the same digit and close together.
+pub type TermFrame = ([u8; 7], [u8; 14], usize, usize);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    #[verifier::opaque]
+    pub open spec fn endings(s: Seq<TermFrame>, number: bool) -> Seq<u8>
+        decreases s.len(),
+    {
+        if s.len() == 0 { Seq::empty() } else {
+            let f = s.last();
+            let tail = if number { f.0@.skip(f.2 as int) } else { f.1@.skip(f.3 as int) };
+            tail + endings(s.drop_last(),number)
+        }
+    }
+
+    pub open spec fn fits_depth(x: u64, d: u64) -> bool {
+        if d < 64 { x <= u64::MAX >> d } else { x == 0 }
+    }
+
+    proof fn descend(x: u64, d: u64)
+        requires d < 64, fits_depth(x,d),
+        ensures fits_depth(x/2,(d+1) as u64),
+    {
+        assert(if d == 63 { x/2 == 0 } else { x/2 <= u64::MAX >> ((d+1) as u64) })
+            by(bit_vector) requires d < 64, x <= u64::MAX >> d;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires depth <= 64,
+        forall|j:int| 0 <= j < depth ==> stack@[j].2 <= 7 && stack@[j].3 <= 14,
+    ensures final(expected)@ == old(expected)@ + endings(stack@.take(depth as int),true),
+            final(actual)@ == old(actual)@ + endings(stack@.take(depth as int),false),
+))]
+fn close_terms(stack: &[TermFrame; 64], depth: usize, expected: &mut Vec<u8>, actual: &mut Vec<u8>) {
+    let mut d = depth;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            d <= depth, depth <= 64,
+            verus_proof_expr!(forall|j:int| 0 <= j < depth ==> stack@[j].2 <= 7 && stack@[j].3 <= 14),
+            verus_proof_expr!(expected@ + endings(stack@.take(d as int),true)
+                == old(expected)@ + endings(stack@.take(depth as int),true)),
+            verus_proof_expr!(actual@ + endings(stack@.take(d as int),false)
+                == old(actual)@ + endings(stack@.take(depth as int),false)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((d,));
+        let [more, index] = generated_emit::omega_bit_resume([d as u64]).1;
+        #[cfg(verus_keep_ghost)]
+        proof! { reveal(endings); }
+        if more == 0 { return; }
+        let i = index as usize;
+        let (bits, cell, cut, split) = stack[i];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let s = stack@.take(d as int);
+            assert(s.last() == stack@[i as int]);
+            assert(ext_equal(s.drop_last(),stack@.take(i as int)));
+        }
+        expected.extend_from_slice(&bits[cut..]);
+        actual.extend_from_slice(&cell[split..]);
+        d = i;
+    }
+}
+
 /// Only the caller's private buffers can contain a rejected prefix.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires carry <= 1,
@@ -3290,33 +3367,68 @@ pub enum TermError { Digit, Terminal }
         r.is_ok() ==> r == Ok(if op == Op::Sub { b's' } else { b'a' }),
         r.is_ok() ==> final(expected)@ == old(expected)@ + mm0_term(op, x as int, y as int, carry as int, true),
         r.is_ok() ==> final(actual)@ == old(actual)@ + mm0_term(op, x as int, y as int, carry as int, false),
-    decreases x as int + y,
 ))]
 pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
     expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<u8, TermError>
 {
-    match bit_step(op, x, y, carry, n)? {
-        BitStep::End { tag, layout } => {
-            let (tail, len) = bit_tail(layout);
-            #[cfg(verus_keep_ghost)]
-            proof! { leaf_text(op, carry, layout, tail, len); }
-            expected.extend_from_slice(&tail[..len]);
-            actual.extend_from_slice(&tail[..len]);
-            Ok(tag)
-        }
-        BitStep::More { name, layout, digit, next, rest } => {
-            let (bits, cell, cut, split) = bit_frame(name, layout, digit);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                frame_text(op, x as int, y as int, carry as int, next as int, digit as int,
-                    bits, cell, split as int);
+    let mut stack: [TermFrame; 64] = [([0;7], [0;14], 0, 0);64];
+    let mut d = 0usize;
+    let mut state = (x, y, carry, n);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        reveal(endings);
+        assert(u64::MAX >> 0u64 == u64::MAX) by(bit_vector);
+    }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            d <= 64, state.2 <= 1,
+            verus_proof_expr!(fits_depth(state.0,d as u64) && fits_depth(state.1,d as u64)),
+            verus_proof_expr!(forall|j:int| 0 <= j < d ==> stack@[j].2 <= 7 && stack@[j].3 <= 14),
+            verus_proof_expr!((state.3 == conversion(op,state.0 as int,state.1 as int,state.2 as int))
+                == (n == conversion(op,x as int,y as int,carry as int))),
+            verus_proof_expr!(expected@ + mm0_term(op,state.0 as int,state.1 as int,state.2 as int,true)
+                + endings(stack@.take(d as int),true) == old(expected)@ + mm0_term(op,x as int,y as int,carry as int,true)),
+            verus_proof_expr!(actual@ + mm0_term(op,state.0 as int,state.1 as int,state.2 as int,false)
+                + endings(stack@.take(d as int),false) == old(actual)@ + mm0_term(op,x as int,y as int,carry as int,false)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((64-d,));
+        let (a,b,c,value) = state;
+        match bit_step(op,a,b,c,value)? {
+            BitStep::End { tag, layout } => {
+                let (tail,len) = bit_tail(layout);
+                #[cfg(verus_keep_ghost)]
+                proof! { leaf_text(op,c,layout,tail,len); }
+                expected.extend_from_slice(&tail[..len]);
+                actual.extend_from_slice(&tail[..len]);
+                close_terms(&stack,d,expected,actual);
+                return Ok(tag);
             }
-            expected.extend_from_slice(&bits[..cut]);
-            actual.extend_from_slice(&cell[..split]);
-            let tag = write_terms(op, x / 2, y / 2, next, rest, expected, actual)?;
-            expected.extend_from_slice(&bits[cut..]);
-            actual.extend_from_slice(&cell[split..]);
-            Ok(tag)
+            BitStep::More { name, layout, digit, child } => {
+                let frame = bit_frame(name,layout,digit);
+                let (bits,cell,cut,split) = frame;
+                #[cfg(verus_keep_ghost)]
+                let prior: Ghost<Seq<TermFrame>> = verus_exec_expr!(Ghost(stack@.take(d as int)));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    descend(a,d as u64);
+                    descend(b,d as u64);
+                    frame_text(op,a as int,b as int,c as int,child.2 as int,digit as int,bits,cell,split as int);
+                }
+                expected.extend_from_slice(&bits[..cut]);
+                actual.extend_from_slice(&cell[..split]);
+                stack[d] = frame;
+                d += 1;
+                state = child;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    reveal(endings);
+                    let s = stack@.take(d as int);
+                    assert(s.last() == frame);
+                    assert(ext_equal(s.drop_last(),prior@));
+                }
+            }
         }
     }
 }
@@ -3356,7 +3468,7 @@ pub fn render_step(pos: usize, slot: usize, count: usize, raw: u64) -> (u8, usiz
         ],
 ))]
 pub fn finite_files(changed: bool, seen: bool) -> (bool, [u64; 8]) {
-    let (_, [next, a,b,c,d,e,f,g,h]) = generated_emit::omega_finite_files([changed as u64, seen as u64]);
+    let (_, [next, a,b,c,d,e,f,g,h]) = generated_rewrite::omega_finite_files([changed as u64, seen as u64]);
     (next == 1, [a,b,c,d,e,f,g,h])
 }
 

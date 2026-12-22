@@ -2774,12 +2774,12 @@ fn bootstrap_cells() {
                         Op::Sub => a as i64 - b as i64 - c as i64,
                     };
                     let value = i128::from(n) + 2;
-                    let BitStep::More { name, layout, digit, next, rest } =
+                    let BitStep::More { name, layout, digit, child: (x,y,next,rest) } =
                         bit_step(op, 2 + a, b, c, value).unwrap()
                     else {
                         panic!("premature end");
                     };
-                    assert_eq!(rest, value.div_euclid(2));
+                    assert_eq!((x,y,rest), (1,0,value.div_euclid(2)));
                     let carry = !(0..2).contains(&n);
                     assert_eq!(&name, format!("{tag}{a}{b}{c}").as_bytes());
                     assert_eq!((next, digit), (u64::from(carry), (n & 1) as u64));
@@ -2966,6 +2966,37 @@ fn bit_proof_propagates_through_64_columns() {
     assert_eq!(tag, 's');
     assert_eq!(expected, format!("( b1 {}deficit{}", "( b0 ".repeat(63), " )".repeat(64)));
     assert_eq!(actual, format!("( s010 dead {}deficit{}", "( s011 dead ".repeat(63), " )".repeat(64)));
+}
+
+#[test]
+fn bit_terms_close_in_reverse_with_each_columns_own_borrow() {
+    use column::{Cell, Op::Sub};
+    for depth in 0..=64 {
+        let width = (1u128 << depth) - 1;
+        // Adjacent columns alternate which side is live. At depth three
+        // the values are 5 and 6, so the second column must pass a borrow.
+        let x = 0x5555_5555_5555_5555 & width;
+        let y = (0xaaaa_aaaa_aaaa_aaaa | (width - (width >> 1))) & width;
+        let n = x as i128 - y as i128;
+        let mut digits = if n < 0 { "deficit" } else { "n0" }.to_owned();
+        let mut cells = digits.clone();
+        for i in (0..depth).rev() {
+            let low = (1u128 << i) - 1;
+            let through = (low << 1) | 1;
+            let incoming = u8::from((x & low) < (y & low));
+            let a = (x >> i) & 1;
+            let b = (y >> i) & 1;
+            let name = format!("s{a}{b}{incoming}");
+            digits = format!("( b{} {digits} )", (n >> i) & 1);
+            cells = if (x & through) < (y & through) {
+                format!("( {name} dead {cells} )")
+            } else {
+                format!("( {name} {cells} dead )")
+            };
+        }
+        let cell = Cell { op: Sub, x: x as u64, y: y as u64 };
+        assert_eq!(cell.expressions(n).unwrap(), (digits, cells, 's'), "depth {depth}");
+    }
 }
 
 #[test]
