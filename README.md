@@ -220,9 +220,15 @@ prefix. Rust supplies a separate empty node table for the fallback.
 The return check rejects a computed fallback even when the successful
 branch already computed the same expression.
 
-The [Omega prefix rules](bootstrap/terminal.omega) choose the operand
-and its span. An opening parenthesis makes `select(x` a choice, while
-`m::select(x` calls an exported function and `select +` reads a name.
+The [Omega operand rule](bootstrap/operand.omega) reads four token marks,
+the lexical class, width binding, [separator](bootstrap/scanner.omega)
+and caller context. It chooses the prefix and its length together. A bound
+width wins first. `select(x`, `byte(x` and `fold(i in` consume the opening
+parenthesis with the name. `fold(x)` can still call a function. In
+`m::select(x`, the [path rule](bootstrap/terminal.omega) checks the name
+of each component before its separator. `select +` reads a name.
+Rust supplies the actual tokens and commits the chosen span once.
+
 [Verus](src/syntax.rs) checks the successful cursor advance, the complete
 path and export name, projections and shifted literals against the tokens.
 A rejected prefix leaves the cursor unchanged. This assumes correct token
