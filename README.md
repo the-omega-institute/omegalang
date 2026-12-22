@@ -1078,6 +1078,14 @@ guard comparisons and skips the third, the body and local bounds. On
 success, local bounds follow the body. An active identity with no loop,
 no nodes and just one conversion also records its output comparisons.
 
+For node stages the second word of `row` gives the first SSA index.
+For comparison stages it indexes the four original tables in order
+of premises, guards, local checks and output comparisons. The host reads
+that table. [Verus](src/backend.rs) reconstructs the required sequence from
+the function and the actual input, independently of the generated index.
+Each stage must start with the previous words and conversions. Only an
+active row can continue. A failed guard ends the row at that comparison.
+
 For each comparison, `row_test` supplies the action and both operands.
 A test of `x <= y` records `y - x`, including the first guard deficit.
 A failed precondition or local bound stops before the offending pair.
@@ -1681,7 +1689,7 @@ uses all three for the initial proof and each replay group. Verus checks
 the plan and order. Rust supplies the file names, runs the external tools
 and publishes the files.
 
-For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Each trace program borrows its own witness. Only replay supplies an independent input row. Verus checks the visit order, the witness binding at construction and the sequence of labelled pairs for the recorded cells. The file proof assumes the supplied SSA views and does not establish the meaning of every cell. The independent checkers verify the resulting proofs.
+For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Each trace program borrows its own witness. Only replay supplies an independent input row. Verus connects every definition's paired text to a complete execution on its own witness. For replay, each new row uses the input at its absolute number minus the batch offset. A deferred row is checked at the cut and its exact cells come first in the next part. This relies on the Rust caller passing on the program, pending cells and batch unchanged. The proofs start at the supplied SSA and templates. Independent checkers verify the resulting proofs.
 
 [SSA rules](bootstrap/ssa.omega) give statement emission, witness preparation and replay one cursor. For example, if three predicate nodes precede the body, the first body statement reads slice index 0 and defines `t3`. The trace reads full table index 3. Verus checks the offsets and stop condition. Rust supplies the ordered slices and binds the corresponding nodes.
 

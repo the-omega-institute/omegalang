@@ -75,7 +75,12 @@ pub fn proof_slot(i: usize, count: usize) -> PairStep {
             6 => if active && !loops && nodes == 0 && cells == 1 { 7 } else { 8 },
             _ => 8,
         },
-        r.1 == (if r.0 == 5 { prefix as int } else { 0 }),
+        r.0 == 1 ==> r.1 == 0,
+        r.0 == 5 ==> r.1 == prefix,
+        r.0 == 2 ==> r.1 == 0,
+        r.0 == 4 ==> r.1 == 1,
+        r.0 == 6 ==> r.1 == 2,
+        r.0 == 7 ==> r.1 == 3,
         r.2 == (if r.0 == 5 { nodes as int } else if r.0 == 1 { prefix as int } else { 0 }),
 ))]
 fn row_phase(state: u64, inputs: usize, width: usize, loops: bool, active: bool,
@@ -142,6 +147,88 @@ verus! {
         {
             assert(ext_equal(words.drop_last(),prior));
             reveal(TraceProgram::executed);
+        }
+
+        // This specification uses the original tables, independent of the
+        // index supplied by the generated step. A guard records its first
+        // failure as well as every successful comparison before it.
+        spec fn section(&self, input: &[u64], phase: u64, prior: Seq<u64>, before: Seq<Cell>,
+                        words: Seq<u64>, cells: Seq<Cell>, active: bool) -> bool {
+            if phase == 1 || phase == 5 {
+                &&& active
+                &&& prior.len() == (if phase == 1 { 0int } else { self.prefix as int })
+                &&& words.len() == (if phase == 1 { self.prefix as int } else { self.nodes.len() as int })
+                &&& self.executed(input,prior,before,words,cells)
+            } else if phase == 3 {
+                &&& active && prior == words
+                &&& self.countdown.is_some() && input.len() > 0
+                &&& self.countdown.unwrap().guard > 0
+                &&& counted(self.countdown.unwrap(),input[0],before,cells)
+            } else {
+                let bounds = match phase {
+                    2 => self.premises@,
+                    4 => self.guards@,
+                    6 => Bounds::Local(self.checks).edges(),
+                    _ => self.post@,
+                };
+                let n = cells.len() - before.len() - (if active { 0int } else { 1 });
+                &&& prior == words
+                &&& phase == 2 || phase == 4 || phase == 6 || phase == 7
+                &&& phase == 7 ==> self.countdown.is_none() && self.nodes.len() == 0 && before.len() == 1
+                &&& tested(phase,bounds,input,words,before,cells,n)
+                &&& if active { n == bounds.len() } else {
+                    &&& phase == 4 && n < bounds.len()
+                    &&& recorded_comparison(4,bounds[n],input,words,cells.last(),false)
+                }
+            }
+        }
+
+        // Only a completed, active prefix can have a successor. Without a
+        // countdown, the guards follow the premises directly.
+        #[verifier::opaque]
+        pub closed spec fn history(&self, input: &[u64], phase: u64, words: Seq<u64>,
+                              cells: Seq<Cell>, active: bool) -> bool
+            decreases phase,
+        {
+            if phase == 0 {
+                active && words.len() == 0 && cells.len() == 0
+            } else {
+                let prev = if phase == 4 && self.countdown.is_none() { 2u64 } else { (phase-1) as u64 };
+                exists|prior:Seq<u64>, before:Seq<Cell>|
+                    #[trigger] self.section(input,phase,prior,before,words,cells,active)
+                    && self.history(input,prev,prior,before,true)
+            }
+        }
+
+        proof fn advance(&self, input: &[u64], prev: u64, phase: u64,
+                         prior: Seq<u64>, before: Seq<Cell>, words: Seq<u64>, cells: Seq<Cell>, active: bool)
+            requires
+                1 <= phase <= 7,
+                prev == if phase == 4 && self.countdown.is_none() { 2int } else { phase-1 },
+                self.history(input,prev,prior,before,true),
+                self.section(input,phase,prior,before,words,cells,active),
+            ensures self.history(input,phase,words,cells,active),
+        {
+            reveal(TraceProgram::history);
+        }
+
+        pub closed spec fn complete_row(&self, input: &[u64], words: Seq<u64>, cells: Seq<Cell>,
+                                        active: bool) -> bool {
+            &&& input.len() == self.witness.len()
+            &&& if !active {
+                self.history(input,4,words,cells,false)
+            } else {
+                self.history(input,7,words,cells,true)
+                || (self.history(input,6,words,cells,true)
+                    && (self.countdown.is_some() || self.nodes.len() != 0 || cells.len() != 1))
+            }
+        }
+
+        // The text writer only needs the cells. Retain their exact input
+        // and the existence of one complete execution producing them.
+        pub open spec fn row_for(&self, input: Seq<u64>, cells: Seq<Cell>) -> bool {
+            exists|xs: &[u64], words: Seq<u64>, active: bool|
+                #[trigger] self.complete_row(xs,words,cells,active) && xs@ == input
         }
     }
 }
@@ -225,6 +312,10 @@ impl TraceProgram<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), old(temps).len() == 0, old(cells).len() == 0,
         ensures r.is_ok() ==> replay.is_some() ==> replay.unwrap().len() == self.witness.len(),
+            r.is_ok() ==> self.complete_row(if replay.is_some() { replay.unwrap() } else { self.witness },
+                final(temps)@, final(cells)@, r.unwrap()),
+            r.is_ok() ==> self.row_for(if replay.is_some() { replay.unwrap()@ } else { self.witness@ },
+                final(cells)@),
             self.prefix <= self.nodes.len() ==> (r == Err(RowError::Arity)) ==
                 (replay.is_some() && replay.unwrap().len() != self.witness.len()),
             r == Ok(true) ==> final(temps).len() == self.nodes.len(),
@@ -245,11 +336,14 @@ impl TraceProgram<'_> {
         if self.prefix > n { return Err(RowError::Shape); }
         let mut state = 0u64;
         let mut active = true;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(self.history(witness,0,temps@,cells@,true)) by { reveal(TraceProgram::history); } }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
                 n == self.nodes.len(), self.prefix <= n, state <= 7,
+                verus_proof_expr!(self.history(witness,state,temps@,cells@,active)),
                 state == 0 || witness.len() == self.witness.len(),
                 verus_proof_expr!(witness == if replay.is_some() { replay.unwrap() } else { self.witness }),
                 state != 3 || self.countdown.is_some(),
@@ -264,16 +358,19 @@ impl TraceProgram<'_> {
             verus_builtin::decreases((8 - state,));
             let (next, first, end) = row_phase(state, self.witness.len(), witness.len(),
                 self.countdown.is_some(), active, cells.len(), n, self.prefix);
+            #[cfg(verus_keep_ghost)]
+            let prev: Ghost<(Seq<u64>,Seq<Cell>)> = verus_exec_expr!(Ghost((temps@,cells@)));
             match next {
                 0 => return Err(RowError::Arity),
                 1 | 5 => self.visit(first, end, witness, temps, cells)?,
                 2 | 4 | 6 | 7 => {
-                    let bounds = match next {
-                        2 => Bounds::Plain(self.premises),
-                        4 => Bounds::Plain(self.guards),
-                        6 => Bounds::Local(self.checks),
-                        _ => Bounds::Plain(self.post),
-                    };
+                    let sources = [
+                        Bounds::Plain(self.premises),
+                        Bounds::Plain(self.guards),
+                        Bounds::Local(self.checks),
+                        Bounds::Plain(self.post),
+                    ];
+                    let bounds = sources[first];
                     match record_bounds(next, bounds, witness, temps, cells) {
                         Ok(pass) => active = pass,
                         Err(e) => return Err(RowError::Bound(e)),
@@ -286,8 +383,16 @@ impl TraceProgram<'_> {
                         return Err(RowError::Loop(e));
                     }
                 }
-                _ => return Ok(active),
+                _ => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(self.complete_row(witness,temps@,cells@,active)); }
+                    return Ok(active);
+                }
             }
+            #[cfg(verus_keep_ghost)]
+            verus_exec_expr!(proof {
+                self.advance(witness,state,next,prev@.0,prev@.1,temps@,cells@,active);
+            });
             state = next;
         }
     }
@@ -314,16 +419,17 @@ verus! {
                     else { Cell { op: Op::Sub, x: y, y: x } }
     }
 
-    pub open spec fn tested(phase: u64, bs: Seq<(Atom,Atom)>, inputs: &[u64], temps: &[u64],
+    pub open spec fn tested(phase: u64, bs: Seq<(Atom,Atom)>, inputs: &[u64], temps: Seq<u64>,
                             before: Seq<Cell>, after: Seq<Cell>, n: int) -> bool {
         &&& 0 <= n <= bs.len()
         &&& before.len() + n <= after.len()
         &&& forall|j: int| 0 <= j < before.len() ==> #[trigger] after[j] == before[j]
         &&& forall|j: int| 0 <= j < n ==>
-            recorded_comparison(phase, bs[j], inputs, temps@, #[trigger] after[before.len()+j], true)
+            recorded_comparison(phase, bs[j], inputs, temps, #[trigger] after[before.len()+j], true)
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Bounds<'a> {
     Plain(&'a [Edge]),
     Local(&'a [Check]),
@@ -348,7 +454,7 @@ verus! {
     ensures ({
         let n = final(cells)@.len() - old(cells)@.len();
         let k = if r == Ok(false) { n - 1 } else { n };
-        &&& tested(phase, bounds.edges(), inputs, temps, old(cells)@, final(cells)@, k)
+        &&& tested(phase, bounds.edges(), inputs, temps@, old(cells)@, final(cells)@, k)
         &&& if r == Ok(true) { k == bounds.edges().len() } else {
             let b = bounds.edges()[k];
             let l = source_value(b.0, inputs, temps@);
@@ -378,7 +484,7 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
             i <= count,
             verus_proof_expr!(count == bounds.edges().len()),
             verus_proof_expr!(cells@.len() == old(cells)@.len() + i),
-            verus_proof_expr!(tested(phase,bounds.edges(),inputs,temps,old(cells)@,cells@,i as int)),
+            verus_proof_expr!(tested(phase,bounds.edges(),inputs,temps@,old(cells)@,cells@,i as int)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((count-i,));
@@ -442,22 +548,23 @@ verus! {
             &&& b.op == Op::Sub && b.x == x && b.y == c.step
         }
     }
+
+    pub open spec fn counted(c: Countdown, start: u64, before: Seq<Cell>, cs: Seq<Cell>) -> bool {
+        let n = (cs.len() - before.len() - 1) / 2;
+        let x = start - n * c.step;
+        &&& cs.len() == before.len() + 2*n + 1
+        &&& loop_prefix(c,start,before,cs,n)
+        &&& n > 0 ==> 0 < c.step <= c.guard
+        &&& x <= c.invariant && x < c.guard && x < c.exit
+        &&& cs.last().op == Op::Sub && cs.last().x == x && cs.last().y == c.guard
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires c.guard > 0,
     ensures
         start <= c.invariant && 0 < c.step <= c.guard <= c.exit ==> r.is_ok(),
-        r.is_ok() ==> {
-            let cs = final(cells)@;
-            let n = (cs.len() - old(cells)@.len() - 1) / 2;
-            let x = start - n * c.step;
-            &&& cs.len() == old(cells)@.len() + 2*n + 1
-            &&& loop_prefix(c,start,old(cells)@,cs,n)
-            &&& n > 0 ==> 0 < c.step <= c.guard
-            &&& x <= c.invariant && x < c.guard && x < c.exit
-            &&& cs.last().op == Op::Sub && cs.last().x == x && cs.last().y == c.guard
-        },
+        r.is_ok() ==> counted(c,start,old(cells)@,final(cells)@),
 ))]
 pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Result<(), CountdownError> {
     let mut x = start;
@@ -1077,6 +1184,25 @@ pub(crate) enum UnitError {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    impl BackendFunction<'_> {
+        pub open spec fn prepared(&self, p: &TraceProgram) -> bool {
+            &&& p.witness == self.witness && p.witness.len() == self.inputs
+            &&& p.prefix == self.predicate_len
+            &&& p.countdown == self.countdown
+            &&& p.premises == self.pre && p.guards == self.guard && p.post == self.post
+            &&& p.checks == self.checks
+            &&& p.ready() && p.nodes.len() == self.nodes.len()
+            &&& forall|i:int| 0 <= i < self.nodes.len() ==> {
+                let row = #[trigger] p.nodes@[i];
+                row.plans(self.nodes[i], i < self.predicate_len, repeated_word(self.nodes@, self.predicate_len, i))
+            }
+        }
+
+        pub open spec fn witnessed(&self, cells: Seq<Cell>) -> bool {
+            exists|p: &TraceProgram| #[trigger] self.prepared(p) && p.row_for(self.witness@,cells)
+        }
+    }
+
     #[verifier::opaque]
     pub open spec fn definitions(t: Templates, fs: &[BackendFunction], end: int,
         used: int, genesis: Seq<u8>, tactic: Seq<u8>, target: Seq<u8>, script: Seq<u8>) -> bool
@@ -1088,6 +1214,7 @@ verus! {
         } else {
             exists|cs: Seq<Cell>, a: Seq<u8>, b: Seq<u8>| {
                 &&& 2 <= cs.len() <= used
+                &&& fs[end-1].witnessed(cs)
                 &&& #[trigger] pairs(t,cs,vstd::utf8::encode_utf8(fs[end-1].source.name@),cs.len() as int,a,target,b,script)
                 &&& definitions(t,fs,end-1,used-cs.len(),genesis,tactic,a,b)
             }
@@ -1118,6 +1245,7 @@ pub(crate) fn proof_plan() -> [u64; 8] {
     ensures match r {
         Ok(()) => {
             &&& 2 <= final(cells).len()
+            &&& f.witnessed(final(cells)@)
             &&& final(block).used == old(block).used + final(cells).len()
             &&& final(block).used <= 4072
             &&& pairs(t@,final(cells)@,vstd::utf8::encode_utf8(f.source.name@),final(cells).len() as int,
@@ -1141,8 +1269,9 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
                 block.target@ == old(block).target@ && block.script@ == old(block).script@),
             block.used <= 4072,
             !recorded || loaded.is_some(),
+            verus_proof_expr!(recorded ==> f.witnessed(cells@)),
             verus_proof_expr!(match &loaded {
-                Some(p) => p.ready() && p.witness == f.witness,
+                Some(p) => f.prepared(p),
                 None => true,
             }),
         ]);
@@ -1161,6 +1290,8 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
                 if let Err(e) = program.collect(None, temps, cells) {
                     return Err(UnitError::Row(i,e));
                 }
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(f.witnessed(cells@)); }
                 recorded = true;
             }
             _ => return match block.witness(t, f.source.name.as_str().as_bytes(), cells) {
@@ -1284,10 +1415,18 @@ pub enum ReplayError {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    // Fold the paired row proofs into one consecutive interval. If a
-    // split carried a row over, the first pair must use those very cells.
+    // The first row may have been collected at the previous cut. Every
+    // other serialized row must come from its own input, even when labels
+    // start at a nonzero batch offset.
+    pub open spec fn replay_source(program: &TraceProgram, rows: &[Vec<u64>], start: int,
+            first: int, i: int, pending: Seq<Cell>, cs: Seq<Cell>) -> bool {
+        if i == first && pending.len() > 0 { cs == pending }
+        else { 0 <= i-start < rows.len() && program.row_for(rows[i-start]@,cs) }
+    }
+
     #[verifier::opaque]
-    pub open spec fn packed(t: Templates, first: int, end: int, pending: Seq<Cell>,
+    pub open spec fn packed(program: &TraceProgram, rows: &[Vec<u64>], start: int,
+                            t: Templates, first: int, end: int, pending: Seq<Cell>,
                             used: int, a: Seq<u8>, b: Seq<u8>, p: Seq<u8>, q: Seq<u8>) -> bool
         decreases end - first
     {
@@ -1296,43 +1435,45 @@ verus! {
         } else {
             exists|cs: Seq<Cell>, name: Seq<u8>, m: Seq<u8>, s: Seq<u8>| {
                 &&& 2 <= cs.len() <= used
-                &&& end == first + 1 && pending.len() > 0 ==> cs == pending
+                &&& replay_source(program,rows,start,first,end-1,pending,cs)
                 &&& replay_label(t,end - 1,name)
                 &&& #[trigger] pairs(t,cs,name,cs.len() as int,m,b,s,q)
-                &&& packed(t,first,end - 1,pending,used - cs.len(),a,m,p,s)
+                &&& packed(program,rows,start,t,first,end - 1,pending,used - cs.len(),a,m,p,s)
             }
         }
     }
 
     #[verifier::opaque]
-    pub open spec fn closed_part(t: Templates, genesis: Seq<u8>, tactic: Seq<u8>,
+    pub open spec fn closed_part(program: &TraceProgram, rows: &[Vec<u64>], start: int,
+                                 t: Templates, genesis: Seq<u8>, tactic: Seq<u8>,
                                  first: int, end: int, prior: Seq<Cell>, waiting: int,
                                  target: Seq<u8>, script: Seq<u8>) -> bool {
         exists|open: Seq<u8>, body: Seq<u8>, used: int| {
             &&& 2 <= used <= 4072
             &&& waiting > 0 ==> used + waiting > 4072
             &&& row_text(t,7,seq![genesis,tactic],seq![],open)
-            &&& #[trigger] packed(t,first,end,prior,used,genesis,target,open,body)
+            &&& #[trigger] packed(program,rows,start,t,first,end,prior,used,genesis,target,open,body)
             &&& row_text(t,8,seq![],body,script)
         }
     }
 
-    proof fn pack_one(t: Templates, first: int, i: int, pending: Seq<Cell>, used: int,
+    proof fn pack_one(program: &TraceProgram, rows: &[Vec<u64>], start: int,
+                      t: Templates, first: int, i: int, pending: Seq<Cell>, used: int,
                       a: Seq<u8>, m: Seq<u8>, b: Seq<u8>, p: Seq<u8>, s: Seq<u8>, q: Seq<u8>,
                       cs: Seq<Cell>, name: Seq<u8>)
         requires first <= i, used >= 0, cs.len() >= 2,
-            i == first && pending.len() > 0 ==> cs == pending,
-            packed(t,first,i,pending,used,a,m,p,s), replay_label(t,i,name),
+            replay_source(program,rows,start,first,i,pending,cs),
+            packed(program,rows,start,t,first,i,pending,used,a,m,p,s), replay_label(t,i,name),
             pairs(t,cs,name,cs.len() as int,m,b,s,q),
-        ensures packed(t,first,i+1,pending,used+cs.len(),a,b,p,q),
+        ensures packed(program,rows,start,t,first,i+1,pending,used+cs.len(),a,b,p,q),
     {
         reveal_with_fuel(packed,2);
         assert(exists|x: Seq<Cell>, y: Seq<u8>, u: Seq<u8>, v: Seq<u8>| {
             &&& 2 <= x.len() <= used + cs.len()
-            &&& i == first && pending.len() > 0 ==> x == pending
+            &&& replay_source(program,rows,start,first,i,pending,x)
             &&& replay_label(t,i,y)
             &&& #[trigger] pairs(t,x,y,x.len() as int,u,b,v,q)
-            &&& packed(t,first,i,pending,used+cs.len()-x.len(),a,u,p,v)
+            &&& packed(program,rows,start,t,first,i,pending,used+cs.len()-x.len(),a,u,p,v)
         });
     }
 }
@@ -1345,7 +1486,8 @@ verus! {
     ensures r.is_ok() ==> *old(next) < *final(next) <= rows.len(),
         r.is_ok() ==> (*final(next) == rows.len()) == (final(pending).len() == 0),
         r.is_ok() && *final(next) < rows.len() ==> 2 <= final(pending).len() <= 4072,
-        r.is_ok() ==> closed_part(t@,genesis@,tactic@,start + *old(next),start + *final(next),
+        r.is_ok() && *final(next) < rows.len() ==> program.row_for(rows[*final(next) as int]@,final(pending)@),
+        r.is_ok() ==> closed_part(program,rows,start as int,t@,genesis@,tactic@,start + *old(next),start + *final(next),
                          old(pending)@,final(pending).len() as int,r.unwrap().0@,r.unwrap().1@),
 ))]
 pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &TraceProgram<'_>,
@@ -1374,9 +1516,10 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
                     && (pending.len() == 0 || 2 <= pending.len() <= 4072)
             } else { 2 <= block.used <= 4072 && (full || pending.len() == 0) }),
             verus_proof_expr!(full ==> *old(next) < *next < rows.len()
+                && program.row_for(rows[*next as int]@,pending@)
                 && 2 <= pending.len() <= 4072 && block.used + pending.len() > 4072),
             verus_proof_expr!(row_text(t@,7,seq![genesis@,tactic@],seq![],opening@)),
-            verus_proof_expr!(packed(t@,start + *old(next),start + *next,old(pending)@,
+            verus_proof_expr!(packed(program,rows,start as int,t@,start + *old(next),start + *next,old(pending)@,
                 block.used as int,genesis@,block.target@,opening@,block.script@)),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -1400,7 +1543,7 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            pack_one(t@,start + *old(next),start + *next,old(pending)@,prev@.0 as int,
+            pack_one(program,rows,start as int,t@,start + *old(next),start + *next,old(pending)@,prev@.0 as int,
                 genesis@,prev@.1,block.target@,opening@,prev@.2,block.script@,pending@,name@);
         }
         pending.clear();
@@ -1414,9 +1557,9 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
             #[cfg(verus_keep_ghost)]
             proof! {
                 reveal(closed_part);
-                assert(packed(t@,start + *old(next),start + *next,old(pending)@,
+                assert(packed(program,rows,start as int,t@,start + *old(next),start + *next,old(pending)@,
                     body@.0 as int,genesis@,files.0@,opening@,body@.1));
-                assert(closed_part(t@,genesis@,tactic@,start + *old(next),start + *next,
+                assert(closed_part(program,rows,start as int,t@,genesis@,tactic@,start + *old(next),start + *next,
                     old(pending)@,pending.len() as int,files.0@,files.1@));
             }
             Ok(files)
@@ -2520,19 +2663,7 @@ impl<'a> BackendFunction<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> {
-            let p = r.unwrap();
-            &&& p.witness == self.witness && p.witness.len() == self.inputs
-            &&& p.prefix == self.predicate_len
-            &&& p.countdown == self.countdown
-            &&& p.premises == self.pre && p.guards == self.guard && p.post == self.post
-            &&& p.checks == self.checks
-            &&& p.ready() && p.nodes.len() == self.nodes.len()
-            &&& forall|i:int| 0 <= i < self.nodes.len() ==> {
-                let row = #[trigger] p.nodes@[i];
-                row.plans(self.nodes[i], i < self.predicate_len, repeated_word(self.nodes@, self.predicate_len, i))
-            }
-        },
+        ensures r.is_ok() ==> self.prepared(&r.unwrap()),
     ))]
     pub(crate) fn trace(&self) -> Result<TraceProgram<'a>, ValidationError> {
         self.validate()?;

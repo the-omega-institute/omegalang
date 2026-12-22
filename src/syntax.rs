@@ -4875,6 +4875,7 @@ impl<'a> Cursor<'a> {
             },
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub fn read_primary(&mut self, binding: Option<(&[u8], u64)>, pair: bool, lane: bool, folding: bool)
         -> Result<Primary<'a>, PrefixError<'a>>
     {

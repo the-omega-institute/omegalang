@@ -4193,6 +4193,61 @@ fn replay_preserves_the_first_bad_row_after_valid_rows() {
 }
 
 #[test]
+fn proof_rows_bind_each_table_to_its_own_input_across_a_full_part() {
+    use front::{Atom::*, Function, Node::Binary, Op::Sub};
+    // Two complete guards, a subtraction and a local bound add four
+    // records. Failure at guard two adds only two. Together they fill
+    // exactly one part, so row three is collected before the cut.
+    let count = proof::TRACE_CELLS / 2 - 3;
+    let mut requires = vec![(Param(1), Const(100)); count];
+    requires[0] = (Param(0), Const(20));
+    let f = Function {
+        name: "reserve".into(),
+        inputs: 2,
+        witness: vec![9, 6],
+        requires,
+        guard: vec![(Const(2), Param(0)), (Const(3), Param(1))],
+        nodes: vec![Binary(Sub, Param(0), Const(2))],
+        checks: [((Temp(0), Const(20)), column::Origin::Width)].into(),
+        fallback: vec![Const(0)],
+        ..Function::default()
+    };
+    let rows = [f.witness.clone(), vec![14, 2], vec![12, 3], vec![0, 0]];
+    let tails: &[&[&str]] = &[
+        &["9 2 7", "6 3 3", "9 2 7", "20 7 13"],
+        &["14 2 12", "2 3 {0 - 1}"],
+        &["12 2 10", "3 3 0", "12 2 10", "20 10 10"],
+        &["0 2 {0 - 2}"],
+    ];
+    let mut parts = Vec::new();
+    proof::replay("", &f.backend(), &rows, 87, |start, (target, script)| {
+        assert_eq!(start, 87 + 2 * parts.len());
+        let mut lines = script.lines().filter_map(|s| s.trim().strip_prefix("(arithmetic '"));
+        for id in start..start + 2 {
+            let i = id - 87;
+            let (x, y) = (rows[i][0], rows[i][1]);
+            let tail = tails[i];
+            assert_eq!(lines.next().unwrap(), format!("replay{id}_witness 's 20 {x} {})", 20 - x));
+            for j in 1..count {
+                assert_eq!(lines.next().unwrap(), format!("replay{id}_trace{j} 's 100 {y} {})", 100 - y));
+            }
+            for (j, op) in tail.iter().enumerate() {
+                let suffix = if j + 1 == tail.len() { "sound".into() } else { format!("trace{}", count + j) };
+                assert_eq!(lines.next().unwrap(), format!("replay{id}_{suffix} 's {op})"));
+            }
+        }
+        assert!(lines.next().is_none());
+        parts.push(target);
+        Ok(())
+    }).unwrap();
+    assert_eq!(parts.iter().map(|s| s.lines().count()).collect::<Vec<_>>(),
+               [proof::TRACE_CELLS, proof::TRACE_CELLS - 1]);
+    let (target, _) = proof::emit("", &[f]).unwrap();
+    assert_eq!(target.lines().count(), count + 4);
+    assert!(parts[0].starts_with(&target.replace("reserve_", "replay87_")));
+}
+
+#[test]
 fn proof_rows_include_the_last_loop_guard_and_only_supplement_active_identities() {
     use front::{Atom::*, Function};
     let fs = front::parse(COUNTDOWN).unwrap();
