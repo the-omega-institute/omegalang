@@ -5767,21 +5767,20 @@ impl ProofGroup {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_some() <==> sites > 0,
-        r.is_some() ==> forall|i:int| 0 <= i < 7 ==> {
-            let g = #[trigger] r.unwrap()[i];
+    ensures r.0 == if sites == 0 { [0u64,0,0] } else { [1u64,2,3] },
+        forall|i:int| 0 <= i < 7 ==> {
+            let g = #[trigger] r.1[i];
             &&& g.kind == if sizes[i] == 0 { 0 } else { i + 1 }
             &&& g.rows == sizes[i]
             &&& g.width == if i == 1 { 3u8 } else if i == 2 { 5 } else if i == 6 { 65 } else { 1 }
         },
 ))]
-pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[ProofGroup;7]> {
-    let (_, [replace,a,b,c,d,e,f,g,u,v,w,x,y,z,t]) = generated_wiring::omega_proof_ports([
+pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> ([u64;3],[ProofGroup;7]) {
+    let (_, [first,next,last,a,b,c,d,e,f,g,u,v,w,x,y,z,t]) = generated_wiring::omega_proof_ports([
         sites as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
         sizes[4] as u64, sizes[5] as u64, sizes[6] as u64,
     ]);
-    if replace == 0 { return None; }
-    Some([
+    ([first,next,last], [
         ProofGroup { kind: a, rows: sizes[0], width: u as u8 },
         ProofGroup { kind: b, rows: sizes[1], width: v as u8 },
         ProofGroup { kind: c, rows: sizes[2], width: w as u8 },
@@ -5790,6 +5789,80 @@ pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[ProofGroup;
         ProofGroup { kind: f, rows: sizes[5], width: z as u8 },
         ProofGroup { kind: g, rows: sizes[6], width: t as u8 },
     ])
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait PortTrace {
+        spec fn transfers(&self) -> Seq<(u64,Option<String>)>;
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait PortTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> PortTrace for T {}
+
+pub(crate) trait PortHost: PortTrace {
+    type Checked;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures final(self).transfers() == old(self).transfers().push((
+            if dest.is_some() { 3u64 } else { 1u64 },
+            match r { Err(e) => Some(e), Ok(_) => None })),
+    ))]
+    fn links(&mut self, groups: [ProofGroup;7], dest: Option<&mut Self::Checked>) -> Result<(),String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures final(self).transfers() == old(self).transfers().push((
+            2u64, match r { Err(e) => Some(e), Ok(_) => None })),
+    ))]
+    fn checked(&mut self) -> Result<Self::Checked,String>;
+}
+
+// A checked graph stays private until every auxiliary proof input is rebound.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures ({
+        let before = old(host).transfers();
+        let after = final(host).transfers();
+        let ok = seq![(1u64,None::<String>),(2u64,None),(3u64,None)];
+        if sites == 0 {
+            r == Ok(None) && after == before
+        } else if r.is_ok() {
+            r.unwrap().is_some() && after == before + ok
+        } else {
+            let n = after.len() - before.len() - 1;
+            0 <= n < 3 && after == (before + ok.take(n)).push(((n+1) as u64,
+                match r { Err(e) => Some(e), Ok(_) => None }))
+        }
+    }),
+))]
+pub(crate) fn transfer_ports<H: PortHost>(host: &mut H, sites: usize, sizes: [usize;7])
+    -> Result<Option<H::Checked>,String>
+{
+    let (actions, groups) = proof_ports(sites,sizes);
+    let mut graph = None;
+    let mut i = 0usize;
+    while i < 3 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 3,
+            verus_proof_expr!(actions == if sites == 0 { [0u64,0,0] } else { [1u64,2,3] }),
+            verus_proof_expr!(i > 0 ==> sites > 0),
+            verus_proof_expr!(graph.is_some() == (i >= 2)),
+            verus_proof_expr!(host.transfers() == old(host).transfers() +
+                seq![(1u64,None::<String>),(2u64,None),(3u64,None)].take(i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(3usize-i);
+        match actions[i] {
+            0 => return Ok(None),
+            1 => host.links(groups,None)?,
+            2 => graph = Some(host.checked()?),
+            _ => host.links(groups,Some(graph.as_mut().unwrap()))?,
+        }
+        i += 1;
+    }
+    Ok(graph)
 }
 
 // Save a row in the demand list, or bind exactly that row after map_ports.
@@ -5806,10 +5879,12 @@ pub(crate) fn proof_ports(sites: usize, sizes: [usize;7]) -> Option<[ProofGroup;
         ok && !bind ==> final(row)@ == old(row)@ && final(w)@ == old(w)@ + old(row)@,
 ))]
 pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind: bool, limit: usize) -> bool {
-    if *pos > limit || row.len() > limit - *pos { return false; }
-    let end = *pos + row.len();
-    if bind {
-        if end > w.len() { return false; }
+    let Some(end) = pos.checked_add(row.len()) else { return false };
+    let action = generated_emit::omega_proof_row([
+        *pos as u64, end as u64, w.len() as u64, limit as u64, bind as u64,
+    ]).1[0];
+    if action == 0 { return false; }
+    if action == 2 {
         let mut i = 0;
         while i < row.len() {
             #[cfg(verus_keep_ghost)]
@@ -5826,7 +5901,6 @@ pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(row@, w@.subrange(*pos as int, end as int))); }
     } else {
-        if *pos != w.len() { return false; }
         w.extend_from_slice(row);
     }
     *pos = end;

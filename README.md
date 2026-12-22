@@ -899,15 +899,19 @@ retry once with compact comparisons only on a capacity error at wire
 65,535 with a selection in the SSA. A fitting graph keeps its layout.
 
 For a circuit without substitutions, `proof_ports` selects direct OC01 output.
-For a replacement it schedules the same nonempty groups for retention and
-rebinding. After the public prefix come state bits, order borrows, debit
+For a replacement [Omega](bootstrap/wiring.omega) requests collection,
+kernel verification and rebinding, in that order. The [executor](src/backend.rs)
+returns the first error. Only a verified graph reaches rebinding and both
+passes use the same groups. After the public prefix come state bits, order borrows, debit
 rows, faults, choices, call goals and reflexive comparisons. Each row takes
-1, 3, 5, 1, 1, 1 or 65 wires respectively. Both passes enforce each group’s
+1, 3, 5, 1, 1, 1 or 65 wires respectively. [Both passes](bootstrap/emit.omega) enforce each group’s
 end, so an extra borrow cannot consume a debit wire. L0 must supply an
 image for every wire before any row is rebound. The compiler delivers the
 exact OC01 bytes checked by L0 and uses the returned map for the LRAT goals.
-Verus checks the schedule, group widths, overflow and each row’s cursor and
-contents. It also checks the retry decision for the supplied error and SSA.
+Verus checks the order and stopping point of host calls, group widths,
+overflow and each row’s cursor and contents. It assumes the host performs
+the requested action and reports the actual outcome of L0 verification.
+It also checks the retry decision for the supplied error and SSA.
 Rust supplies the actual tables, counts and stable order, executes the
 actions and passes the checked buffer to the caller.
 

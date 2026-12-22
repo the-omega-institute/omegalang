@@ -389,54 +389,104 @@ impl column::WireImages for omegamm0_core::WireMap<'_> {
     }
 }
 
-// verus-boundary 0eb8e93bf05ef18977c1afea117eac0b1af921a712aa654cb1334dc71b5d068b Enumerate each proof table in stable order for both demand collection and L0 rebinding.
-fn proof_links(c: &mut Circuit, mut dest: Option<&mut Circuit>, groups: [column::ProofGroup;7],
-    split: &mut [Wire], order: &mut [OrderBit], roots: &mut Vec<Wire>, mut pos: usize,
-) -> Result<()> {
-    let bind = dest.is_some();
-    for group in groups {
-        let limit = group.end(pos).ok_or(BAD_PLAN)?;
-        let mut row = |pins: &mut [Wire]| -> Result<()> {
-            column::proof_row(roots, &mut pos, pins, bind, limit).then_some(()).ok_or_else(|| BAD_PLAN.into())
-        };
-        match group.kind {
-            0 => {}
-            1 => row(split)?,
-            2 => for step in &mut *order { row(&mut step.borrow)?; },
-            3 => {
-                for debit in &mut c.debits { row(debit)?; }
-                if let Some(d) = &mut dest { d.debits = std::mem::take(&mut c.debits); }
-            }
-            4 => for &key in &c.faults {
-                let mut w = key;
-                row(std::slice::from_mut(&mut w))?;
-                if let Some(d) = &mut dest { d.faults.insert(w); }
-            },
-            5 => for (&atom, &(wire, yes, no)) in &c.choices {
-                let mut w = wire;
-                row(std::slice::from_mut(&mut w))?;
-                if let Some(d) = &mut dest { d.choices.insert(atom, (w, yes, no)); }
-            },
-            6 => for (&key, &atom) in &c.call_goals {
-                let mut w = key;
-                row(std::slice::from_mut(&mut w))?;
-                if let Some(d) = &mut dest { d.call_goals.insert(w, atom); }
-            },
-            7 => for (&key, &original) in &c.reflexive {
-                let (mut w, mut word) = (key, original);
-                row(&mut word)?;
-                row(std::slice::from_mut(&mut w))?;
-                if let Some(d) = &mut dest { d.reflexive.insert(w, word); }
-            },
-            _ => return Err(BAD_PLAN.into()),
-        }
-        if pos != limit { return Err(BAD_PLAN.into()); }
-    }
-    if pos != roots.len() { return Err(BAD_PLAN.into()); }
-    Ok(())
+struct PortTables<'a> {
+    circuit: &'a mut Circuit,
+    split: &'a mut [Wire],
+    order: &'a mut [OrderBit],
+    roots: &'a mut Vec<Wire>,
+    mid: usize,
+    end: usize,
 }
 
-// verus-boundary 9fefd4b94490319e2e97c2d467a8917413fe1bff20bdc5cea40a733eb1e1b0f3 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+struct CheckedGraph {
+    circuit: Circuit,
+    bytes: Vec<u8>,
+    substitution: Substitution,
+}
+
+impl column::PortHost for PortTables<'_> {
+    type Checked = CheckedGraph;
+
+    // verus-boundary 11916f4c3f44edaec0d314a91d008ce324904168df90155d89a669e5c2978604 Enumerate the same proof tables in stable order for collection and L0 rebinding.
+    fn links(&mut self, groups: [column::ProofGroup;7], target: Option<&mut CheckedGraph>) -> Result<()> {
+        let c = &mut *self.circuit;
+        let mut dest = target.map(|graph| &mut graph.circuit);
+        let roots = &mut *self.roots;
+        let mut pos = self.end;
+        let bind = dest.is_some();
+        for group in groups {
+            let limit = group.end(pos).ok_or(BAD_PLAN)?;
+            let mut row = |pins: &mut [Wire]| -> Result<()> {
+                column::proof_row(roots, &mut pos, pins, bind, limit).then_some(()).ok_or_else(|| BAD_PLAN.into())
+            };
+            match group.kind {
+                0 => {}
+                1 => row(self.split)?,
+                2 => for step in &mut *self.order { row(&mut step.borrow)?; },
+                3 => {
+                    for debit in &mut c.debits { row(debit)?; }
+                    if let Some(d) = &mut dest { d.debits = std::mem::take(&mut c.debits); }
+                }
+                4 => for &key in &c.faults {
+                    let mut w = key;
+                    row(std::slice::from_mut(&mut w))?;
+                    if let Some(d) = &mut dest { d.faults.insert(w); }
+                },
+                5 => for (&atom, &(wire, yes, no)) in &c.choices {
+                    let mut w = wire;
+                    row(std::slice::from_mut(&mut w))?;
+                    if let Some(d) = &mut dest { d.choices.insert(atom, (w, yes, no)); }
+                },
+                6 => for (&key, &atom) in &c.call_goals {
+                    let mut w = key;
+                    row(std::slice::from_mut(&mut w))?;
+                    if let Some(d) = &mut dest { d.call_goals.insert(w, atom); }
+                },
+                7 => for (&key, &original) in &c.reflexive {
+                    let (mut w, mut word) = (key, original);
+                    row(&mut word)?;
+                    row(std::slice::from_mut(&mut w))?;
+                    if let Some(d) = &mut dest { d.reflexive.insert(w, word); }
+                },
+                _ => return Err(BAD_PLAN.into()),
+            }
+            if pos != limit { return Err(BAD_PLAN.into()); }
+        }
+        if pos != roots.len() { return Err(BAD_PLAN.into()); }
+        Ok(())
+    }
+
+    // verus-boundary 815512a6defa535eaba6e45c5a88535bc2e34d5f49aa2cf821911ed3c880242e Submit the proposed graph to L0 and use only the returned images for every root.
+    fn checked(&mut self) -> Result<CheckedGraph> {
+        let c = &mut *self.circuit;
+        let roots = &mut *self.roots;
+        let (filter, bad) = (roots[0], roots[1]);
+        // Recognition keys each site by its output. Keep that order for both passes.
+        let sites: Vec<_> = std::mem::take(&mut c.sites).into_values().collect();
+        let (dest, images, plan) = c.replace(roots, &sites)?;
+        let (lemma, lrat) = xor_lemma()?;
+        let (active, result, fallback) = column::report_ports(&roots[..self.end], self.mid);
+        let sub = Substitution {
+            before: c.bytes(filter, bad),
+            plan,
+            lemma,
+            lrat,
+            sites: sites.len(),
+            active,
+            result,
+            fallback,
+        };
+        // Proposed wire numbers supply the new header only. Accept every
+        // observable wire, including auxiliary LRAT goals, via L0.
+        let after = dest.bytes(images[filter as usize], images[bad as usize]);
+        let map = sub.checked(&after)?;
+        let missing = |wire| format!("L0_REJECTED: missing OS01 image for {wire}");
+        column::map_ports(roots, &map).map_err(missing)?;
+        Ok(CheckedGraph { circuit: dest, bytes: after, substitution: sub })
+    }
+}
+
+// verus-boundary 2b42c6128f9be9d8fe8e746ed8ea3250bc023e9138eab1e2431e5e802a005b79 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
 pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(f.witness, f.countdown.is_some());
@@ -482,38 +532,18 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
     let (mut roots, mid) = column::public_wires(filter, bad, active, f.result,
         f.fallback, &values.0, state);
     let end = roots.len();
-    let (ocirc, substitution) = if let Some(groups) = column::proof_ports(c.sites.len(), [
-        split.len(), order.len(), c.debits.len(), c.faults.len(),
-        c.choices.len(), c.call_goals.len(), c.reflexive.len(),
-    ]) {
-        proof_links(&mut c, None, groups, &mut split, &mut order, &mut roots, end)?;
-        // Recognition keys each site by its output. Keep that order for both passes.
-        let sites: Vec<_> = std::mem::take(&mut c.sites).into_values().collect();
-        let (mut dest, images, plan) = c.replace(&roots, &sites)?;
-        let (lemma, lrat) = xor_lemma()?;
-        let (active, result, fallback) = column::report_ports(&roots[..end], mid);
-        let sub = Substitution {
-            before: c.bytes(filter, bad),
-            plan,
-            lemma,
-            lrat,
-            sites: sites.len(),
-            active,
-            result,
-            fallback,
-        };
-        // Proposed wire numbers supply the new header only. Accept every
-        // observable wire, including auxiliary LRAT goals, via L0.
-        let after = dest.bytes(images[filter as usize], images[bad as usize]);
-        let map = sub.checked(&after)?;
-        let missing = |wire| format!("L0_REJECTED: missing OS01 image for {wire}");
-        column::map_ports(&mut roots, &map).map_err(missing)?;
-        proof_links(&mut c, Some(&mut dest), groups, &mut split, &mut order, &mut roots, end)?;
-        c = dest;
-        // L0 bound both header wires to this map. Deliver the very bytes it checked.
-        (after, Some(sub))
-    } else {
-        (c.bytes(filter, bad), None)
+    let sizes = [split.len(), order.len(), c.debits.len(), c.faults.len(),
+        c.choices.len(), c.call_goals.len(), c.reflexive.len()];
+    let sites = c.sites.len();
+    let mut tables = PortTables {
+        circuit: &mut c, split: &mut split, order: &mut order, roots: &mut roots, mid, end,
+    };
+    let (ocirc, substitution) = match column::transfer_ports(&mut tables, sites, sizes)? {
+        None => (c.bytes(filter, bad), None),
+        Some(graph) => {
+            c = graph.circuit;
+            (graph.bytes, Some(graph.substitution))
+        }
     };
     let (filter, bad) = (roots[0], roots[1]);
     let mut cnf = Cnf::from(&c, filter, bad);
