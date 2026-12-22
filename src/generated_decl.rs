@@ -30,10 +30,12 @@ use vstd::prelude::*;
                 let t21 = if (x[2] as int) <= (1u64 as int) { t20 as int } else { t19 as int };
                 let t22 = if (1u64 as int) <= (x[1] as int) { t21 as int } else { t15 as int };
                 let t23 = if (x[1] as int) <= (1u64 as int) { t22 as int } else { t15 as int };
-                r.1[0] == t23 && r.1[1] == t3
+                let t24 = if (1u64 as int) <= (t23 as int) { 1u64 as int } else { 0u64 as int };
+                let t25 = if (t23 as int) <= (1u64 as int) { t24 as int } else { 0u64 as int };
+                r.1[0] == t23 && r.1[1] == t3 && r.1[2] == t25
             },
 ))]
-pub fn omega_reference(x: [u64; 5]) -> (bool, [u64; 2]) {
+pub fn omega_reference(x: [u64; 5]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 20u64 && x[1] <= 1u64 && x[2] <= 1u64 && x[3] <= 1u64 && x[4] <= 1u64);
     let t0 = if 1u64 <= x[4] { 2u64 } else { 0u64 };
     let t1 = if x[4] <= 1u64 { t0 } else { 0u64 };
@@ -59,7 +61,9 @@ pub fn omega_reference(x: [u64; 5]) -> (bool, [u64; 2]) {
     let t21 = if x[2] <= 1u64 { t20 } else { t19 };
     let t22 = if 1u64 <= x[1] { t21 } else { t15 };
     let t23 = if x[1] <= 1u64 { t22 } else { t15 };
-    (true, [t23, t3])
+    let t24 = if 1u64 <= t23 { 1u64 } else { 0u64 };
+    let t25 = if t23 <= 1u64 { t24 } else { 0u64 };
+    (true, [t23, t3, t25])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

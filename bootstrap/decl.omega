@@ -2,22 +2,23 @@ module compiler::decl;
 
 // Resolve a name or the word inside brackets. The second slot selects
 // the accumulator (1), surrounding scope (2) or no stored value (0).
-// Suffix calls precede lane names. Only subscripts fall back to a number.
-fn reference(mark:U64,axis:U64,lane:U64,state:U64,outer:U64) -> Reg[2]
+// The last slot consumes the opening token only for a suffix call.
+fn reference(mark:U64,axis:U64,lane:U64,state:U64,outer:U64) -> Reg[3]
     witness(mark=9,axis=0,lane=0,state=0,outer=1)
     requires mark<=20 && axis<=1 && lane<=1 && state<=1 && outer<=1
     ensures result==[select(axis==1,
         select(lane==1,2,select(state==1,7,select(outer==1,7,6))),
         select(mark==1,1,select(lane==1,select(mark==9,3,2),
             select(state==1,select(mark==9,4,0),select(outer==1,select(mark==9,4,0),5))))),
-        select(state==1,1,select(outer==1,2,0))]
+        select(state==1,1,select(outer==1,2,0)),select(result[0]==1,1,0)]
 {
     let slot=select(state==1,1,select(outer==1,2,0));
     let access=select(mark==9,4,0);
     let item=select(state==1,access,select(outer==1,access,5));
     let name=select(mark==1,1,select(lane==1,select(mark==9,3,2),item));
     let pos=select(lane==1,2,select(state==1,7,select(outer==1,7,6)));
-    return [select(axis==1,pos,name),slot];
+    let action=select(axis==1,pos,name);
+    return [action,slot,select(action==1,1,0)];
 }
 
 // The seed already uses the declared width. Only the update may read

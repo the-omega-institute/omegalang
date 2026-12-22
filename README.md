@@ -555,14 +555,18 @@ value and end position. A parse error discards the entire definition.
 For `let q=p; let k=axis; return q[k];`, the [name resolver](bootstrap/decl.omega)
 selects the binding for both `q` and `k`. Inside brackets an expansion index
 takes precedence over the fold accumulator and then the surrounding
-scope. Only a miss proceeds to a width parameter or decimal literal.
-The [subscript rules](bootstrap/operand.omega) report an invalid operand
-before a missing `]`, then check the fixed index against the register.
-[Verus](src/syntax.rs) checks the selected binding and the consumed
-tokens on success. A failed reference leaves the cursor just after the
-name. Rust supplies the current scope, exact spelling matches, expansion
-index, width binding and branch mode, and builds the dynamic selection
-in SSA.
+scope. Only a miss uses a width parameter or decimal literal. The resolver
+also specifies how many tokens to consume for a call.
+
+The [subscript rule](bootstrap/operand.omega) returns the action, fixed
+slot, word width and token count. For a three-slot register, `q[002]`
+reads slot 2 and consumes three tokens after the name. An invalid operand
+takes priority over a missing `]`, then a fixed index outside the register.
+[Verus](src/syntax.rs) checks the selected binding, the value read and
+the remaining tokens. A failed reference leaves the cursor just after
+the name. Rust supplies the scope, spelling matches, expansion index,
+decoded number, token marks, host index limit and branch mode. It reads
+the selected value or builds the dynamic selection in SSA.
 
 The function name uses the same binder as the parameter names. The
 [opening rule](bootstrap/body.omega) tests the exact count, register tag,
