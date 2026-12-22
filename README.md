@@ -272,6 +272,12 @@ shape, comma, decoded text and closing parenthesis in that order.
 Verus checks the slice and the three consumed tokens. A bad suffix
 leaves the cursor in place and identifies the first failing slot.
 
+[frame](bootstrap/terminal.omega) selects the next stack state from the
+opening tokens. A group, selection or byte lookup starts with no register
+buffer. A register literal starts with an empty buffer. Rust supplies the
+token marks and stores the frames. Verus checks the request against the
+tokens and the saved stack.
+
 The [expression stack](src/syntax.rs) reads the operand head and suffix
 together. It uses the [Omega rules](bootstrap/operand.omega) to distinguish
 a call, a whole value, a lane and a subscript. Verus checks the consumed
@@ -1605,6 +1611,13 @@ erased at build time. The loop reads only the requested positions.
 [Word rules](bootstrap/word.omega) emit the word operations for wide arithmetic. For example, borrowing from the next word leaves a low word of `2^64 - 1` for `0 - 1`. The Rust expression adds `2^64` before subtracting, while the Verus expression uses signed integers.
 
 [Program rules](bootstrap/program.omega) schedule the [Rust templates](bootstrap/rust.omega) for a standalone program, library or driver. The proof writer uses the same definition order, and the driver dispatches by that order. Only a library scans for a countdown to enable the loop feature. `function_plan` supplies the number of predicate nodes to render once for the Verus contract. Executable predicates and preconditions still run before an early return. For example, a guarded difference of 1 and 2 returns the fallback before attempting subtraction. Only the active path runs the body and checks its local bounds. Long driver templates are split at line boundaries. List punctuation is fixed once per list.
+
+[outputs](bootstrap/emit.omega) pairs each Rust destination with its
+writer mode and assigns the MM0, MM1 and MMB slots. The isolated
+translator uses the first two proof slots for text. The full compiler
+uses all three for the initial proof and each replay group. Verus checks
+the plan and order. Rust supplies the file names, runs the external tools
+and publishes the files.
 
 For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Each trace program borrows its own witness. Only replay supplies an independent input row. Verus checks the visit order, the witness binding at construction and the sequence of labelled pairs for the recorded cells. The file proof assumes the supplied SSA views and does not establish the meaning of every cell. The independent checkers verify the resulting proofs.
 

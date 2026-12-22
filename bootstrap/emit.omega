@@ -4,17 +4,19 @@ module compiler::emit;
 // Slot 4 starts the MM0/MM1 pair. A zero in the schedule ends the work.
 // The last four slots schedule each definition on the live drivers.
 // 1 verifies and stages its circuit, 2 samples, 3 replays, 4 reports.
-fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[19]
+// Pair each writer slot with its file_plan mode, then give the script
+// and certificate slots shared by the initial proof and replay segments.
+fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[25]
     witness(lib=1,finite=1,replay=1,functions=1)
     requires lib<=1 && finite<=1 && replay<=1
     ensures result==[select(replay<=0,1,select(functions==1,finite,0)),
         replay,finite,lib,lib,1,1,1,1,1,1,
-        4,select(lib==1,2,7),select(lib==1,3,0),select(lib==1,7,0),
+        4,3,select(lib==1,2,7),lib,select(lib==1,3,0),2,select(lib==1,7,0),0,5,6,
         select(finite==1,1,0),2,select(replay==1,3,0),4]
 {
     let admitted=select(replay<=0,1,select(functions==1,finite,0));
     return [admitted,replay,finite,lib,lib,1,1,1,1,1,1,
-        4,select(lib==1,2,7),select(lib==1,3,0),select(lib==1,7,0),
+        4,3,select(lib==1,2,7),lib,select(lib==1,3,0),2,select(lib==1,7,0),0,5,6,
         select(finite==1,1,0),2,select(replay==1,3,0),4];
 }
 

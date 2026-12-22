@@ -928,6 +928,7 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 expected[..4].copy_from_slice(&[false, finite, module, module]);
                 let plan = column::outputs(module, finite, false, count).unwrap();
                 assert_eq!(plan.slots, expected);
+                assert_eq!(plan.proof.map(|i| column::OUTPUTS[i]), ["target.mm0","proof.mm1","proof.mmb"]);
                 use column::{RustFile::*, Writer::*};
                 let expected_writers = if module {
                     [Some(Proof), Some(Rust(2, Module)), Some(Rust(3, Driver)), Some(Rust(7, Program))]
@@ -938,6 +939,7 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 assert_eq!(plan.stages, [finite.then_some(Circuit), Some(Sample), None, Some(Report)]);
                 if let Some(replay) = column::outputs(module, finite, true, count) {
                     assert_eq!(replay.writers, expected_writers);
+                    assert_eq!(replay.proof, plan.proof);
                     assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay), Some(Report)]);
                 }
                 expected[0] = true;
@@ -12031,9 +12033,9 @@ fn primary_prefix_consumes_only_the_requested_tokens() {
         let mut at = Cursor { tokens: &ts, position: 17 };
         let result = at.read_primary(Some((b"B", 8)), true, false, false).unwrap();
         match (expr, result) {
-            ("select +", Name("select")) | ("select(x", Select) |
-            ("byte(x", Byte) | ("fold(x)", Name("fold")) | ("fold(i in", Fold) |
-            ("[x", Register) | ("(x", Group) | ("result.1[0]", Name("result")) |
+            ("select +", Name("select")) | ("select(x", Child(3,false)) |
+            ("byte(x", Child(8,false)) | ("fold(x)", Name("fold")) | ("fold(i in", Fold) |
+            ("[x", Child(7,true)) | ("(x", Child(2,false)) | ("result.1[0]", Name("result")) |
             ("1<<B+", Literal(256)) | ("B<<60)", Literal(0x8000_0000_0000_0000)) => {}
             ("m::select(x", Qualified("select", path)) => assert!(std::ptr::eq(path, &ts[..1])),
             _ => panic!("unexpected prefix for {expr}"),
@@ -12071,7 +12073,7 @@ fn operand_prefix_precedence_and_exact_path_separator() {
         let bind = context.then_some((ts[0].raw.as_bytes(), 32));
         let h = at.read_primary(bind, false, false, false).unwrap();
         match (s, context, h) {
-            (_, true, Literal(32)) | ("byte ( i", false, Byte) | ("fold (i in", false, Fold)
+            (_, true, Literal(32)) | ("byte ( i", false, Child(8,false)) | ("fold (i in", false, Fold)
             | ("fold::byte(", false, Qualified("byte", _))
             | ("select::fold(", false, Qualified("fold", _)) => {}
             (_, false, Name(n)) if count == 1 && n == ts[0].raw => {}

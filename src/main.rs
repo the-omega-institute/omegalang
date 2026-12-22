@@ -176,7 +176,7 @@ fn checked_bundle(
     Ok(b)
 }
 
-// verus-boundary a832b861d9610ff487b22ae153c935eb6a992108170998f976f06aff8a86c0df Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 80ced6fd1067b06c57c6d7458d3ddd68d7e3ca0dea542a22250bb95b344113e3 Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     units: &[column::BackendFunction],
     n: usize,
@@ -235,7 +235,7 @@ fn compare(
                         proof::replay(prefix, unit, rows, start, |first, pair| {
                             let part = out.join("replay").join(emit::decimal(first as u128));
                             fs::create_dir_all(&part).map_err(io)?;
-                            compile_proof(&part, pair)
+                            compile_proof(&part, plan.proof, pair)
                         })
                     })?;
                 }
@@ -322,7 +322,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary fc396005da745821c89c8de9b2aa144f072a1aae9c960aa0b52958ff29c00596 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 6101c04f770a4df805df1d012e74329f6af4c438cf2c0c4120eb14bc432323cf Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -385,7 +385,7 @@ fn build(o: Options) -> Result<Value> {
                     .prefix("omega-")
                     .tempdir_in(parent)
                     .map_err(io)?;
-                compile_proof(temp.path(), initial)?;
+                compile_proof(temp.path(), plan.proof, initial)?;
                 stage = Some(temp);
             }
             column::Writer::Rust(slot, mode) => {
@@ -407,19 +407,20 @@ fn build(o: Options) -> Result<Value> {
     Ok(report)
 }
 
-// verus-boundary 5a110d19a76b7dcf74342fe133e994f14c2877f8fc7e7397ef20a1e76a125970 Invoke the proof compiler and check the resulting bytes against the exact emitted specification
-fn compile_proof(dir: &Path, (target, mm1): (String, String)) -> Result<()> {
-    fs::write(dir.join("proof.mm1"), mm1).map_err(io)?;
-    fs::write(dir.join("target.mm0"), &target).map_err(io)?;
+// verus-boundary 698fc3936e548bdd4226cabc9eef0401080c9fe5d57a6679c30983ed8844ff51 Invoke the proof compiler and check the resulting bytes against the exact emitted specification
+fn compile_proof(dir: &Path, slots: [usize; 3], (target, mm1): (String, String)) -> Result<()> {
+    let [spec, script, binary] = slots.map(|slot| dir.join(OUTPUTS[slot]));
+    fs::write(&script, mm1).map_err(io)?;
+    fs::write(spec, &target).map_err(io)?;
     run(
         Command::new("mm0-rs")
             .args(["compile", "-W", "-s"])
-            .arg(dir.join("proof.mm1"))
-            .arg(dir.join("proof.mmb")),
+            .arg(script)
+            .arg(&binary),
         "PROOF_GAP",
     )?;
     let mut certificate = Vec::new();
-    fs::File::open(dir.join("proof.mmb"))
+    fs::File::open(binary)
         .map_err(io)?
         .take(proof::OUTPUT_BYTES as u64 + 1)
         .read_to_end(&mut certificate)
