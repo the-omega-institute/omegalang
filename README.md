@@ -196,8 +196,14 @@ only when needed and stops at the first failure. Zero reasoning assumes
 representatives have equal values and identical words with no incoming
 borrow subtract to zero. [Rust](src/proof.rs) supplies the bounded SSA,
 initial input intervals and ordered checks, then formats the diagnostic.
-These proofs cover individual rules and traversal bounds. They do not
-establish the semantic correctness of every accepted function.
+
+[Omega](bootstrap/validation.omega) uses each pass's reply to decide whether
+to continue or return the first error. Verus records the replies for the
+proof only and follows the error through trace preparation to the proof
+writer for that function. For example, a witness of 1 can evaluate
+`select(x<=1,x,1)-1`, but x=0 underflows. The writer must reject the
+function before emitting its witness. This relies on Rust supplying the
+original tables. It does not establish the semantics of every accepted function.
 
 [obligation](bootstrap/decl.omega) selects the local width mask, index
 limit or final carry or borrow check. A full word needs no width check.

@@ -666,6 +666,68 @@ fn validation_preserves_the_first_failure_across_passes_and_node_forms() {
 }
 
 #[test]
+fn validation_stops_at_the_first_failed_pass_and_only_then_exposes_its_error() {
+    use column::{Atom::*, Interval, Node::Binary, Op::*, Origin::Width, ValidationError::*};
+    for mask in 0u8..32 {
+        let equality = |bit| (Const(0), Const(u64::from(mask & bit != 0)));
+        let predicate = Binary(
+            Add,
+            Param(0),
+            Const(if mask & 4 != 0 { u64::MAX } else { 0 }),
+        );
+        let body = if mask & 8 != 0 {
+            Binary(Sub, Const(0), Param(0))
+        } else {
+            Binary(Add, Param(0), Const(u64::MAX - 7))
+        };
+        let limit = if mask & 16 != 0 { 6 } else { 7 };
+        let mut bounds = [Interval { lo: 0, hi: 99 }];
+        let got = column::validation_run(
+            &[predicate, body],
+            &[],
+            &[(Param(0), Const(7))],
+            true,
+            1,
+            &[equality(1)],
+            &[equality(2)],
+            &[
+                ((Param(0), Const(7)), Width),
+                ((Param(0), Const(limit)), Width),
+            ],
+            None,
+            &mut bounds,
+        );
+        let expected = match mask.trailing_zeros() {
+            0 | 1 => Err(Post),
+            2 => Err(Node(0, 1)),
+            3 => Err(Node(1, 2)),
+            4 => Err(Check(1)),
+            _ => Ok(()),
+        };
+        assert_eq!(got, expected, "mask={mask}");
+        assert_eq!(bounds[0].hi, if mask & 7 == 0 { 7 } else { 99 });
+    }
+}
+
+#[test]
+fn proof_writer_refuses_underflow_even_if_the_witness_can_subtract() {
+    use column::{UnitError, ValidationError};
+    let fs = front::parse(
+        "fn safe(x:U64)->U64 witness(x=1) requires x<=7 ensures result==x+1 { return x+1; }
+         fn dec(x:U64)->U64 witness(x=1) requires x<=7
+         ensures result==select(x<=1,x,1)-1 { return select(x<=1,x,1)-1; }",
+    )
+    .unwrap();
+    let units = column::backend_functions(&fs);
+    let table = column::proof_templates();
+    assert!(column::write_proofs(&table, b"", b"", &units[..1]).is_ok());
+    assert!(matches!(
+        column::write_proofs(&table, b"", b"", &units),
+        Err(UnitError::Invalid(1, ValidationError::Node(1, 2)))
+    ));
+}
+
+#[test]
 fn validation_reads_every_operand_but_skips_unused_slots() {
     use column::{Atom::*, Node::*, Op::*, ValidationError};
     let mut f = front::Function::default();
@@ -756,13 +818,12 @@ fn validation_keeps_the_sample_domain_when_only_success_is_narrow() {
 
 #[test]
 fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
-    use column::{Atom::*, ValidationPass::*};
+    use column::Atom::*;
     for mask in 0usize..64 {
         let bit = |i: usize| (mask >> i) & 1;
         let plan = column::validation_plan(bit(0),bit(1),bit(2),bit(2)+bit(4),bit(3),bit(5));
-        let phases = [Equalities(false),Equalities(true),Nodes(false),Guard,Nodes(true),Checks];
-        for (i,phase) in phases.into_iter().enumerate() {
-            assert_eq!(plan[i],if bit(i)==1 { phase } else { Skip });
+        for (i,phase) in plan.into_iter().enumerate() {
+            assert_eq!(phase,if bit(i)==1 { i as u64 + 1 } else { 0 });
         }
     }
     let mut f = front::Function {
