@@ -2343,7 +2343,11 @@ fn trace_arithmetic_keeps_the_biased_high_word_and_ignores_padding() {
                 let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
                 let low = exact.rem_euclid(radix) as u64;
                 let high = (1 + exact.div_euclid(radix)) as u64;
-                assert_eq!(column::trace_word(sub, x, y), [low, high]);
+                let (active, row) = column::generated_emit::omega_row_output([1, sub as u64, x, 1, y, 0]);
+                assert!(active);
+                assert_eq!(&row[18..], &[low, high]);
+                assert_eq!(row[1], u64::from(exact < 0));
+                assert_eq!(row[13], if exact < 0 { 7 } else { 6 });
             }
         }
     }
@@ -2383,6 +2387,52 @@ fn trace_reads_live_sources_even_without_a_new_record() {
     assert_eq!(select.step(true, false).trace(&[], &mut values, &mut cells), Err(TraceError::Predicate));
     assert_eq!(cells.len(), 3);
     assert_eq!(values, [12, 1, 1, 1]);
+}
+
+#[test]
+fn selection_and_borrow_share_the_exact_words_written_to_the_trace() {
+    use column::{Cell, TraceError};
+    use front::{Atom::*, Node::*, Op::*};
+    let limb = |high| Limb { op: Sub, x: Temp(0), y: Param(1), carry: Param(4), high };
+    let nodes = [
+        Select { left: Param(0), right: Param(1), yes: Param(2), no: Param(3) },
+        limb(true),
+        Binary(Add, Temp(1), Const(1)),
+        limb(false),
+    ];
+    let steps = column::trace_nodes(&nodes, 0).unwrap();
+    let max = u64::MAX;
+    for (left, right, yes, no, picked) in [
+        (max, max, max, 0, max),
+        (max, 0, max, 0, 0),
+        (0, max, 0, max, 0),
+        (1, 0, 0, max, max),
+    ] {
+        for bit in [0, 1, 2, max] {
+            let inputs = [left, right, yes, no, bit];
+            let (mut values, mut cells) = (Vec::new(), Vec::new());
+            let got = steps.iter().try_for_each(|s| s.trace(&inputs, &mut values, &mut cells));
+            let mut want = vec![
+                Cell { op: Sub, x: right, y: left },
+                Cell { op: Add, x: picked, y: 0 },
+            ];
+            if bit > 1 {
+                assert_eq!(got, Err(TraceError::Carry));
+                assert_eq!(values, [picked]);
+            } else {
+                got.unwrap();
+                let n = picked as i128 - right as i128 - bit as i128;
+                let borrow = u64::from(n < 0);
+                assert_eq!(values, [picked, borrow, borrow + 1, n as u64]);
+                want.extend([
+                    Cell { op: Sub, x: picked, y: right },
+                    Cell { op: Sub, x: picked.wrapping_sub(right), y: bit },
+                    Cell { op: Add, x: borrow, y: 1 },
+                ]);
+            }
+            assert_eq!(cells, want);
+        }
+    }
 }
 
 #[test]

@@ -1064,9 +1064,8 @@ For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. The generated `proof_rows` supplies ten
 layouts. `proof_frame` selects the template and ordered fields for the
 opening and closing lines, theorem name, negative term and replay label.
-`row_output` supplies the MM0 and MM1 templates and their respective
-capacity checks. Each row takes its exact value from the same
-[trace_word](bootstrap/word.omega) rule as witness evaluation.
+`row_output` computes the exact result from the two operands of this
+conversion and supplies both templates and their capacity checks.
 Rust decodes the two words as `low + (high - 1) * 2^64`.
 A high word of zero selects the MM1 wrapper `{0 - @}`. A high word of
 two preserves a carry even when the low word is zero. MM0 checks each
@@ -1093,9 +1092,9 @@ uses those same pending cells first. For example, countdown inputs
 1024 and 1010 take 2050 and 2022 slots. Input 0 then opens a new part
 with two conversions.
 
-[proof_cells and proof_slot](bootstrap/emit.omega) choose the operations,
-operand order, number of conversions and name suffix for the concrete
-witness trace. For both witnesses and replay, `proof_slot` advances one
+[trace_node](bootstrap/word.omega) chooses the operations, operand order
+and number of conversions. For both witnesses and replay,
+[proof_slot](bootstrap/emit.omega) selects the name suffix and advances one
 position per MM0/MM1 pair. It reports completion only at the exact end
 of a trace with 2 to 4,072 conversions. It rejects longer or shorter
 traces and positions past the end. Rust restores both buffers if a write
@@ -1118,13 +1117,16 @@ sorting for lookup. It chooses the executable Rust and Verus statements,
 the incoming bit check and the concrete proof operation.
 [trace_kind](bootstrap/word.omega) prepares each node once. It sets the
 operand count, arithmetic direction, result mode and recording policy.
-Witnesses and replays read only the declared operands. For each of the
-two arithmetic steps Rust supplies the words `[x,1]` and `[y,0]` to
-[trace_word](bootstrap/word.omega). Both eager branches fit in 128 bits.
-The low word is the sum or difference modulo 2^64. A high word of 0, 1
-or 2 indicates a borrow, no wrap or a carry. `trace_value` combines both
-high words and rejects a wrap for exact arithmetic.
-A selection uses the second conversion. For MAX + 1 the carry is 1
+For each witness or replay, Rust reads the declared operands and supplies
+`[x,2]`, `[y,0]`, `[a,0]` and the fourth word to `trace_node`. Omega returns
+the error code, temporary value and up to two conversions together.
+It computes both `x ± y` and `x ± (y + a)` after adding `2 × 2^64` to `x`.
+Both eager branches fit in 128 bits even for an invalid incoming bit.
+Exact arithmetic uses `a = 0` and rejects a high word other than 2.
+Limb arithmetic requires `a` to be 0 or 1. The second conversion starts
+from the low word of the first operation. A selection accepts arbitrary
+words in both arms and uses the same chosen word for the temporary and
+the second conversion. For MAX + 1 the carry is 1
 and the low word is 0. Each gets a temporary even though the body records
 the pair once. A predicate borrow always has its own record.
 [Verus](src/backend.rs) checks operand lookup, arithmetic, error priority
@@ -1614,7 +1616,7 @@ accepts every position from 0 through 128 for that kind and returns the
 corresponding raw value. The 129-element sequence used in the proof is
 erased at build time. The loop reads only the requested positions.
 
-[Word rules](bootstrap/word.omega) emit the word operations for wide arithmetic. For example, borrowing from the next word leaves a low word of `2^64 - 1` for `0 - 1`. The Rust expression adds `2^64` before subtracting, while the Verus expression uses signed integers.
+[Rust templates](bootstrap/rust.omega) emit the word operations for wide arithmetic. For example, borrowing from the next word leaves a low word of `2^64 - 1` for `0 - 1`. The Rust expression adds `2^64` before subtracting, while the Verus expression uses signed integers.
 
 [Program rules](bootstrap/program.omega) schedule the [Rust templates](bootstrap/rust.omega) for a standalone program, library or driver. The proof writer uses the same definition order, and the driver dispatches by that order. Only a library scans for a countdown to enable the loop feature. `function_plan` supplies the number of predicate nodes to render once for the Verus contract. Executable predicates and preconditions still run before an early return. For example, a guarded difference of 1 and 2 returns the fallback before attempting subtraction. Only the active path runs the body and checks its local bounds. Long driver templates are split at line boundaries. List punctuation is fixed once per list.
 
