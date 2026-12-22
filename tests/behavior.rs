@@ -10390,8 +10390,13 @@ mod binding_traces {
 fn binary_steps_keep_the_borrow_direction_and_sum_boundary() {
     use binding_traces::{Log, Request::*};
     use column::{Atom::*, RelationError, Node, Op, Value, WordLimit, pair};
-    for (bits, reg, count) in [(8, true, 3), (64, true, 1), (64, false, 1),
-        (65, false, 2), (128, false, 2), (4095, false, 64), (4096, false, 64)]
+    // Vary the final live width independently of a whole-word boundary.
+    let shapes = (1usize..=64).flat_map(|n| {
+        let tail = n as u16;
+        [(tail, true, n), (64 * (tail - 1) + tail, false, n)]
+    });
+    for (bits, reg, count) in shapes.chain([(8, true, 3), (64, true, 1), (64, false, 1),
+        (65, false, 2), (128, false, 2), (4095, false, 64)])
     {
         let left = Value { reg, bits, lanes: (0..count).map(Param).collect() };
         let right = Value { reg, bits, lanes: (count..2*count).map(Param).collect() };

@@ -113,8 +113,14 @@ values, visits the positions in range and stores the SSA nodes.
 The live width of the final word still applies to unused results.
 
 The [front end](bootstrap/expr.omega) uses the [slot step](bootstrap/operand.omega)
-to visit each word. Its `limb_plan` chooses an independent lane, the first
-word or a continuation, the flag to check and the width to enforce.
+to visit each word and the [live width](bootstrap/decl.omega) of that word.
+For addition and subtraction, `limb_plan` specifies the value node, optional
+flag node, incoming flag source, width at binding, final carry or borrow
+check and partial top width. For example, the second word of a 65-bit
+subtraction reads the first borrow, checks the last borrow and then
+checks that the top word fits one bit. Rust binds the requested nodes
+in order and stops at the first error. [Verus](src/syntax.rs) checks
+the resulting chain and the order and targets of the final checks.
 The [comparison rules](bootstrap/body.omega) check the last borrow of
 `y - x` for wide `x <= y`. For `x >= y` the inputs swap. Only a 64-bit
 scalar equality starting at the original body boundary can try sum regrouping.

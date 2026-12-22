@@ -8944,25 +8944,23 @@ impl Pair<'_> {
             }
             let pos = next - 1;
             let (a, b) = self.at(pos);
-            // Independent lanes have no offset within a wider value.
-            let base = if self.left.reg { 0 } else { 64 * pos as u64 };
-            let (_, [form, exact, width]) =
-                generated_expr::omega_limb_plan([sub, base, self.bits as u64]);
-            if form == 0 {
-                let node = arithmetic_node(op, 0, false, a, b, Atom::Const(0));
-                lanes.push(host.bind(node, Some(width as u16))?);
-            } else {
-                let carry = if form == 1 { Atom::Const(0) } else { flag };
-                let low = host.bind(arithmetic_node(op, 1, false, a, b, carry), None)?;
-                flag = host.bind(arithmetic_node(op, 2, false, a, b, carry), None)?;
-                if exact != 0 {
-                    host.check(flag, WordLimit::Exact(if exact == 1 { Op::Add } else { Op::Sub }))?;
-                }
-                if width != 0 {
-                    host.check(low, WordLimit::Bits(width as u16))?;
-                }
-                lanes.push(low);
+            let live = live_width(self.left.reg, self.bits, self.count, pos);
+            let (_, [value, high, incoming, bind, exact, top]) = generated_expr::omega_limb_plan([
+                sub, next as u64, self.count as u64, self.bits as u64, live as u64,
+            ]);
+            let carry = if incoming == 0 { Atom::Const(0) } else { flag };
+            let width = if bind == 0 { None } else { Some(bind as u16) };
+            let low = host.bind(arithmetic_node(op, value, false, a, b, carry), width)?;
+            if high != 0 {
+                flag = host.bind(arithmetic_node(op, high, false, a, b, carry), None)?;
             }
+            if exact != 0 {
+                host.check(flag, WordLimit::Exact(if exact == 1 { Op::Add } else { Op::Sub }))?;
+            }
+            if top != 0 {
+                host.check(low, WordLimit::Bits(top as u16))?;
+            }
+            lanes.push(low);
         }
     }
 
