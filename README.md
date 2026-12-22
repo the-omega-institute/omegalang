@@ -965,7 +965,7 @@ kernel verification and rebinding, in that order. The [executor](src/backend.rs)
 returns the first error. Only a verified graph reaches rebinding and both
 passes use the same groups. After the public prefix come state bits, order borrows, debit
 rows, faults, choices, call goals and reflexive comparisons. Each row takes
-1, 3, 5, 1, 1, 1 or 65 wires respectively. [Both passes](bootstrap/emit.omega) enforce each group’s
+1, 3, 5, 1, 1, 1 or 65 wires respectively. [Both passes](bootstrap/rewrite.omega) enforce each group’s
 end, so an extra borrow cannot consume a debit wire. L0 must supply an
 image for every wire before any row is rebound. The compiler delivers the
 exact OC01 bytes checked by L0 and uses the returned map for the LRAT goals.
@@ -1109,10 +1109,12 @@ layouts. `proof_frame` selects the template and ordered fields for the
 opening and closing lines, theorem name, negative term and replay label.
 `row_output` computes the exact result from the two operands of this
 conversion and supplies both templates and their capacity checks.
-Rust decodes the two words as `low + (high - 1) * 2^64`.
-A high word of zero selects the MM1 wrapper `{0 - @}`. A high word of
-two preserves a carry even when the low word is zero. MM0 checks each
-digit and the final remainder against the original operation and operands.
+Rust reads the first pair of result words as `low + (high - 1) * 2^64`.
+Omega supplies the unsigned magnitude in a second pair for decimal output.
+A zero high word in the first pair selects the MM1 wrapper `{0 - @}`.
+For `5 - 6` the two pairs are `[2^64 - 1, 0]` and `[1, 0]`, giving
+`{0 - 1}`. For `MAX + 1` they are `[0, 2]` and `[0, 1]`. Verus checks
+both pairs and the sign against the original operands and operation.
 
 For Rust output the signature and paired fields carry two numbers.
 Driver dispatch and single numeric fields supply only one. The writer
@@ -1417,10 +1419,11 @@ The compiler emits [the Rust module](src/generated.rs) and its contracts from th
 the cell. It sets the insertion points to 5 in the first array and 7 or 12
 in the second, before or after `dead`. `bit_tail` supplies the terminal
 bytes and their length. `bit_check` compares each low digit and the
-signed terminal with a separate `i128` result. Rust halves the signed
-remainder and supplies its sign and both words of `n` or `-1-n` for
-negative values. Omega checks both words, so `1` and `1 + 2^64` cannot
-both close a carry. A mismatch returns
+signed terminal with a separate `i128` result. Rust takes the low bit,
+shifts the signed remainder right and passes the two original words
+to Omega. The identity `n = bit + 2 * (n >> 1)` includes the minimum
+`i128`. Only two all-ones words close a borrow. A carry requires
+`[1, 0]`, so `1 + 2^64` fails. A mismatch returns
 `PROOF_GAP`. [Verus](src/backend.rs) proves that `write_terms` succeeds
 exactly for the arithmetic result, appends both complete MM0 expressions
 in order and returns the MM1 operation tag. Halving the two inputs takes

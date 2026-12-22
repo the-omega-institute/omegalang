@@ -2392,7 +2392,9 @@ fn trace_arithmetic_keeps_the_biased_high_word_and_ignores_padding() {
                 let high = (1 + exact.div_euclid(radix)) as u64;
                 let (active, row) = column::generated_emit::omega_row_output([1, sub as u64, x, 1, y, 0]);
                 assert!(active);
-                assert_eq!(&row[18..], &[low, high]);
+                assert_eq!(&row[18..20], &[low, high]);
+                let mag = exact.unsigned_abs();
+                assert_eq!(&row[20..], &[mag as u64, (mag >> 64) as u64]);
                 assert_eq!(row[1], u64::from(exact < 0));
                 assert_eq!(row[13], if exact < 0 { 7 } else { 6 });
             }
@@ -2990,6 +2992,9 @@ fn bit_steps_reject_aliases_of_the_signed_remainder_and_each_wrong_digit() {
     for (op, carry, n) in [(Add, 0, 0i128), (Sub, 0, 0), (Add, 1, 1), (Sub, 1, -1)] {
         let check = |value| write_terms(op, 0, 0, carry, value, &mut Vec::new(), &mut Vec::new());
         assert!(check(n).is_ok());
+        for shift in 0..128 {
+            assert!(matches!(check(n ^ (1i128 << shift)), Err(TermError::Terminal)));
+        }
         for bad in [i128::MIN, i128::MAX, -2, 2, n + (1i128 << 64), n - (1i128 << 64)] {
             assert!(matches!(check(bad), Err(TermError::Terminal)));
         }

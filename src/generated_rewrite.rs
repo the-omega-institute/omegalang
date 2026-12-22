@@ -126,3 +126,29 @@ pub fn omega_rebuild(x: [u64; 3]) -> (bool, [u64; 1]) {
     (true, [t4])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[4] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (x[2] as int) { 2u64 as int } else { 0u64 as int };
+                let t1 = if (x[2] as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t2 = if (x[0] as int) <= (x[2] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (1u64 as int) <= (x[4] as int) { t0 as int } else { t2 as int };
+                let t4 = if (x[4] as int) <= (1u64 as int) { t3 as int } else { t2 as int };
+                let t5 = if (x[1] as int) <= (x[3] as int) { t4 as int } else { 0u64 as int };
+                let t6 = if (x[0] as int) <= (x[1] as int) { t5 as int } else { 0u64 as int };
+                r.1[0] == t6
+            },
+))]
+pub fn omega_proof_row(x: [u64; 5]) -> (bool, [u64; 1]) {
+    assert!(x[4] <= 1u64);
+    let t0 = if x[1] <= x[2] { 2u64 } else { 0u64 };
+    let t1 = if x[2] <= x[0] { 1u64 } else { 0u64 };
+    let t2 = if x[0] <= x[2] { t1 } else { 0u64 };
+    let t3 = if 1u64 <= x[4] { t0 } else { t2 };
+    let t4 = if x[4] <= 1u64 { t3 } else { t2 };
+    let t5 = if x[1] <= x[3] { t4 } else { 0u64 };
+    let t6 = if x[0] <= x[1] { t5 } else { 0u64 };
+    (true, [t6])
+}
+
