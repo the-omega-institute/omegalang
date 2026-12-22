@@ -94,6 +94,7 @@ pub fn symbol_slot(slot: usize, first: usize, limit: usize, bind: bool) -> Optio
     if id == 0 { None } else { Some((id - 1) as usize) }
 }
 
+#[cfg(verus_keep_ghost)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeForm {
     Invalid,
@@ -806,7 +807,7 @@ fn declaration_advance(read: u64, word: &[u8], kind: u64, mark: u64, seen: &[boo
 {
     let (_, [name, check_type, width]) = generated_scanner::omega_declaration_facts([read]);
     let valid = name == 1 && identifier(kind, mark, false) == 1;
-    let builtin = check_type == 1 && matches!(type_form(word, true, 0, 0, 0), TypeForm::Invalid);
+    let builtin = check_type == 1 && type_layout(word, true, &[])[0] == 0;
     let number = if width == 1 { read_decimal(word) } else { None };
     let w = match number { Some(w) => w, None => 0 };
     #[cfg(verus_keep_ghost)]
@@ -1785,6 +1786,8 @@ verus! {
     {
         assert forall|i:int| 0 <= i < post.tokens.len() implies
             #[trigger] post.tokens[i].body <= 33 && post.tokens[i].raw.spec_bytes().len() > 0 by {
+            assert(0 <= i < at.tokens.len());
+            assert(at.tokens[i].body <= 33 && at.tokens[i].raw.spec_bytes().len() > 0);
             assert(post.tokens[i] == at.tokens[i]);
         }
         let offset = post.position - start.position;
@@ -5190,26 +5193,42 @@ verus! {
     }
 }
 
-/// The same byte spelling selects the type constructor or forbids its redeclaration.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn layout_for(form: TypeForm, r: [u64;7]) -> bool {
+        match form {
+            TypeForm::U64 => ext_equal(r, [2u64,0,1,0,0,1,64]),
+            TypeForm::Natural => ext_equal(r, [3u64,0,4,0,2,1,64]),
+            TypeForm::Register => ext_equal(r, [4u64,1,4,2,0,1,64]),
+            TypeForm::SizedRegister => ext_equal(r, [5u64,1,6,2,4,1,64]),
+            TypeForm::Alias => r[0] == 1 && r[2] == 1,
+            TypeForm::Invalid => r[0] == 0,
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == parsed_form(word@, bind, open, sep, close),
+    ensures r == (if 0 < offset < ts.len() { ts[offset as int].look.sep as int } else { 0int }),
 ))]
-pub fn type_form(word: &[u8], bind: bool, open: u8, sep: u8, close: u8) -> TypeForm {
+fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
+    if offset > 0 && offset < ts.len() as u64 { ts[offset as usize].look.sep as u64 } else { 0 }
+}
+
+/// Declarations have no lookahead. References use the punctuation for this spelling.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures layout_for(parsed_form(word@, bind,
+        if ts.len() > 1 { ts[1].look.sep } else { 0 },
+        if ts.len() > 3 { ts[3].look.sep } else { 0 },
+        if ts.len() > 5 { ts[5].look.sep } else { 0 }), r),
+))]
+fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
     let (a, b, c) = if word.len() == 3 { (word[0], word[1], word[2]) } else { (0, 0, 0) };
-    let (_, [head]) = generated_expr::omega_type_word([
+    let (_, [head, open, sep, close]) = generated_text::omega_type_word([
         word.len() as u64, a as u64, b as u64, c as u64,
     ]);
-    let (_, [form]) = generated_expr::omega_type_form([
-        head, if bind {1} else {0}, open as u64, sep as u64, close as u64,
-    ]);
-    match form {
-        1 => TypeForm::Alias,
-        2 => TypeForm::U64,
-        3 => TypeForm::Natural,
-        4 => TypeForm::Register,
-        5 => TypeForm::SizedRegister,
-        _ => TypeForm::Invalid,
-    }
+    generated_expr::omega_type_form([
+        head, bind as u64, type_mark(ts, open), type_mark(ts, sep), type_mark(ts, close),
+    ]).1
 }
 
 /// Token count after a parameter. Zero rejects the signature.
@@ -5243,28 +5262,6 @@ pub fn projection(pair: bool, dot: bool, one: bool) -> bool {
 pub fn declared_width(reg: bool, slots: u64, bits: u64) -> u16 {
     let (_, [width]) = generated_expr::omega_extent([if reg {1} else {0}, slots, bits]);
     width as u16
-}
-
-/// Register flag, token span, then length and width offsets (zero for defaults).
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires !matches!(form, TypeForm::Alias | TypeForm::Invalid),
-    ensures match form {
-        TypeForm::U64 => ext_equal(r, [0u64,1,0,0]),
-        TypeForm::Natural => ext_equal(r, [0u64,4,0,2]),
-        TypeForm::Register => ext_equal(r, [1u64,4,2,0]),
-        TypeForm::SizedRegister => ext_equal(r, [1u64,6,2,4]),
-        _ => false,
-    },
-))]
-pub fn builtin(form: TypeForm) -> [u64; 4] {
-    let tag = match form {
-        TypeForm::U64 => 2,
-        TypeForm::Natural => 3,
-        TypeForm::Register => 4,
-        TypeForm::SizedRegister => 5,
-        _ => unreachable!(),
-    };
-    generated_operand::omega_builtin([tag]).1
 }
 
 /// Validate the original numbers before narrowing a count or a width.
@@ -9935,19 +9932,19 @@ verus! {
 /// The cursor supplies the original token slice. The generated offsets
 /// distinguish a slot count from a lane width even when both use a binder.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires !matches!(form, TypeForm::Alias | TypeForm::Invalid),
-        ts.len() >= (if form == TypeForm::U64 { 1int } else if form == TypeForm::SizedRegister { 6 } else { 4 }),
-    ensures type_result(form, type_arg(ts@, 2), type_arg(ts@, 4), binding, used, r),
+    requires layout_for(source_form(ts@),layout), layout[0] >= 2,
+        ts.len() >= layout[2],
+    ensures type_result(source_form(ts@), type_arg(ts@, 2), type_arg(ts@, 4), binding, used, r),
 ))]
-fn builtin_type(form: TypeForm, ts: &[Token<'_>], binding: Option<(&[u8], u64)>, used: bool)
+fn builtin_type(layout: [u64;7], ts: &[Token<'_>], binding: Option<(&[u8], u64)>, used: bool)
     -> Result<(usize, Type, bool), TypeError>
 {
-    let [tag, span, len_at, width_at] = builtin(form);
+    let [_,tag, span, len_at, width_at, count, bits] = layout;
     let reg = tag == 1;
-    let length = if len_at == 0 { Some(1) } else {
+    let length = if len_at == 0 { Some(count) } else {
         number_argument(ts[len_at as usize].raw.as_bytes(), binding, false, used).0
     };
-    let (width, seen) = if width_at == 0 { (Some(64), used) } else {
+    let (width, seen) = if width_at == 0 { (Some(bits), used) } else {
         number_argument(ts[width_at as usize].raw.as_bytes(), binding, true, used)
     };
     let (Some(n), Some(w)) = (length, width) else { return Err(TypeError::Literal); };
@@ -10011,26 +10008,23 @@ impl<'a> Cursor<'a> {
         let ts = self.tokens;
         if ts.is_empty() { return Err(TypeError::Eof); }
         let word = ts[0].raw;
-        let form = type_form(word.as_bytes(), false,
-            if ts.len() > 1 { ts[1].look.sep } else { 0 },
-            if ts.len() > 3 { ts[3].look.sep } else { 0 },
-            if ts.len() > 5 { ts[5].look.sep } else { 0 });
-        let (span, item, seen) = match form {
-            TypeForm::Invalid => return Err(TypeError::Malformed),
-            TypeForm::Alias => {
+        let layout = type_layout(word.as_bytes(), false, ts);
+        let (span, item, seen) = match layout[0] {
+            0 => return Err(TypeError::Malformed),
+            1 => {
                 let same = match binding {
                     Some((key, _)) => name_order(word.as_bytes(), key) == 0,
                     None => false,
                 };
                 let shadow = parameter(same, 0, used).0 == 1;
                 match identifier(ts[0].kind, ts[0].operand, shadow) {
-                    1 => (1, TypeUse::Alias(word), used),
+                    1 => (layout[2] as usize, TypeUse::Alias(word), used),
                     2 => return Err(TypeError::Shadow),
                     _ => return Err(TypeError::Identifier),
                 }
             }
             _ => {
-                let (span, ty, seen) = builtin_type(form, ts, binding, used)?;
+                let (span, ty, seen) = builtin_type(layout, ts, binding, used)?;
                 (span, TypeUse::Builtin(ty), seen)
             }
         };

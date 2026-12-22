@@ -209,18 +209,6 @@ fn resolve(width:U64,fits:U64,left:U64,right:U64,slots:U64) -> Reg[2]
     return [select(width<=0,0,select(fits<=0,1,pair)),slots];
 }
 
-// expr.type_form checks the delimiters. Return register flag, token
-// span and offsets from the head for length and width. Zero defaults.
-fn builtin(form:U64) -> Reg[4]
-    witness(form=5) requires 2<=form && form<=5
-    ensures result==[select(form<=3,0,1),select(form<=2,1,select(form<=4,4,6)),
-        select(form<=3,0,2),select(form==3,2,select(form<=4,0,4))]
-{
-    let span=select(form<=2,1,select(form<=4,4,6));
-    let width=select(form==3,2,select(form<=4,0,4));
-    return [select(form<=3,0,1),span,select(form<=3,0,2),width];
-}
-
 // After expr.extent validates both dimensions, round a scalar up by
 // one word only when the width has a remainder. Registers keep length.
 fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64
