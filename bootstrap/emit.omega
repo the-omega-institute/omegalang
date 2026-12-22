@@ -138,7 +138,7 @@ fn proof_step(loaded:U64,recorded:U64) -> U64
     ensures result==select(loaded==0,1,select(recorded==0,2,3))
 { return select(loaded==0,1,select(recorded==0,2,3)); }
 
-// One step selects the next phase and its half-open SSA interval.
+// The second word is the SSA start for nodes or the table index for tests.
 // 0 rejects arity, 1 predicates, 2 premises, 3 countdown, 4 guards,
 // 5 body, 6 locals, 7 identity. 8 hands the whole row to the writer.
 fn row(state:U64,inputs:U64,width:U64,loops:U64,active:U64,cells:U64,nodes:U64,prefix:U64) -> Reg[3]
@@ -148,14 +148,14 @@ fn row(state:U64,inputs:U64,width:U64,loops:U64,active:U64,cells:U64,nodes:U64,p
         select(state==2,select(loops==1,3,4),select(state==4,select(active==1,5,8),
         select(state==6,select(cells==1,select(nodes<=0,select(loops<=0,
         select(active==1,7,8),8),8),8),state+1)))),
-        select(state==4,select(active==1,prefix,0),0),
+        select(state==4,select(active==1,prefix,0),select(state<=1,0,select(state<=3,1,select(state==5,2,select(state==6,3,0))))),
         select(state<=0,select(inputs==width,prefix,0),select(state==4,select(active==1,nodes,0),0))]
 {
     let identity=select(cells==1,select(nodes<=0,select(loops<=0,select(active==1,7,8),8),8),8);
     let tail=select(state==6,identity,state+1);
     let guard=select(state==4,select(active==1,5,8),tail);
     let phase=select(state<=0,select(inputs==width,1,0),select(state==2,select(loops==1,3,4),guard));
-    let first=select(state==4,select(active==1,prefix,0),0);
+    let first=select(state==4,select(active==1,prefix,0),select(state<=1,0,select(state<=3,1,select(state==5,2,select(state==6,3,0)))));
     let end=select(state<=0,select(inputs==width,prefix,0),select(state==4,select(active==1,nodes,0),0));
     return [phase,first,end];
 }
