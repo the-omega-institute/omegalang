@@ -6213,8 +6213,18 @@ fn expression_table_and_type_boundaries() {
                     _ if matches!(kind, 1 | 2) => kind,
                     _ => 0,
                 };
-                assert_eq!(column::primary_action(mark, kind, false, next), expected);
-                assert_eq!(column::primary_action(mark, kind, true, next), 2);
+                let read = |width| column::generated_operand::omega_opening([
+                    mark, kind, width, next, 0, 0, 0, 0, 0, 0,
+                ]).1;
+                let row = match (expected, mark, next) {
+                    (1, 13, 1) => [6, 2],
+                    (1, 14, 15) => [10, 3],
+                    (2, _, 11) => [2, 3],
+                    (4, _, _) => [4, 2],
+                    _ => [expected, 1],
+                };
+                assert_eq!(read(0), row);
+                assert_eq!(read(1), [2, if next == 11 { 3 } else { 1 }]);
             }
         }
     }
@@ -11989,7 +11999,7 @@ fn primary_prefix_consumes_only_the_requested_tokens() {
     use column::{Cursor, Primary::*};
     for (expr, n) in [
         ("select +", 1), ("select(x", 2), ("m::select(x", 4),
-        ("byte(x", 1), ("fold(x)", 1), ("fold(i in", 1),
+        ("byte(x", 2), ("fold(x)", 1), ("fold(i in", 2),
         ("[x", 1), ("(x", 1), ("result.1[0]", 3), ("1<<B+", 3), ("B<<60)", 3),
     ] {
         let ts = front::lex(expr).unwrap();
@@ -12014,6 +12024,44 @@ fn primary_prefix_consumes_only_the_requested_tokens() {
     assert!(std::ptr::eq(path, &ts[..4093]));
     assert!(at.tokens.is_empty());
     assert_eq!(at.position, 4096);
+}
+
+#[test]
+fn operand_prefix_precedence_and_exact_path_separator() {
+    use column::{Cursor, PrefixError, Primary::*};
+    for (s, context, count) in [
+        ("byte +", false, 1),
+        ("byte ( i", false, 2),
+        ("fold (i in", false, 2),
+        ("fold (i inx", false, 1),
+        ("fold::byte(", false, 4),
+        ("select::fold(", false, 4),
+        ("byte : : f(", false, 1),
+        ("select(", true, 1),
+        ("fold(i in", true, 1),
+        ("byte(", true, 1),
+    ] {
+        let ts = front::lex(s).unwrap();
+        let mut at = Cursor { tokens: &ts, position: 2 };
+        let bind = context.then_some((ts[0].raw.as_bytes(), 32));
+        let h = at.read_primary(bind, false, false, false).unwrap();
+        match (s, context, h) {
+            (_, true, Literal(32)) | ("byte ( i", false, Byte) | ("fold (i in", false, Fold)
+            | ("fold::byte(", false, Qualified("byte", _))
+            | ("select::fold(", false, Qualified("fold", _)) => {}
+            (_, false, Name(n)) if count == 1 && n == ts[0].raw => {}
+            _ => panic!("wrong prefix for {s}"),
+        }
+        assert_eq!(at.position, 2 + count);
+        assert!(std::ptr::eq(at.tokens, &ts[count..]));
+    }
+    let ts = front::lex("fold (i in").unwrap();
+    for (lane, expected) in [(true, PrefixError::Range), (false, PrefixError::Fold)] {
+        let mut at = Cursor { tokens: &ts, position: 5 };
+        assert_eq!(at.read_primary(None, false, lane, true).err(), Some(expected));
+        assert_eq!(at.position, 5);
+        assert!(std::ptr::eq(at.tokens, ts.as_slice()));
+    }
 }
 
 #[test]

@@ -620,6 +620,24 @@ fn declaration_action(state: u64) -> u64 {
     generated_terminal::omega_declaration([state]).1[0]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if word.len() == 0 { 0int }
+        else if word.len() == 6 && word@[0] == b'm' && word@[1] == b'o'
+            && word@[2] == b'd' && word@[3] == b'u' && word@[4] == b'l' && word@[5] == b'e' { 1 }
+        else if word.len() == 4 && word@[0] == b't' && word@[1] == b'y'
+            && word@[2] == b'p' && word@[3] == b'e' { 2 }
+        else if word.len() == 1 && word@[0] == b'@' { 3 }
+        else if word.len() == 2 && word@[0] == b':' && word@[1] == b':' { 4 }
+        else if word.len() == 1 && word@[0] == b',' { 5 }
+        else { 6 },
+))]
+fn lead(word: &[u8]) -> u64 {
+    generated_scanner::omega_lead([
+        word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
+        decl_byte(word, 3), decl_byte(word, 4), decl_byte(word, 5),
+    ]).1[0]
+}
+
 /// Only exact heads start a declaration. Independently check the two
 /// backward edges: path components and list elements.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -642,11 +660,7 @@ fn declaration_action(state: u64) -> u64 {
         else { state + 1 }),
 ))]
 pub fn declaration(state: u64, word: &[u8], exports: usize) -> u64 {
-    let (_, [look]) = generated_scanner::omega_lead([
-        word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
-        decl_byte(word, 3), decl_byte(word, 4), decl_byte(word, 5),
-    ]);
-    generated_decl::omega_step([state, look, exports as u64]).1[0]
+    generated_decl::omega_step([state, lead(word), exports as u64]).1[0]
 }
 
 #[cfg(verus_keep_ghost)]
@@ -1519,25 +1533,24 @@ impl<'a> Cursor<'a> {
             let ts = old(self).tokens@;
             let last = final(self).position - old(self).position - 1;
             &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
-            &&& 10 <= last < ts.len()
-            &&& ts[0].operand == 1 && ts[6].operand == 8 && ts[8].operand == 18 && ts[last].operand == 19
-            &&& well_named(ts[1],src.binding) && ts[1].raw == index
-            &&& well_named(ts[7],src.binding) && ts[7].raw == state
+            &&& 9 <= last < ts.len()
+            &&& ts[5].operand == 8 && ts[7].operand == 18 && ts[last].operand == 19
+            &&& well_named(ts[0],src.binding) && ts[0].raw == index
+            &&& well_named(ts[6],src.binding) && ts[6].raw == state
             &&& !src.names.contains(index.spec_bytes()) && !src.names.contains(state.spec_bytes())
             &&& state.spec_bytes() != index.spec_bytes()
-            &&& ts[2].body == 31 && ts[3].body == 25 && ts[4].body == 32
-            &&& argument_value(ts[5].raw.spec_bytes(),src.binding) == Some(n as u64) && 1 <= n <= 64
+            &&& ts[1].body == 31 && ts[2].body == 25 && ts[3].body == 32
+            &&& argument_value(ts[4].raw.spec_bytes(),src.binding) == Some(n as u64) && 1 <= n <= 64
             &&& input_type(ty)
-            &&& type_read(ts.skip(9),src.binding,src.used_width,last-9,Ok((TypeUse::Builtin(ty),seen)))
-                || (src.types.defines(ts[9].raw.spec_bytes(),ty)
-                    && type_read(ts.skip(9),src.binding,src.used_width,last-9,Ok((TypeUse::Alias(ts[9].raw),seen))))
+            &&& type_read(ts.skip(8),src.binding,src.used_width,last-8,Ok((TypeUse::Builtin(ty),seen)))
+                || (src.types.defines(ts[8].raw.spec_bytes(),ty)
+                    && type_read(ts.skip(8),src.binding,src.used_width,last-8,Ok((TypeUse::Alias(ts[8].raw),seen))))
         },
     ))]
     fn fold_header(&mut self, src: &OperandScope<'_>)
         -> Result<(&'a str,usize,&'a str,Type,bool),HeaderError<'a>>
     {
-        let [open,comma,colon,equal] = operand_form(true);
-        self.fold_mark(open)?;
+        let [comma,colon,equal] = operand_form(true);
         let (index,n) = self.read_range(src.names,src.binding,body_frame(2))?;
         self.fold_mark(comma)?;
         let state = match self.binder(src.binding) {
@@ -1548,7 +1561,7 @@ impl<'a> Cursor<'a> {
         if !fresh_state(alias,src.names.get(state).is_some()) { return Err(HeaderError::State); }
         self.fold_mark(colon)?;
         #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(self.tokens@,old(self).tokens@.skip(9))); }
+        proof! { assert(ext_equal(self.tokens@,old(self).tokens@.skip(8))); }
         let (ty,seen) = match self.resolved_type(src.types,src.binding,src.used_width) {
             Ok(pair) => pair,
             Err(e) => return Err(HeaderError::Signature(e)),
@@ -3146,30 +3159,6 @@ fn contract_accept(finished: bool, count: usize, expected: usize, actual: usize)
 }
 
 // Operand marks are the one-based positions in the generated vocabulary.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mark <= 20, next <= 20,
-    ensures r == (if param { 2int } else if mark == 2 {
-        if next == 1 { 4 } else { 1 }
-    } else if mark == 1 { 3 } else if mark == 9 { 12 }
-    else if 3 <= mark <= 8 { 0 }
-    else if kind == 1 || kind == 2 { kind as int } else { 0 }),
-))]
-pub(crate) fn primary_action(mark: u64, kind: u64, param: bool, next: u64) -> u64 {
-    generated_operand::omega_primary([mark, kind, param as u64, next]).1[0]
-}
-
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mark <= 20, next <= 20, third <= 20,
-    ensures r == (if mark == 14 { 1int }
-        else if mark == 13 && next == 1 { 2 }
-        else if mark == 12 && next == 1 && third == 17 {
-            if lane { 4 } else if nested { 5 } else { 3 }
-        } else { 0 }),
-))]
-pub fn named(mark: u64, next: u64, third: u64, lane: bool, nested: bool) -> u64 {
-    generated_operand::omega_named([mark, next, third, lane as u64, nested as u64]).1[0]
-}
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (amount < 64 && value <= (u64::MAX >> amount)),
@@ -3178,7 +3167,7 @@ pub fn can_shift(value: u64, amount: u64) -> bool {
     let cap = u64::MAX >> (amount % 64);
     #[cfg(verus_keep_ghost)]
     proof! { assert(1 <= (u64::MAX >> (amount % 64))) by(bit_vector); }
-    generated_operand::omega_shift([value, amount, cap]).1[0] == 1
+    generated_terminal::omega_shift([value, amount, cap]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3448,11 +3437,11 @@ fn register_item(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures fold ==> ext_equal(r, [1u64,8,18,19]),
-        !fold ==> ext_equal(r, [1u64,8,31,5]),
+    ensures fold ==> ext_equal(r, [8u64,18,19]),
+        !fold ==> ext_equal(r, [8u64,31,5]),
 ))]
-fn operand_form(fold: bool) -> [u64; 4] {
-    generated_operand::omega_form([fold as u64]).1
+fn operand_form(fold: bool) -> [u64; 3] {
+    generated_terminal::omega_form([fold as u64]).1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4435,7 +4424,7 @@ impl<'a> Cursor<'a> {
         let close = if ts.len() < 3 { 0 } else { ts[2].operand };
         let plan = operand_form(false);
         let code = generated_operand::omega_text_end([
-            reg as u64, bits as u64, comma, text as u64, close, plan[1], plan[2], plan[3],
+            reg as u64, bits as u64, comma, text as u64, close, plan[0], plan[1], plan[2],
         ]).1[0];
         match code {
             1 => {
@@ -4761,9 +4750,9 @@ verus! {
             let correct = if pair { b == 15 && head_mark(ts, 2) == 16 } else { b != 15 };
             (if correct { 1 } else { 10 }, if b == 15 { 3 } else { 1 })
         }
-        else if a == 13 && b == 1 { (6, 1) }
+        else if a == 13 && b == 1 { (6, 2) }
         else if a == 12 && b == 1 && head_mark(ts, 3) == 17 {
-            (if lane { 8 } else if folding { 9 } else { 7 }, 1)
+            if lane { (8, 1) } else if folding { (9, 1) } else { (7, 2) }
         }
         else { (1, 1) }
     }
@@ -4795,17 +4784,12 @@ fn bound_spelling(s: &str, binding: Option<(&[u8], u64)>) -> bool {
 fn opening(ts: &[Token<'_>], binding: Option<(&[u8], u64)>, pair: bool, lane: bool, folding: bool)
     -> (u64, usize)
 {
-    let a = ts[0].operand;
-    let b = if ts.len() > 1 { ts[1].operand } else { 0 };
-    let param = parameter(bound_spelling(ts[0].raw, binding), 1, false).0 == 2;
-    let action = primary_action(a, ts[0].kind, param, b);
-    let path = ts.len() > 1 && declaration(2, ts[1].raw.as_bytes(), 0) == 3;
-    let third = if ts.len() > 3 { ts[3].operand } else { 0 };
-    let form = named(a, b, third, lane, folding);
-    let [shift, dot] = generated_operand::omega_suffix([b]).1;
-    let valid = projection(pair, dot != 0, ts.len() > 2 && ts[2].operand == 16);
-    let (_, [kind, span]) = generated_terminal::omega_opening([
-        action, path as u64, form, (shift != 0) as u64, (dot != 0) as u64, valid as u64,
+    let (b, look) = if ts.len() > 1 { (ts[1].operand, lead(ts[1].raw.as_bytes())) } else { (0, 0) };
+    let c = if ts.len() > 2 { ts[2].operand } else { 0 };
+    let d = if ts.len() > 3 { ts[3].operand } else { 0 };
+    let (_, [kind, span]) = generated_operand::omega_opening([
+        ts[0].operand, ts[0].kind, bound_spelling(ts[0].raw, binding) as u64,
+        b, c, d, look, pair as u64, lane as u64, folding as u64,
     ]);
     (kind, span as usize)
 }
@@ -4835,12 +4819,13 @@ fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
         let name = ts[i].raw;
-        let shadow = parameter(bound_spelling(name, binding), 0, false).0 == 1;
-        let check = identifier(ts[i].kind, ts[i].operand, shadow);
-        let next = if i+1 < ts.len() { ts[i+1].raw } else { "" };
-        let more = i+1 < ts.len() && declaration(2, next.as_bytes(), 0) == 3;
-        let open = i+1 < ts.len() && ts[i+1].operand == 1;
-        let [action, end] = generated_terminal::omega_component([check, more as u64, open as u64, i as u64]).1;
+        let (next, mark, look) = if i+1 < ts.len() {
+            (ts[i+1].raw, ts[i+1].operand, lead(ts[i+1].raw.as_bytes()))
+        } else { ("", 0, 0) };
+        let [action, end] = generated_terminal::omega_component([
+            ts[i].kind, ts[i].operand, bound_spelling(name, binding) as u64,
+            look, mark, i as u64,
+        ]).1;
         match action {
             0 => return Err(PrefixError::Identifier(name)),
             2 => return Err(PrefixError::Shadow(name)),
@@ -4981,9 +4966,7 @@ verus! {
                 &&& next.frame.fresh(match head {
                     Primary::Group => 2, Primary::Select => 3, Primary::Register => 7, _ => 8,
                 },start)
-                &&& if head is Byte {
-                    head_mark(mid.tokens@,0) == 1 && end.position == mid.position + 1
-                } else { end == mid }
+                &&& end == mid
             },
         }
     }
@@ -5026,10 +5009,6 @@ impl<'s> Expression<'s> {
             Primary::Qualified(name,path) => Operand::Call(name,path),
             Primary::Fold => Operand::Fold,
             _ => {
-                if let Primary::Byte = h {
-                    let open = operand_form(false)[0];
-                    c.take(1,Slot::Operand(open)).unwrap();
-                }
                 self.enter(h,token);
                 Operand::Read
             }
