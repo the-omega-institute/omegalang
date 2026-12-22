@@ -135,20 +135,29 @@ fn consume(pos:U64,left:U64,span:U64,want:U64,seen:U64) -> Reg[3]
     requires pos<=4096 && left<=4096 && span<=4096
     ensures result==[select(want<=0,1,select(span<=left,select(want==seen,1,0),2)),
         select(want<=0,0,select(span<=left,select(want==seen,span,0),0)),
-        pos+select(want<=0,0,select(span<=left,select(want==seen,span,0),0))]
+        pos+result[1]]
 {
     let event=select(want<=0,1,select(span<=left,select(want==seen,1,0),2));
     let step=select(want<=0,0,select(span<=left,select(want==seen,span,0),0));
     return [event,step,pos+step];
 }
 
-// Signature start, type annotation, witness assignment and result binding.
-// Translate expr.delimiter to the corresponding operand slot.
-fn layout(delimiter:U64) -> Reg[6]
-    witness(delimiter=91) requires delimiter<=255
-    ensures result==[1,18,19,14,10,select(delimiter==91,9,select(delimiter==93,10,select(delimiter==44,8,0)))]
+// Signature diagnostics and the reserved result binding.
+fn layout(field:U64) -> U64
+    witness(field=1) requires field<=2
+    ensures result==select(field==0,1,select(field==1,18,14))
 {
-    return [1,18,19,14,10,select(delimiter==91,9,select(delimiter==93,10,select(delimiter==44,8,0)))];
+    return select(field==0,1,select(field==1,18,14));
+}
+
+// A wrong name consumes nothing. Only a matching name may advance to '='.
+fn label(named:U64,same:U64,after:U64) -> Reg[2]
+    witness(named=1,same=1,after=19) requires named<=1 && same<=1
+    ensures result==[select(named==0,0,select(same==0,1,select(after==19,0,19))),
+        select(named==0,0,select(same==0,0,select(after==19,2,1)))]
+{
+    return [select(named==0,0,select(same==0,1,select(after==19,0,19))),
+        select(named==0,0,select(same==0,0,select(after==19,2,1)))];
 }
 
 // decl.step has already matched each branching token. Other states require

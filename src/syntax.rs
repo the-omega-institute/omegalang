@@ -452,25 +452,23 @@ pub struct Cursor<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub enum Slot<'a> {
+pub enum Slot {
     Span,
     Body(u64),
     Operand(u64),
-    Name(&'a str),
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn padding(s: Slot<'_>) -> bool {
+    pub open spec fn padding(s: Slot) -> bool {
         match s { Slot::Body(n) | Slot::Operand(n) => n == 0, _ => false }
     }
 
-    pub open spec fn slot_matches(s: Slot<'_>, t: Seq<Token<'_>>) -> bool {
+    pub open spec fn slot_matches(s: Slot, t: Seq<Token<'_>>) -> bool {
         match s {
             Slot::Span => true,
             Slot::Body(n) => t.len() > 0 && t[0].body == n,
             Slot::Operand(n) => t.len() > 0 && t[0].operand == n,
-            Slot::Name(name) => t.len() > 0 && t[0].raw.spec_bytes() == name.spec_bytes(),
         }
     }
 }
@@ -492,14 +490,12 @@ impl<'a> Cursor<'a> {
             },
             final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
     ))]
-    pub fn take(&mut self, span: usize, slot: Slot<'_>) -> Result<&'a [Token<'a>], u64> {
+    pub fn take(&mut self, span: usize, slot: Slot) -> Result<&'a [Token<'a>], u64> {
         let ts = self.tokens;
         let (want, seen) = match slot {
             Slot::Span => (1, 1),
             Slot::Body(n) => (n, if ts.is_empty() { 0 } else { ts[0].body }),
             Slot::Operand(n) => (n, if ts.is_empty() { 0 } else { ts[0].operand }),
-            Slot::Name(name) => (1, (!ts.is_empty() &&
-                name_order(ts[0].raw.as_bytes(), name.as_bytes()) == 0) as u64),
         };
         let (event, step, next) = consume(self.position, ts.len(), span, want, seen);
         if event != 1 { return Err(event); }
@@ -602,11 +598,11 @@ pub fn same_path(a: &[Token<'_>], b: &[Token<'_>]) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures ext_equal(r, [1u64,18,19,14,10,if delimiter == b'[' { 9u64 }
-        else if delimiter == b']' { 10 } else if delimiter == b',' { 8 } else { 0 }]),
+    requires field <= 2,
+    ensures r == (if field == 0 { 1int } else if field == 1 { 18 } else { 14 }),
 ))]
-pub fn layout(delimiter: u8) -> [u64; 6] {
-    generated_terminal::omega_layout([delimiter as u64]).1
+fn layout(field: u64) -> u64 {
+    generated_terminal::omega_layout([field]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5363,10 +5359,34 @@ pub fn formal(count: usize, done: usize, mode: u64) -> (u64, usize, bool) {
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputError { Mark(u64), Name, Literal, Eof, Shape }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn label_cursor(t: Seq<Token<'_>>, count: int, k: int, given: bool, name: &str)
+        -> (Result<usize,InputError>,int)
+    {
+        let next = if k == count { 0usize } else { (k + 1) as usize };
+        let i = if k == 0 { 0int } else { 1 };
+        if !given { (Ok(next),0) }
+        else if k == count {
+            if t.len() == 0 || t[0].operand != 5 { (Err(InputError::Mark(5)),0) }
+            else { (Ok(0),1) }
+        } else if k > 0 && (t.len() == 0 || t[0].operand != 8) { (Err(InputError::Mark(8)),0) }
+        else if t.len() <= i || t[i].raw.spec_bytes() != name.spec_bytes() { (Err(InputError::Name),i) }
+        else if t.len() <= i+1 || t[i+1].operand != 19 { (Err(InputError::Mark(19)),i+1) }
+        else { (Ok(next),i+2) }
+    }
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).position + old(self).tokens.len() <= 4096, done <= count <= 4096,
         ensures
+            ({
+                let expected = label_cursor(old(self).tokens@,count as int,done as int,given,name);
+                &&& r == expected.0
+                &&& final(self).position == old(self).position + expected.1
+                &&& final(self).tokens@ == old(self).tokens@.skip(expected.1)
+            }),
             final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
             r.is_ok() ==> {
                 &&& input_head(*old(self),*final(self),count as int,done as int,given,name)
@@ -5378,12 +5398,52 @@ impl<'a> Cursor<'a> {
     {
         let (sep, next, named) = formal(count, done, if given { 2 } else { 0 });
         if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
-        if named {
-            if self.take(1, Slot::Name(name)).is_err() { return Err(InputError::Name); }
-            let assign = layout(0)[2];
-            if self.take(1, Slot::Operand(assign)).is_err() { return Err(InputError::Mark(assign)); }
+        let ts = self.tokens;
+        let same = named && !ts.is_empty() && name_order(ts[0].raw.as_bytes(), name.as_bytes()) == 0;
+        let (_, [error, span]) = generated_terminal::omega_label([
+            named as u64, same as u64, signature_marks(ts,1).0,
+        ]);
+        if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
+        match error {
+            0 => Ok(next),
+            1 => Err(InputError::Name),
+            _ => Err(InputError::Mark(error)),
         }
-        Ok(next)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+        ensures ({
+            let ts = old(self).tokens@;
+            if !read { r == Ok(None) && *final(self) == *old(self) }
+            else if ts.len() == 0 { r == Err(InputError::Eof) && *final(self) == *old(self) }
+            else {
+                &&& final(self).tokens@ == ts.skip(1)
+                &&& final(self).position == old(self).position + 1
+                &&& r == match argument_value(ts[0].raw.spec_bytes(),binding) {
+                    Some(n) => Ok(Some(n)),
+                    None => Err(InputError::Literal),
+                }
+            }
+        }),
+    ))]
+    fn input_number(&mut self, read: bool, binding: Option<(&[u8],u64)>)
+        -> Result<Option<u64>,InputError>
+    {
+        let ts = self.tokens;
+        let value = if read && !ts.is_empty() {
+            number_argument(ts[0].raw.as_bytes(),binding,false,false).0
+        } else { None };
+        let (_, [event, span]) = generated_operand::omega_input_number([
+            read as u64, (!ts.is_empty()) as u64, value.is_some() as u64,
+        ]);
+        if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
+        match event {
+            0 => Ok(None),
+            1 => Ok(value),
+            2 => Err(InputError::Eof),
+            _ => Err(InputError::Literal),
+        }
     }
 }
 
@@ -5493,12 +5553,7 @@ impl<'a> Cursor<'a> {
                 InputStep::End(end) => return Ok(end),
                 InputStep::Word { index, next, read, narrow } => {
                     lanes.push(Atom::Param(index));
-                    if read {
-                        let Ok(word) = self.take(1, Slot::Span) else { return Err(InputError::Eof); };
-                        let Some(v) = number_argument(word[0].raw.as_bytes(), binding, false, false).0
-                            else { return Err(InputError::Literal); };
-                        words.push(v);
-                    }
+                    if let Some(v) = self.input_number(read,binding)? { words.push(v); }
                     if let Some(width) = narrow { limits.push((index,width)); }
                     pos = next;
                 }
@@ -5713,11 +5768,10 @@ pub enum InputStep {
         },
 ))]
 pub fn input_step(ty: Type, first: usize, pos: usize, given: bool, written: usize) -> (u64, InputStep) {
-    let (_, [raw, index, next, action, bits]) = generated_decl::omega_position([
+    let (_, [mark, index, next, action, bits]) = generated_decl::omega_position([
         first as u64, ty.slots as u64, pos as u64, given as u64, written as u64,
         ty.reg as u64, ty.bits as u64, (ty.bits % 64) as u64,
     ]);
-    let mark = layout(raw as u8)[5];
     let step = match action {
         0 => InputStep::End(index as usize),
         1 | 2 => {
@@ -6485,7 +6539,7 @@ impl<'a> Cursor<'a> {
                             None => Some(Return(ReturnError::Missing)),
                         },
                         _ => {
-                            let key = words.word(0,layout(0)[3] as usize);
+                            let key = words.word(0,layout(2) as usize);
                             match definition(self,&mut f.post,f.sig.output,f.sig.pair,f.count,
                                 f.same,f.prefix,f.sig.names[0],binding,key,&mut f.host,&mut f.used) {
                                 Ok(d) => { f.body = Some(d); None },
@@ -9866,11 +9920,11 @@ impl<'a> Cursor<'a> {
             offset, signature_marks(ts, 0).0, (i < ts.len()) as u64, id, signature_marks(ts, j).0,
         ]);
         match op {
-            0 => Err(SignatureError::Mark(layout(0)[0], if ts.is_empty() { "" } else { ts[0].raw })),
+            0 => Err(SignatureError::Mark(layout(0), if ts.is_empty() { "" } else { ts[0].raw })),
             1 => Err(SignatureError::Type(TypeError::Eof)),
             2 => Err(SignatureError::Shadow(name)),
             3 => Err(SignatureError::Identifier(name)),
-            4 => Err(SignatureError::Mark(layout(0)[1], if j < ts.len() { ts[j].raw } else { "" })),
+            4 => Err(SignatureError::Mark(layout(1), if j < ts.len() { ts[j].raw } else { "" })),
             5 => {
                 self.take(span as usize, Slot::Span).unwrap();
                 #[cfg(verus_keep_ghost)]

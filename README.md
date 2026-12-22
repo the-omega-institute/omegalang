@@ -760,6 +760,15 @@ After the result type, [Omega](bootstrap/operand.omega) checks the closing
 parenthesis of a pair before the optional `witness(`. A near match such as
 `witnessx` remains available to the next reader.
 
+Inside `witness(...)`, [Omega](bootstrap/terminal.omega) matches the
+parameter name and checks the following `=`. If the reader expects
+`x`, it leaves `xx=1` untouched. In `x 1` it consumes only `x` and
+reports the missing `=` at `1`. The [slot rule](bootstrap/decl.omega)
+uses the lexer’s marks for `[`, `,` and `]` directly.
+[Number reading](bootstrap/operand.omega) consumes one token even for
+a malformed literal. A missing number at end of input consumes none.
+Omitting the witness leaves the next token available for the contract.
+
 [Verus](src/syntax.rs) checks the complete read from the opening parenthesis
 through the optional witness. The proof assumes correctly marked tokens
 and a valid table of aliases in scope. The reader creates the parameter

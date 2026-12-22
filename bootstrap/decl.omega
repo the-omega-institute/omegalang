@@ -246,13 +246,13 @@ fn position(first:U64,words:U64,pos:U64,given:U64,written:U64,
     requires first<=262144 && 1<=words && words<=64 && pos<=64 && pos<=words && given<=1
         && reg<=1 && bits<=4096 && tail<=63
     ensures result[0]==select(given==1,select(reg==0,select(words==1,0,
-        select(pos==0,91,select(pos==words,93,44))),select(pos==0,91,select(pos==words,93,44))),0)
+        select(pos==0,9,select(pos==words,10,8))),select(pos==0,9,select(pos==words,10,8))),0)
         && result[1]==first+pos && result[2]==select(pos==words,0,pos+1)
         && result[3]==select(given==1,select(first+pos==written,select(pos==words,0,2),3),select(pos==words,0,1))
         && result[4]==select(pos==words,0,select(live(reg,bits,tail,words,pos)<=63,live(reg,bits,tail,words,pos),0))
 {
     // Every register needs brackets, even Reg[1].
-    let token=select(pos==0,91,select(pos==words,93,44));
+    let token=select(pos==0,9,select(pos==words,10,8));
     let mark=select(reg==0,select(words==1,0,token),token);
     let index=first+pos;
     let read=select(index==written,select(pos==words,0,2),3);
