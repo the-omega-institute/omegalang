@@ -33,7 +33,7 @@ pub struct Cell {
 pub struct TraceStep {
     pub(crate) args: [Atom; 4],
     pub(crate) record: u64,
-    pub(crate) count: u64,
+    pub(crate) positions: [u8;4],
     pub(crate) output: u64,
     pub(crate) sub: bool,
 }
@@ -113,6 +113,36 @@ verus! {
         pub open spec fn ready(&self) -> bool {
             forall|j:int| 0 <= j < self.nodes.len() ==> (#[trigger] self.nodes@[j]).ready()
         }
+
+        // A completed node adds one word even when its limb conversions
+        // were recorded earlier. Peel off one word, not one conversion.
+        #[verifier::opaque]
+        pub closed spec fn executed(&self, input: &[u64], start: Seq<u64>, initial: Seq<Cell>,
+            words: Seq<u64>, cells: Seq<Cell>) -> bool
+            decreases words.len(),
+        {
+            if words.len() == start.len() {
+                words == start && cells == initial
+            } else {
+                &&& start.len() < words.len() <= self.nodes.len()
+                &&& exists|before: Seq<Cell>|
+                    #[trigger] self.nodes@[words.len()-1].effect(
+                        input, words.drop_last(), before, words, cells, Ok(()))
+                    && self.executed(input, start, initial, words.drop_last(), before)
+            }
+        }
+
+        proof fn extend_execution(&self, input: &[u64], start: Seq<u64>, initial: Seq<Cell>,
+            prior: Seq<u64>, before: Seq<Cell>, words: Seq<u64>, cells: Seq<Cell>)
+            requires
+                start.len() <= prior.len() < self.nodes.len(),
+                self.executed(input, start, initial, prior, before),
+                self.nodes@[prior.len() as int].effect(input, prior, before, words, cells, Ok(())),
+            ensures self.executed(input, start, initial, words, cells),
+        {
+            assert(ext_equal(words.drop_last(),prior));
+            reveal(TraceProgram::executed);
+        }
     }
 }
 
@@ -141,6 +171,12 @@ impl TraceProgram<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), first <= end <= self.nodes.len(), old(temps).len() == first,
         ensures r != Err(RowError::Arity),
+            self.executed(witness, old(temps)@, old(cells)@, final(temps)@, final(cells)@),
+            r.is_err() ==> final(temps).len() < end && match r {
+                Err(RowError::Node(e)) => self.nodes@[final(temps).len() as int].effect(
+                    witness, final(temps)@, final(cells)@, final(temps)@, final(cells)@, Err(e)),
+                _ => false,
+            },
             r.is_ok() ==> final(temps).len() == end,
             first <= final(temps).len() <= end,
             forall|j:int| 0 <= j < first ==> #[trigger] final(temps)@[j] == old(temps)@[j],
@@ -150,11 +186,15 @@ impl TraceProgram<'_> {
     fn visit(&self, first: usize, end: usize, witness: &[u64],
              temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<(), RowError> {
         let mut i = first;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(self.executed(witness,temps@,cells@,temps@,cells@)) by { reveal(TraceProgram::executed); } }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
                 first <= i, i <= end, end <= self.nodes.len(), temps.len() == i,
+                verus_proof_expr!(old(temps).len() == first),
+                verus_proof_expr!(self.executed(witness,old(temps)@,old(cells)@,temps@,cells@)),
                 verus_proof_expr!(forall|j:int| 0 <= j < first ==> #[trigger] temps@[j] == old(temps)@[j]),
                 verus_proof_expr!(old(cells).len() <= cells.len()),
                 verus_proof_expr!(forall|j:int| 0 <= j < old(cells).len() ==> #[trigger] cells@[j] == old(cells)@[j]),
@@ -164,12 +204,15 @@ impl TraceProgram<'_> {
             let Some((index,_,_,next)) = node_step(0,i,end,self.prefix) else { return Ok(()); };
             let plan = &self.nodes[index];
             #[cfg(verus_keep_ghost)]
+            let words: Ghost<Seq<u64>> = verus_exec_expr!(Ghost(temps@));
+            #[cfg(verus_keep_ghost)]
             let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
             if let Err(e) = plan.trace(witness, temps, cells) {
                 return Err(RowError::Node(e));
             }
             #[cfg(verus_keep_ghost)]
             verus_exec_expr!(proof {
+                self.extend_execution(witness,old(temps)@,old(cells)@,words@,prior@,temps@,cells@);
                 assert forall|j:int| 0 <= j < prior@.len() implies #[trigger] cells@[j] == prior@[j] by {
                     assert(cells@.take(prior@.len() as int)[j] == cells@[j]);
                 }
@@ -4456,14 +4499,62 @@ pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl TraceStep {
+        // This relation reads the original operands, independently of the
+        // generated positions. A failed read appends neither a word nor a cell.
+        pub closed spec fn effect(&self, inputs: &[u64], prior: Seq<u64>, before: Seq<Cell>,
+            words: Seq<u64>, cells: Seq<Cell>, r: Result<(),TraceError>) -> bool
+        {
+            let x = source_value(self.args[0], inputs, prior);
+            let y = source_value(self.args[1], inputs, prior);
+            let a = source_value(self.args[2], inputs, prior);
+            let b = source_value(self.args[3], inputs, prior);
+            let valid = self.record != 6;
+            let bound = x.is_some() && y.is_some() && (self.record <= 1 || a.is_some())
+                && (self.record != 4 || b.is_some());
+            let op = if !self.sub { Op::Add } else { Op::Sub };
+            let (l, h) = (x.unwrap(), y.unwrap());
+            let exact = if op == Op::Add { l + h } else { l - h };
+            let limb = 2 <= self.record && self.record != 4;
+            let bad = self.record <= 1 && !(0 <= exact <= u64::MAX);
+            let carry = limb && a.unwrap() > 1;
+            &&& (r == Err(TraceError::Predicate)) == !valid
+            &&& (r == Err(TraceError::Operand)) == (valid && !bound)
+            &&& (r == Err(TraceError::Carry)) == (valid && bound && carry)
+            &&& (r == Err(TraceError::Overflow)) == (valid && bound && bad)
+            &&& r.is_ok() == (valid && bound && !bad && !carry)
+            &&& r.is_err() ==> words == prior && cells == before
+            &&& r.is_ok() ==> {
+                let write = words.last();
+                let k = before.len() as int;
+                let n = cells.len() - k;
+                let pair = cells.skip(k);
+                &&& words == prior.push(write)
+                &&& cells.take(k) == before
+                &&& if self.record <= 1 {
+                    n == 1 && write == exact && pair[0] == (Cell { op, x: l, y: h })
+                } else if self.record == 4 {
+                    n == 2 && write == pair[1].x
+                    && pair[0] == (Cell { op: Op::Sub, x: h, y: l })
+                    && pair[1] == (Cell { op: Op::Add, x: if l <= h { a.unwrap() } else { b.unwrap() }, y: 0 })
+                } else {
+                    &&& write == word_output(op, Some(self.output == 3), l, h, a.unwrap())
+                    &&& if self.record == 5 { n == 0 } else {
+                        n == 2 && pair[0] == (Cell { op, x: l, y: h })
+                        && pair[1].op == op && pair[1].y == a.unwrap()
+                        && pair[1].x == (if op == Op::Add { l + h } else { l - h }) % 18446744073709551616int
+                    }
+                }
+            }
+        }
+
         pub closed spec fn ready(&self) -> bool {
             &&& self.record <= 6
             &&& match self.record {
-                0 | 1 => self.count == 2 && self.output == 0 && self.sub == (self.record == 1),
-                2 | 3 | 5 => self.count == 3 && 2 <= self.output <= 3
+                0 | 1 => self.positions == [1u8,2,0,0] && self.output == 0 && self.sub == (self.record == 1),
+                2 | 3 | 5 => self.positions == [1u8,2,3,0] && 2 <= self.output <= 3
                     && (self.record != 5 ==> self.sub == (self.record == 3)),
-                4 => self.count == 4 && self.output == 1 && !self.sub,
-                _ => true,
+                4 => self.positions == [1u8,2,3,4] && self.output == 1 && !self.sub,
+                _ => self.positions[0] == 0,
             }
         }
 
@@ -4491,77 +4582,36 @@ impl Emission {
             forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,seen),
     ))]
     pub fn step(&self, predicate: bool, seen: bool) -> TraceStep {
-        let (_, [record, count, output, sub]) = generated_word::omega_trace_kind([
+        let (_, [record, x, y, a, b, output, sub]) = generated_word::omega_trace_kind([
             self.kind, self.statement, predicate as u64, seen as u64,
         ]);
-        TraceStep { args: self.args, record, count, output, sub: sub == 1 }
+        TraceStep { args: self.args, record, positions: [x as u8,y as u8,a as u8,b as u8], output, sub: sub == 1 }
     }
 }
 
 impl TraceStep {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires i < 4,
-        ensures r == if i < self.count { source_value(self.args[i as int],inputs,temps@) } else { Some(0u64) },
+        requires slot <= 4,
+        ensures r == if slot == 0 { Some(0u64) } else { source_value(self.args[slot - 1],inputs,temps@) },
     ))]
-    fn input(&self, i: usize, inputs: &[u64], temps: &[u64]) -> Option<u64> {
-        if (i as u64) < self.count { concrete(self.args[i],inputs,temps) } else { Some(0) }
+    fn input(&self, slot: u8, inputs: &[u64], temps: &[u64]) -> Option<u64> {
+        if slot == 0 { Some(0) } else { concrete(self.args[(slot - 1) as usize],inputs,temps) }
     }
 
     // The unused slots in ordered() need not denote valid inputs.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(),
-        ensures ({
-            let x = source_value(self.args[0], inputs, old(temps)@);
-            let y = source_value(self.args[1], inputs, old(temps)@);
-            let a = source_value(self.args[2], inputs, old(temps)@);
-            let b = source_value(self.args[3], inputs, old(temps)@);
-            let valid = self.record != 6;
-            let bound = x.is_some() && y.is_some() && (self.count == 2 || a.is_some())
-                && (self.count != 4 || b.is_some());
-            let op = if !self.sub { Op::Add } else { Op::Sub };
-            let (l, h) = (x.unwrap(), y.unwrap());
-            let exact = if op == Op::Add { l + h } else { l - h };
-            let limb = self.count == 3;
-            let bad = self.count == 2 && !(0 <= exact <= u64::MAX);
-            let carry = limb && a.unwrap() > 1;
-            &&& (r == Err(TraceError::Predicate)) == !valid
-            &&& (r == Err(TraceError::Operand)) == (valid && !bound)
-            &&& (r == Err(TraceError::Carry)) == (valid && bound && carry)
-            &&& (r == Err(TraceError::Overflow)) == (valid && bound && bad)
-            &&& r.is_ok() == (valid && bound && !bad && !carry)
-            &&& r.is_err() ==> final(temps)@ == old(temps)@ && final(cells)@ == old(cells)@
-            &&& r.is_ok() ==> {
-                let write = final(temps)@.last();
-                let k = old(cells)@.len() as int;
-                let n = final(cells)@.len() - k;
-                let pair = final(cells)@.skip(k);
-                &&& final(temps)@ == old(temps)@.push(write)
-                &&& final(cells)@.take(k) == old(cells)@
-                &&& if self.count == 2 {
-                    n == 1 && write == exact && pair[0] == (Cell { op, x: l, y: h })
-                } else if self.count == 4 {
-                    n == 2 && write == pair[1].x
-                    && pair[0] == (Cell { op: Op::Sub, x: h, y: l })
-                    && pair[1] == (Cell { op: Op::Add, x: if l <= h { a.unwrap() } else { b.unwrap() }, y: 0 })
-                } else {
-                    &&& write == word_output(op, Some(self.output == 3), l, h, a.unwrap())
-                    &&& if self.record == 5 { n == 0 } else {
-                        n == 2 && pair[0] == (Cell { op, x: l, y: h })
-                        && pair[1].op == op && pair[1].y == a.unwrap()
-                        && pair[1].x == (if op == Op::Add { l + h } else { l - h }) % 18446744073709551616int
-                    }
-                }
-            }
-        }),
+        ensures self.effect(inputs,old(temps)@,old(cells)@,final(temps)@,final(cells)@,r),
     ))]
     pub(crate) fn trace(&self, inputs: &[u64], temps: &mut Vec<u64>,
                         cells: &mut Vec<Cell>) -> Result<(), TraceError>
     {
-        if self.record == 6 { return Err(TraceError::Predicate); }
-        let Some(x) = self.input(0,inputs,temps) else { return Err(TraceError::Operand) };
-        let Some(y) = self.input(1,inputs,temps) else { return Err(TraceError::Operand) };
-        let Some(a) = self.input(2,inputs,temps) else { return Err(TraceError::Operand) };
-        let Some(b) = self.input(3,inputs,temps) else { return Err(TraceError::Operand) };
+        let [left,right,third,fourth] = self.positions;
+        if left == 0 { return Err(TraceError::Predicate); }
+        let Some(x) = self.input(left,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(y) = self.input(right,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(a) = self.input(third,inputs,temps) else { return Err(TraceError::Operand) };
+        let Some(b) = self.input(fourth,inputs,temps) else { return Err(TraceError::Operand) };
         let (_, [code, write, n, s, l, r, t, pick, q]) = generated_word::omega_trace_node([
             self.record, self.output, self.sub as u64, x, 2, y, 0, a, 0, b,
         ]);
@@ -4573,6 +4623,16 @@ impl TraceStep {
         if n > 0 { cells.push(Cell { op: if s == 0 { Op::Add } else { Op::Sub }, x: l, y: r }); }
         if n > 1 { cells.push(Cell { op: if t == 0 { Op::Add } else { Op::Sub }, x: pick, y: q }); }
         temps.push(write);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(temps@.last() == write);
+            assert(temps@ == old(temps)@.push(temps@.last()));
+            assert(ext_equal(cells@.take(old(cells)@.len() as int), old(cells)@));
+            let pair = cells@.skip(old(cells)@.len() as int);
+            assert(pair.len() == n);
+            if n > 0 { assert(pair[0].x == l && pair[0].y == r); }
+            if n > 1 { assert(pair[1].x == pick && pair[1].y == q); }
+        }
         Ok(())
     }
 }

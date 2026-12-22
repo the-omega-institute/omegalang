@@ -1151,8 +1151,11 @@ node, including the high output and the order of both selection arms.
 sorting for lookup. It chooses the executable Rust and Verus statements,
 the incoming bit check and the concrete proof operation.
 [trace_kind](bootstrap/word.omega) prepares each node once. It sets the
-operand count, arithmetic direction, result mode and recording policy.
-For each witness or replay, Rust reads the declared operands and supplies
+operand positions, arithmetic direction, result mode and recording policy.
+Positions start at one. A zero in the first slot rejects an invalid
+predicate before lookup. Other zero slots supply padding. A selection
+must bind both arms even when only one contributes to the result.
+For each witness or replay, Rust reads the specified positions and supplies
 `[x,2]`, `[y,0]`, `[a,0]` and the fourth word to `trace_node`. Omega returns
 the error code, temporary value and up to two conversions together.
 It computes both `x ± y` and `x ± (y + a)` after adding `2 × 2^64` to `x`.
@@ -1165,7 +1168,10 @@ the second conversion. For MAX + 1 the carry is 1
 and the low word is 0. Each gets a temporary even though the body records
 the pair once. A predicate borrow always has its own record.
 [Verus](src/backend.rs) checks operand lookup, arithmetic, error priority
-and the exact additions to both buffers. A rejected node changes neither.
+and the exact additions to both buffers. For each segment given to
+`visit`, the proof relates each temporary and its zero, one or two
+conversions to the corresponding node in sequence. A failed read keeps
+earlier results and appends nothing for the rejected node.
 [trace_key](bootstrap/word.omega) indexes only body limbs. Its key keeps
 the operation and the full tag and value of each of the three sources
 in order. For example, two inputs that happen to hold MAX have different
