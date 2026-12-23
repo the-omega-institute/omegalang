@@ -3831,11 +3831,27 @@ pub(crate) enum EvalRequest<'a,'s> {
     Inline(usize, Box<Invocation<'s>>),
 }
 
-pub(crate) trait EvalHost: WordHost + CallHost {
+// The executable host passes its actual node index and equivalences to
+// Pair::selection. Only reads consistent with those tables can reuse a hit.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait EvalTrace {
+        spec fn index_at_request(&self) -> NodeIndex;
+        spec fn views_at_request(&self) -> Projections;
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait EvalTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> EvalTrace for T {}
+
+pub(crate) trait EvalHost: WordHost + CallHost + EvalTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures final(self).sent().len() == 0, final(self).returned().len() == 0,
             final(self).submitted().len() == 0, final(self).failure().is_none(),
             final(self).bindings().len() == 0 && final(self).limits().len() == 0,
+            final(self).index_at_request() == old(self).index_at_request(),
+            final(self).views_at_request() == old(self).views_at_request(),
     ))]
     fn begin(&mut self, token: usize);
 
@@ -3844,6 +3860,9 @@ pub(crate) trait EvalHost: WordHost + CallHost {
         ensures final(self).failure().is_none(), final(self).bindings().len() == 0,
             final(self).limits().len() == 0,
             r.is_some() ==> r.unwrap().len() == out.count && out.bits <= 64,
+            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(
+                &old(self).index_at_request(),&old(self).views_at_request(),read)
+                && r.is_some() ==> condition.choices(out,equal,read,r.unwrap()@),
     ))]
     fn projection(&mut self, condition: &Pair, out: &Pair, equal: bool) -> Option<Vec<Atom>>;
 
@@ -3851,10 +3870,18 @@ pub(crate) trait EvalHost: WordHost + CallHost {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    spec fn operand_width(x: &Value, y: &Value, width: u16) -> u16 {
+        if x.bits != 0 { x.bits } else if y.bits != 0 { y.bits } else { width }
+    }
+
+    spec fn operand_count(x: &Value, bits: u16) -> int {
+        if x.reg { x.lanes.len() as int } else { (bits + 63) / 64 }
+    }
+
     impl Pair<'_> {
         pub closed spec fn typed_operands(&self, x: &Value, y: &Value, width: u16) -> bool {
             &&& self.valid() && self.left == x && self.right == y
-            &&& self.bits == (if x.bits != 0 { x.bits } else if y.bits != 0 { y.bits } else { width })
+            &&& self.bits == operand_width(x,y,width) && self.count == operand_count(x,self.bits)
         }
     }
 }
@@ -3908,6 +3935,23 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= width <= 4096, match item { EvalRequest::Inline(_,call) => call.closed(), _ => true },
     ensures match item {
+        EvalRequest::Apply(_,op,p) => match r {
+            Ok(v) => v.reg == p[1].reg && v.bits == operand_width(&p[1],&p[0],width)
+                && v.lanes.len() == operand_count(&p[1],v.bits)
+                && chain(&p[1],&p[0],op,v.bits,final(host).bindings(),v.lanes@),
+            Err(_) => true,
+        },
+        EvalRequest::Select(_,eq,p) => match r {
+            Ok(v) => {
+                let n = operand_count(&p[3],operand_width(&p[3],&p[2],64));
+                &&& v.reg == p[1].reg && v.bits == operand_width(&p[1],&p[0],width)
+                &&& v.lanes.len() == operand_count(&p[1],v.bits)
+                &&& forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(final(host).bindings(),read)
+                    && choice_input(&old(host).index_at_request(),&old(host).views_at_request(),read)
+                    ==> selected_lanes(p,eq,n,read,v.lanes@)
+            },
+            Err(_) => true,
+        },
         EvalRequest::Inline(_,call) => match r {
             Ok(v) => v.lanes.len() == call.schedule.sizes[4]
                 && final(host).sent().len() == call.schedule.sizes[1]
@@ -3945,7 +3989,17 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
             };
             let cached = host.projection(&condition,&out,eq);
             return match condition.choose(eq,&out,cached,host) {
-                Ok(v) => Ok(v),
+                Ok(v) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(host.bindings(),read)
+                            && choice_input(&old(host).index_at_request(),&old(host).views_at_request(),read)
+                            implies selected_lanes(parts,eq,condition.count as int,read,v.lanes@) by {
+                            assert(condition.choices(&out,eq,read,v.lanes@));
+                        }
+                    }
+                    Ok(v)
+                },
                 Err(e) => Err(ExprError::Host(e)),
             };
         }
@@ -4025,9 +4079,8 @@ fn copy_value(v: &Value) -> Value {
 
 enum ExprStep<'a,'s> {
     Resume(Value),
-    Read, Apply(usize, Op, [Value; 2]),
-    Select(usize, bool, [Value; 4]),
-    Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s>>>),
+    Read, NextArgument,
+    Request(EvalRequest<'a,'s>),
     Fold(Option<usize>, Value),
 }
 
@@ -4328,6 +4381,8 @@ impl<'s> Expression<'s> {
                 && final(self).parents.len() <= old(self).parents.len(),
             match plan.0 {
                 Child::Reject => r == Err(ExprError::Delimiter) && *final(c) == *old(c),
+                Child::Apply => matches!(r, Ok(ExprStep::Request(EvalRequest::Apply(..)))),
+                Child::Select(eq) => matches!(r, Ok(ExprStep::Request(EvalRequest::Select(_,b,_))) if b == eq),
                 Child::InvalidComparison => r == Err(ExprError::Comparison)
                     && final(c).position == old(c).position + 1
                     && final(c).tokens@ == old(c).tokens@.skip(1),
@@ -4374,31 +4429,33 @@ impl<'s> Expression<'s> {
                             }
                         }
                     },
-                    ExprStep::Apply(pos,op,p) => old(self).frame.pending == Some((p[1],op,pos))
+                    ExprStep::Request(EvalRequest::Apply(pos,op,p)) => old(self).frame.pending == Some((p[1],op,pos))
                         && final(self).frame.pending.is_none() && p[0] == value && *final(c) == *old(c)
                         && final(self).parents == old(self).parents && final(self).saved == old(self).saved
                         && final(self).frame.work == old(self).frame.work
                         && final(self).frame.token == old(self).frame.token,
-                    ExprStep::Argument(token,next) => {
+                    ExprStep::NextArgument => {
                         let ts = old(c).tokens@;
-                        &&& ts.len() > 0 && final(c).position == old(c).position + 1
-                        &&& final(c).tokens@ == ts.skip(1)
+                        &&& ts.len() > 0 && ts[0].operand == 8
+                        &&& final(c).position == old(c).position + 1 && final(c).tokens@ == ts.skip(1)
+                        &&& final(self).frame.token == old(self).frame.token
+                        &&& final(self).saved == old(self).saved && final(self).parents == old(self).parents
+                        &&& match (old(self).frame.work,final(self).frame.work) {
+                            (Work::Argument(prior),Work::Argument(a)) =>
+                                prior.schedule.done != prior.callee.params.len() && a.appended(*prior,value),
+                            _ => false,
+                        }
+                    },
+                    ExprStep::Request(EvalRequest::Inline(token,done)) => {
+                        let ts = old(c).tokens@;
+                        &&& ts.len() > 0 && ts[0].operand == 5
+                        &&& final(c).position == old(c).position + 1 && final(c).tokens@ == ts.skip(1)
                         &&& token == old(self).frame.token && final(self).saved == old(self).saved
-                        &&& match old(self).frame.work {
-                            Work::Argument(prior) => {
-                                &&& next.is_some() == (prior.schedule.done == prior.callee.params.len())
-                                &&& match next {
-                                    Some(done) => ts[0].operand == 5 && done.closed() && done.appended(*prior,value)
-                                        && final(self).frame == old(self).parents@.last()
-                                        && final(self).parents@ == old(self).parents@.drop_last(),
-                                    None => ts[0].operand == 8 && final(self).parents == old(self).parents
-                                        && final(self).frame.token == token
-                                        && match final(self).frame.work {
-                                            Work::Argument(a) => a.appended(*prior,value),
-                                            _ => false,
-                                        },
-                                }
-                            },
+                        &&& final(self).frame == old(self).parents@.last()
+                        &&& final(self).parents@ == old(self).parents@.drop_last()
+                        &&& done.closed() && match old(self).frame.work {
+                            Work::Argument(prior) =>
+                                prior.schedule.done == prior.callee.params.len() && done.appended(*prior,value),
                             _ => false,
                         }
                     },
@@ -4422,7 +4479,7 @@ impl<'s> Expression<'s> {
                             _ => false,
                         }
                     },
-                    ExprStep::Select(token,eq,p) => {
+                    ExprStep::Request(EvalRequest::Select(token,eq,p)) => {
                         let s = old(self).saved@;
                         &&& token == old(self).frame.token && eq == old(self).frame.equal
                         &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
@@ -4431,7 +4488,7 @@ impl<'s> Expression<'s> {
                         &&& final(self).frame == old(self).parents@.last()
                         &&& final(self).parents@ == old(self).parents@.drop_last()
                     },
-                    ExprStep::Byte(token,index,text) => {
+                    ExprStep::Request(EvalRequest::Byte(token,index,text)) => {
                         let ts = old(c).tokens@;
                         &&& old(self).frame.state == 8 && token == old(self).frame.token
                         &&& !value.reg && value.bits <= 64 && index == value.lanes[0]
@@ -4442,6 +4499,7 @@ impl<'s> Expression<'s> {
                         &&& final(self).parents@ == old(self).parents@.drop_last()
                         &&& final(self).saved == old(self).saved
                     },
+                    ExprStep::Request(_) => false,
                     ExprStep::Read => final(self).parents == old(self).parents
                         && final(self).frame.token == old(self).frame.token
                         && (old(self).frame.state >= 9 ==> final(self).frame.work == old(self).frame.work),
@@ -4462,7 +4520,7 @@ impl<'s> Expression<'s> {
             Child::Fetch | Child::Return => unreachable!(),
             Child::Apply => {
                 let (x, op, token) = f.pending.take().unwrap();
-                return Ok(ExprStep::Apply(token, op, [value, x]));
+                return Ok(ExprStep::Request(EvalRequest::Apply(token, op, [value, x])));
             }
             Child::Reject => return Err(ExprError::Delimiter),
             Child::Extend(op) => {
@@ -4478,8 +4536,8 @@ impl<'s> Expression<'s> {
             }
             Child::Select(eq) => {
                 let stack = &mut self.saved;
-                ExprStep::Select(f.token, eq, [value, stack.pop().unwrap(),
-                    stack.pop().unwrap(), stack.pop().unwrap()])
+                ExprStep::Request(EvalRequest::Select(f.token, eq, [value, stack.pop().unwrap(),
+                    stack.pop().unwrap(), stack.pop().unwrap()]))
             }
             Child::Lane => {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };
@@ -4488,7 +4546,8 @@ impl<'s> Expression<'s> {
                     None => return Ok(ExprStep::Read),
                 }
             }
-            Child::Byte => ExprStep::Byte(f.token, value.lanes[0], c.byte_tail(value.reg,value.bits)?),
+            Child::Byte => ExprStep::Request(EvalRequest::Byte(
+                f.token, value.lanes[0], c.byte_tail(value.reg,value.bits)?)),
             Child::Argument => {
                 let mut work = Work::Plain;
                 std::mem::swap(&mut f.work, &mut work);
@@ -4514,11 +4573,11 @@ impl<'s> Expression<'s> {
                     Some(CallItem::Argument(mark,_)) => {
                         f.work = Work::Argument(call);
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        return Ok(ExprStep::Argument(f.token, None));
+                        return Ok(ExprStep::NextArgument);
                     }
                     Some(CallItem::Close(mark)) => {
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        ExprStep::Argument(f.token, Some(call))
+                        ExprStep::Request(EvalRequest::Inline(f.token,call))
                     }
                     _ => unreachable!(),
                 }
@@ -5456,12 +5515,9 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             }));
         }
         let task = match step {
-            ExprStep::Read | ExprStep::Argument(_,None) => continue,
+            ExprStep::Read | ExprStep::NextArgument => continue,
             ExprStep::Resume(v) => { child = Some(v); continue; }
-            ExprStep::Apply(at,op,parts) => EvalRequest::Apply(at,op,parts),
-            ExprStep::Select(at,eq,parts) => EvalRequest::Select(at,eq,parts),
-            ExprStep::Byte(at,index,text) => EvalRequest::Byte(at,index,text),
-            ExprStep::Argument(at,Some(call)) => EvalRequest::Inline(at,call),
+            ExprStep::Request(request) => request,
             ExprStep::Fold(None,v) => {
                 scope.close();
                 child = Some(v);
@@ -8254,6 +8310,15 @@ verus! {
     pub open spec fn choice_input(idx: &NodeIndex, views: &Projections, read: spec_fn(Atom) -> u64) -> bool {
         views.sound(read) && selection_rows(idx.entries(),read)
             && read(Atom::Const(1)) == 1 && read(Atom::Const(0)) == 0
+    }
+
+    // Reduction pops the false arm first and the left comparison operand last.
+    spec fn selected_lanes(p: [Value;4], equal: bool, n: int, read: spec_fn(Atom) -> u64,
+            lanes: Seq<Atom>) -> bool {
+        let a = unsigned(p[3],read,n);
+        let b = unsigned(p[2],read,n);
+        let arm = if (if equal { a == b } else { a <= b }) { p[1] } else { p[0] };
+        forall|i:int| 0 <= i < lanes.len() ==> read(#[trigger] lanes[i]) == read(word_at(arm,i))
     }
 
     impl Pair<'_> {
