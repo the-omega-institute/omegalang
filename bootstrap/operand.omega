@@ -150,16 +150,18 @@ fn fresh(alias:U64,known:U64) -> U64
 // premises, inherited checks and results. Close arguments (6), stop after results (7).
 fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[5]
     witness(count=2,done=1,reverse=0,mode=2,phase=0)
-    requires done<=count && done<=18446744073709551614 && reverse<=1 && mode<=3 && phase<=5
+    requires done<=count && reverse<=1 && mode<=3 && phase<=5
     ensures result==[select(mode==3,select(done==0,20,5),select(1<=mode,select(count<=done,5,select(done<=0,0,8)),0)),
-        select(1<=reverse,count-done,select(count<=done,0,done+1)),
+        select(1<=reverse,count-done,select(count<=done,0,select(done<=18446744073709551614,done,18446744073709551614)+1)),
         select(mode==2,select(count<=done,0,1),0),
         select(mode==3,select(count<=done,10,select(done==0,8,9)),
             select(count<=done,select(phase==1,6,select(phase==5,7,0)),phase)),
         select(count<=done,phase+1,phase)]
 {
     let sep=select(count<=done,5,select(done<=0,0,8));
-    let next=select(count<=done,0,done+1);
+    // The end event has no next slot. Keep its unselected addition in range too.
+    let current=select(done<=18446744073709551614,done,18446744073709551614);
+    let next=select(count<=done,0,current+1);
     let label=select(count<=done,0,1);
     let end=select(phase==1,6,select(phase==5,7,0));
     let scope=select(count<=done,10,select(done==0,8,9));

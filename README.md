@@ -604,11 +604,15 @@ For example, width `008` adds the suffix `_b8` to `copy`, so an existing
 Verus checks progress, width order, capacity and the complete export key.
 The declaration loop and call lookup share one table. Each successful
 insertion appends a function and its module path at the same index.
-A rejected insertion leaves the previous entries intact. The proof assumes
-nonempty spellings and correct token codes. [Rust](src/front.rs) parses the
-body in the supplied scope, reports its span and retained nodes, reads the
-original name, replaces just that name with the supplied UTF-8 spelling
-for an instance, and formats errors.
+A rejected insertion leaves the previous entries intact.
+[compile_source](src/syntax.rs) passes the scanner's tokens directly to
+the declaration loop. Each instance reads the same starting cursor with
+the previous instances' cumulative node count. Verus compares the exported
+function with the assembled one, including the ordered nodes, checks and
+results. Only the requested name suffix may change. For example, three
+one-node bodies starting at 4093 fill the table. Starting at 4094 rejects
+the third instance. The [operand rule](bootstrap/operand.omega) also keeps
+the unselected increment in range when a call has reached its last slot.
 
 [Omega](bootstrap/body.omega) specifies the tokens around each expression.
 [One rule](bootstrap/tokens.omega) steps through statements, function
@@ -710,9 +714,10 @@ order, input count, output type and exact witness words read from that
 header. Swapping the inputs of a witnessed subtraction changes its meaning
 even when the types and lengths agree. The [Omega branch rule](bootstrap/validation.omega)
 requests separate storage for both the fallback body and its equality.
-The proof still assumes the outer declaration reader supplies the actual
-tokens, prior exports, scope and starting count and passes the assembled
-function on unchanged except for the requested instance name.
+[Rust](src/front.rs) supplies the registered vocabulary and formats errors.
+The checked path ends at the ordered export vector. The caller must still
+supply the actual source and use those functions for the two outputs.
+The proof of this handoff does not establish the meaning of every SSA node.
 
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
