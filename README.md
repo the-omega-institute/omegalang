@@ -580,8 +580,16 @@ body in the supplied scope, reports its span and retained nodes, reads the
 original name, replaces just that name with the supplied UTF-8 spelling
 for an instance, and formats errors.
 
-Within a block, [Omega](bootstrap/body.omega) selects the action and
-the exact tokens before and after each expression. A `let` evaluates
+[Omega](bootstrap/body.omega) specifies the tokens around each expression.
+[One rule](bootstrap/tokens.omega) steps through statements, function
+bodies, saved contracts and countdowns. It decides when to stop, reject,
+advance or request a name or number. In `let a+x`, the reader captures
+`a` and reports the missing `=` at `+`, leaving the cursor at the start
+of the prefix. A bare `let` at the end of input reports unexpected EOF.
+Verus checks the first failure and its diagnostic against the original
+tokens. Rust supplies the tokens, stores the captured name and formats errors.
+
+A `let` evaluates
 its right side in the current scope, tries to bind the name and then
 checks the semicolon. Thus `let x=missing;` reports the unbound name
 even when `x` already exists. Each branch has its own locals.

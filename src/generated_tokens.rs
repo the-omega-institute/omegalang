@@ -1831,7 +1831,7 @@ pub fn omega_ascii_run(x: [u64; 9]) -> (bool, [u64; 1]) {
                 let t0 = if (x[2] as int) <= (x[0] as int) { x[5] as int } else { x[4] as int };
                 let t1 = if (t0 as int) <= (x[3] as int) { 2u64 as int } else { 1u64 as int };
                 let t2 = if (x[3] as int) <= (t0 as int) { t1 as int } else { 1u64 as int };
-                let t3 = if (x[3] as int) <= (39u64 as int) { t2 as int } else { 3u64 as int };
+                let t3 = if (x[3] as int) <= (39u64 as int) { t2 as int } else { x[3] as int };
                 let t4 = if (x[1] as int) <= (x[0] as int) { 0u64 as int } else { t3 as int };
                 let t5 = if (x[2] as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
                 let t6 = (x[0] as int) + (1u64 as int);
@@ -1844,7 +1844,7 @@ pub fn omega_procedure_step(x: [u64; 6]) -> (bool, [u64; 3]) {
     let t0 = if x[2] <= x[0] { x[5] } else { x[4] };
     let t1 = if t0 <= x[3] { 2u64 } else { 1u64 };
     let t2 = if x[3] <= t0 { t1 } else { 1u64 };
-    let t3 = if x[3] <= 39u64 { t2 } else { 3u64 };
+    let t3 = if x[3] <= 39u64 { t2 } else { x[3] };
     let t4 = if x[1] <= x[0] { 0u64 } else { t3 };
     let t5 = if x[2] <= x[0] { 1u64 } else { 0u64 };
     let t6 = x[0].checked_add(1u64).unwrap();

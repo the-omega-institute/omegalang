@@ -42,13 +42,15 @@ fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
     }
 }
 
-#[test]
-fn block_locals_are_private_to_each_return() {
-    let src = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
+const LOCAL_DEBIT: &str = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
         requires x<=9 && y<=9
         ensures result.0==true ==> (x>=y && result.1==x-y)
         ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==x
         { if x>=y {let v=x-y; return (true,v);} else {let v=x; return (false,v);} }";
+
+#[test]
+fn block_locals_are_private_to_each_return() {
+    let src = LOCAL_DEBIT;
     let f = front::parse(src).unwrap().remove(0);
     proof::validate(&f).unwrap();
     let circuit = finite::encode(&f).unwrap();
@@ -156,6 +158,50 @@ fn block_restores_parameters_across_interleaved_local_names() {
         ("let m=aa-zz;","let b=aa-zz;","TYPE_ERROR: reassignment"),
     ] {
         assert_eq!(front::parse(&src.replace(from,to)).unwrap_err(),error);
+    }
+}
+
+#[test]
+fn statement_errors_stop_at_the_first_bad_mark() {
+    let head = "fn f(x:U64)->U64 witness(x=1) requires x<=1 ensures result==x {";
+    for (tail, expected) in [
+        ("let", "unexpected end of file"),
+        ("let ordered", r#"expected =, got """#),
+        ("let ordered+select(x<=0,x,x); return ordered;}", r#"expected =, got "+""#),
+        ("let result+missing; return missing;}", "invalid identifier result"),
+        ("let 3+missing", "invalid identifier 3"),
+        ("let a=x", r#"expected ;, got """#),
+        ("return x;", r#"expected }, got """#),
+        ("return x; +", r#"expected }, got "+""#),
+    ] {
+        assert_eq!(front::parse(&format!("{head}{tail}")).unwrap_err(),
+            format!("PARSE_ERROR: {expected}"), "{tail}");
+    }
+
+    let template = "@instantiate(B=[8]) fn<const B:usize> copy(x:Nat[B])->Nat[B]
+        witness(x=1) requires x<=1 ensures result==x {let Bx=x;return Bx;}";
+    let f = front::parse(template).unwrap().remove(0);
+    assert_eq!(f.result, [front::Atom::Param(0)]);
+    assert_eq!(front::parse(&template.replace("Bx=x", "B+missing")).unwrap_err(),
+        "TYPE_ERROR: cannot shadow width parameter B (copy B=8)");
+}
+
+#[test]
+fn both_return_flags_check_their_complete_surrounding_tokens() {
+    for flag in ["true","false"] {
+        let original = format!("return ({flag},v);}}");
+        let (before,after) = LOCAL_DEBIT.split_once(&original).unwrap();
+        let words = ["return","(",flag,",","v",")",";","}"];
+        for i in [0,1,2,3,5,6,7] {
+            let prefix = format!("{before}{} ",words[..i].join(" "));
+            for (got,source) in [
+                ("",prefix.clone()),
+                ("typo",format!("{prefix}typo {}{after}",words[i+1..].join(" "))),
+            ] {
+                assert_eq!(front::parse(&source).unwrap_err(),
+                    format!("PARSE_ERROR: expected {}, got {got:?}",words[i]), "{source}");
+            }
+        }
     }
 }
 
