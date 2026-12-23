@@ -2678,7 +2678,7 @@ fn trace_sources_bind_parameters_and_temporaries_with_equal_indices_separately()
 }
 
 #[test]
-fn trace_arithmetic_keeps_the_biased_high_word_and_ignores_padding() {
+fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
     use column::{Cell, TraceError};
     use front::{Atom::*, Node::*, Op::*};
     let mut ends = vec![0, u64::MAX];
@@ -2693,15 +2693,17 @@ fn trace_arithmetic_keeps_the_biased_high_word_and_ignores_padding() {
         for &y in &ends {
             for sub in [false, true] {
                 let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
-                let low = exact.rem_euclid(radix) as u64;
-                let high = (1 + exact.div_euclid(radix)) as u64;
-                let (active, row) = column::generated_emit::omega_row_output([1, sub as u64, x, 1, y, 0]);
+                let (ok, input) = column::generated_rewrite::omega_row_input([1, sub as u64, x, y]);
+                assert!(ok);
+                assert_eq!(input, [1, sub as u64, x, 1, y, 0]);
+                let (active, row) = column::generated_emit::omega_row_output(input);
                 assert!(active);
-                assert_eq!(&row[18..20], &[low, high]);
                 let mag = exact.unsigned_abs();
-                assert_eq!(&row[20..], &[mag as u64, (mag >> 64) as u64]);
+                assert_eq!(&row[18..], &[mag as u64, (mag >> 64) as u64]);
                 assert_eq!(row[1], u64::from(exact < 0));
                 assert_eq!(row[13], if exact < 0 { 7 } else { 6 });
+                let n = row[19] as i128 * radix + row[18] as i128;
+                assert_eq!(if row[1] == 1 { -n } else { n }, exact);
             }
         }
     }
@@ -2716,6 +2718,26 @@ fn trace_arithmetic_keeps_the_biased_high_word_and_ignores_padding() {
     assert_eq!(step.trace(&[9], &mut values, &mut cells), Err(TraceError::Operand));
     assert_eq!(values, [8]);
     assert_eq!(cells, [Cell { op: Sub, x: 9, y: 1 }]);
+}
+
+#[test]
+fn trace_inputs_clear_only_unused_operands_before_arithmetic() {
+    use column::TraceError;
+    use front::{Atom::*, Node::*, Op::*};
+    let max = u64::MAX;
+    for (arity, a, b) in [(2, 0, 0), (3, max, 0), (4, max, 17)] {
+        let (ok, input) = column::generated_rewrite::omega_trace_input(
+            [3, 2, 1, arity, 0, max, max, 17],
+        );
+        assert!(ok);
+        assert_eq!(input, [3, 2, 1, 0, 2, max, 0, a, 0, b]);
+    }
+    // The eager subtraction 0 - MAX - MAX must reach the carry check.
+    let node = Limb { op: Sub, x: Const(0), y: Const(max), carry: Const(max), high: true };
+    let step = node.emission(false).step(false, false);
+    let (mut values, mut cells) = (Vec::new(), Vec::new());
+    assert_eq!(step.trace(&[], &mut values, &mut cells), Err(TraceError::Carry));
+    assert!(values.is_empty() && cells.is_empty());
 }
 
 #[test]

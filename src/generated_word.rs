@@ -513,28 +513,28 @@ pub fn omega_trace_key(x: [u64; 11]) -> (bool, [u64; 9]) {
                 let t9 = if (x[3] as int) <= (1u64 as int) { t8 as int } else { x[0] as int };
                 let t10 = if (1u64 as int) <= (x[2] as int) { t3 as int } else { t9 as int };
                 let t11 = if (x[2] as int) <= (1u64 as int) { t10 as int } else { t9 as int };
-                let t12 = if (4u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
-                let t13 = if (x[1] as int) <= (4u64 as int) { t12 as int } else { 0u64 as int };
-                let t14 = if (3u64 as int) <= (x[0] as int) { t13 as int } else { 0u64 as int };
-                let t15 = if (x[0] as int) <= (3u64 as int) { t14 as int } else { 0u64 as int };
-                let t16 = if (1u64 as int) <= (x[2] as int) { t15 as int } else { 1u64 as int };
-                let t17 = if (x[2] as int) <= (1u64 as int) { t16 as int } else { 1u64 as int };
-                let t18 = if (x[0] as int) <= (1u64 as int) { 0u64 as int } else { 3u64 as int };
-                let t19 = if (4u64 as int) <= (x[0] as int) { 4u64 as int } else { 0u64 as int };
-                let t20 = if (x[0] as int) <= (4u64 as int) { t19 as int } else { 0u64 as int };
-                let t21 = if (4u64 as int) <= (x[1] as int) { 3u64 as int } else { 2u64 as int };
-                let t22 = if (x[1] as int) <= (4u64 as int) { t21 as int } else { 2u64 as int };
-                let t23 = if (4u64 as int) <= (x[0] as int) { 1u64 as int } else { t22 as int };
-                let t24 = if (x[0] as int) <= (4u64 as int) { t23 as int } else { t22 as int };
-                let t25 = if (x[0] as int) <= (1u64 as int) { 0u64 as int } else { t24 as int };
-                let t26 = if (3u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
-                let t27 = if (x[0] as int) <= (3u64 as int) { t26 as int } else { 0u64 as int };
-                let t28 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { t27 as int };
-                let t29 = if (x[0] as int) <= (1u64 as int) { t28 as int } else { t27 as int };
-                r.1[0] == t11 && r.1[1] == t17 && r.1[2] == 2u64 && r.1[3] == t18 && r.1[4] == t20 && r.1[5] == t25 && r.1[6] == t29
+                let t12 = if (4u64 as int) <= (x[1] as int) { 3u64 as int } else { 2u64 as int };
+                let t13 = if (x[1] as int) <= (4u64 as int) { t12 as int } else { 2u64 as int };
+                let t14 = if (4u64 as int) <= (x[0] as int) { 1u64 as int } else { t13 as int };
+                let t15 = if (x[0] as int) <= (4u64 as int) { t14 as int } else { t13 as int };
+                let t16 = if (x[0] as int) <= (1u64 as int) { 0u64 as int } else { t15 as int };
+                let t17 = if (3u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t18 = if (x[0] as int) <= (3u64 as int) { t17 as int } else { 0u64 as int };
+                let t19 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { t18 as int };
+                let t20 = if (x[0] as int) <= (1u64 as int) { t19 as int } else { t18 as int };
+                let t21 = if (4u64 as int) <= (x[1] as int) { 3u64 as int } else { 0u64 as int };
+                let t22 = if (x[1] as int) <= (4u64 as int) { t21 as int } else { 0u64 as int };
+                let t23 = if (3u64 as int) <= (x[0] as int) { t22 as int } else { 0u64 as int };
+                let t24 = if (x[0] as int) <= (3u64 as int) { t23 as int } else { 0u64 as int };
+                let t25 = if (4u64 as int) <= (x[0] as int) { 4u64 as int } else { 3u64 as int };
+                let t26 = if (x[0] as int) <= (4u64 as int) { t25 as int } else { 3u64 as int };
+                let t27 = if (x[0] as int) <= (1u64 as int) { 2u64 as int } else { t26 as int };
+                let t28 = if (1u64 as int) <= (x[2] as int) { t24 as int } else { t27 as int };
+                let t29 = if (x[2] as int) <= (1u64 as int) { t28 as int } else { t27 as int };
+                r.1[0] == t11 && r.1[1] == t16 && r.1[2] == t20 && r.1[3] == t29
             },
 ))]
-pub fn omega_trace_kind(x: [u64; 4]) -> (bool, [u64; 7]) {
+pub fn omega_trace_kind(x: [u64; 4]) -> (bool, [u64; 4]) {
     assert!(x[0] <= 4u64 && x[1] <= 4u64 && x[2] <= 1u64 && x[3] <= 1u64);
     let t0 = if 4u64 <= x[1] { 3u64 } else { 6u64 };
     let t1 = if x[1] <= 4u64 { t0 } else { 6u64 };
@@ -548,25 +548,25 @@ pub fn omega_trace_kind(x: [u64; 4]) -> (bool, [u64; 7]) {
     let t9 = if x[3] <= 1u64 { t8 } else { x[0] };
     let t10 = if 1u64 <= x[2] { t3 } else { t9 };
     let t11 = if x[2] <= 1u64 { t10 } else { t9 };
-    let t12 = if 4u64 <= x[1] { 1u64 } else { 0u64 };
-    let t13 = if x[1] <= 4u64 { t12 } else { 0u64 };
-    let t14 = if 3u64 <= x[0] { t13 } else { 0u64 };
-    let t15 = if x[0] <= 3u64 { t14 } else { 0u64 };
-    let t16 = if 1u64 <= x[2] { t15 } else { 1u64 };
-    let t17 = if x[2] <= 1u64 { t16 } else { 1u64 };
-    let t18 = if x[0] <= 1u64 { 0u64 } else { 3u64 };
-    let t19 = if 4u64 <= x[0] { 4u64 } else { 0u64 };
-    let t20 = if x[0] <= 4u64 { t19 } else { 0u64 };
-    let t21 = if 4u64 <= x[1] { 3u64 } else { 2u64 };
-    let t22 = if x[1] <= 4u64 { t21 } else { 2u64 };
-    let t23 = if 4u64 <= x[0] { 1u64 } else { t22 };
-    let t24 = if x[0] <= 4u64 { t23 } else { t22 };
-    let t25 = if x[0] <= 1u64 { 0u64 } else { t24 };
-    let t26 = if 3u64 <= x[0] { 1u64 } else { 0u64 };
-    let t27 = if x[0] <= 3u64 { t26 } else { 0u64 };
-    let t28 = if 1u64 <= x[0] { 1u64 } else { t27 };
-    let t29 = if x[0] <= 1u64 { t28 } else { t27 };
-    (true, [t11, t17, 2u64, t18, t20, t25, t29])
+    let t12 = if 4u64 <= x[1] { 3u64 } else { 2u64 };
+    let t13 = if x[1] <= 4u64 { t12 } else { 2u64 };
+    let t14 = if 4u64 <= x[0] { 1u64 } else { t13 };
+    let t15 = if x[0] <= 4u64 { t14 } else { t13 };
+    let t16 = if x[0] <= 1u64 { 0u64 } else { t15 };
+    let t17 = if 3u64 <= x[0] { 1u64 } else { 0u64 };
+    let t18 = if x[0] <= 3u64 { t17 } else { 0u64 };
+    let t19 = if 1u64 <= x[0] { 1u64 } else { t18 };
+    let t20 = if x[0] <= 1u64 { t19 } else { t18 };
+    let t21 = if 4u64 <= x[1] { 3u64 } else { 0u64 };
+    let t22 = if x[1] <= 4u64 { t21 } else { 0u64 };
+    let t23 = if 3u64 <= x[0] { t22 } else { 0u64 };
+    let t24 = if x[0] <= 3u64 { t23 } else { 0u64 };
+    let t25 = if 4u64 <= x[0] { 4u64 } else { 3u64 };
+    let t26 = if x[0] <= 4u64 { t25 } else { 3u64 };
+    let t27 = if x[0] <= 1u64 { 2u64 } else { t26 };
+    let t28 = if 1u64 <= x[2] { t24 } else { t27 };
+    let t29 = if x[2] <= 1u64 { t28 } else { t27 };
+    (true, [t11, t16, t20, t29])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

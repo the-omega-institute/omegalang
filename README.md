@@ -1242,14 +1242,13 @@ For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. The generated `proof_rows` supplies ten
 layouts. `proof_frame` selects the template and ordered fields for the
 opening and closing lines, theorem name, negative term and replay label.
-`row_output` computes the exact result from the two operands of this
-conversion and supplies both templates and their capacity checks.
-Rust reads the first pair of result words as `low + (high - 1) * 2^64`.
-Omega supplies the unsigned magnitude in a second pair for decimal output.
-A zero high word in the first pair selects the MM1 wrapper `{0 - @}`.
-For `5 - 6` the two pairs are `[2^64 - 1, 0]` and `[1, 0]`, giving
-`{0 - 1}`. For `MAX + 1` they are `[0, 2]` and `[0, 1]`. Verus checks
-both pairs and the sign against the original operands and operation.
+[row_input](bootstrap/rewrite.omega) widens the two operands to
+`[x,1]` and `[y,0]` in low-word-first order. Adding `2^64` to `x` lets
+one subtraction fit even when `x < y`. `row_output` returns a single sign
+and two words of magnitude for both writers, plus the templates and
+capacity checks. For `5 - 6` the magnitude is `[1,0]` and the sign
+selects `{0 - 1}` in MM1. For `MAX + 1` the magnitude is `[0,1]`.
+Verus checks the signed result against the original operands and operation.
 
 For Rust output the signature and paired fields carry two numbers.
 Driver dispatch and single numeric fields supply only one. The writer
@@ -1300,12 +1299,12 @@ bit check and concrete proof operation. For a selection, `statement_plan`
 reads the first two pairs as left and right. Reversing them would turn
 `remaining <= 0` into an always true test and lose the last matching wire
 in [pull_site](bootstrap/rewrite.omega).
-[trace_kind](bootstrap/word.omega) prepares each node once. It sets the
-operand positions, arithmetic direction, result mode and recording policy.
-Positions start at one. A zero in the first slot rejects an invalid
-predicate before lookup. Other zero slots supply padding. A selection
-must bind both arms even when only one contributes to the result.
-For each witness or replay, Rust reads the specified positions and supplies
+[trace_kind](bootstrap/word.omega) sets the operand count, arithmetic
+direction, result mode and recording policy once per node. A zero count
+rejects an invalid predicate before lookup. Rust reads the first two,
+three or four operands in order for each witness or replay. A selection
+needs both arms even when only one contributes to the result.
+[trace_input](bootstrap/rewrite.omega) clears unused slots and passes
 `[x,2]`, `[y,0]`, `[a,0]` and the fourth word to `trace_node`. Omega returns
 the error code, temporary value and up to two conversions together.
 It computes both `x ± y` and `x ± (y + a)` after adding `2 × 2^64` to `x`.

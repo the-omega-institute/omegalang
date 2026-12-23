@@ -230,12 +230,12 @@ fn proof_frame(form:U64) -> Reg[4]
 // Suffix arity, result wrapper, then two [layout, arity, fields...] records.
 // 0 name, 1 expected, 2 actual, 3 operation, 4 left, 5 right, 6 magnitude,
 // 7 negative term. End with the template and byte budget for each file.
-// The row stores the result biased by 2^64, then its unsigned
-// magnitude for MM1. Only high word zero denotes a negative value.
-fn row_fields(slot:U64,value:Nat[128]) -> Reg[22]
+// Only high word zero denotes a negative value. Deliver one magnitude
+// to both writers. Neither writer needs to undo the arithmetic bias.
+fn row_fields(slot:U64,value:Nat[128]) -> Reg[20]
     witness(slot=1,value=[7,0]) requires slot<=2
     ensures result==[select(slot==1,1,0),select(value[1]<=0,1,0),
-        0,3,0,1,2,1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1],
+        0,3,0,1,2,1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,
         select(value[1]<=0,select(value[0]<=0,0,
             18446744073709551615-(select(value[0]<=0,1,value[0])-1)),value[0]),
         select(value[1]==2,1,0)]
@@ -246,12 +246,12 @@ fn row_fields(slot:U64,value:Nat[128]) -> Reg[22]
     let high=select(value[1]==2,1,0);
     return [select(slot==1,1,0),negative,
         0,3,0,1,2,
-        1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,value[0],value[1],
+        1,5,0,3,4,5,select(value[1]<=0,7,6),5,1,6,2,
         select(value[1]<=0,inverse,value[0]),high];
 }
 
 // A conversion has exactly two operands, even for a carry or borrow.
-fn row_output(slot:U64,sub:U64,x:Nat[128],y:Nat[128]) -> Reg[22]
+fn row_output(slot:U64,sub:U64,x:Nat[128],y:Nat[128]) -> Reg[20]
     witness(slot=1,sub=1,x=[0,1],y=[1,0])
     requires slot<=2 && sub<=1 && 1<=x[1] && x[1]<=1 && y[1]<=0
     ensures result==row_fields(slot,select(sub<=0,x+y,x-y))
