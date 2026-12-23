@@ -4345,11 +4345,10 @@ pub enum FunctionFields<'a> {
     Fixed,
     Checks,
     Statements(bool, usize, &'a [Node]),
-    Condition(u64, Option<u64>),
+    List(u64, bool),
     Signature(&'a str, u64, u64),
     Number(u64),
     Pair(u64, u64),
-    List(u64),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4357,10 +4356,10 @@ pub enum FunctionFields<'a> {
         action == 3 || action == 15 || action == 16 ==> countdown.is_some(),
     ensures r.0 < 24,
         match action {
-            1 | 2 => r == (8usize, FunctionFields::List((9 + action) as u64)),
+            1 | 2 => r == (8usize, FunctionFields::List((9 + action) as u64, false)),
             3 => r == (10usize, FunctionFields::Number(countdown.unwrap().exit)),
             4 => r == (11usize, FunctionFields::Fixed),
-            5 | 6 => r == (12usize, FunctionFields::List((7 + action) as u64)),
+            5 | 6 => r == (12usize, FunctionFields::List((7 + action) as u64, false)),
             7 | 12 | 18 => match r.1 {
                 FunctionFields::Statements(spec, start, body) => {
                     &&& r.0 == (if action == 7 { 1int } else { 0 })
@@ -4371,16 +4370,16 @@ pub enum FunctionFields<'a> {
                 },
                 _ => false,
             },
-            8 | 9 => r == ((action + 5) as usize, FunctionFields::List((6 + action) as u64)),
+            8 | 9 => r == ((action + 5) as usize, FunctionFields::List((6 + action) as u64, false)),
             10 => r == (15usize, FunctionFields::Fixed),
             11 => r == (16usize, FunctionFields::Signature(name, inputs as u64, outputs as u64)),
-            13 => r == (17usize, FunctionFields::Condition(10, None)),
+            13 => r == (17usize, FunctionFields::List(10, true)),
             14 => r == (18usize, FunctionFields::Fixed),
             15 => r == (19usize, FunctionFields::Number(countdown.unwrap().invariant)),
             16 => r == (20usize, FunctionFields::Pair(countdown.unwrap().guard, countdown.unwrap().step)),
-            17 => r == (21usize, FunctionFields::Condition(12, Some(17))),
+            17 => r == (21usize, FunctionFields::List(12, true)),
             19 => r == (22usize, FunctionFields::Checks),
-            _ => r == (23usize, FunctionFields::List(16)),
+            _ => r == (23usize, FunctionFields::List(16, false)),
         },
 ))]
 pub fn function_fields<'a>(
@@ -4399,11 +4398,10 @@ pub fn function_fields<'a>(
         0 => FunctionFields::Fixed,
         1 => FunctionFields::Checks,
         2 => FunctionFields::Statements(template != 0, x as usize, &nodes[x as usize..y as usize]),
-        3 => FunctionFields::Condition(x, if y == 0 { None } else { Some(y) }),
+        3 => FunctionFields::List(x, y != 0),
         4 => FunctionFields::Signature(name, x, y),
         5 => FunctionFields::Number(x),
-        6 => FunctionFields::Pair(x, y),
-        _ => FunctionFields::List(x),
+        _ => FunctionFields::Pair(x, y),
     };
     (template as usize, fields)
 }
@@ -4419,6 +4417,13 @@ pub fn always_le(native: bool, left: Atom, right: Atom) -> bool {
     generated_rust::omega_always_le([native as u64, a.0, a.1, b.0, b.1]).1[0] == 1
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListAction {
+    Plain,
+    Wrap(usize),
+    Append(u64),
+}
+
 // A list has one set of punctuation, even when there are many lanes.
 // Only the field keys vary per item.
 #[derive(Clone, Copy)]
@@ -4426,7 +4431,7 @@ struct ListPlan {
     bounds: usize,
     values: usize,
     size: usize,
-    prefix: Option<usize>,
+    action: ListAction,
     open: u8,
     close: u8,
     sep: [u8; 4],
@@ -4439,12 +4444,17 @@ struct ListPlan {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub open spec fn list_action(field: u64, native: bool) -> ListAction {
+        if field == 11 || field == 13 { ListAction::Wrap(9) }
+        else if native && field == 12 { ListAction::Append(17) }
+        else { ListAction::Plain }
+    }
+
     impl ListPlan {
         pub closed spec fn fits(self, field: u64) -> bool {
             &&& 10 <= field <= 17
             &&& self.bounds == (if field <= 11 { 0int } else { 1 })
             &&& self.values == (if field == 14 || field == 16 { 0int } else { 1 })
-            &&& self.prefix == (if field == 11 || field == 13 { Some(9usize) } else { None })
             &&& self.open == (if field >= 16 { b'[' } else { 0u8 })
             &&& self.close == (if field >= 16 { b']' } else { 0u8 })
             &&& self.ns <= 4 && self.nh <= 4 && self.ng <= 5
@@ -4479,18 +4489,20 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 10 <= field <= 17,
-    ensures r.fits(field),
+    ensures r.fits(field), r.action == list_action(field, native),
         r.size == (if field <= 11 { sizes[0] } else if field <= 13 { sizes[1] }
             else if field == 14 || field == 16 { sizes[2] } else { sizes[3] }),
 ))]
-fn list_fields(field: u64, sizes: [usize; 4]) -> ListPlan {
-    let [bounds, values, size, p, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
+fn list_fields(field: u64, native: bool, sizes: [usize; 4]) -> ListPlan {
+    let [bounds, values, size, p, q, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
         generated_rust::omega_list_fields([
-            field, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
+            field, native as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
         ]).1;
+    let action = if p != 0 { ListAction::Wrap(p as usize) }
+        else if q != 0 { ListAction::Append(q) } else { ListAction::Plain };
     let plan = ListPlan {
         bounds: bounds as usize, values: values as usize, size: size as usize,
-        prefix: if p == 0 { None } else { Some(p as usize) }, open: l as u8, close: r as u8,
+        action, open: l as u8, close: r as u8,
         sep: [a as u8,b as u8,c as u8,d as u8], ns: ns as usize,
         head: [e as u8,f as u8,g as u8,h as u8], nh: nh as usize,
         gap: [i as u8,j as u8,k as u8,m as u8,n as u8], ng: ng as usize,
@@ -4791,25 +4803,6 @@ fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], 
             }
             ListRow::Omit => return None,
         }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 10 <= field <= 17, native ==> field == 10 || field == 12,
-    ensures
-        r.is_some() ==> r.unwrap().1 == (if field == 11 || field == 13 { Some(9usize) } else { None }),
-        list_result(field, native, if field <= 11 { pre@ } else { guard@ },
-            if field == 14 || field == 16 { result@ } else { fallback@ },
-            match r { None => None, Some((bytes,_)) => Some(bytes) }),
-))]
-pub fn list_text(field: u64, native: bool, pre: &[(Atom,Atom)], guard: &[(Atom,Atom)],
-                 result: &[Atom], fallback: &[Atom]) -> Option<(Vec<u8>,Option<usize>)> {
-    let plan = list_fields(field, [pre.len(),guard.len(),result.len(),fallback.len()]);
-    let bounds = [pre,guard][plan.bounds];
-    let values = [result,fallback][plan.values];
-    match write_list(plan, field, native, bounds, values) {
-        None => None,
-        Some(text) => Some((text,plan.prefix)),
     }
 }
 
@@ -10415,53 +10408,58 @@ fn write_check(out: &mut Vec<u8>, t: &RustTemplates, row: usize, check: (Atom, A
 }
 
 impl<'a> BackendFunction<'a> {
+    // Bind both the length and the data once, from this definition.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires 10 <= field <= 16, row == 8 || row == 12 || row == 13 || row == 14 || row == 23,
-        ensures r.is_ok() ==> self.list_output(t@, row as int, field, prefix@, old(out)@, final(out)@),
+        requires 10 <= field <= 17, native ==> field == 10 || field == 12,
+        ensures
+            r.is_some() ==> r.unwrap().1 == list_action(field, native),
+            self.list_ok(field, native, match r { None => None, Some((bytes,_)) => Some(bytes) }),
+    ))]
+    pub fn list_text(&self, field: u64, native: bool) -> Option<(Vec<u8>, ListAction)> {
+        let bounds = [self.pre, self.guard];
+        let values = [self.result, self.fallback];
+        let plan = list_fields(field, native,
+            [bounds[0].len(), bounds[1].len(), values[0].len(), values[1].len()]);
+        match write_list(plan, field, native, bounds[plan.bounds], values[plan.values]) {
+            None => None,
+            Some(text) => Some((text, plan.action)),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires if native { (row == 17 && field == 10) || (row == 21 && field == 12) }
+            else { 10 <= field <= 16 && (row == 8 || row == 12 || row == 13 || row == 14 || row == 23) },
+        ensures r.is_ok() ==> if native {
+                self.condition_output(t@, row as int, field, old(out)@, final(out)@)
+            } else { self.list_output(t@, row as int, field, prefix@, old(out)@, final(out)@) },
             r.is_err() ==> final(out)@ == old(out)@,
     ))]
     fn write_list_row(&self, out: &mut Vec<u8>, t: &RustTemplates, row: usize,
-                      field: u64, prefix: &[u8]) -> LayoutResult {
-        let (text, wrapper) = list_text(field, false, self.pre, self.guard, self.result, self.fallback).unwrap();
+                      field: u64, native: bool, prefix: &[u8]) -> LayoutResult {
+        let Some((text, action)) = self.list_text(field, native) else { return Ok(()) };
         #[cfg(verus_keep_ghost)]
-        proof! { assert(self.list_ok(field, false, Some(text))); }
-        match wrapper {
-            Some(k) => {
+        proof! { assert(self.list_ok(field, native, Some(text))); }
+        match action {
+            ListAction::Wrap(k) => {
                 let mut wrapped = Vec::new();
                 write_frame(&mut wrapped, t, k, "", prefix, &text)?;
                 write_frame(out, t, row, "", &wrapped, &[])?;
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(one_value(t@, row as int, wrapped@, old(out)@, out@)); }
             }
-            None => {
+            ListAction::Append(id) => {
+                let (other, _) = self.list_text(id, false).unwrap();
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(self.list_ok(17, false, Some(other))); }
+                write_frame(out, t, row, "", &text, &other)?;
+            }
+            ListAction::Plain => {
                 write_frame(out, t, row, "", &text, &[])?;
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(one_value(t@, row as int, text@, old(out)@, out@)); }
             }
         }
         Ok(())
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires (row == 17 && field == 10 && fallback.is_none()) ||
-                 (row == 21 && field == 12 && fallback == Some(17u64)),
-        ensures r.is_ok() ==> self.condition_output(t@, row as int, field, old(out)@, final(out)@),
-            r.is_err() ==> final(out)@ == old(out)@,
-    ))]
-    fn write_condition(&self, out: &mut Vec<u8>, t: &RustTemplates, row: usize,
-                       field: u64, fallback: Option<u64>) -> LayoutResult {
-        let Some((cond, _)) = list_text(field, true, self.pre, self.guard, self.result, self.fallback)
-            else { return Ok(()) };
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(self.list_ok(field, true, Some(cond))); }
-        if let Some(id) = fallback {
-            let (other, _) = list_text(id, false, self.pre, self.guard, self.result, self.fallback).unwrap();
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(self.list_ok(17, false, Some(other))); }
-            write_frame(out, t, row, "", &cond, &other)
-        } else {
-            write_frame(out, t, row, "", &cond, &[])
-        }
     }
 }
 
@@ -10521,7 +10519,7 @@ impl<'a> BackendFunction<'a> {
             FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, Some(y)),
             FunctionFields::Number(x) => write_numbers(out, t, row, "", x, None),
             FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, Some(y)),
-            FunctionFields::List(field) => self.write_list_row(out, t, row, field, prefix),
+            FunctionFields::List(field, native) => self.write_list_row(out, t, row, field, native, prefix),
             FunctionFields::Checks => write_check(out, t, row, self.checks[i].0),
             FunctionFields::Statements(spec, start, nodes) => {
                 #[cfg(verus_keep_ghost)]
@@ -10533,7 +10531,6 @@ impl<'a> BackendFunction<'a> {
                 }
                 write_statements(out, nodes, start, spec, t)
             }
-            FunctionFields::Condition(field, fallback) => self.write_condition(out, t, row, field, fallback),
         }
     }
 }
