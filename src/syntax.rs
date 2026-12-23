@@ -273,6 +273,41 @@ impl<T> Symbols<T> {
     }
 
 
+    // Keep the sorted position separate from the one-based declaration slot.
+    // The same Omega rule sees both hits and misses, on reads and insertions.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures
+            r.0.is_some() == (if bind { !self.contains(name@) && self.values.len() < 4096 }
+                else { self.contains(name@) }),
+            bind && r.0.is_some() ==> r.0.unwrap() == self.values.len() && self.gap(name@,r.1 as int),
+            !bind && r.0.is_some() ==> r.0.unwrap() < self.values.len() && self.keys@[r.0.unwrap() as int]@ == name@,
+            forall|i:int| !bind && 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == name@
+                ==> r.0 == Some(i as usize),
+    ))]
+    fn resolve_symbol(&self, name: &[u8], bind: bool) -> (Option<usize>,usize) {
+        let (slot,p) = match self.find(name) {
+            Ok(p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|i:int| 0 <= i < self.keys.len()
+                        && #[trigger] self.keys@[i]@ == name@
+                        implies self.order@[p as int] == i by {
+                        let j = self.locate(i);
+                        self.unique(j, p as int);
+                    }
+                }
+                (self.order[p] as usize + 1,p)
+            }
+            Err(p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.absent(name@,p as int); }
+                (0,p)
+            }
+        };
+        (symbol_slot(slot, 0, self.values.len(), bind),p)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(),
         ensures r.is_some() == self.contains(name.spec_bytes()),
@@ -282,25 +317,8 @@ impl<T> Symbols<T> {
                 ==> r == Some((i+1) as usize),
     ))]
     pub(crate) fn slot(&self, name: &str) -> Option<usize> {
-        match self.find(name.as_bytes()) {
-            Ok(p) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert forall|i:int| 0 <= i < self.keys.len()
-                        && #[trigger] self.keys@[i]@ == name.spec_bytes()
-                        implies self.order@[p as int] == i by {
-                        let j = self.locate(i);
-                        self.unique(j, p as int);
-                    }
-                }
-                Some(self.order[p] as usize + 1)
-            }
-            Err(_p) => {
-                #[cfg(verus_keep_ghost)]
-                proof! { self.absent(name.spec_bytes(),_p as int); }
-                None
-            }
-        }
+        let index = self.resolve_symbol(name.as_bytes(),false).0?;
+        Some(index + 1)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -310,8 +328,7 @@ impl<T> Symbols<T> {
                 ==> *r.unwrap() == self.values@[i],
     ))]
     pub(crate) fn get(&self, name: &str) -> Option<&T> {
-        let slot = self.slot(name)?;
-        let index = symbol_slot(slot, 0, self.values.len(), false)?;
+        let index = self.resolve_symbol(name.as_bytes(),false).0?;
         Some(&self.values[index])
     }
 
@@ -378,13 +395,7 @@ impl<T> Symbols<T> {
                 && final(self).values@ == old(self).values@.push(value),
     ))]
     fn try_bind(&mut self, name: Vec<u8>, value: T) -> Result<usize,Vec<u8>> {
-        let p = match self.find(&name) {
-            Ok(_) => return Err(name),
-            Err(p) => p,
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! { self.absent(name@,p as int); }
-        let Some(i) = symbol_slot(0, 0, self.values.len(), true) else { return Err(name) };
+        let (Some(i),p) = self.resolve_symbol(&name,true) else { return Err(name) };
         self.insert(p, name, value);
         Ok(i)
     }

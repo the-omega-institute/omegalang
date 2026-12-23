@@ -1751,7 +1751,11 @@ a proven equivalent sum. The host must register every check and supply
 the correct projection pairs and contract phase.
 The directory can move up to 4,095 row numbers on a single insertion.
 
-The generated `symbol` rule checks whether a slot can be read or a name is fresh. Short names see only earlier functions in the current module block. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
+The [Omega symbol rule](bootstrap/expr.omega) sees the declaration slot on a hit and zero on a miss, for both reads and bindings.
+For example, after `let ordered=x;`, the right side of `let ordered=ordered;` reads the existing slot.
+The binding then fails because that slot is already taken.
+Short names see only earlier functions in the current module block. Export names are unique across the workspace.
+Rust stores the sorted index separately from declaration order. [Verus](src/syntax.rs) checks both positions and that a rejected binding leaves the table unchanged.
 
 Rust, Verus, MM0, MM1 and SMT layouts share the generated `render_step`.
 It checks each raw value before narrowing it to a byte. For example,

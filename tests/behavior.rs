@@ -212,6 +212,8 @@ fn block_checks_rhs_before_binding_and_then_checks_terminator() {
         ("let x=missing;", "TYPE_ERROR: unbound missing"),
         ("let copy=copy;", "TYPE_ERROR: unbound copy"),
         ("let x=x", "TYPE_ERROR: reassignment"),
+        ("let ordered=x; let ordered=ordered;", "TYPE_ERROR: reassignment"),
+        ("let ordered=x; let ordered=missing;", "TYPE_ERROR: unbound missing"),
         ("let copy=x", r#"PARSE_ERROR: expected ;, got "return""#),
         ("let result=x;", "PARSE_ERROR: invalid identifier result"),
         ("let copy=x; while x>=1", "PROOF_GAP: loop must be the first statement of a scalar function"),
