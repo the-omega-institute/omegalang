@@ -327,6 +327,26 @@ each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
 assumes the host supplies the actual tokens and binds the returned SSA values.
 
+When Omega selects return, the loop delivers the ready value without
+consuming the next token. Verus tracks its scalar or register shape,
+width and ordered SSA operands from the read, completed fold or typed
+operation through the handoff. Parentheses preserve this record. Closing
+a register appends the last operand to the saved prefix. In
+[`xor_site`](bootstrap/rewrite.omega) the first two slots are temporary 7
+and parameter 2. Swapping them violates the return contract even when
+the words happen to be equal. The proof depends on the typed operation
+supplying the correct value. These records are erased before execution.
+
+The reducer hands arithmetic, selection, byte and completed call requests
+directly to the same evaluator. For addition and subtraction, Verus relates
+the emitted words to the requested operator and the two operands. For a
+selection it checks the requested `==` or `<=` and both arms for each lane,
+including a reused result. The evaluator passes the same comparison to
+`Pair::selection` and `Pair::choose`. The host lends the current mode,
+lengths, index and equivalences, then stores the updated table and retry
+flag. The proof relies on those inputs and bindings being accurate and
+on reads satisfying the tables and emitted nodes.
+
 [Call resolution](src/syntax.rs) matches the full name and module path
 against the visible exports. The [call rule](bootstrap/operand.omega)
 rejects a hidden export before checking whether its body loops or has
