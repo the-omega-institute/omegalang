@@ -319,6 +319,36 @@ fn function_actions_keep_call_scope_and_isolate_fallback_computation() {
 }
 
 #[test]
+fn preconditions_guards_and_saved_clauses_use_the_signature_order() {
+    use front::Atom::{Const, Param};
+    let src = "fn debit(z:U64,cost:U64)->(bool,U64)
+        witness(z=4,cost=1) requires 1<=cost && z<=9
+        ensures result.0==true ==> (z>=cost && result.1==z-cost)
+        ensures result.0==false ==> (exists i in 0..1 => z<cost) && result.1==z
+        {if z>=cost {return (true,z-cost);} else {return (false,z);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.requires, [(Const(1),Param(1)),(Param(0),Const(9))]);
+    assert_eq!(f.guard, [(Param(1),Param(0))]);
+    assert_eq!(f.fallback, [Param(0)]);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for z in 0..=10 {
+        for cost in 0..=10 {
+            let inputs = [z,cost];
+            let actual = native::interpret(&f,&inputs);
+            let observed = circuit.observe(&inputs);
+            if cost == 0 || z > 9 {
+                assert!(actual.is_err() && observed.is_err(), "{inputs:?}");
+            } else {
+                let want = (z >= cost, vec![z.checked_sub(cost).unwrap_or(z)]);
+                assert_eq!(actual.unwrap(),want);
+                assert_eq!(observed.unwrap(),want);
+            }
+        }
+    }
+}
+
+#[test]
 fn guard_extends_the_precondition_prefix_without_evaluating_success_on_failure() {
     let src = "fn take(x:Nat[128],y:Nat[128])->(bool,Nat[128])
         witness(x=[0,1],y=[1,0]) requires y<=y
