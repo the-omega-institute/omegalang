@@ -76,6 +76,15 @@ struct Context<'a> {
 }
 
 impl Env<'_> {
+    // verus-boundary 3d21cabd86f9b934927f54c2117417f2eda061b5bf001f522d89bd407470b2e5 Supply the lexical symbols, signature, call scope and contract mode for one read.
+    fn operands(&self) -> column::OperandScope<'_> {
+        let ctx = self.context;
+        column::OperandScope {
+            names: self.names, types: ctx.types, binding: ctx.binding, lane: None,
+            pair: ctx.pair_result, width: ctx.default_bits, prior: ctx.prior, mode: ctx.contract_mode,
+        }
+    }
+
     // verus-boundary a5f31d269de8fc8f09336ff879588bf10b8c4fa4302193cd7047a390f5af9d75 Submit the verified binding's width check or report capacity at the original token.
     fn intern(&self, nodes: &mut Nodes, node: Node, token: usize, retry: bool, width: Option<u16>) -> Result<Atom> {
         nodes.index.bind_checked(&mut nodes.ordered, node, self.context.node_base,
@@ -160,25 +169,23 @@ struct Locals<'a, 'env> {
 }
 
 impl<'src> column::LocalHost<'src> for Locals<'_, '_> {
-    // verus-boundary 12b42b324144158ff9f8edc0575e787afaccdd8af0bd902f8646df87c8d9f991 Lend the current scope to one expression without cloning or inserting its destination.
+    // verus-boundary 6b16c41440420e84f6b80e8ec4ddebf6dc1fc7a0d43330532682a5e01904d6fc Lend the current scope to one expression without cloning or inserting its destination.
     fn expression(&mut self, at: &mut column::Cursor<'src>, names: &Symbols<Value>) -> Result<Value> {
         let vars = Env { names, context: self.context };
-        at.expr(&vars, self.nodes, None, self.used)
+        let mut host = Bindings { vars: &vars, nodes: self.nodes, token: at.position, retry: false };
+        column::evaluate_expression(at, &mut host, vars.operands(), self.used)
+            .map_err(|e| at.expr_error(e))
     }
 }
 
-impl<'src> column::ClauseHost<'src> for Bindings<'_, '_> {
-    // verus-boundary 248e51e452c46632c654ca33f28d73cded92cf170e1dc3dc67915731f6c3afdb Evaluate one requested term and report the starting SSA length, cursor and width use.
-    fn term(&mut self, at: &mut column::Cursor<'src>, width: &mut bool,
-        name: &'src str, index: Option<usize>) -> Result<(Value,usize)>
-    {
-        let before = self.nodes.ordered.len();
-        at.expr(self.vars, self.nodes, index.map(|i| (name, i)), width).map(|v| (v,before))
-    }
+impl column::ClauseHost for Bindings<'_, '_> {
+    // verus-boundary 31f4ec05e66715f304c99768bb3d6b2d214e57b6650ed47a6b974b5f27a8577b Report the ordered SSA length before either side of a relation is read.
+    fn node_count(&self) -> usize { self.nodes.ordered.len() }
 
-    // verus-boundary 5e9448845b0c80f71735761b03814e85ecec21a5962f37113b82b0bca54fd8bc Keep the operator's end position and provide the stored body length.
+    // verus-boundary aa8fb7e84bbd3ba2432b541122e76d94df4cb5a0c363beb1bec523c2fd0c9710 Reset the binding cursor and retry flag and report the original body length.
     fn begin_relation(&mut self, end: usize) -> usize {
         self.token = end;
+        self.retry = false;
         self.nodes.body_len
     }
 }
@@ -283,60 +290,31 @@ fn return_error(e: column::ReturnError) -> String {
     }.into()
 }
 
-impl column::CallHost for Evaluation<'_, '_> {
-    // verus-boundary 5f6f80f23a1ba0b3b10f963147ddcda2209dd98a1b1fd45b6eab7184a97cf5e3 Record each substituted node and return the caller's actual SSA binding.
+impl column::CallHost for Bindings<'_, '_> {
+    // verus-boundary 490a594ee78b7c871de609b0cd6e28ebf6495a6feb6468a2b1bdc59a654110dc Record each substituted node and return the caller's actual SSA binding.
     fn intern(&mut self, node: Node) -> std::result::Result<Atom, column::InlineError> {
-        self.outer.intern(self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
+        self.vars.intern(self.nodes, node, self.token, false, None).map_err(column::InlineError::Host)
     }
 
-    // verus-boundary 00306c9a8e8d295e108367896f643c68d12d5079f8371e9bf5651e0ab473b9dd Submit bounds in arrival order and keep the first reason for each key.
+    // verus-boundary d46f60f60c3597f3a24517feeb2e5dc87f3a35d01e68840881244c0b5825bd4a Submit bounds in arrival order and keep the first reason for each key.
     fn submit(&mut self, (key, reason): (Bound, Option<column::Origin>)) -> std::result::Result<(), column::InlineError> {
-        self.outer.obligation(column::Local::Call((key,reason)), self.token)
+        self.vars.obligation(column::Local::Call((key,reason)), self.token)
             .map_err(column::InlineError::Host)
     }
 }
 
-struct Evaluation<'a, 's> {
-    outer: &'a Env<'s>,
-    nodes: &'a mut Nodes,
-    token: usize,
-    retry: bool,
-}
-
-impl Evaluation<'_, '_> {
-    // verus-boundary 1d4b41f752a3d46bcbb50c54ed6a8f50217b046ffd7c1c2e3f50295a6033e868 Use the active fold or caller environment at the current source position.
-    fn bindings(&mut self) -> Bindings<'_, '_> {
-        Bindings {
-            vars: self.outer,
-            nodes: self.nodes, token: self.token, retry: self.retry,
-        }
-    }
-}
-
-impl column::WordHost for Evaluation<'_, '_> {
-    // verus-boundary 8582cf87c12aadbf109a70aebf9f66a9966743f1845183c7a82f810b028ab3b8 Forward each generated operation to the same SSA index as comparisons.
-    fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom> {
-        self.bindings().bind(node,width)
-    }
-
-    // verus-boundary 1c410273b8e60bf5e7ca0e25774adaed8c6e217b9a1e7d4b2d838e7a13d7f72c Keep each generated width, index or exactness check at the requested token.
-    fn check(&mut self, value: Atom, limit: column::WordLimit) -> Result<()> {
-        self.bindings().check(value,limit)
-    }
-}
-
-impl column::EvalHost for Evaluation<'_, '_> {
+impl column::EvalHost for Bindings<'_, '_> {
     // verus-boundary 1d65bcd30de2959168921b9024bfd70e96633e08588fe360390e001de1dabf2d Reset the token and projection retry flag before binding a node.
     fn begin(&mut self, token: usize) {
         self.token = token;
         self.retry = false;
     }
 
-    // verus-boundary 5b4a49fa9b42f294868e48974b0657d7c1f8d3cee3d623c4b4d7f18d9bf4f735 Lend the current mode, body lengths, index and equivalences to one selection.
+    // verus-boundary 3a7d60cc54ebad45659e4bc87979a0727e0f1d27c18360e08fef18ca33ab8f4f Lend the current mode, body lengths, index and equivalences to one selection.
     fn take_views(&mut self) -> (u64,usize,usize,&column::NodeIndex,column::Projections) {
         let nodes = &mut self.nodes;
         let views = std::mem::replace(&mut nodes.projections,column::projections());
-        (self.outer.context.contract_mode,nodes.body_len,nodes.ordered.len(),&nodes.index,views)
+        (self.vars.context.contract_mode,nodes.body_len,nodes.ordered.len(),&nodes.index,views)
     }
 
     // verus-boundary ff26c1a60df9b7dacb2d474a213b4e4257b1f82100b22ee5efdddd3fd759435e Restore the same table and the generated retry flag before binding any result node.
@@ -394,27 +372,10 @@ impl<'a> column::Cursor<'a> {
         }
     }
 
-    // verus-boundary 34951534d4cc5d09c3ae1b8891cf2b89392f64eeb36b1a819ecb43b804d4a9ce Supply the lexical environment and format the first rejected operand or evaluation.
-    fn expr(
-        &mut self,
-        outer: &Env,
-        nodes: &mut Nodes,
-        outer_lane: Option<(&str, usize)>,
-        used: &mut bool,
-    ) -> Result<Value> {
+    // verus-boundary 19742fb87cd084138ce85dc9f1afd372c790f3731be426daacb2b2544151611d Format the evaluator's first error at the current token without advancing the cursor.
+    fn expr_error(&self, err: column::ReadError<'_, '_>) -> String {
         use column::{ExprError as Error, PrefixError as E, OperandError::*, ReadError};
-        let token = self.position;
-        let context = outer.context;
-        let base = column::OperandScope {
-            names: outer.names, types: context.types, binding: context.binding,
-            lane: outer_lane.map(|(k,i)| (k.as_bytes(),i as u64)),
-            pair: context.pair_result, width: context.default_bits,
-            prior: context.prior, mode: context.contract_mode,
-        };
-        let answer = column::evaluate_expression(self, &mut Evaluation {
-            outer, nodes, token, retry: false,
-        }, base, used);
-        answer.map_err(|err| match err {
+        match err {
             ReadError::Call(column::CallError::Hidden, name, token) =>
                 format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"),
             ReadError::Call(column::CallError::Shape, name, _) =>
@@ -457,7 +418,7 @@ impl<'a> column::Cursor<'a> {
                 Error::Mark(mark, offset) => format!("PARSE_ERROR: expected {}, got {:?}",
                     spelling(0, mark as usize), self.tokens.get(offset).map_or("", |t| t.raw)),
             },
-        })
+        }
     }
     // verus-boundary 723f4f2f5d670d2b6790fda65afd9011b6358ef01196c0bc9eb9bd6371894fb0 Format the rejected header at the supplied cursor.
     fn header_at(word: &str, error: column::HeaderError<'_>) -> String {
@@ -470,13 +431,13 @@ impl<'a> column::Cursor<'a> {
             Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
         }
     }
-    // verus-boundary 0dbca3159483660ece2eccac15457cc0e9883c7337bfc104630353cce9b743ed Supply the lexical scope and format the first reported clause error.
+    // verus-boundary 28ee43cb20eff32571b83d7ac8c4ba620862706b583918d298b772c13c7fadef Supply the lexical scope and format the first reported clause error.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound], used: &mut bool,
     ) -> Result<column::ClauseRows> {
         use column::ClauseError::*;
         let mut host = Bindings { vars, nodes, token: self.position, retry: false };
-        self.clauses(&mut host, used, vars.names, vars.context.binding, mode, guard)
+        self.clauses(&mut host, used, vars.operands(), mode, guard)
             .map_err(|e| match e {
                 Header(e) => Self::header_at(self.peek(), e),
                 Eof => "PARSE_ERROR: unexpected end of file".into(),
@@ -484,7 +445,7 @@ impl<'a> column::Cursor<'a> {
                 Shape(code) => Value::pair_error(code),
                 Relation(column::RelationError::Computed) => "PROOF_GAP: computed predicate operand".into(),
                 Relation(column::RelationError::Host(e)) => e,
-                Host(s) => s,
+                Expression(e) => self.expr_error(e),
                 Coverage => "PROOF_GAP: guard coverage".into(),
                 Mismatch => "PROOF_GAP: failure guard differs from contract".into(),
                 Close => format!("PARSE_ERROR: expected ), got {:?}", self.peek()),

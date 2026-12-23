@@ -13304,6 +13304,38 @@ fn assembled_premises_reach_the_native_assertion_and_the_witness_in_order() {
 }
 
 #[test]
+fn comparison_terms_share_the_range_lane_and_keep_the_literal_on_its_own_side() {
+    use front::Atom::{Const, Param};
+    let source = "fn cap(p:Reg[2],q:Reg[2])->Reg[2] witness(p=[3,1],q=[3,2])
+        requires forall i in 0..2 => (p[i]<=q[i]) && ((003)>=q[i])
+        ensures result==p {return p;}";
+    let fs = front::parse(source).unwrap();
+    let f = &fs[0];
+    assert_eq!(f.requires, [
+        (Param(0), Param(2)), (Param(2), Const(3)),
+        (Param(1), Param(3)), (Param(3), Const(3)),
+    ]);
+    let circuit = finite::encode(f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    let valid = [3, 1, 3, 2];
+    assert_eq!(native::interpret(f, &valid).unwrap(), (true, vec![3, 1]));
+    assert_eq!(circuit.observe(&valid).unwrap(), (true, vec![3, 1]));
+    for bad in [[3, 1, 2, 2], [3, 3, 3, 2], [3, 1, 4, 2], [3, 1, 3, 4]] {
+        assert!(native::interpret(f, &bad).is_err());
+        assert!(circuit.observe(&bad).is_err());
+    }
+    let (_, script) = proof::emit("", &fs).unwrap();
+    let steps: Vec<_> = script.lines().map(str::trim)
+        .filter(|s| s.starts_with("(arithmetic 'cap_")).collect();
+    assert_eq!(steps, [
+        "(arithmetic 'cap_witness 's 3 3 0)",
+        "(arithmetic 'cap_trace1 's 3 3 0)",
+        "(arithmetic 'cap_trace2 's 2 1 1)",
+        "(arithmetic 'cap_sound 's 3 2 1)",
+    ]);
+}
+
+#[test]
 fn assembled_functions_keep_only_their_own_limits_and_obligations() {
     use front::Atom::{Const, Param};
     let src = "fn bounded(x:Nat[8])->Nat[8] witness(x=3) requires x<=6 ensures result==x {return x;}
