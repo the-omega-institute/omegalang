@@ -1853,11 +1853,20 @@ erased at build time. The loop reads only the requested positions.
 [Program rules](bootstrap/program.omega) schedule the [Rust templates](bootstrap/rust.omega) for a standalone program, library or driver. The proof writer uses the same definition order, and the driver dispatches by that order. Only a library scans for a countdown to enable the loop feature. `function_plan` supplies the number of predicate nodes to render once for the Verus contract. Executable predicates and preconditions still run before an early return. For example, a guarded difference of 1 and 2 returns the fallback before attempting subtraction. Only the active path runs the body and checks its local bounds. Long driver templates are split at line boundaries. List punctuation is fixed once per list.
 
 [outputs](bootstrap/emit.omega) pairs each Rust destination with its
-writer mode and assigns the MM0, MM1 and MMB slots. The isolated
-translator uses the first two proof slots for text. The full compiler
-uses all three for the initial proof and each replay group. Verus checks
-the plan and order. Rust supplies the file names, runs the external tools
-and publishes the files.
+writer mode and assigns the MM0, MM1 and MMB slots. The full compiler
+uses all three for the initial proof and each replay group. The isolated
+translator uses `source_files` in the same module to select MM0, MM1
+and three Rust texts.
+
+For example, instantiate `reflect` at 8 bits and then 16 bits. With
+`x=0, span=256`, driver ID 0 must reject the input and ID 1 must return
+256. Reversing the declaration order must reverse those outcomes.
+Checking the proofs individually cannot detect a swap of the driver IDs.
+The [isolated translation entry](src/column.rs) passes the ordered exports
+directly to both writers. Verus checks the slots, modes and shared function
+order through the five in-memory byte streams. The [Rust host](src/selfhost.rs)
+supplies the vocabulary, source, genesis and tactic, formats errors and writes
+the named files. The full compiler invokes external tools separately.
 
 For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Each trace program borrows its own witness. Only replay supplies an independent input row. Verus connects every definition's paired text to a complete execution on its own witness. For replay, each new row uses the input at its absolute number minus the batch offset. A deferred row is checked at the cut and its exact cells come first in the next part. This relies on the Rust caller passing on the program, pending cells and batch unchanged. The proofs start at the supplied SSA and templates. Independent checkers verify the resulting proofs.
 

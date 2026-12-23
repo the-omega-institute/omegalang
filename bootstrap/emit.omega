@@ -20,6 +20,17 @@ fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[25]
         select(finite==1,1,0),2,select(replay==1,3,0),4];
 }
 
+// The isolated producer keeps the two proof texts and the three Rust
+// writers, in order. The full compiler owns the binary certificate.
+fn source_files(n:U64) -> Reg[8]
+    witness(n=2)
+    requires 1<=n
+    ensures result==[4,5,2,1,3,2,7,0]
+{
+    let p=outputs(1,0,0,n);
+    return [p[11],p[19],p[13],p[14],p[15],p[16],p[17],p[18]];
+}
+
 // Read offset i of the selected layout. Zero terminates the stream.
 // Each @ consumes the next argument, in order, without rescanning it.
 

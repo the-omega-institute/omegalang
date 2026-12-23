@@ -290,7 +290,8 @@ impl TraceProgram<'_> {
     // No previous row supplies a temporary or a comparison.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), old(temps).len() == 0, old(cells).len() == 0,
-        ensures r.is_ok() ==> replay.is_some() ==> replay.unwrap().len() == self.witness.len(),
+        ensures r.is_ok() ==> self.prefix <= self.nodes.len(),
+            r.is_ok() ==> replay.is_some() ==> replay.unwrap().len() == self.witness.len(),
             r.is_ok() ==> self.complete_row(if replay.is_some() { replay.unwrap() } else { self.witness },
                 final(temps)@, final(cells)@, r.unwrap()),
             r.is_ok() ==> self.row_for(if replay.is_some() { replay.unwrap()@ } else { self.witness@ },
@@ -1180,6 +1181,7 @@ verus! {
         &&& log.len() <= fs.len()
         &&& forall|j:int| 0 <= j < log.len() ==> {
             &&& (#[trigger] log[j]).result.is_ok()
+            &&& fs[j].valid()
             &&& fs[j].reported(log[j].phases,Ok(()))
         }
     }
@@ -1260,6 +1262,7 @@ pub(crate) fn proof_plan() -> [u64; 8] {
     }), match r {
         Ok(()) => {
             &&& 2 <= final(cells).len()
+            &&& f.valid()
             &&& f.witnessed(final(cells)@)
             &&& final(block).used == old(block).used + final(cells).len()
             &&& final(block).used <= 4072
@@ -1287,7 +1290,7 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
             block.used <= 4072,
             !recorded || loaded.is_some(),
             verus_proof_expr!(if loaded.is_some() { f.reported(log@,Ok(())) } else { log@.len() == 0 }),
-            verus_proof_expr!(recorded ==> f.witnessed(cells@)),
+            verus_proof_expr!(recorded ==> f.valid() && f.witnessed(cells@)),
             verus_proof_expr!(match &loaded {
                 Some(p) => f.prepared(p),
                 None => true,
@@ -1326,6 +1329,7 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
         forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source),
     ensures match r {
         Ok(pair) => units_written(fs,final(replies)@) && final(replies)@.len() == fs.len()
+            && valid_functions(fs)
             && complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@),
         Err(UnitError::Pair(_)) => units_written(fs,final(replies)@)
             && (final(replies)@.len() == 0 || final(replies)@.len() == fs.len()),
@@ -1406,6 +1410,9 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
                         assert(row_text(t@,8,seq![],before@.script@,pair.1@));
                         reveal(complete_proofs);
                         assert(complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@));
+                        assert forall|k:int| 0 <= k < fs.len() implies #[trigger] fs[k].valid() by {
+                            assert(replies@[k].result.is_ok());
+                        }
                     }
                     Ok(pair)
                 }
@@ -3979,13 +3986,24 @@ pub struct OutputPlan {
 ))]
 fn writer(slot: u64, mode: u64) -> Option<Writer> {
     if slot == 0 { return None; }
-    let mode = match mode {
+    if mode == 3 { return Some(Writer::Proof); }
+    Some(Writer::Rust(slot as usize,rust_mode(mode)))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 2,
+    ensures r == match mode {
         0 => RustFile::Program,
         1 => RustFile::Module,
-        2 => RustFile::Driver,
-        _ => return Some(Writer::Proof),
-    };
-    Some(Writer::Rust(slot as usize,mode))
+        _ => RustFile::Driver,
+    },
+))]
+pub(crate) fn rust_mode(mode: u64) -> RustFile {
+    match mode {
+        0 => RustFile::Program,
+        1 => RustFile::Module,
+        _ => RustFile::Driver,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10178,7 +10196,7 @@ impl Compiled {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.len() == fs.len(), forall|i:int| 0 <= i < fs.len() ==>
-        #[trigger] r@[i].from_definition(&fs[i]),
+        #[trigger] r@[i].from_definition(&fs[i]) && r@[i].source == &fs[i],
 ))]
 pub(crate) fn backend_functions(fs: &[Compiled]) -> Vec<BackendFunction<'_>> {
     let mut units: Vec<BackendFunction<'_>> = Vec::with_capacity(fs.len());
