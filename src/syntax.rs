@@ -6826,10 +6826,13 @@ struct FunctionRead<'a,H> {
 pub(crate) type Premises = (Seq<(Atom,Atom)>,usize);
 
 #[cfg(verus_keep_ghost)]
+pub(crate) type Tables = (Seq<Node>, Seq<Check>);
+
+#[cfg(verus_keep_ghost)]
 verus! {
     impl<'a,H: BodyHost<'a>> FunctionRead<'a,H> {
         pub closed spec fn ready(&self, h: Opening<'a>, start: Cursor<'a>, at: Cursor<'a>, done: u64,
-            source: Option<Premises>) -> bool {
+            source: Option<Premises>, parsed: Option<Definition>) -> bool {
             let i = h.input;
             let src = start.tokens@;
             let offset = self.post.position - start.position;
@@ -6859,7 +6862,7 @@ verus! {
             }
             &&& done == 6 ==> {
                 let d = self.body.unwrap();
-                &&& self.body.is_some() && at.position > start.position
+                &&& self.body.is_some() && self.body == parsed && at.position > start.position
                 &&& d.keep == d.countdown.is_none()
                 &&& d.countdown.is_some() ==> !self.sig.pair && !self.sig.output.reg && self.same && self.count == 1
                 &&& !self.sig.pair ==> d.guard.len() == 0 && d.out.fallback.len() == 0
@@ -6885,6 +6888,16 @@ pub(crate) enum DefinitionError<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    impl Definition {
+        pub(crate) closed spec fn retained(&self, f: Compiled, tables: Tables) -> bool {
+            &&& f.nodes@ == tables.0 && f.guard == self.guard && f.predicate_len == self.prefix
+            &&& f.result == self.out.result && f.fallback == self.out.fallback
+            &&& f.post == self.out.post && f.otherwise == self.out.otherwise
+            &&& f.countdown == self.countdown
+            &&& f.checks@ == if self.countdown.is_some() { Seq::empty() } else { tables.1 }
+        }
+    }
+
     // The input words must be those read at the signature's own token offsets.
     impl<'a> Opening<'a> {
         #[verifier::opaque]
@@ -6940,6 +6953,7 @@ impl<'a> Cursor<'a> {
             let (f,_,n) = r.unwrap();
             &&& n == f.nodes.len()
             &&& final(source)@.is_some() && final(source)@.unwrap().1 <= final(self).position
+            &&& final(parsed)@.is_some() && final(parsed)@.unwrap().retained(f,final(tables)@)
             &&& suffix_of(*old(self),*final(self)) && well_marked(*final(self))
             &&& final(self).position > old(self).position
             &&& exists|h: Opening<'a>, at: Cursor<'a>| {
@@ -6952,7 +6966,9 @@ impl<'a> Cursor<'a> {
     ))]
     pub(crate) fn read_function<H: BodyHost<'a>>(&mut self, types: &Symbols<Type>,
         binding: Option<(&'a [u8],u64)>, words: &Vocabulary, store: H::Storage,
-        #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Premises>>)
+        #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Premises>>,
+        #[cfg(verus_keep_ghost)] parsed: &mut Ghost<Option<Definition>>,
+        #[cfg(verus_keep_ghost)] tables: &mut Ghost<Tables>)
         -> Result<(Compiled,bool,usize),DefinitionError<'a>>
     {
         use ContractError::*;
@@ -6975,7 +6991,7 @@ impl<'a> Cursor<'a> {
                     head@.is_some() && read.is_some() && well_marked(*self)
                     && head@.unwrap().0.header_for(*old(self),head@.unwrap().1,binding,types)
                     && match &read {
-                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@),
+                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@,parsed@),
                         None => false,
                     }),
             ]);
@@ -7008,12 +7024,15 @@ impl<'a> Cursor<'a> {
                 7 => {
                     let f = read.unwrap();
                     let (nodes,checks) = f.host.finish();
+                    #[cfg(verus_keep_ghost)]
+                    { *tables = verus_exec_expr!(Ghost((nodes@,checks.rows()))); }
                     let n = nodes.len();
                     let output = f.body.unwrap().assemble(f.name.to_string(), f.sig, f.count, f.witness,
                         f.pre, nodes, checks.ordered(), Vec::new());
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         let (h,start) = head@.unwrap();
+                        assert(parsed@.unwrap().retained(output,tables@));
                         delivered(*old(self),start,*self,h,binding,types,output,source@.unwrap());
                     }
                     return Ok((output,f.used,n));
@@ -7032,7 +7051,14 @@ impl<'a> Cursor<'a> {
                             },
                             Err(e) => Some(Host(e)),
                         },
-                        3 => { append_limits(&mut f.pre,&f.implicit); None },
+                        3 => {
+                            append_limits(&mut f.pre,&f.implicit);
+                            #[cfg(verus_keep_ghost)]
+                            proof! {
+                                assert(f.pre@ == with_limits(source@.unwrap().0,f.implicit@,f.implicit.len() as int));
+                            }
+                            None
+                        },
                         4 => match predicate_end(f.host.predicate_nodes(),0,false) {
                             Ok(n) => { f.prefix = n; None },
                             Err(_) => Some(Return(ReturnError::Predicate)),
@@ -7052,7 +7078,12 @@ impl<'a> Cursor<'a> {
                             let key = words.word(0,layout(2) as usize);
                             match definition(self,&mut f.post,f.sig.output,f.sig.pair,f.count,
                                 f.same,f.prefix,f.sig.names[0],binding,key,&mut f.host,&mut f.used) {
-                                Ok(d) => { f.body = Some(d); None },
+                                Ok(d) => {
+                                    #[cfg(verus_keep_ghost)]
+                                    { *parsed = verus_exec_expr!(Ghost(Some(d))); }
+                                    f.body = Some(d);
+                                    None
+                                },
                                 Err(e) => Some(e),
                             }
                         },

@@ -672,6 +672,11 @@ from the same header. For two 8-bit inputs with `y >= x && y <= 255`,
 the reader keeps `x <= y` and `y <= 255` and adds just `x <= 255`.
 This proof assumes the host supplies the actual operands, nodes, scope
 and cursor and returns the rows from the requested predicate read.
+Verus also compares the final guard, success and fallback words, both
+postconditions, predicate length and countdown with the definition
+returned by the body reader. It checks the node order against the table
+supplied by the host. Changing a result word after assembly can otherwise
+change both the generated Rust and its specification together.
 The body plan retains local checks for ordinary and flagged returns.
 A countdown carries its own exit proof. [read_function](src/syntax.rs)
 keeps the signature and witness while the body reader borrows the scope.
