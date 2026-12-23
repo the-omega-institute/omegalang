@@ -248,8 +248,8 @@ extend the prefix of nodes required by the checks.
 
 [predicate_step](bootstrap/decl.omega) admits only the high subtraction
 outputs used for comparisons. The guard continues at the end of the
-preconditions. Verus checks the scan assuming the host preserves that
-prefix. Rust supplies a separate empty node table for the fallback.
+preconditions. Verus checks the scan and preservation of that
+prefix. The parser starts the fallback with an empty node table.
 The return check rejects a computed fallback even when the successful
 branch already computed the same expression.
 [Omega](bootstrap/wiring.omega) selects all fallback lanes for this
@@ -325,7 +325,7 @@ addition must wait for the grouped value. Rust holds the stack and
 dispatches typed requests. Without reading tokens or advancing a fold,
 each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
-assumes the host supplies the actual tokens and binds the returned SSA values.
+assumes the host supplies the actual tokens.
 
 When Omega selects return, the loop delivers the ready value without
 consuming the next token. Verus tracks its scalar or register shape,
@@ -641,7 +641,7 @@ when the contract asks for `[x,x]`. The mismatch reaches the proof checker.
 Verus checks the consumed spans, binding order, return value, flag and
 closing tokens. It proves that a successful block restores the original
 parameter names, values and index. [Rust](src/front.rs) supplies the
-environment and manages the shared or separate node store. A parse
+initial environment. A parse
 error discards the entire definition.
 
 For `let q=p; let k=axis; return q[k];`, the [name resolver](bootstrap/decl.omega)
@@ -689,9 +689,19 @@ from the same header. For two 8-bit inputs with `y >= x && y <= 255`,
 the reader keeps `x <= y` and `y <= 255` and adds just `x <= 255`.
 Verus also compares the final guard, success and fallback words, both
 postconditions, predicate length and countdown with the definition
-returned by the body reader. It checks the node order against the table
-supplied by the host. Changing a result word after assembly can otherwise
-change both the generated Rust and its specification together.
+returned by the body reader.
+
+The [parser](src/syntax.rs) owns the ordered SSA nodes, their lookup
+index and the checks from the first premise through assembly. Each
+binding keeps the original table or appends the requested node. Verus
+records the successful body at return and checks that assembly delivers
+the same nodes in order. This record takes no space in the executable.
+For example, [pull_site](bootstrap/rewrite.omega) consumes the last
+matching site in `pull_site(6,1,6,3)` and returns `[1,0,3]`. Replacing
+the decrement with subtraction of zero during delivery yields `[1,1,3]`.
+A specification produced from the altered table could agree with that
+result. Comparing the delivered nodes with the saved body detects the
+change.
 The body plan retains local checks for ordinary and flagged returns.
 A countdown carries its own exit proof. [read_function](src/syntax.rs)
 keeps the signature and witness while the body reader borrows the scope.
@@ -700,9 +710,9 @@ order, input count, output type and exact witness words read from that
 header. Swapping the inputs of a witnessed subtraction changes its meaning
 even when the types and lengths agree. The [Omega branch rule](bootstrap/validation.omega)
 requests separate storage for both the fallback body and its equality.
-The proof assumes Rust supplies the actual tokens, prior exports, SSA
-bindings and valid check table. Verus checks the table order and cursor
-boundaries.
+The proof still assumes the outer declaration reader supplies the actual
+tokens, prior exports, scope and starting count and passes the assembled
+function on unchanged except for the requested instance name.
 
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
@@ -720,7 +730,7 @@ establish use of the width in a precondition or body. Reading that type
 only in a postcondition leaves the parameter unused. Verus checks that
 a successful expression advances the cursor and preserves any previous
 use of the width. It assumes [Rust](src/front.rs) supplies the correct
-initial scope and binds the actual SSA nodes.
+initial scope.
 
 Rust supplies the current instruction and both leading token marks,
 using zero for an empty stream. [Omega](bootstrap/tokens.omega) selects
@@ -753,9 +763,9 @@ contract. Both bindings extend the original parameters. [Omega](bootstrap/valida
 compares the final shared node count with the count at body return.
 The fallback block and its equality must each end with zero nodes.
 A countdown reads the original two streams, returns parameter zero and
-advances the body by 22 tokens. The proofs assume [Rust](src/front.rs)
-lends the correct node stores, honors the requested expression cache
-settings and reports their lengths accurately. The expression reader
+advances the body by 22 tokens. Returning from a separate clause restores
+the previous nodes and keeps the accumulated checks. Verus checks both
+properties and the lengths reported to the clause reader. The expression reader
 passes the clause mode directly to selection.
 
 [Omega](bootstrap/body.omega) chooses the quantifier, range frame and
@@ -1389,9 +1399,8 @@ width check. Only appending spends a slot.
 [Verus](src/ir.rs) checks the lookup, the optional probe, the returned
 slot and width obligation, and preservation of the original body and its
 cached representatives. Equivalence assumes the values satisfy the body's
-operations and literal values. [Rust](src/front.rs) supplies the previous
-node count, body boundary and contract phase and submits the returned
-obligation.
+operations and literal values. [NodeStore](src/syntax.rs) uses its ordered
+nodes and saved body boundary and submits the returned obligation.
 
 A fold that starts at zero may specify its sum as `x[0]+x[1]+x[2]`.
 Successful contracts try the original SSA keys first. On a miss,
@@ -1743,9 +1752,9 @@ words use the same substitution. The proof trace records requests before
 deduplication and is erased at build time.
 
 [Rust](src/front.rs) provides the resolved body, types and exact lengths.
-The proof assumes the caller records the requested nodes, returns their
-actual SSA bindings and submits each resulting bound. Verus checks that
-the inlined rows carry their original order and origin. At 4,096 entries
+[NodeStore](src/syntax.rs) registers substituted nodes and bounds.
+Verus checks the returned bindings and preserves the order and origin
+of the inlined rows. At 4,096 entries
 a duplicate still fits and a new pair fails.
 
 [For multiword addition and subtraction](bootstrap/expr.omega), `binding` rejects incompatible storage before `limb_source` reads a word or supplies zero above an unsized literal. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
@@ -1759,7 +1768,7 @@ values follow the SSA operations and the supplied comparisons hold.
 [Rust](src/proof.rs) supplies preconditions and adds guards only on the
 success path. The finite circuit still checks the actual result and carry.
 
-[Verus](src/syntax.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [Rust](src/front.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds and diagnostics. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
+[Verus](src/syntax.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [The expression reader](src/syntax.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
 
 [Rust templates](bootstrap/rust.omega) supply scalar statements and operand references for Rust and Verus. [Emission rules](bootstrap/emit.omega) supply MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
@@ -1790,7 +1799,7 @@ corresponding rows and directory entries.
 [Verus](src/ir.rs) checks the order, coverage, exact hits, misses,
 insertion, suffix removal and reuse of the first representative. It also
 checks that exchanging the two inputs of an addition preserves its key
-and exact sum. [Rust](src/front.rs) supplies the local body, binds each
+and exact sum. [NodeStore](src/syntax.rs) maintains the local body, binds each
 temporary to its definition and records each new local check.
 
 [bind_value](bootstrap/ssa.omega) preserves a borrowed source's kind and
@@ -1870,8 +1879,8 @@ order, even when the lookup key sorts a sum. Guards can compute only
 subtraction borrows. Fallbacks read inputs or constants.
 
 [Verus](src/backend.rs) checks the ordered node fields, substitutions and
-branch restrictions. [Rust](src/front.rs) traverses words and source
-nodes, looks up names, interns nodes, stores results and reports errors.
+branch restrictions. [The parser](src/syntax.rs) traverses words and source nodes, looks up
+names, interns nodes and stores results. [Rust](src/front.rs) formats errors.
 
 [The token window](bootstrap/tokens.omega) receives lookahead bytes,
 the decoded value, width and source size. Omega classifies Unicode spaces,
