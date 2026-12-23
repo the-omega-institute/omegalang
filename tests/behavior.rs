@@ -5121,6 +5121,8 @@ fn pull_site_must_clamp_before_decrementing_even_when_empty() {
     let src = include_str!("../bootstrap/rewrite.omega");
     let site = |s: &str| front::parse(s).unwrap().into_iter().find(|f|f.name == "pull_site").unwrap();
     let f = site(src);
+    // A changed contract and body can agree on the wrong decrement.
+    assert!(matches!(f.nodes[4], column::Node::Binary(column::Op::Sub, _, column::Atom::Const(1))));
     proof::validate(&f).unwrap();
     let b = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();

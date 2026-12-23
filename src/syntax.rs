@@ -1831,7 +1831,9 @@ pub(crate) trait ClauseHost: EvalHost + RelationHost {
     fn node_count(&self) -> usize;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures final(self).bindings().len() == 0, final(self).equations().len() == 0,
+        requires old(self).coherent(),
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            final(self).bindings().len() == 0, final(self).equations().len() == 0,
             final(self).failure().is_none(),
     ))]
     fn begin_relation(&mut self, end: usize) -> usize;
@@ -1866,9 +1868,10 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), base.ready(), mode <= 4,
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(), mode <= 4,
             old(rows).names@ == *base.names,
-        ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            r.is_ok() ==> suffix_of(*old(self), *final(self))
             && final(rows).names@ == *base.names
             && old(self).position < final(self).position
             && final(rows).heads@ == if _first {
@@ -2087,9 +2090,10 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), base.ready(),
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(),
             mode <= 4,
-        ensures r.is_ok() ==> {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            r.is_ok() ==> {
             let ts = old(self).tokens@;
             let p = groups(ts,0,true,0,0).unwrap();
             let h = r.unwrap().starts();
@@ -2146,9 +2150,10 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), base.ready(),
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(),
             mode <= 4, n <= 64, mode == 4 ==> n > 0, initial <= 64, outer <= 64,
-        ensures r.is_ok() ==> {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            r.is_ok() ==> {
             &&& suffix_of(*old(self), *final(self))
             &&& final(self).position > old(self).position + outer
             &&& forall|k:int| 0 <= k < outer ==> #[trigger] old(self).tokens[
@@ -2179,6 +2184,7 @@ impl<'a> Cursor<'a> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 mode <= 4, n <= 64, initial <= 64, outer <= 64, depth <= 64,
                 verus_proof_expr!(&rows.names@ == base.names),
                 verus_proof_expr!(mode == 4 ==> n > 0 && rows.ordered.len() == 0),
@@ -2616,10 +2622,11 @@ verus! {
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).readable(),
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).readable(),
             env.ready(), old(fault)@.is_none(),
             statement_plan(if old(self).tokens.len() == 0 { 0 } else { old(self).tokens[0].body },branch,code),
-        ensures r.is_err() ==> {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            r.is_err() ==> {
             let ts = old(self).tokens@;
             let err = r.unwrap_err();
             let rows = final(log)@;
@@ -2703,6 +2710,7 @@ impl<'a> Cursor<'a> {
         while code[pc] != 3 {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self)) && ts == old(self).tokens),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self) && suffix_of(*old(self),*self)),
                 verus_proof_expr!(branch <= 2 && code[0] != 0 &&
@@ -2819,9 +2827,10 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2,
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), branch <= 2,
             env.ready(), old(names).readable(), old(log)@.len() == 0,
-        ensures r.is_ok() ==> {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            r.is_ok() ==> {
             let rows = final(log)@;
             let (start,end,scope,value) = rows.last();
             let base = old(self).position;
@@ -2851,6 +2860,7 @@ impl<'a> Cursor<'a> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self))),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self)),
                 verus_proof_expr!(suffix_of(*old(self),*self)), branch <= 2,
@@ -3087,10 +3097,6 @@ impl Procedure {
 // actual width and number of nodes in the selected environment.
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) trait BodyTrace {
-        spec fn initial_nodes(&self) -> Seq<Node>;
-    }
-
     impl Procedure {
         pub closed spec fn body_prefix(&self, h: Seq<(Phase,Option<Conditions>,Option<Value>,usize)>,
             prefix: usize, ret: Type, guard: &Conditions, end: usize,
@@ -3121,57 +3127,337 @@ verus! {
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait BodyTrace {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> BodyTrace for T {}
-
-pub(crate) trait BodyHost: BodyTrace + ClauseHost + Sized {
-    type Storage;
-    fn start(store: Self::Storage) -> Self;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.1.valid(),))]
-    fn finish(self) -> (Vec<Node>, Checks);
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r@ == self.initial_nodes(), r.len() <= 4096,
-    ))]
-    fn predicate_nodes(&self) -> &[Node];
-
-    fn seal(&mut self, size: usize);
-
-    // The host lends the append-only SSA table or a fresh store. It has no
-    // parameter table, source cursor, returned value or predicate rows.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures old(self).initial_nodes().len() <= final(self).initial_nodes().len(),
-            final(self).initial_nodes().take(old(self).initial_nodes().len() as int) == old(self).initial_nodes(),
-    ))]
-    fn shared(&mut self, views: bool) -> &mut Self;
-    fn detached(&self) -> Self;
+pub(crate) trait Diagnostics: Copy {
+    fn full(at: Full, token: usize) -> String;
     fn block_error(at: &Cursor<'_>, e: StatementError<'_>) -> String;
     fn clause_error(at: &Cursor<'_>, e: ClauseError<'_>) -> String;
+}
+
+// Own the ordered nodes from the first premise through assembly. A detached
+// clause uses fresh nodes, but contributes to the same ordered checks.
+struct NodeStore<D> {
+    diag: D,
+    base: usize,
+    ordered: Vec<Node>,
+    index: NodeIndex,
+    body_len: usize,
+    words: WordCache,
+    projections: Projections,
+    checks: Checks,
+    token: usize,
+    retry: bool,
+    #[cfg(verus_keep_ghost)]
+    frozen: Ghost<Seq<Node>>,
+    #[cfg(verus_keep_ghost)]
+    log: Ghost<Requests>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    struct Requests {
+        bindings: Seq<(Node,Option<u16>,Atom)>,
+        limits: Seq<(int,Atom,WordLimit)>,
+        equations: Seq<((Atom,Atom),bool,(Atom,Atom))>,
+        failure: Option<String>,
+        sent: Seq<Node>,
+        returned: Seq<Atom>,
+        submitted: Seq<CallBound>,
+    }
+
+    spec fn fresh_requests() -> Requests {
+        Requests { bindings: Seq::empty(), limits: Seq::empty(), equations: Seq::empty(),
+            failure: None, sent: Seq::empty(), returned: Seq::empty(), submitted: Seq::empty() }
+    }
+
+    impl<D: Diagnostics> NodeStore<D> {
+        pub(crate) closed spec fn sequence(&self) -> Seq<Node> { self.ordered@ }
+        pub(crate) closed spec fn ledger(&self) -> Checks { self.checks }
+    }
+
+    impl<D: Diagnostics> WordTrace for NodeStore<D> {
+        closed spec fn coherent(&self) -> bool {
+            &&& ssa_indexed(&self.index,self.ordered@)
+            &&& self.base + self.ordered.len() <= 4096
+            &&& self.body_len <= self.ordered.len()
+            &&& self.checks.valid() && self.words.aligned(self.ordered@.take(self.body_len as int))
+            &&& self.frozen@.len() <= self.ordered.len()
+            &&& self.frozen@ == self.ordered@.take(self.frozen@.len() as int)
+            &&& self.words is Off || self.frozen@.len() <= self.body_len
+        }
+        closed spec fn pinned(&self) -> (Seq<Node>,usize) { (self.frozen@,self.body_len) }
+        closed spec fn bindings(&self) -> Seq<(Node,Option<u16>,Atom)> { self.log@.bindings }
+        closed spec fn limits(&self) -> Seq<(int,Atom,WordLimit)> { self.log@.limits }
+        closed spec fn equations(&self) -> Seq<((Atom,Atom),bool,(Atom,Atom))> { self.log@.equations }
+        closed spec fn failure(&self) -> Option<String> { self.log@.failure }
+    }
+
+    impl<D: Diagnostics> CallTrace for NodeStore<D> {
+        closed spec fn sent(&self) -> Seq<Node> { self.log@.sent }
+        closed spec fn returned(&self) -> Seq<Atom> { self.log@.returned }
+        closed spec fn submitted(&self) -> Seq<CallBound> { self.log@.submitted }
+    }
+
+    impl<D: Diagnostics> EvalTrace for NodeStore<D> {
+        closed spec fn index_at_request(&self) -> NodeIndex { self.index }
+        closed spec fn views_at_request(&self) -> Projections { self.projections }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires origin.1 <= 4096,
+    ensures r.coherent(), r.ordered.len() == 0, r.body_len == 0, r.checks.reasons.len() == 0,
+))]
+fn node_store<D: Diagnostics>(origin: (D,usize)) -> NodeStore<D> {
+    let (diag,base) = origin;
+    let store = NodeStore { diag, base, ordered: Vec::new(), index: node_index(), body_len: 0,
+        words: WordCache::Off, projections: projections(), checks: empty_checks(),
+        token: 0, retry: false,
+        #[cfg(verus_keep_ghost)]
+        frozen: verus_exec_expr!(Ghost(Seq::empty())),
+        #[cfg(verus_keep_ghost)]
+        log: verus_exec_expr!(Ghost(fresh_requests())),
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(store.frozen@,store.ordered@.take(0))); }
+    store
+}
+
+impl<D: Diagnostics> NodeStore<D> {
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.coherent(),
+        ensures r@ == self.ordered@, r.len() <= 4096,
+    ))]
+    fn predicate_nodes(&self) -> &[Node] { &self.ordered }
+
+    // A premise protects all earlier predicates. The success contract can
+    // discard its own scratch additions only above the sealed body.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).coherent(),
+        ensures final(self).coherent(), final(self).ordered == old(self).ordered,
+            final(self).checks == old(self).checks,
+            final(self).frozen@ == old(self).ordered@,
+            final(self).body_len == if seal { old(self).ordered.len() } else { old(self).body_len },
+    ))]
+    fn protect(&mut self, seal: bool) {
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(self.ordered@,self.ordered@.take(self.ordered.len() as int))); }
+        self.words = WordCache::Off;
+        if seal { self.body_len = self.ordered.len(); }
+        #[cfg(verus_keep_ghost)]
+        { self.frozen = verus_exec_expr!(Ghost(self.ordered@)); }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).coherent(), detached ==> !views,
+            views ==> old(self).frozen@.len() <= old(self).body_len,
+        ensures final(self).coherent(), final(self).checks == old(self).checks,
+            r.is_some() == detached,
+            match r {
+                None => final(self).pinned() == old(self).pinned() && final(self).ordered == old(self).ordered,
+                Some(saved) => saved.coherent() && saved.pinned() == old(self).pinned()
+                    && saved.ordered == old(self).ordered && final(self).ordered.len() == 0,
+            },
+    ))]
+    fn enter(&mut self, detached: bool, views: bool) -> Option<Self> {
+        if detached {
+            let mut saved = node_store((self.diag,self.base));
+            std::mem::swap(self,&mut saved);
+            std::mem::swap(&mut saved.checks,&mut self.checks);
+            Some(saved)
+        } else {
+            self.words = if views { WordCache::Pending } else { WordCache::Off };
+            None
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).coherent(), saved.is_some() ==> saved.unwrap().coherent(),
+        ensures r == old(self).ordered.len(), final(self).coherent(), final(self).checks == old(self).checks,
+            final(self).ordered == saved.unwrap_or(*old(self)).ordered,
+            final(self).pinned() == saved.unwrap_or(*old(self)).pinned(),
+    ))]
+    fn leave(&mut self, saved: Option<Self>) -> usize {
+        let n = self.ordered.len();
+        if let Some(mut prior) = saved {
+            std::mem::swap(&mut self.checks,&mut prior.checks);
+            *self = prior;
+        }
+        n
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).coherent(), match width { Some(b) => b <= 4096, None => true },
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            final(self).log == old(self).log,
+            final(self).ordered@ == old(self).ordered@ || final(self).ordered@ == old(self).ordered@.push(node),
+    ))]
+    fn record(&mut self, node: Node, retry: bool, width: Option<u16>) -> Result<Atom, String> {
+        let r = self.index.bind_checked(&mut self.ordered,node,self.base,self.body_len,
+            &mut self.words,&self.projections,retry,width,&mut self.checks);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(self.frozen@,self.ordered@.take(self.frozen@.len() as int))); }
+        match r {
+            Ok(a) => Ok(a),
+            Err(e) => Err(D::full(e,self.token)),
+        }
+    }
+}
+
+impl<D: Diagnostics> WordHost for NodeStore<D> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).sequence() == old(self).sequence() || final(self).sequence() == old(self).sequence().push(node),
+    ))]
+    fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom,String> {
+        let retry = self.retry;
+        let r = self.record(node,retry,width);
+        #[cfg(verus_keep_ghost)]
+        { self.log = verus_exec_expr!(Ghost(match &r {
+            Ok(a) => Requests { bindings: self.bindings().push((node,width,*a)), ..self.log@ },
+            Err(e) => Requests { failure: Some(*e), ..self.log@ },
+        })); }
+        r
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures local_recorded(&old(self).ledger(),&final(self).ledger(),Local::Word(value,limit),r.is_ok()),
+            final(self).sequence() == old(self).sequence(),
+    ))]
+    fn check(&mut self, value: Atom, limit: WordLimit) -> Result<(),String> {
+        if !apply_local(&mut self.checks,Local::Word(value,limit)) {
+            let e = D::full(Full::Bounds,self.token);
+            #[cfg(verus_keep_ghost)]
+            { self.log = verus_exec_expr!(Ghost(Requests { failure: Some(e), ..self.log@ })); }
+            return Err(e);
+        }
+        #[cfg(verus_keep_ghost)]
+        { self.log = verus_exec_expr!(Ghost(Requests {
+            limits: self.limits().push((self.bindings().len() as int,value,limit)), ..self.log@
+        })); }
+        Ok(())
+    }
+}
+
+impl<D: Diagnostics> CallHost for NodeStore<D> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).sequence() == old(self).sequence() || final(self).sequence() == old(self).sequence().push(node),
+    ))]
+    fn intern(&mut self, node: Node) -> Result<Atom,InlineError> {
+        match self.record(node,false,None) {
+            Ok(a) => {
+                #[cfg(verus_keep_ghost)]
+                { self.log = verus_exec_expr!(Ghost(Requests { sent: self.sent().push(node),
+                    returned: self.returned().push(a), ..self.log@ })); }
+                Ok(a)
+            }
+            Err(e) => Err(InlineError::Host(e)),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures local_recorded(&old(self).ledger(),&final(self).ledger(),Local::Call(b),r.is_ok()),
+            final(self).sequence() == old(self).sequence(),
+    ))]
+    fn submit(&mut self, b: CallBound) -> Result<(),InlineError> {
+        if !apply_local(&mut self.checks,Local::Call(b)) {
+            return Err(InlineError::Host(D::full(Full::Bounds,self.token)));
+        }
+        #[cfg(verus_keep_ghost)]
+        { self.log = verus_exec_expr!(Ghost(Requests { submitted: self.submitted().push(b), ..self.log@ })); }
+        Ok(())
+    }
+}
+
+impl<D: Diagnostics> RelationHost for NodeStore<D> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).ledger() == old(self).ledger(),
+            final(self).sequence() == old(self).sequence()
+                || (sum && final(self).sequence() == old(self).sequence().take(old(self).pinned().1 as int)),
+    ))]
+    fn equation(&mut self, pair: (Atom,Atom), sum: bool) -> (Atom,Atom) {
+        let r = self.index.equation(&mut self.ordered,self.body_len,
+            &mut self.words,&self.projections,self.checks.prefix,pair,sum);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:int| 0 <= i < self.ordered.len() implies
+                self.ordered@[i].has_key(self.index.entries()[i].0) && self.index.entries()[i].1 == i by {
+                assert(self.ordered@[i] == old(self).ordered@[i]);
+                assert(self.index.entries()[i] == old(self).index.entries()[i]);
+            }
+            assert(ext_equal(self.frozen@,self.ordered@.take(self.frozen@.len() as int)));
+        }
+        #[cfg(verus_keep_ghost)]
+        { self.log = verus_exec_expr!(Ghost(Requests {
+            equations: self.equations().push((pair,sum,r)), ..self.log@
+        })); }
+        r
+    }
+}
+
+impl<D: Diagnostics> EvalHost for NodeStore<D> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).sequence() == old(self).sequence(), final(self).ledger() == old(self).ledger(),
+    ))]
+    fn begin(&mut self, token: usize) {
+        self.token = token;
+        self.retry = false;
+        #[cfg(verus_keep_ghost)]
+        { self.log = verus_exec_expr!(Ghost(fresh_requests())); }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.0 == old(self).pinned().1, r.1 == old(self).sequence().len(),
+            final(self).sequence() == old(self).sequence(), final(self).ledger() == old(self).ledger(),
+    ))]
+    fn take_views(&mut self) -> (usize,usize,&NodeIndex,Projections) {
+        let mut views = projections();
+        std::mem::swap(&mut views,&mut self.projections);
+        (self.body_len,self.ordered.len(),&self.index,views)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).sequence() == old(self).sequence(), final(self).ledger() == old(self).ledger(),
+    ))]
+    fn put_views(&mut self, views: Projections, retry: bool) {
+        self.projections = views;
+        self.retry = retry;
+    }
+}
+
+impl<D: Diagnostics> ClauseHost for NodeStore<D> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.sequence().len(),))]
+    fn node_count(&self) -> usize { self.ordered.len() }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == old(self).pinned().1, final(self).sequence() == old(self).sequence(), final(self).ledger() == old(self).ledger(),
+    ))]
+    fn begin_relation(&mut self, end: usize) -> usize {
+        self.begin(end);
+        self.body_len
+    }
 }
 
 struct BodyRead<'s,H> {
     names: Symbols<Value>,
     env: EvalScope<'s>,
-    store: H,
+    store: NodeStore<H>,
     #[cfg(verus_keep_ghost)]
     steps: Ghost<Seq<(Phase, Option<Conditions>, Option<Value>, usize)>>,
     #[cfg(verus_keep_ghost)]
     reads: Ghost<Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>>,
 }
 
-impl<'s,H: BodyHost> BodyRead<'s,H> {
+impl<'s,H: Diagnostics> BodyRead<'s,H> {
     // Preconditions and the branch guard use the same generated policy.
     // Read them before adding locals or publishing a result.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)), marked_types(*old(at)), old(self).names.readable(),
+        requires old(self).store.coherent(), well_marked(*old(at)), marked_types(*old(at)), old(self).names.readable(),
             old(self).env.ready(),
         ensures r.is_ok() ==> {
-            let after = final(self).store.initial_nodes();
-            let before = old(self).store.initial_nodes();
+            let after = final(self).store.ordered@;
+            let before = old(self).store.ordered@;
             &&& r.unwrap().predicate() && r.unwrap().names@ == old(self).names
+            &&& final(self).store.coherent()
             &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
             &&& final(self).names == old(self).names && final(self).env == old(self).env
             &&& final(self).reads@ == old(self).reads@ && final(self).steps@ == old(self).steps@
@@ -3185,6 +3471,7 @@ impl<'s,H: BodyHost> BodyRead<'s,H> {
         let request = ContractRead { calls: calls == 1, mode, detached: detached == 1, views: views == 1 };
         #[cfg(verus_keep_ghost)]
         proof! { assert(!request.calls && request.mode == 0 && !request.detached && !request.views); }
+        self.store.protect(false);
         let (rows,_) = read_conditions(&mut self.store,at,&self.names,self.env,request,&[],used)?;
         Ok(rows)
     }
@@ -3193,16 +3480,17 @@ impl<'s,H: BodyHost> BodyRead<'s,H> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires well_marked(*old(at)), marked_types(*old(at)), names.readable(),
         env.ready(), request.mode <= 4, request.detached ==> !request.views,
+        old(store).coherent(), request.views ==> old(store).frozen@.len() <= old(store).body_len,
     ensures r.is_ok() ==> {
         let rows = r.unwrap().0;
-        let after = final(store).initial_nodes();
-        let before = old(store).initial_nodes();
+        &&& final(store).coherent() && final(store).pinned() == old(store).pinned()
+        &&& if request.detached { final(store).ordered == old(store).ordered }
+            else { r.unwrap().1 == final(store).ordered.len() }
         &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
-        &&& before.len() <= after.len() && after.take(before.len() as int) == before
         &&& rows.names@ == *names && (request.mode == 0 ==> rows.predicate())
     },
 ))]
-fn read_conditions<'a,'s,H: BodyHost>(store: &mut H, at: &mut Cursor<'a>, names: &Symbols<Value>,
+fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Cursor<'a>, names: &Symbols<Value>,
     env: EvalScope<'s>, request: ContractRead, guard: &[(Atom,Atom)], used: &mut bool)
     -> Result<(ClauseRows,usize),String> where 'a: 's
 {
@@ -3213,16 +3501,10 @@ fn read_conditions<'a,'s,H: BodyHost>(store: &mut H, at: &mut Cursor<'a>, names:
     let scope = OperandScope { names, env, lane: None };
     #[cfg(verus_keep_ghost)]
     proof! { names.readable_bindings(); }
-    let mut isolated;
-    let storage = if detached {
-        isolated = store.detached();
-        &mut isolated
-    } else {
-        store.shared(views)
-    };
-    storage.begin(at.position);
-    match at.clauses(storage,used,scope,mode,guard) {
-        Ok(rows) => Ok((rows,storage.node_count())),
+    let saved = store.enter(detached,views);
+    store.begin(at.position);
+    match at.clauses(store,used,scope,mode,guard) {
+        Ok(rows) => Ok((rows,store.leave(saved))),
         Err(e) => Err(H::clause_error(at,e)),
     }
 }
@@ -3236,13 +3518,15 @@ impl Procedure {
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.body_shape(), self.at == 2, input_type(ret),
-            prefix == old(reader).store.initial_nodes().len(),
-            forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.initial_nodes()[i]),
+            old(reader).store.coherent(),
+            prefix == old(reader).store.ordered@.len(),
+            forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.ordered@[i]),
             well_marked(*old(body)), marked_types(*old(body)), well_marked(*old(post)), old(reader).steps@.len() == 0,
             old(reader).names.readable(), old(reader).env.ready(), old(reader).env.mode == 0,
         ensures r.is_ok() ==> {
             let h = final(reader).steps@;
             let paired = self.code[1] == 11;
+            &&& final(reader).store.coherent()
             &&& final(reader).names.readable() && final(reader).env == old(reader).env
             &&& final(reader).names.keys@ == old(reader).names.keys@
             &&& final(reader).names.values@ == old(reader).names.values@
@@ -3255,6 +3539,8 @@ impl Procedure {
                     && h.len() == 0 && *final(body) == *old(body),
                 Prepared::Bind(p,g,n,v,f,size) => {
                     let j = if paired { 1int } else { 0 };
+                    &&& final(reader).store.ordered.len() == size
+                    &&& final(reader).store.pinned() == (final(reader).store.ordered@,size)
                     &&& self.code[1] == if paired { 11int } else { 4 }
                     &&& p.code == self.code && p.valid() && p.at == p.code[1]
                     &&& h.len() == if paired { 3int } else { 1 }
@@ -3270,7 +3556,7 @@ impl Procedure {
             }
         },
     ))]
-    fn prepare<'a,H: BodyHost>(self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+    fn prepare<'a,H: Diagnostics>(self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
         ret: Type, prefix: usize, reader: &mut BodyRead<'_,H>, used: &mut bool) -> Result<Prepared,ContractError<'a>>
     {
         use ContractError::*;
@@ -3284,6 +3570,8 @@ impl Procedure {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(plan.code == self.code && plan.valid() && plan.body_shape() && plan.at < plan.code[1]),
+                verus_proof_expr!(reader.store.coherent() && (main.is_some() ==>
+                    reader.store.ordered.len() == size && reader.store.pinned() == (reader.store.ordered@,size))),
                 verus_proof_expr!(reader.names.readable() && reader.names.keys@ == old(reader).names.keys@
                     && reader.names.values@ == old(reader).names.values@ && reader.names.order@ == old(reader).names.order@),
                 verus_proof_expr!(reader.env == old(reader).env && reader.env.ready() && reader.env.mode == 0
@@ -3293,9 +3581,9 @@ impl Procedure {
                 verus_proof_expr!(plan.at == 2 ==> *body == *old(body)),
                 verus_proof_expr!(main.is_some() ==> reader.steps@[if self.code[1] == 11 { 1int } else { 0 }].3 == size),
                 verus_proof_expr!(plan.body_prefix(reader.steps@,prefix,ret,&guard,end,&main,&other)),
-                verus_proof_expr!(reader.steps@.len() == 0 ==> reader.store.initial_nodes() == old(reader).store.initial_nodes()),
-                verus_proof_expr!(prefix == old(reader).store.initial_nodes().len()),
-                verus_proof_expr!(forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.initial_nodes()[i])),
+                verus_proof_expr!(reader.steps@.len() == 0 ==> reader.store.ordered@ == old(reader).store.ordered@),
+                verus_proof_expr!(prefix == old(reader).store.ordered@.len()),
+                verus_proof_expr!(forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.ordered@[i])),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(32 - plan.at);
@@ -3327,7 +3615,7 @@ impl Procedure {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert forall|i:int| 0 <= i < prefix implies predicate_node(#[trigger] nodes@[i]) by {
-                            assert(nodes@[i] == old(reader).store.initial_nodes()[i]);
+                            assert(nodes@[i] == old(reader).store.ordered@[i]);
                         }
                     }
                     end = match predicate_end(nodes,prefix,true) {
@@ -3336,25 +3624,19 @@ impl Procedure {
                     };
                 }
                 Phase::Block(calls,mode,detached) => {
-                    let mut isolated;
-                    let storage = if detached {
-                        isolated = reader.store.detached();
-                        &mut isolated
-                    } else {
-                        reader.store.shared(false)
-                    };
+                    let saved = reader.store.enter(detached,false);
                     let mut env = reader.env;
                     if !calls { env.prior = None; }
                     #[cfg(verus_keep_ghost)]
                     let mut source = verus_exec_expr!(Ghost(Seq::empty()));
-                    let v = match body.read_block(&mut reader.names,storage,used,mode,env,
+                    let v = match body.read_block(&mut reader.names,&mut reader.store,used,mode,env,
                         #[cfg(verus_keep_ghost)] &mut source) {
                         Ok(v) => v,
                         Err(e) => return Err(Host(H::block_error(body,e))),
                     };
                     #[cfg(verus_keep_ghost)]
                     proof! { assert(source@.last().3 == v); }
-                    let n = storage.node_count();
+                    let n = reader.store.leave(saved);
                     #[cfg(verus_keep_ghost)]
                     { reader.steps = verus_exec_expr!(Ghost(reader.steps@.push(
                         (phase,None,Some(source@.last().3),n)))); }
@@ -3364,6 +3646,7 @@ impl Procedure {
                             Err(e) => return Err(Return(e)),
                         });
                     } else {
+                        reader.store.protect(true);
                         main = Some(v);
                         size = n;
                     }
@@ -4061,8 +4344,10 @@ impl<T> EvalTrace for T {}
 
 pub(crate) trait EvalHost: WordHost + CallHost + EvalTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures final(self).sent().len() == 0, final(self).returned().len() == 0,
-            final(self).submitted().len() == 0, final(self).failure().is_none(),
+        requires old(self).coherent(),
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            final(self).sent().len() == 0, final(self).returned().len() == 0,
+            final(self).submitted().len() == 0, final(self).failure().is_none(), final(self).equations().len() == 0,
             final(self).bindings().len() == 0 && final(self).limits().len() == 0,
             final(self).index_at_request() == old(self).index_at_request(),
             final(self).views_at_request() == old(self).views_at_request(),
@@ -4070,15 +4355,18 @@ pub(crate) trait EvalHost: WordHost + CallHost + EvalTrace {
     fn begin(&mut self, token: usize);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).failure().is_none(), old(self).bindings().len() == 0, old(self).limits().len() == 0,
-        ensures body_slots(r.2), *r.2 == old(self).index_at_request(),
+        requires old(self).coherent(), old(self).failure().is_none(), old(self).bindings().len() == 0, old(self).limits().len() == 0,
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            body_slots(r.2), *r.2 == old(self).index_at_request(),
             r.3 == old(self).views_at_request(),
             final(self).failure().is_none(), final(self).bindings().len() == 0, final(self).limits().len() == 0,
     ))]
     fn take_views(&mut self) -> (usize,usize,&NodeIndex,Projections);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures final(self).failure() == old(self).failure(), final(self).bindings() == old(self).bindings(),
+        requires old(self).coherent(),
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            final(self).failure() == old(self).failure(), final(self).bindings() == old(self).bindings(),
             final(self).limits() == old(self).limits(), final(self).views_at_request() == views,
     ))]
     fn put_views(&mut self, views: Projections, retry: bool);
@@ -4145,8 +4433,9 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 4, 1 <= width <= 4096, match item { EvalRequest::Inline(_,call) => call.closed(), _ => true },
-    ensures match item {
+    requires old(host).coherent(), mode <= 4, 1 <= width <= 4096, match item { EvalRequest::Inline(_,call) => call.closed(), _ => true },
+    ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+        match item {
         EvalRequest::Apply(_,op,p) => match r {
             Ok(v) => v.reg == p[1].reg && v.bits == operand_width(&p[1],&p[0],width)
                 && v.lanes.len() == operand_count(&p[1],v.bits)
@@ -5552,8 +5841,9 @@ impl<'s> Expression<'s> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), marked_types(*old(c)), old(scope).valid(), src.ready(),
-        ensures final(scope).valid(), r.is_ok() ==> {
+        requires old(host).coherent(), old(self).valid(), marked_types(*old(c)), old(scope).valid(), src.ready(),
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            final(scope).valid(), r.is_ok() ==> {
             &&& *old(width) ==> *final(width)
             &&& final(self).valid() && suffix_of(*old(c),*final(c)) && marked_types(*final(c))
             &&& final(c).position > old(c).position
@@ -5660,8 +5950,9 @@ verus! {
 // The first update starts strictly beyond the previous body. Subsequent
 // updates rewind to that exact token, increasing the bounded round number.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires marked_types(*old(c)), base.ready(),
-    ensures r.is_ok() ==> suffix_of(*old(c),*final(c))
+    requires old(host).coherent(), marked_types(*old(c)), base.ready(),
+    ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+        r.is_ok() ==> suffix_of(*old(c),*final(c))
         && marked_types(*final(c)) && final(c).position > old(c).position
         && (*old(width) ==> *final(width)),
         match r {
@@ -5691,6 +5982,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
+            verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
             verus_proof_expr!(base.ready() && (*old(width) ==> *width)),
             verus_proof_expr!(scope.valid() && stack.valid() && marked_types(*old(c)) && marked_types(*c)),
             verus_proof_expr!(suffix_of(*old(c),body) && suffix_of(*old(c),*c)),
@@ -6969,14 +7261,15 @@ pub(crate) type Tables = (Seq<Node>, Seq<Check>);
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    impl<'a,H: BodyHost> FunctionRead<'a,'_,H> {
+    impl<'a,H: Diagnostics> FunctionRead<'a,'_,H> {
         pub closed spec fn ready(&self, h: Opening<'a>, start: Cursor<'a>, at: Cursor<'a>, done: u64,
-            source: Option<Premises>, parsed: Option<Definition>) -> bool {
+            source: Option<Premises>, parsed: Option<Definition>, tables: Tables) -> bool {
             let i = h.input;
             let src = start.tokens@;
             let offset = self.post.position - start.position;
             let end = offset + self.post.tokens.len();
             &&& self.open == 12 && self.name == h.name && self.sig == i.sig && self.count == i.count
+            &&& self.reader.store.coherent()
             &&& self.witness == i.witness && self.implicit == i.implicit && self.same == h.same
             &&& input_type(self.sig.output) && self.sig.names.len() > 0
             &&& well_marked(start) && marked_types(start) && suffix_of(start,at)
@@ -6990,8 +7283,8 @@ verus! {
                 &&& self.reader.env.ready() && self.reader.env.mode == 0 && self.reader.steps@.len() == 0 && self.reader.reads@.len() == 0
                 &&& 2 <= done < 5 ==> at.position == source.unwrap().1
                 &&& done < 4 ==> self.prefix == 0
-                &&& done >= 4 ==> self.prefix == self.reader.store.initial_nodes().len()
-                    && forall|k:int| 0 <= k < self.prefix ==> predicate_node(#[trigger] self.reader.store.initial_nodes()[k])
+                &&& done >= 4 ==> self.prefix == self.reader.store.ordered@.len()
+                    && forall|k:int| 0 <= k < self.prefix ==> predicate_node(#[trigger] self.reader.store.ordered@[k])
                 &&& done == 5 ==> {
                     &&& self.post.position == source.unwrap().1 && well_marked(self.post) && marked_types(self.post)
                     &&& 0 <= offset <= end < src.len()
@@ -7002,6 +7295,8 @@ verus! {
             }
             &&& done == 6 ==> {
                 let d = self.body.unwrap();
+                &&& tables == (self.reader.store.ordered@,self.reader.store.checks.rows())
+                &&& d.countdown.is_none() ==> tables.0 == self.reader.store.pinned().0
                 &&& self.body.is_some() && self.body == parsed && at.position > start.position
                 &&& d.keep == d.countdown.is_none()
                 &&& d.countdown.is_some() ==> !self.sig.pair && !self.sig.output.reg && self.same && self.count == 1
@@ -7088,7 +7383,7 @@ verus! {
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), types.checked_types(), words.valid(), prior.ready(),
+        requires store.1 <= 4096, well_marked(*old(self)), marked_types(*old(self)), types.checked_types(), words.valid(), prior.ready(),
         ensures r.is_ok() ==> {
             let (f,_,n) = r.unwrap();
             &&& n == f.nodes.len()
@@ -7105,8 +7400,8 @@ impl<'a> Cursor<'a> {
             }
         },
     ))]
-    pub(crate) fn read_function<'s,H: BodyHost>(&mut self, types: &'s Symbols<Type>,
-        binding: Option<(&'a [u8],u64)>, prior: Scope<'s>, words: &Vocabulary, store: H::Storage,
+    pub(crate) fn read_function<'s,H: Diagnostics>(&mut self, types: &'s Symbols<Type>,
+        binding: Option<(&'a [u8],u64)>, prior: Scope<'s>, words: &Vocabulary, store: (H,usize),
         #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Premises>>,
         #[cfg(verus_keep_ghost)] parsed: &mut Ghost<Option<Definition>>,
         #[cfg(verus_keep_ghost)] tables: &mut Ghost<Tables>)
@@ -7126,13 +7421,13 @@ impl<'a> Cursor<'a> {
             verus_builtin::invariant([
                 done <= 6,
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self)) && types.checked_types() && words.valid() && prior.ready()),
-                verus_proof_expr!(fault.is_none() && done == 0 ==> read.is_none() && pending.is_some()
+                verus_proof_expr!(fault.is_none() && done == 0 ==> read.is_none() && pending.is_some() && pending.unwrap().1 <= 4096
                     && *self == *old(self) && source@.is_none()),
                 verus_proof_expr!(fault.is_none() && done > 0 ==>
                     head@.is_some() && read.is_some() && well_marked(*self)
                     && head@.unwrap().0.header_for(*old(self),head@.unwrap().1,binding,types)
                     && match &read {
-                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@,parsed@),
+                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@,parsed@,tables@),
                         None => false,
                     }),
             ]);
@@ -7160,7 +7455,7 @@ impl<'a> Cursor<'a> {
                             names: symbols,
                             env: EvalScope { types, binding, width: sig.output.bits, pair: sig.pair,
                                 prior: Some(prior), mode: 0 },
-                            store: H::start(pending.take().unwrap()),
+                            store: node_store(pending.take().unwrap()),
                             #[cfg(verus_keep_ghost)]
                             steps: verus_exec_expr!(Ghost(Seq::empty())),
                             #[cfg(verus_keep_ghost)]
@@ -7172,9 +7467,8 @@ impl<'a> Cursor<'a> {
                 },
                 7 => {
                     let f = read.unwrap();
-                    let (nodes,checks) = f.reader.store.finish();
-                    #[cfg(verus_keep_ghost)]
-                    { *tables = verus_exec_expr!(Ghost((nodes@,checks.rows()))); }
+                    let nodes = f.reader.store.ordered;
+                    let checks = f.reader.store.checks;
                     let n = nodes.len();
                     let output = f.body.unwrap().assemble(f.name.to_string(), f.sig, f.count, f.witness,
                         f.pre, nodes, checks.ordered(), Vec::new());
@@ -7236,7 +7530,13 @@ impl<'a> Cursor<'a> {
                                 f.same,f.prefix,f.sig.names[0],binding,key,&mut f.reader,&mut f.used) {
                                 Ok(d) => {
                                     #[cfg(verus_keep_ghost)]
-                                    { *parsed = verus_exec_expr!(Ghost(Some(d))); }
+                                    {
+                                        *parsed = verus_exec_expr!(Ghost(Some(d)));
+                                        *tables = verus_exec_expr!(Ghost((
+                                            if d.countdown.is_some() { f.reader.store.ordered@ }
+                                            else { f.reader.store.pinned().0 },
+                                            f.reader.store.checks.rows())));
+                                    }
                                     f.body = Some(d);
                                     None
                                 },
@@ -7291,9 +7591,10 @@ impl Definition {
 // Connect both consumers of the saved contract to the actual body reader.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires well_marked(*old(body)), marked_types(*old(body)), well_marked(*old(post)), input_type(ret),
+        old(reader).store.coherent(),
         marked_types(*old(post)), old(reader).names.readable(), old(reader).env.ready(), old(reader).env.mode == 0, old(reader).steps@.len() == 0, old(reader).reads@.len() == 0,
-        prefix == old(reader).store.initial_nodes().len(),
-        forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.initial_nodes()[i]),
+        prefix == old(reader).store.ordered@.len(),
+        forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.ordered@[i]),
     ensures r.is_ok() ==> {
         let d = r.unwrap();
         let h = final(reader).steps@;
@@ -7302,6 +7603,7 @@ impl Definition {
         let saved = old(post).tokens@;
         let names = old(reader).names;
         let o = d.out;
+        &&& final(reader).store.coherent()
         &&& suffix_of(*old(body),*final(body))
         &&& d.keep == d.countdown.is_none()
         &&& d.countdown.is_some() == (src.len() > 0 && src[0].body == 14)
@@ -7321,6 +7623,7 @@ impl Definition {
         } else {
             let j = if pair { 1int } else { 0 };
             let v = rows[0].1.values@.last();
+            &&& final(reader).store.pinned() == (final(reader).store.ordered@,h[j].3)
             &&& final(post).tokens.len() == 0
             &&& rows.len() == h.len() && h.len() == if pair { 3int } else { 1 }
             &&& h[j].0 == Phase::Block(true,j as u64,false) && h[j].2.is_some()
@@ -7344,7 +7647,7 @@ impl Definition {
         }
     },
 ))]
-fn definition<'a,H: BodyHost>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+fn definition<'a,H: Diagnostics>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
     ret: Type, pair: bool, inputs: usize, same: bool, prefix: usize,
     name: &str, binding: Option<(&[u8],u64)>, key: &[u8], reader: &mut BodyRead<'_,H>, used: &mut bool)
     -> Result<Definition,ContractError<'a>>
@@ -7383,7 +7686,6 @@ fn definition<'a,H: BodyHost>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
         Prepared::Bind(plan,guard,end,success,fallback,size) => {
             #[cfg(verus_keep_ghost)]
             proof! { assert(look != 14 && pair == fallback.is_some()); }
-            reader.store.seal(size);
             let mut names = symbols();
             std::mem::swap(&mut names,&mut reader.names);
             let mut result_key = Vec::new();
@@ -7577,12 +7879,16 @@ impl Procedure {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.at >= self.code[1], well_marked(*old(body)),
             well_marked(*old(post)), marked_types(*old(post)), base.readable(),
+            old(reader).store.coherent(), old(reader).store.pinned() == (old(reader).store.ordered@,size),
+            old(reader).store.ordered.len() == size,
             success.lanes.len() > 0, success.bits <= 4096, old(reader).env.ready(),
             fallback.is_some() ==> fallback.unwrap().lanes.len() > 0 && fallback.unwrap().bits <= 4096, old(reader).reads@.len() == 0,
         ensures r.is_ok() ==> {
             let o = r.unwrap();
             let rows = final(reader).reads@;
             &&& final(reader).steps@ == old(reader).steps@
+            &&& final(reader).store.coherent() && final(reader).store.ordered@ == old(reader).store.ordered@
+            &&& final(reader).store.pinned() == old(reader).store.pinned()
             &&& *final(body) == *old(body) && final(post).tokens.len() == 0
             &&& rows.len() == if fallback.is_some() { 3int } else { 1 }
             &&& rows[0].0 == if fallback.is_some() { equality_clause(false) } else { equality_clause(true) }
@@ -7599,7 +7905,7 @@ impl Procedure {
             } else { rows[0].4 == size && o.fallback.len() == 0 && o.otherwise.len() == 0 }
         },
     ))]
-    fn contract<'a,H: BodyHost>(mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
+    fn contract<'a,H: Diagnostics>(mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>,
         base: Symbols<Value>, key: Vec<u8>, success: Value, fallback: Option<Value>,
         guard: &[(Atom,Atom)], size: usize, reader: &mut BodyRead<'_,H>) -> Result<Outputs,ContractError<'a>>
     {
@@ -7627,6 +7933,8 @@ impl Procedure {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid() && self.at >= self.code[1]),
+                verus_proof_expr!(reader.store.coherent() && reader.store.pinned() == (old(reader).store.ordered@,size)),
+                verus_proof_expr!(size == old(reader).store.ordered.len() && observed == reader.store.ordered.len()),
                 verus_proof_expr!(*body == *old(body) && well_marked(*body) && well_marked(*post)),
                 verus_proof_expr!(reader.steps@ == old(reader).steps@ && done <= 4),
                 verus_proof_expr!(names.readable() && reader.env.ready() && marked_types(*post)),
@@ -7697,6 +8005,8 @@ impl Procedure {
             if step.observe { observed = nodes; }
             done = action;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(reader.store.ordered@,old(reader).store.ordered@)); }
         let live = names.values.pop().unwrap().lanes;
         let (result,failed) = if saved {
             (spare.unwrap().lanes,live)
@@ -8100,6 +8410,7 @@ impl NodeIndex {
             base + old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
             match width { Some(bits) => bits <= 4096, None => true },
         ensures ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
+            *old(cache) is Off ==> *final(cache) is Off,
             final(cache).aligned(final(nodes)@.take(body as int)),
             final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
             (forall|i:int| 0 <= i < old(nodes).len() && !retry
@@ -8234,6 +8545,8 @@ impl NodeIndex {
             base + old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
             match width { Some(bits) => bits <= 4096, None => true },
         ensures final(table).valid(), ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
+            *old(cache) is Off ==> *final(cache) is Off,
+            final(nodes)@ == old(nodes)@ || final(nodes)@ == old(nodes)@.push(node),
             final(cache).aligned(final(nodes)@.take(body as int)),
             final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
             match r {
@@ -8609,6 +8922,7 @@ impl NodeIndex {
         requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
             body <= old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
         ensures final(self).valid(), final(self).entries().len() == final(nodes).len(),
+            *old(cache) is Off ==> *final(cache) is Off,
             final(self).entries() == old(self).entries().take(final(nodes).len() as int),
             final(nodes)@ == old(nodes)@.take(final(nodes).len() as int),
             final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
@@ -9194,9 +9508,10 @@ impl Table<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires fallback <= 4096, old(host).failure().is_none(),
+        requires old(host).coherent(), fallback <= 4096, old(host).failure().is_none(),
             old(host).bindings().len() == 0, old(host).limits().len() == 0,
-        ensures !self.valid() ==> *final(host) == *old(host),
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            !self.valid() ==> *final(host) == *old(host),
         match r {
             Err(TableError::Shape) => !self.valid() && self.register(),
             Err(TableError::Text) => !self.valid() && !self.register(),
@@ -9238,6 +9553,7 @@ impl Table<'_> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && bits <= 64 && count == self.tests()
                     && check == self.register() && done <= count),
                 verus_proof_expr!(bits == self.width(fallback) && self.fits(bits)),
@@ -9358,16 +9674,20 @@ pub(crate) enum InlineError {
 }
 
 // No callback controls the schedule or picks an operand.
-pub(crate) trait CallHost: CallTrace {
+pub(crate) trait CallHost: CallTrace + WordTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> final(self).sent() == old(self).sent().push(node)
+        requires old(self).coherent(),
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            r.is_ok() ==> final(self).sent() == old(self).sent().push(node)
             && final(self).returned() == old(self).returned().push(r.unwrap())
             && final(self).submitted() == old(self).submitted(),
     ))]
     fn intern(&mut self, node: Node) -> Result<Atom, InlineError>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> final(self).sent() == old(self).sent()
+        requires old(self).coherent(),
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            r.is_ok() ==> final(self).sent() == old(self).sent()
             && final(self).returned() == old(self).returned()
             && final(self).submitted() == old(self).submitted().push(b),
     ))]
@@ -9419,13 +9739,14 @@ impl Compiled {
 
 impl<'s> Invocation<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.closed(),
+        requires old(host).coherent(), self.closed(),
             self.args.len() == self.callee.inputs, self.schedule.sizes[1] == self.callee.nodes.len(),
             self.schedule.sizes[2] == self.callee.requires.len(), self.schedule.sizes[3] == self.callee.checks.len(),
             self.schedule.sizes[4] == self.callee.result.len(), self.callee.output.slots == self.callee.result.len(),
             1 <= self.callee.output.slots <= 64, 1 <= self.callee.output.bits <= 4096,
             old(host).sent().len() == 0, old(host).returned().len() == 0, old(host).submitted().len() == 0,
-        ensures r.is_ok() ==> {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            r.is_ok() ==> {
             let v = r.unwrap();
             &&& self.args.len() == self.callee.inputs
             &&& v.reg == self.callee.output.reg && v.bits == self.callee.output.bits && v.lanes.len() == self.callee.output.slots
@@ -9447,6 +9768,7 @@ impl<'s> Invocation<'s> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(steps.valid()),
                 verus_proof_expr!(steps.sizes[0] == self.callee.params.len() && steps.sizes[1] == nodes.len()),
                 verus_proof_expr!(steps.sizes[2] == pre.len() && steps.sizes[3] == source.checks.len()),
@@ -9515,6 +9837,8 @@ pub enum WordLimit {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) trait WordTrace {
+        spec fn coherent(&self) -> bool;
+        spec fn pinned(&self) -> (Seq<Node>,usize);
         spec fn bindings(&self) -> Seq<(Node, Option<u16>, Atom)>;
         spec fn limits(&self) -> Seq<(int, Atom, WordLimit)>;
         spec fn equations(&self) -> Seq<((Atom, Atom), bool, (Atom, Atom))>;
@@ -9620,8 +9944,9 @@ impl<T> WordTrace for T {}
 
 pub(crate) trait WordHost: WordTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).failure().is_none(),
-        ensures final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+        requires old(self).coherent(), old(self).failure().is_none(), match width { Some(b) => b <= 4096, None => true },
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
                 r.is_ok() ==> final(self).bindings() ==
             old(self).bindings().push((node, width, r.unwrap()))
             && final(self).equations() == old(self).equations()
@@ -9630,8 +9955,9 @@ pub(crate) trait WordHost: WordTrace {
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom, String>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).failure().is_none(),
-        ensures final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+        requires old(self).coherent(), old(self).failure().is_none(), match limit { WordLimit::Bits(b) => b <= 4096, _ => true },
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            final(self).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
                 r.is_ok() ==> final(self).bindings() == old(self).bindings()
             && final(self).limits() == old(self).limits().push(
                 (old(self).bindings().len() as int, value, limit)),
@@ -9647,8 +9973,9 @@ pub(crate) enum RelationError {
 
 pub(crate) trait RelationHost: WordHost {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).failure().is_none(),
-        ensures final(self).equations() == old(self).equations().push((pair, sum, r)),
+        requires old(self).coherent(), old(self).failure().is_none(),
+        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
+            final(self).equations() == old(self).equations().push((pair, sum, r)),
             final(self).bindings() == old(self).bindings(),
             final(self).failure().is_none(),
     ))]
@@ -9756,9 +10083,10 @@ verus! {
 impl Pair<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), old(host).bindings().len() == 0, old(host).limits().len() == 0,
+        requires old(host).coherent(), self.valid(), old(host).bindings().len() == 0, old(host).limits().len() == 0,
             old(host).failure().is_none(),
-        ensures final(host).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            final(host).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
             r.is_ok() ==> {
             let v = r.unwrap();
             let t = final(host).bindings();
@@ -9775,6 +10103,7 @@ impl Pair<'_> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && lanes.len() <= self.count),
                 verus_proof_expr!(host.failure().is_none()),
                 verus_proof_expr!(sub == if op == Op::Add { 0int } else { 1 }),
@@ -9841,9 +10170,10 @@ impl Pair<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, old(host).bindings().len() == 0,
+        requires old(host).coherent(), self.valid(), 1 <= op <= 3, old(host).bindings().len() == 0,
             old(host).equations().len() == 0, old(host).failure().is_none(),
-        ensures match r {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            match r {
             Ok(_) => final(host).failure().is_none() &&
                 compared(self.left, self.right, op, self.bits,
                     !self.left.reg && self.bits == 64 && before == body,
@@ -9869,6 +10199,7 @@ impl Pair<'_> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && done <= self.count && 1 <= op <= 3),
                 verus_proof_expr!(host.failure().is_none()),
                 verus_proof_expr!(compared(self.left, self.right, op, self.bits,
@@ -9952,9 +10283,10 @@ verus! {
 
 impl Pair<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), old(host).failure().is_none(),
+        requires old(host).coherent(), self.valid(), width <= 4096, old(host).failure().is_none(),
             old(host).bindings().len() == 0, old(host).limits().len() == 0,
-        ensures match r {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            match r {
             Err(e) => final(host).failure() == Some(e),
             Ok(word) => {
                 let t = final(host).bindings();
@@ -9972,8 +10304,9 @@ impl Pair<'_> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && host.failure().is_none()),
-                done <= self.count, !pending || done < self.count,
+                width <= 4096, done <= self.count, !pending || done < self.count,
                 verus_proof_expr!(host.bindings().len() == 2*done + (pending as int)
                     - ((!equal && done > 0) as int)),
                 verus_proof_expr!(!equal && done == 0 ==> !pending),
@@ -10079,13 +10412,14 @@ verus! {
 
 impl Pair<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), old(host).failure().is_none(),
+        requires old(host).coherent(), self.valid(), old(host).failure().is_none(),
             slots == if hit || self.shared() { self.count } else { 0usize },
             !hit ==> old(lanes).len() == 0,
             hit ==> old(lanes).len() == self.count && self.bits <= 64
                 && old(host).bindings().len() == 0,
             old(host).limits().len() == old(host).bindings().len(),
-        ensures match r {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            match r {
             Err(e) => final(host).failure() == Some(e),
             Ok(()) => {
                 let n = old(host).bindings().len() as int;
@@ -10106,6 +10440,7 @@ impl Pair<'_> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && host.failure().is_none() && done <= self.count),
                 verus_proof_expr!(old(host).limits().len() == old(host).bindings().len()),
                 verus_proof_expr!(slots == if hit || self.shared() { self.count } else { 0usize }),
@@ -10152,10 +10487,11 @@ impl Pair<'_> {
 
 impl Pair<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), out.valid(), old(host).failure().is_none(),
+        requires old(host).coherent(), self.valid(), out.valid(), old(host).failure().is_none(),
             old(host).bindings().len() == 0, old(host).limits().len() == 0,
             cached.is_some() ==> cached.unwrap().len() == out.count && out.bits <= 64,
-        ensures match r {
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            match r {
             Err(e) => final(host).failure() == Some(e),
             Ok(v) => {
                 let t = final(host).bindings();
