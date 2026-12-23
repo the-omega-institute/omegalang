@@ -135,3 +135,34 @@ fn row_input(slot:U64,sub:U64,x:U64,y:U64) -> Reg[6]
 {
     return [slot,sub,x,1,y,0];
 }
+
+// Name arity and sign, then two ordered field lists for MM0 and MM1.
+// Both forms of MM1 consume the same five fields. Template 3 contains
+// the negative term and template 6 uses the magnitude unchanged.
+// The last word starts the binary proof with no incoming carry or borrow.
+fn row_fields(slot:U64,value:Nat[128]) -> Reg[21]
+    witness(slot=1,value=[7,0]) requires slot<=2
+    ensures result==[select(slot==1,2,1),select(value[1]<=0,1,0),
+        0,3,0,1,2,1,5,0,3,4,5,6,5,1,select(value[1]<=0,3,6),2,
+        select(value[1]<=0,select(value[0]<=0,0,
+            18446744073709551615-(select(value[0]<=0,1,value[0])-1)),value[0]),
+        select(value[1]==2,1,0),0]
+{
+    let negative=select(value[1]<=0,1,0);
+    let prev=select(value[0]<=0,1,value[0])-1;
+    let inverse=select(value[0]<=0,0,18446744073709551615-prev);
+    let high=select(value[1]==2,1,0);
+    return [select(slot==1,2,1),negative,
+        0,3,0,1,2,
+        1,5,0,3,4,5,6,5,1,select(value[1]<=0,3,6),2,
+        select(value[1]<=0,inverse,value[0]),high,0];
+}
+
+// A conversion has exactly two operands, even for a carry or borrow.
+fn row_output(slot:U64,sub:U64,x:Nat[128],y:Nat[128]) -> Reg[21]
+    witness(slot=1,sub=1,x=[0,1],y=[1,0])
+    requires slot<=2 && sub<=1 && 1<=x[1] && x[1]<=1 && y[1]<=0
+    ensures result==row_fields(slot,select(sub<=0,x+y,x-y))
+{
+    return row_fields(slot,select(sub<=0,x+y,x-y));
+}
