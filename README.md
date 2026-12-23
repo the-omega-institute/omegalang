@@ -664,14 +664,20 @@ brace and requests the body. Only a successful body can reach assembly.
 After an error the only request is to return that error. A bad name in
 the precondition takes precedence over a missing body. A bad name in
 the saved clause is reported only after the body has been read.
-The parser applies the [comparison rule](bootstrap/body.omega) directly
-to the two operands. Verus tracks the ordered pairs returned by the
+For each comparison, [the parser](src/syntax.rs) evaluates the left
+expression, consumes one comparison operator and evaluates the right
+expression in the same scope. For example, on the second pass through
+`forall i in 0..2 => p[i] <= q[i]`, both sides use slot 1. Verus checks
+the cursor positions and that the [comparison rule](bootstrap/body.omega)
+receives the evaluator's register flags, widths and words in that order.
+Verus tracks the ordered pairs returned by the
 predicate reader before parsing the body. The assembled function must
 keep those exact rows in order, followed by the missing width bounds
 from the same header. For two 8-bit inputs with `y >= x && y <= 255`,
 the reader keeps `x <= y` and `y <= 255` and adds just `x <= 255`.
-This proof assumes the host supplies the actual operands, nodes, scope
-and cursor and returns the rows from the requested predicate read.
+The host still supplies the tokens, scope, SSA bindings and table lengths
+and returns the rows from the requested predicate read. A local definition
+or return still depends on the host handing back the evaluator's value.
 Verus also compares the final guard, success and fallback words, both
 postconditions, predicate length and countdown with the definition
 returned by the body reader. It checks the node order against the table

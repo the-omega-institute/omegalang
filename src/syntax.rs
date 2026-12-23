@@ -1735,15 +1735,11 @@ pub(crate) enum ClauseError<'a> {
     Mismatch,
     Close,
     Depth,
-    Host(String),
+    Expression(ReadError<'a,'a>),
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) trait ClauseTrace {
-        spec fn terms(&self) -> Seq<(usize,usize,Value,usize,Option<usize>,Seq<u8>)>;
-    }
-
     type ClauseHeads = Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>;
 
     pub open spec fn well_marked(c: Cursor<'_>) -> bool {
@@ -1804,11 +1800,6 @@ verus! {
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait ClauseTrace {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> ClauseTrace for T {}
-
 // Keep both destinations of the generated relation plan together while
 // crossing the host. Only the requesting phase can unpack the result.
 pub(crate) struct ClauseRows {
@@ -1834,19 +1825,8 @@ verus! {
     }
 }
 
-pub(crate) trait ClauseHost<'a>: ClauseTrace + RelationHost {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)),
-        ensures r.is_ok() ==> {
-            let (v,n) = r.unwrap();
-            &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
-            &&& v.bits <= 4096 && v.lanes.len() <= 64
-            &&& final(self).terms() == old(self).terms().push(
-                (old(at).position,final(at).position,v,n,index,name.spec_bytes()))
-        },
-    ))]
-    fn term(&mut self, at: &mut Cursor<'a>, width: &mut bool, name: &'a str, index: Option<usize>)
-        -> Result<(Value,usize),String>;
+pub(crate) trait ClauseHost: EvalHost + RelationHost {
+    fn node_count(&self) -> usize;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures final(self).bindings().len() == 0, final(self).equations().len() == 0,
@@ -1884,7 +1864,7 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), mode <= 4,
+        requires well_marked(*old(self)), marked_types(*old(self)), base.ready(), mode <= 4,
         ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
             && old(self).position < final(self).position
             && final(rows).heads@ == if _first {
@@ -1895,15 +1875,35 @@ impl<'a> Cursor<'a> {
                 && final(rows).ordered.len() > old(rows).ordered.len()
                 && final(rows).ordered@.take(old(rows).ordered.len() as int) == old(rows).ordered@),
     ))]
-    fn read_comparison<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
-        name: &'a str, index: Option<usize>, mode: u64, _first: bool,
-        rows: &mut ClauseRows) -> Result<(),ClauseError<'a>>
+    fn read_comparison<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
+        base: OperandScope<'s>, name: &'a str, index: Option<usize>, mode: u64, _first: bool,
+        rows: &mut ClauseRows) -> Result<(),ClauseError<'s>>
+        where 'a: 's
     {
         #[cfg(verus_keep_ghost)]
         let start = self.position;
-        let (a,before) = match host.term(self,width,name,index) {
+        // Evaluate both terms in the same range lane. A fold within a term
+        // uses the evaluator's local scope and cannot change the next term.
+        let lane = match index { Some(i) => Some((name.as_bytes(),i as u64)), None => None };
+        let scope = OperandScope { lane, ..base };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(scope.names == base.names && scope.types == base.types && scope.binding == base.binding);
+            assert(scope.pair == base.pair && scope.width == base.width && scope.mode == base.mode
+                && scope.prior == base.prior);
+            match index {
+                Some(i) => assert(scope.lane.is_some() && scope.lane.unwrap().0@ == name.spec_bytes()
+                    && scope.lane.unwrap().1 == i),
+                None => assert(scope.lane.is_none()),
+            }
+        }
+        let before = host.node_count();
+        #[cfg(verus_keep_ghost)]
+        let mut left = verus_exec_expr!(Ghost(None));
+        let a = match evaluate_expression(self,host,scope,width,
+            #[cfg(verus_keep_ghost)] &mut left) {
             Ok(v) => v,
-            Err(e) => return Err(ClauseError::Host(e)),
+            Err(e) => return Err(ClauseError::Expression(e)),
         };
         #[cfg(verus_keep_ghost)]
         proof! { suffix_step(*old(self),*old(self),*self); }
@@ -1911,19 +1911,18 @@ impl<'a> Cursor<'a> {
         let mark = *self;
         let op = self.read_operator(mode)?;
         #[cfg(verus_keep_ghost)]
-        proof! { suffix_step(*old(self),mark,*self); }
+        proof! { suffix_step(*old(self),mark,*self); type_suffix(*old(self),mark,*self); }
         #[cfg(verus_keep_ghost)]
         let rhs = *self;
-        let (b,_) = match host.term(self,width,name,index) {
+        #[cfg(verus_keep_ghost)]
+        let mut right = verus_exec_expr!(Ghost(None));
+        let b = match evaluate_expression(self,host,scope,width,
+            #[cfg(verus_keep_ghost)] &mut right) {
             Ok(v) => v,
-            Err(e) => return Err(ClauseError::Host(e)),
+            Err(e) => return Err(ClauseError::Expression(e)),
         };
         #[cfg(verus_keep_ghost)]
-        proof! {
-            suffix_step(*old(self),rhs,*self);
-            assert(host.terms()[host.terms().len()-2].2 == a);
-            assert(host.terms().last().2 == b);
-        }
+        proof! { suffix_step(*old(self),rhs,*self); }
         if op == 0 { return Err(ClauseError::Unsupported); }
         let p = match pair(&a,&b,64) {
             Ok(v) => v,
@@ -1931,12 +1930,10 @@ impl<'a> Cursor<'a> {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            let t = host.terms();
-            let l = t[t.len()-2];
-            let u = t.last();
-            assert(t.len() >= 2 && l.0 == start && l.1 + 1 == u.0 && u.1 == self.position);
-            assert(l.2 == *p.left && u.2 == *p.right && l.3 == before);
-            assert(l.4 == index && u.4 == index && l.5 == name.spec_bytes() && l.5 == u.5);
+            assert(start < mark.position && mark.position+1 == rhs.position && rhs.position < self.position);
+            assert(mark.tokens[0].body == old(self).tokens[mark.position - start].body);
+            assert(left@ == Some((p.left.reg,p.left.bits,p.left.lanes@)));
+            assert(right@ == Some((p.right.reg,p.right.bits,p.right.lanes@)));
         }
         let body = host.begin_relation(self.position);
         if let Err(e) = p.comparison(op,before,body,&mut rows.equal,&mut rows.ordered,host) {
@@ -2088,7 +2085,7 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), names.valid(),
+        requires well_marked(*old(self)), marked_types(*old(self)), base.ready(),
             mode <= 4,
         ensures r.is_ok() ==> {
             let ts = old(self).tokens@;
@@ -2102,9 +2099,9 @@ impl<'a> Cursor<'a> {
                 let rest = ts.skip(p+7);
                 let inner = groups(rest,0,true,0,0);
                 &&& p+7 <= ts.len() && ts[p].body == if mode == 4 { 27int } else { 30 }
-                &&& well_named(ts[p+1],binding) && !names.contains(ts[p+1].raw.spec_bytes())
+                &&& well_named(ts[p+1],base.binding) && !base.names.contains(ts[p+1].raw.spec_bytes())
                 &&& ts[p+2].body == 31 && ts[p+3].body == 25 && ts[p+4].body == 32 && ts[p+6].body == 28
-                &&& argument_value(ts[p+5].raw.spec_bytes(),binding) == Some(h.len() as u64)
+                &&& argument_value(ts[p+5].raw.spec_bytes(),base.binding) == Some(h.len() as u64)
                 &&& inner.is_some() && h[0].1 == old(self).position+p+7+inner.unwrap()
                 &&& order_ok(h,h[0].1,ts[p+1].raw.spec_bytes(),h.len() as usize,mode==4,guard@)
                 &&& mode == 4 ==> h.len() == guard.len() && r.unwrap().bounds().len() == 0
@@ -2115,14 +2112,16 @@ impl<'a> Cursor<'a> {
             }
         },
     ))]
-    pub(crate) fn clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
-        names: &Symbols<Value>, binding: Option<(&[u8],u64)>, mode: u64, guard: &[(Atom,Atom)])
-        -> Result<ClauseRows, ClauseError<'a>>
+    pub(crate) fn clauses<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
+        base: OperandScope<'s>, mode: u64, guard: &[(Atom,Atom)])
+        -> Result<ClauseRows, ClauseError<'s>> where 'a: 's
     {
-        let (name,n,depth,outer) = self.clause_prefix(names,binding,mode)?;
+        let (name,n,depth,outer) = self.clause_prefix(base.names,base.binding,mode)?;
         #[cfg(verus_keep_ghost)]
         let start = *self;
-        let out = self.replay_clauses(host,width,mode,name,n,guard,depth,outer)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { type_suffix(*old(self),*old(self),start); }
+        let out = self.replay_clauses(host,width,base,mode,name,n,guard,depth,outer)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             suffix_step(*old(self),start,*self);
@@ -2144,7 +2143,7 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)),
+        requires well_marked(*old(self)), marked_types(*old(self)), base.ready(),
             mode <= 4, n <= 64, mode == 4 ==> n > 0, initial <= 64, outer <= 64,
         ensures r.is_ok() ==> {
             &&& suffix_of(*old(self), *final(self))
@@ -2157,9 +2156,9 @@ impl<'a> Cursor<'a> {
             &&& mode == 4 ==> n == guard.len() && r.unwrap().ordered.len() == 0
         },
     ))]
-    fn replay_clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
-        mode: u64, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
-        -> Result<ClauseRows, ClauseError<'a>>
+    fn replay_clauses<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
+        base: OperandScope<'s>, mode: u64, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
+        -> Result<ClauseRows, ClauseError<'s>> where 'a: 's
     {
         let start = *self;
         let used = *width;
@@ -2178,7 +2177,7 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(mode == 4 ==> n > 0 && rows.ordered.len() == 0),
                 verus_proof_expr!(mode == 0 ==> rows.equal.len() == 0 && rows.ordered@ == rows.checked@
                     && (done > 0 ==> rows.ordered.len() > 0)),
-                verus_proof_expr!(start == *old(self) && well_marked(start)
+                verus_proof_expr!(start == *old(self) && well_marked(start) && marked_types(start) && base.ready()
                     && suffix_of(start, *self) && well_marked(*self)),
                 verus_proof_expr!(done <= if n == 0 { 1usize } else { n }),
                 verus_proof_expr!(done > 0 ==> self.position > start.position
@@ -2237,7 +2236,9 @@ impl<'a> Cursor<'a> {
             let at = *self;
             #[cfg(verus_keep_ghost)]
             let prior_heads: Ghost<ClauseHeads> = verus_exec_expr!(Ghost(rows.heads@));
-            self.read_comparison(host,width,name,lane,mode,first,&mut rows)?;
+            #[cfg(verus_keep_ghost)]
+            proof! { type_suffix(start,start,*self); }
+            self.read_comparison(host,width,base,name,lane,mode,first,&mut rows)?;
             #[cfg(verus_keep_ghost)]
             proof! { suffix_step(start, at, *self); }
             if let Some(slot) = strict {
@@ -4011,11 +4012,7 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
         ]);
         let x = &args[i as usize];
         let y = &args[j as usize];
-        let bits = generated_wiring::omega_pair_width([
-            fallback,x.lanes.len() as u64,x.bits as u64,y.bits as u64,
-        ]).1[0];
-        if bits == 0 { return Err(2); }
-        let p = pair(x,y,bits as u16)?;
+        let p = pair(x,y,fallback as u16)?;
         if more == 0 { return Ok((test,p)); }
         test = Some(p);
     }
@@ -4124,6 +4121,7 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct OperandScope<'v> {
     pub names: &'v Symbols<Value>,
     pub types: &'v Symbols<Type>,
@@ -4149,6 +4147,7 @@ verus! {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum ReadError<'a,'s> {
     Operand(OperandError<'a>),
     Header(HeaderError<'a>),
@@ -6641,8 +6640,7 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires left.lanes.len() <= 64, left.bits <= 4096, right.bits <= 4096,
-        1 <= default <= 4096,
+    requires 1 <= default <= 4096,
     ensures
         (match r { Err(e) => Some(e), Ok(_) => None }) == pair_error(left,right,default),
         r.is_ok() ==> {
@@ -6654,7 +6652,11 @@ verus! {
         },
 ))]
 pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Result<Pair<'a>, u64> {
-    let target = expression_type(left.ty(), right.ty(), default);
+    let bits = generated_wiring::omega_pair_width([
+        default as u64,left.lanes.len() as u64,left.bits as u64,right.bits as u64,
+    ]).1[0];
+    if bits == 0 { return Err(2); }
+    let target = expression_type(left.ty(), right.ty(), bits as u16);
     let first = literals_fit(true, left.bits, target.bits, &left.lanes);
     let fits = literals_fit(first, right.bits, target.bits, &right.lanes);
     let (path, count, a, b) = resolve(left.ty(), right.ty(), target, fits);
