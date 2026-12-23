@@ -487,7 +487,7 @@ pub fn omega_select_join(x: [u64; 5]) -> (bool, [u64; 2]) {
                 r.1[0] == t4 && r.1[1] == x[3] && r.1[2] == x[4] && r.1[3] == x[5] && r.1[4] == x[6] && r.1[5] == x[7] && r.1[6] == x[8] && r.1[7] == 0u64 && r.1[8] == 0u64
             },
 ))]
-pub fn omega_trace_key(x: [u64; 9]) -> (bool, [u64; 9]) {
+pub fn omega_trace_key(x: [u64; 11]) -> (bool, [u64; 9]) {
     assert!(x[0] <= 4u64);
     let t0 = if 3u64 <= x[0] { 3u64 } else { 0u64 };
     let t1 = if x[0] <= 3u64 { t0 } else { 0u64 };

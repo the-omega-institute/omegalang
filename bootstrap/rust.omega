@@ -79,11 +79,11 @@ fn direct_arm(stmt:U64,spec:U64,left:Reg[2],right:Reg[2]) -> U64
 // First row, exclusive end, live field count, three (template, start, end)
 // rows and their sources. The final limb row reuses the number written
 // by the main row. A carry check reuses its last operand.
-fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,left:Reg[2],right:Reg[2]) -> Reg[19]
-    witness(stmt=3,mode=1,check=1,spec=0,left=[0,1],right=[2,2])
-    requires stmt<=4 && mode<=3 && check<=1 && spec<=1 && left[0]<=2 && right[0]<=2
+fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,args:Reg[8]) -> Reg[19]
+    witness(stmt=3,mode=1,check=1,spec=0,args=[0,1,2,2,1,1,0,0])
+    requires stmt<=4 && mode<=3 && check<=1 && spec<=1 && args[0]<=2 && args[2]<=2
     ensures result==select(stmt<=2,
-        select(direct_arm(stmt,spec,left,right)==1,
+        select(direct_arm(stmt,spec,[args[0],args[1]],[args[2],args[3]])==1,
             [1,2,2,0,0,0,27,0,2,0,0,0,0,3,0,0,0,0,0],
             [1,2,select(stmt==2,5,3),0,0,0,select(spec==1,28,24)+stmt,0,select(stmt==2,5,3),
                 0,0,0,0,1,2,3,4,0,0]),
@@ -94,7 +94,7 @@ fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,left:Reg[2],right:Reg[2])
 {
     let n=select(stmt==2,5,3);
     let scalar=select(spec==1,28,24)+stmt;
-    let simple=select(direct_arm(stmt,spec,left,right)==1,
+    let simple=select(direct_arm(stmt,spec,[args[0],args[1]],[args[2],args[3]])==1,
         [1,2,2,0,0,0,27,0,2,0,0,0,0,3,0,0,0,0,0],
         [1,2,n,0,0,0,scalar,0,n,0,0,0,0,1,2,3,4,0,0]);
     let begin=select(check==1,0,1);
@@ -192,16 +192,16 @@ fn statement_rows(i:U64) -> Reg[7]
 
 // A new statement writes its first field even if the previous source
 // buffer holds the same number. Only adjacent matches share a spelling.
-fn field(pos:U64,source:U64,prior:U64,id:U64,a:Reg[2],b:Reg[2],c:Reg[2],d:Reg[2]) -> Reg[3]
-    witness(pos=0,source=0,prior=0,id=5,a=[0,1],b=[1,7],c=[2,0],d=[2,1])
+fn field(pos:U64,source:U64,prior:U64,id:U64,args:Reg[8]) -> Reg[3]
+    witness(pos=0,source=0,prior=0,id=5,args=[0,1,1,7,2,0,2,1])
     requires pos<=6 && source<=4 && prior<=4
     ensures result==[select(pos==0,0,select(source==prior,1,0)),
-        select(source==0,3,select(source==1,a[0],select(source==2,b[0],select(source==3,c[0],d[0])))),
-        select(source==0,id,select(source==1,a[1],select(source==2,b[1],select(source==3,c[1],d[1]))))]
+        select(source==0,3,select(source==1,args[0],select(source==2,args[2],select(source==3,args[4],args[6])))),
+        select(source==0,id,select(source==1,args[1],select(source==2,args[3],select(source==3,args[5],args[7]))))]
 {
     let reuse=select(pos==0,0,select(source==prior,1,0));
-    let kind=select(source==1,a[0],select(source==2,b[0],select(source==3,c[0],d[0])));
-    let value=select(source==1,a[1],select(source==2,b[1],select(source==3,c[1],d[1])));
+    let kind=select(source==1,args[0],select(source==2,args[2],select(source==3,args[4],args[6])));
+    let value=select(source==1,args[1],select(source==2,args[3],select(source==3,args[5],args[7])));
     return [reuse,select(source==0,3,kind),select(source==0,id,value)];
 }
 

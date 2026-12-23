@@ -175,16 +175,16 @@ fn select_join(order:U64,on:Reg[2],off:Reg[2]) -> Reg[2]
         select(order==1,on[1],select(order<=0,high,off[1]))];
 }
 
-// Only body limbs share a record. Discard the projection but keep
-// the operation, source order and full identities including carry.
-fn trace_key(kind:U64,at:U64,prefix:U64,x:Reg[2],y:Reg[2],bit:Reg[2]) -> Reg[9]
-    witness(kind=3,at=5,prefix=5,x=[0,1],y=[1,0],bit=[2,4])
+// Only body limbs share a record. Keep the first three operand pairs
+// (x, y, incoming bit), ignoring the projection and the padding pair.
+fn trace_key(kind:U64,at:U64,prefix:U64,args:Reg[8]) -> Reg[9]
+    witness(kind=3,at=5,prefix=5,args=[0,1,1,0,2,4,0,0])
     requires kind<=4
     ensures result==[select(prefix<=at,select(kind==2,2,select(kind==3,3,0)),0),
-        x[0],x[1],y[0],y[1],bit[0],bit[1],0,0]
+        args[0],args[1],args[2],args[3],args[4],args[5],0,0]
 {
     let word=select(kind==2,2,select(kind==3,3,0));
-    return [select(prefix<=at,word,0),x[0],x[1],y[0],y[1],bit[0],bit[1],0,0];
+    return [select(prefix<=at,word,0),args[0],args[1],args[2],args[3],args[4],args[5],0,0];
 }
 
 // Operation to record (5 covered, 6 invalid), one-based slots, result and direction.

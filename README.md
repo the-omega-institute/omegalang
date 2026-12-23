@@ -1292,9 +1292,14 @@ supplies the node variant and operands, then binds the returned fields.
 [Verus](src/backend.rs) checks each interpretation against the original
 node, including the high output and the order of both selection arms.
 
-`emit_plan` reads the original SSA node before any
-sorting for lookup. It chooses the executable Rust and Verus statements,
-the incoming bit check and the concrete proof operation.
+Rust passes all four operands of the original SSA node in order. Each pair
+holds the source (parameter, literal or temporary) and its full value or
+index. Verus checks each pair against the node. [emit_plan](bootstrap/ssa.omega)
+reads the third pair for a limb's incoming bit and chooses the statement,
+bit check and concrete proof operation. For a selection, `statement_plan`
+reads the first two pairs as left and right. Reversing them would turn
+`remaining <= 0` into an always true test and lose the last matching wire
+in [pull_site](bootstrap/rewrite.omega).
 [trace_kind](bootstrap/word.omega) prepares each node once. It sets the
 operand positions, arithmetic direction, result mode and recording policy.
 Positions start at one. A zero in the first slot rejects an invalid
@@ -1317,9 +1322,10 @@ and the exact additions to both buffers. For each segment given to
 `visit`, the proof relates each temporary and its zero, one or two
 conversions to the corresponding node in sequence. A failed read keeps
 earlier results and appends nothing for the rejected node.
-[trace_key](bootstrap/word.omega) indexes only body limbs. Its key keeps
-the operation and the full tag and value of each of the three sources
-in order. For example, two inputs that happen to hold MAX have different
+[trace_key](bootstrap/word.omega) reads the same four pairs and indexes
+only body limbs. It keeps the operation and the first three pairs, including
+the incoming bit. Padding cannot replace that bit. For example, two inputs
+that happen to hold MAX have different
 keys when each is added to 1. A low word and its carry have the same key,
 even if other nodes intervene. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
