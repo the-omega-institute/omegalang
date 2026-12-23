@@ -3678,8 +3678,9 @@ fn rust_conditions_use_literal_endpoints_only_in_native_code() {
                     format!("    let t2 = if {x} <= {y} {{ t1 }} else {{ x[2] }};\n")
                 };
                 assert_eq!(bytes, expected.as_bytes());
-                let list = column::list_text(10, !spec, &[(left, right)], &[], &[], &[]);
-                assert_eq!(list, (spec || !limit).then(|| (format!("{x} <= {y}").into_bytes(), None)));
+                let f = front::Function { requires: vec![(left, right)], ..Default::default() };
+                let list = f.backend().list_text(10, !spec);
+                assert_eq!(list, (spec || !limit).then(|| (format!("{x} <= {y}").into_bytes(), column::ListAction::Plain)));
             }
         }
     }
@@ -3709,6 +3710,7 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                 else if i%2 == 0 { (Const(0), Param(i)) }
                 else { (Param(i), Const(u64::MAX)) }
             }).collect::<Vec<_>>();
+            let f = front::Function { requires: bounds.clone(), guard: bounds.clone(), ..Default::default() };
             for native in [false, true] {
                 let mut cursor = 0;
                 let pieces = (0..size).filter_map(|i| {
@@ -3717,9 +3719,10 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                     else if i%2 == 0 { Some(format!("0u64 <= x[{i}]")) }
                     else { Some(format!("x[{i}] <= {}u64", u64::MAX)) }
                 }).collect::<Vec<_>>();
-                let wanted = (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),None));
-                assert_eq!(column::list_text(10, native, &bounds, &[], &[], &[]), wanted);
-                assert_eq!(column::list_text(12, native, &[], &bounds, &[], &[]), wanted);
+                use column::ListAction::{Plain, Append};
+                let wanted = |action| (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),action));
+                assert_eq!(f.backend().list_text(10, native), wanted(Plain));
+                assert_eq!(f.backend().list_text(12, native), wanted(if native { Append(17) } else { Plain }));
                 let mut next = || column::list_next(10, &bounds, &[], size, &mut cursor, native);
                 for (n, index) in (0..size).filter(|i| !native || mask & (1<<i) != 0).enumerate() {
                     let ListRow::Item(i, sep, x, y) = next() else { panic!("missing item") };
@@ -3738,7 +3741,10 @@ fn rust_list_uses_the_active_length_and_the_same_items_for_equality_and_return()
     let pre = [(Param(0), Const(7)), (Param(1), Param(2))];
     let result = [Temp(7), Param(2), Param(4), Param(5), Param(6)];
     let list = |field, fallback: &[_]| {
-        String::from_utf8(column::list_text(field, false, &pre, &[], &result, fallback).unwrap().0).unwrap()
+        let f = front::Function {
+            requires: pre.to_vec(), result: result.to_vec(), fallback: fallback.to_vec(), ..Default::default()
+        };
+        String::from_utf8(f.backend().list_text(field, false).unwrap().0).unwrap()
     };
     // xor_site has five outputs and no guard. Its last item must survive both writes.
     assert_eq!(list(10, &[]), "x[0] <= 7u64 && x[1] <= x[2]");
@@ -3760,10 +3766,14 @@ fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
     use column::Atom::*;
     let result = [Param(3), Temp(2), Temp(2), Const(9), Param(7), Temp(5), Const(6),
         Param(0), Const(0), Temp(10), Const(u64::MAX)];
+    let f = front::Function {
+        requires: vec![(Const(0), Param(2))], guard: vec![(Temp(4), Const(17))],
+        result: result.to_vec(), fallback: vec![Temp(2), Param(3)], ..Default::default()
+    };
     let list = |field| {
-        let (bytes, prefix) = column::list_text(field, false, &[(Const(0), Param(2))],
-            &[(Temp(4), Const(17))], &result, &[Temp(2), Param(3)]).unwrap();
-        assert_eq!(prefix, (field == 11 || field == 13).then_some(9));
+        use column::ListAction::{Plain, Wrap};
+        let (bytes, action) = f.backend().list_text(field, false).unwrap();
+        assert_eq!(action, if field == 11 || field == 13 { Wrap(9) } else { Plain });
         String::from_utf8(bytes).unwrap()
     };
     for field in [10,11] { assert_eq!(list(field), "0u64 <= x[2]"); }
@@ -3775,7 +3785,7 @@ fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
     assert_eq!(list(16), "[x[3], t2, t2, 9u64, x[7], t5, 6u64, x[0], 0u64, t10, 18446744073709551615u64]");
     assert_eq!(list(17), "[t2, x[3]]");
     for field in 14..=17 {
-        let empty = column::list_text(field, false, &[], &[], &[], &[]).unwrap();
+        let empty = front::Function::default().backend().list_text(field, false).unwrap();
         assert_eq!(empty.0, if field < 16 { "" } else { "[]" }.as_bytes());
     }
 }
@@ -4022,6 +4032,37 @@ fn rust_rows_bind_zero_values_and_split_at_both_ends() {
         assert!(matches!(row(7, prefix), Statements(true, 0, s) if s == nodes));
         assert!(matches!(row(12, prefix), Statements(false, 0, s) if s == &nodes[..prefix]));
         assert!(matches!(row(18, prefix), Statements(false, i, s) if i == prefix && s == &nodes[i..]));
+    }
+}
+
+#[test]
+fn native_input_limits_reject_bad_requests_but_allow_short_balances() {
+    let add = ADD.split("module mm2").next().unwrap();
+    let transfer = "module mm2::balances;
+        fn transfer(s:Reg[2],den:Reg[2],num:Reg[2])->(bool,Reg[2])
+        witness(s=[1,2],den=[1,2],num=[5,6])
+        requires forall i in 0..2 => s[i]<=100 && num[i]<=100
+        ensures result.0==true ==> (forall i in 0..2 => s[i]>=den[i] && result.1[i]==(s[i]-den[i])+num[i])
+        ensures result.0==false ==> (exists i in 0..2 => s[i]<den[i]) && result.1==s
+        {if s>=den {return (true,(s-den)+num);} else {return (false,s);}}";
+    let fs = front::parse(&format!("{add}{transfer}")).unwrap();
+    for f in &fs {
+        proof::validate(f).unwrap();
+    }
+    assert!(native::interpret(&fs[0], &[101,2]).is_err());
+    let run = |args| native::interpret(&fs[1], args);
+    assert_eq!(run(&[1,2,1,2,5,6]).unwrap(), (true, vec![5,6]));
+    assert_eq!(run(&[1,2,1,3,5,6]).unwrap(), (false, vec![1,2]));
+    assert!(run(&[1,2,1,2,5,101]).is_err());
+    assert!(run(&[1,2,1,3,5,101]).is_err());
+    for rust in [native::render(&fs, true), native::source(&fs)] {
+        let checks = rust.lines().map(str::trim_start)
+            .filter(|s| s.starts_with("assert!(") || s.starts_with("if !(")).collect::<Vec<_>>();
+        assert_eq!(checks, [
+            "assert!(x[0] <= 100u64 && x[1] <= 100u64);",
+            "assert!(x[0] <= 100u64 && x[4] <= 100u64 && x[1] <= 100u64 && x[5] <= 100u64);",
+            "if !(x[2] <= x[0] && x[3] <= x[1]) { return (false, [x[0], x[1]]); }",
+        ]);
     }
 }
 

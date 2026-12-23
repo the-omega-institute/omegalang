@@ -15,19 +15,22 @@ fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
 
 // Lists: preconditions (10/11), guards (12/13), output/fallback
 // equalities (14/15), output/fallback arrays (16/17). Select the pair
-// and lane slices and the active length before the formatting fields.
-fn list_fields(field:U64,sizes:Reg[4]) -> Reg[22]
-    witness(field=14,sizes=[1,0,5,2]) requires 10<=field && field<=17
+// and lane slices once. After the size, (0,0) is plain, (9,0) wraps
+// a predicate prefix, and (0,17) adds the fallback for a retained guard.
+fn list_fields(field:U64,native:U64,sizes:Reg[4]) -> Reg[23]
+    witness(field=12,native=1,sizes=[1,2,5,2]) requires 10<=field && field<=17 && native<=1
     ensures result==select(field<=13,
-        [select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),select(field==11,9,select(field==13,9,0)),
+        [select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),
+         select(field==11,9,select(field==13,9,0)),select(field==12,select(native==1,17,0),0),
          0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0],
-        select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32],
-            [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0]))
+        select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32],
+            [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0]))
 {
     let prefix=select(field==11,9,select(field==13,9,0));
-    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0];
-    let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32];
-    let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let slot=select(field==12,select(native==1,17,0),0);
+    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,slot,0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0];
+    let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32];
+    let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0];
     return select(field<=13,bound,select(field<=15,equal,array));
 }
 

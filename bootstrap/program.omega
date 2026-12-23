@@ -98,18 +98,18 @@ fn file_fields(a:U64,mode:U64,i:U64) -> Reg[4]
 
 // The row carries its form, template number and two operands.
 // Forms 0..3 are fixed text, local checks, a statement slice (spec,
-// begin, end) and a native condition with an optional fallback list.
-// Forms 4..7 are a signature, one number, two numbers and a list.
+// begin, end) and a list (field, filter native comparisons).
+// Forms 4..6 are a signature, one number and two numbers.
 // Numeric zero is data. Only the form determines how many values to read.
 fn function_fields(a:U64,inputs:U64,outputs:U64,prefix:U64,total:U64,
     exit:U64,invariant:U64,guard:U64,step:U64) -> Reg[4]
     witness(a=16,inputs=3,outputs=2,prefix=1,total=4,exit=5,invariant=17,guard=4,step=2)
     requires 1<=a && a<=20 && prefix<=total
     ensures result==[
-        select(a<=6,select(a==3,5,select(a==4,0,7)),
-            select(a<=12,select(a==7,2,select(a<=9,7,select(a==10,0,select(a==11,4,2)))),
+        select(a<=6,select(a==3,5,select(a==4,0,3)),
+            select(a<=12,select(a==7,2,select(a<=9,3,select(a==10,0,select(a==11,4,2)))),
                 select(a<=17,select(a==14,0,select(a==15,5,select(a==16,6,3))),
-                    select(a==18,2,select(a==19,1,7))))),
+                    select(a==18,2,select(a==19,1,3))))),
         select(a<=6,select(a<=2,8,select(a<=4,a+7,12)),
             select(a<=12,select(a==7,1,select(a==12,0,a+5)),
                 select(a<=17,a+4,select(a==18,0,a+3)))),
@@ -118,13 +118,13 @@ fn function_fields(a:U64,inputs:U64,outputs:U64,prefix:U64,total:U64,
                 select(a<=16,select(a==13,10,select(a==14,0,select(a==15,invariant,guard))),
                     select(a==17,12,select(a==18,prefix,select(a==19,0,16)))))),
         select(a==7,total,select(a==11,outputs,select(a==12,prefix,
-            select(a==16,step,select(a==17,17,select(a==18,total,0))))))]
+            select(a==16,step,select(a==18,total,select(a==13,1,select(a==17,1,0)))))))]
 {
-    let pre=select(a==3,5,select(a==4,0,7));
-    let head=select(a==7,2,select(a<=9,7,select(a==10,0,select(a==11,4,2))));
-    let middle=select(a==14,0,select(a==15,5,select(a==16,6,3)));
-    let end=select(a==18,2,select(a==19,1,7));
-    let form=select(a<=6,pre,select(a<=12,head,select(a<=17,middle,end)));
+    let pre=select(a==3,5,select(a==4,0,3));
+    let head=select(a==7,2,select(a<=9,3,select(a==10,0,select(a==11,4,2))));
+    let form=select(a<=6,pre,select(a<=12,head,
+        select(a<=17,select(a==14,0,select(a==15,5,select(a==16,6,3))),
+            select(a==18,2,select(a==19,1,3)))));
     let head_row=select(a<=2,8,select(a<=4,a+7,12));
     let pre_row=select(a==7,1,select(a==12,0,a+5));
     let body_row=select(a<=17,a+4,select(a==18,0,a+3));
@@ -135,7 +135,7 @@ fn function_fields(a:U64,inputs:U64,outputs:U64,prefix:U64,total:U64,
     let result_field=select(a==17,12,select(a==18,prefix,select(a==19,0,16)));
     let first=select(a<=6,contract,select(a<=12,width,select(a<=16,loop_field,result_field)));
     let second=select(a==7,total,select(a==11,outputs,select(a==12,prefix,
-        select(a==16,step,select(a==17,17,select(a==18,total,0))))));
+        select(a==16,step,select(a==18,total,select(a==13,1,select(a==17,1,0)))))));
     return [form,layout,first,second];
 }
 
