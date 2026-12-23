@@ -1243,8 +1243,20 @@ expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. Only the middle form consumes an index. For example,
 `add_witness` must keep the label before the suffix because the science repository
-compares theorem names as well as signatures. `proof_frame` orders the
-fields for the opening and closing lines and replay label.
+compares theorem names as well as signatures.
+
+For a witness file and for every replay part, [proof_frame](bootstrap/emit.omega)
+selects the raw MM0 prefix and the ordered fields of the MM1 opening.
+MM0 starts with the genesis specification. MM1 starts with the same bytes,
+then the arithmetic tactic and `do {`. Omitting the tactic leaves the
+arithmetic calls intact but makes `arithmetic` undefined when compiling MM1.
+The closing frame adds `};` and a newline only to MM1. A replay label
+uses the decimal row index, including at the start of a new part.
+Rust supplies the three byte slices and empty padding, copies the selected
+bytes and expands the templates. Placeholders in supplied bytes stay literal.
+[Verus](src/backend.rs) checks these bindings relative to the supplied
+resources and templates. The host still supplies the actual files.
+
 [row_input](bootstrap/rewrite.omega) widens the two operands to
 `[x,1]` and `[y,0]` in low-word-first order. Adding `2^64` to `x` lets
 one subtraction fit even when `x < y`. `row_output` sets the initial carry
@@ -1267,7 +1279,18 @@ remain possible. An error restores both buffers to their contents before
 this trace.
 The proof of each pair starts with the supplied label and cells.
 
-For each complete row, `row_space` returns an action and the new count.
+`row_start` selects the definition witness for an ordinary proof and the
+supplied inputs for each replay row. It checks the presence of a row
+separately from its length. An empty row for a two-input function fails
+the arity check. Reusing the definition witness could give valid arithmetic
+for the wrong step. The science checker independently reconstructs the
+expected operands from the checkpoints and checks both proof files.
+
+For each complete row, `row_space` receives the replay flag, occupied slots
+and row length. It returns an action, the count after that action and the
+number of slots available before the row. A witness that needs one more
+slot fails at that offset. Only replay may move a complete row to another
+file. `byte_space` checks the separate byte limit of each file.
 [Verus](src/backend.rs) proves that a successful append commits exactly
 that many conversions in total. A split or error leaves the count and
 both byte buffers unchanged. The `replay_part` proof links the generated
