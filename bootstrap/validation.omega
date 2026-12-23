@@ -213,16 +213,6 @@ fn verdict(ok:U64,needs:U64,retried:U64) -> U64
     return select(needs==1,select(retried==1,0,2),ok);
 }
 
-// Only the success segment may see the active guards.
-fn span(success:U64,split:U64,size:U64,count:U64) -> Reg[3]
-    witness(success=1,split=1,size=3,count=1)
-    requires success<=1 && split<=size
-    ensures result==[select(success==1,split,0),select(success==1,size,split),
-        select(success==1,count,0)]
-{
-    return [select(success==1,split,0),select(success==1,size,split),select(success==1,count,0)];
-}
-
 // Only exact subtraction may cancel equal sources or recover a summand.
 // The first output requests a representative lookup for temporary operands.
 fn difference(query:U64,x:U64,y:U64,equal:U64,found:U64) -> Reg[2]
@@ -251,13 +241,18 @@ fn schedule(post:U64,failed:U64,prefix:U64,size:U64,guards:U64,checks:U64) -> Re
         select(prefix==size,0,5),select(checks==0,0,6)];
 }
 
-// A missed equality reports a postcondition. Both node passes keep
-// the index and arithmetic reason. Only the last pass reports a check.
-fn outcome(phase:U64,failed:U64) -> U64
-    witness(phase=5,failed=1) requires phase<=6 && failed<=1
-    ensures result==select(failed==0,0,select(phase<=2,1,select(phase<=5,2,3)))
+// Operation, source table or segment, first node, end, visible guards.
+// Operations 1, 3 and 6 identify the error on a missed obligation.
+// 0 skips an empty pass and 4 refines inputs after the predicate.
+fn instruction(phase:U64,split:U64,size:U64,count:U64) -> Reg[5]
+    witness(phase=5,split=1,size=3,count=1) requires phase<=6 && split<=size
+    ensures result==[select(phase==2,1,select(phase==5,3,phase)),
+        select(phase==2,1,select(phase==5,1,0)),select(phase==5,split,0),
+        select(phase==5,size,split),select(phase==5,count,0)]
 {
-    return select(failed==0,0,select(phase<=2,1,select(phase<=5,2,3)));
+    return [select(phase==2,1,select(phase==5,3,phase)),
+        select(phase==2,1,select(phase==5,1,0)),select(phase==5,split,0),
+        select(phase==5,size,split),select(phase==5,count,0)];
 }
 
 // Only an exact subtraction from a prior definition can cancel a summand.

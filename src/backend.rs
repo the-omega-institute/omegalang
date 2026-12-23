@@ -2635,14 +2635,18 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires split <= size,
-    ensures r == if success { (split,size,count) } else { (0usize,split,0usize) },
+    requires phase <= 6, split <= size,
+    ensures r.0 == if phase == 2 { 1int } else if phase == 5 { 3 } else { phase as int },
+        r.1 == if phase == 2 || phase == 5 { 1usize } else { 0usize },
+        r.2 == if phase == 5 { (split,size,count) } else { (0usize,split,0usize) },
 ))]
-fn validation_span(success: bool, split: usize, size: usize, count: usize) -> (usize,usize,usize) {
-    let [a,b,c] = generated_validation::omega_span([
-        success as u64,split as u64,size as u64,count as u64,
+fn validation_instruction(phase: u64, split: usize, size: usize, count: usize)
+    -> (u64,usize,(usize,usize,usize))
+{
+    let [op,source,a,b,c] = generated_validation::omega_instruction([
+        phase,split as u64,size as u64,count as u64,
     ]).1;
-    (a as usize,b as usize,c as usize)
+    (op,source as usize,(a as usize,b as usize,c as usize))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2891,6 +2895,7 @@ impl ValidationScope<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires split <= nodes.len() <= 4096,
+            span == if success { (split,nodes.len(),self.active.len()) } else { (0usize,split,0usize) },
             old(limits).len() == if success { split } else { 0usize },
         ensures r.is_none() ==> final(limits).len() == if success { nodes.len() } else { split },
             r.is_some() ==> r.unwrap().0 == final(limits).len()
@@ -2903,10 +2908,11 @@ impl ValidationScope<'_> {
                 nodes[r.unwrap().0 as int],nodes@.take(r.unwrap().0 as int),inputs@,
                 final(limits)@,final(roots)@,Err(r.unwrap().1)),
     ))]
-    fn validation_nodes(&self, nodes: &[Node], split: usize, success: bool, inputs: &[Interval],
+    fn validation_nodes(&self, nodes: &[Node], split: usize, #[cfg(verus_keep_ghost)] success: bool,
+        span: (usize,usize,usize), inputs: &[Interval],
         limits: &mut Vec<Interval>, roots: &mut Vec<Atom>) -> Option<(usize,u64)>
     {
-        let (mut i,end,count) = validation_span(success,split,nodes.len(),self.active.len());
+        let (mut i,end,count) = span;
         let (active,_) = self.active.split_at(count);
         let scope = ValidationScope { active, ..*self };
         #[cfg(verus_keep_ghost)]
@@ -3054,9 +3060,7 @@ impl<'a> BackendFunction<'a> {
     {
         admission(self.nodes.len(), self.witness.len(), self.inputs)?;
         let mut ranges = premise_ranges(self.inputs, self.pre);
-        validation_run(self.nodes, self.pre, self.guard, !self.fallback.is_empty(),
-            self.predicate_len, self.post, self.otherwise, self.checks,
-            self.countdown, &mut ranges,
+        self.validation_run(&mut ranges,
             #[cfg(verus_keep_ghost)] log)
     }
 
@@ -3171,120 +3175,139 @@ verus! {
     }
 }
 
-// Inputs hold the bounds from the premises alone. Guard refinement happens
-// after the predicate prefix, even when no ordinary arithmetic follows it.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires nodes.len() <= 4096, old(log)@.len() == 0,
-    ensures r != Err(ValidationError::Size), r != Err(ValidationError::Witness),
-        match r {
-            Err(ValidationError::Check(i)) => i < checks.len(),
-            Err(ValidationError::Node(i,code)) => i < nodes.len() && 1 <= code <= 4,
-            _ => true,
-        },
-        ({
-            let enabled = paired && countdown.is_none() && prefix <= nodes.len() && guard.len() > 0;
-            let size = nodes.len() as int;
-            let split = if enabled { prefix as int } else { size };
-            let count = if enabled { guard.len() as int } else { 0 };
-            let plan = scheduled(post.len() as int,failed.len() as int,split,size,count,checks.len() as int);
-            &&& if countdown_ok(countdown,old(ranges)@) { delivered(final(log)@,plan,r) }
-                else { final(log)@.len() == 0 && r == Err(ValidationError::Countdown) }
-            &&& final(ranges)@ == if enabled && final(log)@.len() >= 4 {
-                passes(pre@,guard@,old(ranges)@,old(ranges).len() as int)
-            } else { old(ranges)@ }
-        }),
-))]
-pub(crate) fn validation_run(nodes: &[Node], pre: &[Edge], guard: &[Edge], paired: bool,
-    prefix: usize, post: &[Edge], failed: &[Edge], checks: &[Check],
-    countdown: Option<Countdown>, ranges: &mut [Interval],
-    #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>,
-) -> Result<(),ValidationError>
-{
-    let high = input_limit(input_range(Atom::Param(0),ranges)).hi;
-    if !loop_check(countdown, high) { return Err(ValidationError::Countdown); }
-    let looped = countdown.is_some();
-    let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
-    let (active,_) = guard.split_at(count);
-    let scope = ValidationScope { pre,active,prefix,paired,looped };
-    let plan = validation_plan(post.len(),failed.len(),split,nodes.len(),count,checks.len());
-    let mut roots = Vec::new();
-    let mut limits = Vec::with_capacity(nodes.len());
-    let mut p = 0usize;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            p <= 6, split <= nodes.len(), nodes.len() <= 4096,
-            verus_proof_expr!(countdown_ok(countdown,old(ranges)@)),
-            verus_proof_expr!(count == if paired && countdown.is_none() && prefix <= nodes.len()
-                { guard.len() } else { 0usize }),
-            verus_proof_expr!(split == if count > 0 { prefix } else { nodes.len() }),
-            verus_proof_expr!(count > 0 ==> active@ == guard@),
-            verus_proof_expr!(completed(log@,plan@,p as int)),
-            verus_proof_expr!(ranges@ == if count > 0 && p >= 4 {
-                passes(pre@,active@,old(ranges)@,old(ranges).len() as int)
-            } else { old(ranges)@ }),
-            verus_proof_expr!(limits.len() == if p <= 2 { 0usize } else if p <= 4 { split } else { nodes.len() }),
-            verus_proof_expr!(plan@ == scheduled(post.len() as int,failed.len() as int,
-                split as int,nodes.len() as int,count as int,checks.len() as int)),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(6-p);
-        let Some((index,_,_,next)) = node_step(0,p,plan.len(),0) else {
+impl BackendFunction<'_> {
+    // Inputs hold the bounds from the premises alone. Guard refinement happens
+    // after the predicate prefix, even when no ordinary arithmetic follows it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.nodes.len() <= 4096, old(log)@.len() == 0,
+        ensures r != Err(ValidationError::Size), r != Err(ValidationError::Witness),
+            match r {
+                Err(ValidationError::Check(i)) => i < self.checks.len(),
+                Err(ValidationError::Node(i,code)) => i < self.nodes.len() && 1 <= code <= 4,
+                _ => true,
+            },
+            ({
+                let enabled = self.fallback.len() > 0 && self.countdown.is_none() && self.predicate_len <= self.nodes.len() && self.guard.len() > 0;
+                let size = self.nodes.len() as int;
+                let split = if enabled { self.predicate_len as int } else { size };
+                let count = if enabled { self.guard.len() as int } else { 0 };
+                let plan = scheduled(self.post.len() as int,self.otherwise.len() as int,split,size,count,self.checks.len() as int);
+                &&& if countdown_ok(self.countdown,old(ranges)@) { delivered(final(log)@,plan,r) }
+                    else { final(log)@.len() == 0 && r == Err(ValidationError::Countdown) }
+                &&& final(ranges)@ == if enabled && final(log)@.len() >= 4 {
+                    passes(self.pre@,self.guard@,old(ranges)@,old(ranges).len() as int)
+                } else { old(ranges)@ }
+            }),
+    ))]
+    pub(crate) fn validation_run(&self, ranges: &mut [Interval],
+        #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>,
+    ) -> Result<(),ValidationError>
+    {
+        let nodes = self.nodes;
+        let pre = self.pre;
+        let guard = self.guard;
+        let paired = !self.fallback.is_empty();
+        let prefix = self.predicate_len;
+        let checks = self.checks;
+        let countdown = self.countdown;
+        let tables = [self.post,self.otherwise];
+        let high = input_limit(input_range(Atom::Param(0),ranges)).hi;
+        if !loop_check(countdown, high) { return Err(ValidationError::Countdown); }
+        let looped = countdown.is_some();
+        let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
+        let (active,_) = guard.split_at(count);
+        let scope = ValidationScope { pre,active,prefix,paired,looped };
+        let plan = validation_plan(self.post.len(),self.otherwise.len(),split,nodes.len(),count,checks.len());
+        let mut roots = Vec::new();
+        let mut limits = Vec::with_capacity(nodes.len());
+        let mut p = 0usize;
+        loop {
             #[cfg(verus_keep_ghost)]
-            proof! { assert(log@[5].result().is_ok()); }
-            return Ok(());
-        };
-        let phase = plan[index];
-        let issue = match phase {
-            1 | 2 => {
-                let other = phase == 2;
-                let rows = if other { failed } else { post };
+            verus_builtin::invariant([
+                p <= 6, split <= nodes.len(), nodes.len() <= 4096,
+                verus_proof_expr!(nodes == self.nodes && pre == self.pre && guard == self.guard),
+                verus_proof_expr!(paired == (self.fallback.len() > 0) && prefix == self.predicate_len),
+                verus_proof_expr!(checks == self.checks && countdown == self.countdown),
+                verus_proof_expr!(tables[0] == self.post && tables[1] == self.otherwise),
+                verus_proof_expr!(scope.active == active && active.len() == count),
+                verus_proof_expr!(countdown_ok(countdown,old(ranges)@)),
+                verus_proof_expr!(count == if paired && countdown.is_none() && prefix <= nodes.len()
+                    { guard.len() } else { 0usize }),
+                verus_proof_expr!(split == if count > 0 { prefix } else { nodes.len() }),
+                verus_proof_expr!(count > 0 ==> active@ == guard@),
+                verus_proof_expr!(completed(log@,plan@,p as int)),
+                verus_proof_expr!(ranges@ == if count > 0 && p >= 4 {
+                    passes(pre@,active@,old(ranges)@,old(ranges).len() as int)
+                } else { old(ranges)@ }),
+                verus_proof_expr!(limits.len() == if p <= 2 { 0usize } else if p <= 4 { split } else { nodes.len() }),
+                verus_proof_expr!(plan@ == scheduled(self.post.len() as int,self.otherwise.len() as int,
+                    split as int,nodes.len() as int,count as int,checks.len() as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(6-p);
+            let Some((index,_,_,next)) = node_step(0,p,plan.len(),0) else {
                 #[cfg(verus_keep_ghost)]
-                proof! { assert(rows@ == if phase == 1 { post@ } else { failed@ }); }
-                let reply = validation_equalities(rows,other,nodes,&mut roots);
-                #[cfg(verus_keep_ghost)]
-                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Equality(other,reply)))); }
-                match reply { Some(i) => Some((i,0)), None => None }
+                proof! { assert(log@[5].result().is_ok()); }
+                return Ok(());
+            };
+            let phase = plan[index];
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(phase <= 6); }
+            let (op,source,span) = validation_instruction(phase,split,nodes.len(),count);
+            let issue = match op {
+                1 => {
+                    let other = source != 0;
+                    let rows = tables[source];
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(rows@ == if phase == 1 { self.post@ } else { self.otherwise@ }); }
+                    let reply = validation_equalities(rows,other,nodes,&mut roots);
+                    #[cfg(verus_keep_ghost)]
+                    { *log = verus_exec_expr!(Ghost(log@.push(Reply::Equality(other,reply)))); }
+                    match reply { Some(i) => Some((i,0)), None => None }
+                }
+                3 => {
+                    #[cfg(verus_keep_ghost)]
+                    let success = source != 0;
+                    let reply = scope.validation_nodes(nodes,split,#[cfg(verus_keep_ghost)] success,
+                        span,ranges,&mut limits,&mut roots);
+                    #[cfg(verus_keep_ghost)]
+                    { *log = verus_exec_expr!(Ghost(log@.push(Reply::Node(success,reply)))); }
+                    reply
+                }
+                4 => {
+                    propagate(pre,active,ranges);
+                    #[cfg(verus_keep_ghost)]
+                    { *log = verus_exec_expr!(Ghost(log@.push(Reply::Guard))); }
+                    None
+                }
+                6 => {
+                    let reply = scope.validation_checks(checks,ranges,&limits);
+                    #[cfg(verus_keep_ghost)]
+                    { *log = verus_exec_expr!(Ghost(log@.push(Reply::Check(reply)))); }
+                    match reply { Some(i) => Some((i,0)), None => None }
+                }
+                _ => {
+                    #[cfg(verus_keep_ghost)]
+                    { *log = verus_exec_expr!(Ghost(log@.push(Reply::Empty))); }
+                    None
+                }
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(log@.len() == next);
+                assert(log@.last().tag() == phase);
+                assert(phase == 6 && issue.is_some() ==> issue.unwrap().0 < checks.len());
+                assert forall|j:int| 0 <= j < next implies #[trigger] log@[j].tag() == plan@[j] by {}
+                assert forall|j:int| 0 <= j < p implies #[trigger] log@[j].result().is_ok() by {}
             }
-            3 | 5 => {
-                let reply = scope.validation_nodes(nodes,split,phase == 5,ranges,&mut limits,&mut roots);
-                #[cfg(verus_keep_ghost)]
-                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Node(phase == 5,reply)))); }
-                reply
+            if let Some((i,code)) = issue {
+                return Err(match op {
+                    1 => ValidationError::Post,
+                    3 => ValidationError::Node(i,code),
+                    _ => ValidationError::Check(i),
+                });
             }
-            4 => {
-                propagate(pre,active,ranges);
-                #[cfg(verus_keep_ghost)]
-                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Guard))); }
-                None
-            }
-            6 => {
-                let reply = scope.validation_checks(checks,ranges,&limits);
-                #[cfg(verus_keep_ghost)]
-                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Check(reply)))); }
-                match reply { Some(i) => Some((i,0)), None => None }
-            }
-            _ => {
-                #[cfg(verus_keep_ghost)]
-                { *log = verus_exec_expr!(Ghost(log@.push(Reply::Empty))); }
-                None
-            }
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(log@.len() == next);
-            assert(log@.last().tag() == phase);
-            assert(phase <= 6);
-            assert(phase == 6 && issue.is_some() ==> issue.unwrap().0 < checks.len());
-            assert forall|j:int| 0 <= j < next implies #[trigger] log@[j].tag() == plan@[j] by {}
-            assert forall|j:int| 0 <= j < p implies #[trigger] log@[j].result().is_ok() by {}
-        }
-        let (i,code) = match issue { Some(pair) => pair, None => (0,0) };
-        match generated_validation::omega_outcome([phase,issue.is_some() as u64]).1[0] {
-            0 => p = next,
-            1 => return Err(ValidationError::Post),
-            2 => return Err(ValidationError::Node(i,code)),
-            _ => return Err(ValidationError::Check(i)),
+            p = next;
         }
     }
 }
@@ -10356,11 +10379,21 @@ pub(crate) fn backend_functions(fs: &[Compiled]) -> Vec<BackendFunction<'_>> {
             units.len() <= fs.len(),
             at == units.len(),
             verus_proof_expr!(forall|i:int| 0 <= i < units.len() ==>
-                #[trigger] units@[i].from_definition(&fs[i])),
+                #[trigger] units@[i].from_definition(&fs[i]) && units@[i].source == &fs[i]),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(fs.len()-units.len());
-        let Some(id) = next_function(&mut at, fs.len()) else { return units; };
+        let Some(id) = next_function(&mut at, fs.len()) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(units.len() == fs.len());
+                assert forall|i:int| 0 <= i < fs.len() implies
+                    #[trigger] units@[i].from_definition(&fs[i]) && units@[i].source == &fs[i] by {
+                    assert(units@[i].from_definition(&fs[i]));
+                }
+            }
+            return units;
+        };
         let unit = fs[id].backend();
         units.push(unit);
     }

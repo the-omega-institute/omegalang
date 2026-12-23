@@ -164,11 +164,16 @@ that propagating the premises preserves every input satisfying them.
 For example, a tick of 255 can still take the fallback when the last tick is
 250. Only the success branch can use the guard to bound the tick by 250.
 
-Omega checks countdown bounds, selects the zero derivation for a success
-equality and orders predicates, guards, body nodes and local checks.
-A failed branch requires identical operands. A guard can narrow a body
-input even when only a local check remains. It cannot narrow its own input
-predicate.
+Omega checks countdown bounds and schedules six passes. Each instruction
+selects the operation, source, node interval and number of visible guards.
+The success pass reads the function's postconditions and may derive zero.
+The fallback pass reads its own equalities and requires identical operands.
+For example, equal balances and costs can hide a wrong fallback in the
+witness. A balance of `[3,2]` against costs of `[1,3]` exposes it. Returning
+the balance cannot satisfy a claim to return the costs. Both passes run
+when their tables are present, regardless of the branch the witness takes.
+The predicate sees no guards. Guard refinement can still narrow the inputs
+of a local check when there are no body nodes left.
 
 Inlining, validation and circuit generation read the operand count from
 [parts](bootstrap/ssa.omega). Exact arithmetic reads two operands. A limb
@@ -204,8 +209,9 @@ representatives have equal values and identical words with no incoming
 borrow subtract to zero. [Rust](src/proof.rs) supplies the bounded SSA,
 initial input intervals and ordered checks, then formats the diagnostic.
 
-[Omega](bootstrap/validation.omega) uses each pass's reply to decide whether
-to continue or return the first error. Verus records the replies for the
+[Omega](bootstrap/validation.omega) selects the error class with the operation.
+Rust runs the instruction and stops on the first failed reply. Verus checks
+the selected table against the same definition and records replies for the
 proof only and follows the error through trace preparation to the proof
 writer for that function. For example, a witness of 1 can evaluate
 `select(x<=1,x,1)-1`, but x=0 underflows. The writer must reject the
