@@ -187,27 +187,24 @@ fn trace_key(kind:U64,at:U64,prefix:U64,args:Reg[8]) -> Reg[9]
     return [select(prefix<=at,word,0),args[0],args[1],args[2],args[3],args[4],args[5],0,0];
 }
 
-// Operation to record (5 covered, 6 invalid), one-based slots, result and direction.
-// First slot zero rejects the predicate. Other zero slots supply padding.
-// A covered limb still needs all three sources and its own result.
-// Output 0 is exact, 1 selects, 2 returns a low word, 3 an outgoing bit.
-fn trace_kind(kind:U64, stmt:U64, predicate:U64, seen:U64) -> Reg[7]
+// Body arithmetic, selection and limb operations read a prefix of
+// two, four or three operands. Zero rejects before the first lookup.
+// Record 5 shares a proof row but still reads the incoming bit.
+fn trace_kind(kind:U64, stmt:U64, predicate:U64, seen:U64) -> Reg[4]
     witness(kind=3,stmt=4,predicate=0,seen=1)
     requires kind<=4 && stmt<=4 && predicate<=1 && seen<=1
     ensures result==[
         select(predicate==1,select(kind==3,select(stmt==4,3,6),6),
             select(seen==1,select(kind==2,5,select(kind==3,5,kind)),kind)),
-        select(predicate==1,select(kind==3,select(stmt==4,1,0),0),1),2,
-        select(kind<=1,0,3),select(kind==4,4,0),
         select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
-        select(kind==1,1,select(kind==3,1,0))]
+        select(kind==1,1,select(kind==3,1,0)),
+        select(predicate==1,select(kind==3,select(stmt==4,3,0),0),select(kind<=1,2,select(kind==4,4,3)))]
 {
     let record=select(predicate==1,select(kind==3,select(stmt==4,3,6),6),
         select(seen==1,select(kind==2,5,select(kind==3,5,kind)),kind));
-    return [record,select(predicate==1,select(kind==3,select(stmt==4,1,0),0),1),2,
-        select(kind<=1,0,3),select(kind==4,4,0),
-        select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
-        select(kind==1,1,select(kind==3,1,0))];
+    return [record,select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
+        select(kind==1,1,select(kind==3,1,0)),
+        select(predicate==1,select(kind==3,select(stmt==4,3,0),0),select(kind<=1,2,select(kind==4,4,3)))];
 }
 
 // The record kind, mode and direction come from trace_kind. Write back

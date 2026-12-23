@@ -15,7 +15,7 @@ pub mod generated_rust;
 #[path = "generated_lrat.rs"]
 mod generated_lrat;
 #[path = "generated_rewrite.rs"]
-mod generated_rewrite;
+pub(crate) mod generated_rewrite;
 #[path = "generated_scout.rs"]
 pub mod generated_scout;
 use self::generated::omega_reduce;
@@ -33,7 +33,7 @@ pub struct Cell {
 pub struct TraceStep {
     pub(crate) args: [Atom; 4],
     pub(crate) record: u64,
-    pub(crate) positions: [u8;4],
+    arity: usize,
     pub(crate) output: u64,
     pub(crate) sub: bool,
 }
@@ -635,12 +635,15 @@ verus! {
         r.magnitude == (if r.value < 0 { -r.value } else { r.value as int }),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
-    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, low, high, lo, hi]) =
-        generated_emit::omega_row_output([slot,matches!(c.op, Op::Sub) as u64,c.x,1,c.y,0]);
-    let value = (high as i128 - 1) * 18446744073709551616i128 + low as i128;
+    let (_, input) = generated_rewrite::omega_row_input([
+        slot, matches!(c.op, Op::Sub) as u64, c.x, c.y,
+    ]);
+    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, lo, hi]) =
+        generated_emit::omega_row_output(input);
+    let magnitude = (hi as u128) * 18446744073709551616u128 + lo as u128;
     ProofOutput {
-        value,
-        magnitude: (hi as u128) * 18446744073709551616u128 + lo as u128,
+        value: if wrapper == 1 { -(magnitude as i128) } else { magnitude as i128 },
+        magnitude,
         index_count: index as usize,
         mm0: (r0 as usize,b0),
         mm1: (r1 as usize,b1),
@@ -785,6 +788,7 @@ const REPLAY_LABEL: u64 = 4;
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires form <= 4,
     ensures preserves(old(out)@,final(out)@),
+        r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> match form {
             0 => row_text(t@,4,seq![x@,y@],old(out)@,final(out)@),
             1 => row_text(t@,3,seq![x@],old(out)@,final(out)@),
@@ -812,6 +816,7 @@ fn proof_frame(out: &mut Vec<u8>, t: &ProofTemplates, form: u64, x: &[u8], y: &[
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2, plan.index_count == (if slot == 1 { 1int } else { 0 }),
     ensures r.is_ok() ==> theorem_name(t@,slot as int,i as int,label@,r.unwrap()@),
+        r.is_err() ==> r.unwrap_err() is Layout,
 ))]
 fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label: &[u8])
     -> Result<Vec<u8>, PairError>
@@ -843,6 +848,7 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row < 10,
     ensures preserves(old(out)@,final(out)@),
+        r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> row_text(t@, row as int, Fields::Parts(fields).values(),
                                     old(out)@, final(out)@),
 ))]
@@ -926,6 +932,7 @@ verus! {
     requires i < _len, 2 <= _len <= 4072,
         slot == if i == 0 { 0int } else if i + 1 == _len { 2 } else { 1 },
     ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
+        r.is_err() ==> (r.unwrap_err() is Layout || r.unwrap_err() is Capacity),
         r.is_ok() ==> paired(t@,c,label@,i as int,_len as int,
             old(target)@,final(target)@,old(proof)@,final(proof)@),
 ))]
@@ -998,7 +1005,8 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
 
 // Both files commit the entire conversion sequence, or neither does.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> 2 <= cells.len() <= 4072 && pairs(t@,cells@,label@,cells.len() as int,
+    ensures r.is_err() ==> !(r.unwrap_err() is Term),
+        r.is_ok() ==> 2 <= cells.len() <= 4072 && pairs(t@,cells@,label@,cells.len() as int,
             old(target)@,final(target)@,old(proof)@,final(proof)@),
         r.is_err() ==> final(target)@ == old(target)@ && final(proof)@ == old(proof)@,
 ))]
@@ -5322,11 +5330,11 @@ verus! {
         pub closed spec fn ready(&self) -> bool {
             &&& self.record <= 6
             &&& match self.record {
-                0 | 1 => self.positions == [1u8,2,0,0] && self.output == 0 && self.sub == (self.record == 1),
-                2 | 3 | 5 => self.positions == [1u8,2,3,0] && 2 <= self.output <= 3
+                0 | 1 => self.arity == 2 && self.output == 0 && self.sub == (self.record == 1),
+                2 | 3 | 5 => self.arity == 3 && 2 <= self.output <= 3
                     && (self.record != 5 ==> self.sub == (self.record == 3)),
-                4 => self.positions == [1u8,2,3,4] && self.output == 1 && !self.sub,
-                _ => self.positions[0] == 0,
+                4 => self.arity == 4 && self.output == 1 && !self.sub,
+                _ => self.arity == 0,
             }
         }
 
@@ -5354,22 +5362,14 @@ impl Emission {
             forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,seen),
     ))]
     pub fn step(&self, predicate: bool, seen: bool) -> TraceStep {
-        let (_, [record, x, y, a, b, output, sub]) = generated_word::omega_trace_kind([
+        let (_, [record, output, sub, arity]) = generated_word::omega_trace_kind([
             self.kind, self.statement, predicate as u64, seen as u64,
         ]);
-        TraceStep { args: self.args, record, positions: [x as u8,y as u8,a as u8,b as u8], output, sub: sub == 1 }
+        TraceStep { args: self.args, record, arity: arity as usize, output, sub: sub == 1 }
     }
 }
 
 impl TraceStep {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires slot <= 4,
-        ensures r == if slot == 0 { Some(0u64) } else { source_value(self.args[slot - 1],inputs,temps@) },
-    ))]
-    fn input(&self, slot: u8, inputs: &[u64], temps: &[u64]) -> Option<u64> {
-        if slot == 0 { Some(0) } else { concrete(self.args[(slot - 1) as usize],inputs,temps) }
-    }
-
     // The unused slots in ordered() need not denote valid inputs.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(),
@@ -5378,15 +5378,30 @@ impl TraceStep {
     pub(crate) fn trace(&self, inputs: &[u64], temps: &mut Vec<u64>,
                         cells: &mut Vec<Cell>) -> Result<(), TraceError>
     {
-        let [left,right,third,fourth] = self.positions;
-        if left == 0 { return Err(TraceError::Predicate); }
-        let Some(x) = self.input(left,inputs,temps) else { return Err(TraceError::Operand) };
-        let Some(y) = self.input(right,inputs,temps) else { return Err(TraceError::Operand) };
-        let Some(a) = self.input(third,inputs,temps) else { return Err(TraceError::Operand) };
-        let Some(b) = self.input(fourth,inputs,temps) else { return Err(TraceError::Operand) };
-        let (_, [code, write, n, s, l, r, t, pick, q]) = generated_word::omega_trace_node([
-            self.record, self.output, self.sub as u64, x, 2, y, 0, a, 0, b,
+        if self.arity == 0 { return Err(TraceError::Predicate); }
+        let mut values = [0u64; 4];
+        let mut i = 0usize;
+        while i < self.arity {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.ready()),
+                i <= self.arity, 2 <= self.arity, self.arity <= 4,
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                    source_value(self.args[j],inputs,temps@) == Some(#[trigger] values[j])),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((self.arity - i,));
+            let Some(v) = concrete(self.args[i], inputs, temps) else {
+                return Err(TraceError::Operand);
+            };
+            values[i] = v;
+            i += 1;
+        }
+        let (_, input) = generated_rewrite::omega_trace_input([
+            self.record, self.output, self.sub as u64, self.arity as u64,
+            values[0], values[1], values[2], values[3],
         ]);
+        let (_, [code, write, n, s, l, r, t, pick, q]) = generated_word::omega_trace_node(input);
         match code {
             0 => (),
             1 => return Err(TraceError::Overflow),

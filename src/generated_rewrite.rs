@@ -242,3 +242,33 @@ pub fn omega_proof_fields(x: [u64; 4]) -> (bool, [u64; 2]) {
     (true, [t16, t12])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 2u64 <= x[3] && x[3] <= 4u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[3] as int) <= (2u64 as int) { 0u64 as int } else { x[6] as int };
+                let t1 = if (4u64 as int) <= (x[3] as int) { x[7] as int } else { 0u64 as int };
+                let t2 = if (x[3] as int) <= (4u64 as int) { t1 as int } else { 0u64 as int };
+                r.1[0] == x[0] && r.1[1] == x[1] && r.1[2] == x[2] && r.1[3] == x[4] && r.1[4] == 2u64 && r.1[5] == x[5] && r.1[6] == 0u64 && r.1[7] == t0 && r.1[8] == 0u64 && r.1[9] == t2
+            },
+))]
+pub fn omega_trace_input(x: [u64; 8]) -> (bool, [u64; 10]) {
+    assert!(2u64 <= x[3] && x[3] <= 4u64);
+    let t0 = if x[3] <= 2u64 { 0u64 } else { x[6] };
+    let t1 = if 4u64 <= x[3] { x[7] } else { 0u64 };
+    let t2 = if x[3] <= 4u64 { t1 } else { 0u64 };
+    (true, [x[0], x[1], x[2], x[4], 2u64, x[5], 0u64, t0, 0u64, t2])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64 && x[1] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                r.1[0] == x[0] && r.1[1] == x[1] && r.1[2] == x[2] && r.1[3] == 1u64 && r.1[4] == x[3] && r.1[5] == 0u64
+            },
+))]
+pub fn omega_row_input(x: [u64; 4]) -> (bool, [u64; 6]) {
+    assert!(x[0] <= 2u64 && x[1] <= 1u64);
+    (true, [x[0], x[1], x[2], 1u64, x[3], 0u64])
+}
+

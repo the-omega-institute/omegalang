@@ -113,3 +113,25 @@ fn proof_fields(kind:U64,width:U64,keys:U64,values:U64) -> Reg[2]
     let at=select(kind==4,width-1,select(kind==6,width-1,select(kind==7,width-1,width)));
     return [select(keys==key,select(values==at,1,0),0),at];
 }
+
+// A trace node can subtract both y and the incoming word, even before
+// checking that the latter is a bit. Both eager paths fit with bias 2.
+// plan = [record, output mode, subtraction, number of live operands].
+fn trace_input(plan:Reg[4],args:Reg[4]) -> Reg[10]
+    witness(plan=[3,3,1,3],args=[0,1,1,7])
+    requires 2<=plan[3] && plan[3]<=4
+    ensures result==[plan[0],plan[1],plan[2],args[0],2,args[1],0,
+        select(plan[3]<=2,0,args[2]),0,select(plan[3]==4,args[3],0)]
+{
+    return [plan[0],plan[1],plan[2],args[0],2,args[1],0,
+        select(plan[3]<=2,0,args[2]),0,select(plan[3]==4,args[3],0)];
+}
+
+// Each MM0 and MM1 conversion subtracts at most one word.
+fn row_input(slot:U64,sub:U64,x:U64,y:U64) -> Reg[6]
+    witness(slot=1,sub=1,x=0,y=1)
+    requires slot<=2 && sub<=1
+    ensures result==[slot,sub,x,1,y,0]
+{
+    return [slot,sub,x,1,y,0];
+}
