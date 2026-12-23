@@ -1267,8 +1267,14 @@ The Rust writer, proof generator, finite encoder and replay all borrow the same 
 For each definition, the [verified writer](src/backend.rs) validates the
 function, prepares the node plans and writes the witness into both MM0 and
 MM1. It preserves function order, checks the cumulative conversion count
-and stops on the first error. Replay prepares those plans once per batch
-of up to 256 rows.
+and stops on the first error. For example, two functions can both compute
+`x - 1` with witness 1. If only the first requires `1 <= x`, the second
+can underflow at zero. Verus checks that the file writer returns the second
+function's index and the original error from validation, row collection or
+block writing. It checks that all preceding functions succeeded. The record
+of these replies is erased before execution. Rust formats the diagnostic.
+
+Replay prepares those plans once per batch of up to 256 rows.
 Each row starts with empty temporary and conversion buffers. The generated
 `row` supplies the next phase and the exact SSA range to visit.
 [Verus](src/backend.rs) checks the production traversal and its progress.
