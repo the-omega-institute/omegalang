@@ -3377,7 +3377,7 @@ pub(crate) enum Operand<'a,'v> {
     Call(&'a str, &'a [Token<'a>]),
     Whole(&'v Value),
     Word(Atom, u16),
-    Dynamic(&'v Value, Atom),
+    Dynamic(TableRead<'v>),
 }
 
 #[derive(Debug)]
@@ -3445,6 +3445,37 @@ verus! {
         }
     }
 
+    spec fn index_failure<'a>(ts: Seq<Token<'a>>, names: Visible<'_>, v: Value,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, checked: bool)
+        -> Option<ReferenceError<'a>>
+    {
+        use ReferenceError::*;
+        let raw = if ts.len() > 1 { ts[1].raw } else { "" };
+        let key = raw.spec_bytes();
+        let close = if ts.len() > 2 { ts[2].raw } else { "" };
+        let local = names_width(key,lane);
+        let index = names.binding(key);
+        let num = argument_value(key,binding);
+        if !v.reg && v.bits <= 64 { Some(Scalar) }
+        else if !local && index.is_some() {
+            let i = index.unwrap();
+            if !v.reg || i.reg || i.bits > 64 { Some(Shape) }
+            else if !checked { Some(Unchecked) }
+            else if pair && head_mark(ts,1) == 14 { Some(Projection) }
+            else if head_mark(ts,2) != 10 { Some(Close(close)) }
+            else if i.lanes.len() != 1 { Some(Shape) }
+            else { None }
+        } else {
+            let pos = if local { lane.unwrap().1 } else { num.unwrap() };
+            if !local && ts.len() <= 1 { Some(Eof) }
+            else if !local && num.is_none() { Some(Literal) }
+            else if !local && pos > usize::MAX { Some(Overflow) }
+            else if head_mark(ts,2) != 10 { Some(Close(close)) }
+            else if pos >= v.lanes.len() { Some(Range) }
+            else { None }
+        }
+    }
+
     closed spec fn indexed_value(ts: Seq<Token<'_>>, names: Visible<'_>, v: Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, checked: bool,
         result: Operand<'_,'_>) -> bool
@@ -3462,10 +3493,14 @@ verus! {
                 &&& a == v.lanes@[pos.unwrap() as int]
                 &&& bits == if v.bits > 64 { 64int } else { v.bits as int }
             },
-            Operand::Dynamic(table,axis) => {
-                &&& !local && index.is_some() && checked && v.reg && *table == v
+            Operand::Dynamic(query) => {
+                &&& !local && index.is_some() && checked && v.reg
+                &&& match query.table {
+                    Table::Register(lanes,bits) => lanes@ == v.lanes@ && bits == v.bits,
+                    _ => false,
+                }
                 &&& !index.unwrap().reg && index.unwrap().bits <= 64
-                &&& index.unwrap().lanes.len() == 1 && index.unwrap().lanes@[0] == axis
+                &&& index.unwrap().lanes.len() == 1 && index.unwrap().lanes@[0] == query.axis
                 &&& !pair || ts[1].operand != 14
             },
             _ => false,
@@ -3479,6 +3514,8 @@ impl<'a> Cursor<'a> {
             old(self).tokens.len() > 0, old(self).tokens[0].operand == 9,
             operand_view(old(self).tokens@,view),
         ensures r.is_err() ==> *old(self) == *final(self),
+            index_failure(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3)
+                == match r { Ok(_) => None, Err(e) => Some(e) },
             r.is_ok() ==> suffix_of(*old(self),*final(self))
                 && final(self).position == old(self).position + 3
                 && indexed_value(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3,r.unwrap()),
@@ -3509,7 +3546,9 @@ impl<'a> Cursor<'a> {
         let result = match action {
             0 => return Err(Scalar),
             1 => Operand::Word(v.lanes[i as usize],width as u16),
-            3 => Operand::Dynamic(v,index.unwrap().lanes[0]),
+            3 => Operand::Dynamic(TableRead {
+                table: Table::Register(&v.lanes,v.bits), axis: index.unwrap().lanes[0],
+            }),
             4 => return Err(Shape),
             5 => return Err(Unchecked),
             6 => return Err(Literal),
@@ -3825,9 +3864,8 @@ impl<'a> Lexical<'a> {
 
 pub(crate) enum EvalRequest<'a,'s> {
     Apply(usize, Op, [Value; 2]),
-    Lookup(usize, Value, Atom),
+    Read(usize, TableRead<'a>),
     Select(usize, bool, [Value; 4]),
-    Byte(usize, Atom, &'a [u8]),
     Inline(usize, Box<Invocation<'s>>),
 }
 
@@ -3963,7 +4001,8 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
                     v.lanes@,call.callee.nodes.len()+call.callee.requires.len()+call.callee.checks.len()+call.callee.result.len()),
             Err(_) => true,
         },
-        _ => true,
+        EvalRequest::Read(_,query) => query.delivered(width,r,final(host).bindings(),
+            final(host).limits(),final(host).failure()),
     },
     match r { Ok(v) => v.lanes.len() > 0 && v.bits <= 4096, Err(_) => true },
 ))]
@@ -3971,7 +4010,7 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
     -> Result<Value,ExprError<'s>>
 {
     use EvalRequest::*;
-    let (token,table,axis) = match item {
+    let (token,query) = match item {
         Apply(at,op,parts) => {
             host.begin(at);
             let operands = match expression_pairs(&parts,width) {
@@ -4018,23 +4057,20 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
                 Err(InlineError::Host(e)) => Err(ExprError::Host(e)),
             };
         }
-        Byte(at,i,text) => {
-            if text.len() > 128 { return Err(ExprError::Text); }
-            (at,Table::Text(text),i)
-        }
-        Lookup(at,ref v,i) => {
-            if v.lanes.is_empty() || v.lanes.len() > 64 || v.bits > 64 { return Err(ExprError::Scalar); }
-            (at,Table::Register(&v.lanes,v.bits),i)
-        }
+        Read(at,query) => (at,query),
     };
     host.begin(token);
-    match table.read(axis,width,host) {
+    match query.table.read(query.axis,width,host) {
         Ok((word,bits)) => {
+            #[cfg(verus_keep_ghost)]
+            proof! { query.prove_value(word,bits,host.bindings(),host.limits()); }
             let mut lanes = Vec::new();
             lanes.push(word);
             Ok(Value { reg: false, bits, lanes })
         }
         Err(TableError::Literal) => Err(ExprError::Literal),
+        Err(TableError::Shape) => Err(ExprError::Scalar),
+        Err(TableError::Text) => Err(ExprError::Text),
         Err(TableError::Host(e)) => Err(ExprError::Host(e)),
     }
 }
@@ -4387,6 +4423,12 @@ impl<'s> Expression<'s> {
                 Child::Reject => r == Err(ExprError::Delimiter) && *final(c) == *old(c),
                 Child::Apply => matches!(r, Ok(ExprStep::Request(EvalRequest::Apply(..)))),
                 Child::Select(eq) => matches!(r, Ok(ExprStep::Request(EvalRequest::Select(_,b,_))) if b == eq),
+                Child::Byte => match r {
+                    Ok(ExprStep::Request(EvalRequest::Read(..))) => true,
+                    Err(e) => *old(c) == *final(c) &&
+                        byte_failure(old(c).tokens@,value.reg,value.bits) == Some(e),
+                    _ => false,
+                },
                 Child::InvalidComparison => r == Err(ExprError::Comparison)
                     && final(c).position == old(c).position + 1
                     && final(c).tokens@ == old(c).tokens@.skip(1),
@@ -4492,18 +4534,20 @@ impl<'s> Expression<'s> {
                         &&& final(self).frame == old(self).parents@.last()
                         &&& final(self).parents@ == old(self).parents@.drop_last()
                     },
-                    ExprStep::Request(EvalRequest::Byte(token,index,text)) => {
+                    ExprStep::Request(EvalRequest::Read(token,query)) => {
                         let ts = old(c).tokens@;
                         &&& old(self).frame.state == 8 && token == old(self).frame.token
-                        &&& !value.reg && value.bits <= 64 && index == value.lanes[0]
+                        &&& !value.reg && value.bits <= 64 && query.axis == value.lanes[0]
                         &&& ts.len() >= 3 && ts[0].operand == 8 && ts[2].operand == 5
-                        &&& ts[1].decoded.is_some() && text@ == ts[1].decoded.unwrap()@
+                        &&& ts[1].decoded.is_some() && match query.table {
+                            Table::Text(text) => text@ == ts[1].decoded.unwrap()@,
+                            _ => false,
+                        }
                         &&& final(c).position == old(c).position + 3 && final(c).tokens@ == ts.skip(3)
                         &&& final(self).frame == old(self).parents@.last()
                         &&& final(self).parents@ == old(self).parents@.drop_last()
                         &&& final(self).saved == old(self).saved
                     },
-                    ExprStep::Request(_) => false,
                     ExprStep::Read => final(self).parents == old(self).parents
                         && final(self).frame.token == old(self).frame.token
                         && (old(self).frame.state >= 9 ==> final(self).frame.work == old(self).frame.work),
@@ -4550,8 +4594,9 @@ impl<'s> Expression<'s> {
                     None => return Ok(ExprStep::Read),
                 }
             }
-            Child::Byte => ExprStep::Request(EvalRequest::Byte(
-                f.token, value.lanes[0], c.byte_tail(value.reg,value.bits)?)),
+            Child::Byte => ExprStep::Request(EvalRequest::Read(f.token,TableRead {
+                axis: value.lanes[0], table: Table::Text(c.byte_tail(value.reg,value.bits)?),
+            })),
             Child::Argument => {
                 let mut work = Work::Plain;
                 std::mem::swap(&mut f.work, &mut work);
@@ -4611,27 +4656,26 @@ impl<'s> Expression<'s> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn byte_failure<'s>(ts: Seq<Token<'_>>, reg: bool, bits: u16) -> Option<ExprError<'s>> {
+        if reg || bits > 64 { Some(ExprError::Index) }
+        else if head_mark(ts,0) != 8 { Some(ExprError::Mark(8,0)) }
+        else if ts.len() < 2 || ts[1].decoded.is_none() { Some(ExprError::Text) }
+        else if head_mark(ts,2) != 5 { Some(ExprError::Mark(5,2)) }
+        else { None }
+    }
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).position + old(self).tokens.len() <= 4096,
-        ensures {
-            let ts = old(self).tokens@;
-            let valid = !reg && bits <= 64;
-            let comma = head_mark(ts,0) == 8;
-            let text = ts.len() >= 2 && ts[1].decoded.is_some();
-            let close = head_mark(ts,2) == 5;
-            &&& r.is_ok() == (valid && comma && text && close)
-            &&& r.is_err() ==> *final(self) == *old(self)
-            &&& match r {
-                Ok(bytes) => ts.len() >= 3 && bytes@ == ts[1].decoded.unwrap()@
-                    && final(self).position == old(self).position + 3 && final(self).tokens@ == ts.skip(3),
-                Err(ExprError::Index) => !valid,
-                Err(ExprError::Text) => valid && comma && !text,
-                Err(ExprError::Mark(n,i)) => valid && ((!comma && n == 8 && i == 0)
-                    || (comma && text && !close && n == 5 && i == 2)),
-                Err(_) => false,
-            }
-        },
+        ensures byte_failure(old(self).tokens@,reg,bits) == match r { Ok(_) => None, Err(e) => Some(e) },
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> old(self).tokens.len() >= 3
+                && r.unwrap()@ == old(self).tokens[1].decoded.unwrap()@
+                && final(self).position == old(self).position + 3
+                && final(self).tokens@ == old(self).tokens@.skip(3),
     ))]
     fn byte_tail<'s>(&mut self, reg: bool, bits: u16) -> Result<&'a [u8],ExprError<'s>> {
         let ts = self.tokens;
@@ -5379,7 +5423,7 @@ impl<'s> Expression<'s> {
                 lanes.push(a);
                 return Ok(Some(Value { reg: false, bits, lanes }));
             }
-            Operand::Dynamic(v,index) => EvalRequest::Lookup(token,copy_value(v),index),
+            Operand::Dynamic(query) => EvalRequest::Read(token,query),
             Operand::Fold => {
                 let (index,count,state,ty,used) = match c.fold_header(src,*width) {
                     Ok(header) => header,
@@ -5400,12 +5444,17 @@ impl<'s> Expression<'s> {
                 EvalRequest::Inline(token,call)
             }
         };
-        match lower_request(task,host,scope.plan()[1] as u16) {
-            Ok(v) => {
-                #[cfg(verus_keep_ghost)]
-                { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
-                Ok(Some(v))
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Operand::Dynamic(query) = item {
+                assert(task == EvalRequest::Read(token,query));
             }
+        }
+        let answer = lower_request(task,host,scope.plan()[1] as u16);
+        #[cfg(verus_keep_ghost)]
+        { *source = verus_exec_expr!(Ghost(answer_payload(answer))); }
+        match answer {
+            Ok(v) => Ok(Some(v)),
             Err(e) => Err(Action(e)),
         }
     }
@@ -5415,6 +5464,13 @@ impl<'s> Expression<'s> {
 // Verus erases these records, so an expression never copies slots for the check.
 #[cfg(verus_keep_ghost)]
 pub(crate) type Payload = (bool,u16,Seq<Atom>);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn answer_payload(r: Result<Value,ExprError<'_>>) -> Option<Payload> {
+        match r { Ok(v) => Some((v.reg,v.bits,v.lanes@)), Err(_) => None }
+    }
+}
 
 // The first update starts strictly beyond the previous body. Subsequent
 // updates rewind to that exact token, increasing the bounded round number.
@@ -5541,12 +5597,13 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                 continue;
             }
         };
-        child = match lower_request(task,host,scope.plan()[1] as u16) {
-            Ok(v) => {
-                #[cfg(verus_keep_ghost)]
-                { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
-                Some(v)
-            }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(step == ExprStep::Request(task)); }
+        let answer = lower_request(task,host,scope.plan()[1] as u16);
+        #[cfg(verus_keep_ghost)]
+        { *source = verus_exec_expr!(Ghost(answer_payload(answer))); }
+        child = match answer {
+            Ok(v) => Some(v),
             Err(e) => return Err(ReadError::Action(e)),
         };
     }
@@ -5808,7 +5865,7 @@ impl<'a> Cursor<'a> {
         let value = if read && !ts.is_empty() {
             number_argument(ts[0].raw.as_bytes(),binding,false,false).0
         } else { None };
-        let (_, [event, span]) = generated_operand::omega_input_number([
+        let (_, [event, span]) = generated_scanner::omega_input_number([
             read as u64, (!ts.is_empty()) as u64, value.is_some() as u64,
         ]);
         if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
@@ -8659,8 +8716,16 @@ pub enum Table<'a> {
     Text(&'a [u8]),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TableRead<'a> {
+    table: Table<'a>,
+    axis: Atom,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum TableError {
+    Shape,
+    Text,
     Literal,
     Host(String),
 }
@@ -8681,6 +8746,25 @@ verus! {
             match self {
                 Table::Register(a, bits) => 1 <= a.len() <= 64 && bits <= 64,
                 Table::Text(s) => s.len() <= 128,
+            }
+        }
+
+        pub open spec fn width(self, fallback: u16) -> u16 {
+            match self {
+                Table::Register(_,bits) => if bits != 0 { bits }
+                    else if fallback <= 64 { fallback } else { 64u16 },
+                Table::Text(_) => 64u16,
+            }
+        }
+
+        pub open spec fn fits(self, bits: u16) -> bool {
+            match self {
+                Table::Register(lanes,source) => source != 0 || bits == 0 ||
+                    forall|i:int| 0 <= i < lanes.len() ==> match #[trigger] lanes@[i] {
+                        Atom::Const(n) => n <= word_cap(bits),
+                        _ => false,
+                    },
+                Table::Text(_) => true,
             }
         }
 
@@ -8722,8 +8806,7 @@ verus! {
                 self.tests() - done <= read(axis),
                 self.register() ==> read(axis) < self.elements().len(),
                 forall|n:u64| #[trigger] read(Atom::Const(n)) == n,
-                forall|i:int| 0 <= i < t.len() ==>
-                    read(#[trigger] t[i].2) == selected_word(t[i].0, read),
+                choice_values(t,read),
             ensures read(self.output(t,done)) == if read(axis) < self.elements().len() {
                 read(self.elements()[read(axis) as int])
             } else { 0u64 },
@@ -8736,6 +8819,56 @@ verus! {
                     yes: self.elements()[pos], no: self.output(t,done-1) }));
                 assert(read(t[done-1].2) == selected_word(node,read));
                 if read(axis) > pos { self.projection(axis,width,t,limits,read,done-1); }
+            }
+        }
+    }
+
+    impl TableRead<'_> {
+        spec fn projected(self, word: Atom, t: Seq<(Node, Option<u16>, Atom)>) -> bool {
+            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(t,read)
+                && (forall|n:u64| #[trigger] read(Atom::Const(n)) == n)
+                && (self.table.register() ==> read(self.axis) < self.table.elements().len())
+                ==> read(word) == if read(self.axis) < self.table.elements().len() {
+                    read(self.table.elements()[read(self.axis) as int])
+                } else { 0u64 }
+        }
+
+        proof fn prove_value(self, word: Atom, bits: u16, t: Seq<(Node, Option<u16>, Atom)>,
+            limits: Seq<(int, Atom, WordLimit)>)
+            requires self.table.valid(), self.table.prefix(self.axis,bits,t,limits),
+                t.len() == self.table.tests(), word == self.table.output(t,t.len() as int),
+            ensures self.projected(word,t),
+        {
+            let table = self.table;
+            assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(t,read)
+                && (forall|n:u64| #[trigger] read(Atom::Const(n)) == n)
+                && (table.register() ==> read(self.axis) < table.elements().len())
+                implies read(word) == if read(self.axis) < table.elements().len() {
+                    read(table.elements()[read(self.axis) as int])
+                } else { 0u64 } by {
+                table.projection(self.axis,bits,t,limits,read,t.len() as int);
+            }
+        }
+
+        spec fn delivered(self, fallback: u16, r: Result<Value,ExprError<'_>>,
+            t: Seq<(Node, Option<u16>, Atom)>, limits: Seq<(int, Atom, WordLimit)>,
+            failure: Option<String>) -> bool
+        {
+            let table = self.table;
+            match r {
+                Ok(v) => {
+                    &&& table.valid() && failure.is_none() && !v.reg && v.lanes.len() == 1
+                    &&& v.bits == table.width(fallback) && table.fits(v.bits)
+                    &&& table.prefix(self.axis,v.bits,t,limits) && t.len() == table.tests()
+                    &&& v.lanes@[0] == table.output(t,t.len() as int)
+                    &&& self.projected(v.lanes@[0],t)
+                },
+                Err(ExprError::Host(e)) => table.valid() && failure == Some(e),
+                Err(ExprError::Literal) => table.valid() && !table.fits(table.width(fallback))
+                    && t.len() == 0 && table.prefix(self.axis,table.width(fallback),t,limits),
+                Err(ExprError::Scalar) => table.register() && !table.valid() && t.len() + limits.len() == 0,
+                Err(ExprError::Text) => !table.register() && !table.valid() && t.len() + limits.len() == 0,
+                _ => false,
             }
         }
     }
@@ -8753,45 +8886,51 @@ impl Table<'_> {
         }
     }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), fallback <= 4096,
-        ensures r.0 == self.tests(), r.1 == self.register(), r.2 <= 64,
-            r.2 == match self {
-                Table::Register(_, bits) => if bits == 0 { if fallback <= 64 { fallback } else { 64u16 } } else { bits },
-                Table::Text(_) => 64u16,
-            },
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires fallback <= 4096,
+        ensures r.1 == if self.valid() { self.register() as int }
+            else if self.register() { 3int } else { 2int },
+            self.valid() ==> r.0 == self.tests() && r.2 == self.width(fallback) && r.2 <= 64,
     ))]
-    fn plan(self, fallback: u16) -> (usize, bool, u16) {
+    fn plan(self, fallback: u16) -> (usize, u64, u16) {
         let (reg, n, width) = match self {
             Self::Register(a, bits) => (1u64, a.len(), bits),
             Self::Text(s) => (0, s.len(), 0),
         };
-        let (_, [count, check, bits]) = generated_operand::omega_lookup([reg, n as u64, width as u64, fallback as u64]);
-        (count as usize, check == 1, bits as u16)
+        let (_, [count, action, bits]) = generated_operand::omega_lookup([reg, n as u64, width as u64, fallback as u64]);
+        (count as usize, action, bits as u16)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), fallback <= 4096, old(host).failure().is_none(),
+        requires fallback <= 4096, old(host).failure().is_none(),
             old(host).bindings().len() == 0, old(host).limits().len() == 0,
-        ensures match r {
-            Err(TableError::Host(e)) => final(host).failure() == Some(e),
-            Err(TableError::Literal) => self.register() && final(host).bindings().len() == 0,
+        ensures !self.valid() ==> *final(host) == *old(host),
+        match r {
+            Err(TableError::Shape) => !self.valid() && self.register(),
+            Err(TableError::Text) => !self.valid() && !self.register(),
+            Err(TableError::Host(e)) => self.valid() && final(host).failure() == Some(e),
+            Err(TableError::Literal) => self.valid() && !self.fits(self.width(fallback))
+                && final(host).bindings().len() == 0
+                && self.prefix(axis,self.width(fallback),final(host).bindings(),final(host).limits()),
             Ok((word,bits)) => {
                 let t = final(host).bindings();
-                &&& final(host).failure().is_none()
+                &&& self.valid() && final(host).failure().is_none()
                 &&& self.prefix(axis,bits,t,final(host).limits())
                 &&& t.len() == self.tests() && word == self.output(t,t.len() as int)
-                &&& bits == match self {
-                    Table::Register(_, source) => if source == 0 { if fallback <= 64 { fallback } else { 64u16 } } else { source },
-                    Table::Text(_) => 64u16,
-                }
+                &&& bits == self.width(fallback) && self.fits(bits)
             }
         },
     ))]
     pub(crate) fn read<H: WordHost>(self, axis: Atom, fallback: u16, host: &mut H)
         -> Result<(Atom,u16), TableError>
     {
-        let (count, check, bits) = self.plan(fallback);
+        let (count, action, bits) = self.plan(fallback);
+        let check = match action {
+            0 => false,
+            1 => true,
+            2 => return Err(TableError::Text),
+            _ => return Err(TableError::Shape),
+        };
         let mut word = if check {
             if let Err(e) = host.check(axis, WordLimit::Index(count as u64)) {
                 return Err(TableError::Host(e));
@@ -8809,10 +8948,7 @@ impl Table<'_> {
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid() && bits <= 64 && count == self.tests()
                     && check == self.register() && done <= count),
-                verus_proof_expr!(bits == match self {
-                    Table::Register(_, source) => if source == 0 { if fallback <= 64 { fallback } else { 64u16 } } else { source },
-                    Table::Text(_) => 64u16,
-                }),
+                verus_proof_expr!(bits == self.width(fallback) && self.fits(bits)),
                 verus_proof_expr!(host.failure().is_none() && host.bindings().len() == done
                     && self.prefix(axis,bits,host.bindings(),host.limits())
                     && word == self.output(host.bindings(),done as int)),
