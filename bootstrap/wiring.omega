@@ -105,13 +105,14 @@ fn select_word(byte_lookup:U64) -> Reg[4]
         select(byte_lookup==1,2,6),select(byte_lookup==1,3,7)];
 }
 
-// A fallback has no arithmetic path or success temporaries.
-fn available(origin:U64,nodes:U64) -> Reg[2]
-    witness(origin=0,nodes=0)
+// Only the fallback scans return words for success temporaries.
+// It must also have no arithmetic path.
+fn available(origin:U64,nodes:U64,fail:U64,n:U64) -> Reg[3]
+    witness(origin=0,nodes=0,fail=1,n=2)
     requires origin<=2
-    ensures result==[select(origin<=1,1,0),select(nodes<=0,1,0)]
+    ensures result==[select(origin<=1,1,0),select(nodes<=0,1,0),select(fail<=0,0,n)]
 {
-    return [select(origin<=1,1,0),select(nodes<=0,1,0)];
+    return [select(origin<=1,1,0),select(nodes<=0,1,0),select(fail<=0,0,n)];
 }
 
 // Width then (operation, begin, end, source, destination). Empty ranges

@@ -470,6 +470,17 @@ fn returned_words_keep_width_and_reject_a_hidden_temporary() {
     assert!(matches!(v.clone().returned(ty, true, 0), Err(ReturnError::Source)));
     assert!(matches!(v.returned(ty, true, 1), Err(ReturnError::Computation)));
 
+    let wide = Type { reg: true, slots: 64, bits: 8 };
+    let mut words = Value { reg: true, bits: 8, lanes: (0..64).map(Param).collect() };
+    words.lanes[63] = Const(255);
+    assert_eq!(words.clone().returned(wide, true, 0).unwrap(), words);
+    for pos in 0..64 {
+        let mut hidden = words.clone();
+        hidden.lanes[pos] = Temp(pos);
+        assert_eq!(hidden.clone().returned(wide, false, 64).unwrap(), hidden);
+        assert!(matches!(hidden.returned(wide, true, 0), Err(ReturnError::Source)));
+    }
+
     let src = "fn f(x:Nat[8])->Nat[128] witness(x=1) requires x<=9 ensures result==7 {return 7;}";
     let f = front::parse(src).unwrap().remove(0);
     assert_eq!(f.result, [Const(7), Const(0)]);
@@ -9229,6 +9240,15 @@ fn implicit_bounds_compare_both_operands_and_keep_explicit_order() {
     let mut rows = vec![(Temp(0), Const(255)), (Param(0), Param(255))];
     column::append_limits(&mut rows, &[(0,8), (1,64)]);
     assert_eq!(rows[2..], [(Param(0), Const(255))]);
+
+    let mut bounds = vec![(Const(255), Param(0)), (Param(63), Const(255))];
+    let widths = (0..64).map(|i| (i, 8)).collect::<Vec<_>>();
+    column::append_limits(&mut bounds, &widths);
+    assert_eq!(bounds.len(), 65);
+    assert_eq!(bounds[1], (Param(63), Const(255)));
+    for i in 0..63 {
+        assert_eq!(bounds[i+2], (Param(i), Const(255)));
+    }
 }
 
 #[test]
@@ -10638,6 +10658,35 @@ fn literal_equality_and_order_retain_high_words() {
     assert_eq!(native::interpret(&f, &[7, 0]).unwrap().1, [1]);
     assert!(native::interpret(&f, &[7, 1]).is_err());
     assert!(circuit.observe(&[7, 1]).is_err());
+}
+
+#[test]
+fn literal_scan_checks_the_last_lane_and_preserves_a_left_failure() {
+    use column::{Atom::*, Type, Value, pair};
+    let src = "fn edge(x:Nat[8])->Nat[8] witness(x=1) requires x<=1
+        ensures result==255 {return 255;}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in [0, 1] {
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), (true, vec![255]));
+        assert_eq!(circuit.observe(&[x]).unwrap(), (true, vec![255]));
+    }
+    assert_eq!(front::parse(&src.replace("255", "256")).unwrap_err(), "TYPE_ERROR: return shape");
+
+    let ty = Type { reg: true, slots: 64, bits: 8 };
+    let typed = Value { reg: true, bits: 8, lanes: (0..64).map(Param).collect() };
+    let valid = Value { reg: true, bits: 0, lanes: vec![Const(255); 64] };
+    assert_eq!(pair(&valid, &typed, 8).unwrap().at(63), (Const(255), Param(63)));
+    for bad in [Const(256), Const(u64::MAX), Param(0), Temp(0)] {
+        let mut invalid = valid.clone();
+        invalid.lanes[63] = bad;
+        assert!(invalid.clone().typed(ty).is_none());
+        for other in [&typed, &valid] {
+            assert!(matches!(pair(&invalid, other, 8), Err(1)));
+            assert!(matches!(pair(other, &invalid, 8), Err(1)));
+        }
+    }
 }
 
 #[test]

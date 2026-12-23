@@ -106,6 +106,13 @@ storage count. They report width conflicts first, oversized literals
 second and mismatched shapes third. A register constructor keeps the
 largest unsized constant until its lane width is known.
 
+For a return of type `Nat[8]`, `255` fits and `256` fails with
+`TYPE_ERROR: return shape`. [Omega](bootstrap/operand.omega) selects the
+low word width and how many lanes to check. A typed value, a width
+conflict or a failed left operand skips the scan. Only an in-range
+constant can [advance](bootstrap/expr.omega) the [shared cursor](bootstrap/ssa.omega).
+The same cursor visits the missing high words for zero extension.
+
 Adding `[1,0]` to `[18446744073709551615,0]` gives `[0,1]` for
 `Nat[128]`. With `Reg[2,64]` the first lane overflows. [Verus](src/syntax.rs)
 checks the order of errors, every word of a typed binding and both
@@ -245,6 +252,10 @@ preconditions. Verus checks the scan assuming the host preserves that
 prefix. Rust supplies a separate empty node table for the fallback.
 The return check rejects a computed fallback even when the successful
 branch already computed the same expression.
+[Omega](bootstrap/wiring.omega) selects all fallback lanes for this
+check and skips ordinary returns. The [shared cursor](bootstrap/ssa.omega)
+also visits narrow inputs and searches the explicit preconditions for
+their exact bounds. For `x:Nat[8]`, `255<=x` still needs `x<=255`.
 
 The [Omega operand rule](bootstrap/operand.omega) reads four token marks,
 the lexical class, width binding, [separator](bootstrap/scanner.omega)

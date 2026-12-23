@@ -187,13 +187,15 @@ fn room(count:U64,capacity:U64) -> U64
     return select(count<=capacity,1,0);
 }
 
-// Only unsized lanes need a literal check. A wide scalar starts with
-// one full low word, regardless of the width of its last word.
-fn literal_width(source:U64,target:U64) -> U64
-    witness(source=0,target=65) requires target<=4096
-    ensures result==select(source<=0,select(target<=64,target,64),0)
+// Low word width and number of literal lanes to visit. A failed left
+// operand, a typed source or a width conflict leaves no work.
+// prior > source holds exactly for prior=1 and source width zero.
+fn literal_scan(prior:U64,source:U64,target:U64,n:U64) -> Reg[2]
+    witness(prior=1,source=0,target=65,n=1) requires prior<=1
+    ensures result==[select(target<=64,target,64),
+        select(prior<=source,0,select(target<=0,0,n))]
 {
-    return select(source<=0,select(target<=64,target,64),0);
+    return [select(target<=64,target,64),select(prior<=source,0,select(target<=0,0,n))];
 }
 
 // common, binding and storage supply the width, source plans and slots.

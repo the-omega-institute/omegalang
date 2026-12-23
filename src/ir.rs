@@ -17,6 +17,29 @@ pub(crate) mod generated_terminal;
 pub mod generated_text;
 #[path = "generated_expr.rs"]
 pub(crate) mod generated_expr;
+
+// Shared by literal binding, SSA, validation and output passes.
+// An empty suffix never reads or increments.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first <= pos <= end,
+    ensures r.is_none() == (pos == end),
+        r.is_some() ==> {
+            let (index,id,predicate,next) = r.unwrap();
+            &&& index == pos - first
+            &&& id == pos
+            &&& predicate == (pos < split)
+            &&& next == pos + 1
+        },
+))]
+pub(crate) fn node_step(first: usize, pos: usize, end: usize, split: usize)
+    -> Option<(usize,usize,bool,usize)>
+{
+    let [read,index,id,predicate,next] = generated_ssa::omega_node_step([
+        first as u64, pos as u64, end as u64, split as u64,
+    ]).1;
+    if read == 0 { None } else { Some((index as usize,id as usize,predicate == 1,next as usize)) }
+}
+
 // Exact keys index both local bounds and the graph of parameter premises.
 #[cfg_attr(not(verus_keep_ghost), derive(PartialOrd, Ord))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1541,7 +1564,7 @@ impl Words {
 ))]
 pub(crate) fn has_bound(prefix: &[(Atom, Atom)], pair: (Atom, Atom)) -> bool {
     let mut i = 0;
-    while i < prefix.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= prefix.len(),
@@ -1549,10 +1572,10 @@ pub(crate) fn has_bound(prefix: &[(Atom, Atom)], pair: (Atom, Atom)) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(prefix.len() - i);
-        if same_bound(prefix[i], pair) { return true; }
-        i += 1;
+        let Some((slot,_,_,next)) = node_step(0,i,prefix.len(),0) else { return false; };
+        if same_bound(prefix[slot], pair) { return true; }
+        i = next;
     }
-    false
 }
 
 // Decode an ordered node. Only lookup_key may commute an addition.

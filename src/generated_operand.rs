@@ -644,19 +644,21 @@ pub fn omega_room(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[1] <= 4096u64,
+    requires x[0] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (x[1] as int) <= (64u64 as int) { x[1] as int } else { 64u64 as int };
-                let t1 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { 0u64 as int };
-                r.1[0] == t1
+                let t0 = if (x[2] as int) <= (64u64 as int) { x[2] as int } else { 64u64 as int };
+                let t1 = if (x[2] as int) <= (0u64 as int) { 0u64 as int } else { x[3] as int };
+                let t2 = if (x[0] as int) <= (x[1] as int) { 0u64 as int } else { t1 as int };
+                r.1[0] == t0 && r.1[1] == t2
             },
 ))]
-pub fn omega_literal_width(x: [u64; 2]) -> (bool, [u64; 1]) {
-    assert!(x[1] <= 4096u64);
-    let t0 = if x[1] <= 64u64 { x[1] } else { 64u64 };
-    let t1 = if x[0] <= 0u64 { t0 } else { 0u64 };
-    (true, [t1])
+pub fn omega_literal_scan(x: [u64; 4]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 1u64);
+    let t0 = if x[2] <= 64u64 { x[2] } else { 64u64 };
+    let t1 = if x[2] <= 0u64 { 0u64 } else { x[3] };
+    let t2 = if x[0] <= x[1] { 0u64 } else { t1 };
+    (true, [t0, t2])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

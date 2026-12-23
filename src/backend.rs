@@ -233,28 +233,6 @@ verus! {
     }
 }
 
-// Comparison tables, validation, SSA and statement passes share this
-// cursor. An empty suffix never reads or increments.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires first <= pos <= end,
-    ensures r.is_none() == (pos == end),
-        r.is_some() ==> {
-            let (index,id,predicate,next) = r.unwrap();
-            &&& index == pos - first
-            &&& id == pos
-            &&& predicate == (pos < split)
-            &&& next == pos + 1
-        },
-))]
-pub(crate) fn node_step(first: usize, pos: usize, end: usize, split: usize)
-    -> Option<(usize,usize,bool,usize)>
-{
-    let [read,index,id,predicate,next] = generated_ssa::omega_node_step([
-        first as u64, pos as u64, end as u64, split as u64,
-    ]).1;
-    if read == 0 { None } else { Some((index as usize,id as usize,predicate == 1,next as usize)) }
-}
-
 impl TraceProgram<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), first <= end <= self.nodes.len(), old(temps).len() == first,

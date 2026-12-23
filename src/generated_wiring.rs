@@ -252,14 +252,16 @@ pub fn omega_select_word(x: [u64; 1]) -> (bool, [u64; 4]) {
             r.0 ==> {
                 let t0 = if (x[0] as int) <= (1u64 as int) { 1u64 as int } else { 0u64 as int };
                 let t1 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { 0u64 as int };
-                r.1[0] == t0 && r.1[1] == t1
+                let t2 = if (x[2] as int) <= (0u64 as int) { 0u64 as int } else { x[3] as int };
+                r.1[0] == t0 && r.1[1] == t1 && r.1[2] == t2
             },
 ))]
-pub fn omega_available(x: [u64; 2]) -> (bool, [u64; 2]) {
+pub fn omega_available(x: [u64; 4]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 2u64);
     let t0 = if x[0] <= 1u64 { 1u64 } else { 0u64 };
     let t1 = if x[1] <= 0u64 { 1u64 } else { 0u64 };
-    (true, [t0, t1])
+    let t2 = if x[2] <= 0u64 { 0u64 } else { x[3] };
+    (true, [t0, t1, t2])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
