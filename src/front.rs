@@ -343,13 +343,17 @@ impl column::EvalHost for Evaluation<'_, '_> {
         self.retry = false;
     }
 
-    // verus-boundary 66c1908b18fddb10fa88650c1e8a6cf699fa7ccca67584d2a54a5934dc8e5df4 Supply the current body and view table, retaining the checked retry flag for this request.
-    fn projection(&mut self, condition: &column::Pair, out: &column::Pair, equal: bool) -> Option<Vec<Atom>> {
+    // verus-boundary 5b4a49fa9b42f294868e48974b0657d7c1f8d3cee3d623c4b4d7f18d9bf4f735 Lend the current mode, body lengths, index and equivalences to one selection.
+    fn take_views(&mut self) -> (u64,usize,usize,&column::NodeIndex,column::Projections) {
         let nodes = &mut self.nodes;
-        let (cached,retry) = condition.selection(out,equal,self.outer.context.contract_mode,nodes.body_len,
-            nodes.ordered.len(),&nodes.index,&mut nodes.projections);
+        let views = std::mem::replace(&mut nodes.projections,column::projections());
+        (self.outer.context.contract_mode,nodes.body_len,nodes.ordered.len(),&nodes.index,views)
+    }
+
+    // verus-boundary ff26c1a60df9b7dacb2d474a213b4e4257b1f82100b22ee5efdddd3fd759435e Restore the same table and the generated retry flag before binding any result node.
+    fn put_views(&mut self, views: column::Projections, retry: bool) {
+        self.nodes.projections = views;
         self.retry = retry;
-        cached
     }
 }
 

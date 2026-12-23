@@ -341,10 +341,11 @@ The reducer hands arithmetic, selection, byte and completed call requests
 directly to the same evaluator. For addition and subtraction, Verus relates
 the emitted words to the requested operator and the two operands. For a
 selection it checks the requested `==` or `<=` and both arms for each lane,
-including a reused result. This needs the host to pass the current node
-index and equivalent projections to `Pair::selection` and to record the
-actual bindings. The proof interprets reads that satisfy those tables and
-the emitted nodes.
+including a reused result. The evaluator passes the same comparison to
+`Pair::selection` and `Pair::choose`. The host lends the current mode,
+lengths, index and equivalences, then stores the updated table and retry
+flag. The proof relies on those inputs and bindings being accurate and
+on reads satisfying the tables and emitted nodes.
 
 [Call resolution](src/syntax.rs) matches the full name and module path
 against the visible exports. The [call rule](bootstrap/operand.omega)

@@ -3831,8 +3831,8 @@ pub(crate) enum EvalRequest<'a,'s> {
     Inline(usize, Box<Invocation<'s>>),
 }
 
-// The executable host passes its actual node index and equivalences to
-// Pair::selection. Only reads consistent with those tables can reuse a hit.
+// Only reads consistent with the current node index and equivalences
+// can reuse a hit. The host lends storage, never the comparison operator.
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) trait EvalTrace {
@@ -3856,16 +3856,18 @@ pub(crate) trait EvalHost: WordHost + CallHost + EvalTrace {
     fn begin(&mut self, token: usize);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires condition.valid(), out.valid(),
-        ensures final(self).failure().is_none(), final(self).bindings().len() == 0,
-            final(self).limits().len() == 0,
-            r.is_some() ==> r.unwrap().len() == out.count && out.bits <= 64,
-            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(
-                &old(self).index_at_request(),&old(self).views_at_request(),read)
-                && r.is_some() ==> condition.choices(out,equal,read,r.unwrap()@),
+        requires old(self).failure().is_none(), old(self).bindings().len() == 0, old(self).limits().len() == 0,
+        ensures r.0 <= 4, body_slots(r.3), *r.3 == old(self).index_at_request(),
+            r.4 == old(self).views_at_request(),
+            final(self).failure().is_none(), final(self).bindings().len() == 0, final(self).limits().len() == 0,
     ))]
-    fn projection(&mut self, condition: &Pair, out: &Pair, equal: bool) -> Option<Vec<Atom>>;
+    fn take_views(&mut self) -> (u64,usize,usize,&NodeIndex,Projections);
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).failure() == old(self).failure(), final(self).bindings() == old(self).bindings(),
+            final(self).limits() == old(self).limits(), final(self).views_at_request() == views,
+    ))]
+    fn put_views(&mut self, views: Projections, retry: bool);
 }
 
 #[cfg(verus_keep_ghost)]
@@ -3987,7 +3989,9 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
                 Ok((test,out)) => (test.unwrap(),out),
                 Err(code) => return Err(ExprError::Pair(code)),
             };
-            let cached = host.projection(&condition,&out,eq);
+            let (mode,body,used,index,mut views) = host.take_views();
+            let (cached,retry) = condition.selection(&out,eq,mode,body,used,index,&mut views);
+            host.put_views(views,retry);
             return match condition.choose(eq,&out,cached,host) {
                 Ok(v) => {
                     #[cfg(verus_keep_ghost)]
