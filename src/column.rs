@@ -104,7 +104,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
         }
     }
     let [spec,script,a,ma,b,mb,c,mc] =
-        generated_emit::omega_source_files([functions.len() as u64]).1;
+        generated_emit::omega_source_files([1]).1;
     let p = proof_templates();
     #[cfg(verus_keep_ghost)]
     let mut log = verus_exec_expr!(Ghost(Seq::empty()));
