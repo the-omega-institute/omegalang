@@ -4019,20 +4019,43 @@ fn rust_visits_all_checks_between_body_and_return() {
 
 #[test]
 fn rust_rows_bind_zero_values_and_split_at_both_ends() {
-    use column::{Countdown, FunctionFields::*, function_fields};
+    use column::{Countdown, FunctionFields::*};
     use front::{Atom::*, Node::Binary, Op::Add};
     let nodes = [Binary(Add, Param(0), Const(1)), Binary(Add, Temp(0), Param(1))];
     let limits = Countdown { exit: 0, invariant: u64::MAX, guard: 4, step: 2 };
-    let row = |a, prefix| function_fields(a, "split", 3, 1, &nodes, prefix, Some(limits)).1;
-    assert!(matches!(row(3, 0), Number(0)));
-    assert!(matches!(row(15, 0), Number(u64::MAX)));
-    assert!(matches!(row(16, 0), Pair(4, 2)));
-    assert!(matches!(row(11, 0), Signature("split", 3, 1)));
+    let mut f = front::Function {
+        name: "split".into(), inputs: 3, result: vec![Temp(1)],
+        nodes: nodes.to_vec(), countdown: Some(limits), ..front::Function::default()
+    };
+    assert!(matches!(f.backend().function_fields(3, 0).1, Number(0)));
+    assert!(matches!(f.backend().function_fields(15, 0).1, Number(u64::MAX)));
+    assert!(matches!(f.backend().function_fields(16, 0).1, Pair(4, 2)));
+    assert!(matches!(f.backend().function_fields(11, 0).1, Signature("split", 3, 1)));
     for prefix in 0..=nodes.len() {
-        assert!(matches!(row(7, prefix), Statements(true, 0, s) if s == nodes));
-        assert!(matches!(row(12, prefix), Statements(false, 0, s) if s == &nodes[..prefix]));
-        assert!(matches!(row(18, prefix), Statements(false, i, s) if i == prefix && s == &nodes[i..]));
+        f.predicate_len = prefix;
+        let view = f.backend();
+        let row = |a| view.function_fields(a, 0).1;
+        assert!(matches!(row(7), Statements(true, 0, s) if s == nodes));
+        assert!(matches!(row(12), Statements(false, 0, s) if s == &nodes[..prefix]));
+        assert!(matches!(row(18), Statements(false, i, s) if i == prefix && s == &nodes[i..]));
     }
+}
+
+#[test]
+fn rust_rows_bind_distinct_input_output_widths_and_both_local_checks() {
+    use column::FunctionFields::{Check, Signature};
+    use front::Atom::{Temp, Const};
+    let fs = front::parse("module rows::pair;
+        fn pair(a:Reg[2,8], b:Reg[2,8])->Reg[2,8]
+        witness(a=[1,3],b=[1,2])
+        requires forall i in 0..2 => a[i]<=127 && b[i]<=127
+        ensures forall i in 0..2 => result[i]==a[i]+b[i]
+        {return a+b;}").unwrap();
+    let view = fs[0].backend();
+    assert!(matches!(view.function_fields(11, 0), (16, Signature("pair", 4, 2))));
+    assert_eq!(view.checks.len(), 2);
+    assert!(matches!(view.function_fields(19, 0), (22, Check((Temp(0), Const(255))))));
+    assert!(matches!(view.function_fields(19, 1), (22, Check((Temp(1), Const(255))))));
 }
 
 #[test]
