@@ -5102,6 +5102,17 @@ verus! {
             &&& spells(text.subrange(span.0 as int, span.1 as int),
                        field_key(self.args, id, self.sources[j]))
         }
+
+        // Appending the next field cannot change any already bound byte range.
+        proof fn keep_bound(&self, id: usize, j: int, text: Seq<u8>, end: int, span: (usize,usize))
+            requires 0 <= end <= text.len(), self.bound(id,j,text.take(end),span),
+            ensures self.bound(id,j,text,span),
+        {
+            reveal(Statements::bound);
+            let (a,b) = span;
+            assert(ext_equal(text.subrange(a as int,b as int),
+                text.take(end).subrange(a as int,b as int)));
+        }
     }
 }
 
@@ -5164,9 +5175,7 @@ impl Statements {
                 proof! {
                     assert forall|j: int| 0 <= j < i implies
                         self.bound(id, j, text@, #[trigger] spans[j]) by {
-                        reveal(Statements::bound);
-                        let (a, b) = spans[j];
-                        assert(ext_equal(text@.subrange(a as int, b as int), text@.take(start as int).subrange(a as int, b as int)));
+                        self.keep_bound(id, j, text@, start as int, spans[j]);
                     }
                     assert(self.bound(id, i as int, text@, (start, text.len()))) by {
                         reveal(Statements::bound);
