@@ -13277,6 +13277,33 @@ fn result_projection_must_match_the_declared_return_shape() {
 }
 
 #[test]
+fn assembled_premises_reach_the_native_assertion_and_the_witness_in_order() {
+    use front::Atom::{Const, Param};
+    let fs = front::parse("fn premise(x:Nat[8],y:Nat[8])->Nat[8] witness(x=3,y=6)
+        requires y>=x && y<=255 && x<=3 ensures result==x {return x;}").unwrap();
+    let f = &fs[0];
+    assert_eq!(f.requires, [
+        (Param(0), Param(1)), (Param(1), Const(255)),
+        (Param(0), Const(3)), (Param(0), Const(255)),
+    ]);
+    assert_eq!(native::interpret(f, &[3, 6]).unwrap(), (true, vec![3]));
+    for bad in [[3, 2], [3, 256], [4, 6]] {
+        assert!(native::interpret(f, &bad).is_err());
+    }
+    assert!(native::source(&fs).contains(
+        "assert!(x[0] <= x[1] && x[1] <= 255u64 && x[0] <= 3u64 && x[0] <= 255u64);"));
+    let (_, script) = proof::emit("", &fs).unwrap();
+    let steps: Vec<_> = script.lines().map(str::trim)
+        .filter(|s| s.starts_with("(arithmetic 'premise_")).collect();
+    assert_eq!(steps, [
+        "(arithmetic 'premise_witness 's 6 3 3)",
+        "(arithmetic 'premise_trace1 's 255 6 249)",
+        "(arithmetic 'premise_trace2 's 3 3 0)",
+        "(arithmetic 'premise_sound 's 255 3 252)",
+    ]);
+}
+
+#[test]
 fn assembled_functions_keep_only_their_own_limits_and_obligations() {
     use front::Atom::{Const, Param};
     let src = "fn bounded(x:Nat[8])->Nat[8] witness(x=3) requires x<=6 ensures result==x {return x;}

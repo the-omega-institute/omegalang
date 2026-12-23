@@ -167,12 +167,7 @@ impl<'src> column::LocalHost<'src> for Locals<'_, '_> {
     }
 }
 
-struct Clauses<'a, 'env> {
-    vars: &'a Env<'env>,
-    nodes: &'a mut Nodes,
-}
-
-impl<'src> column::ClauseHost<'src> for Clauses<'_, '_> {
+impl<'src> column::ClauseHost<'src> for Bindings<'_, '_> {
     // verus-boundary 248e51e452c46632c654ca33f28d73cded92cf170e1dc3dc67915731f6c3afdb Evaluate one requested term and report the starting SSA length, cursor and width use.
     fn term(&mut self, at: &mut column::Cursor<'src>, width: &mut bool,
         name: &'src str, index: Option<usize>) -> Result<(Value,usize)>
@@ -181,16 +176,10 @@ impl<'src> column::ClauseHost<'src> for Clauses<'_, '_> {
         at.expr(self.vars, self.nodes, index.map(|i| (name, i)), width).map(|v| (v,before))
     }
 
-    // verus-boundary 44e75c3a9833cb7d419326005df37df4bd3106c4d9be686e67c057b8a7769e18 Lend the actual node store to the checked pair at the supplied position.
-    fn submit(&mut self, p: &column::Pair, op: u64, before: usize, _start: usize, end: usize,
-        _name: &'src str, _index: Option<usize>, _first: bool,
-        equal: &mut Vec<Bound>, ordered: &mut Vec<Bound>) -> std::result::Result<(),column::RelationError>
-    {
-        let body = self.nodes.body_len;
-        let mut host = Bindings {
-            vars: self.vars, nodes: self.nodes, token: end, retry: false,
-        };
-        p.comparison(op, before, body, equal, ordered, &mut host)
+    // verus-boundary 5e9448845b0c80f71735761b03814e85ecec21a5962f37113b82b0bca54fd8bc Keep the operator's end position and provide the stored body length.
+    fn begin_relation(&mut self, end: usize) -> usize {
+        self.token = end;
+        self.nodes.body_len
     }
 }
 
@@ -220,10 +209,10 @@ impl<'src: 'env, 'env> column::BodyHost<'src> for Reading<'env> {
         (self.nodes.ordered, self.context.checks.replace(column::empty_checks()))
     }
 
-    // verus-boundary 43958a5a3dbe5114aeb2ad4ea5757de090ffe753ba2128c42842d0af6d39d504 Supply the current parameter scope to the selected predicate and propagate lane-width use.
-    fn predicate(&mut self, at: &mut column::Cursor<'src>, used: &mut bool, _guard: bool) -> Result<Vec<Bound>> {
+    // verus-boundary 21d13b4987f9840a9ea9f7c3222630c63a70903186c9df41e0bcdc4af62b78eb Supply the current parameter scope to the selected predicate and propagate lane-width use.
+    fn predicate(&mut self, at: &mut column::Cursor<'src>, used: &mut bool, _guard: bool) -> Result<column::ClauseRows> {
         let vars = Env { names: &self.names, context: self.context };
-        at.conditions(&vars, &mut self.nodes, 0, &[], used).map(|(_,rows)| rows)
+        at.conditions(&vars, &mut self.nodes, 0, &[], used)
     }
 
     // verus-boundary 020e703b6d64a3531aeffac0dc3eb77c56a0e2e2d2516d6f450215ba599f0c5e Borrow the ordered predicate nodes produced by the current read.
@@ -254,10 +243,10 @@ impl<'src: 'env, 'env> column::BodyHost<'src> for Reading<'env> {
 }
 
 impl<'src> column::ContractHost<'src> for Reading<'_> {
-    // verus-boundary a93b1bec7ae074228cf082116c49e10b77f9dc6b9b3c9fcd847e3f2370fe5447 Evaluate one requested clause in its supplied scope and report the actual length of the selected store.
+    // verus-boundary 73fe3984d3802fe77036f71168121856b7bb0585865410a726f274a0c3c213f5 Evaluate one requested clause in its supplied scope and report the actual length of the selected store.
     fn clause(&mut self, request: column::ContractRead, at: &mut column::Cursor<'src>,
         names: &Symbols<Value>, guard: &[Bound],
-    ) -> Result<(Vec<Bound>, Vec<Bound>, usize)> {
+    ) -> Result<(column::ClauseRows, usize)> {
         let column::ContractRead { calls, mode, detached, views } = request;
         let context = Context { prior: calls.then_some(self.scope), contract_mode: mode, ..self.context };
         let vars = Env { names, context };
@@ -272,7 +261,7 @@ impl<'src> column::ContractHost<'src> for Reading<'_> {
         // Postconditions can refer to the width, but cannot establish its use by the definition.
         let conditions = at.conditions(&vars, nodes, mode, guard, &mut false);
         nodes.words = WordCache::Off;
-        conditions.map(|(equal, ordered)| (equal, ordered, nodes.ordered.len()))
+        conditions.map(|rows| (rows, nodes.ordered.len()))
     }
 }
 
@@ -481,12 +470,12 @@ impl<'a> column::Cursor<'a> {
             Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
         }
     }
-    // verus-boundary 55643c3525bcba4d54b7ae18d48af02cff0cf35a08cfb200d8b4665c85e68276 Supply the lexical scope and format the first reported clause error.
+    // verus-boundary 0dbca3159483660ece2eccac15457cc0e9883c7337bfc104630353cce9b743ed Supply the lexical scope and format the first reported clause error.
     fn conditions(
         &mut self, vars: &Env, nodes: &mut Nodes, mode: u64, guard: &[Bound], used: &mut bool,
-    ) -> Result<(Vec<Bound>, Vec<Bound>)> {
+    ) -> Result<column::ClauseRows> {
         use column::ClauseError::*;
-        let mut host = Clauses { vars, nodes };
+        let mut host = Bindings { vars, nodes, token: self.position, retry: false };
         self.clauses(&mut host, used, vars.names, vars.context.binding, mode, guard)
             .map_err(|e| match e {
                 Header(e) => Self::header_at(self.peek(), e),
