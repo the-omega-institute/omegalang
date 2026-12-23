@@ -608,46 +608,47 @@ pub fn row_space(kind: u64, used: usize, count: usize) -> (u64, usize) {
 struct ProofOutput {
     value: i128,
     magnitude: u128,
-    index_count: usize,
+    name_arity: usize,
     mm0: (usize, u64),
     mm1: (usize, u64),
-    wrapper: u64,
+    initial: u64,
     rows: [(u64, usize, [usize; 5]); 2],
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub open spec fn absolute(n: int) -> int { if n < 0 { -n } else { n } }
+
     impl ProofOutput {
         spec fn ordered(self) -> bool {
-            self.wrapper <= 1 && self.mm0 == (5usize,1u64) && self.mm1 == (6usize,2u64) &&
+            self.initial == 0 && self.mm0 == (5usize,1u64) &&
+            self.mm1 == (if self.value < 0 { 3usize } else { 6usize },2u64) &&
             ext_equal(self.rows[0], (0u64, 3usize, [0usize, 1, 2, 0, 0])) &&
-            ext_equal(self.rows[1], (1u64, 5usize, [0usize, 3, 4, 5,
-                if self.wrapper == 1 { 7usize } else { 6usize }]))
+            ext_equal(self.rows[1], (1u64, 5usize, [0usize, 3, 4, 5, 6]))
         }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2,
-    ensures r.ordered(), r.index_count == (if slot == 1 { 1int } else { 0 }),
+    ensures r.ordered(), r.name_arity == (if slot == 1 { 2int } else { 1 }),
         r.value == conversion(c.op,c.x as int,c.y as int,0),
-        (r.wrapper == 1) == (r.value < 0),
-        r.magnitude == (if r.value < 0 { -r.value } else { r.value as int }),
+        r.magnitude == absolute(r.value as int),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
     let (_, input) = generated_rewrite::omega_row_input([
         slot, matches!(c.op, Op::Sub) as u64, c.x, c.y,
     ]);
-    let (_, [index, wrapper, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, lo, hi]) =
-        generated_emit::omega_row_output(input);
+    let (_, [arity, negative, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, lo, hi, initial]) =
+        generated_rewrite::omega_row_output(input);
     let magnitude = (hi as u128) * 18446744073709551616u128 + lo as u128;
     ProofOutput {
-        value: if wrapper == 1 { -(magnitude as i128) } else { magnitude as i128 },
+        value: if negative == 1 { -(magnitude as i128) } else { magnitude as i128 },
         magnitude,
-        index_count: index as usize,
+        name_arity: arity as usize,
         mm0: (r0 as usize,b0),
         mm1: (r1 as usize,b1),
-        wrapper,
+        initial,
         rows: [
             (t, n as usize, [a as usize, b as usize, c as usize, 0, 0]),
             (p, m as usize, [d as usize, e as usize, f as usize, g as usize, h as usize]),
@@ -662,12 +663,12 @@ impl ProofOutput {
             r[0].2[0] == name && r[1].2[0] == name,
             r[0].2[1] == expected && r[0].2[2] == actual,
             r[1].2[1] == tag && r[1].2[2] == left && r[1].2[3] == right,
-            r[1].2[4] == (if self.wrapper == 1 { wrapped } else { magnitude }),
+            r[1].2[4] == magnitude,
     ))]
     fn bind<'a>(&self, name: &'a [u8], expected: &'a [u8], actual: &'a [u8], tag: &'a [u8],
-        left: &'a [u8], right: &'a [u8], magnitude: &'a [u8], wrapped: &'a [u8],
+        left: &'a [u8], right: &'a [u8], magnitude: &'a [u8],
     ) -> [(u64, usize, [&'a [u8]; 5]); 2] {
-        let fields = [name, expected, actual, tag, left, right, magnitude, wrapped];
+        let fields = [name, expected, actual, tag, left, right, magnitude];
         let (t, n, [a, b, c, _, _]) = self.rows[0];
         let (p, m, [d, e, f, g, h]) = self.rows[1];
         [
@@ -677,12 +678,12 @@ impl ProofOutput {
     }
 }
 
-pub type ProofTemplates = [[u64; 129]; 10];
+pub type ProofTemplates = [[u64; 129]; 9];
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn proof_at(t: Templates, i: int) -> [u64; 10] {
-        [t[0][i], t[1][i], t[2][i], t[3][i], t[4][i], t[5][i], t[6][i], t[7][i], t[8][i], t[9][i]]
+    pub open spec fn proof_at(t: Templates, i: int) -> [u64; 9] {
+        [t[0][i], t[1][i], t[2][i], t[3][i], t[4][i], t[5][i], t[6][i], t[7][i], t[8][i]]
     }
 
     #[verifier::prophetic]
@@ -695,7 +696,7 @@ verus! {
     ensures forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(t@,i),
 ))]
 pub fn proof_templates() -> ProofTemplates {
-    let mut t = [[0; 129]; 10];
+    let mut t = [[0; 129]; 9];
     let mut i = 0;
     while i < 129 {
         #[cfg(verus_keep_ghost)]
@@ -717,7 +718,6 @@ pub fn proof_templates() -> ProofTemplates {
         t[6][i] = col[6];
         t[7][i] = col[7];
         t[8][i] = col[8];
-        t[9][i] = col[9];
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(proof_at(t@, i as int),col));
@@ -755,46 +755,28 @@ verus! {
         s.len() > 0 && (s.len() > 1 ==> s[0] != b'0') && decimal_read(s, 0, n)
     }
 
-    pub open spec fn named_suffix(t: Templates, label: Seq<u8>, suffix: Seq<u8>, name: Seq<u8>) -> bool {
-        row_text(t, 4, seq![label, suffix], seq![], name)
-    }
-
     #[verifier::opaque]
     pub open spec fn theorem_name(t: Templates, slot: int, i: int,
                                  label: Seq<u8>, name: Seq<u8>) -> bool {
-        exists|index: Seq<u8>, suffix: Seq<u8>| {
+        exists|index: Seq<u8>| {
             &&& #[trigger] digits(index, i)
-            &&& row_text(t, slot, if slot == 1 { seq![index] } else { seq![] }, seq![], suffix)
-            &&& #[trigger] named_suffix(t,label,suffix,name)
-        }
-    }
-
-    #[verifier::opaque]
-    pub open spec fn result_text(t: Templates, n: int, text: Seq<u8>) -> bool {
-        if n >= 0 { digits(text, n) }
-        else {
-            exists|m: Seq<u8>| #[trigger] digits(m, -n)
-                && row_text(t, 3, seq![m], seq![], text)
+            &&& row_text(t, slot, if slot == 1 { seq![label,index] } else { seq![label] }, seq![], name)
         }
     }
 }
 
-const THEOREM_NAME: u64 = 0;
-const NEGATIVE: u64 = 1;
-const PROLOGUE: u64 = 2;
-const EPILOGUE: u64 = 3;
-const REPLAY_LABEL: u64 = 4;
+const PROLOGUE: u64 = 0;
+const EPILOGUE: u64 = 1;
+const REPLAY_LABEL: u64 = 2;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires form <= 4,
+    requires form <= 2,
     ensures preserves(old(out)@,final(out)@),
         r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> match form {
-            0 => row_text(t@,4,seq![x@,y@],old(out)@,final(out)@),
-            1 => row_text(t@,3,seq![x@],old(out)@,final(out)@),
-            2 => row_text(t@,7,seq![x@,y@],old(out)@,final(out)@),
-            3 => row_text(t@,8,seq![],old(out)@,final(out)@),
-            _ => row_text(t@,9,seq![x@],old(out)@,final(out)@),
+            0 => row_text(t@,7,seq![x@,y@],old(out)@,final(out)@),
+            1 => row_text(t@,8,seq![],old(out)@,final(out)@),
+            _ => row_text(t@,4,seq![x@],old(out)@,final(out)@),
         },
 ))]
 fn proof_frame(out: &mut Vec<u8>, t: &ProofTemplates, form: u64, x: &[u8], y: &[u8])
@@ -807,14 +789,14 @@ fn proof_frame(out: &mut Vec<u8>, t: &ProofTemplates, form: u64, x: &[u8], y: &[
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ext_equal(Fields::Parts(fields).values(), match form {
-            0 | 2 => seq![x@,y@], 3 => seq![], _ => seq![x@],
+            0 => seq![x@,y@], 1 => seq![], _ => seq![x@],
         }));
     }
     proof_line(out, t, row as usize, fields)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot <= 2, plan.index_count == (if slot == 1 { 1int } else { 0 }),
+    requires slot <= 2, plan.name_arity == (if slot == 1 { 2int } else { 1 }),
     ensures r.is_ok() ==> theorem_name(t@,slot as int,i as int,label@,r.unwrap()@),
         r.is_err() ==> r.unwrap_err() is Layout,
 ))]
@@ -822,31 +804,24 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label
     -> Result<Vec<u8>, PairError>
 {
     let (index, at) = decimal(i as u128, false);
-    let inputs = [&index[at..]];
-    let mut suffix = Vec::new();
-    let args = Fields::Parts(&inputs[..plan.index_count]);
-    if let Err((p,s,b)) = render_row(&mut suffix, &t[slot as usize], args) {
-        return Err(PairError::Layout(p,s,b));
-    }
+    let inputs = [label,&index[at..]];
+    let fields = &inputs[..plan.name_arity];
     let mut name = Vec::new();
-    proof_frame(&mut name, t, THEOREM_NAME, label, &suffix)?;
+    proof_line(&mut name, t, slot as usize, fields)?;
     #[cfg(verus_keep_ghost)]
     proof! {
-        reveal(row_text);
         reveal(theorem_name);
-        let ds = inputs[0]@;
+        let ds = inputs[1]@;
         assert(digits(ds, i as int));
-        assert(ext_equal(args.values(), if slot == 1 { seq![ds] } else { seq![] }));
-        assert(row_text(t@,slot as int,args.values(),seq![],suffix@));
-        assert(row_text(t@,4,seq![label@,suffix@],seq![],name@));
-        assert(named_suffix(t@,label@,suffix@,name@));
+        assert(ext_equal(Fields::Parts(fields).values(),
+            if slot == 1 { seq![label@,ds] } else { seq![label@] }));
         assert(theorem_name(t@,slot as int,i as int,label@,name@));
     }
     Ok(name)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires row < 10,
+    requires row < 9,
     ensures preserves(old(out)@,final(out)@),
         r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> row_text(t@, row as int, Fields::Parts(fields).values(),
@@ -878,11 +853,12 @@ verus! {
     #[verifier::opaque]
     pub open spec fn mm1_line(t: Templates, c: Cell, name: Seq<u8>, a: Seq<u8>, b: Seq<u8>) -> bool {
         let op = if c.op == Op::Sub { b's' } else { b'a' };
+        let k = conversion(c.op,c.x as int,c.y as int,0);
         exists|x: Seq<u8>, y: Seq<u8>, z: Seq<u8>| {
             &&& #[trigger] digits(x,c.x as int)
             &&& #[trigger] digits(y,c.y as int)
-            &&& #[trigger] result_text(t, conversion(c.op,c.x as int,c.y as int,0),z)
-            &&& row_text(t,6,seq![name, seq![op], x,y,z], a,b)
+            &&& #[trigger] digits(z,absolute(k))
+            &&& row_text(t,if k < 0 { 3int } else { 6 },seq![name, seq![op], x,y,z], a,b)
         }
     }
 
@@ -944,7 +920,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     let n = plan.value;
     expected.clear();
     actual.clear();
-    let tag = [match write_terms(c.op,c.x,c.y,0,n,expected,actual) {
+    let tag = [match write_terms(c.op,c.x,c.y,plan.initial,n,expected,actual) {
         Ok(tag) => tag,
         Err(e) => return Err(PairError::Term(e)),
     }];
@@ -952,12 +928,8 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     let (y,right) = decimal(c.y as u128,false);
     let (z,at) = decimal(plan.magnitude,false);
     let mag = &z[at..];
-    let mut wrapped = Vec::new();
-    if plan.wrapper == 1 {
-        proof_frame(&mut wrapped, t, NEGATIVE, mag, &[])?;
-    }
     let [(a,l,fields),(b,r,args)] = plan.bind(
-        &name,expected,actual,&tag,&x[left..],&y[right..],mag,&wrapped,
+        &name,expected,actual,&tag,&x[left..],&y[right..],mag,
     );
     let before = target.len();
     let mm0 = &fields[..l];
@@ -981,14 +953,8 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         assert(ext_equal(args[1]@,tag@));
         assert(digits(u,c.x as int));
         assert(digits(v,c.y as int));
-        assert(digits(mag@,if k < 0 { -k } else { k }));
-        reveal(result_text);
-        if k < 0 {
-            assert(plan.wrapper == 1);
-            assert(w == wrapped@);
-            assert(row_text(t@,3,seq![mag@],seq![],w));
-        }
-        assert(result_text(t@,k,w));
+        assert(w == mag@);
+        assert(digits(w,absolute(k)));
         assert(ext_equal(Fields::Parts(mm0).values(), seq![name@,expected@,actual@]));
         assert(ext_equal(Fields::Parts(mm1).values(), seq![name@,seq![sign],u,v,w]));
         assert(mm0_line(t@,c,name@,old(target)@,target@));
@@ -1148,7 +1114,7 @@ impl ProofBlock {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn replay_label(t: Templates, index: int, name: Seq<u8>) -> bool {
-        exists|ds: Seq<u8>| #[trigger] digits(ds,index) && row_text(t,9,seq![ds],seq![],name)
+        exists|ds: Seq<u8>| #[trigger] digits(ds,index) && row_text(t,4,seq![ds],seq![],name)
     }
 }
 
@@ -1163,7 +1129,7 @@ fn replay_name(t: &ProofTemplates, index: usize, name: &mut Vec<u8>) -> Result<(
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(digits(suffix@,index as int));
-        assert(row_text(t@,9,seq![suffix@],seq![],name@));
+        assert(row_text(t@,4,seq![suffix@],seq![],name@));
     }
     Ok(())
 }
@@ -3523,26 +3489,35 @@ pub fn select_interval(args: [Term;4]) -> Interval {
 }
 
 pub enum BitStep {
-    More { name: [u8; 4], layout: u64, digit: u64, child: (u64, u64, u64, i128) },
-    End { tag: u8, layout: u64 },
+    More { frame: TermFrame, digit: u64, child: (u64, u64, u64, i128) },
+    End { tag: u8, tail: [u8; 9], len: usize },
 }
 
 /// Each live step preserves the signed remainder after removing its low bit.
-/// Terminal layouts encode the remaining signed value plus four.
+/// A terminal supplies the same unpadded suffix to both expressions.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires c <= 1,
     ensures match r {
         Err(TermError::Digit) => (x > 0 || y > 0) && n % 2 != conversion(op,x as int,y as int,c as int) % 2,
         Err(TermError::Terminal) => x == 0 && y == 0 && n != conversion(op,0,0,c as int),
-        Ok(BitStep::End { tag, layout }) => n == conversion(op,0,0,c as int) &&
-            x == 0 && y == 0 && tag == (if op == Op::Sub { 115int } else { 97int })
-            && layout == (if op == Op::Sub { 4 - c } else { 4 + c }),
-        Ok(BitStep::More { name, layout, digit, child }) => {
+        Ok(BitStep::End { tag, tail, len }) => {
+            n == conversion(op,0,0,c as int) && x == 0 && y == 0 &&
+            tag == (if op == Op::Sub { 115int } else { 97int }) && len <= 9 &&
+            (tail, len) == terminal(op,c)
+        },
+        Ok(BitStep::More { frame, digit, child }) => {
             let (a,b,next,rest) = child;
+            let (bits,cell,cut,split) = frame;
+            let name = [if op == Op::Sub { b's' } else { b'a' },
+                (48 + x%2) as u8, (48 + y%2) as u8, (48 + c) as u8];
             a == x / 2 && b == y / 2 && n == digit + 2 * rest &&
-            (x > 0 || y > 0) && next <= 1 && digit <= 1 && layout == 1 + next
-            && name[0] == (if op == Op::Sub { 115int } else { 97int })
-            && name[1] == 48 + x % 2 && name[2] == 48 + y % 2 && name[3] == 48 + c
+            (x > 0 || y > 0) && next <= 1 && digit <= 1 &&
+            bits == [b'(',b' ',b'b',(48 + digit) as u8,b' ',b' ',b')'] &&
+            cell == (if next == 0 {
+                [b'(',b' ',name[0],name[1],name[2],name[3],b' ',b' ',b'd',b'e',b'a',b'd',b' ',b')']
+            } else {
+                [b'(',b' ',name[0],name[1],name[2],name[3],b' ',b'd',b'e',b'a',b'd',b' ',b' ',b')']
+            }) && cut == 5 && split == (if next == 0 { 7int } else { 12 })
             && (if op == Op::Sub {
                 (next == 1) == (x % 2 < y % 2 + c)
                 && x - y - c == digit + 2 * (x / 2 - y / 2 - next)
@@ -3570,67 +3545,40 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, Term
         }
     }
     let (seen, rest, lo, hi) = signed_half(n);
-    let [action, layout, a, b, next, qlo, qhi] = generated_emit::omega_bit_check([
-        end, sub, high as u64, digit, seen, lo, hi, x / 2, y / 2, rest as u64, (rest >> 64) as u64,
-    ]).1;
+    let [action, tag, a, b, next, qlo, qhi, u0,u1,u2,u3,u4,u5,u6,
+         v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13, cut, split] =
+        generated_emit::omega_bit_check([
+            end, sub, high as u64, digit, seen, lo, hi, x / 2, y / 2, rest as u64, (rest >> 64) as u64,
+            tag, left, right, incoming,
+        ]).1;
     let q = ((qhi as i128) << 64) | qlo as i128;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(q == rest) by(bit_vector)
-            requires qlo == rest as u64, qhi == (rest >> 64) as u64,
-                     q == ((qhi as i128) << 64) | qlo as i128;
+        if action == 1 {
+            assert(q == rest) by(bit_vector)
+                requires qlo == rest as u64, qhi == (rest >> 64) as u64,
+                         q == ((qhi as i128) << 64) | qlo as i128;
+        }
     }
     match action {
         0 => Err(TermError::Digit),
         1 => Ok(BitStep::More {
-            name: [tag as u8, left as u8, right as u8, incoming as u8],
-            layout, digit, child: (a,b,next,q),
+            frame: (
+                [u0 as u8,u1 as u8,u2 as u8,u3 as u8,u4 as u8,u5 as u8,u6 as u8],
+                [v0 as u8,v1 as u8,v2 as u8,v3 as u8,v4 as u8,v5 as u8,v6 as u8,
+                 v7 as u8,v8 as u8,v9 as u8,v10 as u8,v11 as u8,v12 as u8,v13 as u8],
+                cut as usize, split as usize,
+            ),
+            digit, child: (a,b,next,q),
         }),
-        2 => Ok(BitStep::End { tag: tag as u8, layout }),
+        2 => Ok(BitStep::End {
+            tag: tag as u8,
+            tail: [v0 as u8,v1 as u8,v2 as u8,v3 as u8,v4 as u8,v5 as u8,
+                   v6 as u8,v7 as u8,v8 as u8],
+            len: split as usize,
+        }),
         _ => Err(TermError::Terminal),
     }
-}
-
-/// Insert the child at byte 5 of the result and byte r.3 of the cell.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= layout <= 2, digit <= 1,
-    ensures
-        r.0 == [b'(', b' ', b'b', if digit == 0 { b'0' } else { b'1' }, b' ', b' ', b')'],
-        r.1 == (if layout == 1 {
-            [b'(', b' ', name[0], name[1], name[2], name[3], b' ', b' ', b'd', b'e', b'a', b'd', b' ', b')']
-        } else {
-            [b'(', b' ', name[0], name[1], name[2], name[3], b' ', b'd', b'e', b'a', b'd', b' ', b' ', b')']
-        }),
-        r.2 == 5 && r.3 == (if layout == 1 { 7int } else { 12 }),
-        r.2 < r.0.len() && r.3 < r.1.len(),
-))]
-pub fn bit_frame(name: [u8; 4], layout: u64, digit: u64) -> ([u8; 7], [u8; 14], usize, usize) {
-    let (_, bytes) = generated_emit::omega_bit_frame([
-        name[0] as u64, name[1] as u64, name[2] as u64, name[3] as u64, layout, digit,
-    ]);
-    (
-        [bytes[0] as u8, bytes[1] as u8, bytes[2] as u8, bytes[3] as u8,
-         bytes[4] as u8, bytes[5] as u8, bytes[6] as u8],
-        [bytes[7] as u8, bytes[8] as u8, bytes[9] as u8, bytes[10] as u8,
-         bytes[11] as u8, bytes[12] as u8, bytes[13] as u8, bytes[14] as u8,
-         bytes[15] as u8, bytes[16] as u8, bytes[17] as u8, bytes[18] as u8,
-         bytes[19] as u8, bytes[20] as u8],
-        bytes[21] as usize, bytes[22] as usize,
-    )
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 3 <= layout <= 5,
-    ensures r.1 <= r.0.len(),
-        r == (match layout {
-            3 => ([b'd', b'e', b'f', b'i', b'c', b'i', b't', 0, 0], 7usize),
-            4 => ([b'n', b'0', 0, 0, 0, 0, 0, 0, 0], 2usize),
-            _ => ([b'(', b' ', b'b', b'1', b' ', b'n', b'0', b' ', b')'], 9usize),
-        }),
-))]
-pub fn bit_tail(layout: u64) -> ([u8; 9], usize) {
-    let (_, [a, b, c, d, e, f, g, h, i, len]) = generated_emit::omega_bit_tail([layout]);
-    ([a as u8, b as u8, c as u8, d as u8, e as u8, f as u8, g as u8, h as u8, i as u8], len as usize)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -3668,14 +3616,18 @@ verus! {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    proof fn leaf_text(op: Op, carry: u64, layout: u64, tail: [u8; 9], len: usize)
-        requires carry <= 1,
-            layout == (if op == Op::Sub { 4 - carry } else { 4 + carry }),
-            (tail, len) == match layout {
-                3 => ([b'd',b'e',b'f',b'i',b'c',b'i',b't',0,0], 7usize),
-                4 => ([b'n',b'0',0,0,0,0,0,0,0], 2usize),
-                _ => ([b'(',b' ',b'b',b'1',b' ',b'n',b'0',b' ',b')'], 9usize),
-            },
+    pub open spec fn terminal(op: Op, carry: u64) -> ([u8; 9], usize) {
+        if carry == 0 {
+            ([b'n',b'0',0,0,0,0,0,0,0], 2usize)
+        } else if op == Op::Sub {
+            ([b'd',b'e',b'f',b'i',b'c',b'i',b't',0,0], 7usize)
+        } else {
+            ([b'(',b' ',b'b',b'1',b' ',b'n',b'0',b' ',b')'], 9usize)
+        }
+    }
+
+    proof fn leaf_text(op: Op, carry: u64, tail: [u8; 9], len: usize)
+        requires carry <= 1, (tail, len) == terminal(op,carry),
         ensures
             tail@.take(len as int) == mm0_term(op, 0, 0, carry as int, true),
             tail@.take(len as int) == mm0_term(op, 0, 0, carry as int, false),
@@ -3851,17 +3803,15 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
         verus_builtin::decreases((64-d,));
         let (a,b,c,value) = state;
         match bit_step(op,a,b,c,value)? {
-            BitStep::End { tag, layout } => {
-                let (tail,len) = bit_tail(layout);
+            BitStep::End { tag, tail, len } => {
                 #[cfg(verus_keep_ghost)]
-                proof! { leaf_text(op,c,layout,tail,len); }
+                proof! { leaf_text(op,c,tail,len); }
                 expected.extend_from_slice(&tail[..len]);
                 actual.extend_from_slice(&tail[..len]);
                 close_terms(&stack,d,expected,actual);
                 return Ok(tag);
             }
-            BitStep::More { name, layout, digit, child } => {
-                let frame = bit_frame(name,layout,digit);
+            BitStep::More { frame, digit: _digit, child } => {
                 let (bits,cell,cut,split) = frame;
                 #[cfg(verus_keep_ghost)]
                 let prior: Ghost<Seq<TermFrame>> = verus_exec_expr!(Ghost(stack@.take(d as int)));
@@ -3869,7 +3819,7 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
                 proof! {
                     descend(a,d as u64);
                     descend(b,d as u64);
-                    frame_text(op,a as int,b as int,c as int,child.2 as int,digit as int,bits,cell,split as int);
+                    frame_text(op,a as int,b as int,c as int,child.2 as int,_digit as int,bits,cell,split as int);
                 }
                 expected.extend_from_slice(&bits[..cut]);
                 actual.extend_from_slice(&cell[..split]);

@@ -1235,19 +1235,23 @@ batches. For each conversion the rules check the MM0 declaration before
 the MM1 instruction. Each file has an 8 MiB limit, including the three
 closing bytes of the MM1 script.
 
-[Omega](bootstrap/emit.omega) specifies both field lists for a conversion.
+[Omega](bootstrap/rewrite.omega) specifies both field lists for a conversion.
 MM0 reads the name, expected digits and actual bit expression. MM1 reads
-the same name, operation, left operand, right operand and signed result.
+the same name, operation, left operand, right operand and result magnitude.
 For example, swapping 1 and 2 preserves the sum 3 but changes the bit
-expression and the MM1 call. The generated `proof_rows` supplies ten
-layouts. `proof_frame` selects the template and ordered fields for the
-opening and closing lines, theorem name, negative term and replay label.
+expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
+nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
+and `@_sound`. Only the middle form consumes an index. For example,
+`add_witness` must keep the label before the suffix because the science repository
+compares theorem names as well as signatures. `proof_frame` orders the
+fields for the opening and closing lines and replay label.
 [row_input](bootstrap/rewrite.omega) widens the two operands to
 `[x,1]` and `[y,0]` in low-word-first order. Adding `2^64` to `x` lets
-one subtraction fit even when `x < y`. `row_output` returns a single sign
-and two words of magnitude for both writers, plus the templates and
-capacity checks. For `5 - 6` the magnitude is `[1,0]` and the sign
-selects `{0 - 1}` in MM1. For `MAX + 1` the magnitude is `[0,1]`.
+one subtraction fit even when `x < y`. `row_output` sets the initial carry
+or borrow to zero, chooses the two complete lines and their capacity checks,
+and supplies the sign and two words of magnitude. For `0 - 1` the negative
+MM1 template wraps the magnitude `[1,0]` as `{0 - 1}` in the line itself.
+For `MAX + 1` the other template prints `[0,1]` as `18446744073709551616`.
 Verus checks the signed result against the original operands and operation.
 
 For Rust output the signature and paired fields carry two numbers.
@@ -1576,11 +1580,11 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/backend.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
 
-[Omega](bootstrap/emit.omega) emits the two pieces around each child term.
-`bit_frame` supplies seven bytes for the expected digit and fourteen for
+[bit_check](bootstrap/emit.omega) returns the action and bytes together.
+For a live bit, `bit_frame` supplies seven bytes for the expected digit and fourteen for
 the cell. It sets the insertion points to 5 in the first array and 7 or 12
-in the second, before or after `dead`. `bit_tail` supplies the terminal
-bytes and their length. `bit_check` compares each low digit and the
+in the second, before or after `dead`. At the end, `bit_tail` supplies the
+terminal bytes and their length. Both strings use exactly that prefix. `bit_check` compares each low digit and the
 signed terminal with a separate `i128` result. Rust takes the low bit,
 shifts the signed remainder right and supplies the words before and after
 the shift. The identity `n = bit + 2 * (n >> 1)` includes the minimum

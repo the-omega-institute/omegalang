@@ -2696,12 +2696,14 @@ fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
                 let (ok, input) = column::generated_rewrite::omega_row_input([1, sub as u64, x, y]);
                 assert!(ok);
                 assert_eq!(input, [1, sub as u64, x, 1, y, 0]);
-                let (active, row) = column::generated_emit::omega_row_output(input);
+                let (active, row) = column::generated_rewrite::omega_row_output(input);
                 assert!(active);
                 let mag = exact.unsigned_abs();
-                assert_eq!(&row[18..], &[mag as u64, (mag >> 64) as u64]);
+                assert_eq!(&row[18..20], &[mag as u64, (mag >> 64) as u64]);
                 assert_eq!(row[1], u64::from(exact < 0));
-                assert_eq!(row[13], if exact < 0 { 7 } else { 6 });
+                assert_eq!(row[13], 6);
+                assert_eq!(row[16], if exact < 0 { 3 } else { 6 });
+                assert_eq!(row[20], 0);
                 let n = row[19] as i128 * radix + row[18] as i128;
                 assert_eq!(if row[1] == 1 { -n } else { n }, exact);
             }
@@ -3101,17 +3103,15 @@ fn bootstrap_cells() {
                         Op::Sub => a as i64 - b as i64 - c as i64,
                     };
                     let value = i128::from(n) + 2;
-                    let BitStep::More { name, layout, digit, child: (x,y,next,rest) } =
+                    let BitStep::More { frame: (bits,cell,cut,split), digit, child: (x,y,next,rest) } =
                         bit_step(op, 2 + a, b, c, value).unwrap()
                     else {
                         panic!("premature end");
                     };
                     assert_eq!((x,y,rest), (1,0,value.div_euclid(2)));
                     let carry = !(0..2).contains(&n);
-                    assert_eq!(&name, format!("{tag}{a}{b}{c}").as_bytes());
+                    assert_eq!(&cell[2..6], format!("{tag}{a}{b}{c}").as_bytes());
                     assert_eq!((next, digit), (u64::from(carry), (n & 1) as u64));
-                    assert_eq!(layout, if carry { 2 } else { 1 });
-                    let (bits, cell, cut, split) = column::bit_frame(name, layout, digit);
                     assert_eq!(cut, 5);
                     assert_eq!(&bits[..cut], format!("( b{} ", n & 1).as_bytes());
                     assert_eq!(&bits[cut..], b" )");
@@ -3131,10 +3131,33 @@ fn bootstrap_cells() {
 
 #[test]
 fn bit_tails_keep_padding_out_of_the_term() {
-    for (layout, text) in [(3, "deficit"), (4, "n0"), (5, "( b1 n0 )")] {
-        let (bytes, len) = column::bit_tail(layout);
+    use column::{BitStep, Op::*, bit_step};
+    for (op, c, n, text, letter) in [
+        (Sub, 1, -1, "deficit", b's'), (Sub, 0, 0, "n0", b's'),
+        (Add, 0, 0, "n0", b'a'), (Add, 1, 1, "( b1 n0 )", b'a'),
+    ] {
+        let BitStep::End { tag, tail: bytes, len } = bit_step(op, 0, 0, c, n).unwrap()
+        else { panic!("expected a terminal"); };
+        assert_eq!(tag, letter);
         assert_eq!(&bytes[..len], text.as_bytes());
         assert!(bytes[len..].iter().all(|&b| b == 0));
+    }
+}
+
+#[test]
+fn signed_rows_use_only_the_selected_complete_script_template() {
+    use column::{Cell, Op::*, proof_templates, write_trace};
+    for (unused, c, fields) in [
+        (6, Cell { op: Sub, x: 0, y: 1 }, "'s 0 1 {0 - 1}"),
+        (3, Cell { op: Sub, x: 1, y: 1 }, "'s 1 1 0"),
+        (3, Cell { op: Add, x: u64::MAX, y: 1 }, "'a 18446744073709551615 1 18446744073709551616"),
+    ] {
+        let mut table = proof_templates();
+        table[unused][0] = 256;
+        let mut script = Vec::new();
+        write_trace(&table, b"signed", &[c,c], &mut Vec::new(), &mut script).unwrap();
+        assert_eq!(String::from_utf8(script).unwrap(),
+            format!("  (arithmetic 'signed_witness {fields})\n  (arithmetic 'signed_sound {fields})\n"));
     }
 }
 
@@ -3245,7 +3268,7 @@ fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
     let table = proof_templates();
     let mut target = b"prefix".to_vec();
     let mut script = b"body".to_vec();
-    for (row, pos, byte) in [(3, 0, 256), (4, 1, 64), (2, 0, 64), (6, 2, 0), (5, 0, 0)] {
+    for (row, pos, byte) in [(3, 0, 256), (0, 1, 64), (2, 1, 64), (6, 2, 0), (5, 0, 0)] {
         let mut broken = table;
         broken[row][pos] = byte;
         assert!(matches!(write_trace(&broken,b"x",&cells,&mut target,&mut script),
@@ -7371,9 +7394,9 @@ fn emitted_templates_regenerate_and_keep_operand_order() {
     assert!(proof.contains("(arithmetic 'order_trace3 's 3 5 {0 - 2})"));
     assert!(proof.contains("(arithmetic 'order_sound 'a 3 0 3)"));
     let mut text = Vec::new();
-    column::render_row(&mut text, &column::proof_templates()[4],
+    column::render_row(&mut text, &column::proof_templates()[1],
         column::Fields::Text(&["s001", "@"])).unwrap();
-    assert_eq!(text, b"s001_@");
+    assert_eq!(text, b"s001_trace@");
 }
 
 #[test]
