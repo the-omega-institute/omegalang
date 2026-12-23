@@ -4996,14 +4996,49 @@ verus! {
     }
 }
 
+// The leading words belong to the caller. Every consumer gets all four
+// source/value pairs in the order supplied by the SSA node.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires header.len() >= 8,
+    ensures
+        forall|j:int| 0 <= j < header.len() - 8 ==> #[trigger] r[j] == header[j],
+        (r[N - 8] as int, r[N - 7] as int) == rust_key(args[0]),
+        (r[N - 6] as int, r[N - 5] as int) == rust_key(args[1]),
+        (r[N - 4] as int, r[N - 3] as int) == rust_key(args[2]),
+        (r[N - 2] as int, r[N - 1] as int) == rust_key(args[3]),
+))]
+fn operand_record<const N: usize>(header: [u64; N], args: [Atom; 4]) -> [u64; N] {
+    let mut row = header;
+    let base = header.len() - 8;
+    let mut i = 0usize;
+    while i < 4 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 4,
+            verus_proof_expr!(base + 8 == header.len()),
+            verus_proof_expr!(forall|j:int| 0 <= j < base ==> #[trigger] row[j] == header[j]),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                (row[base + 2*j] as int, row[base + 2*j + 1] as int) == rust_key(#[trigger] args[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((4 - i,));
+        let (source, value) = key(args[i]);
+        row[base + 2*i] = source;
+        row[base + 2*i + 1] = value;
+        i += 1;
+    }
+    row
+}
+
 impl Node {
     #[cfg_attr(verus_keep_ghost, verus_spec(p => ensures p.emits(self, spec)))]
     pub fn emission(self, spec: bool) -> Emission {
         let (tag, a, b, c, d) = self.ordered();
-        let (origin, value) = key(c);
+        let args = [a, b, c, d];
+        let row = operand_record([tag, spec as u64, 0,0,0,0,0,0,0,0], args);
         let (_, [statement, mode, check, kind]) =
-            generated_ssa::omega_emit_plan([tag, spec as u64, origin, value]);
-        Emission { args: [a, b, c, d], statement, mode, check: check == 1, kind }
+            generated_ssa::omega_emit_plan(row);
+        Emission { args, statement, mode, check: check == 1, kind }
     }
 
     // Source zero is the current temporary number. The other sources
@@ -5014,11 +5049,10 @@ impl Node {
     ))]
     pub fn statements(self, spec: bool) -> Statements {
         let p = self.emission(spec);
-        let (left, right) = (key(p.args[0]), key(p.args[1]));
+        let row = operand_record(
+            [p.statement, p.mode, p.check as u64, spec as u64, 0,0,0,0,0,0,0,0], p.args);
         let (_, [first, end, fields, c0,c1,c2, m0,m1,m2, r0,r1,r2, a,b,c,d,e,f,g]) =
-            generated_rust::omega_statement_plan([
-                p.statement, p.mode, p.check as u64, spec as u64, left.0, left.1, right.0, right.1,
-            ]);
+            generated_rust::omega_statement_plan(row);
         Statements {
             args: p.args,
             first: first as usize,
@@ -5069,10 +5103,8 @@ verus! {
     ensures r.0 == (pos > 0 && prior == source), r.1 <= 3, (r.1 as int, r.2 as int) == field_key(args, id, source),
 ))]
 fn statement_field(args: [Atom; 4], id: usize, pos: usize, source: u64, prior: u64) -> (bool, u64, u64) {
-    let (a, b, c, d) = (key(args[0]), key(args[1]), key(args[2]), key(args[3]));
-    let (_, [reuse, kind, value]) = generated_rust::omega_field([
-        pos as u64, source, prior, id as u64, a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1,
-    ]);
+    let row = operand_record([pos as u64, source, prior, id as u64, 0,0,0,0,0,0,0,0], args);
+    let (_, [reuse, kind, value]) = generated_rust::omega_field(row);
     (reuse == 1, kind, value)
 }
 

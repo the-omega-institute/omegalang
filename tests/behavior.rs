@@ -9864,8 +9864,26 @@ fn exported_pull_site_preserves_the_decrement_and_empty_cursor() {
     let fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
     let f = &fs[1];
     assert_eq!(f.name, "pull_site");
+    // Reversing remaining <= 0 would fold away the last matching wire.
+    let code = native::render(std::slice::from_ref(f), true);
+    assert!(code.contains("if x[1] <= 0u64 { 0u64 } else { t7 }"));
     for (left,expected) in [(0,[1,0,0]),(1,[1,0,3]),(2,[1,1,3])] {
         assert_eq!(native::interpret(f,&[6,left,6,3]).unwrap(),(true,expected.to_vec()));
+    }
+}
+
+#[test]
+fn limb_check_reads_the_third_operand_including_its_origin() {
+    use front::{Atom::*, Node::Limb, Op::*};
+    for op in [Add, Sub] {
+        for high in [false, true] {
+            for (carry, check) in [(Const(0),false), (Const(1),false), (Const(2),true),
+                                   (Param(0),true), (Temp(1),true)] {
+                let node = Limb { op, high, x: Const(1), y: Param(0), carry };
+                assert_eq!(node.statements(false).first == 0, check);
+                assert_eq!(node.statements(true).first, 1);
+            }
+        }
     }
 }
 
