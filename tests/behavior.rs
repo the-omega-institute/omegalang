@@ -6648,6 +6648,26 @@ fn wiring_rejects_computation_without_a_branch_path() {
 }
 
 #[test]
+fn expression_returns_the_same_sources_through_parentheses_and_register_close() {
+    use front::Atom::{Const, Param, Temp};
+    let src = "fn keep(p:Reg[3,8])->Reg[3,8] requires p[2]<=254 ensures result==p {return ((p));}
+        fn mix(p:Reg[3,8])->Reg[5,8] witness(p=[7,7,11]) requires p[2]<=254
+        ensures result==[0,p[2]+1,p[0],p[1],p[0]]
+        {let q=((keep((p)))); return (([0,((q[2]+1)),(q[0]),q[1],q[0]]));}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    assert_eq!((f.output.reg, f.output.bits, f.output.slots), (true, 8, 5));
+    // Equal witness words must still refer to different parameters.
+    assert_eq!(f.result, [Const(0), Temp(0), Param(0), Param(1), Param(0)]);
+    proof::validate(&f).unwrap();
+    for (input, expected) in [
+        ([7,7,11], [0,12,7,7,7]),
+        ([5,3,254], [0,255,5,3,5]),
+    ] {
+        assert_eq!(native::interpret(&f, &input).unwrap(), (true, expected.to_vec()));
+    }
+}
+
+#[test]
 fn expression_reduction_owns_only_its_separators() {
     use column::{Cursor, Child::*, Op};
     for text in ["+", "-", ")", "<=", "==", ",", "=>", "(", "select", "1", "B", "[", "]", ";", ""] {

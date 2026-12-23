@@ -4025,7 +4025,7 @@ fn copy_value(v: &Value) -> Value {
 
 enum ExprStep<'a,'s> {
     Resume(Value),
-    Read, Apply(usize, Op, [Value; 2]), Return(Value),
+    Read, Apply(usize, Op, [Value; 2]),
     Select(usize, bool, [Value; 4]),
     Byte(usize, Atom, &'a [u8]), Argument(usize, Option<Box<Invocation<'s>>>),
     Fold(Option<usize>, Value),
@@ -4165,6 +4165,8 @@ impl Register {
             v.lanes.len() > 0, old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
         ensures r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
+            r.is_ok() ==> !v.reg && v.bits <= 64
+                && final(self).bits == (if v.bits == 0 { old(self).bits } else { v.bits }),
             r.is_ok() ==> old(c).tokens.len() > 0 && final(c).position == old(c).position + 1
                 && final(c).tokens@ == old(c).tokens@.skip(1),
             match r {
@@ -4318,7 +4320,7 @@ impl<'s> Expression<'s> {
         requires old(self).valid(),
             plan == reduce_at(old(self).frame.state,head_mark(old(c).tokens@,0),
                 value.reg,old(self).frame.equal,old(self).frame.pending.is_some(),true),
-            plan.1 <= old(c).tokens.len(),
+            plan.1 <= old(c).tokens.len(), !(plan.0 is Return),
             value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
@@ -4366,12 +4368,12 @@ impl<'s> Expression<'s> {
                         } else {
                             &&& old(c).tokens[0].operand == 10 && v.reg
                             &&& match old(self).frame.work {
-                                Work::Register(reg) => v.lanes@ == reg.lanes@.push(value.lanes[0]),
+                                Work::Register(reg) => v.lanes@ == reg.lanes@.push(value.lanes[0])
+                                    && v.bits == (if value.bits == 0 { reg.bits } else { value.bits }),
                                 _ => false,
                             }
                         }
                     },
-                    ExprStep::Return(v) => old(self).parents.len() == 0 && old(self).saved.len() == 0 && v == value,
                     ExprStep::Apply(pos,op,p) => old(self).frame.pending == Some((p[1],op,pos))
                         && final(self).frame.pending.is_none() && p[0] == value && *final(c) == *old(c)
                         && final(self).parents == old(self).parents && final(self).saved == old(self).saved
@@ -4457,7 +4459,7 @@ impl<'s> Expression<'s> {
             c.position += count;
         }
         let step = match action {
-            Child::Fetch => unreachable!(),
+            Child::Fetch | Child::Return => unreachable!(),
             Child::Apply => {
                 let (x, op, token) = f.pending.take().unwrap();
                 return Ok(ExprStep::Apply(token, op, [value, x]));
@@ -4467,7 +4469,6 @@ impl<'s> Expression<'s> {
                 f.pending = Some((value, op, at));
                 return Ok(ExprStep::Read);
             }
-            Child::Return => return Ok(ExprStep::Return(value)),
             Child::Resume => ExprStep::Resume(value),
 
             Child::InvalidComparison => return Err(ExprError::Comparison),
@@ -5265,17 +5266,22 @@ impl<'s> Expression<'s> {
             &&& final(self).valid() && suffix_of(*old(c),*final(c)) && marked_types(*final(c))
             &&& final(c).position > old(c).position
             &&& match r {
-                Ok(Some(v)) => v.lanes.len() > 0 && v.bits <= 4096,
-                _ => true,
+                Ok(Some(v)) => v.lanes.len() > 0 && v.bits <= 4096
+                    && final(source)@ == Some((v.reg,v.bits,v.lanes@)),
+                Ok(None) => final(source)@ == None,
+                Err(_) => true,
             }
         },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn fetch<'a,H:EvalHost>(&mut self, c: &mut Cursor<'a>, host: &mut H,
-        src: &OperandScope<'s>, scope: &mut Lexical<'a>, width: &mut bool)
+        src: &OperandScope<'s>, scope: &mut Lexical<'a>, width: &mut bool,
+        #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Payload>>)
         -> Result<Option<Value>,ReadError<'a,'s>>
     {
         use ReadError::Action;
+        #[cfg(verus_keep_ghost)]
+        { *source = verus_exec_expr!(Ghost(None)); }
         let token = c.position;
         let (names,lane,folding) = scope.view(src.names,src.lane);
         #[cfg(verus_keep_ghost)]
@@ -5298,8 +5304,14 @@ impl<'s> Expression<'s> {
         let mid: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
         let task = match item {
             Operand::Read => return Ok(None),
-            Operand::Whole(v) => return Ok(Some(copy_value(v))),
+            Operand::Whole(v) => {
+                #[cfg(verus_keep_ghost)]
+                { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
+                return Ok(Some(copy_value(v)));
+            }
             Operand::Word(a,bits) => {
+                #[cfg(verus_keep_ghost)]
+                { *source = verus_exec_expr!(Ghost(Some((false,bits,seq![a])))); }
                 let mut lanes = Vec::new();
                 lanes.push(a);
                 return Ok(Some(Value { reg: false, bits, lanes }));
@@ -5326,11 +5338,20 @@ impl<'s> Expression<'s> {
             }
         };
         match lower_request(task,host,scope.plan()[1] as u16) {
-            Ok(v) => Ok(Some(v)),
+            Ok(v) => {
+                #[cfg(verus_keep_ghost)]
+                { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
+                Ok(Some(v))
+            }
             Err(e) => Err(Action(e)),
         }
     }
 }
+
+// Record the source before each handoff. Parentheses keep the original source.
+// Verus erases these records, so an expression never copies slots for the check.
+#[cfg(verus_keep_ghost)]
+pub(crate) type Payload = (bool,u16,Seq<Atom>);
 
 // The first update starts strictly beyond the previous body. Subsequent
 // updates rewind to that exact token, increasing the bounded round number.
@@ -5339,10 +5360,17 @@ impl<'s> Expression<'s> {
     ensures r.is_ok() ==> suffix_of(*old(c),*final(c))
         && marked_types(*final(c)) && final(c).position > old(c).position
         && (*old(width) ==> *final(width)),
+        match r {
+            Ok(v) => v.lanes.len() > 0 && v.bits <= 4096
+                && final(source)@ == Some((v.reg,v.bits,v.lanes@))
+                && reduce_at(1,head_mark(final(c).tokens@,0),v.reg,false,false,true) == (Child::Return,0),
+            Err(_) => true,
+        },
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &mut H,
-    base: OperandScope<'s>, width: &mut bool)
+    base: OperandScope<'s>, width: &mut bool,
+    #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Payload>>)
     -> Result<Value,ReadError<'a,'s>>
 {
     let mut scope = lexical(base.width,base.names.values.len());
@@ -5353,6 +5381,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
     proof! { assert(suffix_of(*old(c),*c)); }
     let mut child: Option<Value> = None;
     #[cfg(verus_keep_ghost)]
+    { *source = verus_exec_expr!(Ghost(None)); }
+    #[cfg(verus_keep_ghost)]
     let mut path: Ghost<Seq<Frame<'s>>> = verus_exec_expr!(Ghost(stack.parents@));
     loop {
         #[cfg(verus_keep_ghost)]
@@ -5362,8 +5392,9 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             verus_proof_expr!(suffix_of(*old(c),body) && suffix_of(*old(c),*c)),
             verus_proof_expr!(started > 0 ==> body.position > old(c).position),
             verus_proof_expr!(match &child {
-                None => true,
-                Some(v) => c.position > old(c).position && v.lanes.len() > 0 && v.bits <= 4096,
+                None => source@ == None,
+                Some(v) => c.position > old(c).position && v.lanes.len() > 0 && v.bits <= 4096
+                    && source@ == Some((v.reg,v.bits,v.lanes@)),
             }),
             verus_proof_expr!(stack.parents.len() <= path@.len()
                 && stack.parents@ == path@.take(stack.parents.len() as int)),
@@ -5380,7 +5411,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
         let plan = c.reduction(stack.frame.state, reg, stack.frame.equal,
             stack.frame.pending.is_some(), child.is_some());
         if let Child::Fetch = plan.0 {
-            child = stack.fetch(c,host,&base,&mut scope,width)?;
+            child = stack.fetch(c,host,&base,&mut scope,width,
+                #[cfg(verus_keep_ghost)] source)?;
             #[cfg(verus_keep_ghost)]
             {
                 path = verus_exec_expr!(Ghost(stack.parents@));
@@ -5391,6 +5423,13 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             }
             continue;
         }
+        if let Child::Return = plan.0 {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(stack.parents.len() == 0 && stack.saved.len() == 0); }
+            return Ok(child.unwrap());
+        }
+        #[cfg(verus_keep_ghost)]
+        let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
         let step = match stack.reduce_child(c,child.take().unwrap(),plan) {
             Ok(step) => step,
             Err(e) => return Err(ReadError::Action(e)),
@@ -5400,9 +5439,24 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             type_suffix(*old(c),before@,*c);
             assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
         }
+        #[cfg(verus_keep_ghost)]
+        {
+            *source = verus_exec_expr!(Ghost(match &step {
+                ExprStep::Resume(_) => if frame@.state == 2 { source@ } else {
+                    match frame@.work {
+                        Work::Register(reg) => {
+                            let (_,bits,lanes) = source@.unwrap();
+                            Some((true, if bits == 0 { reg.bits } else { bits },reg.lanes@.push(lanes[0])))
+                        },
+                        _ => None,
+                    }
+                },
+                ExprStep::Fold(None,v) => Some((v.reg,v.bits,v.lanes@)),
+                _ => None,
+            }));
+        }
         let task = match step {
             ExprStep::Read | ExprStep::Argument(_,None) => continue,
-            ExprStep::Return(v) => return Ok(v),
             ExprStep::Resume(v) => { child = Some(v); continue; }
             ExprStep::Apply(at,op,parts) => EvalRequest::Apply(at,op,parts),
             ExprStep::Select(at,eq,parts) => EvalRequest::Select(at,eq,parts),
@@ -5428,7 +5482,11 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             }
         };
         child = match lower_request(task,host,scope.plan()[1] as u16) {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                #[cfg(verus_keep_ghost)]
+                { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
+                Some(v)
+            }
             Err(e) => return Err(ReadError::Action(e)),
         };
     }
