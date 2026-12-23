@@ -1060,17 +1060,10 @@ impl<'a> Cursor<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) trait GroupTrace {
-        spec fn spelling(&self) -> Seq<u8>;
-    }
     pub open spec fn group_width(ws: Seq<u64>, i: int) -> Option<u64> {
         if ws.len() == 0 { None } else { Some(ws[i]) }
     }
 }
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait GroupTrace {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> GroupTrace for T {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ExportError { Unused, Capacity, Duplicate }
@@ -1132,8 +1125,73 @@ pub(crate) fn export_key(name: &str, width: Option<u64>, action: u64) -> Result<
     Ok(key)
 }
 
-pub(crate) struct Exports<'a,T> {
-    pub(crate) funcs: Symbols<T>,
+// Only the ASCII instance suffix is appended. The source name may span
+// many bytes and the declaration's translated body never leaves this module.
+#[cfg(verus_keep_ghost)]
+verus! {
+    proof fn decimal_ascii(s: Seq<u8>, acc: int, v: int, i: int)
+        requires decimal_read(s,acc,v), 0 <= i < s.len(),
+        ensures s[i] <= 127,
+        decreases i,
+    {
+        if i > 0 {
+            decimal_ascii(s.drop_first(),10*acc+s[0]-48,v,i-1);
+            assert(s.drop_first()[i-1] == s[i]);
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires named_export(vstd::utf8::encode_utf8(old(name)@),Some(width),key@),
+    ensures vstd::utf8::encode_utf8(final(name)@) == key@,
+))]
+fn append_width(name: &mut String, key: &[u8], width: u64) {
+    let _ = width;
+    let n = name.as_str().as_bytes().len();
+    let mut i = n;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(key@.take(n as int),vstd::utf8::encode_utf8(name@)));
+        assert forall|j:int| n <= j < key.len() implies #[trigger] key[j] <= 127 by {
+            if j >= n + 2 {
+                let s = key@.skip(n+2);
+                decimal_ascii(s,0,width as int,j-n-2);
+                assert(s[j-n-2] == key[j]);
+            } else {
+                assert(key@.take(n+2)[j] == key[j]);
+            }
+        }
+    }
+    while i < key.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            n <= i, i <= key.len(),
+            verus_proof_expr!(forall|j:int| n <= j < key.len() ==> #[trigger] key[j] <= 127),
+            verus_proof_expr!(vstd::utf8::encode_utf8(name@) == key@.take(i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(key.len() - i);
+        let c = key[i] as char;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let x = key[i as int] as u32;
+            assert(x <= 127 && c as u32 == x);
+            assert(x & 127u32 == x) by(bit_vector) requires x <= 127u32;
+            vstd::utf8::encode_utf8_push(name@,c);
+            assert(vstd::utf8::encode_scalar(c as u32) == seq![key[i as int]]);
+            assert(ext_equal(key@.take(i as int) + seq![key[i as int]],key@.take(i+1)));
+        }
+        name.push(c);
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(key@.take(i as int),key@)); }
+}
+
+pub(crate) struct Exports<'a> {
+    pub(crate) funcs: Symbols<Compiled>,
+    #[cfg(verus_keep_ghost)]
+    pub(crate) assembled: Ghost<Seq<(Compiled,&'a [Token<'a>])>>,
     pub(crate) paths: Vec<&'a [Token<'a>]>,
     #[cfg(verus_keep_ghost)]
     pub(crate) history: Ghost<Seq<Option<u64>>>,
@@ -1141,60 +1199,55 @@ pub(crate) struct Exports<'a,T> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    impl<'a,T:GroupTrace> Exports<'a,T> {
+    // A row records the value before export, independently of the index
+    // key. Every later insertion must preserve these rows and their paths.
+    pub(crate) closed spec fn as_exported(f: Compiled, raw: Compiled, width: Option<u64>) -> bool {
+        &&& f == (Function {name:f.name, ..raw})
+        &&& named_export(raw.spelling(),width,f.spelling())
+        &&& width.is_none() ==> f == raw
+    }
+
+    impl<'a> Exports<'a> {
         pub closed spec fn widths(&self) -> Seq<Option<u64>> { self.history@ }
 
         pub closed spec fn aligned(&self) -> bool {
             &&& self.funcs.valid()
             &&& self.funcs.values.len() == self.paths.len() == self.widths().len()
-            &&& forall|i:int| 0 <= i < self.paths.len() ==>
-                #[trigger] self.funcs.keys@[i]@ == self.funcs.values@[i].spelling()
+            &&& self.assembled@.len() == self.paths.len()
+            &&& forall|i:int| 0 <= i < self.paths.len() ==> {
+                &&& #[trigger] self.funcs.keys@[i]@ == self.funcs.values@[i].spelling()
+                &&& as_exported(self.funcs.values@[i],self.assembled@[i].0,self.widths()[i])
+                &&& self.paths@[i] == self.assembled@[i].1
+            }
         }
     }
 }
 
-pub(crate) trait GroupHost<'a>: GroupTrace + Sized {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires prior.aligned(), base <= 4096, first <= limit <= 4096,
-            old(at).position + old(at).tokens.len() <= 4096,
-        ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
-            && final(at).position > old(at).position && r.unwrap().2 + base <= 4096,
-    ))]
-    fn read_body(prior: &Exports<'a,Self>, at: &mut Cursor<'a>, types: &Symbols<Type>,
-        binding: Option<(&'a str,u64)>, first: usize, limit: usize, base: usize)
-        -> Result<(Self,bool,usize),String>;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.spec_bytes() == self.spelling(),))]
-    fn name(&self) -> &str;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).spelling() == bytes@,))]
-    fn rename(&mut self, bytes: &[u8]);
-
-    fn export_error(reason: ExportError, key: &str, name: &[u8]) -> String;
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.aligned(), r.widths().len() == 0,
+    ensures r.ready(), r.widths().len() == 0,
 ))]
-pub(crate) fn exports<'a,T:GroupHost<'a>>() -> Exports<'a,T> {
+pub(crate) fn exports<'a>() -> Exports<'a> {
     Exports {
         funcs: symbols(), paths: Vec::new(),
+        #[cfg(verus_keep_ghost)]
+        assembled: verus_exec_expr!(Ghost(Seq::empty())),
         #[cfg(verus_keep_ghost)]
         history: verus_exec_expr!(Ghost(Seq::empty())),
     }
 }
 
-impl<'a,T:GroupHost<'a>> Exports<'a,T> {
+impl<'a> Exports<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r@ == self.funcs.values@,
     ))]
-    pub(crate) fn finish(self) -> Vec<T> { self.funcs.values }
+    pub(crate) fn finish(self) -> Vec<Compiled> { self.funcs.values }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).aligned(), action <= 3,
+        requires old(self).ready(), action <= 3,
+            forall|k:int| 0 <= k < item.params.len() ==> input_type(#[trigger] item.params@[k]),
             action == 2 ==> width.is_none(), action == 3 ==> width.is_some(),
-        ensures final(self).aligned(),
+        ensures final(self).ready(),
             r.is_err() ==> *final(self) == *old(self),
             r.is_ok() ==> {
                 let i = old(self).paths.len() as int;
@@ -1204,31 +1257,41 @@ impl<'a,T:GroupHost<'a>> Exports<'a,T> {
                 &&& final(self).funcs.values@.take(i) == old(self).funcs.values@
                 &&& final(self).funcs.keys@.take(i) == old(self).funcs.keys@
                 &&& named_export(item.spelling(),width,final(self).funcs.keys@[i]@)
-                &&& width.is_none() ==> final(self).funcs.values@[i] == item
+                &&& final(self).assembled@ == old(self).assembled@.push((item,module))
+                &&& as_exported(final(self).funcs.values@[i],item,width)
             },
     ))]
-    pub(crate) fn export(&mut self, item: T, module: &'a [Token<'a>], key: &str,
+    pub(crate) fn export<D: Diagnostics>(&mut self, item: Compiled, module: &'a [Token<'a>], key: &str,
         width: Option<u64>, action: u64) -> Result<(),String>
     {
-        let bytes = match export_key(item.name(),width,action) {
+        let bytes = match export_key(item.name.as_str(),width,action) {
             Ok(bytes) => bytes,
-            Err(e) => return Err(T::export_error(e,key,item.name().as_bytes())),
+            Err(e) => return Err(D::export_error(e,key,item.name.as_str().as_bytes())),
         };
         let mut unit = item;
-        if width.is_some() { unit.rename(&bytes); }
+        if let Some(w) = width { append_width(&mut unit.name,&bytes,w); }
         if let Err(taken) = self.funcs.try_bind(bytes,unit) {
-            return Err(T::export_error(ExportError::Duplicate,key,&taken));
+            return Err(D::export_error(ExportError::Duplicate,key,&taken));
         }
         self.paths.push(module);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.history = Ghost(old(self).widths().push(width));
+            self.assembled = Ghost(old(self).assembled@.push((item,module)));
             let n = old(self).paths.len() as int;
             assert(ext_equal(self.funcs.values@.take(n),old(self).funcs.values@));
             assert(ext_equal(self.funcs.keys@.take(n),old(self).funcs.keys@));
-            assert forall|i:int| 0 <= i < self.paths.len() implies
-                #[trigger] self.funcs.keys@[i]@ == self.funcs.values@[i].spelling() by {
+            assert forall|i:int| 0 <= i < self.paths.len() implies {
+                &&& #[trigger] self.funcs.keys@[i]@ == self.funcs.values@[i].spelling()
+                &&& as_exported(self.funcs.values@[i],self.assembled@[i].0,self.widths()[i])
+                &&& self.paths@[i] == self.assembled@[i].1
+            } by {
                 if i < n { assert(old(self).funcs.keys@[i]@ == old(self).funcs.values@[i].spelling()); }
+            }
+            assert forall|i:int,j:int| 0 <= i < self.funcs.values.len() &&
+                0 <= j < self.funcs.values@[i].params.len() implies
+                input_type(#[trigger] self.funcs.values@[i].params@[j]) by {
+                if i < n { assert(input_type(old(self).funcs.values@[i].params@[j])); }
             }
         }
         Ok(())
@@ -1269,29 +1332,41 @@ fn publish(named: bool, used: bool, size: usize, copies: usize, body: usize,
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).position + old(self).tokens.len() <= 4096,
-            old(host).aligned(), first <= limit <= 4096, ws.len() <= 4096, size <= 4096, base <= 4096,
+        requires marked_stream(*old(self)), types.checked_types(), words.valid(),
+            old(host).ready(), first <= limit <= 4096, ws.len() <= 4096, size <= 4096, base <= 4096,
         ensures r.is_ok() ==> {
             let n = if ws.len() == 0 { 1int } else { ws.len() as int };
             let start = old(host).widths().len();
             &&& suffix_of(*old(self),*final(self))
             &&& final(self).position > old(self).position
             &&& size <= r.unwrap().0 <= 4096 && base <= r.unwrap().1 <= 4096
-            &&& final(host).aligned()
+            &&& final(host).ready()
+            &&& final(host).assembled@.take(start as int) == old(host).assembled@
+            &&& final(host).funcs.values@.take(start as int) == old(host).funcs.values@
+            &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).paths@[start+j] == module
             &&& final(host).widths().len() == start + n
             &&& final(host).widths().take(start as int) == old(host).widths()
             &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).widths()[start+j] == group_width(ws@,j)
         },
     ))]
-    pub(crate) fn expand_group<T: GroupHost<'a>>(&mut self, host: &mut Exports<'a,T>,
+    pub(crate) fn expand_group<D: Diagnostics>(&mut self, host: &mut Exports<'a>,
         types: &Symbols<Type>, module: &'a [Token<'a>], key: &'a str,
-        ws: &[u64], first: usize, limit: usize, size: usize, base: usize) -> Result<(usize,usize),String>
+        ws: &[u64], first: usize, limit: usize, size: usize, base: usize,
+        words: &Vocabulary, diag: D) -> Result<(usize,usize),String>
     {
         let (mut i, mut total, mut nodes) = (0usize, size, base);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(host.assembled@.take(host.widths().len() as int),host.assembled@));
+            assert(ext_equal(host.funcs.values@.take(host.widths().len() as int),host.funcs.values@));
+        }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                verus_proof_expr!(host.aligned()),
+                verus_proof_expr!(host.ready() && types.checked_types() && words.valid() && marked_stream(*self)),
+                verus_proof_expr!(host.assembled@.take(old(host).widths().len() as int) == old(host).assembled@),
+                verus_proof_expr!(host.funcs.values@.take(old(host).widths().len() as int) == old(host).funcs.values@),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] host.paths@[old(host).widths().len()+j] == module),
                 first <= limit, limit <= 4096, ws.len() <= 4096,
                 i < ws.len() || (i == 0 && ws.len() == 0),
                 size <= total, total <= 4096, base <= nodes, nodes <= 4096,
@@ -1305,13 +1380,47 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases(ws.len() - i);
             let (width, copies, next) = instance(ws,i);
             let mut end = *self;
-            let binding = match width { Some(w) => Some((key,w)), None => None };
-            let (item, used, added) = T::read_body(host,&mut end,types,binding,first,limit,nodes)?;
-            let (action, charged, after) = publish(width.is_some(),used,total,copies,
-                end.position - self.position,nodes,added);
-            host.export(item,module,key,width,action)?;
+            let binding = match width { Some(w) => Some((key.as_bytes(),w)), None => None };
+            let scope = Scope { exports:host, first, limit };
+            #[cfg(verus_keep_ghost)]
+            let mut source = verus_exec_expr!(Ghost(None));
+            #[cfg(verus_keep_ghost)]
+            let mut parsed = verus_exec_expr!(Ghost(None));
+            #[cfg(verus_keep_ghost)]
+            let mut tables = verus_exec_expr!(Ghost((Seq::empty(),Seq::empty())));
+            let (item, used, added) = match end.read_function(types,binding,scope,words,(diag,nodes),
+                #[cfg(verus_keep_ghost)] &mut source,
+                #[cfg(verus_keep_ghost)] &mut parsed,
+                #[cfg(verus_keep_ghost)] &mut tables) {
+                Ok(row) => row,
+                Err(e) => return Err(D::body_error(self,&end,e,key,width)),
+            };
+            #[cfg(verus_keep_ghost)]
+            let original: Ghost<Compiled> = verus_exec_expr!(Ghost(item));
             #[cfg(verus_keep_ghost)]
             proof! {
+                let (h,at) = choose|h: Opening<'a>, at: Cursor<'a>| {
+                    &&& #[trigger] h.header_for(*self,at,binding,types)
+                    &&& suffix_of(at,end) && end.position > at.position
+                    &&& at.position < source@.unwrap().1 && source@.unwrap().0.len() > 0
+                    &&& h.input.symbols == source@.unwrap().2
+                    &&& h.supplies(item,source@.unwrap().0)
+                };
+                reveal(Opening::header_for);
+                assert(item.name@ == self.tokens[0].raw@);
+            }
+            let (action, charged, after) = publish(width.is_some(),used,total,copies,
+                end.position - self.position,nodes,added);
+            host.export::<D>(item,module,key,width,action)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let j = (old(host).widths().len()+i) as int;
+                assert(host.assembled@[j].0 == original@);
+                assert(host.funcs.keys@[j]@ == host.funcs.values@[j].spelling());
+                assert(parsed@.unwrap().retained(host.funcs.values@[j],tables@));
+                assert(named_export(self.tokens[0].raw.spec_bytes(),width,host.funcs.keys@[j]@));
+                assert(ext_equal(host.assembled@.take(old(host).widths().len() as int),old(host).assembled@));
+                assert(ext_equal(host.funcs.values@.take(old(host).widths().len() as int),old(host).funcs.values@));
                 assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
                 assert(host.widths()[old(host).widths().len()+i] == group_width(ws@,i as int));
             }
@@ -1337,8 +1446,7 @@ pub(crate) enum StreamError<'a> {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn marked_stream(c: Cursor<'_>) -> bool {
-        &&& marked_types(c)
-        &&& forall|i:int| 0 <= i < c.tokens.len() ==> #[trigger] c.tokens[i].raw.spec_bytes().len() > 0
+        marked_types(c) && well_marked(c)
     }
 
     proof fn stream_suffix(a: Cursor<'_>, b: Cursor<'_>)
@@ -1346,21 +1454,31 @@ verus! {
         ensures marked_stream(b),
     {
         type_suffix(a,a,b);
-        assert forall|i:int| 0 <= i < b.tokens.len() implies
-            #[trigger] b.tokens[i].raw.spec_bytes().len() > 0 by {
-            assert(b.tokens[i] == a.tokens[i + b.position - a.position]);
+        suffix_step(a,a,b);
+    }
+
+    proof fn scanner_marks(ts: Seq<Token<'_>>, src: Seq<u8>, pos: int, words: &Vocabulary, i: int)
+        requires in_order(ts,src,pos,words), 0 <= i < ts.len(),
+        ensures ts[i].operand <= 20, ts[i].body <= 33, ts[i].raw.spec_bytes().len() > 0,
+        decreases ts.len(),
+    {
+        let (a,b) = choose|a:int,b:int| b <= pos && #[trigger] token_at(ts.last(),src,a,b,words)
+            && in_order(ts.drop_last(),src,a,words);
+        if i+1 < ts.len() {
+            scanner_marks(ts.drop_last(),src,a,words,i);
+            assert(ts.drop_last()[i] == ts[i]);
         }
     }
 }
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires marked_stream(*old(self)), old(self).position == 0, old(host).widths().len() == 0, old(host).aligned(),
+        requires words.valid(), marked_stream(*old(self)), old(self).position == 0, old(host).widths().len() == 0, old(host).ready(),
         ensures r.is_ok() ==> final(self).tokens.len() == 0
             && final(self).position == old(self).tokens.len()
-            && final(host).aligned() && 0 < final(host).widths().len() <= final(self).position,
+            && final(host).ready() && 0 < final(host).widths().len() <= final(self).position,
     ))]
-    pub(crate) fn declarations<T: GroupHost<'a>>(&mut self, host: &mut Exports<'a,T>)
+    pub(crate) fn declarations<D: Diagnostics>(&mut self, host: &mut Exports<'a>, words: &Vocabulary, diag: D)
         -> Result<(),StreamError<'a>>
     {
         use StreamError::*;
@@ -1373,13 +1491,20 @@ impl<'a> Cursor<'a> {
             verus_builtin::invariant([
                 verus_proof_expr!(marked_stream(*self) && types.checked_types()),
                 verus_proof_expr!(self.position + self.tokens.len() == old(self).tokens.len()),
-                verus_proof_expr!(host.aligned() && first <= host.widths().len() <= self.position),
+                verus_proof_expr!(host.ready() && words.valid() && first <= host.widths().len() <= self.position),
                 size <= 4096, nodes <= 4096,
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(self.tokens.len());
             #[cfg(verus_keep_ghost)]
             let before = *self;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|i:int| 0 <= i < self.tokens.len() implies
+                    #[trigger] self.tokens[i].operand <= 20 && self.tokens[i].raw.spec_bytes().len() > 0 by {
+                    assert(self.tokens[i].body <= 33);
+                }
+            }
             let head = self.heading(first,host.paths.len(),&types)?;
             #[cfg(verus_keep_ghost)]
             proof! { stream_suffix(before,*self); }
@@ -1398,7 +1523,7 @@ impl<'a> Cursor<'a> {
                     if types.bind(key,ty).is_none() { return Err(Duplicate); }
                 }
                 Heading::Group(key,widths,start,limit) => {
-                    let totals = self.expand_group(host,&types,module,key,&widths,start,limit,size,nodes)
+                    let totals = self.expand_group(host,&types,module,key,&widths,start,limit,size,nodes,words,diag)
                         .map_err(|e| Body(e))?;
                     #[cfg(verus_keep_ghost)]
                     proof! { stream_suffix(rest,*self); }
@@ -1408,6 +1533,41 @@ impl<'a> Cursor<'a> {
             }
         }
     }
+}
+
+// Keep the scanner, declaration stream and final ordered table in a single
+// checked path. The host receives only diagnostics on rejected declarations.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires words.valid(),
+    ensures r.is_ok() ==> 0 < r.unwrap().len() <= 4096 && r.unwrap()@ == final(ordered)@,
+))]
+pub(crate) fn compile_source<D: Diagnostics>(src: &str, words: &Vocabulary, diag: D,
+    #[cfg(verus_keep_ghost)] ordered: &mut Ghost<Seq<Compiled>>)
+    -> Result<Vec<Compiled>,String>
+{
+    let tokens = match lex(src,words) {
+        Ok(ts) => ts,
+        Err(e) => return Err(D::scan_error(e)),
+    };
+    let mut at = Cursor { tokens:&tokens, position:0 };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i:int| 0 <= i < at.tokens.len() implies
+            #[trigger] at.tokens[i].operand <= 20 by {
+            scanner_marks(tokens@,src.spec_bytes(),src.spec_bytes().len() as int,words,i);
+        }
+        assert forall|i:int| 0 <= i < at.tokens.len() implies
+            #[trigger] at.tokens[i].body <= 33 && at.tokens[i].raw.spec_bytes().len() > 0 by {
+            scanner_marks(tokens@,src.spec_bytes(),src.spec_bytes().len() as int,words,i);
+        }
+    }
+    let mut host = exports();
+    if let Err(e) = at.declarations(&mut host,words,diag) {
+        return Err(D::stream_error(e));
+    }
+    #[cfg(verus_keep_ghost)]
+    { *ordered = verus_exec_expr!(Ghost(host.funcs.values@)); }
+    Ok(host.finish())
 }
 
 // Whole productions specify the order independently of the per-slot
@@ -3128,6 +3288,11 @@ verus! {
 }
 
 pub(crate) trait Diagnostics: Copy {
+    fn scan_error(e: ScanError) -> String;
+    fn stream_error(e: StreamError<'_>) -> String;
+    fn body_error(before: &Cursor<'_>, after: &Cursor<'_>, error: DefinitionError<'_>,
+        key: &str, width: Option<u64>) -> String;
+    fn export_error(reason: ExportError, key: &str, name: &[u8]) -> String;
     fn full(at: Full, token: usize) -> String;
     fn block_error(at: &Cursor<'_>, e: StatementError<'_>) -> String;
     fn clause_error(at: &Cursor<'_>, e: ClauseError<'_>) -> String;
@@ -3184,7 +3349,7 @@ verus! {
             &&& self.frozen@ == self.ordered@.take(self.frozen@.len() as int)
             &&& self.words is Off || self.frozen@.len() <= self.body_len
         }
-        closed spec fn pinned(&self) -> (Seq<Node>,usize) { (self.frozen@,self.body_len) }
+        closed spec fn pinned(&self) -> (Seq<Node>,usize,usize) { (self.frozen@,self.body_len,self.base) }
         closed spec fn bindings(&self) -> Seq<(Node,Option<u16>,Atom)> { self.log@.bindings }
         closed spec fn limits(&self) -> Seq<(int,Atom,WordLimit)> { self.log@.limits }
         closed spec fn equations(&self) -> Seq<((Atom,Atom),bool,(Atom,Atom))> { self.log@.equations }
@@ -3205,7 +3370,7 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires origin.1 <= 4096,
-    ensures r.coherent(), r.ordered.len() == 0, r.body_len == 0, r.checks.reasons.len() == 0,
+    ensures r.coherent(), r.base == origin.1, r.ordered.len() == 0, r.body_len == 0, r.checks.reasons.len() == 0,
 ))]
 fn node_store<D: Diagnostics>(origin: (D,usize)) -> NodeStore<D> {
     let (diag,base) = origin;
@@ -3234,7 +3399,7 @@ impl<D: Diagnostics> NodeStore<D> {
     // discard its own scratch additions only above the sealed body.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).coherent(),
-        ensures final(self).coherent(), final(self).ordered == old(self).ordered,
+        ensures final(self).coherent(), final(self).base == old(self).base, final(self).ordered == old(self).ordered,
             final(self).checks == old(self).checks,
             final(self).frozen@ == old(self).ordered@,
             final(self).body_len == if seal { old(self).ordered.len() } else { old(self).body_len },
@@ -3457,7 +3622,7 @@ impl<'s,H: Diagnostics> BodyRead<'s,H> {
             let after = final(self).store.ordered@;
             let before = old(self).store.ordered@;
             &&& r.unwrap().predicate() && r.unwrap().names@ == old(self).names
-            &&& final(self).store.coherent()
+            &&& final(self).store.coherent() && final(self).store.base == old(self).store.base
             &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
             &&& final(self).names == old(self).names && final(self).env == old(self).env
             &&& final(self).reads@ == old(self).reads@ && final(self).steps@ == old(self).steps@
@@ -3526,7 +3691,7 @@ impl Procedure {
         ensures r.is_ok() ==> {
             let h = final(reader).steps@;
             let paired = self.code[1] == 11;
-            &&& final(reader).store.coherent()
+            &&& final(reader).store.coherent() && final(reader).store.base == old(reader).store.base
             &&& final(reader).names.readable() && final(reader).env == old(reader).env
             &&& final(reader).names.keys@ == old(reader).names.keys@
             &&& final(reader).names.values@ == old(reader).names.values@
@@ -3540,7 +3705,7 @@ impl Procedure {
                 Prepared::Bind(p,g,n,v,f,size) => {
                     let j = if paired { 1int } else { 0 };
                     &&& final(reader).store.ordered.len() == size
-                    &&& final(reader).store.pinned() == (final(reader).store.ordered@,size)
+                    &&& final(reader).store.pinned() == (final(reader).store.ordered@,size,old(reader).store.base)
                     &&& self.code[1] == if paired { 11int } else { 4 }
                     &&& p.code == self.code && p.valid() && p.at == p.code[1]
                     &&& h.len() == if paired { 3int } else { 1 }
@@ -3570,8 +3735,8 @@ impl Procedure {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(plan.code == self.code && plan.valid() && plan.body_shape() && plan.at < plan.code[1]),
-                verus_proof_expr!(reader.store.coherent() && (main.is_some() ==>
-                    reader.store.ordered.len() == size && reader.store.pinned() == (reader.store.ordered@,size))),
+                verus_proof_expr!(reader.store.coherent() && reader.store.base == old(reader).store.base && (main.is_some() ==>
+                    reader.store.ordered.len() == size && reader.store.pinned() == (reader.store.ordered@,size,reader.store.base))),
                 verus_proof_expr!(reader.names.readable() && reader.names.keys@ == old(reader).names.keys@
                     && reader.names.values@ == old(reader).names.values@ && reader.names.order@ == old(reader).names.order@),
                 verus_proof_expr!(reader.env == old(reader).env && reader.env.ready() && reader.env.mode == 0
@@ -5182,7 +5347,7 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= count < usize::MAX,
+    requires done <= count,
     ensures r.is_none() == (done == count),
         r.is_some() ==> r.unwrap() < count &&
             (if reverse { r.unwrap() + done + 1 == count }
@@ -5211,7 +5376,6 @@ verus! {
 
         pub closed spec fn valid(&self) -> bool {
             &&& 1 <= self.phase <= 5
-            &&& forall|k:int| 0 <= k < 5 ==> #[trigger] self.sizes[k] < usize::MAX
             &&& self.done <= self.sizes[self.phase - 1]
         }
 
@@ -5249,7 +5413,6 @@ verus! {
 pub(crate) enum CallError { Hidden, Shape }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires forall|k:int| 0 <= k < 5 ==> #[trigger] sizes[k] < usize::MAX,
     ensures {
         let visible = first <= limit <= 4096 && 0 < slot <= limit &&
             if qualified { exact } else { first < slot };
@@ -5274,18 +5437,15 @@ pub(crate) fn start_call(slot: usize, first: usize, limit: usize, qualified: boo
 
 #[derive(Clone,Copy)]
 pub(crate) struct Scope<'s> {
-    pub exports: &'s Exports<'s,Compiled>,
+    pub exports: &'s Exports<'s>,
     pub first: usize,
     pub limit: usize,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    impl<C> GroupTrace for Function<C> {
-        closed spec fn spelling(&self) -> Seq<u8> { vstd::utf8::encode_utf8(self.name@) }
-    }
-
     impl Compiled {
+        pub(crate) closed spec fn spelling(&self) -> Seq<u8> { vstd::utf8::encode_utf8(self.name@) }
         pub closed spec fn sizes(&self) -> [usize;5] {
             [self.params.len(), self.nodes.len(), self.requires.len(), self.checks.len(), self.result.len()]
         }
@@ -5295,11 +5455,9 @@ verus! {
         pub closed spec fn ready(&self) -> bool { self.exports.ready() }
     }
 
-    impl<'a> Exports<'a,Compiled> {
+    impl<'a> Exports<'a> {
         pub closed spec fn ready(&self) -> bool {
             &&& self.aligned()
-            &&& forall|i:int,k:int| 0 <= i < self.funcs.values.len() && 0 <= k < 5 ==>
-                #[trigger] self.funcs.values@[i].sizes()[k] < usize::MAX
             &&& forall|i:int,j:int| 0 <= i < self.funcs.values.len() &&
                 0 <= j < self.funcs.values@[i].params.len() ==>
                     input_type(#[trigger] self.funcs.values@[i].params@[j])
@@ -5315,7 +5473,7 @@ verus! {
     }
 }
 
-impl<'a> Exports<'a,Compiled> {
+impl<'a> Exports<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(),
         ensures
@@ -7263,13 +7421,14 @@ pub(crate) type Tables = (Seq<Node>, Seq<Check>);
 verus! {
     impl<'a,H: Diagnostics> FunctionRead<'a,'_,H> {
         pub closed spec fn ready(&self, h: Opening<'a>, start: Cursor<'a>, at: Cursor<'a>, done: u64,
-            source: Option<Premises>, parsed: Option<Definition>, tables: Tables) -> bool {
+            source: Option<Premises>, parsed: Option<Definition>, tables: Tables, base: usize) -> bool {
             let i = h.input;
             let src = start.tokens@;
             let offset = self.post.position - start.position;
             let end = offset + self.post.tokens.len();
             &&& self.open == 12 && self.name == h.name && self.sig == i.sig && self.count == i.count
-            &&& self.reader.store.coherent()
+            &&& self.reader.store.coherent() && self.reader.store.base == base
+            &&& forall|k:int| 0 <= k < self.sig.params.len() ==> input_type(#[trigger] self.sig.params@[k])
             &&& self.witness == i.witness && self.implicit == i.implicit && self.same == h.same
             &&& input_type(self.sig.output) && self.sig.names.len() > 0
             &&& well_marked(start) && marked_types(start) && suffix_of(start,at)
@@ -7386,7 +7545,8 @@ impl<'a> Cursor<'a> {
         requires store.1 <= 4096, well_marked(*old(self)), marked_types(*old(self)), types.checked_types(), words.valid(), prior.ready(),
         ensures r.is_ok() ==> {
             let (f,_,n) = r.unwrap();
-            &&& n == f.nodes.len()
+            &&& n == f.nodes.len() && n + store.1 <= 4096
+            &&& forall|k:int| 0 <= k < f.params.len() ==> input_type(#[trigger] f.params@[k])
             &&& final(source)@.is_some() && final(source)@.unwrap().1 <= final(self).position
             &&& final(parsed)@.is_some() && final(parsed)@.unwrap().retained(f,final(tables)@)
             &&& suffix_of(*old(self),*final(self)) && well_marked(*final(self))
@@ -7421,13 +7581,13 @@ impl<'a> Cursor<'a> {
             verus_builtin::invariant([
                 done <= 6,
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self)) && types.checked_types() && words.valid() && prior.ready()),
-                verus_proof_expr!(fault.is_none() && done == 0 ==> read.is_none() && pending.is_some() && pending.unwrap().1 <= 4096
+                verus_proof_expr!(fault.is_none() && done == 0 ==> read.is_none() && pending.is_some() && pending.unwrap().1 == store.1 <= 4096
                     && *self == *old(self) && source@.is_none()),
                 verus_proof_expr!(fault.is_none() && done > 0 ==>
                     head@.is_some() && read.is_some() && well_marked(*self)
                     && head@.unwrap().0.header_for(*old(self),head@.unwrap().1,binding,types)
                     && match &read {
-                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@,parsed@,tables@),
+                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@,parsed@,tables@,store.1),
                         None => false,
                     }),
             ]);
@@ -7603,7 +7763,7 @@ impl Definition {
         let saved = old(post).tokens@;
         let names = old(reader).names;
         let o = d.out;
-        &&& final(reader).store.coherent()
+        &&& final(reader).store.coherent() && final(reader).store.base == old(reader).store.base
         &&& suffix_of(*old(body),*final(body))
         &&& d.keep == d.countdown.is_none()
         &&& d.countdown.is_some() == (src.len() > 0 && src[0].body == 14)
@@ -7623,7 +7783,7 @@ impl Definition {
         } else {
             let j = if pair { 1int } else { 0 };
             let v = rows[0].1.values@.last();
-            &&& final(reader).store.pinned() == (final(reader).store.ordered@,h[j].3)
+            &&& final(reader).store.pinned() == (final(reader).store.ordered@,h[j].3,old(reader).store.base)
             &&& final(post).tokens.len() == 0
             &&& rows.len() == h.len() && h.len() == if pair { 3int } else { 1 }
             &&& h[j].0 == Phase::Block(true,j as u64,false) && h[j].2.is_some()
@@ -7879,7 +8039,7 @@ impl Procedure {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.at >= self.code[1], well_marked(*old(body)),
             well_marked(*old(post)), marked_types(*old(post)), base.readable(),
-            old(reader).store.coherent(), old(reader).store.pinned() == (old(reader).store.ordered@,size),
+            old(reader).store.coherent(), old(reader).store.pinned() == (old(reader).store.ordered@,size,old(reader).store.base),
             old(reader).store.ordered.len() == size,
             success.lanes.len() > 0, success.bits <= 4096, old(reader).env.ready(),
             fallback.is_some() ==> fallback.unwrap().lanes.len() > 0 && fallback.unwrap().bits <= 4096, old(reader).reads@.len() == 0,
@@ -7933,7 +8093,7 @@ impl Procedure {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid() && self.at >= self.code[1]),
-                verus_proof_expr!(reader.store.coherent() && reader.store.pinned() == (old(reader).store.ordered@,size)),
+                verus_proof_expr!(reader.store.coherent() && reader.store.pinned() == (old(reader).store.ordered@,size,old(reader).store.base)),
                 verus_proof_expr!(size == old(reader).store.ordered.len() && observed == reader.store.ordered.len()),
                 verus_proof_expr!(*body == *old(body) && well_marked(*body) && well_marked(*post)),
                 verus_proof_expr!(reader.steps@ == old(reader).steps@ && done <= 4),
@@ -9838,7 +9998,7 @@ pub enum WordLimit {
 verus! {
     pub(crate) trait WordTrace {
         spec fn coherent(&self) -> bool;
-        spec fn pinned(&self) -> (Seq<Node>,usize);
+        spec fn pinned(&self) -> (Seq<Node>,usize,usize);
         spec fn bindings(&self) -> Seq<(Node, Option<u16>, Atom)>;
         spec fn limits(&self) -> Seq<(int, Atom, WordLimit)>;
         spec fn equations(&self) -> Seq<((Atom, Atom), bool, (Atom, Atom))>;
@@ -10704,6 +10864,7 @@ impl<'a> Cursor<'a> {
             &&& h.name == old(self).tokens[0].raw && h.open == 12
             &&& 1 <= s.params.len() == s.names.len() && h.input.symbols.readable()
             &&& input_type(s.output)
+            &&& forall|k:int| 0 <= k < s.params.len() ==> input_type(#[trigger] s.params@[k])
             &&& h.same == (s.params.len() == 1 && s.params[0] == s.output)
             &&& exists|from: Cursor<'a>, to: Cursor<'a>| {
                 &&& suffix_of(*old(self),from) && from.position == old(self).position + 1

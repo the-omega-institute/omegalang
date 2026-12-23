@@ -1,7 +1,7 @@
 //! Typed single-assignment IR. Registers are flattened in index order at elaboration.
 use crate::{
     Result,
-    column::{self, DeclError, SignatureError, Symbols, TypeError, Vocabulary},
+    column::{self, DeclError, SignatureError, TypeError, Vocabulary},
 };
 use std::sync::LazyLock;
 
@@ -35,10 +35,7 @@ impl Value {
 
 pub use column::Compiled as Function;
 
-use column::Scope;
 pub(crate) use column::Checks;
-
-type Types = Symbols<Type>;
 
 
 pub(crate) use crate::column::Token;
@@ -69,9 +66,53 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>> {
 }
 
 #[derive(Clone, Copy)]
-struct Messages;
+pub(crate) struct Messages;
 
 impl column::Diagnostics for Messages {
+    // verus-boundary ca7b1619fe3381f2b8ac8e0a22c8a442b02b97d8342d402f34e7fa9018a426d5 Format the scanner failure at its source offset.
+    fn scan_error(e: column::ScanError) -> String { scan_error(e) }
+
+    // verus-boundary bec33591d992f4583d7320a2a947f5a54c55205fad7d2ea3d5f7896823f13840 Format the declaration error selected by the checked stream.
+    fn stream_error(e: column::StreamError<'_>) -> String {
+        use column::StreamError::*;
+        match e {
+            Grammar(e) => declaration_error(e),
+            Signature(e, word) => column::Cursor::signature_error(word, e),
+            Duplicate => "TYPE_ERROR: duplicate type".into(),
+            Body(e) => e,
+        }
+    }
+
+    // verus-boundary 9d1d8d4cfdfb80907b645ff38b87e0d08e94b692610f9b824b2427b8cf11bff3 Format the reported function error with its instance width and cursor.
+    fn body_error(before: &column::Cursor<'_>, after: &column::Cursor<'_>,
+        error: column::DefinitionError<'_>, key: &str, width: Option<u64>) -> String
+    {
+        let e = match error {
+            column::DefinitionError::Header(e) => column::Cursor::header_at(after.peek(), e),
+            column::DefinitionError::Body(state, e) => match e {
+                column::ContractError::Mark(code, got) =>
+                    format!("PARSE_ERROR: expected {}, got {got:?}", spelling(1, code as usize)),
+                column::ContractError::Return(reason) => return_error(reason),
+                column::ContractError::Loop(reason) => column::Cursor::loop_error(state, reason),
+                column::ContractError::Host(message) => message,
+            },
+        };
+        match width {
+            Some(w) => format!("{e} ({} {key}={w})", before.peek()),
+            None => e,
+        }
+    }
+
+    // verus-boundary c7fdeb35ca7d3a14852c0a58645214a53fa254a90e550a912b5e10f2121352af Format the selected export error with its binder or name.
+    fn export_error(reason: column::ExportError, key: &str, bytes: &[u8]) -> String {
+        let name = std::str::from_utf8(bytes).expect("source name and decimal suffix");
+        match reason {
+            column::ExportError::Unused => format!("TYPE_ERROR: {key} must specify a lane width"),
+            column::ExportError::Capacity => format!("CAPACITY: expanded token {TOKENS} at {name}"),
+            column::ExportError::Duplicate => format!("TYPE_ERROR: duplicate function {name}"),
+        }
+    }
+
     // verus-boundary 6a5dae9ff269cceefc85230b3d1927cb0c9f61841ea49b65a71ec3278b1fa1af Format capacity at the reported token.
     fn full(at: column::Full, token: usize) -> String {
         match at {
@@ -273,61 +314,7 @@ fn declaration_error(e: DeclError<'_>) -> String {
     }
 }
 
-impl<'a> column::GroupHost<'a> for Function {
-    // verus-boundary 0d798a8f7b2b1d5a9ef581fd1e4dbd223f841626e99260d9ecbb68a67c53e92f Read the same body with a fresh width binding and return its consumed span and retained node count.
-    fn read_body(prior: &column::Exports<'a,Self>, at: &mut column::Cursor<'a>, types: &Types, binding: Option<(&'a str,u64)>,
-        first: usize, limit: usize, base: usize) -> Result<(Function,bool,usize)>
-    {
-        let name = at.peek();
-        let scope = Scope { exports: prior, first, limit };
-        let width = binding.map(|(key, v)| (key.as_bytes(), v));
-        at.read_function(types, width, scope, &WORDS, (Messages,base))
-            .map_err(|error| match error {
-                column::DefinitionError::Header(e) => column::Cursor::header_at(at.peek(), e),
-                column::DefinitionError::Body(state, e) => match e {
-                    column::ContractError::Mark(code, got) =>
-                        format!("PARSE_ERROR: expected {}, got {got:?}", spelling(1, code as usize)),
-                    column::ContractError::Return(reason) => return_error(reason),
-                    column::ContractError::Loop(reason) => column::Cursor::loop_error(state, reason),
-                    column::ContractError::Host(message) => message,
-                },
-            }).map_err(|e| match binding {
-                Some((key, width)) => format!("{e} ({name} {key}={width})"),
-                None => e,
-            })
-    }
-
-    // verus-boundary 3b0bc22da7824235757c3a6a22c2595d2eab9e615e85ab4f640514167d34d3f3 Borrow the spelling from the parsed function.
-    fn name(&self) -> &str { &self.name }
-
-    // verus-boundary 85d42621bc12a5a1c383ffc5f326690c72067abfdf708fa79e2923fe2aa8569e Replace only the name with the UTF-8 source spelling and decimal suffix.
-    fn rename(&mut self, bytes: &[u8]) {
-        self.name.clear();
-        self.name.push_str(std::str::from_utf8(bytes).expect("source name and decimal suffix"));
-    }
-
-    // verus-boundary c7fdeb35ca7d3a14852c0a58645214a53fa254a90e550a912b5e10f2121352af Format the selected export error with its binder or name.
-    fn export_error(reason: column::ExportError, key: &str, bytes: &[u8]) -> String {
-        let name = std::str::from_utf8(bytes).expect("source name and decimal suffix");
-        match reason {
-            column::ExportError::Unused => format!("TYPE_ERROR: {key} must specify a lane width"),
-            column::ExportError::Capacity => format!("CAPACITY: expanded token {TOKENS} at {name}"),
-            column::ExportError::Duplicate => format!("TYPE_ERROR: duplicate function {name}"),
-        }
-    }
-}
-
-// verus-boundary 80224b9cd0bd87114fdcfa85653bbd57ca20927323ba72d6b2e3ed0357326ddf Supply the source and empty export table to the checked declaration stream and format failures.
+// verus-boundary 9dd8b2d5e9a3c2557f32504969d5427f7d7f26788e454e04dcd4aa95720fe298 Pass the source, registered vocabulary and diagnostic formatter to the checked front end.
 pub fn parse(src: &str) -> Result<Vec<Function>> {
-    use column::StreamError;
-    let tokens = lex(src)?;
-    let mut at = column::Cursor { tokens: &tokens, position: 0 };
-    let mut host = column::exports::<Function>();
-    match at.declarations(&mut host) {
-        Ok(()) => Ok(host.finish()),
-        Err(StreamError::Grammar(e)) => Err(declaration_error(e)),
-        Err(StreamError::Signature(e, word)) => Err(column::Cursor::signature_error(word, e)),
-        Err(StreamError::Duplicate) => Err("TYPE_ERROR: duplicate type".into()),
-        Err(StreamError::Body(e)) => Err(e),
-    }
+    column::compile_source(src,&WORDS,Messages)
 }
