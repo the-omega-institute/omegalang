@@ -81,16 +81,16 @@ fn visit(file:U64,a:U64,pos:U64,i:U64,size:U64) -> Reg[3]
     return [emit,select(more==1,pos,pos+1),select(more==1,next,0)];
 }
 
-// Definition (1/2) selects an implementation or module function.
+// Use the same mode as file_plan. Only the library emits a contract.
 // Dispatch (3) must bind the same ordinal to its number and name.
-fn file_fields(a:U64,lib:U64,i:U64) -> Reg[4]
-    witness(a=8,lib=0,i=14) requires 1<=a && a<=9 && lib<=1
+fn file_fields(a:U64,mode:U64,i:U64) -> Reg[4]
+    witness(a=8,mode=2,i=14) requires 1<=a && a<=9 && mode<=2
     ensures result==[
-        select(a==4,1+lib,select(a==8,3,0)),
+        select(a==4,select(mode==1,2,1),select(a==8,3,0)),
         select(a<=4,a-1,select(a<=4,2,a)-2),
         select(a==8,i,0),select(a==4,i,select(a==8,i,0))]
 {
-    let kind=select(a==4,1+lib,select(a==8,3,0));
+    let kind=select(a==4,select(mode==1,2,1),select(a==8,3,0));
     let layout=select(a<=4,a-1,select(a<=4,2,a)-2);
     let number=select(a==8,i,0);
     return [kind,layout,number,select(a==4,i,number)];

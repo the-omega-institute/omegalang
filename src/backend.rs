@@ -4057,6 +4057,7 @@ pub(crate) fn next_function(at: &mut usize, end: usize) -> Option<usize> {
     Some(id)
 }
 
+// Discriminants carry the output plan's mode through all three program rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RustFile {
     Program,
@@ -4177,14 +4178,7 @@ verus! {
     ensures r@ == file_sequence(file,loops),
 ))]
 pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
-    generated_program::omega_file_plan([file_mode(file), loops as u64]).1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == match file { RustFile::Program => 0u64, RustFile::Module => 1, RustFile::Driver => 2 },
-))]
-fn file_mode(file: RustFile) -> u64 {
-    match file { RustFile::Program => 0, RustFile::Module => 1, RustFile::Driver => 2 }
+    generated_program::omega_file_plan([file as u64, loops as u64]).1
 }
 
 pub enum FileFields<'a, T> {
@@ -4205,9 +4199,8 @@ pub enum FileFields<'a, T> {
 pub fn file_fields<T>(action: u64, file: RustFile, i: usize, functions: &[T])
     -> (usize, FileFields<'_, T>)
 {
-    let lib = match file { RustFile::Module => 1, _ => 0 };
     let [kind, layout, number, index] =
-        generated_program::omega_file_fields([action, lib, i as u64]).1;
+        generated_program::omega_file_fields([action, file as u64, i as u64]).1;
     let fields = match kind {
         0 => FileFields::Fixed,
         3 => FileFields::Dispatch(number as usize, &functions[index as usize]),
@@ -10352,25 +10345,23 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
     ensures r@ == file_order(fs,mode),
 ))]
 fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> [u64; 8] {
-    let code = file_mode(mode);
     let mut i = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= fs.len(),
-            verus_proof_expr!(code == match mode { RustFile::Program => 0u64, RustFile::Module => 1, RustFile::Driver => 2 }),
             verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] fs[k].countdown.is_none()),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((fs.len() - i,));
         let present = i < fs.len() && fs[i].countdown.is_some();
         let action = generated_program::omega_feature_scan([
-            code, i as u64, fs.len() as u64, present as u64,
+            mode as u64, i as u64, fs.len() as u64, present as u64,
         ]).1[0];
         if action != 2 {
             #[cfg(verus_keep_ghost)]
             proof! {
-                if code == 1 {
+                if mode == RustFile::Module {
                     if i < fs.len() {
                         assert(fs[i as int].countdown.is_some());
                     } else {
