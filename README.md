@@ -1322,9 +1322,10 @@ and the exact additions to both buffers. For each segment given to
 `visit`, the proof relates each temporary and its zero, one or two
 conversions to the corresponding node in sequence. A failed read keeps
 earlier results and appends nothing for the rejected node.
-[trace_key](bootstrap/word.omega) indexes only body limbs. Its key keeps
-the operation and the full tag and value of each of the three sources
-in order. For example, two inputs that happen to hold MAX have different
+[trace_key](bootstrap/word.omega) reads the same four pairs and indexes
+only body limbs. It keeps the operation and the first three pairs, including
+the incoming bit. Padding cannot replace that bit. For example, two inputs
+that happen to hold MAX have different
 keys when each is added to 1. A low word and its carry have the same key,
 even if other nodes intervene. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those

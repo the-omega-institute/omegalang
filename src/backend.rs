@@ -11635,8 +11635,8 @@ verus! {
 ))]
 fn trace_entry(n: Node, i: usize, prefix: usize) -> (Emission, NodeKey) {
     let p = n.emission(false);
-    let ((a,x),(b,y),(d,bit)) = (key(p.args[0]),key(p.args[1]),key(p.args[2]));
-    let k = generated_word::omega_trace_key([p.kind, i as u64, prefix as u64, a,x,b,y,d,bit]).1;
+    let row = operand_record([p.kind, i as u64, prefix as u64, 0,0,0,0,0,0,0,0], p.args);
+    let k = generated_word::omega_trace_key(row).1;
     #[cfg(verus_keep_ghost)]
     proof! { reveal(record_key); if k[0] != 0 { assert(ext_equal(k, record_key(n))); } }
     (p,k)
