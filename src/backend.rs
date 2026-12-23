@@ -4343,7 +4343,7 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: usize)
 // Each form has a fixed arity, independent of the values it carries.
 pub enum FunctionFields<'a> {
     Fixed,
-    Checks,
+    Check(Edge),
     Statements(bool, usize, &'a [Node]),
     List(u64, bool),
     Signature(&'a str, u64, u64),
@@ -4351,59 +4351,72 @@ pub enum FunctionFields<'a> {
     Pair(u64, u64),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= action <= 20, prefix <= nodes.len(),
-        action == 3 || action == 15 || action == 16 ==> countdown.is_some(),
-    ensures r.0 < 24,
-        match action {
-            1 | 2 => r == (8usize, FunctionFields::List((9 + action) as u64, false)),
-            3 => r == (10usize, FunctionFields::Number(countdown.unwrap().exit)),
-            4 => r == (11usize, FunctionFields::Fixed),
-            5 | 6 => r == (12usize, FunctionFields::List((7 + action) as u64, false)),
-            7 | 12 | 18 => match r.1 {
-                FunctionFields::Statements(spec, start, body) => {
-                    &&& r.0 == (if action == 7 { 1int } else { 0 })
-                    &&& spec == (action == 7)
-                    &&& start == (if action == 18 { prefix as int } else { 0 })
-                    &&& body@ == nodes@.subrange(start as int,
-                        if action == 12 { prefix as int } else { nodes.len() as int })
+impl<'a> BackendFunction<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.accepts(action, item), self.predicate_len <= self.nodes.len(),
+        ensures r.0 < 24,
+            match action {
+                1 | 2 => r == (8usize, FunctionFields::List((9 + action) as u64, false)),
+                3 => r == (10usize, FunctionFields::Number(self.countdown.unwrap().exit)),
+                4 => r == (11usize, FunctionFields::Fixed),
+                5 | 6 => r == (12usize, FunctionFields::List((7 + action) as u64, false)),
+                7 | 12 | 18 => match r.1 {
+                    FunctionFields::Statements(spec, start, body) => {
+                        &&& r.0 == (if action == 7 { 1int } else { 0 })
+                        &&& spec == (action == 7)
+                        &&& start == (if action == 18 { self.predicate_len as int } else { 0 })
+                        &&& body@ == if action == 7 { self.nodes@ }
+                            else if action == 12 { self.nodes@.take(self.predicate_len as int) }
+                            else { self.nodes@.skip(self.predicate_len as int) }
+                    },
+                    _ => false,
                 },
-                _ => false,
+                8 | 9 => r == ((action + 5) as usize, FunctionFields::List((6 + action) as u64, false)),
+                10 => r == (15usize, FunctionFields::Fixed),
+                11 => match r.1 {
+                    FunctionFields::Signature(name, x, y) =>
+                        r.0 == 16 && name@ == self.source.name@ && x == self.inputs && y == self.result.len(),
+                    _ => false,
+                },
+                13 => r == (17usize, FunctionFields::List(10, true)),
+                14 => r == (18usize, FunctionFields::Fixed),
+                15 => r == (19usize, FunctionFields::Number(self.countdown.unwrap().invariant)),
+                16 => r == (20usize, FunctionFields::Pair(self.countdown.unwrap().guard, self.countdown.unwrap().step)),
+                17 => r == (21usize, FunctionFields::List(12, true)),
+                19 => r == (22usize, FunctionFields::Check(self.checks@[item as int].0)),
+                _ => r == (23usize, FunctionFields::List(16, false)),
             },
-            8 | 9 => r == ((action + 5) as usize, FunctionFields::List((6 + action) as u64, false)),
-            10 => r == (15usize, FunctionFields::Fixed),
-            11 => r == (16usize, FunctionFields::Signature(name, inputs as u64, outputs as u64)),
-            13 => r == (17usize, FunctionFields::List(10, true)),
-            14 => r == (18usize, FunctionFields::Fixed),
-            15 => r == (19usize, FunctionFields::Number(countdown.unwrap().invariant)),
-            16 => r == (20usize, FunctionFields::Pair(countdown.unwrap().guard, countdown.unwrap().step)),
-            17 => r == (21usize, FunctionFields::List(12, true)),
-            19 => r == (22usize, FunctionFields::Checks),
-            _ => r == (23usize, FunctionFields::List(16, false)),
-        },
-))]
-pub fn function_fields<'a>(
-    action: u64, name: &'a str, inputs: usize, outputs: usize,
-    nodes: &'a [Node], prefix: usize, countdown: Option<Countdown>,
-) -> (usize, FunctionFields<'a>) {
-    let d = match countdown {
-        Some(d) => d,
-        None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
-    };
-    let [form, template, x, y] = generated_program::omega_function_fields([
-        action, inputs as u64, outputs as u64, prefix as u64, nodes.len() as u64,
-        d.exit, d.invariant, d.guard, d.step,
-    ]).1;
-    let fields = match form {
-        0 => FunctionFields::Fixed,
-        1 => FunctionFields::Checks,
-        2 => FunctionFields::Statements(template != 0, x as usize, &nodes[x as usize..y as usize]),
-        3 => FunctionFields::List(x, y != 0),
-        4 => FunctionFields::Signature(name, x, y),
-        5 => FunctionFields::Number(x),
-        _ => FunctionFields::Pair(x, y),
-    };
-    (template as usize, fields)
+    ))]
+    pub fn function_fields(&self, action: u64, item: usize) -> (usize, FunctionFields<'a>) {
+        let [form, template, x, y] = generated_program::omega_function_fields([action, item as u64]).1;
+        let d = match self.countdown {
+            Some(d) => d,
+            None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
+        };
+        let numbers = [self.inputs as u64, self.result.len() as u64, d.exit, d.invariant, d.guard, d.step];
+        let fields = match form {
+            0 => FunctionFields::Fixed,
+            1 => FunctionFields::Check(self.checks[x as usize].0),
+            2 => {
+                let bounds = [0usize, self.predicate_len, self.nodes.len()];
+                let start = bounds[x as usize];
+                let nodes = &self.nodes[start..bounds[y as usize]];
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let p = self.predicate_len as int;
+                    if action == 7 { assert(ext_equal(nodes@, self.nodes@)); }
+                    if action == 12 { assert(ext_equal(nodes@, self.nodes@.take(p))); }
+                    if action == 18 { assert(ext_equal(nodes@, self.nodes@.skip(p))); }
+                }
+                FunctionFields::Statements(template != 0, start, nodes)
+            }
+            3 => FunctionFields::List(x, y != 0),
+            4 => FunctionFields::Signature(self.source.name.as_str(), numbers[x as usize], numbers[y as usize]),
+            5 => FunctionFields::Number(numbers[x as usize]),
+            _ => FunctionFields::Pair(numbers[x as usize], numbers[y as usize]),
+        };
+        (template as usize, fields)
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10512,23 +10525,15 @@ impl<'a> BackendFunction<'a> {
     ))]
     fn write_action(&self, out: &mut Vec<u8>, t: &RustTemplates, action: u64,
                     i: usize, prefix: &[u8]) -> LayoutResult {
-        let (row, fields) = function_fields(action, self.source.name.as_str(), self.inputs, self.result.len(),
-                                            self.nodes, self.predicate_len, self.countdown);
+        let (row, fields) = self.function_fields(action, i);
         match fields {
             FunctionFields::Fixed => write_frame(out, t, row, "", &[], &[]),
             FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, Some(y)),
             FunctionFields::Number(x) => write_numbers(out, t, row, "", x, None),
             FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, Some(y)),
             FunctionFields::List(field, native) => self.write_list_row(out, t, row, field, native, prefix),
-            FunctionFields::Checks => write_check(out, t, row, self.checks[i].0),
+            FunctionFields::Check(check) => write_check(out, t, row, check),
             FunctionFields::Statements(spec, start, nodes) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    let p = self.predicate_len as int;
-                    if action == 7 { assert(ext_equal(nodes@, self.nodes@)); }
-                    if action == 12 { assert(ext_equal(nodes@, self.nodes@.take(p))); }
-                    if action == 18 { assert(ext_equal(nodes@, self.nodes@.skip(p))); }
-                }
                 write_statements(out, nodes, start, spec, t)
             }
         }
