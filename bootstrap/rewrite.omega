@@ -96,3 +96,20 @@ fn finite_files(changed:U64,seen:U64) -> Reg[9]
         select(changed==1,select(seen==0,3,0),0),select(changed==1,select(seen==0,4,0),0),
         select(changed==1,select(seen==0,5,0),0),6,7,8];
 }
+
+// The host supplies a map key and a value slice. Fault and call rows
+// use just the key. Reflexive rows put the operand before its goal.
+// Return admission and the offset of the key in the packed record.
+fn proof_fields(kind:U64,width:U64,keys:U64,values:U64) -> Reg[2]
+    witness(kind=7,width=65,keys=1,values=64)
+    requires 1<=kind && kind<=7 && 1<=width && width<=65
+    ensures result==[
+        select(keys==select(kind==4,1,select(kind==6,1,select(kind==7,1,0))),
+            select(values==select(kind==4,width-1,select(kind==6,width-1,
+                select(kind==7,width-1,width))),1,0),0),
+        select(kind==4,width-1,select(kind==6,width-1,select(kind==7,width-1,width)))]
+{
+    let key=select(kind==4,1,select(kind==6,1,select(kind==7,1,0)));
+    let at=select(kind==4,width-1,select(kind==6,width-1,select(kind==7,width-1,width)));
+    return [select(keys==key,select(values==at,1,0),0),at];
+}

@@ -404,55 +404,68 @@ struct CheckedGraph {
     substitution: Substitution,
 }
 
+impl PortTables<'_> {
+    // verus-boundary db06935366f104c6784deb8b71b0148e160b010d5d7a308a3f5eab2d0a7bded0 Read the seven storage lengths in the order expected by proof_ports.
+    fn sizes(&self) -> [usize;7] {
+        let c = &self.circuit;
+        [self.split.len(), self.order.len(), c.debits.len(), c.faults.len(),
+            c.choices.len(), c.call_goals.len(), c.reflexive.len()]
+    }
+}
+
 impl column::PortHost for PortTables<'_> {
     type Checked = CheckedGraph;
 
-    // verus-boundary 11916f4c3f44edaec0d314a91d008ce324904168df90155d89a669e5c2978604 Enumerate the same proof tables in stable order for collection and L0 rebinding.
+    // verus-boundary dd342a7eca52cf0b4874fe1a7f6235b1a78e49fe648b4d9b9e8e1b59dcf04d43 Supply each requested row from the ordered storage and index mapped entries by their actual keys.
     fn links(&mut self, groups: [column::ProofGroup;7], target: Option<&mut CheckedGraph>) -> Result<()> {
+        if groups.map(|g| g.rows) != self.sizes() { return Err(BAD_PLAN.into()); }
         let c = &mut *self.circuit;
         let mut dest = target.map(|graph| &mut graph.circuit);
         let roots = &mut *self.roots;
         let mut pos = self.end;
         let bind = dest.is_some();
-        for group in groups {
-            let limit = group.end(pos).ok_or(BAD_PLAN)?;
-            let mut row = |pins: &mut [Wire]| -> Result<()> {
-                column::proof_row(roots, &mut pos, pins, bind, limit).then_some(()).ok_or_else(|| BAD_PLAN.into())
+        let mut rows = column::proof_rows(groups, pos).ok_or(BAD_PLAN)?;
+        let mut faults = c.faults.iter();
+        let mut choices = c.choices.iter();
+        let mut calls = c.call_goals.iter();
+        let mut same = c.reflexive.iter();
+        while let Some((group, index, limit)) = rows.next() {
+            let mut row = |key: &mut [Wire], value: &mut [Wire]| -> Result<()> {
+                group.transfer(roots, &mut pos, key, value, bind, limit)
+                    .then_some(()).ok_or_else(|| BAD_PLAN.into())
             };
             match group.kind {
-                0 => {}
-                1 => row(self.split)?,
-                2 => for step in &mut *self.order { row(&mut step.borrow)?; },
-                3 => {
-                    for debit in &mut c.debits { row(debit)?; }
-                    if let Some(d) = &mut dest { d.debits = std::mem::take(&mut c.debits); }
+                1 => row(&mut [], std::slice::from_mut(&mut self.split[index]))?,
+                2 => row(&mut [], &mut self.order[index].borrow)?,
+                3 => row(&mut [], &mut c.debits[index])?,
+                4 => {
+                    let mut key = [*faults.next().ok_or(BAD_PLAN)?];
+                    row(&mut key, &mut [])?;
+                    if let Some(d) = &mut dest { d.faults.insert(key[0]); }
                 }
-                4 => for &key in &c.faults {
-                    let mut w = key;
-                    row(std::slice::from_mut(&mut w))?;
-                    if let Some(d) = &mut dest { d.faults.insert(w); }
-                },
-                5 => for (&atom, &(wire, yes, no)) in &c.choices {
-                    let mut w = wire;
-                    row(std::slice::from_mut(&mut w))?;
-                    if let Some(d) = &mut dest { d.choices.insert(atom, (w, yes, no)); }
-                },
-                6 => for (&key, &atom) in &c.call_goals {
-                    let mut w = key;
-                    row(std::slice::from_mut(&mut w))?;
-                    if let Some(d) = &mut dest { d.call_goals.insert(w, atom); }
-                },
-                7 => for (&key, &original) in &c.reflexive {
-                    let (mut w, mut word) = (key, original);
-                    row(&mut word)?;
-                    row(std::slice::from_mut(&mut w))?;
-                    if let Some(d) = &mut dest { d.reflexive.insert(w, word); }
-                },
+                5 => {
+                    let (&atom, &(wire, yes, no)) = choices.next().ok_or(BAD_PLAN)?;
+                    let mut value = [wire];
+                    row(&mut [], &mut value)?;
+                    if let Some(d) = &mut dest { d.choices.insert(atom, (value[0], yes, no)); }
+                }
+                6 => {
+                    let (&wire, &atom) = calls.next().ok_or(BAD_PLAN)?;
+                    let mut key = [wire];
+                    row(&mut key, &mut [])?;
+                    if let Some(d) = &mut dest { d.call_goals.insert(key[0], atom); }
+                }
+                7 => {
+                    let (&wire, &word) = same.next().ok_or(BAD_PLAN)?;
+                    let (mut key, mut value) = ([wire], word);
+                    row(&mut key, &mut value)?;
+                    if let Some(d) = &mut dest { d.reflexive.insert(key[0], value); }
+                }
                 _ => return Err(BAD_PLAN.into()),
             }
-            if pos != limit { return Err(BAD_PLAN.into()); }
         }
         if pos != roots.len() { return Err(BAD_PLAN.into()); }
+        if let Some(d) = dest { d.debits = std::mem::take(&mut c.debits); }
         Ok(())
     }
 
@@ -486,7 +499,7 @@ impl column::PortHost for PortTables<'_> {
     }
 }
 
-// verus-boundary 2b42c6128f9be9d8fe8e746ed8ea3250bc023e9138eab1e2431e5e802a005b79 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+// verus-boundary 98aead9bba69f228959774754eb1ebbfda4eba2193fd3c71f68590d817cb64f9 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
 pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
     let mut c = Circuit::default();
     let witness = column::witness_bytes(f.witness, f.countdown.is_some());
@@ -532,12 +545,11 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
     let (mut roots, mid) = column::public_wires(filter, bad, active, f.result,
         f.fallback, &values.0, state);
     let end = roots.len();
-    let sizes = [split.len(), order.len(), c.debits.len(), c.faults.len(),
-        c.choices.len(), c.call_goals.len(), c.reflexive.len()];
     let sites = c.sites.len();
     let mut tables = PortTables {
         circuit: &mut c, split: &mut split, order: &mut order, roots: &mut roots, mid, end,
     };
+    let sizes = tables.sizes();
     let (ocirc, substitution) = match column::transfer_ports(&mut tables, sites, sizes)? {
         None => (c.bytes(filter, bad), None),
         Some(graph) => {
