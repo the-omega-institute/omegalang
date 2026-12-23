@@ -623,20 +623,26 @@ The [Omega statement plan](bootstrap/body.omega) schedules evaluation,
 binding and the closing tokens. A return skips binding. Suppose `x` is
 already in scope. In `let x=missing` the unknown name comes first. Fixing
 the right side to `x` exposes the duplicate. With a fresh destination,
-`let y=x` reaches the missing semicolon. Verus checks that each statement
-stops at the first error, assuming the expression reader reports its
-actual start, scope and outcome. The trace exists only in the proof.
+`let y=x` reaches the missing semicolon. The statement reader calls the
+expression evaluator directly with the current names and cursor. Verus
+checks the first failure and follows the evaluator's register flag, width
+and ordered words into the new binding or return. The trace exists only
+in the proof.
 
 Each branch has its own locals.
 At the first `let`, [Omega](bootstrap/validation.omega) requests a copy
 of the sorted index of parameter names. A successful return drops the
 local rows and restores the index. Blocks without locals skip the copy.
 
-[Verus](src/syntax.rs) checks the consumed spans, binding order, return
-value, flag and closing tokens. It proves that a successful block leaves
-the original parameter names, values and index intact. The expression
-reader borrows the table. [Rust](src/front.rs) supplies each expression's
-value and end position. A parse error discards the entire definition.
+The [body reader](src/syntax.rs) runs the block in the mode selected by
+[Omega](bootstrap/validation.omega) and takes its return value directly.
+For `let t=y; return [x,t];`, the second word must come from `y` even
+when the contract asks for `[x,x]`. The mismatch reaches the proof checker.
+Verus checks the consumed spans, binding order, return value, flag and
+closing tokens. It proves that a successful block restores the original
+parameter names, values and index. [Rust](src/front.rs) supplies the
+environment and manages the shared or separate node store. A parse
+error discards the entire definition.
 
 For `let q=p; let k=axis; return q[k];`, the [name resolver](bootstrap/decl.omega)
 selects the binding for both `q` and `k`. Inside brackets an expansion index
@@ -676,8 +682,7 @@ keep those exact rows in order, followed by the missing width bounds
 from the same header. For two 8-bit inputs with `y >= x && y <= 255`,
 the reader keeps `x <= y` and `y <= 255` and adds just `x <= 255`.
 The host still supplies the tokens, scope, SSA bindings and table lengths
-and returns the rows from the requested predicate read. A local definition
-or return still depends on the host handing back the evaluator's value.
+and returns the rows from the requested predicate read.
 Verus also compares the final guard, success and fallback words, both
 postconditions, predicate length and countdown with the definition
 returned by the body reader. It checks the node order against the table

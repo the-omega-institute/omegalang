@@ -130,6 +130,30 @@ fn contract_reads_switch_once_and_keep_the_first_error() {
 }
 
 #[test]
+fn let_and_return_keep_the_evaluated_parameter_in_each_slot() {
+    use front::Atom::Param;
+    for (ty, contract, returned, slots) in [
+        ("U64", "x", "t", vec![Param(1)]),
+        ("Reg[2]", "[x,x]", "[x,t]", vec![Param(0), Param(1)]),
+    ] {
+        let src = format!("fn relay(x:U64,y:U64)->{ty} witness(x=2,y=9) requires x<=3
+            ensures result=={contract} {{let t=y;return {returned};}}");
+        let f = front::parse(&src).unwrap().remove(0);
+        assert_eq!(f.result, slots);
+        assert_eq!(f.post.last(), Some(&(Param(1),Param(0))));
+        assert_eq!(proof::validate(&f).unwrap_err(),
+            "PROOF_GAP: SSA expression differs from postcondition");
+
+        let fixed = front::parse(&src.replace("let t=y","let t=x")).unwrap().remove(0);
+        proof::validate(&fixed).unwrap();
+        assert_eq!(fixed.result, vec![Param(0); slots.len()]);
+        let expected = (true,vec![2; slots.len()]);
+        assert_eq!(native::interpret(&fixed,&[2,9]).unwrap(),expected);
+        assert_eq!(finite::encode(&fixed).unwrap().observe(&[2,9]).unwrap(),expected);
+    }
+}
+
+#[test]
 fn block_restores_parameters_across_interleaved_local_names() {
     use front::Atom::{Param, Temp};
     let src = "fn debit(z:U64,b:U64)->(bool,U64) witness(z=5,b=2)

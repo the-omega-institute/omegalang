@@ -1526,7 +1526,7 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires marked_types(*old(self)), src.names.valid(), src.types.checked_types(),
+        requires marked_types(*old(self)), src.names.valid(), src.env.types.checked_types(),
         ensures r.is_ok() ==> {
             let (index,n,state,ty,seen) = r.unwrap();
             let ts = old(self).tokens@;
@@ -1535,25 +1535,25 @@ impl<'a> Cursor<'a> {
             &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
             &&& 9 <= last < ts.len()
             &&& ts[5].operand == 8 && ts[7].operand == 18 && ts[last].operand == 19
-            &&& well_named(ts[0],src.binding) && ts[0].raw == index
-            &&& well_named(ts[6],src.binding) && ts[6].raw == state
+            &&& well_named(ts[0],src.env.binding) && ts[0].raw == index
+            &&& well_named(ts[6],src.env.binding) && ts[6].raw == state
             &&& !src.names.contains(index.spec_bytes()) && !src.names.contains(state.spec_bytes())
             &&& state.spec_bytes() != index.spec_bytes()
             &&& ts[1].body == 31 && ts[2].body == 25 && ts[3].body == 32
-            &&& argument_value(ts[4].raw.spec_bytes(),src.binding) == Some(n as u64) && 1 <= n <= 64
+            &&& argument_value(ts[4].raw.spec_bytes(),src.env.binding) == Some(n as u64) && 1 <= n <= 64
             &&& input_type(ty)
-            &&& type_read(ts.skip(8),src.binding,used,last-8,Ok((TypeUse::Builtin(ty),seen)))
-                || (src.types.defines(ts[8].raw.spec_bytes(),ty)
-                    && type_read(ts.skip(8),src.binding,used,last-8,Ok((TypeUse::Alias(ts[8].raw),seen))))
+            &&& type_read(ts.skip(8),src.env.binding,used,last-8,Ok((TypeUse::Builtin(ty),seen)))
+                || (src.env.types.defines(ts[8].raw.spec_bytes(),ty)
+                    && type_read(ts.skip(8),src.env.binding,used,last-8,Ok((TypeUse::Alias(ts[8].raw),seen))))
         },
     ))]
-    fn fold_header(&mut self, src: &OperandScope<'_>, used: bool)
+    fn fold_header(&mut self, src: &OperandScope<'_,'_>, used: bool)
         -> Result<(&'a str,usize,&'a str,Type,bool),HeaderError<'a>>
     {
         let [comma,colon,equal] = operand_form(true);
-        let (index,n) = self.read_range(src.names,src.binding,body_frame(2))?;
+        let (index,n) = self.read_range(src.names,src.env.binding,body_frame(2))?;
         self.fold_mark(comma)?;
-        let state = match self.binder(src.binding) {
+        let state = match self.binder(src.env.binding) {
             Ok(name) => name,
             Err(e) => return Err(HeaderError::Signature(e)),
         };
@@ -1562,7 +1562,7 @@ impl<'a> Cursor<'a> {
         self.fold_mark(colon)?;
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(self.tokens@,old(self).tokens@.skip(8))); }
-        let (ty,seen) = match self.resolved_type(src.types,src.binding,used) {
+        let (ty,seen) = match self.resolved_type(src.env.types,src.env.binding,used) {
             Ok(pair) => pair,
             Err(e) => return Err(HeaderError::Signature(e)),
         };
@@ -1876,7 +1876,7 @@ impl<'a> Cursor<'a> {
                 && final(rows).ordered@.take(old(rows).ordered.len() as int) == old(rows).ordered@),
     ))]
     fn read_comparison<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
-        base: OperandScope<'s>, name: &'a str, index: Option<usize>, mode: u64, _first: bool,
+        base: OperandScope<'_,'s>, name: &'a str, index: Option<usize>, mode: u64, _first: bool,
         rows: &mut ClauseRows) -> Result<(),ClauseError<'s>>
         where 'a: 's
     {
@@ -1888,9 +1888,7 @@ impl<'a> Cursor<'a> {
         let scope = OperandScope { lane, ..base };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(scope.names == base.names && scope.types == base.types && scope.binding == base.binding);
-            assert(scope.pair == base.pair && scope.width == base.width && scope.mode == base.mode
-                && scope.prior == base.prior);
+            assert(scope.names == base.names && scope.env == base.env);
             match index {
                 Some(i) => assert(scope.lane.is_some() && scope.lane.unwrap().0@ == name.spec_bytes()
                     && scope.lane.unwrap().1 == i),
@@ -2099,9 +2097,9 @@ impl<'a> Cursor<'a> {
                 let rest = ts.skip(p+7);
                 let inner = groups(rest,0,true,0,0);
                 &&& p+7 <= ts.len() && ts[p].body == if mode == 4 { 27int } else { 30 }
-                &&& well_named(ts[p+1],base.binding) && !base.names.contains(ts[p+1].raw.spec_bytes())
+                &&& well_named(ts[p+1],base.env.binding) && !base.names.contains(ts[p+1].raw.spec_bytes())
                 &&& ts[p+2].body == 31 && ts[p+3].body == 25 && ts[p+4].body == 32 && ts[p+6].body == 28
-                &&& argument_value(ts[p+5].raw.spec_bytes(),base.binding) == Some(h.len() as u64)
+                &&& argument_value(ts[p+5].raw.spec_bytes(),base.env.binding) == Some(h.len() as u64)
                 &&& inner.is_some() && h[0].1 == old(self).position+p+7+inner.unwrap()
                 &&& order_ok(h,h[0].1,ts[p+1].raw.spec_bytes(),h.len() as usize,mode==4,guard@)
                 &&& mode == 4 ==> h.len() == guard.len() && r.unwrap().bounds().len() == 0
@@ -2113,10 +2111,10 @@ impl<'a> Cursor<'a> {
         },
     ))]
     pub(crate) fn clauses<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
-        base: OperandScope<'s>, mode: u64, guard: &[(Atom,Atom)])
+        base: OperandScope<'_,'s>, mode: u64, guard: &[(Atom,Atom)])
         -> Result<ClauseRows, ClauseError<'s>> where 'a: 's
     {
-        let (name,n,depth,outer) = self.clause_prefix(base.names,base.binding,mode)?;
+        let (name,n,depth,outer) = self.clause_prefix(base.names,base.env.binding,mode)?;
         #[cfg(verus_keep_ghost)]
         let start = *self;
         #[cfg(verus_keep_ghost)]
@@ -2157,7 +2155,7 @@ impl<'a> Cursor<'a> {
         },
     ))]
     fn replay_clauses<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
-        base: OperandScope<'s>, mode: u64, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
+        base: OperandScope<'_,'s>, mode: u64, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
         -> Result<ClauseRows, ClauseError<'s>> where 'a: 's
     {
         let start = *self;
@@ -2333,7 +2331,7 @@ pub(crate) enum StatementError<'a> {
     Shadow(&'a str),
     Reassignment,
     Loop,
-    Host(String),
+    Expression(ReadError<'a,'a>),
 }
 
 #[cfg(verus_keep_ghost)]
@@ -2386,44 +2384,47 @@ verus! {
             let (a,b,scope,v) = rows.last();
             &&& rows.len() > 0 && rows.drop_last() == prior
             &&& a == head.position && a < b && b == at.position && scope == before
+            &&& v.lanes.len() > 0 && v.bits <= 4096
             &&& if pc == 11 { *result == Some(v) && *after == scope }
                 else { result.is_none() && installed(scope,*after,ts[1].raw.spec_bytes(),v) }
         }
     }
 
-    // The expression reader supplies the outcome in the scope at the call.
-    // These records exist only in the proof.
-    pub(crate) trait LocalTrace {
-        spec fn evaluations(&self) -> Seq<(usize,usize,Symbols<Value>,Value)>;
-        spec fn failures(&self) -> Seq<(usize,Symbols<Value>,String)>;
+    pub(crate) type LocalRows = Seq<(usize,usize,Symbols<Value>,Value)>;
+    type LocalFailure<'s> = Option<(usize,Symbols<Value>,ReadError<'s,'s>)>;
+
+    impl Symbols<Value> {
+        pub closed spec fn readable(&self) -> bool {
+            &&& self.valid()
+            &&& forall|i:int| 0 <= i < self.values.len() ==>
+                (#[trigger] self.values@[i]).lanes.len() > 0 && self.values@[i].bits <= 4096
+        }
+
+        proof fn readable_bindings(&self)
+            requires self.readable(),
+            ensures forall|key:Seq<u8>| match #[trigger] self.binding(key) {
+                Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
+                None => true,
+            },
+        {
+            assert forall|key:Seq<u8>| match #[trigger] self.binding(key) {
+                Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
+                None => true,
+            } by {
+                if self.contains(key) {
+                    let i = choose|i:int| 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == key;
+                    assert(self.binding(key) == Some(self.values@[i]));
+                }
+            }
+        }
     }
 }
-#[cfg(not(verus_keep_ghost))]
-pub(crate) trait LocalTrace {}
-#[cfg(not(verus_keep_ghost))]
-impl<T> LocalTrace for T {}
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == if i < ts.len() { ts[i as int].body } else { 0u64 },
 ))]
 fn body_mark(ts: &[Token<'_>], i: usize) -> u64 {
     if i < ts.len() { ts[i].body } else { 0 }
-}
-
-pub(crate) trait LocalHost<'a>: LocalTrace {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)), marked_types(*old(at)), names.valid(),
-        ensures
-            r.is_err() ==> final(self).evaluations() == old(self).evaluations()
-                && final(self).failures() == old(self).failures().push(
-                    (old(at).position,*names,r.unwrap_err())),
-            r.is_ok() ==> final(self).failures() == old(self).failures()
-                && suffix_of(*old(at),*final(at)) && final(at).position > old(at).position
-            && final(self).evaluations() == old(self).evaluations().push(
-                (old(at).position,final(at).position,*names,r.unwrap())),
-    ))]
-    fn expression(&mut self, at: &mut Cursor<'a>, names: &Symbols<Value>)
-        -> Result<Value,String>;
 }
 
 impl<'a> Cursor<'a> {
@@ -2606,34 +2607,34 @@ verus! {
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).valid(),
+        requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).readable(),
+            env.ready(), old(fault)@.is_none(),
             statement_plan(if old(self).tokens.len() == 0 { 0 } else { old(self).tokens[0].body },branch,code),
         ensures r.is_err() ==> {
             let ts = old(self).tokens@;
             let err = r.unwrap_err();
-            let rows = final(host).evaluations();
-            let failures = final(host).failures();
+            let rows = final(log)@;
+            let failure = final(fault)@;
             let pre = code@.subrange(3,3+code[1] as int);
             let post = code@.subrange(7,7+code[2] as int);
             let scope = *old(names);
             let start = old(self).position + code[1];
             if code[0] == 0 {
                 &&& err == StatementError::Loop && *final(self) == *old(self) && *final(names) == scope
-                &&& failures == old(host).failures() && rows == old(host).evaluations()
-            } else if failures == old(host).failures() && rows == old(host).evaluations() {
+                &&& failure.is_none() && rows == old(log)@
+            } else if failure.is_none() && rows == old(log)@ {
                 &&& *final(self) == *old(self) && *final(names) == scope
-                &&& exists|i:int| #[trigger] first_bad_mark(ts,pre,binding,err,i)
+                &&& exists|i:int| #[trigger] first_bad_mark(ts,pre,env.binding,err,i)
             } else {
                 &&& ts.len() >= pre.len() && forall|i:int| 0 <= i < pre.len() ==>
-                    statement_match(#[trigger] ts[i],pre[i],binding)
-                &&& if failures != old(host).failures() {
-                    &&& *final(names) == scope && rows == old(host).evaluations()
-                    &&& failures.len() > 0 && failures.drop_last() == old(host).failures()
-                    &&& failures.last().0 == start && failures.last().1 == scope
-                    &&& err == StatementError::Host(failures.last().2)
+                    statement_match(#[trigger] ts[i],pre[i],env.binding)
+                &&& if failure.is_some() {
+                    &&& *final(names) == scope && rows == old(log)@
+                    &&& failure.unwrap().0 == start && failure.unwrap().1 == scope
+                    &&& err == StatementError::Expression(failure.unwrap().2)
                 } else {
                     let (a,b,seen,v) = rows.last();
-                    &&& rows.len() > 0 && rows.drop_last() == old(host).evaluations()
+                    &&& rows.len() > 0 && rows.drop_last() == old(log)@
                     &&& a == start && a < b && b == final(self).position && seen == scope
                     &&& suffix_of(*old(self),*final(self)) && final(names).valid()
                     &&& if code[0] == 1 && (scope.contains(ts[1].raw.spec_bytes()) || scope.values.len() >= 4096) {
@@ -2641,24 +2642,26 @@ impl<'a> Cursor<'a> {
                     } else {
                         &&& if code[0] == 1 { installed(scope,*final(names),ts[1].raw.spec_bytes(),v) }
                             else { *final(names) == scope }
-                        &&& exists|i:int| #[trigger] first_bad_mark(final(self).tokens@,post,binding,err,i)
+                        &&& exists|i:int| #[trigger] first_bad_mark(final(self).tokens@,post,env.binding,err,i)
                     }
                 }
             }
         },
         r.is_ok() ==> {
-            let rows = final(host).evaluations();
+            let rows = final(log)@;
             let (start,end,scope,value) = rows.last();
             let base = old(self).position;
             let ts = old(self).tokens@;
-            &&& final(host).failures() == old(host).failures()
+            &&& final(fault)@ == old(fault)@
             &&& r.unwrap().is_none() == (code[0] == 1)
-            &&& rows.len() > 0 && rows.drop_last() == old(host).evaluations()
+            &&& rows.len() > 0 && rows.drop_last() == old(log)@
             &&& suffix_of(*old(self),*final(self)) && base < final(self).position
-            &&& final(names).valid() && scope == *old(names) && start < end
+            &&& final(names).readable() && (*old(used) ==> *final(used))
+            &&& scope == *old(names) && start < end
+            &&& value.lanes.len() > 0 && value.bits <= 4096
             &&& if r.unwrap().is_none() {
                 &&& start == base+3 && final(self).position == end+1
-                &&& ts.len() >= 3 && ts[0].body == 1 && well_named(ts[1],binding)
+                &&& ts.len() >= 3 && ts[0].body == 1 && well_named(ts[1],env.binding)
                 &&& ts[2].body == 2 && ts[end-base].body == 3
                 &&& !scope.contains(ts[1].raw.spec_bytes())
                 &&& final(names).keys@.drop_last() == scope.keys@
@@ -2672,16 +2675,20 @@ impl<'a> Cursor<'a> {
             }
         },
     ))]
-    fn read_statement<H: LocalHost<'a>>(&mut self, names: &mut Symbols<Value>,
-        host: &mut H, code: [u64;13], branch: u64, binding: Option<(&[u8],u64)>) -> Result<Option<Value>,StatementError<'a>>
+    fn read_statement<'s,H: EvalHost>(&mut self, names: &mut Symbols<Value>,
+        host: &mut H, used: &mut bool, code: [u64;13], env: EvalScope<'s>,
+        #[cfg(verus_keep_ghost)] branch: u64,
+        #[cfg(verus_keep_ghost)] log: &mut Ghost<LocalRows>,
+        #[cfg(verus_keep_ghost)] fault: &mut Ghost<LocalFailure<'s>>)
+        -> Result<Option<Value>,StatementError<'s>> where 'a: 's
     {
         #[cfg(verus_keep_ghost)]
         let ts = self.tokens;
         if code[0] == 0 { return Err(StatementError::Loop); }
-        let captured = self.statement_marks(&code[3..3 + code[1] as usize], binding)?;
+        let captured = self.statement_marks(&code[3..3 + code[1] as usize],env.binding)?;
         #[cfg(verus_keep_ghost)]
         let head: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
-        let mut result = None;
+        let mut result: Option<Value> = None;
         // The last three slots schedule the expression, optional binding and suffix.
         let mut pc = 10usize;
         while code[pc] != 3 {
@@ -2693,31 +2700,53 @@ impl<'a> Cursor<'a> {
                     statement_plan(if ts.len() == 0 { 0 } else { ts[0].body },branch,code)),
                 verus_proof_expr!(head@.position == old(self).position + code[1] && ts.len() >= code[1]),
                 verus_proof_expr!(forall|i:int| 0 <= i < code[1] ==>
-                    statement_match(#[trigger] ts[i],code[3+i],binding)),
+                    statement_match(#[trigger] ts[i],code[3+i],env.binding)),
                 verus_proof_expr!(captured == if code[0] == 1 { Some(ts[1].raw) } else { None }),
                 verus_proof_expr!(10 <= pc <= 12 && (pc == 12 ==> code[0] == 1)),
-                verus_proof_expr!(names.valid() && host.failures() == old(host).failures()),
+                verus_proof_expr!(names.readable() && env.ready() && (*old(used) ==> *used)),
+                verus_proof_expr!(fault@.is_none() && old(fault)@.is_none()),
                 verus_proof_expr!(statement_state(pc,old(names).snapshot(),names,head@,*self,ts@,&result,
-                    old(host).evaluations(),host.evaluations())),
+                    old(log)@,log@)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(12 - pc);
             match code[pc] {
                 1 => {
-                    result = Some(match host.expression(self,names) {
-                        Ok(value) => value,
+                    let scope = OperandScope { names, lane: None, env };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        names.readable_bindings();
+                        assert(*scope.names == *old(names) && scope.lane.is_none() && scope.env == env);
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    let mut source = verus_exec_expr!(Ghost(None));
+                    host.begin(self.position);
+                    let value = match evaluate_expression(self,host,scope,used,
+                        #[cfg(verus_keep_ghost)] &mut source) {
+                        Ok(v) => v,
                         Err(e) => {
                             #[cfg(verus_keep_ghost)]
-                            proof! { assert(ext_equal(host.failures().drop_last(),old(host).failures())); }
-                            return Err(StatementError::Host(e));
+                            { *fault = verus_exec_expr!(Ghost(Some((head@.position,*names,e)))); }
+                            #[cfg(verus_keep_ghost)]
+                            proof! {
+                                assert(log@ == old(log)@ && *names == *old(names));
+                                assert(fault@.is_some() && fault@.unwrap().0 == old(self).position + code[1]
+                                    && fault@.unwrap().1 == *old(names) && fault@.unwrap().2 == e);
+                            }
+                            return Err(StatementError::Expression(e));
                         }
-                    });
+                    };
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         suffix_step(*old(self),head@,*self);
                         type_suffix(*old(self),head@,*self);
-                        assert(ext_equal(host.evaluations().drop_last(),old(host).evaluations()));
+                        assert(source@ == Some((value.reg,value.bits,value.lanes@)));
                     }
+                    #[cfg(verus_keep_ghost)]
+                    { *log = verus_exec_expr!(Ghost(log@.push((head@.position,self.position,*names,value)))); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(ext_equal(log@.drop_last(),old(log)@)); }
+                    result = Some(value);
                 }
                 _ => {
                     let mut key = Vec::new();
@@ -2728,7 +2757,7 @@ impl<'a> Cursor<'a> {
                         assert(pc == 11 && code[0] == 1);
                         assert(key@ == ts[1].raw.spec_bytes());
                         assert(*names == *old(names));
-                        assert(value == host.evaluations().last().3);
+                        assert(value == log@.last().3);
                     }
                     if names.bind(key,value).is_none() {
                         #[cfg(verus_keep_ghost)]
@@ -2742,6 +2771,14 @@ impl<'a> Cursor<'a> {
                     proof! {
                         assert(ext_equal(names.keys@.drop_last(),old(names).keys@));
                         assert(installed(*old(names),*names,ts[1].raw.spec_bytes(),value));
+                        assert forall|i:int| 0 <= i < names.values.len() implies
+                            (#[trigger] names.values@[i]).lanes.len() > 0 && names.values@[i].bits <= 4096 by {
+                            if i < old(names).values.len() {
+                                assert(names.values@[i] == old(names).values@[i]);
+                            } else {
+                                assert(names.values@[i] == value);
+                            }
+                        }
                     }
                 }
             }
@@ -2749,19 +2786,19 @@ impl<'a> Cursor<'a> {
         }
         #[cfg(verus_keep_ghost)]
         let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
-        self.statement_marks(&code[7..7 + code[2] as usize], binding)?;
+        self.statement_marks(&code[7..7 + code[2] as usize],env.binding)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             suffix_step(*old(self),tail@,*self);
             let j = tail@.position - old(self).position;
             assert(tail@.tokens[0] == ts[j]);
-            assert(host.evaluations().last().2 == *old(names));
+            assert(log@.last().2 == *old(names));
             if code[0] == 1 {
-                assert(ts[0].body == 1 && well_named(ts[1],binding) && ts[2].body == 2);
+                assert(ts[0].body == 1 && well_named(ts[1],env.binding) && ts[2].body == 2);
                 assert(ts[j].body == 3);
                 assert(names.keys@.last()@ == ts[1].raw.spec_bytes());
                 assert(!old(names).contains(ts[1].raw.spec_bytes()));
-                assert(names.values@ == old(names).values@.push(host.evaluations().last().3));
+                assert(names.values@ == old(names).values@.push(log@.last().3));
             } else {
                 assert(tail@.tokens[1] == ts[j+1]);
                 if branch != 0 { assert(tail@.tokens[2] == ts[j+2]); }
@@ -2774,28 +2811,31 @@ impl<'a> Cursor<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)), branch <= 2,
-            old(names).valid(), old(host).evaluations().len() == 0,
+            env.ready(), old(names).readable(), old(log)@.len() == 0,
         ensures r.is_ok() ==> {
-            let rows = final(host).evaluations();
+            let rows = final(log)@;
             let (start,end,scope,value) = rows.last();
             let base = old(self).position;
             &&& rows.len() > 0 && suffix_of(*old(self),*final(self))
             &&& final(names).valid() && final(names).keys@ == old(names).keys@
             &&& final(names).values@ == old(names).values@ && final(names).order@ == old(names).order@
-            &&& value == r.unwrap()
+            &&& value == r.unwrap() && (*old(used) ==> *final(used))
+            &&& value.lanes.len() > 0 && value.bits <= 4096
             &&& local_rows(old(self).tokens@,base as int,*old(names),rows.drop_last(),
-                scope,start - if branch == 0 { 1int } else { 4 },binding)
+                scope,start - if branch == 0 { 1int } else { 4 },env.binding)
             &&& block_return(old(self).tokens@,branch,start-base,end-base,final(self).position-base)
         },
     ))]
-    pub(crate) fn read_block<H: LocalHost<'a>>(&mut self, names: &mut Symbols<Value>,
-        host: &mut H, branch: u64, binding: Option<(&[u8],u64)>) -> Result<Value,StatementError<'a>>
+    pub(crate) fn read_block<'s,H: EvalHost>(&mut self, names: &mut Symbols<Value>,
+        host: &mut H, used: &mut bool, branch: u64, env: EvalScope<'s>,
+        #[cfg(verus_keep_ghost)] log: &mut Ghost<LocalRows>)
+        -> Result<Value,StatementError<'s>> where 'a: 's
     {
         #[cfg(verus_keep_ghost)]
         proof! {
             reveal(local_rows);
             assert(local_rows(self.tokens@,self.position as int,*names,
-                host.evaluations(),*names,self.position as int,binding));
+                log@,*names,self.position as int,env.binding));
         }
         let count = names.values.len();
         let mut saved = Vec::new();
@@ -2805,7 +2845,7 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self))),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self)),
                 verus_proof_expr!(suffix_of(*old(self),*self)), branch <= 2,
-                verus_proof_expr!(names.valid() && old(names).valid()),
+                verus_proof_expr!(names.readable() && old(names).valid() && env.ready() && (*old(used) ==> *used)),
                 verus_proof_expr!(count == old(names).values.len() && count <= names.values.len()),
                 verus_proof_expr!(names.keys@.take(count as int) == old(names).keys@),
                 verus_proof_expr!(names.values@.take(count as int) == old(names).values@),
@@ -2813,7 +2853,7 @@ impl<'a> Cursor<'a> {
                     names.order@ == old(names).order@ && saved.len() == 0
                 } else { saved@ == old(names).order@ }),
                 verus_proof_expr!(local_rows(old(self).tokens@,old(self).position as int,old(names).snapshot(),
-                    host.evaluations(),names.snapshot(),self.position as int,binding)),
+                    log@,names.snapshot(),self.position as int,env.binding)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(self.tokens.len());
@@ -2827,7 +2867,12 @@ impl<'a> Cursor<'a> {
             if action == 1 { saved.extend_from_slice(&names.order); }
             #[cfg(verus_keep_ghost)]
             let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(*names));
-            let result = self.read_statement(names, host, code, branch, binding)?;
+            #[cfg(verus_keep_ghost)]
+            let mut fault = verus_exec_expr!(Ghost(None));
+            let result = self.read_statement(names,host,used,code,env,
+                #[cfg(verus_keep_ghost)] branch,
+                #[cfg(verus_keep_ghost)] log,
+                #[cfg(verus_keep_ghost)] &mut fault)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 suffix_step(*old(self), entry@, *self);
@@ -2835,7 +2880,7 @@ impl<'a> Cursor<'a> {
                 let i = entry@.position - old(self).position;
                 let ts = entry@.tokens;
                 let all = old(self).tokens;
-                let j = host.evaluations().last().1 - entry@.position;
+                let j = log@.last().1 - entry@.position;
                 assert(ts[0] == all[i]);
                 assert(ts[j] == all[i+j]);
                 if result.is_none() {
@@ -2843,13 +2888,13 @@ impl<'a> Cursor<'a> {
                     assert(ts[2] == all[i+2]);
                     assert(names.values.len() == prior@.values.len() + 1);
                     assert(saved@ == old(names).order@);
-                    assert(host.evaluations().last().2 == prior@);
+                    assert(log@.last().2 == prior@);
                     assert(ext_equal(names.keys@.take(count as int),prior@.keys@.take(count as int)));
                     assert(ext_equal(names.values@.take(count as int),prior@.values@.take(count as int)));
-                    extend_locals(all@,old(self).position as int,*old(names),host.evaluations(),
-                        *names,self.position as int,binding);
+                    extend_locals(all@,old(self).position as int,*old(names),log@,
+                        *names,self.position as int,env.binding);
                 } else {
-                    let (start,end,_,_) = host.evaluations().last();
+                    let (start,end,_,_) = log@.last();
                     lift_return(*old(self),entry@,branch,start as int,end as int,self.position as int);
                 }
             }
@@ -3119,16 +3164,35 @@ pub(crate) trait BodyHost<'a>: ContractHost<'a> + Sized {
     ))]
     fn seal(&mut self, size: usize) -> Symbols<Value>;
 
+    type Block: EvalHost;
+
+    // Borrow the formal table and the requested SSA storage. The block's
+    // result never passes through either storage operation.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(at)), mode <= 2, detached == (mode == 2),
-        ensures r.is_ok() ==> suffix_of(*old(at),*final(at)) && r.unwrap().0.bits <= 4096
-            && final(self).formals() == old(self).formals() && final(self).reads() == old(self).reads()
-            && final(self).steps() == old(self).steps().push(
-                (Phase::Block(calls,mode,detached),
-                    None,Some(r.unwrap().0),r.unwrap().1)),
+        ensures r.0 == old(self).formals(), r.0.readable(),
+            final(self).formals() == old(self).formals(),
+            final(self).reads() == old(self).reads(), final(self).steps() == old(self).steps(),
     ))]
-    fn block(&mut self, at: &mut Cursor<'a>, used: &mut bool, calls: bool, mode: u64, detached: bool)
-        -> Result<(Value,usize),String>;
+    fn take_block(&mut self, detached: bool) -> (Symbols<Value>, Self::Block);
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.ready(), r.mode == 0, r.prior.is_some(),
+    ))]
+    fn block_scope(&self) -> EvalScope<'_>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires mode <= 2, detached == (mode == 2), source@.len() > 0,
+            names.keys@ == old(self).formals().keys@, names.values@ == old(self).formals().values@,
+            names.order@ == old(self).formals().order@,
+        ensures final(self).formals() == old(self).formals(), final(self).reads() == old(self).reads(),
+            final(self).steps() == old(self).steps().push(
+                (Phase::Block(calls,mode,detached),None,Some(source@.last().3),r)),
+    ))]
+    fn restore_block(&mut self, names: Symbols<Value>, block: Self::Block, detached: bool,
+        #[cfg(verus_keep_ghost)] calls: bool, #[cfg(verus_keep_ghost)] mode: u64,
+        #[cfg(verus_keep_ghost)] source: Ghost<LocalRows>) -> usize;
+
+    fn block_error(at: &Cursor<'a>, e: StatementError<'_>) -> String;
 }
 
 enum Prepared {
@@ -3142,7 +3206,7 @@ impl Procedure {
         requires self.valid(), self.body_shape(), self.at == 2, input_type(ret),
             prefix == old(host).initial_nodes().len(),
             forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(host).initial_nodes()[i]),
-            well_marked(*old(body)), well_marked(*old(post)), old(host).steps().len() == 0,
+            well_marked(*old(body)), marked_types(*old(body)), well_marked(*old(post)), old(host).steps().len() == 0,
         ensures r.is_ok() ==> {
             let h = final(host).steps();
             let paired = self.code[1] == 11;
@@ -3186,7 +3250,7 @@ impl Procedure {
                 verus_proof_expr!(plan.code == self.code && plan.valid() && plan.body_shape() && plan.at < plan.code[1]),
                 verus_proof_expr!(host.formals() == old(host).formals() && host.reads() == old(host).reads()),
                 verus_proof_expr!(input_type(ret) && *post == *old(post) && well_marked(*post)),
-                verus_proof_expr!(well_marked(*old(body)) && well_marked(*body) && suffix_of(*old(body),*body)),
+                verus_proof_expr!(well_marked(*old(body)) && marked_types(*old(body)) && well_marked(*body) && suffix_of(*old(body),*body)),
                 verus_proof_expr!(plan.at == 2 ==> *body == *old(body)),
                 verus_proof_expr!(main.is_some() ==> host.steps()[if self.code[1] == 11 { 1int } else { 0 }].3 == size),
                 verus_proof_expr!(plan.body_prefix(host.steps(),prefix,ret,&guard,end,&main,&other)),
@@ -3207,6 +3271,7 @@ impl Procedure {
             proof! {
                 assert(suffix_of(start,*body));
                 suffix_step(*old(body),start,*body);
+                type_suffix(*old(body),start,*body);
             }
             match phase {
                 Phase::Matched => {}
@@ -3228,10 +3293,21 @@ impl Procedure {
                     };
                 }
                 Phase::Block(calls,mode,detached) => {
-                    let (v,n) = match host.block(body,used,calls,mode,detached) {
-                        Ok(x) => x,
-                        Err(e) => return Err(Host(e)),
+                    let (mut names,mut storage) = host.take_block(detached);
+                    let mut env = host.block_scope();
+                    if !calls { env.prior = None; }
+                    #[cfg(verus_keep_ghost)]
+                    let mut source = verus_exec_expr!(Ghost(Seq::empty()));
+                    let v = match body.read_block(&mut names,&mut storage,used,mode,env,
+                        #[cfg(verus_keep_ghost)] &mut source) {
+                        Ok(v) => v,
+                        Err(e) => return Err(Host(H::block_error(body,e))),
                     };
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(source@.last().3 == v); }
+                    let n = host.restore_block(names,storage,detached,
+                        #[cfg(verus_keep_ghost)] calls, #[cfg(verus_keep_ghost)] mode,
+                        #[cfg(verus_keep_ghost)] source);
                     if detached {
                         other = Some(match v.returned(ret,detached,n) {
                             Ok(v) => v,
@@ -4122,10 +4198,15 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct OperandScope<'v> {
-    pub names: &'v Symbols<Value>,
-    pub types: &'v Symbols<Type>,
+pub(crate) struct OperandScope<'n,'v> {
+    pub names: &'n Symbols<Value>,
     pub lane: Option<(&'v [u8], u64)>,
+    pub env: EvalScope<'v>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EvalScope<'v> {
+    pub types: &'v Symbols<Type>,
     pub binding: Option<(&'v [u8], u64)>,
     pub pair: bool,
     pub width: u16,
@@ -4135,10 +4216,16 @@ pub(crate) struct OperandScope<'v> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    impl<'v> OperandScope<'v> {
+    impl EvalScope<'_> {
         pub closed spec fn ready(&self) -> bool {
-            &&& self.names.valid() && self.types.checked_types() && 1 <= self.width <= 4096
+            &&& self.types.checked_types() && 1 <= self.width <= 4096
             &&& self.prior.is_some() ==> self.prior.unwrap().ready()
+        }
+    }
+
+    impl OperandScope<'_,'_> {
+        pub closed spec fn ready(&self) -> bool {
+            &&& self.names.valid() && self.env.ready()
             &&& forall|key:Seq<u8>| match #[trigger] self.names.binding(key) {
                 Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
                 None => true,
@@ -5430,7 +5517,7 @@ impl<'s> Expression<'s> {
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn fetch<'a,H:EvalHost>(&mut self, c: &mut Cursor<'a>, host: &mut H,
-        src: &OperandScope<'s>, scope: &mut Lexical<'a>, width: &mut bool,
+        src: &OperandScope<'_,'s>, scope: &mut Lexical<'a>, width: &mut bool,
         #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Payload>>)
         -> Result<Option<Value>,ReadError<'a,'s>>
     {
@@ -5451,7 +5538,7 @@ impl<'s> Expression<'s> {
                 }
             }
         }
-        let item = match self.operand(c,&names,lane,src.binding,src.pair,folding,src.prior.is_some(),src.mode) {
+        let item = match self.operand(c,&names,lane,src.env.binding,src.env.pair,folding,src.env.prior.is_some(),src.env.mode) {
             Ok(item) => item,
             Err(e) => return Err(ReadError::Operand(e)),
         };
@@ -5485,7 +5572,7 @@ impl<'s> Expression<'s> {
                 return Ok(None);
             }
             Operand::Call(name,path) => {
-                let pending = self.read_call(c,src.prior,name,path,token)?;
+                let pending = self.read_call(c,src.env.prior,name,path,token)?;
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
                 let Some(call) = pending else { return Ok(None); };
@@ -5536,11 +5623,11 @@ verus! {
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &mut H,
-    base: OperandScope<'s>, width: &mut bool,
+    base: OperandScope<'_,'s>, width: &mut bool,
     #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Payload>>)
     -> Result<Value,ReadError<'a,'s>>
 {
-    let mut scope = lexical(base.width,base.names.values.len());
+    let mut scope = lexical(base.env.width,base.names.values.len());
     let mut stack = expression();
     let mut body = *c;
     let mut started = 0u64;
@@ -7077,6 +7164,11 @@ impl<'a> Cursor<'a> {
                             None => Some(Return(ReturnError::Missing)),
                         },
                         _ => {
+                            #[cfg(verus_keep_ghost)]
+                            proof! {
+                                reveal(Opening::header_for);
+                                type_suffix(*old(self),head@.unwrap().1,*self);
+                            }
                             let key = words.word(0,layout(2) as usize);
                             match definition(self,&mut f.post,f.sig.output,f.sig.pair,f.count,
                                 f.same,f.prefix,f.sig.names[0],binding,key,&mut f.host,&mut f.used) {
@@ -7136,7 +7228,7 @@ impl Definition {
 
 // Connect both consumers of the saved contract to the actual body reader.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires well_marked(*old(body)), well_marked(*old(post)), input_type(ret),
+    requires well_marked(*old(body)), marked_types(*old(body)), well_marked(*old(post)), input_type(ret),
         old(host).formals().valid(), old(host).steps().len() == 0, old(host).reads().len() == 0,
         prefix == old(host).initial_nodes().len(),
         forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(host).initial_nodes()[i]),
