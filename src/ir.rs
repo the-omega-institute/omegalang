@@ -1564,7 +1564,7 @@ impl Words {
 ))]
 pub(crate) fn has_bound(prefix: &[(Atom, Atom)], pair: (Atom, Atom)) -> bool {
     let mut i = 0;
-    while i < prefix.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= prefix.len(),
@@ -1572,10 +1572,10 @@ pub(crate) fn has_bound(prefix: &[(Atom, Atom)], pair: (Atom, Atom)) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(prefix.len() - i);
-        if same_bound(prefix[i], pair) { return true; }
-        i += 1;
+        let Some((slot,_,_,next)) = node_step(0,i,prefix.len(),0) else { return false; };
+        if same_bound(prefix[slot], pair) { return true; }
+        i = next;
     }
-    false
 }
 
 // Decode an ordered node. Only lookup_key may commute an addition.

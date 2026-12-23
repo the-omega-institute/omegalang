@@ -470,6 +470,17 @@ fn returned_words_keep_width_and_reject_a_hidden_temporary() {
     assert!(matches!(v.clone().returned(ty, true, 0), Err(ReturnError::Source)));
     assert!(matches!(v.returned(ty, true, 1), Err(ReturnError::Computation)));
 
+    let wide = Type { reg: true, slots: 64, bits: 8 };
+    let mut words = Value { reg: true, bits: 8, lanes: (0..64).map(Param).collect() };
+    words.lanes[63] = Const(255);
+    assert_eq!(words.clone().returned(wide, true, 0).unwrap(), words);
+    for pos in 0..64 {
+        let mut hidden = words.clone();
+        hidden.lanes[pos] = Temp(pos);
+        assert_eq!(hidden.clone().returned(wide, false, 64).unwrap(), hidden);
+        assert!(matches!(hidden.returned(wide, true, 0), Err(ReturnError::Source)));
+    }
+
     let src = "fn f(x:Nat[8])->Nat[128] witness(x=1) requires x<=9 ensures result==7 {return 7;}";
     let f = front::parse(src).unwrap().remove(0);
     assert_eq!(f.result, [Const(7), Const(0)]);
@@ -9229,6 +9240,15 @@ fn implicit_bounds_compare_both_operands_and_keep_explicit_order() {
     let mut rows = vec![(Temp(0), Const(255)), (Param(0), Param(255))];
     column::append_limits(&mut rows, &[(0,8), (1,64)]);
     assert_eq!(rows[2..], [(Param(0), Const(255))]);
+
+    let mut bounds = vec![(Const(255), Param(0)), (Param(63), Const(255))];
+    let widths = (0..64).map(|i| (i, 8)).collect::<Vec<_>>();
+    column::append_limits(&mut bounds, &widths);
+    assert_eq!(bounds.len(), 65);
+    assert_eq!(bounds[1], (Param(63), Const(255)));
+    for i in 0..63 {
+        assert_eq!(bounds[i+2], (Param(i), Const(255)));
+    }
 }
 
 #[test]

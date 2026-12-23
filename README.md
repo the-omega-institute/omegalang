@@ -252,6 +252,10 @@ preconditions. Verus checks the scan assuming the host preserves that
 prefix. Rust supplies a separate empty node table for the fallback.
 The return check rejects a computed fallback even when the successful
 branch already computed the same expression.
+[Omega](bootstrap/wiring.omega) selects all fallback lanes for this
+check and skips ordinary returns. The [shared cursor](bootstrap/ssa.omega)
+also visits narrow inputs and searches the explicit preconditions for
+their exact bounds. For `x:Nat[8]`, `255<=x` still needs `x<=255`.
 
 The [Omega operand rule](bootstrap/operand.omega) reads four token marks,
 the lexical class, width binding, [separator](bootstrap/scanner.omega)

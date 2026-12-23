@@ -5925,7 +5925,7 @@ pub fn local_bound(a: Atom, bits: u16) -> Option<(Atom, Atom)> {
 pub fn append_limits(rows: &mut Vec<(Atom, Atom)>, widths: &[(usize, u8)]) {
     let explicit = rows.len();
     let mut i = 0;
-    while i < widths.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= widths.len(), explicit <= rows.len(),
@@ -5935,13 +5935,14 @@ pub fn append_limits(rows: &mut Vec<(Atom, Atom)>, widths: &[(usize, u8)]) {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(widths.len() - i);
-        let (index, width) = widths[i];
+        let Some((slot,_,_,next)) = node_step(0,i,widths.len(),0) else { return; };
+        let (index, width) = widths[slot];
         let pair = (Atom::Param(index), Atom::Const(limit(width as u16)));
         let known = has_bound(&rows[..explicit], pair);
         if needs_bound(width as u16, known) {
             rows.push(pair);
         }
-        i += 1;
+        i = next;
     }
 }
 
@@ -6244,14 +6245,14 @@ impl Pair<'_> {
     ensures r == !matches!(atom, Atom::Temp(_)),
 ))]
 pub fn fallback_source(atom: Atom) -> bool {
-    generated_wiring::omega_available([key(atom).0, 0]).1[0] == 1
+    generated_wiring::omega_available([key(atom).0, 0, 1, 0]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (nodes == 0),
 ))]
 pub fn fallback_path(nodes: usize) -> bool {
-    generated_wiring::omega_available([0, nodes as u64]).1[1] == 1
+    generated_wiring::omega_available([0, nodes as u64, 1, 0]).1[1] == 1
 }
 
 #[derive(Debug)]
@@ -6290,22 +6291,24 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == all_available(words@),
+    ensures r == (!fail || all_available(words@)),
 ))]
-fn available_words(words: &[Atom]) -> bool {
+fn available_words(fail: bool, words: &[Atom]) -> bool {
+    let end = generated_wiring::omega_available([0, 0, fail as u64, words.len() as u64]).1[2] as usize;
     let mut i = 0;
-    while i < words.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= words.len(),
+            i <= end, end <= words.len(),
+            verus_proof_expr!(end == if fail { words.len() } else { 0usize }),
             verus_proof_expr!(forall|j:int| 0 <= j < i ==> available_word(#[trigger] words@[j])),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(words.len() - i);
-        if !fallback_source(words[i]) { return false; }
-        i += 1;
+        verus_builtin::decreases(end - i);
+        let Some((slot,_,_,next)) = node_step(0,i,end,0) else { return true; };
+        if !fallback_source(words[slot]) { return false; }
+        i = next;
     }
-    true
 }
 
 impl Value {
@@ -6321,7 +6324,7 @@ impl Value {
             !fail && r.is_err() ==> matches!(r,Err(ReturnError::Shape)),
     ))]
     pub(crate) fn returned(self, ty: Type, fail: bool, nodes: usize) -> Result<Self,ReturnError> {
-        let ready = !fail || available_words(&self.lanes);
+        let ready = available_words(fail, &self.lanes);
         let shaped = self.typed(ty);
         let code = generated_body::omega_returned([
             fail as u64, nodes as u64, shaped.is_some() as u64, ready as u64,
