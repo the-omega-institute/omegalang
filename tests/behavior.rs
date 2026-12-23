@@ -798,21 +798,19 @@ fn validation_stops_at_the_first_failed_pass_and_only_then_exposes_its_error() {
         };
         let limit = if mask & 16 != 0 { 6 } else { 7 };
         let mut bounds = [Interval { lo: 0, hi: 99 }];
-        let got = column::validation_run(
-            &[predicate, body],
-            &[],
-            &[(Param(0), Const(7))],
-            true,
-            1,
-            &[equality(1)],
-            &[equality(2)],
-            &[
+        let got = column::BackendFunction {
+            nodes: &[predicate, body],
+            guard: &[(Param(0), Const(7))],
+            fallback: &[Param(0)],
+            predicate_len: 1,
+            post: &[equality(1)],
+            otherwise: &[equality(2)],
+            checks: &[
                 ((Param(0), Const(7)), Width),
                 ((Param(0), Const(limit)), Width),
             ],
-            None,
-            &mut bounds,
-        );
+            ..front::Function::default().backend()
+        }.validation_run(&mut bounds);
         let expected = match mask.trailing_zeros() {
             0 | 1 => Err(Post),
             2 => Err(Node(0, 1)),
@@ -822,6 +820,31 @@ fn validation_stops_at_the_first_failed_pass_and_only_then_exposes_its_error() {
         };
         assert_eq!(got, expected, "mask={mask}");
         assert_eq!(bounds[0].hi, if mask & 7 == 0 { 7 } else { 99 });
+    }
+}
+
+#[test]
+fn validation_checks_both_contracts_even_when_the_witness_cannot_distinguish_them() {
+    use column::{UnitError, ValidationError::Post};
+    let src = "fn move_pair(s:Reg[2], d:Reg[2])->(bool,Reg[2])
+        witness(s=[1,1],d=[1,1])
+        requires forall i in 0..2 => s[i]<=7 && d[i]<=7
+        ensures result.0==true ==> (forall i in 0..2 => s[i]>=d[i] && result.1[i]==s[i])
+        ensures result.0==false ==> (exists i in 0..2 => s[i]<d[i]) && result.1==s
+        { if s>=d { return (true,s); } else { return (false,s); } }";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs[0].backend().validate(), Ok(()));
+    let templates = column::proof_templates();
+    for (from, to, input, branch) in [
+        ("result.1[i]==s[i]", "result.1[i]==d[i]", [3,2,1,2], true),
+        ("result.1==s", "result.1==d", [3,2,1,3], false),
+    ] {
+        let wrong = front::parse(&src.replace(from, to)).unwrap();
+        let units = column::backend_functions(&wrong);
+        assert_eq!(native::interpret(&wrong[0], &input).unwrap(), (branch, vec![3,2]));
+        assert_eq!(units[0].validate(), Err(Post));
+        assert!(matches!(column::write_proofs(&templates, b"", b"", &units),
+                         Err(UnitError::Invalid(0, Post))));
     }
 }
 
@@ -2060,14 +2083,15 @@ fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
 #[test]
 fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
     use column::{Atom::*, Interval, Node::*, Op::*, Origin::Width, ValidationError::*,
-                 covered, validation_run};
+                 covered, BackendFunction};
     let max = u64::MAX;
     let cap = |hi| Interval { lo: 0, hi };
     let (x,y,carry) = (Param(0),Param(1),Param(2));
     let exact = |node,a,b,c,pre: &[column::Edge],expected: std::result::Result<Interval,u64>| {
         let run = |lo,hi| {
             let checks = [((Const(lo),Temp(0)),Width),((Temp(0),Const(hi)),Width)];
-            validation_run(&[node],pre,&[],false,0,&[],&[],&checks,None,&mut [a,b,cap(c)])
+            BackendFunction { nodes: &[node],pre,checks: &checks,..front::Function::default().backend() }
+                .validation_run(&mut [a,b,cap(c)])
         };
         match expected {
             Err(code) => assert_eq!(run(0,max),Err(Node(0,code)),"{node:?}"),
@@ -2121,14 +2145,16 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
 
 #[test]
 fn validation_low_word_needs_the_same_cleared_borrow_after_the_guard() {
-    use column::{Atom::*,Interval,Node::Limb,Op::*,Origin::Width,ValidationError::Check,validation_run};
+    use column::{Atom::*,BackendFunction,Interval,Node::Limb,Op::*,Origin::Width,ValidationError::Check};
     let (x,y,bit) = (Param(0),Param(1),Param(2));
     let flag = Limb { op: Sub, x, y, carry: bit, high: true };
     let low = |x,y,carry| Limb { op: Sub, x, y, carry, high: false };
     let guarded = |second,prefix,cap| {
         let mut inputs = [Interval { lo: 0,hi: 7 },Interval { lo: 0,hi: 7 },Interval { lo: 0,hi: 1 }];
-        validation_run(&[flag,second],&[],&[(Temp(0),Const(0))],true,prefix,&[],&[],
-                       &[((Temp(1),Const(cap)),Width)],None,&mut inputs)
+        BackendFunction {
+            nodes: &[flag,second], guard: &[(Temp(0),Const(0))], fallback: &[x], predicate_len: prefix,
+            checks: &[((Temp(1),Const(cap)),Width)], ..front::Function::default().backend()
+        }.validation_run(&mut inputs)
     };
     // x=7, y=0, bit=0 reaches 7. No smaller cap holds.
     assert_eq!(guarded(low(x,y,bit),1,7),Ok(()));
@@ -5290,7 +5316,7 @@ fn select_limits_cover_both_orders_and_keep_real_call_checks() {
 
 #[test]
 fn direct_offset_selection_matches_all_small_integer_ranges() {
-    use column::{Atom::*, Interval, Node, Op, Origin::Width, ValidationError::Check, validation_run};
+    use column::{Atom::*, BackendFunction, Interval, Node, Op, Origin::Width, ValidationError::Check};
     let sum = Node::Binary(Op::Add, Param(0), Const(1));
     let atoms = [Param(0),Param(1),Param(2),Const(0),Const(1),Const(2),Temp(0)];
     for i in 0..7usize.pow(4) {
@@ -5310,7 +5336,8 @@ fn direct_offset_selection_matches_all_small_integer_ranges() {
         let check = |lo,hi| {
             let mut ranges = [Interval { lo: 0, hi: 3 }, Interval { lo: 2, hi: 4 }, Interval { lo: 0, hi: 2 }];
             let checks = [((Const(lo),Temp(1)),Width),((Temp(1),Const(hi)),Width)];
-            validation_run(&[sum,choice],&[],&[],false,0,&[],&[],&checks,None,&mut ranges)
+            BackendFunction { nodes: &[sum,choice],checks: &checks,..front::Function::default().backend() }
+                .validation_run(&mut ranges)
         };
         // The real SSA pass must prove both extrema and reject either
         // tighter bound, even if the same operand appears multiple times.
