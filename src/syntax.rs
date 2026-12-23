@@ -1742,9 +1742,9 @@ pub(crate) enum ClauseError<'a> {
 verus! {
     pub(crate) trait ClauseTrace {
         spec fn terms(&self) -> Seq<(usize,usize,Value,usize,Option<usize>,Seq<u8>)>;
-        // One entry per first comparison, before clearing the strict comparison buffer.
-        spec fn heads(&self) -> Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>;
     }
+
+    type ClauseHeads = Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>;
 
     pub open spec fn well_marked(c: Cursor<'_>) -> bool {
         &&& c.position + c.tokens.len() <= 4096
@@ -1809,14 +1809,38 @@ pub(crate) trait ClauseTrace {}
 #[cfg(not(verus_keep_ghost))]
 impl<T> ClauseTrace for T {}
 
-pub(crate) trait ClauseHost<'a>: ClauseTrace {
+// Keep both destinations of the generated relation plan together while
+// crossing the host. Only the requesting phase can unpack the result.
+pub(crate) struct ClauseRows {
+    equal: Conditions,
+    ordered: Conditions,
+    // First comparison of each lane, before clearing strict comparisons.
+    #[cfg(verus_keep_ghost)]
+    heads: Ghost<ClauseHeads>,
+    // Ordered pairs at the last verified comparison, before handing them off.
+    #[cfg(verus_keep_ghost)]
+    checked: Ghost<Seq<(Atom, Atom)>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl ClauseRows {
+        pub(crate) closed spec fn equations(&self) -> Conditions { self.equal }
+        pub(crate) closed spec fn bounds(&self) -> Conditions { self.ordered }
+        pub(crate) closed spec fn starts(&self) -> ClauseHeads { self.heads@ }
+        pub(crate) closed spec fn predicate(&self) -> bool {
+            self.ordered@ == self.checked@ && self.ordered.len() > 0 && self.equal.len() == 0
+        }
+    }
+}
+
+pub(crate) trait ClauseHost<'a>: ClauseTrace + RelationHost {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)),
         ensures r.is_ok() ==> {
             let (v,n) = r.unwrap();
             &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
             &&& v.bits <= 4096 && v.lanes.len() <= 64
-            &&& final(self).heads() == old(self).heads()
             &&& final(self).terms() == old(self).terms().push(
                 (old(at).position,final(at).position,v,n,index,name.spec_bytes()))
         },
@@ -1824,22 +1848,11 @@ pub(crate) trait ClauseHost<'a>: ClauseTrace {
     fn term(&mut self, at: &mut Cursor<'a>, width: &mut bool, name: &'a str, index: Option<usize>)
         -> Result<(Value,usize),String>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires p.valid(), 1 <= op <= 3, {
-            let t = old(self).terms();
-            let l = t[t.len()-2];
-            let u = t.last();
-            &&& t.len() >= 2 && l.0 == start && l.1 + 1 == u.0 && u.1 == end
-            &&& l.2 == *p.left && u.2 == *p.right && l.3 == before
-            &&& l.4 == index && u.4 == index && l.5 == name.spec_bytes() && l.5 == u.5
-        },
-        ensures r.is_ok() ==> final(self).heads() == if first {
-            old(self).heads().push((index, start, final(ordered)@,name.spec_bytes()))
-        } else { old(self).heads() },
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).bindings().len() == 0, final(self).equations().len() == 0,
+            final(self).failure().is_none(),
     ))]
-    fn submit(&mut self, p: &Pair, op: u64, before: usize, start: usize, end: usize,
-        name: &'a str, index: Option<usize>, first: bool,
-        equal: &mut Conditions, ordered: &mut Conditions) -> Result<(),RelationError>;
+    fn begin_relation(&mut self, end: usize) -> usize;
 }
 
 impl<'a> Cursor<'a> {
@@ -1874,14 +1887,19 @@ impl<'a> Cursor<'a> {
         requires well_marked(*old(self)), mode <= 4,
         ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
             && old(self).position < final(self).position
-            && final(host).heads() == if first {
-                old(host).heads().push((index, old(self).position, final(ordered)@,name.spec_bytes()))
-            } else { old(host).heads() },
+            && final(rows).heads@ == if _first {
+                old(rows).heads@.push((index, old(self).position, final(rows).ordered@,name.spec_bytes()))
+            } else { old(rows).heads@ }
+            && (mode == 0 ==> final(rows).equal@ == old(rows).equal@
+                && final(rows).ordered@ == final(rows).checked@
+                && final(rows).ordered.len() > old(rows).ordered.len()
+                && final(rows).ordered@.take(old(rows).ordered.len() as int) == old(rows).ordered@),
     ))]
     fn read_comparison<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
-        name: &'a str, index: Option<usize>, mode: u64, first: bool,
-        equal: &mut Conditions, ordered: &mut Conditions) -> Result<(),ClauseError<'a>>
+        name: &'a str, index: Option<usize>, mode: u64, _first: bool,
+        rows: &mut ClauseRows) -> Result<(),ClauseError<'a>>
     {
+        #[cfg(verus_keep_ghost)]
         let start = self.position;
         let (a,before) = match host.term(self,width,name,index) {
             Ok(v) => v,
@@ -1911,10 +1929,33 @@ impl<'a> Cursor<'a> {
             Ok(v) => v,
             Err(e) => return Err(ClauseError::Shape(e)),
         };
-        match host.submit(&p,op,before,start,self.position,name,index,first,equal,ordered) {
-            Ok(()) => Ok(()),
-            Err(e) => Err(ClauseError::Relation(e)),
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = host.terms();
+            let l = t[t.len()-2];
+            let u = t.last();
+            assert(t.len() >= 2 && l.0 == start && l.1 + 1 == u.0 && u.1 == self.position);
+            assert(l.2 == *p.left && u.2 == *p.right && l.3 == before);
+            assert(l.4 == index && u.4 == index && l.5 == name.spec_bytes() && l.5 == u.5);
         }
+        let body = host.begin_relation(self.position);
+        if let Err(e) = p.comparison(op,before,body,&mut rows.equal,&mut rows.ordered,host) {
+            return Err(ClauseError::Relation(e));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(compared(&a,&b,op,p.bits,!a.reg && p.bits == 64 && before == body,
+                host.bindings(),host.equations(),old(rows).equal@,old(rows).ordered@,
+                rows.equal@,rows.ordered@,p.count as int,p.count as int));
+            if mode == 0 {
+                assert(ext_equal(rows.ordered@.take(old(rows).ordered.len() as int),old(rows).ordered@));
+                rows.checked@ = rows.ordered@;
+            }
+            if _first {
+                rows.heads@ = rows.heads@.push((index,start,rows.ordered@,name.spec_bytes()));
+            }
+        }
+        Ok(())
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)),
@@ -2048,11 +2089,12 @@ impl<'a> Cursor<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)), names.valid(),
-            old(host).heads().len() == 0, mode <= 4,
+            mode <= 4,
         ensures r.is_ok() ==> {
             let ts = old(self).tokens@;
             let p = groups(ts,0,true,0,0).unwrap();
-            let h = final(host).heads();
+            let h = r.unwrap().starts();
+            &&& mode == 0 ==> r.unwrap().predicate()
             &&& suffix_of(*old(self),*final(self)) && final(self).position > old(self).position
             &&& groups(ts,0,true,0,0).is_some() && 0 <= p < ts.len()
             &&& 1 <= h.len() <= 64
@@ -2065,7 +2107,7 @@ impl<'a> Cursor<'a> {
                 &&& argument_value(ts[p+5].raw.spec_bytes(),binding) == Some(h.len() as u64)
                 &&& inner.is_some() && h[0].1 == old(self).position+p+7+inner.unwrap()
                 &&& order_ok(h,h[0].1,ts[p+1].raw.spec_bytes(),h.len() as usize,mode==4,guard@)
-                &&& mode == 4 ==> h.len() == guard.len() && r.unwrap().1.len() == 0
+                &&& mode == 4 ==> h.len() == guard.len() && r.unwrap().bounds().len() == 0
                 &&& forall|i:int| 0 <= i < p ==> #[trigger] ts[
                     final(self).position - old(self).position - p + i].body == 9
             } else {
@@ -2075,7 +2117,7 @@ impl<'a> Cursor<'a> {
     ))]
     pub(crate) fn clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
         names: &Symbols<Value>, binding: Option<(&[u8],u64)>, mode: u64, guard: &[(Atom,Atom)])
-        -> Result<(Conditions,Conditions), ClauseError<'a>>
+        -> Result<ClauseRows, ClauseError<'a>>
     {
         let (name,n,depth,outer) = self.clause_prefix(names,binding,mode)?;
         #[cfg(verus_keep_ghost)]
@@ -2085,8 +2127,9 @@ impl<'a> Cursor<'a> {
         proof! {
             suffix_step(*old(self),start,*self);
             let ts = old(self).tokens;
-            let h = host.heads();
+            let h = out.heads@;
             let prefix = outer as int;
+            assert(h[0].0 == if n == 0 { None } else { Some(0usize) });
             assert(h[0].1 == start.position);
             if n != 0 {
                 assert(n == h.len());
@@ -2101,38 +2144,47 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), old(host).heads().len() == 0,
+        requires well_marked(*old(self)),
             mode <= 4, n <= 64, mode == 4 ==> n > 0, initial <= 64, outer <= 64,
         ensures r.is_ok() ==> {
             &&& suffix_of(*old(self), *final(self))
             &&& final(self).position > old(self).position + outer
             &&& forall|k:int| 0 <= k < outer ==> #[trigger] old(self).tokens[
                 final(self).position - old(self).position - outer + k].body == 9
-            &&& final(host).heads().len() == (if n == 0 { 1int } else { n as int })
-            &&& order_ok(final(host).heads(), old(self).position, name.spec_bytes(), n, mode == 4, guard@)
-            &&& mode == 4 ==> n == guard.len() && r.unwrap().1.len() == 0
+            &&& r.unwrap().heads@.len() == (if n == 0 { 1int } else { n as int })
+            &&& mode == 0 ==> r.unwrap().predicate()
+            &&& order_ok(r.unwrap().heads@, old(self).position, name.spec_bytes(), n, mode == 4, guard@)
+            &&& mode == 4 ==> n == guard.len() && r.unwrap().ordered.len() == 0
         },
     ))]
     fn replay_clauses<H: ClauseHost<'a>>(&mut self, host: &mut H, width: &mut bool,
         mode: u64, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
-        -> Result<(Conditions, Conditions), ClauseError<'a>>
+        -> Result<ClauseRows, ClauseError<'a>>
     {
         let start = *self;
         let used = *width;
-        let (mut equal, mut ordered) = (Vec::new(), Vec::new());
+        let mut rows = ClauseRows {
+            equal: Vec::new(), ordered: Vec::new(),
+            #[cfg(verus_keep_ghost)]
+            heads: verus_exec_expr!(Ghost(Seq::empty())),
+            #[cfg(verus_keep_ghost)]
+            checked: verus_exec_expr!(Ghost(Seq::empty())),
+        };
         let (mut done, mut depth, mut lane) = (0usize, 0u64, None);
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 mode <= 4, n <= 64, initial <= 64, outer <= 64, depth <= 64,
-                verus_proof_expr!(mode == 4 ==> n > 0 && ordered.len() == 0),
+                verus_proof_expr!(mode == 4 ==> n > 0 && rows.ordered.len() == 0),
+                verus_proof_expr!(mode == 0 ==> rows.equal.len() == 0 && rows.ordered@ == rows.checked@
+                    && (done > 0 ==> rows.ordered.len() > 0)),
                 verus_proof_expr!(start == *old(self) && well_marked(start)
                     && suffix_of(start, *self) && well_marked(*self)),
                 verus_proof_expr!(done <= if n == 0 { 1usize } else { n }),
                 verus_proof_expr!(done > 0 ==> self.position > start.position
-                    && host.heads().last().0 == lane && host.heads().last().3 == name.spec_bytes()),
-                verus_proof_expr!(host.heads().len() == done
-                    && order_ok(host.heads(), start.position, name.spec_bytes(), n, mode == 4, guard@)),
+                    && rows.heads@.last().0 == lane && rows.heads@.last().3 == name.spec_bytes()),
+                verus_proof_expr!(rows.heads@.len() == done
+                    && order_ok(rows.heads@, start.position, name.spec_bytes(), n, mode == 4, guard@)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((64 - done, self.tokens.len()));
@@ -2150,7 +2202,7 @@ impl<'a> Cursor<'a> {
                             assert(prior.tokens[k] == start.tokens[prior.position - start.position + k]);
                         }
                     }
-                    return Ok((equal, ordered));
+                    return Ok(rows);
                 }
                 Clause::Coverage => return Err(ClauseError::Coverage),
                 Clause::Close(next) => {
@@ -2184,20 +2236,19 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             let at = *self;
             #[cfg(verus_keep_ghost)]
-            let prior_heads: Ghost<Seq<(Option<usize>, usize, Seq<(Atom, Atom)>, Seq<u8>)>> =
-                verus_exec_expr!(Ghost(host.heads()));
-            self.read_comparison(host,width,name,lane,mode,first,&mut equal,&mut ordered)?;
+            let prior_heads: Ghost<ClauseHeads> = verus_exec_expr!(Ghost(rows.heads@));
+            self.read_comparison(host,width,name,lane,mode,first,&mut rows)?;
             #[cfg(verus_keep_ghost)]
             proof! { suffix_step(start, at, *self); }
             if let Some(slot) = strict {
-                if !failure_guard(guard, &ordered, slot) { return Err(ClauseError::Mismatch); }
-                ordered.clear();
+                if !failure_guard(guard, &rows.ordered, slot) { return Err(ClauseError::Mismatch); }
+                rows.ordered.clear();
             }
             #[cfg(verus_keep_ghost)]
             proof! {
                 if first {
-                    assert(ext_equal(host.heads().drop_last(), prior_heads@));
-                    assert(host.heads().last().0 == lane);
+                    assert(ext_equal(rows.heads@.drop_last(), prior_heads@));
+                    assert(rows.heads@.last().0 == lane);
                 }
             }
         }
@@ -2982,9 +3033,7 @@ impl Procedure {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) trait BodyTrace {
-        spec fn explicit_rows(&self) -> Seq<(Atom,Atom)>;
         spec fn initial_nodes(&self) -> Seq<Node>;
-        spec fn clause_end(&self) -> usize;
         spec fn steps(&self) -> Seq<(Phase, Option<Conditions>, Option<Value>, usize)>;
         spec fn formals(&self) -> Symbols<Value>;
         spec fn reads(&self) -> Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>;
@@ -3041,9 +3090,10 @@ pub(crate) trait BodyHost<'a>: ContractHost<'a> + Sized {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(at)),
         ensures r.is_ok() ==> {
-            let rows = r.unwrap();
+            let rows = r.unwrap().bounds();
             let after = final(self).initial_nodes();
-            &&& suffix_of(*old(at),*final(at))
+            &&& r.unwrap().predicate()
+            &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
             &&& final(self).formals() == old(self).formals() && final(self).reads() == old(self).reads()
             &&& if guard {
                 &&& old(self).initial_nodes().len() <= after.len()
@@ -3051,12 +3101,11 @@ pub(crate) trait BodyHost<'a>: ContractHost<'a> + Sized {
                 &&& final(self).steps() == old(self).steps().push(
                     (Phase::Guard,Some(rows),None,after.len() as usize))
             } else {
-                &&& final(at).position == final(self).clause_end() && rows@ == final(self).explicit_rows()
                 &&& final(self).steps() == old(self).steps()
             }
         },
     ))]
-    fn predicate(&mut self, at: &mut Cursor<'a>, used: &mut bool, guard: bool) -> Result<Conditions,String>;
+    fn predicate(&mut self, at: &mut Cursor<'a>, used: &mut bool, guard: bool) -> Result<ClauseRows,String>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r@ == self.initial_nodes(), r.len() <= 4096,
@@ -3162,7 +3211,7 @@ impl Procedure {
                 Phase::Matched => {}
                 Phase::Guard => {
                     guard = match host.predicate(body,used,true) {
-                        Ok(g) => g,
+                        Ok(g) => g.ordered,
                         Err(e) => return Err(Host(e)),
                     };
                     let nodes = host.predicate_nodes();
@@ -6771,10 +6820,16 @@ struct FunctionRead<'a,H> {
     body: Option<Definition>,
 }
 
+// Capture the returned rows and cursor before adding any width bounds.
+// Body and contract reads can change the host without changing this record.
+#[cfg(verus_keep_ghost)]
+pub(crate) type Premises = (Seq<(Atom,Atom)>,usize);
+
 #[cfg(verus_keep_ghost)]
 verus! {
     impl<'a,H: BodyHost<'a>> FunctionRead<'a,H> {
-        pub closed spec fn ready(&self, h: Opening<'a>, start: Cursor<'a>, at: Cursor<'a>, done: u64) -> bool {
+        pub closed spec fn ready(&self, h: Opening<'a>, start: Cursor<'a>, at: Cursor<'a>, done: u64,
+            source: Option<Premises>) -> bool {
             let i = h.input;
             let src = start.tokens@;
             let offset = self.post.position - start.position;
@@ -6783,17 +6838,19 @@ verus! {
             &&& self.witness == i.witness && self.implicit == i.implicit && self.same == h.same
             &&& input_type(self.sig.output) && self.sig.names.len() > 0
             &&& well_marked(start) && suffix_of(start,at)
-            &&& done == 1 ==> at == start
+            &&& done == 1 ==> at == start && source.is_none()
+            &&& done >= 2 ==> source.is_some() && start.position < source.unwrap().1 <= at.position
+                && source.unwrap().0.len() > 0
+            &&& done == 2 ==> self.pre@ == source.unwrap().0
+            &&& done >= 3 ==> self.pre@ == with_limits(source.unwrap().0,i.implicit@,i.implicit.len() as int)
             &&& 1 <= done <= 5 ==> {
                 &&& self.host.formals().valid() && self.host.steps().len() == 0 && self.host.reads().len() == 0
-                &&& done == 2 ==> self.pre@ == self.host.explicit_rows()
-                &&& done >= 3 ==> self.pre@ == with_limits(self.host.explicit_rows(),self.implicit@,self.implicit.len() as int)
-                &&& 2 <= done < 5 ==> at.position == self.host.clause_end()
+                &&& 2 <= done < 5 ==> at.position == source.unwrap().1
                 &&& done < 4 ==> self.prefix == 0
                 &&& done >= 4 ==> self.prefix == self.host.initial_nodes().len()
                     && forall|k:int| 0 <= k < self.prefix ==> predicate_node(#[trigger] self.host.initial_nodes()[k])
                 &&& done == 5 ==> {
-                    &&& self.post.position == self.host.clause_end() && well_marked(self.post)
+                    &&& self.post.position == source.unwrap().1 && well_marked(self.post)
                     &&& 0 <= offset <= end < src.len()
                     &&& ext_equal(self.post.tokens@,src.subrange(offset,end))
                     &&& src[end].body == 12 && at.position == start.position + end + 1
@@ -6830,7 +6887,8 @@ pub(crate) enum DefinitionError<'a> {
 verus! {
     // The input words must be those read at the signature's own token offsets.
     impl<'a> Opening<'a> {
-pub closed spec fn header_for(&self, origin: Cursor<'a>, next: Cursor<'a>,
+        #[verifier::opaque]
+        pub closed spec fn header_for(&self, origin: Cursor<'a>, next: Cursor<'a>,
             binding: Option<(&[u8],u64)>, types: &Symbols<Type>) -> bool {
             &&& origin.tokens.len() > 0 && self.name == origin.tokens[0].raw
             &&& suffix_of(origin,next) && next.position > origin.position
@@ -6842,15 +6900,36 @@ pub closed spec fn header_for(&self, origin: Cursor<'a>, next: Cursor<'a>,
             }
         }
 
-        pub(crate) closed spec fn supplies(self, f: Compiled) -> bool {
+        pub(crate) closed spec fn supplies(self, f: Compiled, explicit: Seq<(Atom,Atom)>) -> bool {
             let i = self.input;
             &&& f.name@ == self.name@
             &&& f.inputs == i.count && f.witness == i.witness
+            &&& f.requires@ == with_limits(explicit,i.implicit@,i.implicit.len() as int)
             &&& f.params == i.sig.params && f.output == i.sig.output
             &&& !i.sig.pair ==> f.guard.len() == 0 && f.fallback.len() == 0
             &&& f.countdown.is_some() ==> !i.sig.pair && !f.output.reg &&
                 f.inputs == 1 && f.checks.len() == 0
         }
+    }
+
+    proof fn delivered<'a>(origin: Cursor<'a>, start: Cursor<'a>, end: Cursor<'a>,
+        h: Opening<'a>, binding: Option<(&[u8],u64)>, types: &Symbols<Type>, f: Compiled, rows: Premises)
+        requires
+            well_marked(origin), h.header_for(origin,start,binding,types),
+            suffix_of(start,end), start.position < rows.1 <= end.position,
+            rows.0.len() > 0, h.supplies(f,rows.0),
+        ensures
+            suffix_of(origin,end), end.position > origin.position,
+            exists|s: Opening<'a>, a: Cursor<'a>| {
+                &&& #[trigger] s.header_for(origin,a,binding,types)
+                &&& suffix_of(a,end) && end.position > a.position
+                &&& a.position < rows.1 && rows.0.len() > 0
+                &&& s.supplies(f,rows.0)
+            },
+    {
+        reveal(Opening::header_for);
+        suffix_step(origin,start,end);
+        assert(h.header_for(origin,start,binding,types));
     }
 }
 
@@ -6860,17 +6939,20 @@ impl<'a> Cursor<'a> {
         ensures r.is_ok() ==> {
             let (f,_,n) = r.unwrap();
             &&& n == f.nodes.len()
+            &&& final(source)@.is_some() && final(source)@.unwrap().1 <= final(self).position
             &&& suffix_of(*old(self),*final(self)) && well_marked(*final(self))
             &&& final(self).position > old(self).position
             &&& exists|h: Opening<'a>, at: Cursor<'a>| {
                 &&& #[trigger] h.header_for(*old(self),at,binding,types)
                 &&& suffix_of(at,*final(self)) && final(self).position > at.position
-                &&& h.supplies(f)
+                &&& at.position < final(source)@.unwrap().1 && final(source)@.unwrap().0.len() > 0
+                &&& h.supplies(f,final(source)@.unwrap().0)
             }
         },
     ))]
     pub(crate) fn read_function<H: BodyHost<'a>>(&mut self, types: &Symbols<Type>,
-        binding: Option<(&'a [u8],u64)>, words: &Vocabulary, store: H::Storage)
+        binding: Option<(&'a [u8],u64)>, words: &Vocabulary, store: H::Storage,
+        #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Premises>>)
         -> Result<(Compiled,bool,usize),DefinitionError<'a>>
     {
         use ContractError::*;
@@ -6880,17 +6962,20 @@ impl<'a> Cursor<'a> {
         let mut fault = None;
         #[cfg(verus_keep_ghost)]
         let mut head: Ghost<Option<(Opening<'a>,Cursor<'a>)>> = verus_exec_expr!(Ghost(None));
+        #[cfg(verus_keep_ghost)]
+        { *source = verus_exec_expr!(Ghost(None)); }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 done <= 6,
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self)) && types.checked_types() && words.valid()),
-                verus_proof_expr!(fault.is_none() && done == 0 ==> read.is_none() && pending.is_some() && *self == *old(self)),
+                verus_proof_expr!(fault.is_none() && done == 0 ==> read.is_none() && pending.is_some()
+                    && *self == *old(self) && source@.is_none()),
                 verus_proof_expr!(fault.is_none() && done > 0 ==>
                     head@.is_some() && read.is_some() && well_marked(*self)
                     && head@.unwrap().0.header_for(*old(self),head@.unwrap().1,binding,types)
                     && match &read {
-                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done),
+                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@),
                         None => false,
                     }),
             ]);
@@ -6909,7 +6994,7 @@ impl<'a> Cursor<'a> {
                         #[cfg(verus_keep_ghost)]
                         proof! {
                             suffix_step(*old(self),*self,*self);
-                            assert(h.header_for(*old(self),*self,binding,types));
+                            assert(h.header_for(*old(self),*self,binding,types)) by { reveal(Opening::header_for); }
                         }
                         #[cfg(verus_keep_ghost)]
                         { head = verus_exec_expr!(Ghost(Some((h,*self)))); }
@@ -6929,15 +7014,7 @@ impl<'a> Cursor<'a> {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         let (h,start) = head@.unwrap();
-                        suffix_step(*old(self),start,*self);
-                        assert(h.supplies(output));
-                        assert(exists|s: Opening<'a>, a: Cursor<'a>| {
-                            &&& #[trigger] s.header_for(*old(self),a,binding,types)
-                            &&& suffix_of(a,*self) && self.position > a.position
-                            &&& s.supplies(output)
-                        }) by {
-                            assert(h.header_for(*old(self),start,binding,types));
-                        }
+                        delivered(*old(self),start,*self,h,binding,types,output,source@.unwrap());
                     }
                     return Ok((output,f.used,n));
                 },
@@ -6947,7 +7024,12 @@ impl<'a> Cursor<'a> {
                     let f = read.as_mut().unwrap();
                     let error = match action {
                         2 => match f.host.predicate(self,&mut f.used,false) {
-                            Ok(rows) => { f.pre = rows; None },
+                            Ok(rows) => {
+                                #[cfg(verus_keep_ghost)]
+                                { *source = verus_exec_expr!(Ghost(Some((rows.ordered@,self.position)))); }
+                                f.pre = rows.ordered;
+                                None
+                            },
                             Err(e) => Some(Host(e)),
                         },
                         3 => { append_limits(&mut f.pre,&f.implicit); None },
@@ -6983,7 +7065,7 @@ impl<'a> Cursor<'a> {
                             suffix_step(head@.unwrap().1,before,*self);
                             if done == 2 && action > 3 {
                                 assert(f.implicit.len() == 0);
-                                assert(with_limits(f.host.explicit_rows(),f.implicit@,0) == f.host.explicit_rows());
+                                assert(with_limits(source@.unwrap().0,f.implicit@,0) == source@.unwrap().0);
                             }
                         }
                     }
@@ -7194,10 +7276,10 @@ pub(crate) trait ContractHost<'a>: BodyTrace {
         ensures r.is_ok() ==> suffix_of(*old(at),*final(at))
             && final(self).steps() == old(self).steps()
             && final(self).reads() == old(self).reads().push(
-                (phase,*names,r.unwrap().0,r.unwrap().1,r.unwrap().2)),
+                (phase,*names,r.unwrap().0.equations(),r.unwrap().0.bounds(),r.unwrap().1)),
     ))]
     fn clause(&mut self, phase: ContractRead, at: &mut Cursor<'a>, names: &Symbols<Value>,
-        guard: &[(Atom,Atom)]) -> Result<(Conditions,Conditions,usize), String>;
+        guard: &[(Atom,Atom)]) -> Result<(ClauseRows,usize), String>;
 }
 
 impl Procedure {
@@ -7382,7 +7464,7 @@ impl Procedure {
             #[cfg(verus_keep_ghost)]
             let before = *post;
             let scope: &[(Atom,Atom)] = if read.detached { &[] } else { guard };
-            let (values,enabled,nodes) = match host.clause(read,post,&names,scope) {
+            let (ClauseRows { equal: values, ordered: enabled, .. },nodes) = match host.clause(read,post,&names,scope) {
                 Ok(v) => v,
                 Err(e) => return Err(Host(e)),
             };

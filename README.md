@@ -664,8 +664,14 @@ brace and requests the body. Only a successful body can reach assembly.
 After an error the only request is to return that error. A bad name in
 the precondition takes precedence over a missing body. A bad name in
 the saved clause is reported only after the body has been read.
-Verus checks the request order, the appended bounds and the predicate
-prefix against the host's reported rows, nodes and cursor.
+The parser applies the [comparison rule](bootstrap/body.omega) directly
+to the two operands. Verus tracks the ordered pairs returned by the
+predicate reader before parsing the body. The assembled function must
+keep those exact rows in order, followed by the missing width bounds
+from the same header. For two 8-bit inputs with `y >= x && y <= 255`,
+the reader keeps `x <= y` and `y <= 255` and adds just `x <= 255`.
+This proof assumes the host supplies the actual operands, nodes, scope
+and cursor and returns the rows from the requested predicate read.
 The body plan retains local checks for ordinary and flagged returns.
 A countdown carries its own exit proof. [read_function](src/syntax.rs)
 keeps the signature and witness while the body reader borrows the scope.
