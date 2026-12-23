@@ -1279,11 +1279,13 @@ remain possible. An error restores both buffers to their contents before
 this trace.
 The proof of each pair starts with the supplied label and cells.
 
-`row_start` selects the definition witness for an ordinary proof and the
-supplied inputs for each replay row. It checks the presence of a row
-separately from its length. An empty row for a two-input function fails
-the arity check. Reusing the definition witness could give valid arithmetic
-for the wrong step. The science checker independently reconstructs the
+[`row_start`](bootstrap/emit.omega) selects the name and input together.
+For an ordinary proof the trace borrows both from one definition. In replay
+the same offset selects the input and adds to the batch start to form the
+label. A function named `replay256` may add 1 and 2 in its witness, while
+replay row 256 adds 13 and 28. Both labels match, but the results must be
+3 and 41 respectively. An empty row still counts as a supplied row and
+fails the two-input arity check. The science checker reconstructs the
 expected operands from the checkpoints and checks both proof files.
 
 For each complete row, `row_space` receives the replay flag, occupied slots
@@ -1418,9 +1420,9 @@ On success there is one temporary per node. On fallback only the predicate
 prefix has run and the last conversion records a failed guard. This assumes
 the supplied SSA, predicate boundary, comparison lists and loop parameters
 faithfully describe the function. Rust also handles
-the cached templates, genesis, tactic, ordered witness names and final
-UTF-8 checks. It passes the original batch, cursor and pending cells back
-unchanged between calls, only after the consumer accepts each part.
+the cached templates, genesis, tactic and final UTF-8 checks. It checks
+the batch length and absolute range before starting. It requests the next
+part only after the consumer accepts the previous one.
 
 ## Scalar and register selection
 
@@ -1903,7 +1905,9 @@ order through the five in-memory byte streams. The [Rust host](src/selfhost.rs)
 supplies the vocabulary, source, genesis and tactic, formats errors and writes
 the named files. The full compiler invokes external tools separately.
 
-For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Each trace program borrows its own witness. Only replay supplies an independent input row. Verus connects every definition's paired text to a complete execution on its own witness. For replay, each new row uses the input at its absolute number minus the batch offset. A deferred row is checked at the cut and its exact cells come first in the next part. This relies on the Rust caller passing on the program, pending cells and batch unchanged. The proofs start at the supplied SSA and templates. Independent checkers verify the resulting proofs.
+For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Verus connects the definition name and both files to a complete execution on that definition's witness.
+
+[`ReplayBatch::part`](src/backend.rs) consumes the current batch state and returns a pair of files with the first absolute row number. If another part is needed, the returned state keeps the same program, input slice and starting number together with the next offset and the deferred row. Verus checks that the row belongs to that input and that the next part writes its exact conversions first. These proofs start at the supplied SSA and templates. Independent checkers verify the resulting proofs.
 
 [SSA rules](bootstrap/ssa.omega) give statement emission, witness preparation and replay one cursor. For example, if three predicate nodes precede the body, the first body statement reads slice index 0 and defines `t3`. The trace reads full table index 3. Verus checks the offsets and stop condition. Rust supplies the ordered slices and binds the corresponding nodes.
 

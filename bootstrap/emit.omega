@@ -147,15 +147,18 @@ fn proof_step(loaded:U64,recorded:U64) -> U64
     ensures result==select(loaded==0,1,select(recorded==0,2,3))
 { return select(loaded==0,1,select(recorded==0,2,3)); }
 
-// Bind the definition witness (0) or this replay input (1), including an
-// empty input. Check the prefix (0) before the input width (1). On
-// admission (2), start the row in phase zero with the guard enabled.
-fn row_start(replay:U64,inputs:U64,width:U64,prefix:U64,nodes:U64) -> Reg[4]
-    witness(replay=1,inputs=3,width=3,prefix=0,nodes=3) requires replay<=1
-    ensures result==[select(prefix<=nodes,select(select(replay<=0,inputs,width)==inputs,2,1),0),replay,0,1]
+// Source 0 binds the definition name and its witness together. Source 1
+// binds this replay input and its absolute name. Only a replay can resume
+// a saved row (3). Otherwise check shape (0) and arity (1) before recording (2).
+fn row_start(rows:U64,i:U64,held:U64,inputs:U64,width:U64,prefix:U64,nodes:U64) -> Reg[6]
+    witness(rows=18,i=1,held=0,inputs=3,width=3,prefix=0,nodes=3)
+    requires i<=18446744073709551614
+    ensures result==[select(select(rows==0,0,held)==0,select(prefix<=nodes,select(select(rows==0,inputs,width)==inputs,2,1),0),3),
+        select(rows==0,0,1),select(rows==0,0,i),i+1,0,1]
 {
-    let size=select(replay<=0,inputs,width);
-    return [select(prefix<=nodes,select(size==inputs,2,1),0),replay,0,1];
+    let size=select(rows==0,inputs,width);
+    let check=select(prefix<=nodes,select(size==inputs,2,1),0);
+    return [select(select(rows==0,0,held)==0,check,3),select(rows==0,0,1),select(rows==0,0,i),i+1,0,1];
 }
 
 // The second word is the SSA start for nodes or the table index for tests.
