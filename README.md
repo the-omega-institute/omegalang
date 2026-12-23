@@ -676,13 +676,17 @@ expression in the same scope. For example, on the second pass through
 `forall i in 0..2 => p[i] <= q[i]`, both sides use slot 1. Verus checks
 the cursor positions and that the [comparison rule](bootstrap/body.omega)
 receives the evaluator's register flags, widths and words in that order.
-Verus tracks the ordered pairs returned by the
-predicate reader before parsing the body. The assembled function must
+The parser uses the signature's own parameter table for preconditions
+and guards. Saved clauses extend that same table with the result.
+In [pull_site](bootstrap/rewrite.omega), `1 <= z` excludes wire zero
+and still permits an empty site list (`remaining == 0`). Swapping the
+first two bindings just for that comparison reverses both decisions.
+Verus checks the bindings used by each comparison, including during
+quantifier expansion. Restoring the table afterwards cannot hide a swap.
+The assembled function must
 keep those exact rows in order, followed by the missing width bounds
 from the same header. For two 8-bit inputs with `y >= x && y <= 255`,
 the reader keeps `x <= y` and `y <= 255` and adds just `x <= 255`.
-The host still supplies the tokens, scope, SSA bindings and table lengths
-and returns the rows from the requested predicate read.
 Verus also compares the final guard, success and fallback words, both
 postconditions, predicate length and countdown with the definition
 returned by the body reader. It checks the node order against the table
@@ -696,8 +700,9 @@ order, input count, output type and exact witness words read from that
 header. Swapping the inputs of a witnessed subtraction changes its meaning
 even when the types and lengths agree. The [Omega branch rule](bootstrap/validation.omega)
 requests separate storage for both the fallback body and its equality.
-The proof assumes Rust supplies the actual scopes, nodes and valid check
-table for each request. Verus checks the table order and cursor boundaries.
+The proof assumes Rust supplies the actual tokens, prior exports, SSA
+bindings and valid check table. Verus checks the table order and cursor
+boundaries.
 
 After the opening brace, [Omega](bootstrap/body.omega) schedules the
 body, result binding and saved contract together. An ordinary return
@@ -735,8 +740,7 @@ return reads one set of equations and takes the live value. For a flagged
 return the reader saves the success value and binds the fallback before
 checking the failure guard. That binding stays live for the failure
 equations. At exit the saved value comes first. Verus checks this order,
-the original parameters, both equation tables and both SSA outputs. Rust
-owns the tables and executes the requested reads.
+the original parameters, both equation tables and both SSA outputs.
 [Branch rules](bootstrap/validation.omega) select the scope, clause and
 node store. Only the success clause enables reuse of equivalent body
 expressions. Its guard complement reads the same store with reuse
@@ -750,9 +754,9 @@ compares the final shared node count with the count at body return.
 The fallback block and its equality must each end with zero nodes.
 A countdown reads the original two streams, returns parameter zero and
 advances the body by 22 tokens. The proofs assume [Rust](src/front.rs)
-supplies the actual tokens, signature and stores, honors each request
-for expression reuse, and reports cursor positions and store lengths
-accurately.
+lends the correct node stores, honors the requested expression cache
+settings and reports their lengths accurately. The expression reader
+passes the clause mode directly to selection.
 
 [Omega](bootstrap/body.omega) chooses the quantifier, range frame and
 grouping for a condition. Every lane borrows the index name from the

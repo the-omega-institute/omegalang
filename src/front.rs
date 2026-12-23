@@ -60,7 +60,6 @@ pub(crate) use column::Checks;
 
 #[derive(Clone, Copy)]
 struct Context<'a> {
-    eval: column::EvalScope<'a>,
     node_base: usize,
     checks: &'a RefCell<Checks>,
 }
@@ -154,70 +153,42 @@ impl column::ClauseHost for Bindings<'_> {
     }
 }
 
-struct Reading<'env> {
-    names: Symbols<Value>,
-    bindings: Bindings<'env>,
-    scope: Scope<'env>,
-}
+impl<'env> column::BodyHost for Bindings<'env> {
+    type Storage = (&'env RefCell<Checks>, usize);
 
-impl<'src: 'env, 'env> column::BodyHost<'src> for Reading<'env> {
-    type Block = Bindings<'env>;
-    type Storage = (Scope<'env>, &'env Types, &'env RefCell<Checks>, usize);
-
-    // verus-boundary a5038e1521ea6010a1ed98ed34283a5160bb91ac3838819a71fc08b21479901d Lend the declaration environment to the checked signature and allocate a fresh node store.
-    fn begin(store: Self::Storage, names: Symbols<Value>,
-        binding: Option<(&'src [u8],u64)>, bits: u16, pair: bool) -> Self
-    {
-        let (scope, types, checks, node_base) = store;
-        let context = Context {
-            eval: column::EvalScope { prior: None, binding, width: bits, types, pair, mode: 0 },
-            node_base, checks,
-        };
-        let bindings = Bindings { context, nodes: Nodes::new(), token: 0, retry: false };
-        Self { names, bindings, scope }
+    // verus-boundary c0f5c2be2177bde4e873695e340e588cfecdc72acb6ad7dc48603fc1c31ade8a Initialize the SSA table with the supplied check store and base.
+    fn start(store: Self::Storage) -> Self {
+        let (checks,node_base) = store;
+        let context = Context { node_base, checks };
+        Self { context, nodes: Nodes::new(), token: 0, retry: false }
     }
 
-    // verus-boundary 9f800022ecda902499a4cb8ae6e746efbd2b8eaff937397b135451b51a66a199 Return the node store and recorded checks for this definition.
+    // verus-boundary 6f6372c20d0e6508050bfd13bcb259ae7c40b17a6a64e6f57b23653806b09f32 Deliver the ordered nodes and accumulated checks.
     fn finish(self) -> (Vec<Node>, Checks) {
-        (self.bindings.nodes.ordered, self.bindings.context.checks.replace(column::empty_checks()))
+        (self.nodes.ordered, self.context.checks.replace(column::empty_checks()))
     }
 
-    // verus-boundary f2321812218eade661e7dc4e999e0e95c6433ee28d015dffc8d11408e7437c0b Supply the current parameter scope to the selected predicate and propagate lane-width use.
-    fn predicate(&mut self, at: &mut column::Cursor<'src>, used: &mut bool, _guard: bool) -> Result<column::ClauseRows> {
-        at.conditions(&self.names, &mut self.bindings, 0, &[], used)
+    // verus-boundary 020e703b6d64a3531aeffac0dc3eb77c56a0e2e2d2516d6f450215ba599f0c5e Lend the current append-only prefix of nodes.
+    fn predicate_nodes(&self) -> &[Node] { &self.nodes.ordered }
+
+    // verus-boundary 79d2dff3951715d56b1ed4dfced0bacbf81040cd4f664cf58d715d55f760dfa7 Record the accepted body length for contract checks.
+    fn seal(&mut self, size: usize) {
+        self.nodes.body_len = size;
     }
 
-    // verus-boundary 3428ca636fd666fe084bdb8e2c199d6336b3eeb77683adf3c3eb55f94f837efe Borrow the ordered predicate nodes produced by the current read.
-    fn predicate_nodes(&self) -> &[Node] { &self.bindings.nodes.ordered }
-
-    // verus-boundary 06fa91e2d974158968388658af3a23b74582e50e226814844d5783d65fd7f7fa Record the actual body length and transfer the original formal parameter table.
-    fn seal(&mut self, size: usize) -> Symbols<Value> {
-        self.bindings.nodes.body_len = size;
-        std::mem::replace(&mut self.names, column::symbols())
+    // verus-boundary 8a3cb672c7b01a9b96bae12de6e6cf6747ebc6cb6183850d3192264fdd317e50 Lend the SSA store with the requested cache setting and preserve existing nodes.
+    fn shared(&mut self, views: bool) -> &mut Self {
+        self.nodes.words = if views { WordCache::Pending } else { WordCache::Off };
+        self
     }
 
-    // verus-boundary fef96d9a361390a4dfa7a438cacb1b3d1c489cfa5efa9d4d71922fc85c520608 Transfer the formal table and the selected SSA store without copying parameter values.
-    fn take_block(&mut self, detached: bool) -> (Symbols<Value>, Self::Block) {
-        let empty = Bindings { context: self.bindings.context, nodes: Nodes::new(), token: 0, retry: false };
-        let block = if detached { empty } else { std::mem::replace(&mut self.bindings, empty) };
-        (std::mem::replace(&mut self.names, column::symbols()), block)
+    // verus-boundary e06745066bf287fc4cf31b5846431587e9d72394fd9e993a077b8d12fbb112df Allocate a fresh SSA store while retaining the check destination.
+    fn detached(&self) -> Self {
+        Self { context: self.context, nodes: Nodes::new(), token: 0, retry: false }
     }
 
-    // verus-boundary c152fe7565570f669270c79dc1c5c27996e9c6c25dcb1ceeba2bfdb7f54c606a Supply the signature, types and call scope before applying the generated block policy.
-    fn block_scope(&self) -> column::EvalScope<'_> {
-        column::EvalScope { prior: Some(self.scope), ..self.bindings.context.eval }
-    }
-
-    // verus-boundary 0094888ced0d982c57897fce0261f7943b34cc75230ab3c515e01e2e2aa1294c Restore the formal table and shared node store and report the observed node count.
-    fn restore_block(&mut self, names: Symbols<Value>, block: Self::Block, detached: bool) -> usize {
-        let count = block.nodes.ordered.len();
-        self.names = names;
-        if !detached { self.bindings = block; }
-        count
-    }
-
-    // verus-boundary bd17cdf00f9321eba853a7e90dd0ffd7811ff1ed755ddebce5edb9fbf9ee4c05 Format the first statement failure at the actual cursor.
-    fn block_error(at: &column::Cursor<'src>, e: column::StatementError<'_>) -> String {
+    // verus-boundary a759b702d38f9a80378728553e9e1b51088500f22ceaba9c2a15b60987525571 Format the first statement failure at the actual cursor.
+    fn block_error(at: &column::Cursor<'_>, e: column::StatementError<'_>) -> String {
         use column::StatementError::*;
         match e {
             Mark(mark, got) => format!("PARSE_ERROR: expected {}, got {got:?}", spelling(1, mark as usize)),
@@ -229,28 +200,23 @@ impl<'src: 'env, 'env> column::BodyHost<'src> for Reading<'env> {
             Expression(e) => at.expr_error(e),
         }
     }
-}
 
-impl<'src> column::ContractHost<'src> for Reading<'_> {
-    // verus-boundary 8f9480af974c92c6a87503eb6673f38c5b746e5fc70b47ff32a946d409474477 Evaluate one requested clause in its supplied scope and report the actual length of the selected store.
-    fn clause(&mut self, request: column::ContractRead, at: &mut column::Cursor<'src>,
-        names: &Symbols<Value>, guard: &[Bound],
-    ) -> Result<(column::ClauseRows, usize)> {
-        let column::ContractRead { calls, mode, detached, views } = request;
-        let mut isolated;
-        let host = if detached {
-            isolated = Bindings { context: self.bindings.context, nodes: Nodes::new(), token: 0, retry: false };
-            &mut isolated
-        } else {
-            &mut self.bindings
-        };
-        host.context.eval.prior = calls.then_some(self.scope);
-        host.context.eval.mode = mode;
-        if views { host.nodes.words = WordCache::Pending; }
-        // Postconditions cannot establish use of the signature's width.
-        let conditions = at.conditions(names, host, mode, guard, &mut false);
-        host.nodes.words = WordCache::Off;
-        conditions.map(|rows| (rows, host.nodes.ordered.len()))
+    // verus-boundary ed9ae62544ac42970e7234c8fbc12df7fd42e283ec4830db0919faa88c932272 Format the first clause error at the actual source position.
+    fn clause_error(at: &column::Cursor<'_>, e: column::ClauseError<'_>) -> String {
+        use column::ClauseError::*;
+        match e {
+            Header(e) => column::Cursor::header_at(at.peek(), e),
+            Eof => "PARSE_ERROR: unexpected end of file".into(),
+            Unsupported => "PROOF_GAP: unsupported postcondition".into(),
+            Shape(code) => Value::pair_error(code),
+            Relation(column::RelationError::Computed) => "PROOF_GAP: computed predicate operand".into(),
+            Relation(column::RelationError::Host(e)) => e,
+            Expression(e) => at.expr_error(e),
+            Coverage => "PROOF_GAP: guard coverage".into(),
+            Mismatch => "PROOF_GAP: failure guard differs from contract".into(),
+            Close => format!("PARSE_ERROR: expected ), got {:?}", at.peek()),
+            Depth => "CAPACITY: condition nesting".into(),
+        }
     }
 }
 
@@ -292,11 +258,11 @@ impl column::EvalHost for Bindings<'_> {
         self.retry = false;
     }
 
-    // verus-boundary f43b8784ed3870479fb26852255dbeabd80d1020d2fcd97e0bd71d3e27e97e22 Lend the current mode, body lengths, index and equivalences to one selection.
-    fn take_views(&mut self) -> (u64,usize,usize,&column::NodeIndex,column::Projections) {
+    // verus-boundary 6f2fc743f8a0be8b335318558731d16767accc3b63b42d5c19b99c8bec767f73 Lend the body lengths, index and equivalences to one selection.
+    fn take_views(&mut self) -> (usize,usize,&column::NodeIndex,column::Projections) {
         let nodes = &mut self.nodes;
         let views = std::mem::replace(&mut nodes.projections,column::projections());
-        (self.context.eval.mode,nodes.body_len,nodes.ordered.len(),&nodes.index,views)
+        (nodes.body_len,nodes.ordered.len(),&nodes.index,views)
     }
 
     // verus-boundary ff26c1a60df9b7dacb2d474a213b4e4257b1f82100b22ee5efdddd3fd759435e Restore the same table and the generated retry flag before binding any result node.
@@ -413,29 +379,6 @@ impl<'a> column::Cursor<'a> {
             Extent => "TYPE_ERROR: range must be nonempty and finite".into(),
         }
     }
-    // verus-boundary 19e39eb1493bcec6f34b01eebf38b8adfec5a28897cd052cd23dc37cf51c2598 Supply the lexical scope and format the first reported clause error.
-    fn conditions(
-        &mut self, names: &Symbols<Value>, host: &mut Bindings, mode: u64, guard: &[Bound], used: &mut bool,
-    ) -> Result<column::ClauseRows> {
-        use column::ClauseError::*;
-        host.token = self.position;
-        host.retry = false;
-        let scope = column::OperandScope { names, env: host.context.eval, lane: None };
-        self.clauses(host, used, scope, mode, guard)
-            .map_err(|e| match e {
-                Header(e) => Self::header_at(self.peek(), e),
-                Eof => "PARSE_ERROR: unexpected end of file".into(),
-                Unsupported => "PROOF_GAP: unsupported postcondition".into(),
-                Shape(code) => Value::pair_error(code),
-                Relation(column::RelationError::Computed) => "PROOF_GAP: computed predicate operand".into(),
-                Relation(column::RelationError::Host(e)) => e,
-                Expression(e) => self.expr_error(e),
-                Coverage => "PROOF_GAP: guard coverage".into(),
-                Mismatch => "PROOF_GAP: failure guard differs from contract".into(),
-                Close => format!("PARSE_ERROR: expected ), got {:?}", self.peek()),
-                Depth => "CAPACITY: condition nesting".into(),
-            })
-    }
     // verus-boundary fe1caad560a3d87acac85dbd18145ed019206f28cc7592502ced6f0fef626299 Format the first loop error with the original state spelling.
     fn loop_error(name: &str, e: column::LoopError<'_>) -> String {
         use column::LoopError::*;
@@ -472,16 +415,16 @@ fn declaration_error(e: DeclError<'_>) -> String {
 }
 
 impl<'a> column::GroupHost<'a> for Function {
-    // verus-boundary 83aac06a9c2b88e3eb3b96eb6467dc70c061e36395281ebbb533e6c92efba89f Read the same body with a fresh width binding and return its consumed span and retained node count.
+    // verus-boundary 353a4154f27c59effd073e3983a16192db9a75c9cae88a2411aafca8a17c213b Read the same body with a fresh width binding and return its consumed span and retained node count.
     fn read_body(prior: &column::Exports<'a,Self>, at: &mut column::Cursor<'a>, types: &Types, binding: Option<(&'a str,u64)>,
         first: usize, limit: usize, base: usize) -> Result<(Function,bool,usize)>
     {
         let name = at.peek();
         let checks = RefCell::new(column::empty_checks());
         let scope = Scope { exports: prior, first, limit };
-        let store = (scope, types, &checks, base);
+        let store = (&checks, base);
         let width = binding.map(|(key, v)| (key.as_bytes(), v));
-        at.read_function::<Reading>(types, width, &WORDS, store)
+        at.read_function::<Bindings>(types, width, scope, &WORDS, store)
             .map_err(|error| match error {
                 column::DefinitionError::Header(e) => column::Cursor::header_at(at.peek(), e),
                 column::DefinitionError::Body(state, e) => match e {
