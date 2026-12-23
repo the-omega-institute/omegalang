@@ -580,8 +580,16 @@ body in the supplied scope, reports its span and retained nodes, reads the
 original name, replaces just that name with the supplied UTF-8 spelling
 for an instance, and formats errors.
 
-Within a block, [Omega](bootstrap/body.omega) selects the action and
-the exact tokens before and after each expression. A `let` evaluates
+[Omega](bootstrap/body.omega) specifies the tokens around each expression.
+[One rule](bootstrap/tokens.omega) steps through statements, function
+bodies, saved contracts and countdowns. It decides when to stop, reject,
+advance or request a name or number. In `let a+x`, the reader captures
+`a` and reports the missing `=` at `+`, leaving the cursor at the start
+of the prefix. A bare `let` at the end of input reports unexpected EOF.
+Verus checks the first failure and its diagnostic against the original
+tokens. Rust supplies the tokens, stores the captured name and formats errors.
+
+A `let` evaluates
 its right side in the current scope, tries to bind the name and then
 checks the semicolon. Thus `let x=missing;` reports the unbound name
 even when `x` already exists. Each branch has its own locals.
@@ -1743,7 +1751,11 @@ a proven equivalent sum. The host must register every check and supply
 the correct projection pairs and contract phase.
 The directory can move up to 4,095 row numbers on a single insertion.
 
-The generated `symbol` rule checks whether a slot can be read or a name is fresh. Short names see only earlier functions in the current module block. Export names are unique across the workspace. Verus checks slot conversion and range decisions. Rust maps exact strings to slots and stores their values.
+The [Omega symbol rule](bootstrap/expr.omega) sees the declaration slot on a hit and zero on a miss, for both reads and bindings.
+For example, after `let ordered=x;`, the right side of `let ordered=ordered;` reads the existing slot.
+The binding then fails because that slot is already taken.
+Short names see only earlier functions in the current module block. Export names are unique across the workspace.
+Rust stores the sorted index separately from declaration order. [Verus](src/syntax.rs) checks both positions and that a rejected binding leaves the table unchanged.
 
 Rust, Verus, MM0, MM1 and SMT layouts share the generated `render_step`.
 It checks each raw value before narrowing it to a byte. For example,

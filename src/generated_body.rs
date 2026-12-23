@@ -587,27 +587,23 @@ pub fn omega_countdown(x: [u64; 1]) -> (bool, [u64; 26]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 25u64 && x[1] <= 44u64,
+    requires x[0] <= 26u64 && x[1] <= 44u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (x[0] as int) <= (21u64 as int) { 0u64 as int } else { 1u64 as int };
-                let t1 = if (40u64 as int) <= (x[1] as int) { 1u64 as int } else { 2u64 as int };
-                let t2 = if (x[1] as int) <= (40u64 as int) { t1 as int } else { 2u64 as int };
-                let t3 = if (x[1] as int) <= (39u64 as int) { 0u64 as int } else { t2 as int };
-                let t4 = if (x[1] as int) <= (40u64 as int) { 41u64 as int } else { x[1] as int };
-                let t5 = (t4 as int) - (41u64 as int);
-                r.1[0] == t0 && r.1[1] == t3 && r.1[2] == t5
+                let t0 = if (x[0] as int) <= (21u64 as int) { 22u64 as int } else { x[0] as int };
+                let t1 = (t0 as int) - (22u64 as int);
+                let t2 = if (x[1] as int) <= (40u64 as int) { 41u64 as int } else { x[1] as int };
+                let t3 = (t2 as int) - (41u64 as int);
+                r.1[0] == 22u64 && r.1[1] == t1 && r.1[2] == t3
             },
 ))]
 pub fn omega_loop_slot(x: [u64; 2]) -> (bool, [u64; 3]) {
-    assert!(x[0] <= 25u64 && x[1] <= 44u64);
-    let t0 = if x[0] <= 21u64 { 0u64 } else { 1u64 };
-    let t1 = if 40u64 <= x[1] { 1u64 } else { 2u64 };
-    let t2 = if x[1] <= 40u64 { t1 } else { 2u64 };
-    let t3 = if x[1] <= 39u64 { 0u64 } else { t2 };
-    let t4 = if x[1] <= 40u64 { 41u64 } else { x[1] };
-    let t5 = t4.checked_sub(41u64).unwrap();
-    (true, [t0, t3, t5])
+    assert!(x[0] <= 26u64 && x[1] <= 44u64);
+    let t0 = if x[0] <= 21u64 { 22u64 } else { x[0] };
+    let t1 = t0.checked_sub(22u64).unwrap();
+    let t2 = if x[1] <= 40u64 { 41u64 } else { x[1] };
+    let t3 = t2.checked_sub(41u64).unwrap();
+    (true, [22u64, t1, t3])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

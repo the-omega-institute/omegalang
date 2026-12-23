@@ -273,6 +273,41 @@ impl<T> Symbols<T> {
     }
 
 
+    // Keep the sorted position separate from the one-based declaration slot.
+    // The same Omega rule sees both hits and misses, on reads and insertions.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures
+            r.0.is_some() == (if bind { !self.contains(name@) && self.values.len() < 4096 }
+                else { self.contains(name@) }),
+            bind && r.0.is_some() ==> r.0.unwrap() == self.values.len() && self.gap(name@,r.1 as int),
+            !bind && r.0.is_some() ==> r.0.unwrap() < self.values.len() && self.keys@[r.0.unwrap() as int]@ == name@,
+            forall|i:int| !bind && 0 <= i < self.keys.len() && #[trigger] self.keys@[i]@ == name@
+                ==> r.0 == Some(i as usize),
+    ))]
+    fn resolve_symbol(&self, name: &[u8], bind: bool) -> (Option<usize>,usize) {
+        let (slot,p) = match self.find(name) {
+            Ok(p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|i:int| 0 <= i < self.keys.len()
+                        && #[trigger] self.keys@[i]@ == name@
+                        implies self.order@[p as int] == i by {
+                        let j = self.locate(i);
+                        self.unique(j, p as int);
+                    }
+                }
+                (self.order[p] as usize + 1,p)
+            }
+            Err(p) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { self.absent(name@,p as int); }
+                (0,p)
+            }
+        };
+        (symbol_slot(slot, 0, self.values.len(), bind),p)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(),
         ensures r.is_some() == self.contains(name.spec_bytes()),
@@ -282,25 +317,8 @@ impl<T> Symbols<T> {
                 ==> r == Some((i+1) as usize),
     ))]
     pub(crate) fn slot(&self, name: &str) -> Option<usize> {
-        match self.find(name.as_bytes()) {
-            Ok(p) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert forall|i:int| 0 <= i < self.keys.len()
-                        && #[trigger] self.keys@[i]@ == name.spec_bytes()
-                        implies self.order@[p as int] == i by {
-                        let j = self.locate(i);
-                        self.unique(j, p as int);
-                    }
-                }
-                Some(self.order[p] as usize + 1)
-            }
-            Err(_p) => {
-                #[cfg(verus_keep_ghost)]
-                proof! { self.absent(name.spec_bytes(),_p as int); }
-                None
-            }
-        }
+        let index = self.resolve_symbol(name.as_bytes(),false).0?;
+        Some(index + 1)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -310,8 +328,7 @@ impl<T> Symbols<T> {
                 ==> *r.unwrap() == self.values@[i],
     ))]
     pub(crate) fn get(&self, name: &str) -> Option<&T> {
-        let slot = self.slot(name)?;
-        let index = symbol_slot(slot, 0, self.values.len(), false)?;
+        let index = self.resolve_symbol(name.as_bytes(),false).0?;
         Some(&self.values[index])
     }
 
@@ -378,13 +395,7 @@ impl<T> Symbols<T> {
                 && final(self).values@ == old(self).values@.push(value),
     ))]
     fn try_bind(&mut self, name: Vec<u8>, value: T) -> Result<usize,Vec<u8>> {
-        let p = match self.find(&name) {
-            Ok(_) => return Err(name),
-            Err(p) => p,
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! { self.absent(name@,p as int); }
-        let Some(i) = symbol_slot(0, 0, self.values.len(), true) else { return Err(name) };
+        let (Some(i),p) = self.resolve_symbol(&name,true) else { return Err(name) };
         self.insert(p, name, value);
         Ok(i)
     }
@@ -2279,6 +2290,32 @@ verus! {
         if code == 40 { well_named(t,binding) } else { t.body == code }
     }
 
+    spec fn mark_error(ts: Seq<Token<'_>>, i: int, code: u64, binding: Option<(&[u8],u64)>,
+        err: StatementError<'_>) -> bool
+        recommends 0 <= i <= ts.len()
+    {
+        if code != 40 {
+            &&& i == ts.len() || ts[i].body != code
+            &&& err == StatementError::Mark(code, if i == ts.len() { "" } else { ts[i].raw })
+        } else if i == ts.len() {
+            err == StatementError::Eof
+        } else {
+            let t = ts[i];
+            if names_width(t.raw.spec_bytes(),binding) {
+                err == StatementError::Shadow(t.raw)
+            } else {
+                !well_named(t,binding) && err == StatementError::Invalid(t.raw)
+            }
+        }
+    }
+
+    spec fn first_bad_mark(ts: Seq<Token<'_>>, code: Seq<u64>,
+        binding: Option<(&[u8],u64)>, err: StatementError<'_>, i: int) -> bool {
+        &&& 0 <= i < code.len() && i <= ts.len()
+        &&& forall|j:int| 0 <= j < i ==> statement_match(#[trigger] ts[j],code[j],binding)
+        &&& mark_error(ts,i,code[i],binding,err)
+    }
+
     // Each entry records the exact expression span, scope and returned value.
     pub(crate) trait LocalTrace {
         spec fn evaluations(&self) -> Seq<(usize,usize,Symbols<Value>,Value)>;
@@ -2288,6 +2325,13 @@ verus! {
 pub(crate) trait LocalTrace {}
 #[cfg(not(verus_keep_ghost))]
 impl<T> LocalTrace for T {}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if i < ts.len() { ts[i as int].body } else { 0u64 },
+))]
+fn body_mark(ts: &[Token<'_>], i: usize) -> u64 {
+    if i < ts.len() { ts[i].body } else { 0 }
+}
 
 pub(crate) trait LocalHost<'a>: LocalTrace {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2303,54 +2347,78 @@ pub(crate) trait LocalHost<'a>: LocalTrace {
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)),
-            1 <= len <= 4, start + len <= 10,
+            1 <= code.len() <= 4,
+            forall|j:int| 0 <= j < code.len() ==> 1 <= #[trigger] code[j] <= 40 && (code[j] == 40 ==> j == 1),
         ensures
             r.is_err() ==> *old(self) == *final(self),
-            r.is_ok() == (len <= old(self).tokens.len() && forall|i:int| 0 <= i < len ==>
-                statement_match(#[trigger] old(self).tokens[i],code[start + i],binding)),
+            r.is_ok() == (code.len() <= old(self).tokens.len() && forall|i:int| 0 <= i < code.len() ==>
+                statement_match(#[trigger] old(self).tokens[i],code[i],binding)),
+            match r {
+                Ok(name) => name == if code.len() >= 2 && code[1] == 40 { Some(old(self).tokens[1].raw) } else { None },
+                Err(e) => exists|i:int| #[trigger] first_bad_mark(old(self).tokens@,code@,binding,e,i),
+            },
             r.is_ok() ==> suffix_of(*old(self),*final(self)) && well_marked(*final(self))
-                && marked_types(*final(self)) && final(self).position == old(self).position + len,
+                && marked_types(*final(self)) && final(self).position == old(self).position + code.len(),
     ))]
-    fn statement_marks(&mut self, code: &[u64;10], start: usize, len: usize,
-        binding: Option<(&[u8],u64)>) -> Result<(),StatementError<'a>>
+    fn statement_marks(&mut self, code: &[u64],
+        binding: Option<(&[u8],u64)>) -> Result<Option<&'a str>,StatementError<'a>>
     {
         use StatementError::*;
         let ts = self.tokens;
+        let mut captured = None;
+        let len = code.len();
         let mut i = 0;
-        while i < len {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(*self == *old(self) && ts == self.tokens),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self)),
-                verus_proof_expr!(start + len <= 10), i <= ts.len(), i <= len, len <= 4,
+                len == code.len(), i <= ts.len(), i <= len, 1 <= len, len <= 4,
+                verus_proof_expr!(captured == if i > 1 && code[1] == 40 { Some(ts[1].raw) } else { None }),
+                verus_proof_expr!(forall|j:int| 0 <= j < code.len() ==>
+                    1 <= #[trigger] code[j] <= 40 && (code[j] == 40 ==> j == 1)),
                 verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                    statement_match(#[trigger] ts[j],code[start + j],binding)),
+                    statement_match(#[trigger] ts[j],code[j],binding)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(len - i);
-            let want = code[start + i];
-            if i == ts.len() {
-                return Err(if want == 40 { Eof } else { Mark(want, "") });
-            }
-            let t = &ts[i];
-            if want == 40 {
-                match identifier(t.kind, t.operand, bound_spelling(t.raw,binding)) {
-                    1 => {}
-                    2 => return Err(Shadow(t.raw)),
-                    _ => return Err(Invalid(t.raw)),
+            let want = if i < len { code[i] } else { 0 };
+            let [event, _, next] = generated_tokens::omega_procedure_step([
+                i as u64, len as u64, len as u64, want, body_mark(ts, i), 0,
+            ]).1;
+            let error = match event {
+                0 => {
+                    self.take(i, Slot::Span).unwrap();
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        suffix_step(*old(self), *old(self), *self);
+                        type_suffix(*old(self), *old(self), *self);
+                    }
+                    return Ok(captured);
                 }
-            } else if t.body != want {
-                return Err(Mark(want, t.raw));
+                1 => Some(Mark(want, if i < ts.len() { ts[i].raw } else { "" })),
+                2 => None,
+                _ if i == ts.len() => Some(Eof),
+                _ => {
+                    let t = &ts[i];
+                    match identifier(t.kind, t.operand, bound_spelling(t.raw, binding)) {
+                        1 => { captured = Some(t.raw); None }
+                        2 => Some(Shadow(t.raw)),
+                        _ => Some(Invalid(t.raw)),
+                    }
+                }
+            };
+            if let Some(e) = error {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(mark_error(ts@,i as int,want,binding,e));
+                    assert(first_bad_mark(ts@,code@,binding,e,i as int));
+                    assert(exists|k:int| #[trigger] first_bad_mark(ts@,code@,binding,e,k));
+                }
+                return Err(e);
             }
-            i += 1;
+            i = next as usize;
         }
-        self.take(len, Slot::Span).unwrap();
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            suffix_step(*old(self), *old(self), *self);
-            type_suffix(*old(self), *old(self), *self);
-        }
-        Ok(())
     }
 }
 
@@ -2374,6 +2442,21 @@ verus! {
         }
     }
 
+    closed spec fn local_row(ts: Seq<Token<'_>>, origin: int, row: (usize,usize,Symbols<Value>,Value),
+        names: Symbols<Value>, pos: int, binding: Option<(&[u8],u64)>) -> bool
+    {
+        let (start,end,before,value) = row;
+        let i = start - origin;
+        &&& 3 <= i && start < end && end < origin + ts.len()
+        &&& ts[i-3].body == 1 && well_named(ts[i-2],binding) && ts[i-1].body == 2
+        &&& ts[end-origin].body == 3 && pos == end + 1
+        &&& !before.contains(ts[i-2].raw.spec_bytes())
+        &&& names.keys@.drop_last() == before.keys@
+        &&& names.keys@.len() == before.keys.len()+1
+        &&& names.keys@.last()@ == ts[i-2].raw.spec_bytes()
+        &&& names.values@ == before.values@.push(value)
+    }
+
     #[verifier::opaque]
     pub closed spec fn local_rows(ts: Seq<Token<'_>>, origin: int, initial: Symbols<Value>,
         rows: Seq<(usize,usize,Symbols<Value>,Value)>, names: Symbols<Value>, pos: int,
@@ -2382,18 +2465,23 @@ verus! {
     {
         if rows.len() == 0 { pos == origin && names == initial }
         else {
-            let (start,end,before,value) = rows.last();
-            let i = start - origin;
-            &&& 3 <= i && start < end && end < origin + ts.len()
-            &&& ts[i-3].body == 1 && well_named(ts[i-2],binding) && ts[i-1].body == 2
-            &&& ts[end-origin].body == 3 && pos == end + 1
-            &&& !before.contains(ts[i-2].raw.spec_bytes())
-            &&& names.keys@.drop_last() == before.keys@
-            &&& names.keys@.len() == before.keys.len()+1
-            &&& names.keys@.last()@ == ts[i-2].raw.spec_bytes()
-            &&& names.values@ == before.values@.push(value)
+            let (start,_,before,_) = rows.last();
+            &&& local_row(ts,origin,rows.last(),names,pos,binding)
             &&& local_rows(ts,origin,initial,rows.drop_last(),before,start-3,binding)
         }
+    }
+
+    // Unfold the recursive trace once, outside the block loop and its sorted index.
+    proof fn extend_locals(ts: Seq<Token<'_>>, origin: int, initial: Symbols<Value>,
+        rows: Seq<(usize,usize,Symbols<Value>,Value)>, names: Symbols<Value>, pos: int,
+        binding: Option<(&[u8],u64)>)
+        requires
+            rows.len() > 0,
+            local_row(ts,origin,rows.last(),names,pos,binding),
+            local_rows(ts,origin,initial,rows.drop_last(),rows.last().2,rows.last().0-3,binding),
+        ensures local_rows(ts,origin,initial,rows,names,pos,binding),
+    {
+        reveal(local_rows);
     }
 
     pub open spec fn block_return(ts: Seq<Token<'_>>, branch: u64, start: int, end: int,
@@ -2466,9 +2554,10 @@ impl<'a> Cursor<'a> {
     fn read_statement<H: LocalHost<'a>>(&mut self, names: &mut Symbols<Value>,
         host: &mut H, code: [u64;10], branch: u64, binding: Option<(&[u8],u64)>) -> Result<Option<Value>,StatementError<'a>>
     {
+        #[cfg(verus_keep_ghost)]
         let ts = self.tokens;
         if code[0] == 0 { return Err(StatementError::Loop); }
-        self.statement_marks(&code,3,code[1] as usize,binding)?;
+        let captured = self.statement_marks(&code[3..3 + code[1] as usize], binding)?;
         #[cfg(verus_keep_ghost)]
         let head: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
         let value = match host.expression(self,names) {
@@ -2484,15 +2573,15 @@ impl<'a> Cursor<'a> {
             assert(ext_equal(host.evaluations().drop_last(),old(host).evaluations()));
             assert(host.evaluations().last() == (head@.position,tail@.position,*names,value));
         }
-        let result = if code[0] == 1 {
+        let result = if let Some(name) = captured {
             let mut key = Vec::new();
-            key.extend_from_slice(ts[1].raw.as_bytes());
+            key.extend_from_slice(name.as_bytes());
             if names.bind(key,value).is_none() { return Err(StatementError::Reassignment); }
             #[cfg(verus_keep_ghost)]
             proof! { assert(ext_equal(names.keys@.drop_last(),old(names).keys@)); }
             None
         } else { Some(value) };
-        self.statement_marks(&code,7,code[2] as usize,binding)?;
+        self.statement_marks(&code[7..7 + code[2] as usize], binding)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             suffix_step(*old(self),tail@,*self);
@@ -2563,7 +2652,7 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             let entry: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
             let ts = self.tokens;
-            let code = statement(if ts.is_empty() { 0 } else { ts[0].body },branch);
+            let code = statement(body_mark(ts, 0), branch);
             let action = generated_validation::omega_block_names([
                 code[0],count as u64,names.values.len() as u64,
             ]).1[0];
@@ -2589,10 +2678,8 @@ impl<'a> Cursor<'a> {
                     assert(host.evaluations().last().2 == prior@);
                     assert(ext_equal(names.keys@.take(count as int),prior@.keys@.take(count as int)));
                     assert(ext_equal(names.values@.take(count as int),prior@.values@.take(count as int)));
-                    assert(local_rows(all@,old(self).position as int,*old(names),host.evaluations(),
-                        *names,self.position as int,binding)) by {
-                        reveal(local_rows);
-                    }
+                    extend_locals(all@,old(self).position as int,*old(names),host.evaluations(),
+                        *names,self.position as int,binding);
                 } else {
                     let (start,end,_,_) = host.evaluations().last();
                     lift_return(*old(self),entry@,branch,start as int,end as int,self.position as int);
@@ -2758,8 +2845,7 @@ impl Procedure {
         let op = self.code[self.at];
         let (_, [event, saved, next]) = generated_tokens::omega_procedure_step([
             self.at as u64, self.code[0], self.code[1], op,
-            if body.tokens.is_empty() { 0 } else { body.tokens[0].body },
-            if post.tokens.is_empty() { 0 } else { post.tokens[0].body },
+            body_mark(body.tokens, 0), body_mark(post.tokens, 0),
         ]);
         self.at = next as usize;
         let c = if saved == 1 { post } else { body };
@@ -2770,7 +2856,7 @@ impl Procedure {
                 c.take(1, Slot::Span).unwrap();
                 Ok(Some(Phase::Matched))
             }
-            _ => Ok(Some(branch(saved == 1, op))),
+            request => Ok(Some(branch(saved == 1, request))),
         }
     }
 }
@@ -3042,18 +3128,17 @@ verus! {
     ensures ext_equal(r, loop_codes(post@)),
 ))]
 fn countdown(post: &[Token<'_>]) -> [u64; 26] {
-    let look = if post.len() > 2 { post[2].body } else { 0 };
-    generated_body::omega_countdown([look]).1
+    generated_body::omega_countdown([body_mark(post, 2)]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires i < 26, code <= 44,
-    ensures r.0 == (i >= 22), r.1 == (if code < 40 { 0int } else if code == 40 { 1 } else { 2 }),
+    requires i <= 26, code <= 44,
+    ensures r.0 == 22, r.1 == (if i < 22 { 0int } else { i - 22 }),
         r.2 < 4, code > 40 ==> r.2 == code - 41,
 ))]
-fn loop_slot(i: usize, code: u64) -> (bool, u64, usize) {
-    let (_, [post, kind, field]) = generated_body::omega_loop_slot([i as u64, code]);
-    (post == 1, kind, field as usize)
+fn loop_slot(i: usize, code: u64) -> (usize, usize, usize) {
+    let [split, offset, field] = generated_body::omega_loop_slot([i as u64, code]).1;
+    (split as usize, offset as usize, field as usize)
 }
 
 impl<'a> Cursor<'a> {
@@ -3084,7 +3169,7 @@ impl<'a> Cursor<'a> {
         let codes = countdown(post);
         let mut values = [0, 0, 0, 1];
         let mut i = 0;
-        while i < 26 {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(*self == *old(self)), verus_proof_expr!(body == self.tokens),
@@ -3103,42 +3188,50 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((26 - i,));
-            let code = codes[i];
-            let (saved, kind, field) = loop_slot(i, code);
-            let (ts, j) = if saved { (post, i - 22) } else { (body, i) };
-            if j >= ts.len() {
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(!loop_at(body@, post@, i as int, name.spec_bytes(), binding).is_some()); }
-                return Err(if kind == 2 { LoopError::Eof } else { LoopError::Expected(code, "") });
-            }
-            let raw = ts[j].raw;
-            if kind == 2 {
-                let Some(n) = number_argument(raw.as_bytes(), binding, false, false).0
-                    else { return Err(LoopError::Literal); };
-                values[field] = n;
-            } else {
-                let ok = if kind == 1 { name_order(raw.as_bytes(), name.as_bytes()) == 0 }
-                    else { ts[j].body == code };
-                if !ok {
+            let code = if i < codes.len() { codes[i] } else { 0 };
+            let (split, offset, field) = loop_slot(i, code);
+            let [event, saved, next] = generated_tokens::omega_procedure_step([
+                i as u64, codes.len() as u64, split as u64, code, body_mark(body, i), body_mark(post, offset),
+            ]).1;
+            let (ts, j) = if saved == 1 { (post, offset) } else { (body, i) };
+            match event {
+                0 => {
+                    if !contract_accept(true, post.len() - offset, 0, 0) { return Err(LoopError::Suffix); }
+                    self.tokens = &body[split..];
+                    self.position += split;
+                    return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
+                }
+                1 => {
                     #[cfg(verus_keep_ghost)]
-                    proof! {
-                        assert(!loop_at(body@, post@, i as int, name.spec_bytes(), binding).is_some());
-                        assert(!(forall|k: int| 0 <= k < 26 ==>
-                            #[trigger] loop_at(body@, post@, k, name.spec_bytes(), binding).is_some()));
+                    proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
+                    return Err(LoopError::Expected(code, if j < ts.len() { ts[j].raw } else { "" }));
+                }
+                2 => {}
+                40 => {
+                    let raw = if j < ts.len() { ts[j].raw } else { "" };
+                    if j >= ts.len() || name_order(raw.as_bytes(), name.as_bytes()) != 0 {
+                        #[cfg(verus_keep_ghost)]
+                        proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
+                        return Err(LoopError::Expected(code, raw));
                     }
-                    return Err(LoopError::Expected(code, raw));
+                }
+                _ => {
+                    if j >= ts.len() {
+                        #[cfg(verus_keep_ghost)]
+                        proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
+                        return Err(LoopError::Eof);
+                    }
+                    let Some(n) = number_argument(ts[j].raw.as_bytes(), binding, false, false).0
+                        else { return Err(LoopError::Literal); };
+                    values[field] = n;
                 }
             }
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(loop_at(body@, post@, i as int, name.spec_bytes(), binding).is_some());
             }
-            i += 1;
+            i = next as usize;
         }
-        if !contract_accept(true, post.len() - 4, 0, 0) { return Err(LoopError::Suffix); }
-        self.tokens = &body[22..];
-        self.position += 22;
-        Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] })
     }
 }
 
