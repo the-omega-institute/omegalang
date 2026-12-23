@@ -788,6 +788,7 @@ const REPLAY_LABEL: u64 = 4;
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires form <= 4,
     ensures preserves(old(out)@,final(out)@),
+        r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> match form {
             0 => row_text(t@,4,seq![x@,y@],old(out)@,final(out)@),
             1 => row_text(t@,3,seq![x@],old(out)@,final(out)@),
@@ -815,6 +816,7 @@ fn proof_frame(out: &mut Vec<u8>, t: &ProofTemplates, form: u64, x: &[u8], y: &[
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2, plan.index_count == (if slot == 1 { 1int } else { 0 }),
     ensures r.is_ok() ==> theorem_name(t@,slot as int,i as int,label@,r.unwrap()@),
+        r.is_err() ==> r.unwrap_err() is Layout,
 ))]
 fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label: &[u8])
     -> Result<Vec<u8>, PairError>
@@ -846,6 +848,7 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row < 10,
     ensures preserves(old(out)@,final(out)@),
+        r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> row_text(t@, row as int, Fields::Parts(fields).values(),
                                     old(out)@, final(out)@),
 ))]
@@ -929,6 +932,7 @@ verus! {
     requires i < _len, 2 <= _len <= 4072,
         slot == if i == 0 { 0int } else if i + 1 == _len { 2 } else { 1 },
     ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
+        r.is_err() ==> (r.unwrap_err() is Layout || r.unwrap_err() is Capacity),
         r.is_ok() ==> paired(t@,c,label@,i as int,_len as int,
             old(target)@,final(target)@,old(proof)@,final(proof)@),
 ))]
@@ -1001,7 +1005,8 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
 
 // Both files commit the entire conversion sequence, or neither does.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> 2 <= cells.len() <= 4072 && pairs(t@,cells@,label@,cells.len() as int,
+    ensures r.is_err() ==> !(r.unwrap_err() is Term),
+        r.is_ok() ==> 2 <= cells.len() <= 4072 && pairs(t@,cells@,label@,cells.len() as int,
             old(target)@,final(target)@,old(proof)@,final(proof)@),
         r.is_err() ==> final(target)@ == old(target)@ && final(proof)@ == old(proof)@,
 ))]

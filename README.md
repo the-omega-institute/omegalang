@@ -1257,7 +1257,10 @@ formats the supplied values without checking template numbers again.
 [Verus](src/backend.rs) checks the template columns and the entire
 `write_trace` loop. Every successful pair uses the same theorem name
 at the same position, both original operands and the exact signed result.
-An error restores both buffers to their contents before this trace.
+Each pair starts with zero carry or borrow. Verus rules out an arithmetic
+term error for the supplied operands. Slot, layout and capacity errors
+remain possible. An error restores both buffers to their contents before
+this trace.
 The proof of each pair starts with the supplied label and cells.
 
 For each complete row, `row_space` returns an action and the new count.
