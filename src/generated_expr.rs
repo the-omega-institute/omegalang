@@ -369,15 +369,15 @@ pub fn omega_materialize(x: [u64; 7]) -> (bool, [u64; 1]) {
     requires x[0] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (x[1] as int) <= (x[2] as int) { 1u64 as int } else { 0u64 as int };
+                let t0 = if (x[1] as int) <= (x[2] as int) { x[3] as int } else { 0u64 as int };
                 let t1 = if (1u64 as int) <= (x[0] as int) { t0 as int } else { 0u64 as int };
                 let t2 = if (x[0] as int) <= (1u64 as int) { t1 as int } else { 0u64 as int };
                 r.1[0] == t2
             },
 ))]
-pub fn omega_literal_fits(x: [u64; 3]) -> (bool, [u64; 1]) {
+pub fn omega_literal_next(x: [u64; 4]) -> (bool, [u64; 1]) {
     assert!(x[0] <= 2u64);
-    let t0 = if x[1] <= x[2] { 1u64 } else { 0u64 };
+    let t0 = if x[1] <= x[2] { x[3] } else { 0u64 };
     let t1 = if 1u64 <= x[0] { t0 } else { 0u64 };
     let t2 = if x[0] <= 1u64 { t1 } else { 0u64 };
     (true, [t2])

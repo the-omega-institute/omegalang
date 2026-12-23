@@ -102,13 +102,13 @@ fn materialize(bits:U64,reg:U64,n:U64,width:U64,target:U64,count:U64,fits:U64) -
     return select(fits==1,plan,0);
 }
 
-// Unsized lanes must be constants and fit before any word is copied.
-fn literal_fits(origin:U64,value:U64,cap:U64) -> U64
-    witness(origin=1,value=255,cap=255)
+// Only an in-range constant may advance the cursor. Zero rejects.
+fn literal_next(origin:U64,value:U64,cap:U64,next:U64) -> U64
+    witness(origin=1,value=255,cap=255,next=1)
     requires origin<=2
-    ensures result==select(origin==1,select(value<=cap,1,0),0)
+    ensures result==select(origin==1,select(value<=cap,next,0),0)
 {
-    return select(origin==1,select(value<=cap,1,0),0);
+    return select(origin==1,select(value<=cap,next,0),0);
 }
 
 // 3 is plain subtraction, 4 and 5 are the low word and the borrow.

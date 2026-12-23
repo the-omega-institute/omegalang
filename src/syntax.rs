@@ -3982,7 +3982,7 @@ impl Register {
         }
         if c.take(1, Slot::Operand(sep)).is_err() { return Err(ExprError::Comma); }
         let bits = next as u16;
-        let fits = literals_fit(0, bits, &[Atom::Const(high)]);
+        let fits = literals_fit(true, 0, bits, &[Atom::Const(high)]);
         let room = check_room(self.lanes.len() + 2, 64);
         let end = generated_terminal::omega_lane_end([sep, room as u64, fits as u64]).1[0];
         self.bits = bits;
@@ -5969,14 +5969,6 @@ pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: boo
     count != 0
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires target <= 4096,
-    ensures r == (if source != 0 { 0int } else if target > 64 { 64 } else { target as int }),
-))]
-pub fn literal_width(source: u16, target: u16) -> u8 {
-    generated_operand::omega_literal_width([source as u64, target as u64]).1[0] as u8
-}
-
 /// Width zero marks a conflict. The left shape determines the proposed
 /// storage. Both operands must still match it, including the register tag.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6044,42 +6036,38 @@ pub fn resolve(left: Type, right: Type, target: Type, fits: bool) -> (u64, usize
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (match a { Atom::Const(n) => n <= cap, _ => false }),
-))]
-pub fn literal_fits(a: Atom, cap: u64) -> bool {
-    let (origin, value) = key(a);
-    let (_, [ok]) = generated_expr::omega_literal_fits([origin, value, cap]);
-    ok == 1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires bits <= 4096,
-    ensures r == (source != 0 || bits == 0 ||
+    ensures r == (prior && (source != 0 || bits == 0 ||
         forall|j: int| 0 <= j < lanes@.len() ==> match #[trigger] lanes@[j] {
             Atom::Const(n) => n <= word_cap(if bits > 64 { 64u16 } else { bits }),
             _ => false,
-        }),
+        })),
 ))]
-pub fn literals_fit(source: u16, bits: u16, lanes: &[Atom]) -> bool {
-    let width = literal_width(source, bits);
-    if width == 0 { return true; }
+fn literals_fit(prior: bool, source: u16, bits: u16, lanes: &[Atom]) -> bool {
+    let [width, count] = generated_operand::omega_literal_scan([
+        prior as u64, source as u64, bits as u64, lanes.len() as u64,
+    ]).1;
+    let count = count as usize;
     let cap = limit(width as u16);
-    let mut i = 0;
-    while i < lanes.len() {
+    let mut i = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= lanes.len(), source == 0, bits != 0,
+            i <= count, count <= lanes.len(),
+            verus_proof_expr!(count == if prior && source == 0 && bits > 0 { lanes.len() } else { 0usize }),
             verus_proof_expr!(cap == word_cap(if bits > 64 { 64u16 } else { bits })),
             verus_proof_expr!(forall|j: int| 0 <= j < i ==> match #[trigger] lanes@[j] {
                 Atom::Const(n) => n <= cap, _ => false,
             }),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(lanes.len() - i);
-        if !literal_fits(lanes[i], cap) { return false; }
-        i += 1;
+        verus_builtin::decreases(count - i);
+        let Some((slot,_,_,next)) = node_step(0,i,count,0) else { return prior; };
+        let (origin, value) = key(lanes[slot]);
+        let [advance] = generated_expr::omega_literal_next([origin, value, cap, next as u64]).1;
+        if advance == 0 { return false; }
+        i = advance as usize;
     }
-    true
 }
 
 #[cfg(verus_keep_ghost)]
@@ -6145,28 +6133,34 @@ impl Value {
     ))]
     pub fn typed(self, ty: Type) -> Option<Self> {
         let count = ty.slots;
-        let fits = literals_fit(self.bits, ty.bits, &self.lanes);
+        let fits = literals_fit(true, self.bits, ty.bits, &self.lanes);
         let plan = generated_expr::omega_materialize([
             self.bits as u64, self.reg as u64, self.lanes.len() as u64, ty.bits as u64,
             ty.reg as u64, count as u64, fits as u64,
         ]).1[0];
         if plan == 0 { return None; }
+        #[cfg(verus_keep_ghost)]
+        let input: Ghost<Value> = verus_exec_expr!(Ghost(self));
         let mut lanes = self.lanes;
-        if plan == 2 {
+        loop {
             #[cfg(verus_keep_ghost)]
-            let low = lanes[0];
-            while lanes.len() < count {
-                #[cfg(verus_keep_ghost)]
-                verus_builtin::invariant([
-                    plan == 2, count <= 64, 1 <= lanes.len(), lanes.len() <= count,
-                    verus_proof_expr!(lanes@[0] == low),
-                    verus_proof_expr!(forall|j: int| 1 <= j < lanes.len() ==> lanes@[j] == Atom::Const(0)),
-                ]);
-                #[cfg(verus_keep_ghost)]
-                verus_builtin::decreases(count - lanes.len());
-                let zero = limb_source(plan, &lanes, lanes.len());
-                lanes.push(zero);
-            }
+            verus_builtin::invariant([
+                count <= 64, 1 <= lanes.len(), lanes.len() <= count,
+                verus_proof_expr!(lanes.len() < count ==> plan == 2 && input@.lanes.len() == 1),
+                verus_proof_expr!(forall|j: int| 0 <= j < lanes.len() ==>
+                    #[trigger] lanes@[j] == word_at(input@,j)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                lanes.len() == count,
+                verus_proof_expr!(forall|j: int| 0 <= j < count ==>
+                    #[trigger] lanes@[j] == word_at(input@,j)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(count - lanes.len());
+            let Some((slot,_,_,_)) = node_step(0,lanes.len(),count,0) else { break; };
+            let zero = limb_source(plan, &lanes, slot);
+            lanes.push(zero);
         }
         Some(Value { reg: ty.reg, bits: ty.bits, lanes })
     }
@@ -6227,8 +6221,8 @@ verus! {
 ))]
 pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Result<Pair<'a>, u64> {
     let target = expression_type(left.ty(), right.ty(), default);
-    let fits = literals_fit(left.bits, target.bits, &left.lanes)
-        && literals_fit(right.bits, target.bits, &right.lanes);
+    let first = literals_fit(true, left.bits, target.bits, &left.lanes);
+    let fits = literals_fit(first, right.bits, target.bits, &right.lanes);
     let (path, count, a, b) = resolve(left.ty(), right.ty(), target, fits);
     if path < 4 { return Err(path); }
     Ok(Pair { left, right, plans: (a, b), bits: target.bits, count })
@@ -8464,7 +8458,7 @@ impl Table<'_> {
                 return Err(TableError::Host(e));
             }
             if let Self::Register(lanes, source) = self {
-                if !literals_fit(source, bits, lanes) { return Err(TableError::Literal); }
+                if !literals_fit(true, source, bits, lanes) { return Err(TableError::Literal); }
             }
             self.at(count)
         } else {

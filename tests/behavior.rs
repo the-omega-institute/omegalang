@@ -10641,6 +10641,35 @@ fn literal_equality_and_order_retain_high_words() {
 }
 
 #[test]
+fn literal_scan_checks_the_last_lane_and_preserves_a_left_failure() {
+    use column::{Atom::*, Type, Value, pair};
+    let src = "fn edge(x:Nat[8])->Nat[8] witness(x=1) requires x<=1
+        ensures result==255 {return 255;}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in [0, 1] {
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), (true, vec![255]));
+        assert_eq!(circuit.observe(&[x]).unwrap(), (true, vec![255]));
+    }
+    assert_eq!(front::parse(&src.replace("255", "256")).unwrap_err(), "TYPE_ERROR: return shape");
+
+    let ty = Type { reg: true, slots: 64, bits: 8 };
+    let typed = Value { reg: true, bits: 8, lanes: (0..64).map(Param).collect() };
+    let valid = Value { reg: true, bits: 0, lanes: vec![Const(255); 64] };
+    assert_eq!(pair(&valid, &typed, 8).unwrap().at(63), (Const(255), Param(63)));
+    for bad in [Const(256), Const(u64::MAX), Param(0), Temp(0)] {
+        let mut invalid = valid.clone();
+        invalid.lanes[63] = bad;
+        assert!(invalid.clone().typed(ty).is_none());
+        for other in [&typed, &valid] {
+            assert!(matches!(pair(&invalid, other, 8), Err(1)));
+            assert!(matches!(pair(other, &invalid, 8), Err(1)));
+        }
+    }
+}
+
+#[test]
 fn literal_bindings_reject_out_of_range_and_mixed_shapes() {
     for pair in ["x<=256", "256>=x", "256<=x", "x>=256"] {
         let src = format!("fn small(x:Nat[8])->Nat[8] witness(x=0) requires {pair}
