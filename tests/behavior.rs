@@ -6472,6 +6472,32 @@ fn reflexive_call_uses_checked_units_for_the_substituted_word() {
 }
 
 #[test]
+fn a_reflexive_call_rebinds_its_operand_and_goal_after_nand_substitution() {
+    let source = "fn pick(x:U64,y:U64)->U64
+        witness(x=0,y=1) requires x<=x
+        ensures result==select(x<=y,y,x)
+        {return select(x<=y,y,x);}
+    fn nested(x:U64,y:U64)->U64
+        witness(x=1,y=3) requires x<=127
+        ensures result==pick(y,x+x)
+        {let t=x+x; return pick(y,t);}";
+    let f = front::parse(source).unwrap().pop().unwrap();
+    assert_eq!(check_reason(&f,(column::Atom::Param(1),column::Atom::Param(1))),Some("call precondition"));
+    proof::validate(&f).unwrap();
+    let b = finite::encode(&f).unwrap();
+    assert_eq!(b.substitution.as_ref().unwrap().sites,64);
+    assert_public_images(&b);
+    omegamm0_core::verify_finite(&b.ocirc,&b.witness,&b.lrat).unwrap();
+    for x in [0,1,63,127] {
+        for y in [0,2*x,2*x+1,u64::MAX] {
+            let expected = (true,vec![(2*x).max(y)]);
+            assert_eq!(b.observe(&[x,y]).unwrap(),expected);
+            assert_eq!(native::interpret(&f,&[x,y]).unwrap(),expected);
+        }
+    }
+}
+
+#[test]
 fn wiring_order_and_result_arms_agree_with_integers() {
     use column::{Atom::*, Node::Select};
     let rules = front::parse(include_str!("../bootstrap/wiring.omega")).unwrap();
@@ -7329,86 +7355,130 @@ fn substitution_stops_at_the_first_failed_transfer() {
 
 #[test]
 fn private_proof_rows_follow_the_public_prefix_and_cannot_use_missing_images() {
-    use column::{proof_ports, proof_row, map_ports, WireImages};
+    use column::{proof_ports, proof_rows, map_ports, WireImages};
     struct Map(u16);
     impl WireImages for Map {
         fn lookup(&self, w: u16) -> Option<u16> { (w != self.0).then_some(w+3) }
     }
     assert_eq!(proof_ports(0, [1;7]).0, [0;3]);
     let mut roots = vec![1,2,3];
-    let mut pos = roots.len();
-    let mut sizes = [2,1,1,1,1,1,1];
-    let all = proof_ports(1, sizes).1;
-    for (i,n) in [2,3,5,1,1,1,65].into_iter().enumerate() {
-        let original = sizes[i];
-        sizes[i] = 0;
-        let groups = proof_ports(1, sizes).1;
-        assert_eq!(groups[i].kind, 0);
-        assert_eq!(groups[i].end(pos), Some(pos));
-        sizes[i] = original;
-        assert_eq!(all[i].kind, (i+1) as u64);
-        let end = all[i].end(pos).unwrap();
-        assert_eq!(end,pos+n);
-        let mut row: Vec<u16> = (pos+1..=pos+n).map(|x| x as u16).collect();
-        assert!(proof_row(&mut roots,&mut pos,&mut row,false,end));
-        assert_eq!(map_ports(&mut roots.clone(),&Map(pos as u16)),Err(pos as u16));
-    }
-    map_ports(&mut roots, &Map(0)).unwrap();
-    pos = 3;
-    let total = roots.len();
-    for n in [2,3,5,1,1,1,64,1] {
-        let mut row = vec![0;n];
-        let start = pos;
-        assert!(proof_row(&mut roots,&mut pos,&mut row,true,total));
-        assert_eq!(row, (start+4..=start+3+n).map(|i| i as u16).collect::<Vec<_>>());
-    }
-    assert_eq!(pos, roots.len());
-    let mut short = [11];
-    assert!(!proof_row(&mut roots,&mut pos,&mut short,true,total));
-    assert_eq!(short,[11]);
-    assert_eq!(pos,roots.len());
-    let saved = roots.clone();
+    let sizes = [2,2,1,1,2,1,2];
+    let groups = proof_ports(1, sizes).1;
     for bind in [false,true] {
-        let mut past = usize::MAX;
-        assert!(!proof_row(&mut roots,&mut past,&mut short,bind,usize::MAX));
-        assert_eq!((past,short),(usize::MAX,[11]));
+        let mut rows = proof_rows(groups,3).unwrap();
+        let mut pos = 3;
+        for (i,width) in [1,3,5,1,1,1,65].into_iter().enumerate() {
+            let end = pos + sizes[i]*width;
+            for j in 0..sizes[i] {
+                let (g,index,limit) = rows.next().unwrap();
+                assert_eq!((g.kind,index,limit), ((i+1) as u64,j,end));
+                let base = pos as u16 + if bind { 4 } else { 1 };
+                let expected: Vec<_> = (base..base+width as u16).collect();
+                let mut value = if bind { vec![0;width] } else { expected.clone() };
+                let mut key = value.split_off(width-usize::from(matches!(i,3|5|6)));
+                let begin = pos;
+                assert!(g.transfer(&mut roots,&mut pos,&mut key,&mut value,bind,limit));
+                assert_eq!(pos,begin+width);
+                assert_eq!([value,key].concat(),expected);
+                assert_eq!(roots[begin..pos],expected);
+                if !bind {
+                    assert_eq!(map_ports(&mut roots.clone(),&Map(pos as u16)),Err(pos as u16));
+                }
+            }
+        }
+        assert_eq!(rows.next(),None);
+        assert_eq!(pos,roots.len());
+        if !bind { map_ports(&mut roots,&Map(0)).unwrap(); }
+    }
+    assert_eq!(&roots[..3], &[4,5,6]);
+    let saved = roots.clone();
+    for (start,bind) in [(roots.len(),true),(0,false),(usize::MAX,false),(usize::MAX,true)] {
+        let mut pos = start;
+        let mut value = [11];
+        assert!(!groups[0].transfer(&mut roots,&mut pos,&mut [],&mut value,bind,usize::MAX));
+        assert_eq!((pos,value),(start,[11]));
         assert_eq!(roots,saved);
     }
 }
 
 #[test]
-fn proof_groups_cannot_borrow_the_next_groups_pins() {
-    use column::{proof_ports, proof_row};
-    let groups = proof_ports(2,[0,1,1,0,0,0,0]).1;
-    let first = groups[1].end(3).unwrap();
-    let last = groups[2].end(first).unwrap();
-    assert_eq!((first,last),(6,11));
-    // Four plus four fits the table but crosses the 3 + 5 boundary.
-    for bind in [false,true] {
-        let mut roots: Vec<u16> = (1..=if bind {last as u16} else {3}).collect();
-        let saved = roots.clone();
-        let mut row = [90;4];
-        let mut pos = 3;
-        assert!(!proof_row(&mut roots,&mut pos,&mut row,bind,first));
-        assert_eq!((pos,row),(3,[90;4]));
-        assert_eq!(roots,saved);
-        assert!(proof_row(&mut roots,&mut pos,&mut row[..3],bind,first));
-        assert_eq!(pos,first);
-        assert!(proof_row(&mut roots,&mut pos,&mut [80;5],bind,last));
-        assert_eq!(pos,last);
+fn proof_rows_skip_only_empty_tables_and_preflight_every_limit() {
+    use column::{proof_ports, proof_rows};
+    let widths = [1,3,5,1,1,1,65];
+    for mask in 0..128 {
+        let sizes = std::array::from_fn(|i| if mask & (1<<i) == 0 {0} else {2});
+        let groups = proof_ports(1,sizes).1;
+        let mut rows = proof_rows(groups,17).unwrap();
+        let mut end = 17;
+        for (i,width) in widths.into_iter().enumerate() {
+            end += sizes[i]*width;
+            assert_eq!(groups[i].kind,if sizes[i] == 0 {0} else {(i+1) as u64});
+            for j in 0..sizes[i] {
+                assert_eq!(rows.next(),Some((groups[i],j,end)));
+            }
+        }
+        assert_eq!(rows.next(),None);
+        assert_eq!(rows.next(),None);
     }
-    for (i,width) in [1,3,5,1,1,1,65].into_iter().enumerate() {
+    for (i,width) in widths.into_iter().enumerate() {
         let mut sizes = [0;7];
         sizes[i] = usize::MAX / width;
         let gap = usize::MAX % width;
-        let g = proof_ports(1,sizes).1[i];
-        assert_eq!(g.end(gap),Some(usize::MAX));
-        assert_eq!(g.end(gap+1),None);
+        let groups = proof_ports(1,sizes).1;
+        assert_eq!(groups[i].end(gap),Some(usize::MAX));
+        assert_eq!(groups[i].end(gap+1),None);
+        assert!(proof_rows(groups,gap).is_some());
+        assert!(proof_rows(groups,gap+1).is_none());
         if width > 1 {
             sizes[i] += 1;
-            assert_eq!(proof_ports(1,sizes).1[i].end(0),None);
+            assert!(proof_rows(proof_ports(1,sizes).1,0).is_none());
         }
     }
+}
+
+#[test]
+fn proof_groups_cannot_borrow_the_next_rows_or_groups_pins() {
+    use column::proof_ports;
+    for n in [1,2] {
+        let groups = proof_ports(2,[0,n,1,0,0,0,0]).1;
+        let first = 3+n*3;
+        let last = first+5;
+        // 4+4 crosses the group boundary. 4+2 fits the group but shifts row two.
+        for bind in [false,true] {
+            let mut roots: Vec<u16> = (1..=if bind {last as u16} else {3}).collect();
+            let saved = roots.clone();
+            let mut pos = 3;
+            for mut row in [vec![90;4],vec![90;2]] {
+                assert!(!groups[1].transfer(&mut roots,&mut pos,&mut [],&mut row,bind,first));
+                assert_eq!(pos,3);
+                assert!(row.iter().all(|&v| v==90));
+                assert_eq!(roots,saved);
+            }
+            for _ in 0..n {
+                assert!(groups[1].transfer(&mut roots,&mut pos,&mut [],&mut [90;3],bind,first));
+            }
+            assert_eq!(pos,first);
+            assert!(!groups[1].transfer(&mut roots,&mut pos,&mut [],&mut [90;3],bind,first));
+            assert!(groups[2].transfer(&mut roots,&mut pos,&mut [],&mut [80;5],bind,last));
+            assert_eq!(pos,last);
+        }
+    }
+}
+
+#[test]
+fn a_missing_reflexive_goal_leaves_all_sixty_four_operands_untouched() {
+    let g = column::proof_ports(1,[0,0,0,0,0,0,1]).1[6];
+    let mut roots: Vec<u16> = (1..=67).collect();
+    let (mut pos,mut key,mut word) = (3,[901],[902;64]);
+    assert!(!g.transfer(&mut roots,&mut pos,&mut key,&mut word,true,68));
+    assert_eq!((pos,key,word),(3,[901],[902;64]));
+    assert_eq!(roots,(1..=67).collect::<Vec<_>>());
+    roots.push(68);
+    assert!(!g.transfer(&mut roots,&mut pos,&mut word,&mut key,true,68));
+    assert_eq!((pos,key,word),(3,[901],[902;64]));
+    assert!(g.transfer(&mut roots,&mut pos,&mut key,&mut word,true,68));
+    assert_eq!((pos,key),(68,[68]));
+    assert_eq!(word[..],roots[3..67]);
 }
 
 #[test]

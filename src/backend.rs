@@ -6646,46 +6646,184 @@ pub(crate) fn transfer_ports<H: PortHost>(host: &mut H, sites: usize, sizes: [us
     Ok(graph)
 }
 
-// Save a row in the demand list, or bind exactly that row after map_ports.
-// Neither a short tail nor a changed public prefix can shift a later row.
-#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures
-        ok ==> *final(pos) == *old(pos) + old(row).len(),
-        !ok ==> *final(pos) == *old(pos) && final(row)@ == old(row)@ && final(w)@ == old(w)@,
-        bind ==> (ok <==> *old(pos) + old(row).len() <= old(w).len()
-            && *old(pos) + old(row).len() <= limit),
-        !bind ==> (ok <==> *old(pos) == old(w).len() && old(w).len() + old(row).len() <= limit),
-        ok && bind ==> final(w)@ == old(w)@ &&
-            final(row)@ == old(w)@.subrange(*old(pos) as int, *final(pos) as int),
-        ok && !bind ==> final(row)@ == old(row)@ && final(w)@ == old(w)@ + old(row)@,
+// Both passes request exactly the same sequence of (table, row) pairs.
+// The limit is computed once per group, before its first request.
+pub(crate) struct ProofRows {
+    groups: [ProofGroup;7],
+    limits: [usize;7],
+    group: usize,
+    row: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl ProofRows {
+        pub closed spec fn prefix_end(groups: [ProofGroup;7], start: usize, n: nat) -> int
+            decreases n
+        {
+            if n == 0 || n > 7 { start as int } else {
+                Self::prefix_end(groups,start,(n-1) as nat) + groups[n-1].rows * groups[n-1].width
+            }
+        }
+
+        pub(crate) closed spec fn valid(&self) -> bool {
+            &&& self.group <= 7
+            &&& self.group < 7 ==> self.row <= self.groups[self.group as int].rows
+        }
+
+        pub(crate) closed spec fn begins(&self, groups: [ProofGroup;7], start: usize) -> bool {
+            &&& self.groups == groups && self.group == 0 && self.row == 0
+            &&& forall|i:int| 0 <= i < 7 ==> #[trigger] self.limits[i] ==
+                (if i == 0 { start } else { self.limits[i-1] }) + groups[i].rows * groups[i].width
+        }
+
+        pub(crate) closed spec fn progress(&self, b: &Self, r: Option<(ProofGroup,usize,usize)>) -> bool {
+            &&& b.groups == self.groups && b.limits == self.limits
+            &&& self.group <= b.group <= 7
+            &&& forall|k:int| self.group <= k < b.group ==>
+                #[trigger] self.groups[k].rows == (if k == self.group { self.row } else { 0usize })
+            &&& match r {
+                None => b.group == 7,
+                Some((g,i,end)) => b.group < 7 && g == self.groups[b.group as int]
+                    && end == self.limits[b.group as int] && i < g.rows && b.row == i + 1
+                    && i == (if b.group == self.group { self.row } else { 0usize }),
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() ==> r.unwrap().valid() && r.unwrap().begins(groups,start),
+        r.is_none() ==> exists|n:nat| 1 <= n <= 7 && #[trigger] ProofRows::prefix_end(groups,start,n) > usize::MAX,
 ))]
-pub(crate) fn proof_row(w: &mut Vec<u16>, pos: &mut usize, row: &mut [u16], bind: bool, limit: usize) -> bool {
-    let Some(end) = pos.checked_add(row.len()) else { return false };
-    let action = generated_rewrite::omega_proof_row([
-        *pos as u64, end as u64, w.len() as u64, limit as u64, bind as u64,
-    ]).1[0];
-    if action == 0 { return false; }
-    if action == 2 {
-        let mut i = 0;
-        while i < row.len() {
+pub(crate) fn proof_rows(groups: [ProofGroup;7], start: usize) -> Option<ProofRows> {
+    let mut limits = [0usize;7];
+    let (mut at, mut pos) = (0, start);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            at <= 7,
+            verus_proof_expr!(pos == ProofRows::prefix_end(groups,start,at as nat)),
+            verus_proof_expr!(pos == if at == 0 { start } else { limits[at-1] }),
+            verus_proof_expr!(forall|i:int| 0 <= i < at ==> #[trigger] limits[i] ==
+                (if i == 0 { start } else { limits[i-1] }) + groups[i].rows * groups[i].width),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(7usize-at);
+        let Some((slot,_,_,next)) = node_step(0,at,7,0) else {
+            return Some(ProofRows { groups, limits, group: 0, row: 0 });
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ProofRows::prefix_end(groups,start,next as nat) == pos + groups[slot as int].rows * groups[slot as int].width);
+        }
+        pos = groups[slot].end(pos)?;
+        limits[slot] = pos;
+        at = next;
+    }
+}
+
+impl ProofRows {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(), old(self).progress(final(self),r),
+    ))]
+    pub(crate) fn next(&mut self) -> Option<(ProofGroup,usize,usize)> {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                i <= row.len(), row.len() == old(row).len(), end <= w.len(),
-                verus_proof_expr!(end == *pos as int + row.len()),
-                verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] row@[j] == w@[*pos + j]),
+                old(self).group <= self.group, self.group <= 7,
+                verus_proof_expr!(self.groups == old(self).groups && self.limits == old(self).limits),
+                verus_proof_expr!(self.row == if self.group == old(self).group { old(self).row } else { 0usize }),
+                verus_proof_expr!(self.group < 7 ==> self.row <= self.groups[self.group as int].rows),
+                verus_proof_expr!(forall|k:int| old(self).group <= k < self.group ==>
+                    #[trigger] self.groups[k].rows == (if k == old(self).group { old(self).row } else { 0usize })),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((row.len()-i,));
-            row[i] = w[*pos+i];
-            i += 1;
+            verus_builtin::decreases(7usize-self.group);
+            let (slot,_,_,following) = node_step(0,self.group,7,0)?;
+            let g = self.groups[slot];
+            if let Some((row,_,_,next)) = node_step(0,self.row,g.rows,0) {
+                self.row = next;
+                return Some((g,row,self.limits[slot]));
+            }
+            self.group = following;
+            self.row = 0;
         }
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(row@, w@.subrange(*pos as int, end as int))); }
-    } else {
-        w.extend_from_slice(row);
     }
-    *pos = end;
-    true
+}
+
+// Copy one field only after the whole record has passed the admission check.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires bind ==> at + old(part).len() <= old(w).len(),
+        !bind ==> at == old(w).len() && at + old(part).len() <= usize::MAX,
+    ensures final(part).len() == old(part).len(),
+        bind ==> final(w)@ == old(w)@ &&
+            final(part)@ == old(w)@.subrange(at as int, at + old(part).len()),
+        !bind ==> final(part)@ == old(part)@ && final(w)@ == old(w)@ + old(part)@,
+))]
+fn port_part(w: &mut Vec<u16>, at: usize, part: &mut [u16], bind: bool) {
+    if !bind {
+        w.extend_from_slice(part);
+        return;
+    }
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            bind, i <= part.len(), part.len() == old(part).len(),
+            verus_proof_expr!(w@ == old(w)@),
+            verus_proof_expr!(at as int + part.len() <= w.len()),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] part@[j] == w@[at + j]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(part.len()-i);
+        let Some((slot,_,_,next)) = node_step(0,i,part.len(),0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(part@, w@.subrange(at as int, at + part.len()))); }
+            return;
+        };
+        part[slot] = w[at+slot];
+        i = next;
+    }
+}
+
+impl ProofGroup {
+    // Map storage supplies the key first. On the wire it follows the value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+        requires 1 <= self.kind <= 7, 1 <= self.width <= 65,
+        ensures ({
+            let p = *old(pos) as int;
+            let e = p + self.width;
+            let n = if self.kind == 4 || self.kind == 6 || self.kind == 7 { 1int } else { 0 };
+            &&& ok == (old(key).len() == n && old(value).len() == self.width - n
+                && e <= limit && (if bind { e <= old(w).len() } else { p == old(w).len() }))
+            &&& !ok ==> *final(pos) == p && final(w)@ == old(w)@
+                && final(key)@ == old(key)@ && final(value)@ == old(value)@
+            &&& ok ==> *final(pos) == e && final(key).len() == n && final(value).len() == self.width - n
+            &&& ok && bind ==> final(w)@ == old(w)@
+                && final(value)@ == old(w)@.subrange(p,e-n) && final(key)@ == old(w)@.subrange(e-n,e)
+            &&& ok && !bind ==> final(key)@ == old(key)@ && final(value)@ == old(value)@
+                && final(w)@ == old(w)@ + old(value)@ + old(key)@
+        }),
+    ))]
+    pub(crate) fn transfer(&self, w: &mut Vec<u16>, pos: &mut usize, key: &mut [u16],
+        value: &mut [u16], bind: bool, limit: usize) -> bool
+    {
+        let [valid,offset] = generated_rewrite::omega_proof_fields([
+            self.kind,self.width as u64,key.len() as u64,value.len() as u64,
+        ]).1;
+        if valid == 0 { return false; }
+        let Some(end) = pos.checked_add(self.width as usize) else { return false; };
+        let action = generated_rewrite::omega_proof_row([
+            *pos as u64,end as u64,w.len() as u64,limit as u64,bind as u64,
+        ]).1[0];
+        if action == 0 { return false; }
+        port_part(w,*pos,value,action == 2);
+        port_part(w,*pos + offset as usize,key,action == 2);
+        *pos = end;
+        true
+    }
 }
 
 #[cfg(verus_keep_ghost)]

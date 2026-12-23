@@ -979,14 +979,20 @@ For a circuit without substitutions, `proof_ports` selects direct OC01 output.
 For a replacement [Omega](bootstrap/wiring.omega) requests collection,
 kernel verification and rebinding, in that order. The [executor](src/backend.rs)
 returns the first error. Only a verified graph reaches rebinding and both
-passes use the same groups. After the public prefix come state bits, order borrows, debit
+passes use the same row cursor. After the public prefix come state bits, order borrows, debit
 rows, faults, choices, call goals and reflexive comparisons. Each row takes
-1, 3, 5, 1, 1, 1 or 65 wires respectively. [Both passes](bootstrap/rewrite.omega) enforce each group’s
-end, so an extra borrow cannot consume a debit wire. L0 must supply an
+1, 3, 5, 1, 1, 1 or 65 wires respectively. The generated `node_step` advances
+through groups, rows and incoming wires, skipping empty tables.
+[Omega proof_fields](bootstrap/rewrite.omega) checks the key and value lengths
+before either field moves. Two borrow rows must each supply three wires.
+Four followed by two would shift the second row despite the correct total.
+A reflexive row stores 64 operand wires followed by its goal. A missing
+goal leaves the entire row untouched. L0 must supply an
 image for every wire before any row is rebound. The compiler delivers the
 exact OC01 bytes checked by L0 and uses the returned map for the LRAT goals.
 Verus checks the order and stopping point of host calls, group widths,
-overflow and each row’s cursor and contents. It assumes the host performs
+prefix overflow, the sequence of row requests and the contents of both
+fields on success or failure. It assumes the host performs
 the requested action and reports the actual outcome of L0 verification.
 It also checks the retry decision for the supplied error and SSA.
 Rust supplies the actual tables, counts and stable order, executes the
