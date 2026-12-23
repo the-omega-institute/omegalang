@@ -7169,6 +7169,31 @@ fn lookup_arithmetic_preserves_index_and_distinguishes_text_padding() {
 }
 
 #[test]
+fn two_tables_keep_distinct_indices_across_a_local_binding() {
+    // Both indices have the same value in the witness. Reusing it cannot
+    // distinguish an exchanged request, but the off-diagonal inputs do.
+    let src = r#"fn cross(p:Reg[3],a:U64,b:U64)->Reg[2] witness(p=[3,5,8],a=1,b=1)
+        requires a<=2 && b<=3
+        ensures result==[p[a],byte(b,"Aπ")]
+        { let q=p; let i=a; return [q[i],byte((b),"Aπ")]; }"#;
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for (a, lane) in [3,5,8].into_iter().enumerate() {
+        for (b, byte) in [65,207,128,0].into_iter().enumerate() {
+            let args = [3,5,8,a as u64,b as u64];
+            let expected = (true,vec![lane,byte]);
+            assert_eq!(native::interpret(&f,&args).unwrap(),expected);
+            assert_eq!(circuit.observe(&args).unwrap(),expected);
+        }
+    }
+    assert!(circuit.observe(&[3,5,8,3,0]).is_err());
+    assert_eq!(front::parse(&src.replace("byte((b)", "byte((i)")).unwrap_err(),
+               "PROOF_GAP: unsupported contract or unmatched expression");
+}
+
+#[test]
 fn finite_byte_lookup_and_literal_scanning() {
     let literal = r#""A//(\"\\\n)\u03c0$}""#;
     let bytes = "A//(\"\\\n)\u{03c0}$}".as_bytes();
@@ -11073,6 +11098,23 @@ mod binding_traces {
                 }
             }
         }
+    }
+
+    #[test]
+    fn table_shape_precedes_host_work_and_literal_width_follows_the_index() {
+        use column::{Table, TableError};
+        let mut log = Log { sent: vec![], stop: 1 };
+        let axis = Temp(9);
+        for bad in [Table::Register(&[], 8), Table::Register(&[Const(1);65], 8),
+            Table::Register(&[Const(1)],65)] {
+            assert_eq!(bad.read(axis,8,&mut log), Err(TableError::Shape));
+        }
+        assert_eq!(Table::Text(&[1;129]).read(axis,8,&mut log),Err(TableError::Text));
+        assert!(log.sent.is_empty());
+        let wide = Table::Register(&[Const(256)],0);
+        assert_eq!(wide.read(axis,8,&mut log),Err(TableError::Host("first failure".into())));
+        assert_eq!(log.sent,[Check(axis,WordLimit::Index(0))]);
+        assert_eq!(wide.read(axis,4096,&mut log),Ok((Const(256),64)));
     }
 
     #[test]

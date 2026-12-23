@@ -119,17 +119,21 @@ fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:
     return [action,pos,select(bits<=64,bits,64),select(action==1,3,select(action==3,3,0))];
 }
 
-// A register starts at its last slot and checks that inclusive bound.
-// Text covers every byte and falls back to zero. Return the number of
-// tests, whether to seed and constrain a register, and the result width.
+// Test count, action, result width. Text (0) starts at zero, a register
+// (1) at its last slot with that inclusive bound. Reject a long string
+// (2) or an invalid register shape (3) before issuing any checks.
 fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[3]
     witness(reg=1,n=3,width=0,fallback=8)
-    requires reg<=1 && reg<=n && n<=128 && width<=64 && fallback<=4096
-    ensures result==[n-reg,reg,select(reg==1,select(width<=0,
-        select(fallback<=64,fallback,64),width),64)]
+    requires reg<=1 && fallback<=4096
+    ensures result==[select(reg==1,select(n<=0,1,n)-1,n),
+        select(reg==1,select(n<=0,3,select(n<=64,select(width<=64,1,3),3)),select(n<=128,0,2)),
+        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64)]
 {
+    let last=select(n<=0,1,n)-1;
+    let checked=select(n<=0,3,select(n<=64,select(width<=64,1,3),3));
     let lane=select(fallback<=64,fallback,64);
-    return [n-reg,reg,select(reg==1,select(width<=0,lane,width),64)];
+    return [select(reg==1,last,n),select(reg==1,checked,select(n<=128,0,2)),
+        select(reg==1,select(width<=0,lane,width),64)];
 }
 
 
@@ -239,16 +243,4 @@ fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]
     let expected=select(pair<=select(close==5,1,0),bad,5);
     let span=select(head==3,pair+2,pair);
     return [expected,select(expected==1,pair+1,0),select(expected==0,span,0),given];
-}
-
-// A missing word has no token to consume. A malformed literal still
-// occupies one slot in the token stream. Implicit witnesses skip both.
-fn input_number(read:U64,present:U64,valid:U64) -> Reg[2]
-    witness(read=1,present=1,valid=1)
-    requires read<=1 && present<=1 && valid<=1
-    ensures result==[select(read==0,0,select(present==0,2,select(valid==1,1,3))),
-        select(read==0,0,present)]
-{
-    let event=select(present==0,2,select(valid==1,1,3));
-    return [select(read==0,0,event),select(read==0,0,present)];
 }

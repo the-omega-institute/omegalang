@@ -376,10 +376,20 @@ For a fold it also checks the distinct state name, its type and width
 parameter use, and the exact position after the seed's equals sign.
 Using a width as a range bound alone does not declare a lane width.
 
-The expression loop calls the arithmetic, table and selection readers
-directly. The [lookup rule](bootstrap/operand.omega) caps inferred
-register lanes at 64 bits. An index past the end of a string returns
-zero. An out-of-range register index fails a local check.
+The expression loop passes the original index and table to one
+[evaluator](src/syntax.rs). For `p = [3,5,8]`, reading `p[i]` at 0, 1 and 2
+must yield 3, 5 and 8. For `byte(i,"Aπ")` the first four results are 65,
+207, 128 and 0. Strings use UTF-8 bytes and return zero past the end.
+Registers require an in-range index. The [lookup rule](bootstrap/operand.omega)
+rejects invalid table sizes, caps inferred lane widths at 64 bits and
+chooses the initial value for the reverse traversal. The
+[scanner](bootstrap/scanner.omega) decides whether to consume a witness number.
+
+Verus checks the first index error, the table and index passed to the
+evaluator, and the returned word and width. Its argument that the
+selection chain reads the requested slot assumes the host binds the
+original operands and constants, records the requested SSA nodes and
+enforces their local checks.
 
 Rust passes the current value followed by the saved values in pop order.
 [Omega](bootstrap/operand.omega) records the comparison operator on its
