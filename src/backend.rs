@@ -1191,6 +1191,33 @@ pub(crate) enum UnitError {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    // Capture the actual replies before the file writer can forward them.
+    // The position in the sequence is the ordinal in the input table.
+    pub struct UnitReply {
+        result: Result<(),UnitError>,
+        phases: Seq<Reply>,
+    }
+
+    pub closed spec fn units_written(fs: &[BackendFunction], log: Seq<UnitReply>) -> bool {
+        &&& log.len() <= fs.len()
+        &&& forall|j:int| 0 <= j < log.len() ==> {
+            &&& (#[trigger] log[j]).result.is_ok()
+            &&& fs[j].reported(log[j].phases,Ok(()))
+        }
+    }
+
+    pub(crate) closed spec fn stopped(fs: &[BackendFunction], log: Seq<UnitReply>,
+        i: usize, error: UnitError) -> bool {
+        &&& i < fs.len()
+        &&& log.len() == i + 1
+        &&& units_written(fs,log.drop_last())
+        &&& log.last().result == Err(error)
+        &&& fs[i as int].reported(log.last().phases,match error {
+            UnitError::Invalid(_,e) => Err(e),
+            _ => Ok(()),
+        })
+    }
+
     impl BackendFunction<'_> {
         pub open spec fn prepared(&self, p: &TraceProgram) -> bool {
             &&& p.witness == self.witness && p.witness.len() == self.inputs
@@ -1317,18 +1344,21 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
 
 // Action 4 visits each definition in the same order as the Rust writer.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires forall|i:int| 0 <= i < fs.len() ==>
-        #[trigger] fs[i].from_definition(fs[i].source),
+    requires old(replies)@.len() == 0,
+        forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source),
     ensures match r {
-        Ok(pair) => complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@),
-        Err(UnitError::Pair(_)) => true,
-        Err(UnitError::Invalid(j,_)) => j < fs.len(),
-        Err(UnitError::Row(j,_)) => j < fs.len(),
-        Err(UnitError::Block(j,_)) => j < fs.len(),
+        Ok(pair) => units_written(fs,final(replies)@) && final(replies)@.len() == fs.len()
+            && complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@),
+        Err(UnitError::Pair(_)) => units_written(fs,final(replies)@)
+            && (final(replies)@.len() == 0 || final(replies)@.len() == fs.len()),
+        Err(UnitError::Invalid(j,_)) | Err(UnitError::Row(j,_)) | Err(UnitError::Block(j,_)) =>
+            stopped(fs,final(replies)@,j,r.unwrap_err()),
     },
 ))]
 pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
-    fs: &[BackendFunction<'_>]) -> Result<(Vec<u8>,Vec<u8>),UnitError>
+    fs: &[BackendFunction<'_>],
+    #[cfg(verus_keep_ghost)] replies: &mut Ghost<Seq<UnitReply>>,
+) -> Result<(Vec<u8>,Vec<u8>),UnitError>
 {
     let mut open: Option<ProofBlock> = None;
     let mut cells = Vec::new();
@@ -1342,6 +1372,8 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
         verus_builtin::invariant([
             verus_proof_expr!(rows.valid() && rows.file && rows.count == fs.len()
                 && rows.plan@ == seq![10u64,0,4,11,0,0,0,0] && rows.pos <= 3),
+            verus_proof_expr!(units_written(fs,replies@) &&
+                replies@.len() == if rows.pos == 3 { fs.len() as int } else { rows.item as int }),
             verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==>
                 #[trigger] fs[i].from_definition(fs[i].source)),
             verus_proof_expr!(match &open {
@@ -1406,8 +1438,20 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
         let old_block: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
         #[cfg(verus_keep_ghost)]
         let mut log = verus_exec_expr!(Ghost(Seq::empty()));
-        proof_definition(t, &mut block, i, &fs[i], &mut temps, &mut cells,
-            #[cfg(verus_keep_ghost)] &mut log)?;
+        let reply = proof_definition(t, &mut block, i, &fs[i], &mut temps, &mut cells,
+            #[cfg(verus_keep_ghost)] &mut log);
+        #[cfg(verus_keep_ghost)]
+        {
+            let prior: Ghost<Seq<UnitReply>> = verus_exec_expr!(Ghost(replies@));
+            *replies = verus_exec_expr!(Ghost(prior@.push(UnitReply { result: reply, phases: log@ })));
+            proof! {
+                assert(prior@.len() == i);
+                assert(ext_equal(replies@.drop_last(),prior@));
+                if reply.is_ok() { assert(units_written(fs,replies@)); }
+                else { assert(stopped(fs,replies@,i,reply.unwrap_err())); }
+            }
+        }
+        reply?;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(definitions(t@,fs,i as int,old_block@.used as int,genesis@,tactic@,
@@ -3002,7 +3046,12 @@ verus! {
             let rs = passes(self.pre@,seq![],full,self.inputs as int);
             let active = self.fallback.len() > 0 && self.countdown.is_none()
                 && self.predicate_len <= size && self.guard.len() > 0;
-            if size > 4096 {
+            &&& match result {
+                Err(ValidationError::Check(i)) => i < self.checks.len(),
+                Err(ValidationError::Node(i,code)) => i < size && 1 <= code <= 4,
+                _ => true,
+            }
+            &&& if size > 4096 {
                 log.len() == 0 && result == Err(ValidationError::Size)
             } else if self.witness.len() != self.inputs {
                 log.len() == 0 && result == Err(ValidationError::Witness)

@@ -728,6 +728,27 @@ fn proof_writer_refuses_underflow_even_if_the_witness_can_subtract() {
 }
 
 #[test]
+fn proof_writer_preserves_the_first_failure_among_matching_bodies() {
+    use column::{UnitError, ValidationError};
+    let fs = front::parse(
+        "fn safe(x:U64)->U64 witness(x=1) requires 1<=x ensures result==x-1 {return x-1;}
+         fn bad(x:U64)->U64 witness(x=1) requires 0<=x ensures result==x-1 {return x-1;}",
+    )
+    .unwrap();
+    let table = column::proof_templates();
+    for first in 0..=2 {
+        let mut units = vec![fs[0].backend(), fs[0].backend(), fs[0].backend()];
+        for item in &mut units[first..] {
+            *item = fs[1].backend();
+        }
+        assert!(matches!(
+            column::write_proofs(&table, b"", b"", &units),
+            Err(UnitError::Invalid(i, ValidationError::Node(0, 2))) if i == first
+        ));
+    }
+}
+
+#[test]
 fn validation_reads_every_operand_but_skips_unused_slots() {
     use column::{Atom::*, Node::*, Op::*, ValidationError};
     let mut f = front::Function::default();
