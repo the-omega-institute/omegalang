@@ -1,5 +1,15 @@
 module compiler::emit;
 
+// Proof target and script, then each Rust slot with its writer mode.
+// The isolated translator requests the library layout. The full compiler
+// reuses this layout and adds the binary certificate and per-function work.
+fn source_files(lib:U64) -> Reg[8]
+    witness(lib=1) requires lib<=1
+    ensures result==[4,5,select(lib==1,2,7),lib,select(lib==1,3,0),2,select(lib==1,7,0),0]
+{
+    return [4,5,select(lib==1,2,7),lib,select(lib==1,3,0),2,select(lib==1,7,0),0];
+}
+
 // Admission and the ten publication flags, then the ordered writers.
 // Slot 4 starts the MM0/MM1 pair. A zero in the schedule ends the work.
 // The last four slots schedule each definition on the live drivers.
@@ -14,9 +24,9 @@ fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[25]
         4,3,select(lib==1,2,7),lib,select(lib==1,3,0),2,select(lib==1,7,0),0,5,6,
         select(finite==1,1,0),2,select(replay==1,3,0),4]
 {
-    let admitted=select(replay<=0,1,select(functions==1,finite,0));
-    return [admitted,replay,finite,lib,lib,1,1,1,1,1,1,
-        4,3,select(lib==1,2,7),lib,select(lib==1,3,0),2,select(lib==1,7,0),0,5,6,
+    let p=source_files(lib);
+    return [select(replay<=0,1,select(functions==1,finite,0)),replay,finite,lib,lib,1,1,1,1,1,1,
+        p[0],3,p[2],p[3],p[4],p[5],p[6],p[7],p[1],6,
         select(finite==1,1,0),2,select(replay==1,3,0),4];
 }
 
@@ -103,9 +113,8 @@ fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
 {
     let insert=select(count<=slot,0,2);
     let output=select(raw==64,insert,1);
-    let end=select(slot==count,3,0);
-    let event=select(raw<=0,end,select(pos==128,0,output));
-    let step=[event,pos+1,select(raw==64,slot+1,slot)];
+    let step=[select(raw<=0,select(slot==count,3,0),select(pos==128,0,output)),
+        pos+1,select(raw==64,slot+1,slot)];
     return select(raw<=255,select(count<=128,step,[0,pos,slot]),[4,pos,slot]);
 }
 
@@ -163,9 +172,9 @@ fn row_test(phase:U64,left:U64,right:U64) -> Reg[4]
         select(phase==2,0,select(phase==4,2,3)))),
         1,select(phase==7,left,right),select(phase==7,right,left)]
 {
-    let fail=select(phase==2,0,select(phase==4,2,3));
-    let test=select(left<=right,1,fail);
-    return [select(phase==7,1,test),1,select(phase==7,left,right),select(phase==7,right,left)];
+    return [select(phase==7,1,select(left<=right,1,
+        select(phase==2,0,select(phase==4,2,3)))),
+        1,select(phase==7,left,right),select(phase==7,right,left)];
 }
 
 // 0 invalid exit, 1 exit, 2 advance, 3 invalid step. The guard

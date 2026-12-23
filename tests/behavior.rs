@@ -2172,6 +2172,50 @@ fn proof_units_follow_definitions_and_stop_at_the_first_invalid_witness() {
 }
 
 #[test]
+fn isolated_translation_keeps_both_width_orders_in_all_five_texts() {
+    let source = "@instantiate(B=[8,16])
+        fn<const B:usize> reflect(x:Nat[B],span:Nat[B])->Nat[B]
+        witness(x=3,span=10) requires x<=span ensures result==span-x {return span-x;}";
+    for (widths, first, second) in [("8,16",8,16), ("16,8",16,8)] {
+        let text = source.replace("8,16",widths);
+        let files = column::translate_module(&text,&front::WORDS,front::Messages,
+            b"genesis\n",include_bytes!("../tactics/omega_norm.mm1")).unwrap();
+        assert_eq!(files.each_ref().map(|p| column::OUTPUTS[p.0]),
+            ["target.mm0","proof.mm1","module.rs","driver.rs","impl.rs"]);
+        let [target, script, lib, driver, program] = files.map(|(_,bytes)| String::from_utf8(bytes).unwrap());
+        let a = format!("reflect_b{first}");
+        let b = format!("reflect_b{second}");
+        for file in [&target,&script,&lib,&driver,&program] {
+            assert!(file.find(&a).unwrap() < file.find(&b).unwrap());
+        }
+        for file in [&driver,&program] {
+            assert!(file.contains(&format!("0 => {{ let (b,v) = omega_{a}(")));
+            assert!(file.contains(&format!("1 => {{ let (b,v) = omega_{b}(")));
+        }
+        for file in [&lib,&program] {
+            let (_, defs) = file.split_once(&format!("pub fn omega_{a}")).unwrap();
+            let (left,right) = defs.split_once(&format!("pub fn omega_{b}")).unwrap();
+            for (width,body) in [(first,left),(second,right)] {
+                let max = (1u64 << width) - 1;
+                assert!(body.contains(&format!("x[1] <= {max}u64);")));
+            }
+        }
+    }
+}
+
+#[test]
+fn isolated_translation_propagates_the_first_parse_or_witness_failure() {
+    let good = "fn red(x:U64)->U64 witness(x=1) requires x<=7 ensures result==x {return x;}";
+    let translate = |src: &str| column::translate_module(src,&front::WORDS,front::Messages,b"",b"");
+    let broken = format!("{good} fn");
+    assert!(matches!(translate(&broken), Err(column::TranslationError::Parse(e))
+        if e == front::parse(&broken).unwrap_err()));
+    let bad = good.replace("red","blue").replace("x=1","x=8");
+    assert!(matches!(translate(&format!("{good} {bad}")),
+        Err(column::TranslationError::Proof(column::UnitError::Row(1,_)))));
+}
+
+#[test]
 fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
     let mut fs = front::parse(ADD).unwrap();
     fs.reverse();
