@@ -1200,17 +1200,18 @@ fn replay_keeps_absolute_names_and_rejects_invalid_rows() {
     let f = front::parse(ADD).unwrap().remove(0);
     let mut rows = vec![vec![1, 2]; 256];
     rows.push(vec![13, 28]);
-    let (first, _) = single_replay("", &f, &rows[..256], 0).unwrap();
+    let (first, first_commands) = single_replay("", &f, &rows[..256], 0).unwrap();
     let (last, commands) = single_replay("", &f, &rows[256..], 256).unwrap();
     assert_eq!(first.lines().count(), 256 * 3);
     assert!(first.contains("replay255_sound"));
+    assert!(first_commands.contains("'replay255_sound 'a 1 2 3)"));
     assert!(!first.contains("replay256"));
     assert_eq!(last.lines().count(), 3);
     assert!(commands.contains("'replay256_sound 'a 13 28 41)"));
     assert!(single_replay("", &f, &[], 0).is_err());
     assert!(single_replay("", &f, &rows, 0).is_err());
     assert!(single_replay("", &f, &rows[256..], usize::MAX).is_err());
-    for bad in [vec![1], vec![2, 3, 4], vec![101, 0]] {
+    for bad in [vec![], vec![1], vec![2, 3, 4], vec![101, 0]] {
         assert!(single_replay("", &f, &[bad], 256).is_err());
     }
 }
@@ -4850,12 +4851,22 @@ fn bound_records_never_read_past_a_failure() {
 fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
     use front::{Atom::Const, Function};
     use proof::{OUTPUT_BYTES, TRACE_CELLS};
-    for (kind, limit, error) in [(0, TRACE_CELLS, 2), (1, OUTPUT_BYTES, 3), (2, OUTPUT_BYTES - 3, 4)] {
-        assert_eq!(column::row_space(kind, limit - 2, 2).0, 1);
-        assert_eq!(column::row_space(kind, limit - 1, 2).0, error);
-        assert_eq!(column::row_space(kind, usize::MAX, 2).0, error);
+    for (kind, limit, error) in [(1, OUTPUT_BYTES, 3), (2, OUTPUT_BYTES - 3, 4)] {
+        assert_eq!(column::byte_space(kind, limit - 2, 2), 1);
+        assert_eq!(column::byte_space(kind, limit - 1, 2), error);
+        assert_eq!(column::byte_space(kind, usize::MAX, 2), error);
     }
-    assert_eq!(column::row_space(0, TRACE_CELLS, 1).0, 0);
+    let limit = TRACE_CELLS;
+    for replay in [false, true] {
+        assert_eq!(column::row_space(replay, limit, 1), (0, limit, 0));
+        assert_eq!(column::row_space(replay, limit - 2, 2), (1, limit, 2));
+        let full = if replay { 5 } else { 2 };
+        assert_eq!(column::row_space(replay, limit - 1, 2), (full, limit - 1, 1));
+        assert_eq!(column::row_space(replay, 1, limit), (full, 1, limit - 1));
+        for count in [limit + 1, usize::MAX] {
+            assert_eq!(column::row_space(replay, 1, count), (2, 1, limit - 1));
+        }
+    }
     assert_eq!(column::record_bounds(6, column::Bounds::Local(&[((Const(3), Const(2)), column::Origin::Width)]), &[], &[], &mut vec![]),
         Err(column::BoundError::Local));
     let mut f = Function {
@@ -4955,6 +4966,24 @@ fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
         Err("consumer failed".into())
     }).unwrap_err();
     assert_eq!(e, "consumer failed");
+}
+
+#[test]
+fn proof_files_keep_long_literal_resources_separate_on_every_open() {
+    let t = column::proof_templates();
+    let genesis = b"@\0s\n".repeat(73);
+    let tactic = "算术@\n".as_bytes().repeat(41);
+    let empty: &[u8] = &[];
+    for (g, a) in [(genesis.as_slice(), tactic.as_slice()),
+                   (empty, &tactic), (&genesis, empty), (empty, empty)] {
+        let block = column::proof_block(&t, g, a).unwrap();
+        assert_eq!(block.used, 0);
+        assert_eq!(block.target, g);
+        assert_eq!(block.script, [g, b"\n", a, b"\ndo {\n"].concat());
+        let (target, script) = block.finish(&t).unwrap();
+        assert_eq!(target, g);
+        assert_eq!(script, [g, b"\n", a, b"\ndo {\n};\n"].concat());
+    }
 }
 
 #[test]

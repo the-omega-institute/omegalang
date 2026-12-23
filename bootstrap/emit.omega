@@ -147,25 +147,36 @@ fn proof_step(loaded:U64,recorded:U64) -> U64
     ensures result==select(loaded==0,1,select(recorded==0,2,3))
 { return select(loaded==0,1,select(recorded==0,2,3)); }
 
+// Bind the definition witness (0) or this replay input (1), including an
+// empty input. Check the prefix (0) before the input width (1). On
+// admission (2), start the row in phase zero with the guard enabled.
+fn row_start(replay:U64,inputs:U64,width:U64,prefix:U64,nodes:U64) -> Reg[4]
+    witness(replay=1,inputs=3,width=3,prefix=0,nodes=3) requires replay<=1
+    ensures result==[select(prefix<=nodes,select(select(replay<=0,inputs,width)==inputs,2,1),0),replay,0,1]
+{
+    let size=select(replay<=0,inputs,width);
+    return [select(prefix<=nodes,select(size==inputs,2,1),0),replay,0,1];
+}
+
 // The second word is the SSA start for nodes or the table index for tests.
-// 0 rejects arity, 1 predicates, 2 premises, 3 countdown, 4 guards,
+// 1 predicates, 2 premises, 3 countdown, 4 guards,
 // 5 body, 6 locals, 7 identity. 8 hands the whole row to the writer.
-fn row(state:U64,inputs:U64,width:U64,loops:U64,active:U64,cells:U64,nodes:U64,prefix:U64) -> Reg[3]
-    witness(state=4,inputs=3,width=3,loops=0,active=1,cells=2,nodes=4,prefix=1)
+fn row(state:U64,loops:U64,active:U64,cells:U64,nodes:U64,prefix:U64) -> Reg[3]
+    witness(state=4,loops=0,active=1,cells=2,nodes=4,prefix=1)
     requires state<=7 && loops<=1 && active<=1 && prefix<=nodes
-    ensures result==[select(state<=0,select(inputs==width,1,0),
+    ensures result==[select(state<=0,1,
         select(state==2,select(loops==1,3,4),select(state==4,select(active==1,5,8),
         select(state==6,select(cells==1,select(nodes<=0,select(loops<=0,
         select(active==1,7,8),8),8),8),state+1)))),
         select(state==4,select(active==1,prefix,0),select(state<=1,0,select(state<=3,1,select(state==5,2,select(state==6,3,0))))),
-        select(state<=0,select(inputs==width,prefix,0),select(state==4,select(active==1,nodes,0),0))]
+        select(state<=0,prefix,select(state==4,select(active==1,nodes,0),0))]
 {
     let identity=select(cells==1,select(nodes<=0,select(loops<=0,select(active==1,7,8),8),8),8);
     let tail=select(state==6,identity,state+1);
     let guard=select(state==4,select(active==1,5,8),tail);
-    let phase=select(state<=0,select(inputs==width,1,0),select(state==2,select(loops==1,3,4),guard));
+    let phase=select(state<=0,1,select(state==2,select(loops==1,3,4),guard));
     let first=select(state==4,select(active==1,prefix,0),select(state<=1,0,select(state<=3,1,select(state==5,2,select(state==6,3,0)))));
-    let end=select(state<=0,select(inputs==width,prefix,0),select(state==4,select(active==1,nodes,0),0));
+    let end=select(state<=0,prefix,select(state==4,select(active==1,nodes,0),0));
     return [phase,first,end];
 }
 
@@ -203,28 +214,36 @@ fn decrease(x:U64,step:U64) -> U64
     return x-step;
 }
 
-// Resource order: at least two conversions, shared declaration slots,
-// MM0 before MM1. Reserve the three closing bytes of the proof.
-// Kind 3 can start a replay part (5) only if this whole row fits alone.
-// Only an admitted row advances the cursor and commits its total.
-fn row_space(kind:U64,total:U64,count:U64) -> Reg[2]
-    witness(kind=2,total=8388605,count=1) requires kind<=3
-    ensures result==[select(kind==3,select(count<=1,0,select(total<=4072,1,select(count<=4072,5,2))),
-        select(kind<=0,select(count<=1,0,select(total<=4072,1,2)),
-        select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4)))),
-        select(count<=1,0,select(total<=4072,select(kind==3,total,select(kind<=0,total,0)),0))]
+// Check MM0 before MM1 and reserve the three closing bytes of MM1.
+fn byte_space(kind:U64,total:U64) -> U64
+    witness(kind=2,total=8388606) requires 1<=kind && kind<=2
+    ensures result==select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4))
 {
-    let trace=select(count<=1,0,select(total<=4072,1,2));
-    let bytes=select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4));
-    let replay=select(count<=1,0,select(total<=4072,1,select(count<=4072,5,2)));
-    let next=select(count<=1,0,select(total<=4072,select(kind==3,total,select(kind<=0,total,0)),0));
-    return [select(kind==3,replay,select(kind<=0,trace,bytes)),next];
+    return select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4));
 }
 
-// Prologue, epilogue and replay label.
-fn proof_frame(form:U64) -> Reg[4]
+// The first slot selects the unformatted MM0 bytes. The next four
+// select a layout, field count and field order for MM1 or a replay name.
+// Sources are genesis, tactic, decimal row index and the empty slice.
+fn proof_frame(form:U64) -> Reg[5]
     witness(form=0) requires form<=2
-    ensures result==select(form==0,[7,2,0,1],select(form==1,[8,0,0,0],[4,1,0,0]))
+    ensures result==select(form==0,[0,7,2,0,1],select(form==1,[3,8,0,3,3],[3,4,1,2,3]))
 {
-    return select(form==0,[7,2,0,1],select(form==1,[8,0,0,0],[4,1,0,0]));
+    return select(form==0,[0,7,2,0,1],select(form==1,[3,8,0,3,3],[3,4,1,2,3]));
+}
+
+// Action, committed count and first unavailable slot relative to this row.
+// Only a replay can move a whole row (5) to a fresh file. Compare first
+// so that even a maximal count cannot overflow the eager addition.
+fn row_space(replay:U64,used:U64,count:U64) -> Reg[3]
+    witness(replay=1,used=4071,count=2) requires replay<=1 && used<=4072
+    ensures result==[select(count<=1,0,select(count<=4072-used,1,
+        select(replay==1,select(count<=4072,5,2),2))),
+        select(count<=1,used,select(count<=4072-used,used+select(count<=4072,count,0),used)),4072-used]
+{
+    let room=4072-used;
+    let full=select(replay==1,select(count<=4072,5,2),2);
+    let action=select(count<=1,0,select(count<=room,1,full));
+    let next=used+select(count<=4072,count,0);
+    return [action,select(count<=1,used,select(count<=room,next,used)),room];
 }

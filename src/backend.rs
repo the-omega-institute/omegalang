@@ -63,10 +63,9 @@ pub fn proof_slot(i: usize, count: usize) -> PairStep {
 // Intervals are half open. Only phases 1 and 5 visit SSA nodes.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires state <= 7, prefix <= nodes,
-    ensures (r.0 == 0) == (state == 0 && width != inputs),
-        r.0 != 0 ==> state < r.0 <= 8,
+    ensures state < r.0 <= 8,
         r.0 == match state {
-            0 => if width == inputs { 1int } else { 0 },
+            0 => 1int,
             1 => 2,
             2 => if loops { 3 } else { 4 },
             3 => 4,
@@ -83,10 +82,10 @@ pub fn proof_slot(i: usize, count: usize) -> PairStep {
         r.0 == 7 ==> r.1 == 3,
         r.2 == (if r.0 == 5 { nodes as int } else if r.0 == 1 { prefix as int } else { 0 }),
 ))]
-fn row_phase(state: u64, inputs: usize, width: usize, loops: bool, active: bool,
+fn row_phase(state: u64, loops: bool, active: bool,
              cells: usize, nodes: usize, prefix: usize) -> (u64, usize, usize) {
     let (_, [next, first, end]) = generated_emit::omega_row([
-        state, inputs as u64, width as u64, loops as u64, active as u64, cells as u64,
+        state, loops as u64, active as u64, cells as u64,
         nodes as u64, prefix as u64,
     ]);
     (next, first as usize, end as usize)
@@ -311,11 +310,17 @@ impl TraceProgram<'_> {
     fn collect(&self, replay: Option<&[u64]>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
         -> Result<bool, RowError>
     {
-        let witness = match replay { Some(input) => input, None => self.witness };
         let n = self.nodes.len();
-        if self.prefix > n { return Err(RowError::Shape); }
-        let mut state = 0u64;
-        let mut active = true;
+        let inputs = [self.witness, match replay { Some(row) => row, None => &[] }];
+        let [ready,source,initial,enabled] = generated_emit::omega_row_start([
+            replay.is_some() as u64, inputs[0].len() as u64, inputs[1].len() as u64,
+            self.prefix as u64, n as u64,
+        ]).1;
+        if ready == 0 { return Err(RowError::Shape); }
+        if ready == 1 { return Err(RowError::Arity); }
+        let witness = inputs[source as usize];
+        let mut state = initial;
+        let mut active = enabled != 0;
         #[cfg(verus_keep_ghost)]
         proof! { assert(self.history(witness,0,temps@,cells@,true)) by { reveal(TraceProgram::history); } }
         loop {
@@ -324,7 +329,7 @@ impl TraceProgram<'_> {
                 verus_proof_expr!(self.ready()),
                 n == self.nodes.len(), self.prefix <= n, state <= 7,
                 verus_proof_expr!(self.history(witness,state,temps@,cells@,active)),
-                state == 0 || witness.len() == self.witness.len(),
+                witness.len() == self.witness.len(),
                 verus_proof_expr!(witness == if replay.is_some() { replay.unwrap() } else { self.witness }),
                 state != 3 || self.countdown.is_some(),
                 verus_proof_expr!(temps.len() == if state == 0 { 0int }
@@ -336,12 +341,11 @@ impl TraceProgram<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((8 - state,));
-            let (next, first, end) = row_phase(state, self.witness.len(), witness.len(),
-                self.countdown.is_some(), active, cells.len(), n, self.prefix);
+            let (next, first, end) = row_phase(state, self.countdown.is_some(), active,
+                cells.len(), n, self.prefix);
             #[cfg(verus_keep_ghost)]
             let prev: Ghost<(Seq<u64>,Seq<Cell>)> = verus_exec_expr!(Ghost((temps@,cells@)));
             match next {
-                0 => return Err(RowError::Arity),
                 1 | 5 => self.visit(first, end, witness, temps, cells)?,
                 2 | 4 | 6 | 7 => {
                     let sources = [
@@ -587,22 +591,30 @@ pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Resu
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires kind <= 3,
-    ensures r.0 == match kind {
-        0 => if count < 2 { 0int } else if used + count <= 4072 { 1 } else { 2 },
-        1 => if used + count <= 8388608 { 1 } else { 3 },
-        2 => if used + count + 3 <= 8388608 { 1 } else { 4 },
-        _ => if count < 2 { 0int } else if count > 4072 { 2 }
-             else if used + count <= 4072 { 1 } else { 5 },
+    requires 1 <= kind <= 2,
+    ensures r == if kind == 1 {
+        if used + count <= 8388608 { 1int } else { 3 }
+    } else {
+        if used + count + 3 <= 8388608 { 1int } else { 4 }
     },
-        r.1 == (if (kind == 0 || kind == 3) && r.0 == 1 { used + count } else { 0int }),
-        r.0 == 5 ==> kind == 3 && used > 0 && 2 <= count <= 4072 && used + count > 4072,
 ))]
-pub fn row_space(kind: u64, used: usize, count: usize) -> (u64, usize) {
-    // Even a saturated total exceeds every output budget.
-    let total = used.saturating_add(count);
-    let (_, [action, next]) = generated_emit::omega_row_space([kind, total as u64, count as u64]);
-    (action, next as usize)
+pub fn byte_space(kind: u64, used: usize, count: usize) -> u64 {
+    // Even a saturated total exceeds both output budgets.
+    generated_emit::omega_byte_space([kind, used.saturating_add(count) as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires used <= 4072,
+    ensures r.0 == if count < 2 { 0int } else if used + count <= 4072 { 1 }
+                   else if replay && count <= 4072 { 5 } else { 2 },
+        r.1 == if r.0 == 1 { used + count } else { used as int },
+        r.2 == 4072 - used,
+        r.0 == 5 ==> replay && used > 0 && 2 <= count <= 4072 && used + count > 4072,
+))]
+pub fn row_space(replay: bool, used: usize, count: usize) -> (u64, usize, usize) {
+    let [action, next, room] = generated_emit::omega_row_space(
+        [replay as u64, used as u64, count as u64]).1;
+    (action, next as usize, room as usize)
 }
 
 struct ProofOutput {
@@ -769,30 +781,35 @@ const PROLOGUE: u64 = 0;
 const EPILOGUE: u64 = 1;
 const REPLAY_LABEL: u64 = 2;
 
+// Return the parallel MM0 bytes without interpreting their contents as
+// template characters. A replay name consumes only the decimal source.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires form <= 2,
     ensures preserves(old(out)@,final(out)@),
         r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> match form {
-            0 => row_text(t@,7,seq![x@,y@],old(out)@,final(out)@),
-            1 => row_text(t@,8,seq![],old(out)@,final(out)@),
-            _ => row_text(t@,4,seq![x@],old(out)@,final(out)@),
+            0 => r.unwrap()@ == genesis@ &&
+                row_text(t@,7,seq![genesis@,tactic@],old(out)@,final(out)@),
+            1 => r.unwrap()@ == seq![] && row_text(t@,8,seq![],old(out)@,final(out)@),
+            _ => r.unwrap()@ == seq![] && row_text(t@,4,seq![index@],old(out)@,final(out)@),
         },
 ))]
-fn proof_frame(out: &mut Vec<u8>, t: &ProofTemplates, form: u64, x: &[u8], y: &[u8])
-    -> Result<(), PairError>
+fn proof_frame<'a>(out: &mut Vec<u8>, t: &ProofTemplates, form: u64,
+                   genesis: &'a [u8], tactic: &'a [u8], index: &'a [u8])
+    -> Result<&'a [u8], PairError>
 {
-    let [row,n,a,b] = generated_emit::omega_proof_frame([form]).1;
-    let sources = [x,y];
+    let [raw,row,n,a,b] = generated_emit::omega_proof_frame([form]).1;
+    let sources = [genesis,tactic,index,&[]];
     let ordered = [sources[a as usize], sources[b as usize]];
     let fields = &ordered[..n as usize];
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ext_equal(Fields::Parts(fields).values(), match form {
-            0 => seq![x@,y@], 1 => seq![], _ => seq![x@],
+            0 => seq![genesis@,tactic@], 1 => seq![], _ => seq![index@],
         }));
     }
-    proof_line(out, t, row as usize, fields)
+    proof_line(out, t, row as usize, fields)?;
+    Ok(sources[raw as usize])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -934,13 +951,13 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     let before = target.len();
     let mm0 = &fields[..l];
     proof_line(target,t,plan.mm0.0,mm0)?;
-    if row_space(plan.mm0.1,before,target.len()-before).0 != 1 {
+    if byte_space(plan.mm0.1,before,target.len()-before) != 1 {
         return Err(PairError::Capacity(a,name));
     }
     let start = proof.len();
     let mm1 = &args[..r];
     proof_line(proof,t,plan.mm1.0,mm1)?;
-    if row_space(plan.mm1.1,start,proof.len()-start).0 != 1 {
+    if byte_space(plan.mm1.1,start,proof.len()-start) != 1 {
         return Err(PairError::Capacity(b,name));
     }
     #[cfg(verus_keep_ghost)]
@@ -1044,9 +1061,9 @@ pub enum BlockError {
 ))]
 pub fn proof_block(t: &ProofTemplates, genesis: &[u8], tactic: &[u8]) -> Result<ProofBlock, PairError> {
     let mut target = Vec::new();
-    target.extend_from_slice(genesis);
     let mut script = Vec::new();
-    proof_frame(&mut script, t, PROLOGUE, genesis, tactic)?;
+    let prefix = proof_frame(&mut script, t, PROLOGUE, genesis, tactic, &[])?;
+    target.extend_from_slice(prefix);
     Ok(ProofBlock { target, script, used: 0 })
 }
 
@@ -1057,9 +1074,11 @@ impl ProofBlock {
             && row_text(t@, 8, seq![], self.script@, r.unwrap().1@),
     ))]
     pub fn finish(self, t: &ProofTemplates) -> Result<(Vec<u8>, Vec<u8>), PairError> {
+        let mut target = self.target;
         let mut script = self.script;
-        proof_frame(&mut script, t, EPILOGUE, &[], &[])?;
-        Ok((self.target, script))
+        let suffix = proof_frame(&mut script, t, EPILOGUE, &[], &[], &[])?;
+        target.extend_from_slice(suffix);
+        Ok((target, script))
     }
 
     // False leaves the entire row for the next block. No ordinary
@@ -1086,7 +1105,7 @@ impl ProofBlock {
     fn append(&mut self, t: &ProofTemplates, label: &[u8], cells: &[Cell], replay: bool)
         -> Result<bool, BlockError>
     {
-        let (action, next) = row_space(if replay { 3 } else { 0 }, self.used, cells.len());
+        let (action, next, room) = row_space(replay, self.used, cells.len());
         match action {
             0 => Err(BlockError::Missing),
             1 => match write_trace(t, label, cells, &mut self.target, &mut self.script) {
@@ -1094,7 +1113,7 @@ impl ProofBlock {
                 Err(e) => Err(BlockError::Pair(e)),
             },
             5 => Ok(false),
-            _ => Err(BlockError::Capacity(4072 - self.used)),
+            _ => Err(BlockError::Capacity(room)),
         }
     }
 
@@ -1125,7 +1144,7 @@ fn replay_name(t: &ProofTemplates, index: usize, name: &mut Vec<u8>) -> Result<(
     name.clear();
     let (decimal, at) = decimal(index as u128, false);
     let suffix = &decimal[at..];
-    proof_frame(name, t, REPLAY_LABEL, suffix, &[])?;
+    proof_frame(name, t, REPLAY_LABEL, &[], &[], suffix)?;
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(digits(suffix@,index as int));
