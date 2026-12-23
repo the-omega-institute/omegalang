@@ -589,10 +589,15 @@ of the prefix. A bare `let` at the end of input reports unexpected EOF.
 Verus checks the first failure and its diagnostic against the original
 tokens. Rust supplies the tokens, stores the captured name and formats errors.
 
-A `let` evaluates
-its right side in the current scope, tries to bind the name and then
-checks the semicolon. Thus `let x=missing;` reports the unbound name
-even when `x` already exists. Each branch has its own locals.
+The [Omega statement plan](bootstrap/body.omega) schedules evaluation,
+binding and the closing tokens. A return skips binding. Suppose `x` is
+already in scope. In `let x=missing` the unknown name comes first. Fixing
+the right side to `x` exposes the duplicate. With a fresh destination,
+`let y=x` reaches the missing semicolon. Verus checks that each statement
+stops at the first error, assuming the expression reader reports its
+actual start, scope and outcome. The trace exists only in the proof.
+
+Each branch has its own locals.
 At the first `let`, [Omega](bootstrap/validation.omega) requests a copy
 of the sorted index of parameter names. A successful return drops the
 local rows and restores the index. Blocks without locals skip the copy.
