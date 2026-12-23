@@ -180,7 +180,7 @@ pub fn read_replay(
         .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
 }
 
-// verus-boundary 3b8c8de41f546b30fb9a471c071d5bae9d8f86109090f4a0b6441eab29326e95 Bind a single batch to absolute theorem names and one checked function
+// verus-boundary bdb1b2f81e5fa7144bffaeb1437046fcf5baa9b19de78dc475c1400bd4217872 Check the batch range and request another part only after the consumer accepts this one
 pub fn replay(
     genesis: &str,
     f: &column::BackendFunction,
@@ -190,17 +190,16 @@ pub fn replay(
 ) -> Result<()> {
     crate::limits::replay_next(start, rows.len()).ok_or("INVALID_INPUT: invalid replay range")?;
     let program = f.trace().map_err(|e| validation_error(f, e))?;
-    let mut next = 0;
-    let mut pending = Vec::new();
-    while next < rows.len() {
-        let first = start + next;
-        let part = column::replay_part(templates(), genesis.as_bytes(), TACTIC, &program,
-            start, rows, &mut next, &mut pending).map_err(|e| match e {
+    let mut batch = Some(column::replay_batch(&program, rows, start));
+    while let Some(current) = batch {
+        let (first, part, remaining) = current.part(templates(), genesis.as_bytes(), TACTIC)
+            .map_err(|e| match e {
                 ReplayError::Pair(e) => pair_error(e),
                 ReplayError::Row(name, e) => row_error(&String::from_utf8_lossy(&name), e),
                 ReplayError::Block(name, e) => block_error(&String::from_utf8_lossy(&name), e),
             })?;
         consume(first, proof_text(part)?)?;
+        batch = remaining;
     }
     Ok(())
 }

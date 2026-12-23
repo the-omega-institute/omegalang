@@ -1196,6 +1196,49 @@ fn single_replay(
 }
 
 #[test]
+fn definition_and_replay_bind_the_name_and_operands_together() {
+    let source = ADD.split("module mm2").next().unwrap();
+    let first = source.replace("fn add(", "fn replay256(");
+    let after = source.split_once(';').unwrap().1
+        .replace("fn add(", "fn after(").replace("x=1, y=2", "x=13, y=28");
+    let fs = front::parse(&format!("{first}{after}")).unwrap();
+    let (_, definitions) = proof::emit("", &fs).unwrap();
+    let (_, replay) = single_replay("", &fs[0], &[vec![13,28], vec![1,2]], 256).unwrap();
+    fn commands(s: &str) -> Vec<&str> {
+        s.lines().filter(|line| line.starts_with("  (arithmetic ")).collect()
+    }
+    assert_eq!(commands(&definitions), [
+        "  (arithmetic 'replay256_witness 's 100 1 99)",
+        "  (arithmetic 'replay256_trace1 's 100 2 98)",
+        "  (arithmetic 'replay256_sound 'a 1 2 3)",
+        "  (arithmetic 'after_witness 's 100 13 87)",
+        "  (arithmetic 'after_trace1 's 100 28 72)",
+        "  (arithmetic 'after_sound 'a 13 28 41)",
+    ]);
+    assert_eq!(commands(&replay), [
+        "  (arithmetic 'replay256_witness 's 100 13 87)",
+        "  (arithmetic 'replay256_trace1 's 100 28 72)",
+        "  (arithmetic 'replay256_sound 'a 13 28 41)",
+        "  (arithmetic 'replay257_witness 's 100 1 99)",
+        "  (arithmetic 'replay257_trace1 's 100 2 98)",
+        "  (arithmetic 'replay257_sound 'a 1 2 3)",
+    ]);
+    assert_eq!(single_replay("", &fs[0], &[vec![13,28], vec![]], 256).unwrap_err(),
+        "INVALID_INPUT: wrong arity for replay257");
+}
+
+#[test]
+fn row_start_distinguishes_scratch_space_from_a_pending_replay() {
+    use column::generated_emit::omega_row_start as start;
+    assert_eq!(start([0,0,3,2,0,0,1]), (true, [2,0,0,1,0,1]));
+    assert_eq!(start([2,1,0,2,0,0,1]), (true, [1,1,1,2,0,1]));
+    assert_eq!(start([2,1,0,2,0,2,1]), (true, [0,1,1,2,0,1]));
+    assert_eq!(start([2,1,3,2,2,0,1]), (true, [3,1,1,2,0,1]));
+    let n = u64::MAX;
+    assert_eq!(start([n,n-1,0,2,2,1,1]), (true, [2,1,n-1,n,0,1]));
+}
+
+#[test]
 fn replay_keeps_absolute_names_and_rejects_invalid_rows() {
     let f = front::parse(ADD).unwrap().remove(0);
     let mut rows = vec![vec![1, 2]; 256];
@@ -4966,6 +5009,13 @@ fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
         Err("consumer failed".into())
     }).unwrap_err();
     assert_eq!(e, "consumer failed");
+    let mut delivered = Vec::new();
+    let e = proof::replay("", &f.backend(), &rows, start, |first, _| {
+        delivered.push(first);
+        Ok(())
+    }).unwrap_err();
+    assert_eq!(delivered, [start]);
+    assert_eq!(e, format!("INVALID_INPUT: wrong arity for replay{}", start + 3));
 }
 
 #[test]

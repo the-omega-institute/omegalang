@@ -92,6 +92,7 @@ fn row_phase(state: u64, loops: bool, active: bool,
 }
 
 pub struct TraceProgram<'a> {
+    pub name: &'a [u8],
     pub witness: &'a [u64],
     pub prefix: usize,
     pub nodes: Vec<TraceStep>,
@@ -100,6 +101,12 @@ pub struct TraceProgram<'a> {
     pub guards: &'a [(Atom, Atom)],
     pub checks: &'a [Check],
     pub post: &'a [(Atom, Atom)],
+}
+
+#[derive(Debug)]
+enum RecordError {
+    Label(PairError),
+    Row(RowError),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -286,41 +293,89 @@ impl TraceProgram<'_> {
         }
     }
 
+    // A zero-length batch denotes the definition. A batch containing an
+    // empty vector still supplies a replay input and must pass the arity check.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(), start + rows.len() <= usize::MAX,
+            if rows.len() == 0 { pos == 0 } else { pos < rows.len() },
+        ensures
+            r.is_ok() ==> r.unwrap() == pos + 1,
+            r.is_ok() && (rows.len() == 0 || old(cells).len() == 0) ==>
+                self.prefix <= self.nodes.len(),
+            rows.len() == 0 ==> {
+                &&& !(r is Err && r.unwrap_err() is Label)
+                &&& final(name)@ == self.name@
+                &&& r.is_ok() ==> self.row_for(self.witness@,final(cells)@)
+            },
+            rows.len() > 0 ==> {
+                &&& !(r is Err && r.unwrap_err() is Label) ==>
+                    replay_label(t@,start + pos,final(name)@)
+                &&& old(cells).len() > 0 ==> final(cells)@ == old(cells)@
+                &&& old(cells).len() == 0 && r.is_ok() ==>
+                    self.row_for(rows[pos as int]@,final(cells)@)
+            },
+            !(r is Err && r.unwrap_err() is Label) ==> (
+                (match r { Err(RecordError::Row(e)) => e == RowError::Arity, _ => false })
+                == (rows.len() > 0 && old(cells).len() == 0 && self.prefix <= self.nodes.len()
+                    && rows[pos as int].len() != self.witness.len())),
+    ))]
+    fn record(&self, t: &ProofTemplates, rows: &[Vec<u64>], start: usize, pos: usize,
+              name: &mut Vec<u8>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
+        -> Result<usize, RecordError>
+    {
+        let width = if rows.is_empty() { 0 } else { rows[pos].len() };
+        let [action,source,index,next,initial,enabled] = generated_emit::omega_row_start([
+            rows.len() as u64, pos as u64, cells.len() as u64, self.witness.len() as u64,
+            width as u64, self.prefix as u64, self.nodes.len() as u64,
+        ]).1;
+        let input = if source == 0 {
+            name.clear();
+            name.extend_from_slice(self.name);
+            self.witness
+        } else {
+            let offset = index as usize;
+            if let Err(e) = replay_name(t, start + offset, name) {
+                return Err(RecordError::Label(e));
+            }
+            rows[offset].as_slice()
+        };
+        match action {
+            0 => return Err(RecordError::Row(RowError::Shape)),
+            1 => return Err(RecordError::Row(RowError::Arity)),
+            3 => return Ok(next as usize),
+            _ => {}
+        }
+        temps.clear();
+        cells.clear();
+        match self.collect(input, initial, enabled != 0, temps, cells) {
+            Ok(_) => Ok(next as usize),
+            Err(e) => Err(RecordError::Row(e)),
+        }
+    }
+
     // No previous row supplies a temporary or a comparison.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), old(temps).len() == 0, old(cells).len() == 0,
-        ensures r.is_ok() ==> self.prefix <= self.nodes.len(),
-            r.is_ok() ==> replay.is_some() ==> replay.unwrap().len() == self.witness.len(),
-            r.is_ok() ==> self.complete_row(if replay.is_some() { replay.unwrap() } else { self.witness },
-                final(temps)@, final(cells)@, r.unwrap()),
-            r.is_ok() ==> self.row_for(if replay.is_some() { replay.unwrap()@ } else { self.witness@ },
-                final(cells)@),
-            self.prefix <= self.nodes.len() ==> (r == Err(RowError::Arity)) ==
-                (replay.is_some() && replay.unwrap().len() != self.witness.len()),
+            self.prefix <= self.nodes.len(), witness.len() == self.witness.len(),
+            initial == 0, enabled,
+        ensures r != Err(RowError::Arity),
+            r.is_ok() ==> self.complete_row(witness,final(temps)@,final(cells)@,r.unwrap()),
+            r.is_ok() ==> self.row_for(witness@,final(cells)@),
             r == Ok(true) ==> final(temps).len() == self.nodes.len(),
             r == Ok(false) ==> {
                 &&& final(temps).len() == self.prefix
                 &&& final(cells).len() > 0
                 &&& exists|k:int| 0 <= k < self.guards.len() &&
                     recorded_comparison(4, #[trigger] self.guards@[k],
-                        if replay.is_some() { replay.unwrap() } else { self.witness },
-                        final(temps)@, final(cells)@.last(), false)
+                        witness, final(temps)@, final(cells)@.last(), false)
             },
     ))]
-    fn collect(&self, replay: Option<&[u64]>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
-        -> Result<bool, RowError>
+    fn collect(&self, witness: &[u64], initial: u64, enabled: bool,
+               temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<bool, RowError>
     {
         let n = self.nodes.len();
-        let inputs = [self.witness, match replay { Some(row) => row, None => &[] }];
-        let [ready,source,initial,enabled] = generated_emit::omega_row_start([
-            replay.is_some() as u64, inputs[0].len() as u64, inputs[1].len() as u64,
-            self.prefix as u64, n as u64,
-        ]).1;
-        if ready == 0 { return Err(RowError::Shape); }
-        if ready == 1 { return Err(RowError::Arity); }
-        let witness = inputs[source as usize];
         let mut state = initial;
-        let mut active = enabled != 0;
+        let mut active = enabled;
         #[cfg(verus_keep_ghost)]
         proof! { assert(self.history(witness,0,temps@,cells@,true)) by { reveal(TraceProgram::history); } }
         loop {
@@ -330,7 +385,6 @@ impl TraceProgram<'_> {
                 n == self.nodes.len(), self.prefix <= n, state <= 7,
                 verus_proof_expr!(self.history(witness,state,temps@,cells@,active)),
                 witness.len() == self.witness.len(),
-                verus_proof_expr!(witness == if replay.is_some() { replay.unwrap() } else { self.witness }),
                 state != 3 || self.countdown.is_some(),
                 verus_proof_expr!(temps.len() == if state == 0 { 0int }
                     else if state <= 4 { self.prefix as int } else { n as int }),
@@ -1193,6 +1247,7 @@ verus! {
 
     impl BackendFunction<'_> {
         pub open spec fn prepared(&self, p: &TraceProgram) -> bool {
+            &&& p.name@ == vstd::utf8::encode_utf8(self.source.name@)
             &&& p.witness == self.witness && p.witness.len() == self.inputs
             &&& p.prefix == self.predicate_len
             &&& p.countdown == self.countdown
@@ -1269,7 +1324,7 @@ pub(crate) fn proof_plan() -> [u64; 8] {
     },
 ))]
 fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &BackendFunction<'_>,
-    temps: &mut Vec<u64>, cells: &mut Vec<Cell>,
+    name: &mut Vec<u8>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>,
     #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>,
 ) -> Result<(),UnitError>
 {
@@ -1284,6 +1339,7 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
             !recorded || loaded.is_some(),
             verus_proof_expr!(if loaded.is_some() { f.reported(log@,Ok(())) } else { log@.len() == 0 }),
             verus_proof_expr!(recorded ==> f.valid() && f.witnessed(cells@)),
+            verus_proof_expr!(recorded ==> name@ == vstd::utf8::encode_utf8(f.source.name@)),
             verus_proof_expr!(match &loaded {
                 Some(p) => f.prepared(p),
                 None => true,
@@ -1299,16 +1355,19 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Ba
             },
             2 => {
                 let program = loaded.as_ref().unwrap();
-                cells.clear();
-                temps.clear();
-                if let Err(e) = program.collect(None, temps, cells) {
-                    return Err(UnitError::Row(i,e));
+                match program.record(t, &[], 0, 0, name, temps, cells) {
+                    Ok(_) => {}
+                    Err(RecordError::Row(e)) => return Err(UnitError::Row(i,e)),
+                    Err(RecordError::Label(e)) => return Err(UnitError::Pair(e)),
                 }
                 #[cfg(verus_keep_ghost)]
-                proof! { assert(f.witnessed(cells@)); }
+                proof! {
+                    assert(f.valid());
+                    assert(f.witnessed(cells@));
+                }
                 recorded = true;
             }
-            _ => return match block.witness(t, f.source.name.as_str().as_bytes(), cells) {
+            _ => return match block.witness(t, name, cells) {
                 Ok(()) => Ok(()),
                 Err(e) => Err(UnitError::Block(i,e)),
             },
@@ -1336,6 +1395,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
 ) -> Result<(Vec<u8>,Vec<u8>),UnitError>
 {
     let mut open: Option<ProofBlock> = None;
+    let mut name = Vec::new();
     let mut cells = Vec::new();
     let mut temps = Vec::new();
     let plan = proof_plan();
@@ -1416,7 +1476,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
         let old_block: Ghost<ProofBlock> = verus_exec_expr!(Ghost(block));
         #[cfg(verus_keep_ghost)]
         let mut log = verus_exec_expr!(Ghost(Seq::empty()));
-        let reply = proof_definition(t, &mut block, i, &fs[i], &mut temps, &mut cells,
+        let reply = proof_definition(t, &mut block, i, &fs[i], &mut name, &mut temps, &mut cells,
             #[cfg(verus_keep_ghost)] &mut log);
         #[cfg(verus_keep_ghost)]
         {
@@ -1453,13 +1513,11 @@ pub enum ReplayError {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    // The first row may have been collected at the previous cut. Every
-    // other serialized row must come from its own input, even when labels
-    // start at a nonzero batch offset.
+    // A carried row must also belong to the input at this absolute label.
     pub open spec fn replay_source(program: &TraceProgram, rows: &[Vec<u64>], start: int,
             first: int, i: int, pending: Seq<Cell>, cs: Seq<Cell>) -> bool {
-        if i == first && pending.len() > 0 { cs == pending }
-        else { 0 <= i-start < rows.len() && program.row_for(rows[i-start]@,cs) }
+        &&& 0 <= i-start < rows.len() && program.row_for(rows[i-start]@,cs)
+        &&& i == first && pending.len() > 0 ==> cs == pending
     }
 
     #[verifier::opaque]
@@ -1516,11 +1574,82 @@ verus! {
     }
 }
 
-// The caller validates and consumes one completed part before requesting
-// another. A pending row has already passed all its comparisons.
+// The continuation owns the cut and borrows the original program and inputs.
+// The host can discard it on failure but cannot substitute a different row.
+pub struct ReplayBatch<'a> {
+    program: &'a TraceProgram<'a>,
+    rows: &'a [Vec<u64>],
+    start: usize,
+    next: usize,
+    pending: Vec<Cell>,
+}
+
+impl<'a> ReplayBatch<'a> {
+    #[cfg(verus_keep_ghost)]
+    verus! {
+        pub closed spec fn ready(&self) -> bool {
+            &&& self.program.ready()
+            &&& self.start + self.rows.len() <= usize::MAX
+            &&& self.next < self.rows.len()
+            &&& if self.next == 0 { self.pending.len() == 0 } else {
+                &&& 2 <= self.pending.len() <= 4072
+                &&& self.program.row_for(self.rows[self.next as int]@,self.pending@)
+            }
+        }
+
+        pub closed spec fn at(&self, program: &TraceProgram, rows: &[Vec<u64>],
+                              start: usize, next: usize) -> bool {
+            self.program == program && self.rows == rows && self.start == start && self.next == next
+        }
+
+        pub closed spec fn delivered(&self, t: Templates, genesis: Seq<u8>, tactic: Seq<u8>,
+                first: usize, files: (Vec<u8>,Vec<u8>), rest: Option<Self>) -> bool {
+            let end = if rest.is_some() { rest.unwrap().next } else { self.rows.len() as usize };
+            let waiting = if rest.is_some() { rest.unwrap().pending.len() as int } else { 0 };
+            &&& first == self.start + self.next
+            &&& self.next < end <= self.rows.len()
+            &&& rest.is_some() == (end < self.rows.len())
+            &&& rest.is_some() ==> rest.unwrap().ready()
+                && rest.unwrap().at(self.program,self.rows,self.start,end)
+            &&& closed_part(self.program,self.rows,self.start as int,t,genesis,tactic,
+                first as int,self.start + end,self.pending@,waiting,files.0@,files.1@)
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(),
+        ensures r.is_ok() ==> self.delivered(t@,genesis@,tactic@,
+            r.unwrap().0,r.unwrap().1,r.unwrap().2),
+    ))]
+    pub fn part(self, t: &ProofTemplates, genesis: &[u8], tactic: &[u8])
+        -> Result<(usize,(Vec<u8>,Vec<u8>),Option<Self>), ReplayError>
+    {
+        let first = self.start + self.next;
+        let mut rest = self;
+        let files = match replay_part(t,genesis,tactic,rest.program,rest.start,rest.rows,
+                                      &mut rest.next,&mut rest.pending) {
+            Err(e) => return Err(e),
+            Ok(files) => files,
+        };
+        let more = if rest.next < rest.rows.len() { Some(rest) } else { None };
+        Ok((first,files,more))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires program.ready(), rows.len() > 0, start + rows.len() <= usize::MAX,
+    ensures r.ready(), r.at(program,rows,start,0),
+))]
+pub fn replay_batch<'a>(program: &'a TraceProgram<'a>, rows: &'a [Vec<u64>], start: usize)
+    -> ReplayBatch<'a>
+{
+    ReplayBatch { program, rows, start, next: 0, pending: Vec::new() }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires program.ready(), *old(next) < rows.len(), start + rows.len() <= usize::MAX,
         old(pending).len() == 0 || 2 <= old(pending).len() <= 4072,
+        old(pending).len() > 0 ==> program.row_for(rows[*old(next) as int]@,old(pending)@),
     ensures r.is_ok() ==> *old(next) < *final(next) <= rows.len(),
         r.is_ok() ==> (*final(next) == rows.len()) == (final(pending).len() == 0),
         r.is_ok() && *final(next) < rows.len() ==> 2 <= final(pending).len() <= 4072,
@@ -1528,7 +1657,7 @@ verus! {
         r.is_ok() ==> closed_part(program,rows,start as int,t@,genesis@,tactic@,start + *old(next),start + *final(next),
                          old(pending)@,final(pending).len() as int,r.unwrap().0@,r.unwrap().1@),
 ))]
-pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &TraceProgram<'_>,
+fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &TraceProgram<'_>,
                    start: usize, rows: &[Vec<u64>], next: &mut usize, pending: &mut Vec<Cell>)
     -> Result<(Vec<u8>,Vec<u8>), ReplayError>
 {
@@ -1552,6 +1681,7 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
             verus_proof_expr!(if *next == *old(next) {
                 block.used == 0 && pending@ == old(pending)@
                     && (pending.len() == 0 || 2 <= pending.len() <= 4072)
+                    && (pending.len() > 0 ==> program.row_for(rows[*next as int]@,pending@))
             } else { 2 <= block.used <= 4072 && (full || pending.len() == 0) }),
             verus_proof_expr!(full ==> *old(next) < *next < rows.len()
                 && program.row_for(rows[*next as int]@,pending@)
@@ -1562,15 +1692,11 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((rows.len() - *next, !full as u64));
-        if let Err(e) = replay_name(t, start + *next, &mut name) {
-            return Err(ReplayError::Pair(e));
-        }
-        if pending.is_empty() {
-            temps.clear();
-            if let Err(e) = program.collect(Some(&rows[*next]), &mut temps, pending) {
-                return Err(ReplayError::Row(name, e));
-            }
-        }
+        let advance = match program.record(t, rows, start, *next, &mut name, &mut temps, pending) {
+            Ok(index) => index,
+            Err(RecordError::Label(e)) => return Err(ReplayError::Pair(e)),
+            Err(RecordError::Row(e)) => return Err(ReplayError::Row(name,e)),
+        };
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(usize, Seq<u8>, Seq<u8>)> =
             verus_exec_expr!(Ghost((block.used, block.target@, block.script@)));
@@ -1585,7 +1711,7 @@ pub fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &
                 genesis@,prev@.1,block.target@,opening@,prev@.2,block.script@,pending@,name@);
         }
         pending.clear();
-        *next += 1;
+        *next = advance;
     }
     #[cfg(verus_keep_ghost)]
     let body: Ghost<(usize, Seq<u8>)> = verus_exec_expr!(Ghost((block.used, block.script@)));
@@ -2945,6 +3071,7 @@ impl<'a> BackendFunction<'a> {
         self.validate(#[cfg(verus_keep_ghost)] log)?;
         let nodes = trace_nodes(self.nodes, self.predicate_len).ok_or(ValidationError::Size)?;
         Ok(TraceProgram {
+            name: self.source.name.as_str().as_bytes(),
             witness: self.witness, prefix: self.predicate_len, nodes, countdown: self.countdown,
             premises: self.pre, guards: self.guard, checks: self.checks, post: self.post,
         })
