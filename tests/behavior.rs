@@ -5247,12 +5247,20 @@ fn proof_rows_trace_limits_are_reported_before_publication() {
         requires: vec![(Atom::Const(0), Atom::Const(1)); proof::TRACE_CELLS],
         ..Function::default()
     };
-    let (target, _) = proof::emit("", std::slice::from_ref(&f)).unwrap();
-    let mut lines = target.lines();
-    assert_eq!(lines.clone().count(), proof::TRACE_CELLS);
-    assert!(lines.next().unwrap().starts_with("theorem edge_witness:"));
-    assert!(lines.next_back().unwrap().starts_with("theorem edge_sound:"));
-    assert!(lines.next_back().unwrap().starts_with("theorem edge_trace4070:"));
+    let (target, script) = proof::emit("", std::slice::from_ref(&f)).unwrap();
+    let mut declarations = target.lines();
+    let mut calls = script.lines().filter_map(|line| line.trim_start().strip_prefix("(arithmetic '"));
+    for i in 0..proof::TRACE_CELLS {
+        let name = match i {
+            0 => "edge_witness".to_string(),
+            4071 => "edge_sound".to_string(),
+            _ => format!("edge_trace{i}"),
+        };
+        assert!(declarations.next().unwrap().starts_with(&format!("theorem {name}:")));
+        assert!(calls.next().unwrap().starts_with(&format!("{name} 's ")));
+    }
+    assert_eq!(declarations.next(), None);
+    assert_eq!(calls.next(), None);
     f.requires.push((Atom::Const(0), Atom::Const(1)));
     assert_eq!(
         proof::emit("", std::slice::from_ref(&f)).unwrap_err(),
