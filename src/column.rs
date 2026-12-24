@@ -35,7 +35,7 @@ pub(crate) type SourceFiles = [(usize, Vec<u8>); 5];
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn source_rendered(fs: &[BackendFunction], t: Templates, mode: RustFile, bytes: Seq<u8>) -> bool {
+    pub open spec fn source_rendered(fs: &[BackendFunction], t: Templates, mode: RustFile, bytes: Seq<u8>) -> bool {
         finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t),seq![],bytes)
     }
 
@@ -64,19 +64,17 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires valid_functions(fs), slot < 10, mode <= 2,
+    requires valid_functions(fs), slot < 10,
     ensures r.is_ok() ==> r.unwrap().0 == slot &&
-        source_rendered(fs,t@,match mode {
-            0 => RustFile::Program, 1 => RustFile::Module, _ => RustFile::Driver,
-        },r.unwrap().1@),
+        source_rendered(fs,t@,mode,r.unwrap().1@),
 ))]
-fn source_file(fs: &[BackendFunction<'_>], t: &RustTemplates, slot: u64, mode: u64)
+fn source_file(fs: &[BackendFunction<'_>], t: &RustTemplates, slot: usize, mode: RustFile)
     -> Result<(usize,Vec<u8>),TranslationError>
 {
     let mut bytes = Vec::new();
-    match write_file(&mut bytes,t,fs,rust_mode(mode)) {
-        Ok(()) => Ok((slot as usize,bytes)),
-        Err(e) => Err(TranslationError::Layout(slot as usize,e)),
+    match write_file(&mut bytes,t,fs,mode) {
+        Ok(()) => Ok((slot,bytes)),
+        Err(e) => Err(TranslationError::Layout(slot,e)),
     }
 }
 
@@ -103,8 +101,9 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
             assert(units@[i].from_definition(&functions@[i]));
         }
     }
-    let [spec,script,a,ma,b,mb,c,mc] =
-        generated_emit::omega_source_files([1]).1;
+    let plan = outputs(true,false,false,fs.len()).unwrap();
+    let mut at = 0;
+    let Some(Writer::Proof) = plan.next_writer(&mut at) else { unreachable!() };
     let p = proof_templates();
     #[cfg(verus_keep_ghost)]
     let mut log = verus_exec_expr!(Ghost(Seq::empty()));
@@ -113,10 +112,32 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
         Err(e) => return Err(TranslationError::Proof(e)),
     };
     let t = rust_templates();
-    let files = [
-        (spec as usize,mm0), (script as usize,mm1),
-        source_file(fs,&t,a,ma)?, source_file(fs,&t,b,mb)?, source_file(fs,&t,c,mc)?,
+    let mut files = [
+        (plan.proof[0],mm0), (plan.proof[1],mm1),
+        (0,Vec::new()), (0,Vec::new()), (0,Vec::new()),
     ];
+    // The proof action filled two slots. The advanced cursor now indexes
+    // the destination in the five-file sequence.
+    while at < plan.writers.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(1 <= at <= 4),
+            verus_proof_expr!(valid_functions(fs)),
+            verus_proof_expr!(plan.writers[1] == Some(Writer::Rust(2usize,RustFile::Module))),
+            verus_proof_expr!(plan.writers[2] == Some(Writer::Rust(3usize,RustFile::Driver))),
+            verus_proof_expr!(plan.writers[3] == Some(Writer::Rust(7usize,RustFile::Program))),
+            verus_proof_expr!(files[0].0 == 4 && files[1].0 == 5),
+            verus_proof_expr!(complete_proofs(p@,fs,genesis@,tactic@,files[0].1@,files[1].1@)),
+            verus_proof_expr!(at >= 2 ==> files[2].0 == 2 && source_rendered(fs,t@,RustFile::Module,files[2].1@)),
+            verus_proof_expr!(at >= 3 ==> files[3].0 == 3 && source_rendered(fs,t@,RustFile::Driver,files[3].1@)),
+            verus_proof_expr!(at >= 4 ==> files[4].0 == 7 && source_rendered(fs,t@,RustFile::Program,files[4].1@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(4-at);
+        let task = plan.next_writer(&mut at).unwrap();
+        let Writer::Rust(slot,mode) = task else { unreachable!() };
+        files[at] = source_file(fs,&t,slot,mode)?;
+    }
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(translation(fs,ordered@,p@,t@,genesis@,tactic@,files)) by { reveal(translation); }

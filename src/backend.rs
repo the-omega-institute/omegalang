@@ -4079,13 +4079,8 @@ pub enum CheckStage {
     },
 ))]
 fn check_stage(code: u64) -> Option<CheckStage> {
-    match code {
-        1 => Some(CheckStage::Circuit),
-        2 => Some(CheckStage::Sample),
-        3 => Some(CheckStage::Replay),
-        4 => Some(CheckStage::Report),
-        _ => None,
-    }
+    use CheckStage::*;
+    [None, Some(Circuit), Some(Sample), Some(Replay), Some(Report)][code as usize]
 }
 
 pub struct OutputPlan {
@@ -4096,33 +4091,35 @@ pub struct OutputPlan {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot < 10, mode <= 3,
-    ensures r == if slot == 0 { None } else { match mode {
-        0 => Some(Writer::Rust(slot as usize, RustFile::Program)),
-        1 => Some(Writer::Rust(slot as usize, RustFile::Module)),
-        2 => Some(Writer::Rust(slot as usize, RustFile::Driver)),
-        _ => Some(Writer::Proof),
-    } },
-))]
-fn writer(slot: u64, mode: u64) -> Option<Writer> {
-    if slot == 0 { return None; }
-    if mode == 3 { return Some(Writer::Proof); }
-    Some(Writer::Rust(slot as usize,rust_mode(mode)))
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 2,
-    ensures r == match mode {
-        0 => RustFile::Program,
-        1 => RustFile::Module,
-        _ => RustFile::Driver,
+    requires slot < 10, action <= 4,
+    ensures r == match action {
+        1 => Some(Writer::Proof),
+        2 => Some(Writer::Rust(slot as usize, RustFile::Program)),
+        3 => Some(Writer::Rust(slot as usize, RustFile::Module)),
+        4 => Some(Writer::Rust(slot as usize, RustFile::Driver)),
+        _ => None,
     },
 ))]
-pub(crate) fn rust_mode(mode: u64) -> RustFile {
-    match mode {
-        0 => RustFile::Program,
-        1 => RustFile::Module,
-        _ => RustFile::Driver,
+fn writer(slot: u64, action: u64) -> Option<Writer> {
+    use Writer::*;
+    let id = slot as usize;
+    [None, Some(Proof), Some(Rust(id,RustFile::Program)), Some(Rust(id,RustFile::Module)),
+        Some(Rust(id,RustFile::Driver))][action as usize]
+}
+
+impl OutputPlan {
+    // Disabled writers form a suffix. Both translators stop at its first slot.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires *old(at) <= 4,
+        ensures *final(at) <= 4,
+            r == if *old(at) == 4 { None } else { self.writers[*old(at) as int] },
+            *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
+    ))]
+    pub(crate) fn next_writer(&self, at: &mut usize) -> Option<Writer> {
+        let (_,i,_,next) = node_step(0,*at,self.writers.len(),0)?;
+        let task = self.writers[i]?;
+        *at = next;
+        Some(task)
     }
 }
 

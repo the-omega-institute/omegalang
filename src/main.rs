@@ -322,7 +322,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary 6101c04f770a4df805df1d012e74329f6af4c438cf2c0c4120eb14bc432323cf Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 2c1a90fd127921394a70e0726b925efd53e4c91074d48b3383c84efa5e370526 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -371,7 +371,8 @@ fn build(o: Options) -> Result<Value> {
     let prefix = std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
     let units = column::backend_functions(&funcs);
     let mut stage = None;
-    for writer in plan.writers.into_iter().flatten() {
+    let mut writer_at = 0;
+    while let Some(writer) = plan.next_writer(&mut writer_at) {
         match writer {
             column::Writer::Proof => {
                 let initial = proof::generate(prefix, &units)?;

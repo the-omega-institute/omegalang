@@ -1179,6 +1179,15 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                     [Some(Proof), Some(Rust(7, Program)), None, None]
                 };
                 assert_eq!(plan.writers, expected_writers);
+                let mut at = 0;
+                for (i,writer) in expected_writers.into_iter().flatten().enumerate() {
+                    assert_eq!(plan.next_writer(&mut at), Some(writer));
+                    assert_eq!(at, i+1);
+                }
+                for _ in 0..2 {
+                    assert_eq!(plan.next_writer(&mut at), None);
+                    assert_eq!(at, if module { 4 } else { 2 });
+                }
                 assert_eq!(plan.stages, [finite.then_some(Circuit), Some(Sample), None, Some(Report)]);
                 if let Some(replay) = column::outputs(module, finite, true, count) {
                     assert_eq!(replay.writers, expected_writers);
@@ -2320,6 +2329,27 @@ fn isolated_translation_keeps_both_width_orders_in_all_five_texts() {
                 assert!(body.contains(&format!("x[1] <= {max}u64);")));
             }
         }
+    }
+}
+
+#[test]
+fn isolated_rewrite_matches_the_full_compilers_five_texts() {
+    use column::RustFile::*;
+    let source = include_str!("../bootstrap/rewrite.omega");
+    let fs = front::parse(source).unwrap();
+    let units = column::backend_functions(&fs);
+    let (mm0,mm1) = proof::generate("", &units).unwrap();
+    let isolated = column::translate_module(source,&front::WORDS,front::Messages,
+        b"",include_bytes!("../tactics/omega_norm.mm1")).unwrap();
+    let expected = [
+        ("target.mm0",mm0), ("proof.mm1",mm1),
+        ("module.rs",native::file(&units,Module)),
+        ("driver.rs",native::file(&units,Driver)),
+        ("impl.rs",native::file(&units,Program)),
+    ];
+    for ((slot,bytes),(name,text)) in isolated.into_iter().zip(expected) {
+        assert_eq!(column::OUTPUTS[slot], name);
+        assert_eq!(bytes, text.as_bytes(), "{name}");
     }
 }
 
