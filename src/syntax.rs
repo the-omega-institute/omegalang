@@ -1825,21 +1825,12 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
         let t = &ts[i];
-        let (_, [left, action]) = generated_body::omega_group_scan([
-            leading as u64, live, depth, t.body,
+        let (_, [grow, left, next, stop]) = generated_scanner::omega_group_scan([
+            leading as u64, live, depth, t.body, t.raw.as_bytes()[0] as u64,
         ]);
-        match action {
-            1 => return Some(left),
-            2 => return Some(0),
-            3 => {
-                if left > 64 { return None; }
-                depth = left;
-            }
-            _ => {
-                leading = false;
-                depth = nesting(depth, t.raw.as_bytes()[0])?;
-            }
-        }
+        if stop == 1 { return Some(left); }
+        depth = checked_depth(next)?;
+        leading = grow == 1;
         live = left;
         i += 1;
     }
@@ -1848,45 +1839,46 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Clause {
-    Finish(u64),
     Coverage,
-    Close(u64),
-    More,
-    Read { index: Option<usize>, next: usize, strict: Option<usize> },
+    Close { count: u64, mark: u64, resume: Option<u64> },
+    More(usize),
+    Read { index: Option<usize>, next: usize, strict: Option<usize>, start: u64 },
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 4, n <= 64, done <= 64, depth <= 64, look <= 33, outer <= 64,
+    requires mode <= 4, n <= 64, done <= 64, depth <= 64, look <= 33, outer <= 64, initial <= 64,
     ensures
-        (r == Clause::More) == (done > 0 && mode != 4 && look == 29),
+        (r == Clause::More(1)) == (done > 0 && mode != 4 && look == 29),
         match r {
-            Clause::Close(d) => done > 0 && d + 1 == depth && (mode == 4 || look != 29),
-            Clause::More => true,
+            Clause::Close { count, mark, resume: Some(d) } =>
+                mark == 9 && count == 1 && done > 0 && d + 1 == depth && (mode == 4 || look != 29),
+            Clause::More(span) => span == 1,
             _ => (done == 0 || depth == 0) && (done == 0 || mode == 4 || look != 29)
         },
         match r {
-            Clause::Read { index, next, strict } => next == done + 1 && next <= 64
+            Clause::Read { index, next, strict, start } => start == initial && next == done + 1 && next <= 64
                 && strict == (if mode == 4 { Some(done) } else { None })
                 && (strict.is_some() ==> n == guards && done < guards)
                 && if n == 0 { strict.is_none() && done == 0 && index.is_none() }
                     else { done < n && index == Some(done) },
-            Clause::Finish(count) => count == outer && (done == 0 || depth == 0) && done >= n && (if mode == 4 { n == guards } else { done > 0 }),
+            Clause::Close { count, mark, resume: None } => mark == 9 && count == outer
+                && done >= n && (if mode == 4 { n == guards } else { done > 0 }),
             Clause::Coverage => mode == 4 && n != guards,
             _ => true
         },
 ))]
-fn next_clause(mode: u64, n: usize, done: usize, guards: usize, depth: u64, look: u64, outer: u64) -> Clause {
-    let (_, [action, strict, next, closes]) = generated_body::omega_advance([
-        mode, n as u64, done as u64, guards as u64, depth, look, outer,
+fn next_clause(mode: u64, n: usize, done: usize, guards: usize, depth: u64, look: u64, outer: u64, initial: u64) -> Clause {
+    let (_, [action, strict, next, count, mark, inner]) = generated_body::omega_advance([
+        mode, n as u64, done as u64, guards as u64, depth, look, outer, initial,
     ]);
     match action {
-        0 => Clause::Finish(closes),
+        0 => Clause::Close { count, mark, resume: None },
         3 => Clause::Coverage,
-        9 => Clause::Close(depth - 1),
-        29 => Clause::More,
+        4 => Clause::Close { count, mark, resume: Some(inner) },
+        5 => Clause::More(count as usize),
         _ => Clause::Read {
             index: if action == 1 { None } else { Some(done) },
-            next: next as usize,
+            next: next as usize, start: inner,
             strict: if strict == 1 { Some(done) } else { None },
         },
     }
@@ -2129,30 +2121,63 @@ impl<'a> Cursor<'a> {
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)),
-        ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
-            && final(self).position == old(self).position + r.unwrap() && r.unwrap() <= 64
-            && groups(old(self).tokens@,0,true,0,0) == Some(r.unwrap() as int),
+        ensures r.is_ok() == groups(old(self).tokens@,0,true,0,0).is_some(),
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> suffix_of(*old(self), *final(self))
+                && final(self).position == old(self).position + r.unwrap() && r.unwrap() <= 64
+                && groups(old(self).tokens@,0,true,0,0) == Some(r.unwrap() as int),
     ))]
     fn open_groups(&mut self) -> Result<u64, ClauseError<'a>> {
         let count = condition_groups(self.tokens).ok_or(ClauseError::Depth)?;
         if count > 0 {
-            self.take(count as usize, Slot::Body(5)).map_err(|_| ClauseError::Depth)?;
+            // The scan already matched the entire prefix at this cursor.
+            self.take(count as usize, Slot::Span).unwrap();
         }
         Ok(count)
     }
 
+    // Omega has matched && at this cursor. The next opening parentheses
+    // continue the current lane.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), count <= 64,
-        ensures r.is_ok() ==> suffix_of(*old(self), *final(self))
-            && final(self).position == old(self).position + count
-            && (forall|i:int| 0 <= i < count ==> #[trigger] old(self).tokens[i].body == 9),
+        requires well_marked(*old(self)), span == 1, depth <= 64,
+            old(self).tokens.len() > 0, old(self).tokens[0].body == 29,
+        ensures suffix_of(*old(self), *final(self)),
+            ({
+                let opens = groups(old(self).tokens@.skip(1),0,true,0,0);
+                &&& final(self).position == old(self).position + 1 + (if opens.is_some() { opens.unwrap() } else { 0 })
+                &&& r.is_ok() == (opens.is_some() && depth + opens.unwrap() <= 64)
+                &&& r.is_ok() ==> r.unwrap() == depth + opens.unwrap() && r.unwrap() <= 64
+            }),
     ))]
-    fn close_groups(&mut self, count: u64) -> Result<(), ClauseError<'a>> {
+    fn continue_clause(&mut self, span: usize, depth: u64) -> Result<u64, ClauseError<'a>> {
+        self.take(span, Slot::Span).unwrap();
+        #[cfg(verus_keep_ghost)]
+        proof! { suffix_step(*old(self), *old(self), *self); }
+        #[cfg(verus_keep_ghost)]
+        let after = *self;
+        let opens = self.open_groups()?;
+        #[cfg(verus_keep_ghost)]
+        proof! { suffix_step(*old(self), after, *self); }
+        let (_, [joined]) = generated_body::omega_deepen([depth, opens]);
+        checked_depth(joined).ok_or(ClauseError::Depth)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), count <= 64, mark == 9,
+        ensures suffix_of(*old(self), *final(self)),
+            ({
+                let used = final(self).position - old(self).position;
+                &&& used <= count && r.is_ok() == (used == count)
+                &&& forall|i:int| 0 <= i < used ==> #[trigger] old(self).tokens[i].body == 9
+                &&& r.is_err() ==> final(self).tokens.len() == 0 || final(self).tokens[0].body != 9
+            }),
+    ))]
+    fn close_groups(&mut self, count: u64, mark: u64) -> Result<(), ClauseError<'a>> {
         let mut i = 0;
         while i < count {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                i <= count, count <= 64, verus_proof_expr!(self.position == old(self).position + i),
+                i <= count, count <= 64, mark == 9, verus_proof_expr!(self.position == old(self).position + i),
                 verus_proof_expr!(suffix_of(*old(self), *self) && well_marked(*old(self)) && well_marked(*self)),
                 verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] old(self).tokens[k].body == 9),
             ]);
@@ -2160,7 +2185,7 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases(count - i);
             #[cfg(verus_keep_ghost)]
             let before = *self;
-            if self.take(1, Slot::Body(9)).is_err() { return Err(ClauseError::Close); }
+            if self.take(1, Slot::Body(mark)).is_err() { return Err(ClauseError::Close); }
             #[cfg(verus_keep_ghost)]
             proof! {
                 suffix_step(*old(self), before, *self);
@@ -2371,12 +2396,21 @@ impl<'a> Cursor<'a> {
             let look = if self.tokens.is_empty() { 0 } else { self.tokens[0].body };
             #[cfg(verus_keep_ghost)]
             let prior = *self;
-            let (first, strict) = match next_clause(mode, n, done, guard.len(), depth, look, outer) {
-                Clause::Finish(count) => {
-                    self.close_groups(count)?;
+            let (first, strict) = match next_clause(mode, n, done, guard.len(), depth, look, outer, initial) {
+                Clause::Coverage => return Err(ClauseError::Coverage),
+                Clause::Close { count, mark, resume } => {
+                    self.close_groups(count, mark)?;
                     #[cfg(verus_keep_ghost)]
                     proof! {
+                        assert(self.position == prior.position + count);
                         suffix_step(start, prior, *self);
+                    }
+                    if let Some(next) = resume {
+                        depth = next;
+                        continue;
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
                         assert forall|k:int| 0 <= k < count implies #[trigger] start.tokens[
                             self.position - start.position - count + k].body == 9 by {
                             assert(prior.tokens[k] == start.tokens[prior.position - start.position + k]);
@@ -2384,31 +2418,17 @@ impl<'a> Cursor<'a> {
                     }
                     return Ok(rows);
                 }
-                Clause::Coverage => return Err(ClauseError::Coverage),
-                Clause::Close(next) => {
-                    if self.take(1, Slot::Body(9)).is_err() { return Err(ClauseError::Close); }
+                Clause::More(span) => {
+                    depth = self.continue_clause(span, depth)?;
                     #[cfg(verus_keep_ghost)]
                     proof! { suffix_step(start, prior, *self); }
-                    depth = next;
-                    continue;
-                }
-                Clause::More => {
-                    if self.take(1, Slot::Body(29)).is_err() { return Err(ClauseError::Depth); }
-                    #[cfg(verus_keep_ghost)]
-                    proof! { suffix_step(start, prior, *self); }
-                    #[cfg(verus_keep_ghost)]
-                    let after = *self;
-                    depth += self.open_groups()?;
-                    if depth > 64 { return Err(ClauseError::Depth); }
-                    #[cfg(verus_keep_ghost)]
-                    proof! { suffix_step(start, after, *self); }
                     (false, None)
                 }
-                Clause::Read { index, next, strict } => {
+                Clause::Read { index, next, strict, start: restart } => {
                     *self = start;
                     *width = used;
                     lane = index;
-                    depth = initial;
+                    depth = restart;
                     done = next;
                     (true, strict)
                 }
@@ -2418,7 +2438,10 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             let prior_heads: Ghost<ClauseHeads> = verus_exec_expr!(Ghost(rows.heads@));
             #[cfg(verus_keep_ghost)]
-            proof! { type_suffix(start,start,*self); }
+            proof! {
+                type_suffix(start,start,*self);
+                if first { assert(depth == initial && *self == start && *width == used); }
+            }
             self.read_comparison(host,width,base,name,lane,mode,first,&mut rows)?;
             #[cfg(verus_keep_ghost)]
             proof! { suffix_step(start, at, *self); }

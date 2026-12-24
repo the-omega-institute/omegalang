@@ -53,6 +53,27 @@ fn nesting(depth:U64,c:U64) -> U64
     return select(c==40,depth+1,select(c==91,depth+1,other));
 }
 
+// Follow consecutive opens, then keep only levels that have never closed.
+// Stop at a comparison at such a level, or leave the prefix to arithmetic.
+// The same bracket update serves tokenization and this lookahead.
+fn group_scan(leading:U64,live:U64,depth:U64,look:U64,c:U64) -> Reg[4]
+    witness(leading=0,live=2,depth=1,look=16,c=60)
+    requires leading<=1 && live<=64 && depth<=64 && look<=33 && c<=255
+    ensures result==[
+        select(leading==1,select(look==5,1,0),0),
+        select(select(leading==1,select(look==5,1,0),0)==1,depth+1,select(depth<=live,depth,live)),
+        select(select(leading==1,select(look==5,1,0),0)==1,depth+1,nesting(depth,c)),
+        select(select(leading==1,select(look==5,1,0),0)==1,0,select(depth<=0,1,select(depth<=live,
+            select(look==28,1,select(15<=look,select(look<=18,1,0),0)),0)))]
+{
+    let grow=select(leading==1,select(look==5,1,0),0);
+    let relation=select(15<=look,select(look<=18,1,0),0);
+    let group=select(look==28,1,relation);
+    let stop=select(depth<=0,1,select(depth<=live,group,0));
+    return [grow,select(grow==1,depth+1,select(depth<=live,depth,live)),
+        select(grow==1,depth+1,nesting(depth,c)),select(grow==1,0,stop)];
+}
+
 // Consume the window result as one unit. An unconsumed delimiter keeps
 // the old depth until the next window actually emits that delimiter.
 fn deliver(r:Reg[4],mode:U64,pos:U64,size:U64,depth:U64,a:U64) -> Reg[6]

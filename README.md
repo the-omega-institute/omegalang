@@ -839,12 +839,17 @@ the quantifier's outer parentheses. A closed quantified group cannot
 continue with `&&`. For an existential failure, use one strict comparison
 per guard slot.
 
-[Verus](src/syntax.rs) checks the complete lookahead on the parser's
-token slice against a recursive definition. Only consecutive opening
-parentheses can enter the prefix. A closed level cannot rejoin it.
-Omega selects the next lane, delimiter or finish and supplies the final
-number of outer closes. Verus checks the cursor loop. Each lane starts
-at the saved position in order. A conjunction continues in the same lane.
+[Omega](bootstrap/scanner.omega) follows the leading opens with the same
+bracket rule used by the lexer. [Verus](src/syntax.rs) checks the whole
+lookahead against a recursive definition on the parser's token slice.
+Only consecutive opening parentheses can enter the prefix. A closed
+level cannot rejoin it. [Omega](bootstrap/body.omega) supplies the next
+lane, separator width, closing mark and depth. The cursor consumes the
+matched prefix or conjunction once. Verus checks the resulting position
+and the combined depth after `&&`. Inner and outer groups share a closing
+loop. A missing `)` leaves the cursor at the first other token or the end.
+Each lane starts at the saved position and depth. A conjunction continues
+in the same lane.
 A strict comparison must match its guard before the buffer is cleared.
 Only the final lane consumes the binder's outer closes.
 The proof assumes nonempty, correctly marked tokens and the binder and

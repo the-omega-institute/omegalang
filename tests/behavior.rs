@@ -11897,10 +11897,13 @@ fn scanner_depth_ignores_comment_and_quoted_delimiters() {
     let prefix = format!("//{brackets}\n\u{2003}{}", "[".repeat(64));
     assert_eq!(front::parse(&format!("{prefix}(")).unwrap_err(),
                format!("CAPACITY: nesting 64 at byte {}", prefix.len()));
-    assert_eq!(column::nesting(0, b']'), Some(0));
-    assert_eq!(column::nesting(64, b')'), Some(63));
-    assert_eq!(column::nesting(64, b'['), None);
-    assert_eq!(column::nesting(64, b'{'), Some(64));
+    let nested = |depth, c: u8| {
+        column::checked_depth(column::generated_scanner::omega_nesting([depth, c as u64]).1[0])
+    };
+    assert_eq!(nested(0, b']'), Some(0));
+    assert_eq!(nested(64, b')'), Some(63));
+    assert_eq!(nested(64, b'['), None);
+    assert_eq!(nested(64, b'{'), Some(64));
 }
 
 #[test]
@@ -14877,6 +14880,65 @@ fn condition_groups_enforce_the_scanner_limit_and_require_every_delimiter() {
     assert!(front::parse(&src(max+1,max+1)).unwrap_err().contains("CAPACITY: nesting"));
     for (n,m) in [(max,max-1), (max-1,max), (1,0), (0,1)] {
         assert!(front::parse(&src(n,m)).is_err(), "{n} {m}");
+    }
+}
+
+#[test]
+fn condition_groups_supply_the_close_mark_and_keep_the_binder_until_the_last_lane() {
+    let step = |done, depth, next| {
+        column::generated_body::omega_advance([0, 2, done, 0, depth, next, 3, 7]).1
+    };
+    for depth in 1..=64 {
+        for done in 1..=2 {
+            let close = step(done, depth, 9);
+            assert_eq!(close[0], 4);
+            assert_eq!(&close[3..], &[1, 9, depth - 1]);
+            let join = step(done, depth, 29);
+            assert_eq!((join[0], join[3]), (5, 1));
+        }
+    }
+    for done in 0..2 {
+        let read = step(done, 0, 22);
+        assert_eq!((read[0], read[5]), (2, 7));
+    }
+    assert_eq!(&step(2, 0, 22)[..], &[0, 0, 3, 3, 9, 7]);
+
+    // Check the first unconsumed word for both the last comparison
+    // and the outer group. In particular, a closer must not eat &&.
+    for (body, got) in [
+        ("(x[i]<=2 && (1<=x[i] tail", "tail"),
+        ("(x[i]<=2 && (1<=x[i])) end", "end"),
+        ("(x[i]<=2 && (1<=x[i])) ) && x[0]<=2", "&&"),
+    ] {
+        let src = format!("fn keep(x:Reg[2])->Reg[2] witness(x=[1,2])
+            requires ((forall i in 0..2 => {body}
+            ensures result==x {{return x;}}");
+        assert_eq!(front::parse(&src).unwrap_err(),
+            format!("PARSE_ERROR: expected ), got \"{got}\""));
+    }
+}
+
+#[test]
+fn condition_groups_join_new_opens_at_the_existing_depth() {
+    for depth in 0..=64 {
+        for extra in 0..=64 {
+            let n = column::generated_body::omega_deepen([depth, extra]).1[0];
+            assert_eq!(column::checked_depth(n), (depth + extra <= 64).then_some(depth + extra));
+        }
+    }
+    for outer in [1, 32, 63] {
+        for total in [64, 65] {
+            let src = format!("fn id(x:U64)->U64 witness(x=1)
+                requires {}x<=7 && {}1<=x{} ensures result==x {{return x;}}",
+                "(".repeat(outer), "(".repeat(total - outer), ")".repeat(total));
+            if total == 64 {
+                let f = front::parse(&src).unwrap().remove(0);
+                assert_eq!(f.requires.len(), 2);
+                proof::validate(&f).unwrap();
+            } else {
+                assert!(front::parse(&src).unwrap_err().starts_with("CAPACITY: nesting"));
+            }
+        }
     }
 }
 

@@ -114,40 +114,44 @@ fn condition(mode:U64,look:U64,prefix:U64) -> Reg[4]
         select(binder<=0,0,1)];
 }
 
-// Grow only the leading run. After it, closed groups cannot be reopened.
-// Action 1 claims the live prefix, 2 leaves it for arithmetic, 3 grows it.
-fn group_scan(leading:U64,live:U64,depth:U64,look:U64) -> Reg[2]
-    witness(leading=0,live=2,depth=1,look=16)
-    requires leading<=1 && live<=64 && depth<=64 && look<=33
-    ensures result==[select(select(leading==1,select(look==5,1,0),0)==1,depth+1,select(depth<=live,depth,live)),
-        select(select(leading==1,select(look==5,1,0),0)==1,3,select(depth<=0,2,select(depth<=live,
-            select(look==28,1,select(15<=look,select(look<=18,1,0),0)),0)))]
+// A lookahead can count up to 64 new opens after a conjunction.
+// Report the same overflow sentinel as a single bracket at depth 64.
+fn deepen(depth:U64,opens:U64) -> U64
+    witness(depth=63,opens=2) requires depth<=64 && opens<=64
+    ensures result==select(depth+opens<=64,depth+opens,65)
 {
-    let relation=select(15<=look,select(look<=18,1,0),0);
-    let group=select(look==28,1,relation);
-    let action=select(depth<=0,2,select(depth<=live,group,0));
-    let grow=select(leading==1,select(look==5,1,0),0);
-    return [select(grow==1,depth+1,select(depth<=live,depth,live)),select(grow==1,3,action)];
+    let total=depth+opens;
+    return select(total<=64,total,65);
 }
 
-// done counts lanes already started. First dispatch has no preceding term.
-// On finish only the binder's own delimiters remain. A read takes slot done.
-// 0 finish, 1 single, 2 indexed, 3 coverage error, 9 close, 29 conjunction.
-fn advance(mode:U64,n:U64,done:U64,guards:U64,depth:U64,look:U64,outer:U64) -> Reg[4]
-    witness(mode=4,n=2,done=1,guards=2,depth=1,look=9,outer=2)
-    requires mode<=4 && n<=64 && done<=64 && depth<=64 && look<=33 && outer<=64
+// One step between comparisons. A conjunction keeps its lane and the
+// current depth. Each new lane starts at the saved depth.
+// Inner and binder groups share a closing mark.
+// Field 3 counts tokens to consume. A close inside a lane consumes one.
+// Finishing consumes all outer closes, even if the last lane had none.
+// 0 finish, 1 single, 2 indexed, 3 coverage error, 4 close, 5 conjunction.
+fn advance(mode:U64,n:U64,done:U64,guards:U64,depth:U64,look:U64,outer:U64,initial:U64) -> Reg[6]
+    witness(mode=4,n=2,done=1,guards=2,depth=1,look=9,outer=2,initial=1)
+    requires mode<=4 && n<=64 && done<=64 && depth<=64 && look<=33 && outer<=64 && initial<=64
     ensures result==[select(done<=0,
         select(mode==4,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),select(n<=0,1,2)),
-        select(mode==4,select(depth<=0,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),9),
-            select(look==29,29,select(depth<=0,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),9)))),
-        select(mode==4,1,0),done+1,select(n<=done,outer,0)]
+        select(select(mode==4,0,select(look==29,1,0))==1,5,
+            select(depth<=0,select(mode==4,select(n==guards,select(n<=done,0,2),3),select(n<=done,0,2)),4))),
+        select(mode==4,1,0),done+1,
+        select(done<=0,select(n<=done,outer,0),select(select(mode==4,0,select(look==29,1,0))==1,1,
+            select(depth<=0,select(n<=done,outer,0),1))),9,select(select(done<=0,1,select(depth<=0,1,0))==1,initial,select(depth<=0,1,depth)-1)]
 {
     let lane=select(n<=done,0,2);
     let next=select(mode==4,select(n==guards,lane,3),lane);
     let first=select(mode==4,next,select(n<=0,1,2));
-    let close=select(depth<=0,next,9);
-    let after=select(mode==4,close,select(look==29,29,close));
-    return [select(done<=0,first,after),select(mode==4,1,0),done+1,select(n<=done,outer,0)];
+    let join=select(mode==4,0,select(look==29,1,0));
+    let after=select(join==1,5,select(depth<=0,next,4));
+    let reset=select(done<=0,1,select(depth<=0,1,0));
+    let inner=select(depth<=0,1,depth)-1;
+    let final=select(n<=done,outer,0);
+    let span=select(done<=0,final,select(join==1,1,select(depth<=0,final,1)));
+    return [select(done<=0,first,after),select(mode==4,1,0),done+1,span,
+        9,select(reset==1,initial,inner)];
 }
 
 // Success consumes the complete list in order. Failure supplies just
