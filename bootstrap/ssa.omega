@@ -23,16 +23,21 @@ fn project(mode:U64,reg:U64,bits:U64,body:U64,used:U64) -> U64
     return select(body==used,select(mode<=1,0,select(mode<=3,layout,0)),0);
 }
 
-// 0 discards a partial match, 1 returns all lanes. An eligible projection
-// starts by reading the flag (4), then probes a shared (2) or direct (3) lane.
-fn walk(plan:U64,slots:U64,done:U64,flag:U64,state:U64) -> Reg[2]
-    witness(plan=2,slots=2,done=1,flag=0,state=1)
-    requires plan<=2 && done<=slots && slots<=64 && flag<=1 && state<=2
-    ensures result==[select(plan==0,0,select(state==2,4,select(state==0,0,
-        select(done==slots,1,select(flag==1,2,select(plan==2,3,0)))))),done]
+// The host reports the previous instruction (0 at entry), the flag,
+// the last lane hit and whether any equivalents are known. A missing
+// flag permits direct register lanes. A missing lane stops the search.
+// Return discard (0), complete (1), shared (2), direct (3) or flag (4),
+// the current slot, and the scalar retry permission used on return.
+fn walk(plan:U64,slots:U64,done:U64,prev:U64,flag:U64,hit:U64,known:U64) -> Reg[3]
+    witness(plan=2,slots=2,done=0,prev=4,flag=0,hit=0,known=0)
+    requires plan<=2 && done<=slots && slots<=64 && prev<=4 && flag<=1 && hit<=1 && known<=1
+    ensures result==[select(plan==0,0,select(prev==0,4,select(select(prev==4,1,hit)==0,0,
+        select(done==slots,1,select(flag==1,2,select(plan==2,3,0)))))),done,
+        select(plan==1,known,0)]
 {
     let lane=select(flag==1,2,select(plan==2,3,0));
-    return [select(plan==0,0,select(state==2,4,select(state==0,0,select(done==slots,1,lane)))),done];
+    return [select(plan==0,0,select(prev==0,4,select(select(prev==4,1,hit)==0,0,
+        select(done==slots,1,lane)))),done,select(plan==1,known,0)];
 }
 
 // The direct chain is still needed after a shared hit to establish
@@ -44,26 +49,17 @@ fn seek(plan:U64,hit:U64) -> U64
     return select(plan==1,hit,1);
 }
 
-// Keep an existing scalar chain on the ordinary path so each intermediate
-// retains its bound. Record an equivalence only for two complete hits.
+// Only an active lookup reaches this point. Keep an existing scalar chain
+// on the ordinary path so each intermediate retains its bound. Record an
+// equivalence only for two complete hits.
 fn reuse(plan:U64,shared:U64,direct:U64) -> Reg[2]
-    witness(plan=1,shared=1,direct=1) requires plan<=2 && shared<=1 && direct<=1
-    ensures result==[select(plan<=0,0,select(plan<=1,select(direct<=0,shared,0),
-        select(shared<=0,direct+direct,1))),select(plan<=0,0,select(shared<=0,0,direct))]
+    witness(plan=1,shared=1,direct=1) requires 1<=plan && plan<=2 && shared<=1 && direct<=1
+    ensures result==[select(plan==1,select(direct<=0,shared,0),select(shared<=0,direct+direct,1)),
+        select(shared<=0,0,direct)]
 {
     let scalar=select(direct<=0,shared,0);
     let lane=select(shared<=0,direct+direct,1);
-    return [select(plan<=0,0,select(plan<=1,scalar,lane)),
-        select(plan<=0,0,select(shared<=0,0,direct))];
-}
-
-// A scalar may retry a comparison after recording equivalent outputs.
-// Other nodes always take the ordinary index path.
-fn retry(plan:U64,known:U64) -> U64
-    witness(plan=1,known=1) requires plan<=2 && known<=1
-    ensures result==select(plan==1,known,0)
-{
-    return select(plan==1,known,0);
+    return [select(plan==1,scalar,lane),select(shared<=0,0,direct)];
 }
 
 // Return (action, slot). 0 full, 1 read the frozen body, 2 return a

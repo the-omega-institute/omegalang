@@ -8426,15 +8426,15 @@ pub fn project(mode: u64, ty: Type, body: usize, used: usize) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires plan <= 2,
+    requires 1 <= plan <= 2,
     ensures r.0 == (if plan == 2 && shared.is_none() { direct }
-        else if plan == 2 || (plan == 1 && direct.is_none()) { shared }
+        else if plan == 2 || direct.is_none() { shared }
         else { None }),
-        r.1 == (if plan != 0 && shared.is_some() && direct.is_some() {
+        r.1 == (if shared.is_some() && direct.is_some() {
             Some((shared.unwrap(), direct.unwrap()))
         } else { None }),
 ))]
-pub fn reuse(
+fn reuse(
     plan: u64, shared: Option<Atom>, direct: Option<Atom>,
 ) -> (Option<Atom>, Option<(Atom, Atom)>) {
     let (_, [source, both]) = generated_ssa::omega_reuse([
@@ -8744,7 +8744,8 @@ impl Projections {
 impl Projections {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires body_slots(idx),
-        ensures self.available(idx,node) ==> r.is_some() && self.first(idx,node,r.unwrap()),
+        ensures self.available(idx,node) ==> r.is_some(),
+            r.is_some() ==> self.first(idx,node,r.unwrap()),
             r.is_some() ==> node is Select && local_temp(r.unwrap())
                 && (match r.unwrap() { Atom::Temp(i) => i < idx.entries().len(), _ => false }),
             forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
@@ -9364,6 +9365,52 @@ verus! {
     }
 
     impl Pair<'_> {
+        // A trace starts at the true branch. It ends either after the last
+        // word or at the first key that cannot be obtained by substitution.
+        pub closed spec fn requested(&self, eq: bool, on: Atom, off: Atom, s: (int,bool,Atom)) -> Node {
+            let (i,rev,prev) = s;
+            let a = word_at(*self.left,i);
+            let b = word_at(*self.right,i);
+            if !rev && (eq || i != 0) {
+                Node::Select { left:b, right:a, yes:prev, no:if eq { off } else { on } }
+            } else { Node::Select { left:a, right:b, yes:prev, no:off } }
+        }
+
+        pub closed spec fn path_edge(&self, idx: &NodeIndex, v: &Projections, eq: bool,
+            on: Atom, off: Atom, start: (int,bool,Atom), end: (int,bool,Atom)) -> bool {
+            let (i,rev,_) = start;
+            let wait = !rev && (eq || i != 0);
+            &&& 0 <= i < self.count
+            &&& end.0 == (if wait { i } else { i+1 }) && end.1 == wait
+            &&& v.first(idx,self.requested(eq,on,off,start),end.2)
+        }
+
+        pub closed spec fn followed(&self, idx: &NodeIndex, v: &Projections, eq: bool,
+            on: Atom, off: Atom, trail: Seq<(int,bool,Atom)>) -> bool {
+            &&& trail.len() > 0 && trail[0] == (0int,false,on)
+            &&& forall|k:int| 0 <= k < trail.len()-1 ==>
+                self.path_edge(idx,v,eq,on,off,#[trigger] trail[k],trail[k+1])
+        }
+
+        pub closed spec fn direct_path(&self, idx: &NodeIndex, v: &Projections, eq: bool,
+            on: Atom, off: Atom, end: Option<Atom>) -> bool {
+            exists|p:Seq<(int,bool,Atom)>| #[trigger] self.followed(idx,v,eq,on,off,p)
+                && if end.is_some() { p.last() == (self.count as int,false,end.unwrap()) }
+                    else { 0 <= p.last().0 < self.count && !v.available(idx,self.requested(eq,on,off,p.last())) }
+        }
+
+        // Discarding a register projection requires a real missing lane.
+        // Both lookups use the equivalences available at that lane.
+        pub closed spec fn missing_lane(&self, idx: &NodeIndex, v: &Projections, eq: bool,
+            out: &Pair, flag: Option<Atom>, i: int) -> bool {
+            let a = word_at(*out.left,i);
+            let b = word_at(*out.right,i);
+            &&& 0 <= i < out.count
+            &&& flag.is_none() || !v.available(idx,Node::Select {
+                left:Atom::Const(1), right:flag.unwrap(), yes:a, no:b })
+            &&& self.direct_path(idx,v,eq,a,b,None)
+        }
+
         pub closed spec fn picked(&self, out: &Pair, read: spec_fn(Atom) -> u64,
             equal: bool, i: int) -> u64 {
             let a = unsigned(*self.left,read,self.count as int);
@@ -9480,7 +9527,8 @@ verus! {
 impl Pair<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), body_slots(idx),
-        ensures r.is_some() ==> local_temp(r.unwrap()),
+        ensures self.direct_path(idx,views,equal,on,off,r),
+            r.is_some() ==> local_temp(r.unwrap()),
             forall|read:spec_fn(Atom) -> u64| r.is_some() && views.sound(read)
                 && #[trigger] selection_rows(idx.entries(),read) ==> read(r.unwrap()) ==
                     chosen(*self.left,*self.right,read,equal,self.count as int,false,on,off),
@@ -9489,6 +9537,8 @@ impl Pair<'_> {
         equal: bool, on: Atom, off: Atom) -> Option<Atom>
     {
         let (mut done, mut pending, mut prior) = (0usize, false, on);
+        #[cfg(verus_keep_ghost)]
+        let mut trail: Ghost<Seq<(int,bool,Atom)>> = verus_exec_expr!(Ghost(Seq::empty().push((0int,false,on))));
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -9497,12 +9547,30 @@ impl Pair<'_> {
                 done <= self.count, !pending || done < self.count,
                 verus_proof_expr!(done > 0 || pending ==> local_temp(prior)),
                 verus_proof_expr!(self.chain_prefix(idx,views,equal,on,off,done,pending,prior)),
+                verus_proof_expr!(self.followed(idx,views,equal,on,off,trail@)),
+                verus_proof_expr!(trail@.last() == (done as int,pending,prior)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(2*self.count - 2*done - (pending as int)),));
             let Some((next, wait, node)) = self.select_step(equal,done,pending,prior,on,off)
-                else { return Some(prior); };
-            let Some(t) = views.probe(idx,node) else { return None };
+                else {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(trail@.last() == (self.count as int,false,prior)); }
+                    return Some(prior);
+                };
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(node == self.requested(equal,on,off,trail@.last())); }
+            let Some(t) = views.probe(idx,node) else { return None; };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let path = trail@.push((next as int,wait,t));
+                assert forall|k:int| 0 <= k < path.len()-1 implies
+                    self.path_edge(idx,views,equal,on,off,#[trigger] path[k],path[k+1]) by {
+                    assert(path[k] == trail@[k]);
+                    if k+1 < trail@.len() { assert(path[k+1] == trail@[k+1]); }
+                }
+                trail@ = path;
+            }
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|read:spec_fn(Atom) -> u64| views.sound(read)
@@ -9519,7 +9587,19 @@ impl Pair<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), body_slots(idx), 1 <= plan <= 2,
+            action == (if flag.is_some() { 2int } else { 3 }),
         ensures
+            plan == 2 && r.is_none() ==> final(views).snapshot() == old(views).snapshot(),
+            plan == 2 && !(flag.is_some() && old(views).available(idx,Node::Select {
+                left: Atom::Const(1), right: flag.unwrap(), yes: on, no: off }))
+                ==> self.direct_path(idx,old(views),equal,on,off,r),
+            flag.is_some() && old(views).available(idx,Node::Select { left: Atom::Const(1),
+                right: flag.unwrap(), yes: on, no: off }) ==> {
+                let n = Node::Select { left: Atom::Const(1), right: flag.unwrap(), yes: on, no: off };
+                if r.is_some() { old(views).first(idx,n,r.unwrap()) } else {
+                    plan == 1 && exists|a:Atom| old(views).first(idx,n,a) && #[trigger] final(views).other(a).is_some()
+                }
+            },
             r.is_some() ==> local_temp(r.unwrap()),
             forall|read:spec_fn(Atom) -> u64| old(views).sound(read)
                 && #[trigger] selection_rows(idx.entries(),read)
@@ -9530,12 +9610,9 @@ impl Pair<'_> {
                     chosen(*self.left,*self.right,read,equal,self.count as int,false,on,off)),
     ))]
     fn probe_output(&self, idx: &NodeIndex, views: &mut Projections, equal: bool, plan: u64,
-        flag: Option<Atom>, on: Atom, off: Atom) -> Option<Atom>
+        action: u64, flag: Option<Atom>, on: Atom, off: Atom) -> Option<Atom>
     {
-        let shared = match flag {
-            Some(f) => views.probe(idx,result_node(f,on,off)),
-            None => None,
-        };
+        let shared = if action == 2 { views.probe(idx,result_node(flag.unwrap(),on,off)) } else { None };
         if generated_ssa::omega_seek([plan,shared.is_some() as u64]).1[0] == 0 { return None; }
         let direct = self.probe_chain(idx,views,equal,on,off);
         let (output, pair) = reuse(plan,shared,direct);
@@ -9562,6 +9639,9 @@ impl Pair<'_> {
             r.0.is_some() || r.1 ==> body == used && (mode == 2 || mode == 3) && out.bits <= 64,
             r.1 == (body == used && (mode == 2 || mode == 3) && out.bits <= 64
                 && !out.left.reg && final(views).populated()),
+            body == used && (mode == 2 || mode == 3) && out.left.reg && r.0.is_none() ==>
+                exists|flag:Option<Atom>,i:int| self.direct_path(idx,old(views),equal,Atom::Const(1),Atom::Const(0),flag)
+                    && #[trigger] self.missing_lane(idx,final(views),equal,out,flag,i),
             r.0.is_some() ==> r.0.unwrap().len() == out.count,
             forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read)
                 ==> final(views).sound(read)
@@ -9582,41 +9662,49 @@ impl Pair<'_> {
         }
         let mut lanes = Vec::new();
         let mut flag = None;
-        let mut state = 2u64;
+        let mut previous = 0u64;
+        let mut lane: Option<Atom> = None;
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid()), verus_proof_expr!(out.valid()),
-                verus_proof_expr!(body_slots(idx)), plan <= 2, state <= 2,
+                verus_proof_expr!(body_slots(idx)), plan <= 2, previous <= 4,
                 verus_proof_expr!((plan != 0) == (body == used && (mode == 2 || mode == 3) && out.bits <= 64)),
                 verus_proof_expr!(plan != 0 ==> (plan == 2) == out.left.reg),
-                verus_proof_expr!(state == 2 ==> flag.is_none() && lanes.len() == 0),
-                verus_proof_expr!(state != 2 ==> plan > 0),
+                verus_proof_expr!(previous == 0 ==> flag.is_none() && lanes.len() == 0 && views.snapshot() == old(views).snapshot()),
+                verus_proof_expr!(previous == 2 ==> flag.is_some()),
+                verus_proof_expr!(previous == 3 ==> flag.is_none() && plan == 2),
+                verus_proof_expr!(previous != 0 ==> plan > 0 && self.direct_path(idx,old(views),equal,
+                    Atom::Const(1),Atom::Const(0),flag)),
+                verus_proof_expr!(plan == 2 && 1 <= previous < 4 && lane.is_none() ==>
+                    self.missing_lane(idx,views,equal,out,flag,lanes.len() as int)),
                 lanes.len() <= out.count,
                 verus_proof_expr!(self.projected_prefix(idx,&old(views).snapshot(),views,equal,out,flag,lanes@)),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((out.count - lanes.len(), state));
-            let (_, [action,i]) = generated_ssa::omega_walk([
-                plan,out.count as u64,lanes.len() as u64,flag.is_some() as u64,state,
+            verus_builtin::decreases((out.count - lanes.len(),
+                verus_proof_expr!(if previous == 0 { 2int } else if previous == 4 || lane.is_some() { 1int } else { 0int }),));
+            let (_, [action,i,retry]) = generated_ssa::omega_walk([
+                plan,out.count as u64,lanes.len() as u64,previous,flag.is_some() as u64,
+                lane.is_some() as u64,(!views.is_empty()) as u64,
             ]);
             if action <= 1 {
                 #[cfg(verus_keep_ghost)]
-                proof! { assert((state < 2) == (plan != 0)); }
-                let retry = generated_ssa::omega_retry([plan,(!views.is_empty()) as u64]).1[0] == 1;
-                return (if action == 1 { Some(lanes) } else { None },retry);
+                proof! {
+                    if plan == 2 && action == 0 {
+                        assert(self.missing_lane(idx,views,equal,out,flag,lanes.len() as int));
+                    }
+                }
+                return (if action == 1 { Some(lanes) } else { None },retry == 1);
             }
+            previous = action;
             if action == 4 {
                 flag = self.probe_chain(idx,views,equal,Atom::Const(1),Atom::Const(0));
-                state = 1;
                 continue;
             }
             let (a,b) = out.at(i as usize);
-            let shared = if action == 2 { flag } else { None };
-            let Some(word) = self.probe_output(idx,views,equal,plan,shared,a,b) else {
-                state = 0;
-                continue;
-            };
+            lane = self.probe_output(idx,views,equal,plan,action,flag,a,b);
+            let Some(word) = lane else { continue; };
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read) implies

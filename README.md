@@ -1577,8 +1577,21 @@ alternative, in the order left, right, true arm, false arm. At most
 16 complete keys can be tried. No lookup creates a node.
 
 [Omega](bootstrap/ssa.omega) starts eligible lookups at the shared flag
-and walks the lanes in order. Register contracts may also try direct
-comparisons without a shared flag. A missing scalar projection resumes
+and walks the lanes in order. Rust reports the previous instruction,
+whether it found the flag and the latest lane, and whether the table
+contains equivalents. The Omega rule chooses the next instruction,
+slot and scalar retry permission. A missing flag still permits direct
+register comparisons. A missing lane ends the search and discards the
+partial result. Earlier pairs of equivalent nodes remain available.
+If a register lane has no shared result, the compiler must try the
+direct comparison for that lane. For example, the first lane of
+`select(x<=7,[2,3],[4,5])` can reuse a shared result while the second
+uses `select(x<=7,3,5)`. The outputs at 7 and 8 are `[2,3]` and `[4,5]`.
+Verus tracks the first matching node at every step until the comparison
+is complete or the next key is unavailable. The trace exists only in
+the proof. For an eligible register contract, Verus also checks that a
+failed lookup has a specific missing lane, with neither a shared nor a
+direct match in the table at that point. A missing scalar projection resumes
 ordinary elaboration with all intermediate width checks. The store checks
 the body length against its actual index and retains the retry decision
 for scalar contracts with known equivalent nodes. For example, if a

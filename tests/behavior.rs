@@ -15663,3 +15663,71 @@ fn nested_selection_uses_the_equivalent_scalar_only_for_its_own_lane() {
     assert_eq!(front::parse(&other).and_then(|fs| proof::validate(&fs[0])).unwrap_err(),
                "PROOF_GAP: unsupported contract or unmatched expression");
 }
+
+#[test]
+fn selection_register_combines_a_shared_first_lane_and_a_direct_second_lane() {
+    let src = r#"fn mixed(x:Nat[4]) -> Reg[2,4]
+        witness(x=7) requires x<=15
+        ensures result == select(x<=7,[2,3],[4,5])
+    {
+        let shared = select(x<=7,[2,6],[4,7]);
+        return [shared[0],select(x<=7,3,5)];
+    }"#;
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for x in 0..=15 {
+        let expected = (true, if x <= 7 { vec![2,3] } else { vec![4,5] });
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(cert.observe(&[x]).unwrap(), expected);
+    }
+    let wrong = front::parse(&src.replace("shared[0]", "shared[1]")).unwrap().remove(0);
+    assert_eq!(native::interpret(&wrong, &[7]).unwrap(), (true, vec![6,3]));
+    assert!(proof::validate(&wrong).is_err());
+}
+
+#[test]
+fn selection_resumes_after_a_missing_flag_but_stops_on_a_missing_lane() {
+    use column::{Atom::*, Intern, Node::Select, Value, WordCache};
+
+    let scalar = |a| Value { reg: false, bits: 8, lanes: vec![a] };
+    let (x, bound) = (scalar(Param(0)), scalar(Const(7)));
+    let cond = column::pair(&x, &bound, 8).unwrap();
+    let a = Value { reg: true, bits: 8, lanes: vec![Const(2), Const(3), Const(4)] };
+    let b = Value { reg: true, bits: 8, lanes: vec![Const(5), Const(6), Const(7)] };
+    let out = column::pair(&a, &b, 8).unwrap();
+    // A flag can be absent with any subset of direct lanes. With a flag,
+    // each lane can independently have a shared node, a direct node or both.
+    for with_flag in [false, true] {
+        for mask in 0..if with_flag { 64 } else { 8 } {
+            let mut idx = column::node_index();
+            let mut nodes = Vec::new();
+            let mut insert = |left, right, yes, no| {
+                let n = Select { left, right, yes, no };
+                let slot = nodes.len();
+                assert_eq!(idx.record(&mut nodes, n, 0, 0, &mut WordCache::Off), Intern::Append(slot));
+                Temp(slot)
+            };
+            let flag = with_flag.then(|| insert(Param(0), Const(7), Const(1), Const(0)));
+            let mut available = Vec::new();
+            for i in 0..3 {
+                let (yes, no) = (a.lanes[i], b.lanes[i]);
+                let direct = (mask & (1 << i) != 0).then(|| insert(Param(0), Const(7), yes, no));
+                let shared = (mask & (8 << i) != 0).then(|| insert(Const(1), flag.unwrap(), yes, no));
+                available.push((shared, direct));
+            }
+            let mut views = column::projections();
+            let got = cond.selection(&out, false, 3, nodes.len(), nodes.len(), &idx, &mut views);
+            let expected: Option<Vec<_>> = available.iter().map(|&(shared, direct)| shared.or(direct)).collect();
+            assert_eq!(got, (expected, false), "flag {with_flag}, mask {mask}");
+            let missing = available.iter().position(|p| *p == (None, None)).unwrap_or(3);
+            for (i, &(shared, direct)) in available.iter().enumerate() {
+                if let (Some(s), Some(d)) = (shared, direct) {
+                    assert_eq!(views.get(s), (i < missing).then_some(d));
+                    assert_eq!(views.get(d), (i < missing).then_some(s));
+                }
+            }
+        }
+    }
+}
