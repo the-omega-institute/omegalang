@@ -11022,6 +11022,26 @@ fn selection_pairs_keep_temp_zero_and_the_latest_partner() {
 }
 
 #[test]
+fn equality_keeps_the_reverse_test_when_the_word_index_is_still_zero() {
+    let src = "fn same(a:U64,b:U64) -> U64
+        witness(a=3,b=3) requires a<=4 && b<=4
+        ensures result==select(a==b,1,0) {return select(a==b,1,0);}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let bundle = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
+    // The witness passes even if the second comparison discards the first.
+    // In particular 3 <= 4 succeeds while 4 <= 3 fails.
+    for a in 0..=4 {
+        for b in 0..=4 {
+            let want = [u64::from(a == b)];
+            assert_eq!(native::interpret(&f, &[a, b]).unwrap().1, want);
+            assert_eq!(bundle.observe(&[a, b]).unwrap().1, want);
+        }
+    }
+}
+
+#[test]
 fn selection_chains_read_nonzero_limbs_and_real_carries() {
     let shared = "select(q<=limit,[3,4],[5,6])";
     let direct = "[select(q<=limit,3,5),select(q<=limit,4,6)]";

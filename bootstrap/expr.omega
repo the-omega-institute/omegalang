@@ -199,25 +199,26 @@ fn type_form(head:U64, bind:U64, open:U64, sep:U64, close:U64) -> Reg[7]
     return type_layout(select(head<=0,1,select(bind==1,0,use_type)));
 }
 
-// One select node per step. Reverse (b <= a) holds the position for
-// the forward test. Only the low word of <= can go straight to a <= b.
-// Result: next word, pending forward test, then four operand slots
-// in [a,b,prior,on,off].
-fn order_plan(equal:U64,pos:U64,pending:U64) -> Reg[6]
-    witness(equal=0,pos=1,pending=0)
-    requires equal<=1 && pos<=63 && pending<=1
-    ensures result==[
+// Read a word until pos reaches count. A reverse test holds its word.
+// In [a,b,reply,on,off] the first test takes on. Every later test,
+// including the other direction of == on word zero, takes the last reply.
+fn order_plan(equal:U64,pos:U64,pending:U64,count:U64) -> Reg[7]
+    witness(equal=1,pos=0,pending=1,count=1)
+    requires equal<=1 && pos<=count && count<=64 && pending<=1
+    ensures result==[select(pos==count,0,1),
         select(select(pending==1,0,select(pos<=0,equal,1))==1,pos,pos+1),
         select(pending==1,0,select(pos<=0,equal,1)),
         select(pending==1,0,select(pos<=0,equal,1)),
-        select(select(pending==1,0,select(pos<=0,equal,1))==1,0,1),2,
+        select(select(pending==1,0,select(pos<=0,equal,1))==1,0,1),
+        select(pos==0,select(pending==0,3,2),2),
         select(equal==1,4,select(select(pending==1,0,select(pos<=0,equal,1))==1,3,4))]
 {
     let reverse=select(pending==1,0,select(pos<=0,equal,1));
     let next=select(reverse==1,pos,pos+1);
     let right=select(reverse==1,0,1);
     let other=select(equal==1,4,select(reverse==1,3,4));
-    return [next,reverse,reverse,right,2,other];
+    let previous=select(pos==0,select(pending==0,3,2),2);
+    return [select(pos==count,0,1),next,reverse,reverse,right,previous,other];
 }
 
 // binding has checked shape and width. Read the original word (1)
