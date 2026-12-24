@@ -8525,18 +8525,17 @@ pub fn arithmetic_node(op: Op, form: u64, swap: bool, a: Atom, b: Atom, carry: A
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= ty.slots <= 64, 1 <= ty.bits <= 4096,
+    requires 1 <= ty.bits <= 4096,
     ensures r == (if ty.reg || ty.bits > 64 {
-            (Atom::Const(1), Atom::Const(0), ty.slots, 64u16, !hit)
-        } else { (yes, no, if hit { ty.slots } else { 0usize }, ty.bits, !hit) }),
-        (r.2 == 0) == (!hit && !ty.reg && ty.bits <= 64),
+            (Atom::Const(1), Atom::Const(0), if hit { 2u64 } else { 3u64 }, 64u16)
+        } else { (yes, no, if hit { 2u64 } else { 1u64 }, ty.bits) }),
 ))]
-pub fn select_seed(ty: Type, yes: Atom, no: Atom, hit: bool) -> (Atom, Atom, usize, u16, bool) {
-    let (_, [on, off, slots, width, emit]) = generated_wiring::omega_seed([
-        ty.reg as u64, ty.bits as u64, ty.slots as u64, hit as u64,
+fn select_seed(ty: Type, yes: Atom, no: Atom, hit: bool) -> (Atom, Atom, u64, u16) {
+    let (_, [on, off, action, width]) = generated_wiring::omega_seed([
+        ty.reg as u64, ty.bits as u64, hit as u64,
     ]);
     let source = [yes, no, Atom::Const(1), Atom::Const(0)];
-    (source[on as usize], source[off as usize], slots as usize, width as u16, emit == 1)
+    (source[on as usize], source[off as usize], action, width as u16)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11015,9 +11014,9 @@ verus! {
 impl Pair<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), self.valid(), old(host).failure().is_none(),
-            slots == if hit || self.shared() { self.count } else { 0usize },
-            !hit ==> old(lanes).len() == 0,
-            hit ==> old(lanes).len() == self.count && self.bits <= 64
+            action == 2 || action == (if self.shared() { 3int } else { 1int }),
+            action != 2 ==> old(lanes).len() == 0,
+            action == 2 ==> old(lanes).len() == self.count && self.bits <= 64
                 && old(host).bindings().len() == 0,
             old(host).limits().len() == old(host).bindings().len(),
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
@@ -11030,12 +11029,11 @@ impl Pair<'_> {
                 &&& final(host).bindings().take(n) == old(host).bindings()
                 &&& final(host).limits().take(n) == old(host).limits()
                 &&& self.produced(final(host).bindings(),final(host).limits(),final(lanes)@,
-                    (if hit { Some(old(lanes)@) } else { None }),n,flag,self.count as int)
+                    (if action == 2 { Some(old(lanes)@) } else { None }),n,flag,self.count as int)
             },
         },
     ))]
-    fn outputs<H: WordHost>(&self, lanes: &mut Vec<Atom>, hit: bool, flag: Atom,
-        slots: usize, host: &mut H)
+    fn outputs<H: WordHost>(&self, lanes: &mut Vec<Atom>, action: u64, flag: Atom, host: &mut H)
         -> Result<(),String>
     {
         let mut done = 0usize;
@@ -11045,32 +11043,23 @@ impl Pair<'_> {
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && host.failure().is_none() && done <= self.count),
                 verus_proof_expr!(old(host).limits().len() == old(host).bindings().len()),
-                verus_proof_expr!(slots == if hit || self.shared() { self.count } else { 0usize }),
-                verus_proof_expr!(slots == 0 ==> self.count == 1),
+                verus_proof_expr!(action == 2 || action == (if self.shared() { 3int } else { 1int })),
+                verus_proof_expr!(action == 1 ==> self.count == 1),
                 verus_proof_expr!(host.bindings().take(old(host).bindings().len() as int) == old(host).bindings()),
                 verus_proof_expr!(host.limits().take(old(host).limits().len() as int) == old(host).limits()),
                 verus_proof_expr!(self.produced(host.bindings(),host.limits(),lanes@,
-                    (if hit { Some(old(lanes)@) } else { None }),
+                    (if action == 2 { Some(old(lanes)@) } else { None }),
                     old(host).bindings().len() as int,flag,done as int)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
-            let action = generated_expr::omega_pick_output([hit as u64,slots as u64,done as u64]).1[0];
+            let Some((pos,_,_,next)) = node_step(0,done,self.count,0) else { return Ok(()); };
             match action {
-                0 => {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        assert(slots == 0 ==> done > 0);
-                        assert(slots > 0 ==> done == slots);
-                        assert(done == self.count);
-                    }
-                    return Ok(());
-                }
                 1 => lanes.push(flag),
-                2 => host.check(lanes[done], WordLimit::Bits(self.bits))?,
+                2 => host.check(lanes[pos], WordLimit::Bits(self.bits))?,
                 _ => {
-                    let (a,b) = self.at(done);
-                    let width = live_width(self.left.reg, self.bits, self.count, done);
+                    let (a,b) = self.at(pos);
+                    let width = live_width(self.left.reg, self.bits, self.count, pos);
                     let word = host.bind(result_node(flag,a,b), None)?;
                     host.check(word, WordLimit::Bits(width))?;
                     lanes.push(word);
@@ -11082,7 +11071,7 @@ impl Pair<'_> {
                 assert(ext_equal(host.bindings().take(n),old(host).bindings()));
                 assert(ext_equal(host.limits().take(n),old(host).limits()));
             }
-            done += 1;
+            done = next;
         }
     }
 }
@@ -11120,8 +11109,8 @@ impl Pair<'_> {
     {
         let (a,b) = out.at(0);
         let ty = Type { reg: out.left.reg, bits: out.bits, slots: out.count };
-        let (on,off,count,width,emit) = select_seed(ty,a,b,cached.is_some());
-        let flag = if emit { self.predicate(equal,on,off,width,host)? } else { Atom::Const(0) };
+        let (on,off,action,width) = select_seed(ty,a,b,cached.is_some());
+        let flag = if action == 2 { Atom::Const(0) } else { self.predicate(equal,on,off,width,host)? };
         #[cfg(verus_keep_ghost)]
         let before: Ghost<(Seq<(Node,Option<u16>,Atom)>,Option<Vec<Atom>>)> =
             verus_exec_expr!(Ghost((host.bindings(),cached)));
@@ -11129,7 +11118,7 @@ impl Pair<'_> {
             Some(words) => words,
             None => Vec::with_capacity(out.count),
         };
-        out.outputs(&mut lanes,!emit,flag,count,host)?;
+        out.outputs(&mut lanes,action,flag,host)?;
         let result = Value { reg:ty.reg, bits:ty.bits, lanes };
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -11140,7 +11129,7 @@ impl Pair<'_> {
                 && read(Atom::Const(0)) == 0 && read(Atom::Const(1)) == 1
                 && (view.is_some() ==> self.choices(out,equal,read,view.unwrap()@))
                 implies self.choices(out,equal,read,result.lanes@) by {
-                if emit {
+                if action != 2 {
                     assert(choice_values(chain,read)) by {
                         assert forall|i:int| 0 <= i < base implies
                             read((#[trigger] chain[i]).2) == selected_word(chain[i].0,read) by {

@@ -2761,6 +2761,9 @@ fn one_trace_plan_reads_each_row_and_recovers_from_a_missing_operand() {
         (&[3, 3, 7, 9][..], Some(7)),
         (&[5, 3, 7, 9], Some(9)),
         (&[1, 2, 5], None),
+        (&[5, 3], None),
+        (&[5], None),
+        (&[], None),
         (&[0, u64::MAX, 17, 8], Some(17)),
     ] {
         let result = steps[0].trace(inputs, &mut temps, &mut cells);
@@ -10765,6 +10768,34 @@ fn select_full_width_keeps_the_highest_difference_for_every_result_lane() {
 }
 
 #[test]
+fn selection_preserves_both_words_in_execution_circuit_and_trace() {
+    use column::Cell;
+    use front::Op::Add;
+    let f = front::parse("fn pick(tag:U64,x:Nat[128],y:Nat[128])->Nat[128]
+        witness(tag=0,x=[3,5],y=[7,9]) requires tag<=1
+        ensures result==select(tag<=0,x,y) {return select(tag<=0,x,y);}").unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    let steps = column::trace_nodes(&f.nodes, 0).unwrap();
+    for (input, words) in [
+        ([0, 3, 5, 7, 9], [3, 5]),
+        ([1, 3, 5, 7, 9], [7, 9]),
+        ([0, 0, u64::MAX, 0, 1], [0, u64::MAX]),
+        ([1, u64::MAX, 0, 0, 1], [0, 1]),
+    ] {
+        assert_eq!(native::interpret(&f, &input).unwrap(), (true, words.to_vec()));
+        assert_eq!(cert.observe(&input).unwrap().1, words);
+        let (mut values, mut cells) = (Vec::new(), Vec::new());
+        for step in &steps {
+            step.trace(&input, &mut values, &mut cells).unwrap();
+        }
+        let writes: Vec<_> = cells.iter().filter(|c| c.op == Add).copied().collect();
+        assert!(writes.ends_with(&words.map(|x| Cell { op: Add, x, y: 0 })));
+    }
+}
+
+#[test]
 fn wide_select_uses_the_highest_differing_word() {
     for bits in [65, 128] {
         for (expr, ty) in [
@@ -11604,7 +11635,10 @@ mod binding_traces {
         let a = value(65, false, vec![Param(0), Param(1)]);
         let b = value(65, false, vec![Param(2), Param(3)]);
         let cond = pair(&a,&b,64).unwrap();
-        for (reg,bits,n) in [(false,8,1), (false,65,2), (true,8,2), (true,64,64)] {
+        for (reg,bits,n) in [
+            (false,8,1), (false,65,2), (false,128,2), (false,4095,64), (false,4096,64),
+            (true,7,1), (true,8,2), (true,64,64),
+        ] {
             let x = value(bits, reg, (4..4+n).map(Param).collect());
             let y = value(bits, reg, (4+n..4+2*n).map(Param).collect());
             let result = pair(&x,&y,64).unwrap();
@@ -11632,7 +11666,7 @@ mod binding_traces {
                                 assert_eq!(log.sent[at],Bind(Node::Select {
                                     left:Const(1), right:flag, yes:x.lanes[i], no:y.lanes[i],
                                 },None));
-                                let width = if reg {bits} else if i==0 {64} else {1};
+                                let width = if reg {bits} else if i+1<n {64} else {bits-64*i as u16};
                                 assert_eq!(v.lanes[i], Temp(199-at));
                                 assert_eq!(log.sent[at+1],Check(v.lanes[i],WordLimit::Bits(width)));
                             }

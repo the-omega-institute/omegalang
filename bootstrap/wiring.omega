@@ -62,19 +62,18 @@ fn pair_order(size:U64,done:U64,width:U64) -> Reg[4]
     return [select(more==1,3,1),select(more==1,2,0),select(more==1,64,width),more];
 }
 
-// The comparison produces either the final scalar or one shared flag.
-// On a complete hit, skip comparison emission and check every reused word.
-fn seed(reg:U64,bits:U64,slots:U64,hit:U64) -> Reg[5]
-    witness(reg=1,bits=8,slots=3,hit=0) requires reg<=1 && bits<=4096 && slots<=64 && hit<=1
+// Choose once for the whole result. Use the scalar directly (1), check
+// every cached word (2), or project every word with the same flag (3).
+fn seed(reg:U64,bits:U64,hit:U64) -> Reg[4]
+    witness(reg=1,bits=8,hit=0) requires reg<=1 && bits<=4096 && hit<=1
     ensures result==[select(select(reg==1,1,select(bits<=64,0,1))==1,2,0),
         select(select(reg==1,1,select(bits<=64,0,1))==1,3,1),
-        select(hit==1,slots,select(select(reg==1,1,select(bits<=64,0,1))==1,slots,0)),
-        select(select(reg==1,1,select(bits<=64,0,1))==1,64,bits),select(hit==1,0,1)]
+        select(hit==1,2,select(select(reg==1,1,select(bits<=64,0,1))==1,3,1)),
+        select(select(reg==1,1,select(bits<=64,0,1))==1,64,bits)]
 {
     let shared=select(reg==1,1,select(bits<=64,0,1));
-    let count=select(hit==1,slots,select(shared==1,slots,0));
-    return [select(shared==1,2,0),select(shared==1,3,1),count,
-        select(shared==1,64,bits),select(hit==1,0,1)];
+    let action=select(hit==1,2,select(shared==1,3,1));
+    return [select(shared==1,2,0),select(shared==1,3,1),action,select(shared==1,64,bits)];
 }
 
 // Slots: index, byte position, byte value, next, one, predicate, yes, no.

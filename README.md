@@ -1646,11 +1646,15 @@ equivalent pairs even when a later lane is missing. For example, if
 selection proof uses only selection rows in the actual index. It
 leaves the low word and carry to the arithmetic semantics.
 
-[The output rule](bootstrap/expr.omega) returns a single word directly,
-shares one flag across register lanes and wide words, or checks the widths
-of a complete contract match. When selecting `[0,7]` over `[1,2]`, the
-second lane still returns 7. Verus checks the comparison loop, bindings,
-projections and width requests. This assumes correctly typed pairs in
+For each result, [seed](bootstrap/wiring.omega) chooses once whether to
+return the scalar directly, check every reused word of a complete contract
+match, or project each word using one shared flag. [node_step](bootstrap/ssa.omega)
+supplies the current position and the next one. Choosing between `[3,5]` and
+`[7,9]` reads 5 or 9 at position 1. The [proof trace](src/backend.rs) uses
+the same rule to read the two, three or four operands of each operation in
+order. A selection reads both alternatives even when the first wins.
+Verus checks the comparison loop, bindings, projections, width requests
+and operand reads. This assumes correctly typed pairs in
 source order, faithful lookup, interning and enforcement of checks, and
 correct reads of zero, one and selection nodes. Arithmetic and call checks
 from both arms stay in force. The ordinary path still enforces fallback
