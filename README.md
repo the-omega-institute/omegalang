@@ -411,8 +411,11 @@ original operands and constants, records the requested SSA nodes and
 enforces their local checks.
 
 Rust passes the current value followed by the saved values in pop order.
-[Omega](bootstrap/operand.omega) records the comparison operator on its
-first delimiter and keeps it across both branches. [Pair order](bootstrap/wiring.omega)
+[Omega](bootstrap/expr.omega) carries the comparison through all three
+saves in distinct states for `<=` and `==`. For example, in
+[xor_site](bootstrap/rewrite.omega) the inputs `[3,6,3,4,5,6,7]` must
+return a zero first lane. Reading `3 == 4` as `3 <= 4` would return 7.
+[Pair order](bootstrap/wiring.omega)
 reads slots 1 and 0 for arithmetic. For a selection it first checks slots
 3 and 2 at a default width of 64 bits, then slots 1 and 0 at the enclosing
 width. In an 8-bit context, `select(256<=1,0,1)` is well typed. Moving
@@ -1573,9 +1576,17 @@ first. After a miss it advances the last operand with an unused
 alternative, in the order left, right, true arm, false arm. At most
 16 complete keys can be tried. No lookup creates a node.
 
-[Omega](bootstrap/ssa.omega) permits a register contract to try direct
-comparisons even without a shared flag. A missing scalar projection
-resumes ordinary elaboration with all intermediate width checks.
+[Omega](bootstrap/ssa.omega) starts eligible lookups at the shared flag
+and walks the lanes in order. Register contracts may also try direct
+comparisons without a shared flag. A missing scalar projection resumes
+ordinary elaboration with all intermediate width checks. The store checks
+the body length against its actual index and retains the retry decision
+for scalar contracts with known equivalent nodes. For example, if a
+scalar and lane zero compute the same inner choice, an outer choice can
+refer to either one. Using lane one still requires its own match.
+When retry is enabled and a matching key exists, Verus checks that
+binding returns the first matching node without appending a node or
+a width check. This relies on the supplied equivalences being sound.
 [Verus](src/syntax.rs) checks the whole comparison from low to high
 words, the selected value of every returned lane, and preservation of
 equivalent pairs even when a later lane is missing. For example, if

@@ -3477,6 +3477,7 @@ verus! {
     impl<D: Diagnostics> EvalTrace for NodeStore<D> {
         closed spec fn index_at_request(&self) -> NodeIndex { self.index }
         closed spec fn views_at_request(&self) -> Projections { self.projections }
+        closed spec fn retrying(&self) -> bool { self.retry }
     }
 }
 
@@ -3567,6 +3568,10 @@ impl<D: Diagnostics> NodeStore<D> {
         requires old(self).coherent(), match width { Some(b) => b <= 4096, None => true },
         ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
             final(self).log == old(self).log,
+            retry && old(self).projections.available(&old(self).index,node) ==>
+                r.is_ok() && old(self).projections.first(&old(self).index,node,r.unwrap())
+                && final(self).sequence() == old(self).sequence() && final(self).ledger() == old(self).ledger(),
+            final(self).retry == old(self).retry,
             final(self).ordered@ == old(self).ordered@ || final(self).ordered@ == old(self).ordered@.push(node),
     ))]
     fn record(&mut self, node: Node, retry: bool, width: Option<u16>) -> Result<Atom, String> {
@@ -3582,8 +3587,12 @@ impl<D: Diagnostics> NodeStore<D> {
 }
 
 impl<D: Diagnostics> WordHost for NodeStore<D> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures final(self).sequence() == old(self).sequence() || final(self).sequence() == old(self).sequence().push(node),
+            final(self).retrying() == old(self).retrying(),
+            old(self).retrying() && old(self).views_at_request().available(&old(self).index_at_request(),node) ==>
+                r.is_ok() && old(self).views_at_request().first(&old(self).index_at_request(),node,r.unwrap())
+                && final(self).sequence() == old(self).sequence() && final(self).ledger() == old(self).ledger(),
     ))]
     fn bind(&mut self, node: Node, width: Option<u16>) -> Result<Atom,String> {
         let retry = self.retry;
@@ -3682,22 +3691,18 @@ impl<D: Diagnostics> EvalHost for NodeStore<D> {
         { self.log = verus_exec_expr!(Ghost(fresh_requests())); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.0 == old(self).pinned().1, r.1 == old(self).sequence().len(),
-            final(self).sequence() == old(self).sequence(), final(self).ledger() == old(self).ledger(),
-    ))]
-    fn take_views(&mut self) -> (usize,usize,&NodeIndex,Projections) {
-        let mut views = projections();
-        std::mem::swap(&mut views,&mut self.projections);
-        (self.body_len,self.ordered.len(),&self.index,views)
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures final(self).sequence() == old(self).sequence(), final(self).ledger() == old(self).ledger(),
     ))]
-    fn put_views(&mut self, views: Projections, retry: bool) {
-        self.projections = views;
+    fn project(&mut self, condition: &Pair, out: &Pair, equal: bool, mode: u64,
+        #[cfg(verus_keep_ghost)] request: Ghost<(u64,bool)>) -> Option<Vec<Atom>>
+    {
+        let (cached,retry) = condition.selection(out,equal,mode,self.body_len,self.ordered.len(),
+            &self.index,&mut self.projections,
+            #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((request@.0,old(self).pinned().1,
+                old(self).index_at_request().entries().len() as usize))));
         self.retry = retry;
+        cached
     }
 }
 
@@ -4387,12 +4392,12 @@ fn operand_form(fold: bool) -> [u64; 3] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Child {
     Fetch, Apply, Extend(Op), Reject, Return, Resume, InvalidComparison,
-    Save(u64, bool), Select(bool), Lane, Byte, Argument, Start(u64), Update,
+    Save(u64), Select(bool), Lane, Byte, Argument, Start(u64), Update,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) closed spec fn reduce_at(state: u64, mark: u64, reg: bool, equal: bool,
+    pub(crate) closed spec fn reduce_at(state: u64, mark: u64, reg: bool,
             pending: bool, ready: bool) -> (Child,usize) {
         if !ready { (Child::Fetch,0) }
         else if pending { (Child::Apply,0) }
@@ -4401,13 +4406,13 @@ verus! {
         else if state == 1 { (Child::Return,0) }
         else if state == 2 && mark == 5 { (Child::Resume,1) }
         else if state == 3 && (mark == 6 || mark == 7) {
-            (if reg { Child::InvalidComparison } else { Child::Save(4,mark == 7) },1)
+            (if reg { Child::InvalidComparison } else { Child::Save(if mark == 7 { 12 } else { 4 }) },1)
         }
-        else if state == 4 && mark == 8 {
-            (if reg { Child::InvalidComparison } else { Child::Save(5,equal) },1)
+        else if (state == 4 || state == 12) && mark == 8 {
+            (if reg { Child::InvalidComparison } else { Child::Save((state + 1) as u64) },1)
         }
-        else if state == 5 && mark == 8 { (Child::Save(6,equal),1) }
-        else if state == 6 && mark == 5 { (Child::Select(equal),1) }
+        else if (state == 5 || state == 13) && mark == 8 { (Child::Save((state + 1) as u64),1) }
+        else if (state == 6 || state == 14) && mark == 5 { (Child::Select(state == 14),1) }
         else if state == 7 { (Child::Lane,0) }
         else if state == 8 { (Child::Byte,0) }
         else if state == 9 { (Child::Argument,0) }
@@ -4419,31 +4424,31 @@ verus! {
 
 impl Cursor<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires 1 <= state <= 11,
-        ensures r == reduce_at(state,head_mark(self.tokens@,0),reg,equal,pending,ready),
+        requires 1 <= state <= 14,
+        ensures r == reduce_at(state,head_mark(self.tokens@,0),reg,pending,ready),
             r.1 <= self.tokens.len(), r.1 <= 1, (r.0 is Fetch) == !ready,
     ))]
-    pub(crate) fn reduction(&self, state: u64, reg: bool, equal: bool,
+    pub(crate) fn reduction(&self, state: u64, reg: bool,
             pending: bool, ready: bool) -> (Child,usize) {
         let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
-        let (_, [action,eq,count]) = generated_expr::omega_reduction([
-            state, mark, reg as u64, equal as u64, pending as u64, ready as u64,
+        let (_, [action,count]) = generated_expr::omega_reduction([
+            state, mark, reg as u64, pending as u64, ready as u64,
         ]);
         let step = match action {
             0 => Child::Reject,
             1 => Child::Return,
             2 => Child::Resume,
             3 => Child::InvalidComparison,
-            4..=6 => Child::Save(action,eq == 1),
-            7 => Child::Select(eq == 1),
+            4..=6 | 12..=14 => Child::Save(action),
+            7 | 15 => Child::Select(action == 15),
             8 => Child::Lane,
             9 => Child::Byte,
             10 => Child::Argument,
             11 => Child::Start(action),
-            12 => Child::Update,
-            13 => Child::Extend(Op::Add),
-            14 => Child::Extend(Op::Sub),
-            15 => Child::Apply,
+            16 => Child::Update,
+            17 => Child::Extend(Op::Add),
+            18 => Child::Extend(Op::Sub),
+            19 => Child::Apply,
             _ => Child::Fetch,
         };
         (step,count as usize)
@@ -4456,7 +4461,6 @@ pub(crate) struct Frame<'s> {
     pub(crate) state: u64,
     pub(crate) token: usize,
     pub(crate) pending: Option<(Value, Op, usize)>,
-    pub(crate) equal: bool,
     pub(crate) work: Work<'s>,
 }
 
@@ -4614,6 +4618,7 @@ verus! {
     pub(crate) trait EvalTrace {
         spec fn index_at_request(&self) -> NodeIndex;
         spec fn views_at_request(&self) -> Projections;
+        spec fn retrying(&self) -> bool;
     }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -4630,25 +4635,28 @@ pub(crate) trait EvalHost: WordHost + CallHost + EvalTrace {
             final(self).bindings().len() == 0 && final(self).limits().len() == 0,
             final(self).index_at_request() == old(self).index_at_request(),
             final(self).views_at_request() == old(self).views_at_request(),
+            !final(self).retrying(),
     ))]
     fn begin(&mut self, token: usize);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).coherent(), old(self).failure().is_none(), old(self).bindings().len() == 0, old(self).limits().len() == 0,
+        requires condition.valid(), out.valid(), mode <= 4, request@ == (mode,equal),
+            old(self).coherent(), old(self).failure().is_none(),
+            old(self).bindings().len() == 0, old(self).limits().len() == 0,
         ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
-            body_slots(r.2), *r.2 == old(self).index_at_request(),
-            r.3 == old(self).views_at_request(),
             final(self).failure().is_none(), final(self).bindings().len() == 0, final(self).limits().len() == 0,
+            final(self).index_at_request() == old(self).index_at_request(),
+            final(self).retrying() == (old(self).pinned().1 == old(self).index_at_request().entries().len()
+                && (mode == 2 || mode == 3) && !out.left.reg && out.bits <= 64
+                && final(self).views_at_request().populated()),
+            r.is_some() ==> r.unwrap().len() == out.count && out.bits <= 64,
+            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(
+                &old(self).index_at_request(),&old(self).views_at_request(),read)
+                ==> final(self).views_at_request().sound(read)
+                    && (r.is_some() ==> condition.choices(out,equal,read,r.unwrap()@)),
     ))]
-    fn take_views(&mut self) -> (usize,usize,&NodeIndex,Projections);
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).coherent(),
-        ensures final(self).coherent(), final(self).pinned() == old(self).pinned(),
-            final(self).failure() == old(self).failure(), final(self).bindings() == old(self).bindings(),
-            final(self).limits() == old(self).limits(), final(self).views_at_request() == views,
-    ))]
-    fn put_views(&mut self, views: Projections, retry: bool);
+    fn project(&mut self, condition: &Pair, out: &Pair, equal: bool, mode: u64,
+        #[cfg(verus_keep_ghost)] request: Ghost<(u64,bool)>) -> Option<Vec<Atom>>;
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4770,10 +4778,8 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
                 Ok((test,out)) => (test.unwrap(),out),
                 Err(code) => return Err(ExprError::Pair(code)),
             };
-            let (body,used,index,mut views) = host.take_views();
-            let (cached,retry) = condition.selection(&out,eq,mode,body,used,index,&mut views,
-                #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((source@.1,body,used))));
-            host.put_views(views,retry);
+            let cached = host.project(&condition,&out,eq,mode,
+                #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((source@.1,eq))));
             return match condition.choose(eq,&out,cached,host) {
                 Ok(v) => {
                     #[cfg(verus_keep_ghost)]
@@ -4946,7 +4952,7 @@ verus! {
         }
     }
 
-    // Selection states 4, 5 and 6 own one, two and three saved operands.
+    // States 4..6 (<=) and 12..14 (==) hold one, two and three operands.
     // At every depth the older frames own a prefix of the operand stack.
     spec fn stacked<'s>(ps: Seq<Frame<'s>>, n: int) -> bool
         decreases ps.len()
@@ -4970,7 +4976,7 @@ verus! {
     impl<'s> Work<'s> {
         spec fn fits(self, state: u64) -> bool {
             match self {
-                Work::Plain => state <= 6 || state == 8,
+                Work::Plain => state <= 6 || state == 8 || 12 <= state <= 14,
                 Work::Register(r) => state == 7 && r.bits <= 64 && r.lanes.len() < 64,
                 Work::Argument(c) => state == 9 && c.waiting(),
                 Work::Fold(d,n,ty) => input_type(ty) && 1 <= n <= 64 && d <= n
@@ -4981,11 +4987,11 @@ verus! {
 
     impl<'s> Frame<'s> {
         spec fn held(self) -> int {
-            if 4 <= self.state <= 6 { self.state - 3 } else { 0 }
+            if 4 <= self.state <= 6 { self.state - 3 } else if 12 <= self.state <= 14 { self.state - 11 } else { 0 }
         }
 
         spec fn valid(self, depth: int) -> bool {
-            &&& 1 <= self.state <= 11
+            &&& 1 <= self.state <= 14
             &&& (self.state == 1) == (depth == 0)
             &&& self.work.fits(self.state)
         }
@@ -4994,7 +5000,6 @@ verus! {
             &&& self.state == state
             &&& self.token == token
             &&& self.pending.is_none()
-            &&& !self.equal
             &&& self.work.fits(state)
         }
     }
@@ -5005,23 +5010,9 @@ verus! {
     ensures r.work == work, r.fresh(state, token),
 ))]
 fn new_frame<'s>(state: u64, token: usize, work: Work<'s>) -> Frame<'s> {
-    Frame { state, token, pending: None, equal: false, work }
+    Frame { state, token, pending: None, work }
 }
 
-impl<'s> Frame<'s> {
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures final(saved)@ == old(saved)@.push(value),
-            final(self).state == next, final(self).equal == equal,
-            final(self).token == old(self).token, final(self).pending == old(self).pending,
-            final(self).work == old(self).work,
-    ))]
-    fn save(&mut self, saved: &mut Vec<Value>, value: Value, next: u64, equal: bool) {
-        self.state = next;
-        self.equal = equal;
-        saved.push(value);
-    }
-}
 
 
 impl Register {
@@ -5184,7 +5175,7 @@ impl<'s> Expression<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).valid(),
             plan == reduce_at(old(self).frame.state,head_mark(old(c).tokens@,0),
-                value.reg,old(self).frame.equal,old(self).frame.pending.is_some(),true),
+                value.reg,old(self).frame.pending.is_some(),true),
             plan.1 <= old(c).tokens.len(), !(plan.0 is Return),
             value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
@@ -5194,6 +5185,12 @@ impl<'s> Expression<'s> {
             match plan.0 {
                 Child::Reject => r == Err(ExprError::Delimiter) && *final(c) == *old(c),
                 Child::Apply => matches!(r, Ok(ExprStep::Request(EvalRequest::Apply(..)))),
+                Child::Save(next) => r == Ok(ExprStep::Read)
+                    && final(c).position == old(c).position + 1
+                    && final(c).tokens@ == old(c).tokens@.skip(1)
+                    && final(self).saved@ == old(self).saved@.push(value)
+                    && final(self).frame.state == next && final(self).frame.pending.is_none()
+                    && final(self).frame.work == old(self).frame.work,
                 Child::Select(eq) => matches!(r, Ok(ExprStep::Request(EvalRequest::Select(_,b,_))) if b == eq),
                 Child::Start(_) | Child::Update => match old(self).frame.work {
                     Work::Fold(d,_,ty) => {
@@ -5314,7 +5311,7 @@ impl<'s> Expression<'s> {
                     },
                     ExprStep::Request(EvalRequest::Select(token,eq,p)) => {
                         let s = old(self).saved@;
-                        &&& token == old(self).frame.token && eq == old(self).frame.equal
+                        &&& token == old(self).frame.token && eq == (old(self).frame.state == 14)
                         &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
                         &&& p[0] == value && p[1] == s[s.len()-1]
                         &&& p[2] == s[s.len()-2] && p[3] == s[s.len()-3]
@@ -5365,8 +5362,9 @@ impl<'s> Expression<'s> {
             Child::Resume => ExprStep::Resume(value),
 
             Child::InvalidComparison => return Err(ExprError::Comparison),
-            Child::Save(next, eq) => {
-                f.save(&mut self.saved, value, next, eq);
+            Child::Save(next) => {
+                f.state = next;
+                self.saved.push(value);
                 return Ok(ExprStep::Read);
             }
             Child::Select(eq) => {
@@ -6281,7 +6279,7 @@ verus! {
         match r {
             Ok(v) => v.lanes.len() > 0 && v.bits <= 4096
                 && final(source)@ == Some((v.reg,v.bits,v.lanes@))
-                && reduce_at(1,head_mark(final(c).tokens@,0),v.reg,false,false,true) == (Child::Return,0),
+                && reduce_at(1,head_mark(final(c).tokens@,0),v.reg,false,true) == (Child::Return,0),
             Err(_) => true,
         },
 ))]
@@ -6332,7 +6330,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
         #[cfg(verus_keep_ghost)]
         let before: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
         let reg = match &child { Some(v) => v.reg, None => false };
-        let plan = c.reduction(stack.frame.state, reg, stack.frame.equal,
+        let plan = c.reduction(stack.frame.state, reg,
             stack.frame.pending.is_some(), child.is_some());
         let task = if let Child::Fetch = plan.0 {
             let loaded = stack.fetch(c,&base,&scope,width,
@@ -6489,7 +6487,7 @@ fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
     ensures r == (if pair { dot && one } else { !dot }),
 ))]
 pub fn projection(pair: bool, dot: bool, one: bool) -> bool {
-    let (_, [ok]) = generated_expr::omega_projection([pair as u64, dot as u64, one as u64]);
+    let (_, [ok]) = generated_terminal::omega_projection([pair as u64, dot as u64, one as u64]);
     ok == 1
 }
 
@@ -8469,6 +8467,7 @@ verus! {
             forall|a:Atom| #[trigger] self.other(a).is_some() ==>
                 read(self.other(a).unwrap()) == read(a)
         }
+        pub closed spec fn populated(&self) -> bool { self.slots.len() > 0 }
     }
 }
 
@@ -8482,7 +8481,7 @@ pub fn projections() -> Projections {
 impl Projections {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r ==> forall|a:Atom| self.other(a).is_none(),
+        ensures r == !self.populated(), r ==> forall|a:Atom| self.other(a).is_none(),
     ))]
     pub fn is_empty(&self) -> bool { self.slots.is_empty() }
 
@@ -8628,6 +8627,27 @@ verus! {
                 !#[trigger] self.hit(idx,a,p,i)
         }
 
+        // An exact key takes precedence. An equivalent operand may be used
+        // only when every earlier combination is absent from this index.
+        pub open spec fn available(&self, idx: &NodeIndex, n: Node) -> bool {
+            match n {
+                Node::Select { left, right, yes, no } => !self.skipped(idx,[left,right,yes,no],16),
+                _ => false,
+            }
+        }
+
+        pub open spec fn first(&self, idx: &NodeIndex, n: Node, t: Atom) -> bool {
+            match n {
+                Node::Select { left, right, yes, no } => {
+                    let a = [left,right,yes,no];
+                    exists|p:ViewPos,i:int| within_view(p,self.limits(a))
+                        && #[trigger] self.hit(idx,a,p,i) && t == Atom::Temp(idx.entries()[i].1)
+                        && self.skipped(idx,a,view_rank(p))
+                },
+                _ => false,
+            }
+        }
+
         proof fn skip(&self, idx: &NodeIndex, a: [Atom;4], p: ViewPos, k: NodeKey, end: int)
             requires
                 within_view(p,self.limits(a)), self.skipped(idx,a,view_rank(p)),
@@ -8724,7 +8744,8 @@ impl Projections {
 impl Projections {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires body_slots(idx),
-        ensures r.is_some() ==> node is Select && local_temp(r.unwrap())
+        ensures self.available(idx,node) ==> r.is_some() && self.first(idx,node,r.unwrap()),
+            r.is_some() ==> node is Select && local_temp(r.unwrap())
                 && (match r.unwrap() { Atom::Temp(i) => i < idx.entries().len(), _ => false }),
             forall|read:spec_fn(Atom) -> u64| r.is_some() && self.sound(read)
                 && #[trigger] selection_rows(idx.entries(),read) ==>
@@ -8762,6 +8783,8 @@ impl NodeIndex {
             *old(cache) is Off ==> *final(cache) is Off,
             final(cache).aligned(final(nodes)@.take(body as int)),
             final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+            retry && views.available(old(self),node) ==> r.is_some() && r.unwrap().1.is_none()
+                && views.first(old(self),node,r.unwrap().0) && final(nodes)@ == old(nodes)@,
             (forall|i:int| 0 <= i < old(nodes).len() && !retry
                 && (old(nodes)@[i] == node || old(nodes)@[i] == node.exchanged())
                 ==> r == Some((Atom::Temp(i as usize),width_key(Atom::Temp(i as usize),width)))),
@@ -8896,6 +8919,9 @@ impl NodeIndex {
         ensures final(table).valid(), ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
             *old(cache) is Off ==> *final(cache) is Off,
             final(nodes)@ == old(nodes)@ || final(nodes)@ == old(nodes)@.push(node),
+            retry && views.available(old(self),node) ==> r.is_ok()
+                && views.first(old(self),node,r.unwrap()) && final(nodes)@ == old(nodes)@
+                && *final(table) == *old(table),
             final(cache).aligned(final(nodes)@.take(body as int)),
             final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
             match r {
@@ -9534,7 +9560,8 @@ impl Pair<'_> {
             context@ == (mode,body,used),
         ensures
             r.0.is_some() || r.1 ==> body == used && (mode == 2 || mode == 3) && out.bits <= 64,
-            r.1 ==> !out.left.reg,
+            r.1 == (body == used && (mode == 2 || mode == 3) && out.bits <= 64
+                && !out.left.reg && final(views).populated()),
             r.0.is_some() ==> r.0.unwrap().len() == out.count,
             forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read)
                 ==> final(views).sound(read)
@@ -9553,44 +9580,41 @@ impl Pair<'_> {
                 if out.left.reg { 2int } else { 1 }
             } else { 0 });
         }
-        if plan == 0 { return (None,false); }
-        let cached = self.projected(idx,views,equal,out,plan);
-        let retry = generated_ssa::omega_retry([plan,(!views.is_empty()) as u64]).1[0] == 1;
-        (cached,retry)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), out.valid(), body_slots(idx), 1 <= plan <= 2,
-        ensures r.is_some() ==> r.unwrap().len() == out.count,
-            forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(idx,old(views),read) ==>
-                final(views).sound(read) && (r.is_some() ==> forall|i:int| 0 <= i < out.count ==>
-                    read(#[trigger] r.unwrap()@[i]) == self.picked(out,read,equal,i)),
-    ))]
-    pub(crate) fn projected(&self, idx: &NodeIndex, views: &mut Projections,
-        equal: bool, out: &Pair, plan: u64) -> Option<Vec<Atom>>
-    {
-        let flag = self.probe_chain(idx,views,equal,Atom::Const(1),Atom::Const(0));
         let mut lanes = Vec::new();
-        let mut ok = true;
+        let mut flag = None;
+        let mut state = 2u64;
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid()), verus_proof_expr!(out.valid()),
-                verus_proof_expr!(body_slots(idx)), plan >= 1, plan <= 2,
+                verus_proof_expr!(body_slots(idx)), plan <= 2, state <= 2,
+                verus_proof_expr!((plan != 0) == (body == used && (mode == 2 || mode == 3) && out.bits <= 64)),
+                verus_proof_expr!(plan != 0 ==> (plan == 2) == out.left.reg),
+                verus_proof_expr!(state == 2 ==> flag.is_none() && lanes.len() == 0),
+                verus_proof_expr!(state != 2 ==> plan > 0),
                 lanes.len() <= out.count,
                 verus_proof_expr!(self.projected_prefix(idx,&old(views).snapshot(),views,equal,out,flag,lanes@)),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((out.count - lanes.len(), ok as usize));
+            verus_builtin::decreases((out.count - lanes.len(), state));
             let (_, [action,i]) = generated_ssa::omega_walk([
-                plan,out.count as u64,lanes.len() as u64,flag.is_some() as u64,ok as u64,
+                plan,out.count as u64,lanes.len() as u64,flag.is_some() as u64,state,
             ]);
-            if action == 0 { return None; }
-            if action == 1 { return Some(lanes); }
+            if action <= 1 {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert((state < 2) == (plan != 0)); }
+                let retry = generated_ssa::omega_retry([plan,(!views.is_empty()) as u64]).1[0] == 1;
+                return (if action == 1 { Some(lanes) } else { None },retry);
+            }
+            if action == 4 {
+                flag = self.probe_chain(idx,views,equal,Atom::Const(1),Atom::Const(0));
+                state = 1;
+                continue;
+            }
             let (a,b) = out.at(i as usize);
             let shared = if action == 2 { flag } else { None };
             let Some(word) = self.probe_output(idx,views,equal,plan,shared,a,b) else {
-                ok = false;
+                state = 0;
                 continue;
             };
             #[cfg(verus_keep_ghost)]

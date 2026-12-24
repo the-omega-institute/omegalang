@@ -23,17 +23,16 @@ fn project(mode:U64,reg:U64,bits:U64,body:U64,used:U64) -> U64
     return select(body==used,select(mode<=1,0,select(mode<=3,layout,0)),0);
 }
 
-// 0 discards the partial result. 1 returns it only after all slots.
-// 2 reads the shared output before the direct chain. 3 goes straight
-// to the chain. A previous miss never advances to another slot.
-fn walk(plan:U64,slots:U64,done:U64,flag:U64,ok:U64) -> Reg[2]
-    witness(plan=2,slots=2,done=1,flag=0,ok=1)
-    requires 1<=plan && plan<=2 && done<=slots && slots<=64 && flag<=1 && ok<=1
-    ensures result==[select(ok==0,0,select(done==slots,1,
-        select(flag==1,2,select(plan==2,3,0)))),done]
+// 0 discards a partial match, 1 returns all lanes. An eligible projection
+// starts by reading the flag (4), then probes a shared (2) or direct (3) lane.
+fn walk(plan:U64,slots:U64,done:U64,flag:U64,state:U64) -> Reg[2]
+    witness(plan=2,slots=2,done=1,flag=0,state=1)
+    requires plan<=2 && done<=slots && slots<=64 && flag<=1 && state<=2
+    ensures result==[select(plan==0,0,select(state==2,4,select(state==0,0,
+        select(done==slots,1,select(flag==1,2,select(plan==2,3,0)))))),done]
 {
-    let probe=select(flag==1,2,select(plan==2,3,0));
-    return [select(ok==0,0,select(done==slots,1,probe)),done];
+    let lane=select(flag==1,2,select(plan==2,3,0));
+    return [select(plan==0,0,select(state==2,4,select(state==0,0,select(done==slots,1,lane)))),done];
 }
 
 // The direct chain is still needed after a shared hit to establish

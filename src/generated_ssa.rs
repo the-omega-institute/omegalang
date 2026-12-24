@@ -55,7 +55,7 @@ pub fn omega_project(x: [u64; 5]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1u64 <= x[0] && x[0] <= 2u64 && x[2] <= x[1] && x[1] <= 64u64 && x[3] <= 1u64 && x[4] <= 1u64,
+    requires x[0] <= 2u64 && x[2] <= x[1] && x[1] <= 64u64 && x[3] <= 1u64 && x[4] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (2u64 as int) <= (x[0] as int) { 3u64 as int } else { 0u64 as int };
@@ -66,11 +66,15 @@ pub fn omega_project(x: [u64; 5]) -> (bool, [u64; 1]) {
                 let t5 = if (x[2] as int) <= (x[1] as int) { t4 as int } else { t3 as int };
                 let t6 = if (0u64 as int) <= (x[4] as int) { 0u64 as int } else { t5 as int };
                 let t7 = if (x[4] as int) <= (0u64 as int) { t6 as int } else { t5 as int };
-                r.1[0] == t7 && r.1[1] == x[2]
+                let t8 = if (2u64 as int) <= (x[4] as int) { 4u64 as int } else { t7 as int };
+                let t9 = if (x[4] as int) <= (2u64 as int) { t8 as int } else { t7 as int };
+                let t10 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { t9 as int };
+                let t11 = if (x[0] as int) <= (0u64 as int) { t10 as int } else { t9 as int };
+                r.1[0] == t11 && r.1[1] == x[2]
             },
 ))]
 pub fn omega_walk(x: [u64; 5]) -> (bool, [u64; 2]) {
-    assert!(1u64 <= x[0] && x[0] <= 2u64 && x[2] <= x[1] && x[1] <= 64u64 && x[3] <= 1u64 && x[4] <= 1u64);
+    assert!(x[0] <= 2u64 && x[2] <= x[1] && x[1] <= 64u64 && x[3] <= 1u64 && x[4] <= 2u64);
     let t0 = if 2u64 <= x[0] { 3u64 } else { 0u64 };
     let t1 = if x[0] <= 2u64 { t0 } else { 0u64 };
     let t2 = if 1u64 <= x[3] { 2u64 } else { t1 };
@@ -79,7 +83,11 @@ pub fn omega_walk(x: [u64; 5]) -> (bool, [u64; 2]) {
     let t5 = if x[2] <= x[1] { t4 } else { t3 };
     let t6 = 0u64;
     let t7 = if x[4] <= 0u64 { t6 } else { t5 };
-    (true, [t7, x[2]])
+    let t8 = if 2u64 <= x[4] { 4u64 } else { t7 };
+    let t9 = if x[4] <= 2u64 { t8 } else { t7 };
+    let t10 = 0u64;
+    let t11 = if x[0] <= 0u64 { t10 } else { t9 };
+    (true, [t11, x[2]])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

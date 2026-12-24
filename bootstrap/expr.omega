@@ -18,37 +18,41 @@ fn prefix(mode:U64,a:U64,b:U64,i:U64,order:U64) -> Reg[2]
     return [action,select(action==3,1,0)];
 }
 
-// After a value, the enclosing register, byte, call or fold consumes
-// its own separator. Only a group or select consumes a delimiter here.
+// The comparison lives in the continuation. Save left, right and true
+// branch in states 4..6 for <= or 12..14 for ==. Close with 7 or 15.
+// Registers, byte, calls and folds consume their own separators.
 fn boundary(s:U64,m:U64,reg:U64) -> U64
-    witness(s=3,m=7,reg=0) requires 1<=s && s<=11 && reg<=1
+    witness(s=3,m=7,reg=0) requires 1<=s && s<=14 && reg<=1
     ensures result==select(s==1,1,select(s==2,select(m==5,2,0),
-        select(s==3,select(m==6,select(reg==1,3,4),select(m==7,select(reg==1,3,4),0)),
+        select(s==3,select(m==6,select(reg==1,3,4),select(m==7,select(reg==1,3,12),0)),
         select(s==4,select(m==8,select(reg==1,3,5),0),select(s==5,select(m==8,6,0),
-        select(s==6,select(m==5,7,0),s+1))))))
+        select(s==6,select(m==5,7,0),select(s<=10,s+1,select(s==11,16,
+        select(s==12,select(m==8,select(reg==1,3,13),0),
+        select(s==13,select(m==8,14,0),select(m==5,15,0)))))))))))
 {
-    let compare=select(reg==1,3,4);
-    let op=select(m==6,compare,select(m==7,compare,0));
-    let arms=select(s==5,select(m==8,6,0),select(s==6,select(m==5,7,0),s+1));
-    let rhs=select(s==4,select(m==8,select(reg==1,3,5),0),arms);
-    return select(s==1,1,select(s==2,select(m==5,2,0),select(s==3,op,rhs)));
+    let op=select(m==6,select(reg==1,3,4),select(m==7,select(reg==1,3,12),0));
+    let eq=select(s==12,select(m==8,select(reg==1,3,13),0),
+        select(s==13,select(m==8,14,0),select(m==5,15,0)));
+    let other=select(s<=10,s+1,select(s==11,16,eq));
+    let le=select(s==4,select(m==8,select(reg==1,3,5),0),
+        select(s==5,select(m==8,6,0),select(s==6,select(m==5,7,0),other)));
+    return select(s==1,1,select(s==2,select(m==5,2,0),select(s==3,op,le)));
 }
 
-// 16 fetches, 15 applies a pending operation, 13/14 start + or -.
-// Return action, comparison flag and the number of tokens consumed.
-fn reduction(s:U64,m:U64,reg:U64,eq:U64,pending:U64,ready:U64) -> Reg[3]
-    witness(s=6,m=5,reg=0,eq=1,pending=0,ready=1)
-    requires 1<=s && s<=11 && reg<=1 && eq<=1 && pending<=1 && ready<=1
-    ensures result==[select(ready==0,16,select(pending==1,15,select(m==3,13,select(m==4,14,boundary(s,m,reg))))),
-        select(s==3,select(m==7,1,0),eq),
-        select(result[0]<=1,0,select(result[0]<=7,1,select(result[0]<=12,0,select(result[0]<=14,1,0))))]
+// 16 updates a fold, 17/18 start + or -, 19 applies, 20 fetches.
+// Only a delimiter, comparison or arithmetic operator advances here.
+fn reduction(s:U64,m:U64,reg:U64,pending:U64,ready:U64) -> Reg[2]
+    witness(s=14,m=5,reg=0,pending=0,ready=1)
+    requires 1<=s && s<=14 && reg<=1 && pending<=1 && ready<=1
+    ensures result==[select(ready==0,20,select(pending==1,19,select(m==3,17,select(m==4,18,boundary(s,m,reg))))),
+        select(result[0]<=1,0,select(result[0]<=7,1,select(result[0]<=11,0,
+            select(result[0]==16,0,select(result[0]<=18,1,0)))))]
 {
-    let op=select(m==3,13,select(m==4,14,boundary(s,m,reg)));
-    let a=select(ready==0,16,select(pending==1,15,op));
-    let n=select(a<=1,0,select(a<=7,1,select(a<=12,0,select(a<=14,1,0))));
-    return [a,select(s==3,select(m==7,1,0),eq),n];
+    let op=select(m==3,17,select(m==4,18,boundary(s,m,reg)));
+    let a=select(ready==0,20,select(pending==1,19,op));
+    let n=select(a<=1,0,select(a<=7,1,select(a<=11,0,select(a==16,0,select(a<=18,1,0)))));
+    return [a,n];
 }
-
 
 // Pair the actual storage words, preserving scalar versus register identity.
 // A scalar may span many words. Wide arithmetic forbids registers.
@@ -193,17 +197,6 @@ fn type_form(head:U64, bind:U64, open:U64, sep:U64, close:U64) -> Reg[7]
     let args=select(open==9,select(head==2,nat,reg),0);
     let use_type=select(head==1,2,args);
     return type_layout(select(head<=0,1,select(bind==1,0,use_type)));
-}
-
-// In an expression a pair requires .1. Its .0 flag is read by the guard.
-fn projection(pair:U64, dot:U64, one:U64) -> U64
-    witness(pair=1,dot=1,one=1)
-    requires pair<=1 && dot<=1 && one<=1
-    ensures result==select(pair<=0,select(dot<=0,1,0),
-        select(dot==1,select(one==1,1,0),0))
-{
-    let field=select(dot==1,select(one==1,1,0),0);
-    return select(pair<=0,select(dot<=0,1,0),field);
 }
 
 // One select node per step. Reverse (b <= a) holds the position for
