@@ -306,6 +306,13 @@ position. The [step rule](bootstrap/operand.omega) advances both. For
 `take(fold(i in 0..4,n:U64=x=>n+take(i,0)),3)`, each inner call returns
 to the fold. After index 3 the outer call resumes at its second argument.
 
+For each item, Omega returns a zero-based position and the next cursor
+separately. A suspended call keeps the position until its argument returns.
+In `pick(i,wrap(i,values))`, the inner result binds to parameter 1 of
+`pick` even after the cursor has advanced to 2. Witness names, types and
+values use the same position. A reverse walk counts positions down while
+the cursor advances. A zero next cursor means there is no item to read.
+
 [Omega](bootstrap/expr.omega) checks each argument before the next
 separator and checks the seed and updates against the fold type. Given
 `pair(a:Nat[128],b:U64)`, the call `pair(7,9)` binds `[7,0,9]`. The

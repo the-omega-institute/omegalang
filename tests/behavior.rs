@@ -10300,6 +10300,11 @@ fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
     let mut call = column::Call { sizes:[0,0,0,0,n], phase:5, done:n-1 };
     assert_eq!(call.next(),Some(column::CallItem::Result(n-1)));
     assert_eq!(call.next(),None);
+    let mut args = column::Call { sizes:[n,0,0,0,1], phase:1, done:n-1 };
+    assert_eq!(args.next(),Some(column::CallItem::Argument(8,n-1)));
+    assert_eq!(args.next(),Some(column::CallItem::Close(5)));
+    assert_eq!(args.next(),Some(column::CallItem::Result(0)));
+    assert_eq!(args.next(),None);
 }
 
 #[test]
@@ -12562,6 +12567,37 @@ fn nested_calls_bind_wide_literals_before_later_arguments() {
 }
 
 #[test]
+fn nested_calls_resume_at_the_second_formal_after_a_vector_result() {
+    let src = "fn pick(i:U64,values:Reg[2])->U64 witness(i=0,values=[3,5])
+        requires i<=1 ensures result==values[1] {return values[1];}
+        fn wrap(i:U64,values:Reg[2])->Reg[2] witness(i=0,values=[3,5])
+        requires i<=1 ensures result==[values[1],values[0]]
+        {return [values[1],values[0]];}
+        fn apply(i:U64,values:Reg[2])->Reg[2] witness(i=0,values=[3,5])
+        requires i<=1 ensures result==[values[1],values[0]]
+        {return [pick(i,values),pick(i,wrap(i,values))];}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for i in [0,1] {
+        for (a,b) in [(3,5),(u64::MAX,0),(0,u64::MAX),(9,9)] {
+            let expected = (true, vec![b,a]);
+            assert_eq!(native::interpret(&f,&[i,a,b]).unwrap(), expected);
+            assert_eq!(cert.observe(&[i,a,b]).unwrap(), expected);
+        }
+    }
+    for (bad, position) in [
+        ("wrap(values,i)", "argument 1 of wrap"),
+        ("wrap(i,i,unknown)", "argument 2 of wrap"),
+        ("pick(i,values)", "argument 2 of pick"),
+    ] {
+        let error = front::parse(&src.replace("wrap(i,values)",bad)).unwrap_err();
+        assert!(error.contains(position), "{error}");
+    }
+}
+
+#[test]
 fn constant_branches_preserve_unselected_checks_and_typed_fold_words() {
     let src = "fn lift(x:Nat[128])->Nat[128] witness(x=[1,2]) requires x[1]<=255
         ensures result==x {return x;}
@@ -14266,7 +14302,8 @@ fn witness_names_and_values_leave_the_cursor_at_the_first_unread_token() {
     ] {
         let ts = front::lex(text).unwrap();
         let mut at = Cursor { tokens: &ts, position: 4096 - ts.len() };
-        assert_eq!(at.input_header(2, done, true, "x"), want, "{text}");
+        let names = if done == 0 { ["x","y"] } else { ["y","x"] };
+        assert_eq!(at.input_header(&names, done, true), want.map(|next| (next,done)), "{text}");
         assert_eq!(at.position, 4096 - ts.len() + used);
         assert!(std::ptr::eq(at.tokens, &ts[used..]));
     }
