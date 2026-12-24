@@ -6382,6 +6382,8 @@ fn name_order_matches_byte_order_for_prefixes_and_first_differences() {
     let check = |a: &[u8], b: &[u8]| {
         let expected = match a.cmp(b) { Equal => 0, Less => 1, Greater => 2 };
         assert_eq!(column::name_order(a, b), expected);
+        assert_eq!(column::same_name(a, Some(b)), a == b);
+        assert!(!column::same_name(a, None));
     };
     let short: &[&[u8]] = &[b"", b"\0", b"\0\0", b"a", b"a\0", b"a\0b", b"a\0c", b"a\xff", b"b", b"\xff"];
     for &a in short {
@@ -12857,16 +12859,16 @@ fn symbol_table_at_capacity_keeps_every_original_binding() {
 
 #[test]
 fn symbol_slots_respect_scope_and_capacity() {
-    for end in [0usize, 1, 2, 4095, 4096] {
-        for start in [0, 1, end.saturating_sub(1), end, 4096] {
-            for slot in [0, 1, start, start + 1, end, end + 1, usize::MAX] {
-                let read = if slot > start && slot <= end {
+    for end in [0usize, 1, 2, 4095, 4096, 4097, usize::MAX] {
+        for start in [0, 1, end.saturating_sub(1), end, 4096, 4097, usize::MAX] {
+            for slot in [0, 1, start, start.saturating_add(1), end, end.saturating_add(1), usize::MAX] {
+                let read = if slot > start && slot <= end && end <= 4096 {
                     Some(slot - 1)
                 } else {
                     None
                 };
                 assert_eq!(column::symbol_slot(slot, start, end, false), read);
-                let insert = (slot == 0 && end < 4096).then_some(end);
+                let insert = (slot == 0 && start <= 4096 && end < 4096).then_some(end);
                 assert_eq!(column::symbol_slot(slot, start, end, true), insert);
             }
         }
@@ -14101,6 +14103,7 @@ fn witness_names_and_values_leave_the_cursor_at_the_first_unread_token() {
     use column::{Cursor, InputError::*, Type, Value};
     for (text, done, want, used) in [
         ("", 0, Err(Name), 0),
+        ("w = 9", 0, Err(Name), 0),
         ("xx = 9", 0, Err(Name), 0),
         ("x == 9", 0, Err(Mark(19)), 1),
         ("x =", 0, Ok(1), 2),

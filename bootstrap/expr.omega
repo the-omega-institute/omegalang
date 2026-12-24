@@ -58,9 +58,8 @@ fn lanes(lreg: U64, left: U64, rreg: U64, right: U64, scalar: U64) -> U64
     ensures result == select(lreg==rreg,select(left==right,
         select(left<=64,select(scalar<=0,left,select(lreg<=0,left,0)),0),0),0)
 {
-    let allowed=select(scalar<=0,left,select(lreg<=0,left,0));
-    let size=select(left<=64,allowed,0);
-    return select(lreg==rreg,select(left==right,size,0),0);
+    return select(lreg==rreg,select(left==right,
+        select(left<=64,select(scalar<=0,left,select(lreg<=0,left,0)),0),0),0);
 }
 
 // Zero denotes an unsized operand. Two literals inherit their context.
@@ -71,9 +70,8 @@ fn common(left: U64, right: U64, fallback: U64) -> U64
     ensures result == select(left<=0,select(right<=0,fallback,right),
         select(right<=0,left,select(left==right,left,0)))
 {
-    let inferred=select(right<=0,fallback,right);
-    let typed=select(right<=0,left,select(left==right,left,0));
-    return select(left<=0,inferred,typed);
+    return select(left<=0,select(right<=0,fallback,right),
+        select(right<=0,left,select(left==right,left,0)));
 }
 
 // common supplies width and lanes supplies exact. Keep a matching value
@@ -119,9 +117,8 @@ fn sub_zero(tag:U64,ta:U64,a:U64,tb:U64,b:U64) -> U64
     ensures result==select(ta==tb,select(a==b,select(tag==3,1,
         select(tag==4,2,select(tag==5,2,0))),0),0)
 {
-    let word=select(tag==4,2,select(tag==5,2,0));
-    let proof=select(tag==3,1,word);
-    return select(ta==tb,select(a==b,proof,0),0);
+    return select(ta==tb,select(a==b,select(tag==3,1,
+        select(tag==4,2,select(tag==5,2,0))),0),0);
 }
 
 // Check the original U64 values before the host narrows storage indices.
@@ -131,23 +128,22 @@ fn extent(reg: U64, slots: U64, bits: U64) -> U64
     ensures result == select(reg<=0,select(bits<=4096,bits,0),
         select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)))
 {
-    let natural=select(bits<=4096,bits,0);
-    let lane=select(bits<=64,bits,0);
-    let register=select(slots<=0,0,select(slots<=64,lane,0));
-    return select(reg<=0,natural,register);
+    return select(reg<=0,select(bits<=4096,bits,0),
+        select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)));
 }
 
 // One-based symbol slots. Zero means absent or denied.
 // Lookup sees the interval (first, limit]. Binding must be globally fresh.
 fn symbol(slot:U64, first:U64, limit:U64, bind:U64) -> U64
     witness(slot=3,first=2,limit=4,bind=0)
-    requires slot<=4096 && first<=4096 && limit<=4096 && bind<=1
+    requires bind<=1
     ensures result==select(bind<=0,
-        select(slot<=first,0,select(slot<=limit,slot,0)),
-        select(slot<=0,select(limit<=4095,limit+1,0),0))
+        select(limit<=4096,select(slot<=first,0,select(slot<=limit,slot,0)),0),
+        select(first<=4096,select(slot<=0,select(limit<=4095,select(limit<=4095,limit,0)+1,0),0),0))
 {
-    let visible=select(slot<=first,0,select(slot<=limit,slot,0));
-    let fresh=select(slot<=0,select(limit<=4095,limit+1,0),0);
+    let visible=select(limit<=4096,select(slot<=first,0,select(slot<=limit,slot,0)),0);
+    let next=select(limit<=4095,limit,0)+1;
+    let fresh=select(first<=4096,select(slot<=0,select(limit<=4095,next,0),0),0);
     return select(bind<=0,visible,fresh);
 }
 
