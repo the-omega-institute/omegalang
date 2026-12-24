@@ -15663,3 +15663,26 @@ fn nested_selection_uses_the_equivalent_scalar_only_for_its_own_lane() {
     assert_eq!(front::parse(&other).and_then(|fs| proof::validate(&fs[0])).unwrap_err(),
                "PROOF_GAP: unsupported contract or unmatched expression");
 }
+
+#[test]
+fn selection_register_combines_a_shared_first_lane_and_a_direct_second_lane() {
+    let src = r#"fn mixed(x:Nat[4]) -> Reg[2,4]
+        witness(x=7) requires x<=15
+        ensures result == select(x<=7,[2,3],[4,5])
+    {
+        let shared = select(x<=7,[2,6],[4,7]);
+        return [shared[0],select(x<=7,3,5)];
+    }"#;
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for x in 0..=15 {
+        let expected = (true, if x <= 7 { vec![2,3] } else { vec![4,5] });
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(cert.observe(&[x]).unwrap(), expected);
+    }
+    let wrong = front::parse(&src.replace("shared[0]", "shared[1]")).unwrap().remove(0);
+    assert_eq!(native::interpret(&wrong, &[7]).unwrap(), (true, vec![6,3]));
+    assert!(proof::validate(&wrong).is_err());
+}
