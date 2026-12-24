@@ -755,3 +755,25 @@ pub fn omega_result_header(x: [u64; 4]) -> (bool, [u64; 4]) {
     (true, [t8, t14, t16, t1])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) - (1u64 as int);
+                let t1 = if (x[0] as int) <= (1u64 as int) { 2u64 as int } else { x[0] as int };
+                let t2 = (t1 as int) - (2u64 as int);
+                let t3 = if (x[0] as int) <= (2u64 as int) { 3u64 as int } else { x[0] as int };
+                let t4 = (t3 as int) - (3u64 as int);
+                r.1[0] == x[0] && r.1[1] == t0 && r.1[2] == t2 && r.1[3] == t4
+            },
+))]
+pub fn omega_request_slots(x: [u64; 1]) -> (bool, [u64; 4]) {
+    assert!(1u64 <= x[0]);
+    let t0 = x[0].checked_sub(1u64).unwrap();
+    let t1 = if x[0] <= 1u64 { 2u64 } else { x[0] };
+    let t2 = t1.checked_sub(2u64).unwrap();
+    let t3 = if x[0] <= 2u64 { 3u64 } else { x[0] };
+    let t4 = t3.checked_sub(3u64).unwrap();
+    (true, [x[0], t0, t2, t4])
+}
+

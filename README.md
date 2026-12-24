@@ -434,7 +434,12 @@ selection chain reads the requested slot assumes the host binds the
 original operands and constants, records the requested SSA nodes and
 enforces their local checks.
 
-Rust passes the current value followed by the saved values in pop order.
+Arithmetic and selection share a stack. [Omega](bootstrap/operand.omega)
+gives the stack positions for each request, starting with the newest
+value. Rust moves the two or four values at those positions. For
+`20-select(x<=4,select(x==4,7,8),9)-2`, the inner selection leaves
+the outer comparison and the pending 20 intact. The results for
+`x = 3, 4, 5` are 10, 11 and 9.
 [Omega](bootstrap/expr.omega) carries the comparison through all three
 saves in distinct states for `<=` and `==`. For example, in
 [xor_site](bootstrap/rewrite.omega) the inputs `[3,6,3,4,5,6,7]` must

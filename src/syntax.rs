@@ -4456,12 +4456,12 @@ impl Cursor<'_> {
     }
 }
 
-// A suspended frame owns the partial register and the entire pending operation.
-// Select operands live on a separate stack, shared by nested selections.
+// A suspended frame keeps the operator and its source position.
+// Arithmetic and select save their operands on the same stack.
 pub(crate) struct Frame<'s> {
     pub(crate) state: u64,
     pub(crate) token: usize,
-    pub(crate) pending: Option<(Value, Op, usize)>,
+    pub(crate) pending: Option<(Op, usize)>,
     pub(crate) work: Work<'s>,
 }
 
@@ -5021,7 +5021,9 @@ verus! {
 
     impl<'s> Frame<'s> {
         spec fn held(self) -> int {
-            if 4 <= self.state <= 6 { self.state - 3 } else if 12 <= self.state <= 14 { self.state - 11 } else { 0 }
+            let saved = if 4 <= self.state <= 6 { self.state - 3 }
+                else if 12 <= self.state <= 14 { self.state - 11 } else { 0 };
+            saved + self.pending.is_some() as int
         }
 
         spec fn valid(self, depth: int) -> bool {
@@ -5106,6 +5108,18 @@ impl Register {
 pub(crate) fn expression<'s>() -> Expression<'s> {
     let state = generated_terminal::omega_frame([0]).1[1];
     Expression { frame: new_frame(state, 0, Work::Plain), parents: Vec::new(), saved: Vec::new() }
+}
+
+// A slot supplied by Omega must still be the top after the preceding moves.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires slot + 1 == old(stack).len(),
+    ensures r == old(stack)@.last(), final(stack)@ == old(stack)@.drop_last(),
+))]
+fn take_operand(stack: &mut Vec<Value>, slot: u64) -> Value {
+    let value = stack.swap_remove(slot as usize);
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(stack@,old(stack)@.drop_last())); }
+    value
 }
 
 impl<'s> Expression<'s> {
@@ -5253,7 +5267,8 @@ impl<'s> Expression<'s> {
                 Child::Extend(op) => r == Ok(ExprStep::Read)
                     && final(c).position == old(c).position + 1
                     && final(c).tokens@ == old(c).tokens@.skip(1)
-                    && final(self).frame.pending == Some((value,op,old(c).position)),
+                    && final(self).frame.pending == Some((op,old(c).position))
+                    && final(self).saved@ == old(self).saved@.push(value),
                 _ => true,
             },
             match r {
@@ -5293,9 +5308,10 @@ impl<'s> Expression<'s> {
                             }
                         }
                     },
-                    ExprStep::Request(EvalRequest::Apply(pos,op,p)) => old(self).frame.pending == Some((p[1],op,pos))
+                    ExprStep::Request(EvalRequest::Apply(pos,op,p)) => old(self).frame.pending == Some((op,pos))
                         && final(self).frame.pending.is_none() && p[0] == value && *final(c) == *old(c)
-                        && final(self).parents == old(self).parents && final(self).saved == old(self).saved
+                        && old(self).saved.len() > 0 && p[1] == old(self).saved@.last()
+                        && final(self).parents == old(self).parents && final(self).saved@ == old(self).saved@.drop_last()
                         && final(self).frame.work == old(self).frame.work
                         && final(self).frame.token == old(self).frame.token,
                     ExprStep::NextArgument => {
@@ -5386,12 +5402,17 @@ impl<'s> Expression<'s> {
         let step = match action {
             Child::Fetch | Child::Return => unreachable!(),
             Child::Apply => {
-                let (x, op, token) = f.pending.take().unwrap();
-                ExprStep::Request(EvalRequest::Apply(token, op, [value, x]))
+                let (op, token) = f.pending.take().unwrap();
+                let stack = &mut self.saved;
+                let [a,b,_,_] = generated_operand::omega_request_slots([stack.len() as u64]).1;
+                stack.push(value);
+                let operands = [take_operand(stack,a), take_operand(stack,b)];
+                ExprStep::Request(EvalRequest::Apply(token, op, operands))
             }
             Child::Reject => return Err(ExprError::Delimiter),
             Child::Extend(op) => {
-                f.pending = Some((value, op, at));
+                f.pending = Some((op, at));
+                self.saved.push(value);
                 ExprStep::Read
             }
             Child::Resume => ExprStep::Resume(value),
@@ -5404,8 +5425,11 @@ impl<'s> Expression<'s> {
             }
             Child::Select(eq) => {
                 let stack = &mut self.saved;
-                ExprStep::Request(EvalRequest::Select(f.token, eq, [value, stack.pop().unwrap(),
-                    stack.pop().unwrap(), stack.pop().unwrap()]))
+                let [a,b,d,e] = generated_operand::omega_request_slots([stack.len() as u64]).1;
+                stack.push(value);
+                let operands = [take_operand(stack,a), take_operand(stack,b),
+                    take_operand(stack,d), take_operand(stack,e)];
+                ExprStep::Request(EvalRequest::Select(f.token, eq, operands))
             }
             Child::Lane => {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };
