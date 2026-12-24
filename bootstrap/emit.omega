@@ -115,19 +115,20 @@ fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
 }
 
 // 0/1/2 write the first, interior or final pair. Only 3 commits.
-// 4 rejects an invalid length or a cursor beyond the end.
-fn proof_slot(i:U64, count:U64) -> Reg[2]
+// 4 rejects an invalid length or a cursor beyond the end. Both lines
+// use the same source index for the operation and the theorem name.
+fn proof_slot(i:U64, count:U64) -> Reg[3]
     witness(i=1,count=2)
     requires 0<=i
     ensures result==[select(count<=4072,select(count<=1,4,select(count<=i,select(i==count,3,4),
         select(i==0,0,select(select(i<=4072,i,4072)+1==count,2,1)))),4),
-        select(count<=4072,select(count<=1,i,select(count<=i,i,select(i<=4072,i,4072)+1)),i)]
+        i,select(count<=4072,select(count<=1,i,select(count<=i,i,select(i<=4072,i,4072)+1)),i)]
 {
     let last=select(i<=4072,i,4072)+1;
     let slot=select(i==0,0,select(last==count,2,1));
     let stop=select(i==count,3,4);
     return [select(count<=4072,select(count<=1,4,select(count<=i,stop,slot)),4),
-        select(count<=4072,select(count<=1,i,select(count<=i,i,last)),i)];
+        i,select(count<=4072,select(count<=1,i,select(count<=i,i,last)),i)];
 }
 
 // For one definition, validate its SSA, record its own witness and append the pair.

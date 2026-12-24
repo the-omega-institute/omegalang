@@ -238,28 +238,29 @@ fn signature(m:Reg[10],fresh:U64) -> Reg[2]
 //
 // Actions and arguments: 0 stop at expected mark (34 for EOF), 1 read
 // term into slot, 2 consume operator span, 3 unsupported, 4 pair with width.
-// The third field carries the normalized relation through the right term.
-fn comparison(step:U64,mode:U64,look:U64,empty:U64,prior:U64) -> Reg[3]
+// Carry the normalized relation through the right term. Return the next
+// phase and the two slots in source order, even for a reversed comparison.
+fn comparison(step:U64,mode:U64,look:U64,empty:U64,prior:U64) -> Reg[6]
     witness(step=1,mode=3,look=15,empty=0,prior=0)
     requires step<=3 && mode<=4 && look<=33 && empty<=1 && prior<=3
     ensures result==[
-        select(step==1,select(select(mode<=0,select(look==15,1,select(look==16,1,16)),
-            select(mode==1,select(look==17,1,17),select(mode==4,select(look==18,1,18),select(empty==1,34,1))))==1,2,0),
+        select(step==1,select(result[1]==1,2,0),
             select(step==3,select(prior==0,3,4),1)),
         select(step==1,select(mode<=0,select(look==15,1,select(look==16,1,16)),
             select(mode==1,select(look==17,1,17),select(mode==4,select(look==18,1,18),select(empty==1,34,1)))),
             select(step==3,64,select(step==0,0,1))),
         select(step==1,select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,
-            select(look==17,3,select(mode==3,select(look==15,2,select(look==16,1,0)),0))))),prior)]
+            select(look==17,3,select(mode==3,select(look==15,2,select(look==16,1,0)),0))))),prior),
+        step+1,0,1]
 {
     let cmp=select(look==15,2,select(look==16,1,0));
     let post=select(look==17,3,select(mode==3,cmp,0));
     let error=select(mode<=0,select(look==15,1,select(look==16,1,16)),
         select(mode==1,select(look==17,1,17),select(mode==4,select(look==18,1,18),select(empty==1,34,1))));
     let op=select(mode<=0,select(look==15,2,1),select(mode==1,3,select(mode==4,2,post)));
-    let action=select(step==1,select(error==1,2,0),select(step==3,select(prior==0,3,4),1));
     let arg=select(step==1,error,select(step==3,64,select(step==0,0,1)));
-    return [action,arg,select(step==1,op,prior)];
+    let action=select(step==1,select(arg==1,2,0),select(step==3,select(prior==0,3,4),1));
+    return [action,arg,select(step==1,op,prior),step+1,0,1];
 }
 
 // Only a consumed ')' (5) or ']' (10) can close an expression.

@@ -2411,6 +2411,44 @@ fn proof_units_share_one_capacity_across_names() {
 }
 
 #[test]
+fn comparison_order_binds_the_same_witness_to_each_proof_row() {
+    use front::Atom::{Const, Param};
+    let mut prior = None;
+    for bound in ["x>=y", "y<=x"] {
+        let src = format!("fn inc(x:U64,y:U64)->U64 witness(x=9,y=4)
+            requires {bound} && x<=10 ensures result==x+1 {{return x+1;}}");
+        let fs = front::parse(&src).unwrap();
+        let f = &fs[0];
+        assert_eq!(f.requires, [(Param(1), Param(0)), (Param(0), Const(10))]);
+        let files = proof::emit("", &fs).unwrap();
+        let rows: Vec<_> = files.1.lines().map(str::trim)
+            .filter(|line| line.starts_with("(arithmetic 'inc_")).collect();
+        assert_eq!(rows, [
+            "(arithmetic 'inc_witness 's 9 4 5)",
+            "(arithmetic 'inc_trace1 's 10 9 1)",
+            "(arithmetic 'inc_sound 'a 9 1 10)",
+        ]);
+        let cert = finite::encode(f).unwrap();
+        omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+        for input in [[9, 4], [4, 4], [4, 9], [11, 4]] {
+            let [x, y] = input;
+            if y <= x && x <= 10 {
+                assert_eq!(native::interpret(f, &input).unwrap(), (true, vec![x+1]));
+                assert_eq!(cert.observe(&input).unwrap(), (true, vec![x+1]));
+            } else {
+                assert!(native::interpret(f, &input).is_err());
+                assert!(cert.observe(&input).is_err());
+            }
+        }
+        if let Some(expected) = &prior {
+            assert_eq!(&files, expected);
+        } else {
+            prior = Some(files);
+        }
+    }
+}
+
+#[test]
 fn proof_rows_preserve_order_even_when_the_sum_is_unchanged() {
     let mut fs = front::parse(ADD).unwrap();
     for (x, y, bits) in [(1, 2, "a100 ( a010"), (2, 1, "a010 ( a100")] {
@@ -2547,14 +2585,14 @@ fn proof_rows_slots_reserve_first_and_last_at_capacity() {
         (0, 0, Invalid),
         (0, 1, Invalid),
         (1, 1, Invalid),
-        (0, 2, Write(0,1)),
-        (1, 2, Write(2,2)),
+        (0, 2, Write(0,0,1)),
+        (1, 2, Write(2,1,2)),
         (2, 2, Done),
         (3, 2, Invalid),
-        (0, 4072, Write(0,1)),
-        (1, 4072, Write(1,2)),
-        (4070, 4072, Write(1,4071)),
-        (4071, 4072, Write(2,4072)),
+        (0, 4072, Write(0,0,1)),
+        (1, 4072, Write(1,1,2)),
+        (4070, 4072, Write(1,4070,4071)),
+        (4071, 4072, Write(2,4071,4072)),
         (4072, 4072, Done),
         (4073, 4072, Invalid),
         (0, 4073, Invalid),
