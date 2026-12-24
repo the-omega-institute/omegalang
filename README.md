@@ -336,6 +336,7 @@ passes the typed operands to the evaluator. Without reading tokens or advancing 
 each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
 assumes the host supplies the actual tokens.
+The action map from `bootstrap/expr.omega` is normalized by `child` in `bootstrap/body.omega`. It carries the saved state or select direction into `Child`; Rust still owns token consumption and storage.
 
 For a direct read, Verus relates the returned value to the original
 tokens and visible bindings, including the current fold index and state.
