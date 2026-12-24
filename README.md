@@ -1335,7 +1335,10 @@ For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the template
-and orders its arguments. Rust supplies the decimal index and label.
+and orders its arguments. Each field list carries its destination. The
+[writer](src/backend.rs) sends the declaration to MM0 (0) and the matching
+instruction to MM1 (1). If both would overflow, the declaration fails first
+and both files keep their original contents. Rust supplies the decimal index and label.
 Every name uses the label first. Only the middle form consumes the index.
 For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
@@ -2239,6 +2242,15 @@ Only proved units enter the index, with the actual LRAT ID after any
 child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including
 the last newline.
+
+The [Omega writer](bootstrap/lrat.omega) selects the field order. For example,
+in `15470 -4330 0 11642 11637 11638 11258 0`, clause 15470 contains one
+negated assumption. The first zero separates it from four earlier clause
+IDs. Even the final empty clause needs that separator. The second zero and
+a newline end the row. [Rust](src/backend.rs) writes the fields and rolls
+back a bad reference or an oversized row without spending the ID. Verus
+checks the field order, both zeros and preservation of earlier bytes.
+The kernel checks whether the cited clauses justify the new clause.
 
 Omega's `cnf_step` schedules the false and true wires, three clauses per
 gate in circuit order, the filter and the violation. Verus checks the
