@@ -2026,7 +2026,7 @@ fn comparison_step(step: u64, mode: u64, look: u64, empty: bool, prior: u64) -> 
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), scope.ready(), mode <= 4,
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), scope.ready(),
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
             match r {
                 Err(ClauseError::Expression(_)) => true,
@@ -2034,8 +2034,8 @@ impl<'a> Cursor<'a> {
                     let i = final(trace)@.0 - old(self).position;
                     let empty = i == old(self).tokens.len();
                     let mark = if empty { 0u64 } else { old(self).tokens[i].body };
-                    let e = comparison_error(mode,mark,empty);
-                    let code = relation_code(mode,mark);
+                    let e = comparison_error(scope.env.mode,mark,empty);
+                    let code = relation_code(scope.env.mode,mark);
                     &&& suffix_of(*old(self),*final(self)) && 0 < i <= old(self).tokens.len()
                     &&& match r {
                         Err(ClauseError::Eof) => e == 34 && final(self).position == final(trace)@.0,
@@ -2053,10 +2053,11 @@ impl<'a> Cursor<'a> {
             },
     ))]
     fn read_terms<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
-        scope: OperandScope<'_,'s>, mode: u64,
+        scope: OperandScope<'_,'s>,
         #[cfg(verus_keep_ghost)] trace: &mut Ghost<(usize,Option<Payload>,Option<Payload>)>)
         -> Result<(Value,Value,u64,u16),ClauseError<'s>> where 'a: 's
     {
+        let mode = scope.env.mode;
         let mut terms: [Option<Value>;2] = [None,None];
         let (mut step,mut op) = (0u64,0u64);
         #[cfg(verus_keep_ghost)]
@@ -2064,7 +2065,7 @@ impl<'a> Cursor<'a> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                step <= 3, mode <= 4, op <= 3,
+                step <= 3, mode == scope.env.mode, mode <= 4, op <= 3,
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(scope.ready() && marked_types(*old(self)) && marked_types(*self)),
                 verus_proof_expr!(suffix_of(*old(self),*self) && well_marked(*old(self)) && well_marked(*self)),
@@ -2124,14 +2125,14 @@ impl<'a> Cursor<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(), mode <= 4,
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(),
             old(rows).names@ == *base.names,
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
-            (r matches Err(ClauseError::Unsupported)) ==> 2 <= mode <= 3 && suffix_of(*old(self), *final(self)) && ({
+            (r matches Err(ClauseError::Unsupported)) ==> 2 <= base.env.mode <= 3 && suffix_of(*old(self), *final(self)) && ({
                 let n = final(self).position - old(self).position;
                 exists|i:int| 0 < i && i + 1 < n && i < old(self).tokens.len() && {
                     let m = (#[trigger] old(self).tokens[i]).body;
-                    m != 17 && (mode == 2 || (m != 15 && m != 16))
+                    m != 17 && (base.env.mode == 2 || (m != 15 && m != 16))
                 }
             }),
             r.is_ok() ==> suffix_of(*old(self), *final(self))
@@ -2140,13 +2141,13 @@ impl<'a> Cursor<'a> {
             && final(rows).heads@ == if _first {
                 old(rows).heads@.push((index, old(self).position, final(rows).ordered@,name.spec_bytes()))
             } else { old(rows).heads@ }
-            && (mode == 0 ==> final(rows).equal@ == old(rows).equal@
+            && (base.env.mode == 0 ==> final(rows).equal@ == old(rows).equal@
                 && final(rows).ordered@ == final(rows).checked@
                 && final(rows).ordered.len() > old(rows).ordered.len()
                 && final(rows).ordered@.take(old(rows).ordered.len() as int) == old(rows).ordered@),
     ))]
     fn read_comparison<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
-        base: OperandScope<'_,'s>, name: &'a str, index: Option<usize>, mode: u64, _first: bool,
+        base: OperandScope<'_,'s>, name: &'a str, index: Option<usize>, _first: bool,
         rows: &mut ClauseRows) -> Result<(),ClauseError<'s>>
         where 'a: 's
     {
@@ -2168,7 +2169,7 @@ impl<'a> Cursor<'a> {
         let before = host.node_count();
         #[cfg(verus_keep_ghost)]
         let mut trace = verus_exec_expr!(Ghost((start,None,None)));
-        let (a,b,op,bits) = self.read_terms(host,width,scope,mode,
+        let (a,b,op,bits) = self.read_terms(host,width,scope,
             #[cfg(verus_keep_ghost)] &mut trace)?;
         let p = match pair(&a,&b,bits) {
             Ok(v) => v,
@@ -2176,7 +2177,7 @@ impl<'a> Cursor<'a> {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(op == relation_code(mode,old(self).tokens[trace@.0 - start].body));
+            assert(op == relation_code(base.env.mode,old(self).tokens[trace@.0 - start].body));
             assert(trace@.1 == Some((p.left.reg,p.left.bits,p.left.lanes@)));
             assert(trace@.2 == Some((p.right.reg,p.right.bits,p.right.lanes@)));
         }
@@ -2189,7 +2190,7 @@ impl<'a> Cursor<'a> {
             assert(compared(&a,&b,op,p.bits,!a.reg && p.bits == 64 && before == body,
                 host.bindings(),host.equations(),old(rows).equal@,old(rows).ordered@,
                 rows.equal@,rows.ordered@,p.count as int,p.count as int));
-            if mode == 0 {
+            if base.env.mode == 0 {
                 assert(ext_equal(rows.ordered@.take(old(rows).ordered.len() as int),old(rows).ordered@));
                 rows.checked@ = rows.ordered@;
             }
@@ -2364,27 +2365,26 @@ impl<'a> Cursor<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(),
-            mode <= 4,
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
             r.is_ok() ==> {
             let ts = old(self).tokens@;
             let p = groups(ts,0,true,0,0).unwrap();
             let h = r.unwrap().starts();
             &&& r.unwrap().names@ == *base.names
-            &&& mode == 0 ==> r.unwrap().predicate()
+            &&& base.env.mode == 0 ==> r.unwrap().predicate()
             &&& suffix_of(*old(self),*final(self)) && final(self).position > old(self).position
             &&& groups(ts,0,true,0,0).is_some() && 0 <= p < ts.len()
             &&& 1 <= h.len() <= 64
-            &&& if mode == 4 || ts[p].body == 30 {
+            &&& if base.env.mode == 4 || ts[p].body == 30 {
                 let rest = ts.skip(p+7);
                 let inner = groups(rest,0,true,0,0);
-                &&& p+7 <= ts.len() && ts[p].body == if mode == 4 { 27int } else { 30 }
+                &&& p+7 <= ts.len() && ts[p].body == if base.env.mode == 4 { 27int } else { 30 }
                 &&& well_named(ts[p+1],base.env.binding) && !base.names.contains(ts[p+1].raw.spec_bytes())
                 &&& ts[p+2].body == 31 && ts[p+3].body == 25 && ts[p+4].body == 32 && ts[p+6].body == 28
                 &&& argument_value(ts[p+5].raw.spec_bytes(),base.env.binding) == Some(h.len() as u64)
                 &&& inner.is_some() && h[0].1 == old(self).position+p+7+inner.unwrap()
-                &&& order_ok(h,h[0].1,ts[p+1].raw.spec_bytes(),h.len() as usize,mode==4,guard@)
-                &&& mode == 4 ==> h.len() == guard.len() && r.unwrap().bounds().len() == 0
+                &&& order_ok(h,h[0].1,ts[p+1].raw.spec_bytes(),h.len() as usize,base.env.mode==4,guard@)
+                &&& base.env.mode == 4 ==> h.len() == guard.len() && r.unwrap().bounds().len() == 0
                 &&& forall|i:int| 0 <= i < p ==> #[trigger] ts[
                     final(self).position - old(self).position - p + i].body == 9
             } else {
@@ -2393,15 +2393,15 @@ impl<'a> Cursor<'a> {
         },
     ))]
     fn clauses<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
-        base: OperandScope<'_,'s>, mode: u64, guard: &[(Atom,Atom)])
+        base: OperandScope<'_,'s>, guard: &[(Atom,Atom)])
         -> Result<ClauseRows, ClauseError<'s>> where 'a: 's
     {
-        let (name,n,depth,outer) = self.clause_prefix(base.names,base.env.binding,mode)?;
+        let (name,n,depth,outer) = self.clause_prefix(base.names,base.env.binding,base.env.mode)?;
         #[cfg(verus_keep_ghost)]
         let start = *self;
         #[cfg(verus_keep_ghost)]
         proof! { type_suffix(*old(self),*old(self),start); }
-        let out = self.replay_clauses(host,width,base,mode,name,n,guard,depth,outer)?;
+        let out = self.replay_clauses(host,width,base,name,n,guard,depth,outer)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             suffix_step(*old(self),start,*self);
@@ -2424,7 +2424,7 @@ impl<'a> Cursor<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(),
-            mode <= 4, n <= 64, mode == 4 ==> n > 0, initial <= 64, outer <= 64,
+            n <= 64, base.env.mode == 4 ==> n > 0, initial <= 64, outer <= 64,
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
             r.is_ok() ==> {
             &&& suffix_of(*old(self), *final(self))
@@ -2433,15 +2433,16 @@ impl<'a> Cursor<'a> {
                 final(self).position - old(self).position - outer + k].body == 9
             &&& r.unwrap().heads@.len() == (if n == 0 { 1int } else { n as int })
             &&& r.unwrap().names@ == *base.names
-            &&& mode == 0 ==> r.unwrap().predicate()
-            &&& order_ok(r.unwrap().heads@, old(self).position, name.spec_bytes(), n, mode == 4, guard@)
-            &&& mode == 4 ==> n == guard.len() && r.unwrap().ordered.len() == 0
+            &&& base.env.mode == 0 ==> r.unwrap().predicate()
+            &&& order_ok(r.unwrap().heads@, old(self).position, name.spec_bytes(), n, base.env.mode == 4, guard@)
+            &&& base.env.mode == 4 ==> n == guard.len() && r.unwrap().ordered.len() == 0
         },
     ))]
     fn replay_clauses<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
-        base: OperandScope<'_,'s>, mode: u64, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
+        base: OperandScope<'_,'s>, name: &'a str, n: usize, guard: &[(Atom, Atom)], initial: u64, outer: u64)
         -> Result<ClauseRows, ClauseError<'s>> where 'a: 's
     {
+        let mode = base.env.mode;
         let start = *self;
         let used = *width;
         let mut rows = ClauseRows {
@@ -2458,7 +2459,7 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
-                mode <= 4, n <= 64, initial <= 64, outer <= 64, depth <= 64,
+                mode == base.env.mode, mode <= 4, n <= 64, initial <= 64, outer <= 64, depth <= 64,
                 verus_proof_expr!(&rows.names@ == base.names),
                 verus_proof_expr!(mode == 4 ==> n > 0 && rows.ordered.len() == 0),
                 verus_proof_expr!(mode == 0 ==> rows.equal.len() == 0 && rows.ordered@ == rows.checked@
@@ -2522,7 +2523,7 @@ impl<'a> Cursor<'a> {
                 type_suffix(start,start,*self);
                 if first { assert(depth == initial && *self == start && *width == used); }
             }
-            self.read_comparison(host,width,base,name,lane,mode,first,&mut rows)?;
+            self.read_comparison(host,width,base,name,lane,first,&mut rows)?;
             #[cfg(verus_keep_ghost)]
             proof! { suffix_step(start, at, *self); }
             if let Some(slot) = strict {
@@ -3771,15 +3772,18 @@ fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Curs
     -> Result<(ClauseRows,usize),String> where 'a: 's
 {
     let ContractRead { calls, mode, detached, views } = request;
-    let mut env = env;
-    if !calls { env.prior = None; }
-    env.mode = mode;
-    let scope = OperandScope { names, env, lane: None };
+    let scope = OperandScope { names, lane: None, env: EvalScope {
+        prior: if calls { env.prior } else { None }, mode, ..env
+    } };
     #[cfg(verus_keep_ghost)]
-    proof! { names.readable_bindings(); }
+    proof! {
+        names.readable_bindings();
+        assert(scope.env.mode == request.mode && scope.env.width == env.width);
+        assert(scope.env.prior == if request.calls { env.prior } else { None });
+    }
     let saved = store.enter(detached,views);
     store.begin(at.position);
-    match at.clauses(store,used,scope,mode,guard) {
+    match at.clauses(store,used,scope,guard) {
         Ok(rows) => Ok((rows,store.leave(saved))),
         Err(e) => Err(H::clause_error(at,e)),
     }
@@ -4709,6 +4713,7 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires old(host).coherent(), mode <= 4, 1 <= width <= 4096, match item { EvalRequest::Inline(_,call) => call.closed(), _ => true },
+        source@.0 == width, source@.1 == mode,
     ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
         match item {
         EvalRequest::Apply(_,op,p) => match r {
@@ -4742,7 +4747,8 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
     },
     match r { Ok(v) => v.lanes.len() > 0 && v.bits <= 4096, Err(_) => true },
 ))]
-fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: u16, mode: u64)
+fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: u16, mode: u64,
+    #[cfg(verus_keep_ghost)] source: Ghost<(u16,u64)>)
     -> Result<Value,ExprError<'s>>
 {
     use EvalRequest::*;
@@ -4765,7 +4771,8 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
                 Err(code) => return Err(ExprError::Pair(code)),
             };
             let (body,used,index,mut views) = host.take_views();
-            let (cached,retry) = condition.selection(&out,eq,mode,body,used,index,&mut views);
+            let (cached,retry) = condition.selection(&out,eq,mode,body,used,index,&mut views,
+                #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((source@.1,body,used))));
             host.put_views(views,retry);
             return match condition.choose(eq,&out,cached,host) {
                 Ok(v) => {
@@ -4874,6 +4881,12 @@ fn copy_value(v: &Value) -> Value {
     let mut lanes = Vec::with_capacity(v.lanes.len());
     lanes.extend_from_slice(&v.lanes);
     Value { reg: v.reg, bits: v.bits, lanes }
+}
+
+enum Fetched<'a,'q,'s> {
+    Start(&'a str,&'a str,u16),
+    Child(Option<Value>),
+    Request(EvalRequest<'q,'s>),
 }
 
 enum ExprStep<'a,'s> {
@@ -5182,6 +5195,21 @@ impl<'s> Expression<'s> {
                 Child::Reject => r == Err(ExprError::Delimiter) && *final(c) == *old(c),
                 Child::Apply => matches!(r, Ok(ExprStep::Request(EvalRequest::Apply(..)))),
                 Child::Select(eq) => matches!(r, Ok(ExprStep::Request(EvalRequest::Select(_,b,_))) if b == eq),
+                Child::Start(_) | Child::Update => match old(self).frame.work {
+                    Work::Fold(d,_,ty) => {
+                        let mark = if d == 0 { 20u64 } else { 5 };
+                        if !bindable(value,ty) {
+                            *old(c) == *final(c) && match r {
+                                Err(ExprError::Seed) => d == 0,
+                                Err(ExprError::Update(i)) => i + 1 == d,
+                                _ => false,
+                            }
+                        } else if head_mark(old(c).tokens@,0) != mark {
+                            *old(c) == *final(c) && r == Err(ExprError::Mark(mark,0))
+                        } else { matches!(r, Ok(ExprStep::Fold(..))) }
+                    },
+                    _ => false,
+                },
                 Child::Byte => match r {
                     Ok(ExprStep::Request(EvalRequest::Read(..))) => true,
                     Err(e) => *old(c) == *final(c) &&
@@ -5392,20 +5420,20 @@ impl<'s> Expression<'s> {
             }
             Child::Start(_) | Child::Update => {
                 let Work::Fold(done, count, ty) = f.work else { unreachable!() };
-                let Some(value) = value.typed(ty) else {
-                    return Err(if done == 0 { ExprError::Seed } else { ExprError::Update(done-1) });
-                };
-                let (_, [mark, slot, _, scope, _]) = generated_operand::omega_step([
-                    count as u64, done as u64, 0, 3, 0,
+                let typed = value.typed(ty);
+                let (_, [event, mark, index]) = generated_terminal::omega_fold_value([
+                    count as u64, done as u64, typed.is_some() as u64,
                 ]);
+                if event == 0 { return Err(ExprError::Seed); }
+                if event == 1 { return Err(ExprError::Update(index as usize)); }
+                let value = typed.unwrap();
                 if c.take(1, Slot::Operand(mark)).is_err() {
                     return Err(ExprError::Mark(mark,0));
                 }
-                if scope != 10 {
-                    f.work = Work::Fold(slot as usize, count, ty);
+                if event == 3 {
+                    f.work = Work::Fold(index as usize, count, ty);
                     if let Child::Start(next) = action { f.state = next; }
-                    let round = (slot-1) as usize;
-                    return Ok(ExprStep::Fold(Some(round), value));
+                    return Ok(ExprStep::Fold(Some(done), value));
                 }
                 ExprStep::Fold(None, value)
             }
@@ -6131,30 +6159,34 @@ impl<'s> Expression<'s> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(host).coherent(), old(self).valid(), marked_types(*old(c)), old(scope).valid(), src.ready(),
-        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+        requires old(self).valid(), marked_types(*old(c)), scope.valid(), src.ready(),
+        ensures
             (r matches Err(ReadError::Operand(OperandError::Prefix(PrefixError::Projection))))
                 == wrong_result(old(c).tokens@,src.env.binding,src.env.pair),
             (r matches Err(ReadError::Operand(OperandError::Prefix(_)))) ==> *final(c) == *old(c),
-            final(scope).valid(), r.is_ok() ==> {
+            r.is_ok() ==> {
             &&& *old(width) ==> *final(width)
             &&& final(self).valid() && suffix_of(*old(c),*final(c)) && marked_types(*final(c))
             &&& final(c).position > old(c).position
             &&& match r {
-                Ok(Some(v)) => v.lanes.len() > 0 && v.bits <= 4096
+                Ok(Fetched::Child(Some(v))) => v.lanes.len() > 0 && v.bits <= 4096
                     && final(source)@ == Some((v.reg,v.bits,v.lanes@)),
-                Ok(None) => final(source)@ == None,
+                Ok(Fetched::Start(_,_,bits)) => 1 <= bits <= 4096 && final(source)@ == None
+                    && match final(self).frame.work { Work::Fold(0,_,ty) => ty.bits == bits, _ => false },
+                Ok(Fetched::Request(EvalRequest::Inline(_,call))) => call.closed(),
+                Ok(Fetched::Request(EvalRequest::Read(..))) => true,
+                Ok(Fetched::Child(None)) => final(source)@ == None,
+                Ok(_) => false,
                 Err(_) => true,
             }
         },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-    fn fetch<'a,H:EvalHost>(&mut self, c: &mut Cursor<'a>, host: &mut H,
-        src: &OperandScope<'_,'s>, scope: &mut Lexical<'a>, width: &mut bool,
+    fn fetch<'a,'q>(&mut self, c: &mut Cursor<'a>,
+        src: &OperandScope<'q,'s>, scope: &'q Lexical<'a>, width: &mut bool,
         #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Payload>>)
-        -> Result<Option<Value>,ReadError<'a,'s>>
+        -> Result<Fetched<'a,'q,'s>,ReadError<'a,'s>> where 's: 'q, 'a: 'q
     {
-        use ReadError::Action;
         #[cfg(verus_keep_ghost)]
         { *source = verus_exec_expr!(Ghost(None)); }
         let token = c.position;
@@ -6178,18 +6210,18 @@ impl<'s> Expression<'s> {
         #[cfg(verus_keep_ghost)]
         let mid: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
         let task = match item {
-            Operand::Read => return Ok(None),
+            Operand::Read => return Ok(Fetched::Child(None)),
             Operand::Whole(v) => {
                 #[cfg(verus_keep_ghost)]
                 { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
-                return Ok(Some(copy_value(v)));
+                return Ok(Fetched::Child(Some(copy_value(v))));
             }
             Operand::Word(a,bits) => {
                 #[cfg(verus_keep_ghost)]
                 { *source = verus_exec_expr!(Ghost(Some((false,bits,seq![a])))); }
                 let mut lanes = Vec::new();
                 lanes.push(a);
-                return Ok(Some(Value { reg: false, bits, lanes }));
+                return Ok(Fetched::Child(Some(Value { reg: false, bits, lanes })));
             }
             Operand::Dynamic(query) => EvalRequest::Read(token,query),
             Operand::Fold => {
@@ -6197,18 +6229,17 @@ impl<'s> Expression<'s> {
                     Ok(header) => header,
                     Err(e) => return Err(ReadError::Header(e)),
                 };
-                scope.open(index,state,ty.bits);
                 *width = used;
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
                 self.enter_fold(count,ty,token);
-                return Ok(None);
+                return Ok(Fetched::Start(index,state,ty.bits));
             }
             Operand::Call(name,path) => {
                 let pending = self.read_call(c,src.env.prior,name,path,token)?;
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
-                let Some(call) = pending else { return Ok(None); };
+                let Some(call) = pending else { return Ok(Fetched::Child(None)); };
                 EvalRequest::Inline(token,call)
             }
         };
@@ -6218,13 +6249,7 @@ impl<'s> Expression<'s> {
                 assert(task == EvalRequest::Read(token,query));
             }
         }
-        let answer = lower_request(task,host,scope.plan()[1] as u16,src.env.mode);
-        #[cfg(verus_keep_ghost)]
-        { *source = verus_exec_expr!(Ghost(answer_payload(answer))); }
-        match answer {
-            Ok(v) => Ok(Some(v)),
-            Err(e) => Err(Action(e)),
-        }
+        Ok(Fetched::Request(task))
     }
 }
 
@@ -6267,6 +6292,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
     -> Result<Value,ReadError<'a,'s>>
 {
     let mut scope = lexical(base.env.width,base.names.values.len());
+    #[cfg(verus_keep_ghost)]
+    let mut active_width: Ghost<u16> = verus_exec_expr!(Ghost(0u16));
     let mut stack = expression();
     let mut body = *c;
     let mut started = 0u64;
@@ -6284,7 +6311,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             verus_proof_expr!(base.ready() && (*old(width) ==> *width)),
             verus_proof_expr!(!wrong_result(old(c).tokens@,base.env.binding,base.env.pair)
                 || (*c == *old(c) && child.is_none())),
-            verus_proof_expr!(scope.valid() && stack.valid() && marked_types(*old(c)) && marked_types(*c)),
+            verus_proof_expr!(scope.valid() && scope.outer == base.env.width && scope.bits == active_width@),
+            verus_proof_expr!(stack.valid() && marked_types(*old(c)) && marked_types(*c)),
             verus_proof_expr!(suffix_of(*old(c),body) && suffix_of(*old(c),*c)),
             verus_proof_expr!(started > 0 ==> body.position > old(c).position),
             verus_proof_expr!(match &child {
@@ -6306,8 +6334,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
         let reg = match &child { Some(v) => v.reg, None => false };
         let plan = c.reduction(stack.frame.state, reg, stack.frame.equal,
             stack.frame.pending.is_some(), child.is_some());
-        if let Child::Fetch = plan.0 {
-            child = stack.fetch(c,host,&base,&mut scope,width,
+        let task = if let Child::Fetch = plan.0 {
+            let loaded = stack.fetch(c,&base,&scope,width,
                 #[cfg(verus_keep_ghost)] source)?;
             #[cfg(verus_keep_ghost)]
             {
@@ -6317,66 +6345,84 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                     assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
                 }
             }
-            continue;
-        }
-        if let Child::Return = plan.0 {
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(stack.parents.len() == 0 && stack.saved.len() == 0); }
-            return Ok(child.unwrap());
-        }
-        #[cfg(verus_keep_ghost)]
-        let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
-        let step = match stack.reduce_child(c,child.take().unwrap(),plan) {
-            Ok(step) => step,
-            Err(e) => return Err(ReadError::Action(e)),
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            type_suffix(*old(c),before@,*c);
-            assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
-        }
-        #[cfg(verus_keep_ghost)]
-        {
-            *source = verus_exec_expr!(Ghost(match &step {
-                ExprStep::Resume(_) => if frame@.state == 2 { source@ } else {
-                    match frame@.work {
-                        Work::Register(reg) => {
-                            let (_,bits,lanes) = source@.unwrap();
-                            Some((true, if bits == 0 { reg.bits } else { bits },reg.lanes@.push(lanes[0])))
-                        },
-                        _ => None,
-                    }
-                },
-                ExprStep::Fold(None,v) => Some((v.reg,v.bits,v.lanes@)),
-                _ => None,
-            }));
-        }
-        let task = match step {
-            ExprStep::Read | ExprStep::NextArgument => continue,
-            ExprStep::Resume(v) => { child = Some(v); continue; }
-            ExprStep::Request(request) => request,
-            ExprStep::Fold(None,v) => {
-                scope.close();
-                child = Some(v);
-                continue;
-            }
-            ExprStep::Fold(Some(round),v) => {
-                let [mode,next] = scope.bind(round,v,started);
-                if mode == 0 { return Err(ReadError::State); }
-                if mode == 1 {
-                    body = *c;
-                } else {
-                    *c = body;
+            match loaded {
+                Fetched::Child(v) => { child = v; continue; },
+                Fetched::Start(index,name,bits) => {
+                    scope.open(index,name,bits);
                     #[cfg(verus_keep_ghost)]
-                    proof! { type_suffix(*old(c),body,body); }
-                }
-                started = next;
-                continue;
+                    proof! {
+                        assert(scope.index == index && scope.state == name);
+                        active_width@ = bits;
+                    }
+                    continue;
+                },
+                Fetched::Request(query) => query,
             }
+        } else {
+            if let Child::Return = plan.0 {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(stack.parents.len() == 0 && stack.saved.len() == 0); }
+                return Ok(child.unwrap());
+            }
+            #[cfg(verus_keep_ghost)]
+            let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
+            let step = match stack.reduce_child(c,child.take().unwrap(),plan) {
+                Ok(step) => step,
+                Err(e) => return Err(ReadError::Action(e)),
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                type_suffix(*old(c),before@,*c);
+                assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
+            }
+            #[cfg(verus_keep_ghost)]
+            {
+                *source = verus_exec_expr!(Ghost(match &step {
+                    ExprStep::Resume(_) => if frame@.state == 2 { source@ } else {
+                        match frame@.work {
+                            Work::Register(reg) => {
+                                let (_,bits,lanes) = source@.unwrap();
+                                Some((true, if bits == 0 { reg.bits } else { bits },reg.lanes@.push(lanes[0])))
+                            },
+                            _ => None,
+                        }
+                    },
+                    ExprStep::Fold(None,v) => Some((v.reg,v.bits,v.lanes@)),
+                    _ => None,
+                }));
+            }
+            let task = match step {
+                ExprStep::Read | ExprStep::NextArgument => continue,
+                ExprStep::Resume(v) => { child = Some(v); continue; }
+                ExprStep::Request(request) => request,
+                ExprStep::Fold(None,v) => {
+                    scope.close();
+                    #[cfg(verus_keep_ghost)]
+                    proof! { active_width@ = 0; }
+                    child = Some(v);
+                    continue;
+                }
+                ExprStep::Fold(Some(round),v) => {
+                    let [mode,next] = scope.bind(round,v,started);
+                    if mode == 0 { return Err(ReadError::State); }
+                    if mode == 1 {
+                        body = *c;
+                    } else {
+                        *c = body;
+                        #[cfg(verus_keep_ghost)]
+                        proof! { type_suffix(*old(c),body,body); }
+                    }
+                    started = next;
+                    continue;
+                }
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(step == ExprStep::Request(task)); }
+            task
         };
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(step == ExprStep::Request(task)); }
-        let answer = lower_request(task,host,scope.plan()[1] as u16,base.env.mode);
+        let answer = lower_request(task,host,scope.plan()[1] as u16,base.env.mode,
+            #[cfg(verus_keep_ghost)]
+            verus_exec_expr!(Ghost((if active_width@ == 0 { base.env.width } else { active_width@ },base.env.mode))));
         #[cfg(verus_keep_ghost)]
         { *source = verus_exec_expr!(Ghost(answer_payload(answer))); }
         child = match answer {
@@ -9485,6 +9531,7 @@ impl Pair<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), out.valid(), body_slots(idx), mode <= 4,
+            context@ == (mode,body,used),
         ensures
             r.0.is_some() || r.1 ==> body == used && (mode == 2 || mode == 3) && out.bits <= 64,
             r.1 ==> !out.left.reg,
@@ -9494,10 +9541,18 @@ impl Pair<'_> {
                     && (r.0.is_some() ==> self.choices(out,equal,read,r.0.unwrap()@)),
     ))]
     pub(crate) fn selection(&self, out: &Pair, equal: bool, mode: u64, body: usize,
-        used: usize, idx: &NodeIndex, views: &mut Projections) -> (Option<Vec<Atom>>,bool)
+        used: usize, idx: &NodeIndex, views: &mut Projections,
+        #[cfg(verus_keep_ghost)] context: Ghost<(u64,usize,usize)>) -> (Option<Vec<Atom>>,bool)
     {
         let ty = Type { reg: out.left.reg, bits: out.bits, slots: out.count };
         let plan = project(mode,ty,body,used);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let (m,b,n) = context@;
+            assert(plan == if b == n && (m == 2 || m == 3) && out.bits <= 64 {
+                if out.left.reg { 2int } else { 1 }
+            } else { 0 });
+        }
         if plan == 0 { return (None,false); }
         let cached = self.projected(idx,views,equal,out,plan);
         let retry = generated_ssa::omega_retry([plan,(!views.is_empty()) as u64]).1[0] == 1;

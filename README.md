@@ -347,20 +347,27 @@ and parameter 2. Swapping them violates the return contract even when
 the words happen to be equal. The proof depends on the typed operation
 supplying the correct value. These records are erased before execution.
 
-The reducer hands arithmetic, selection, byte and completed call requests
-directly to the same evaluator. For addition and subtraction, Verus relates
-the emitted words to the requested operator and the two operands. For a
-selection it checks the requested `==` or `<=` and both arms for each lane,
-including a reused result. The evaluator passes the same comparison to
-`Pair::selection` and `Pair::choose`. The host lends the current mode,
-lengths, index and equivalences, then stores the updated table and retry
-flag. The proof relies on those inputs and bindings being accurate and
-on reads satisfying the tables and emitted nodes.
+One call to the evaluator handles table reads, calls with no arguments
+and requests from the reducer for arithmetic, selection, bytes or calls.
+Both sides of a comparison take their mode from the same contract scope.
+Verus checks the argument width against the active fold declaration
+or the enclosing expression, and follows the mode through selection.
+A successful contract can reuse a scalar or register choice only while
+the body still has its original node count and the lane width is at most
+64 bits. Verus checks the operator and both operands of arithmetic and
+both arms of each selected lane, including reused results. The proof
+relies on the host supplying the right lengths, node index, equivalences
+and bindings, and on reads agreeing with the emitted nodes.
 
 [Call resolution](src/syntax.rs) matches the full name and module path
 against the visible exports. The [call rule](bootstrap/operand.omega)
 rejects a hidden export before checking whether its body loops or has
 two exits. Both errors precede argument parsing.
+
+[fold_value](bootstrap/terminal.omega) checks the type before the delimiter.
+A bad seed takes precedence over a missing `=>`. A bad update reports
+its zero-based round, even if the closing `)` is missing. For example,
+writing `i` into a one-bit accumulator first fails at round 2.
 
 For a fold, the rules select the first binding after `=>`, an update on
 replay, or scope exit after the final `)`. [resume](bootstrap/terminal.omega)
