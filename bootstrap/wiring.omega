@@ -77,23 +77,6 @@ fn seed(reg:U64,bits:U64,slots:U64,hit:U64) -> Reg[5]
         select(shared==1,64,bits),select(hit==1,0,1)];
 }
 
-// For left <= right, the true arm can cap left at high(right).
-// The false arm can cap right at the saturated predecessor of high(left).
-// Compare both the atom kind and its complete payload before narrowing.
-fn select_caps(left:Reg[2],right:Reg[2],yes:Reg[2],no:Reg[2],
-    on:U64,off:U64,inclusive:U64,strict:U64) -> Reg[2]
-    witness(left=[0,0],right=[1,7],yes=[0,0],no=[1,7],on=9,off=7,inclusive=7,strict=8)
-    requires left[0]<=2 && right[0]<=2 && yes[0]<=2 && no[0]<=2
-    ensures result==[
-        select(yes[0]==left[0],select(yes[1]==left[1],select(on<=inclusive,on,inclusive),on),on),
-        select(no[0]==right[0],select(no[1]==right[1],select(off<=strict,off,strict),off),off)]
-{
-    let a=select(on<=inclusive,on,inclusive);
-    let b=select(off<=strict,off,strict);
-    return [select(yes[0]==left[0],select(yes[1]==left[1],a,on),on),
-        select(no[0]==right[0],select(no[1]==right[1],b,off),off)];
-}
-
 // Slots: index, byte position, byte value, next, one, predicate, yes, no.
 // A byte query falls through to the previously built suffix.
 fn select_word(byte_lookup:U64) -> Reg[4]

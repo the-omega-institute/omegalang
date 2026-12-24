@@ -2167,19 +2167,20 @@ pub fn order_link(here: Atom, goal: Atom, edge: (Atom, Atom), seen: bool) -> u64
 // count as a direct comparison only when their kinds also match.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r == (carry <= 1 && (small.1 + carry <= large.1 ||
+        r == (carry <= 1 && (small.1.hi + carry <= large.1.lo ||
             (carry == 0 && (small.0 == large.0 || premise || guard)))),
         r ==> forall|read: spec_fn(Atom) -> u64|
-            #[trigger] read(small.0) <= small.1 && read(large.0) >= large.1 &&
+            #[trigger] read(small.0) <= small.1.hi && read(large.0) >= large.1.lo &&
             ((premise || guard) ==> read(small.0) <= read(large.0)) ==>
             read(small.0) + carry <= read(large.0),
 ))]
 pub fn covered(
-    small: (Atom, u64), large: (Atom, u64), premise: bool, guard: bool, carry: u64,
+    small: (Atom, Interval), large: (Atom, Interval), premise: bool, guard: bool, carry: u64,
 ) -> bool {
     let (a, b) = (key(small.0), key(large.0));
     generated_word::omega_covered([
-        a.0, a.1, b.0, b.1, premise as u64, guard as u64, small.1, large.1, carry,
+        a.0, a.1, b.0, b.1, premise as u64, guard as u64,
+        small.1.lo, small.1.hi, large.1.lo, large.1.hi, carry,
     ]).1[0] == 1
 }
 
@@ -2811,10 +2812,11 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
             proof! { assert(limit_at(plan.words[i as int],inputs@,limits@).is_none()); }
             return None;
         };
-        let source = match atom {
-            Atom::Temp(j) if plan.choice => Some(prior[j]),
-            _ => None,
-        };
+        let (src, idx) = key(atom);
+        let read = generated_validation::omega_definition([
+            plan.choice as u64, src, idx, prior.len() as u64,
+        ]).1[0];
+        let source = if read == 1 { Some(prior[idx as usize]) } else { None };
         args[index] = term(atom,range,source);
         i = next;
     }
@@ -2873,7 +2875,7 @@ impl ValidationScope<'_> {
             }
         }
         let c = args[2].range.hi;
-        let direct = plan.probe != 0 && self.validation_direct((y,b.hi),(x,a.lo),c);
+        let direct = plan.probe != 0 && self.validation_direct((y,b),(x,a),c);
         let ordered = match evidence(query,direct) {
             Evidence::Absent => false,
             Evidence::Direct => true,
@@ -2996,10 +2998,10 @@ impl ValidationScope<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (carry <= 1 && (x.1 + carry <= y.1 || (carry == 0 &&
+        ensures r == (carry <= 1 && (x.1.hi + carry <= y.1.lo || (carry == 0 &&
             (x.0 == y.0 || self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0)))))),
     ))]
-    fn validation_direct(&self, x: (Atom,u64), y: (Atom,u64), carry: u64) -> bool {
+    fn validation_direct(&self, x: (Atom,Interval), y: (Atom,Interval), carry: u64) -> bool {
         let pair = (x.0,y.0);
         covered(x,y,has_bound(self.pre,pair),has_bound(self.active,pair),carry)
     }
@@ -3027,7 +3029,7 @@ impl ValidationScope<'_> {
             let call = matches!(origin,Origin::Call);
             let Some(x) = validation_limit(a,inputs,limits) else { return Some(index); };
             let Some(y) = validation_limit(b,inputs,limits) else { return Some(index); };
-            let direct = self.validation_direct((a,x.hi),(b,y.lo),0);
+            let direct = self.validation_direct((a,x),(b,y),0);
             let ok = match evidence(local_query(call),direct) {
                 Evidence::Direct => true,
                 Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Check((a,b),call)),
@@ -3541,7 +3543,8 @@ pub(crate) fn debit_input(node: Node, other: Atom, rs: &[Interval]) -> Option<At
     let (_, sum, paid, _, _) = node.ordered();
     let a = input_range(other, rs);
     let b = input_range(paid, rs);
-    if covered((paid, b.hi), (sum, a.lo.saturating_add(b.lo)), false, false, 0) {
+    let total = Interval { lo: a.lo.saturating_add(b.lo), hi: u64::MAX };
+    if covered((paid, b), (sum, total), false, false, 0) {
         None
     } else {
         Some(paid)
@@ -3564,63 +3567,41 @@ pub fn term(atom: Atom, range: Interval, source: Option<Node>) -> Term {
     Term { base, add, range }
 }
 
-// Apply the offset difference and strict step before clamping either end.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures {
-        let n = bound + to - from - strict as int;
-        r == if n < 0 { 0int } else if n > u64::MAX { u64::MAX as int } else { n }
-    },
-))]
-fn translate(bound: u64, from: u64, to: u64, strict: bool) -> u64 {
-    let wide = bound as u128 + to as u128;
-    wide.saturating_sub(from as u128 + strict as u128).min(u64::MAX as u128) as u64
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn capped(top: int, same: bool, limit: int) -> int {
-        if !same || top <= limit { top } else if limit < 0 { 0 } else { limit }
+    spec fn lower_endpoint(lo: int, same: bool, bound: int) -> int {
+        if !same || bound <= lo { lo } else if bound > u64::MAX { u64::MAX as int } else { bound }
+    }
+
+    spec fn upper_endpoint(hi: int, same: bool, bound: int) -> int {
+        if !same || hi <= bound { hi } else if bound < 0 { 0 } else { bound }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == if lower { u64::MAX - range.lo } else { range.hi as int },
-))]
-fn cap_endpoint(range: Interval, lower: bool) -> u64 {
-    if lower { u64::MAX - range.lo } else { range.hi }
-}
-
-// In the reflected view endpoints are MAX - low. The offsets must
-// change direction too, including the strict step for the false arm.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures {
         let (a,b,y,n) = (args[0],args[1],args[2],args[3]);
-        let m = u64::MAX as int;
-        if lower {
-            &&& r.0 == b && r.1 == a
-            &&& r.2 == capped(m - y.range.lo, y.base == b.base, m - a.range.lo + b.add - y.add)
-            &&& r.3 == capped(m - n.range.lo, n.base == a.base, m - b.range.lo + a.add - n.add - 1)
-        } else {
-            &&& r.0 == a && r.1 == b
-            &&& r.2 == capped(y.range.hi as int, y.base == a.base, b.range.hi + y.add - a.add)
-            &&& r.3 == capped(n.range.hi as int, n.base == b.base, a.range.hi + n.add - b.add - 1)
-        }
+        &&& r[0] == lower_endpoint(y.range.lo as int, y.base == b.base, a.range.lo + y.add - b.add)
+        &&& r[1] == upper_endpoint(y.range.hi as int, y.base == a.base, b.range.hi + y.add - a.add)
+        &&& r[2] == lower_endpoint(n.range.lo as int, n.base == a.base, b.range.lo + n.add - a.add + 1)
+        &&& r[3] == upper_endpoint(n.range.hi as int, n.base == b.base, a.range.hi + n.add - b.add - 1)
     },
 ))]
-fn select_caps(args: &[Term;4], lower: bool) -> (Term,Term,u64,u64) {
-    let (_, [l,r,t,f,from_t,to_t,from_f,to_f]) =
-        generated_validation::omega_select_view([lower as u64]);
-    let (left,right,yes,no) = (args[l as usize],args[r as usize],args[t as usize],args[f as usize]);
+fn select_caps(args: &[Term;4]) -> [u64;4] {
+    let [left,right,yes,no] = *args;
     let (a,b,y,n) = (key(left.base),key(right.base),key(yes.base),key(no.base));
-    let inclusive = translate(cap_endpoint(right.range,lower),
-        args[from_t as usize].add,args[to_t as usize].add,false);
-    let strict = translate(cap_endpoint(left.range,lower),
-        args[from_f as usize].add,args[to_f as usize].add,true);
-    let (_, [on, off]) = generated_wiring::omega_select_caps([
-        a.0, a.1, b.0, b.1, y.0, y.1, n.0, n.1,
-        cap_endpoint(yes.range,lower),cap_endpoint(no.range,lower),inclusive,strict,
-    ]);
-    (left,right,on,off)
+    // A high word of one lets either offset be subtracted without wrapping.
+    let [on_lo,on_hi] = generated_word::omega_on_caps([
+        a.0, a.1, b.0, b.1, y.0, y.1,
+        left.range.lo, 1, left.range.hi, 1, right.range.lo, 1, right.range.hi, 1,
+        left.add, 0, right.add, 0, yes.add, 0, yes.range.lo, yes.range.hi,
+    ]).1;
+    let [off_lo,off_hi] = generated_word::omega_off_caps([
+        a.0, a.1, b.0, b.1, n.0, n.1,
+        left.range.lo, 1, left.range.hi, 1, right.range.lo, 1, right.range.hi, 1,
+        left.add, 0, right.add, 0, no.add, 0, no.range.lo, no.range.hi,
+    ]).1;
+    [on_lo,on_hi,off_lo,off_hi]
 }
 
 #[cfg(verus_keep_ghost)]
@@ -3644,15 +3625,15 @@ verus! {
     },
 ))]
 pub fn select_interval(args: [Term;4]) -> Interval {
-    let (left,right,on_hi,off_hi) = select_caps(&args,false);
-    let (_,_,on,off) = select_caps(&args,true);
+    let (left,right) = (args[0],args[1]);
+    let [on_lo,on_hi,off_lo,off_hi] = select_caps(&args);
     let (a, b) = (key(left.base), key(right.base));
     let order = generated_word::omega_select_order([
         a.0, a.1, b.0, b.1, left.add, right.add, left.range.lo, left.range.hi,
         right.range.lo, right.range.hi,
     ]).1[0];
     let (_, [lo, hi]) = generated_word::omega_select_join([
-        order, u64::MAX - on, on_hi, u64::MAX - off, off_hi,
+        order, on_lo, on_hi, off_lo, off_hi,
     ]);
     Interval { lo, hi }
 }
@@ -5487,7 +5468,7 @@ impl Emission {
             forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,seen),
     ))]
     pub fn step(&self, predicate: bool, seen: bool) -> TraceStep {
-        let (_, [record, output, sub, arity]) = generated_word::omega_trace_kind([
+        let (_, [record, output, sub, arity]) = generated_rewrite::omega_trace_kind([
             self.kind, self.statement, predicate as u64, seen as u64,
         ]);
         TraceStep { args: self.args, record, arity: arity as usize, output, sub: sub == 1 }
@@ -5526,7 +5507,7 @@ impl TraceStep {
             self.record, self.output, self.sub as u64, self.arity as u64,
             values[0], values[1], values[2], values[3],
         ]);
-        let (_, [code, write, n, s, l, r, t, pick, q]) = generated_word::omega_trace_node(input);
+        let (_, [code, write, n, s, l, r, t, pick, q]) = generated_rewrite::omega_trace_node(input);
         match code {
             0 => (),
             1 => return Err(TraceError::Overflow),
@@ -11782,7 +11763,7 @@ verus! {
 fn trace_entry(n: Node, i: usize, prefix: usize) -> (Emission, NodeKey) {
     let p = n.emission(false);
     let row = operand_record([p.kind, i as u64, prefix as u64, 0,0,0,0,0,0,0,0], p.args);
-    let k = generated_word::omega_trace_key(row).1;
+    let k = generated_rewrite::omega_trace_key(row).1;
     #[cfg(verus_keep_ghost)]
     proof! { reveal(record_key); if k[0] != 0 { assert(ext_equal(k, record_key(n))); } }
     (p,k)

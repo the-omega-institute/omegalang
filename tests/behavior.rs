@@ -2104,16 +2104,16 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
     };
     let limb = |op,high| Limb { op,x,y,carry,high };
     for small in [Const(0), Temp(0), Param(1)] {
-        assert!(!covered((small, 9), (Param(0), 5), false, false, 0));
+        assert!(!covered((small, cap(9)), (Param(0), Interval { lo: 5, hi: max }), false, false, 0));
     }
     for (premise, guard) in [(true,false), (false,true), (false,false)] {
-        assert!(covered((Param(0), max), (Param(0), 0), premise, guard, 0));
-        assert!(!covered((Param(0), max), (Param(0), 0), premise, guard, 1));
+        assert!(covered((Param(0), cap(max)), (Param(0), cap(max)), premise, guard, 0));
+        assert!(!covered((Param(0), cap(max)), (Param(0), cap(max)), premise, guard, 1));
     }
     for top in [0, 1, max-1, max] {
         for bottom in [0, 1, max-1, max] {
             for carry in [0, 1] {
-                let ordered = covered((Param(0), top), (Param(1), bottom), false, false, carry);
+                let ordered = covered((Param(0), cap(top)), (Param(1), Interval { lo: bottom, hi: max }), false, false, carry);
                 assert_eq!(ordered, top as u128 + carry as u128 <= bottom as u128);
                 let a = Interval { lo: bottom, hi: bottom };
                 let b = cap(top);
@@ -5311,6 +5311,25 @@ fn select_limits_cover_both_orders_and_keep_real_call_checks() {
         assert!(proof::validate(&f).unwrap_err().contains("call precondition"), "{choice}");
         assert!(native::interpret(&f, &[8]).unwrap_err().contains("call precondition"));
         assert_eq!(circuit_flags(&f, &[8]), (true, true, true));
+    }
+}
+
+#[test]
+fn translated_endpoints_apply_strict_steps_before_saturation() {
+    use column::generated_word::omega_shift;
+    let m = u64::MAX;
+    let edges = [0, 1, 2, 1 << 63, m - 2, m - 1, m];
+    for bound in edges {
+        for from in edges {
+            for to in edges {
+                let shifted = bound as i128 - from as i128 + to as i128;
+                for (step, delta) in [(0, 0), (1, -1), (2, 1)] {
+                    let expected = (shifted + delta).clamp(0, m as i128) as u64;
+                    let (_, [got]) = omega_shift([bound, 1, from, 0, to, 0, step]);
+                    assert_eq!(got, expected, "{bound} - {from} + {to} + ({delta})");
+                }
+            }
+        }
     }
 }
 

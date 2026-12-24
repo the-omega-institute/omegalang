@@ -176,14 +176,14 @@ fn inspection(tag:U64) -> Reg[2]
         select(tag==3,2,select(tag<=2,0,select(tag==6,0,1)))];
 }
 
-// Slots are left, right, true arm, false arm, followed by the offset
-// sources (from, to) for the inclusive and strict caps. Reflecting a
-// lower bound reverses the comparison and each offset, never the arms.
-fn select_view(lower:U64) -> Reg[8]
-    witness(lower=1) requires lower<=1
-    ensures result==select(lower==1,[1,0,2,3,2,1,3,0],[0,1,2,3,0,2,1,3])
+// Only an enabled lookup of a prior temporary may read a definition.
+// Index zero is a real definition.
+fn definition(enabled:U64,src:U64,idx:U64,n:U64) -> U64
+    witness(enabled=1,src=2,idx=0,n=1)
+    requires enabled<=1 && src<=2
+    ensures result==select(enabled==1,select(src==2,select(n<=idx,0,1),0),0)
 {
-    return select(lower==1,[1,0,2,3,2,1,3,0],[0,1,2,3,0,2,1,3]);
+    return select(enabled==1,select(src==2,select(n<=idx,0,1),0),0);
 }
 
 // 0 absent, 1 direct, 2 ordered path, 3 matching borrow.
@@ -259,7 +259,7 @@ fn instruction(phase:U64,split:U64,size:U64,count:U64) -> Reg[5]
 fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
     witness(op=3,src=2,idx=0,n=1)
     requires op<=6 && src<=2
-    ensures result==select(op==3,select(src==2,select(n<=idx,0,1),0),0)
+    ensures result==definition(select(op==3,1,0),src,idx,n)
 {
-    return select(op==3,select(src==2,select(n<=idx,0,1),0),0);
+    return definition(select(op==3,1,0),src,idx,n);
 }
