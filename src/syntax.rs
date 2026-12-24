@@ -1984,48 +1984,156 @@ pub(crate) trait ClauseHost: EvalHost + RelationHost {
     fn begin_relation(&mut self, end: usize) -> usize;
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Zero means to read the right operand. A postcondition checks the
+    // operator after that operand, unless the operator itself is missing.
+    pub open spec fn comparison_error(mode: u64, mark: u64, empty: bool) -> u64 {
+        if mode == 0 && mark != 15 && mark != 16 { 16 }
+        else if mode == 1 && mark != 17 { 17 }
+        else if mode == 4 && mark != 18 { 18 }
+        else if 2 <= mode <= 3 && empty { 34 }
+        else { 0 }
+    }
+
+    pub open spec fn relation_code(mode: u64, mark: u64) -> u64 {
+        if mode == 0 { if mark == 15 { 2 } else { 1 } }
+        else if mode == 1 { 3 }
+        else if mode == 4 { 2 }
+        else if mark == 17 { 3 }
+        else if mode == 3 && mark == 16 { 1 }
+        else if mode == 3 && mark == 15 { 2 }
+        else { 0 }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires step <= 3, mode <= 4, look <= 33, prior <= 3, empty ==> look == 0,
+    ensures r[2] <= 3,
+        step == 0 ==> ext_equal(r,[1u64,0,prior]),
+        step == 1 ==> {
+            let e = comparison_error(mode,look,empty);
+            &&& r[2] == relation_code(mode,look)
+            &&& if e == 0 { !empty && r[0] == 2 && r[1] == 1 }
+                else { r[0] == 0 && r[1] == e }
+        },
+        step == 2 ==> ext_equal(r,[1u64,1,prior]),
+        step == 3 ==> r[0] == (if prior == 0 { 3int } else { 4 }) && r[1] == 64 && r[2] == prior,
+))]
+fn comparison_step(step: u64, mode: u64, look: u64, empty: bool, prior: u64) -> [u64;3] {
+    generated_terminal::omega_comparison([step,mode,look,empty as u64,prior]).1
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires well_marked(*old(self)), mode <= 4,
-        ensures r.is_ok() ==> {
-            let mark = old(self).tokens[0].body;
-            &&& old(self).tokens.len() > 0 && suffix_of(*old(self),*final(self))
-            &&& final(self).position == old(self).position + 1
-            &&& r.unwrap() <= 3 && (r.unwrap() == 0 ==> mode == 2 || mode == 3)
-            &&& mode == 0 ==> (mark == 15 && r.unwrap() == 2 || mark == 16 && r.unwrap() == 1)
-            &&& mode == 1 ==> mark == 17 && r.unwrap() == 3
-            &&& mode == 4 ==> mark == 18 && r.unwrap() == 2
-            &&& 2 <= mode <= 3 ==> r.unwrap() == (if mark == 17 { 3int }
-                else if mode == 3 && mark == 16 { 1 } else if mode == 3 && mark == 15 { 2 } else { 0 })
-        },
-        r.is_err() ==> *final(self) == *old(self) && {
-            let mark = if old(self).tokens.len() == 0 { 0u64 } else { old(self).tokens[0].body };
+        requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), scope.ready(), mode <= 4,
+        ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
             match r {
-                Err(ClauseError::Eof) => 2 <= mode <= 3 && old(self).tokens.len() == 0,
-                Err(ClauseError::Header(HeaderError::Body(want))) =>
-                    (mode == 0 && mark != 15 && mark != 16 && want == 16)
-                    || (mode == 1 && mark != 17 && want == 17)
-                    || (mode == 4 && mark != 18 && want == 18),
-                _ => false,
-            }
-        },
+                Err(ClauseError::Expression(_)) => true,
+                _ => {
+                    let i = final(trace)@.0 - old(self).position;
+                    let empty = i == old(self).tokens.len();
+                    let mark = if empty { 0u64 } else { old(self).tokens[i].body };
+                    let e = comparison_error(mode,mark,empty);
+                    let code = relation_code(mode,mark);
+                    &&& suffix_of(*old(self),*final(self)) && 0 < i <= old(self).tokens.len()
+                    &&& match r {
+                        Err(ClauseError::Eof) => e == 34 && final(self).position == final(trace)@.0,
+                        Err(ClauseError::Header(HeaderError::Body(want))) =>
+                            0 < e < 34 && want == e && final(self).position == final(trace)@.0,
+                        Err(ClauseError::Unsupported) => !empty && e == 0 && code == 0
+                            && final(self).position > final(trace)@.0 + 1,
+                        Ok((a,b,op,bits)) => !empty && e == 0 && code == op && 1 <= op <= 3 && bits == 64
+                            && final(self).position > final(trace)@.0 + 1
+                            && final(trace)@.1 == Some((a.reg,a.bits,a.lanes@))
+                            && final(trace)@.2 == Some((b.reg,b.bits,b.lanes@)),
+                        _ => false,
+                    }
+                },
+            },
     ))]
-    fn read_operator(&mut self, mode: u64) -> Result<u64,ClauseError<'a>> {
-        let empty = self.tokens.is_empty();
-        let look = if empty { 0 } else { self.tokens[0].body };
-        let (_, [error, op]) = generated_body::omega_comparison([mode, look, empty as u64]);
-        match error {
-            0 => { self.take(1, Slot::Span).unwrap(); }
-            34 => return Err(ClauseError::Eof),
-            want => return Err(ClauseError::Header(HeaderError::Body(want))),
+    fn read_terms<'s,H: ClauseHost>(&mut self, host: &mut H, width: &mut bool,
+        scope: OperandScope<'_,'s>, mode: u64,
+        #[cfg(verus_keep_ghost)] trace: &mut Ghost<(usize,Option<Payload>,Option<Payload>)>)
+        -> Result<(Value,Value,u64,u16),ClauseError<'s>> where 'a: 's
+    {
+        let mut terms: [Option<Value>;2] = [None,None];
+        let (mut step,mut op) = (0u64,0u64);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(suffix_of(*old(self),*self)); }
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                step <= 3, mode <= 4, op <= 3,
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
+                verus_proof_expr!(scope.ready() && marked_types(*old(self)) && marked_types(*self)),
+                verus_proof_expr!(suffix_of(*old(self),*self) && well_marked(*old(self)) && well_marked(*self)),
+                verus_proof_expr!(step == 0 ==> self.position == old(self).position),
+                verus_proof_expr!(step > 0 ==> old(self).position < trace@.0 <= self.position
+                    && terms[0].is_some() && trace@.1 == Some((terms[0].unwrap().reg,
+                        terms[0].unwrap().bits,terms[0].unwrap().lanes@))),
+                verus_proof_expr!(step == 1 ==> trace@.0 == self.position),
+                verus_proof_expr!(step >= 2 ==> trace@.0 < self.position
+                    && comparison_error(mode,old(self).tokens[trace@.0 - old(self).position].body,false) == 0
+                    && op == relation_code(mode,old(self).tokens[trace@.0 - old(self).position].body)),
+                verus_proof_expr!(step == 2 ==> self.position == trace@.0 + 1),
+                verus_proof_expr!(step == 3 ==> self.position > trace@.0 + 1 && terms[1].is_some()
+                    && trace@.2 == Some((terms[1].unwrap().reg,terms[1].unwrap().bits,terms[1].unwrap().lanes@))),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(3 - step);
+            #[cfg(verus_keep_ghost)]
+            let at = *self;
+            let empty = self.tokens.is_empty();
+            let look = if empty { 0 } else { self.tokens[0].body };
+            let [action,arg,relation] = comparison_step(step,mode,look,empty,op);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if !empty { assert(self.tokens[0] == old(self).tokens[self.position - old(self).position]); }
+            }
+            match action {
+                0 => return Err(if arg == 34 { ClauseError::Eof }
+                    else { ClauseError::Header(HeaderError::Body(arg)) }),
+                1 => {
+                    #[cfg(verus_keep_ghost)]
+                    let mut source = verus_exec_expr!(Ghost(None));
+                    let v = match evaluate_expression(self,host,scope,width,
+                        #[cfg(verus_keep_ghost)] &mut source) {
+                        Ok(v) => v,
+                        Err(e) => return Err(ClauseError::Expression(e)),
+                    };
+                    terms[arg as usize] = Some(v);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        if step == 0 { trace@ = (self.position,source@,None); }
+                        else { trace@ = (trace@.0,trace@.1,source@); }
+                    }
+                }
+                2 => { self.take(arg as usize,Slot::Span).unwrap(); }
+                3 => return Err(ClauseError::Unsupported),
+                _ => {
+                    let [a,b] = terms;
+                    return Ok((a.unwrap(),b.unwrap(),relation,arg as u16));
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { suffix_step(*old(self),at,*self); type_suffix(*old(self),at,*self); }
+            op = relation;
+            step += 1;
         }
-        Ok(op)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), base.ready(), mode <= 4,
             old(rows).names@ == *base.names,
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            (r matches Err(ClauseError::Unsupported)) ==> 2 <= mode <= 3 && suffix_of(*old(self), *final(self)) && ({
+                let n = final(self).position - old(self).position;
+                exists|i:int| 0 < i && i + 1 < n && i < old(self).tokens.len() && {
+                    let m = (#[trigger] old(self).tokens[i]).body;
+                    m != 17 && (mode == 2 || (m != 15 && m != 16))
+                }
+            }),
             r.is_ok() ==> suffix_of(*old(self), *final(self))
             && final(rows).names@ == *base.names
             && old(self).position < final(self).position
@@ -2059,41 +2167,18 @@ impl<'a> Cursor<'a> {
         }
         let before = host.node_count();
         #[cfg(verus_keep_ghost)]
-        let mut left = verus_exec_expr!(Ghost(None));
-        let a = match evaluate_expression(self,host,scope,width,
-            #[cfg(verus_keep_ghost)] &mut left) {
-            Ok(v) => v,
-            Err(e) => return Err(ClauseError::Expression(e)),
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! { suffix_step(*old(self),*old(self),*self); }
-        #[cfg(verus_keep_ghost)]
-        let mark = *self;
-        let op = self.read_operator(mode)?;
-        #[cfg(verus_keep_ghost)]
-        proof! { suffix_step(*old(self),mark,*self); type_suffix(*old(self),mark,*self); }
-        #[cfg(verus_keep_ghost)]
-        let rhs = *self;
-        #[cfg(verus_keep_ghost)]
-        let mut right = verus_exec_expr!(Ghost(None));
-        let b = match evaluate_expression(self,host,scope,width,
-            #[cfg(verus_keep_ghost)] &mut right) {
-            Ok(v) => v,
-            Err(e) => return Err(ClauseError::Expression(e)),
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! { suffix_step(*old(self),rhs,*self); }
-        if op == 0 { return Err(ClauseError::Unsupported); }
-        let p = match pair(&a,&b,64) {
+        let mut trace = verus_exec_expr!(Ghost((start,None,None)));
+        let (a,b,op,bits) = self.read_terms(host,width,scope,mode,
+            #[cfg(verus_keep_ghost)] &mut trace)?;
+        let p = match pair(&a,&b,bits) {
             Ok(v) => v,
             Err(e) => return Err(ClauseError::Shape(e)),
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(start < mark.position && mark.position+1 == rhs.position && rhs.position < self.position);
-            assert(mark.tokens[0].body == old(self).tokens[mark.position - start].body);
-            assert(left@ == Some((p.left.reg,p.left.bits,p.left.lanes@)));
-            assert(right@ == Some((p.right.reg,p.right.bits,p.right.lanes@)));
+            assert(op == relation_code(mode,old(self).tokens[trace@.0 - start].body));
+            assert(trace@.1 == Some((p.left.reg,p.left.bits,p.left.lanes@)));
+            assert(trace@.2 == Some((p.right.reg,p.right.bits,p.right.lanes@)));
         }
         let body = host.begin_relation(self.position);
         if let Err(e) = p.comparison(op,before,body,&mut rows.equal,&mut rows.ordered,host) {
