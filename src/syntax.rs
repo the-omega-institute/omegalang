@@ -4669,6 +4669,20 @@ verus! {
         if x.reg { x.lanes.len() as int } else { (bits + 63) / 64 }
     }
 
+    // A shape error precedes any SSA work. Once both pairs fit, only
+    // a failure recorded by the host can interrupt arithmetic or choice.
+    spec fn pair_result<H: EvalHost>(r: Result<Value,ExprError<'_>>, first: Option<u64>,
+        last: Option<u64>, host: &H) -> bool {
+        let error = if first.is_some() { first } else { last };
+        match r {
+            Ok(_) => error.is_none() && host.failure().is_none(),
+            Err(ExprError::Pair(code)) => error == Some(code) && host.failure().is_none()
+                && host.bindings().len() == 0 && host.limits().len() == 0,
+            Err(ExprError::Host(e)) => error.is_none() && host.failure() == Some(e),
+            _ => false,
+        }
+    }
+
     impl Pair<'_> {
         pub closed spec fn typed_operands(&self, x: &Value, y: &Value, width: u16) -> bool {
             &&& self.valid() && self.left == x && self.right == y
@@ -4724,13 +4738,15 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
         source@.0 == width, source@.1 == mode,
     ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
         match item {
-        EvalRequest::Apply(_,op,p) => match r {
+        EvalRequest::Apply(_,op,p) => pair_result(r,None,pair_error(&p[1],&p[0],width),
+            final(host)) && match r {
             Ok(v) => v.reg == p[1].reg && v.bits == operand_width(&p[1],&p[0],width)
                 && v.lanes.len() == operand_count(&p[1],v.bits)
                 && chain(&p[1],&p[0],op,v.bits,final(host).bindings(),v.lanes@),
             Err(_) => true,
         },
-        EvalRequest::Select(_,eq,p) => match r {
+        EvalRequest::Select(_,eq,p) => pair_result(r,pair_error(&p[3],&p[2],64),
+            pair_error(&p[1],&p[0],width),final(host)) && match r {
             Ok(v) => {
                 let n = operand_count(&p[3],operand_width(&p[3],&p[2],64));
                 &&& v.reg == p[1].reg && v.bits == operand_width(&p[1],&p[0],width)
@@ -4741,15 +4757,19 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
             },
             Err(_) => true,
         },
-        EvalRequest::Inline(_,call) => match r {
+        EvalRequest::Inline(_,call) => if !call.callee.fits_call(call.args.len(),call.schedule.sizes) {
+            matches!(r,Err(ExprError::InvalidCall)) && final(host).sent().len() == 0
+                && final(host).returned().len() == 0 && final(host).submitted().len() == 0
+        } else { match r {
             Ok(v) => v.lanes.len() == call.schedule.sizes[4]
                 && final(host).sent().len() == call.schedule.sizes[1]
                 && final(host).submitted().len() == call.schedule.sizes[2] + call.schedule.sizes[3]
                 && walked(final(host).sent(),final(host).returned(),final(host).submitted(),
                     call.callee.checks@,call.args@,call.callee.nodes@,call.callee.requires@,call.callee.result@,
                     v.lanes@,call.callee.nodes.len()+call.callee.requires.len()+call.callee.checks.len()+call.callee.result.len()),
-            Err(_) => true,
-        },
+            Err(ExprError::InvalidCall) | Err(ExprError::Host(_)) => true,
+            Err(_) => false,
+        } },
         EvalRequest::Read(_,query) => query.delivered(width,r,final(host).bindings(),
             final(host).limits(),final(host).failure()),
     },
@@ -4760,55 +4780,60 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
     -> Result<Value,ExprError<'s>>
 {
     use EvalRequest::*;
-    let (token,query) = match item {
-        Apply(at,op,parts) => {
-            host.begin(at);
-            let operands = match expression_pairs(&parts,width) {
-                Ok((_,pair)) => pair,
-                Err(code) => return Err(ExprError::Pair(code)),
-            };
-            return match operands.arithmetic(op,host) {
+    let empty: [Value;0] = [];
+    let (token,parts,flag,aligned): (usize,&[Value],bool,bool) = match &item {
+        Apply(at,op,p) => (*at,p,matches!(op,Op::Sub),true),
+        Select(at,eq,p) => (*at,p,*eq,true),
+        Inline(at,call) => (*at,&empty,true,call.callee.aligned(call.args.len(),call.schedule.sizes)),
+        Read(at,_) => (*at,&empty,false,true),
+    };
+    host.begin(token);
+    let action = generated_body::omega_request_route([
+        parts.len() as u64,flag as u64,aligned as u64,
+    ]).1[0];
+    if action == 0 { return Err(ExprError::InvalidCall); }
+    if action == 2 {
+        let Inline(_,call) = item else { unreachable!() };
+        return match call.expand(host) {
+            Ok(v) => Ok(v),
+            Err(InlineError::Invalid) => Err(ExprError::InvalidCall),
+            Err(InlineError::Host(e)) => Err(ExprError::Host(e)),
+        };
+    }
+    if action >= 3 {
+        let (test,out) = match expression_pairs(parts,width) {
+            Ok(pairs) => pairs,
+            Err(code) => return Err(ExprError::Pair(code)),
+        };
+        if action <= 4 {
+            let op = if action == 3 { Op::Add } else { Op::Sub };
+            return match out.arithmetic(op,host) {
                 Ok(v) => Ok(v),
                 Err(e) => Err(ExprError::Host(e)),
             };
         }
-        Select(at,eq,parts) => {
-            host.begin(at);
-            let (condition,out) = match expression_pairs(&parts,width) {
-                Ok((test,out)) => (test.unwrap(),out),
-                Err(code) => return Err(ExprError::Pair(code)),
-            };
-            let cached = host.project(&condition,&out,eq,mode,
-                #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((source@.1,eq))));
-            return match condition.choose(eq,&out,cached,host) {
-                Ok(v) => {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
+        let condition = test.unwrap();
+        let eq = action == 6;
+        let cached = host.project(&condition,&out,eq,mode,
+            #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((source@.1,eq))));
+        return match condition.choose(eq,&out,cached,host) {
+            Ok(v) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if let Select(_,_,p) = &item {
                         assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(host.bindings(),read)
                             && choice_input(&old(host).index_at_request(),&old(host).views_at_request(),read)
-                            implies selected_lanes(parts,eq,condition.count as int,read,v.lanes@) by {
+                            implies selected_lanes(*p,eq,condition.count as int,read,v.lanes@) by {
                             assert(condition.choices(&out,eq,read,v.lanes@));
                         }
                     }
-                    Ok(v)
-                },
-                Err(e) => Err(ExprError::Host(e)),
-            };
-        }
-        Inline(at,call) => {
-            host.begin(at);
-            if !call.callee.aligned(call.args.len(),call.schedule.sizes) {
-                return Err(ExprError::InvalidCall);
-            }
-            return match call.expand(host) {
-                Ok(v) => Ok(v),
-                Err(InlineError::Invalid) => Err(ExprError::InvalidCall),
-                Err(InlineError::Host(e)) => Err(ExprError::Host(e)),
-            };
-        }
-        Read(at,query) => (at,query),
-    };
-    host.begin(token);
+                }
+                Ok(v)
+            },
+            Err(e) => Err(ExprError::Host(e)),
+        };
+    }
+    let Read(_,query) = item else { unreachable!() };
     match query.table.read(query.axis,width,host) {
         Ok((word,bits)) => {
             #[cfg(verus_keep_ghost)]
@@ -10190,12 +10215,21 @@ verus! {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl Compiled {
+        pub closed spec fn fits_call(&self, n: usize, sizes: [usize;5]) -> bool {
+            n == self.inputs && sizes[1] == self.nodes.len() && sizes[2] == self.requires.len()
+                && sizes[3] == self.checks.len() && sizes[4] == self.result.len()
+                && self.output.slots == self.result.len() && 1 <= self.output.slots <= 64
+                && 1 <= self.output.bits <= 4096
+        }
+    }
+}
+
 impl Compiled {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (n == self.inputs && sizes[1] == self.nodes.len() && sizes[2] == self.requires.len()
-            && sizes[3] == self.checks.len() && sizes[4] == self.result.len()
-            && self.output.slots == self.result.len() && 1 <= self.output.slots <= 64
-            && 1 <= self.output.bits <= 4096),
+        ensures r == self.fits_call(n,sizes),
     ))]
     pub(crate) fn aligned(&self, n: usize, sizes: [usize;5]) -> bool {
         generated_validation::omega_aligned([

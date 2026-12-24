@@ -233,3 +233,17 @@ fn returned(fail:U64,nodes:U64,shape:U64,ready:U64) -> U64
     let fallback=select(shape==1,select(ready==1,1,3),3);
     return select(fail==1,select(nodes==0,fallback,2),ordinary);
 }
+
+// Count values in reverse stack order. With none, the flag distinguishes
+// a call from a table read. Reject a misaligned call before expansion.
+// With two or four, the flag selects subtraction or equality respectively.
+// 0 invalid, 1 read, 2 inline, 3 add, 4 subtract, 5 less-or-equal, 6 equal.
+fn request_route(n:U64,flag:U64,aligned:U64) -> U64
+    witness(n=4,flag=1,aligned=1)
+    requires n<=4 && flag<=1 && aligned<=1
+    ensures result==select(n==0,select(flag==0,1,select(aligned==1,2,0)),
+        select(n==2,3+flag,select(n==4,5+flag,0)))
+{
+    let empty=select(flag==0,1,select(aligned==1,2,0));
+    return select(n==0,empty,select(n==2,3+flag,select(n==4,5+flag,0)));
+}

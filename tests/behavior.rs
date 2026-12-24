@@ -9926,6 +9926,44 @@ fn operand_order_preserves_source_width_and_first_error() {
 }
 
 #[test]
+fn expression_requests_keep_the_index_and_both_comparison_directions() {
+    let source = "fn read(p:Reg[2],i:U64)->U64 witness(p=[3,7],i=1)
+        requires i<=1 && p[0]<=7 && p[1]<=7 ensures result==p[i]
+        { return p[i]; }
+        fn route(p:Reg[2],i:U64)->U64 witness(p=[3,7],i=1)
+        requires i<=1 && p[0]<=7 && p[1]<=7
+        ensures result==select(i==1,9-p[i],select(p[i]<=4,p[i]+2,1))
+        { let x=read(p,i); return select(i==1,9-x,select(x<=4,x+2,1)); }";
+    let f = front::parse(source).unwrap().remove(1);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for a in 0..8 {
+        for b in 0..8 {
+            for (i, value) in [(0, if a < 5 { a+2 } else { 1 }), (1, 9-b)] {
+                let expected = (true, vec![value]);
+                assert_eq!(native::interpret(&f, &[a,b,i]).unwrap(), expected);
+                assert_eq!(circuit.observe(&[a,b,i]).unwrap(), expected);
+            }
+            assert!(circuit.observe(&[a,b,2]).is_err());
+        }
+    }
+}
+
+#[test]
+fn expression_requests_report_the_comparison_error_before_the_arms() {
+    for (expr, reason) in [
+        ("select(x<=y,x,256)", "incompatible bit widths"),
+        ("select(x<=256,x,y)", "literal exceeds bit width"),
+        ("select(x==0,x,256)", "literal exceeds bit width"),
+        ("x-y", "incompatible bit widths"),
+    ] {
+        let source = format!("fn fail(x:Nat[8],y:U64)->Nat[8] witness(x=0,y=1)
+            requires x<=1 ensures result==x {{return {expr};}}");
+        assert_eq!(front::parse(&source).unwrap_err(), format!("TYPE_ERROR: {reason}"), "{expr}");
+    }
+}
+
+#[test]
 fn nested_select_restores_the_comparison_and_pops_only_its_own_values() {
     let f = front::parse(r#"fn choose(x:U64,y:U64)->U64 witness(x=3,y=2)
         requires x<=4 && y<=4
