@@ -180,10 +180,10 @@ pub fn omega_extent(x: [u64; 1]) -> (bool, [u64; 1]) {
                 let t17 = if (x[2] as int) <= (64u64 as int) { t14 as int } else { t16 as int };
                 let t18 = if (1u64 as int) <= (x[5] as int) { 0u64 as int } else { 1u64 as int };
                 let t19 = if (x[5] as int) <= (1u64 as int) { t18 as int } else { 1u64 as int };
-                r.1[0] == t12 && r.1[1] == t17 && r.1[2] == t19
+                r.1[0] == t12 && r.1[1] == t17 && r.1[2] == t19 && r.1[3] == 5u64 && r.1[4] == 0u64
             },
 ))]
-pub fn omega_row(x: [u64; 9]) -> (bool, [u64; 3]) {
+pub fn omega_row(x: [u64; 9]) -> (bool, [u64; 5]) {
     assert!(1u64 <= x[0] && x[0] <= 3u64 && x[1] <= 1u64 && 1u64 <= x[5] && x[5] <= x[6] && x[6] <= 64u64 && x[7] <= 2u64 && x[8] <= 2u64);
     let t0 = if x[4] <= x[3] { 3u64 } else { 2u64 };
     let t1 = if x[3] <= x[4] { t0 } else { 2u64 };
@@ -205,7 +205,7 @@ pub fn omega_row(x: [u64; 9]) -> (bool, [u64; 3]) {
     let t17 = if x[2] <= 64u64 { t14 } else { t16 };
     let t18 = if 1u64 <= x[5] { 0u64 } else { 1u64 };
     let t19 = if x[5] <= 1u64 { t18 } else { 1u64 };
-    (true, [t12, t17, t19])
+    (true, [t12, t17, t19, 5u64, 0u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

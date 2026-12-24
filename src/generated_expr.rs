@@ -709,15 +709,15 @@ pub fn omega_order_plan(x: [u64; 4]) -> (bool, [u64; 7]) {
                 let t0 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { 2u64 as int };
                 let t1 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { t0 as int };
                 let t2 = if (x[0] as int) <= (1u64 as int) { t1 as int } else { t0 as int };
-                r.1[0] == t2
+                r.1[0] == t2 && r.1[1] == 0u64
             },
 ))]
-pub fn omega_limb_source(x: [u64; 2]) -> (bool, [u64; 1]) {
+pub fn omega_limb_source(x: [u64; 2]) -> (bool, [u64; 2]) {
     assert!(1u64 <= x[0] && x[0] <= 2u64 && x[1] <= 63u64);
     let t0 = if x[1] <= 0u64 { 1u64 } else { 2u64 };
     let t1 = if 1u64 <= x[0] { 1u64 } else { t0 };
     let t2 = if x[0] <= 1u64 { t1 } else { t0 };
-    (true, [t2])
+    (true, [t2, 0u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -735,10 +735,10 @@ pub fn omega_limb_source(x: [u64; 2]) -> (bool, [u64; 1]) {
                 let t8 = if (x[3] as int) <= (64u64 as int) { 0u64 as int } else { t7 as int };
                 let t9 = if (x[4] as int) <= (63u64 as int) { x[4] as int } else { 0u64 as int };
                 let t10 = if (x[3] as int) <= (64u64 as int) { 0u64 as int } else { t9 as int };
-                r.1[0] == t0 && r.1[1] == t1 && r.1[2] == t3 && r.1[3] == t4 && r.1[4] == t8 && r.1[5] == t10
+                r.1[0] == t0 && r.1[1] == t1 && r.1[2] == t3 && r.1[3] == t4 && r.1[4] == t8 && r.1[5] == t10 && r.1[6] == 0u64
             },
 ))]
-pub fn omega_limb_plan(x: [u64; 5]) -> (bool, [u64; 6]) {
+pub fn omega_limb_plan(x: [u64; 5]) -> (bool, [u64; 7]) {
     assert!(x[0] <= 1u64);
     let t0 = if x[3] <= 64u64 { 0u64 } else { 1u64 };
     let t1 = if x[3] <= 64u64 { 0u64 } else { 2u64 };
@@ -751,6 +751,6 @@ pub fn omega_limb_plan(x: [u64; 5]) -> (bool, [u64; 6]) {
     let t8 = if x[3] <= 64u64 { 0u64 } else { t7 };
     let t9 = if x[4] <= 63u64 { x[4] } else { 0u64 };
     let t10 = if x[3] <= 64u64 { 0u64 } else { t9 };
-    (true, [t0, t1, t3, t4, t8, t10])
+    (true, [t0, t1, t3, t4, t8, t10, 0u64])
 }
 

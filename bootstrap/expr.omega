@@ -222,25 +222,25 @@ fn order_plan(equal:U64,pos:U64,pending:U64,count:U64) -> Reg[7]
 }
 
 // binding has checked shape and width. Read the original word (1)
-// or supply a zero (2) above an unsized scalar's low word.
-fn limb_source(plan:U64,pos:U64) -> U64
+// or supply the padding in the second field (2) above a literal.
+fn limb_source(plan:U64,pos:U64) -> Reg[2]
     witness(plan=2,pos=1) requires 1<=plan && plan<=2 && pos<=63
-    ensures result==select(plan==1,1,select(pos<=0,1,2))
+    ensures result==[select(plan==1,1,select(pos<=0,1,2)),0]
 {
-    return select(plan==1,1,select(pos<=0,1,2));
+    return [select(plan==1,1,select(pos<=0,1,2)),0];
 }
 
 // The one-based slot and live width come from step and live.
 // Low form, high form (0 skips), previous flag, immediate width,
-// exactness check (1 carry, 2 borrow), then the partial top width.
-fn limb_plan(sub:U64,i:U64,n:U64,bits:U64,w:U64) -> Reg[6]
+// exactness check (1 carry, 2 borrow), partial top width and initial flag.
+fn limb_plan(sub:U64,i:U64,n:U64,bits:U64,w:U64) -> Reg[7]
     witness(sub=1,i=2,n=2,bits=65,w=1)
     requires sub<=1
     ensures result==[select(bits<=64,0,1),select(bits<=64,0,2),
         select(bits<=64,0,select(i<=1,0,1)),select(bits<=64,bits,0),
-        select(bits<=64,0,select(i==n,sub+1,0)),select(bits<=64,0,select(w<=63,w,0))]
+        select(bits<=64,0,select(i==n,sub+1,0)),select(bits<=64,0,select(w<=63,w,0)),0]
 {
     return [select(bits<=64,0,1),select(bits<=64,0,2),
         select(bits<=64,0,select(i<=1,0,1)),select(bits<=64,bits,0),
-        select(bits<=64,0,select(i==n,sub+1,0)),select(bits<=64,0,select(w<=63,w,0))];
+        select(bits<=64,0,select(i==n,sub+1,0)),select(bits<=64,0,select(w<=63,w,0)),0];
 }
