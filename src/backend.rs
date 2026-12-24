@@ -40,7 +40,7 @@ pub struct TraceStep {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PairStep {
-    Write(u64, usize),
+    Write(u64, usize, usize),
     Done,
     Invalid,
 }
@@ -49,14 +49,14 @@ pub enum PairStep {
     ensures r == (if count > 4072 || count < 2 || i > count { PairStep::Invalid }
         else if i == count { PairStep::Done }
         else { PairStep::Write(if i == 0 { 0 } else if i + 1 == count { 2 } else { 1 },
-                               (i + 1) as usize) }),
+                               i, (i + 1) as usize) }),
 ))]
 pub fn proof_slot(i: usize, count: usize) -> PairStep {
-    let [slot, next] = generated_emit::omega_proof_slot([i as u64, count as u64]).1;
+    let [slot, source, next] = generated_emit::omega_proof_slot([i as u64, count as u64]).1;
     match slot {
         3 => PairStep::Done,
         4 => PairStep::Invalid,
-        _ => PairStep::Write(slot, next as usize),
+        _ => PairStep::Write(slot, source as usize, next as usize),
     }
 }
 
@@ -1073,18 +1073,18 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((cells.len()-i,));
-        let (slot, next) = match proof_slot(i, cells.len()) {
+        let (slot, source, next) = match proof_slot(i, cells.len()) {
             PairStep::Invalid => {
                 #[cfg(verus_keep_ghost)]
                 proof! { reveal(pairs); }
                 return Err(PairError::Slot);
             }
             PairStep::Done => return Ok(()),
-            PairStep::Write(slot, next) => (slot, next),
+            PairStep::Write(slot, source, next) => (slot, source, next),
         };
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
-        let r = write_pair(t,label,cells[i],i,cells.len(),slot,target,proof,&mut expected,&mut actual);
+        let r = write_pair(t,label,cells[source],source,cells.len(),slot,target,proof,&mut expected,&mut actual);
         #[cfg(verus_keep_ghost)]
         proof! {
             still_present(old(target)@,prev@.0,target@);

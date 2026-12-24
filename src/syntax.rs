@@ -2009,18 +2009,18 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires step <= 3, mode <= 4, look <= 33, prior <= 3, empty ==> look == 0,
-    ensures r[2] <= 3,
-        step == 0 ==> ext_equal(r,[1u64,0,prior]),
+    ensures r[2] <= 3, r[3] == step + 1, r[4] == 0, r[5] == 1,
+        step == 0 ==> r[0] == 1 && r[1] == 0 && r[2] == prior,
         step == 1 ==> {
             let e = comparison_error(mode,look,empty);
             &&& r[2] == relation_code(mode,look)
             &&& if e == 0 { !empty && r[0] == 2 && r[1] == 1 }
                 else { r[0] == 0 && r[1] == e }
         },
-        step == 2 ==> ext_equal(r,[1u64,1,prior]),
+        step == 2 ==> r[0] == 1 && r[1] == 1 && r[2] == prior,
         step == 3 ==> r[0] == (if prior == 0 { 3int } else { 4 }) && r[1] == 64 && r[2] == prior,
 ))]
-fn comparison_step(step: u64, mode: u64, look: u64, empty: bool, prior: u64) -> [u64;3] {
+fn comparison_step(step: u64, mode: u64, look: u64, empty: bool, prior: u64) -> [u64;6] {
     generated_terminal::omega_comparison([step,mode,look,empty as u64,prior]).1
 }
 
@@ -2087,7 +2087,7 @@ impl<'a> Cursor<'a> {
             let at = *self;
             let empty = self.tokens.is_empty();
             let look = if empty { 0 } else { self.tokens[0].body };
-            let [action,arg,relation] = comparison_step(step,mode,look,empty,op);
+            let [action,arg,relation,next,left,right] = comparison_step(step,mode,look,empty,op);
             #[cfg(verus_keep_ghost)]
             proof! {
                 if !empty { assert(self.tokens[0] == old(self).tokens[self.position - old(self).position]); }
@@ -2113,14 +2113,15 @@ impl<'a> Cursor<'a> {
                 2 => { self.take(arg as usize,Slot::Span).unwrap(); }
                 3 => return Err(ClauseError::Unsupported),
                 _ => {
-                    let [a,b] = terms;
-                    return Ok((a.unwrap(),b.unwrap(),relation,arg as u16));
+                    let a = terms[left as usize].take().unwrap();
+                    let b = terms[right as usize].take().unwrap();
+                    return Ok((a,b,relation,arg as u16));
                 }
             }
             #[cfg(verus_keep_ghost)]
             proof! { suffix_step(*old(self),at,*self); type_suffix(*old(self),at,*self); }
             op = relation;
-            step += 1;
+            step = next;
         }
     }
 

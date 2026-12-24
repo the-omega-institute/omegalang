@@ -772,10 +772,10 @@ pub fn omega_render_step(x: [u64; 4]) -> (bool, [u64; 3]) {
                 let t11 = if (x[1] as int) <= (x[0] as int) { x[0] as int } else { t1 as int };
                 let t12 = if (x[1] as int) <= (1u64 as int) { x[0] as int } else { t11 as int };
                 let t13 = if (x[1] as int) <= (4072u64 as int) { t12 as int } else { x[0] as int };
-                r.1[0] == t10 && r.1[1] == t13
+                r.1[0] == t10 && r.1[1] == x[0] && r.1[2] == t13
             },
 ))]
-pub fn omega_proof_slot(x: [u64; 2]) -> (bool, [u64; 2]) {
+pub fn omega_proof_slot(x: [u64; 2]) -> (bool, [u64; 3]) {
     let t0 = if x[0] <= 4072u64 { x[0] } else { 4072u64 };
     let t1 = t0.checked_add(1u64).unwrap();
     let t2 = if x[1] <= t1 { 2u64 } else { 1u64 };
@@ -790,7 +790,7 @@ pub fn omega_proof_slot(x: [u64; 2]) -> (bool, [u64; 2]) {
     let t11 = if x[1] <= x[0] { x[0] } else { t1 };
     let t12 = if x[1] <= 1u64 { x[0] } else { t11 };
     let t13 = if x[1] <= 4072u64 { t12 } else { x[0] };
-    (true, [t10, t13])
+    (true, [t10, x[0], t13])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

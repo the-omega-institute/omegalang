@@ -739,9 +739,12 @@ brace and requests the body. Only a successful body can reach assembly.
 After an error the only request is to return that error. A bad name in
 the precondition takes precedence over a missing body. A bad name in
 the saved clause is reported only after the body has been read.
-For each comparison, [the parser](src/syntax.rs) evaluates the left
-expression, consumes one comparison operator and evaluates the right
-expression in the same scope. For example, on the second pass through
+For each comparison, [Omega](bootstrap/terminal.omega) supplies the next
+phase and the slots for the two terms. [The parser](src/syntax.rs) evaluates
+the left expression, consumes one comparison operator and evaluates the
+right expression in the same scope. It passes the values in source order
+even for `x >= y`. The comparison rule then orders the bound as `y <= x`.
+For example, on the second pass through
 `forall i in 0..2 => p[i] <= q[i]`, both sides use slot 1. Verus checks
 the cursor positions and that the [comparison rule](bootstrap/body.omega)
 receives the evaluator's register flags, widths and words in that order.
@@ -1394,8 +1397,14 @@ with two conversions.
 
 [trace_node](bootstrap/rewrite.omega) chooses the operations, operand order
 and number of conversions. For both witnesses and replay,
-[proof_slot](bootstrap/emit.omega) selects the name suffix and advances one
-position per MM0/MM1 pair. It reports completion only at the exact end
+[proof_slot](bootstrap/emit.omega) selects the name suffix, the source
+record and the next position for each MM0/MM1 pair. The record index
+also names the intermediate theorem. With inputs 9 and 4, bounds
+`x >= y && x <= 10` and return value `x + 1`, the three records must
+describe `9 - 4`, `10 - 9` and `9 + 1` in that order. Verus checks the
+sequence against the original records. Checking a proof against a
+specification generated from the same wrong row can miss a wiring error.
+The rule reports completion only at the exact end
 of a trace with 2 to 4,072 conversions. It rejects longer or shorter
 traces and positions past the end. Rust restores both buffers if a write
 fails. A selection records the difference of the compared words
