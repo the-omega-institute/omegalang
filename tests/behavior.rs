@@ -13700,10 +13700,11 @@ fn supplied_input_must_reproduce_the_failure_before_skipping_search() {
 
 #[test]
 fn result_projection_must_match_the_declared_return_shape() {
+    let wrong = "TYPE_ERROR: use result for a single value or result.1 for a pair";
     let scalar = "fn id(x:U64)->U64 witness(x=2) requires x<=100 ensures result==x {return x;}";
     for name in ["result.1", "result.0", "result.2"] {
         let error = front::parse(&scalar.replace("result", name)).unwrap_err();
-        assert!(error.contains("TYPE_ERROR"), "{error}");
+        assert_eq!(error, wrong);
     }
     for (from, to) in [
         ("result.1[i]", "result[i]"),
@@ -13714,12 +13715,20 @@ fn result_projection_must_match_the_declared_return_shape() {
         let changed = FIRE.replace(from, to);
         assert_ne!(changed, FIRE);
         let error = front::parse(&changed).unwrap_err();
-        assert!(error.contains("TYPE_ERROR"), "{error}");
+        assert_eq!(error, wrong);
     }
     for from in ["bool,", "(bool,", "->", ", State)", "result.0 == false ==>"] {
         let changed = FIRE.replacen(from, "", 1);
         assert_ne!(changed, FIRE);
         assert!(front::parse(&changed).is_err(), "{from}");
+    }
+    for post in ["result < result.1", "result.1 == missing"] {
+        assert_eq!(front::parse(&scalar.replace("result==x", post)).unwrap_err(), wrong);
+    }
+    assert_eq!(front::parse(&scalar.replace("result", "result::f()")).unwrap_err(),
+        "PARSE_ERROR: invalid identifier result");
+    for valid in [scalar.replace("result==x", "x==result"), FIRE.replace("result.1 == s", "s == result.1")] {
+        proof::validate(&front::parse(&valid).unwrap()[0]).unwrap();
     }
     for src in [scalar, FIRE] {
         let f = front::parse(src).unwrap().remove(0);
@@ -14849,6 +14858,43 @@ fn comparison_reads_keep_the_first_error_in_each_mode() {
     assert_eq!(reject("x<=9","result"), "PARSE_ERROR: unexpected end of file");
     assert_eq!(reject("x<=9","result <"), r#"PARSE_ERROR: expected operand, got """#);
     assert_eq!(reject("x<=9","result < x"), "PROOF_GAP: unsupported postcondition");
+    for (old, new, expected) in [
+        ("s[i] >= den[i]", "s[i] < missing", "TYPE_ERROR: unbound missing"),
+        ("s[i] >= den[i]", "s[i] < den[i]", "PROOF_GAP: unsupported postcondition"),
+        ("s[i] < den[i]", "s[i] == missing", r#"PARSE_ERROR: expected <, got "==""#),
+        ("result.1 == s", "result.1 <= missing", r#"PARSE_ERROR: expected ==, got "<=""#),
+    ] {
+        assert_eq!(front::parse(&FIRE.replace(old, new)).unwrap_err(), expected, "{new}");
+    }
+}
+
+#[test]
+fn comparison_defaults_to_a_full_word_only_when_both_operands_lack_width() {
+    use front::Atom::{Const, Param};
+    let src = "fn edge(x:Nat[8])->Nat[8] witness(x=3)
+        requires (256<=257 && 18446744073709551615>=18446744073709551614) && 3>=x
+        ensures result==x {return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.requires, [
+        (Const(256), Const(257)), (Const(u64::MAX-1), Const(u64::MAX)),
+        (Param(0), Const(3)), (Param(0), Const(255)),
+    ]);
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for x in 0..=256 {
+        let run = native::interpret(&f, &[x]);
+        let gates = circuit.observe(&[x]);
+        if x <= 3 {
+            assert_eq!(run.unwrap(), (true, vec![x]));
+            assert_eq!(gates.unwrap(), (true, vec![x]));
+        } else {
+            assert!(run.is_err() && gates.is_err(), "x={x}");
+        }
+    }
+    for term in ["256>=x", "x<=256"] {
+        assert_eq!(front::parse(&src.replace("3>=x",term)).unwrap_err(),
+            "TYPE_ERROR: literal exceeds bit width");
+    }
 }
 
 #[test]

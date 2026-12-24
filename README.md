@@ -850,16 +850,27 @@ and the combined depth after `&&`. Inner and outer groups share a closing
 loop. A missing `)` leaves the cursor at the first other token or the end.
 Each lane starts at the saved position and depth. A conjunction continues
 in the same lane.
-Omega decides whether to consume a comparison operator or report a
-missing one. Verus checks both outcomes against the actual token. For
-ordinary and successful postconditions an unsupported operator defers
-its diagnostic until after the right operand has been read.
-A strict comparison must match its guard before the buffer is cleared.
-Only the final lane consumes the binder's outer closes.
-The proof assumes nonempty, correctly marked tokens and the binder and
-extent supplied by [Rust](src/front.rs). It assumes the host parses the
-requested comparison, records its actual bounds and returns the remaining
-token slice. Expression parsing and SSA binding remain separate.
+
+[Omega](bootstrap/terminal.omega) reads both operands in one lane.
+It chooses the left slot, consumes one operator, chooses the right slot
+and requests a pair. Two untyped literals default to 64 bits. With
+`x: Nat[8]`, `256 <= 257` is legal and `x <= 256` is a width error.
+In a precondition, `x == missing` fails at `==`. In an ordinary or
+successful postcondition, `result < missing` reports the unknown name
+before the unsupported comparison.
+
+[Verus](src/syntax.rs) checks the operator at the actual cursor, the
+positions on either side, the default width and the order of both values
+passed to pairing. The expression evaluator supplies each value or the
+first expression error. A strict comparison must match its guard before
+the buffer is cleared. Only the last lane consumes the outer closes.
+The proof assumes nonempty, correctly marked tokens. [Rust](src/front.rs)
+supplies the binder and extent and records bounds in the SSA.
+The operand reader uses the declared return shape. A single value uses
+`result`, while a pair exposes its value as `result.1`. Verus checks a
+projection error against the tokens at that operand and the return shape
+in the evaluation context. It also checks that a bad prefix stays in place.
+
 Success must reproduce the entire guard in order. Failure must give
 one strict complement per index. Each comparison checks both atom
 kinds and their full payloads. [Verus](src/syntax.rs) checks the phase
