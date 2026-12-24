@@ -14930,7 +14930,7 @@ fn grammar_registers_a_full_word_but_never_appends_a_tenth_byte() {
         for len in [0, 8, 9] {
             for c in 0..=255 {
                 let (_, [_, _, _, table, mark, byte, action]) =
-                    column::generated_scanner::omega_dictionary([1, 0, n, c, len]);
+                    column::generated_vocabulary::omega_dictionary([1, 0, n, c, len]);
                 assert_eq!((table, mark), (1, n));
                 let expected = match (n, c, len) {
                     (34, _, _) => 0,
@@ -15432,4 +15432,23 @@ fn borrow_evidence_skips_unrelated_bounds_and_preserves_operand_order() {
     assert!(cleared_borrow(&rows,&bounds,x,y,carry));
     assert!(cleared_borrow(&rows,&bounds[bounds.len()-1..],x,y,carry));
     assert!(!cleared_borrow(&rows,&bounds[bounds.len()-1..],y,x,carry));
+}
+
+#[test]
+fn grammar_only_finishes_after_the_last_header_word() {
+    let rules = front::parse(include_str!("../bootstrap/vocabulary.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_vocabulary.rs"));
+    for (fragment, offset, last, len, action) in [
+        (0, 60, 20, 2, 2), (1, 82, 21, 1, 2), (2, 57, 33, 8, 2), (3, 15, 3, 7, 3),
+    ] {
+        let next = |mark, byte| {
+            column::generated_vocabulary::omega_dictionary([fragment, offset, mark, byte, len]).1
+        };
+        assert_eq!(next(last, 0)[6], action);
+        assert_eq!(next(last, b' ' as u64)[6], 2);
+        if fragment != 1 {
+            assert_eq!(next(last - 1, 0)[6], 0);
+            assert_eq!(next(last + 1, 0)[6], 0);
+        }
+    }
 }

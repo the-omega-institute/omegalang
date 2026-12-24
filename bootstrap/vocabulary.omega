@@ -1,0 +1,120 @@
+module compiler::vocabulary;
+
+// Slot zero excludes lengths outside the three fixed vocabularies.
+fn word_slot(size:U64,first:U64,last:U64) -> U64
+    witness(size=6,first=114,last=116) requires first<=255 && last<=255
+    ensures result==select(select(size<=9,size,0)<=0,0,
+        fold(i in 0..7,s:U64=first+last+last+last => s+select(size<=9,size,0)))
+{
+    let n=select(size<=9,size,0);
+    let slot=fold(i in 0..7,s:U64=first+last+last+last => s+n);
+    return select(n<=0,0,slot);
+}
+
+// Compare both lengths and every padded byte, including embedded zeros.
+fn word_match(raw:Reg[10],word:Reg[10]) -> U64
+    witness(raw=[6,114,101,115,120,108,116,0,0,0],word=[6,114,101,115,117,108,116,0,0,0])
+    requires 0<=raw[0]
+    ensures result==select(raw[0]<=0,0,select(raw[0]<=9,
+        fold(i in 0..10,ok:U64=1 => select(raw[i]==word[i],ok,0)),0))
+{
+    let exact=fold(i in 0..10,ok:U64=1 => select(raw[i]==word[i],ok,0));
+    return select(raw[0]<=0,0,select(raw[0]<=9,exact,0));
+}
+
+// Add one position without overwriting a prior definition in that table.
+// Failure returns the previous row unchanged.
+fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
+    witness(table=1,pos=23,old=[14,0,0])
+    requires old[0]<=20 && old[1]<=33 && old[2]<=3
+    ensures result==[
+        select(pos<=0,0,select(table<=0,select(pos<=20,select(old[0]<=0,1,0),0),
+            select(table==1,select(pos<=33,select(old[1]<=0,1,0),0),
+            select(table==2,select(pos<=3,select(old[2]<=0,1,0),0),0)))),
+        select(table<=0,select(old[0]<=0,select(pos<=20,pos,0),old[0]),old[0]),
+        select(table==1,select(old[1]<=0,select(pos<=33,pos,0),old[1]),old[1]),
+        select(table==2,select(old[2]<=0,select(pos<=3,pos,0),old[2]),old[2])]
+{
+    let a=select(pos<=20,select(old[0]<=0,1,0),0);
+    let b=select(pos<=33,select(old[1]<=0,1,0),0);
+    let c=select(pos<=3,select(old[2]<=0,1,0),0);
+    let ok=select(pos<=0,0,select(table<=0,a,select(table==1,b,select(table==2,c,0))));
+    return [ok,
+        select(table<=0,select(old[0]<=0,select(pos<=20,pos,0),old[0]),old[0]),
+        select(table==1,select(old[1]<=0,select(pos<=33,pos,0),old[1]),old[1]),
+        select(table==2,select(old[2]<=0,select(pos<=3,pos,0),old[2]),old[2])];
+}
+
+// Apply a whole-word hit to all three vocabularies.
+fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[3]
+    witness(hit=1,operand=8,body=8,header=0)
+    requires hit<=1 && operand<=20 && body<=33 && header<=3
+    ensures result==[select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0)]
+{
+    return [select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0)];
+}
+
+// A table address always fits even for an invalid ordinal.
+fn address(table:U64,pos:U64) -> U64
+    witness(table=2,pos=3) requires 0<=table
+    ensures result==select(table==1,34,select(table==2,68,0))+select(pos<=33,pos,0)
+{
+    return select(table==1,34,select(table==2,68,0))+select(pos<=33,pos,0);
+}
+
+// Decide before writing anything. Reject, append an entry, or reuse one.
+fn install(slot:U64,id:U64,count:U64,exact:U64,ok:U64,prior:U64) -> Reg[2]
+    witness(slot=9,id=0,count=1,exact=0,ok=1,prior=0)
+    requires 0<=slot
+    ensures result==[
+        select(slot==0,0,select(ok==1,select(prior==0,
+            select(id==0,select(count<=255,1,0),select(exact==1,2,0)),0),0)),
+        select(id==0,count,id)]
+{
+    let action=select(id==0,select(count<=255,1,0),select(exact==1,2,0));
+    return [select(slot==0,0,select(ok==1,select(prior==0,action,0),0)),select(id==0,count,id)];
+}
+
+// The middle two fragments form a single table. Only a complete
+// table can advance to the next one. Action 3 commits the final word.
+fn finish(g:U64,n:U64) -> U64
+    witness(g=3,n=3)
+    requires g<=3 && n<=34
+    ensures result==select(g==0,select(n==20,2,0),select(g==1,2,
+        select(g==2,select(n==33,2,0),select(n==3,3,0))))
+{
+    return select(g==0,select(n==20,2,0),select(g==1,2,
+        select(g==2,select(n==33,2,0),select(n==3,3,0))));
+}
+
+// Operands, both halves of the body vocabulary and the header.
+fn spelling(g:U64,i:U64) -> U64
+    witness(g=2,i=1) requires g<=3 && i<=128
+    ensures result==select(g<=0,byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>"),
+        select(g<=1,byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
+        select(g<=2,byte(i,"ensures result . 0 ==> exists => && forall in .. requires"),byte(i,"-> bool witness"))))
+{
+    return select(g<=0,byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>"),
+        select(g<=1,byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
+        select(g<=2,byte(i,"ensures result . 0 ==> exists => && forall in .. requires"),byte(i,"-> bool witness"))));
+}
+
+// A zero output byte commits one word. Only the body continues across
+// the end of the second fragment. Group four ends the stream.
+// Reject (0), append (1), register (2) or register and finish (3).
+fn dictionary(g:U64,i:U64,n:U64,c:U64,len:U64) -> Reg[7]
+    witness(g=1,i=3,n=1,c=32,len=3)
+    requires g<=3 && i<=128 && n<=34 && c<=255 && len<=9
+    ensures result==[
+        select(c==0,g+1,g),select(c==0,0,i+1),
+        select(c==0,select(g==1,n+1,1),select(c==32,n+1,n)),
+        select(g<=0,0,select(g<=2,1,2)),n,select(c==32,0,c),
+        select(n<=33,select(c==0,finish(g,n),select(c==32,2,select(len<=8,1,0))),0)]
+{
+    let carry=select(g==1,n+1,1);
+    let next=select(c==0,carry,select(c==32,n+1,n));
+    let table=select(g<=0,0,select(g<=2,1,2));
+    let b=select(c==32,0,c);
+    let action=select(n<=33,select(c==0,finish(g,n),select(c==32,2,select(len<=8,1,0))),0);
+    return [select(c==0,g+1,g),select(c==0,0,i+1),next,table,n,b,action];
+}

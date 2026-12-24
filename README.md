@@ -2020,7 +2020,7 @@ tokens and a bounded span. Rust pairs offsets from the same stream,
 selects the read operation and restores checkpoints. These proofs
 leave the full parse unproved.
 
-For the three fixed word lists, [Omega](bootstrap/terminal.omega) picks
+For the three fixed word lists, [Omega](bootstrap/vocabulary.omega) picks
 a candidate slot using `first + 3 * last + 7 * length` in bytes. Empty
 tokens and tokens longer than nine bytes miss the table. This limit
 applies only to the fixed words. Longer identifiers remain valid.
@@ -2030,7 +2030,7 @@ every byte before accepting a candidate.
 The production [front end](src/front.rs) can parse source into typed SSA
 without the Rust writer, solver, circuits or proof generator. Its
 [syntax module](src/syntax.rs) and [SSA definitions](src/ir.rs) use the
-generated modules for `tokens`, `scanner`, `text`, `terminal`, `word`, `decl`,
+generated modules for `tokens`, `scanner`, `text`, `vocabulary`, `terminal`, `word`, `decl`,
 `validation`, `body`, `operand`, `wiring`, `ssa` and `expr`. The full compiler
 reuses these definitions through [column.rs](src/column.rs). Omega selects
 identifier, type and decimal checks for a declaration. A missing semicolon
@@ -2049,24 +2049,26 @@ same production build and Verus check. Rust still traverses the tables
 and dispatches the generated actions.
 
 The production [lexer](src/lexer.rs) reads source bytes with just four
-generated modules (`tokens`, `text`, `scanner` and `terminal`). It can build
+generated modules (`tokens`, `text`, `scanner` and `vocabulary`). It can build
 without the parser or backends. Rust supplies byte windows, stores tokens
 and executes the generated actions. Omega decides when to complete a
 Unicode unit and when to write its UTF-8 bytes. The parser consumes this
 same token stream. A standalone lexer covers only the first step of
 rebuilding a compiler module.
 
-[Omega](bootstrap/scanner.omega) reads four fragments, separates words
-and assigns positions in three tables. The second body fragment continues
-at 22 with `ensures`. The two marks for `result` (operand 14 and body 23)
-refer to one spelling. Parsing, result binding and diagnostics share this
-index. Rust stores the bytes and uses the generated positions for lookup.
-A duplicate mark, out-of-range position or collision leaves the table
-unchanged. Omega lets a nine-byte word end at a delimiter and rejects a
-tenth byte or a 34th position. [Verus](src/lexer.rs) checks stream progress, bounds, slot
-selection and the lookup of every registered spelling in both directions.
-The exact words and their intended order are checked against independent
-examples. The host still initializes the index and formats diagnostic text.
+[Omega](bootstrap/vocabulary.omega) reads four fragments into three word
+lists. Body positions continue from 21 (`-`) to 22 (`ensures`) across
+the middle two fragments. Operand 14 and body 23 share the spelling
+`result`. Omega selects a reverse slot and decides whether to append,
+reuse or reject an entry. Rust stores bytes and marks only after acceptance.
+Collisions and duplicate positions leave both indexes unchanged.
+
+A ninth byte fits, a tenth fails. Only the last header word can finish
+registration. [Verus](src/lexer.rs) checks progress and both directions
+of lookup. On success every required slot has a nonempty spelling, covering
+20 operands, 33 body marks and 3 header marks. Ending before the header
+violates that contract. Independent tests check the actual spellings and
+order. Rust initializes the index and formats diagnostics.
 
 The [prefix rule](bootstrap/expr.omega) also advances qualified paths and
 decimal literals. Each step consumes one item or stops at the current
