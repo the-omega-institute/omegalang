@@ -332,7 +332,7 @@ tokens, operand sources, saved stack prefix and operand order. One loop
 uses [reduction](bootstrap/expr.omega) to read an operand, apply
 pending arithmetic, or check a delimiter. For `x + (y - z)`, the outer
 addition must wait for the grouped value. Rust holds the stack and
-dispatches typed requests. Without reading tokens or advancing a fold,
+passes the typed operands to the evaluator. Without reading tokens or advancing a fold,
 each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
 assumes the host supplies the actual tokens.
@@ -347,8 +347,15 @@ and parameter 2. Swapping them violates the return contract even when
 the words happen to be equal. The proof depends on the typed operation
 supplying the correct value. These records are erased before execution.
 
-One call to the evaluator handles table reads, calls with no arguments
-and requests from the reducer for arithmetic, selection, bytes or calls.
+[Omega](bootstrap/body.omega) routes each request from the evaluator.
+Two operands select addition or subtraction. Four select a comparison
+and two arms. With no pair, the request carries a table or a call.
+A call whose argument and result layout fails to match its schedule
+stops before expansion. Rust supplies the operands, reads tables and
+executes the chosen action. Verus checks that a comparison error
+precedes an arm error and that a pair error leaves the SSA trace empty.
+After successful pairing, only a recorded host error can stop the operation.
+
 Both sides of a comparison take their mode from the same contract scope.
 Verus checks the argument width against the active fold declaration
 or the enclosing expression, and follows the mode through selection.
