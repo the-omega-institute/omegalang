@@ -5377,6 +5377,7 @@ impl<'s> Expression<'s> {
     {
         let f = &mut self.frame;
         let at = c.position;
+        let tokens = c.tokens;
         let (action,count) = plan;
         if count != 0 {
             c.tokens = &c.tokens[count..];
@@ -5386,12 +5387,12 @@ impl<'s> Expression<'s> {
             Child::Fetch | Child::Return => unreachable!(),
             Child::Apply => {
                 let (x, op, token) = f.pending.take().unwrap();
-                return Ok(ExprStep::Request(EvalRequest::Apply(token, op, [value, x])));
+                ExprStep::Request(EvalRequest::Apply(token, op, [value, x]))
             }
             Child::Reject => return Err(ExprError::Delimiter),
             Child::Extend(op) => {
                 f.pending = Some((value, op, at));
-                return Ok(ExprStep::Read);
+                ExprStep::Read
             }
             Child::Resume => ExprStep::Resume(value),
 
@@ -5399,7 +5400,7 @@ impl<'s> Expression<'s> {
             Child::Save(next) => {
                 f.state = next;
                 self.saved.push(value);
-                return Ok(ExprStep::Read);
+                ExprStep::Read
             }
             Child::Select(eq) => {
                 let stack = &mut self.saved;
@@ -5410,7 +5411,7 @@ impl<'s> Expression<'s> {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };
                 match reg.lane(c, value)? {
                     Some(register) => ExprStep::Resume(register),
-                    None => return Ok(ExprStep::Read),
+                    None => ExprStep::Read,
                 }
             }
             Child::Byte => ExprStep::Request(EvalRequest::Read(f.token,TableRead {
@@ -5441,7 +5442,7 @@ impl<'s> Expression<'s> {
                     Some(CallItem::Argument(mark,_)) => {
                         f.work = Work::Argument(call);
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        return Ok(ExprStep::NextArgument);
+                        ExprStep::NextArgument
                     }
                     Some(CallItem::Close(mark)) => {
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
@@ -5465,12 +5466,19 @@ impl<'s> Expression<'s> {
                 if event == 3 {
                     f.work = Work::Fold(index as usize, count, ty);
                     if let Child::Start(next) = action { f.state = next; }
-                    return Ok(ExprStep::Fold(Some(done), value));
+                    ExprStep::Fold(Some(done), value)
+                } else {
+                    ExprStep::Fold(None, value)
                 }
-                ExprStep::Fold(None, value)
             }
         };
-        self.restore();
+        // Pending arithmetic consumes nothing, even when the next token is a close.
+        let consumed = c.position - at;
+        let last = if consumed == 0 { 0 } else { tokens[consumed - 1].operand };
+        let again = matches!(step, ExprStep::Fold(Some(_), _));
+        if generated_terminal::omega_unwind([last, again as u64]).1[0] == 1 {
+            self.restore();
+        }
         Ok(step)
     }
 }
