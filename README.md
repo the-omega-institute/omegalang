@@ -337,6 +337,14 @@ each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
 assumes the host supplies the actual tokens.
 
+For a direct read, Verus relates the returned value to the original
+tokens and visible bindings, including the current fold index and state.
+For `[7,q[1],q[0],q[i]]`, the literal retains its value, the fixed
+slots retain their SSA operands and widths, and the dynamic request
+retains the table, index and starting token. With `q=[7,7]` the values
+alone hide a swapped slot. With `q=[2,5]` and `i=0` the result must be
+`[7,5,2,2]`. The proof covers the request up to the table lookup.
+
 When Omega selects return, the loop delivers the ready value without
 consuming the next token. Verus tracks its scalar or register shape,
 width and ordered SSA operands from the read, completed fold or typed

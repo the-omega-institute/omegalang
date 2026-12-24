@@ -13169,6 +13169,27 @@ fn aliases_cannot_hide_builtin_types_or_widen_results() {
 }
 
 #[test]
+fn fetched_literals_and_slots_keep_distinct_origins_even_at_equal_witnesses() {
+    let src = "fn origins(p:Reg[2],i:U64)->Reg[5] witness(p=[7,7],i=1)
+        requires p[0]<=7 && p[1]<=7 && i<=1
+        ensures result==[7,p[1],p[0],p[i],1<<3]
+        { let q=p; return [7,q[1],q[0],q[i],1<<3]; }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for x in 0..=7 {
+        for y in 0..=7 {
+            for i in 0..=1 {
+                let args = [x, y, i];
+                let expected = (true, vec![7, y, x, args[i as usize], 8]);
+                assert_eq!(native::interpret(&f, &args).unwrap(), expected);
+                assert_eq!(circuit.observe(&args).unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn mixed_operand_scopes_feed_the_same_ssa_operands() {
     let header = "module base;
         fn pick(a:U64,b:U64)->U64 witness(a=1,b=2) requires a<=255 && b<=255
