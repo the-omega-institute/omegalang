@@ -7060,10 +7060,10 @@ fn expression_reduction_owns_only_its_separators() {
         let source = if text.is_empty() { String::new() } else { format!("{text} rest") };
         let tokens = front::lex(&source).unwrap();
         let c = Cursor { tokens: &tokens, position: 4096 - tokens.len() };
-        for state in 1..=11 {
-            for flags in 0..16 {
-                let (reg, eq, pending, ready) =
-                    (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, flags & 8 != 0);
+        for state in 1..=14 {
+            for flags in 0..8 {
+                let (reg, pending, ready) =
+                    (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
                 let expected = match (text, state) {
                     _ if !ready => (Fetch, 0),
                     _ if pending => (Apply, 0),
@@ -7071,10 +7071,12 @@ fn expression_reduction_owns_only_its_separators() {
                     ("-", _) => (Extend(Op::Sub), 1),
                     (_, 1) => (Return, 0),
                     (")", 2) => (Resume, 1),
-                    ("<=" | "==", 3) | (",", 4) if reg => (InvalidComparison, 1),
-                    ("<=" | "==", 3) => (Save(4, text == "=="), 1),
-                    (",", 4 | 5) => (Save(state + 1, eq), 1),
-                    (")", 6) => (Select(eq), 1),
+                    ("<=" | "==", 3) | (",", 4 | 12) if reg => (InvalidComparison, 1),
+                    ("<=", 3) => (Save(4), 1),
+                    ("==", 3) => (Save(12), 1),
+                    (",", 4 | 5 | 12 | 13) => (Save(state + 1), 1),
+                    (")", 6) => (Select(false), 1),
+                    (")", 14) => (Select(true), 1),
                     (_, 7) => (Lane, 0),
                     (_, 8) => (Byte, 0),
                     (_, 9) => (Argument, 0),
@@ -7082,7 +7084,7 @@ fn expression_reduction_owns_only_its_separators() {
                     (_, 11) => (Update, 0),
                     _ => (Reject, 0),
                 };
-                assert_eq!(c.reduction(state,reg,eq,pending,ready), expected,
+                assert_eq!(c.reduction(state,reg,pending,ready), expected,
                     "{text:?} in state {state}, flags {flags}");
             }
         }
@@ -10912,12 +10914,12 @@ fn selection_partial_match_keeps_only_complete_pairs() {
         let slot = nodes.len();
         assert_eq!(idx.record(&mut nodes,n,0,0,&mut WordCache::Off),Intern::Append(slot));
     }
-    assert_eq!(cond.projected(&idx,&mut views,false,&out,2),None);
+    assert_eq!(cond.selection(&out,false,2,nodes.len(),nodes.len(),&idx,&mut views).0,None);
     assert_eq!(views.get(Temp(1)),Some(Temp(2)));
     assert_eq!(views.get(Temp(2)),Some(Temp(1)));
     assert_eq!(views.get(Temp(0)),None);
     assert_eq!(idx.record(&mut nodes,cmp(3,5),0,0,&mut WordCache::Off),Intern::Append(3));
-    assert_eq!(cond.projected(&idx,&mut views,false,&out,2),Some(vec![Temp(2),Temp(3)]));
+    assert_eq!(cond.selection(&out,false,2,nodes.len(),nodes.len(),&idx,&mut views).0,Some(vec![Temp(2),Temp(3)]));
     assert_eq!(views.get(Temp(3)),None);
 }
 
@@ -15609,4 +15611,55 @@ fn expression_scope_restores_outer_width_and_reuses_both_projections() {
     let swapped = src.replace("return select(k==0,[256,257],[257,256])",
                               "return select(k==0,[257,256],[256,257])");
     assert!(proof::validate(&front::parse(&swapped).unwrap()[0]).is_err());
+}
+
+#[test]
+fn selection_only_retries_a_scalar_under_the_original_success_contract() {
+    use column::{Atom::*, Intern, Node::Select, WordCache, Value};
+    let v = |a| Value { reg:false, bits:8, lanes:vec![a] };
+    let (x,y,on,off)=(v(Param(0)),v(Const(7)),v(Const(2)),v(Const(4)));
+    let cond = column::pair(&x,&y,8).unwrap();
+    let out = column::pair(&on,&off,8).unwrap();
+    let mut nodes = Vec::new();
+    let mut idx = column::node_index();
+    for (i, node) in [
+        Select { left:Param(0),right:Const(7),yes:Const(1),no:Const(0) },
+        Select { left:Const(1),right:Temp(0),yes:Const(2),no:Const(4) },
+        Select { left:Param(0),right:Const(7),yes:Const(2),no:Const(4) },
+    ].into_iter().enumerate() {
+        assert_eq!(idx.record(&mut nodes,node,0,0,&mut WordCache::Off),Intern::Append(i));
+        for mode in 0..=4 {
+            for n in [nodes.len()-1,nodes.len()] {
+                let mut views = column::projections();
+                let eligible = (mode==2 || mode==3) && n==nodes.len();
+                let (hit,retry) = cond.selection(&out,false,mode,n,nodes.len(),&idx,&mut views);
+                assert_eq!(hit, (eligible && i==1).then(||vec![Temp(1)]));
+                assert_eq!(retry, eligible && i==2);
+                assert_eq!(views.get(Temp(2)), (eligible && i==2).then_some(Temp(1)));
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_selection_uses_the_equivalent_scalar_only_for_its_own_lane() {
+    let source = r#"fn nested(n:Nat[1])->Nat[8] witness(n=1) requires n<=1
+        ensures result==select(select(n==1,3,4)<=3,7,8)
+    {
+        let direct = select(n==1,3,4);
+        let grouped = select(n==1,[3,5],[4,6]);
+        return select(grouped[0]<=3,7,8);
+    }"#;
+    let f = front::parse(source).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let cert = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
+    for (n, value) in [(0, 8), (1, 7)] {
+        let expected = (true, vec![value]);
+        assert_eq!(native::interpret(&f, &[n]).unwrap(), expected);
+        assert_eq!(cert.observe(&[n]).unwrap(), expected);
+    }
+    let other = source.replace("grouped[0]", "grouped[1]");
+    assert_eq!(front::parse(&other).and_then(|fs| proof::validate(&fs[0])).unwrap_err(),
+               "PROOF_GAP: unsupported contract or unmatched expression");
 }
