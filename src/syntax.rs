@@ -1744,21 +1744,6 @@ impl<'a> Cursor<'a> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 4, look <= 33,
-    ensures
-        mode == 0 && look == 15 ==> ext_equal(r, [15u64,2]),
-        mode == 0 && look != 15 ==> ext_equal(r, [16u64,1]),
-        mode == 1 ==> ext_equal(r, [17u64,3]),
-        2 <= mode <= 3 ==> r[0] == (if empty { 34int } else { 0 }) && r[1] == (if look == 17 { 3int }
-            else if mode == 3 && look == 16 { 1 } else if mode == 3 && look == 15 { 2 } else { 0 }),
-        mode == 4 ==> ext_equal(r, [18u64,2]),
-))]
-fn comparison(mode: u64, look: u64, empty: bool) -> [u64; 2] {
-    generated_body::omega_comparison([mode, look, empty as u64]).1
-}
-
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires mode <= 4, look <= 33, prefix <= 64,
     ensures
         r[0] == (if mode == 4 { 27int } else if look == 30 { 30 } else { 0 }),
@@ -2013,16 +1998,26 @@ impl<'a> Cursor<'a> {
             &&& 2 <= mode <= 3 ==> r.unwrap() == (if mark == 17 { 3int }
                 else if mode == 3 && mark == 16 { 1 } else if mode == 3 && mark == 15 { 2 } else { 0 })
         },
-        r.is_err() ==> *final(self) == *old(self),
+        r.is_err() ==> *final(self) == *old(self) && {
+            let mark = if old(self).tokens.len() == 0 { 0u64 } else { old(self).tokens[0].body };
+            match r {
+                Err(ClauseError::Eof) => 2 <= mode <= 3 && old(self).tokens.len() == 0,
+                Err(ClauseError::Header(HeaderError::Body(want))) =>
+                    (mode == 0 && mark != 15 && mark != 16 && want == 16)
+                    || (mode == 1 && mark != 17 && want == 17)
+                    || (mode == 4 && mark != 18 && want == 18),
+                _ => false,
+            }
+        },
     ))]
     fn read_operator(&mut self, mode: u64) -> Result<u64,ClauseError<'a>> {
         let empty = self.tokens.is_empty();
         let look = if empty { 0 } else { self.tokens[0].body };
-        let [token,op] = comparison(mode,look,empty);
-        if token == 34 { return Err(ClauseError::Eof); }
-        let slot = if token == 0 { Slot::Span } else { Slot::Body(token) };
-        if self.take(1,slot).is_err() {
-            return Err(ClauseError::Header(HeaderError::Body(token)));
+        let (_, [error, op]) = generated_body::omega_comparison([mode, look, empty as u64]);
+        match error {
+            0 => { self.take(1, Slot::Span).unwrap(); }
+            34 => return Err(ClauseError::Eof),
+            want => return Err(ClauseError::Header(HeaderError::Body(want))),
         }
         Ok(op)
     }

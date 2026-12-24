@@ -850,6 +850,10 @@ and the combined depth after `&&`. Inner and outer groups share a closing
 loop. A missing `)` leaves the cursor at the first other token or the end.
 Each lane starts at the saved position and depth. A conjunction continues
 in the same lane.
+Omega decides whether to consume a comparison operator or report a
+missing one. Verus checks both outcomes against the actual token. For
+ordinary and successful postconditions an unsupported operator defers
+its diagnostic until after the right operand has been read.
 A strict comparison must match its guard before the buffer is cleared.
 Only the final lane consumes the binder's outer closes.
 The proof assumes nonempty, correctly marked tokens and the binder and

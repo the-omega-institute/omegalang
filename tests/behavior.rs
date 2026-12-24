@@ -14777,6 +14777,14 @@ fn condition_groups_preserve_lane_order_scope_and_strict_complements() {
     assert_eq!(f.guard, [(Param(2),Param(0)), (Param(3),Param(1))]);
     assert_eq!(f.post.len(), 2);
     assert_eq!(f.otherwise.len(), 2);
+    for (from, to, message) in [
+        ("x[i]<=3", "x[i]==bad", r#"PARSE_ERROR: expected <=, got "==""#),
+        ("x[i]<y[i]", "x[i]<=bad", r#"PARSE_ERROR: expected <, got "<=""#),
+        ("result.1==x", "result.1>=bad", r#"PARSE_ERROR: expected ==, got ">=""#),
+        ("result.1[i]==x[i]-y[i]", "result.1[i]<bad", "TYPE_ERROR: unbound bad"),
+    ] {
+        assert_eq!(front::parse(&source.replace(from, to)).unwrap_err(), message);
+    }
     proof::validate(&f).unwrap();
     let b = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
