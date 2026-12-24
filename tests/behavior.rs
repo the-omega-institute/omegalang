@@ -15383,3 +15383,29 @@ fn partial_limb_requires_the_same_inputs_and_active_borrow() {
         assert_eq!(circuit.observe(&input).unwrap(), expect);
     }
 }
+
+#[test]
+fn borrow_evidence_skips_unrelated_bounds_and_preserves_operand_order() {
+    use column::{Atom::{Const, Param, Temp}, Node::Limb, Op::{Add, Sub}, cleared_borrow};
+    let (x,y,carry) = (Param(1),Param(3),Temp(0));
+    let row = |op,x,y,carry,high| Limb { op,x,y,carry,high };
+    let rows = [
+        row(Sub,Param(0),Param(2),Const(0),true),
+        row(Add,x,y,carry,true), row(Sub,x,y,carry,false),
+        row(Sub,y,x,carry,true), row(Sub,x,y,Const(0),true),
+        row(Sub,x,y,carry,true),
+    ];
+    let mut bounds = vec![
+        (Param(5),Const(0)), (Temp(usize::MAX),Const(0)),
+        (Temp(5),Param(0)), (Temp(5),Const(u64::MAX)),
+    ];
+    for i in 0..5 {
+        bounds.push((Temp(i),Const(0)));
+    }
+    assert!(!cleared_borrow(&rows,&bounds,x,y,carry));
+    bounds.push((Temp(5),Const(0)));
+    assert!(!cleared_borrow(&rows[..5],&bounds,x,y,carry));
+    assert!(cleared_borrow(&rows,&bounds,x,y,carry));
+    assert!(cleared_borrow(&rows,&bounds[bounds.len()-1..],x,y,carry));
+    assert!(!cleared_borrow(&rows,&bounds[bounds.len()-1..],y,x,carry));
+}

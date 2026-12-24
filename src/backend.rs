@@ -11393,7 +11393,7 @@ verus! {
 ))]
 pub fn cleared_borrow(prefix: &[Node], bounds: &[(Atom, Atom)], x: Atom, y: Atom, carry: Atom) -> bool {
     let mut i = 0;
-    while i < bounds.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= bounds.len(),
@@ -11403,27 +11403,32 @@ pub fn cleared_borrow(prefix: &[Node], bounds: &[(Atom, Atom)], x: Atom, y: Atom
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((bounds.len() - i,));
-        let (a, ceiling) = bounds[i];
-        if let Atom::Temp(j) = a {
-            if j < prefix.len() && prefix[j].input_borrow() {
-                let (_, left, right, c, _) = prefix[j].ordered();
-                if same_bound((left, right), (x, y)) && same_bound((c, ceiling), (carry, Atom::Const(0))) {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        assert forall|read: spec_fn(Atom) -> u64| #[trigger] checked_borrow(prefix@, bounds@, read)
-                            implies read(x) >= read(y) + read(carry)
-                                && word_output(Op::Sub, Some(false), read(x), read(y), read(carry)) <= read(x) by {
-                            assert(read(bounds@[i as int].0) == 0);
-                            assert(read(Atom::Temp(j)) == word_output(Op::Sub, Some(true), read(x), read(y), read(carry)));
-                        }
+        let Some((row,_,_,next)) = node_step(0,i,bounds.len(),0) else { return false; };
+        let (a, ceiling) = bounds[row];
+        let (src, idx) = key(a);
+        if generated_validation::omega_definition([1,src,idx,prefix.len() as u64]).1[0] == 1 {
+            let j = idx as usize;
+            let (tag, left, right, c, _) = prefix[j].ordered();
+            let (end, l, r, bit) = (key(ceiling), key(left), key(right), key(c));
+            let (u, v, incoming) = (key(x), key(y), key(carry));
+            if generated_rewrite::omega_borrow_match([
+                tag, end.0, end.1, l.0, l.1, r.0, r.1, bit.0, bit.1,
+                u.0, u.1, v.0, v.1, incoming.0, incoming.1,
+            ]).1[0] == 1 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read: spec_fn(Atom) -> u64| #[trigger] checked_borrow(prefix@, bounds@, read)
+                        implies read(x) >= read(y) + read(carry)
+                            && word_output(Op::Sub, Some(false), read(x), read(y), read(carry)) <= read(x) by {
+                        assert(read(bounds@[i as int].0) == 0);
+                        assert(read(Atom::Temp(j)) == word_output(Op::Sub, Some(true), read(x), read(y), read(carry)));
                     }
-                    return true;
                 }
+                return true;
             }
         }
-        i += 1;
+        i = next;
     }
-    false
 }
 
 #[cfg(verus_keep_ghost)]
