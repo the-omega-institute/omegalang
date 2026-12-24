@@ -674,7 +674,7 @@ pub fn row_space(replay: bool, used: usize, count: usize) -> (u64, usize, usize)
 struct ProofOutput {
     value: i128,
     magnitude: u128,
-    name_arity: usize,
+    name: (u64, usize, [usize; 2]),
     mm0: (usize, u64),
     mm1: (usize, u64),
     initial: u64,
@@ -686,6 +686,11 @@ verus! {
     pub open spec fn absolute(n: int) -> int { if n < 0 { -n } else { n } }
 
     impl ProofOutput {
+        spec fn name_ordered(self) -> bool {
+            self.name.0 <= 2 && self.name.1 == (if self.name.0 == 1 { 2int } else { 1 }) &&
+            ext_equal(self.name.2, [1usize, 0])
+        }
+
         spec fn ordered(self) -> bool {
             self.initial == 0 && self.mm0 == (5usize,1u64) &&
             self.mm1 == (if self.value < 0 { 3usize } else { 6usize },2u64) &&
@@ -697,7 +702,7 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2,
-    ensures r.ordered(), r.name_arity == (if slot == 1 { 2int } else { 1 }),
+    ensures r.ordered(), r.name_ordered(), r.name.0 == slot,
         r.value == conversion(c.op,c.x as int,c.y as int,0),
         r.magnitude == absolute(r.value as int),
 ))]
@@ -705,13 +710,13 @@ fn row_output(slot: u64, c: Cell) -> ProofOutput {
     let (_, input) = generated_rewrite::omega_row_input([
         slot, matches!(c.op, Op::Sub) as u64, c.x, c.y,
     ]);
-    let (_, [arity, negative, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1, lo, hi, initial]) =
-        generated_rewrite::omega_row_output(input);
+    let (_, [arity, negative, t, n, a, b, c, p, m, d, e, f, g, h, r0, b0, r1, b1,
+             lo, hi, initial, template, first, second]) = generated_rewrite::omega_row_output(input);
     let magnitude = (hi as u128) * 18446744073709551616u128 + lo as u128;
     ProofOutput {
         value: if negative == 1 { -(magnitude as i128) } else { magnitude as i128 },
         magnitude,
-        name_arity: arity as usize,
+        name: (template, arity as usize, [first as usize, second as usize]),
         mm0: (r0 as usize,b0),
         mm1: (r1 as usize,b1),
         initial,
@@ -867,22 +872,24 @@ fn proof_frame<'a>(out: &mut Vec<u8>, t: &ProofTemplates, form: u64,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot <= 2, plan.name_arity == (if slot == 1 { 2int } else { 1 }),
-    ensures r.is_ok() ==> theorem_name(t@,slot as int,i as int,label@,r.unwrap()@),
+    requires plan.name_ordered(),
+    ensures r.is_ok() ==> theorem_name(t@,plan.name.0 as int,i as int,label@,r.unwrap()@),
         r.is_err() ==> r.unwrap_err() is Layout,
 ))]
-fn trace_name(t: &ProofTemplates, plan: &ProofOutput, slot: u64, i: usize, label: &[u8])
+fn trace_name(t: &ProofTemplates, plan: &ProofOutput, i: usize, label: &[u8])
     -> Result<Vec<u8>, PairError>
 {
     let (index, at) = decimal(i as u128, false);
-    let inputs = [label,&index[at..]];
-    let fields = &inputs[..plan.name_arity];
+    let sources = [&index[at..], label];
+    let (slot, n, [a, b]) = plan.name;
+    let ordered = [sources[a], sources[b]];
+    let fields = &ordered[..n];
     let mut name = Vec::new();
     proof_line(&mut name, t, slot as usize, fields)?;
     #[cfg(verus_keep_ghost)]
     proof! {
         reveal(theorem_name);
-        let ds = inputs[1]@;
+        let ds = sources[0]@;
         assert(digits(ds, i as int));
         assert(ext_equal(Fields::Parts(fields).values(),
             if slot == 1 { seq![label@,ds] } else { seq![label@] }));
@@ -987,7 +994,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
               target: &mut Vec<u8>, proof: &mut Vec<u8>,
               expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<(), PairError> {
     let plan = row_output(slot,c);
-    let name = trace_name(t,&plan,slot,i,label)?;
+    let name = trace_name(t,&plan,i,label)?;
     let n = plan.value;
     expected.clear();
     actual.clear();

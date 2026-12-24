@@ -1320,9 +1320,12 @@ the same name, operation, left operand, right operand and result magnitude.
 For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
-and `@_sound`. Only the middle form consumes an index. For example,
-`add_witness` must keep the label before the suffix because the science repository
-compares theorem names as well as signatures.
+and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the template
+and orders its arguments. Rust supplies the decimal index and label.
+Every name uses the label first. Only the middle form consumes the index.
+For example, reversing the two arguments of `xor_site_trace1` gives
+`1_tracexor_site`. Both files can agree on that spelling and still fail
+when the MM1 compiler reads the name.
 
 For a witness file and for every replay part, [proof_frame](bootstrap/emit.omega)
 selects the raw MM0 prefix and the ordered fields of the MM1 opening.
