@@ -583,6 +583,38 @@ pub fn omega_returned(x: [u64; 4]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 20u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (15u64 as int) <= (x[0] as int) { 7u64 as int } else { x[0] as int };
+                let t1 = if (x[0] as int) <= (15u64 as int) { t0 as int } else { x[0] as int };
+                let t2 = if (x[0] as int) <= (14u64 as int) { 4u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (11u64 as int) { x[0] as int } else { t2 as int };
+                let t4 = if (x[0] as int) <= (6u64 as int) { 4u64 as int } else { t3 as int };
+                let t5 = if (x[0] as int) <= (3u64 as int) { x[0] as int } else { t4 as int };
+                let t6 = if (7u64 as int) <= (x[0] as int) { 0u64 as int } else { x[0] as int };
+                let t7 = if (x[0] as int) <= (7u64 as int) { t6 as int } else { x[0] as int };
+                let t8 = if (15u64 as int) <= (x[0] as int) { 1u64 as int } else { t7 as int };
+                let t9 = if (x[0] as int) <= (15u64 as int) { t8 as int } else { t7 as int };
+                r.1[0] == t5 && r.1[1] == t9
+            },
+))]
+pub fn omega_child(x: [u64; 1]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 20u64);
+    let t0 = if 15u64 <= x[0] { 7u64 } else { x[0] };
+    let t1 = if x[0] <= 15u64 { t0 } else { x[0] };
+    let t2 = if x[0] <= 14u64 { 4u64 } else { t1 };
+    let t3 = if x[0] <= 11u64 { x[0] } else { t2 };
+    let t4 = if x[0] <= 6u64 { 4u64 } else { t3 };
+    let t5 = if x[0] <= 3u64 { x[0] } else { t4 };
+    let t6 = if 7u64 <= x[0] { 0u64 } else { x[0] };
+    let t7 = if x[0] <= 7u64 { t6 } else { x[0] };
+    let t8 = if 15u64 <= x[0] { 1u64 } else { t7 };
+    let t9 = if x[0] <= 15u64 { t8 } else { t7 };
+    (true, [t5, t9])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 4u64 && x[1] <= 1u64 && x[2] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

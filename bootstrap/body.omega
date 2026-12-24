@@ -234,6 +234,17 @@ fn returned(fail:U64,nodes:U64,shape:U64,ready:U64) -> U64
     return select(fail==1,select(nodes==0,fallback,2),ordinary);
 }
 
+// Normalize both select paths of expr.reduction. States 4..6 and
+// 12..14 save a value. Closures 7 and 15 carry the comparison flag.
+fn child(a:U64) -> Reg[2]
+    witness(a=15) requires a<=20
+    ensures result==[select(a<=3,a,select(a<=6,4,select(a<=11,a,
+        select(a<=14,4,select(a==15,7,a))))),select(a==15,1,select(a==7,0,a))]
+{
+    let high=select(a<=14,4,select(a==15,7,a));
+    return [select(a<=3,a,select(a<=6,4,select(a<=11,a,high))),select(a==15,1,select(a==7,0,a))];
+}
+
 // Count values in reverse stack order. With none, the flag distinguishes
 // a call from a table read. Reject a misaligned call before expansion.
 // With two or four, the flag selects subtraction or equality respectively.

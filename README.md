@@ -337,6 +337,12 @@ each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
 assumes the host supplies the actual tokens.
 
+For a nested `select`, [child](bootstrap/body.omega) tells the parser
+which state to save and whether the closing comparison uses `<=` or `==`.
+For example, `select(3==4,7,0)` must return 0. Losing the comparison
+and using `<=` would return 7. Rust consumes the tokens and restores the
+parent frame.
+
 For a direct read, Verus relates the returned value to the original
 tokens and visible bindings, including the current fold index and state.
 For `[7,q[1],q[0],q[i]]`, the literal retains its value, the fixed
