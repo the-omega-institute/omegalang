@@ -2591,14 +2591,14 @@ pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) 
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn statement_plan(look: u64, branch: u64, r: [u64;13]) -> bool {
-        &&& r[0] <= 2 && r[1] <= 4 && r[2] <= 3
+    pub open spec fn statement_plan(look: u64, branch: u64, r: [u64; 16]) -> bool {
+        &&& r[0] <= 2 && 4 <= r[1] <= 7 && 8 <= r[2] <= 10
         &&& look == 14 ==> r[0] == 0
-        &&& look == 1 ==> ext_equal(r, [1u64,3,1,1,40,2,8,3,if branch == 0 {10} else {3},10,1,2,3])
+        &&& look == 1 ==> ext_equal(r, [1u64,6,8,1,40,2,8,3,if branch == 0 {10} else {3},10,1,2,3,7,10,12])
         &&& look != 1 && look != 14 ==> match branch {
-            0 => ext_equal(r, [2u64,1,2,4,5,7,8,3,10,10,1,3,0]),
-            1 => ext_equal(r, [2u64,4,3,4,5,6,8,9,3,10,1,3,0]),
-            _ => ext_equal(r, [2u64,4,3,4,5,7,8,9,3,10,1,3,0]),
+            0 => ext_equal(r, [2u64,4,9,4,5,7,8,3,10,10,1,2,3,7,10,11]),
+            1 => ext_equal(r, [2u64,7,10,4,5,6,8,9,3,10,1,2,3,7,10,11]),
+            _ => ext_equal(r, [2u64,7,10,4,5,7,8,9,3,10,1,2,3,7,10,11]),
         }
     }
 }
@@ -2607,7 +2607,7 @@ verus! {
     requires look <= 33, branch <= 2,
     ensures statement_plan(look,branch,r),
 ))]
-fn statement(look: u64, branch: u64) -> [u64; 13] {
+fn statement(look: u64, branch: u64) -> [u64; 16] {
     generated_body::omega_statement([look, branch]).1
 }
 
@@ -2904,10 +2904,10 @@ impl<'a> Cursor<'a> {
             let err = r.unwrap_err();
             let rows = final(log)@;
             let failure = final(fault)@;
-            let pre = code@.subrange(3,3+code[1] as int);
-            let post = code@.subrange(7,7+code[2] as int);
+            let pre = code@.subrange(3,code[1] as int);
+            let post = code@.subrange(7,code[2] as int);
             let scope = *old(names);
-            let start = old(self).position + code[1];
+            let start = old(self).position + pre.len();
             if code[0] == 0 {
                 &&& err == StatementError::Loop && *final(self) == *old(self) && *final(names) == scope
                 &&& failure.is_none() && rows == old(log)@
@@ -2965,7 +2965,7 @@ impl<'a> Cursor<'a> {
         },
     ))]
     fn read_statement<'s,H: EvalHost>(&mut self, names: &mut Symbols<Value>,
-        host: &mut H, used: &mut bool, code: [u64;13], env: EvalScope<'s>,
+        host: &mut H, used: &mut bool, code: [u64; 16], env: EvalScope<'s>,
         #[cfg(verus_keep_ghost)] branch: u64,
         #[cfg(verus_keep_ghost)] log: &mut Ghost<LocalRows>,
         #[cfg(verus_keep_ghost)] fault: &mut Ghost<LocalFailure<'s>>)
@@ -2973,14 +2973,18 @@ impl<'a> Cursor<'a> {
     {
         #[cfg(verus_keep_ghost)]
         let ts = self.tokens;
-        if code[0] == 0 { return Err(StatementError::Loop); }
-        let captured = self.statement_marks(&code[3..3 + code[1] as usize],env.binding)?;
+        let [kind,pre_end,post_end, _,_,_,_, _,_,_, _,_, pre,post,start,stop] = code;
+        if kind == 0 { return Err(StatementError::Loop); }
+        let prefix = &code[pre as usize..pre_end as usize];
+        let suffix = &code[post as usize..post_end as usize];
+        let captured = self.statement_marks(prefix,env.binding)?;
         #[cfg(verus_keep_ghost)]
         let head: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
         let mut result: Option<Value> = None;
-        // The last three slots schedule the expression, optional binding and suffix.
-        let mut pc = 10usize;
-        while code[pc] != 3 {
+        let first = start as usize;
+        let end = stop as usize;
+        let mut pc = first;
+        while pc < end {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
@@ -2988,19 +2992,21 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(well_marked(*self) && marked_types(*self) && suffix_of(*old(self),*self)),
                 verus_proof_expr!(branch <= 2 && code[0] != 0 &&
                     statement_plan(if ts.len() == 0 { 0 } else { ts[0].body },branch,code)),
-                verus_proof_expr!(head@.position == old(self).position + code[1] && ts.len() >= code[1]),
-                verus_proof_expr!(forall|i:int| 0 <= i < code[1] ==>
+                verus_proof_expr!(prefix.len() == code[1] - 3 && ts.len() >= prefix.len()),
+                verus_proof_expr!(head@.position == old(self).position + prefix.len()),
+                verus_proof_expr!(forall|i:int| 0 <= i < prefix.len() ==>
                     statement_match(#[trigger] ts[i],code[3+i],env.binding)),
                 verus_proof_expr!(captured == if code[0] == 1 { Some(ts[1].raw) } else { None }),
-                verus_proof_expr!(10 <= pc <= 12 && (pc == 12 ==> code[0] == 1)),
+                verus_proof_expr!(first <= pc <= end && first == 10 && end == if code[0] == 1 { 12usize } else { 11usize }),
                 verus_proof_expr!(names.readable() && env.ready() && (*old(used) ==> *used)),
                 verus_proof_expr!(fault@.is_none() && old(fault)@.is_none()),
                 verus_proof_expr!(statement_state(pc,old(names).snapshot(),names,head@,*self,ts@,&result,
                     old(log)@,log@)),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(12 - pc);
-            match code[pc] {
+            verus_builtin::decreases(end - pc);
+            let (_,slot,_,next) = node_step(first,pc,end,0).unwrap();
+            match code[slot] {
                 1 => {
                     let scope = OperandScope { names, lane: None, env };
                     #[cfg(verus_keep_ghost)]
@@ -3020,7 +3026,7 @@ impl<'a> Cursor<'a> {
                             #[cfg(verus_keep_ghost)]
                             proof! {
                                 assert(log@ == old(log)@ && *names == *old(names));
-                                assert(fault@.is_some() && fault@.unwrap().0 == old(self).position + code[1]
+                                assert(fault@.is_some() && fault@.unwrap().0 == old(self).position + prefix.len()
                                     && fault@.unwrap().1 == *old(names) && fault@.unwrap().2 == e);
                             }
                             return Err(StatementError::Expression(e));
@@ -3072,11 +3078,11 @@ impl<'a> Cursor<'a> {
                     }
                 }
             }
-            pc += 1;
+            pc = next;
         }
         #[cfg(verus_keep_ghost)]
         let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
-        self.statement_marks(&code[7..7 + code[2] as usize],env.binding)?;
+        self.statement_marks(suffix,env.binding)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             suffix_step(*old(self),tail@,*self);
@@ -3210,7 +3216,7 @@ impl<'a> Cursor<'a> {
 }
 
 pub(crate) struct Procedure {
-    pub(crate) code: [u64; 33],
+    pub(crate) code: [u64; 35],
     pub(crate) at: usize,
 }
 
@@ -3288,10 +3294,11 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires look <= 33,
     ensures r.valid(), r.body_shape(), r.at == 2, r.code[32] == (if look == 14 { 0int } else { 1 }),
+        r.code[34] == 0,
         look == 14 ==> r.code[0] == 3 && r.code[1] == 3 &&
             r.code[2] == (if !pair && !reg && same && inputs == 1 { 44int } else { 45 }),
         look != 14 && pair ==> ext_equal(r.code, [32u64,11,11,40,12,41,13,12,42,10,46,
-            22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,1]),
+            22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,1,2,0]),
         look != 14 && !pair ==> r.code@.take(7) == seq![7u64,4,43,46,22,40,44],
 ))]
 pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
@@ -3315,7 +3322,7 @@ pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: b
         if look != 14 && !pair { assert(ext_equal(code@.take(4),seq![7u64,4,43,46])); }
         if look != 14 && pair { assert(ext_equal(code@.take(11),seq![32u64,11,11,40,12,41,13,12,42,10,46])); }
     }
-    Procedure { code, at: 2 }
+    Procedure { code, at: code[33] as usize }
 }
 
 impl Procedure {
@@ -3986,10 +3993,14 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures ext_equal(r, loop_codes(post@)),
+    ensures ext_equal(r@.take(26), loop_codes(post@)@),
+        r[26] == if post.len() > 2 && post[2].body == 17 { 1u64 } else { 0u64 },
 ))]
-fn countdown(post: &[Token<'_>]) -> [u64; 26] {
-    generated_body::omega_countdown([body_mark(post, 2)]).1
+fn countdown(post: &[Token<'_>]) -> [u64; 27] {
+    let codes = generated_body::omega_countdown([body_mark(post, 2)]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(codes@.take(26), loop_codes(post@)@)); }
+    codes
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4027,15 +4038,16 @@ impl<'a> Cursor<'a> {
         -> Result<Countdown, LoopError<'a>>
     {
         let body = self.tokens;
-        let codes = countdown(post);
-        let mut values = [0, 0, 0, 1];
+        let plan = countdown(post);
+        let codes = &plan[..plan.len() - 1];
+        let mut values = [0, 0, 0, plan[plan.len() - 1]];
         let mut i = 0;
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(*self == *old(self)), verus_proof_expr!(body == self.tokens),
                 verus_proof_expr!(self.position + body.len() <= 4096),
-                verus_proof_expr!(ext_equal(codes, loop_codes(post@))),
+                verus_proof_expr!(codes@ == loop_codes(post@)@),
                 i <= 26, verus_proof_expr!(i <= 22 ==> i <= body.len()),
                 verus_proof_expr!(i >= 22 ==> body.len() >= 22 && i <= 22 + post.len()),
                 verus_proof_expr!(forall|k: int| 0 <= k < i ==>
@@ -4043,7 +4055,7 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(i > 3 ==> Some(values[0]) == loop_at(body@, post@, 3, name.spec_bytes(), binding)),
                 verus_proof_expr!(i > 7 ==> Some(values[1]) == loop_at(body@, post@, 7, name.spec_bytes(), binding)),
                 verus_proof_expr!(i > 15 ==> Some(values[2]) == loop_at(body@, post@, 15, name.spec_bytes(), binding)),
-                verus_proof_expr!(i <= 25 || post[2].body == 17 ==> values[3] == 1),
+                verus_proof_expr!(post.len() > 2 && post[2].body == 17 ==> values[3] == 1),
                 verus_proof_expr!(i > 25 && post[2].body != 17 ==>
                     Some(values[3]) == loop_at(body@, post@, 25, name.spec_bytes(), binding)),
             ]);
@@ -8124,7 +8136,7 @@ fn definition<'a,H: Diagnostics>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
     name: &str, binding: Option<(&[u8],u64)>, key: &[u8], reader: &mut BodyRead<'_,H>, used: &mut bool)
     -> Result<Definition,ContractError<'a>>
 {
-    let look = if body.tokens.is_empty() { 0 } else { body.tokens[0].body };
+    let look = body_mark(body.tokens,0);
     let plan = procedure(look,pair,inputs,ret.reg,same);
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -8137,6 +8149,7 @@ fn definition<'a,H: Diagnostics>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
         }
     }
     let keep = plan.code[32] == 1;
+    let state = plan.code[34] as usize;
     match plan.prepare(body,post,ret,prefix,reader,used)? {
         Prepared::Countdown => {
             #[cfg(verus_keep_ghost)]
@@ -8146,7 +8159,7 @@ fn definition<'a,H: Diagnostics>(body: &mut Cursor<'a>, post: &mut Cursor<'a>,
                 Err(e) => return Err(ContractError::Loop(e)),
             };
             let mut result = Vec::new();
-            result.push(Atom::Param(0));
+            result.push(Atom::Param(state));
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(ext_equal(result@,seq![Atom::Param(0)]));

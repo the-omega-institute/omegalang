@@ -159,29 +159,29 @@ fn matches(a:Reg[4],b:Reg[4]) -> U64
     return select(a[0]==b[0],select(a[1]==b[1],right,0),0);
 }
 
-// Action (reject, bind, return), prefix/suffix lengths and their tokens.
-// Slot 40 captures a name. After the prefix read the last three slots.
-// 1 evaluates, 2 binds, 3 checks the suffix and finishes. 0 is unused.
-fn statement(look:U64,branch:U64) -> Reg[13]
+// Kind, exclusive ends of the opening and closing tokens, then the tokens.
+// 40 captures a name. The last four fields locate the two token ranges
+// and the actions between them. Both forms evaluate (1), only let binds (2).
+fn statement(look:U64,branch:U64) -> Reg[16]
     witness(look=4,branch=1) requires look<=33 && branch<=2
     ensures result==[select(look==14,0,select(look==1,1,2)),
-        select(look==1,3,select(branch<=0,1,4)),select(look==1,1,select(branch<=0,2,3)),
+        select(look==1,6,select(branch<=0,4,7)),select(look==1,8,select(branch<=0,9,10)),
         select(look==1,1,4),select(look==1,40,5),select(look==1,2,select(branch==1,6,7)),8,
         select(look==1,3,select(branch<=0,3,9)),select(branch<=0,10,3),10,
-        1,select(look==1,2,3),select(look==1,3,0)]
+        1,2,3,7,10,select(look==1,12,11)]
 {
     let flag=select(branch==1,6,7);
     return [select(look==14,0,select(look==1,1,2)),
-        select(look==1,3,select(branch<=0,1,4)),select(look==1,1,select(branch<=0,2,3)),
+        select(look==1,6,select(branch<=0,4,7)),select(look==1,8,select(branch<=0,9,10)),
         select(look==1,1,4),select(look==1,40,5),select(look==1,2,flag),8,
         select(look==1,3,select(branch<=0,3,9)),select(branch<=0,10,3),10,
-        1,select(look==1,2,3),select(look==1,3,0)];
+        1,2,3,7,10,select(look==1,12,11)];
 }
 
 // Slots 0 and 1 give the exclusive end and first saved-contract slot.
-// Execute from slot 2. Action 46 binds the result after the last block.
-// Slot 32 retains local checks for a block. A loop has its own exit proof.
-fn procedure(look:U64,pair:U64,inputs:U64,reg:U64,same:U64) -> Reg[33]
+// Action 46 binds the result after the last block. The final three fields
+// select local checks, the first action and the countdown result parameter.
+fn procedure(look:U64,pair:U64,inputs:U64,reg:U64,same:U64) -> Reg[35]
     witness(look=11,pair=1,inputs=2,reg=0,same=0)
     requires look<=33 && pair<=1 && reg<=1 && same<=1
     ensures result==[select(look==14,3,select(pair==1,32,7)),
@@ -190,26 +190,26 @@ fn procedure(look:U64,pair:U64,inputs:U64,reg:U64,same:U64) -> Reg[33]
         select(same==1,44,45),45),45),45),select(pair==1,11,43)),
         select(pair==1,40,46),select(pair==1,12,22),select(pair==1,41,40),
         select(pair==1,13,44),12,42,10,46,
-        22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,select(look==14,0,1)]
+        22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,select(look==14,0,1),2,0]
 {
     let loopcase=select(inputs==1,select(pair<=0,select(reg<=0,select(same==1,44,45),45),45),45);
     return [select(look==14,3,select(pair==1,32,7)),select(look==14,3,select(pair==1,11,4)),
         select(look==14,loopcase,select(pair==1,11,43)),
         select(pair==1,40,46),select(pair==1,12,22),select(pair==1,41,40),
         select(pair==1,13,44),12,42,10,46,
-        22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,select(look==14,0,1)];
+        22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,select(look==14,0,1),2,0];
 }
 
 // Read the 22 body tokens before the four saved contract tokens.
 // 40 repeats the state name. 41..44 capture guard, invariant, step and exit.
-// The literal zero after == leaves the strict exit bound at one.
-fn countdown(look:U64) -> Reg[26]
+// The last field initializes the strict exit bound. Only == 0 keeps it.
+fn countdown(look:U64) -> Reg[27]
     witness(look=17) requires 0<=look
     ensures result==[14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,
-        22,23,select(look==17,17,18),select(look==17,25,44)]
+        22,23,select(look==17,17,18),select(look==17,25,44),select(look==17,1,0)]
 {
     return [14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,
-        22,23,select(look==17,17,18),select(look==17,25,44)];
+        22,23,select(look==17,17,18),select(look==17,25,44),select(look==17,1,0)];
 }
 
 // The first saved contract token follows the 22 body tokens.
