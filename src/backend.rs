@@ -2233,6 +2233,17 @@ verus! {
     }
 }
 
+// The high word of one biases both left endpoints by 2^64. Omega
+// subtracts without wrapping and clamps each result back to a word.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == if a.lo + b.lo > u64::MAX { u64::MAX as int } else { a.lo + b.lo },
+        r[1] == if a.lo < b.hi { 0int } else { a.lo - b.hi },
+        r[2] == if a.hi < b.lo { 0int } else { a.hi - b.lo },
+))]
+fn arithmetic_extremes(a: Interval, b: Interval) -> [u64;3] {
+    generated_word::omega_extremes([a.lo,1,a.hi,1,b.lo,0,b.hi,0]).1
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires plan.sub <= 1, plan.form <= 2, plan.form == 0 ==> args[2].range.hi == 0,
     ensures word_rule(if plan.sub == 1 { Op::Sub } else { Op::Add },
@@ -2243,10 +2254,11 @@ fn arithmetic_bound(plan: &Inspection, args: &[Term;4], ordered: bool)
     -> Result<Interval,u64>
 {
     let (a,b,carry) = (args[0].range,args[1].range,args[2].range.hi);
-    let sum = a.hi as u128 + b.hi as u128 + carry as u128;
+    let [sum, upper] = generated_wiring::omega_full_sum([a.hi,0,b.hi,0,carry,0]).1;
+    let [floor, lo, hi] = arithmetic_extremes(a,b);
     let (_, [error, lo, hi]) = generated_word::omega_arithmetic_bound([
-        plan.sub, plan.form, a.hi, carry, ordered as u64, sum as u64, (sum / 18446744073709551616u128) as u64,
-        a.lo.saturating_add(b.lo), a.lo.saturating_sub(b.hi), a.hi.saturating_sub(b.lo),
+        plan.sub, plan.form, a.hi, carry, ordered as u64, sum, upper,
+        floor, lo, hi,
     ]);
     if error == 0 { Ok(Interval { lo, hi }) } else { Err(error) }
 }
@@ -3543,7 +3555,7 @@ pub(crate) fn debit_input(node: Node, other: Atom, rs: &[Interval]) -> Option<At
     let (_, sum, paid, _, _) = node.ordered();
     let a = input_range(other, rs);
     let b = input_range(paid, rs);
-    let total = Interval { lo: a.lo.saturating_add(b.lo), hi: u64::MAX };
+    let total = Interval { lo: arithmetic_extremes(a,b)[0], hi: u64::MAX };
     if covered((paid, b), (sum, total), false, false, 0) {
         None
     } else {
@@ -4934,7 +4946,8 @@ pub fn sample_plan(k: usize, guards: usize) -> (u64, usize) {
 ))]
 pub fn sample_pick(mode: u64, lo: u64, hi: u64) -> Option<(bool, u64)> {
     let (_, [action, point]) = generated_scout::omega_sample_pick([
-        mode, lo, hi, lo.saturating_add(1), hi.saturating_sub(1),
+        mode, lo, hi, generated_word::omega_clamp([lo,1,2]).1[0],
+        generated_word::omega_clamp([hi,1,1]).1[0],
     ]);
     if action == 0 { None } else { Some((action == 2, point)) }
 }
@@ -6107,7 +6120,7 @@ pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
 pub(crate) fn checked_wires(a: Atom, inputs: usize, table: &[[u16;64]]) -> Option<[u16;64]> {
     let (tag,n) = key(a);
     let (_, [source]) = generated_body::omega_wire_source([tag,n,inputs as u64,table.len() as u64]);
-    let (_, [literal,offset,value]) = generated_word::omega_pin_location([source,n]);
+    let (_, [literal,offset,value]) = generated_wiring::omega_pin_location([source,n]);
     match source {
         0 => return None,
         3 => return Some(table[value as usize]),
