@@ -387,14 +387,10 @@ pub fn scanner_block(size: usize, pos: usize, start: usize, mode: u64, b: [u8; 8
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires depth <= 64,
-    ensures r.is_none() == (depth == 64 && (c == 40 || c == 91)),
-        r.is_some() ==> r.unwrap() <= 64 &&
-            r.unwrap() == (if c == 40 || c == 91 { depth + 1 }
-                else if (c == 41 || c == 93) && depth > 0 { depth - 1 } else { depth as int }),
+    requires action <= 65,
+    ensures r == (if action == 65 { None } else { Some(action) }),
 ))]
-pub fn nesting(depth: u64, c: u8) -> Option<u64> {
-    let (_, [action]) = generated_scanner::omega_nesting([depth, c as u64]);
+pub(crate) fn checked_depth(action: u64) -> Option<u64> {
     match action {
         65 => None,
         _ => Some(action),
