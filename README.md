@@ -2240,6 +2240,15 @@ child proofs. A row negates its assumptions and cites earlier clauses.
 The limits are 128 literals, 16,384 derived clauses and 16 MiB including
 the last newline.
 
+The [Omega writer](bootstrap/lrat.omega) selects the field order. For example,
+in `15470 -4330 0 11642 11637 11638 11258 0`, clause 15470 contains one
+negated assumption. The first zero separates it from four earlier clause
+IDs. Even the final empty clause needs that separator. The second zero and
+a newline end the row. [Rust](src/backend.rs) writes the fields and rolls
+back a bad reference or an oversized row without spending the ID. Verus
+checks the field order, both zeros and preservation of earlier bytes.
+The kernel checks whether the cited clauses justify the new clause.
+
 Omega's `cnf_step` schedules the false and true wires, three clauses per
 gate in circuit order, the filter and the violation. Verus checks the
 entire table and both signed occurrence lists against that order. When

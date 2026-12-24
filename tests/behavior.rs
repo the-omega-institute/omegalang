@@ -8970,6 +8970,27 @@ fn lrat_resume_requires_both_children_in_order_and_only_finishes_at_root() {
 }
 
 #[test]
+fn lrat_separates_assumptions_and_reasons_even_on_the_last_empty_clause() {
+    let fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
+    let f = fs.iter().find(|f| f.name == "xor_site").unwrap();
+    let b = finite::encode(f).unwrap();
+    let verify = |text: &[u8]| omegamm0_core::verify_finite(&b.ocirc, &b.witness, text);
+    verify(&b.lrat).unwrap();
+    let text = std::str::from_utf8(&b.lrat).unwrap();
+    let first = text.lines().next().unwrap();
+    let last = text.lines().last().unwrap();
+    assert!(first.split_once(" 0 ").unwrap().0.contains(" -"));
+    assert_eq!(last.split_once(" 0 ").unwrap().0.split_whitespace().count(), 1);
+    for row in [first, last] {
+        let sep = row.find(" 0 ").unwrap();
+        let mut missing = row.to_owned();
+        missing.replace_range(sep..sep + 2, "");
+        let damaged = text.replacen(row, &missing, 1);
+        assert!(verify(damaged.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn lrat_partial_row_failure_preserves_bytes_and_number() {
     let mut proof = finite::Lrat::new(998);
     assert_eq!(proof.append(&[], vec![1]).unwrap(), 999);
@@ -9005,6 +9026,10 @@ fn lrat_rejects_missing_reasons_and_rolls_back_oversized_rows() {
     let mut exact = finite::Lrat::new(4);
     let cap = 16*1024*1024;
     exact.text = b" ".repeat(cap - "5 0 1 0\n".len());
+    // A bad reference fails before the byte check. Neither error spends ID 5.
+    assert_eq!(exact.append(&[3],vec![4,5]).unwrap_err(), "PROOF_GAP: invalid RUP reason");
+    assert_eq!(exact.append(&[3],vec![4]).unwrap_err(), "PROOF_GAP: LRAT byte limit");
+    assert!(exact.text.iter().all(|&c| c == b' '));
     assert_eq!(exact.append(&[], vec![1]).unwrap(), 5);
     assert_eq!(exact.text.len(), cap);
     assert_eq!(exact.append(&[], vec![1]).unwrap_err(), "PROOF_GAP: LRAT byte limit");
