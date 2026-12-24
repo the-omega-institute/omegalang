@@ -1335,7 +1335,10 @@ For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the template
-and orders its arguments. Rust supplies the decimal index and label.
+and orders its arguments. Each field list carries its destination. The
+[writer](src/backend.rs) sends the declaration to MM0 (0) and the matching
+instruction to MM1 (1). If both would overflow, the declaration fails first
+and both files keep their original contents. Rust supplies the decimal index and label.
 Every name uses the label first. Only the middle form consumes the index.
 For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail

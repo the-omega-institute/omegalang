@@ -461,7 +461,9 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 [Omega](bootstrap/rewrite.omega) 指定每次转换的两组字段。MM0 依次读取定理名、预期数字和实际位表达式。MM1 依次读取同一个名字、运算、左值、右值和结果的绝对值。例如交换加数 1 和 2，和仍为 3，位表达式和 MM1 指令都会改变。
 
-[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。Rust 提供十进制序号和标签。[row_fields](bootstrap/rewrite.omega) 选择模板并给出字段顺序，三种名字都先填标签，只有中间一种再填序号。例如把 `xor_site_trace1` 的两个字段反过来，会得到 `1_tracexor_site`。即使两份文件写出相同的错名，编译 MM1 时仍会报错。
+[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。Rust 提供十进制序号和标签。[row_fields](bootstrap/rewrite.omega) 选择模板、字段顺序和每组字段的目标文件。[写入程序](src/backend.rs) 按编号把定理声明写入 MM0（0），把对应指令写入 MM1（1）。如果两份文件都会超限，先报声明超限，两份文件都保留原内容。
+
+三种名字都先填标签，只有中间一种再填序号。例如把 `xor_site_trace1` 的两个字段反过来，会得到 `1_tracexor_site`。即使两份文件写出相同的错名，编译 MM1 时仍会报错。
 
 普通见证和每一段重放都由 [proof_frame](bootstrap/emit.omega) 选择 MM0 开头的原始字节和 MM1 开头的有序字段。MM0 从起始规格开始。MM1 先写同一份规格，再写算术脚本和 `do {`。如果漏掉脚本，算术调用即使一行没变，编译 MM1 时也会报 `arithmetic` 未定义。结尾只给 MM1 追加 `};` 和换行。重放标签使用十进制行号，换段后继续编号。Rust 提供三份字节和空片段，复制选定的内容并展开模板。输入字段中的 `@` 保持原样。Verus 核对给定资源和模板的绑定关系，实际文件仍由宿主提供。
 

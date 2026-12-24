@@ -675,8 +675,7 @@ struct ProofOutput {
     value: i128,
     magnitude: u128,
     name: (u64, usize, [usize; 2]),
-    mm0: (usize, u64),
-    mm1: (usize, u64),
+    formats: [(usize, u64); 2],
     initial: u64,
     rows: [(u64, usize, [usize; 5]); 2],
 }
@@ -692,8 +691,8 @@ verus! {
         }
 
         spec fn ordered(self) -> bool {
-            self.initial == 0 && self.mm0 == (5usize,1u64) &&
-            self.mm1 == (if self.value < 0 { 3usize } else { 6usize },2u64) &&
+            self.initial == 0 && self.formats[0] == (5usize,1u64) &&
+            self.formats[1] == (if self.value < 0 { 3usize } else { 6usize },2u64) &&
             ext_equal(self.rows[0], (0u64, 3usize, [0usize, 1, 2, 0, 0])) &&
             ext_equal(self.rows[1], (1u64, 5usize, [0usize, 3, 4, 5, 6]))
         }
@@ -717,8 +716,7 @@ fn row_output(slot: u64, c: Cell) -> ProofOutput {
         value: if negative == 1 { -(magnitude as i128) } else { magnitude as i128 },
         magnitude,
         name: (template, arity as usize, [first as usize, second as usize]),
-        mm0: (r0 as usize,b0),
-        mm1: (r1 as usize,b1),
+        formats: [(r0 as usize,b0),(r1 as usize,b1)],
         initial,
         rows: [
             (t, n as usize, [a as usize, b as usize, c as usize, 0, 0]),
@@ -982,6 +980,27 @@ verus! {
     }
 }
 
+// The destination travels with the field list, including on the success path.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires dest <= 1, format.0 < 9, 1 <= format.1 <= 2,
+    ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
+        dest == 0 ==> final(proof)@ == old(proof)@,
+        dest == 1 ==> final(target)@ == old(target)@,
+        r.is_err() ==> r.unwrap_err() is Layout,
+        r.is_ok() ==> row_text(t@,format.0 as int,Fields::Parts(fields).values(),
+            if dest == 0 { old(target)@ } else { old(proof)@ },
+            if dest == 0 { final(target)@ } else { final(proof)@ }),
+        r.is_ok() ==> r.unwrap() == ((if dest == 0 { final(target).len() } else { final(proof).len() })
+            + (if format.1 == 1 { 0int } else { 3 }) <= 8388608),
+))]
+fn write_part(t: &ProofTemplates, dest: u64, format: (usize,u64), fields: &[&[u8]],
+              target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<bool, PairError> {
+    let out = if dest == 0 { target } else { proof };
+    let start = out.len();
+    proof_line(out,t,format.0,fields)?;
+    Ok(byte_space(format.1,start,out.len()-start) == 1)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires i < _len, 2 <= _len <= 4072,
         slot == if i == 0 { 0int } else if i + 1 == _len { 2 } else { 1 },
@@ -1009,16 +1028,12 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     let [(a,l,fields),(b,r,args)] = plan.bind(
         &name,expected,actual,&tag,&x[left..],&y[right..],mag,
     );
-    let before = target.len();
-    let mm0 = &fields[..l];
-    proof_line(target,t,plan.mm0.0,mm0)?;
-    if byte_space(plan.mm0.1,before,target.len()-before) != 1 {
+    let first = &fields[..l];
+    let second = &args[..r];
+    if !write_part(t,a,plan.formats[0],first,target,proof)? {
         return Err(PairError::Capacity(a,name));
     }
-    let start = proof.len();
-    let mm1 = &args[..r];
-    proof_line(proof,t,plan.mm1.0,mm1)?;
-    if byte_space(plan.mm1.1,start,proof.len()-start) != 1 {
+    if !write_part(t,b,plan.formats[1],second,target,proof)? {
         return Err(PairError::Capacity(b,name));
     }
     #[cfg(verus_keep_ghost)]
@@ -1033,8 +1048,8 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         assert(digits(v,c.y as int));
         assert(w == mag@);
         assert(digits(w,absolute(k)));
-        assert(ext_equal(Fields::Parts(mm0).values(), seq![name@,expected@,actual@]));
-        assert(ext_equal(Fields::Parts(mm1).values(), seq![name@,seq![sign],u,v,w]));
+        assert(ext_equal(Fields::Parts(first).values(), seq![name@,expected@,actual@]));
+        assert(ext_equal(Fields::Parts(second).values(), seq![name@,seq![sign],u,v,w]));
         assert(mm0_line(t@,c,name@,old(target)@,target@));
         reveal(mm1_line);
         assert(mm1_line(t@,c,name@,old(proof)@,proof@));

@@ -3475,6 +3475,24 @@ fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
         Err(PairError::Capacity(1,name)) if name == b"x_sound"));
     assert_eq!(target, b"prefix");
     assert_eq!(script, prior);
+
+    // If both files would overflow on the second conversion, the declaration
+    // comes first. A retry with exactly enough space must write both files.
+    let mut decls = Vec::new();
+    write_trace(&table,b"x",&cells,&mut decls,&mut Vec::new()).unwrap();
+    target.resize(proof::OUTPUT_BYTES - decls.len() + 1, b' ');
+    let before = target.clone();
+    assert!(matches!(write_trace(&table,b"x",&cells,&mut target,&mut script),
+        Err(PairError::Capacity(0,name)) if name == b"x_sound"));
+    assert_eq!(target, before);
+    assert_eq!(script, prior);
+    target.pop();
+    script.pop();
+    write_trace(&table,b"x",&cells,&mut target,&mut script).unwrap();
+    assert_eq!(target.len(), proof::OUTPUT_BYTES);
+    assert_eq!(script.len() + 3, proof::OUTPUT_BYTES);
+    assert!(target.ends_with(&decls));
+    assert!(script.ends_with(&valid));
 }
 
 #[test]
