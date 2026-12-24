@@ -698,6 +698,10 @@ checks the first failure and follows the evaluator's register flag, width
 and ordered words into the new binding or return. The trace exists only
 in the proof.
 
+The same generated schedule carries the prefix and suffix ends and the
+execution span. The reader consumes those positions from the Omega result,
+so it does not reconstruct statement offsets or action-loop bounds in Rust.
+
 Each branch has its own locals.
 At the first `let`, [Omega](bootstrap/validation.omega) requests a copy
 of the sorted index of parameter names. A successful return drops the
