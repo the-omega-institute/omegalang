@@ -165,6 +165,20 @@ fn frame(kind:U64) -> Reg[3]
     return [action,select(kind==0,1,select(kind==3,2,item)),select(kind==12,1,0)];
 }
 
+// Check the typed value before its delimiter. Action 0 rejects the seed,
+// 1 reports the zero-based update, 2 closes the fold, 3 starts a round.
+fn fold_value(n:U64,done:U64,ok:U64) -> Reg[3]
+    witness(n=2,done=2,ok=0)
+    requires done<=n && n<=64 && ok<=1
+    ensures result==[select(ok==0,select(done==0,0,1),select(done==n,2,3)),
+        select(done==0,20,5),select(ok==0,select(done==0,1,done)-1,done+1)]
+{
+    let error=select(done==0,0,1);
+    let prior=select(done==0,1,done)-1;
+    return [select(ok==0,error,select(done==n,2,3)),select(done==0,20,5),
+        select(ok==0,prior,done+1)];
+}
+
 // Starting a seed ignores the count for the previous span. An update must
 // match both the next saved round and the number of spans already read.
 fn resume(index:U64,previous:U64,phase:U64,prior:U64,room:U64,width:U64,bits:U64,count:U64) -> Reg[2]

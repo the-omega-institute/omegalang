@@ -15568,3 +15568,45 @@ fn grammar_only_finishes_after_the_last_header_word() {
         }
     }
 }
+
+#[test]
+fn expression_scope_reports_the_first_bad_fold_value_before_the_delimiter() {
+    let source = |tail: &str| format!(
+        "fn last(x:U64)->Nat[6] witness(x=0) requires x<=1 ensures result==63
+         {{return fold(i in {tail};}}"
+    );
+    for (tail, expected) in [
+        ("0..3,s:Nat[8]=256=s+1)", "TYPE_ERROR: fold initial state"),
+        ("0..3,s:Nat[8]=0=>[i]}", "TYPE_ERROR: fold state at iteration 0"),
+        ("0..3,s:Nat[8]=0=>256)", "TYPE_ERROR: fold state at iteration 0"),
+        ("0..3,s:Nat[1]=0=>i)", "TYPE_ERROR: fold state at iteration 2"),
+        ("0..64,s:Nat[5]=0=>i)", "TYPE_ERROR: fold state at iteration 32"),
+        ("0..3,s:Nat[8]=0=>i]", "PARSE_ERROR: expected ), got \"]\""),
+    ] {
+        assert_eq!(front::parse(&source(tail)).unwrap_err(), expected, "{tail}");
+    }
+    let f = front::parse(&source("0..64,s:Nat[6]=0=>i)")).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    assert_eq!(native::interpret(&f, &[0]).unwrap(), (true, vec![63]));
+}
+
+#[test]
+fn expression_scope_restores_outer_width_and_reuses_both_projections() {
+    let src = "fn width(p:Reg[2,8],k:Nat[8])->Reg[2] witness(p=[5,0],k=1)
+        requires k<=1 ensures result==[select(k==0,256,257),select(k==0,257,256)]
+        {let a=fold(i in 0..2,s:Nat[8]=p[k]=>p[i]); return select(k==0,[256,257],[257,256]);}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for k in 0..=1 {
+        let input = [255, 0, k];
+        let expected = (true, vec![256 + k, 257 - k]);
+        assert_eq!(native::interpret(&f, &input).unwrap(), expected);
+        assert_eq!(circuit.observe(&input).unwrap(), expected);
+    }
+    assert!(circuit.observe(&[0, 1, 2]).is_err());
+    let swapped = src.replace("return select(k==0,[256,257],[257,256])",
+                              "return select(k==0,[257,256],[256,257])");
+    assert!(proof::validate(&front::parse(&swapped).unwrap()[0]).is_err());
+}
