@@ -4828,6 +4828,16 @@ pub(crate) struct EvalScope<'v> {
     pub mode: u64,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.types == types, r.binding == binding, r.prior == Some(prior), r.mode == 0,
+        r.width == sig.output.bits, r.pair == sig.pair,
+))]
+fn from_signature<'s>(sig: &Signature<'_>, types: &'s Symbols<Type>,
+    binding: Option<(&'s [u8],u64)>, prior: Scope<'s>) -> EvalScope<'s>
+{
+    EvalScope { types, binding, width: sig.output.bits, pair: sig.pair, prior: Some(prior), mode: 0 }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     impl EvalScope<'_> {
@@ -5814,13 +5824,14 @@ fn operand_tokens<'a>(ts: &'a [Token<'a>]) -> [Option<&'a Token<'a>>;4] {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires ts.len() <= 4096, colon_pair(ts@,1),
         forall|j:int| 0 <= j < ts.len() ==> #[trigger] ts[j].operand <= 20,
-    ensures r.is_ok() ==> {
-        let i = r.unwrap().0 as int;
-        &&& r.unwrap().1 == i + 2
-        &&& 2 <= i && i + 1 < ts.len() && i % 2 == 0
-        &&& path_prefix(ts@, binding, i)
-        &&& well_named(ts[i], binding) && ts[i+1].operand == 1
-    },
+    ensures !(r matches Err(PrefixError::Projection)),
+        r.is_ok() ==> {
+            let i = r.unwrap().0 as int;
+            &&& r.unwrap().1 == i + 2
+            &&& 2 <= i && i + 1 < ts.len() && i % 2 == 0
+            &&& path_prefix(ts@, binding, i)
+            &&& well_named(ts[i], binding) && ts[i+1].operand == 1
+        },
 ))]
 fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
     -> Result<(usize,usize), PrefixError<'a>>
@@ -5865,6 +5876,12 @@ fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    // Decide from the actual name, qualification and declared return shape.
+    // The two fold flags can affect a fold header but never a result projection.
+    pub open spec fn wrong_result(ts: Seq<Token<'_>>, binding: Option<(&[u8],u64)>, pair: bool) -> bool {
+        ts.len() > 0 && prefix_at(ts,binding,pair,false,false).0 == 10
+    }
+
     // Look at the actual shift marker, independent of the planned span.
     pub open spec fn literal_error<'a>(ts: Seq<Token<'a>>, binding: Option<(&[u8], u64)>)
         -> Option<PrefixError<'a>>
@@ -5918,7 +5935,8 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).position + old(self).tokens.len() <= 4096,
             forall|i:int| 0 <= i < old(self).tokens.len() ==> #[trigger] old(self).tokens[i].operand <= 20,
-        ensures old(self).tokens.len() > 0
+        ensures (r matches Err(PrefixError::Projection)) == wrong_result(old(self).tokens@,binding,pair),
+            old(self).tokens.len() > 0
             && prefix_at(old(self).tokens@,binding,pair,lane,folding).0 == 2
             ==> literal_error(old(self).tokens@,binding) == match r {
                 Err(e) => Some(e), Ok(_) => None,
@@ -6030,18 +6048,23 @@ verus! {
 impl<'s> Expression<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).valid(), marked_types(*old(c)), names.valid(),
-        ensures r.is_err() ==> *final(self) == *old(self),
+        ensures (r matches Err(OperandError::Prefix(PrefixError::Projection))) ==
+            wrong_result(old(c).tokens@,env.binding,env.pair),
+            (r matches Err(OperandError::Prefix(_))) ==> *final(c) == *old(c),
+            r.is_err() ==> *final(self) == *old(self),
             r.is_ok() ==> {
                 &&& final(self).valid() && suffix_of(*old(c),*final(c)) && marked_types(*final(c))
                 &&& final(c).position > old(c).position
-                &&& operand_read(*old(self),*final(self),*old(c),*final(c),names,lane,binding,pair,
-                    folding,calls,mode,r.unwrap())
+                &&& operand_read(*old(self),*final(self),*old(c),*final(c),names,lane,env.binding,env.pair,
+                    folding,env.prior.is_some(),env.mode,r.unwrap())
             },
     ))]
     fn operand<'a,'v>(&mut self, c: &mut Cursor<'a>, names: &Visible<'v>,
-        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
-        folding: bool, calls: bool, mode: u64) -> Result<Operand<'a,'v>,OperandError<'a>>
+        lane: Option<(&[u8],u64)>, folding: bool, env: &EvalScope<'s>)
+        -> Result<Operand<'a,'v>,OperandError<'a>>
     {
+        let EvalScope { binding, pair, prior, mode, .. } = *env;
+        let calls = prior.is_some();
         let token = c.position;
         let h = match c.read_primary(binding,pair,lane.is_some(),folding) {
             Ok(h) => h,
@@ -6083,11 +6106,12 @@ impl<'s> Expression<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).valid(), old(c).position + old(c).tokens.len() <= 4096,
             scope.is_some() ==> scope.unwrap().ready(),
-        ensures r.is_ok() ==> {
-            &&& final(self).valid() && final(self).saved == old(self).saved
-            &&& suffix_of(*old(c),*final(c))
-            &&& match r { Ok(Some(call)) => call.closed(), _ => true }
-        },
+        ensures !(r matches Err(ReadError::Operand(_))),
+            r.is_ok() ==> {
+                &&& final(self).valid() && final(self).saved == old(self).saved
+                &&& suffix_of(*old(c),*final(c))
+                &&& match r { Ok(Some(call)) => call.closed(), _ => true }
+            },
     ))]
     fn read_call<'a>(&mut self, c: &mut Cursor<'a>, scope: Option<Scope<'s>>,
         name: &'a str, path: &'a [Token<'a>], token: usize)
@@ -6109,6 +6133,9 @@ impl<'s> Expression<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), old(self).valid(), marked_types(*old(c)), old(scope).valid(), src.ready(),
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            (r matches Err(ReadError::Operand(OperandError::Prefix(PrefixError::Projection))))
+                == wrong_result(old(c).tokens@,src.env.binding,src.env.pair),
+            (r matches Err(ReadError::Operand(OperandError::Prefix(_)))) ==> *final(c) == *old(c),
             final(scope).valid(), r.is_ok() ==> {
             &&& *old(width) ==> *final(width)
             &&& final(self).valid() && suffix_of(*old(c),*final(c)) && marked_types(*final(c))
@@ -6144,7 +6171,7 @@ impl<'s> Expression<'s> {
                 }
             }
         }
-        let item = match self.operand(c,&names,lane,src.env.binding,src.env.pair,folding,src.env.prior.is_some(),src.env.mode) {
+        let item = match self.operand(c,&names,lane,folding,&src.env) {
             Ok(item) => item,
             Err(e) => return Err(ReadError::Operand(e)),
         };
@@ -6218,6 +6245,11 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires old(host).coherent(), marked_types(*old(c)), base.ready(),
     ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+        wrong_result(old(c).tokens@,base.env.binding,base.env.pair) ==>
+            (r matches Err(ReadError::Operand(OperandError::Prefix(PrefixError::Projection))))
+            && *old(c) == *final(c),
+        (r matches Err(ReadError::Operand(OperandError::Prefix(PrefixError::Projection)))) ==>
+            suffix_of(*old(c),*final(c)) && wrong_result(final(c).tokens@,base.env.binding,base.env.pair),
         r.is_ok() ==> suffix_of(*old(c),*final(c))
         && marked_types(*final(c)) && final(c).position > old(c).position
         && (*old(width) ==> *final(width)),
@@ -6250,6 +6282,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
         verus_builtin::invariant([
             verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
             verus_proof_expr!(base.ready() && (*old(width) ==> *width)),
+            verus_proof_expr!(!wrong_result(old(c).tokens@,base.env.binding,base.env.pair)
+                || (*c == *old(c) && child.is_none())),
             verus_proof_expr!(scope.valid() && stack.valid() && marked_types(*old(c)) && marked_types(*c)),
             verus_proof_expr!(suffix_of(*old(c),body) && suffix_of(*old(c),*c)),
             verus_proof_expr!(started > 0 ==> body.position > old(c).position),
@@ -7548,6 +7582,7 @@ verus! {
             &&& done >= 3 ==> self.pre@ == with_limits(source.unwrap().0,i.implicit@,i.implicit.len() as int)
             &&& 1 <= done <= 5 ==> {
                 &&& self.reader.names == i.symbols && self.reader.names.readable()
+                &&& self.reader.env.pair == self.sig.pair
                 &&& self.reader.env.ready() && self.reader.env.mode == 0 && self.reader.steps@.len() == 0 && self.reader.reads@.len() == 0
                 &&& 2 <= done < 5 ==> at.position == source.unwrap().1
                 &&& done < 4 ==> self.prefix == 0
@@ -7722,8 +7757,7 @@ impl<'a> Cursor<'a> {
                         let Inputs { sig, symbols, count, witness, implicit } = h.input;
                         let reader = BodyRead {
                             names: symbols,
-                            env: EvalScope { types, binding, width: sig.output.bits, pair: sig.pair,
-                                prior: Some(prior), mode: 0 },
+                            env: from_signature(&sig,types,binding,prior),
                             store: node_store(pending.take().unwrap()),
                             #[cfg(verus_keep_ghost)]
                             steps: verus_exec_expr!(Ghost(Seq::empty())),

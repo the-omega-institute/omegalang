@@ -866,6 +866,11 @@ first expression error. A strict comparison must match its guard before
 the buffer is cleared. Only the last lane consumes the outer closes.
 The proof assumes nonempty, correctly marked tokens. [Rust](src/front.rs)
 supplies the binder and extent and records bounds in the SSA.
+The operand reader uses the declared return shape. A single value uses
+`result`, while a pair exposes its value as `result.1`. Verus checks a
+projection error against the tokens at that operand and the return shape
+in the evaluation context. It also checks that a bad prefix stays in place.
+
 Success must reproduce the entire guard in order. Failure must give
 one strict complement per index. Each comparison checks both atom
 kinds and their full payloads. [Verus](src/syntax.rs) checks the phase

@@ -13700,10 +13700,11 @@ fn supplied_input_must_reproduce_the_failure_before_skipping_search() {
 
 #[test]
 fn result_projection_must_match_the_declared_return_shape() {
+    let wrong = "TYPE_ERROR: use result for a single value or result.1 for a pair";
     let scalar = "fn id(x:U64)->U64 witness(x=2) requires x<=100 ensures result==x {return x;}";
     for name in ["result.1", "result.0", "result.2"] {
         let error = front::parse(&scalar.replace("result", name)).unwrap_err();
-        assert!(error.contains("TYPE_ERROR"), "{error}");
+        assert_eq!(error, wrong);
     }
     for (from, to) in [
         ("result.1[i]", "result[i]"),
@@ -13714,12 +13715,20 @@ fn result_projection_must_match_the_declared_return_shape() {
         let changed = FIRE.replace(from, to);
         assert_ne!(changed, FIRE);
         let error = front::parse(&changed).unwrap_err();
-        assert!(error.contains("TYPE_ERROR"), "{error}");
+        assert_eq!(error, wrong);
     }
     for from in ["bool,", "(bool,", "->", ", State)", "result.0 == false ==>"] {
         let changed = FIRE.replacen(from, "", 1);
         assert_ne!(changed, FIRE);
         assert!(front::parse(&changed).is_err(), "{from}");
+    }
+    for post in ["result < result.1", "result.1 == missing"] {
+        assert_eq!(front::parse(&scalar.replace("result==x", post)).unwrap_err(), wrong);
+    }
+    assert_eq!(front::parse(&scalar.replace("result", "result::f()")).unwrap_err(),
+        "PARSE_ERROR: invalid identifier result");
+    for valid in [scalar.replace("result==x", "x==result"), FIRE.replace("result.1 == s", "s == result.1")] {
+        proof::validate(&front::parse(&valid).unwrap()[0]).unwrap();
     }
     for src in [scalar, FIRE] {
         let f = front::parse(src).unwrap().remove(0);
