@@ -166,3 +166,72 @@ fn row_output(slot:U64,sub:U64,x:Nat[128],y:Nat[128]) -> Reg[21]
 {
     return row_fields(slot,select(sub<=0,x+y,x-y));
 }
+
+// Only body limbs share a record. Keep the first three operand pairs
+// (x, y, incoming bit), ignoring the projection and the padding pair.
+fn trace_key(kind:U64,at:U64,prefix:U64,args:Reg[8]) -> Reg[9]
+    witness(kind=3,at=5,prefix=5,args=[0,1,1,0,2,4,0,0])
+    requires kind<=4
+    ensures result==[select(prefix<=at,select(kind==2,2,select(kind==3,3,0)),0),
+        args[0],args[1],args[2],args[3],args[4],args[5],0,0]
+{
+    let word=select(kind==2,2,select(kind==3,3,0));
+    return [select(prefix<=at,word,0),args[0],args[1],args[2],args[3],args[4],args[5],0,0];
+}
+
+// Body arithmetic, selection and limb operations read a prefix of
+// two, four or three operands. Zero rejects before the first lookup.
+// Record 5 shares a proof row but still reads the incoming bit.
+fn trace_kind(kind:U64, stmt:U64, predicate:U64, seen:U64) -> Reg[4]
+    witness(kind=3,stmt=4,predicate=0,seen=1)
+    requires kind<=4 && stmt<=4 && predicate<=1 && seen<=1
+    ensures result==[
+        select(predicate==1,select(kind==3,select(stmt==4,3,6),6),
+            select(seen==1,select(kind==2,5,select(kind==3,5,kind)),kind)),
+        select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
+        select(kind==1,1,select(kind==3,1,0)),
+        select(predicate==1,select(kind==3,select(stmt==4,3,0),0),select(kind<=1,2,select(kind==4,4,3)))]
+{
+    let record=select(predicate==1,select(kind==3,select(stmt==4,3,6),6),
+        select(seen==1,select(kind==2,5,select(kind==3,5,kind)),kind));
+    return [record,select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
+        select(kind==1,1,select(kind==3,1,0)),
+        select(predicate==1,select(kind==3,select(stmt==4,3,0),0),select(kind<=1,2,select(kind==4,4,3)))];
+}
+
+// The record kind, mode and direction come from trace_kind. Write back
+// the result and zero, one or two [subtract,left,right] records together.
+// Repeated limb projections (5) still compute and check the requested word.
+fn trace_commit(kind:U64,mode:U64,x:U64,y:U64,a:U64,b:U64,base:Nat[128],total:Nat[128]) -> Reg[9]
+    witness(kind=4,mode=1,x=2,y=1,a=3,b=4,base=[3,2],total=[6,2])
+    requires kind<=5 && mode<=3
+    ensures result==[
+        select(mode==0,select(total[1]==2,0,1),select(mode==1,0,select(a<=1,0,2))),
+        select(mode==1,select(x<=y,a,b),select(mode==3,select(total[1]==2,0,1),total[0])),
+        select(kind<=1,1,select(kind<=4,2,0)),
+        select(kind==0,0,select(kind==2,0,1)),
+        select(kind<=3,x,y),select(kind<=3,y,x),
+        select(kind==3,1,0),select(kind==4,select(x<=y,a,b),base[0]),
+        select(kind==4,0,a)]
+{
+    let flag=select(total[1]==2,0,1);
+    let bad=select(mode==0,flag,select(mode==1,0,select(a<=1,0,2)));
+    let pick=select(x<=y,a,b);
+    let write=select(mode==1,pick,select(mode==3,flag,total[0]));
+    let count=select(kind<=1,1,select(kind<=4,2,0));
+    let sub=select(kind==0,0,select(kind==2,0,1));
+    return [bad,write,count,sub,select(kind<=3,x,y),select(kind<=3,y,x),
+        select(kind==3,1,0),select(kind==4,pick,base[0]),select(kind==4,0,a)];
+}
+
+// A double bias covers both eager subtractions even for a non-bit a.
+fn trace_node(kind:U64,mode:U64,sub:U64,x:Nat[128],y:Nat[128],a:Nat[128],b:U64) -> Reg[9]
+    witness(kind=3,mode=3,sub=1,x=[1,2],y=[1,0],a=[1,0],b=0)
+    requires kind<=5 && mode<=3 && sub<=1 && 2<=x[1] && x[1]<=2 && y[1]<=0 && a[1]<=0
+    ensures result==trace_commit(kind,mode,x[0],y[0],a[0],b,
+        select(sub<=0,x+y,x-y),select(sub<=0,x+(y+a),x-(y+a)))
+{
+    let base=select(sub<=0,x+y,x-y);
+    let total=select(sub<=0,x+(y+a),x-(y+a));
+    return trace_commit(kind,mode,x[0],y[0],a[0],b,base,total);
+}

@@ -467,7 +467,8 @@ fn inc(x: Nat[8]) -> Nat[8]
 ```
 
 [Word rules](bootstrap/word.omega) use the same comparison for subtraction
-and local obligations. With `5 <= x` and `y <= 5`, the difference `x - y`
+and local obligations. Rust passes both intervals. Omega checks the upper
+endpoint of the amount spent against the lower endpoint of the balance. With `5 <= x` and `y <= 5`, the difference `x - y`
 is safe. A prior sum such as `y + 1` contributes its own checked upper
 bound. An incoming borrow of one requires a strict gap. Without a borrow,
 identical operands, a precondition or the active guard can also establish
@@ -1309,7 +1310,7 @@ uses those same pending cells first. For example, countdown inputs
 1024 and 1010 take 2050 and 2022 slots. Input 0 then opens a new part
 with two conversions.
 
-[trace_node](bootstrap/word.omega) chooses the operations, operand order
+[trace_node](bootstrap/rewrite.omega) chooses the operations, operand order
 and number of conversions. For both witnesses and replay,
 [proof_slot](bootstrap/emit.omega) selects the name suffix and advances one
 position per MM0/MM1 pair. It reports completion only at the exact end
@@ -1337,7 +1338,7 @@ bit check and concrete proof operation. For a selection, `statement_plan`
 reads the first two pairs as left and right. Reversing them would turn
 `remaining <= 0` into an always true test and lose the last matching wire
 in [pull_site](bootstrap/rewrite.omega).
-[trace_kind](bootstrap/word.omega) sets the operand count, arithmetic
+[trace_kind](bootstrap/rewrite.omega) sets the operand count, arithmetic
 direction, result mode and recording policy once per node. A zero count
 rejects an invalid predicate before lookup. Rust reads the first two,
 three or four operands in order for each witness or replay. A selection
@@ -1359,7 +1360,7 @@ and the exact additions to both buffers. For each segment given to
 `visit`, the proof relates each temporary and its zero, one or two
 conversions to the corresponding node in sequence. A failed read keeps
 earlier results and appends nothing for the rejected node.
-[trace_key](bootstrap/word.omega) reads the same four pairs and indexes
+[trace_key](bootstrap/rewrite.omega) reads the same four pairs and indexes
 only body limbs. It keeps the operation and the first three pairs, including
 the incoming bit. Padding cannot replace that bit. For example, two inputs
 that happen to hold MAX have different
@@ -1556,19 +1557,17 @@ Consider [pull_site](bootstrap/rewrite.omega). Before consuming a site it
 computes `select(remaining<=1,1,remaining)-1`. For counts 0, 1, 2 and 65535
 the subtraction gives 0, 0, 1 and 65534. Swapping the arms would let the
 subtraction see zero even if a later choice discards the result.
-[select_view](bootstrap/validation.omega) reads the comparison and both arms
-in SSA order and chooses the operand and offset slots for each bound.
-[Verus](src/backend.rs) checks each selection against the original node as
-the validated prefix grows. The guarantee assumes the operand values fit
-their incoming intervals and recorded additions. A missing operand on either
-arm fails at that node.
+[definition](bootstrap/validation.omega) requests a read only for an earlier
+temporary of the choice. Rust supplies the stored node. [Verus](src/backend.rs)
+checks the request and the resulting interval against the original SSA.
+The proof assumes the operand values fit their incoming intervals and
+recorded additions. Missing operands on either arm fail at that node.
 
-For a single word, [select_caps](bootstrap/wiring.omega) checks the
-operand kind and full value or slot. When `a <= b` holds, an arm that
-returns `a` can use the upper bound of `b`. Otherwise an arm returning
-`b` can use one less than the upper bound of `a`. If that bound is zero,
-the false arm is unreachable. Reversing the comparison and mapping each
-lower bound `v` to `MAX-v` reuses the same rule for lower bounds.
+For a single word, [on_caps and off_caps](bootstrap/word.omega) check the operand
+kind and full value or slot. With `a <= b`, returning `a` limits the result
+from above by the high end of `b`. Returning `b` limits it from below by
+the low end of `a`. On the false arm, `a` exceeds `b` by at least one.
+That raises the lower bound for `a` and lowers the upper bound for `b`.
 For example, `select(y<=5,5,y)` is at least 5. [select_join](bootstrap/word.omega)
 combines both ranges unless a common source or separate ranges settle
 the comparison. Verus checks both endpoints. Both `select(y<=7,y,7)` and
@@ -1579,9 +1578,12 @@ All intermediate arithmetic and the call itself are still checked.
 addition of a literal on either side. For a common base, `select_order`
 compares the two offsets, so `x<=x+1` holds whenever the sum fits.
 For a branch returning `x+2` under `x+1<=y`, the upper bound becomes
-at most `high(y)+1`. Rust applies the offset difference and any strict
-step in widened arithmetic before clamping. Verus checks the range
-against the integer value of each base plus its offset. A wrapping limb
+at most `high(y)+1`. [shift](bootstrap/word.omega) starts each endpoint
+at `2^64 + bound`, subtracts the old offset and adds the new one in
+`Nat[128]`. The high word distinguishes values below, within and above
+`U64`. A strict step of one can reach the nearest boundary from outside.
+[clamp](bootstrap/word.omega) accounts for this step and saturates at zero
+or `MAX`. Verus checks the result with unbounded integers. A wrapping limb
 keeps its own identity. The analysis does not flatten chains of sums.
 
 [Token classification](bootstrap/tokens.omega) uses this expression for

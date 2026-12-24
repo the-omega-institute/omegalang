@@ -95,16 +95,16 @@ fn order_link(here:Reg[2],goal:Reg[2],a:Reg[2],b:Reg[2],seen:U64) -> U64
 
 // Prove a + carry <= b. When carry is one, even identical operands
 // cannot justify the comparison. The interval must have a strict gap.
-fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,top:U64,bottom:U64,carry:U64) -> U64
-    witness(a=[0,1],b=[0,0],premise=0,guard=0,top=5,bottom=5,carry=0)
+fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,small:Reg[2],large:Reg[2],carry:U64) -> U64
+    witness(a=[0,1],b=[0,0],premise=0,guard=0,small=[1,5],large=[5,8],carry=0)
     requires a[0]<=2 && b[0]<=2 && premise<=1 && guard<=1
-    ensures result==select(carry<=0,select(top<=bottom,1,select(premise==1,1,
+    ensures result==select(carry<=0,select(small[1]<=large[0],1,select(premise==1,1,
         select(guard==1,1,select(a[0]==b[0],select(a[1]==b[1],1,0),0)))),
-        select(carry==1,select(bottom<=top,0,1),0))
+        select(carry==1,select(large[0]<=small[1],0,1),0))
 {
     let same=same_key(a,b);
     let direct=select(premise==1,1,select(guard==1,1,same));
-    return select(carry<=0,select(top<=bottom,1,direct),select(carry==1,select(bottom<=top,0,1),0));
+    return select(carry<=0,select(small[1]<=large[0],1,direct),select(carry==1,select(large[0]<=small[1],0,1),0));
 }
 
 // Forms match wiring.arithmetic: exact word, low limb, outgoing flag.
@@ -175,71 +175,68 @@ fn select_join(order:U64,on:Reg[2],off:Reg[2]) -> Reg[2]
         select(order==1,on[1],select(order<=0,high,off[1]))];
 }
 
-// Only body limbs share a record. Keep the first three operand pairs
-// (x, y, incoming bit), ignoring the projection and the padding pair.
-fn trace_key(kind:U64,at:U64,prefix:U64,args:Reg[8]) -> Reg[9]
-    witness(kind=3,at=5,prefix=5,args=[0,1,1,0,2,4,0,0])
-    requires kind<=4
-    ensures result==[select(prefix<=at,select(kind==2,2,select(kind==3,3,0)),0),
-        args[0],args[1],args[2],args[3],args[4],args[5],0,0]
+// 2^64 is the origin. Move one step for strict comparisons, then clamp.
+// In the outer bands a step can at most reach the adjacent boundary.
+fn clamp(value:Nat[128],step:U64) -> U64
+    witness(value=[7,1],step=1) requires step<=2
+    ensures result==select(value[1]==1,select(step==1,
+        select(value[0]<=0,1,value[0])-1,select(step==2,
+        select(value[0]<=18446744073709551614,value[0],18446744073709551614)+1,value[0])),
+        select(value[1]<=0,0,18446744073709551615))
 {
-    let word=select(kind==2,2,select(kind==3,3,0));
-    return [select(prefix<=at,word,0),args[0],args[1],args[2],args[3],args[4],args[5],0,0];
+    let prev=select(value[0]<=0,1,value[0])-1;
+    let next=select(value[0]<=18446744073709551614,value[0],18446744073709551614)+1;
+    let adjusted=select(step==1,prev,select(step==2,next,value[0]));
+    return select(value[1]==1,adjusted,select(value[1]<=0,0,18446744073709551615));
 }
 
-// Body arithmetic, selection and limb operations read a prefix of
-// two, four or three operands. Zero rejects before the first lookup.
-// Record 5 shares a proof row but still reads the incoming bit.
-fn trace_kind(kind:U64, stmt:U64, predicate:U64, seen:U64) -> Reg[4]
-    witness(kind=3,stmt=4,predicate=0,seen=1)
-    requires kind<=4 && stmt<=4 && predicate<=1 && seen<=1
-    ensures result==[
-        select(predicate==1,select(kind==3,select(stmt==4,3,6),6),
-            select(seen==1,select(kind==2,5,select(kind==3,5,kind)),kind)),
-        select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
-        select(kind==1,1,select(kind==3,1,0)),
-        select(predicate==1,select(kind==3,select(stmt==4,3,0),0),select(kind<=1,2,select(kind==4,4,3)))]
+// Every bound carries a high word of one. Each offset has a zero high word.
+fn shift(bound:Nat[128],from:Nat[128],to:Nat[128],step:U64) -> U64
+    witness(bound=[7,1],from=[3,0],to=[6,0],step=1)
+    requires 1<=bound[1] && bound[1]<=1 && from[1]<=0 && to[1]<=0 && step<=2
+    ensures result==clamp((bound-from)+to,step)
 {
-    let record=select(predicate==1,select(kind==3,select(stmt==4,3,6),6),
-        select(seen==1,select(kind==2,5,select(kind==3,5,kind)),kind));
-    return [record,select(kind<=1,0,select(kind==4,1,select(stmt==4,3,2))),
-        select(kind==1,1,select(kind==3,1,0)),
-        select(predicate==1,select(kind==3,select(stmt==4,3,0),0),select(kind<=1,2,select(kind==4,4,3)))];
+    return clamp((bound-from)+to,step);
 }
 
-// The record kind, mode and direction come from trace_kind. Write back
-// the result and zero, one or two [subtract,left,right] records together.
-// Repeated limb projections (5) still compute and check the requested word.
-fn trace_commit(kind:U64,mode:U64,x:U64,y:U64,a:U64,b:U64,base:Nat[128],total:Nat[128]) -> Reg[9]
-    witness(kind=4,mode=1,x=2,y=1,a=3,b=4,base=[3,2],total=[6,2])
-    requires kind<=5 && mode<=3
-    ensures result==[
-        select(mode==0,select(total[1]==2,0,1),select(mode==1,0,select(a<=1,0,2))),
-        select(mode==1,select(x<=y,a,b),select(mode==3,select(total[1]==2,0,1),total[0])),
-        select(kind<=1,1,select(kind<=4,2,0)),
-        select(kind==0,0,select(kind==2,0,1)),
-        select(kind<=3,x,y),select(kind<=3,y,x),
-        select(kind==3,1,0),select(kind==4,select(x<=y,a,b),base[0]),
-        select(kind==4,0,a)]
+// Compare the atom kind and the full index or literal.
+fn floor(key:Reg[2],base:Reg[2],lo:U64,bound:U64) -> U64
+    witness(key=[0,0],base=[0,0],lo=1,bound=5) requires key[0]<=2 && base[0]<=2
+    ensures result==select(key[0]==base[0],select(key[1]==base[1],select(lo<=bound,bound,lo),lo),lo)
 {
-    let flag=select(total[1]==2,0,1);
-    let bad=select(mode==0,flag,select(mode==1,0,select(a<=1,0,2)));
-    let pick=select(x<=y,a,b);
-    let write=select(mode==1,pick,select(mode==3,flag,total[0]));
-    let count=select(kind<=1,1,select(kind<=4,2,0));
-    let sub=select(kind==0,0,select(kind==2,0,1));
-    return [bad,write,count,sub,select(kind<=3,x,y),select(kind<=3,y,x),
-        select(kind==3,1,0),select(kind==4,pick,base[0]),select(kind==4,0,a)];
+    return select(key[0]==base[0],select(key[1]==base[1],select(lo<=bound,bound,lo),lo),lo);
+}
+fn ceiling(key:Reg[2],base:Reg[2],hi:U64,bound:U64) -> U64
+    witness(key=[0,0],base=[0,0],hi=7,bound=5) requires key[0]<=2 && base[0]<=2
+    ensures result==select(key[0]==base[0],select(key[1]==base[1],select(hi<=bound,hi,bound),hi),hi)
+{
+    return select(key[0]==base[0],select(key[1]==base[1],select(hi<=bound,hi,bound),hi),hi);
 }
 
-// A double bias covers both eager subtractions even for a non-bit a.
-fn trace_node(kind:U64,mode:U64,sub:U64,x:Nat[128],y:Nat[128],a:Nat[128],b:U64) -> Reg[9]
-    witness(kind=3,mode=3,sub=1,x=[1,2],y=[1,0],a=[1,0],b=0)
-    requires kind<=5 && mode<=3 && sub<=1 && 2<=x[1] && x[1]<=2 && y[1]<=0 && a[1]<=0
-    ensures result==trace_commit(kind,mode,x[0],y[0],a[0],b,
-        select(sub<=0,x+y,x-y),select(sub<=0,x+(y+a),x-(y+a)))
+// left <= right. Returning right raises the floor, returning left lowers the ceiling.
+fn on_caps(left:Reg[2],right:Reg[2],yes:Reg[2],
+    al:Nat[128],ah:Nat[128],bl:Nat[128],bh:Nat[128],
+    a:Nat[128],b:Nat[128],t:Nat[128],on:Reg[2]) -> Reg[2]
+    witness(left=[0,0],right=[1,7],yes=[0,0],al=[0,1],ah=[9,1],bl=[7,1],bh=[7,1],
+        a=[0,0],b=[0,0],t=[0,0],on=[0,9])
+    requires left[0]<=2 && right[0]<=2 && yes[0]<=2
+        && 1<=al[1] && al[1]<=1 && 1<=bh[1] && bh[1]<=1
+        && a[1]<=0 && b[1]<=0 && t[1]<=0
+    ensures result==[floor(yes,right,on[0],shift(al,b,t,0)),ceiling(yes,left,on[1],shift(bh,a,t,0))]
 {
-    let base=select(sub<=0,x+y,x-y);
-    let total=select(sub<=0,x+(y+a),x-(y+a));
-    return trace_commit(kind,mode,x[0],y[0],a[0],b,base,total);
+    return [floor(yes,right,on[0],shift(al,b,t,0)),ceiling(yes,left,on[1],shift(bh,a,t,0))];
+}
+
+// right < left. Both endpoints advance one step past equality.
+fn off_caps(left:Reg[2],right:Reg[2],no:Reg[2],
+    al:Nat[128],ah:Nat[128],bl:Nat[128],bh:Nat[128],
+    a:Nat[128],b:Nat[128],f:Nat[128],off:Reg[2]) -> Reg[2]
+    witness(left=[0,0],right=[1,7],no=[1,7],al=[0,1],ah=[9,1],bl=[7,1],bh=[7,1],
+        a=[0,0],b=[0,0],f=[0,0],off=[7,7])
+    requires left[0]<=2 && right[0]<=2 && no[0]<=2
+        && 1<=ah[1] && ah[1]<=1 && 1<=bl[1] && bl[1]<=1
+        && a[1]<=0 && b[1]<=0 && f[1]<=0
+    ensures result==[floor(no,left,off[0],shift(bl,a,f,2)),ceiling(no,right,off[1],shift(ah,b,f,1))]
+{
+    return [floor(no,left,off[0],shift(bl,a,f,2)),ceiling(no,right,off[1],shift(ah,b,f,1))];
 }

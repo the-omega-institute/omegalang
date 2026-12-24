@@ -187,38 +187,6 @@ pub fn omega_seed(x: [u64; 4]) -> (bool, [u64; 5]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2u64 && x[2] <= 2u64 && x[4] <= 2u64 && x[6] <= 2u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (x[8] as int) <= (x[10] as int) { x[8] as int } else { x[10] as int };
-                let t1 = if (x[9] as int) <= (x[11] as int) { x[9] as int } else { x[11] as int };
-                let t2 = if (x[1] as int) <= (x[5] as int) { t0 as int } else { x[8] as int };
-                let t3 = if (x[5] as int) <= (x[1] as int) { t2 as int } else { x[8] as int };
-                let t4 = if (x[0] as int) <= (x[4] as int) { t3 as int } else { x[8] as int };
-                let t5 = if (x[4] as int) <= (x[0] as int) { t4 as int } else { x[8] as int };
-                let t6 = if (x[3] as int) <= (x[7] as int) { t1 as int } else { x[9] as int };
-                let t7 = if (x[7] as int) <= (x[3] as int) { t6 as int } else { x[9] as int };
-                let t8 = if (x[2] as int) <= (x[6] as int) { t7 as int } else { x[9] as int };
-                let t9 = if (x[6] as int) <= (x[2] as int) { t8 as int } else { x[9] as int };
-                r.1[0] == t5 && r.1[1] == t9
-            },
-))]
-pub fn omega_select_caps(x: [u64; 12]) -> (bool, [u64; 2]) {
-    assert!(x[0] <= 2u64 && x[2] <= 2u64 && x[4] <= 2u64 && x[6] <= 2u64);
-    let t0 = if x[8] <= x[10] { x[8] } else { x[10] };
-    let t1 = if x[9] <= x[11] { x[9] } else { x[11] };
-    let t2 = if x[1] <= x[5] { t0 } else { x[8] };
-    let t3 = if x[5] <= x[1] { t2 } else { x[8] };
-    let t4 = if x[0] <= x[4] { t3 } else { x[8] };
-    let t5 = if x[4] <= x[0] { t4 } else { x[8] };
-    let t6 = if x[3] <= x[7] { t1 } else { x[9] };
-    let t7 = if x[7] <= x[3] { t6 } else { x[9] };
-    let t8 = if x[2] <= x[6] { t7 } else { x[9] };
-    let t9 = if x[6] <= x[2] { t8 } else { x[9] };
-    (true, [t5, t9])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
