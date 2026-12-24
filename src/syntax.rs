@@ -4454,9 +4454,10 @@ impl<'a> Lexical<'a> {
     ))]
     fn bind(&mut self, round: usize, value: Value, started: u64) -> [u64;2] {
         let [phase,width,room] = self.plan();
-        if phase == 0 || value.bits != width as u16 || value.lanes.is_empty() { return [0,0]; }
-        let expected = match &self.current { None => 0, Some((i,_)) => *i as u64 + 1 };
-        let step = generated_terminal::omega_resume([round as u64,started,expected,room]).1;
+        let prior = match &self.current { None => 0, Some((i, _)) => *i as u64 };
+        let step = generated_terminal::omega_resume([
+            round as u64, started, phase, prior, room, width, value.bits as u64, value.lanes.len() as u64,
+        ]).1;
         if step[0] != 0 { self.current = Some((round,value)); }
         step
     }

@@ -13186,6 +13186,27 @@ fn fold_accumulator_as_an_index_tracks_only_the_previous_round() {
 }
 
 #[test]
+fn fold_binding_rejects_stale_rounds_and_wrong_widths() {
+    use column::ir::generated_terminal::omega_resume;
+    // A new fold need not inherit the previous span's cursor.
+    assert_eq!(omega_resume([0, 64, 1, 0, 1, 4, 4, 3]), (true, [1, 1]));
+    assert_eq!(omega_resume([63, 63, 2, 62, 1, 64, 64, 1]), (true, [2, 64]));
+    for args in [
+        [1, 1, 2, 1, 1, 4, 4, 3], // repeated accumulator
+        [2, 2, 2, 0, 1, 4, 4, 3], // missing accumulator
+        [2, 1, 2, 1, 1, 4, 4, 3], // cursor behind
+        [0, 0, 2, 0, 1, 4, 4, 3], // update before seed
+        [1, 1, 1, 0, 1, 4, 4, 3], // seed after an update
+        [0, 0, 0, 0, 1, 4, 4, 3], // closed scope
+        [0, 0, 1, 0, 0, 4, 4, 3], // no free slot
+        [0, 0, 1, 0, 1, 4, 8, 3],
+        [1, 1, 2, 0, 1, 4, 4, 0],
+    ] {
+        assert_eq!(omega_resume(args).1[0], 0, "{args:?}");
+    }
+}
+
+#[test]
 fn full_fold_rewinds_inside_a_call_then_starts_a_fresh_span() {
     let sum = "m::inner::same(fold(i in 0..64,s:U64=x=>m::inner::same(s+1)))+fold(i in 0..2,s:U64=x=>s+1)";
     let src = format!("module m::inner;

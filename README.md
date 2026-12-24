@@ -363,10 +363,12 @@ rejects a hidden export before checking whether its body loops or has
 two exits. Both errors precede argument parsing.
 
 For a fold, the rules select the first binding after `=>`, an update on
-replay, or scope exit after the final `)`. The same loop uses
-[resume](bootstrap/expr.omega) to save the first body token or rewind
-to it. A fresh seed starts at zero. Replay requires the next index of
-both the saved span and the accumulator. Verus proves termination.
+replay, or scope exit after the final `)`. [resume](bootstrap/terminal.omega)
+checks that the accumulator has at least one word, the declared width and
+a free binding slot. A new fold starts at zero even if the preceding fold
+ran 64 times. Each replay must match both the saved cursor count and the
+previous accumulator index plus one. Rust stores the value and saves or
+rewinds the token cursor as directed. Verus proves termination.
 A new body starts further along the
 source, a rewind advances the round within the 64-round limit, and
 ordinary reads consume tokens. The stack releases the private names

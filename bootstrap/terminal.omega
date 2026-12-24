@@ -59,23 +59,14 @@ fn probe(low:U64,mid:U64,high:U64,order:U64) -> Reg[3]
 fn next_view(p:Reg[4],last:Reg[4]) -> Reg[5]
     witness(p=[0,0,0,1],last=[1,1,0,1])
     requires forall i in 0..4 => p[i]<=last[i] && last[i]<=1
-    ensures result==[
-        select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],
-            select(p[0]==last[0],1,0),0),0),0),
-        select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],1,p[0]),p[0]),p[0]),
-        select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],0,1),p[1]),p[1]),
-        select(p[3]==last[3],select(p[2]==last[2],0,1),p[2]),
-        select(p[3]==last[3],0,1)]
+    ensures result==select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],
+        [select(p[0]==last[0],1,0),1,0,0,0],[0,p[0],1,0,0]),
+        [0,p[0],p[1],1,0]),[0,p[0],p[1],p[2],1])
 {
-    let full=select(p[0]==last[0],1,0);
-    let a=select(p[1]==last[1],1,p[0]);
-    let b=select(p[1]==last[1],0,1);
-    let c=select(p[2]==last[2],0,1);
-    let d=select(p[3]==last[3],0,1);
-    let end=select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],full,0),0),0);
-    return [end,select(p[3]==last[3],select(p[2]==last[2],a,p[0]),p[0]),
-        select(p[3]==last[3],select(p[2]==last[2],b,p[1]),p[1]),
-        select(p[3]==last[3],c,p[2]),d];
+    let a=[select(p[0]==last[0],1,0),1,0,0,0];
+    let b=select(p[1]==last[1],a,[0,p[0],1,0,0]);
+    let c=select(p[2]==last[2],b,[0,p[0],p[1],1,0]);
+    return select(p[3]==last[3],c,[0,p[0],p[1],p[2],1]);
 }
 
 // Add one position without overwriting a prior definition in that table.
@@ -218,15 +209,18 @@ fn frame(kind:U64) -> Reg[3]
     return [action,select(kind==0,1,select(kind==3,2,item)),select(kind==12,1,0)];
 }
 
-// previous counts updates of the saved span. expected belongs to the
-// current accumulator and resets on a new seed, before the span moves.
-fn resume(index:U64,previous:U64,expected:U64,room:U64) -> Reg[2]
-    witness(index=1,previous=1,expected=1,room=1)
-    requires index<=63 && previous<=64 && expected<=64 && room<=1
-    ensures result==[select(index==expected,select(room==1,select(index==0,1,select(index==previous,2,0)),0),0),index+1]
+// Starting a seed ignores the count for the previous span. An update must
+// match both the next saved round and the number of spans already read.
+fn resume(index:U64,previous:U64,phase:U64,prior:U64,room:U64,width:U64,bits:U64,count:U64) -> Reg[2]
+    witness(index=1,previous=1,phase=2,prior=0,room=1,width=8,bits=8,count=1)
+    requires index<=63 && previous<=64 && phase<=2 && prior<=63 && room<=1
+    ensures result==[select(room==1,select(width==bits,select(count<=0,0,
+        select(phase==1,select(index==0,1,0),
+            select(phase==2,select(index==prior+1,select(index==previous,2,0),0),0))),0),0),index+1]
 {
-    let action=select(index==0,1,select(index==previous,2,0));
-    return [select(index==expected,select(room==1,action,0),0),index+1];
+    let again=select(index==prior+1,select(index==previous,2,0),0);
+    let action=select(phase==1,select(index==0,1,0),select(phase==2,again,0));
+    return [select(room==1,select(width==bits,select(count<=0,0,action),0),0),index+1];
 }
 
 // Only after consuming the delimiter. A comma needs room, a closing
