@@ -123,38 +123,6 @@ fn output(event:U64,used:U64,width:U64,phase:U64,next:U64,raw:U64,b:Reg[4]) -> R
         select(event==4,b[2],0),select(event==4,b[3],0)];
 }
 
-// Operands, both halves of the body vocabulary and the header.
-fn spelling(g:U64,i:U64) -> U64
-    witness(g=2,i=1) requires g<=3 && i<=128
-    ensures result==select(g<=0,byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>"),
-        select(g<=1,byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
-        select(g<=2,byte(i,"ensures result . 0 ==> exists => && forall in .. requires"),byte(i,"-> bool witness"))))
-{
-    return select(g<=0,byte(i,"( select + - ) <= == , [ ] << fold byte result . 1 in : = =>"),
-        select(g<=1,byte(i,"let = ; return ( true false , ) } if { else while >= <= == < invariant decreases -"),
-        select(g<=2,byte(i,"ensures result . 0 ==> exists => && forall in .. requires"),byte(i,"-> bool witness"))));
-}
-
-// A zero output byte commits one word. Only the body continues across
-// the end of the second fragment. Group four ends the stream.
-// Last field requests rejection (0), byte append (1) or registration (2).
-fn dictionary(g:U64,i:U64,n:U64,c:U64,len:U64) -> Reg[7]
-    witness(g=1,i=3,n=1,c=32,len=3)
-    requires g<=3 && i<=128 && n<=34 && c<=255 && len<=9
-    ensures result==[
-        select(c==0,g+1,g),select(c==0,0,i+1),
-        select(c==0,select(g==1,n+1,1),select(c==32,n+1,n)),
-        select(g<=0,0,select(g<=2,1,2)),n,select(c==32,0,c),
-        select(n<=33,select(select(c==32,0,c)==0,2,select(len<=8,1,0)),0)]
-{
-    let carry=select(g==1,n+1,1);
-    let next=select(c==0,carry,select(c==32,n+1,n));
-    let table=select(g<=0,0,select(g<=2,1,2));
-    let b=select(c==32,0,c);
-    let action=select(n<=33,select(b==0,2,select(len<=8,1,0)),0);
-    return [select(c==0,g+1,g),select(c==0,0,i+1),next,table,n,b,action];
-}
-
 // Only these exact spellings branch the grammar. 0 EOF, 1 module,
 // 2 type, 3 @, 4 ::, 5 comma, 6 other (including fn).
 fn lead(n:U64,a:U64,b:U64,c:U64,d:U64,e:U64,f:U64) -> U64

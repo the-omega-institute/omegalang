@@ -5,7 +5,9 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 #[path = "generated_scanner.rs"]
 pub(crate) mod generated_scanner;
-use super::{generated_terminal, generated_text};
+#[path = "generated_vocabulary.rs"]
+pub(crate) mod generated_vocabulary;
+use super::generated_text;
 #[path = "generated_tokens.rs"]
 pub(crate) mod generated_tokens;
 pub use self::generated_tokens::{omega_ascii_run, omega_kind};
@@ -28,7 +30,7 @@ pub(crate) fn decl_byte(word: &[u8], i: usize) -> u64 {
         raw.len() == 0 || raw.len() > 9 ==> r == 0,
 ))]
 pub fn word_slot(raw: &[u8]) -> usize {
-    generated_terminal::omega_word_slot([
+    generated_vocabulary::omega_word_slot([
         raw.len() as u64, decl_byte(raw, 0), decl_byte(raw, raw.len().saturating_sub(1)),
     ]).1[0] as usize
 }
@@ -37,7 +39,7 @@ pub fn word_slot(raw: &[u8]) -> usize {
     ensures r == (1 <= raw.len() <= 9 && raw@ == word@),
 ))]
 pub fn word_match(raw: &[u8], word: &[u8]) -> bool {
-    let (_, [exact]) = generated_terminal::omega_word_match([
+    let (_, [exact]) = generated_vocabulary::omega_word_match([
         raw.len() as u64, decl_byte(raw, 0), decl_byte(raw, 1), decl_byte(raw, 2),
         decl_byte(raw, 3), decl_byte(raw, 4), decl_byte(raw, 5),
         decl_byte(raw, 6), decl_byte(raw, 7), decl_byte(raw, 8),
@@ -63,8 +65,11 @@ pub fn word_match(raw: &[u8], word: &[u8]) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires g <= 3, i <= 128, 1 <= n <= 34, len <= 9,
     ensures g <= r[0] <= g + 1, r[1] <= 128, 1 <= r[2] <= 35,
-        r[6] <= 2, r[6] != 0 ==> r[2] <= 34,
-        (r[6] == 2) == (n <= 33 && r[5] == 0),
+        r[6] <= 3, r[6] != 0 ==> r[2] <= 34,
+        r[6] >= 2 ==> n <= 33 && r[5] == 0,
+        r[6] == 2 ==> r[0] <= 3,
+        r[6] == 2 && r[0] > g ==> (g == 0 && n == 20 || g == 1 || g == 2 && n == 33),
+        r[6] == 3 ==> g == 3 && n == 3 && r[0] == 4,
         (r[6] == 1) == (n <= 33 && r[5] != 0 && len < 9),
         r[0] == g ==> r[1] == i + 1,
         r[0] != g ==> r[1] == 0 && r[5] == 0,
@@ -73,30 +78,34 @@ pub fn word_match(raw: &[u8], word: &[u8]) -> bool {
         r[2] == (if r[0] > g && g != 1 { 1int } else if r[5] == 0 { n+1 } else { n as int }),
 ))]
 fn dictionary_step(g: u64, i: u64, n: u64, len: usize) -> [u64; 7] {
-    let (_, [c]) = generated_scanner::omega_spelling([g, i]);
-    generated_scanner::omega_dictionary([g, i, n, c, len as u64]).1
+    let (_, [c]) = generated_vocabulary::omega_spelling([g, i]);
+    generated_vocabulary::omega_dictionary([g, i, n, c, len as u64]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_some() ==> r.unwrap().valid(),
+    ensures r.is_some() ==> r.unwrap().valid() && r.unwrap().filled(4, 1),
 ))]
 pub fn grammar() -> Option<Vocabulary> {
     let mut words = vocabulary(57);
     let mut buf = Vec::new();
     let (mut g, mut i, mut n) = (0, 0, 1);
-    while g < 4 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            g <= 4, i <= 128, 1 <= n, n <= 34, buf.len() <= 9,
+            g <= 3, i <= 128, 1 <= n, n <= 34, buf.len() <= 9,
             verus_proof_expr!(words.valid()),
+            verus_proof_expr!(words.filled(g as int, n as int)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((4 - g, 128 - i));
         let [group, at, next, table, pos, byte, action] = dictionary_step(g, i, n, buf.len());
         match action {
             1 => buf.push(byte as u8),
-            2 => {
+            2 | 3 => {
                 if !words.register(&buf, table as usize, pos as usize) { return None; }
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(words.filled(group as int, next as int)); }
+                if action == 3 { return Some(words); }
                 buf.clear();
             }
             _ => return None,
@@ -105,7 +114,6 @@ pub fn grammar() -> Option<Vocabulary> {
         i = at;
         n = next;
     }
-    Some(words)
 }
 
 const WORD_SLOTS: usize = 1084;
@@ -119,10 +127,20 @@ pub struct Vocabulary {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl Vocabulary {
+        // Positions preceding ordinal n in fragment g, including completed tables.
+        pub closed spec fn filled(&self, g: int, n: int) -> bool {
+            forall|t: int, k: int| 0 <= t < 3 && 1 <= k <=
+                (if t == 0 { if g == 0 { n-1 } else { 20 } }
+                else if t == 1 { if g == 0 { 0 } else if g <= 2 { n-1 } else { 33 } }
+                else { if g <= 2 { 0 } else if g == 3 { n-1 } else { 3 } }) ==>
+                (#[trigger] self.spelling(34*t+k)).len() > 0
+        }
+
         pub closed spec fn valid(&self) -> bool {
             &&& 1 <= self.entries.len() <= 256
             &&& self.slots[0] == 0
             &&& self.entries@[0].0.len() == 0
+            &&& self.entries@[0].1[0] == 0 && self.entries@[0].1[1] == 0 && self.entries@[0].1[2] == 0
             &&& forall|j: int| 0 <= j < 102 ==> (#[trigger] self.reverse[j]) < self.entries.len()
             &&& forall|t: int, p: int| 0 <= t < 3 && 0 <= p < 34 &&
                 (#[trigger] self.reverse[34*t+p]) != 0 ==>
@@ -160,6 +178,13 @@ pub fn vocabulary(capacity: usize) -> Vocabulary {
     Vocabulary { slots: [0; WORD_SLOTS], entries, reverse: [0; 102] }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r < 102, table < 3 && pos <= 33 ==> r == table*34 + pos,
+))]
+fn address(table: usize, pos: usize) -> usize {
+    generated_vocabulary::omega_address([table as u64, pos as u64]).1[0] as usize
+}
+
 impl Vocabulary {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
@@ -167,7 +192,7 @@ impl Vocabulary {
         ensures
             final(self).valid(),
             !ok ==> *final(self) == *old(self),
-            ok ==> table < 3 && 0 < pos <= 33 &&
+            ok ==> raw.len() > 0 && table < 3 && 0 < pos <= 33 &&
                 final(self).marks(raw@)[table as int] == pos &&
                 final(self).spelling(table*34 + pos) == raw@,
             ok ==> forall|j:int| 0 <= j < 102 && j != table*34 + pos ==>
@@ -177,33 +202,28 @@ impl Vocabulary {
     ))]
     pub fn register(&mut self, raw: &[u8], table: usize, pos: usize) -> bool {
         let slot = word_slot(raw);
-        if slot == 0 { return false; }
         let id = self.slots[slot] as usize;
-        let current = if id == 0 {
-            if self.entries.len() >= 256 { return false; }
-            [0u8; 3]
-        } else {
-            if !word_match(raw, &self.entries[id].0) { return false; }
-            self.entries[id].1
-        };
-        let (_, [ok, a, b, c]) = generated_terminal::omega_register([
+        let current = self.entries[id].1;
+        let exact = word_match(raw, &self.entries[id].0);
+        let (_, [ok, a, b, c]) = generated_vocabulary::omega_register([
             table as u64, pos as u64, current[0] as u64, current[1] as u64, current[2] as u64,
         ]);
-        if ok == 0 { return false; }
-        let index = table * 34 + pos;
-        if self.reverse[index] != 0 { return false; }
+        let index = address(table, pos);
+        let (_, [action, target]) = generated_vocabulary::omega_install([
+            slot as u64, id as u64, self.entries.len() as u64, exact as u64, ok,
+            self.reverse[index] as u64,
+        ]);
+        if action == 0 { return false; }
         let marks = [a as u8, b as u8, c as u8];
-        let key = if id == 0 {
-            let next = self.entries.len();
+        let key = target as usize;
+        if action == 1 {
             let mut word = Vec::new();
             word.extend_from_slice(raw);
             self.entries.push((word, marks));
-            self.slots[slot] = next as u8;
-            next
+            self.slots[slot] = key as u8;
         } else {
             self.entries[id].1 = marks;
-            id
-        };
+        }
         self.reverse[index] = key as u8;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -239,7 +259,7 @@ impl Vocabulary {
             r.len() > 0 ==> self.marks(r@)[table as int] == pos,
     ))]
     pub fn word(&self, table: usize, pos: usize) -> &[u8] {
-        let id = self.reverse[table * 34 + pos];
+        let id = self.reverse[address(table, pos)];
         #[cfg(verus_keep_ghost)]
         proof! {
             let k = 34 * (table as int) + pos;
@@ -258,8 +278,8 @@ impl Vocabulary {
     pub fn recognize(&self, raw: &[u8]) -> [u64; 3] {
         let id = self.slots[word_slot(raw)];
         let m = self.entries[id as usize].1;
-        let hit = id != 0 && word_match(raw, &self.entries[id as usize].0);
-        generated_terminal::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]).1
+        let hit = word_match(raw, &self.entries[id as usize].0);
+        generated_vocabulary::omega_recognize([hit as u64, m[0] as u64, m[1] as u64, m[2] as u64]).1
     }
 }
 

@@ -1,27 +1,5 @@
 module compiler::terminal;
 
-// Slot zero excludes lengths outside the three fixed vocabularies.
-fn word_slot(size:U64,first:U64,last:U64) -> U64
-    witness(size=6,first=114,last=116) requires first<=255 && last<=255
-    ensures result==select(select(size<=9,size,0)<=0,0,
-        fold(i in 0..7,s:U64=first+last+last+last => s+select(size<=9,size,0)))
-{
-    let n=select(size<=9,size,0);
-    let slot=fold(i in 0..7,s:U64=first+last+last+last => s+n);
-    return select(n<=0,0,slot);
-}
-
-// Compare both lengths and every padded byte, including embedded zeros.
-fn word_match(raw:Reg[10],word:Reg[10]) -> U64
-    witness(raw=[6,114,101,115,120,108,116,0,0,0],word=[6,114,101,115,117,108,116,0,0,0])
-    requires 0<=raw[0]
-    ensures result==select(raw[0]<=0,0,select(raw[0]<=9,
-        fold(i in 0..10,ok:U64=1 => select(raw[i]==word[i],ok,0)),0))
-{
-    let exact=fold(i in 0..10,ok:U64=1 => select(raw[i]==word[i],ok,0));
-    return select(raw[0]<=0,0,select(raw[0]<=9,exact,0));
-}
-
 // Compare one pair of name bytes, SSA words or local check fields.
 // 0 equal, 1 first precedes second, 2 second precedes first.
 fn name_order(a:U64,b:U64) -> U64
@@ -75,38 +53,6 @@ fn next_view(p:Reg[4],last:Reg[4]) -> Reg[5]
     let b=select(p[1]==last[1],a,[0,p[0],1,0,0]);
     let c=select(p[2]==last[2],b,[0,p[0],p[1],1,0]);
     return select(p[3]==last[3],c,[0,p[0],p[1],p[2],1]);
-}
-
-// Add one position without overwriting a prior definition in that table.
-// Failure returns the previous row unchanged.
-fn register(table:U64,pos:U64,old:Reg[3]) -> Reg[4]
-    witness(table=1,pos=23,old=[14,0,0])
-    requires old[0]<=20 && old[1]<=33 && old[2]<=3
-    ensures result==[
-        select(pos<=0,0,select(table<=0,select(pos<=20,select(old[0]<=0,1,0),0),
-            select(table==1,select(pos<=33,select(old[1]<=0,1,0),0),
-            select(table==2,select(pos<=3,select(old[2]<=0,1,0),0),0)))),
-        select(table<=0,select(old[0]<=0,select(pos<=20,pos,0),old[0]),old[0]),
-        select(table==1,select(old[1]<=0,select(pos<=33,pos,0),old[1]),old[1]),
-        select(table==2,select(old[2]<=0,select(pos<=3,pos,0),old[2]),old[2])]
-{
-    let a=select(pos<=20,select(old[0]<=0,1,0),0);
-    let b=select(pos<=33,select(old[1]<=0,1,0),0);
-    let c=select(pos<=3,select(old[2]<=0,1,0),0);
-    let ok=select(pos<=0,0,select(table<=0,a,select(table==1,b,select(table==2,c,0))));
-    return [ok,
-        select(table<=0,select(old[0]<=0,select(pos<=20,pos,0),old[0]),old[0]),
-        select(table==1,select(old[1]<=0,select(pos<=33,pos,0),old[1]),old[1]),
-        select(table==2,select(old[2]<=0,select(pos<=3,pos,0),old[2]),old[2])];
-}
-
-// Apply a whole-word hit to all three vocabularies.
-fn recognize(hit:U64,operand:U64,body:U64,header:U64) -> Reg[3]
-    witness(hit=1,operand=8,body=8,header=0)
-    requires hit<=1 && operand<=20 && body<=33 && header<=3
-    ensures result==[select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0)]
-{
-    return [select(hit==1,operand,0),select(hit==1,body,0),select(hit==1,header,0)];
 }
 
 // Binding errors take precedence over the lexical class and reserved name.
