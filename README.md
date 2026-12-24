@@ -1613,9 +1613,11 @@ a width check for every reused word, including a single scalar.
 [Verus](src/syntax.rs) checks advancement, the effect of each emitted node
 on the selected arm, and the complete comparison against unsigned integers
 with up to 64 words. Both construction and contract lookup use the same
-output positions and operand pairs. Rust starts at word zero with the true
-arm, binds the preceding result to its SSA reference and supplies that
-reference to the next step. Each single-word selection still records two
+output positions and operand pairs. Omega stops before reading past the
+last word and selects the true arm only for the first test. Rust supplies
+the SSA reference it just built or found. Omega uses it even on the second
+test of word zero. For `3 == 4`, the successful `3 <= 4` must preserve the
+failure of `4 <= 3`. Each single-word selection still records two
 arithmetic conversions for MM0 verification on the witness.
 
 An ordinary or guarded success contract can describe

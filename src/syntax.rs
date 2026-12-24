@@ -9634,6 +9634,12 @@ verus! {
         }
     }
 
+    // No SSA result exists before the first test. The value in the reply
+    // slot is immaterial there, even for a one-word equality comparison.
+    pub open spec fn chain_value(done: usize, pending: bool, reply: Atom, on: Atom) -> Atom {
+        if done == 0 && !pending { on } else { reply }
+    }
+
     // A pending forward test still needs to reject strict greater.
     pub open spec fn chosen(left: Value, right: Value, read: spec_fn(Atom) -> u64,
         equal: bool, done: int, pending: bool, on: Atom, off: Atom) -> u64
@@ -9673,7 +9679,7 @@ impl Pair<'_> {
     fn probe_chain(&self, idx: &NodeIndex, views: &Projections,
         equal: bool, on: Atom, off: Atom) -> Option<Atom>
     {
-        let (mut done, mut pending, mut prior) = (0usize, false, on);
+        let (mut done, mut pending, mut reply) = (0usize, false, Atom::Const(0));
         #[cfg(verus_keep_ghost)]
         let mut trail: Ghost<Seq<(int,bool,Atom)>> = verus_exec_expr!(Ghost(Seq::empty().push((0int,false,on))));
         loop {
@@ -9682,18 +9688,19 @@ impl Pair<'_> {
                 verus_proof_expr!(self.valid()),
                 verus_proof_expr!(body_slots(idx)),
                 done <= self.count, !pending || done < self.count,
-                verus_proof_expr!(done > 0 || pending ==> local_temp(prior)),
-                verus_proof_expr!(self.chain_prefix(idx,views,equal,on,off,done,pending,prior)),
+                verus_proof_expr!(done > 0 || pending ==> local_temp(reply)),
+                verus_proof_expr!(self.chain_prefix(idx,views,equal,on,off,done,pending,
+                    chain_value(done,pending,reply,on))),
                 verus_proof_expr!(self.followed(idx,views,equal,on,off,trail@)),
-                verus_proof_expr!(trail@.last() == (done as int,pending,prior)),
+                verus_proof_expr!(trail@.last() == (done as int,pending,chain_value(done,pending,reply,on))),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(2*self.count - 2*done - (pending as int)),));
-            let Some((next, wait, node)) = self.select_step(equal,done,pending,prior,on,off)
+            let Some((next, wait, node)) = self.select_step(equal,done,pending,reply,on,off)
                 else {
                     #[cfg(verus_keep_ghost)]
-                    proof! { assert(trail@.last() == (self.count as int,false,prior)); }
-                    return Some(prior);
+                    proof! { assert(trail@.last() == (self.count as int,false,reply)); }
+                    return Some(reply);
                 };
             #[cfg(verus_keep_ghost)]
             proof! { assert(node == self.requested(equal,on,off,trail@.last())); }
@@ -9718,7 +9725,7 @@ impl Pair<'_> {
             }
             done = next;
             pending = wait;
-            prior = t;
+            reply = t;
         }
     }
 
@@ -9861,6 +9868,7 @@ impl Pair<'_> {
         ensures r.is_none() == (done == self.count),
             r.is_some() ==> {
                 let (next, wait, node) = r.unwrap();
+                let prior = chain_value(done,pending,reply,on);
                 let a = word_at(*self.left, done as int);
                 let b = word_at(*self.right, done as int);
                 &&& next <= self.count
@@ -9878,17 +9886,14 @@ impl Pair<'_> {
             },
     ))]
     pub(crate) fn select_step(&self, equal: bool, done: usize, pending: bool,
-        prior: Atom, on: Atom, off: Atom) -> Option<(usize, bool, Node)>
+        reply: Atom, on: Atom, off: Atom) -> Option<(usize, bool, Node)>
     {
-        let pos = match operand_step(self.count, done, false) {
-            Some(i) => i,
-            None => return None,
-        };
-        let (a, b) = self.at(pos);
-        let (_, [next, wait, x, y, t, f]) = generated_expr::omega_order_plan([
-            equal as u64, pos as u64, pending as u64,
+        let (_, [read, next, wait, x, y, t, f]) = generated_expr::omega_order_plan([
+            equal as u64, done as u64, pending as u64, self.count as u64,
         ]);
-        let source = [a, b, prior, on, off];
+        if read == 0 { return None; }
+        let (a, b) = self.at(done);
+        let source = [a, b, reply, on, off];
         let node = Node::Select {
             left: source[x as usize], right: source[y as usize],
             yes: source[t as usize], no: source[f as usize],
@@ -10915,7 +10920,7 @@ impl Pair<'_> {
     fn predicate<H: WordHost>(&self, equal: bool, on: Atom, off: Atom, width: u16, host: &mut H)
         -> Result<Atom, String>
     {
-        let (mut done, mut pending, mut prior) = (0usize, false, on);
+        let (mut done, mut pending, mut reply) = (0usize, false, Atom::Const(0));
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -10926,12 +10931,13 @@ impl Pair<'_> {
                     - ((!equal && done > 0) as int)),
                 verus_proof_expr!(!equal && done == 0 ==> !pending),
                 verus_proof_expr!(checked_choices(host.bindings(),host.limits(),width)),
-                verus_proof_expr!(self.predicate_prefix(host.bindings(),equal,on,off,done,pending,prior)),
+                verus_proof_expr!(self.predicate_prefix(host.bindings(),equal,on,off,done,pending,
+                    chain_value(done,pending,reply,on))),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(2*self.count - 2*done - (pending as int)),));
-            let Some((next, wait, node)) = self.select_step(equal,done,pending,prior,on,off)
-                else { return Ok(prior); };
+            let Some((next, wait, node)) = self.select_step(equal,done,pending,reply,on,off)
+                else { return Ok(reply); };
             #[cfg(verus_keep_ghost)]
             let old_rows: Ghost<Seq<(Node,Option<u16>,Atom)>> = verus_exec_expr!(Ghost(host.bindings()));
             let word = host.bind(node, None)?;
@@ -10945,7 +10951,7 @@ impl Pair<'_> {
                     previous_choice(before,node,word,read);
                 }
             }
-            prior = word;
+            reply = word;
             done = next;
             pending = wait;
         }
