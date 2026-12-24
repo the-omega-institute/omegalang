@@ -1579,6 +1579,31 @@ fn exact_sum_debits_prove_the_full_chain_and_reuse_the_remaining_range() {
 }
 
 #[test]
+fn subtracting_a_range_keeps_the_overflow_at_its_lower_endpoint() {
+    let take = |offset| {
+        let src = format!("fn take(y:U64)->U64 witness(y=5) requires y<=5
+            ensures result==(5-y)+{offset} {{return (5-y)+{offset};}}");
+        front::parse(&src).unwrap().remove(0)
+    };
+    let bad = take(u64::MAX);
+    assert_eq!(native::interpret(&bad, &[5]).unwrap(), (true, vec![u64::MAX]));
+    assert!(native::interpret(&bad, &[0]).is_err());
+    assert_eq!(bad.backend().validate(), Err(column::ValidationError::Node(1,1)));
+    assert_eq!(circuit_flags(&bad, &[0]), (true,true,true));
+
+    let good = take(u64::MAX - 5);
+    proof::validate(&good).unwrap();
+    let b = finite::encode(&good).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for y in 0..=5 {
+        let want = (true, vec![u64::MAX - y]);
+        assert_eq!(native::interpret(&good, &[y]).unwrap(), want);
+        assert_eq!(b.observe(&[y]).unwrap(), want);
+    }
+    assert!(b.observe(&[6]).is_err());
+}
+
+#[test]
 fn interval_debits_cover_touching_bounds_and_computed_subtrahends() {
     for (lo, hi, cap, rhs, offset) in [(5,12,5,"y",0), (8,15,8,"y",0), (5,12,4,"(y+1)",1)] {
         let src = format!("fn debit(x:U64,y:U64)->U64 witness(x={lo},y={cap})
@@ -2103,6 +2128,31 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
         }
     };
     let limb = |op,high| Limb { op,x,y,carry,high };
+    // Use mathematical endpoints, including sums that need a second word.
+    let points = [0, 1, 2, 1 << 63, max-2, max-1, max];
+    for (i, &al) in points.iter().enumerate() {
+        for &ah in &points[i..] {
+            let a = Interval { lo: al, hi: ah };
+            assert_eq!(column::sample_pick(3,al,ah), Some((false, if al < ah { al+1 } else { al })));
+            assert_eq!(column::sample_pick(4,al,ah), Some((false, if al < ah { ah-1 } else { ah })));
+            for (j, &bl) in points.iter().enumerate() {
+                for &bh in &points[j..] {
+                    let b = Interval { lo: bl, hi: bh };
+                    let add = if ah as u128 + bh as u128 > max as u128 {
+                        Err(1)
+                    } else {
+                        Ok(Interval { lo: al+bl, hi: ah+bh })
+                    };
+                    exact(Binary(Add,x,y),a,b,0,&[],add);
+                    if bl <= ah {
+                        exact(Binary(Sub,x,y),a,b,0,&[(y,x)],Ok(Interval {
+                            lo: (al as i128 - bh as i128).max(0) as u64, hi: ah-bl,
+                        }));
+                    }
+                }
+            }
+        }
+    }
     for small in [Const(0), Temp(0), Param(1)] {
         assert!(!covered((small, cap(9)), (Param(0), Interval { lo: 5, hi: max }), false, false, 0));
     }
@@ -2110,8 +2160,8 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
         assert!(covered((Param(0), cap(max)), (Param(0), cap(max)), premise, guard, 0));
         assert!(!covered((Param(0), cap(max)), (Param(0), cap(max)), premise, guard, 1));
     }
-    for top in [0, 1, max-1, max] {
-        for bottom in [0, 1, max-1, max] {
+    for top in points {
+        for bottom in points {
             for carry in [0, 1] {
                 let ordered = covered((Param(0), cap(top)), (Param(1), Interval { lo: bottom, hi: max }), false, false, carry);
                 assert_eq!(ordered, top as u128 + carry as u128 <= bottom as u128);
@@ -15332,4 +15382,30 @@ fn partial_limb_requires_the_same_inputs_and_active_borrow() {
         assert_eq!(native::interpret(&f, &input).unwrap(), expect);
         assert_eq!(circuit.observe(&input).unwrap(), expect);
     }
+}
+
+#[test]
+fn borrow_evidence_skips_unrelated_bounds_and_preserves_operand_order() {
+    use column::{Atom::{Const, Param, Temp}, Node::Limb, Op::{Add, Sub}, cleared_borrow};
+    let (x,y,carry) = (Param(1),Param(3),Temp(0));
+    let row = |op,x,y,carry,high| Limb { op,x,y,carry,high };
+    let rows = [
+        row(Sub,Param(0),Param(2),Const(0),true),
+        row(Add,x,y,carry,true), row(Sub,x,y,carry,false),
+        row(Sub,y,x,carry,true), row(Sub,x,y,Const(0),true),
+        row(Sub,x,y,carry,true),
+    ];
+    let mut bounds = vec![
+        (Param(5),Const(0)), (Temp(usize::MAX),Const(0)),
+        (Temp(5),Param(0)), (Temp(5),Const(u64::MAX)),
+    ];
+    for i in 0..5 {
+        bounds.push((Temp(i),Const(0)));
+    }
+    assert!(!cleared_borrow(&rows,&bounds,x,y,carry));
+    bounds.push((Temp(5),Const(0)));
+    assert!(!cleared_borrow(&rows[..5],&bounds,x,y,carry));
+    assert!(cleared_borrow(&rows,&bounds,x,y,carry));
+    assert!(cleared_borrow(&rows,&bounds[bounds.len()-1..],x,y,carry));
+    assert!(!cleared_borrow(&rows,&bounds[bounds.len()-1..],y,x,carry));
 }

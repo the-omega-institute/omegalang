@@ -235,3 +235,15 @@ fn trace_node(kind:U64,mode:U64,sub:U64,x:Nat[128],y:Nat[128],a:Nat[128],b:U64) 
     let total=select(sub<=0,x+(y+a),x-(y+a));
     return trace_commit(kind,mode,x[0],y[0],a[0],b,base,total);
 }
+
+// A zero ceiling on an outgoing borrow proves the low word fits
+// only for the same ordered pair and incoming bit, including their tags.
+fn borrow_match(tag:U64,limit:Reg[2],actual:Reg[6],want:Reg[6]) -> U64
+    witness(tag=5,limit=[1,0],actual=[0,1,0,3,2,0],want=[0,1,0,3,2,0])
+    requires tag<=6
+    ensures result==select(tag==5,select(limit[0]==1,select(limit[1]==0,
+        fold(i in 0..6,ok:U64=1 => select(actual[i]==want[i],ok,0)),0),0),0)
+{
+    let same=fold(i in 0..6,ok:U64=1 => select(actual[i]==want[i],ok,0));
+    return select(tag==5,select(limit[0]==1,select(limit[1]==0,same,0),0),0);
+}

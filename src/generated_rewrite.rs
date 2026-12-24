@@ -714,3 +714,51 @@ pub fn omega_trace_node(x: [u64; 10]) -> (bool, [u64; 9]) {
     (true, [t31, t36, t38, t42, t43, t44, t46, t48, t50])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 6u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[9] as int) <= (x[3] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[3] as int) <= (x[9] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[10] as int) <= (x[4] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[4] as int) <= (x[10] as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[11] as int) <= (x[5] as int) { t3 as int } else { 0u64 as int };
+                let t5 = if (x[5] as int) <= (x[11] as int) { t4 as int } else { 0u64 as int };
+                let t6 = if (x[12] as int) <= (x[6] as int) { t5 as int } else { 0u64 as int };
+                let t7 = if (x[6] as int) <= (x[12] as int) { t6 as int } else { 0u64 as int };
+                let t8 = if (x[13] as int) <= (x[7] as int) { t7 as int } else { 0u64 as int };
+                let t9 = if (x[7] as int) <= (x[13] as int) { t8 as int } else { 0u64 as int };
+                let t10 = if (x[14] as int) <= (x[8] as int) { t9 as int } else { 0u64 as int };
+                let t11 = if (x[8] as int) <= (x[14] as int) { t10 as int } else { 0u64 as int };
+                let t12 = if (0u64 as int) <= (x[2] as int) { t11 as int } else { 0u64 as int };
+                let t13 = if (x[2] as int) <= (0u64 as int) { t12 as int } else { 0u64 as int };
+                let t14 = if (1u64 as int) <= (x[1] as int) { t13 as int } else { 0u64 as int };
+                let t15 = if (x[1] as int) <= (1u64 as int) { t14 as int } else { 0u64 as int };
+                let t16 = if (5u64 as int) <= (x[0] as int) { t15 as int } else { 0u64 as int };
+                let t17 = if (x[0] as int) <= (5u64 as int) { t16 as int } else { 0u64 as int };
+                r.1[0] == t17
+            },
+))]
+pub fn omega_borrow_match(x: [u64; 15]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 6u64);
+    let t0 = if x[9] <= x[3] { 1u64 } else { 0u64 };
+    let t1 = if x[3] <= x[9] { t0 } else { 0u64 };
+    let t2 = if x[10] <= x[4] { t1 } else { 0u64 };
+    let t3 = if x[4] <= x[10] { t2 } else { 0u64 };
+    let t4 = if x[11] <= x[5] { t3 } else { 0u64 };
+    let t5 = if x[5] <= x[11] { t4 } else { 0u64 };
+    let t6 = if x[12] <= x[6] { t5 } else { 0u64 };
+    let t7 = if x[6] <= x[12] { t6 } else { 0u64 };
+    let t8 = if x[13] <= x[7] { t7 } else { 0u64 };
+    let t9 = if x[7] <= x[13] { t8 } else { 0u64 };
+    let t10 = if x[14] <= x[8] { t9 } else { 0u64 };
+    let t11 = if x[8] <= x[14] { t10 } else { 0u64 };
+    let t12 = t11;
+    let t13 = if x[2] <= 0u64 { t12 } else { 0u64 };
+    let t14 = if 1u64 <= x[1] { t13 } else { 0u64 };
+    let t15 = if x[1] <= 1u64 { t14 } else { 0u64 };
+    let t16 = if 5u64 <= x[0] { t15 } else { 0u64 };
+    let t17 = if x[0] <= 5u64 { t16 } else { 0u64 };
+    (true, [t17])
+}
+

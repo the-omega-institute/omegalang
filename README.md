@@ -193,6 +193,10 @@ kept after each node. For example, the low word of `7 - 7 - 1` is
 `u64::MAX`. A bound of 7 for the first operand alone cannot bound that
 result. A guard that rules out the borrow can justify the bound on the
 success path only when it covers the same words and incoming bit.
+[borrow_match](bootstrap/rewrite.omega) requires an outgoing borrow with
+a literal zero ceiling. It compares both operands in order and the incoming
+bit, keeping each source tag and full value. A guard for `x >= y` cannot
+justify the width of `y-x`.
 
 Only exact subtraction tries cancellation or recovers a summand before
 [inspection](bootstrap/validation.omega) requests order evidence. The
@@ -544,8 +548,14 @@ before the success body and its local checks. Conflicting endpoints reject
 a draw. Arithmetic uses the full word range for a conflicting interval.
 Indirect bounds never remove a chain needed for the finite proof.
 
-Rust stores each intermediate interval and supplies widened and saturating
-arithmetic. Omega rejects an overflowing single word or an invalid carry.
+Rust stores intermediate intervals and passes their endpoints to Omega.
+[full_sum](bootstrap/wiring.omega) keeps both words of the upper sum,
+including carry. [extremes](bootstrap/word.omega) computes the lower
+sum and both differences with a bias of 2^64 on the left operand.
+Removing the bias with `clamp` bounds each result to the word range.
+The finite proof uses the same lower sum to decide whether a subtraction
+needs a cancellation argument. Omega rejects overflow in an exact word
+and rejects carry inputs greater than one.
 For single words it adds corresponding endpoints and subtracts opposite
 endpoints, flooring differences at zero only after proving order.
 With `5 <= x` on `Nat[8]`, `x-5` lies in `[0,250]`, so `(x-5)+5` fits
@@ -969,8 +979,9 @@ A second failure stops the build. Arithmetic that never runs still fails
 the coverage check.
 
 [Verus](src/backend.rs) checks the decisions for each interval, word and
-case. [Rust](src/native.rs) advances the fixed random stream, computes
-endpoint neighbours and the full-width remainder, stores the lanes and
+case. [clamp](bootstrap/word.omega) computes both endpoint neighbours.
+[Rust](src/native.rs) advances the fixed random stream, computes the
+full-width remainder, stores the lanes and
 traverses constraints. It independently evaluates the predicates and
 executes the case for comparison with native and finite outputs.
 
@@ -1676,7 +1687,7 @@ If lowering a function with a selection fills the OC01 table and needs another w
 [Omega](bootstrap/body.omega) selects an input, a literal or a previously
 computed word for inline calls, interval checks, concrete proofs and
 circuit wiring. The 1,023-word input cap applies only to OC01.
-[The pin location](bootstrap/word.omega) supplies the bit offset or the
+[The pin location](bootstrap/wiring.omega) supplies the bit offset or the
 unchanged literal or table index. [Column operations](bootstrap/column.omega)
 assign individual wires. Parameter 0 ends at wire 66 and parameter 1 starts
 at 67. Rust supplies the tables, extracts literal bits and stores the
