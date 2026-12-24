@@ -1985,11 +1985,14 @@ erased at build time. The loop reads only the requested positions.
 
 [Program rules](bootstrap/program.omega) schedule the [Rust templates](bootstrap/rust.omega) for a standalone program, library or driver. The proof writer uses the same definition order, and the driver dispatches by that order. Only a library scans for a countdown to enable the loop feature. `function_plan` supplies the number of predicate nodes to render once for the Verus contract. Executable predicates and preconditions still run before an early return. For example, a guarded difference of 1 and 2 returns the fallback before attempting subtraction. Only the active path runs the body and checks its local bounds. Long driver templates are split at line boundaries. List punctuation is fixed once per list.
 
-[outputs](bootstrap/emit.omega) pairs each Rust destination with its
-writer mode and assigns the MM0, MM1 and MMB slots. The full compiler
-uses all three for the initial proof and each replay group. The isolated
-translator uses `source_files` in the same module to select MM0, MM1
-and three Rust texts.
+The isolated translator and the full compiler follow one
+[output plan](bootstrap/emit.omega). Its first action writes MM0 and MM1.
+With module output enabled, the remaining actions write the library,
+driver and standalone program in that order. Without it, only the
+standalone program follows the proof. Both paths use
+[`next_writer`](src/backend.rs) to advance through these actions. Rust
+binds the action codes to writers. The full compiler also builds the MMB
+certificate for the initial proof and each replay group.
 
 For example, instantiate `reflect` at 8 bits and then 16 bits. With
 `x=0, span=256`, driver ID 0 must reject the input and ID 1 must return
