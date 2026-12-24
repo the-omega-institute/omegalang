@@ -4434,17 +4434,18 @@ impl Cursor<'_> {
         let (_, [action,count]) = generated_expr::omega_reduction([
             state, mark, reg as u64, pending as u64, ready as u64,
         ]);
-        let step = match action {
+        let [kind,arg] = generated_body::omega_child([action]).1;
+        let step = match kind {
             0 => Child::Reject,
             1 => Child::Return,
             2 => Child::Resume,
             3 => Child::InvalidComparison,
-            4..=6 | 12..=14 => Child::Save(action),
-            7 | 15 => Child::Select(action == 15),
+            4 => Child::Save(arg),
+            7 => Child::Select(arg == 1),
             8 => Child::Lane,
             9 => Child::Byte,
             10 => Child::Argument,
-            11 => Child::Start(action),
+            11 => Child::Start(arg),
             16 => Child::Update,
             17 => Child::Extend(Op::Add),
             18 => Child::Extend(Op::Sub),
