@@ -2089,6 +2089,12 @@ the first sorted entry and returns slot 2. Omega compares the bytes,
 narrows the search and decides slot availability. Verus checks the search
 against every stored name, preservation of earlier bindings on insertion
 and an unchanged table on a duplicate or a full table (4,096 names).
+A missing binding never matches, even if the comparison buffer is empty.
+The same [Omega rule](bootstrap/terminal.omega) checks witness labels,
+width parameters, local accumulators and loop names. For a parameter
+`op`, both `oo` and `oq` fail before the name is consumed. Rust supplies
+the available names and follows the returned cursor steps. [Omega](bootstrap/expr.omega)
+checks the scope and capacity before returning a slot.
 Source syntax and size limits still apply.
 
 For `z = NAND(x,y)`, the [proof rules](bootstrap/lrat.omega) emit

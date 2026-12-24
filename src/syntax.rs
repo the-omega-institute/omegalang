@@ -87,7 +87,6 @@ pub(crate) fn predicate_end(nodes: &[Node], start: usize, guard: bool) -> Result
         r.is_some() && !bind ==> first <= r.unwrap() < limit && r.unwrap() + 1 == slot,
 ))]
 pub fn symbol_slot(slot: usize, first: usize, limit: usize, bind: bool) -> Option<usize> {
-    if slot > 4096 || first > 4096 || limit > 4096 { return None; }
     let (_, [id]) = generated_expr::omega_symbol([
         slot as u64, first as u64, limit as u64, if bind {1} else {0},
     ]);
@@ -416,6 +415,15 @@ pub fn name_order(a: &[u8], b: &[u8]) -> u64 {
         name_decided(a@, b@, _i as int, order);
     }
     order
+}
+
+// The empty slice is a valid comparison operand. A missing word is not.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match b { Some(key) => a@ == key@, None => false },
+))]
+pub(crate) fn same_name(a: &[u8], b: Option<&[u8]>) -> bool {
+    let order = match b { Some(key) => name_order(a, key), None => 0 };
+    generated_terminal::omega_same_name([b.is_some() as u64, order]).1[0] == 1
 }
 
 
@@ -765,7 +773,7 @@ pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, ex
     let action = declaration_action(state);
     let same = match action {
         0 => declaration_matches(state, word),
-        7 => !binder.is_empty() && name_order(word, binder) == 0,
+        7 => same_name(word, if binder.is_empty() { None } else { Some(binder) }),
         _ => true,
     };
     let (_, [read, begin, limit]) = generated_decl::omega_scope([
@@ -1646,7 +1654,7 @@ impl<'a> Cursor<'a> {
             Ok(name) => name,
             Err(e) => return Err(Signature(e)),
         };
-        if names.get(index).is_some() { return Err(Index(index)); }
+        if !fresh_state(false, names.get(index).is_some()) { return Err(Index(index)); }
         let [start,zero,dots,arrow] = marks;
         if self.take(1,Slot::Body(start)).is_err() { return Err(Body(start)); }
         if self.take(1,Slot::Body(zero)).is_err() { return Err(Body(zero)); }
@@ -1717,7 +1725,7 @@ impl<'a> Cursor<'a> {
             Ok(name) => name,
             Err(e) => return Err(HeaderError::Signature(e)),
         };
-        let alias = name_order(state.as_bytes(),index.as_bytes()) == 0;
+        let alias = same_name(state.as_bytes(), Some(index.as_bytes()));
         if !fresh_state(alias,src.names.get(state).is_some()) { return Err(HeaderError::State); }
         self.fold_mark(colon)?;
         #[cfg(verus_keep_ghost)]
@@ -3949,7 +3957,7 @@ impl<'a> Cursor<'a> {
                 2 => {}
                 40 => {
                     let raw = if j < ts.len() { ts[j].raw } else { "" };
-                    if j >= ts.len() || name_order(raw.as_bytes(), name.as_bytes()) != 0 {
+                    if !same_name(name.as_bytes(), if j < ts.len() { Some(raw.as_bytes()) } else { None }) {
                         #[cfg(verus_keep_ghost)]
                         proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
                         return Err(LoopError::Expected(code, raw));
@@ -4029,10 +4037,8 @@ impl<'v> Visible<'v> {
         else if mark == 9 { 4 } else { 0 }),
     ))]
     fn resolve(&self, name: &str, mark: u64, axis: bool, lane: bool) -> (u64,Option<&'v Value>,usize) {
-        let state = match self.local {
-            Some((key,_)) => name_order(name.as_bytes(),key.as_bytes()) == 0,
-            None => false,
-        };
+        let key = match self.local { Some((k, _)) => Some(k.as_bytes()), None => None };
+        let state = same_name(name.as_bytes(), key);
         let outer = self.outer.get(name);
         let [action,slot,span] = generated_decl::omega_reference([
             mark, axis as u64, lane as u64, state as u64, outer.is_some() as u64,
@@ -5663,10 +5669,8 @@ verus! {
     ensures r == names_width(s.spec_bytes(), binding),
 ))]
 fn bound_spelling(s: &str, binding: Option<(&[u8], u64)>) -> bool {
-    match binding {
-        Some((key, _)) => name_order(s.as_bytes(), key) == 0,
-        None => false,
-    }
+    let key = match binding { Some((k, _)) => Some(k), None => None };
+    same_name(s.as_bytes(), key)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6290,9 +6294,8 @@ fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
         if ts.len() > 5 { ts[5].operand } else { 0 }), r),
 ))]
 fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
-    let (a, b, c) = if word.len() == 3 { (word[0], word[1], word[2]) } else { (0, 0, 0) };
     let (_, [head, open, sep, close]) = generated_text::omega_type_word([
-        word.len() as u64, a as u64, b as u64, c as u64,
+        word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
     ]);
     generated_expr::omega_type_form([
         head, bind as u64, type_mark(ts, open), type_mark(ts, sep), type_mark(ts, close),
@@ -6466,9 +6469,11 @@ impl<'a> Cursor<'a> {
         let (sep, next, named) = formal(count, done, if given { 2 } else { 0 });
         if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
         let ts = self.tokens;
-        let same = named && !ts.is_empty() && name_order(ts[0].raw.as_bytes(), name.as_bytes()) == 0;
+        let order = if named && !ts.is_empty() {
+            name_order(ts[0].raw.as_bytes(), name.as_bytes())
+        } else { 0 };
         let (_, [error, span]) = generated_terminal::omega_label([
-            named as u64, same as u64, signature_marks(ts,1).0,
+            named as u64, ts.len() as u64, order, signature_marks(ts,1).0,
         ]);
         if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
         match error {
@@ -10818,7 +10823,7 @@ pub fn number_argument(s: &[u8], binding: Option<(&[u8], u64)>, width: bool, use
     -> (Option<u64>, bool)
 {
     if let Some((name, n)) = binding {
-        let (action, seen) = parameter(name_order(s, name) == 0, if width { 2 } else { 1 }, used);
+        let (action, seen) = parameter(same_name(s, Some(name)), if width { 2 } else { 1 }, used);
         if action == 2 { return (Some(n), seen); }
     }
     let number = read_decimal(s);
@@ -11368,10 +11373,7 @@ impl<'a> Cursor<'a> {
         let (span, item, seen) = match layout[0] {
             0 => return Err(TypeError::Malformed),
             1 => {
-                let same = match binding {
-                    Some((key, _)) => name_order(word.as_bytes(), key) == 0,
-                    None => false,
-                };
+                let same = bound_spelling(word, binding);
                 let shadow = parameter(same, 0, used).0 == 1;
                 match identifier(ts[0].kind, ts[0].operand, shadow) {
                     1 => (layout[2] as usize, TypeUse::Alias(word), used),

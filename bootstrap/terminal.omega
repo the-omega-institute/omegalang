@@ -44,14 +44,22 @@ fn edge_order(a:Reg[4],b:Reg[4]) -> U64
     return select(x==0,select(y==0,select(z==0,name_order(a[3],b[3]),z),y),x);
 }
 
+// A missing name never matches, even when both byte windows are empty.
+fn same_name(count:U64,order:U64) -> U64
+    witness(count=0,order=0) requires order<=2
+    ensures result==select(count==0,0,select(order==0,1,0))
+{
+    return select(count==0,0,select(order==0,1,0));
+}
+
 // A hit selects the existing entry. A miss keeps only the half that
 // can contain the query, including the gap at the end of that half.
 fn probe(low:U64,mid:U64,high:U64,order:U64) -> Reg[3]
     witness(low=0,mid=1,high=2,order=1)
     requires low<=mid && mid<=4095 && high<=4096 && order<=2
-    ensures result==[select(order==2,mid+1,low),select(order==1,mid,high),select(order==0,1,0)]
+    ensures result==[select(order==2,mid+1,low),select(order==1,mid,high),same_name(1,order)]
 {
-    return [select(order==2,mid+1,low),select(order==1,mid,high),select(order==0,1,0)];
+    return [select(order==2,mid+1,low),select(order==1,mid,high),same_name(1,order)];
 }
 
 // The original ordered key is first. Advance the rightmost operand
@@ -131,14 +139,16 @@ fn layout(field:U64) -> U64
     return select(field==0,1,select(field==1,18,14));
 }
 
-// A wrong name consumes nothing. Only a matching name may advance to '='.
-fn label(named:U64,same:U64,after:U64) -> Reg[2]
-    witness(named=1,same=1,after=19) requires named<=1 && same<=1
-    ensures result==[select(named==0,0,select(same==0,1,select(after==19,0,19))),
-        select(named==0,0,select(same==0,0,select(after==19,2,1)))]
+// Without a witness, consume nothing. A wrong name stops before the
+// name, and a missing equals sign stops after the matching name.
+fn label(named:U64,left:U64,order:U64,after:U64) -> Reg[2]
+    witness(named=1,left=2,order=0,after=19) requires named<=1 && order<=2
+    ensures result==[select(named==0,0,select(same_name(left,order)==1,select(after==19,0,19),1)),
+        select(named==0,0,select(same_name(left,order)==1,select(after==19,2,1),0))]
 {
-    return [select(named==0,0,select(same==0,1,select(after==19,0,19))),
-        select(named==0,0,select(same==0,0,select(after==19,2,1)))];
+    let same=same_name(left,order);
+    return [select(named==0,0,select(same==1,select(after==19,0,19),1)),
+        select(named==0,0,select(same==1,select(after==19,2,1),0))];
 }
 
 // decl.step has already matched each branching token. Other states require
