@@ -261,3 +261,12 @@ fn comparison(step:U64,mode:U64,look:U64,empty:U64,prior:U64) -> Reg[3]
     let arg=select(step==1,error,select(step==3,64,select(step==0,0,1)));
     return [action,arg,select(step==1,op,prior)];
 }
+
+// Only a consumed ')' (5) or ']' (10) can close an expression.
+// A fold reads the same ')' again for each remaining update.
+fn unwind(mark:U64,again:U64) -> U64
+    witness(mark=5,again=1) requires again<=1
+    ensures result==select(mark==5,select(again==1,0,1),select(mark==10,1,0))
+{
+    return select(mark==5,select(again==1,0,1),select(mark==10,1,0));
+}

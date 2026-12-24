@@ -281,14 +281,16 @@ path and export name, projections and shifted literals against the tokens.
 A rejected prefix leaves the cursor unchanged. This assumes correct token
 marks and the caller's width binding, return shape and fold context.
 
-The [child rule](bootstrap/operand.omega) determines when to return from
+The [reduction rule](bootstrap/expr.omega) determines when to return from
 a group, bind a register lane or advance a `select`. Both comparison
 operands must be scalar. The selection consumes both arms in source order.
 Each level finishes its pending addition or subtraction before reading the
 next operator. Thus `20-(7-3)-2` yields 14 and `20-7-3-2` yields 8.
-[Omega](bootstrap/terminal.omega) selects the entry state, gives pending
-arithmetic priority over the next token and chooses when to restore a
-parent. A register uses the consumed separator once. At lane 64 a comma
+[unwind](bootstrap/terminal.omega) decides whether to return to the parent
+from the last token consumed by this step. Computing `7-3` consumes no
+token. Only the following step consumes `)` and returns 4 to the outer
+subtraction. A fold consumes its closing `)` on each update and returns
+only on the last one. A register ends at `]`. At lane 64 a comma
 rejects another lane, while the closing bracket checks the largest unsized
 literal against the inferred width.
 
@@ -340,8 +342,9 @@ assumes the host supplies the actual tokens.
 For a nested `select`, [child](bootstrap/body.omega) tells the parser
 which state to save and whether the closing comparison uses `<=` or `==`.
 For example, `select(3==4,7,0)` must return 0. Losing the comparison
-and using `<=` would return 7. Rust consumes the tokens and restores the
-parent frame.
+and using `<=` would return 7. Rust supplies the consumed token and the
+fold continuation, then pops one saved frame when requested. Verus checks
+the stack and cursor after each successful reduction.
 
 For a direct read, Verus relates the returned value to the original
 tokens and visible bindings, including the current fold index and state.

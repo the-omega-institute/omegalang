@@ -7091,6 +7091,28 @@ fn expression_reduction_owns_only_its_separators() {
     }
 }
 
+#[test]
+fn closing_a_lookup_inside_a_fold_preserves_the_call_and_its_register() {
+    let src = r#"fn lanes(q:Reg[2],m:U64)->Reg[3]
+        witness(q=[1,2],m=3) requires 0<=m
+        ensures result==[q[0],m,q[1]]
+        { return [q[0],m,q[1]]; }
+        fn nested(i:U64)->Reg[3]
+        witness(i=1) requires i<=1
+        ensures result==[select(i==0,20-(7-3)-2,8),fold(k in 0..3,n:U64=0=>n+byte(k,"ABC")),i+1]
+        { return lanes([select(i==0,20-(7-3)-2,8),i+1],fold(k in 0..3,n:U64=0=>n+byte(k,"ABC"))); }"#;
+    let f = front::parse(src).unwrap().remove(1);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for (i, first) in [(0, 14), (1, 8)] {
+        let expected = (true, vec![first, 65 + 66 + 67, i + 1]);
+        assert_eq!(native::interpret(&f, &[i]).unwrap(), expected);
+        assert_eq!(circuit.observe(&[i]).unwrap(), expected);
+    }
+    let leaked = src.replace("i+1],fold", "k+1],fold");
+    assert_eq!(front::parse(&leaked).unwrap_err(), "TYPE_ERROR: unbound k");
+}
+
 
 #[test]
 fn nested_operands_restore_pending_arithmetic_and_each_selection() {
