@@ -5574,13 +5574,12 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires done <= count,
     ensures r.is_none() == (done == count),
-        r.is_some() ==> r.unwrap() < count &&
-            (if reverse { r.unwrap() + done + 1 == count }
-             else { r.unwrap() == done && count - (r.unwrap() + 1) < count - done }),
+        r.is_some() ==> r.unwrap().0 < count && r.unwrap().1 == done + 1 &&
+            (if reverse { r.unwrap().0 + done + 1 == count } else { r.unwrap().0 == done }),
 ))]
-pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<usize> {
+pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<(usize,usize)> {
     let (_, [_, next, _, _, _, pos]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0, 0]);
-    if next == 0 { None } else { Some(pos as usize) }
+    if next == 0 { None } else { Some((pos as usize, next as usize)) }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -8539,6 +8538,17 @@ pub fn arithmetic_node(op: Op, form: u64, swap: bool, a: Atom, b: Atom, carry: A
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == Atom::Const(match position { Some(i) => i, None => 1u64 }),
+        r.1 == Atom::Const(0),
+        ext_equal(r.2, if position.is_some() { [0usize,1,2,3] } else { [1usize,0,2,3] }),
+))]
+fn selection_wires(position: Option<u64>) -> (Atom, Atom, [usize;4]) {
+    let input = match position { Some(i) => [1u64,i], None => [0u64,0] };
+    let (_, [pivot,default,x,y,t,f]) = generated_wiring::omega_select_word(input);
+    (Atom::Const(pivot), Atom::Const(default), [x as usize,y as usize,t as usize,f as usize])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= ty.bits <= 4096,
     ensures r == (if ty.reg || ty.bits > 64 {
             (Atom::Const(1), Atom::Const(0), if hit { 2u64 } else { 3u64 }, 64u16)
@@ -8548,7 +8558,8 @@ fn select_seed(ty: Type, yes: Atom, no: Atom, hit: bool) -> (Atom, Atom, u64, u1
     let (_, [on, off, action, width]) = generated_wiring::omega_seed([
         ty.reg as u64, ty.bits as u64, hit as u64,
     ]);
-    let source = [yes, no, Atom::Const(1), Atom::Const(0)];
+    let (one,zero,_) = selection_wires(None);
+    let source = [yes, no, one, zero];
     (source[on as usize], source[off as usize], action, width as u16)
 }
 
@@ -9843,7 +9854,8 @@ impl Pair<'_> {
             }
             previous = action;
             if action == 4 {
-                flag = self.probe_chain(idx,views,equal,Atom::Const(1),Atom::Const(0));
+                let (on,off,_) = selection_wires(None);
+                flag = self.probe_chain(idx,views,equal,on,off);
                 continue;
             }
             let (a,b) = out.at(i as usize);
@@ -9904,28 +9916,22 @@ impl Pair<'_> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if lookup {
-        Node::Select { left: index, right: Atom::Const(pos), yes: lane, no: next }
-    } else {
-        Node::Select { left: Atom::Const(1), right: predicate, yes, no }
+    ensures r == (match position {
+        Some(i) => Node::Select { left: selector, right: Atom::Const(i), yes, no },
+        None => Node::Select { left: Atom::Const(1), right: selector, yes, no },
     }),
 ))]
-fn select_word(
-    lookup: bool, index: Atom, pos: u64, lane: Atom, next: Atom, predicate: Atom, yes: Atom, no: Atom,
-) -> Node {
-    let (_, [x, y, t, f]) = generated_wiring::omega_select_word([lookup as u64]);
-    let source = [index, Atom::Const(pos), lane, next,
-                  Atom::Const(1), predicate, yes, no];
-    Node::Select { left: source[x as usize], right: source[y as usize],
-                   yes: source[t as usize], no: source[f as usize] }
+fn select_word(selector: Atom, position: Option<u64>, yes: Atom, no: Atom) -> Node {
+    let (pivot,_,[x,y,t,f]) = selection_wires(position);
+    let source = [selector, pivot, yes, no];
+    Node::Select { left: source[x], right: source[y], yes: source[t], no: source[f] }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (Node::Select { left: index, right: Atom::Const(pos), yes: lane, no: next }),
 ))]
 pub fn lookup_node(index: Atom, pos: u64, lane: Atom, next: Atom) -> Node {
-    let pad = Atom::Const(0);
-    select_word(true, index, pos, lane, next, pad, pad, pad)
+    select_word(index, Some(pos), lane, next)
 }
 
 #[derive(Clone, Copy)]
@@ -10108,15 +10114,18 @@ impl Table<'_> {
         requires fallback <= 4096,
         ensures r.1 == if self.valid() { self.register() as int }
             else if self.register() { 3int } else { 2int },
-            self.valid() ==> r.0 == self.tests() && r.2 == self.width(fallback) && r.2 <= 64,
+            self.valid() ==> r.0 == self.tests() && r.2 == self.width(fallback) && r.2 <= 64
+                && r.3 && r.4 == Atom::Const(0),
     ))]
-    fn plan(self, fallback: u16) -> (usize, u64, u16) {
+    fn plan(self, fallback: u16) -> (usize, u64, u16, bool, Atom) {
         let (reg, n, width) = match self {
             Self::Register(a, bits) => (1u64, a.len(), bits),
             Self::Text(s) => (0, s.len(), 0),
         };
-        let (_, [count, action, bits]) = generated_operand::omega_lookup([reg, n as u64, width as u64, fallback as u64]);
-        (count as usize, action, bits as u16)
+        let (_, [count, action, bits, reverse, default]) = generated_operand::omega_lookup([
+            reg, n as u64, width as u64, fallback as u64,
+        ]);
+        (count as usize, action, bits as u16, reverse == 1, Atom::Const(default))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10143,7 +10152,7 @@ impl Table<'_> {
     pub(crate) fn read<H: WordHost>(self, axis: Atom, fallback: u16, host: &mut H)
         -> Result<(Atom,u16), TableError>
     {
-        let (count, action, bits) = self.plan(fallback);
+        let (count, action, bits, reverse, default) = self.plan(fallback);
         let check = match action {
             0 => false,
             1 => true,
@@ -10159,7 +10168,7 @@ impl Table<'_> {
             }
             self.at(count)
         } else {
-            Atom::Const(0)
+            default
         };
         let mut done = 0usize;
         loop {
@@ -10167,15 +10176,15 @@ impl Table<'_> {
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && bits <= 64 && count == self.tests()
-                    && check == self.register() && done <= count),
+                    && check == self.register() && reverse && done <= count),
                 verus_proof_expr!(bits == self.width(fallback) && self.fits(bits)),
-                verus_proof_expr!(host.failure().is_none() && host.bindings().len() == done
-                    && self.prefix(axis,bits,host.bindings(),host.limits())
-                    && word == self.output(host.bindings(),done as int)),
+                verus_proof_expr!(host.failure().is_none() && host.bindings().len() == done),
+                verus_proof_expr!(self.prefix(axis,bits,host.bindings(),host.limits())),
+                verus_proof_expr!(word == self.output(host.bindings(),done as int)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(count - done + 1),));
-            let Some(pos) = operand_step(count, done, true) else { return Ok((word, bits)); };
+            let Some((pos,next)) = operand_step(count, done, reverse) else { return Ok((word, bits)); };
             let node = lookup_node(axis, pos as u64, self.at(pos), word);
             word = match host.bind(node, None) {
                 Ok(a) => a,
@@ -10186,7 +10195,7 @@ impl Table<'_> {
                     return Err(TableError::Host(e));
                 }
             }
-            done += 1;
+            done = next;
         }
     }
 }
@@ -10208,8 +10217,7 @@ verus! {
             #[trigger] selected_word(r, read) == (if read(predicate) == 1 { read(yes) } else { read(no) }),
 ))]
 pub fn result_node(predicate: Atom, yes: Atom, no: Atom) -> Node {
-    let pad = Atom::Const(0);
-    select_word(false, pad, 0, pad, pad, predicate, yes, no)
+    select_word(predicate, None, yes, no)
 }
 
 #[cfg(verus_keep_ghost)]

@@ -2869,6 +2869,30 @@ fn trace_sources_bind_parameters_and_temporaries_with_equal_indices_separately()
 }
 
 #[test]
+fn rebuilding_row_output_preserves_the_sign_and_proof_template() {
+    let fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
+    let f = fs.iter().find(|f| f.name == "row_output").unwrap();
+    proof::validate(f).unwrap();
+    let b = finite::encode(f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (x, y) in [(0, 1), (1, 1), (0, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
+        for sub in [false, true] {
+            let args = [1, sub as u64, x, 1, y, 0];
+            let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
+            let (active, row) = native::interpret(f, &args).unwrap();
+            assert!(active);
+            assert_eq!(row[1], u64::from(exact < 0));
+            assert_eq!(row[16], if exact < 0 { 3 } else { 6 });
+            assert_eq!(u128::from(row[18]) + (u128::from(row[19]) << 64), exact.unsigned_abs());
+            assert_eq!(b.observe(&args).unwrap(), (true, row.clone()));
+            let (ok, generated) = column::generated_rewrite::omega_row_output(args);
+            assert!(ok);
+            assert_eq!(row, generated);
+        }
+    }
+}
+
+#[test]
 fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
     use column::{Cell, TraceError};
     use front::{Atom::*, Node::*, Op::*};
@@ -10378,7 +10402,7 @@ fn limb_check_reads_the_third_operand_including_its_origin() {
 fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
     let n = usize::MAX;
     for reverse in [true,false] {
-        assert_eq!(column::operand_step(n,n-1,reverse),Some(if reverse {0} else {n-1}));
+        assert_eq!(column::operand_step(n,n-1,reverse),Some((if reverse {0} else {n-1}, n)));
         assert_eq!(column::operand_step(n,n,reverse),None);
     }
     let mut call = column::Call { sizes:[0,0,0,0,n], phase:5, done:n-1 };

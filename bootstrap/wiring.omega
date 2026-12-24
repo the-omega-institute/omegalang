@@ -76,15 +76,15 @@ fn seed(reg:U64,bits:U64,hit:U64) -> Reg[4]
     return [select(shared==1,2,0),select(shared==1,3,1),action,select(shared==1,64,bits)];
 }
 
-// Slots: index, byte position, byte value, next, one, predicate, yes, no.
-// A byte query falls through to the previously built suffix.
-fn select_word(byte_lookup:U64) -> Reg[4]
-    witness(byte_lookup=1) requires byte_lookup<=1
-    ensures result==[select(byte_lookup==1,0,4),select(byte_lookup==1,1,5),
-        select(byte_lookup==1,2,6),select(byte_lookup==1,3,7)]
+// Return the pivot and default, then four source slots.
+// A shared comparison produces 1 or 0. Read each lane with 1 <= flag.
+// An indexed read tests index <= position, falling through to the suffix.
+// Slots: selector, pivot, chosen word, other word.
+fn select_word(indexed:U64,position:U64) -> Reg[6]
+    witness(indexed=1,position=2) requires indexed<=1
+    ensures result==[select(indexed==1,position,1),0,select(indexed==1,0,1),indexed,2,3]
 {
-    return [select(byte_lookup==1,0,4),select(byte_lookup==1,1,5),
-        select(byte_lookup==1,2,6),select(byte_lookup==1,3,7)];
+    return [select(indexed==1,position,1),0,select(indexed==1,0,1),indexed,2,3];
 }
 
 // Only the fallback scans return words for success temporaries.

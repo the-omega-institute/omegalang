@@ -431,8 +431,10 @@ The expression loop passes the original index and table to one
 must yield 3, 5 and 8. For `byte(i,"Aπ")` the first four results are 65,
 207, 128 and 0. Strings use UTF-8 bytes and return zero past the end.
 Registers require an in-range index. The [lookup rule](bootstrap/operand.omega)
-rejects invalid table sizes, caps inferred lane widths at 64 bits and
-chooses the initial value for the reverse traversal. The
+rejects invalid table sizes and caps inferred lane widths at 64 bits.
+It starts with zero for text or the last lane for a register, then
+requests a reverse walk. Each step supplies both the source position and
+the next cursor. The
 [scanner](bootstrap/scanner.omega) decides whether to consume a witness number.
 
 Verus checks the first index error, the table and index passed to the
@@ -1612,6 +1614,14 @@ Equality and all higher words also need the reverse test.
 single Boolean result across the words of a wide scalar or register.
 On a complete projection hit it skips the comparison nodes and requests
 a width check for every reused word, including a single scalar.
+
+[select_word](bootstrap/wiring.omega) supplies the same true and false
+values (1 and 0) when building the comparison and matching the contract.
+Rust binds the selector, pivot and two arms. Omega orders the comparison
+as `1 <= flag` for each output word and `index <= position` for a table.
+For example, rebuilding [row_output](bootstrap/rewrite.omega) must keep
+both words of the subtraction for `0 - 1` (negative, MM1 template 3)
+and both words of the addition for `0 + 1` (positive, template 6).
 
 [Verus](src/syntax.rs) checks advancement, the effect of each emitted node
 on the selected arm, and the complete comparison against unsigned integers
