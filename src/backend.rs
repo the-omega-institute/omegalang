@@ -533,20 +533,55 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
         };
         let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
         let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
-        let (_, [action,sub,x,y]) = generated_emit::omega_row_test([phase,left,right]);
-        if action == 0 { return Err(BoundError::Premise(left, right)); }
-        if action == 3 { return Err(BoundError::Local); }
-        cells.push(conversion_cell(sub,x,y));
-        if action == 2 { return Ok(false); }
+        let row = generated_emit::omega_row_test([phase,left,right]).1;
+        append_conversions(cells,&row[1..]);
+        match row[0] {
+            0 => return Err(BoundError::Premise(left, right)),
+            2 => return Ok(false),
+            3 => return Err(BoundError::Local),
+            _ => (),
+        }
         i = next;
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (Cell { op: if sub == 0 { Op::Add } else { Op::Sub }, x, y }),
+// A count followed by (operation, left, right) triples in proof order.
+// Read the generated suffix directly, including when the count is zero.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn decoded_conversion(row: Seq<u64>, at: int) -> Cell {
+        Cell { op: if row[at] == 0 { Op::Add } else { Op::Sub }, x: row[at+1], y: row[at+2] }
+    }
+
+    pub open spec fn conversions(before: Seq<Cell>, row: Seq<u64>, n: int) -> Seq<Cell> {
+        if n == 0 { before }
+        else if n == 1 { before.push(decoded_conversion(row,1)) }
+        else { before.push(decoded_conversion(row,1)).push(decoded_conversion(row,4)) }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires row.len() > 0, row[0] <= 2, 3 * row[0] < row.len(),
+    ensures final(cells)@ == conversions(old(cells)@,row@,row[0] as int),
 ))]
-fn conversion_cell(sub: u64, x: u64, y: u64) -> Cell {
-    Cell { op: if sub == 0 { Op::Add } else { Op::Sub }, x, y }
+fn append_conversions(cells: &mut Vec<Cell>, row: &[u64]) {
+    let count = row[0] as usize;
+    let mut i = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= count, count <= 2, 3 * count < row.len(),
+            verus_proof_expr!(count == row[0]),
+            verus_proof_expr!(cells@ == conversions(old(cells)@,row@,i as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((count-i,));
+        let Some((slot,_,_,next)) = node_step(0,i,count,0) else { return; };
+        let at = 1 + 3 * slot;
+        let op = if row[at] == 0 { Op::Add } else { Op::Sub };
+        cells.push(Cell { op, x: row[at+1], y: row[at+2] });
+        i = next;
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -623,18 +658,17 @@ pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Resu
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((x,));
-        let [action,sub,value,guard,step] =
-            generated_emit::omega_row_loop([c.guard,x,c.step,c.invariant,c.exit]).1;
+        let row = generated_emit::omega_row_loop([c.guard,x,c.step,c.invariant,c.exit]).1;
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
-        cells.push(conversion_cell(sub,value,guard));
-        match action {
+        append_conversions(cells,&row[1..]);
+        match row[0] {
             0 => return Err(CountdownError::Exit),
             1 => return Ok(()),
-            2 => cells.push(conversion_cell(sub,value,step)),
+            2 => (),
             _ => return Err(CountdownError::Step),
         }
-        let [next] = generated_emit::omega_decrease([value,step]).1;
+        let [next] = generated_emit::omega_decrease([row[6],row[7]]).1;
         #[cfg(verus_keep_ghost)]
         proof! {
             let n = (prior@.len() - old(cells)@.len()) / 2;
@@ -5545,17 +5579,17 @@ impl TraceStep {
             self.record, self.output, self.sub as u64, self.arity as u64,
             values[0], values[1], values[2], values[3],
         ]);
-        let (_, [code, write, n, s, l, r, t, pick, q]) = generated_rewrite::omega_trace_node(input);
-        match code {
+        let row = generated_rewrite::omega_trace_node(input).1;
+        match row[0] {
             0 => (),
             1 => return Err(TraceError::Overflow),
             _ => return Err(TraceError::Carry),
         }
-        if n > 0 { cells.push(conversion_cell(s,l,r)); }
-        if n > 1 { cells.push(conversion_cell(t,pick,q)); }
-        temps.push(write);
+        append_conversions(cells,&row[2..]);
+        temps.push(row[1]);
         #[cfg(verus_keep_ghost)]
         proof! {
+            let [_,write,n,_,l,r,_,pick,q] = row;
             assert(temps@.last() == write);
             assert(temps@ == old(temps)@.push(temps@.last()));
             assert(ext_equal(cells@.take(old(cells)@.len() as int), old(cells)@));

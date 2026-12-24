@@ -2869,6 +2869,21 @@ fn trace_sources_bind_parameters_and_temporaries_with_equal_indices_separately()
 }
 
 #[test]
+fn rebuilding_xor_site_records_the_comparison_before_the_selected_word() {
+    let files = column::translate_module(include_str!("../bootstrap/rewrite.omega"),
+        &front::WORDS, front::Messages, b"", include_bytes!("../tactics/omega_norm.mm1")).unwrap();
+    let [target, script, ..] = files.map(|(_, bytes)| String::from_utf8(bytes).unwrap());
+    // With taut = 5 and out = 6, the first selection compares out <= taut
+    // and takes out. Swapping the records in both files still proves a pair.
+    let mut claims = target.lines().filter(|s| s.starts_with("theorem xor_site_")).skip(2);
+    let mut calls = script.lines().filter(|s| s.starts_with("  (arithmetic 'xor_site_")).skip(2);
+    assert_eq!(claims.next(), Some("theorem xor_site_trace2: $ claim ( b1 ( b1 ( b1 deficit ) ) ) $ > $ claim ( s100 ( s010 dead ( s111 dead deficit ) ) dead ) $;"));
+    assert_eq!(calls.next(), Some("  (arithmetic 'xor_site_trace2 's 5 6 {0 - 1})"));
+    assert_eq!(claims.next(), Some("theorem xor_site_trace3: $ claim ( b0 ( b1 ( b1 n0 ) ) ) $ > $ claim ( a000 ( a100 ( a100 n0 dead ) dead ) dead ) $;"));
+    assert_eq!(calls.next(), Some("  (arithmetic 'xor_site_trace3 'a 6 0 6)"));
+}
+
+#[test]
 fn rebuilding_row_output_preserves_the_sign_and_proof_template() {
     let fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
     let f = fs.iter().find(|f| f.name == "row_output").unwrap();

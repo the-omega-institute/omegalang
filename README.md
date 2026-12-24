@@ -1302,7 +1302,7 @@ the function and the actual input, independently of the generated index.
 Each stage must start with the previous words and conversions. Only an
 active row can continue. A failed guard ends the row at that comparison.
 
-For each comparison, `row_test` supplies the action, operation and both operands.
+For each comparison, `row_test` supplies the action, record count, operation and both operands.
 A test of `x <= y` records `y - x`, including the first guard deficit.
 A failed precondition or local bound stops before the offending pair.
 The supplementary identity uses `x - y`. [Verus](src/backend.rs) proves
@@ -1310,9 +1310,9 @@ that `record_bounds` reads each operand from the supplied inputs, constants
 or temporaries and appends exactly the indicated prefix, preserving all
 earlier cells. An invalid reference stops at the first unreadable pair.
 
-Seven walks use the same [Omega cursor](bootstrap/ssa.omega) to select
-an index or stop at the end of the supplied table. They cover comparison
-records, contract equalities, node arguments, nodes, local checks,
+The compiler uses the same [Omega cursor](bootstrap/ssa.omega) to select
+an index or stop at the end of the supplied table. It covers comparisons,
+arithmetic records, contract equalities, node arguments, nodes, local checks,
 validation stages and proof collection. When a zero comparison needs
 the representative table, [the verdict](bootstrap/validation.omega)
 requests it once and retries the same equality before advancing.
@@ -1473,9 +1473,17 @@ even if other nodes intervene. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
 same sources and operation. The lookup uses the existing nine-word index.
 
-For a countdown, `row_loop` selects a step, an exit or the corresponding
-error. It supplies the operation and operands. Only an accepted step
-calls `decrease`. With guard 3 and step 2, the loop tests 5, 3 and 1.
+`trace_node`, `row_test` and `row_loop` return a count followed by triples
+of operation, left operand and right operand. [Rust](src/backend.rs)
+reads the generated words directly. [Omega](bootstrap/ssa.omega) advances
+one triple at a time and stops at the count. For example, the first
+selection in [xor_site](bootstrap/rewrite.omega) compares 6 with 5 and
+keeps 6. Both proof files must record `5 - 6` before `6 + 0`. Swapping
+both records can leave a valid proof of a different sequence.
+
+For a countdown, [row_loop](bootstrap/emit.omega) always records the
+guard. Only an accepted step supplies a second live triple. Its operands
+also feed `decrease`. With guard 3 and step 2, the loop tests 5, 3 and 1.
 An exclusive exit bound of 1 rejects the last test. A zero step rejects
 the first test at 5, but starting at 2 never uses the step.
 
