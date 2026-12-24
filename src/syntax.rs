@@ -4510,6 +4510,21 @@ verus! {
             &&& self.current.is_some() ==> self.bits > 0 && self.current.unwrap().0 < 64
                 && self.current.unwrap().1.lanes.len() > 0 && self.current.unwrap().1.bits == self.bits
         }
+
+        spec fn exposes(&self, outer: &Symbols<Value>, inherited: Option<(&[u8],u64)>,
+            names: Visible<'_>, lane: Option<(&[u8],u64)>) -> bool
+        {
+            &&& names.outer == outer
+            &&& names.local.is_some() == self.current.is_some()
+            &&& match self.current {
+                None => lane == (if self.bits == 0 { inherited } else { None }),
+                Some((i,v)) => {
+                    &&& names.local.unwrap().0 == self.state && *names.local.unwrap().1 == v
+                    &&& lane.is_some() && lane.unwrap().0@ == self.index.spec_bytes()
+                    &&& lane.unwrap().1 == i
+                },
+            }
+        }
     }
 }
 
@@ -4581,14 +4596,7 @@ impl<'a> Lexical<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), names.valid(),
-        ensures r.0.valid(), r.0.outer == names, r.2 == (self.bits > 0),
-            r.0.local.is_some() == self.current.is_some(),
-            self.current.is_none() ==> r.1 == (if self.bits == 0 { lane } else { None }),
-            self.current.is_some() ==> {
-                &&& r.0.local.unwrap().0 == self.state && *r.0.local.unwrap().1 == self.current.unwrap().1
-                &&& r.1.is_some() && r.1.unwrap().0@ == self.index.spec_bytes()
-                &&& r.1.unwrap().1 == self.current.unwrap().0
-            },
+        ensures r.0.valid(), r.2 == (self.bits > 0), self.exposes(names,lane,r.0,r.1),
     ))]
     fn view<'v>(&'v self, names: &'v Symbols<Value>, lane: Option<(&'v [u8],u64)>)
         -> (Visible<'v>,Option<(&'v [u8],u64)>,bool)
@@ -6072,6 +6080,41 @@ verus! {
             && #[trigger] requested(prior,next,start.position,k,m,end,names,lane,binding,pair,calls,mode,value)
     }
 
+    spec fn hands_off(op: Operand<'_,'_>, at: usize, out: Fetched<'_,'_,'_>) -> bool {
+        match (op,out) {
+            (Operand::Whole(v),Fetched::Child(Some(x))) =>
+                x.reg == v.reg && x.bits == v.bits && x.lanes@ == v.lanes@,
+            (Operand::Word(a,bits),Fetched::Child(Some(x))) =>
+                !x.reg && x.bits == bits && x.lanes@ == seq![a],
+            (Operand::Dynamic(t),Fetched::Request(EvalRequest::Read(pos,q))) =>
+                pos == at && q == t,
+            _ => false,
+        }
+    }
+
+    // Reconstruct the read from the original tokens and lexical bindings.
+    spec fn direct_read<'a,'s>(stack: Expression<'s>, start: Cursor<'a>, end: Cursor<'a>,
+        src: &OperandScope<'_,'s>, scope: &Lexical<'a>, out: Fetched<'a,'_,'s>) -> bool {
+        let env = src.env;
+        exists|names: Visible<'_>, lane: Option<(&[u8],u64)>, op: Operand<'a,'_>|
+            #[trigger] scope.exposes(src.names,src.lane,names,lane)
+            && #[trigger] hands_off(op,start.position,out)
+            && operand_read(stack,stack,start,end,&names,lane,env.binding,env.pair,
+                scope.bits > 0,env.prior.is_some(),env.mode,op)
+    }
+
+    proof fn connect_read<'a,'s>(stack: Expression<'s>, start: Cursor<'a>, end: Cursor<'a>,
+        src: &OperandScope<'_,'s>, scope: &Lexical<'a>, names: Visible<'_>,
+        lane: Option<(&[u8],u64)>, op: Operand<'a,'_>, out: Fetched<'a,'_,'s>)
+        requires
+            scope.exposes(src.names,src.lane,names,lane),
+            hands_off(op,start.position,out),
+            operand_read(stack,stack,start,end,&names,lane,src.env.binding,src.env.pair,
+                scope.bits > 0,src.env.prior.is_some(),src.env.mode,op),
+        ensures direct_read(stack,start,end,src,scope,out),
+    {
+    }
+
     spec fn requested<'a,'s>(prior: Expression<'s>, next: Expression<'s>, start: usize,
         head: Primary<'a>, mid: Cursor<'a>, end: Cursor<'a>, names: &Visible<'_>,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool,
@@ -6193,11 +6236,15 @@ impl<'s> Expression<'s> {
             &&& final(c).position > old(c).position
             &&& match r {
                 Ok(Fetched::Child(Some(v))) => v.lanes.len() > 0 && v.bits <= 4096
-                    && final(source)@ == Some((v.reg,v.bits,v.lanes@)),
+                    && final(source)@ == Some((v.reg,v.bits,v.lanes@))
+                    && *old(self) == *final(self) && *old(width) == *final(width)
+                    && direct_read(*old(self),*old(c),*final(c),src,scope,r.unwrap()),
                 Ok(Fetched::Start(_,_,bits)) => 1 <= bits <= 4096 && final(source)@ == None
                     && match final(self).frame.work { Work::Fold(0,_,ty) => ty.bits == bits, _ => false },
                 Ok(Fetched::Request(EvalRequest::Inline(_,call))) => call.closed(),
-                Ok(Fetched::Request(EvalRequest::Read(..))) => true,
+                Ok(Fetched::Request(EvalRequest::Read(..))) => final(source)@ == None
+                    && *old(self) == *final(self) && *old(width) == *final(width)
+                    && direct_read(*old(self),*old(c),*final(c),src,scope,r.unwrap()),
                 Ok(Fetched::Child(None)) => final(source)@ == None,
                 Ok(_) => false,
                 Err(_) => true,
@@ -6232,19 +6279,33 @@ impl<'s> Expression<'s> {
         };
         #[cfg(verus_keep_ghost)]
         let mid: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*c));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if !matches!(item,Operand::Read) {
+                assert(*old(self) == *self);
+                assert(operand_read(*old(self),*old(self),*old(c),*c,&names,lane,src.env.binding,
+                    src.env.pair,folding,src.env.prior.is_some(),src.env.mode,item));
+            }
+        }
         let task = match item {
             Operand::Read => return Ok(Fetched::Child(None)),
             Operand::Whole(v) => {
                 #[cfg(verus_keep_ghost)]
                 { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
-                return Ok(Fetched::Child(Some(copy_value(v))));
+                let out = Fetched::Child(Some(copy_value(v)));
+                #[cfg(verus_keep_ghost)]
+                proof! { connect_read(*old(self),*old(c),*c,src,scope,names,lane,item,out); }
+                return Ok(out);
             }
             Operand::Word(a,bits) => {
                 #[cfg(verus_keep_ghost)]
                 { *source = verus_exec_expr!(Ghost(Some((false,bits,seq![a])))); }
                 let mut lanes = Vec::new();
                 lanes.push(a);
-                return Ok(Fetched::Child(Some(Value { reg: false, bits, lanes })));
+                let out = Fetched::Child(Some(Value { reg: false, bits, lanes }));
+                #[cfg(verus_keep_ghost)]
+                proof! { connect_read(*old(self),*old(c),*c,src,scope,names,lane,item,out); }
+                return Ok(out);
             }
             Operand::Dynamic(query) => EvalRequest::Read(token,query),
             Operand::Fold => {
@@ -6270,6 +6331,7 @@ impl<'s> Expression<'s> {
         proof! {
             if let Operand::Dynamic(query) = item {
                 assert(task == EvalRequest::Read(token,query));
+                connect_read(*old(self),*old(c),*c,src,scope,names,lane,item,Fetched::Request(task));
             }
         }
         Ok(Fetched::Request(task))
