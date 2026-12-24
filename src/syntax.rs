@@ -4469,7 +4469,7 @@ pub(crate) struct Frame<'s> {
 pub(crate) enum Work<'s> {
     Plain,
     Register(Register),
-    Argument(Box<Invocation<'s>>),
+    Argument(Box<Invocation<'s>>, usize),
     Fold(usize, usize, Type),
 }
 
@@ -4963,9 +4963,9 @@ verus! {
             &&& forall|i:int| 0 <= i < self.callee.params.len() ==> input_type(#[trigger] self.callee.params[i])
         }
 
-        spec fn waiting(self) -> bool {
-            &&& self.signature() && self.schedule.phase == 1 && self.schedule.done > 0
-            &&& self.args.len() == parameter_base(self.callee.params@, self.schedule.done - 1)
+        spec fn waiting(self, pos: usize) -> bool {
+            &&& self.signature() && self.schedule.phase == 1 && pos + 1 == self.schedule.done
+            &&& self.args.len() == parameter_base(self.callee.params@, pos as int)
         }
 
         pub(crate) closed spec fn closed(self) -> bool {
@@ -5012,7 +5012,7 @@ verus! {
             match self {
                 Work::Plain => state <= 6 || state == 8 || 12 <= state <= 14,
                 Work::Register(r) => state == 7 && r.bits <= 64 && r.lanes.len() < 64,
-                Work::Argument(c) => state == 9 && c.waiting(),
+                Work::Argument(c, pos) => state == 9 && c.waiting(pos),
                 Work::Fold(d,n,ty) => input_type(ty) && 1 <= n <= 64 && d <= n
                     && (if d == 0 { state == 10 } else { state == 11 }),
             }
@@ -5193,7 +5193,7 @@ impl<'s> Expression<'s> {
                     && final(self).parents@ == old(self).parents@.push(old(self).frame)
                     && final(self).frame.fresh(9, token)
                     && match final(self).frame.work {
-                        Work::Argument(a) => a.schedule.sizes == call.sizes && a.schedule.done == 1
+                        Work::Argument(a, pos) => pos == 0 && a.schedule.sizes == call.sizes && a.schedule.done == 1
                             && a.callee == callee && a.args.len() == 0,
                         _ => false,
                     },
@@ -5205,11 +5205,11 @@ impl<'s> Expression<'s> {
         let event = call.next();
         let invocation = Box::new(Invocation { callee, args: Vec::with_capacity(callee.inputs), schedule: call });
         match event {
-            Some(CallItem::Argument(_mark, _)) => {
+            Some(CallItem::Argument(_mark, pos)) => {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(_mark == 0); }
                 let state = generated_terminal::omega_frame([5]).1[1];
-                self.push(new_frame(state, token, Work::Argument(invocation)));
+                self.push(new_frame(state, token, Work::Argument(invocation, pos)));
                 Ok(None)
             }
             Some(CallItem::Close(mark)) => {
@@ -5275,7 +5275,7 @@ impl<'s> Expression<'s> {
                 Err(ExprError::Argument(token,i,callee)) => {
                     &&& token == old(self).frame.token && *final(c) == *old(c)
                     &&& match old(self).frame.work {
-                        Work::Argument(a) => a.callee == callee && i+1 == a.schedule.done
+                        Work::Argument(a, pos) => a.callee == callee && i == pos && i+1 == a.schedule.done
                             && i < a.callee.params.len() && !bindable(value,a.callee.params[i as int]),
                         _ => false,
                     }
@@ -5321,8 +5321,9 @@ impl<'s> Expression<'s> {
                         &&& final(self).frame.token == old(self).frame.token
                         &&& final(self).saved == old(self).saved && final(self).parents == old(self).parents
                         &&& match (old(self).frame.work,final(self).frame.work) {
-                            (Work::Argument(prior),Work::Argument(a)) =>
-                                prior.schedule.done != prior.callee.params.len() && a.appended(*prior,value),
+                            (Work::Argument(prior, pos),Work::Argument(a, next)) =>
+                                next == pos+1 && prior.schedule.done != prior.callee.params.len()
+                                && a.appended(*prior,value),
                             _ => false,
                         }
                     },
@@ -5334,7 +5335,7 @@ impl<'s> Expression<'s> {
                         &&& final(self).frame == old(self).parents@.last()
                         &&& final(self).parents@ == old(self).parents@.drop_last()
                         &&& done.closed() && match old(self).frame.work {
-                            Work::Argument(prior) =>
+                            Work::Argument(prior, _) =>
                                 prior.schedule.done == prior.callee.params.len() && done.appended(*prior,value),
                             _ => false,
                         }
@@ -5444,8 +5445,7 @@ impl<'s> Expression<'s> {
             Child::Argument => {
                 let mut work = Work::Plain;
                 std::mem::swap(&mut f.work, &mut work);
-                let Work::Argument(mut call) = work else { unreachable!() };
-                let i = call.schedule.done - 1;
+                let Work::Argument(mut call, i) = work else { unreachable!() };
                 let Some(v) = value.typed(call.callee.params[i]) else {
                     return Err(ExprError::Argument(f.token, i, call.callee));
                 };
@@ -5463,8 +5463,8 @@ impl<'s> Expression<'s> {
                     }
                 }
                 match call.schedule.next() {
-                    Some(CallItem::Argument(mark,_)) => {
-                        f.work = Work::Argument(call);
+                    Some(CallItem::Argument(mark, next)) => {
+                        f.work = Work::Argument(call, next);
                         if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
                         ExprStep::NextArgument
                     }
@@ -5566,8 +5566,8 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
              else { r.unwrap() == done && count - (r.unwrap() + 1) < count - done }),
 ))]
 pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<usize> {
-    let (_, [_, slot, _, _, _]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0, 0]);
-    if slot == 0 { None } else { Some((slot - 1) as usize) }
+    let (_, [_, next, _, _, _, pos]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0, 0]);
+    if next == 0 { None } else { Some(pos as usize) }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -5746,13 +5746,13 @@ impl Call {
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((6 - self.phase,));
             let count = self.sizes[(self.phase-1) as usize];
-            let i = self.done;
-            let (_, [mark, slot, _, action, next]) = generated_operand::omega_step([
-                count as u64, i as u64, 0, 1, self.phase,
+            let (_, [mark, cursor, _, action, next, pos]) = generated_operand::omega_step([
+                count as u64, self.done as u64, 0, 1, self.phase,
             ]);
             if action == 7 { return None; }
             self.phase = next;
-            self.done = slot as usize;
+            self.done = cursor as usize;
+            let i = pos as usize;
             return Some(match action {
                 0 => continue,
                 1 => CallItem::Argument(mark, i),
@@ -6720,11 +6720,12 @@ impl<'a> Cursor<'a> {
         r.0 == (if mode == 0 { 0int } else if done == count { 5 } else if done == 0 { 0 } else { 8 }),
         (r.1 == 0) == (done == count),
         r.2 == (mode == 2 && done < count),
+        r.3 == done,
         done < count ==> r.1 == done + 1 && r.1 <= count && count - r.1 < count - done,
 ))]
-pub fn formal(count: usize, done: usize, mode: u64) -> (u64, usize, bool) {
-    let (_, [sep, next, named, _, _]) = generated_operand::omega_step([count as u64, done as u64, 0, mode, 0]);
-    (sep, next as usize, named == 1)
+pub fn formal(count: usize, done: usize, mode: u64) -> (u64, usize, bool, usize) {
+    let (_, [sep, next, named, _, _, pos]) = generated_operand::omega_step([count as u64, done as u64, 0, mode, 0]);
+    (sep, next as usize, named == 1, pos as usize)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -6733,52 +6734,56 @@ pub enum InputError { Mark(u64), Name, Literal, Eof, Shape }
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn label_cursor(t: Seq<Token<'_>>, count: int, k: int, given: bool, name: &str)
-        -> (Result<usize,InputError>,int)
+        -> (Result<(usize,usize),InputError>,int)
     {
         let next = if k == count { 0usize } else { (k + 1) as usize };
+        let cursor = (next,k as usize);
         let i = if k == 0 { 0int } else { 1 };
-        if !given { (Ok(next),0) }
+        if !given { (Ok(cursor),0) }
         else if k == count {
             if t.len() == 0 || t[0].operand != 5 { (Err(InputError::Mark(5)),0) }
-            else { (Ok(0),1) }
+            else { (Ok(cursor),1) }
         } else if k > 0 && (t.len() == 0 || t[0].operand != 8) { (Err(InputError::Mark(8)),0) }
         else if t.len() <= i || t[i].raw.spec_bytes() != name.spec_bytes() { (Err(InputError::Name),i) }
         else if t.len() <= i+1 || t[i+1].operand != 19 { (Err(InputError::Mark(19)),i+1) }
-        else { (Ok(next),i+2) }
+        else { (Ok(cursor),i+2) }
     }
 }
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).position + old(self).tokens.len() <= 4096, done <= count <= 4096,
+        requires old(self).position + old(self).tokens.len() <= 4096, done <= names.len() <= 4096,
         ensures
             ({
-                let expected = label_cursor(old(self).tokens@,count as int,done as int,given,name);
+                let name = if done < names.len() { names[done as int] } else { "" };
+                let expected = label_cursor(old(self).tokens@,names.len() as int,done as int,given,name);
                 &&& r == expected.0
                 &&& final(self).position == old(self).position + expected.1
                 &&& final(self).tokens@ == old(self).tokens@.skip(expected.1)
             }),
             final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
             r.is_ok() ==> {
-                &&& input_head(*old(self),*final(self),count as int,done as int,given,name)
-                &&& r.unwrap() == (if done == count { 0int } else { done + 1 })
+                let name = if done < names.len() { names[done as int] } else { "" };
+                &&& input_head(*old(self),*final(self),names.len() as int,done as int,given,name)
+                &&& r.unwrap().0 == (if done == names.len() { 0int } else { done + 1 })
+                &&& r.unwrap().1 == done
             },
     ))]
-    pub fn input_header(&mut self, count: usize, done: usize, given: bool, name: &str)
-        -> Result<usize, InputError>
+    pub fn input_header(&mut self, names: &[&str], done: usize, given: bool)
+        -> Result<(usize,usize), InputError>
     {
-        let (sep, next, named) = formal(count, done, if given { 2 } else { 0 });
+        let (sep, next, named, pos) = formal(names.len(), done, if given { 2 } else { 0 });
         if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
         let ts = self.tokens;
         let order = if named && !ts.is_empty() {
-            name_order(ts[0].raw.as_bytes(), name.as_bytes())
+            name_order(ts[0].raw.as_bytes(), names[pos].as_bytes())
         } else { 0 };
         let (_, [error, span]) = generated_terminal::omega_label([
             named as u64, ts.len() as u64, order, signature_marks(ts,1).0,
         ]);
         if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
         match error {
-            0 => Ok(next),
+            0 => Ok((next,pos)),
             1 => Err(InputError::Name),
             _ => Err(InputError::Mark(error)),
         }
@@ -7074,10 +7079,9 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases(params.len() - k);
             #[cfg(verus_keep_ghost)]
             let before = *self;
-            let name = if k < names.len() { names[k] } else { "" };
-            let next = match self.input_header(params.len(),k,given,name) {
+            let (next,pos) = match self.input_header(names,k,given) {
                 Err(e) => return Err((k,e)),
-                Ok(0) => {
+                Ok((0,_)) => {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert(input_head(before,*self,params.len() as int,k as int,given,""));
@@ -7092,9 +7096,9 @@ impl<'a> Cursor<'a> {
             let start = *self;
             #[cfg(verus_keep_ghost)]
             let snapshot: Ghost<(Seq<u64>, Seq<(usize,u8)>)> = verus_exec_expr!(Ghost((words@,limits@)));
-            first = match self.bind_words(params[k],first,given,binding,
-                &mut values[k].lanes,words,limits) {
-                Err(e) => return Err((k,e)),
+            first = match self.bind_words(params[pos],first,given,binding,
+                &mut values[pos].lanes,words,limits) {
+                Err(e) => return Err((pos,e)),
                 Ok(end) => end,
             };
             #[cfg(verus_keep_ghost)]
@@ -10713,11 +10717,10 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - lanes.len() + 1),));
-            let (_, next, _) = formal(self.count, lanes.len(), 0);
+            let (_, next, _, pos) = formal(self.count, lanes.len(), 0);
             if next == 0 {
                 return Ok(Value { reg: self.left.reg, bits: self.bits, lanes });
             }
-            let pos = next - 1;
             let (a, b) = self.at(pos);
             let live = live_width(self.left.reg, self.bits, self.count, pos);
             let (_, [value, high, incoming, bind, exact, top]) = generated_expr::omega_limb_plan([
@@ -10740,7 +10743,7 @@ impl Pair<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, 1 <= next <= self.count,
+        requires self.valid(), 1 <= op <= 3, 1 <= next <= self.count, pos+1 == next,
         ensures {
             let pos = next - 1;
             let a = word_at(*self.left,pos);
@@ -10759,8 +10762,8 @@ impl Pair<'_> {
             }
         },
     ))]
-    fn relation(&self, op: u64, before: usize, body: usize, next: usize) -> (u64, (Atom, Atom), bool) {
-        let (a,b) = self.at(next-1);
+    fn relation(&self, op: u64, before: usize, body: usize, pos: usize, next: usize) -> (u64, (Atom, Atom), bool) {
+        let (a,b) = self.at(pos);
         let (_, [action, swap, incoming]) = generated_body::omega_row([
             op, self.left.reg as u64, self.bits as u64, before as u64, body as u64,
             next as u64, self.count as u64, key(a).0, key(b).0,
@@ -10810,9 +10813,9 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
-            let (_, next, _) = formal(self.count, done, 0);
+            let (_, next, _, pos) = formal(self.count, done, 0);
             if next == 0 { return Ok(()); }
-            let (action, pair, incoming) = self.relation(op, before, body, next);
+            let (action, pair, incoming) = self.relation(op, before, body, pos, next);
             match action {
                 0 => return Err(RelationError::Computed),
                 1 => ordered.push(pair),
