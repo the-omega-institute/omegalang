@@ -5504,7 +5504,7 @@ impl TraceStep {
         if self.arity == 0 { return Err(TraceError::Predicate); }
         let mut values = [0u64; 4];
         let mut i = 0usize;
-        while i < self.arity {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
@@ -5513,12 +5513,18 @@ impl TraceStep {
                     source_value(self.args[j],inputs,temps@) == Some(#[trigger] values[j])),
             ]);
             #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                verus_proof_expr!(forall|j:int| 0 <= j < self.arity ==>
+                    source_value(self.args[j],inputs,temps@) == Some(#[trigger] values[j])),
+            ]);
+            #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((self.arity - i,));
-            let Some(v) = concrete(self.args[i], inputs, temps) else {
+            let Some((slot,field,_,next)) = node_step(0,i,self.arity,0) else { break; };
+            let Some(v) = concrete(self.args[slot], inputs, temps) else {
                 return Err(TraceError::Operand);
             };
-            values[i] = v;
-            i += 1;
+            values[field] = v;
+            i = next;
         }
         let (_, input) = generated_rewrite::omega_trace_input([
             self.record, self.output, self.sub as u64, self.arity as u64,
