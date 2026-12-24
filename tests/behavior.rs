@@ -9938,6 +9938,23 @@ fn declaration_cursor_returns_exact_paths_aliases_and_ordered_instances() {
 }
 
 #[test]
+fn operand_order_keeps_pending_subtraction_across_nested_choices() {
+    let src = "fn nest(x:U64) -> U64 witness(x=3) requires x<=9
+        ensures result==20-select(x<=4,select(x==4,7,8),9)-2
+        { return 20-select(x<=4,select(x==4,7,8),9)-2; }";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for x in 0..=9 {
+        let expected = (true, vec![match x { 0..=3 => 10, 4 => 11, _ => 9 }]);
+        assert_eq!(native::interpret(&f, &[x]).unwrap(), expected);
+        assert_eq!(circuit.observe(&[x]).unwrap(), expected);
+    }
+    assert!(circuit.observe(&[10]).is_err());
+}
+
+#[test]
 fn operand_order_preserves_source_width_and_first_error() {
     use column::{Atom::{Const, Param}, Value, expression_pairs};
     let literal = |n| Value { reg: false, bits: 0, lanes: vec![Const(n)] };
