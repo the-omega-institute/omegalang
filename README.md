@@ -2246,13 +2246,14 @@ The isolated translator and the full compiler follow one
 With module output enabled, the remaining actions write the library,
 driver and standalone program in that order. Without it, only the
 standalone program follows the proof. Both paths use
-[`next_writer`](src/backend.rs) from the first action through termination.
+[`render_next`](src/column.rs) to render one complete output before moving
+the writer cursor. The same byte limit applies to Rust files in both paths.
 The complete definition table precedes both writers. A missing final
 function body therefore fails before an invalid witness in an earlier
 function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
 both template tables, including position 128, and stops before the next read.
-Rust binds the action codes to writers. The full compiler also builds the MMB
-certificate for the initial proof and each replay group.
+The full compiler builds and checks the initial MMB certificate before
+requesting the first Rust file. It also checks each replay group.
 
 For example, instantiate `reflect` at 8 bits and then 16 bits. With
 `x=0, span=256`, driver ID 0 must reject the input and ID 1 must return
@@ -2529,7 +2530,7 @@ L0 reconstructs the initial clauses and checks the complete proof independently.
 
 `./verify.sh` builds the [pinned seed](https://github.com/the-omega-institute/omegalang/commit/ce2852450da52e59f88734a2e379f50c17c8388d). The seed translates the [listed Omega modules](verify.sh#L90). Both the full compiler A and its [isolated translator](src/selfhost.rs) start from these generated modules. The old emitter still writes tautologies such as `0u64 <= x[0]`. A uses the current emitter, so the standalone and library Rust may change at this step. The driver and the MM0, MM1 and stripped MMB outputs must match the seed byte for byte. The script also runs mm0-c on each new MMB.
 
-For each generation, rustc builds the translator with the standard library, six [shared Rust sources](verify.sh#L103) and the preceding modules. Its only proof inputs beyond the Omega source are the tactic and the 962-byte genesis prefix of the seed target, checked against the pinned L0 digest. Each source supplies witnesses. The translator parses it once and uses the same typed SSA for `module.rs`, `impl.rs`, `driver.rs`, `target.mm0` and `proof.mm1`. It has no CLI, solver process or finite certificate writer. The full compiler separately builds the same input and checks the proofs. A difference in any of the five files stops the build. Both paths share hand-written Rust parsing and emission logic, so this comparison cannot establish independent self-hosting.
+For each generation, rustc builds the translator with the standard library, seven [shared Rust sources](verify.sh#L103) and the preceding modules. Its only proof inputs beyond the Omega source are the tactic and the 962-byte genesis prefix of the seed target, checked against the pinned L0 digest. Each source supplies witnesses. The translator parses it once and uses the same typed SSA for `module.rs`, `impl.rs`, `driver.rs`, `target.mm0` and `proof.mm1`. The full compiler separately builds the same input and checks the proofs. A difference in any of the five files stops the build. Both paths still rely on shared Rust parsing and emission logic.
 
 Only the isolated translator's `module.rs` files feed the next pair of builds, first from A to B and then from B to C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 

@@ -1,10 +1,12 @@
 //! Independent integer evaluator and checked native code for the same typed IR.
 use crate::{
     Result,
-    column::{self, Interval, RustFile},
+    column::{self, Interval},
     front::{Atom, Bound, Function, Node, Op},
     proof::{input_range, input_ranges},
 };
+#[cfg(test)]
+use crate::column::RustFile;
 use std::{path::Path, process::Command};
 
 // verus-boundary 62d30066870190be8eafb0cdd2c2a98456c8c09a756d982fb9d94d1a55c63763 Compile the staged source with a stable file name in the native program.
@@ -201,7 +203,7 @@ pub(crate) fn templates() -> &'static column::RustTemplates {
     TABLE.get_or_init(column::rust_templates)
 }
 
-// verus-boundary 020207096ceeeb2b588b554d5b1fec14ecfb99969cb78a830ebbdb22346f761a Render one selected Rust file from the same ordered table used for the proofs and check UTF-8.
+#[cfg(test)]
 pub fn file(fs: &[column::BackendFunction<'_>], mode: RustFile) -> String {
     let mut code = Vec::new();
     crate::emit::check_layout(column::write_file(&mut code, templates(), fs, mode));

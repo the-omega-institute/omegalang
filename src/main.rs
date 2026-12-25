@@ -276,7 +276,10 @@ fn compare(
     Ok(report)
 }
 
-use column::{DRIVER_FILE, FINITE_DIR, IMPL_FILE, MODULE_FILE, NATIVE_FILE, OUTPUTS, REPLAY_DIR, REPORT_FILE};
+use column::{
+    DRIVER_FILE, FINITE_DIR, IMPL_FILE, MODULE_FILE, NATIVE_FILE, OUTPUTS, REPLAY_DIR, REPORT_FILE,
+    SourceOutput, TranslationError,
+};
 
 // verus-boundary f9bcfd56defc7afc16c284435af9df45aec4d9e89a294a44a823fbe798740680 Move the planned files and restore previous outputs on a failed rename.
 fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()> {
@@ -328,7 +331,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary b0d91ca199a4dba2967151a89fec478924dd4b87c1ab15bda94b5efd84026fc3 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary e3cc59e74d61e9da01d65af73691404e6d473aa81e44eb20a0e46c5007168183 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join(&OUTPUTS[FINITE_DIR]).try_exists().map_err(io)?
         || o.out.join(&OUTPUTS[REPLAY_DIR]).try_exists().map_err(io)?
@@ -374,14 +377,16 @@ fn build(o: Options) -> Result<Value> {
             }
         })?;
     }
-    let prefix = std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
+    std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
     let units = column::backend_functions(&funcs);
     let mut stage = None;
     let mut writer_at = 0;
-    while let Some(writer) = plan.next_writer(&mut writer_at) {
-        match writer {
-            column::Writer::Proof(slots) => {
-                let initial = proof::generate(prefix, &units)?;
+    loop {
+        match plan.render_next(&mut writer_at, &units, proof::templates(), native::templates(),
+            genesis, proof::TACTIC)
+        {
+            Ok(Some(SourceOutput::Proof(slots, pair))) => {
+                let initial = proof::proof_text(pair)?;
                 let parent = o
                     .out
                     .parent()
@@ -395,15 +400,21 @@ fn build(o: Options) -> Result<Value> {
                 compile_proof(temp.path(), slots, initial)?;
                 stage = Some(temp);
             }
-            column::Writer::Rust(slot, mode) => {
+            Ok(Some(SourceOutput::Rust(slot, bytes))) => {
                 let dir = stage.as_ref().ok_or("PROOF_GAP: missing proof stage")?.path();
-                let name = &OUTPUTS[slot];
-                let body = native::file(&units, mode);
-                if body.len() > proof::OUTPUT_BYTES {
-                    return Err(format!("CAPACITY: {name} byte {}", proof::OUTPUT_BYTES));
-                }
-                fs::write(dir.join(name), body).map_err(io)?;
+                let body = String::from_utf8(bytes).expect("invalid Rust file");
+                fs::write(dir.join(&OUTPUTS[slot]), body).map_err(io)?;
             }
+            Ok(None) => break,
+            Err(TranslationError::Proof(e)) => return Err(proof::unit_error(&units,e)),
+            Err(TranslationError::Capacity(slot)) => {
+                return Err(format!("CAPACITY: {} byte {}", OUTPUTS[slot], proof::OUTPUT_BYTES));
+            }
+            Err(TranslationError::Layout(_, e)) => {
+                emit::check_layout(Err(e));
+                unreachable!();
+            }
+            Err(TranslationError::Parse(e)) => return Err(e),
         }
     }
     let stage = stage.ok_or("PROOF_GAP: missing proof stage")?;

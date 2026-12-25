@@ -5,12 +5,12 @@
 pub mod column;
 pub mod front;
 
-use column::{OUTPUTS, TranslationError};
+use column::{OUTPUTS, OUTPUT_BYTES, TranslationError};
 use std::{env, fs, io::Read, path::PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
-// verus-boundary 25dbd33548732f3557453b754db66bdcce0484c32efcb8f35d6964d1386ac44a Read bounded input and frozen resources, format failures and write the five checked text slots using generated names to a fresh directory.
+// verus-boundary fb8ff55f20ef4919d4f7caabda12721b37e01e18a6995cd340206b012c0c6671 Read bounded input and frozen resources, format failures and write the five checked text slots using generated names to a fresh directory.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let (Some(source), Some(out), None) = (args.next(), args.next(), args.next()) else {
@@ -31,6 +31,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         TranslationError::Parse(e) => e,
         TranslationError::Proof(e) => format!("bootstrap proof: {e:?}"),
         TranslationError::Layout(slot, e) => format!("bootstrap {}: {e:?}", OUTPUTS[slot]),
+        TranslationError::Capacity(slot) => format!("CAPACITY: {} byte {OUTPUT_BYTES}", OUTPUTS[slot]),
     })?;
     let out = PathBuf::from(out);
     fs::create_dir(&out)?;
