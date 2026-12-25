@@ -10067,9 +10067,14 @@ fn declaration_reads_require_the_entire_terminal_before_changing_scope() {
         let read = |w: &[u8]| column::declaration_read(state, w, b"WidthParameter", 2, 5);
         let word = spelling.as_bytes();
         if state != 23 { assert_eq!(column::expected_terminal(state), word); }
-        let op = match effect { 1 => 10, 2 => 11, 3 => 12, _ => 1 };
-        assert_eq!(read(word), (op, if effect == 1 { 5 } else { 2 }, 5));
-        let reject = (if state == 23 { 7 } else { 0 }, 2, 5);
+        let expected = match effect {
+            1 => (10, 1, 5, 5),
+            2 => (10, 2, 2, 5),
+            3 => (12, 0, 2, 5),
+            _ => (1, 0, 2, 5),
+        };
+        assert_eq!(read(word), expected);
+        let reject = (if state == 23 { 7 } else { 0 }, 0, 2, 5);
         for i in 0..word.len() {
             assert_eq!(read(&word[..i]), reject);
             let mut changed = word.to_vec();
@@ -10081,17 +10086,25 @@ fn declaration_reads_require_the_entire_terminal_before_changing_scope() {
     }
 }
 
+fn namespace<'a>(first: usize) -> column::Namespace<'a> {
+    column::Namespace { module: &[], first, types: column::symbols() }
+}
+
 #[test]
-fn declaration_cursor_returns_exact_paths_aliases_and_ordered_instances() {
+fn declaration_cursor_commits_paths_aliases_and_preserves_them_across_groups() {
     use column::{Cursor, Heading};
     let ts = front::lex("module a::b::c; type T=U64; @instantiate(W=[4096,01,8]) fn<const W:usize> f").unwrap();
     let mut at = Cursor { tokens: &ts, position: 33 };
-    let Heading::Module(path, first) = at.heading(1, 4, &column::symbols()).unwrap() else { panic!() };
-    assert!(std::ptr::eq(path, &ts[1..6]));
-    assert_eq!((first, at.position), (4, 40));
-    let Heading::Alias(name, ty) = at.heading(first, 4, &column::symbols()).unwrap() else { panic!() };
-    assert_eq!((name, ty.reg, ty.bits, at.tokens[0].raw), ("T", false, 64, "@"));
-    let Heading::Group(key, widths, begin, limit) = at.heading(first, 7, &column::symbols()).unwrap() else { panic!() };
+    let mut scope = namespace(1);
+    assert!(matches!(at.heading(&mut scope, 4), Ok(Heading::Updated)));
+    assert!(std::ptr::eq(scope.module, &ts[1..6]));
+    assert_eq!((scope.first, at.position), (4, 40));
+    assert!(matches!(at.heading(&mut scope, 4), Ok(Heading::Updated)));
+    let ty = *scope.types.get("T").unwrap();
+    assert_eq!((ty.reg, ty.bits, at.tokens[0].raw), (false, 64, "@"));
+    let Heading::Group(key, widths, begin, limit) = at.heading(&mut scope, 7).unwrap() else { panic!() };
+    assert_eq!(scope.types.get("T"), Some(&ty));
+    assert!(std::ptr::eq(scope.module, &ts[1..6]));
     assert_eq!((key, begin, limit), ("W", 4, 7));
     assert_eq!(widths, [4096, 1, 8]);
     assert_eq!((at.tokens.len(), at.tokens[0].raw), (1, "f"));
@@ -10264,10 +10277,12 @@ fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
     use column::{Cursor, Heading};
     let ts = front::lex(include_str!("../bootstrap/rewrite.omega")).unwrap();
     let mut at = Cursor { tokens: &ts, position: 0 };
-    let Heading::Module(path, 3) = at.heading(1, 3, &column::symbols()).unwrap() else { panic!() };
-    assert_eq!(path.iter().map(|t| t.raw).collect::<Vec<_>>(), ["compiler", "::", "rewrite"]);
+    let mut scope = namespace(1);
+    assert!(matches!(at.heading(&mut scope, 3), Ok(Heading::Updated)));
+    assert_eq!(scope.first, 3);
+    assert_eq!(scope.module.iter().map(|t| t.raw).collect::<Vec<_>>(), ["compiler", "::", "rewrite"]);
     assert_eq!((at.position, at.tokens[0].raw), (5, "fn"));
-    let Heading::Group("", widths, 3, 3) = at.heading(3, 3, &column::symbols()).unwrap() else { panic!() };
+    let Heading::Group("", widths, 3, 3) = at.heading(&mut scope, 3).unwrap() else { panic!() };
     assert!(widths.is_empty());
     assert_eq!((at.position, at.tokens[0].raw), (6, "xor_site"));
 
@@ -10286,10 +10301,11 @@ fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
     ] {
         let ts = front::lex(src).unwrap();
         let mut at = Cursor { tokens: &ts, position: 11 };
-        if let Ok(Heading::Module(..)) = at.heading(0, 0, &column::symbols()) {
+        let mut scope = namespace(0);
+        if let Ok(Heading::Updated) = at.heading(&mut scope, 0) {
             assert_eq!(src, "module compiler::rewrite;");
             assert!(at.tokens.is_empty());
-            assert!(at.heading(0, 0, &column::symbols()).is_err());
+            assert!(at.heading(&mut scope, 0).is_err());
             assert_eq!(at.position, 11 + ts.len());
         } else {
             assert_eq!(at.position, 11);
@@ -10300,12 +10316,62 @@ fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
 }
 
 #[test]
+fn failed_scope_edits_keep_the_current_module_and_all_prior_types() {
+    use column::{Cursor, Heading, StreamError};
+    for (tail, duplicate) in [
+        ("module dropped", false),
+        ("module invalid::", false),
+        ("type B=A fn", false),
+        ("type A=U64", false),
+        ("type A=Unknown;", false),
+        ("type A=U64;", true),
+    ] {
+        let text = format!("module live; type A=Nat[8]; type C=A; {tail}");
+        let ts = front::lex(&text).unwrap();
+        let mut scope = namespace(0);
+        let mut at = Cursor { tokens: &ts, position: 10 };
+        for _ in 0..3 {
+            assert!(matches!(at.heading(&mut scope, 2), Ok(Heading::Updated)));
+        }
+        let start = at;
+        let failure = at.heading(&mut scope, 5);
+        assert!(failure.is_err(), "{tail}");
+        assert_eq!(matches!(failure, Err(StreamError::Duplicate)), duplicate, "{tail}");
+        assert!(std::ptr::eq(at.tokens, start.tokens));
+        assert_eq!(at.position, start.position);
+        assert_eq!(scope.first, 2);
+        assert!(std::ptr::eq(scope.module, &ts[1..2]));
+        assert_eq!(scope.types.keys, [b"A", b"C"]);
+        assert_eq!(scope.types.get("A").unwrap().bits, 8);
+        assert_eq!(scope.types.get("A"), scope.types.get("C"));
+    }
+}
+
+#[test]
+fn reopening_the_same_module_also_starts_an_empty_alias_table() {
+    use column::{Cursor, Heading};
+    let ts = front::lex("module m; type Site=Reg[5]; module m; type Site=Nat[8];").unwrap();
+    let mut scope = namespace(0);
+    let mut at = Cursor { tokens: &ts, position: 0 };
+    for _ in 0..2 {
+        assert!(matches!(at.heading(&mut scope, 0), Ok(Heading::Updated)));
+    }
+    assert_eq!(scope.types.get("Site").unwrap().slots, 5);
+    assert!(matches!(at.heading(&mut scope, 0), Ok(Heading::Updated)));
+    assert_eq!(scope.first, 0);
+    assert!(scope.types.values.is_empty());
+    assert!(scope.types.get("Site").is_none());
+    assert!(matches!(at.heading(&mut scope, 0), Ok(Heading::Updated)));
+    assert_eq!(scope.types.get("Site").unwrap().bits, 8);
+}
+
+#[test]
 fn incomplete_alias_never_commits_the_declaration_prefix() {
     use column::Cursor;
     for text in ["type T=", "type T=Unknown", "type T=U64", "type T=Reg[1,8] fn"] {
         let ts = front::lex(text).unwrap();
         let mut at = Cursor { tokens: &ts, position: 7 };
-        assert!(at.heading(0, 0, &column::symbols()).is_err(), "{text}");
+        assert!(at.heading(&mut namespace(0), 0).is_err(), "{text}");
         assert_eq!(at.position, 7);
         assert!(std::ptr::eq(at.tokens, ts.as_slice()));
     }
@@ -10324,7 +10390,7 @@ fn rejected_declarations_keep_the_cursor_and_the_first_error() {
     ] {
         let ts = front::lex(text).unwrap();
         let mut at = Cursor { tokens: &ts, position: 21 };
-        assert!(at.heading(1, 3, &column::symbols()).is_err());
+        assert!(at.heading(&mut namespace(1), 3).is_err());
         assert_eq!(at.position, 21);
         assert!(std::ptr::eq(at.tokens, ts.as_slice()));
         assert_eq!(front::parse(text).unwrap_err(), error);
@@ -10347,8 +10413,8 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
     let fs = front::parse(src).unwrap();
     assert_eq!(fs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
                ["prior", "copy_b16", "copy_b8"]);
-    let (op, first, limit) = column::declaration_read(26, b">", b"W", 0, 1);
-    assert_eq!(op, 12);
+    let (op, edit, first, limit) = column::declaration_read(26, b">", b"W", 0, 1);
+    assert_eq!((op, edit), (12, 0));
     assert_eq!(column::symbol_slot(1, first, limit, false), Some(0));
     assert_eq!(column::symbol_slot(2, first, limit, false), None);
     let self_call = src.replace("t=prior(x)", "t=copy_b16(x)");

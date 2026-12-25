@@ -761,14 +761,15 @@ fn declaration_matches(state: u64, word: &[u8]) -> bool {
             else if state == 28 { 8 } else if state == 29 { 9 }
             else if state == 23 { if binder.len() > 0 && word@ == binder@ { 1 } else { 7 } }
             else if word@ != declaration_text(state) { 0 }
-            else if state == 4 { 10 } else if state == 9 { 11 }
+            else if state == 4 || state == 9 { 10 }
             else if state == 26 || state == 27 { 12 } else { 1 }),
         r.0 == 0 ==> state <= 27,
         r.0 >= 10 ==> word.len() > 0,
-        r.1 == (if r.0 == 10 { exports } else { first }), r.2 == exports,
+        r.1 == (if r.0 != 10 { 0int } else if state == 4 { 1 } else { 2 }),
+        r.2 == (if r.0 == 10 && state == 4 { exports } else { first }), r.3 == exports,
 ))]
 pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, exports: usize)
-    -> (u64, usize, usize)
+    -> (u64, usize, usize, usize)
 {
     let action = declaration_action(state);
     let same = match action {
@@ -776,10 +777,10 @@ pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, ex
         7 => same_name(word, if binder.is_empty() { None } else { Some(binder) }),
         _ => true,
     };
-    let (_, [read, begin, limit]) = generated_decl::omega_scope([
+    let (_, [read, edit, begin, limit]) = generated_decl::omega_scope([
         state, first as u64, exports as u64, action, same as u64,
     ]);
-    (read, begin as usize, limit as usize)
+    (read, edit as usize, begin as usize, limit as usize)
 }
 
 // Request only the facts needed by this declaration slot. The generated
@@ -841,9 +842,14 @@ pub fn parameter(same: bool, role: u64, used: bool) -> (u64, bool) {
 
 pub enum Heading<'a> {
     End,
-    Module(&'a [Token<'a>], usize),
-    Alias(&'a str, Type),
+    Updated,
     Group(&'a str, Vec<u64>, usize, usize),
+}
+
+pub(crate) struct Namespace<'a> {
+    pub(crate) module: &'a [Token<'a>],
+    pub(crate) first: usize,
+    pub(crate) types: Symbols<Type>,
 }
 
 #[derive(Debug)]
@@ -888,6 +894,34 @@ verus! {
         }
     }
 
+    impl<'a> Namespace<'a> {
+        pub closed spec fn snapshot(&self) -> Self { *self }
+    }
+
+    // Compare the committed table with the source, independently of the generated edit.
+    pub(crate) open spec fn scope_change<'a>(head: Cursor<'a>, n: int, exports: usize,
+        prior: Namespace<'a>, next: Namespace<'a>) -> bool
+    {
+        let ts = head.tokens@;
+        &&& 3 <= n <= ts.len()
+        &&& ts[n-1].raw.spec_bytes() == seq![b';']
+        &&& if ts[0].raw.spec_bytes() == seq![b'm',b'o',b'd',b'u',b'l',b'e'] {
+            &&& next.first == exports
+            &&& next.module@ == ts.subrange(1,n-1)
+            &&& next.types.values.len() == 0
+        } else {
+            let k = prior.types.values.len();
+            &&& ts[0].raw.spec_bytes() == seq![b't',b'y',b'p',b'e']
+            &&& n >= 5 && ts[2].raw.spec_bytes() == seq![b'=']
+            &&& next.first == prior.first && next.module == prior.module
+            &&& next.types.values.len() == k + 1
+            &&& next.types.keys@ == prior.types.keys@.push(next.types.keys@[k as int])
+            &&& next.types.values@ == prior.types.values@.push(next.types.values@[k as int])
+            &&& next.types.keys@[k as int]@ == ts[1].raw.spec_bytes()
+            &&& pending_alias(head,&prior.types,next.types.values@[k as int],(n-1) as usize)
+        }
+    }
+
     pub open spec fn declared_widths(ts: Seq<Token<'_>>, ws: Seq<u64>) -> bool {
         &&& ws.no_duplicates()
         &&& forall|j: int| 0 <= j < ws.len() ==> {
@@ -899,16 +933,18 @@ verus! {
 }
 
 impl<'a> Cursor<'a> {
-    // Resolve the type on a private cursor. Only the closing operation
-    // can commit the whole alias to the declaration stream.
+    // An incomplete head never changes the cursor or the namespace.
+    // The closing operation supplies the table edit and export boundary.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires first <= exports <= 4096, types.checked_types(),
+        requires old(scope).first <= exports <= 4096, old(scope).types.checked_types(),
             old(self).position + old(self).tokens.len() <= 4096,
             forall|k: int| 0 <= k < old(self).tokens.len() ==>
                 #[trigger] old(self).tokens[k].operand <= 20
                 && old(self).tokens[k].raw.spec_bytes().len() > 0,
         ensures
-            r.is_err() ==> *final(self) == *old(self),
+            r.is_err() ==> *final(self) == *old(self) && *final(scope) == *old(scope),
+            final(scope).types.checked_types(), final(scope).first <= exports,
+            r.is_ok() && r.unwrap() != Heading::Updated ==> *final(scope) == *old(scope),
             r.is_ok() ==> {
                 let n = final(self).position - old(self).position;
                 let ts = old(self).tokens@;
@@ -916,14 +952,8 @@ impl<'a> Cursor<'a> {
                 &&& final(self).tokens@ == ts.skip(n)
                 &&& match r.unwrap() {
                     Heading::End => n == 0 && ts.len() == 0 && exports > 0,
-                    Heading::Module(path, begin) => n >= 3 && begin == exports
-                        && path@ == ts.subrange(1, n - 1)
-                        && ts[n - 1].raw.spec_bytes() == seq![b';'],
-                    Heading::Alias(name,ty) => n >= 5 && name == ts[1].raw
-                        && ts[2].raw.spec_bytes() == seq![b'='] && input_type(ty)
-                        && ts[n-1].raw.spec_bytes() == seq![b';']
-                        && pending_alias(*old(self),types,ty,(n-1) as usize),
-                    Heading::Group(key, widths, start, limit) => start == first && limit == exports
+                    Heading::Updated => scope_change(*old(self),n,exports,*old(scope),*final(scope)),
+                    Heading::Group(key, widths, start, limit) => start == old(scope).first && limit == exports
                         && if widths.len() == 0 { n == 1 && ts[0].raw.spec_bytes() == seq![b'f',b'n'] }
                         else {
                             &&& n == 14 + 2 * widths.len()
@@ -936,10 +966,10 @@ impl<'a> Cursor<'a> {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-    pub(crate) fn heading(&mut self, first: usize, exports: usize, types: &Symbols<Type>)
+    pub(crate) fn heading(&mut self, scope: &mut Namespace<'a>, exports: usize)
         -> Result<Heading<'a>, StreamError<'a>>
     {
-        use StreamError::{Grammar, Signature};
+        use StreamError::{Duplicate, Grammar, Signature};
         let mut alias = None;
         let ts = self.tokens;
         let mut state = 0u64;
@@ -950,10 +980,13 @@ impl<'a> Cursor<'a> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                first <= exports, exports <= 4096, i <= ts.len(),
-                verus_proof_expr!(types.checked_types() && alias.is_some() == (state == 8)),
+                scope.first <= exports, exports <= 4096, i <= ts.len(),
+                verus_proof_expr!(scope.snapshot() == old(scope).snapshot() && scope.types.checked_types()),
+                verus_proof_expr!(alias.is_some() == (state == 8)),
+                verus_proof_expr!(1 <= state <= 3 ==> ts[0].raw.spec_bytes() == seq![b'm',b'o',b'd',b'u',b'l',b'e']),
+                verus_proof_expr!(5 <= state <= 8 ==> ts[0].raw.spec_bytes() == seq![b't',b'y',b'p',b'e']),
                 verus_proof_expr!(state == 8 ==> i >= 4 && ts[2].raw.spec_bytes() == seq![b'=']
-                    && input_type(alias.unwrap()) && pending_alias(*self,types,alias.unwrap(),i)),
+                    && input_type(alias.unwrap()) && pending_alias(*self,&scope.types,alias.unwrap(),i)),
                 verus_proof_expr!(*self == *old(self) && ts == self.tokens),
                 verus_proof_expr!(self.position + ts.len() <= 4096),
                 verus_proof_expr!(forall|k: int| 0 <= k < ts.len() ==>
@@ -976,7 +1009,8 @@ impl<'a> Cursor<'a> {
             let (word, kind, mark) = if i == ts.len() { ("", 0, 0) }
                 else { (ts[i].raw, ts[i].kind, ts[i].operand) };
             state = declaration(state, word.as_bytes(), exports);
-            let (read, begin, limit) = declaration_read(state, word.as_bytes(), key.as_bytes(), first, exports);
+            let (read, edit, begin, limit) =
+                declaration_read(state, word.as_bytes(), key.as_bytes(), scope.first, exports);
             let (op, step, w) = declaration_advance(read, word.as_bytes(), kind, mark, &seen);
             let next = i + step;
             #[cfg(verus_keep_ghost)]
@@ -996,15 +1030,15 @@ impl<'a> Cursor<'a> {
                     let start = at;
                     #[cfg(verus_keep_ghost)]
                     proof! { type_suffix(*self,*self,at); }
-                    let (ty,_) = at.resolved_type(types,None,false).map_err(|e| Signature(e,word))?;
+                    let (ty,_) = at.resolved_type(&scope.types,None,false).map_err(|e| Signature(e,word))?;
                     alias = Some(ty);
                     i = at.position - self.position;
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        assert(pending_alias(*self,types,ty,i)) by {
+                        assert(pending_alias(*self,&scope.types,ty,i)) by {
                             reveal(pending_alias);
                             type_suffix(*self,start,at);
-                            assert(reads(start,at,None,*types,false,ty,false));
+                            assert(reads(start,at,None,scope.types,false,ty,false));
                         }
                     }
                     continue;
@@ -1032,21 +1066,28 @@ impl<'a> Cursor<'a> {
                 9 => return Err(Grammar(DeclError::Empty)),
                 10 => {
                     #[cfg(verus_keep_ghost)]
-                    proof! { assert(state == 4 && i >= 2 && next == i + 1); }
-                    let path = self.enclosed_path(self.position + next, true).unwrap();
-                    self.take(next, Slot::Span).unwrap();
-                    return Ok(Heading::Module(path, begin));
-                }
-                11 => {
-                    let ty = alias.unwrap();
-                    self.take(next, Slot::Span).unwrap();
-                    #[cfg(verus_keep_ghost)]
                     proof! {
-                        assert(pending_alias(*old(self),types,ty,i));
-                        assert(self.position == old(self).position + i + 1);
-                        assert(ts[i as int].raw.spec_bytes() == seq![b';']);
+                        assert(next == i + 1 && ts[i as int].raw.spec_bytes() == seq![b';']);
+                        assert(state == 4 || state == 9);
                     }
-                    return Ok(Heading::Alias(ts[1].raw,ty));
+                    if edit == 1 {
+                        scope.module = self.enclosed_path(self.position + next, true).unwrap();
+                        scope.types = symbols();
+                    } else {
+                        let mut name = Vec::new();
+                        name.extend_from_slice(ts[edit - 1].raw.as_bytes());
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            assert(name@ == ts[1].raw.spec_bytes());
+                            assert(pending_alias(*old(self),&old(scope).types,alias.unwrap(),i));
+                        }
+                        if scope.types.bind(name, alias.unwrap()).is_none() { return Err(Duplicate); }
+                    }
+                    scope.first = begin;
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(scope_change(*old(self),next as int,exports,*old(scope),*scope)); }
+                    self.take(next, Slot::Span).unwrap();
+                    return Ok(Heading::Updated);
                 }
                 12 => {
                     self.take(next, Slot::Span).unwrap();
@@ -1489,17 +1530,25 @@ impl<'a> Cursor<'a> {
     pub(crate) fn declarations<D: Diagnostics>(&mut self, host: &mut Exports<'a>, words: &Vocabulary, diag: D)
         -> Result<(),StreamError<'a>>
     {
-        use StreamError::*;
-        let mut types: Symbols<Type> = symbols();
-        let mut module: &'a [Token<'a>] = &[];
-        let (mut first, mut nodes) = (0usize,0usize);
+        let mut scope = Namespace { module: &[], first: 0, types: symbols() };
+        // Follow the source declarations across function groups, including
+        // module changes with no intervening exports.
+        #[cfg(verus_keep_ghost)]
+        let mut block: Ghost<(Seq<Token<'a>>,int)> = verus_exec_expr!(Ghost((Seq::empty(),0int)));
+        #[cfg(verus_keep_ghost)]
+        let mut visible: Ghost<Seq<(Seq<u8>,Type)>> = verus_exec_expr!(Ghost(Seq::empty()));
+        let mut nodes = 0usize;
         let mut size = self.tokens.len();
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                verus_proof_expr!(marked_stream(*self) && types.checked_types()),
+                verus_proof_expr!(marked_stream(*self) && scope.types.checked_types()),
+                verus_proof_expr!(ext_equal(block@.0,scope.module@) && block@.1 == scope.first),
+                verus_proof_expr!(scope.types.keys.len() == visible@.len()),
+                verus_proof_expr!(forall|i:int| 0 <= i < visible@.len() ==>
+                    #[trigger] visible@[i] == (scope.types.keys@[i]@,scope.types.values@[i])),
                 verus_proof_expr!(self.position + self.tokens.len() == old(self).tokens.len()),
-                verus_proof_expr!(host.ready() && words.valid() && first <= host.widths().len() <= self.position),
+                verus_proof_expr!(host.ready() && words.valid() && scope.first <= host.widths().len() <= self.position),
                 size <= 4096, nodes <= 4096,
             ]);
             #[cfg(verus_keep_ghost)]
@@ -1513,26 +1562,32 @@ impl<'a> Cursor<'a> {
                     assert(self.tokens[i].body <= 33);
                 }
             }
-            let head = self.heading(first,host.paths.len(),&types)?;
+            #[cfg(verus_keep_ghost)]
+            let prior: Ghost<Namespace<'a>> = verus_exec_expr!(Ghost(scope.snapshot()));
+            let head = self.heading(&mut scope, host.paths.len())?;
             #[cfg(verus_keep_ghost)]
             proof! { stream_suffix(before,*self); }
             #[cfg(verus_keep_ghost)]
             let rest = *self;
             match head {
                 Heading::End => return Ok(()),
-                Heading::Module(path,begin) => {
-                    types = symbols();
-                    module = path;
-                    first = begin;
-                }
-                Heading::Alias(name,ty) => {
-                    let mut key = Vec::new();
-                    key.extend_from_slice(name.as_bytes());
-                    if types.bind(key,ty).is_none() { return Err(Duplicate); }
+                Heading::Updated => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let ts = before.tokens@;
+                        if ts[0].raw.spec_bytes() == seq![b'm',b'o',b'd',b'u',b'l',b'e'] {
+                            block@ = (ts.subrange(1,self.position-before.position-1),host.widths().len() as int);
+                            visible@ = Seq::empty();
+                        } else {
+                            let ty = scope.types.values@[visible@.len() as int];
+                            assert(pending_alias(before,&prior@.types,ty,(self.position-before.position-1) as usize));
+                            visible@ = visible@.push((ts[1].raw.spec_bytes(),ty));
+                        }
+                    }
                 }
                 Heading::Group(key,widths,start,limit) => {
-                    let totals = self.expand_group(host,&types,module,key,&widths,start,limit,size,nodes,words,diag)
-                        .map_err(|e| Body(e))?;
+                    let totals = self.expand_group(host,&scope.types,scope.module,key,&widths,start,limit,size,nodes,words,diag)
+                        .map_err(|e| StreamError::Body(e))?;
                     #[cfg(verus_keep_ghost)]
                     proof! { stream_suffix(rest,*self); }
                     size = totals.0;

@@ -661,10 +661,16 @@ facts, stores bindings and runs the cursor loop. Verus checks the exact
 path span, the original interval visible to every instance, the repeated
 binder and the ordered list of distinct numeric widths against their
 source tokens. A rejected head leaves the cursor unchanged.
-The [declaration loop](src/syntax.rs) resets aliases on a module change.
-It resolves the type before checking the semicolon and binding the name.
-Thus `type T=Unknown` reports the unknown type first. A later module can
-call an earlier export by its qualified name.
+[Omega](bootstrap/decl.omega) supplies the table operation and the
+visible export interval together. Rust applies the operation directly
+to the [current namespace](src/syntax.rs). A new `module` replaces the
+path and clears the aliases even when the path and export count are
+unchanged. A `type` binds the second token to the resolved type. For
+example, `type T=Unknown` reports the unknown type before checking for
+the semicolon or a duplicate. An error preserves the cursor and the
+whole namespace. Verus checks the edits against the consumed tokens and
+tracks the path, the start of short-name lookup and every alias in
+declaration order. Qualified calls can still reach earlier modules.
 
 [Omega](bootstrap/decl.omega) selects each width, the next instance,
 the expansion charge, the retained node total and the first export error.
