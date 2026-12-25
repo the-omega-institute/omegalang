@@ -122,14 +122,15 @@ fn admission(size:U64,got:U64,inputs:U64) -> U64
     return select(size<=4096,select(got==inputs,0,2),1);
 }
 
-fn loop_check(looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
-    witness(looped=1,high=11,inv=11,guard=3,step=3,exit=3)
+// The whole initial range must fit both the invariant and the step budget.
+fn loop_check(looped:U64,initial:Reg[2],inv:U64,guard:U64,step:U64,exit:U64) -> U64
+    witness(looped=1,initial=[0,11],inv=11,guard=3,step=3,exit=3)
     requires looped<=1
     ensures result==select(looped==1,
-        select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1)
+        select(initial[1]<=inv,select(initial[1]<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1)
 {
     return select(looped==1,
-        select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1);
+        select(initial[1]<=inv,select(initial[1]<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1);
 }
 
 // The table length marks a missing slot. Literals are singletons and

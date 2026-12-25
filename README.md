@@ -168,6 +168,10 @@ binds the actual atoms and supplies the operator position.
 [Validation](bootstrap/validation.omega) rejects more than 4096 nodes first,
 then a mismatched witness length, before Rust allocates the input ranges.
 Sampling, validation and the countdown circuit use the same initial ranges.
+Rust passes the complete normalized interval to Omega. For a countdown
+starting in `[0,64]`, the witness `1` fits an invariant of `x <= 63`,
+but the upper endpoint `64` violates it. Omega rejects the loop before
+emission. The same endpoint must also fit the input limit of 1024.
 Omega selects a known input, a literal or the full word range. Verus proves
 that propagating the premises preserves every input satisfying them.
 For example, a tick of 255 can still take the fallback when the last tick is

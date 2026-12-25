@@ -2365,18 +2365,18 @@ fn admission(size: usize, got: usize, inputs: usize) -> Result<(), ValidationErr
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == match countdown {
-        Some(c) => high <= c.invariant && high <= 1024 && 0 < c.step
+        Some(c) => initial.hi <= c.invariant && initial.hi <= 1024 && 0 < c.step
             && c.step <= c.guard && c.guard <= c.exit,
         None => true,
     },
 ))]
-fn loop_check(countdown: Option<Countdown>, high: u64) -> bool {
+fn loop_check(countdown: Option<Countdown>, initial: Interval) -> bool {
     let params = match countdown {
         None => [0,0,0,0],
         Some(c) => [c.invariant,c.guard,c.step,c.exit],
     };
     generated_validation::omega_loop_check([countdown.is_some() as u64,
-        high, params[0], params[1], params[2], params[3]]).1[0] == 1
+        initial.lo, initial.hi, params[0], params[1], params[2], params[3]]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3328,8 +3328,8 @@ impl BackendFunction<'_> {
         let checks = self.checks;
         let countdown = self.countdown;
         let tables = [self.post,self.otherwise];
-        let high = input_limit(input_range(Atom::Param(0),ranges)).hi;
-        if !loop_check(countdown, high) { return Err(ValidationError::Countdown); }
+        let initial = input_limit(input_range(Atom::Param(0),ranges));
+        if !loop_check(countdown, initial) { return Err(ValidationError::Countdown); }
         let looped = countdown.is_some();
         let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
         let (active,_) = guard.split_at(count);

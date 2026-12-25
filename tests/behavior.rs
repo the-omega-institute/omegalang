@@ -5042,6 +5042,7 @@ fn invalid_countdowns_never_certify() {
         let src = COUNTDOWN.replace(from, to);
         assert_ne!(src, COUNTDOWN);
         let f = front::parse(&src).unwrap().remove(1);
+        assert_eq!(f.backend().validate(), Err(column::ValidationError::Countdown), "{to}");
         assert!(finite::encode(&f).is_err(), "{to}");
         assert!(
             proof::validate(&f).unwrap_err().contains("PROOF_GAP: loop"),
