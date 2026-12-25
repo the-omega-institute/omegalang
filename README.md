@@ -1045,10 +1045,23 @@ write its full path, for example `mm3::octarcon::cycle_axes(p)`. A short
 name only searches the current module block. A new `module` declaration
 starts a fresh block even when its name repeats. Type aliases stay local.
 For a width instance, use its exported name, such as `geom::reflect_b8`.
-Rust supplies the tokens for each path component. Omega compares each
-[name](bootstrap/terminal.omega) and selects the [visible range](bootstrap/decl.omega).
-[Verus](src/backend.rs) checks that a path
-match cannot expose a later export or another instance of the current group.
+[Omega](bootstrap/decl.omega) gives every instance the same two export
+counts, taken when the module opened and just before the group began.
+Rust passes the pair together and looks up the name. The
+[call rule](bootstrap/operand.omega) receives the slot (zero for a miss),
+the number of path tokens and the full path comparison. With an empty
+path it checks the short name even if the stored path is also empty.
+A matching nonempty path can reach an earlier module. Neither spelling
+can reach an instance from the current group.
+
+For example, after reopening `module nums::lib;`, a previously defined
+`shift` needs the spelling `nums::lib::shift(x)`. A function defined
+inside the new block can still be called as `local(x)`.
+[Verus](src/syntax.rs) checks the group bounds and exported paths, the
+scope supplied to the body reader and the target selected at a call
+or its first lookup error. These local checks assume the caller supplies
+the actual source and export table. They do not establish equivalence
+of the entire inlined program.
 
 ## Differential inputs
 

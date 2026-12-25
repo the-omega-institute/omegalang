@@ -28,11 +28,13 @@ fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
     for first in edges {
         for limit in edges {
             for slot in edges {
-                for (qualified, exact) in [(false, false), (true, false), (true, true)] {
+                for (path, exact) in [(0,false), (0,true), (1,false), (1,true),
+                                      (3,true), (4096,false), (usize::MAX,true)] {
                     let in_scope = first <= limit && limit <= 4096 && slot != 0 && slot <= limit
-                        && if qualified { exact } else { slot > first };
+                        && if path == 0 { slot > first } else { exact };
                     for (looped, fallback) in [(false,0), (true,0), (false,3), (true,1)] {
-                        let got = column::start_call(slot,first,limit,qualified,exact,looped,fallback,[1;5]);
+                        let range = column::CallRange { first, limit };
+                        let got = column::start_call(slot,range,path,exact,looped,fallback,[1;5]);
                         assert_eq!(got.err(), if !in_scope { Some(Hidden) }
                             else if looped || fallback != 0 { Some(Shape) } else { None });
                     }
@@ -9359,7 +9361,8 @@ fn inline_events_cover_empty_phases_and_the_last_check() {
             for pre in 0..=2 {
                 for local in [0, 1, 3, 4096] {
                     for lanes in [1, 3, 64] {
-                        let mut call = column::start_call(1, 0, 1, false, false, false, 0, [args,nodes,pre,local,lanes]).unwrap();
+                        let range = column::CallRange { first: 0, limit: 1 };
+                        let mut call = column::start_call(1, range, 0, false, false, 0, [args,nodes,pre,local,lanes]).unwrap();
                         for i in 0..args {
                             assert_eq!(call.next(), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
                         }
@@ -10102,7 +10105,7 @@ fn declaration_cursor_commits_paths_aliases_and_preserves_them_across_groups() {
     assert!(matches!(at.heading(&mut scope, 4), Ok(Heading::Updated)));
     let ty = *scope.types.get("T").unwrap();
     assert_eq!((ty.reg, ty.bits, at.tokens[0].raw), (false, 64, "@"));
-    let Heading::Group(key, widths, begin, limit) = at.heading(&mut scope, 7).unwrap() else { panic!() };
+    let Heading::Group(key, widths, column::CallRange { first: begin, limit }) = at.heading(&mut scope, 7).unwrap() else { panic!() };
     assert_eq!(scope.types.get("T"), Some(&ty));
     assert!(std::ptr::eq(scope.module, &ts[1..6]));
     assert_eq!((key, begin, limit), ("W", 4, 7));
@@ -10282,7 +10285,7 @@ fn rewrite_heading_and_incomplete_declarations_keep_their_source_positions() {
     assert_eq!(scope.first, 3);
     assert_eq!(scope.module.iter().map(|t| t.raw).collect::<Vec<_>>(), ["compiler", "::", "rewrite"]);
     assert_eq!((at.position, at.tokens[0].raw), (5, "fn"));
-    let Heading::Group("", widths, 3, 3) = at.heading(&mut scope, 3).unwrap() else { panic!() };
+    let Heading::Group("", widths, column::CallRange { first: 3, limit: 3 }) = at.heading(&mut scope, 3).unwrap() else { panic!() };
     assert!(widths.is_empty());
     assert_eq!((at.position, at.tokens[0].raw), (6, "xor_site"));
 
@@ -10405,6 +10408,43 @@ fn rejected_declarations_keep_the_cursor_and_the_first_error() {
 }
 
 #[test]
+fn reopened_module_limits_calls_in_each_instance_and_its_contract() {
+    let src = "module nums::lib;
+        fn shift(x:U64)->U64 witness(x=2) requires x<=6 ensures result==x+1 {return x+1;}
+        module nums::lib;
+        fn local(x:U64)->U64 witness(x=2) requires x<=6 ensures result==x+2 {return x+2;}
+        @instantiate(B=[8,16]) fn<const B:usize> sum(x:U64,z:Nat[B])->U64
+            witness(x=2,z=1) requires x<=6 && z<=1
+            ensures result==nums::lib::shift(x)+local(x)
+            {return nums::lib::shift(x)+local(x);}";
+    let fs = front::parse(src).unwrap();
+    assert_eq!(fs.len(), 4);
+    for (f, bits) in fs[2..].iter().zip([8,16]) {
+        assert_eq!(f.name, format!("sum_b{bits}"));
+        assert_eq!(f.params[1].bits, bits);
+        proof::validate(f).unwrap();
+        let graph = finite::encode(f).unwrap();
+        for x in 0..=6 {
+            for z in 0..=1 {
+                let expected = (true, vec![2*x + 3]);
+                assert_eq!(native::interpret(f, &[x,z]).unwrap(), expected);
+                assert_eq!(graph.observe(&[x,z]).unwrap(), expected);
+            }
+        }
+    }
+    // The body runs before the saved contract, even when both are wrong.
+    for (from, to, name, at) in [
+        ("return nums::lib::shift", "return shift", "shift", 143),
+        ("result==nums::lib::shift", "result==shift", "shift", 128),
+        ("nums::lib::shift", "nums::other::shift", "shift", 143),
+        ("nums::lib::shift", "nums::lib::absent", "absent", 143),
+    ] {
+        assert_eq!(front::parse(&src.replace(from,to)).unwrap_err(),
+            format!("TYPE_ERROR: no earlier function {name} in scope at token {at} (sum B=8)"));
+    }
+}
+
+#[test]
 fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
     let src = "module a::b; type T=U64;
         fn prior(x:T)->T witness(x=1) requires x<=1 ensures result==x {return x;}
@@ -10458,8 +10498,8 @@ fn declaration_replays_use_the_same_scope_but_accumulate_retained_nodes() {
         let mut at = Cursor { tokens: &tokens, position: 0 };
         let mut host = column::exports();
         let size = 4096 - 2*len;
-        let r = at.expand_group(&mut host, &column::symbols(), &[], "B", &[16,8,32],
-            0, 0, size, base, &front::WORDS, front::Messages);
+        let r = at.expand_group(&mut host, &namespace(0), "B", &[16,8,32],
+            column::CallRange { first: 0, limit: 0 }, size, base, &front::WORDS, front::Messages);
         let list = host.finish();
         if base == 4093 {
             assert_eq!(r, Ok((4096,4096)));
@@ -10539,9 +10579,16 @@ fn rejected_exports_leave_the_original_path_and_next_index_intact() {
         assert_eq!(table.export::<front::Messages>(unit(), &b, "B", Some(8), action).unwrap_err(), message);
     }
     table.export::<front::Messages>(unit(), &b, "B", Some(16), 3).unwrap();
+    // The second instance has the first instance in storage but sees
+    // only exports that preceded the group, even with a matching path.
+    let during = column::Scope { exports: &table, range: column::CallRange { first: 0, limit: 1 } };
+    assert!(matches!(during.resolve_call("copy_b16", &b), Err(column::CallError::Hidden)));
+    assert!(matches!(during.resolve_call("copy_b16", &[]), Err(column::CallError::Hidden)));
+    assert_eq!(during.resolve_call("copy_b8", &[]).unwrap().0.name, "copy_b8");
+    let prior = column::Scope { exports: &table, range: column::CallRange { first: 2, limit: 2 } };
     for (name, here, elsewhere) in [("copy_b8", &a, &b), ("copy_b16", &b, &a)] {
-        assert_eq!(table.resolve_call(2, 2, name, here).unwrap().0.name, name);
-        assert!(matches!(table.resolve_call(2, 2, name, elsewhere), Err(column::CallError::Hidden)));
+        assert_eq!(prior.resolve_call(name, here).unwrap().0.name, name);
+        assert!(matches!(prior.resolve_call(name, elsewhere), Err(column::CallError::Hidden)));
     }
     assert_eq!(table.finish().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["copy_b8", "copy_b16"]);
 }

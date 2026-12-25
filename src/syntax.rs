@@ -840,10 +840,14 @@ pub fn parameter(same: bool, role: u64, used: bool) -> (u64, bool) {
     (action, seen == 1)
 }
 
+// Export counts at the module boundary and at the start of the group.
+#[derive(Clone, Copy)]
+pub struct CallRange { pub first: usize, pub limit: usize }
+
 pub enum Heading<'a> {
     End,
     Updated,
-    Group(&'a str, Vec<u64>, usize, usize),
+    Group(&'a str, Vec<u64>, CallRange),
 }
 
 pub(crate) struct Namespace<'a> {
@@ -953,7 +957,7 @@ impl<'a> Cursor<'a> {
                 &&& match r.unwrap() {
                     Heading::End => n == 0 && ts.len() == 0 && exports > 0,
                     Heading::Updated => scope_change(*old(self),n,exports,*old(scope),*final(scope)),
-                    Heading::Group(key, widths, start, limit) => start == old(scope).first && limit == exports
+                    Heading::Group(key, widths, range) => range.first == old(scope).first && range.limit == exports
                         && if widths.len() == 0 { n == 1 && ts[0].raw.spec_bytes() == seq![b'f',b'n'] }
                         else {
                             &&& n == 14 + 2 * widths.len()
@@ -1091,7 +1095,7 @@ impl<'a> Cursor<'a> {
                 }
                 12 => {
                     self.take(next, Slot::Span).unwrap();
-                    return Ok(Heading::Group(key, widths, begin, limit));
+                    return Ok(Heading::Group(key, widths, CallRange { first: begin, limit }));
                 }
                 13 => return Err(Grammar(DeclError::MissingBinder)),
                 14 => return Err(Grammar(DeclError::Eof)),
@@ -1381,8 +1385,9 @@ fn publish(named: bool, used: bool, size: usize, copies: usize, body: usize,
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires marked_stream(*old(self)), types.checked_types(), words.valid(),
-            old(host).ready(), first <= limit <= 4096, ws.len() <= 4096, size <= 4096, base <= 4096,
+        requires marked_stream(*old(self)), ns.types.checked_types(), words.valid(),
+            range.first == ns.first, range.limit == old(host).widths().len(),
+            old(host).ready(), range.first <= range.limit <= 4096, ws.len() <= 4096, size <= 4096, base <= 4096,
         ensures r.is_ok() ==> {
             let n = if ws.len() == 0 { 1int } else { ws.len() as int };
             let start = old(host).widths().len();
@@ -1392,17 +1397,18 @@ impl<'a> Cursor<'a> {
             &&& final(host).ready()
             &&& final(host).assembled@.take(start as int) == old(host).assembled@
             &&& final(host).funcs.values@.take(start as int) == old(host).funcs.values@
-            &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).paths@[start+j] == module
+            &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).paths@[start+j] == ns.module
             &&& final(host).widths().len() == start + n
             &&& final(host).widths().take(start as int) == old(host).widths()
             &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).widths()[start+j] == group_width(ws@,j)
         },
     ))]
     pub(crate) fn expand_group<D: Diagnostics>(&mut self, host: &mut Exports<'a>,
-        types: &Symbols<Type>, module: &'a [Token<'a>], key: &'a str,
-        ws: &[u64], first: usize, limit: usize, size: usize, base: usize,
+        ns: &Namespace<'a>, key: &'a str,
+        ws: &[u64], range: CallRange, size: usize, base: usize,
         words: &Vocabulary, diag: D) -> Result<(usize,usize),String>
     {
+        let types = &ns.types;
         let (mut i, mut total, mut nodes) = (0usize, size, base);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1415,8 +1421,9 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(host.ready() && types.checked_types() && words.valid() && marked_stream(*self)),
                 verus_proof_expr!(host.assembled@.take(old(host).widths().len() as int) == old(host).assembled@),
                 verus_proof_expr!(host.funcs.values@.take(old(host).widths().len() as int) == old(host).funcs.values@),
-                verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] host.paths@[old(host).widths().len()+j] == module),
-                first <= limit, limit <= 4096, ws.len() <= 4096,
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] host.paths@[old(host).widths().len()+j] == ns.module),
+                range.first <= range.limit, range.limit <= 4096, ws.len() <= 4096,
+                verus_proof_expr!(range.first == ns.first && range.limit == old(host).widths().len()),
                 i < ws.len() || (i == 0 && ws.len() == 0),
                 size <= total, total <= 4096, base <= nodes, nodes <= 4096,
                 verus_proof_expr!(*self == *old(self) && self.position + self.tokens.len() <= 4096),
@@ -1430,7 +1437,12 @@ impl<'a> Cursor<'a> {
             let (width, copies, next) = instance(ws,i);
             let mut end = *self;
             let binding = match width { Some(w) => Some((key.as_bytes(),w)), None => None };
-            let scope = Scope { exports:host, first, limit };
+            let scope = Scope { exports:host, range };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(scope.range.first == ns.first && scope.range.limit == old(host).widths().len());
+                assert(*scope.exports == *host);
+            }
             #[cfg(verus_keep_ghost)]
             let mut source = verus_exec_expr!(Ghost(None));
             #[cfg(verus_keep_ghost)]
@@ -1460,7 +1472,7 @@ impl<'a> Cursor<'a> {
             }
             let (action, charged, after) = publish(width.is_some(),used,total,copies,
                 end.position - self.position,nodes,added);
-            host.export::<D>(item,module,key,width,action)?;
+            host.export::<D>(item,ns.module,key,width,action)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 let j = (old(host).widths().len()+i) as int;
@@ -1585,11 +1597,19 @@ impl<'a> Cursor<'a> {
                         }
                     }
                 }
-                Heading::Group(key,widths,start,limit) => {
-                    let totals = self.expand_group(host,&scope.types,scope.module,key,&widths,start,limit,size,nodes,words,diag)
+                Heading::Group(key,widths,range) => {
+                    let totals = self.expand_group(host,&scope,key,&widths,range,size,nodes,words,diag)
                         .map_err(|e| StreamError::Body(e))?;
                     #[cfg(verus_keep_ghost)]
-                    proof! { stream_suffix(rest,*self); }
+                    proof! {
+                        stream_suffix(rest,*self);
+                        let limit = range.limit;
+                        assert(range.first == block@.1);
+                        assert forall|j:int| limit <= j < host.widths().len() implies
+                            #[trigger] host.paths@[j]@ == block@.0 by {
+                            assert(host.paths@[limit+(j-limit)] == scope.module);
+                        }
+                    }
                     size = totals.0;
                     nodes = totals.1;
                 }
@@ -3374,6 +3394,7 @@ pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: b
     }
     #[cfg(verus_keep_ghost)]
     proof! {
+        reveal(Procedure::body_code);
         if look != 14 && !pair { assert(ext_equal(code@.take(4),seq![7u64,4,43,46])); }
         if look != 14 && pair { assert(ext_equal(code@.take(11),seq![32u64,11,11,40,12,41,13,12,42,10,46])); }
     }
@@ -3455,9 +3476,38 @@ verus! {
         }
 
         pub closed spec fn body_shape(&self) -> bool {
-            ||| self.code[1] == 3 && self.code[0] == 3 && 44 <= self.code[2] <= 45
-            ||| self.code@.take(4) == seq![7u64,4,43,46]
-            ||| self.code@.take(11) == seq![32u64,11,11,40,12,41,13,12,42,10,46]
+            self.code[1] > 2 && Self::body_code(self.code@)
+        }
+
+        #[verifier::opaque]
+        spec fn body_code(code: Seq<u64>) -> bool {
+            ||| code[1] == 3 && code[0] == 3 && 44 <= code[2] <= 45
+            ||| code.take(4) == seq![7u64,4,43,46]
+            ||| code.take(11) == seq![32u64,11,11,40,12,41,13,12,42,10,46]
+        }
+
+        // Decode the current request once, separately from the reader's state.
+        proof fn body_action(&self)
+            requires self.valid(), self.body_shape(), self.at < self.code[1],
+            ensures ({
+                let action = operation(false, self.code[self.at as int]);
+                let i = self.at;
+                match self.code[1] {
+                    3 => i == 2 && (action == Phase::BadCountdown ||
+                        (action == Phase::Countdown && self.code[2] == 44)),
+                    4 => action == if i == 2 { Phase::Block(true,0,false) } else { Phase::Bind },
+                    11 => action == match i {
+                        3 => Phase::Guard,
+                        5 => Phase::Block(true,1,false),
+                        8 => Phase::Block(false,2,true),
+                        10 => Phase::Bind,
+                        _ => Phase::Matched,
+                    },
+                    _ => false,
+                }
+            }),
+        {
+            reveal(Procedure::body_code);
         }
     }
 }
@@ -3937,6 +3987,8 @@ impl Procedure {
             verus_builtin::decreases(32 - plan.at);
             #[cfg(verus_keep_ghost)]
             let start = *body;
+            #[cfg(verus_keep_ghost)]
+            proof! { plan.body_action(); }
             let phase = match plan.next(body,post) {
                 Ok(Some(p)) => p,
                 Ok(None) => return Err(Return(ReturnError::Suffix)),
@@ -5693,18 +5745,18 @@ pub(crate) enum CallError { Hidden, Shape }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures {
-        let visible = first <= limit <= 4096 && 0 < slot <= limit &&
-            if qualified { exact } else { first < slot };
+        let visible = range.first <= range.limit <= 4096 && 0 < slot <= range.limit &&
+            if path == 0 { range.first < slot } else { exact };
         &&& r.is_ok() == (visible && !looped && fallback == 0)
         &&& (r == Err(CallError::Hidden)) == !visible
         &&& (r == Err(CallError::Shape)) == (visible && (looped || fallback > 0))
         &&& r.is_ok() ==> r.unwrap().valid() && r.unwrap().lengths() == sizes && r.unwrap().rank() == 0
     },
 ))]
-pub(crate) fn start_call(slot: usize, first: usize, limit: usize, qualified: bool, exact: bool,
+pub(crate) fn start_call(slot: usize, range: CallRange, path: usize, exact: bool,
     looped: bool, fallback: usize, sizes: [usize;5]) -> Result<Call,CallError> {
     let phase = generated_operand::omega_call([
-        slot as u64, first as u64, limit as u64, qualified as u64, exact as u64,
+        slot as u64, range.first as u64, range.limit as u64, path as u64, exact as u64,
         looped as u64, fallback as u64,
     ]).1[0];
     match phase {
@@ -5717,8 +5769,7 @@ pub(crate) fn start_call(slot: usize, first: usize, limit: usize, qualified: boo
 #[derive(Clone,Copy)]
 pub(crate) struct Scope<'s> {
     pub exports: &'s Exports<'s>,
-    pub first: usize,
-    pub limit: usize,
+    pub range: CallRange,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -5750,17 +5801,52 @@ verus! {
                 && forall|k:int| 0 <= k < p.len() ==>
                     #[trigger] paths[i][k].raw.spec_bytes() == p[k].raw.spec_bytes() }
     }
+
+    // Interpret the call independently of the schedule. The name and path
+    // come from the source operand, including the module separators.
+    spec fn call_read<'a,'s>(prior: Option<Scope<'s>>, name: &'a str, path: &'a [Token<'a>],
+        token: usize, tail: Cursor<'a>, next: Expression<'s>,
+        out: Result<Option<Box<Invocation<'s>>>,ReadError<'a,'s>>) -> bool
+    {
+        let hidden = out == Err(ReadError::Call(CallError::Hidden,name,token));
+        match prior {
+            None => hidden,
+            Some(env) => {
+                let exports = env.exports;
+                &&& !exports.funcs.contains(name.spec_bytes()) ==> hidden
+                &&& forall|i:int| 0 <= i < exports.funcs.keys.len()
+                    && #[trigger] exports.funcs.keys@[i]@ == name.spec_bytes() ==> {
+                    let f = exports.funcs.values[i];
+                    if !accessible(exports.paths@,env.range.first,env.range.limit,i,path) {
+                        hidden
+                    } else if f.countdown.is_some() || f.fallback.len() > 0 {
+                        out == Err(ReadError::Call(CallError::Shape,name,token))
+                    } else if f.params.len() > 0 {
+                        &&& out == Ok(None) && next.frame.token == token
+                        &&& match next.frame.work {
+                            Work::Argument(a,0) => *a.callee == f && a.args.len() == 0,
+                            _ => false,
+                        }
+                    } else if head_mark(tail.tokens@,0) == 5 {
+                        match out { Ok(Some(a)) => *a.callee == f && a.closed(), _ => false }
+                    } else {
+                        out == Err(ReadError::Action(ExprError::Mark(5,0)))
+                    }
+                }
+            }
+        }
+    }
 }
 
-impl<'a> Exports<'a> {
+impl<'a> Scope<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(),
         ensures
-            !self.funcs.contains(name.spec_bytes()) ==> r == Err(CallError::Hidden),
-            forall|i:int| 0 <= i < self.funcs.keys.len() && #[trigger] self.funcs.keys@[i]@ == name.spec_bytes()
+            !self.exports.funcs.contains(name.spec_bytes()) ==> r == Err(CallError::Hidden),
+            forall|i:int| 0 <= i < self.exports.funcs.keys.len() && #[trigger] self.exports.funcs.keys@[i]@ == name.spec_bytes()
                 ==> {
-                    let target = self.funcs.values[i];
-                    let visible = accessible(self.paths@,first,limit,i,path);
+                    let target = self.exports.funcs.values[i];
+                    let visible = accessible(self.exports.paths@,self.range.first,self.range.limit,i,path);
                     let looped = target.countdown.is_some();
                     let paired = target.fallback.len() > 0;
                     let sizes = target.sizes();
@@ -5776,23 +5862,24 @@ impl<'a> Exports<'a> {
                 &&& forall|j:int| 0 <= j < f.params.len() ==> input_type(#[trigger] f.params@[j])
             },
     ))]
-    pub(crate) fn resolve_call(&self, first: usize, limit: usize,
-        name: &str, path: &[Token<'_>]) -> Result<(&Compiled,Call),CallError>
+    pub(crate) fn resolve_call(self, name: &str, path: &[Token<'_>])
+        -> Result<(&'a Compiled,Call),CallError>
     {
-        let Some(slot) = self.funcs.slot(name) else { return Err(CallError::Hidden) };
-        let index = slot - 1;
-        let qualified = !path.is_empty();
-        let exact = qualified && same_path(self.paths[index],path);
-        let target = &self.funcs.values[index];
-        let sizes = [target.params.len(),target.nodes.len(),target.requires.len(),
-            target.checks.len(),target.result.len()];
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(sizes,target.sizes())); }
-        match start_call(slot,first,limit,qualified,exact,target.countdown.is_some(),
-            target.fallback.len(),sizes) {
-            Ok(schedule) => Ok((target,schedule)),
-            Err(error) => Err(error),
-        }
+        let table = &self.exports.funcs;
+        let (slot,exact,looped,fallback,sizes) = match table.slot(name) {
+            Some(slot) => {
+                let target = &table.values[slot-1];
+                let sizes = [target.params.len(),target.nodes.len(),target.requires.len(),
+                    target.checks.len(),target.result.len()];
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(ext_equal(sizes,target.sizes())); }
+                (slot,same_path(self.exports.paths[slot-1],path),target.countdown.is_some(),
+                    target.fallback.len(),sizes)
+            },
+            None => (0,false,false,0,[0;5]),
+        };
+        let schedule = start_call(slot,self.range,path.len(),exact,looped,fallback,sizes)?;
+        Ok((&table.values[slot-1],schedule))
     }
 }
 
@@ -6301,6 +6388,7 @@ impl<'s> Expression<'s> {
         requires old(self).valid(), old(c).position + old(c).tokens.len() <= 4096,
             scope.is_some() ==> scope.unwrap().ready(),
         ensures !(r matches Err(ReadError::Operand(_))),
+            call_read(scope,name,path,token,*old(c),*final(self),r),
             r.is_ok() ==> {
                 &&& final(self).valid() && final(self).saved == old(self).saved
                 &&& suffix_of(*old(c),*final(c))
@@ -6314,7 +6402,7 @@ impl<'s> Expression<'s> {
         let Some(env) = scope else {
             return Err(ReadError::Call(CallError::Hidden,name,token));
         };
-        let (callee,schedule) = match env.exports.resolve_call(env.first,env.limit,name,path) {
+        let (callee,schedule) = match env.resolve_call(name,path) {
             Ok(call) => call,
             Err(e) => return Err(ReadError::Call(e,name,token)),
         };
@@ -6420,7 +6508,12 @@ impl<'s> Expression<'s> {
                 return Ok(Fetched::Start(index,state,ty.bits));
             }
             Operand::Call(name,path) => {
-                let pending = self.read_call(c,src.env.prior,name,path,token)?;
+                let result = self.read_call(c,src.env.prior,name,path,token);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(call_read(src.env.prior,name,path,old(c).position,mid@,*self,result));
+                }
+                let pending = result?;
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
                 let Some(call) = pending else { return Ok(Fetched::Child(None)); };
@@ -7964,7 +8057,9 @@ impl<'a> Cursor<'a> {
                     head@.is_some() && read.is_some() && well_marked(*self)
                     && head@.unwrap().0.header_for(*old(self),head@.unwrap().1,binding,types)
                     && match &read {
-                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@,parsed@,tables@,store.1),
+                        Some(f) => f.ready(head@.unwrap().0,head@.unwrap().1,*self,done,source@,parsed@,tables@,store.1)
+                            && (done <= 5 ==> f.reader.env.prior == Some(prior) && f.reader.env.types == types
+                                && f.reader.env.binding == binding),
                         None => false,
                     }),
             ]);
