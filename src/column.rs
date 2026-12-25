@@ -160,7 +160,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
                 files.push(source_file(fs,&t,slot,mode)?);
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert(files@.take(before@.len() as int) =~= before@);
+                    assert(ext_equal(files@.take(before@.len() as int),before@));
                     assert(files[0] == before@[0] && files[1] == before@[1]);
                 }
             }
