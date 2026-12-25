@@ -116,8 +116,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
             verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
             verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source)),
             verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
-            verus_proof_expr!(plan.proof[0] == 4 && plan.proof[1] == 5),
-            verus_proof_expr!(plan.writers[0] == Some(Writer::Proof)),
+            verus_proof_expr!(plan.writers[0] == Some(Writer::Proof(ProofFiles { target:4, script:5, certificate:6 }))),
             verus_proof_expr!(plan.writers[1] == Some(Writer::Rust(2usize,RustFile::Module))),
             verus_proof_expr!(plan.writers[2] == Some(Writer::Rust(3usize,RustFile::Driver))),
             verus_proof_expr!(plan.writers[3] == Some(Writer::Rust(7usize,RustFile::Program))),
@@ -131,7 +130,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(4-at);
         match plan.next_writer(&mut at) {
-            Some(Writer::Proof) => {
+            Some(Writer::Proof(slots)) => {
                 #[cfg(verus_keep_ghost)]
                 let mut log = verus_exec_expr!(Ghost(Seq::empty()));
                 let (mm0,mm1) = match write_proofs(&p,genesis,tactic,fs,#[cfg(verus_keep_ghost)] &mut log) {
@@ -144,8 +143,8 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
                 let target: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(mm0@));
                 #[cfg(verus_keep_ghost)]
                 let proof: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(mm1@));
-                files.push((plan.proof[0],mm0));
-                files.push((plan.proof[1],mm1));
+                files.push((slots.target,mm0));
+                files.push((slots.script,mm1));
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(files[0].1@ == target@ && files[1].1@ == proof@);

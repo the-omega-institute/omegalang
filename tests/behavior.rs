@@ -1310,12 +1310,16 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 expected[..4].copy_from_slice(&[false, finite, module, module]);
                 let plan = column::outputs(module, finite, false, count).unwrap();
                 assert_eq!(plan.slots, expected);
-                assert_eq!(plan.proof.map(|i| column::OUTPUTS[i]), ["target.mm0","proof.mm1","proof.mmb"]);
                 use column::{RustFile::*, Writer::*};
+                let proof = column::ProofFiles { target: 4, script: 5, certificate: 6 };
+                assert_eq!(
+                    [proof.target, proof.script, proof.certificate].map(|i| column::OUTPUTS[i]),
+                    ["target.mm0", "proof.mm1", "proof.mmb"],
+                );
                 let expected_writers = if module {
-                    [Some(Proof), Some(Rust(2, Module)), Some(Rust(3, Driver)), Some(Rust(7, Program))]
+                    [Some(Proof(proof)), Some(Rust(2, Module)), Some(Rust(3, Driver)), Some(Rust(7, Program))]
                 } else {
-                    [Some(Proof), Some(Rust(7, Program)), None, None]
+                    [Some(Proof(proof)), Some(Rust(7, Program)), None, None]
                 };
                 assert_eq!(plan.writers, expected_writers);
                 let mut at = 0;
@@ -1330,8 +1334,7 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 assert_eq!(plan.stages, [finite.then_some(Circuit), Some(Sample), None, Some(Report)]);
                 if let Some(replay) = column::outputs(module, finite, true, count) {
                     assert_eq!(replay.writers, expected_writers);
-                    assert_eq!(replay.proof, plan.proof);
-                    assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay), Some(Report)]);
+                    assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay(proof)), Some(Report)]);
                 }
                 expected[0] = true;
                 assert_eq!(
@@ -2614,7 +2617,7 @@ fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
     let plan = column::outputs(true, true, false, fs.len()).unwrap();
     let [_, lib, driver, program] = plan.writers.map(|w| match w.unwrap() {
         column::Writer::Rust(_, mode) => native::file(&units, mode),
-        column::Writer::Proof => String::new(),
+        column::Writer::Proof(_) => String::new(),
     });
     let mut positions = [0; 5];
     for (i, f) in fs.iter().enumerate() {

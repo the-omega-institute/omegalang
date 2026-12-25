@@ -2517,6 +2517,8 @@ The isolated translator appends each output in the shared
 [writer plan](bootstrap/emit.omega) order. The proof step appends the MM0 and
 MM1 pair. Each Rust writer appends one file to the same list. Verus
 checks the complete ordered delivery and that later writes preserve the proof pair.
+The proof action carries the named MM0, MM1 and MMB destinations. The
+full compiler uses those same destinations when compiling a replay segment.
 
 ### Deliver the rebuilt compiler
 
