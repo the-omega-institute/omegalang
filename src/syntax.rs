@@ -11171,27 +11171,28 @@ impl Pair<'_> {
             let a = word_at(*self.left,pos);
             let b = word_at(*self.right,pos);
             let le = op == 1;
-            r.3 == 5 && r.4 == Atom::Const(0) && if op == 3 {
+            r.4 == 5 && if op == 3 {
                 r.0 == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
                     && r.1 == (a,b)
+                    && r.2 == 0
             } else if self.bits <= 64 {
-                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) })
+                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) }) && r.2 == 0
             } else if !input_word(self.left,pos) || !input_word(self.right,pos) {
-                r.0 == 0
+                r.0 == 0 && r.2 == 0
             } else {
-                r.0 == (if next == self.count { 5int } else { 4 })
-                    && r.1 == (if le { (b,a) } else { (a,b) }) && r.2 == (next > 1)
+                r.0 == 4 && r.1 == (if le { (b,a) } else { (a,b) })
+                    && r.2 == (if next == self.count { 5int } else { 0 }) && r.3 == (next > 1)
             }
         },
     ))]
     fn relation(&self, op: u64, before: usize, body: usize, pos: usize, next: usize)
-        -> (u64, (Atom, Atom), bool, u64, Atom) {
+        -> (u64, (Atom, Atom), u64, bool, u64) {
         let (a,b) = self.at(pos);
-        let (_, [action, swap, incoming, tag, zero]) = generated_body::omega_row([
+        let (_, [first, finish, swap, incoming, tag]) = generated_body::omega_row([
             op, self.left.reg as u64, self.bits as u64, before as u64, body as u64,
             next as u64, self.count as u64, key(a).0, key(b).0,
         ]);
-        (action, if swap == 0 { (a,b) } else { (b,a) }, incoming == 1, tag, Atom::Const(zero))
+        (first, if swap == 0 { (a,b) } else { (b,a) }, finish, incoming == 1, tag)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11212,7 +11213,11 @@ impl Pair<'_> {
                 &&& final(equal)@ == old(equal)@ && final(ordered)@ == old(ordered)@
                 &&& !input_word(self.left,i) || !input_word(self.right,i)
             },
-            Err(RelationError::Host(e)) => final(host).failure() == Some(e),
+            Err(RelationError::Host(e)) => {
+                &&& final(host).failure() == Some(e)
+                &&& op != 3 && self.bits > 64
+                &&& final(equal)@ == old(equal)@ && final(ordered)@ == old(ordered)@
+            },
         },
     ))]
     pub(crate) fn comparison<H: RelationHost>(&self, op: u64, before: usize, body: usize,
@@ -11238,12 +11243,13 @@ impl Pair<'_> {
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
             let (_, next, _, pos) = formal(self.count, done, false);
             if next == 0 { return Ok(()); }
-            let (action, pair, incoming, tag, zero) = self.relation(op, before, body, pos, next);
-            match action {
+            let (first, pair, finish, incoming, tag) = self.relation(op, before, body, pos, next);
+            let zero = Atom::Const(0);
+            match first {
                 0 => return Err(RelationError::Computed),
                 1 => ordered.push(pair),
-                2 | 3 => equal.push(host.equation(pair, action == 3)),
-                _ => {
+                2 | 3 => equal.push(host.equation(pair, first == 3)),
+                4 => {
                     let carry = if incoming { prior.unwrap() } else { zero };
                     let high = decode_node(tag, pair.0, pair.1, carry, zero);
                     #[cfg(verus_keep_ghost)]
@@ -11253,7 +11259,6 @@ impl Pair<'_> {
                         Err(e) => return Err(RelationError::Host(e)),
                     };
                     prior = Some(word);
-                    if action == 5 { ordered.push((word, zero)); }
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         let a = if op == 1 { self.left } else { self.right };
@@ -11261,6 +11266,12 @@ impl Pair<'_> {
                         extend_borrows(a,b,bindings@,high,word);
                     }
                 }
+                _ => unreachable!(),
+            }
+            match finish {
+                0 => {}
+                5 => ordered.push((prior.unwrap(), zero)),
+                _ => unreachable!(),
             }
             done = next;
         }

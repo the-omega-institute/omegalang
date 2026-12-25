@@ -75,8 +75,10 @@ or literals. A register comparison checks every lane independently.
 For example, with the low word first, `[0,1]` exceeds `[2^64-1,0]`.
 The low word borrows in the subtraction, and the higher word pays it
 back. Equal higher words preserve the lower comparison.
-The [row rule](bootstrap/body.omega) selects the subtraction direction,
-incoming borrow and final zero check together. Arithmetic operands,
+The [row rule](bootstrap/body.omega) selects the subtraction direction and
+both requests for each word. The last word first binds its outgoing
+borrow, then adds a bound on that same borrow against zero. A binding
+failure stops before the second request. Arithmetic operands,
 predicate inputs and both the test and result arms of `select` use
 [limb_source](bootstrap/expr.omega). Only an unsized scalar literal can
 be extended with zeros. A missing word of a typed value is an error.
