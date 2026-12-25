@@ -455,10 +455,10 @@ verus! {
         utf8_window(bytes) ==> utf8_value(bytes, r.0 as int, r.1 as int),
 ))]
 pub fn source_scalar(bytes: [u8; 4]) -> (u32, u64) {
-    let a = bytes[0] as u64;
-    let (_, [c, width]) = generated_text::omega_source_scalar([
-        a, a % 32, a % 16, bytes[1] as u64 % 64, bytes[2] as u64 % 64, bytes[3] as u64 % 64,
+    let (_, [lead, b, c, d]) = generated_text::omega_payload([
+        bytes[0] as u64, bytes[1] as u64, bytes[2] as u64, bytes[3] as u64,
     ]);
+    let (_, [c, width]) = generated_text::omega_source_scalar([bytes[0] as u64, lead, b, c, d]);
     (c as u32, width)
 }
 
@@ -469,8 +469,9 @@ pub fn source_scalar(bytes: [u8; 4]) -> (u32, u64) {
         r.is_some() ==> forall|i: int| r.unwrap().1 <= i < 4 ==> r.unwrap().0[i] == 0,
 ))]
 pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
-    let (_, [b0, b1, b2, b3, width]) = generated_text::omega_scalar_bytes([
-        c, c % 64, c / 64 % 64, c / 4096 % 64, c / 262144 % 8,
+    let (_, [width, a, b, d, top]) = generated_text::omega_encoding([c]);
+    let (_, [b0, b1, b2, b3]) = generated_text::omega_scalar_bytes([
+        c, width, c % a, c / a % a, c / b % a, c / d % top,
     ]);
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -529,8 +530,10 @@ pub fn scalar_bytes(c: u64) -> Option<([u8; 4], usize)> {
             r.3 == (if high == 0 { u as int } else { 65536 + (high-55296)*1024 + (u-56320) }),
 ))]
 pub fn finish_unit(high: u64, u: u64) -> (u64, u64, u64, u64) {
+    let (_, [hi]) = generated_text::omega_high_part([high]);
+    let (_, [lo]) = generated_text::omega_low_part([u]);
     let (_, [event, state, pending, value]) =
-        generated_text::omega_finish([high, u, high % 1024, u % 1024]);
+        generated_text::omega_finish([high, u, hi, lo]);
     (event, state, pending, value)
 }
 

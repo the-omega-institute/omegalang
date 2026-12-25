@@ -1,14 +1,5 @@
 module compiler::text;
 
-// Read up to four operand tokens from the current suffix. Slots are one-based.
-// Zero is a missing token, even when the first real token has mark zero.
-fn ahead(n:U64) -> Reg[4]
-    witness(n=3) requires n<=4096
-    ensures result==[select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)]
-{
-    return [select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)];
-}
-
 // Low byte, high byte, optional sign, number of digits and continuation.
 fn decimal_pair(q:Nat[128],tens:U64,ones:U64,negative:U64) -> Reg[5]
     witness(q=[0,0],tens=3,ones=7,negative=1)
@@ -102,42 +93,75 @@ fn append6(prefix:U64,digit:U64) -> U64
     return half+half+digit;
 }
 
-// The source is valid UTF-8. Lead payloads have five bits for two bytes,
-// four for three, and at most the low three of those four for four bytes.
-fn source_scalar(a:U64,five:U64,four:U64,b:U64,c:U64,d:U64) -> Reg[2]
-    witness(a=240,five=16,four=0,b=31,c=24,d=0)
-    requires a<=255 && five<=31 && four<=15 && b<=63 && c<=63 && d<=63
+// The source is valid UTF-8. A short character can leave arbitrary bytes
+// from the next character in the same four-byte window.
+fn continuation(x:U64) -> U64
+    witness(x=159) requires x<=255
+    ensures result==select(select(x<=128,128,x)-128<=63,select(x<=128,128,x)-128,0)
+{
+    let n=select(x<=128,128,x)-128;
+    return select(n<=63,n,0);
+}
+
+fn lead(a:U64) -> U64
+    witness(a=240) requires a<=255
+    ensures result==select(a<=223,select(a<=192,192,a)-192,
+        select(a<=239,select(a<=224,224,a)-224,select(a<=240,240,a)-240))
+{
+    let two=select(a<=192,192,a)-192;
+    let three=select(a<=224,224,a)-224;
+    let four=select(a<=240,240,a)-240;
+    return select(a<=223,two,select(a<=239,three,four));
+}
+
+fn source_scalar(a:U64,payload:U64,b:U64,c:U64,d:U64) -> Reg[2]
+    witness(a=240,payload=0,b=31,c=24,d=0)
+    requires a<=255 && payload<=63 && b<=63 && c<=63 && d<=63
     ensures result==[
-        select(a<=127,a,select(a<=223,append6(select(a<=223,five,four),b),
-            select(a<=239,append6(append6(select(a<=223,five,four),b),c),
-                append6(append6(append6(select(a<=223,five,four),b),c),d)))),
+        select(a<=127,a,select(a<=223,append6(payload,b),
+            select(a<=239,append6(append6(payload,b),c),
+                append6(append6(append6(payload,b),c),d)))),
         select(a<=127,1,select(a<=223,2,select(a<=239,3,4)))]
 {
-    let pair=append6(select(a<=223,five,four),b);
+    let pair=append6(payload,b);
     let triple=append6(pair,c);
     let full=append6(triple,d);
     return [select(a<=127,a,select(a<=223,pair,select(a<=239,triple,full))),
         select(a<=127,1,select(a<=223,2,select(a<=239,3,4)))];
 }
 
-// Low six-bit groups, least significant first. Length zero rejects.
-fn scalar_bytes(c:U64,x:U64,y:U64,z:U64,w:U64) -> Reg[5]
-    witness(c=128512,x=0,y=24,z=31,w=0)
-    requires x<=63 && y<=63 && z<=63 && w<=7
-    ensures result==[
-        select(c<=127,c,select(c<=2047,192+y,select(c<=65535,224+z,240+w))),
-        select(c<=127,0,select(c<=2047,128+x,select(c<=65535,128+y,128+z))),
-        select(c<=2047,0,select(c<=65535,128+x,128+y)),
-        select(c<=65535,0,128+x),
-        select(c<=127,1,select(c<=2047,2,select(c<=65535,
-            select(c<=55295,3,select(c<=57343,0,3)),select(c<=1114111,4,0))))]
+fn payload(a:U64,b:U64,c:U64,d:U64) -> Reg[4]
+    witness(a=240,b=159,c=152,d=128)
+    requires a<=255 && b<=255 && c<=255 && d<=255
+    ensures result==[lead(a),continuation(b),continuation(c),continuation(d)]
+{
+    return [lead(a),continuation(b),continuation(c),continuation(d)];
+}
+
+// Zero width rejects. The four remaining fields select the divisors for
+// the three six-bit groups and the range for the high three bits.
+fn encoding(c:U64) -> Reg[5]
+    witness(c=128512) requires 0<=c
+    ensures result==[select(c<=127,1,select(c<=2047,2,select(c<=65535,
+        select(c<=55295,3,select(c<=57343,0,3)),select(c<=1114111,4,0)))),64,4096,262144,8]
 {
     let bmp=select(c<=55295,3,select(c<=57343,0,3));
     let width=select(c<=127,1,select(c<=2047,2,select(c<=65535,bmp,select(c<=1114111,4,0))));
-    let lead=select(c<=127,c,select(c<=2047,192+y,select(c<=65535,224+z,240+w)));
-    let second=select(c<=127,0,select(c<=2047,128+x,select(c<=65535,128+y,128+z)));
-    let third=select(c<=2047,0,select(c<=65535,128+x,128+y));
-    return [lead,second,third,select(c<=65535,0,128+x),width];
+    return [width,64,4096,262144,8];
+}
+
+fn scalar_bytes(c:U64,n:U64,x:U64,y:U64,z:U64,w:U64) -> Reg[4]
+    witness(c=128512,n=4,x=0,y=24,z=31,w=0)
+    requires n<=4 && x<=63 && y<=63 && z<=63 && w<=7
+    ensures result==[
+        select(n<=1,c,select(n<=2,192+y,select(n<=3,224+z,240+w))),
+        select(n<=1,0,select(n<=2,128+x,select(n<=3,128+y,128+z))),
+        select(n<=2,0,select(n<=3,128+x,128+y)),select(n<=3,0,128+x)]
+{
+    let lead=select(n<=1,c,select(n<=2,192+y,select(n<=3,224+z,240+w)));
+    let second=select(n<=1,0,select(n<=2,128+x,select(n<=3,128+y,128+z)));
+    let third=select(n<=2,0,select(n<=3,128+x,128+y));
+    return [lead,second,third,select(n<=3,0,128+x)];
 }
 
 // States 0 ordinary, 1 escaped, 2..5 hexadecimal digits, 6..7 required
@@ -202,6 +226,23 @@ fn finish(high:U64,u:U64,hi:U64,lo:U64) -> Reg[4]
     return [action,select(kind==2,6,0),select(kind==2,u,0),scalar];
 }
 
+// Only a validated surrogate pair can publish the joined value.
+fn high_part(high:U64) -> U64
+    witness(high=55357) requires high<=65535
+    ensures result==select(select(high<=55296,55296,high)-55296<=1023,select(high<=55296,55296,high)-55296,0)
+{
+    let v=select(high<=55296,55296,high)-55296;
+    return select(v<=1023,v,0);
+}
+
+fn low_part(u:U64) -> U64
+    witness(u=56832) requires u<=65535
+    ensures result==select(select(u<=56320,56320,u)-56320<=1023,select(u<=56320,56320,u)-56320,0)
+{
+    let v=select(u<=56320,56320,u)-56320;
+    return select(v<=1023,v,0);
+}
+
 // Inspect the saved contract without moving the real cursor. Actions
 // 0, 1 and 2 mean missing, advance and split at the first opening brace.
 fn defer(pos:U64, size:U64, i:U64, open:U64, seen:U64) -> Reg[3]
@@ -223,29 +264,4 @@ fn capture(pos:U64,size:U64,end:U64,decl:U64) -> Reg[3]
 {
     let skip=select(decl==1,1,3);
     return [select(end<=pos+decl+skip,0,select(end<=pos+size,1,0)),decl,pos+skip];
-}
-
-// Offsets of the punctuation that can affect each type. Zero skips a read.
-fn type_probe(head:U64) -> Reg[4]
-    witness(head=3) requires 0<=head
-    ensures result==[head,select(head<=1,0,1),select(head<=1,0,3),select(head==3,5,0)]
-{
-    return [head,select(head<=1,0,1),select(head<=1,0,3),select(head==3,5,0)];
-}
-
-// Type heads are exact three-byte words. 0 is an ordinary name.
-// U64 = 1, Nat = 2, Reg = 3.
-fn type_word(len:U64, a:U64, b:U64, c:U64) -> Reg[4]
-    witness(len=3,a=78,b=97,c=116)
-    requires a<=255 && b<=255 && c<=255
-    ensures result==type_probe(select(len==3,
-        select(a==85,select(b==54,select(c==52,1,0),0),
-        select(a==78,select(b==97,select(c==116,2,0),0),
-        select(a==82,select(b==101,select(c==103,3,0),0),0))),0))
-{
-    let scalar=select(b==54,select(c==52,1,0),0);
-    let nat=select(b==97,select(c==116,2,0),0);
-    let reg=select(b==101,select(c==103,3,0),0);
-    let code=select(a==85,scalar,select(a==78,nat,select(a==82,reg,0)));
-    return type_probe(select(len==3,code,0));
 }
