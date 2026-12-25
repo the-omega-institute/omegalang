@@ -7415,14 +7415,6 @@ pub fn live_width(reg: bool, bits: u16, words: usize, pos: usize) -> u16 {
     width as u16
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires bits <= 4096,
-    ensures r == (bits < 64 && !known),
-))]
-pub fn needs_bound(bits: u16, known: bool) -> bool {
-    generated_decl::omega_bound([bits as u64, known as u64]).1[0] == 1
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn word_cap(bits: u16) -> u64 {
@@ -7444,12 +7436,19 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires shift <= 64,
+    ensures r == if shift == 64 { 0 } else { u64::MAX >> shift },
+))]
+fn shifted_cap(shift: u64) -> u64 {
+    if shift == 64 { 0 } else { u64::MAX >> shift }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires bits <= 4096,
     ensures r == word_cap(bits),
 ))]
 pub fn limit(bits: u16) -> u64 {
-    let (_, [_, shift]) = generated_decl::omega_bound([bits as u64, 0]);
-    if shift == 64 { 0 } else { u64::MAX >> shift }
+    shifted_cap(generated_decl::omega_bound([bits as u64, 0]).1[2])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7506,9 +7505,12 @@ pub fn append_limits(rows: &mut Vec<(Atom, Atom)>, widths: &[(usize, u8)]) {
         verus_builtin::decreases(widths.len() - i);
         let Some((slot,_,_,next)) = node_step(0,i,widths.len(),0) else { return; };
         let (index, width) = widths[slot];
-        let pair = (Atom::Param(index), Atom::Const(limit(width as u16)));
+        let [missing, present, shift, input, left, right] =
+            generated_decl::omega_bound([width as u64, index as u64]).1;
+        let sources = [Atom::Param(input as usize), Atom::Const(shifted_cap(shift))];
+        let pair = (sources[left as usize], sources[right as usize]);
         let known = has_bound(&rows[..explicit], pair);
-        if needs_bound(width as u16, known) {
+        if [missing, present][known as usize] == 1 {
             rows.push(pair);
         }
         i = next;
@@ -7931,13 +7933,21 @@ pub(crate) enum ContractError<'a> {
 // The cursor owns the first error. A failed action can only request stop.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires done <= 6,
-    ensures r == (if failed { 0 } else if done == 2 && widths > 0 { 3 }
+    ensures r.0 == (if failed { 0 } else if done == 2 && widths > 0 { 3 }
         else if done == 2 || done == 3 { if nodes > 0 { 4 } else { 5 } }
         else { done + 1 }),
-        !failed ==> done < r <= 7,
+        !failed ==> done < r.0 <= 7,
+        r.1 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
 ))]
-pub(crate) fn function_request(done: u64, widths: usize, nodes: usize, failed: bool) -> u64 {
-    generated_decl::omega_entrance([done, widths as u64, nodes as u64, failed as u64]).1[0]
+pub(crate) fn function_request(done: u64, widths: usize, nodes: usize, failed: bool) -> (u64, Option<ReadPlan>) {
+    let (_, [step, post, request]) = generated_decl::omega_entrance([done, widths as u64, nodes as u64, failed as u64]);
+    let pre = if request == 0 { None } else {
+        match branch(post == 1, request) {
+            Phase::Clause(plan) => Some(plan),
+            _ => None,
+        }
+    };
+    (step, pre)
 }
 
 struct FunctionRead<'a,'s,H> {
@@ -8149,7 +8159,7 @@ impl<'a> Cursor<'a> {
                 Some(f) if fault.is_none() => (f.implicit.len(), f.reader.store.predicate_nodes().len()),
                 _ => (0,0),
             };
-            let action = function_request(done,widths,nodes,fault.is_some());
+            let (action, precondition) = function_request(done, widths, nodes, fault.is_some());
             match action {
                 0 => return Err(fault.unwrap()),
                 1 => match self.opening(types,binding,false) {
@@ -8201,8 +8211,7 @@ impl<'a> Cursor<'a> {
                         type_suffix(start,start,*self);
                     }
                     let error = match action {
-                        2 => match f.reader.predicate(self,&mut f.used,
-                            read_plan(generated_validation::omega_branch([0,40]).1)) {
+                        2 => match f.reader.predicate(self, &mut f.used, precondition.unwrap()) {
                             Ok(rows) => {
                                 #[cfg(verus_keep_ghost)]
                                 proof! { assert(rows.names@ == head@.unwrap().0.input.symbols); }
