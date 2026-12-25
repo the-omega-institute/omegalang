@@ -548,8 +548,12 @@ fn inc(x: Nat[8]) -> Nat[8]
 { return x + 1; }
 ```
 
-[Word rules](bootstrap/word.omega) use the same comparison for subtraction
-and local obligations. Rust passes both intervals. Omega checks the upper
+[Word rules](bootstrap/word.omega) choose operand slots for direct checks
+and order paths. Rust supplies atoms and ranges in SSA order and looks up
+the selected pair. For `x - y`, Omega asks for `y <= x`. A callee requiring
+`x <= y` keeps that order. Both tests pass at `[3,3]`, but at `[1,2]` only
+the call is safe. [Verus](src/backend.rs) checks both directions against
+the original operation and local obligation. Omega checks the upper
 endpoint of the amount spent against the lower endpoint of the balance. With `5 <= x` and `y <= 5`, the difference `x - y`
 is safe. A prior sum such as `y + 1` contributes its own checked upper
 bound. An incoming borrow of one requires a strict gap. Without a borrow,
@@ -578,8 +582,9 @@ guard justify both `last - first` and a call requiring `first <= last`.
 The input filter still tests the original preconditions. With inputs
 `(5,7,3)` the guard fails and the fallback remains reachable.
 
-[Omega](bootstrap/validation.omega) selects the search target, checks
-for direct evidence and controls queue advancement and backtracking.
+[Word rules](bootstrap/word.omega) select the search target.
+[Validation rules](bootstrap/validation.omega) choose the next step after
+the direct check and control queue advancement and backtracking.
 A direct comparison or a sufficient pair of literal bounds takes
 precedence. Breadth-first search visits parameter edges in premise
 order followed by the available success guards. Predicates, loops and

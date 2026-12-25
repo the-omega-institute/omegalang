@@ -40,21 +40,36 @@ fn sum_term(n:U64,m:U64) -> U64
     return select(n==m,1,0);
 }
 
-// Tags 0..6 are the ordered SSA forms. A call check (7) keeps its
-// direction, other checks (8) are excluded. A body subtraction (3)
-// needs its second operand bounded by its first. Tags 9 and 10 are
-// premise and success-guard edges, respectively.
+// Query kind, probe (2 tries cancellation first), lower and upper slots.
+// For x-y-c require y+c <= x. Calls (7), other checks (8), premises
+// and guards (9,10) carry their comparison in the written order.
+fn inspection(tag:U64) -> Reg[4]
+    witness(tag=4) requires tag<=10
+    ensures result==[select(tag==3,1,select(tag==4,2,select(tag==5,3,
+        select(tag==7,4,select(tag==8,3,0))))),
+        select(tag==3,2,select(tag==4,1,select(tag==5,1,select(tag==7,1,select(tag==8,1,0))))),
+        select(tag<=2,0,select(tag<=5,1,0)),select(tag<=2,1,select(tag<=5,0,1))]
+{
+    let low=select(tag<=2,0,select(tag<=5,1,0));
+    let check=select(tag==7,4,select(tag==8,3,0));
+    let query=select(tag==3,1,select(tag==4,2,select(tag==5,3,check)));
+    let probe=select(tag==3,2,select(tag==4,1,select(tag==5,1,select(tag==7,1,select(tag==8,1,0)))));
+    return [query,probe,low,select(tag<=2,1,select(tag<=5,0,1))];
+}
+
+// Only exact body subtractions and calls may request an indirect path.
+// Premises and enabled guards contribute edges.
 fn order_pair(tag:U64,at:U64,prefix:U64,paired:U64,looped:U64,
     a:Reg[2],b:Reg[2],size:U64) -> U64
     witness(tag=3,at=1,prefix=1,paired=1,looped=0,a=[0,2],b=[0,0],size=3)
     requires tag<=10 && paired<=1 && looped<=1 && a[0]<=2 && b[0]<=2
     ensures result==select(looped<=0,select(a[0]<=0,select(b[0]<=0,
         select(size<=a[1],0,select(size<=b[1],0,
-            select(tag==3,select(prefix<=at,2,0),select(tag==7,1,
+            select(tag==3,select(prefix<=at,1,0),select(tag==7,1,
                 select(tag==9,1,select(tag==10,paired,0)))))),0),0),0)
 {
     let edge=select(tag==9,1,select(tag==10,paired,0));
-    let action=select(tag==3,select(prefix<=at,2,0),select(tag==7,1,edge));
+    let action=select(tag==3,select(prefix<=at,1,0),select(tag==7,1,edge));
     let valid=select(size<=a[1],0,select(size<=b[1],0,action));
     return select(looped<=0,select(a[0]<=0,select(b[0]<=0,valid,0),0),0);
 }

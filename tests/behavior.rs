@@ -1112,6 +1112,31 @@ fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
 }
 
 #[test]
+fn equal_witness_does_not_reverse_a_subtraction_or_a_call() {
+    use column::{Atom::Param, Origin, ValidationError};
+    // The concrete witness evaluates to zero in both directions. Only
+    // y<=x excludes x=1,y=2 from an exact x-y.
+    for (relation, safe) in [("x<=y",false),("y<=x",true)] {
+        let source = format!("fn gap(x:U64,y:U64)->U64 witness(x=3,y=3)
+            requires {relation} ensures result==x-y {{return x-y;}}");
+        let mut f = front::parse(&source).unwrap().remove(0);
+        let accepted = if safe { Ok(()) } else { Err(ValidationError::Node(0,2)) };
+        assert_eq!(f.backend().validate(),accepted);
+        let (x,y) = (Param(0),Param(1));
+        f.nodes.clear();
+        f.post.clear();
+        f.result = vec![x];
+        for origin in [Origin::Call, Origin::Width, Origin::Index, Origin::Overflow, Origin::Underflow] {
+            for (pair,ok) in [((x,y),!safe),((y,x),safe)] {
+                f.checks = vec![(pair,origin)];
+                let want = if ok { Ok(()) } else { Err(ValidationError::Check(0)) };
+                assert_eq!(f.backend().validate(),want);
+            }
+        }
+    }
+}
+
+#[test]
 fn subtraction_and_local_checks_use_only_their_own_evidence() {
     use column::{Atom::*, Node::*, Op::*, Evidence::*};
     let (x,y,c) = (Param(1),Param(0),Temp(7));
@@ -1120,21 +1145,21 @@ fn subtraction_and_local_checks_use_only_their_own_evidence() {
             let plan = column::inspect(Limb { op, high, x, y, carry: c });
             assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),1+u64::from(high)));
             assert_eq!(&plan.words[..plan.used], &[x,y,c]);
-            assert_eq!(plan.probe, u64::from(op == Sub));
-            let q = plan.query;
+            assert_eq!(plan.comparison.probe, u64::from(op == Sub));
+            let q = plan.comparison.query;
             assert_eq!(column::evidence(q,false),if op == Sub && !high { Borrow } else { Absent });
             assert_eq!(column::evidence(q,true),if op == Sub { Direct } else { Absent });
         }
         let plan = column::inspect(Binary(op,x,y));
         assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),0));
         assert_eq!(&plan.words[..plan.used], &[x,y]);
-        assert_eq!(plan.probe, if op == Sub { 2 } else { 0 });
-        let q = plan.query;
+        assert_eq!(plan.comparison.probe, if op == Sub { 2 } else { 0 });
+        let q = plan.comparison.query;
         assert_eq!(column::evidence(q,false),if op == Sub { Path } else { Absent });
     }
     for call in [false,true] {
-        assert_eq!(column::evidence(column::local_query(call),true),Direct);
-        assert_eq!(column::evidence(column::local_query(call),false),if call { Path } else { Absent });
+        assert_eq!(column::evidence(column::local_comparison(call).query,true),Direct);
+        assert_eq!(column::evidence(column::local_comparison(call).query,false),if call { Path } else { Absent });
     }
     let mut f = front::parse("fn check(a:U64,b:U64,c:U64)->U64 witness(a=3,b=4,c=5)
         requires a<=b && b<=c ensures result==a {return a;}").unwrap().remove(0);
