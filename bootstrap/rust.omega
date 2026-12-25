@@ -17,23 +17,23 @@ fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
 // equalities (14/15), output/fallback arrays (16/17). Select the pair
 // and lane slices once. After the size, (0,0) is plain, (9,0) wraps
 // a predicate prefix, and (0,17) adds the fallback for a retained guard.
-// Skip the first ns bytes on the first row. In the next 15 bytes,
-// 1 and 2 insert the two field keys, 0 ends a short row.
-// The longest row is " && r.1[first] == second".
+// The next three fields give the first split, the end of the text,
+// and whether to emit a second operand. The 13 text bytes hold only
+// punctuation. For " && r.1[i] == x", split at 8 and stop at 13.
 fn list_fields(field:U64,native:U64,sizes:Reg[4]) -> Reg[23]
     witness(field=12,native=1,sizes=[1,2,5,2]) requires 10<=field && field<=17 && native<=1
     ensures result==select(field<=13,
         [select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),
          select(field==11,9,select(field==13,9,0)),select(field==12,select(native==1,17,0),0),
-         0,0,4,32,38,38,32,1,32,60,61,32,2,0,0,0,0,0],
-        select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,114,46,49,91,1,93,32,61,61,32,2],
-            [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,1,0,0,0,0,0,0,0,0,0,0,0,0]))
+         0,0,4,8,1,32,38,38,32,32,60,61,32,0,0,0,0,0],
+        select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,8,13,1,32,38,38,32,114,46,49,91,93,32,61,61,32],
+            [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,2,0,44,32,0,0,0,0,0,0,0,0,0,0,0]))
 {
     let prefix=select(field==11,9,select(field==13,9,0));
     let slot=select(field==12,select(native==1,17,0),0);
-    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,slot,0,0,4,32,38,38,32,1,32,60,61,32,2,0,0,0,0,0];
-    let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,114,46,49,91,1,93,32,61,61,32,2];
-    let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,1,0,0,0,0,0,0,0,0,0,0,0,0];
+    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,slot,0,0,4,8,1,32,38,38,32,32,60,61,32,0,0,0,0,0];
+    let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,8,13,1,32,38,38,32,114,46,49,91,93,32,61,61,32];
+    let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,2,0,44,32,0,0,0,0,0,0,0,0,0,0,0];
     return select(field<=13,bound,select(field<=15,equal,array));
 }
 
@@ -47,14 +47,16 @@ fn list_fetch(field:U64,pos:U64,size:U64) -> U64
 
 // An inequality takes two operands. An equality takes a bare lane
 // number and one operand. An array uses just that operand.
-fn list_item(field:U64,i:U64,x:Reg[2],y:Reg[2]) -> Reg[4]
-    witness(field=14,i=10,x=[0,0],y=[1,7])
-    requires 10<=field && field<=17 && x[0]<=2 && y[0]<=2
-    ensures result==select(field<=13,[x[0],x[1],y[0],y[1]],
-        select(field<=15,[3,i,x[0],x[1]],[x[0],x[1],0,0]))
+// Skip the separator on the first retained item, even after omissions.
+fn list_item(field:U64,i:U64,x:Reg[2],y:Reg[2],more:U64) -> Reg[5]
+    witness(field=14,i=10,x=[0,0],y=[1,7],more=1)
+    requires 10<=field && field<=17 && x[0]<=2 && y[0]<=2 && more<=1
+    ensures result==select(field<=13,[x[0],x[1],y[0],y[1],select(more==1,0,4)],
+        select(field<=15,[3,i,x[0],x[1],select(more==1,0,4)],[x[0],x[1],0,0,select(more==1,0,2)]))
 {
-    let lane=select(field<=15,[3,i,x[0],x[1]],[x[0],x[1],0,0]);
-    return select(field<=13,[x[0],x[1],y[0],y[1]],lane);
+    let start=select(more==1,0,4);
+    let lane=select(field<=15,[3,i,x[0],x[1],start],[x[0],x[1],0,0,select(more==1,0,2)]);
+    return select(field<=13,[x[0],x[1],y[0],y[1],start],lane);
 }
 
 // Finish (0), skip (1), first item (2), separated item (3), or omit
