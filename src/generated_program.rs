@@ -77,10 +77,10 @@ pub fn omega_feature_scan(x: [u64; 4]) -> (bool, [u64; 1]) {
                 let t28 = if (x[0] as int) <= (1u64 as int) { t27 as int } else { 9u64 as int };
                 let t29 = if (3u64 as int) <= (x[0] as int) { 0u64 as int } else { t28 as int };
                 let t30 = if (x[0] as int) <= (3u64 as int) { t29 as int } else { t28 as int };
-                r.1[0] == t5 && r.1[1] == t8 && r.1[2] == t10 && r.1[3] == t14 && r.1[4] == t18 && r.1[5] == t22 && r.1[6] == t26 && r.1[7] == t30
+                r.1[0] == t5 && r.1[1] == t8 && r.1[2] == t10 && r.1[3] == t14 && r.1[4] == t18 && r.1[5] == t22 && r.1[6] == t26 && r.1[7] == t30 && r.1[8] == 1u64
             },
 ))]
-pub fn omega_file_plan(x: [u64; 2]) -> (bool, [u64; 8]) {
+pub fn omega_file_plan(x: [u64; 2]) -> (bool, [u64; 9]) {
     assert!(x[0] <= 3u64 && x[1] <= 1u64);
     let t0 = if 1u64 <= x[1] { 1u64 } else { 0u64 };
     let t1 = if x[1] <= 1u64 { t0 } else { 0u64 };
@@ -114,7 +114,7 @@ pub fn omega_file_plan(x: [u64; 2]) -> (bool, [u64; 8]) {
     let t29 = if 3u64 <= x[0] { 0u64 } else { t28 };
     let t30 = if x[0] <= 3u64 { t29 } else { t28 };
     assert!(x[0] <= 3u64);
-    (true, [t5, t8, t10, t14, t18, t22, t26, t30])
+    (true, [t5, t8, t10, t14, t18, t22, t26, t30, 1u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -163,10 +163,10 @@ pub fn omega_file_plan(x: [u64; 2]) -> (bool, [u64; 8]) {
                 let t39 = if (x[2] as int) <= (1u64 as int) { t38 as int } else { 0u64 as int };
                 let t40 = if (1u64 as int) <= (x[0] as int) { x[3] as int } else { 0u64 as int };
                 let t41 = if (x[0] as int) <= (1u64 as int) { t40 as int } else { 0u64 as int };
-                r.1[0] == t9 && r.1[1] == t11 && r.1[2] == t15 && r.1[3] == t19 && r.1[4] == t25 && r.1[5] == t27 && r.1[6] == 11u64 && r.1[7] == t29 && r.1[8] == 13u64 && r.1[9] == t31 && r.1[10] == t35 && r.1[11] == t37 && r.1[12] == t39 && r.1[13] == 18u64 && r.1[14] == 19u64 && r.1[15] == 20u64 && r.1[16] == t41
+                r.1[0] == t9 && r.1[1] == t11 && r.1[2] == t15 && r.1[3] == t19 && r.1[4] == t25 && r.1[5] == t27 && r.1[6] == 11u64 && r.1[7] == t29 && r.1[8] == 13u64 && r.1[9] == t31 && r.1[10] == t35 && r.1[11] == t37 && r.1[12] == t39 && r.1[13] == 18u64 && r.1[14] == 19u64 && r.1[15] == 20u64 && r.1[16] == t41 && r.1[17] == 0u64
             },
 ))]
-pub fn omega_function_plan(x: [u64; 4]) -> (bool, [u64; 17]) {
+pub fn omega_function_plan(x: [u64; 4]) -> (bool, [u64; 18]) {
     assert!(x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64);
     let t0 = 5u64;
     let t1 = if x[3] <= 0u64 { t0 } else { 6u64 };
@@ -210,7 +210,7 @@ pub fn omega_function_plan(x: [u64; 4]) -> (bool, [u64; 17]) {
     let t39 = if x[2] <= 1u64 { t38 } else { 0u64 };
     let t40 = if 1u64 <= x[0] { x[3] } else { 0u64 };
     let t41 = if x[0] <= 1u64 { t40 } else { 0u64 };
-    (true, [t9, t11, t15, t19, t25, t27, 11u64, t29, 13u64, t31, t35, t37, t39, 18u64, 19u64, 20u64, t41])
+    (true, [t9, t11, t15, t19, t25, t27, 11u64, t29, 13u64, t31, t35, t37, t39, 18u64, 19u64, 20u64, t41, 0u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

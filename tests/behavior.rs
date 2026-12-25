@@ -2487,7 +2487,7 @@ fn witness_and_contract_are_checked() {
 fn proof_units_bind_each_witness_even_when_the_shape_and_bounds_match() {
     let plan = column::proof_plan();
     for n in [0, 1, 2, 129] {
-        let mut rows = column::visits(&plan, true, n);
+        let mut rows = plan.visits(n);
         assert_eq!(rows.next(), Some((10, 0)));
         for i in 0..n {
             assert_eq!(rows.next(), Some((4, i)));
@@ -4512,9 +4512,9 @@ fn rust_visits_each_definition_and_its_matching_driver_ordinal() {
     for functions in (0..=names.len()).map(|n| &names[..n]) {
         for mode in [Program, Module, Driver] {
             let plan = column::file_plan(mode, true);
-            let mut visit = column::visits(&plan, true, functions.len());
+            let mut visit = plan.visits(functions.len());
             let mut events = Vec::new();
-            for _ in 0..=plan.len() + 2 * functions.len() {
+            for _ in 0..=8 + 2 * functions.len() {
                 let Some((a, i)) = visit.next() else { break };
                 match column::file_fields(a, mode, i, functions).1 {
                     Define(lib, f) => events.push((if lib { 2 } else { 1 }, 0, *f)),
@@ -4546,21 +4546,72 @@ fn rust_visits_all_checks_between_body_and_return() {
         let (plan, end) = column::function_plan(flags(1), flags(2), flags(4), prefix);
         assert_eq!(end, if flags(1) { prefix } else { 0 });
         for checks in [0, 1, 3, 4096] {
-            let mut rows = column::visits(&plan, false, checks);
-            for action in plan {
-                match action {
-                    0 => {}
-                    19 => {
-                        for i in 0..checks {
-                            assert_eq!(rows.next(), Some((19, i)));
-                        }
-                    }
-                    a => assert_eq!(rows.next(), Some((a, 0))),
+            let mut rows = plan.visits(checks);
+            let mut expected = Vec::new();
+            if flags(1) {
+                expected.push(if flags(8) { 2 } else { 1 });
+                expected.push(match (flags(2), flags(4), flags(8)) {
+                    (true, _, _) => 3,
+                    (_, false, _) => 4,
+                    (_, _, false) => 5,
+                    _ => 6,
+                });
+                if !flags(2) {
+                    expected.extend([7, 8]);
+                    if flags(4) { expected.push(9); }
                 }
+                expected.push(10);
             }
+            expected.push(11);
+            if flags(8) { expected.push(12); }
+            expected.push(13);
+            if flags(2) {
+                expected.push(14);
+                if flags(1) { expected.push(15); }
+                expected.push(16);
+            }
+            if flags(4) { expected.push(17); }
+            expected.push(18);
+            for action in expected {
+                assert_eq!(rows.next(), Some((action, 0)));
+            }
+            for i in 0..checks {
+                assert_eq!(rows.next(), Some((19, i)));
+            }
+            assert_eq!(rows.next(), Some((20, 0)));
             assert_eq!(rows.next(), None);
             assert_eq!(rows.next(), None);
         }
+    }
+}
+
+#[test]
+fn rebuilt_plans_repeat_only_their_own_rows() {
+    let fs = front::parse(include_str!("../bootstrap/program.omega")).unwrap();
+    let rule = |name: &str| {
+        let f = fs.iter().find(|f| f.name == name).unwrap();
+        (f, finite::encode(f).unwrap())
+    };
+    let (step, steps) = rule("visit");
+    let file = rule("file_plan");
+    let function = rule("function_plan");
+    for ((plan, circuit), args, slot, action, count, expected) in [
+        (&file, &[0, 0][..], 2, 4, 2, [1, 2, 1]),
+        (&file, &[2, 0][..], 6, 8, 2, [1, 6, 1]),
+        (&file, &[3, 0][..], 2, 4, 17, [1, 2, 1]),
+        (&file, &[3, 0][..], 2, 4, 0, [0, 3, 0]),
+        (&function, &[1, 0, 0, 0][..], 1, 4, 0, [1, 2, 0]),
+        (&function, &[1, 0, 0, 0][..], 14, 19, 0, [0, 15, 0]),
+        (&function, &[0, 0, 0, 0][..], 14, 19, 2, [1, 14, 1]),
+    ] {
+        let result = native::interpret(plan, args).unwrap();
+        assert_eq!(circuit.observe(args).unwrap(), result);
+        let (true, words) = result else { panic!() };
+        assert_eq!(words[slot], action);
+        let input = [*words.last().unwrap(), action, slot as u64, 0, count];
+        let event = (true, expected.to_vec());
+        assert_eq!(native::interpret(step, &input).unwrap(), event);
+        assert_eq!(steps.observe(&input).unwrap(), event);
     }
 }
 

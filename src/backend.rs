@@ -1387,10 +1387,10 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r@ == seq![10u64,0,4,11,0,0,0,0],
+    ensures r.layout(seq![10u64,0,4,11,0,0,0,0], true),
 ))]
-pub(crate) fn proof_plan() -> [u64; 8] {
-    generated_program::omega_file_plan([3,0]).1
+pub(crate) fn proof_plan() -> VisitPlan<8> {
+    file_rows(generated_program::omega_file_plan([3,0]).1)
 }
 
 // The row has access to one definition. Only replay supplies a separate input.
@@ -1491,7 +1491,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
     let mut cells = Vec::new();
     let mut temps = Vec::new();
     let plan = proof_plan();
-    let mut rows = visits(&plan, true, fs.len());
+    let mut rows = plan.visits(fs.len());
     #[cfg(verus_keep_ghost)]
     proof! { reveal(definitions); }
     loop {
@@ -1511,7 +1511,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
             }),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item,));
+        verus_builtin::decreases((plan.actions.len() - rows.pos, rows.count - rows.item,));
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Visits> = verus_exec_expr!(Ghost(rows));
         let event = rows.next();
@@ -4289,10 +4289,6 @@ verus! {
             &&& self.item == 0 || (self.pos < self.plan.len() && self.item < self.width(self.pos as int))
         }
 
-        pub closed spec fn first(&self, plan: &[u64], file: bool, count: usize) -> bool {
-            self.plan == plan && self.file == file && self.count == count && self.pos == 0 && self.item == 0
-        }
-
         pub closed spec fn hit(&self, next: &Self, p: int, a: u64, i: usize) -> bool {
             &&& self.pos <= p < self.plan.len()
             &&& forall|k: int| self.pos <= k < p ==> #[trigger] self.width(k) == 0
@@ -4315,12 +4311,34 @@ verus! {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires plan.len() <= 16,
-    ensures r.valid(), r.first(plan, file, count),
-))]
-pub fn visits(plan: &[u64], file: bool, count: usize) -> Visits<'_> {
-    Visits { plan, file, count, pos: 0, item: 0 }
+/// The plan owns its repetition rule. Writers supply only the collection length.
+pub struct VisitPlan<const N: usize> {
+    actions: [u64; N],
+    file: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<const N: usize> VisitPlan<N> {
+        pub closed spec fn layout(&self, actions: Seq<u64>, file: bool) -> bool {
+            self.actions@ == actions && self.file == file
+        }
+
+        pub closed spec fn starts(&self, rows: &Visits, count: usize) -> bool {
+            &&& rows.plan@ == self.actions@ && rows.file == self.file && rows.count == count
+            &&& rows.pos == 0 && rows.item == 0
+        }
+    }
+}
+
+impl<const N: usize> VisitPlan<N> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires N <= 16,
+        ensures r.valid(), self.starts(&r, count),
+    ))]
+    pub fn visits(&self, count: usize) -> Visits<'_> {
+        Visits { plan: &self.actions, file: self.file, count, pos: 0, item: 0 }
+    }
 }
 
 impl<'a> Visits<'a> {
@@ -4371,12 +4389,20 @@ verus! {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.layout(seq![raw[0],raw[1],raw[2],raw[3],raw[4],raw[5],raw[6],raw[7]], raw[8] == 1),
+))]
+fn file_rows(raw: [u64; 9]) -> VisitPlan<8> {
+    let [a,b,c,d,e,f,g,h,file] = raw;
+    VisitPlan { actions: [a,b,c,d,e,f,g,h], file: file == 1 }
+}
+
 /// A module never emits main. Only a module with a loop needs the feature.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r@ == file_sequence(file,loops),
+    ensures r.layout(file_sequence(file,loops), true),
 ))]
-pub fn file_plan(file: RustFile, loops: bool) -> [u64; 8] {
-    generated_program::omega_file_plan([file as u64, loops as u64]).1
+pub fn file_plan(file: RustFile, loops: bool) -> VisitPlan<8> {
+    file_rows(generated_program::omega_file_plan([file as u64, loops as u64]).1)
 }
 
 pub enum FileFields<'a, T> {
@@ -4426,16 +4452,16 @@ verus! {
 /// The first six slots carry the contract. Predicate statements and
 /// preconditions precede a possible early return, then body and local checks.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0@ == function_order(module, countdown, guard, prefix != 0),
+    ensures r.0.layout(function_order(module, countdown, guard, prefix != 0), false),
         r.1 == (if module { prefix } else { 0usize }),
 ))]
 pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: usize)
-    -> ([u64; 16], usize)
+    -> (VisitPlan<16>, usize)
 {
-    let [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,end] = generated_program::omega_function_plan([
+    let [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,end,file] = generated_program::omega_function_plan([
         module as u64, countdown as u64, guard as u64, prefix as u64,
     ]).1;
-    ([a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p],end as usize)
+    (VisitPlan { actions: [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p], file: file == 1 }, end as usize)
 }
 
 // Each form has a fixed arity, independent of the values it carries.
@@ -10660,28 +10686,28 @@ impl<'a> BackendFunction<'a> {
         if end != 0 {
             write_statements(&mut prefix, &self.nodes[..end], 0, true, t)?;
         }
-        let mut rows = visits(&plan, false, self.checks.len());
+        let mut rows = plan.visits(self.checks.len());
         #[cfg(verus_keep_ghost)]
         let effect: Ghost<Effect> = verus_exec_expr!(Ghost(self.actions(t@,prefix@)));
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(self.valid_plan(plan@));
-            assert(ext_equal(plan@,self.plan(module)));
+            assert(self.valid_plan(plan.actions@));
+            assert(ext_equal(plan.actions@,self.plan(module)));
             assert(self.prefix_text(module,t@,prefix@));
             begin_walk(rows,effect@,out@);
         }
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                verus_proof_expr!(self.valid() && self.valid_plan(plan@)),
-                verus_proof_expr!(plan@ == self.plan(module) && self.prefix_text(module,t@,prefix@)),
+                verus_proof_expr!(self.valid() && self.valid_plan(plan.actions@)),
+                verus_proof_expr!(plan.actions@ == self.plan(module) && self.prefix_text(module,t@,prefix@)),
                 verus_proof_expr!(effect@ == self.actions(t@,prefix@)),
                 verus_proof_expr!(rows.written(effect@,old(out)@,out@)),
-                verus_proof_expr!(rows.valid() && !rows.file && rows.plan@ == plan@ &&
+                verus_proof_expr!(rows.valid() && !rows.file && rows.plan@ == plan.actions@ &&
                     rows.count == self.checks.len() && rows.item <= rows.count),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item));
+            verus_builtin::decreases((plan.actions.len() - rows.pos, rows.count - rows.item));
             #[cfg(verus_keep_ghost)]
             let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
             let Some((action, i)) = rows.next() else {
@@ -10692,7 +10718,7 @@ impl<'a> BackendFunction<'a> {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
-                assert(plan@[p] == action && action != 0);
+                assert(plan.actions@[p] == action && action != 0);
             }
             self.write_action(out, t, action, i, &prefix)?;
             #[cfg(verus_keep_ghost)]
@@ -10728,9 +10754,9 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r@ == file_order(fs,mode),
+    ensures r.file, r.actions@ == file_order(fs,mode),
 ))]
-fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> [u64; 8] {
+fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> VisitPlan<8> {
     let mut i = 0;
     loop {
         #[cfg(verus_keep_ghost)]
@@ -10770,26 +10796,26 @@ fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> [u64; 8] {
 ))]
 pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>], mode: RustFile) -> LayoutResult {
     let plan = header_plan(fs,mode);
-    let mut rows = visits(&plan, true, fs.len());
+    let mut rows = plan.visits(fs.len());
     #[cfg(verus_keep_ghost)]
     let effect: Ghost<Effect> = verus_exec_expr!(Ghost(file_effect(fs,mode,t@)));
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(ext_equal(plan@,file_order(fs,mode)));
+        assert(ext_equal(plan.actions@,file_order(fs,mode)));
         begin_walk(rows,effect@,out@);
     }
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(valid_functions(fs)),
-            verus_proof_expr!(plan@ == file_order(fs,mode) && effect@ == file_effect(fs,mode,t@)),
+            verus_proof_expr!(plan.actions@ == file_order(fs,mode) && effect@ == file_effect(fs,mode,t@)),
             verus_proof_expr!(rows.written(effect@,old(out)@,out@)),
-            verus_proof_expr!(forall|k:int| 0 <= k < plan.len() ==> #[trigger] plan[k] <= 9),
-            verus_proof_expr!(rows.valid() && rows.file && rows.plan@ == plan@ &&
+            verus_proof_expr!(forall|k:int| 0 <= k < plan.actions.len() ==> #[trigger] plan.actions[k] <= 9),
+            verus_proof_expr!(rows.valid() && rows.file && rows.plan@ == plan.actions@ &&
                 rows.count == fs.len() && rows.item <= rows.count),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((plan.len() - rows.pos, rows.count - rows.item));
+        verus_builtin::decreases((plan.actions.len() - rows.pos, rows.count - rows.item));
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
         let Some((action, item)) = rows.next() else {
@@ -10800,7 +10826,7 @@ pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_
         #[cfg(verus_keep_ghost)]
         proof! {
             let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
-            assert(plan@[p] == action && action != 0);
+            assert(plan.actions@[p] == action && action != 0);
         }
         file_action(out, t, fs, mode, action, item)?;
         #[cfg(verus_keep_ghost)]
