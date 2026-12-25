@@ -4957,14 +4957,14 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
             },
             Err(_) => true,
         },
-        EvalRequest::Inline(_,call) => if !call.callee.fits_call(call.args.len(),call.schedule.sizes) {
+        EvalRequest::Inline(_,call) => if !call.callee.fits_call(call.args.len()) {
             matches!(r,Err(ExprError::InvalidCall)) && final(host).sent().len() == 0
                 && final(host).returned().len() == 0 && final(host).submitted().len() == 0
         } else { match r {
-            Ok(v) => v.lanes.len() == call.schedule.sizes[4]
+            Ok(v) => v.lanes.len() == call.callee.result.len()
                 && v.reg == call.callee.output.reg && v.bits == call.callee.output.bits
-                && final(host).sent().len() == call.schedule.sizes[1]
-                && final(host).submitted().len() == call.schedule.sizes[2] + call.schedule.sizes[3]
+                && final(host).sent().len() == call.callee.nodes.len()
+                && final(host).submitted().len() == call.callee.requires.len() + call.callee.checks.len()
                 && walked(final(host).sent(),final(host).returned(),final(host).submitted(),
                     call.callee.checks@,call.args@,call.callee.nodes@,call.callee.requires@,call.callee.result@,
                     v.lanes@,call.callee.nodes.len()+call.callee.requires.len()+call.callee.checks.len()+call.callee.result.len()),
@@ -4985,7 +4985,7 @@ fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: 
     let (token,parts,flag,aligned): (usize,&[Value],bool,bool) = match &item {
         Apply(at,op,p) => (*at,p,matches!(op,Op::Sub),true),
         Select(at,eq,p) => (*at,p,*eq,true),
-        Inline(at,call) => (*at,&empty,true,call.callee.aligned(call.args.len(),call.schedule.sizes)),
+        Inline(at,call) => (*at,&empty,true,call.callee.aligned(call.args.len())),
         Read(at,_) => (*at,&empty,false,true),
     };
     host.begin(token);
@@ -5163,8 +5163,7 @@ verus! {
 
     impl<'s> Invocation<'s> {
         spec fn signature(self) -> bool {
-            &&& self.schedule.valid()
-            &&& self.callee.sizes() == self.schedule.sizes
+            &&& self.schedule.valid(self.callee.sizes())
             &&& self.callee.countdown.is_none() && self.callee.fallback.len() == 0
             &&& forall|i:int| 0 <= i < self.callee.params.len() ==> input_type(#[trigger] self.callee.params[i])
         }
@@ -5175,7 +5174,7 @@ verus! {
         }
 
         pub(crate) closed spec fn closed(self) -> bool {
-            &&& self.signature() && self.schedule.rank() == self.callee.params.len() + 1
+            &&& self.signature() && self.schedule.rank(self.callee.sizes()) == self.callee.params.len() + 1
             &&& self.args.len() == parameter_base(self.callee.params@, self.callee.params.len() as int)
         }
 
@@ -5184,7 +5183,7 @@ verus! {
             let ty = prior.callee.params@[i];
             let base = prior.args.len() as int;
             &&& self.callee == prior.callee
-            &&& self.schedule.sizes == prior.schedule.sizes && self.schedule.rank() == prior.schedule.rank()+1
+            &&& self.schedule.rank(self.callee.sizes()) == prior.schedule.rank(prior.callee.sizes())+1
             &&& self.args.len() == base + ty.slots
             &&& self.args@.take(base) == prior.args@
             &&& bindable(raw,ty)
@@ -5383,7 +5382,7 @@ impl<'s> Expression<'s> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), call.valid(), call.rank() == 0, call.sizes == callee.sizes(),
+        requires old(self).valid(), call.phase == 1, call.done == 0,
             callee.countdown.is_none(), callee.fallback.len() == 0,
             forall|i:int| 0 <= i < callee.params.len() ==> input_type(#[trigger] callee.params[i]),
             old(c).position + old(c).tokens.len() <= 4096,
@@ -5392,13 +5391,13 @@ impl<'s> Expression<'s> {
             match r {
                 Err(n) => n == 5 && *final(c) == *old(c) && *final(self) == *old(self),
                 Ok(Some(done)) => callee.params.len() == 0 && done.closed() && done.callee == callee
-                    && done.schedule.sizes == call.sizes && *final(self) == *old(self)
+                    && *final(self) == *old(self)
                     && final(c).position == old(c).position + 1 && final(c).tokens@ == old(c).tokens@.skip(1),
                 Ok(None) => callee.params.len() > 0 && *final(c) == *old(c)
                     && final(self).parents@ == old(self).parents@.push(old(self).frame)
                     && final(self).frame.fresh(9, token)
                     && match final(self).frame.work {
-                        Work::Argument(a, pos) => pos == 0 && a.schedule.sizes == call.sizes && a.schedule.done == 1
+                        Work::Argument(a, pos) => pos == 0 && a.schedule.done == 1
                             && a.callee == callee && a.args.len() == 0,
                         _ => false,
                     },
@@ -5407,7 +5406,7 @@ impl<'s> Expression<'s> {
     pub(crate) fn enter_call(&mut self, c: &mut Cursor<'_>, callee: &'s Compiled,
         mut call: Call, token: usize) -> Result<Option<Box<Invocation<'s>>>,u64>
     {
-        let event = call.next();
+        let event = call.next(callee);
         let invocation = Box::new(Invocation { callee, args: Vec::with_capacity(callee.inputs), schedule: call });
         match event {
             Some(CallItem::Argument(_mark, pos)) => {
@@ -5457,6 +5456,17 @@ impl<'s> Expression<'s> {
                         } else if head_mark(old(c).tokens@,0) != mark {
                             *old(c) == *final(c) && r == Err(ExprError::Mark(mark,0))
                         } else { matches!(r, Ok(ExprStep::Fold(..))) }
+                    },
+                    _ => false,
+                },
+                Child::Argument => match old(self).frame.work {
+                    Work::Argument(call,i) => {
+                        let mark = if i + 1 < call.callee.params.len() { 8u64 } else { 5 };
+                        if !bindable(value,call.callee.params[i as int]) {
+                            *final(c) == *old(c) && r == Err(ExprError::Argument(old(self).frame.token,i,call.callee))
+                        } else if head_mark(old(c).tokens@,0) != mark {
+                            *final(c) == *old(c) && r == Err(ExprError::Mark(mark,0))
+                        } else { r.is_ok() }
                     },
                     _ => false,
                 },
@@ -5651,9 +5661,19 @@ impl<'s> Expression<'s> {
                 let mut work = Work::Plain;
                 std::mem::swap(&mut f.work, &mut work);
                 let Work::Argument(mut call, i) = work else { unreachable!() };
-                let Some(v) = value.typed(call.callee.params[i]) else {
-                    return Err(ExprError::Argument(f.token, i, call.callee));
+                let (mark,next) = match call.schedule.next(call.callee) {
+                    Some(CallItem::Argument(mark,next)) => (mark,Some(next)),
+                    Some(CallItem::Close(mark)) => (mark,None),
+                    _ => unreachable!(),
                 };
+                let typed = value.typed(call.callee.params[i]);
+                match call_argument(typed.is_some(),mark,operand_mark(c.tokens.first())) {
+                    0 => return Err(ExprError::Argument(f.token,i,call.callee)),
+                    1 => return Err(ExprError::Mark(mark,0)),
+                    _ => {}
+                }
+                let v = typed.unwrap();
+                c.take(1,Slot::Span).unwrap();
                 #[cfg(verus_keep_ghost)]
                 let prefix: Ghost<Seq<Atom>> = verus_exec_expr!(Ghost(call.args@));
                 call.args.extend_from_slice(&v.lanes);
@@ -5667,17 +5687,12 @@ impl<'s> Expression<'s> {
                         assert(call.args@[n+j] == v.lanes@[j]);
                     }
                 }
-                match call.schedule.next() {
-                    Some(CallItem::Argument(mark, next)) => {
+                match next {
+                    Some(next) => {
                         f.work = Work::Argument(call, next);
-                        if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
                         ExprStep::NextArgument
                     }
-                    Some(CallItem::Close(mark)) => {
-                        if c.take(1,Slot::Operand(mark)).is_err() { return Err(ExprError::Mark(mark,0)); }
-                        ExprStep::Request(EvalRequest::Inline(f.token,call))
-                    }
-                    _ => unreachable!(),
+                    None => ExprStep::Request(EvalRequest::Inline(f.token,call)),
                 }
             }
             Child::Start(_) | Child::Update => {
@@ -5769,7 +5784,6 @@ pub enum CallItem {
 }
 
 pub struct Call {
-    pub(crate) sizes: [usize; 5],
     pub(crate) phase: u64,
     pub(crate) done: usize,
 }
@@ -5777,25 +5791,21 @@ pub struct Call {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl Call {
-        pub closed spec fn lengths(&self) -> [usize; 5] { self.sizes }
-
-        pub closed spec fn valid(&self) -> bool {
+        pub closed spec fn valid(&self, n: [usize;5]) -> bool {
             &&& 1 <= self.phase <= 5
-            &&& self.done <= self.sizes[self.phase - 1]
+            &&& self.done <= n[self.phase - 1]
         }
 
         // The independent schedule counts the closing parenthesis as one event.
-        pub closed spec fn rank(&self) -> int {
-            let n = self.sizes;
+        pub closed spec fn rank(&self, n: [usize;5]) -> int {
             self.done as int + (if self.phase > 1 { n[0]+1 } else { 0 })
                 + (if self.phase > 2 { n[1] as int } else { 0 })
                 + (if self.phase > 3 { n[2] as int } else { 0 })
                 + (if self.phase > 4 { n[3] as int } else { 0 })
         }
 
-        pub closed spec fn event(&self, e: Option<CallItem>) -> bool {
-            let n = self.sizes;
-            let p = self.rank();
+        pub closed spec fn event(&self, n: [usize;5], e: Option<CallItem>) -> bool {
+            let p = self.rank(n);
             let nodes = n[0]+1;
             let premises = nodes+n[1];
             let checks = premises+n[2];
@@ -5824,11 +5834,11 @@ pub(crate) enum CallError { Hidden, Shape }
         &&& r.is_ok() == (visible && !looped && fallback == 0)
         &&& (r == Err(CallError::Hidden)) == !visible
         &&& (r == Err(CallError::Shape)) == (visible && (looped || fallback > 0))
-        &&& r.is_ok() ==> r.unwrap().valid() && r.unwrap().lengths() == sizes && r.unwrap().rank() == 0
+        &&& r.is_ok() ==> r.unwrap().phase == 1 && r.unwrap().done == 0
     },
 ))]
 pub(crate) fn start_call(slot: usize, range: CallRange, path: usize, exact: bool,
-    looped: bool, fallback: usize, sizes: [usize;5]) -> Result<Call,CallError> {
+    looped: bool, fallback: usize) -> Result<Call,CallError> {
     let phase = generated_operand::omega_call([
         slot as u64, range.first as u64, range.limit as u64, path as u64, exact as u64,
         looped as u64, fallback as u64,
@@ -5836,7 +5846,7 @@ pub(crate) fn start_call(slot: usize, range: CallRange, path: usize, exact: bool
     match phase {
         0 => Err(CallError::Hidden),
         2 => Err(CallError::Shape),
-        _ => Ok(Call { phase, sizes, done: 0 }),
+        _ => Ok(Call { phase, done: 0 }),
     }
 }
 
@@ -5923,15 +5933,14 @@ impl<'a> Scope<'a> {
                     let visible = accessible(self.exports.paths@,self.range.first,self.range.limit,i,path);
                     let looped = target.countdown.is_some();
                     let paired = target.fallback.len() > 0;
-                    let sizes = target.sizes();
                     &&& (r == Err(CallError::Hidden)) == !visible
                     &&& (r == Err(CallError::Shape)) == (visible && (looped || paired))
                     &&& r.is_ok() == (visible && !looped && !paired)
-                    &&& r.is_ok() ==> *r.unwrap().0 == target && r.unwrap().1.lengths() == sizes
+                    &&& r.is_ok() ==> *r.unwrap().0 == target
                 },
             r.is_ok() ==> {
                 let (f,plan) = r.unwrap();
-                &&& plan.valid() && plan.rank() == 0 && plan.sizes == f.sizes()
+                &&& plan.phase == 1 && plan.done == 0
                 &&& f.countdown.is_none() && f.fallback.len() == 0
                 &&& forall|j:int| 0 <= j < f.params.len() ==> input_type(#[trigger] f.params@[j])
             },
@@ -5940,19 +5949,15 @@ impl<'a> Scope<'a> {
         -> Result<(&'a Compiled,Call),CallError>
     {
         let table = &self.exports.funcs;
-        let (slot,exact,looped,fallback,sizes) = match table.slot(name) {
+        let (slot,exact,looped,fallback) = match table.slot(name) {
             Some(slot) => {
                 let target = &table.values[slot-1];
-                let sizes = [target.params.len(),target.nodes.len(),target.requires.len(),
-                    target.checks.len(),target.result.len()];
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(ext_equal(sizes,target.sizes())); }
                 (slot,same_path(self.exports.paths[slot-1],path),target.countdown.is_some(),
-                    target.fallback.len(),sizes)
+                    target.fallback.len())
             },
-            None => (0,false,false,0,[0;5]),
+            None => (0,false,false,0),
         };
-        let schedule = start_call(slot,self.range,path.len(),exact,looped,fallback,sizes)?;
+        let schedule = start_call(slot,self.range,path.len(),exact,looped,fallback)?;
         Ok((&table.values[slot-1],schedule))
     }
 }
@@ -5960,14 +5965,28 @@ impl<'a> Scope<'a> {
 impl Call {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(),
-        ensures final(self).valid(), final(self).lengths() == old(self).lengths(), old(self).event(r),
-            final(self).rank() == old(self).rank() + if r.is_some() { 1int } else { 0 },
+        requires old(self).valid(callee.sizes()),
+        ensures final(self).valid(callee.sizes()), old(self).event(callee.sizes(),r),
+            final(self).rank(callee.sizes()) == old(self).rank(callee.sizes()) + if r.is_some() { 1int } else { 0 },
     ))]
-    pub fn next(&mut self) -> Option<CallItem> {
-        let [a,b,c,d,e] = self.sizes;
+    pub fn next(&mut self, callee: &Compiled) -> Option<CallItem> {
+        let counts = [callee.params.len(),callee.nodes.len(),callee.requires.len(),
+            callee.checks.len(),callee.result.len()];
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(ext_equal(counts,callee.sizes())); }
+        self.step(counts)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(counts),
+        ensures final(self).valid(counts), old(self).event(counts,r),
+            final(self).rank(counts) == old(self).rank(counts) + if r.is_some() { 1int } else { 0 },
+    ))]
+    pub(crate) fn step(&mut self, counts: [usize;5]) -> Option<CallItem> {
+        let [parameters,nodes,premises,checks,results] = counts;
         let [action,pos,mark,phase,done] = generated_operand::omega_call_step([
-            self.phase,self.done as u64,a as u64,b as u64,c as u64,d as u64,e as u64,
+            self.phase,self.done as u64,parameters as u64,nodes as u64,premises as u64,
+            checks as u64,results as u64,
         ]).1;
         if action == 7 { return None; }
         self.phase = phase;
@@ -5982,6 +6001,13 @@ impl Call {
             _ => CallItem::Close(mark),
         })
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if !fits { 0int } else if want != seen { 1 } else { 2 },
+))]
+fn call_argument(fits: bool, want: u64, seen: u64) -> u64 {
+    generated_validation::omega_call_argument([fits as u64,want,seen]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10628,10 +10654,8 @@ verus! {
 #[cfg(verus_keep_ghost)]
 verus! {
     impl Compiled {
-        pub closed spec fn fits_call(&self, n: usize, sizes: [usize;5]) -> bool {
-            n == self.inputs && sizes[1] == self.nodes.len() && sizes[2] == self.requires.len()
-                && sizes[3] == self.checks.len() && sizes[4] == self.result.len()
-                && self.output.slots == self.result.len() && 1 <= self.output.slots <= 64
+        pub closed spec fn fits_call(&self, n: usize) -> bool {
+            n == self.inputs && self.output.slots == self.result.len() && 1 <= self.output.slots <= 64
                 && 1 <= self.output.bits <= 4096
         }
     }
@@ -10639,13 +10663,12 @@ verus! {
 
 impl Compiled {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == self.fits_call(n,sizes),
+        ensures r == self.fits_call(n),
     ))]
-    pub(crate) fn aligned(&self, n: usize, sizes: [usize;5]) -> bool {
+    pub(crate) fn aligned(&self, n: usize) -> bool {
         generated_validation::omega_aligned([
-            n as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64, sizes[4] as u64,
-            self.inputs as u64, self.nodes.len() as u64, self.requires.len() as u64,
-            self.checks.len() as u64, self.result.len() as u64, self.output.slots as u64,
+            self.inputs as u64, n as u64,
+            self.result.len() as u64, self.output.slots as u64,
             self.output.bits as u64,
         ]).1[0] == 1
     }
@@ -10654,9 +10677,7 @@ impl Compiled {
 impl<'s> Invocation<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), self.closed(),
-            self.args.len() == self.callee.inputs, self.schedule.sizes[1] == self.callee.nodes.len(),
-            self.schedule.sizes[2] == self.callee.requires.len(), self.schedule.sizes[3] == self.callee.checks.len(),
-            self.schedule.sizes[4] == self.callee.result.len(), self.callee.output.slots == self.callee.result.len(),
+            self.args.len() == self.callee.inputs, self.callee.output.slots == self.callee.result.len(),
             1 <= self.callee.output.slots <= 64, 1 <= self.callee.output.bits <= 4096,
             old(host).sent().len() == 0, old(host).returned().len() == 0, old(host).submitted().len() == 0,
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
@@ -10683,10 +10704,7 @@ impl<'s> Invocation<'s> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
-                verus_proof_expr!(steps.valid()),
-                verus_proof_expr!(steps.sizes[0] == self.callee.params.len() && steps.sizes[1] == nodes.len()),
-                verus_proof_expr!(steps.sizes[2] == pre.len() && steps.sizes[3] == source.checks.len()),
-                verus_proof_expr!(steps.sizes[4] == results.len() && output.slots == results.len()),
+                verus_proof_expr!(steps.valid(source.sizes()) && output.slots == results.len()),
                 verus_proof_expr!(source == self.callee),
                 verus_proof_expr!(nodes == &source.nodes && pre == &source.requires && results == &source.result),
                 verus_proof_expr!(output == source.output && self.args.len() == source.inputs),
@@ -10694,12 +10712,12 @@ impl<'s> Invocation<'s> {
                 verus_proof_expr!(temps@ == host.returned()),
                 verus_proof_expr!(walked(host.sent(),host.returned(),host.submitted(),
                     source.checks@,self.args@,nodes@,pre@,results@,lanes@,
-                    steps.rank() - self.callee.params.len() - 1)),
+                    steps.rank(source.sizes()) - self.callee.params.len() - 1)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(nodes.len() + pre.len() + results.len()
-                + steps.sizes[3] + steps.sizes[0] + 1 - steps.rank()),));
-            let Some(step) = steps.next() else {
+                + source.checks.len() + source.params.len() + 1 - steps.rank(source.sizes())),));
+            let Some(step) = steps.next(source) else {
                 return Ok(Value { reg: output.reg, bits: output.bits, lanes });
             };
             match step {

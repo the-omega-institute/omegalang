@@ -34,7 +34,7 @@ fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
                         && if path == 0 { slot > first } else { exact };
                     for (looped, fallback) in [(false,0), (true,0), (false,3), (true,1)] {
                         let range = column::CallRange { first, limit };
-                        let got = column::start_call(slot,range,path,exact,looped,fallback,[1;5]);
+                        let got = column::start_call(slot,range,path,exact,looped,fallback);
                         assert_eq!(got.err(), if !in_scope { Some(Hidden) }
                             else if looped || fallback != 0 { Some(Shape) } else { None });
                     }
@@ -9835,17 +9835,18 @@ fn inline_events_cover_empty_phases_and_the_last_check() {
                 for local in [0, 1, 3, 4096] {
                     for lanes in [0, 1, 3, 64] {
                         let range = column::CallRange { first: 0, limit: 1 };
-                        let mut call = column::start_call(1, range, 0, false, false, 0, [args,nodes,pre,local,lanes]).unwrap();
+                        let mut call = column::start_call(1, range, 0, false, false, 0).unwrap();
+                        let counts = [args, nodes, pre, local, lanes];
                         for i in 0..args {
-                            assert_eq!(call.next(), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
+                            assert_eq!(call.step(counts), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
                         }
-                        assert_eq!(call.next(), Some(Close(5)));
-                        for i in 0..nodes { assert_eq!(call.next(), Some(Node(i))); }
-                        for i in 0..pre { assert_eq!(call.next(), Some(Premise(i))); }
-                        for i in 0..local { assert_eq!(call.next(), Some(Check(i))); }
-                        for i in 0..lanes { assert_eq!(call.next(), Some(Result(i))); }
-                        assert_eq!(call.next(), None);
-                        assert_eq!(call.next(), None);
+                        assert_eq!(call.step(counts), Some(Close(5)));
+                        for i in 0..nodes { assert_eq!(call.step(counts), Some(Node(i))); }
+                        for i in 0..pre { assert_eq!(call.step(counts), Some(Premise(i))); }
+                        for i in 0..local { assert_eq!(call.step(counts), Some(Check(i))); }
+                        for i in 0..lanes { assert_eq!(call.step(counts), Some(Result(i))); }
+                        assert_eq!(call.step(counts), None);
+                        assert_eq!(call.step(counts), None);
                     }
                 }
             }
@@ -10231,11 +10232,18 @@ fn calls_respect_scope_arity_and_shape() {
         .unwrap();
     proof::validate(&f).unwrap();
     assert_eq!(native::interpret(&f, &[9]).unwrap().1, [9]);
+    let first_argument = front::parse(&format!("{register}{}", call.replace("id(x)", "id(x[0])")))
+        .unwrap_err();
+    assert!(first_argument.starts_with("TYPE_ERROR: argument 1 of id at token "));
+    assert_eq!(
+        front::parse(&format!("{register}{}", call.replace("id(x)", "id(x[0],x)")))
+            .unwrap_err(),
+        first_argument,
+    );
     for invalid in [
         format!("{call}{register}"),
         format!("{register} module other; {call}"),
         format!("{register}{}", call.replace("id(x)", "next(x)")),
-        format!("{register}{}", call.replace("id(x)", "id(x[0])")),
         format!("{register}{}", call.replace("id(x)", "id(x,x)")),
         format!("{register}{}", call.replace("id(x)", "id()")),
     ] {
@@ -11056,14 +11064,14 @@ fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
         assert_eq!(column::operand_step(n,n-1,walk),Some((if reverse {0} else {n-1}, n)));
         assert_eq!(column::operand_step(n,n,walk),None);
     }
-    let mut call = column::Call { sizes:[0,0,0,0,n], phase:5, done:n-1 };
-    assert_eq!(call.next(),Some(column::CallItem::Result(n-1)));
-    assert_eq!(call.next(),None);
-    let mut args = column::Call { sizes:[n,0,0,0,1], phase:1, done:n-1 };
-    assert_eq!(args.next(),Some(column::CallItem::Argument(8,n-1)));
-    assert_eq!(args.next(),Some(column::CallItem::Close(5)));
-    assert_eq!(args.next(),Some(column::CallItem::Result(0)));
-    assert_eq!(args.next(),None);
+    let mut call = column::Call { phase:5, done:n-1 };
+    assert_eq!(call.step([0,0,0,0,n]),Some(column::CallItem::Result(n-1)));
+    assert_eq!(call.step([0,0,0,0,n]),None);
+    let mut args = column::Call { phase:1, done:n-1 };
+    assert_eq!(args.step([n,0,0,0,1]),Some(column::CallItem::Argument(8,n-1)));
+    assert_eq!(args.step([n,0,0,0,1]),Some(column::CallItem::Close(5)));
+    assert_eq!(args.step([n,0,0,0,1]),Some(column::CallItem::Result(0)));
+    assert_eq!(args.step([n,0,0,0,1]),None);
 }
 
 #[test]
@@ -13291,7 +13299,7 @@ fn twice(p:Reg[3,8])->Reg[3,8] witness(p=[1,2,3])
 }
 
 #[test]
-fn call_sources_require_matching_word_counts_and_each_schedule_length() {
+fn call_sources_require_matching_word_counts_and_valid_results() {
     let fs = front::parse(r#"fn pair(a:Nat[65],b:U64)->Reg[2] witness(a=[3,0],b=5)
     requires b<=9 ensures result==[a[0],b] {return [a[0],b];}
 fn flip(p:Reg[2])->Reg[2] witness(p=[3,5])
@@ -13300,20 +13308,15 @@ fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
     ensures result==[3,x] {return flip(flip(pair(3,x)));}"#).unwrap();
     let mut body = fs.into_iter().next().unwrap();
     let output = body.output;
-    let sizes = [body.params.len(), body.nodes.len(), body.requires.len(), body.checks.len(), body.result.len()];
-    assert!(body.aligned(3, sizes));
-    assert!(!body.aligned(2, sizes));
-    for i in 1..5 {
-        let mut wrong = sizes;
-        wrong[i] += 1;
-        assert!(!body.aligned(3, wrong));
-    }
+    assert!(body.aligned(3));
+    assert!(!body.aligned(2));
+    assert!(!body.aligned(4));
     body.output.slots = 1;
-    assert!(!body.aligned(3, sizes));
+    assert!(!body.aligned(3));
     body.output = output;
     for bits in [0, 4097] {
         body.output.bits = bits;
-        assert!(!body.aligned(3, sizes));
+        assert!(!body.aligned(3));
     }
 }
 
