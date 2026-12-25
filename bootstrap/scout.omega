@@ -184,48 +184,54 @@ fn sample_pick(mode:U64,lo:U64,hi:U64,above:U64,below:U64) -> Reg[2]
     return [select(lo<=hi,select(mode==5,2,1),0),select(hi<=lo,lo,point)];
 }
 
-// For a <= b, the first field selects the left endpoint to cap (1)
-// or the borrow chain to follow (2). Only direct pairs propagate lows.
-fn sample_path(a:U64,b:U64) -> Reg[2]
-    witness(a=0,b=0) requires a<=2 && b<=2
-    ensures result==[select(a<=0,1,select(a==2,2,0)),select(a<=1,select(b<=0,1,0),0)]
+// The sampler caps an input (1) or follows a borrow chain (2).
+fn sample_path(a:U64) -> U64
+    witness(a=0) requires a<=2
+    ensures result==select(a==0,1,select(a==2,2,0))
 {
-    return [select(a<=0,1,select(a==2,2,0)),select(a<=1,select(b<=0,1,0),0)];
+    return select(a==0,1,select(a==2,2,0));
 }
 
-// Propagate lower bounds by raising. When lowering, the required floor
-// still applies even if the optional cap is too small.
-fn sample_clip(value:U64,limit:U64,floor:U64,raise:U64) -> U64
-    witness(value=7,limit=1,floor=3,raise=0) requires raise<=1 && floor<=value
-    ensures result==select(raise==1,select(value<=limit,limit,value),
-        select(value<=limit,value,select(limit<=floor,floor,limit)))
+// A required floor still applies if an optional guard sets a smaller cap.
+fn sample_clip(value:U64,limit:U64,floor:U64) -> U64
+    witness(value=7,limit=1,floor=3) requires floor<=value
+    ensures result==select(value<=limit,value,select(limit<=floor,floor,limit))
 {
-    return select(raise==1,select(value<=limit,limit,value),
-        select(value<=limit,value,select(limit<=floor,floor,limit)));
+    return select(value<=limit,value,select(limit<=floor,floor,limit));
 }
 
-// For a <= b only the left high and right low can change. A borrow
-// temporary is a predicate result, never an edge between input words.
-fn tighten(a:U64,b:U64,x:Reg[2],y:Reg[2]) -> Reg[2]
-    witness(a=0,b=0,x=[5,255],y=[0,250]) requires a<=2 && b<=2
+// For a <= b, cap a at b.hi and raise b to a.lo. Both writes use
+// [a.lo,b.hi]. The table length marks a constant or a skipped write.
+fn tighten(a:Reg[3],b:Reg[3],n:U64) -> Reg[4]
+    witness(a=[0,5,255],b=[1,0,250],n=2) requires a[0]<=n && b[0]<=n
+    ensures result==[select(a[2]<=b[2],n,a[0]),select(a[1]<=b[1],n,b[0]),a[1],b[2]]
+{
+    return [select(a[2]<=b[2],n,a[0]),select(a[1]<=b[1],n,b[0]),a[1],b[2]];
+}
+
+// Read each nonempty list once per pass, premises (1) before guards (2).
+fn pending(phase:U64,pre:U64,guards:U64) -> U64
+    witness(phase=1,pre=3,guards=2) requires phase<=2
+    ensures result==select(select(phase==0,pre,0)==0,select(select(phase<=1,guards,0)==0,0,2),1)
+{
+    let p=select(phase==0,pre,0);
+    let g=select(phase<=1,guards,0);
+    return select(p==0,select(g==0,0,2),1);
+}
+
+// Return the next list, remaining passes and change flag. On restart
+// (0) clear the flag. End (3) when stable or out of passes.
+fn sweep(left:U64,phase:U64,pre:U64,guards:U64,changed:U64) -> Reg[3]
+    witness(left=2,phase=2,pre=1,guards=2,changed=1) requires phase<=2 && changed<=1
     ensures result==[
-        select(select(a<=0,1,select(a==2,2,0))==1,select(b<=1,sample_clip(x[1],y[1],0,0),x[1]),x[1]),
-        select(select(a<=1,select(b<=0,1,0),0)==1,sample_clip(y[0],x[0],0,1),y[0])]
+        select(left==0,3,select(pending(phase,pre,guards)==0,select(left<=1,3,select(changed==1,0,3)),pending(phase,pre,guards))),
+        select(pending(phase,pre,guards)==0,select(left==0,1,left)-1,left),
+        select(pending(phase,pre,guards)==0,0,changed)]
 {
-    let path=sample_path(a,b);
-    let cap=sample_clip(x[1],y[1],0,0);
-    let floor=sample_clip(y[0],x[0],0,1);
-    return [select(path[0]==1,select(b<=1,cap,x[1]),x[1]),select(path[1]==1,floor,y[0])];
-}
-
-// Read premises (1), then guards (2). Restart (3) only on a change.
-fn sweep(left:U64,pre:U64,guards:U64,changed:U64) -> U64
-    witness(left=2,pre=0,guards=0,changed=1) requires changed<=1
-    ensures result==select(left==0,0,select(1<=pre,1,select(1<=guards,2,
-        select(left<=1,0,select(changed==1,3,0)))))
-{
-    let again=select(left<=1,0,select(changed==1,3,0));
-    return select(left==0,0,select(1<=pre,1,select(1<=guards,2,again)));
+    let table=pending(phase,pre,guards);
+    let again=select(left<=1,3,select(changed==1,0,3));
+    return [select(left==0,3,select(table==0,again,table)),
+        select(table==0,select(left==0,1,left)-1,left),select(table==0,0,changed)];
 }
 
 // Split the node stream before the successful body. Its checks run

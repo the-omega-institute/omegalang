@@ -1883,6 +1883,46 @@ fn input_ranges_match_reachability_before_and_after_guards() {
 }
 
 #[test]
+fn input_ranges_propagate_both_endpoints_from_the_same_snapshot() {
+    use column::{Atom::*, Interval};
+    for (floor, cap) in [(5,7), (7,7), (9,7), (u64::MAX,0)] {
+        let mut rs = [Interval { lo:floor, hi:u64::MAX }, Interval { lo:0, hi:cap }];
+        column::propagate(&[], &[(Param(0), Param(1))], &mut rs);
+        assert_eq!(rs, [Interval { lo:floor, hi:cap }; 2]);
+    }
+}
+
+#[test]
+fn input_ranges_and_sampling_follow_the_last_guard_back_to_the_first_input() {
+    let src = "fn bonus(a:Nat[8],b:Nat[8],c:Nat[8])->(bool,Nat[8])
+        witness(a=1,b=2,c=3) requires a<=b && b<=c && c<=250
+        ensures result.0==true ==> (c<=7 && result.1==a+248)
+        ensures result.0==false ==> (exists i in 0..1 => 7<c) && result.1==a
+        {if c<=7 {return (true,a+248);} else {return (false,a);}}";
+    let f = front::parse(src).unwrap().remove(0);
+    proof::validate(&f).unwrap();
+    let mut ranges = proof::input_ranges(&f);
+    assert_eq!(ranges, [column::Interval { lo:0, hi:250 }; 3]);
+    column::propagate(&f.requires, &f.guard, &mut ranges);
+    assert_eq!(ranges, [column::Interval { lo:0, hi:7 }; 3]);
+
+    let mut seed = 0x6a09e667f3bcc909;
+    let sample = native::sampler(&f);
+    let circuit = finite::encode(&f).unwrap();
+    for k in 0..=5 {
+        let args = sample(k, &mut seed).unwrap();
+        let (point, answer) = match k {
+            2 => (250, (false, vec![250])),
+            5 => (7, (true, vec![255])),
+            _ => continue,
+        };
+        assert_eq!(args, [point; 3]);
+        assert_eq!(native::interpret(&f, &args).unwrap(), answer);
+        assert_eq!(circuit.observe(&args).unwrap(), answer);
+    }
+}
+
+#[test]
 fn input_ranges_follow_directed_chains_without_rewriting_the_filter() {
     use column::{Atom::*, Interval};
     let src = "fn pad(x:Nat[8],y:Nat[8])->Nat[8] witness(x=3,y=4)

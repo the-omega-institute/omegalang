@@ -591,17 +591,22 @@ The sampler and proof checker share [input bounds](bootstrap/scout.omega).
 Each differential batch computes these bounds once from the function's
 preconditions. All rows use the same bounds, including fallback cases.
 The next function gets its own bounds and continues the same random stream.
-For each `a <= b`, Omega caps the upper bound of input `a` at the upper
-bound of `b` and raises the lower bound of input `b` to that of `a`.
-Constants have a single value. A borrow temporary supplies no such edge.
-[sweep](bootstrap/scout.omega) selects premises before the guards available
-in this phase. A change triggers another pass if one remains. For example,
-reading `a<=b`, `b<=c`, `c<=250` in order first gives `a<=250` on pass three.
-Rust supplies the comparison lists and stores the intervals. Given the
-correct lists for the phase, [Verus](src/backend.rs) checks the update order,
-proves early exit gives the same result as one pass per input word, and
-shows that every input in the initial ranges satisfying those comparisons
-remains in range.
+For `a <= b`, [Omega](bootstrap/scout.omega) reads both intervals before
+writing either one. If `a` spans 5 to 255 and `b` spans 0 to 7, both narrow to
+5 through 7. The rule returns the two destination slots and their common
+interval. The table length marks a skipped write. Constants have one value.
+Borrow temporaries supply no bound. Neither has a writable slot.
+
+The sampler and the checker use the same Omega cursor. It selects premises
+before the available guards, skips empty lists and [visits each comparison
+in order](bootstrap/ssa.omega). It resets the change flag and starts another
+pass only if a value changed and a pass remains. For `a<=b`, `b<=c` and
+`c<=250`, the upper bound of `a` first reaches 250 on pass three.
+Rust supplies the lists for the phase and stores the values.
+[Verus](src/backend.rs) checks the cursor, exact interval writes and their
+change flags. It proves that early exit gives the same intervals as one pass
+per input word and keeps every admissible input. The sampler independently
+checks each concrete row against the premises.
 
 Only preconditions contribute to the initial bounds and predicate nodes.
 For example, `5 <= first <= tick` justifies `tick - 5`. With `last <= 250`,
