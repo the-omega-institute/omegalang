@@ -840,8 +840,15 @@ return the reader saves the success value and binds the fallback before
 checking the failure guard. That binding stays live for the failure
 equations. At exit the saved value comes first. Verus checks this order,
 the original parameters, both equation tables and both SSA outputs.
-[Branch rules](bootstrap/validation.omega) select the scope, clause and
-node store. Only the success clause enables reuse of equivalent body
+[Branch rules](bootstrap/validation.omega) select the return form separately
+from the expression mode, call scope and node store. For example, the
+success block can call `math::keep(x)` in a local binding or a return.
+Moving that call into the fallback fails even with the full module path.
+Verus checks that each statement and contract operand passes the selected
+scope and mode through to lookup. This check assumes the original table
+of earlier functions was built correctly.
+
+Only the success clause enables reuse of equivalent body
 expressions. Its guard complement reads the same store with reuse
 disabled. Fallback equality starts from an empty store. For example,
 a body can subtract `z-b` on success, but its fallback contract cannot
@@ -1034,7 +1041,8 @@ borrows all share this table.
 
 Calls work in expressions in a plain body and its result contract, and
 in the success body of a guarded function. Preconditions, guards, fallback
-bodies and loop bodies cannot call functions. Forward and recursive
+bodies, both contracts of a guarded function and loop bodies cannot
+call functions. Forward and recursive
 calls fail. The caller must establish each bound from literal
 limits, a comparison already in scope, or a computed upper bound. Unsupported
 proofs fail closed. An active violation sets a circuit fault. The LRAT

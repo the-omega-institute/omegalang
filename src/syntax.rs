@@ -2972,6 +2972,7 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).readable(),
             env.ready(), old(fault)@.is_none(),
+            env.mode == 0, env.prior == if branch == 2 { None } else { original@ },
             statement_plan(if old(self).tokens.len() == 0 { 0 } else { old(self).tokens[0].body },branch,code),
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
             r.is_err() ==> {
@@ -3042,6 +3043,7 @@ impl<'a> Cursor<'a> {
     fn read_statement<'s,H: EvalHost>(&mut self, names: &mut Symbols<Value>,
         host: &mut H, used: &mut bool, code: [u64; 16], env: EvalScope<'s>,
         #[cfg(verus_keep_ghost)] branch: u64,
+        #[cfg(verus_keep_ghost)] original: Ghost<Option<Scope<'s>>>,
         #[cfg(verus_keep_ghost)] log: &mut Ghost<LocalRows>,
         #[cfg(verus_keep_ghost)] fault: &mut Ghost<LocalFailure<'s>>)
         -> Result<Option<Value>,StatementError<'s>> where 'a: 's
@@ -3074,6 +3076,7 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(captured == if code[0] == 1 { Some(ts[1].raw) } else { None }),
                 verus_proof_expr!(first <= pc <= end && first == 10 && end == if code[0] == 1 { 12usize } else { 11usize }),
                 verus_proof_expr!(names.readable() && env.ready() && (*old(used) ==> *used)),
+                verus_proof_expr!(env.mode == 0 && env.prior == if branch == 2 { None } else { original@ }),
                 verus_proof_expr!(fault@.is_none() && old(fault)@.is_none()),
                 verus_proof_expr!(statement_state(pc,old(names).snapshot(),names,head@,*self,ts@,&result,
                     old(log)@,log@)),
@@ -3083,11 +3086,16 @@ impl<'a> Cursor<'a> {
             let (_,slot,_,next) = node_step(first,pc,end,0).unwrap();
             match code[slot] {
                 1 => {
-                    let scope = OperandScope { names, lane: None, env };
+                    let scope = OperandScope {
+                        names, lane: None, env,
+                        #[cfg(verus_keep_ghost)]
+                        expected: verus_exec_expr!(Ghost((if branch == 2 { None } else { original@ },0u64))),
+                    };
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         names.readable_bindings();
                         assert(*scope.names == *old(names) && scope.lane.is_none() && scope.env == env);
+                        assert(scope.env.prior == if branch == 2 { None } else { original@ });
                     }
                     #[cfg(verus_keep_ghost)]
                     let mut source = verus_exec_expr!(Ghost(None));
@@ -3183,6 +3191,7 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), branch <= 2,
             env.ready(), old(names).readable(), old(log)@.len() == 0,
+            env.mode == 0, env.prior == original@, request == block_read(branch),
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
             r.is_ok() ==> {
             let rows = final(log)@;
@@ -3199,7 +3208,8 @@ impl<'a> Cursor<'a> {
         },
     ))]
     pub(crate) fn read_block<'s,H: EvalHost>(&mut self, names: &mut Symbols<Value>,
-        host: &mut H, used: &mut bool, branch: u64, env: EvalScope<'s>,
+        host: &mut H, used: &mut bool, branch: u64, request: ReadPlan, env: EvalScope<'s>,
+        #[cfg(verus_keep_ghost)] original: Ghost<Option<Scope<'s>>>,
         #[cfg(verus_keep_ghost)] log: &mut Ghost<LocalRows>)
         -> Result<Value,StatementError<'s>> where 'a: 's
     {
@@ -3209,6 +3219,9 @@ impl<'a> Cursor<'a> {
             assert(local_rows(self.tokens@,self.position as int,*names,
                 log@,*names,self.position as int,env.binding));
         }
+        let active = env.for_read(request);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(active.prior == if branch == 2 { None } else { original@ }); }
         let count = names.values.len();
         let mut saved = Vec::new();
         loop {
@@ -3218,7 +3231,9 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self))),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self)),
                 verus_proof_expr!(suffix_of(*old(self),*self)), branch <= 2,
-                verus_proof_expr!(names.readable() && old(names).valid() && env.ready() && (*old(used) ==> *used)),
+                verus_proof_expr!(names.readable() && old(names).valid() && active.ready() && (*old(used) ==> *used)),
+                verus_proof_expr!(active.binding == env.binding && active.mode == 0
+                    && active.prior == if branch == 2 { None } else { original@ }),
                 verus_proof_expr!(count == old(names).values.len() && count <= names.values.len()),
                 verus_proof_expr!(names.keys@.take(count as int) == old(names).keys@),
                 verus_proof_expr!(names.values@.take(count as int) == old(names).values@),
@@ -3242,8 +3257,9 @@ impl<'a> Cursor<'a> {
             let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(*names));
             #[cfg(verus_keep_ghost)]
             let mut fault = verus_exec_expr!(Ghost(None));
-            let result = self.read_statement(names,host,used,code,env,
+            let result = self.read_statement(names,host,used,code,active,
                 #[cfg(verus_keep_ghost)] branch,
+                #[cfg(verus_keep_ghost)] original,
                 #[cfg(verus_keep_ghost)] log,
                 #[cfg(verus_keep_ghost)] &mut fault)?;
             #[cfg(verus_keep_ghost)]
@@ -3298,17 +3314,16 @@ pub(crate) struct Procedure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
     Matched,
-    Guard,
-    Block(bool, u64, bool),
+    Block(u64, ReadPlan),
     Bind,
     Countdown,
     BadCountdown,
-    Clause(ContractRead),
+    Clause(ReadPlan),
     Finish,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ContractRead {
+pub(crate) struct ReadPlan {
     pub calls: bool,
     pub mode: u64,
     pub detached: bool,
@@ -3317,14 +3332,20 @@ pub(crate) struct ContractRead {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) closed spec fn equality_clause(single: bool) -> ContractRead {
-        ContractRead { calls: single, mode: if single { 2 } else { 3 }, detached: false, views: true }
+    pub(crate) closed spec fn predicate_read() -> ReadPlan {
+        ReadPlan { calls: false, mode: 0, detached: false, views: false }
     }
-    pub(crate) closed spec fn complement_clause() -> ContractRead {
-        ContractRead { calls: false, mode: 4, detached: false, views: false }
+    pub(crate) closed spec fn block_read(branch: u64) -> ReadPlan {
+        ReadPlan { calls: branch != 2, mode: 0, detached: branch == 2, views: false }
     }
-    pub(crate) closed spec fn fallback_clause() -> ContractRead {
-        ContractRead { calls: false, mode: 1, detached: true, views: false }
+    pub(crate) closed spec fn equality_clause(single: bool) -> ReadPlan {
+        ReadPlan { calls: single, mode: if single { 2 } else { 3 }, detached: false, views: true }
+    }
+    pub(crate) closed spec fn complement_clause() -> ReadPlan {
+        ReadPlan { calls: false, mode: 4, detached: false, views: false }
+    }
+    pub(crate) closed spec fn fallback_clause() -> ReadPlan {
+        ReadPlan { calls: false, mode: 1, detached: true, views: false }
     }
 }
 
@@ -3354,10 +3375,10 @@ verus! {
             }
         } else {
             match op {
-                40 => Phase::Guard,
-                41 => Phase::Block(true, 1, false),
-                42 => Phase::Block(false, 2, true),
-                43 => Phase::Block(true, 0, false),
+                40 => Phase::Clause(predicate_read()),
+                41 => Phase::Block(1,block_read(1)),
+                42 => Phase::Block(2,block_read(2)),
+                43 => Phase::Block(0,block_read(0)),
                 44 => Phase::Countdown,
                 45 => Phase::BadCountdown,
                 _ => Phase::Bind,
@@ -3466,12 +3487,12 @@ verus! {
             let detached = pair && self.at > 8;
             let j = if pair { 1int } else { 0 };
             &&& h.len() == (if detached { 3int } else if read { j+1 } else if guarded { 1 } else { 0 })
-            &&& if guarded { h[0].0 == Phase::Guard && h[0].1 == Some(guard) && h[0].3 == end && end >= prefix }
+            &&& if guarded { h[0].0 == Phase::Clause(predicate_read()) && h[0].1 == Some(guard) && h[0].3 == end && end >= prefix }
                 else { guard.len() == 0 && end == prefix }
             &&& main.is_some() == read
-            &&& read ==> h[j].0 == Phase::Block(true,j as u64,false) && h[j].2 == main && main.unwrap().bits <= 4096
+            &&& read ==> h[j].0 == Phase::Block(j as u64,block_read(j as u64)) && h[j].2 == main && main.unwrap().bits <= 4096
             &&& other.is_some() == detached
-            &&& detached ==> h[2].0 == Phase::Block(false,2,true) && h[2].3 == 0 && h[2].2.is_some()
+            &&& detached ==> h[2].0 == Phase::Block(2,block_read(2)) && h[2].3 == 0 && h[2].2.is_some()
                 && output_words(h[2].2.unwrap(),ret,other.unwrap()) && all_available(other.unwrap().lanes@)
         }
 
@@ -3495,11 +3516,11 @@ verus! {
                 match self.code[1] {
                     3 => i == 2 && (action == Phase::BadCountdown ||
                         (action == Phase::Countdown && self.code[2] == 44)),
-                    4 => action == if i == 2 { Phase::Block(true,0,false) } else { Phase::Bind },
+                    4 => action == if i == 2 { Phase::Block(0,block_read(0)) } else { Phase::Bind },
                     11 => action == match i {
-                        3 => Phase::Guard,
-                        5 => Phase::Block(true,1,false),
-                        8 => Phase::Block(false,2,true),
+                        3 => Phase::Clause(predicate_read()),
+                        5 => Phase::Block(1,block_read(1)),
+                        8 => Phase::Block(2,block_read(2)),
                         10 => Phase::Bind,
                         _ => Phase::Matched,
                     },
@@ -3839,7 +3860,7 @@ struct BodyRead<'s,H> {
     #[cfg(verus_keep_ghost)]
     steps: Ghost<Seq<(Phase, Option<Conditions>, Option<Value>, usize)>>,
     #[cfg(verus_keep_ghost)]
-    reads: Ghost<Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>>,
+    reads: Ghost<Seq<(ReadPlan,Symbols<Value>,Conditions,Conditions,usize)>>,
 }
 
 impl<'s,H: Diagnostics> BodyRead<'s,H> {
@@ -3847,7 +3868,7 @@ impl<'s,H: Diagnostics> BodyRead<'s,H> {
     // Read them before adding locals or publishing a result.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).store.coherent(), well_marked(*old(at)), marked_types(*old(at)), old(self).names.readable(),
-            old(self).env.ready(),
+            old(self).env.ready(), request == predicate_read(),
         ensures r.is_ok() ==> {
             let after = final(self).store.ordered@;
             let before = old(self).store.ordered@;
@@ -3859,13 +3880,9 @@ impl<'s,H: Diagnostics> BodyRead<'s,H> {
             &&& before.len() <= after.len() && after.take(before.len() as int) == before
         },
     ))]
-    fn predicate<'a>(&mut self, at: &mut Cursor<'a>, used: &mut bool)
+    fn predicate<'a>(&mut self, at: &mut Cursor<'a>, used: &mut bool, request: ReadPlan)
         -> Result<ClauseRows,String>
     {
-        let (_, [calls,mode,_,detached,views]) = generated_validation::omega_branch([0,40]);
-        let request = ContractRead { calls: calls == 1, mode, detached: detached == 1, views: views == 1 };
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(!request.calls && request.mode == 0 && !request.detached && !request.views); }
         self.store.protect(false);
         let (rows,_) = read_conditions(&mut self.store,at,&self.names,self.env,request,&[],used)?;
         Ok(rows)
@@ -3886,20 +3903,21 @@ impl<'s,H: Diagnostics> BodyRead<'s,H> {
     },
 ))]
 fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Cursor<'a>, names: &Symbols<Value>,
-    env: EvalScope<'s>, request: ContractRead, guard: &[(Atom,Atom)], used: &mut bool)
+    env: EvalScope<'s>, request: ReadPlan, guard: &[(Atom,Atom)], used: &mut bool)
     -> Result<(ClauseRows,usize),String> where 'a: 's
 {
-    let ContractRead { calls, mode, detached, views } = request;
-    let scope = OperandScope { names, lane: None, env: EvalScope {
-        prior: if calls { env.prior } else { None }, mode, ..env
-    } };
+    let scope = OperandScope {
+        names, lane: None, env: env.for_read(request),
+        #[cfg(verus_keep_ghost)]
+        expected: verus_exec_expr!(Ghost((if request.calls { env.prior } else { None },request.mode))),
+    };
     #[cfg(verus_keep_ghost)]
     proof! {
         names.readable_bindings();
         assert(scope.env.mode == request.mode && scope.env.width == env.width);
         assert(scope.env.prior == if request.calls { env.prior } else { None });
     }
-    let saved = store.enter(detached,views);
+    let saved = store.enter(request.detached,request.views);
     store.begin(at.position);
     match at.clauses(store,used,scope,guard) {
         Ok(rows) => Ok((rows,store.leave(saved))),
@@ -3942,11 +3960,11 @@ impl Procedure {
                     &&& self.code[1] == if paired { 11int } else { 4 }
                     &&& p.code == self.code && p.valid() && p.at == p.code[1]
                     &&& h.len() == if paired { 3int } else { 1 }
-                    &&& h[j].0 == Phase::Block(true,j as u64,false)
+                    &&& h[j].0 == Phase::Block(j as u64,block_read(j as u64))
                     &&& h[j].3 == size && h[j].2.is_some() && output_words(h[j].2.unwrap(),ret,v)
                     &&& if paired {
-                        &&& h[0].0 == Phase::Guard && Some(g) == h[0].1 && n == h[0].3 && n >= prefix
-                        &&& h[2].0 == Phase::Block(false,2,true) && h[2].3 == 0
+                        &&& h[0].0 == Phase::Clause(predicate_read()) && Some(g) == h[0].1 && n == h[0].3 && n >= prefix
+                        &&& h[2].0 == Phase::Block(2,block_read(2)) && h[2].3 == 0
                         &&& f.is_some() && all_available(f.unwrap().lanes@)
                         &&& h[2].2.is_some() && output_words(h[2].2.unwrap(),ret,f.unwrap())
                     } else { g.len() == 0 && n == prefix && f.is_none() }
@@ -4002,15 +4020,15 @@ impl Procedure {
             }
             match phase {
                 Phase::Matched => {}
-                Phase::Guard => {
-                    let rows = match reader.predicate(body,used) {
+                Phase::Clause(request) => {
+                    let rows = match reader.predicate(body,used,request) {
                         Ok(g) => g,
                         Err(e) => return Err(Host(e)),
                     };
                     let nodes = reader.store.predicate_nodes();
                     #[cfg(verus_keep_ghost)]
                     { reader.steps = verus_exec_expr!(Ghost(reader.steps@.push(
-                        (Phase::Guard,Some(rows.bounds()),None,nodes.len())))); }
+                        (phase,Some(rows.bounds()),None,nodes.len())))); }
                     guard = rows.ordered;
                     #[cfg(verus_keep_ghost)]
                     proof! {
@@ -4023,13 +4041,12 @@ impl Procedure {
                         Err(_) => return Err(Return(ReturnError::GuardArithmetic)),
                     };
                 }
-                Phase::Block(calls,mode,detached) => {
-                    let saved = reader.store.enter(detached,false);
-                    let mut env = reader.env;
-                    if !calls { env.prior = None; }
+                Phase::Block(form,request) => {
+                    let saved = reader.store.enter(request.detached,request.views);
                     #[cfg(verus_keep_ghost)]
                     let mut source = verus_exec_expr!(Ghost(Seq::empty()));
-                    let v = match body.read_block(&mut reader.names,&mut reader.store,used,mode,env,
+                    let v = match body.read_block(&mut reader.names,&mut reader.store,used,form,request,reader.env,
+                        #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(reader.env.prior)),
                         #[cfg(verus_keep_ghost)] &mut source) {
                         Ok(v) => v,
                         Err(e) => return Err(Host(H::block_error(body,e))),
@@ -4040,8 +4057,8 @@ impl Procedure {
                     #[cfg(verus_keep_ghost)]
                     { reader.steps = verus_exec_expr!(Ghost(reader.steps@.push(
                         (phase,None,Some(source@.last().3),n)))); }
-                    if detached {
-                        other = Some(match v.returned(ret,detached,n) {
+                    if request.detached {
+                        other = Some(match v.returned(ret,request.detached,n) {
                             Ok(v) => v,
                             Err(e) => return Err(Return(e)),
                         });
@@ -4983,6 +5000,8 @@ pub(crate) struct OperandScope<'n,'v> {
     pub names: &'n Symbols<Value>,
     pub lane: Option<(&'v [u8], u64)>,
     pub env: EvalScope<'v>,
+    #[cfg(verus_keep_ghost)]
+    pub expected: Ghost<(Option<Scope<'v>>,u64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -4993,6 +5012,17 @@ pub(crate) struct EvalScope<'v> {
     pub width: u16,
     pub prior: Option<Scope<'v>>,
     pub mode: u64,
+}
+
+impl<'v> EvalScope<'v> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.types == self.types, r.binding == self.binding, r.width == self.width,
+            r.pair == self.pair, r.mode == request.mode,
+            r.prior == if request.calls { self.prior } else { None },
+    ))]
+    fn for_read(self, request: ReadPlan) -> Self {
+        Self { prior: if request.calls { self.prior } else { None }, mode: request.mode, ..self }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5017,6 +5047,7 @@ verus! {
     impl OperandScope<'_,'_> {
         pub closed spec fn ready(&self) -> bool {
             &&& self.names.valid() && self.env.ready()
+            &&& (self.env.prior,self.env.mode) == self.expected@
             &&& forall|key:Seq<u8>| match #[trigger] self.names.binding(key) {
                 Some(v) => v.lanes.len() > 0 && v.bits <= 4096,
                 None => true,
@@ -6287,14 +6318,14 @@ verus! {
             #[trigger] scope.exposes(src.names,src.lane,names,lane)
             && #[trigger] hands_off(op,start.position,out)
             && operand_read(stack,stack,start,end,&names,lane,env.binding,env.pair,
-                scope.bits > 0,env.prior.is_some(),env.mode,op)
+                scope.bits > 0,src.expected@.0.is_some(),src.expected@.1,op)
     }
 
     proof fn connect_read<'a,'s>(stack: Expression<'s>, start: Cursor<'a>, end: Cursor<'a>,
         src: &OperandScope<'_,'s>, scope: &Lexical<'a>, names: Visible<'_>,
         lane: Option<(&[u8],u64)>, op: Operand<'a,'_>, out: Fetched<'a,'_,'s>)
         requires
-            scope.exposes(src.names,src.lane,names,lane),
+            src.ready(), scope.exposes(src.names,src.lane,names,lane),
             hands_off(op,start.position,out),
             operand_read(stack,stack,start,end,&names,lane,src.env.binding,src.env.pair,
                 scope.bits > 0,src.env.prior.is_some(),src.env.mode,op),
@@ -6472,7 +6503,7 @@ impl<'s> Expression<'s> {
             if !matches!(item,Operand::Read) {
                 assert(*old(self) == *self);
                 assert(operand_read(*old(self),*old(self),*old(c),*c,&names,lane,src.env.binding,
-                    src.env.pair,folding,src.env.prior.is_some(),src.env.mode,item));
+                    src.env.pair,folding,src.expected@.0.is_some(),src.expected@.1,item));
             }
         }
         let task = match item {
@@ -6511,7 +6542,7 @@ impl<'s> Expression<'s> {
                 let result = self.read_call(c,src.env.prior,name,path,token);
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert(call_read(src.env.prior,name,path,old(c).position,mid@,*self,result));
+                    assert(call_read(src.expected@.0,name,path,old(c).position,mid@,*self,result));
                 }
                 let pending = result?;
                 #[cfg(verus_keep_ghost)]
@@ -8121,7 +8152,8 @@ impl<'a> Cursor<'a> {
                         type_suffix(start,start,*self);
                     }
                     let error = match action {
-                        2 => match f.reader.predicate(self,&mut f.used) {
+                        2 => match f.reader.predicate(self,&mut f.used,
+                            read_plan(generated_validation::omega_branch([0,40]).1)) {
                             Ok(rows) => {
                                 #[cfg(verus_keep_ghost)]
                                 proof! { assert(rows.names@ == head@.unwrap().0.input.symbols); }
@@ -8257,15 +8289,15 @@ impl Definition {
             &&& final(reader).store.pinned() == (final(reader).store.ordered@,h[j].3,old(reader).store.base)
             &&& final(post).tokens.len() == 0
             &&& rows.len() == h.len() && h.len() == if pair { 3int } else { 1 }
-            &&& h[j].0 == Phase::Block(true,j as u64,false) && h[j].2.is_some()
+            &&& h[j].0 == Phase::Block(j as u64,block_read(j as u64)) && h[j].2.is_some()
             &&& output_words(h[j].2.unwrap(),ret,v) && o.result == v.lanes
             &&& rows[0].0 == equality_clause(!pair) && publishes(rows[0].1,names,key@,v)
             &&& rows[0].2 == o.post && o.post.len() > 0 && rows[0].3@ == d.guard@
             &&& if pair {
                 let f = rows[1].1.values@.last();
-                &&& h[0].0 == Phase::Guard && h[0].1 == Some(d.guard)
+                &&& h[0].0 == Phase::Clause(predicate_read()) && h[0].1 == Some(d.guard)
                 &&& h[0].3 == d.prefix && d.prefix >= prefix
-                &&& h[2].0 == Phase::Block(false,2,true) && h[2].3 == 0 && h[2].2.is_some()
+                &&& h[2].0 == Phase::Block(2,block_read(2)) && h[2].3 == 0 && h[2].2.is_some()
                 &&& output_words(h[2].2.unwrap(),ret,f) && o.fallback == f.lanes
                 &&& all_available(f.lanes@) && publishes(rows[1].1,names,key@,f)
                 &&& rows[1].0 == complement_clause() && rows[2].0 == fallback_clause()
@@ -8357,7 +8389,7 @@ verus! {
     type Bindings = (Symbols<Value>,Seq<u8>,Value,Option<Value>);
 
     impl Procedure {
-        pub closed spec fn contract_prefix(&self, rows: Seq<(ContractRead,Symbols<Value>,Conditions,Conditions,usize)>,
+        pub closed spec fn contract_prefix(&self, rows: Seq<(ReadPlan,Symbols<Value>,Conditions,Conditions,usize)>,
             initial: Bindings, pair: bool, done: u64, names: &Symbols<Value>, spare: &Option<Value>,
             guard: Seq<(Atom,Atom)>, equations: &Conditions, otherwise: &Conditions, observed: usize) -> bool {
             let (base,key,success,fallback) = initial;
@@ -8650,21 +8682,24 @@ impl Procedure {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.calls == (row[0] == 1), r.mode == row[1], r.detached == (row[3] == 1), r.views == (row[4] == 1),
+))]
+fn read_plan(row: [u64;6]) -> ReadPlan {
+    ReadPlan { calls: row[0] == 1, mode: row[1], detached: row[3] == 1, views: row[4] == 1 }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 40 <= action <= 46,
     ensures r == operation(post,action),
 ))]
 fn branch(post: bool, action: u64) -> Phase {
-    let (_, [scope, mode, tag, detached, views]) = generated_validation::omega_branch([post as u64, action]);
-    match tag {
-        1 => Phase::Guard,
-        2 => Phase::Block(scope == 1, mode, detached == 1),
+    let row = generated_validation::omega_branch([post as u64, action]).1;
+    match row[2] {
+        2 => Phase::Block(row[5],read_plan(row)),
         4 => Phase::Countdown,
         5 => Phase::BadCountdown,
         6 => Phase::Bind,
-        7 => Phase::Clause(ContractRead {
-            calls: scope == 1, mode,
-            detached: detached == 1, views: views == 1,
-        }),
+        7 => Phase::Clause(read_plan(row)),
         _ => Phase::Finish,
     }
 }
