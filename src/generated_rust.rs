@@ -847,10 +847,10 @@ pub fn omega_arguments(x: [u64; 1]) -> (bool, [u64; 4]) {
                 let t279 = if (x[0] as int) <= (2u64 as int) { 93u64 as int } else { t278 as int };
                 let t280 = if (x[0] as int) <= (1u64 as int) { 41u64 as int } else { t279 as int };
                 let t281 = if (x[0] as int) <= (0u64 as int) { 41u64 as int } else { t280 as int };
-                r.1[0] == t60 && r.1[1] == t94 && r.1[2] == t123 && r.1[3] == t172 && r.1[4] == t218 && r.1[5] == t251 && r.1[6] == t277 && r.1[7] == t281
+                r.1[0] == 8u64 && r.1[1] == t60 && r.1[2] == t94 && r.1[3] == t123 && r.1[4] == t172 && r.1[5] == t218 && r.1[6] == t251 && r.1[7] == t277 && r.1[8] == t281
             },
 ))]
-pub fn omega_contract_rows(x: [u64; 1]) -> (bool, [u64; 8]) {
+pub fn omega_contract_rows(x: [u64; 1]) -> (bool, [u64; 9]) {
     assert!(x[0] <= 128u64);
     let t0 = if x[0] <= 60u64 { 10u64 } else { 0u64 };
     let t1 = if x[0] <= 59u64 { 44u64 } else { t0 };
@@ -1134,7 +1134,7 @@ pub fn omega_contract_rows(x: [u64; 1]) -> (bool, [u64; 8]) {
     let t279 = if x[0] <= 2u64 { 93u64 } else { t278 };
     let t280 = if x[0] <= 1u64 { 41u64 } else { t279 };
     let t281 = if x[0] <= 0u64 { 41u64 } else { t280 };
-    (true, [t60, t94, t123, t172, t218, t251, t277, t281])
+    (true, [8u64, t60, t94, t123, t172, t218, t251, t277, t281])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1450,10 +1450,10 @@ pub fn omega_contract_rows(x: [u64; 1]) -> (bool, [u64; 8]) {
                 let t306 = if (x[0] as int) <= (2u64 as int) { 32u64 as int } else { t305 as int };
                 let t307 = if (x[0] as int) <= (1u64 as int) { 32u64 as int } else { t306 as int };
                 let t308 = if (x[0] as int) <= (0u64 as int) { 32u64 as int } else { t307 as int };
-                r.1[0] == t49 && r.1[1] == t65 && r.1[2] == t84 && r.1[3] == t168 && r.1[4] == t235 && r.1[5] == t270 && r.1[6] == t291 && r.1[7] == t308
+                r.1[0] == 16u64 && r.1[1] == t49 && r.1[2] == t65 && r.1[3] == t84 && r.1[4] == t168 && r.1[5] == t235 && r.1[6] == t270 && r.1[7] == t291 && r.1[8] == t308
             },
 ))]
-pub fn omega_body_rows(x: [u64; 1]) -> (bool, [u64; 8]) {
+pub fn omega_body_rows(x: [u64; 1]) -> (bool, [u64; 9]) {
     assert!(x[0] <= 128u64);
     let t0 = if x[0] <= 49u64 { 10u64 } else { 0u64 };
     let t1 = if x[0] <= 48u64 { 123u64 } else { t0 };
@@ -1764,7 +1764,7 @@ pub fn omega_body_rows(x: [u64; 1]) -> (bool, [u64; 8]) {
     let t306 = if x[0] <= 2u64 { 32u64 } else { t305 };
     let t307 = if x[0] <= 1u64 { 32u64 } else { t306 };
     let t308 = if x[0] <= 0u64 { 32u64 } else { t307 };
-    (true, [t49, t65, t84, t168, t235, t270, t291, t308])
+    (true, [16u64, t49, t65, t84, t168, t235, t270, t291, t308])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2066,10 +2066,10 @@ pub fn omega_body_rows(x: [u64; 1]) -> (bool, [u64; 8]) {
                 let t292 = if (x[0] as int) <= (2u64 as int) { 32u64 as int } else { t291 as int };
                 let t293 = if (x[0] as int) <= (1u64 as int) { 32u64 as int } else { t292 as int };
                 let t294 = if (x[0] as int) <= (0u64 as int) { 32u64 as int } else { t293 as int };
-                r.1[0] == t39 && r.1[1] == t65 && r.1[2] == t106 && r.1[3] == t122 && r.1[4] == t172 && r.1[5] == t209 && r.1[6] == t294
+                r.1[0] == 24u64 && r.1[1] == t39 && r.1[2] == t65 && r.1[3] == t106 && r.1[4] == t122 && r.1[5] == t172 && r.1[6] == t209 && r.1[7] == t294
             },
 ))]
-pub fn omega_statement_rows(x: [u64; 1]) -> (bool, [u64; 7]) {
+pub fn omega_statement_rows(x: [u64; 1]) -> (bool, [u64; 8]) {
     assert!(x[0] <= 128u64);
     let t0 = if x[0] <= 39u64 { 10u64 } else { 0u64 };
     let t1 = if x[0] <= 38u64 { 59u64 } else { t0 };
@@ -2366,7 +2366,7 @@ pub fn omega_statement_rows(x: [u64; 1]) -> (bool, [u64; 7]) {
     let t292 = if x[0] <= 2u64 { 32u64 } else { t291 };
     let t293 = if x[0] <= 1u64 { 32u64 } else { t292 };
     let t294 = if x[0] <= 0u64 { 32u64 } else { t293 };
-    (true, [t39, t65, t106, t122, t172, t209, t294])
+    (true, [24u64, t39, t65, t106, t122, t172, t209, t294])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2755,10 +2755,10 @@ pub fn omega_operand(x: [u64; 1]) -> (bool, [u64; 7]) {
                 let t269 = if (x[0] as int) <= (2u64 as int) { 32u64 as int } else { t268 as int };
                 let t270 = if (x[0] as int) <= (1u64 as int) { 32u64 as int } else { t269 as int };
                 let t271 = if (x[0] as int) <= (0u64 as int) { 32u64 as int } else { t270 as int };
-                r.1[0] == t23 && r.1[1] == t77 && r.1[2] == t158 && r.1[3] == t221 && r.1[4] == t271
+                r.1[0] == 31u64 && r.1[1] == t23 && r.1[2] == t77 && r.1[3] == t158 && r.1[4] == t221 && r.1[5] == t271
             },
 ))]
-pub fn omega_wide_rows(x: [u64; 1]) -> (bool, [u64; 5]) {
+pub fn omega_wide_rows(x: [u64; 1]) -> (bool, [u64; 6]) {
     assert!(x[0] <= 128u64);
     let t0 = if x[0] <= 23u64 { 10u64 } else { 0u64 };
     let t1 = if x[0] <= 22u64 { 59u64 } else { t0 };
@@ -3032,7 +3032,7 @@ pub fn omega_wide_rows(x: [u64; 1]) -> (bool, [u64; 5]) {
     let t269 = if x[0] <= 2u64 { 32u64 } else { t268 };
     let t270 = if x[0] <= 1u64 { 32u64 } else { t269 };
     let t271 = if x[0] <= 0u64 { 32u64 } else { t270 };
-    (true, [t23, t77, t158, t221, t271])
+    (true, [31u64, t23, t77, t158, t221, t271])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3336,10 +3336,10 @@ pub fn omega_wide_rows(x: [u64; 1]) -> (bool, [u64; 5]) {
                 let t294 = if (x[0] as int) <= (2u64 as int) { 32u64 as int } else { t293 as int };
                 let t295 = if (x[0] as int) <= (1u64 as int) { 32u64 as int } else { t294 as int };
                 let t296 = if (x[0] as int) <= (0u64 as int) { 32u64 as int } else { t295 as int };
-                r.1[0] == t109 && r.1[1] == t215 && r.1[2] == t296
+                r.1[0] == 36u64 && r.1[1] == t109 && r.1[2] == t215 && r.1[3] == t296
             },
 ))]
-pub fn omega_low_rows(x: [u64; 1]) -> (bool, [u64; 3]) {
+pub fn omega_low_rows(x: [u64; 1]) -> (bool, [u64; 4]) {
     assert!(x[0] <= 128u64);
     let t0 = if x[0] <= 109u64 { 10u64 } else { 0u64 };
     let t1 = if x[0] <= 108u64 { 59u64 } else { t0 };
@@ -3638,7 +3638,7 @@ pub fn omega_low_rows(x: [u64; 1]) -> (bool, [u64; 3]) {
     let t294 = if x[0] <= 2u64 { 32u64 } else { t293 };
     let t295 = if x[0] <= 1u64 { 32u64 } else { t294 };
     let t296 = if x[0] <= 0u64 { 32u64 } else { t295 };
-    (true, [t109, t215, t296])
+    (true, [36u64, t109, t215, t296])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3927,10 +3927,10 @@ pub fn omega_low_rows(x: [u64; 1]) -> (bool, [u64; 3]) {
                 let t279 = if (x[0] as int) <= (2u64 as int) { 32u64 as int } else { t278 as int };
                 let t280 = if (x[0] as int) <= (1u64 as int) { 32u64 as int } else { t279 as int };
                 let t281 = if (x[0] as int) <= (0u64 as int) { 32u64 as int } else { t280 as int };
-                r.1[0] == t70 && r.1[1] == t140 && r.1[2] == t222 && r.1[3] == t281
+                r.1[0] == 39u64 && r.1[1] == t70 && r.1[2] == t140 && r.1[3] == t222 && r.1[4] == t281
             },
 ))]
-pub fn omega_flag_rows(x: [u64; 1]) -> (bool, [u64; 4]) {
+pub fn omega_flag_rows(x: [u64; 1]) -> (bool, [u64; 5]) {
     assert!(x[0] <= 128u64);
     let t0 = if x[0] <= 70u64 { 10u64 } else { 0u64 };
     let t1 = if x[0] <= 69u64 { 59u64 } else { t0 };
@@ -4214,6 +4214,6 @@ pub fn omega_flag_rows(x: [u64; 1]) -> (bool, [u64; 4]) {
     let t279 = if x[0] <= 2u64 { 32u64 } else { t278 };
     let t280 = if x[0] <= 1u64 { 32u64 } else { t279 };
     let t281 = if x[0] <= 0u64 { 32u64 } else { t280 };
-    (true, [t70, t140, t222, t281])
+    (true, [39u64, t70, t140, t222, t281])
 }
 

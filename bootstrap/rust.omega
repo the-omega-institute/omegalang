@@ -124,10 +124,11 @@ fn arguments(row:U64) -> Reg[4]
     return select(row==6,[2,1,0,0],select(row==16,[3,0,1,2],plain));
 }
 
-// Rows 8..23. Row 9 wraps a predicate prefix and its condition.
-fn contract_rows(i:U64) -> Reg[8]
+// Each group starts with its first row number, followed by the bytes
+// at position i. Row 9 wraps a predicate prefix and its condition.
+fn contract_rows(i:U64) -> Reg[9]
     witness(i=7) requires i<=128
-    ensures result==[
+    ensures result==[8,
         byte(i,"#[cfg_attr(verus_keep_ghost, verus_spec(r =>\n    requires @,\n"),
         byte(i,"{\n@                @\n            }"),
         byte(i,"    ensures r.0, r.1[0] < @,\n"),
@@ -137,7 +138,7 @@ fn contract_rows(i:U64) -> Reg[8]
         byte(i,"            !r.0 ==> (@),\n"),
         byte(i,"))]\n")]
 {
-    return [
+    return [8,
         byte(i,"#[cfg_attr(verus_keep_ghost, verus_spec(r =>\n    requires @,\n"),
         byte(i,"{\n@                @\n            }"),
         byte(i,"    ensures r.0, r.1[0] < @,\n"),
@@ -148,9 +149,9 @@ fn contract_rows(i:U64) -> Reg[8]
         byte(i,"))]\n")];
 }
 
-fn body_rows(i:U64) -> Reg[8]
+fn body_rows(i:U64) -> Reg[9]
     witness(i=7) requires i<=128
-    ensures result==[
+    ensures result==[16,
         byte(i,"pub fn omega_@(x: [u64; @]) -> (bool, [u64; @]) {\n"),
         byte(i,"    assert!(@);\n"),
         byte(i,"    let mut x = x;\n"),
@@ -160,21 +161,21 @@ fn body_rows(i:U64) -> Reg[8]
         byte(i,"    assert!(@ <= @);\n"),
         byte(i,"    (true, @)\n}\n\n")]
 {
-    return [
+    return [16,
         byte(i,"pub fn omega_@(x: [u64; @]) -> (bool, [u64; @]) {\n"),
         byte(i,"    assert!(@);\n"),
         byte(i,"    let mut x = x;\n"),
         byte(i,"    #[cfg_attr(verus_keep_ghost, verus_spec(invariant x[0] <= @, decreases x[0],))]\n"),
         byte(i,"    while x[0] >= @u64 { x[0] = x[0].checked_sub(@u64).unwrap(); }\n"),
-byte(i,"    if !(@) { return (false, @); }\n"),
+        byte(i,"    if !(@) { return (false, @); }\n"),
         byte(i,"    assert!(@ <= @);\n"),
         byte(i,"    (true, @)\n}\n\n")];
 }
 
 // Rows 24..30: executable scalars, identity and mathematical scalars.
-fn statement_rows(i:U64) -> Reg[7]
+fn statement_rows(i:U64) -> Reg[8]
     witness(i=7) requires i<=128
-    ensures result==[
+    ensures result==[24,
         byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
         byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
         byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
@@ -183,7 +184,7 @@ fn statement_rows(i:U64) -> Reg[7]
         byte(i,"                let t@ = (@ as int) - (@ as int);\n"),
         byte(i,"                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")]
 {
-    return [
+    return [24,
         byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
         byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
         byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
@@ -222,16 +223,16 @@ fn operand(kind:U64) -> Reg[7]
 }
 
 // Rows 31..42: bit check, widened expressions, low words and flags.
-fn wide_rows(i:U64) -> Reg[5]
+fn wide_rows(i:U64) -> Reg[6]
     witness(i=7) requires i<=128
-    ensures result==[
+    ensures result==[31,
         byte(i,"    assert!(@ <= 1u64);\n"),
         byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
         byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
         byte(i,"                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
         byte(i,"                let w@ = (@ as int) - (@ as int) - (@ as int);\n")]
 {
-    return [
+    return [31,
         byte(i,"    assert!(@ <= 1u64);\n"),
         byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
         byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
@@ -239,28 +240,28 @@ fn wide_rows(i:U64) -> Reg[5]
         byte(i,"                let w@ = (@ as int) - (@ as int) - (@ as int);\n")];
 }
 
-fn low_rows(i:U64) -> Reg[3]
+fn low_rows(i:U64) -> Reg[4]
     witness(i=7) requires i<=128
-    ensures result==[
+    ensures result==[36,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
         byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")]
 {
-    return [
+    return [36,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
         byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")];
 }
 
-fn flag_rows(i:U64) -> Reg[4]
+fn flag_rows(i:U64) -> Reg[5]
     witness(i=7) requires i<=128
-    ensures result==[
+    ensures result==[39,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
         byte(i,"                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n")]
 {
-    return [
+    return [39,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
