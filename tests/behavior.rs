@@ -14212,8 +14212,8 @@ fn fold_accumulator_as_an_index_tracks_only_the_previous_round() {
 fn fold_binding_rejects_stale_rounds_and_wrong_widths() {
     use column::ir::generated_terminal::omega_resume;
     // A new fold need not inherit the previous span's cursor.
-    assert_eq!(omega_resume([0, 64, 1, 0, 1, 4, 4, 3]), (true, [1, 1]));
-    assert_eq!(omega_resume([63, 63, 2, 62, 1, 64, 64, 1]), (true, [2, 64]));
+    assert_eq!(omega_resume([0, 64, 1, 0, 1, 4, 4, 3]), (true, [1, 1, 1, 0]));
+    assert_eq!(omega_resume([63, 63, 2, 62, 1, 64, 64, 1]), (true, [2, 64, 0, 1]));
     for args in [
         [1, 1, 2, 1, 1, 4, 4, 3], // repeated accumulator
         [2, 2, 2, 0, 1, 4, 4, 3], // missing accumulator
