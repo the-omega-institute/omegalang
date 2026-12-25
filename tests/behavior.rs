@@ -2618,6 +2618,47 @@ fn isolated_translation_propagates_the_first_parse_or_witness_failure() {
     let unfinished = format!("{bad} {good} fn");
     assert!(matches!(translate(&unfinished), Err(column::TranslationError::Parse(e))
         if e == front::parse(&unfinished).unwrap_err()));
+
+    let defs = front::parse(&format!("{good} {bad}")).unwrap();
+    let units = column::backend_functions(&defs);
+    let plan = column::outputs(true, false, false, units.len()).unwrap();
+    let mut at = 0;
+    assert!(matches!(plan.render_next(&mut at,&units,proof::templates(),native::templates(),b"",b""),
+        Err(column::TranslationError::Proof(column::UnitError::Row(1,_)))));
+    assert_eq!(at, 0);
+}
+
+#[test]
+fn shared_rust_writer_applies_the_byte_limit_before_advancing() {
+    let source = "fn n(x:U64)->U64 witness(x=1) requires x<=1 ensures result==x {return x;}";
+    let mut f = front::parse(source).unwrap().remove(0);
+    let mut last = front::parse(source).unwrap().remove(0);
+    let count = 256;
+    let base: Vec<_> = (0..count).map(|_| f.backend()).collect();
+    let room = column::OUTPUT_BYTES - native::file(&base, column::RustFile::Driver).len();
+    f.name = "n".repeat(1 + room / count);
+    last.name = format!("{}{}", f.name, "n".repeat(room % count));
+    let plan = column::outputs(true, false, false, count).unwrap();
+    for extra in 0..=1 {
+        if extra == 1 {
+            last.name.push('n');
+        }
+        let units: Vec<_> = (1..count).map(|_| f.backend())
+            .chain(std::iter::once(last.backend())).collect();
+        let mut at = 2;
+        let result = plan.render_next(&mut at,&units,proof::templates(),native::templates(),b"",b"");
+        if extra == 0 {
+            let Ok(Some(column::SourceOutput::Rust(slot, bytes))) = result else {
+                panic!("the driver fits at the byte limit");
+            };
+            assert_eq!(column::OUTPUTS[slot], "driver.rs");
+            assert_eq!(bytes.len(), column::OUTPUT_BYTES);
+            assert_eq!(at, 3);
+        } else {
+            assert!(matches!(result, Err(column::TranslationError::Capacity(3))));
+            assert_eq!(at, 2);
+        }
+    }
 }
 
 #[test]
@@ -7746,8 +7787,15 @@ fn expression_reduction_owns_only_its_separators() {
                     (_, 11) => (Update, 0),
                     _ => (Reject, 0),
                 };
-                assert_eq!(c.reduction(state,reg,pending,ready), expected,
+                let plan = c.reduction(state,reg,pending,ready);
+                assert_eq!((plan.action,plan.consume), expected,
                     "{text:?} in state {state}, flags {flags}");
+                assert_eq!(plan.exit(true), 0);
+                assert_eq!(plan.exit(false), match expected.0 {
+                    Resume | Select(_) | Lane | Byte | Argument => 1,
+                    Start(_) | Update => 2,
+                    _ => 0,
+                });
             }
         }
     }

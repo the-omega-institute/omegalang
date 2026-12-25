@@ -9,9 +9,8 @@ use crate::{
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
 // The L0 name table already contains eight primitive terms and sixteen definitions.
 pub const TRACE_CELLS: usize = 4096 - 24;
-pub const OUTPUT_BYTES: usize = 4096 * 2048;
 
-pub(crate) use column::input_range;
+pub(crate) use column::{input_range, OUTPUT_BYTES};
 
 // verus-boundary e7b5d87a7f5f179c6f849b0dd0120cae8169feba8c8e6047843026e4b1b10abb Share the unguarded endpoints with sampling, including conflicts for the draw to reject.
 pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
@@ -52,23 +51,28 @@ fn validation_error(f: &column::BackendFunction, error: column::ValidationError)
     }
 }
 
-const TACTIC: &[u8] = include_bytes!("../tactics/omega_norm.mm1");
+pub(crate) const TACTIC: &[u8] = include_bytes!("../tactics/omega_norm.mm1");
 
-// verus-boundary 276d3acd5064fb13e708fc5c0c43ed24797f538be35535aa0d9b40306c1d6527 Cache the generated proof layouts independently of the function and inputs.
-fn templates() -> &'static column::ProofTemplates {
+// verus-boundary cf31d30887c67fd7619919605c701407a129edcc279a11f24a3a9ae0c5823be0 Cache the generated proof layouts independently of the function and inputs.
+pub(crate) fn templates() -> &'static column::ProofTemplates {
     static TABLE: std::sync::OnceLock<column::ProofTemplates> = std::sync::OnceLock::new();
     TABLE.get_or_init(column::proof_templates)
 }
 
-// verus-boundary d019fb537e7831f607fd75757bc01bbe338f1226c79fe9d29c456024635c4204 Supply the verified ordered table to proof generation and format the first error.
+// verus-boundary 4403b3903dde59ef12fc072a686e0d7a825a3ddd5957a8f959980bbde71e2966 Format the first failure against the same definition table.
+pub(crate) fn unit_error(units: &[column::BackendFunction<'_>], error: column::UnitError) -> String {
+    match error {
+        column::UnitError::Pair(err) => pair_error(err),
+        column::UnitError::Invalid(i, err) => validation_error(&units[i], err),
+        column::UnitError::Row(i, err) => row_error(&units[i].source.name, err),
+        column::UnitError::Block(i, err) => block_error(&units[i].source.name, err),
+    }
+}
+
+#[cfg(test)]
 pub fn generate(genesis: &str, units: &[column::BackendFunction]) -> Result<(String, String)> {
     let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, units)
-        .map_err(|e| match e {
-            column::UnitError::Pair(err) => pair_error(err),
-            column::UnitError::Invalid(i, err) => validation_error(&units[i], err),
-            column::UnitError::Row(i, err) => row_error(&units[i].source.name, err),
-            column::UnitError::Block(i, err) => block_error(&units[i].source.name, err),
-        })?;
+        .map_err(|e| unit_error(units, e))?;
     proof_text(pair)
 }
 
@@ -248,8 +252,8 @@ fn block_error(label: &str, error: BlockError) -> String {
     }
 }
 
-// verus-boundary 45892c4288df52d14bb811bd4b0511cd3539fc6929781aa815307aac124462a9 Check the two byte streams at the UTF-8 boundary.
-fn proof_text((target, proof): (Vec<u8>, Vec<u8>)) -> Result<(String, String)> {
+// verus-boundary 845915b01338e12d55395eecfc6d4ef6839bdb50828b775c6642e0c979a91a81 Check the two byte streams at the UTF-8 boundary.
+pub(crate) fn proof_text((target, proof): (Vec<u8>, Vec<u8>)) -> Result<(String, String)> {
     let text = |bytes| String::from_utf8(bytes).map_err(|_| "PROOF_GAP: invalid cell name");
     Ok((text(target)?, text(proof)?))
 }

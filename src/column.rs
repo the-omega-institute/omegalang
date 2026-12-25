@@ -18,9 +18,16 @@ pub(crate) enum TranslationError {
     Parse(String),
     Proof(UnitError),
     Layout(usize, (usize,usize,bool)),
+    Capacity(usize),
 }
 
+pub const OUTPUT_BYTES: usize = 4096 * 2048;
 pub(crate) type SourceFiles = Vec<(usize, Vec<u8>)>;
+
+pub(crate) enum SourceOutput {
+    Proof(ProofFiles, (Vec<u8>, Vec<u8>)),
+    Rust(usize, Vec<u8>),
+}
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -51,20 +58,66 @@ verus! {
         exists|fs: &[BackendFunction], p: Templates, t: Templates|
             #[trigger] translation(fs,exports,p,t,genesis,tactic,files)
     }
+
+    impl OutputPlan {
+        closed spec fn writer_at(&self, at: usize) -> Option<Writer> {
+            if at == 4 { None } else { self.writers[at as int] }
+        }
+    }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires valid_functions(fs), slot < 10,
-    ensures r.is_ok() ==> r.unwrap().0 == slot &&
-        source_rendered(fs,t@,mode,r.unwrap().1@),
-))]
-fn source_file(fs: &[BackendFunction<'_>], t: &RustTemplates, slot: usize, mode: RustFile)
-    -> Result<(usize,Vec<u8>),TranslationError>
-{
-    let mut bytes = Vec::new();
-    match write_file(&mut bytes,t,fs,mode) {
-        Ok(()) => Ok((slot,bytes)),
-        Err(e) => Err(TranslationError::Layout(slot,e)),
+impl OutputPlan {
+    // Produce one complete output before the host requests another writer.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires *old(at) <= 4,
+            forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source),
+            match self.writer_at(*old(at)) {
+                Some(Writer::Rust(slot,_)) => slot < 10 && valid_functions(fs),
+                _ => true,
+            },
+        ensures match (self.writer_at(*old(at)),r) {
+            (None,Ok(None)) => *final(at) == *old(at),
+            (Some(Writer::Proof(slots)),Ok(Some(SourceOutput::Proof(got,(mm0,mm1))))) =>
+                got == slots && *final(at) == *old(at)+1 && valid_functions(fs)
+                    && complete_proofs(p@,fs,genesis@,tactic@,mm0@,mm1@),
+            (Some(Writer::Rust(slot,mode)),Ok(Some(SourceOutput::Rust(got,bytes)))) =>
+                got == slot && *final(at) == *old(at)+1 && bytes.len() <= OUTPUT_BYTES
+                    && source_rendered(fs,t@,mode,bytes@),
+            (Some(Writer::Proof(_)),Err(TranslationError::Proof(_))) => *final(at) == *old(at),
+            (Some(Writer::Rust(slot,_)),Err(TranslationError::Layout(got,_))) |
+            (Some(Writer::Rust(slot,_)),Err(TranslationError::Capacity(got))) =>
+                got == slot && *final(at) == *old(at),
+            _ => false,
+        },
+    ))]
+    pub(crate) fn render_next(&self, at: &mut usize, fs: &[BackendFunction<'_>],
+        p: &ProofTemplates, t: &RustTemplates, genesis: &[u8], tactic: &[u8])
+        -> Result<Option<SourceOutput>,TranslationError>
+    {
+        let mut cursor = *at;
+        let output = match self.next_writer(&mut cursor) {
+            Some(Writer::Proof(slots)) => {
+                #[cfg(verus_keep_ghost)]
+                let mut log = verus_exec_expr!(Ghost(Seq::empty()));
+                match write_proofs(p,genesis,tactic,fs,#[cfg(verus_keep_ghost)] &mut log) {
+                    Ok(pair) => SourceOutput::Proof(slots,pair),
+                    Err(e) => return Err(TranslationError::Proof(e)),
+                }
+            }
+            Some(Writer::Rust(slot,mode)) => {
+                let mut bytes = Vec::new();
+                if let Err(e) = write_file(&mut bytes,t,fs,mode) {
+                    return Err(TranslationError::Layout(slot,e));
+                }
+                if byte_space(1,0,bytes.len()) != 1 {
+                    return Err(TranslationError::Capacity(slot));
+                }
+                SourceOutput::Rust(slot,bytes)
+            }
+            None => return Ok(None),
+        };
+        *at = cursor;
+        Ok(Some(output))
     }
 }
 
@@ -118,14 +171,8 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(4-at);
-        match plan.next_writer(&mut at) {
-            Some(Writer::Proof(slots)) => {
-                #[cfg(verus_keep_ghost)]
-                let mut log = verus_exec_expr!(Ghost(Seq::empty()));
-                let (mm0,mm1) = match write_proofs(&p,genesis,tactic,fs,#[cfg(verus_keep_ghost)] &mut log) {
-                    Ok(pair) => pair,
-                    Err(e) => return Err(TranslationError::Proof(e)),
-                };
+        match plan.render_next(&mut at,fs,&p,&t,genesis,tactic)? {
+            Some(SourceOutput::Proof(slots,(mm0,mm1))) => {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(files.len() == 0 && at == 1); }
                 #[cfg(verus_keep_ghost)]
@@ -140,12 +187,12 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
                     assert(complete_proofs(p@,fs,genesis@,tactic@,target@,proof@));
                 }
             }
-            Some(Writer::Rust(slot,mode)) => {
+            Some(SourceOutput::Rust(slot,bytes)) => {
                 #[cfg(verus_keep_ghost)]
                 let before: Ghost<Seq<(usize,Vec<u8>)>> = verus_exec_expr!(Ghost(files@));
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(complete_proofs(p@,fs,genesis@,tactic@,before@[0].1@,before@[1].1@)); }
-                files.push(source_file(fs,&t,slot,mode)?);
+                files.push((slot,bytes));
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(ext_equal(files@.take(before@.len() as int),before@));

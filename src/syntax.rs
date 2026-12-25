@@ -4599,7 +4599,7 @@ fn register_item(
         !fold ==> ext_equal(r, [8u64,31,5]),
 ))]
 fn operand_form(fold: bool) -> [u64; 3] {
-    generated_terminal::omega_form([fold as u64]).1
+    generated_operand::omega_form([fold as u64]).1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4608,8 +4608,49 @@ pub(crate) enum Child {
     Save(u64), Select(bool), Lane, Byte, Argument, Start(u64), Update,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Reduction {
+    pub(crate) action: Child,
+    pub(crate) consume: usize,
+    pub(crate) kind: u64,
+}
+
+impl Reduction {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.kind == child_kind(self.action),
+        ensures r == if more { 0int } else { match self.action {
+            Child::Resume | Child::Select(_) | Child::Lane | Child::Byte | Child::Argument => 1,
+            Child::Start(_) | Child::Update => 2,
+            _ => 0,
+        } },
+    ))]
+    pub(crate) fn exit(self, more: bool) -> u64 {
+        generated_terminal::omega_unwind([self.kind, more as u64]).1[0]
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub(crate) closed spec fn child_kind(action: Child) -> u64 {
+        match action {
+            Child::Reject => 0,
+            Child::Return => 1,
+            Child::Resume => 2,
+            Child::InvalidComparison => 3,
+            Child::Save(_) => 4,
+            Child::Select(_) => 7,
+            Child::Lane => 8,
+            Child::Byte => 9,
+            Child::Argument => 10,
+            Child::Start(_) => 11,
+            Child::Update => 16,
+            Child::Extend(Op::Add) => 17,
+            Child::Extend(Op::Sub) => 18,
+            Child::Apply => 19,
+            Child::Fetch => 20,
+        }
+    }
+
     pub(crate) closed spec fn reduce_at(state: u64, mark: u64, reg: bool,
             pending: bool, ready: bool) -> (Child,usize) {
         if !ready { (Child::Fetch,0) }
@@ -4638,11 +4679,12 @@ verus! {
 impl Cursor<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires 1 <= state <= 14,
-        ensures r == reduce_at(state,head_mark(self.tokens@,0),reg,pending,ready),
-            r.1 <= self.tokens.len(), r.1 <= 1, (r.0 is Fetch) == !ready,
+        ensures (r.action,r.consume) == reduce_at(state,head_mark(self.tokens@,0),reg,pending,ready),
+            r.kind == child_kind(r.action),
+            r.consume <= self.tokens.len(), r.consume <= 1, (r.action is Fetch) == !ready,
     ))]
     pub(crate) fn reduction(&self, state: u64, reg: bool,
-            pending: bool, ready: bool) -> (Child,usize) {
+            pending: bool, ready: bool) -> Reduction {
         let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
         let (_, [action,count]) = generated_expr::omega_reduction([
             state, mark, reg as u64, pending as u64, ready as u64,
@@ -4665,7 +4707,7 @@ impl Cursor<'_> {
             19 => Child::Apply,
             _ => Child::Fetch,
         };
-        (step,count as usize)
+        Reduction { action: step, consume: count as usize, kind }
     }
 }
 
@@ -5166,6 +5208,18 @@ enum ExprStep<'a,'s> {
     Fold(Option<usize>, Value),
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn expression_closes(step: ExprStep<'_,'_>) -> bool {
+        match step {
+            ExprStep::Resume(_) | ExprStep::Request(EvalRequest::Select(..)) |
+            ExprStep::Request(EvalRequest::Read(..)) | ExprStep::Request(EvalRequest::Inline(..)) |
+            ExprStep::Fold(None, _) => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum ExprError<'s> {
     Argument(usize, usize, &'s Compiled), InvalidCall, Seed, Update(usize),
@@ -5449,16 +5503,25 @@ impl<'s> Expression<'s> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(),
-            plan == reduce_at(old(self).frame.state,head_mark(old(c).tokens@,0),
+        requires old(self).valid(), old(scope).valid(),
+            (plan.action,plan.consume) == reduce_at(old(self).frame.state,head_mark(old(c).tokens@,0),
                 value.reg,old(self).frame.pending.is_some(),true),
-            plan.1 <= old(c).tokens.len(), !(plan.0 is Return),
+            plan.kind == child_kind(plan.action),
+            plan.consume <= old(c).tokens.len(), !(plan.action is Return),
             value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
-        ensures r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
-                && final(self).parents.len() <= old(self).parents.len(),
-            match plan.0 {
+        ensures final(scope).valid(), final(scope).outer == old(scope).outer, final(scope).rows == old(scope).rows,
+            if r matches Ok(ExprStep::Fold(None,_)) {
+                final(scope).bits == 0 && final(scope).current.is_none()
+            } else { *final(scope) == *old(scope) },
+            r.is_ok() ==> final(self).valid() && suffix_of(*old(c),*final(c))
+                && if expression_closes(r.unwrap()) {
+                    &&& old(self).parents.len() > 0
+                    &&& final(self).parents@ == old(self).parents@.drop_last()
+                    &&& final(self).frame == old(self).parents@.last()
+                } else { final(self).parents == old(self).parents },
+            match plan.action {
                 Child::Reject => r == Err(ExprError::Delimiter) && *final(c) == *old(c),
                 Child::Apply => matches!(r, Ok(ExprStep::Request(EvalRequest::Apply(..)))),
                 Child::Save(next) => r == Ok(ExprStep::Read)
@@ -5530,9 +5593,6 @@ impl<'s> Expression<'s> {
                 Err(_) => true,
                 Ok(step) => match step {
                     ExprStep::Resume(v) => {
-                        &&& old(self).parents.len() > 0
-                        &&& final(self).frame == old(self).parents@.last()
-                        &&& final(self).parents@ == old(self).parents@.drop_last()
                         &&& final(self).saved == old(self).saved
                         &&& final(c).position == old(c).position + 1
                         &&& v.lanes.len() > 0 && v.bits <= 4096
@@ -5571,8 +5631,6 @@ impl<'s> Expression<'s> {
                         &&& ts.len() > 0 && ts[0].operand == 5
                         &&& final(c).position == old(c).position + 1 && final(c).tokens@ == ts.skip(1)
                         &&& token == old(self).frame.token && final(self).saved == old(self).saved
-                        &&& final(self).frame == old(self).parents@.last()
-                        &&& final(self).parents@ == old(self).parents@.drop_last()
                         &&& done.closed() && match old(self).frame.work {
                             Work::Argument(prior, _) =>
                                 prior.schedule.done == prior.callee.params.len() && done.appended(*prior,value),
@@ -5588,13 +5646,8 @@ impl<'s> Expression<'s> {
                             Work::Fold(d,n,ty) => {
                                 &&& ts[0].operand == if d == 0 { 20int } else { 5 }
                                 &&& bound_value(value,ty,v) && d <= n && next.is_some() == (d < n)
-                                &&& match next {
-                                    Some(j) => j == d && j < n
-                                        && final(self).parents == old(self).parents
-                                        && final(self).frame.work == Work::Fold((d+1) as usize,n,ty),
-                                    None => final(self).frame == old(self).parents@.last()
-                                        && final(self).parents@ == old(self).parents@.drop_last(),
-                                }
+                                &&& next.is_some() ==> next.unwrap() == d && d < n
+                                    && final(self).frame.work == Work::Fold((d+1) as usize,n,ty)
                             },
                             _ => false,
                         }
@@ -5605,8 +5658,6 @@ impl<'s> Expression<'s> {
                         &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
                         &&& p[0] == value && p[1] == s[s.len()-1]
                         &&& p[2] == s[s.len()-2] && p[3] == s[s.len()-3]
-                        &&& final(self).frame == old(self).parents@.last()
-                        &&& final(self).parents@ == old(self).parents@.drop_last()
                     },
                     ExprStep::Request(EvalRequest::Read(token,query)) => {
                         let ts = old(c).tokens@;
@@ -5618,8 +5669,6 @@ impl<'s> Expression<'s> {
                             _ => false,
                         }
                         &&& final(c).position == old(c).position + 3 && final(c).tokens@ == ts.skip(3)
-                        &&& final(self).frame == old(self).parents@.last()
-                        &&& final(self).parents@ == old(self).parents@.drop_last()
                         &&& final(self).saved == old(self).saved
                     },
                     ExprStep::Read => final(self).parents == old(self).parents
@@ -5628,16 +5677,15 @@ impl<'s> Expression<'s> {
                 },
             },
     ))]
-    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, plan: (Child,usize))
+    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, plan: Reduction, scope: &mut Lexical<'a>)
         -> Result<ExprStep<'a,'s>, ExprError<'s>>
     {
         let f = &mut self.frame;
         let at = c.position;
-        let tokens = c.tokens;
-        let (action,count) = plan;
-        if count != 0 {
-            c.tokens = &c.tokens[count..];
-            c.position += count;
+        let action = plan.action;
+        if plan.consume != 0 {
+            c.tokens = &c.tokens[plan.consume..];
+            c.position += plan.consume;
         }
         let step = match action {
             Child::Fetch | Child::Return => unreachable!(),
@@ -5740,12 +5788,13 @@ impl<'s> Expression<'s> {
                 }
             }
         };
-        // Pending arithmetic consumes nothing, even when the next token is a close.
-        let consumed = c.position - at;
-        let last = if consumed == 0 { 0 } else { tokens[consumed - 1].operand };
-        let again = matches!(step, ExprStep::Fold(Some(_), _));
-        if generated_terminal::omega_unwind([last, again as u64]).1[0] == 1 {
+        let more = matches!(step, ExprStep::Read | ExprStep::NextArgument | ExprStep::Fold(Some(_), _));
+        let exit = plan.exit(more);
+        if exit != 0 {
             self.restore();
+        }
+        if exit == 2 {
+            scope.close();
         }
         Ok(step)
     }
@@ -6742,7 +6791,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
         let reg = match &child { Some(v) => v.reg, None => false };
         let plan = c.reduction(stack.frame.state, reg,
             stack.frame.pending.is_some(), child.is_some());
-        let task = if let Child::Fetch = plan.0 {
+        let task = if let Child::Fetch = plan.action {
             let loaded = stack.fetch(c,&base,&scope,width,
                 #[cfg(verus_keep_ghost)] source)?;
             #[cfg(verus_keep_ghost)]
@@ -6767,14 +6816,14 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                 Fetched::Request(query) => query,
             }
         } else {
-            if let Child::Return = plan.0 {
+            if let Child::Return = plan.action {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(stack.parents.len() == 0 && stack.saved.len() == 0); }
                 return Ok(child.unwrap());
             }
             #[cfg(verus_keep_ghost)]
             let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
-            let step = match stack.reduce_child(c,child.take().unwrap(),plan) {
+            let step = match stack.reduce_child(c,child.take().unwrap(),plan,&mut scope) {
                 Ok(step) => step,
                 Err(e) => return Err(ReadError::Action(e)),
             };
@@ -6804,7 +6853,6 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                 ExprStep::Resume(v) => { child = Some(v); continue; }
                 ExprStep::Request(request) => request,
                 ExprStep::Fold(None,v) => {
-                    scope.close();
                     #[cfg(verus_keep_ghost)]
                     proof! { active_width@ = 0; }
                     child = Some(v);
