@@ -2252,10 +2252,8 @@ pub(crate) fn order_path(low: Atom, high: Atom, size: usize, looped: bool, premi
             read(first) <= read(edge.1),
 ))]
 pub fn order_link(here: Atom, goal: Atom, edge: (Atom, Atom), seen: bool) -> u64 {
-    let (x, y, a, b) = (key(here), key(goal), key(edge.0), key(edge.1));
-    generated_word::omega_order_link([
-        x.0, x.1, y.0, y.1, a.0, a.1, b.0, b.1, seen as u64,
-    ]).1[0]
+    let row = operand_record([seen as u64, 0,0,0,0,0,0,0,0], [here,goal,edge.0,edge.1]);
+    generated_word::omega_order_link(row).1[0]
 }
 
 // A borrowed unit requires strict separation. Equal atom payloads
@@ -5197,40 +5195,6 @@ verus! {
     }
 }
 
-// The leading words belong to the caller. Every consumer gets all four
-// source/value pairs in the order supplied by the SSA node.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires header.len() >= 8,
-    ensures
-        forall|j:int| 0 <= j < header.len() - 8 ==> #[trigger] r[j] == header[j],
-        (r[N - 8] as int, r[N - 7] as int) == rust_key(args[0]),
-        (r[N - 6] as int, r[N - 5] as int) == rust_key(args[1]),
-        (r[N - 4] as int, r[N - 3] as int) == rust_key(args[2]),
-        (r[N - 2] as int, r[N - 1] as int) == rust_key(args[3]),
-))]
-fn operand_record<const N: usize>(header: [u64; N], args: [Atom; 4]) -> [u64; N] {
-    let mut row = header;
-    let base = header.len() - 8;
-    let mut i = 0usize;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            i <= 4,
-            verus_proof_expr!(base + 8 == header.len()),
-            verus_proof_expr!(forall|j:int| 0 <= j < base ==> #[trigger] row[j] == header[j]),
-            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                (row[base + 2*j] as int, row[base + 2*j + 1] as int) == rust_key(#[trigger] args[j])),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((4 - i,));
-        let Some((slot,_,_,next)) = node_step(0,i,args.len(),0) else { return row };
-        let (source, value) = key(args[slot]);
-        row[base + 2*slot] = source;
-        row[base + 2*slot + 1] = value;
-        i = next;
-    }
-}
-
 impl Node {
     #[cfg_attr(verus_keep_ghost, verus_spec(p => ensures p.emits(self, spec)))]
     pub fn emission(self, spec: bool) -> Emission {
@@ -5267,14 +5231,6 @@ impl Node {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn rust_key(a: Atom) -> (int, int) {
-        match a {
-            Atom::Param(i) => (0, i as int),
-            Atom::Const(n) => (1, n as int),
-            Atom::Temp(i) => (2, i as int),
-        }
-    }
-
     pub open spec fn field_key(args: [Atom; 4], id: usize, source: u64) -> (int, int)
         recommends source <= 4
     {

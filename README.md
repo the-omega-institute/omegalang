@@ -1510,9 +1510,15 @@ supplies the node variant and operands, then binds the returned fields.
 [Verus](src/backend.rs) checks each interpretation against the original
 node, including the high output and the order of both selection arms.
 
-Rust passes all four operands of the original SSA node in order. Each pair
-holds the source (parameter, literal or temporary) and its full value or
-index. Verus checks each pair against the node. [emit_plan](bootstrap/ssa.omega)
+[operand_pair](bootstrap/operand.omega) selects the next of four operands
+and the two positions for its source and value, counted from the end of
+the record. Node lookup, condition matching and ordering, proof paths,
+Rust emission and repeated-word detection share this layout. Rust supplies
+the operands and writes the indicated positions. [Verus](src/ir.rs)
+checks the untouched header and each pair against its original operand.
+For example, parameter zero, the literal zero and temporary zero have
+distinct sources even though their numeric fields all contain zero.
+[emit_plan](bootstrap/ssa.omega)
 reads the third pair for a limb's incoming bit and chooses the statement,
 bit check and concrete proof operation. For a selection, `statement_plan`
 reads the first two pairs as left and right. Reversing them would turn

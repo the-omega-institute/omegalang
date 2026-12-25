@@ -4091,6 +4091,31 @@ fn statement_slots_end_at_the_last_used_field() {
 }
 
 #[test]
+fn selection_keeps_the_same_operand_identities_in_lookup_code_and_proof_paths() {
+    use column::{Atom::*, Node::Select};
+    let mut out = Vec::new();
+    for (yes, no, pair, arms) in [
+        (Param(0), Temp(0), [0, 0, 2, 0], "{ x[0] } else { t0 }"),
+        (Temp(0), Param(0), [2, 0, 0, 0], "{ t0 } else { x[0] }"),
+        (Const(u64::MAX), Const(0), [1, u64::MAX, 1, 0], "{ 18446744073709551615u64 } else { 0u64 }"),
+    ] {
+        let node = Select { left: Param(0), right: Const(0), yes, no };
+        let key = node.lookup_key();
+        assert_eq!(key[..5], [6, 0, 0, 1, 0]);
+        assert_eq!(key[5..], pair);
+        out.clear();
+        column::write_statements(&mut out, &[node], 1, false, native::templates()).unwrap();
+        assert_eq!(out, format!("    let t1 = if x[0] <= 0u64 {arms};\n").as_bytes());
+        let edge = (yes, no);
+        assert!(!column::same_bound(edge, (no, yes)));
+        assert_eq!(column::order_link(yes, no, edge, false), 2);
+        assert_eq!(column::order_link(yes, no, edge, true), 0);
+        assert_eq!(column::order_link(no, yes, edge, false), 0);
+        assert_eq!(column::order_link(yes, yes, edge, false), 1);
+    }
+}
+
+#[test]
 fn statement_fields_use_the_selected_arm_and_share_the_limb_number() {
     use column::{Atom::*, Node, Op};
     let mut bytes = Vec::new();
