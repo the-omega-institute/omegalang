@@ -3382,6 +3382,18 @@ pub(crate) struct ReadPlan {
     pub views: bool,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (if read.detached { 2u64 } else if read.views { 1u64 } else { 0u64 }),
+        r.1 == !read.detached, r.2 == read.detached,
+        r.3 == (if read.detached { 1usize } else { 0usize }),
+))]
+fn read_scope(read: ReadPlan) -> (u64,bool,bool,usize) {
+    let (_, [open,seal,check,slot]) = generated_operand::omega_read_scope([
+        read.detached as u64,read.views as u64,
+    ]);
+    (open,seal == 1,check == 1,slot as usize)
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn predicate_read() -> ReadPlan {
@@ -3699,7 +3711,7 @@ impl<D: Diagnostics> NodeStore<D> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).coherent(),
         ensures final(self).coherent(), final(self).base == old(self).base, final(self).ordered == old(self).ordered,
-            final(self).checks == old(self).checks,
+            final(self).checks == old(self).checks, final(self).words is Off,
             final(self).frozen@ == old(self).ordered@,
             final(self).body_len == if seal { old(self).ordered.len() } else { old(self).body_len },
     ))]
@@ -3713,24 +3725,25 @@ impl<D: Diagnostics> NodeStore<D> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).coherent(), detached ==> !views,
-            views ==> old(self).frozen@.len() <= old(self).body_len,
+        requires old(self).coherent(), mode <= 2,
+            mode == 1 ==> old(self).frozen@.len() <= old(self).body_len,
         ensures final(self).coherent(), final(self).checks == old(self).checks,
-            r.is_some() == detached,
+            r.is_some() == (mode == 2),
             match r {
-                None => final(self).pinned() == old(self).pinned() && final(self).ordered == old(self).ordered,
+                None => final(self).pinned() == old(self).pinned() && final(self).ordered == old(self).ordered
+                    && final(self).words == if mode == 1 { WordCache::Pending } else { WordCache::Off },
                 Some(saved) => saved.coherent() && saved.pinned() == old(self).pinned()
                     && saved.ordered == old(self).ordered && final(self).ordered.len() == 0,
             },
     ))]
-    fn enter(&mut self, detached: bool, views: bool) -> Option<Self> {
-        if detached {
+    fn enter(&mut self, mode: u64) -> Option<Self> {
+        if mode == 2 {
             let mut saved = node_store((self.diag,self.base));
             std::mem::swap(self,&mut saved);
             std::mem::swap(&mut saved.checks,&mut self.checks);
             Some(saved)
         } else {
-            self.words = if views { WordCache::Pending } else { WordCache::Off };
+            self.words = if mode == 1 { WordCache::Pending } else { WordCache::Off };
             None
         }
     }
@@ -3969,7 +3982,8 @@ fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Curs
         assert(scope.env.mode == request.mode && scope.env.width == env.width);
         assert(scope.env.prior == if request.calls { env.prior } else { None });
     }
-    let saved = store.enter(request.detached,request.views);
+    let (open,..) = read_scope(request);
+    let saved = store.enter(open);
     store.begin(at.position);
     match at.clauses(store,used,scope,guard) {
         Ok(rows) => Ok((rows,store.leave(saved))),
@@ -4030,15 +4044,14 @@ impl Procedure {
         use ContractError::*;
         let mut guard = Vec::new();
         let mut end = prefix;
-        let mut main: Option<Value> = None;
+        let mut results: [Option<Value>;2] = [None,None];
         let mut size: usize = 0;
-        let mut other: Option<Value> = None;
         let mut plan = Procedure { code: self.code, at: self.at };
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(plan.code == self.code && plan.valid() && plan.body_shape() && plan.at < plan.code[1]),
-                verus_proof_expr!(reader.store.coherent() && reader.store.base == old(reader).store.base && (main.is_some() ==>
+                verus_proof_expr!(reader.store.coherent() && reader.store.base == old(reader).store.base && (results[0].is_some() ==>
                     reader.store.ordered.len() == size && reader.store.pinned() == (reader.store.ordered@,size,reader.store.base))),
                 verus_proof_expr!(reader.names.readable() && reader.names.keys@ == old(reader).names.keys@
                     && reader.names.values@ == old(reader).names.values@ && reader.names.order@ == old(reader).names.order@),
@@ -4047,8 +4060,8 @@ impl Procedure {
                 verus_proof_expr!(input_type(ret) && *post == *old(post) && well_marked(*post)),
                 verus_proof_expr!(well_marked(*old(body)) && marked_types(*old(body)) && well_marked(*body) && suffix_of(*old(body),*body)),
                 verus_proof_expr!(plan.at == 2 ==> *body == *old(body)),
-                verus_proof_expr!(main.is_some() ==> reader.steps@[if self.code[1] == 11 { 1int } else { 0 }].3 == size),
-                verus_proof_expr!(plan.body_prefix(reader.steps@,prefix,ret,&guard,end,&main,&other)),
+                verus_proof_expr!(results[0].is_some() ==> reader.steps@[if self.code[1] == 11 { 1int } else { 0 }].3 == size),
+                verus_proof_expr!(plan.body_prefix(reader.steps@,prefix,ret,&guard,end,&results[0],&results[1])),
                 verus_proof_expr!(reader.steps@.len() == 0 ==> reader.store.ordered@ == old(reader).store.ordered@),
                 verus_proof_expr!(prefix == old(reader).store.ordered@.len()),
                 verus_proof_expr!(forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.ordered@[i])),
@@ -4094,7 +4107,8 @@ impl Procedure {
                     };
                 }
                 Phase::Block(form,request) => {
-                    let saved = reader.store.enter(request.detached,request.views);
+                    let (open, seal, check, slot) = read_scope(request);
+                    let saved = reader.store.enter(open);
                     #[cfg(verus_keep_ghost)]
                     let mut source = verus_exec_expr!(Ghost(Seq::empty()));
                     let v = match body.read_block(&mut reader.names,&mut reader.store,used,form,request,reader.env,
@@ -4109,20 +4123,22 @@ impl Procedure {
                     #[cfg(verus_keep_ghost)]
                     { reader.steps = verus_exec_expr!(Ghost(reader.steps@.push(
                         (phase,None,Some(source@.last().3),n)))); }
-                    if request.detached {
-                        other = Some(match v.returned(ret,request.detached,n) {
+                    let value = if check {
+                        match v.returned(ret,true,n) {
                             Ok(v) => v,
                             Err(e) => return Err(Return(e)),
-                        });
-                    } else {
+                        }
+                    } else { v };
+                    if seal {
                         reader.store.protect(true);
-                        main = Some(v);
                         size = n;
                     }
+                    results[slot] = Some(value);
                 }
                 Phase::Countdown => return Ok(Prepared::Countdown),
                 Phase::BadCountdown => return Err(Return(ReturnError::LoopShape)),
                 Phase::Bind => {
+                    let [main,other] = results;
                     let v = match main.unwrap().returned(ret,false,0) {
                         Ok(v) => v,
                         Err(e) => return Err(Return(e)),

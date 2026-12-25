@@ -923,6 +923,12 @@ disabled. Fallback equality starts from an empty store. For example,
 a body can subtract `z-b` on success, but its fallback contract cannot
 borrow that subtraction.
 
+[The read scope rule](bootstrap/operand.omega) selects the store mode,
+body seal, fallback check and result slot. The success block seals its
+SSA before the saved contract. The fallback block first restores the
+main store, then checks its own value and node count before publishing.
+Verus ties those requests to the original return roles and retained tables.
+
 [Verus](src/syntax.rs) checks the handoff from the body to the saved
 contract. Both bindings extend the original parameters. [Omega](bootstrap/validation.omega)
 compares the final shared node count with the count at body return.
