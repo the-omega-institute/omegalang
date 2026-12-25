@@ -57,19 +57,23 @@ fn register(used:U64,prior:U64,left:U64,right:U64,gap:U64) -> Reg[2]
         select(gap==1,select(used<=4095,prefix,prior),prior)];
 }
 
-// Match flattened input words, nodes, premises, local checks and outputs.
-fn aligned(plan:Reg[5],actual:Reg[5],slots:U64,bits:U64) -> U64
-    witness(plan=[3,1,0,2,2],actual=[3,1,0,2,2],slots=2,bits=8)
+// Match the flattened argument and result counts to the callee's signature.
+fn aligned(inputs:U64,words:U64,results:U64,slots:U64,bits:U64) -> U64
+    witness(inputs=3,words=3,results=2,slots=2,bits=8)
     requires bits<=65535
-    ensures result==select(plan[0]==actual[0],select(plan[1]==actual[1],
-        select(plan[2]==actual[2],select(plan[3]==actual[3],select(plan[4]==actual[4],
-        select(actual[4]==slots,select(1<=slots,select(slots<=64,
-        select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0),0),0),0),0)
+    ensures result==select(inputs==words,select(results==slots,select(1<=slots,
+        select(slots<=64,select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0)
 {
-    return select(plan[0]==actual[0],select(plan[1]==actual[1],
-        select(plan[2]==actual[2],select(plan[3]==actual[3],select(plan[4]==actual[4],
-        select(actual[4]==slots,select(1<=slots,select(slots<=64,
-        select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0),0),0),0),0);
+    return select(inputs==words,select(results==slots,select(1<=slots,
+        select(slots<=64,select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0);
+}
+
+// Reject an ill-typed argument before looking for its separator.
+fn call_argument(fits:U64,want:U64,seen:U64) -> U64
+    witness(fits=1,want=5,seen=8) requires fits<=1
+    ensures result==select(fits==0,0,select(want==seen,2,1))
+{
+    return select(fits==0,0,select(want==seen,2,1));
 }
 
 // A non-trivial proof needs distinct input parameters and an intermediate.

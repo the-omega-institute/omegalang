@@ -2107,8 +2107,11 @@ follows the selected actions and performs the checked shift.
 For each straight-line call, [Omega](bootstrap/operand.omega) orders
 the arguments, closing parenthesis, SSA nodes, preconditions, inherited
 checks and result words. The closing parenthesis is consumed once.
-Each `call_step` returns the next item and its position directly,
-skipping any intervening empty stages. For example,
+Each `call_step` reads the selected definition's current section lengths
+and returns the next item and its position, skipping empty stages.
+The call cursor holds the current phase and position. The
+[argument rule](bootstrap/validation.omega) reports a type mismatch before
+a missing comma or closing parenthesis. For example,
 `cycle_axes(cycle_axes(p))` maps `[1,2,3]` to `[3,1,2]` without arithmetic
 nodes. An unused call still carries its preconditions and all checked arithmetic.
 [Omega](bootstrap/body.omega) selects both sources of each bound and
@@ -2124,7 +2127,8 @@ the declared register flag and bit width. For instance, `Reg[2,8]` and
 The proof trace records requests before
 deduplication and is erased at build time.
 
-[Rust](src/front.rs) provides the resolved body, types and exact lengths.
+[Rust](src/front.rs) resolves the callee and provides its definition.
+Verus checks the cursor against that same definition on each step.
 [NodeStore](src/syntax.rs) registers substituted nodes and bounds.
 Verus checks the returned bindings and preserves the order and origin
 of the inlined rows. At 4,096 entries
