@@ -31,7 +31,7 @@ pub(crate) enum TranslationError {
     Layout(usize, (usize,usize,bool)),
 }
 
-pub(crate) type SourceFiles = [(usize, Vec<u8>); 5];
+pub(crate) type SourceFiles = Vec<(usize, Vec<u8>)>;
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -46,6 +46,7 @@ verus! {
     spec fn translation(fs: &[BackendFunction], exports: Seq<Compiled>, p: Templates, t: Templates,
                          genesis: Seq<u8>, tactic: Seq<u8>, files: SourceFiles) -> bool {
         &&& 0 < fs.len() == exports.len()
+        &&& files.len() == 5
         &&& forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(&exports[i])
         &&& forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p,i) && generated_at(t,i)
         &&& files[0].0 == 4 && files[1].0 == 5
@@ -105,10 +106,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
     let mut at = 0;
     let p = proof_templates();
     let t = rust_templates();
-    let mut files = [
-        (plan.proof[0],Vec::new()), (plan.proof[1],Vec::new()),
-        (0,Vec::new()), (0,Vec::new()), (0,Vec::new()),
-    ];
+    let mut files: SourceFiles = Vec::with_capacity(5);
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
@@ -118,12 +116,14 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
             verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
             verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source)),
             verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
+            verus_proof_expr!(plan.proof[0] == 4 && plan.proof[1] == 5),
             verus_proof_expr!(plan.writers[0] == Some(Writer::Proof)),
             verus_proof_expr!(plan.writers[1] == Some(Writer::Rust(2usize,RustFile::Module))),
             verus_proof_expr!(plan.writers[2] == Some(Writer::Rust(3usize,RustFile::Driver))),
             verus_proof_expr!(plan.writers[3] == Some(Writer::Rust(7usize,RustFile::Program))),
-            verus_proof_expr!(files[0].0 == 4 && files[1].0 == 5),
-            verus_proof_expr!(at >= 1 ==> complete_proofs(p@,fs,genesis@,tactic@,files[0].1@,files[1].1@)),
+            verus_proof_expr!(files.len() == if at == 0 { 0int } else { at + 1 }),
+            verus_proof_expr!(at >= 1 ==> files[0].0 == 4 && files[1].0 == 5
+                && complete_proofs(p@,fs,genesis@,tactic@,files[0].1@,files[1].1@)),
             verus_proof_expr!(at >= 2 ==> files[2].0 == 2 && source_rendered(fs,t@,RustFile::Module,files[2].1@)),
             verus_proof_expr!(at >= 3 ==> files[3].0 == 3 && source_rendered(fs,t@,RustFile::Driver,files[3].1@)),
             verus_proof_expr!(at >= 4 ==> files[4].0 == 7 && source_rendered(fs,t@,RustFile::Program,files[4].1@)),
@@ -138,11 +138,32 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
                     Ok(pair) => pair,
                     Err(e) => return Err(TranslationError::Proof(e)),
                 };
-                files[0].1 = mm0;
-                files[1].1 = mm1;
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(files.len() == 0 && at == 1); }
+                #[cfg(verus_keep_ghost)]
+                let target: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(mm0@));
+                #[cfg(verus_keep_ghost)]
+                let proof: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(mm1@));
+                files.push((plan.proof[0],mm0));
+                files.push((plan.proof[1],mm1));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(files[0].1@ == target@ && files[1].1@ == proof@);
+                    assert(complete_proofs(p@,fs,genesis@,tactic@,target@,proof@));
+                }
             }
-            // The proof pair uses two slots. The cursor now points to the Rust destination.
-            Some(Writer::Rust(slot,mode)) => files[at] = source_file(fs,&t,slot,mode)?,
+            Some(Writer::Rust(slot,mode)) => {
+                #[cfg(verus_keep_ghost)]
+                let before: Ghost<Seq<(usize,Vec<u8>)>> = verus_exec_expr!(Ghost(files@));
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(complete_proofs(p@,fs,genesis@,tactic@,before@[0].1@,before@[1].1@)); }
+                files.push(source_file(fs,&t,slot,mode)?);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(files@.take(before@.len() as int) =~= before@);
+                    assert(files[0] == before@[0] && files[1] == before@[1]);
+                }
+            }
             None => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
