@@ -7472,7 +7472,7 @@ fn expression_table_and_type_boundaries() {
                     _ if matches!(kind, 1 | 2) => kind,
                     _ => 0,
                 };
-                let read = |width| column::generated_operand::omega_opening([
+                let read = |width| column::generated_vocabulary::omega_opening([
                     mark, kind, width, next, 0, 0, 0, 0, 0, 0,
                 ]).1;
                 let row = match (expected, mark, next) {
@@ -9404,7 +9404,7 @@ fn inline_events_cover_empty_phases_and_the_last_check() {
         for nodes in 0..=2 {
             for pre in 0..=2 {
                 for local in [0, 1, 3, 4096] {
-                    for lanes in [1, 3, 64] {
+                    for lanes in [0, 1, 3, 64] {
                         let range = column::CallRange { first: 0, limit: 1 };
                         let mut call = column::start_call(1, range, 0, false, false, 0, [args,nodes,pre,local,lanes]).unwrap();
                         for i in 0..args {
@@ -12858,6 +12858,33 @@ fn probe(x:U64)->Reg[2] witness(x=5) requires x<=9
     for bits in [0, 4097] {
         body.output.bits = bits;
         assert!(!body.aligned(3, sizes));
+    }
+}
+
+#[test]
+fn nested_calls_preserve_the_returned_register_width_and_lane_order() {
+    let source = "fn swap(x:Reg[2,8])->Reg[2,8] witness(x=[3,7])
+        requires x[0]<=9 && x[1]<=9
+        ensures result==[x[1],x[0]] { return [x[1],x[0]]; }
+        fn once(x:Reg[2,8])->Reg[2,8] witness(x=[3,7])
+        requires x[0]<=9 && x[1]<=9
+        ensures result==[x[1],x[0]] { return swap(x); }
+        fn twice(x:Reg[2,8])->Reg[2,8] witness(x=[3,7])
+        requires x[0]<=9 && x[1]<=9
+        ensures result==x { return once(swap(x)); }";
+    let fs = front::parse(source).unwrap();
+    for (i,expected) in [(1,[7,3]), (2,[3,7])] {
+        let f = &fs[i];
+        proof::validate(f).unwrap();
+        let expected = (true,expected.to_vec());
+        assert_eq!(native::interpret(f,&[3,7]).unwrap(), expected);
+        assert_eq!(finite::encode(f).unwrap().observe(&[3,7]).unwrap(), expected);
+    }
+    // The two returned words alone cannot distinguish these types.
+    for ty in ["Reg[2]", "Nat[128]"] {
+        let wrong = source.replace("fn once(x:Reg[2,8])->Reg[2,8]",
+            &format!("fn once(x:Reg[2,8])->{ty}"));
+        assert_eq!(front::parse(&wrong).unwrap_err(),"TYPE_ERROR: return shape");
     }
 }
 

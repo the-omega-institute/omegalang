@@ -140,7 +140,7 @@ zero as the initial borrow and the bound on the last borrow. For
 `x >= y` the inputs swap. Only a 64-bit
 scalar equality starting at the original body boundary can try sum regrouping.
 
-[Omega](bootstrap/operand.omega) classifies the first token. One
+[Omega](bootstrap/vocabulary.omega) classifies the first token. One
 [reduction](bootstrap/expr.omega) then selects the action, comparison
 flag and cursor movement. In `x-7-3`, the first subtraction executes
 before the second minus is consumed. A wrong separator stays in place.
@@ -271,7 +271,7 @@ check and skips ordinary returns. The [shared cursor](bootstrap/ssa.omega)
 also visits narrow inputs and searches the explicit preconditions for
 their exact bounds. For `x:Nat[8]`, `255<=x` still needs `x<=255`.
 
-The [Omega operand rule](bootstrap/operand.omega) reads four token marks,
+The [Omega operand rule](bootstrap/vocabulary.omega) reads four token marks,
 the lexical class, width binding, [separator](bootstrap/scanner.omega)
 and caller context. It chooses the prefix and its length together. A bound
 width wins first. `select(x`, `byte(x` and `fold(i in` consume the opening
@@ -306,7 +306,8 @@ return with both stacks empty.
 Function arguments, `byte` indices, fold seeds and updates share one
 expression loop. A call frame holds the callee, formal types, argument
 schedule and words bound so far. A fold frame holds its type, extent and
-position. The [step rule](bootstrap/operand.omega) advances both. For
+position. [Call steps](bootstrap/operand.omega) select the next item, while
+[fold steps](bootstrap/terminal.omega) advance the round. For
 `take(fold(i in 0..4,n:U64=x=>n+take(i,0)),3)`, each inner call returns
 to the fold. After index 3 the outer call resumes at its second argument.
 
@@ -315,7 +316,8 @@ separately. A suspended call keeps the position until its argument returns.
 In `pick(i,wrap(i,values))`, the inner result binds to parameter 1 of
 `pick` even after the cursor has advanced to 2. Witness names, types and
 values use the same position. A reverse walk counts positions down while
-the cursor advances. A zero next cursor means there is no item to read.
+the cursor advances. A standalone walk ends at a zero next cursor. A call
+ends on an explicit stop event.
 
 [Omega](bootstrap/expr.omega) checks each argument before the next
 separator and checks the seed and updates against the fold type. Given
@@ -1001,8 +1003,8 @@ table and returns each name with its resolved type and assigned input slots.
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
 `witness(x=2,y=3)`. After reading the return type, one pass assigns each
 input word, reads its optional witness and records its width limit.
-The generated step distinguishes ordinary calls, named witnesses and
-undelimited walks. The [declaration rules](bootstrap/decl.omega) select
+The generated step distinguishes named witnesses from undelimited
+walks. The [declaration rules](bootstrap/decl.omega) select
 each delimiter, absolute slot, read action and narrow width. For
 `z:Nat[65],a:Reg[1,8]`, reading `z=[3,1],a=[5]` produces words
 `[3,1,5]` and widths 1 and 8 at slots 1 and 2. Verus checks the original
@@ -1951,11 +1953,11 @@ Tests cover every byte at each of eight positions in all three modes. They compa
 
 [Expression rules](bootstrap/expr.omega) choose what to read next inside a group or a `select` call. They check declaration bounds before narrowing, infer the width of a literal from its partner or the surrounding expression, and reject incompatible widths and storage shapes. A two-word natural and a pair of register lanes have different carry rules. [Verus contracts](src/syntax.rs) independently specify these decisions. Tests cover 84 parser state and symbol pairs, all supported widths, and every lane count in scalar and register contexts. The generated rules also permit reusing an existing node when the table is full.
 
-[Operand rules](bootstrap/operand.omega) distinguish names from built-ins
+[Operand rules](bootstrap/vocabulary.omega) distinguish names from built-ins
 using complete tokens and lookahead. For instance, `fold(x)` can call
 an earlier function, while `fold(i in 0..2, n:U64=0 => n+x[i])` binds
 an index and threads the typed state forward. Byte lookup builds selects
-in reverse order. The rules also select register lanes and wide scalar
+in reverse order. [Operand rules](bootstrap/operand.omega) select register lanes and wide scalar
 words, check shift bounds and choose single-word or multiword arithmetic.
 For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
 
@@ -1972,7 +1974,9 @@ follows the selected actions and performs the checked shift.
 
 For each straight-line call, [Omega](bootstrap/operand.omega) orders
 the arguments, closing parenthesis, SSA nodes, preconditions, inherited
-checks and result words. An empty stage emits no items. For example,
+checks and result words. The closing parenthesis is consumed once.
+Each `call_step` returns the next item and its position directly,
+skipping any intervening empty stages. For example,
 `cycle_axes(cycle_axes(p))` maps `[1,2,3]` to `[3,1,2]` without arithmetic
 nodes. An unused call still carries its preconditions and all checked arithmetic.
 [Omega](bootstrap/body.omega) selects both sources of each bound and
@@ -1982,7 +1986,10 @@ a caller may have computed `q` before inlining a body that computes
 [Verus](src/syntax.rs) checks the expansion loop from the closing
 parenthesis to the last result. On success each node uses only preceding
 bindings, every premise precedes the inherited checks, and all returned
-words use the same substitution. The proof trace records requests before
+words use the same substitution. The expression reader must also preserve
+the declared register flag and bit width. For instance, `Reg[2,8]` and
+`Nat[128]` both occupy two words and cannot be interchanged.
+The proof trace records requests before
 deduplication and is erased at build time.
 
 [Rust](src/front.rs) provides the resolved body, types and exact lengths.

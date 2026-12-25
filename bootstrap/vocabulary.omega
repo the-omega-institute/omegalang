@@ -118,3 +118,52 @@ fn dictionary(g:U64,i:U64,n:U64,c:U64,len:U64) -> Reg[7]
     let action=select(n<=33,select(c==0,finish(g,n),select(c==32,2,select(len<=8,1,0))),0);
     return [select(c==0,g+1,g),select(c==0,0,i+1),next,table,n,b,action];
 }
+
+// Four real operand marks a..d. A width binding has priority over a name.
+// lead=4 means exactly "::" and takes precedence over all unqualified names.
+fn primary(a:U64,k:U64,width:U64,b:U64,c:U64,d:U64,lead:U64,pair:U64,lane:U64,nested:U64) -> U64
+    witness(a=2,k=1,width=0,b=1,c=0,d=0,lead=6,pair=0,lane=0,nested=0)
+    requires width<=1 && pair<=1 && lane<=1 && nested<=1
+    ensures result==select(width==1,2,select(a==1,3,select(a==9,12,
+        select(a==2,select(b==1,4,select(lead==4,5,1)),
+        select(select(a<=8,select(a<=0,0,1),0)==1,0,
+        select(k==1,select(lead==4,5,select(a==14,select(b==15,
+            select(pair==1,select(c==16,1,10),10),select(pair==1,10,1)),
+            select(b==1,select(a==13,6,select(a==12,select(d==17,
+                select(lane==1,8,select(nested==1,9,7)),1),1)),1))),
+            select(k==2,2,0)))))))
+{
+    let dot=select(pair==1,select(c==16,1,10),10);
+    let view=select(b==15,dot,select(pair==1,10,1));
+    let range=select(lane==1,8,select(nested==1,9,7));
+    let special=select(a==13,6,select(a==12,select(d==17,range,1),1));
+    let local=select(a==14,view,select(b==1,special,1));
+    let name=select(lead==4,5,local);
+    let normal=select(k==1,name,select(k==2,2,0));
+    let punct=select(a<=8,select(a<=0,0,1),0);
+    let choice=select(b==1,4,select(lead==4,5,1));
+    return select(width==1,2,select(a==1,3,select(a==9,12,
+        select(a==2,choice,select(punct==1,0,normal)))));
+}
+
+// Consume the opening parenthesis together with every built-in form.
+fn span(code:U64,a:U64,b:U64) -> U64
+    witness(code=6,a=13,b=1) requires a<=20 && b<=20
+    ensures result==select(code==2,select(b==11,3,1),
+        select(code==4,2,select(code==6,2,select(code==7,2,
+        select(code==5,1,select(code==0,1,select(a==14,select(b==15,3,1),1)))))))
+{
+    let view=select(a==14,select(b==15,3,1),1);
+    let form=select(code==4,2,select(code==6,2,select(code==7,2,select(code==5,1,select(code==0,1,view)))));
+    return select(code==2,select(b==11,3,1),form);
+}
+
+fn opening(a:U64,k:U64,width:U64,b:U64,c:U64,d:U64,lead:U64,pair:U64,lane:U64,nested:U64) -> Reg[2]
+    witness(a=14,k=1,width=0,b=15,c=16,d=0,lead=6,pair=1,lane=0,nested=0)
+    requires a<=20 && b<=20 && width<=1 && pair<=1 && lane<=1 && nested<=1
+    ensures result==[primary(a,k,width,b,c,d,lead,pair,lane,nested),
+        span(primary(a,k,width,b,c,d,lead,pair,lane,nested),a,b)]
+{
+    let code=primary(a,k,width,b,c,d,lead,pair,lane,nested);
+    return [code,span(code,a,b)];
+}

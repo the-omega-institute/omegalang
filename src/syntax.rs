@@ -4908,6 +4908,7 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
                 && final(host).returned().len() == 0 && final(host).submitted().len() == 0
         } else { match r {
             Ok(v) => v.lanes.len() == call.schedule.sizes[4]
+                && v.reg == call.callee.output.reg && v.bits == call.callee.output.bits
                 && final(host).sent().len() == call.schedule.sizes[1]
                 && final(host).submitted().len() == call.schedule.sizes[2] + call.schedule.sizes[3]
                 && walked(final(host).sent(),final(host).returned(),final(host).submitted(),
@@ -5716,7 +5717,7 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
             (if reverse { r.unwrap().0 + done + 1 == count } else { r.unwrap().0 == done }),
 ))]
 pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<(usize,usize)> {
-    let (_, [_, next, _, _, _, pos]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0, 0]);
+    let (_, [_, next, _, pos]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0]);
     if next == 0 { None } else { Some((pos as usize, next as usize)) }
 }
 
@@ -5922,32 +5923,22 @@ impl Call {
             final(self).rank() == old(self).rank() + if r.is_some() { 1int } else { 0 },
     ))]
     pub fn next(&mut self) -> Option<CallItem> {
-        loop {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                verus_proof_expr!(self.valid() && self.sizes == old(self).sizes),
-                verus_proof_expr!(self.rank() == old(self).rank()),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((6 - self.phase,));
-            let count = self.sizes[(self.phase-1) as usize];
-            let (_, [mark, cursor, _, action, next, pos]) = generated_operand::omega_step([
-                count as u64, self.done as u64, 0, 1, self.phase,
-            ]);
-            if action == 7 { return None; }
-            self.phase = next;
-            self.done = cursor as usize;
-            let i = pos as usize;
-            return Some(match action {
-                0 => continue,
-                1 => CallItem::Argument(mark, i),
-                2 => CallItem::Node(i),
-                3 => CallItem::Premise(i),
-                4 => CallItem::Check(i),
-                5 => CallItem::Result(i),
-                _ => CallItem::Close(mark),
-            });
-        }
+        let [a,b,c,d,e] = self.sizes;
+        let [action,pos,mark,phase,done] = generated_operand::omega_call_step([
+            self.phase,self.done as u64,a as u64,b as u64,c as u64,d as u64,e as u64,
+        ]).1;
+        if action == 7 { return None; }
+        self.phase = phase;
+        self.done = done as usize;
+        let i = pos as usize;
+        Some(match action {
+            1 => CallItem::Argument(mark,i),
+            2 => CallItem::Node(i),
+            3 => CallItem::Premise(i),
+            4 => CallItem::Check(i),
+            5 => CallItem::Result(i),
+            _ => CallItem::Close(mark),
+        })
     }
 }
 
@@ -6235,7 +6226,7 @@ impl<'a> Cursor<'a> {
         let [first,second,third,fourth] = operand_tokens(ts);
         let Some(head) = first else { return Err(PrefixError::Operand); };
         let look = match second { Some(t) => lead(t.raw.as_bytes()), None => 0 };
-        let [kind,size] = generated_operand::omega_opening([
+        let [kind,size] = lexer::generated_vocabulary::omega_opening([
             head.operand, head.kind, bound_spelling(head.raw, binding) as u64,
             operand_mark(second), operand_mark(third), operand_mark(fourth), look,
             pair as u64, lane as u64, folding as u64,
@@ -6906,16 +6897,16 @@ impl<'a> Cursor<'a> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= count <= 4096, mode <= 2,
+    requires done <= count <= 4096,
     ensures
-        r.0 == (if mode == 0 { 0int } else if done == count { 5 } else if done == 0 { 0 } else { 8 }),
+        r.0 == (if !given { 0int } else if done == count { 5 } else if done == 0 { 0 } else { 8 }),
         (r.1 == 0) == (done == count),
-        r.2 == (mode == 2 && done < count),
+        r.2 == (given && done < count),
         r.3 == done,
         done < count ==> r.1 == done + 1 && r.1 <= count && count - r.1 < count - done,
 ))]
-pub fn formal(count: usize, done: usize, mode: u64) -> (u64, usize, bool, usize) {
-    let (_, [sep, next, named, _, _, pos]) = generated_operand::omega_step([count as u64, done as u64, 0, mode, 0]);
+pub fn formal(count: usize, done: usize, given: bool) -> (u64, usize, bool, usize) {
+    let (_, [sep, next, named, pos]) = generated_operand::omega_step([count as u64, done as u64, 0, given as u64]);
     (sep, next as usize, named == 1, pos as usize)
 }
 
@@ -6963,7 +6954,7 @@ impl<'a> Cursor<'a> {
     pub fn input_header(&mut self, names: &[&str], done: usize, given: bool)
         -> Result<(usize,usize), InputError>
     {
-        let (sep, next, named, pos) = formal(names.len(), done, if given { 2 } else { 0 });
+        let (sep, next, named, pos) = formal(names.len(), done, given);
         if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
         let ts = self.tokens;
         let order = if named && !ts.is_empty() {
@@ -10929,7 +10920,7 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - lanes.len() + 1),));
-            let (_, next, _, pos) = formal(self.count, lanes.len(), 0);
+            let (_, next, _, pos) = formal(self.count, lanes.len(), false);
             if next == 0 {
                 return Ok(Value { reg: self.left.reg, bits: self.bits, lanes });
             }
@@ -11026,7 +11017,7 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
-            let (_, next, _, pos) = formal(self.count, done, 0);
+            let (_, next, _, pos) = formal(self.count, done, false);
             if next == 0 { return Ok(()); }
             let (action, pair, incoming, tag, zero) = self.relation(op, before, body, pos, next);
             match action {
