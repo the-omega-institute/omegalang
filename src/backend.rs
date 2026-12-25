@@ -705,9 +705,16 @@ pub fn row_space(replay: bool, used: usize, count: usize) -> (u64, usize, usize)
     (action, next as usize, room as usize)
 }
 
+// Destination, template, byte budget kind and a range of indices in words.
+type ProofLine = (u64,usize,u64,usize,usize);
+
 struct ProofOutput {
     value: i128,
     words: [u64; 28],
+    numbers: [u128;3],
+    carry: u64,
+    name: (usize,usize,usize),
+    lines: [ProofLine;2],
 }
 
 #[cfg(verus_keep_ghost)]
@@ -717,9 +724,15 @@ verus! {
     impl ProofOutput {
         spec fn name_ordered(self) -> bool {
             let w = self.words;
+            self.name == (w[25] as usize,26usize,(26+w[0]) as usize) &&
             w[25] <= 2 && w[0] == (if w[25] == 1 { 2int } else { 1 }) &&
             w[26] == 1 && w[27] == 0
         }
+    }
+
+    pub open spec fn proof_lines(lines: [ProofLine;2], value: i128) -> bool {
+        &&& lines[0] == (0u64,5usize,1u64,6usize,9usize)
+        &&& lines[1] == (1u64,if value < 0 { 3usize } else { 6usize },2u64,13usize,18usize)
     }
 
     pub open spec fn row_value(w: [u64;28], i: int) -> int {
@@ -737,54 +750,41 @@ verus! {
 
 // All three numbers in the generated row are little-endian word pairs.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires i < 3,
-    ensures r == row_value(*words,i as int),
+    ensures r == low + high * 18446744073709551616,
 ))]
-fn row_number(words: &[u64;28], i: usize) -> u128 {
-    let at = 18 + 2*i;
-    words[at] as u128 + words[at+1] as u128 * 18446744073709551616u128
+fn row_number(low: u64, high: u64) -> u128 {
+    low as u128 + high as u128 * 18446744073709551616u128
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2,
-    ensures ordered_pair(r.words,r.value), r.name_ordered(), r.words[25] == slot,
+    ensures ordered_pair(r.words,r.value), proof_lines(r.lines,r.value),
+        r.name_ordered(), r.words[25] == slot, r.carry == 0,
         r.value == conversion(c.op,c.x as int,c.y as int,0),
-        r.words[18] == c.x, r.words[20] == c.y,
-        row_value(r.words,0) == c.x, row_value(r.words,1) == c.y,
-        row_value(r.words,2) == absolute(r.value as int),
+        forall|j:int| 0 <= j < 3 ==> #[trigger] r.numbers[j] == row_value(r.words,j),
+        r.numbers[0] == c.x, r.numbers[1] == c.y,
+        r.numbers[2] == absolute(r.value as int),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
     let (_, input) = generated_rewrite::omega_row_input([
         slot, matches!(c.op, Op::Sub) as u64, c.x, c.y,
     ]);
     let words = generated_rewrite::omega_row_output(input).1;
-    let magnitude = row_number(&words,2);
+    let [x,hx,y,hy,z,hz,negative,carry,name,start,end,
+         file_a,form_a,budget_a,from_a,to_a,
+         file_b,form_b,budget_b,from_b,to_b] = generated_program::omega_proof_read(words).1;
+    let magnitude = row_number(z,hz);
     ProofOutput {
-        value: if words[1] == 1 { -(magnitude as i128) } else { magnitude as i128 },
+        value: if negative == 1 { -(magnitude as i128) } else { magnitude as i128 },
+        numbers: [row_number(x,hx),row_number(y,hy),magnitude],
+        carry,
+        name: (name as usize,start as usize,end as usize),
+        lines: [
+            (file_a,form_a as usize,budget_a,from_a as usize,to_a as usize),
+            (file_b,form_b as usize,budget_b,from_b as usize,to_b as usize),
+        ],
         words,
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures forall|i:int| 0 <= i < 3 ==> decimal_text(#[trigger] r[i].0,r[i].1 as int,
-        row_value(plan.words,i),false),
-))]
-fn row_decimals(plan: &ProofOutput) -> [([u8;40],usize);3] {
-    let mut numbers = [([0;40],0usize);3];
-    let mut i = 0usize;
-    while i < numbers.len() {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            i <= 3,
-            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                decimal_text(#[trigger] numbers[j].0,numbers[j].1 as int,row_value(plan.words,j),false)),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((3-i,));
-        numbers[i] = decimal(row_number(&plan.words,i),false);
-        i += 1;
-    }
-    numbers
 }
 
 pub type ProofTemplates = [[u64; 129]; 9];
@@ -910,10 +910,10 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, i: usize, label: &[u8])
 {
     let (index, at) = decimal(i as u128, false);
     let sources = [&index[at..], label];
-    let slot = plan.words[25];
-    let fields = Fields::Parts(&sources,&plan.words[26..26 + plan.words[0] as usize]);
+    let (slot,start,end) = plan.name;
+    let fields = Fields::Parts(&sources,&plan.words[start..end]);
     let mut name = Vec::new();
-    proof_line(&mut name, t, slot as usize, fields)?;
+    proof_line(&mut name, t, slot, fields)?;
     #[cfg(verus_keep_ghost)]
     proof! {
         reveal(theorem_name);
@@ -1048,43 +1048,21 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     expected.clear();
     actual.clear();
     let words = &plan.words;
-    let tag = [match write_terms(c.op,words[18],words[20],words[24],n,expected,actual) {
+    let [left,right,magnitude] = plan.numbers;
+    let tag = [match write_terms(c.op,left as u64,right as u64,plan.carry,n,expected,actual) {
         Ok(tag) => tag,
         Err(e) => return Err(PairError::Term(e)),
     }];
-    // Keep the storage alive while both records borrow their fields.
-    let numbers = row_decimals(&plan);
-    let mut sources: [&[u8]; 7] = [&[], &[], &[], &name, expected, actual, &tag];
-    let mut j = 0usize;
+    // Both files use the same decoded operands. The template supplies the sign.
+    let (x,ix) = decimal(left,false);
+    let (y,iy) = decimal(right,false);
+    let (z,iz) = decimal(magnitude,false);
+    let sources: [&[u8]; 7] = [&x[ix..],&y[iy..],&z[iz..],&name,expected,actual,&tag];
+    let mut part = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            j <= 3,
-            verus_proof_expr!(forall|k:int| 0 <= k < 3 ==>
-                decimal_text(#[trigger] numbers[k].0,numbers[k].1 as int,row_value(*words,k),false)),
-            verus_proof_expr!(sources[3]@ == name@ && sources[4]@ == expected@ &&
-                sources[5]@ == actual@ && sources[6]@ == tag@),
-            verus_proof_expr!(forall|k:int| 0 <= k < j ==> digits(#[trigger] sources[k]@,row_value(*words,k))),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::ensures([
-            verus_proof_expr!(sources[3]@ == name@ && sources[4]@ == expected@ &&
-                sources[5]@ == actual@ && sources[6]@ == tag@),
-            verus_proof_expr!(forall|k:int| 0 <= k < 3 ==> digits(#[trigger] sources[k]@,row_value(*words,k))),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((3-j,));
-        let Some((slot,_,_,next)) = node_step(0,j,numbers.len(),0) else { break };
-        let (b,at) = &numbers[slot];
-        sources[slot] = &b[*at..];
-        j = next;
-    }
-    // Each record carries its own template and budget before its field list.
-    let (mut at, mut part) = (2usize, 0usize);
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            part <= 2, at == (if part == 0 { 2usize } else if part == 1 { 9 } else { 18 }),
+            part <= 2, verus_proof_expr!(proof_lines(plan.lines,n)),
             verus_proof_expr!(ordered_pair(*words,n)),
             verus_proof_expr!(sources[3]@ == name@ && sources[4]@ == expected@ &&
                 sources[5]@ == actual@ && sources[6]@ == tag@),
@@ -1107,15 +1085,12 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((2-part,));
-        let Some((_,_,_,next)) = node_step(0,part,2,0) else { break; };
-        let dest = words[at];
-        let format = (words[at+1] as usize,words[at+2]);
-        let start = at + 4;
-        let end = start + words[at+3] as usize;
+        let Some((pos,_,_,next)) = node_step(0,part,plan.lines.len(),0) else { break; };
+        let (dest,template,budget,start,end) = plan.lines[pos];
         let fields = Fields::Parts(&sources,&words[start..end]);
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
-        let written = write_part(t,dest,format,fields,target,proof);
+        let written = write_part(t,dest,(template,budget),fields,target,proof);
         #[cfg(verus_keep_ghost)]
         proof! {
             still_present(old(target)@,prev@.0,target@);
@@ -1124,7 +1099,6 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
                 else { seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@] }));
         }
         if !written? { return Err(PairError::Capacity(dest,name)); }
-        at = end;
         part = next;
     }
     #[cfg(verus_keep_ghost)]

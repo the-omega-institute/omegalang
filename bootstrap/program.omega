@@ -177,3 +177,15 @@ fn dispatch_rows(i:U64) -> Reg[3]
         byte(i,"            @ => { let (b,v) = omega_@(args.try_into().unwrap()); println!(\"{b} {v:?}\"); }\n"),
         byte(i,"            _ => panic!(\"unknown function\"),\n        }\n    }\n}\n")];
 }
+
+// Read rewrite::row_fields once. Each record borrows a half-open field list.
+// Keep both halves of the magnitude, including additions that reach 2^64.
+fn proof_read(w:Reg[28]) -> Reg[21]
+    witness(w=[2,1,0,5,1,3,3,4,5,1,3,2,5,3,6,0,1,2,5,0,6,0,1,0,0,1,1,0])
+    requires w[0]<=2 && w[5]<=3 && w[12]<=5
+    ensures result==[w[18],w[19],w[20],w[21],w[22],w[23],w[1],w[24],
+        w[25],26,26+w[0],w[2],w[3],w[4],6,6+w[5],w[9],w[10],w[11],13,13+w[12]]
+{
+    return [w[18],w[19],w[20],w[21],w[22],w[23],w[1],w[24],
+        w[25],26,26+w[0],w[2],w[3],w[4],6,6+w[5],w[9],w[10],w[11],13,13+w[12]];
+}

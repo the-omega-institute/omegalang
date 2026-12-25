@@ -3044,7 +3044,12 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
     proof::validate(f).unwrap();
     let b = finite::encode(f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
-    for (x, y) in [(9, 3), (3, 9), (0, 1), (1, 1), (0, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
+    let programs = front::parse(include_str!("../bootstrap/program.omega")).unwrap();
+    let read = programs.iter().find(|f| f.name == "proof_read").unwrap();
+    proof::validate(read).unwrap();
+    let reader = finite::encode(read).unwrap();
+    omegamm0_core::verify_finite(&reader.ocirc, &reader.witness, &reader.lrat).unwrap();
+    for (x, y) in [(5, 6), (6, 5), (9, 3), (3, 9), (0, 1), (1, 1), (0, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
         for sub in [false, true] {
             let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
             let mag = exact.unsigned_abs();
@@ -3060,12 +3065,30 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
                 let (ok, generated) = column::generated_rewrite::omega_row_output(args);
                 assert!(ok);
                 assert_eq!(row, generated);
+                let (active, decoded) = native::interpret(read, &row).unwrap();
+                assert!(active);
+                assert_eq!(reader.observe(&row).unwrap(), (true, decoded.clone()));
+                assert_eq!(&decoded[..8], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64, u64::from(exact < 0), 0]);
+                let fields = |i: usize| &row[decoded[i] as usize..decoded[i + 1] as usize];
+                assert_eq!(decoded[8], slot);
+                assert_eq!(fields(9), if slot == 1 { &[1, 0][..] } else { &[1][..] });
+                assert_eq!(&decoded[11..14], &[0, 5, 1]);
+                assert_eq!(fields(14), &[3, 4, 5]);
+                assert_eq!(&decoded[16..19], &[1, if exact < 0 { 3 } else { 6 }, 2]);
+                assert_eq!(fields(19), &[3, 6, 0, 1, 2]);
             }
         }
     }
     for args in [[0, 1, 9, 0, 3, 0], [1, 1, 3, 1, 9, 1], [2, 0, 3, 2, 9, 0]] {
         assert!(native::interpret(f, &args).is_err());
         assert!(b.observe(&args).is_err());
+    }
+    let (_, row) = native::interpret(f, &[1, 1, 5, 1, 6, 0]).unwrap();
+    for count in [0, 5, 12] {
+        let mut bad = row.clone();
+        bad[count] += 1;
+        assert!(native::interpret(read, &bad).is_err());
+        assert!(reader.observe(&bad).is_err());
     }
 }
 
