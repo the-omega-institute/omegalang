@@ -1239,6 +1239,14 @@ by order lemmas and the violation wire. A failed ordinary lowering can
 retry once with compact comparisons only on a capacity error at wire
 65,535 with a selection in the SSA. A fitting graph keeps its layout.
 
+`circuit_path` also sets the number of witness blocks. Ordinary functions
+write the input words once. A countdown writes a second copy to initialize
+its independent state. For [drain](examples/countdown.omega), the compiler
+writes `[11,11]`. The kernel also accepts `[11,0]` because state 0 satisfies
+the invariant. It rejects `[11]` and `[11,12]`. Verus checks that the
+compiler copies the original input. The same Omega cursor visits the
+witness words, OC01 gates, OS01 images and substitution sites in order.
+
 For a circuit without substitutions, `proof_ports` selects direct OC01 output.
 For a replacement [Omega](bootstrap/wiring.omega) requests collection,
 kernel verification and rebinding, in that order. The [executor](src/backend.rs)

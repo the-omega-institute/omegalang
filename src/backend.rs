@@ -6740,13 +6740,6 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     Ok((out,flag))
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r@ == if looped { seq![2u64,4,5,6] } else { seq![1u64,3,5,6] },
-))]
-pub(crate) fn circuit_path(looped: bool) -> [u64;4] {
-    generated_wiring::omega_circuit_path([looped as u64]).1
-}
-
 // Consulted only on a failed lowering. The capacity diagnostic alone
 // also covers invalid input dimensions and predicate prefixes.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -9924,8 +9917,8 @@ pub fn circuit_bytes(inputs: u16, gates: &[(u16, u16)], filter: u16, bad: u16) -
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((gates.len() - i,));
-        if i == gates.len() { return bytes; }
-        let (a, b) = gates[i];
+        let Some((slot,_,_,next)) = node_step(0,i,gates.len(),0) else { return bytes; };
+        let (a, b) = gates[slot];
         bytes.extend_from_slice(&gate_record(a, b));
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -9934,7 +9927,7 @@ pub fn circuit_bytes(inputs: u16, gates: &[(u16, u16)], filter: u16, bad: u16) -
                 if j == i { assert(gates@[j] == (a, b)); }
             }
         }
-        i += 1;
+        i = next;
     }
 }
 
@@ -9942,20 +9935,30 @@ pub fn circuit_bytes(inputs: u16, gates: &[(u16, u16)], filter: u16, bad: u16) -
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires words.len() <= usize::MAX / 16,
     ensures
-        r.len() == words.len() * (if countdown { 16int } else { 8int }),
-        forall|j: int| 0 <= j < words.len() ==> witness_at(r@, j, #[trigger] words@[j]),
+        r.0@ == if countdown { seq![2u64,4,5,6] } else { seq![1u64,3,5,6] },
+        r.1.len() == words.len() * (if countdown { 16int } else { 8int }),
+        forall|j: int| 0 <= j < words.len() ==> witness_at(r.1@, j, #[trigger] words@[j]),
         countdown ==> forall|j: int| 0 <= j < words.len() ==>
-            witness_at(r@, j + words.len(), #[trigger] words@[j]),
+            witness_at(r.1@, j + words.len(), #[trigger] words@[j]),
 ))]
-pub fn witness_bytes(words: &[u64], countdown: bool) -> Vec<u8> {
+pub(crate) fn circuit_path(words: &[u64], countdown: bool) -> ([u64;4], Vec<u8>) {
     let n = words.len();
-    let end = if countdown { 2 * n } else { n };
+    let [a,b,c,d,blocks] = generated_wiring::omega_circuit_path([countdown as u64]).1;
+    let path = [a,b,c,d];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert((blocks as usize) as int * n == if countdown { 2 * n } else { n as int }) by {
+            if countdown { assert(blocks == 2); } else { assert(blocks == 1); }
+        }
+    }
+    let end = blocks as usize * n;
     let mut bytes = Vec::with_capacity(8 * end);
     let mut i = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             n == words.len(), i <= end,
+            verus_proof_expr!(ext_equal(path@, if countdown { seq![2u64,4,5,6] } else { seq![1u64,3,5,6] })),
             verus_proof_expr!(end == (if countdown { 2 * n } else { n as int })),
             verus_proof_expr!(bytes.len() == 8 * i),
             verus_proof_expr!(forall|j: int| 0 <= j < n && j < i ==>
@@ -9965,10 +9968,12 @@ pub fn witness_bytes(words: &[u64], countdown: bool) -> Vec<u8> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((end - i,));
-        if i == end { return bytes; }
-        let slot = if i < n { i } else { i - n };
+        let [base] = generated_wiring::omega_witness_base([i as u64,n as u64]).1;
+        let Some((slot,_,_,next)) = node_step(base as usize,i,end,0) else {
+            return (path,bytes);
+        };
         bytes.extend_from_slice(&witness_record(words[slot]));
-        i += 1;
+        i = next;
     }
 }
 
@@ -11181,9 +11186,9 @@ fn image_bytes(map: &[u16], count: usize) -> Vec<u8> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((map.len() - i,));
-        if i == map.len() { return b; }
-        b.extend_from_slice(&wire_record(map[i]));
-        i += 1;
+        let Some((slot,_,_,next)) = node_step(0,i,map.len(),0) else { return b; };
+        b.extend_from_slice(&wire_record(map[slot]));
+        i = next;
     }
 }
 
@@ -11209,9 +11214,9 @@ pub fn substitution_bytes(map: &[u16], sites: &[[u16; 5]]) -> Vec<u8> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((sites.len() - j,));
-        if j == sites.len() { return b; }
-        b.extend_from_slice(&site_record(sites[j]));
-        j += 1;
+        let Some((slot,_,_,next)) = node_step(0,j,sites.len(),0) else { return b; };
+        b.extend_from_slice(&site_record(sites[slot]));
+        j = next;
     }
 }
 
