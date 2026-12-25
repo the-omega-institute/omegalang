@@ -894,8 +894,9 @@ extension. A fallback can use only inputs and constants.
 
 [Omega](bootstrap/tokens.omega) checks the return type, completed reads
 and next contract request. [The validation plan](bootstrap/validation.omega)
-selects the result binding, guard scope, equation table and whether the
-shared SSA length is updated. Two slots independently name the source of
+selects the result binding, guard scope and when to record the shared SSA
+length. The commit rule consumes the guard match and actual counts to
+select a table write, result delivery or the first rejection. Two slots independently name the source of
 each output, with absent (0), live (1) or saved (2). Only a completed
 contract with no remaining tokens and unchanged
 shared SSA length can deliver either value. An ordinary
@@ -922,6 +923,12 @@ expressions. Its guard complement reads the same store with reuse
 disabled. Fallback equality starts from an empty store. For example,
 a body can subtract `z-b` on success, but its fallback contract cannot
 borrow that subtraction.
+
+[The read scope rule](bootstrap/operand.omega) selects the store mode,
+body seal, fallback check and result slot. The success block seals its
+SSA before the saved contract. The fallback block first restores the
+main store, then checks its own value and node count before publishing.
+Verus ties those requests to the original return roles and retained tables.
 
 [Verus](src/syntax.rs) checks the handoff from the body to the saved
 contract. Both bindings extend the original parameters. [Omega](bootstrap/validation.omega)

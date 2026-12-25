@@ -211,6 +211,17 @@ fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64
     return select(reg==1,length,select(tail<=0,whole,whole+1));
 }
 
+// Open the current store (0), enable its word views (1) or open a
+// detached store (2). Then seal the body or check the detached value,
+// and publish into its selected result slot.
+fn read_scope(detached:U64,views:U64) -> Reg[4]
+    witness(detached=1,views=0)
+    requires detached<=1 && views<=1
+    ensures result==[select(detached==1,2,views),1-detached,detached,detached]
+{
+    return [select(detached==1,2,views),1-detached,detached,detached];
+}
+
 // The close of a pair precedes its witness. Given the marks at the
 // requested offsets return expected mark, error offset, span and presence.
 fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]

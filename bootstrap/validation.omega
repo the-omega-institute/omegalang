@@ -1,11 +1,14 @@
-// Success needs at least one equality and exactly the operational
-// guard. A completed contract admits no suffix or fresh computation.
-// Compare the guard match against 1 at entry and the two SSA lengths at exit.
-fn accept(phase:U64,count:U64,expected:U64,actual:U64) -> U64
-    witness(phase=0,count=1,expected=1,actual=1) requires phase<=1
-    ensures result==select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0)
+// Commit to the success table (1), fallback table (2) or final result
+// (3). Reject an invalid guard (4), detached path (5) or suffix (6).
+fn contract_commit(phase:U64,count:U64,expected:U64,actual:U64,nodes:U64) -> U64
+    witness(phase=1,count=1,expected=1,actual=1,nodes=0) requires phase<=4
+    ensures result==select(phase==1,select(expected==actual,select(count==0,4,1),4),
+        select(phase==3,select(nodes==0,2,5),
+        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)))
 {
-    return select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0);
+    return select(phase==1,select(expected==actual,select(count==0,4,1),4),
+        select(phase==3,select(nodes==0,2,5),
+        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)));
 }
 
 // 0 continues, 1 saves the parameter index before the first local.
@@ -245,15 +248,14 @@ fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
 
 // Complete the clause request. Output sources are absent (0), live (1)
 // or saved (2). The fallback equality is read without the success guard.
-fn contract(next:U64,pair:U64) -> Reg[6]
+fn contract(next:U64,pair:U64) -> Reg[5]
     witness(next=4,pair=1) requires next<=4 && pair<=1
-    ensures result==[select(next==2,1,0),select(next==1,1,select(next==3,2,0)),
+    ensures result==[select(next==2,1,0),
         select(next==1,1,select(next==2,1,0)),select(next==4,1+pair,0),
         select(next==4,pair,0),select(next==3,0,1)]
 {
     let swap=select(next==2,1,0);
-    let dest=select(next==1,1,select(next==3,2,0));
-    return [swap,dest,select(next==1,1,swap),select(next==4,1+pair,0),
+    return [swap,select(next==1,1,swap),select(next==4,1+pair,0),
         select(next==4,pair,0),select(next==3,0,1)];
 }
 
