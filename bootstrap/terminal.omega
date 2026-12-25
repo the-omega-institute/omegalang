@@ -113,13 +113,15 @@ fn declaration(state:U64) -> U64
     return action;
 }
 
-// Check the left literal before asking for a shift amount.
-// 0 bad literal, 1 complete, 2 missing amount, 3 read the amount.
-fn literal(valid:U64,span:U64,present:U64) -> U64
-    witness(valid=1,span=3,present=1) requires valid<=1 && present<=1
-    ensures result==select(valid==0,0,select(span==1,1,select(present==0,2,3)))
+// Number sources are zero on failure. 1 returns the head, 4 shifts it.
+// Errors in order: left source, EOF, right source, overflow.
+fn literal(left:U64,span:U64,has:U64,right:U64,fits:U64) -> U64
+    witness(left=1,span=3,has=1,right=2,fits=1) requires fits<=1
+    ensures result==select(left==0,0,select(span==1,1,select(has==0,2,
+        select(right==0,0,select(fits==0,3,4)))))
 {
-    return select(valid==0,0,select(span==1,1,select(present==0,2,3)));
+    let ok=select(right==0,0,select(fits==0,3,4));
+    return select(left==0,0,select(span==1,1,select(has==0,2,ok)));
 }
 
 // The host supplies MAX >> (amount mod 64) and shifts only on success.

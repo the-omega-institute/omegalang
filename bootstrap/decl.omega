@@ -98,17 +98,14 @@ fn advance(read:U64,eof:U64,valid:U64,builtin:U64,parsed:U64,w:U64,dup:U64) -> R
     return [action,select(action==1,1,select(action==5,1,select(action==6,1,take)))];
 }
 
-// Role 0 is an identifier, 1 a number, 2 a lane width. A matching
-// parameter shadows a name (1) or substitutes a number (2). Only a
-// lane width satisfies the required use of a template parameter.
-fn parameter(matches:U64,role:U64,used:U64) -> Reg[2]
-    witness(matches=1,role=2,used=0)
-    requires matches<=1 && role<=2 && used<=1
-    ensures result==[select(matches==1,select(role<=0,1,2),0),
-        select(matches==1,select(role==2,1,used),used)]
+// Keep the source of each value. Even a literal equal to the active
+// instance is a literal (1). An exact name match takes precedence (2).
+fn number(matches:U64,bound:U64,valid:U64,literal:U64) -> Reg[2]
+    witness(matches=1,bound=8,valid=0,literal=0)
+    requires matches<=1 && valid<=1
+    ensures result==[select(matches==1,2,valid),select(matches==1,bound,literal)]
 {
-    let use=select(role==2,1,used);
-    return [select(matches==1,select(role<=0,1,2),0),select(matches==1,use,used)];
+    return [select(matches==1,2,valid),select(matches==1,bound,literal)];
 }
 
 // One-based width binding, extra copies charged now, next instance.

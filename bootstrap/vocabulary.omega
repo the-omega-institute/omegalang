@@ -167,3 +167,32 @@ fn opening(a:U64,k:U64,width:U64,b:U64,c:U64,d:U64,lead:U64,pair:U64,lane:U64,ne
     let code=primary(a,k,width,b,c,d,lead,pair,lane,nested);
     return [code,span(code,a,b)];
 }
+
+// Offsets from type_layout distinguish omitted and malformed arguments.
+// Each selected number carries [source,value]. Only source 2 at the
+// width offset counts as using an instance width.
+fn dimensions(at:Reg[4],length:Reg[2],width:Reg[2],used:U64) -> Reg[4]
+    witness(at=[2,4,1,64],length=[1,3],width=[2,8],used=0)
+    requires length[0]<=2 && width[0]<=2 && used<=1
+    ensures result==[
+        select(at[0]==0,select(at[1]==0,1,select(width[0]==0,0,1)),
+            select(length[0]==0,0,select(at[1]==0,1,select(width[0]==0,0,1)))),
+        select(at[0]==0,at[2],length[1]),select(at[1]==0,at[3],width[1]),
+        select(at[1]==0,used,select(width[0]==2,1,used))]
+{
+    let ok=select(at[1]==0,1,select(width[0]==0,0,1));
+    let valid=select(at[0]==0,ok,select(length[0]==0,0,ok));
+    return [valid,select(at[0]==0,at[2],length[1]),select(at[1]==0,at[3],width[1]),
+        select(at[1]==0,used,select(width[0]==2,1,used))];
+}
+
+// 0 malformed, 1 alias, 2 shadow, 3 invalid identifier, 4 bad number,
+// 5 request storage. A name consumes no width even if its spelling matches.
+fn type_action(form:U64,name:U64,numeric:U64) -> U64
+    witness(form=4,name=1,numeric=1)
+    requires form<=5 && name<=2 && numeric<=1
+    ensures result==select(form==0,0,select(form==1,select(name==0,3,name),select(numeric==0,4,5)))
+{
+    let alias=select(name==0,3,name);
+    return select(form==0,0,select(form==1,alias,select(numeric==0,4,5)));
+}

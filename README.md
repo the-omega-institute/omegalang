@@ -32,20 +32,25 @@ For example, `Nat` needs just the brackets. `Reg` also checks for a
 closing bracket after an optional second argument. The
 [type rules](bootstrap/expr.omega) return the form, register flag, token
 count, positions of the length and width, and defaults of one slot and
-64 bits. The cursor uses this result directly. The separate type
-enumeration is used only in the Verus specification.
+64 bits. The separate type enumeration is used only in the Verus specification.
 `U64` consumes one token. Both `Nat[B]` and `Reg[B]` consume four.
 In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
 
 The cursor reads the original tokens at the offsets selected by Omega.
+The [number rule](bootstrap/decl.omega) keeps the source of each value.
+With `B=2`, `Reg[B,02]` and `Reg[2,B]` occupy the same space. Only the
+second uses the binding for its width. [Omega](bootstrap/vocabulary.omega)
+applies defaults only at omitted positions and selects the alias, storage
+request or first error. For example, `Reg[0,bad]` fails on the spelling
+of `bad` before the range check on zero.
+
 [Verus](src/syntax.rs) checks argument selection, defaults, width use,
 storage layout and the exact suffix left by each read. [Rust](src/front.rs)
 provides the current binding and the module's alias table. Verus checks
 the lookup against the complete spelling. The proof assumes correctly
-classified tokens, a bounded cursor and a valid table of input types. A malformed form
-fails before numeric decoding. An invalid number takes precedence over a
-dimension outside its range.
+classified tokens, a bounded cursor and a valid table of input types.
+Malformed types fail before numeric decoding.
 
 A scalar `Nat[B]` has 1 to 4096 bits, subject to the SSA and circuit
 limits. Wider than 64 bits, its arguments and witnesses use an array of
@@ -286,6 +291,11 @@ parenthesis with the name. `fold(x)` can still call a function. In
 `m::select(x`, the [path rule](bootstrap/terminal.omega) checks the name
 of each component before its separator. `select +` reads a name.
 Rust supplies the actual tokens and commits the chosen span once.
+
+Shifted literals use the same number reader for both operands. With
+`B=2`, `B << B` gives 8. The [literal rule](bootstrap/terminal.omega)
+distinguishes an invalid left operand, a missing or invalid shift count,
+and overflow. Rust supplies the shift limit and shifts only on success.
 
 [Verus](src/syntax.rs) checks the successful cursor advance, the complete
 path and export name, projections and shifted literals against the tokens.
