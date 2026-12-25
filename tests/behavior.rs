@@ -1138,28 +1138,34 @@ fn equal_witness_does_not_reverse_a_subtraction_or_a_call() {
 
 #[test]
 fn subtraction_and_local_checks_use_only_their_own_evidence() {
-    use column::{Atom::*, Node::*, Op::*, Evidence::*};
+    use column::{Atom::*, Node::*, Op::*, Evidence::*, Interval, ValidationScope};
     let (x,y,c) = (Param(1),Param(0),Temp(7));
+    let full = Interval { lo: 0, hi: u64::MAX };
+    let edge = [(y,x)];
+    let decide = |plan,rows,direct: bool| ValidationScope {
+        pre: if direct { &edge } else { &[] }, active: &[], prefix: 0, paired: false, looped: false,
+    }.validation_evidence(plan,rows,Interval { lo: 0, hi: 0 });
+    let operands = [(x,full),(y,full)];
     for op in [Sub,Add] {
         for high in [false,true] {
             let plan = column::inspect(Limb { op, high, x, y, carry: c });
             assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),1+u64::from(high)));
             assert_eq!(&plan.words[..plan.used], &[x,y,c]);
             assert_eq!(plan.comparison.probe, u64::from(op == Sub));
-            let q = plan.comparison.query;
-            assert_eq!(column::evidence(q,false),if op == Sub && !high { Borrow } else { Absent });
-            assert_eq!(column::evidence(q,true),if op == Sub { Direct } else { Absent });
+            assert_eq!(decide(plan.comparison,operands,false),if op == Sub && !high { Borrow } else { Absent });
+            assert_eq!(decide(plan.comparison,operands,true),if op == Sub { Direct } else { Absent });
         }
         let plan = column::inspect(Binary(op,x,y));
         assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),0));
         assert_eq!(&plan.words[..plan.used], &[x,y]);
         assert_eq!(plan.comparison.probe, if op == Sub { 2 } else { 0 });
-        let q = plan.comparison.query;
-        assert_eq!(column::evidence(q,false),if op == Sub { Path } else { Absent });
+        assert_eq!(decide(plan.comparison,operands,false),if op == Sub { Path } else { Absent });
     }
     for call in [false,true] {
-        assert_eq!(column::evidence(column::local_comparison(call).query,true),Direct);
-        assert_eq!(column::evidence(column::local_comparison(call).query,false),if call { Path } else { Absent });
+        let local = column::local_comparison(call);
+        let check = [(y,full),(x,full)];
+        assert_eq!(decide(local,check,true),Direct);
+        assert_eq!(decide(local,check,false),if call { Path } else { Absent });
     }
     let mut f = front::parse("fn check(a:U64,b:U64,c:U64)->U64 witness(a=3,b=4,c=5)
         requires a<=b && b<=c ensures result==a {return a;}").unwrap().remove(0);
@@ -2332,7 +2338,7 @@ fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
 #[test]
 fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
     use column::{Atom::*, Interval, Node::*, Op::*, Origin::Width, ValidationError::*,
-                 covered, BackendFunction};
+                 ValidationScope, BackendFunction};
     let max = u64::MAX;
     let cap = |hi| Interval { lo: 0, hi };
     let (x,y,carry) = (Param(0),Param(1),Param(2));
@@ -2377,6 +2383,15 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
             }
         }
     }
+    let covered = |a:(column::Atom,Interval),b:(column::Atom,Interval),premise:bool,guard:bool,c| {
+        let edge = [(a.0,b.0)];
+        let scope = ValidationScope {
+            pre: if premise { &edge } else { &[] }, active: if guard { &edge } else { &[] },
+            prefix: 0, paired: guard, looped: false,
+        };
+        let plan = column::inspect(Limb { op: Sub, x:b.0, y:a.0, carry, high:false }).comparison;
+        scope.validation_evidence(plan,[b,a],cap(c)) == column::Evidence::Direct
+    };
     for small in [Const(0), Temp(0), Param(1)] {
         assert!(!covered((small, cap(9)), (Param(0), Interval { lo: 5, hi: max }), false, false, 0));
     }
@@ -16472,6 +16487,21 @@ fn decimal_tokens_require_the_full_byte_sequence() {
     for s in ["+1", "-1", "1_0", "1 2", "0\0", "12b", "１２"] {
         assert_eq!(column::read_decimal(s.as_bytes()), None);
     }
+}
+
+#[test]
+fn high_word_order_alone_cannot_discharge_a_possible_low_borrow() {
+    let source = "module compiler::carry;
+        fn debit(x:Nat[65],y:Nat[65])->Nat[65] witness(x=[3,1],y=[1,1])
+        requires y[1]<=x[1] ensures result==x-y { return x-y; }";
+    let weak = front::parse(source).unwrap().remove(0);
+    assert_eq!(weak.backend().validate(),Err(column::ValidationError::Check(0)));
+    assert_eq!(native::interpret(&weak, &[3,1,1,1]).unwrap(), (true, vec![2,0]));
+    assert!(native::interpret(&weak, &[0,0,1,0]).is_err());
+    let strong = front::parse(&source.replace("y[1]<=x[1]", "y<=x")).unwrap().remove(0);
+    strong.backend().validate().unwrap();
+    assert_eq!(native::interpret(&strong, &[0,1,1,0]).unwrap(), (true, vec![u64::MAX,0]));
+    assert!(native::interpret(&strong, &[0,0,1,0]).is_err());
 }
 
 #[test]

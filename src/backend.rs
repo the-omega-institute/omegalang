@@ -2285,27 +2285,6 @@ pub fn order_link(here: Atom, goal: Atom, edge: (Atom, Atom), seen: bool) -> u64
     generated_word::omega_order_link(row).1[0]
 }
 
-// A borrowed unit requires strict separation. Equal atom payloads
-// count as a direct comparison only when their kinds also match.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == (carry <= 1 && (small.1.hi + carry <= large.1.lo ||
-            (carry == 0 && (small.0 == large.0 || premise || guard)))),
-        r ==> forall|read: spec_fn(Atom) -> u64|
-            #[trigger] read(small.0) <= small.1.hi && read(large.0) >= large.1.lo &&
-            ((premise || guard) ==> read(small.0) <= read(large.0)) ==>
-            read(small.0) + carry <= read(large.0),
-))]
-pub fn covered(
-    small: (Atom, Interval), large: (Atom, Interval), premise: bool, guard: bool, carry: u64,
-) -> bool {
-    let (a, b) = (key(small.0), key(large.0));
-    generated_word::omega_covered([
-        a.0, a.1, b.0, b.1, premise as u64, guard as u64,
-        small.1.lo, small.1.hi, large.1.lo, large.1.hi, carry,
-    ]).1[0] == 1
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn word_output(op: Op, limb: Option<bool>, x: u64, y: u64, c: u64) -> int {
@@ -2554,22 +2533,6 @@ pub(crate) fn local_comparison(call: bool) -> Comparison {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Evidence { Absent, Direct, Path, Borrow }
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires query <= 4,
-    ensures (r == Evidence::Direct) == (query != 0 && direct),
-        (r == Evidence::Path) == (!direct && (query == 1 || query == 4)),
-        (r == Evidence::Borrow) == (!direct && query == 2),
-        (r == Evidence::Absent) == (query == 0 || query == 3 && !direct),
-))]
-pub(crate) fn evidence(query: u64, direct: bool) -> Evidence {
-    match generated_validation::omega_evidence([query,direct as u64]).1[0] {
-        1 => Evidence::Direct,
-        2 => Evidence::Path,
-        3 => Evidence::Borrow,
-        _ => Evidence::Absent,
-    }
-}
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires prefix <= size,
@@ -2996,9 +2959,7 @@ impl ValidationScope<'_> {
                 _ => {}
             }
         }
-        let c = args[2].range.hi;
-        let direct = self.validation_direct(plan.comparison,[(x,a),(y,b)],c);
-        let ordered = match evidence(query,direct) {
+        let ordered = match self.validation_evidence(plan.comparison,[(x,a),(y,b)],args[2].range) {
             Evidence::Absent => false,
             Evidence::Direct => true,
             Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Node(i,node)),
@@ -3120,19 +3081,40 @@ impl ValidationScope<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires plan.low < 2, plan.high < 2,
+        requires plan.low < 2, plan.high < 2, plan.query <= 4,
+            (plan.query == 0) == (plan.probe == 0),
         ensures ({
             let x = rows[plan.low as int];
             let y = rows[plan.high as int];
-            r == (plan.probe != 0 && carry <= 1 && (x.1.hi + carry <= y.1.lo || (carry == 0 &&
-                (x.0 == y.0 || self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0))))))
+            let bound = self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0));
+            let direct = carry.hi <= 1 && (x.1.hi + carry.hi <= y.1.lo ||
+                (carry.hi == 0 && (x.0 == y.0 || bound)));
+            &&& (r == Evidence::Direct) == (plan.query != 0 && direct)
+            &&& (r == Evidence::Path) == (!direct && (plan.query == 1 || plan.query == 4))
+            &&& (r == Evidence::Borrow) == (!direct && plan.query == 2)
+            &&& (r == Evidence::Absent) == (plan.query == 0 || plan.query == 3 && !direct)
+            &&& r == Evidence::Direct ==> forall|read: spec_fn(Atom) -> u64|
+                #[trigger] read(x.0) <= x.1.hi && read(y.0) >= y.1.lo &&
+                (bound ==> read(x.0) <= read(y.0)) ==> read(x.0) + carry.hi <= read(y.0)
         }),
     ))]
-    fn validation_direct(&self, plan: Comparison, rows: [(Atom,Interval);2], carry: u64) -> bool {
-        if plan.probe == 0 { return false; }
+    pub(crate) fn validation_evidence(&self, plan: Comparison, rows: [(Atom,Interval);2],
+        carry: Interval) -> Evidence
+    {
         let (x,y) = (rows[plan.low],rows[plan.high]);
         let pair = (x.0,y.0);
-        covered(x,y,has_bound(self.pre,pair),has_bound(self.active,pair),carry)
+        let (a,b) = (key(x.0),key(y.0));
+        let premise = plan.probe != 0 && has_bound(self.pre,pair);
+        let guard = plan.probe != 0 && has_bound(self.active,pair);
+        match generated_word::omega_evidence([
+            plan.query, a.0, a.1, b.0, b.1, premise as u64, guard as u64,
+            x.1.lo, x.1.hi, y.1.lo, y.1.hi, carry.lo, carry.hi,
+        ]).1[0] {
+            1 => Evidence::Direct,
+            2 => Evidence::Path,
+            3 => Evidence::Borrow,
+            _ => Evidence::Absent,
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3159,8 +3141,7 @@ impl ValidationScope<'_> {
             let Some(x) = validation_limit(a,inputs,limits) else { return Some(index); };
             let Some(y) = validation_limit(b,inputs,limits) else { return Some(index); };
             let plan = local_comparison(call);
-            let direct = self.validation_direct(plan,[(a,x),(b,y)],0);
-            let ok = match evidence(plan.query,direct) {
+            let ok = match self.validation_evidence(plan,[(a,x),(b,y)],Interval { lo: 0, hi: 0 }) {
                 Evidence::Direct => true,
                 Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Check((a,b),call)),
                 _ => false,

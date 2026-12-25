@@ -556,9 +556,18 @@ the call is safe. [Verus](src/backend.rs) checks both directions against
 the original operation and local obligation. Omega checks the upper
 endpoint of the amount spent against the lower endpoint of the balance. With `5 <= x` and `y <= 5`, the difference `x - y`
 is safe. A prior sum such as `y + 1` contributes its own checked upper
-bound. An incoming borrow of one requires a strict gap. Without a borrow,
-identical operands, a precondition or the active guard can also establish
-the comparison. Each operand keeps its kind and full value or slot.
+bound. Each operand keeps its kind and full value or slot.
+
+Consider subtracting two 65-bit values stored low word first. For both
+`[3,1] - [1,1]` and `[0,0] - [1,0]` the high words are equal. The first
+result is two. The second would underflow. Rust supplies both endpoints
+of the incoming borrow range and looks up the precondition and active
+guard. For a range of `[0,1]`, Omega uses one, so a direct interval
+check needs a strict gap. With a known zero borrow, equal operands or a
+known comparison can also suffice. The same rule selects the next check
+when direct evidence is missing. A low subtraction word may use a matching
+borrow proved zero. Its outgoing borrow bit cannot justify itself.
+[Verus](src/backend.rs) checks the decision against the upper endpoint.
 
 For a checked single-word sum, `(a+b)-b` inherits the range of `a`.
 Omega matches either addend by its complete identity. Both operations
