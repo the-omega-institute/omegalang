@@ -154,17 +154,17 @@ fn needed(tag:U64,value:U64) -> U64
 
 // Compare original left (1) or right (2) with the written sum. Zero
 // requests no comparison. The last two fields address the two operands.
-fn regroup(enabled:U64,same:U64,body:U64,size:U64,checks:U64,left:U64,right:U64) -> Reg[3]
-    witness(enabled=1,same=0,body=2,size=4,checks=2,left=4,right=2)
-    requires enabled<=1 && same<=1 && body<=size && size<=4096
-    ensures result==[select(enabled==1,select(same==1,0,
+fn regroup(enabled:U64,sum:U64,same:U64,body:U64,size:U64,checks:U64,left:U64,right:U64) -> Reg[3]
+    witness(enabled=1,sum=1,same=0,body=2,size=4,checks=2,left=4,right=2)
+    requires enabled<=1 && sum<=1 && same<=1 && body<=size && size<=4096
+    ensures result==[select(enabled==1,select(sum==1,select(same==1,0,
         select(select(body==size,0,checks)<=body,
-            select(left<=body,1,select(right<=body,2,0)),0)),0),
+            select(left<=body,1,select(right<=body,2,0)),0)),0),0),
         select(result[0]==2,1,0),select(result[0]==2,0,1)]
 {
     let needed_checks=select(body==size,0,checks);
     let side=select(left<=body,1,select(right<=body,2,0));
-    let request=select(enabled==1,select(same==1,0,select(needed_checks<=body,side,0)),0);
+    let request=select(enabled==1,select(sum==1,select(same==1,0,select(needed_checks<=body,side,0)),0),0);
     return [request,select(request==2,1,0),select(request==2,0,1)];
 }
 

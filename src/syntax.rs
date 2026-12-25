@@ -9645,17 +9645,17 @@ pub(crate) fn register(table: &mut Checks, key: Edge, reason: Origin) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires body <= size <= 4096,
-    ensures r == if !enabled || pair.0 == pair.1 || (size != body && checks > body) { None }
+    ensures r == if !enabled || !sum || pair.0 == pair.1 || (size != body && checks > body) { None }
         else if retained(pair.0,body) { Some((1u64,pair.0,pair.1)) }
         else if retained(pair.1,body) { Some((2u64,pair.1,pair.0)) }
         else { None },
 ))]
-fn sum_order(enabled: bool, body: usize, size: usize, checks: usize, pair: (Atom,Atom))
+fn sum_order(enabled: bool, sum: bool, body: usize, size: usize, checks: usize, pair: (Atom,Atom))
     -> Option<(u64,Atom,Atom)>
 {
     let (_, [side,x,y]) = generated_decl::omega_regroup([
-        enabled as u64, same_atom(pair.0,pair.1) as u64, body as u64, size as u64, checks as u64,
-        needed(pair.0) as u64, needed(pair.1) as u64,
+        enabled as u64, sum as u64, same_atom(pair.0,pair.1) as u64, body as u64, size as u64,
+        checks as u64, needed(pair.0) as u64, needed(pair.1) as u64,
     ]);
     let slots = [pair.0,pair.1];
     if side == 0 { None } else { Some((side,slots[x as usize],slots[y as usize])) }
@@ -9756,7 +9756,7 @@ impl NodeIndex {
         views: &Projections, checks: usize, pair: (Atom,Atom), sum: bool) -> (Atom,Atom)
     {
         let eq = cache.normalize(nodes,body,pair,views.get(pair.1));
-        let request = sum_order(sum && !matches!(cache, WordCache::Off),body,nodes.len(),checks,eq);
+        let request = sum_order(!matches!(cache, WordCache::Off),sum,body,nodes.len(),checks,eq);
         let (side, matched) = match request {
             None => (0, false),
             Some((side,checked,written)) => {
