@@ -3492,6 +3492,36 @@ fn trace_writes_each_pair_once_and_rejects_invalid_lengths_before_writing() {
 }
 
 #[test]
+fn proof_template_fields_stop_at_the_first_missing_or_extra_slot() {
+    use column::{Cell, Op::*, PairError, proof_templates, write_trace};
+    let rows = [Cell { op: Add, x: 1, y: 2 }, Cell { op: Sub, x: 5, y: 6 }];
+    let (mut target, mut script) = (b"old declaration".to_vec(), b"old proof".to_vec());
+    let mut table = proof_templates();
+    // A fourth MM0 field is not padding. It fails before the broken MM1 row.
+    table[5] = [0; 129];
+    table[5][..4].fill(64);
+    table[6][0] = 256;
+    assert!(matches!(write_trace(&table, b"pair", &rows, &mut target, &mut script),
+        Err(PairError::Layout(3, 3, false))));
+    assert_eq!(target, b"old declaration");
+    assert_eq!(script, b"old proof");
+
+    // The second row needs all five MM1 fields, including the magnitude.
+    // An early terminator and an extra placeholder both roll back the first pair.
+    for (count, at) in [(4, 4), (6, 5)] {
+        let mut table = proof_templates();
+        table[3] = [0; 129];
+        table[3][..count].fill(64);
+        assert!(matches!(write_trace(&table, b"pair", &rows, &mut target, &mut script),
+            Err(PairError::Layout(pos, slot, false)) if pos == at && slot == at));
+        assert_eq!(target, b"old declaration");
+        assert_eq!(script, b"old proof");
+    }
+    write_trace(&proof_templates(), b"pair", &rows, &mut target, &mut script).unwrap();
+    assert!(script.ends_with(b"  (arithmetic 'pair_sound 's 5 6 {0 - 1})\n"));
+}
+
+#[test]
 fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
     use column::{Cell, Op, PairError, proof_templates, write_trace};
     let cells = [Cell { op: Op::Add, x: 1, y: 2 }, Cell { op: Op::Sub, x: 1, y: 2 }];
