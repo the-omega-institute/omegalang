@@ -78,14 +78,17 @@ fn common(left: U64, right: U64, fallback: U64) -> U64
         select(right<=0,left,select(left==right,left,0)));
 }
 
-// common supplies width and lanes supplies exact. Keep a matching value
-// (1), take words from an unsized scalar (2), or reject (0).
-fn binding(bits:U64,width:U64,exact:U64,reg:U64,target:U64,slots:U64) -> U64
-    witness(bits=0,width=128,exact=0,reg=0,target=0,slots=1)
-    requires exact<=1 && reg<=1 && target<=1
+// Compare actual shapes before keeping the words (1), extending an
+// unsized scalar (2), or rejecting (0).
+fn binding(bits:U64,width:U64,reg:U64,target:U64,slots:U64,count:U64) -> U64
+    witness(bits=0,width=128,reg=0,target=0,slots=1,count=2)
+    requires reg<=1 && target<=1
     ensures result==select(width<=0,0,select(bits<=0,
-        select(reg<=0,select(target<=0,select(slots==1,2,0),0),exact),exact))
+        select(reg<=0,select(target<=0,select(slots==1,2,0),0),
+            select(lanes(reg,slots,target,count,select(width<=64,0,1))==0,0,1)),
+        select(lanes(reg,slots,target,count,select(width<=64,0,1))==0,0,1)))
 {
+    let exact=select(lanes(reg,slots,target,count,select(width<=64,0,1))==0,0,1);
     let scalar=select(target<=0,select(slots==1,2,0),0);
     let literal=select(reg<=0,scalar,exact);
     return select(width<=0,0,select(bits<=0,literal,exact));
@@ -96,12 +99,27 @@ fn materialize(bits:U64,reg:U64,n:U64,width:U64,target:U64,count:U64,fits:U64) -
     witness(bits=0,reg=0,n=1,width=128,target=0,count=2,fits=1)
     requires bits<=4096 && reg<=1 && 1<=width && width<=4096 &&
         target<=1 && count<=64 && fits<=1
-    ensures result==select(fits==1,binding(bits,common(bits,width,width),
-        select(lanes(reg,n,target,count,select(width<=64,0,1))==0,0,1),reg,target,n),0)
+    ensures result==select(fits==1,binding(bits,common(bits,width,width),reg,target,n,count),0)
 {
-    let exact=select(lanes(reg,n,target,count,select(width<=64,0,1))==0,0,1);
-    let plan=binding(bits,common(bits,width,width),exact,reg,target,n);
+    let plan=binding(bits,common(bits,width,width),reg,target,n,count);
     return select(fits==1,plan,0);
+}
+
+// Decide both operands before allocating any words. Codes 0 and 1 reject
+// the width or literal. Codes 2 and 3 reject shape. Codes 4 and 5 bind.
+fn resolve(width:U64,fits:U64,left:Reg[3],right:Reg[3],target:Reg[2]) -> Reg[4]
+    witness(width=65,fits=1,left=[0,65,2],right=[0,0,1],target=[0,2])
+    requires width<=4096 && fits<=1 && left[0]<=1 && right[0]<=1 && target[0]<=1 && target[1]<=64
+    ensures result[1]==target[1]
+        && result[2]==binding(left[1],width,left[0],target[0],left[2],target[1])
+        && result[3]==binding(right[1],width,right[0],target[0],right[2],target[1])
+        && result[0]==select(width==0,0,select(fits==0,1,select(width<=64,2,3)
+            +select(target[1]==0,0,select(result[2]==0,0,select(result[3]==0,0,2)))))
+{
+    let a=binding(left[1],width,left[0],target[0],left[2],target[1]);
+    let b=binding(right[1],width,right[0],target[0],right[2],target[1]);
+    let plan=select(width<=64,2,3)+select(target[1]==0,0,select(a==0,0,select(b==0,0,2)));
+    return [select(width==0,0,select(fits==0,1,plan)),target[1],a,b];
 }
 
 // Only an in-range constant may advance the cursor. Zero rejects.
@@ -168,35 +186,6 @@ fn node_key(tag:U64, a:Reg[2], b:Reg[2], c:Reg[2], d:Reg[2]) -> Reg[9]
     let s=select(tag<=2,after,0);
     return [tag,select(s==1,b[0],a[0]),select(s==1,b[1],a[1]),
         select(s==1,a[0],b[0]),select(s==1,a[1],b[1]),c[0],c[1],d[0],d[1]];
-}
-
-// Token span and offsets for length and width, with both defaults.
-fn type_layout(form:U64) -> Reg[7]
-    witness(form=5) requires 0<=form
-    ensures result==[form,select(form<=3,0,1),select(form<=2,1,select(form<=4,4,6)),
-        select(form<=3,0,2),select(form==3,2,select(form<=4,0,4)),1,64]
-{
-    let span=select(form<=2,1,select(form<=4,4,6));
-    let width=select(form==3,2,select(form<=4,0,4));
-    return [form,select(form<=3,0,1),span,select(form<=3,0,2),width,1,64];
-}
-
-// Look ahead at punctuation after the head, first number and second number.
-// 0 rejects, 1 alias, 2 U64, 3 Nat[B], 4 Reg[K], 5 Reg[K,B].
-// Assigning an alias is legal only for a non-builtin head.
-fn type_form(head:U64, bind:U64, open:U64, sep:U64, close:U64) -> Reg[7]
-    witness(head=3,bind=0,open=9,sep=8,close=10)
-    requires head<=3 && bind<=1
-    ensures result==type_layout(select(head<=0,1,select(bind==1,0,select(head==1,2,
-        select(open==9,select(head==2,select(sep==10,3,0),
-        select(sep==10,4,select(sep==8,select(close==10,5,0),0))),0)))))
-{
-    let wide=select(sep==8,select(close==10,5,0),0);
-    let reg=select(sep==10,4,wide);
-    let nat=select(sep==10,3,0);
-    let args=select(open==9,select(head==2,nat,reg),0);
-    let use_type=select(head==1,2,args);
-    return type_layout(select(head<=0,1,select(bind==1,0,use_type)));
 }
 
 // Read a word until pos reaches count. A reverse test holds its word.

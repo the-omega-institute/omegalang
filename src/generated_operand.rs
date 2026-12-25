@@ -563,32 +563,6 @@ pub fn omega_literal_scan(x: [u64; 4]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 4096u64 && x[1] <= 1u64 && x[2] <= 2u64 && x[3] <= 2u64 && x[4] <= 64u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (x[0] as int) <= (64u64 as int) { 2u64 as int } else { 3u64 as int };
-                let t1 = if (x[0] as int) <= (64u64 as int) { 4u64 as int } else { 5u64 as int };
-                let t2 = if (x[3] as int) <= (0u64 as int) { t0 as int } else { t1 as int };
-                let t3 = if (x[2] as int) <= (0u64 as int) { t0 as int } else { t2 as int };
-                let t4 = if (x[4] as int) <= (0u64 as int) { t0 as int } else { t3 as int };
-                let t5 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { t4 as int };
-                let t6 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { t5 as int };
-                r.1[0] == t6 && r.1[1] == x[4]
-            },
-))]
-pub fn omega_resolve(x: [u64; 5]) -> (bool, [u64; 2]) {
-    assert!(x[0] <= 4096u64 && x[1] <= 1u64 && x[2] <= 2u64 && x[3] <= 2u64 && x[4] <= 64u64);
-    let t0 = if x[0] <= 64u64 { 2u64 } else { 3u64 };
-    let t1 = if x[0] <= 64u64 { 4u64 } else { 5u64 };
-    let t2 = if x[3] <= 0u64 { t0 } else { t1 };
-    let t3 = if x[2] <= 0u64 { t0 } else { t2 };
-    let t4 = if x[4] <= 0u64 { t0 } else { t3 };
-    let t5 = if x[1] <= 0u64 { 1u64 } else { t4 };
-    let t6 = if x[0] <= 0u64 { 0u64 } else { t5 };
-    (true, [t6, x[4]])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[1] <= 64u64 && x[2] <= 64u64 && x[3] <= 63u64,
     ensures r.0 == (true),
             r.0 ==> {

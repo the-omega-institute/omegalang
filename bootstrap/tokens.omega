@@ -240,3 +240,17 @@ fn clause(pair:U64,done:U64,mode:U64) -> U64
     let rest=select(pair==1,select(done==2,select(mode==1,3,0),finish),0);
     return select(done==0,begin,select(done==1,switch,rest));
 }
+
+// A field begins at the opening parenthesis (0), after a comma (1)
+// or at the result type (2 single, 3 pair). Return the result shape,
+// the two lookahead offsets and the prefix length.
+// A zero prefix reads the result type first, then checks for a witness.
+fn signature_window(prior:U64) -> Reg[4]
+    witness(prior=3) requires prior<=3
+    ensures result==[select(prior==3,1,0),select(prior==0,1,result[0]),
+        result[1]+1,select(prior<=1,result[1]+2,0)]
+{
+    let pair=select(prior==3,1,0);
+    let at=select(prior==0,1,pair);
+    return [pair,at,at+1,select(prior<=1,at+2,0)];
+}

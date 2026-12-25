@@ -201,22 +201,6 @@ fn literal_scan(prior:U64,source:U64,target:U64,n:U64) -> Reg[2]
     return [select(target<=64,target,64),select(prior<=source,0,select(target<=0,0,n))];
 }
 
-// common, binding and storage supply the width, source plans and slots.
-// Resolve diagnostics before the caller allocates SSA nodes: 0 width,
-// 1 literal, 2 lanes, 3 multiword shape. 4 pairs lanes, 5 chains words.
-fn resolve(width:U64,fits:U64,left:U64,right:U64,slots:U64) -> Reg[2]
-    witness(width=65,fits=1,left=1,right=2,slots=2)
-    requires width<=4096 && fits<=1 && left<=2 && right<=2 && slots<=64
-    ensures result==[select(width<=0,0,select(fits<=0,1,
-        select(slots<=0,select(width<=64,2,3),select(left<=0,select(width<=64,2,3),
-        select(right<=0,select(width<=64,2,3),select(width<=64,4,5)))))),slots]
-{
-    let error=select(width<=64,2,3);
-    let path=select(width<=64,4,5);
-    let pair=select(slots<=0,error,select(left<=0,error,select(right<=0,error,path)));
-    return [select(width<=0,0,select(fits<=0,1,pair)),slots];
-}
-
 // After expr.extent validates both dimensions, round a scalar up by
 // one word only when the width has a remainder. Registers keep length.
 fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64

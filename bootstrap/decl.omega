@@ -166,19 +166,6 @@ fn regroup(enabled:U64,same:U64,body:U64,size:U64,checks:U64,left:U64,right:U64)
     return select(enabled==1,select(same==1,0,select(needed_checks<=body,side,0)),0);
 }
 
-// A field begins at the opening parenthesis (0), after a comma (1)
-// or at the result type (2 single, 3 pair). Return the two lookahead
-// offsets and the prefix length. A zero prefix reads the result type
-// first, then checks for a witness at these offsets in the suffix.
-fn window(prior:U64) -> Reg[3]
-    witness(prior=3) requires prior<=3
-    ensures result==[select(prior==0,1,select(prior==3,1,0)),
-        result[0]+1,select(prior<=1,result[0]+2,0)]
-{
-    let at=select(prior==0,1,select(prior==3,1,0));
-    return [at,at+1,select(prior<=1,at+2,0)];
-}
-
 // Operand marks 1 and 18 are '(' and ':'. Only the first field needs '('.
 fn field(first:U64,start:U64,present:U64,id:U64,after:U64) -> U64
     witness(first=1,start=1,present=1,id=1,after=18)
