@@ -87,7 +87,7 @@ trap 'exit 1' HUP INT TERM
 
 # Freeze the host and grammar once. Each generation gets its own clean
 # source tree and target directory, with modules from its predecessor.
-programs="column rewrite tokens text expr emit word program rust decl body operand wiring ssa scanner vocabulary terminal lrat scout validation"
+programs="column rewrite tokens text expr emit word interval program rust decl body operand wiring ssa scanner vocabulary terminal lrat scout validation"
 module_name() {
     case "$1" in
         column) module=generated.rs ;;

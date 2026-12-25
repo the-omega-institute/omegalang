@@ -173,17 +173,6 @@ fn sample_plan(k:U64,odd:U64,guards:U64) -> Reg[2]
     return [select(k<=4,k,5),select(k<=4,0,select(odd==1,guards,0))];
 }
 
-// Reject a conflicting interval before drawing. For a singleton,
-// even the neighbouring cases use the only available endpoint.
-fn sample_pick(mode:U64,lo:U64,hi:U64,above:U64,below:U64) -> Reg[2]
-    witness(mode=3,lo=2,hi=5,above=3,below=4) requires 1<=mode && mode<=5
-    ensures result==[select(lo<=hi,select(mode==5,2,1),0),
-        select(hi<=lo,lo,select(mode==2,hi,select(mode==3,above,select(mode==4,below,lo))))]
-{
-    let point=select(mode==2,hi,select(mode==3,above,select(mode==4,below,lo)));
-    return [select(lo<=hi,select(mode==5,2,1),0),select(hi<=lo,lo,point)];
-}
-
 // The sampler caps an input (1) or follows a borrow chain (2).
 fn sample_path(a:U64) -> U64
     witness(a=0) requires a<=2

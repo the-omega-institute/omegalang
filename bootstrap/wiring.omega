@@ -265,15 +265,6 @@ fn pin_location(source:U64,value:U64) -> Reg[3]
     return [select(source==2,1,0),quad(quad(quad(input))),select(source<=1,0,value)];
 }
 
-// Keep the high word so a carry into the next limb remains visible.
-fn full_sum(x:Nat[128],y:Nat[128],c:Nat[128]) -> Nat[128]
-    witness(x=[18446744073709551615,0],y=[0,0],c=[1,0])
-    requires x[1]<=0 && y[1]<=0 && c[1]<=0
-    ensures result==x+y+c
-{
-    return x+y+c;
-}
-
 // Each state block uses the original input words in the same order.
 fn witness_base(pos:U64,n:U64) -> U64
     witness(pos=3,n=3) requires 0<=pos

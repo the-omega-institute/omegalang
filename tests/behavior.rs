@@ -5825,6 +5825,31 @@ fn select_limits_keep_atom_identity_and_handle_zero_and_maximum() {
 }
 
 #[test]
+fn selected_call_uses_the_comparators_upper_endpoint() {
+    let src = "fn small(t:U64)->U64 witness(t=0) requires t<=7 ensures result==t {return t;}
+        fn check(x:U64,y:U64)->U64 witness(x=3,y=5) requires x<=9 && y<=9
+        ensures result==small(select(x<=y,x,0)) {return small(select(x<=y,x,0));}";
+    // Using y's lower endpoint (zero) here would silently admit x=8.
+    let bad = front::parse(src).unwrap().remove(1);
+    assert!(proof::validate(&bad).unwrap_err().contains("call precondition"));
+    for input in [[8,8],[8,9]] {
+        assert!(native::interpret(&bad, &input).unwrap_err().contains("call precondition"));
+        assert_eq!(circuit_flags(&bad, &input), (true, true, true));
+    }
+    let good = front::parse(&src.replace("y<=9","y<=7")).unwrap().remove(1);
+    proof::validate(&good).unwrap();
+    let circuit = finite::encode(&good).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for x in 0..=9 {
+        for y in 0..=7 {
+            let expected = (true, vec![if x<=y { x } else { 0 }]);
+            assert_eq!(native::interpret(&good, &[x,y]).unwrap(), expected);
+            assert_eq!(circuit.observe(&[x,y]).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
 fn select_limits_cover_both_orders_and_keep_real_call_checks() {
     let src = "fn small(x:U64)->U64 witness(x=1) requires x<=7 ensures result==x {return x;}
         fn limited(y:U64)->U64 witness(y=0) requires y<=9
@@ -5854,7 +5879,7 @@ fn select_limits_cover_both_orders_and_keep_real_call_checks() {
 
 #[test]
 fn translated_endpoints_apply_strict_steps_before_saturation() {
-    use column::generated_word::omega_shift;
+    use column::generated_interval::omega_shift;
     let m = u64::MAX;
     let edges = [0, 1, 2, 1 << 63, m - 2, m - 1, m];
     for bound in edges {

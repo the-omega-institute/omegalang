@@ -1781,38 +1781,6 @@ pub fn omega_sample_plan(x: [u64; 3]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1u64 <= x[0] && x[0] <= 5u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (4u64 as int) <= (x[0] as int) { x[4] as int } else { x[1] as int };
-                let t1 = if (x[0] as int) <= (4u64 as int) { t0 as int } else { x[1] as int };
-                let t2 = if (3u64 as int) <= (x[0] as int) { x[3] as int } else { t1 as int };
-                let t3 = if (x[0] as int) <= (3u64 as int) { t2 as int } else { t1 as int };
-                let t4 = if (2u64 as int) <= (x[0] as int) { x[2] as int } else { t3 as int };
-                let t5 = if (x[0] as int) <= (2u64 as int) { t4 as int } else { t3 as int };
-                let t6 = if (5u64 as int) <= (x[0] as int) { 2u64 as int } else { 1u64 as int };
-                let t7 = if (x[0] as int) <= (5u64 as int) { t6 as int } else { 1u64 as int };
-                let t8 = if (x[1] as int) <= (x[2] as int) { t7 as int } else { 0u64 as int };
-                let t9 = if (x[2] as int) <= (x[1] as int) { x[1] as int } else { t5 as int };
-                r.1[0] == t8 && r.1[1] == t9
-            },
-))]
-pub fn omega_sample_pick(x: [u64; 5]) -> (bool, [u64; 2]) {
-    assert!(1u64 <= x[0] && x[0] <= 5u64);
-    let t0 = if 4u64 <= x[0] { x[4] } else { x[1] };
-    let t1 = if x[0] <= 4u64 { t0 } else { x[1] };
-    let t2 = if 3u64 <= x[0] { x[3] } else { t1 };
-    let t3 = if x[0] <= 3u64 { t2 } else { t1 };
-    let t4 = if 2u64 <= x[0] { x[2] } else { t3 };
-    let t5 = if x[0] <= 2u64 { t4 } else { t3 };
-    let t6 = if 5u64 <= x[0] { 2u64 } else { 1u64 };
-    let t7 = if x[0] <= 5u64 { t6 } else { 1u64 };
-    let t8 = if x[1] <= x[2] { t7 } else { 0u64 };
-    let t9 = if x[2] <= x[1] { x[1] } else { t5 };
-    (true, [t8, t9])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {

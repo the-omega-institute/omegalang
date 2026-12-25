@@ -631,9 +631,13 @@ before the success body and its local checks. Conflicting endpoints reject
 a draw. Arithmetic uses the full word range for a conflicting interval.
 Indirect bounds never remove a chain needed for the finite proof.
 
-Rust stores intermediate intervals and passes their endpoints to Omega.
-[full_sum](bootstrap/wiring.omega) keeps both words of the upper sum,
-including carry. [extremes](bootstrap/word.omega) computes the lower
+Rust stores each interval and passes both endpoints in SSA order.
+[arithmetic_inputs](bootstrap/word.omega) widens those endpoints and
+the incoming carry. The same high endpoint has a high word of one in a
+difference and zero in a sum. [arithmetic_range](bootstrap/interval.omega)
+selects the error or result interval from these words.
+[full_sum](bootstrap/interval.omega) keeps both words of the upper sum,
+including carry. [extremes](bootstrap/interval.omega) computes the lower
 sum and both differences with a bias of 2^64 on the left operand.
 Removing the bias with `clamp` bounds each result to the word range.
 The finite proof uses the same lower sum to decide whether a subtraction
@@ -1130,7 +1134,7 @@ A second failure stops the build. Arithmetic that never runs still fails
 the coverage check.
 
 [Verus](src/backend.rs) checks the decisions for each interval, word and
-case. [clamp](bootstrap/word.omega) computes both endpoint neighbours.
+case. [sample_pick](bootstrap/interval.omega) uses the same saturating step as the interval checker.
 [Rust](src/native.rs) advances the fixed random stream, computes the
 full-width remainder, stores the lanes and
 traverses constraints. It independently evaluates the predicates and
@@ -1840,26 +1844,39 @@ checks the request and the resulting interval against the original SSA.
 The proof assumes the operand values fit their incoming intervals and
 recorded additions. Missing operands on either arm fail at that node.
 
-For a single word, [on_caps and off_caps](bootstrap/word.omega) check the operand
-kind and full value or slot. With `a <= b`, returning `a` limits the result
+For a single word, Rust supplies the four keys, offsets and intervals in
+SSA order. [choice_inputs](bootstrap/word.omega) compares the kind and
+full value or slot, determines which arms are possible and selects the
+endpoints. [choice_true](bootstrap/interval.omega) tightens the inclusive
+arm and passes its bounds with the reversed operands to `choice_range`.
+That last step applies the strict limits and joins the results. With
+`a <= b`, returning `a` limits the result
 from above by the high end of `b`. Returning `b` limits it from below by
 the low end of `a`. On the false arm, `a` exceeds `b` by at least one.
 That raises the lower bound for `a` and lowers the upper bound for `b`.
-For example, `select(y<=5,5,y)` is at least 5. [select_join](bootstrap/word.omega)
+For example, `select(y<=5,5,y)` is at least 5. [select_join](bootstrap/interval.omega)
 combines both ranges unless a common source or separate ranges settle
 the comparison. Verus checks both endpoints. Both `select(y<=7,y,7)` and
 `select(8<=y,7,y)` therefore meet a call requirement of at most 7.
 All intermediate arithmetic and the call itself are still checked.
 
+For example, suppose a call needs a value at most 7. For
+`select(x<=y,x,0)` with both inputs in `0..=9`, the upper endpoint
+is 9. Taking the lower endpoint of `y` by mistake would admit the
+call even though `x=8, y=9` passes 8. Restricting `y` to `0..=7`
+makes the call valid. Verus checks the exact joined interval against
+the original operands and proves it contains every possible result
+given the incoming ranges and the verified offsets.
+
 [offset_source](bootstrap/word.omega) looks through one checked exact
 addition of a literal on either side. For a common base, `select_order`
 compares the two offsets, so `x<=x+1` holds whenever the sum fits.
 For a branch returning `x+2` under `x+1<=y`, the upper bound becomes
-at most `high(y)+1`. [shift](bootstrap/word.omega) starts each endpoint
+at most `high(y)+1`. [shift](bootstrap/interval.omega) starts each endpoint
 at `2^64 + bound`, subtracts the old offset and adds the new one in
 `Nat[128]`. The high word distinguishes values below, within and above
 `U64`. A strict step of one can reach the nearest boundary from outside.
-[clamp](bootstrap/word.omega) accounts for this step and saturates at zero
+[clamp](bootstrap/interval.omega) accounts for this step and saturates at zero
 or `MAX`. Verus checks the result with unbounded integers. A wrapping limb
 keeps its own identity. The analysis does not flatten chains of sums.
 
