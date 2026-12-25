@@ -717,7 +717,7 @@ impl WordCache {
         match lookup { Lookup::Equivalent(i) => i < body, _ => true },
     ensures ({
         let fresh = (if base + used < 4096 { 4u64 } else { 0u64 }, used);
-        r == if earlier < used { (3u64,earlier) } else if used != body { fresh }
+        r == if earlier < used { (3u64,earlier) } else if used != body || !enabled { fresh }
             else { match lookup {
                 Lookup::Direct => fresh,
                 Lookup::Contract => (1u64,used),
@@ -726,7 +726,7 @@ impl WordCache {
             } }
     }),
 ))]
-fn position(base: usize, used: usize, earlier: usize, body: usize, lookup: Lookup) -> (u64,usize) {
+fn position(base: usize, used: usize, earlier: usize, body: usize, enabled: bool, lookup: Lookup) -> (u64,usize) {
     let (mode, other) = match lookup {
         Lookup::Direct => (0u64, 0usize),
         Lookup::Contract => (1, 0),
@@ -734,7 +734,7 @@ fn position(base: usize, used: usize, earlier: usize, body: usize, lookup: Looku
         Lookup::Equivalent(i) => (3, i),
     };
     let (_, [action,slot]) = generated_ssa::omega_intern([
-        base as u64, used as u64, earlier as u64, body as u64, mode, other as u64,
+        base as u64, used as u64, earlier as u64, body as u64, enabled as u64, mode, other as u64,
     ]);
     (action,slot as usize)
 }
@@ -764,15 +764,16 @@ pub fn intern(nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
     earlier: usize, cache: &mut WordCache) -> Intern
 {
     let used = nodes.len();
-    let mut view = if matches!(cache, WordCache::Off) { Lookup::Direct } else { Lookup::Contract };
-    let mut step = position(base, used, earlier, body, view);
+    let enabled = !matches!(cache, WordCache::Off);
+    let mut view = Lookup::Contract;
+    let mut step = position(base, used, earlier, body, enabled, view);
     if step.0 == 1 {
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(nodes@.take(body as int), nodes@)); }
         cache.prepare(nodes);
         let WordCache::Ready(w) = cache else { unreachable!() };
         view = w.lookup(node);
-        step = position(base, used, earlier, body, view);
+        step = position(base, used, earlier, body, enabled, view);
     }
     let (action,slot) = step;
     if action == 0 { return Intern::Full; }
