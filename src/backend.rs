@@ -1831,6 +1831,32 @@ pub enum OrderSource {
     Guard((Atom, Atom)),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Comparison {
+    pub query: u64,
+    pub probe: u64,
+    pub low: usize,
+    pub high: usize,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires tag <= 10,
+    ensures r.query == match tag { 3 => 1int, 4 => 2, 5 | 8 => 3, 7 => 4, _ => 0 },
+        r.probe == if tag == 3 { 2int } else if r.query == 0 { 0 } else { 1 },
+        (r.low,r.high) == if 3 <= tag <= 5 { (1usize,0usize) } else { (0usize,1usize) },
+))]
+fn comparison(tag: u64) -> Comparison {
+    let [query,probe,low,high] = generated_word::omega_inspection([tag]).1;
+    Comparison { query, probe, low: low as usize, high: high as usize }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if call { 7u64 } else { 8u64 },
+))]
+fn check_tag(call: bool) -> u64 {
+    if call { 7 } else { 8 }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn order_goal(source: OrderSource, size: usize, prefix: usize,
@@ -1861,19 +1887,20 @@ pub fn order_pair(source: OrderSource, size: usize, prefix: usize, paired: bool,
             let (tag, a, b, _, _) = n.ordered();
             (tag, i, a, b)
         }
-        OrderSource::Check((a,b), call) => (if call { 7 } else { 8 }, 0, a, b),
+        OrderSource::Check((a,b), call) => (check_tag(call), 0, a, b),
         OrderSource::Premise((a,b)) => (9, 0, a, b),
         OrderSource::Guard((a,b)) => (10, 0, a, b),
     };
     let (x, y) = (key(a), key(b));
-    match generated_word::omega_order_pair([
+    if generated_word::omega_order_pair([
         tag, at as u64, prefix as u64, paired as u64, looped as u64,
         x.0, x.1, y.0, y.1, size as u64,
-    ]).1[0] {
-        1 => Some((a,b)),
-        2 => Some((b,a)),
-        _ => None,
+    ]).1[0] == 0 {
+        return None;
     }
+    let plan = comparison(tag);
+    let words = [a,b];
+    Some((words[plan.low],words[plan.high]))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2450,7 +2477,7 @@ pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<
             let source = word_root(a,roots);
             if same_atom(source, a) {
                 let plan = inspect(n);
-                if plan.probe != 2 { return Some(false); }
+                if plan.comparison.probe != 2 { return Some(false); }
                 let (x, y) = (plan.words[0], plan.words[1]);
                 if !same_atom(word_root(x, roots), word_root(y, roots)) { return Some(false); }
                 #[cfg(verus_keep_ghost)]
@@ -2486,43 +2513,43 @@ pub(crate) struct Inspection {
     pub choice: bool,
     pub sub: u64,
     pub form: u64,
-    pub query: u64,
-    pub probe: u64,
+    pub comparison: Comparison,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.used <= 4, r.query <= 3,
+    ensures r.used <= 4, r.comparison.query <= 3,
         r.sub <= 1, r.form <= 2, r.form == 0 ==> r.used == 2,
         r == match n {
             Node::Binary(op,x,y) => Inspection {
                 words: [x,y,Atom::Param(0),Atom::Param(0)], used: 2, choice: false,
                 sub: (op == Op::Sub) as u64, form: 0,
-                query: if op == Op::Sub { 1u64 } else { 0u64 },
-                probe: if op == Op::Sub { 2u64 } else { 0u64 },
+                comparison: if op == Op::Sub { Comparison {query:1,probe:2,low:1,high:0} }
+                    else { Comparison {query:0,probe:0,low:0,high:1} },
             },
             Node::Limb {op,x,y,carry,high} => Inspection {
                 words: [x,y,carry,Atom::Param(0)], used: 3, choice: false, sub: (op == Op::Sub) as u64,
                 form: if high { 2u64 } else { 1u64 },
-                query: if op == Op::Add { 0u64 } else if high { 3u64 } else { 2u64 },
-                probe: if op == Op::Sub { 1u64 } else { 0u64 },
+                comparison: if op == Op::Sub { Comparison {query:if high {3} else {2},probe:1,low:1,high:0} }
+                    else { Comparison {query:0,probe:0,low:0,high:1} },
             },
             Node::Select {left,right,yes,no} => Inspection {
-                words: [left,right,yes,no], used: 4, choice: true, sub: 0, form: 2, query: 0, probe: 0,
+                words: [left,right,yes,no], used: 4, choice: true, sub: 0, form: 2,
+                comparison: Comparison {query:0,probe:0,low:0,high:1},
             },
         },
 ))]
 pub(crate) fn inspect(n: Node) -> Inspection {
     let (tag,x,y,c,d) = n.ordered();
     let [family,sub,_,_,count,form] = generated_ssa::omega_parts([tag]).1;
-    let [query,probe] = generated_validation::omega_inspection([tag]).1;
-    Inspection { words: [x,y,c,d], used: count as usize, choice: family == 2, sub, form, query, probe }
+    Inspection { words: [x,y,c,d], used: count as usize, choice: family == 2, sub, form,
+        comparison: comparison(tag) }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == if call { 4u64 } else { 3u64 },
+    ensures r == (Comparison { query: if call { 4u64 } else { 3u64 }, probe:1, low:0, high:1 }),
 ))]
-pub(crate) fn local_query(call: bool) -> u64 {
-    generated_validation::omega_local_query([call as u64]).1[0]
+pub(crate) fn local_comparison(call: bool) -> Comparison {
+    comparison(check_tag(call))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2952,10 +2979,10 @@ impl ValidationScope<'_> {
             }
             return Ok(bound);
         }
-        let query = plan.query;
+        let query = plan.comparison.query;
         let (x,y) = (plan.words[0],plan.words[1]);
         let (a,b) = (args[0].range,args[1].range);
-        if plan.probe == 2 {
+        if plan.comparison.probe == 2 {
             if roots.is_empty() && validation_difference(query,x,y,false,false).0 {
                 validation_roots(nodes,roots);
             }
@@ -2970,7 +2997,7 @@ impl ValidationScope<'_> {
             }
         }
         let c = args[2].range.hi;
-        let direct = plan.probe != 0 && self.validation_direct((y,b),(x,a),c);
+        let direct = self.validation_direct(plan.comparison,[(x,a),(y,b)],c);
         let ordered = match evidence(query,direct) {
             Evidence::Absent => false,
             Evidence::Direct => true,
@@ -3093,10 +3120,17 @@ impl ValidationScope<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (carry <= 1 && (x.1.hi + carry <= y.1.lo || (carry == 0 &&
-            (x.0 == y.0 || self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0)))))),
+        requires plan.low < 2, plan.high < 2,
+        ensures ({
+            let x = rows[plan.low as int];
+            let y = rows[plan.high as int];
+            r == (plan.probe != 0 && carry <= 1 && (x.1.hi + carry <= y.1.lo || (carry == 0 &&
+                (x.0 == y.0 || self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0))))))
+        }),
     ))]
-    fn validation_direct(&self, x: (Atom,Interval), y: (Atom,Interval), carry: u64) -> bool {
+    fn validation_direct(&self, plan: Comparison, rows: [(Atom,Interval);2], carry: u64) -> bool {
+        if plan.probe == 0 { return false; }
+        let (x,y) = (rows[plan.low],rows[plan.high]);
         let pair = (x.0,y.0);
         covered(x,y,has_bound(self.pre,pair),has_bound(self.active,pair),carry)
     }
@@ -3124,8 +3158,9 @@ impl ValidationScope<'_> {
             let call = matches!(origin,Origin::Call);
             let Some(x) = validation_limit(a,inputs,limits) else { return Some(index); };
             let Some(y) = validation_limit(b,inputs,limits) else { return Some(index); };
-            let direct = self.validation_direct((a,x),(b,y),0);
-            let ok = match evidence(local_query(call),direct) {
+            let plan = local_comparison(call);
+            let direct = self.validation_direct(plan,[(a,x),(b,y)],0);
+            let ok = match evidence(plan.query,direct) {
                 Evidence::Direct => true,
                 Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Check((a,b),call)),
                 _ => false,
