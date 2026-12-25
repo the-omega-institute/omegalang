@@ -1386,8 +1386,9 @@ For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
 
-For each conversion, the writer walks the two records in the order supplied
-by Omega. Each gives a destination, a field count and the source indices.
+For each conversion, the writer walks two records in the order supplied by
+Omega. Each record carries its destination, template, byte budget kind,
+field count and source indices together.
 MM0 takes the name, expected value and calculation. MM1 takes the name,
 operation, left operand, right operand and magnitude. Swapping the operands
 of `5 - 6` would leave a claim that `6 - 5` gives −1. [Verus](src/backend.rs)
@@ -1411,9 +1412,11 @@ resources and templates. The host still supplies the actual files.
 [row_input](bootstrap/rewrite.omega) widens the two operands to
 `[x,1]` and `[y,0]` in low-word-first order. Adding `2^64` to `x` lets
 one subtraction fit even when `x < y`. `row_output` sets the initial carry
-or borrow to zero, chooses the two complete lines and their capacity checks,
-and supplies the sign and two words of magnitude. For `0 - 1` the negative
-MM1 template wraps the magnitude `[1,0]` as `{0 - 1}` in the line itself.
+or borrow to zero and supplies the sign and three ordered pairs of words.
+For `3 - 9` the pairs are `[3,0]`, `[9,0]` and `[6,0]`. MM0 uses the
+original operands from the first two pairs. Rust renders all three as
+unsigned decimal numbers in order. MM1 uses the negative template to
+write the last one as `{0 - 6}`.
 For `MAX + 1` the other template prints `[0,1]` as `18446744073709551616`.
 Verus checks the signed result against the original operands and operation.
 
