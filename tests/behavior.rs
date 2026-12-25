@@ -7234,6 +7234,34 @@ fn wiring_substitution_reads_only_live_slots_in_original_order() {
 }
 
 #[test]
+fn swapped_call_binds_the_comparison_and_both_arms_in_both_tracks() {
+    use column::{Atom::Param, Cell, Node::Select, Op::*};
+    let src = "fn smaller(a:U64,b:U64)->U64 witness(a=1,b=2)
+        requires a<=9 && b<=9 ensures result==select(a<=b,a,b)
+        { return select(a<=b,a,b); }
+        fn pair(x:U64,y:U64)->U64 witness(x=3,y=7)
+        requires x<=9 && y<=9 ensures result==select(y<=x,y,x)
+        { return smaller(y,x); }";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    assert_eq!(f.nodes, [Select { left: Param(1), right: Param(0), yes: Param(1), no: Param(0) }]);
+    proof::validate(&f).unwrap();
+    let trace = column::trace_nodes(&f.nodes, 0).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let v = x.min(y);
+            let (mut words, mut cells) = (Vec::new(), Vec::new());
+            trace[0].trace(&[x,y], &mut words, &mut cells).unwrap();
+            assert_eq!(words, [v]);
+            assert_eq!(cells, [Cell { op: Sub, x, y }, Cell { op: Add, x: v, y: 0 }]);
+            assert_eq!(native::interpret(&f, &[x,y]).unwrap(), (true, vec![v]));
+            assert_eq!(circuit.observe(&[x,y]).unwrap(), (true, vec![v]));
+        }
+    }
+}
+
+#[test]
 fn wiring_rejects_computation_without_a_branch_path() {
     let arithmetic = CLIPPED.replace("return (false,0)", "let ignored=x+1; return (false,0)");
     assert_eq!(front::parse(&arithmetic).unwrap_err(), "PROOF_GAP: fallback arithmetic has no execution path");
