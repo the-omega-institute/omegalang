@@ -828,16 +828,6 @@ fn declaration_advance(read: u64, word: &[u8], kind: u64, mark: u64, seen: &[boo
     (op, step as usize, w)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires role <= 2,
-    ensures r.0 == (if !same { 0int } else if role == 0 { 1 } else { 2 }),
-        r.1 == (used || (same && role == 2)),
-))]
-pub fn parameter(same: bool, role: u64, used: bool) -> (u64, bool) {
-    let (_, [action, seen]) = generated_decl::omega_parameter([same as u64, role, used as u64]);
-    (action, seen == 1)
-}
-
 // Export counts at the module boundary and at the start of the group.
 #[derive(Clone, Copy)]
 pub struct CallRange { pub first: usize, pub limit: usize }
@@ -1736,7 +1726,7 @@ impl<'a> Cursor<'a> {
             Ok(ts) => ts[0].raw,
             Err(_) => return Err(Signature(SignatureError::Type(TypeError::Eof))),
         };
-        let Some(value) = number_argument(raw.as_bytes(),binding,false,false).0 else {
+        let Some(value) = number_argument(raw.as_bytes(), binding) else {
             return Err(Signature(SignatureError::Type(TypeError::Literal)));
         };
         let n = range_extent(value);
@@ -4223,7 +4213,7 @@ impl<'a> Cursor<'a> {
                         proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
                         return Err(LoopError::Eof);
                     }
-                    let Some(n) = number_argument(ts[j].raw.as_bytes(), binding, false, false).0
+                    let Some(n) = number_argument(ts[j].raw.as_bytes(), binding)
                         else { return Err(LoopError::Literal); };
                     values[field] = n;
                 }
@@ -4415,7 +4405,7 @@ impl<'a> Cursor<'a> {
         let (raw,mark) = match key { Some(t) => (t.raw,t.operand), None => ("",0) };
         let (close,end) = match tail { Some(t) => (t.raw,t.operand), None => ("",0) };
         let (kind,index,_) = names.resolve(raw,0,true,bound_spelling(raw,lane));
-        let number = number_argument(raw.as_bytes(),binding,false,false).0;
+        let number = number_argument(raw.as_bytes(), binding);
         let (vector,bits,count) = match index {
             Some(t) => (t.reg, t.bits, t.lanes.len()),
             None => (false,0,0),
@@ -6193,6 +6183,39 @@ verus! {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires ts.len() > 0, size == (if head_mark(ts@,1) == 11 { 3int } else { 1 }),
+    ensures literal_error(ts@,binding) == match r { Err(e) => Some(e), Ok(_) => None },
+        !(r matches Err(PrefixError::Projection)),
+        r.is_ok() ==> {
+            let value = argument_value(type_arg(ts@,0), binding);
+            let amount = argument_value(type_arg(ts@,2), binding);
+            &&& size <= ts.len() && value.is_some()
+            &&& if size == 1 { r.unwrap() == value.unwrap() } else {
+                &&& amount.is_some() && amount.unwrap() < 64
+                &&& value.unwrap() <= (u64::MAX >> amount.unwrap())
+                &&& r.unwrap() == (value.unwrap() << amount.unwrap())
+            }
+        },
+))]
+fn read_literal<'a>(ts: &[Token<'a>], size: u64, binding: Option<(&[u8], u64)>)
+    -> Result<u64, PrefixError<'a>>
+{
+    let [left, value] = number_source(ts[0].raw.as_bytes(), binding);
+    let [right, amount] = number_at(ts, size - 1, binding);
+    let fits = can_shift(value, amount);
+    match generated_terminal::omega_literal([
+        left, size, (ts.len() >= size as usize) as u64, right, fits as u64,
+    ]).1[0] {
+        0 => Err(PrefixError::Literal),
+        1 => Ok(value),
+        2 => Err(PrefixError::Eof),
+        3 => Err(PrefixError::Shift),
+        4 => Ok(value << amount),
+        _ => unreachable!(),
+    }
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).position + old(self).tokens.len() <= 4096,
@@ -6229,24 +6252,7 @@ impl<'a> Cursor<'a> {
         let [action,state,register] = generated_terminal::omega_frame([kind]).1;
         let value = match action {
             1 => Primary::Name(head.raw),
-            2 => {
-                let number = number_argument(head.raw.as_bytes(), binding, false, false).0;
-                match generated_terminal::omega_literal([
-                    number.is_some() as u64, size, third.is_some() as u64,
-                ]).1[0] {
-                    0 => return Err(PrefixError::Literal),
-                    1 => Primary::Literal(number.unwrap()),
-                    2 => return Err(PrefixError::Eof),
-                    _ => {
-                        let value = number.unwrap();
-                        let raw = third.unwrap().raw.as_bytes();
-                        let Some(amount) = number_argument(raw, binding, false, false).0
-                            else { return Err(PrefixError::Literal); };
-                        if !can_shift(value, amount) { return Err(PrefixError::Shift); }
-                        Primary::Literal(value << amount)
-                    }
-                }
-            }
+            2 => Primary::Literal(read_literal(ts, size, binding)?),
             3 => Primary::Child(state,register == 1),
             5 => {
                 let (i, end) = call_head(ts, binding)?;
@@ -6750,8 +6756,8 @@ verus! {
             TypeForm::Natural => ext_equal(r, [3u64,0,4,0,2,1,64]),
             TypeForm::Register => ext_equal(r, [4u64,1,4,2,0,1,64]),
             TypeForm::SizedRegister => ext_equal(r, [5u64,1,6,2,4,1,64]),
-            TypeForm::Alias => r[0] == 1 && r[2] == 1,
-            TypeForm::Invalid => r[0] == 0,
+            TypeForm::Alias => ext_equal(r, [1u64,0,1,0,0,1,64]),
+            TypeForm::Invalid => ext_equal(r, [0u64,0,1,0,0,1,64]),
         }
     }
 }
@@ -6986,7 +6992,7 @@ impl<'a> Cursor<'a> {
     {
         let ts = self.tokens;
         let value = if read && !ts.is_empty() {
-            number_argument(ts[0].raw.as_bytes(),binding,false,false).0
+            number_argument(ts[0].raw.as_bytes(), binding)
         } else { None };
         let (_, [event, span]) = generated_scanner::omega_input_number([
             read as u64, (!ts.is_empty()) as u64, value.is_some() as u64,
@@ -11488,22 +11494,30 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == argument_value(s@, binding),
-        r.1 == (used || (width && names_width(s@, binding))),
+    ensures r[0] <= 2, (r[0] == 2) == names_width(s@,binding),
+        (r[0] != 0) == argument_value(s@,binding).is_some(),
+        r[0] != 0 ==> r[1] == argument_value(s@,binding).unwrap(),
 ))]
-pub fn number_argument(s: &[u8], binding: Option<(&[u8], u64)>, width: bool, used: bool)
-    -> (Option<u64>, bool)
-{
-    if let Some((name, n)) = binding {
-        let (action, seen) = parameter(same_name(s, Some(name)), if width { 2 } else { 1 }, used);
-        if action == 2 { return (Some(n), seen); }
-    }
+fn number_source(s: &[u8], binding: Option<(&[u8], u64)>) -> [u64;2] {
+    let (same, bound) = match binding {
+        Some((name, n)) => (same_name(s, Some(name)), n),
+        None => (false, 0),
+    };
     let number = read_decimal(s);
     #[cfg(verus_keep_ghost)]
     proof! {
         if let Some(n) = number { assert(decimal_read(s@, 0, n as int)); }
     }
-    (number, used)
+    let literal = match number { Some(n) => n, None => 0 };
+    generated_decl::omega_number([same as u64, bound, number.is_some() as u64, literal]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == argument_value(s@, binding),
+))]
+fn number_argument(s: &[u8], binding: Option<(&[u8], u64)>) -> Option<u64> {
+    let [source, value] = number_source(s, binding);
+    if source == 0 { None } else { Some(value) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11962,29 +11976,21 @@ verus! {
     }
 }
 
-/// The cursor supplies the original token slice. The generated offsets
-/// distinguish a slot count from a lane width even when both use a binder.
+/// Offset zero skips a read. Keep missing input distinct from a literal zero.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires layout_for(source_form(ts@),layout), layout[0] >= 2,
-        ts.len() >= layout[2],
-    ensures type_result(source_form(ts@), type_arg(ts@, 2), type_arg(ts@, 4), binding, used, r),
+    ensures r[0] <= 2,
+        at == 0 || at >= ts.len() ==> r[0] == 0,
+        0 < at < ts.len() ==> {
+            let text = type_arg(ts@, at as int);
+            let arg = argument_value(text, binding);
+            &&& (r[0] != 0) == arg.is_some()
+            &&& arg.is_some() ==> r[1] == arg.unwrap()
+            &&& (r[0] == 2) == names_width(text,binding)
+        },
 ))]
-fn builtin_type(layout: [u64;7], ts: &[Token<'_>], binding: Option<(&[u8], u64)>, used: bool)
-    -> Result<(usize, Type, bool), TypeError>
-{
-    let [_,tag, span, len_at, width_at, count, bits] = layout;
-    let reg = tag == 1;
-    let length = if len_at == 0 { Some(count) } else {
-        number_argument(ts[len_at as usize].raw.as_bytes(), binding, false, used).0
-    };
-    let (width, seen) = if width_at == 0 { (Some(bits), used) } else {
-        number_argument(ts[width_at as usize].raw.as_bytes(), binding, true, used)
-    };
-    let (Some(n), Some(w)) = (length, width) else { return Err(TypeError::Literal); };
-    match storage(reg, n, w) {
-        Some((slots, bits)) => Ok((span as usize, Type { reg, slots, bits }, seen)),
-        None => Err(TypeError::Extent),
-    }
+fn number_at(ts: &[Token<'_>], at: u64, binding: Option<(&[u8], u64)>) -> [u64; 2] {
+    if at == 0 || at >= ts.len() as u64 { return [0; 2]; }
+    number_source(ts[at as usize].raw.as_bytes(), binding)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -12041,25 +12047,28 @@ impl<'a> Cursor<'a> {
         let ts = self.tokens;
         if ts.is_empty() { return Err(TypeError::Eof); }
         let word = ts[0].raw;
-        let layout = type_layout(word.as_bytes(), false, ts);
-        let (span, item, seen) = match layout[0] {
+        let [form, tag, span, len_at, width_at, count, width] = type_layout(word.as_bytes(), false, ts);
+        let [len_source, len] = number_at(ts, len_at, binding);
+        let [bit_source, bits] = number_at(ts, width_at, binding);
+        let [valid, n, w, seen] = generated_vocabulary::omega_dimensions([
+            len_at, width_at, count, width, len_source, len, bit_source, bits, used as u64,
+        ]).1;
+        let name = identifier(ts[0].kind, ts[0].operand, bound_spelling(word, binding));
+        let item = match generated_vocabulary::omega_type_action([form, name, valid]).1[0] {
             0 => return Err(TypeError::Malformed),
-            1 => {
-                let same = bound_spelling(word, binding);
-                let shadow = parameter(same, 0, used).0 == 1;
-                match identifier(ts[0].kind, ts[0].operand, shadow) {
-                    1 => (layout[2] as usize, TypeUse::Alias(word), used),
-                    2 => return Err(TypeError::Shadow),
-                    _ => return Err(TypeError::Identifier),
-                }
+            1 => TypeUse::Alias(word),
+            2 => return Err(TypeError::Shadow),
+            3 => return Err(TypeError::Identifier),
+            4 => return Err(TypeError::Literal),
+            5 => {
+                let reg = tag == 1;
+                let (slots, bits) = storage(reg, n, w).ok_or(TypeError::Extent)?;
+                TypeUse::Builtin(Type { reg, slots, bits })
             }
-            _ => {
-                let (span, ty, seen) = builtin_type(layout, ts, binding, used)?;
-                (span, TypeUse::Builtin(ty), seen)
-            }
+            _ => unreachable!(),
         };
-        self.take(span, Slot::Span).unwrap();
-        Ok((item, seen))
+        self.take(span as usize, Slot::Span).unwrap();
+        Ok((item, seen == 1))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

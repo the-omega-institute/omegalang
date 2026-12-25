@@ -14221,6 +14221,37 @@ fn type_cursor_binds_only_the_selected_width_and_returns_the_suffix() {
 }
 
 #[test]
+fn equal_numbers_keep_their_role_in_the_type_and_the_shift() {
+    use column::{Cursor, PrefixError, Primary, TypeUse};
+    let binding = Some((&b"B"[..], 2));
+    for (text, uses_width) in [
+        ("Reg[2,2]", false), ("Reg[B,02]", false),
+        ("Reg[2,B]", true), ("Reg[B,B]", true),
+    ] {
+        let input = format!("{text} B << B, tail");
+        let tokens = front::lex(&input).unwrap();
+        let mut at = Cursor { tokens: &tokens, position: 0 };
+        assert_eq!(at.read_type(binding, false),
+            Ok((TypeUse::Builtin(front::Type { reg: true, slots: 2, bits: 2 }), uses_width)));
+        assert!(matches!(at.read_primary(binding, false, false, false), Ok(Primary::Literal(8))));
+        assert_eq!((at.position, at.tokens[0].raw), (9, ","));
+    }
+    for (text, error) in [
+        ("18446744073709551616 << B", PrefixError::Literal),
+        ("B <<", PrefixError::Eof),
+        ("B << Bx", PrefixError::Literal),
+        ("B << 63", PrefixError::Shift),
+        ("B << 64", PrefixError::Shift),
+    ] {
+        let tokens = front::lex(text).unwrap();
+        let mut at = Cursor { tokens: &tokens, position: 17 };
+        assert_eq!(at.read_primary(binding, false, false, false).err(), Some(error), "{text}");
+        assert_eq!(at.position, 17);
+        assert!(std::ptr::eq(at.tokens, tokens.as_slice()));
+    }
+}
+
+#[test]
 fn default_register_width_preserves_each_full_word_through_an_alias() {
     let source = "type Regx=Reg[5]; type Words=Regx;
         fn take(x:Words)->Reg[5,64] witness(x=[1,2,3,4,5])
