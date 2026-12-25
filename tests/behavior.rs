@@ -1379,6 +1379,48 @@ fn row_start_distinguishes_scratch_space_from_a_pending_replay() {
 }
 
 #[test]
+fn replay_dispatch_checks_the_countdown_only_after_the_premises() {
+    use column::{Atom::*, BoundError, Countdown, ReplayError, RowError, TraceProgram};
+    let templates = column::proof_templates();
+    let mut program = TraceProgram {
+        name: b"drain", witness: &[5], prefix: 0, nodes: vec![],
+        countdown: Some(Countdown { guard: 0, step: 2, invariant: 5, exit: 3 }),
+        premises: &[(Param(0), Const(5))], guards: &[], checks: &[], post: &[],
+    };
+    let reject = |program: &TraceProgram<'_>, input: Vec<u64>, expected| {
+        let rows = [input];
+        let batch = column::replay_batch(program, &rows, 256);
+        let Err(ReplayError::Row(name, error)) = batch.part(&templates, b"", b"") else {
+            panic!("expected a row error");
+        };
+        assert_eq!(name, b"replay256");
+        assert_eq!(error, expected);
+    };
+    reject(&program, vec![], RowError::Arity);
+    reject(&program, vec![6], RowError::Bound(BoundError::Premise(6, 5)));
+    reject(&program, vec![5], RowError::Shape);
+
+    program.countdown.as_mut().unwrap().guard = 3;
+    let rows = [vec![5]];
+    let batch = column::replay_batch(&program, &rows, 256);
+    let (_, (_, script), _) = batch.part(&templates, b"", b"").unwrap();
+    let script = String::from_utf8(script).unwrap();
+    let steps: Vec<_> = script.lines().filter(|line| line.starts_with("  (arithmetic ")).collect();
+    assert_eq!(steps, [
+        "  (arithmetic 'replay256_witness 's 5 5 0)",
+        "  (arithmetic 'replay256_trace1 's 5 3 2)",
+        "  (arithmetic 'replay256_trace2 's 5 2 3)",
+        "  (arithmetic 'replay256_trace3 's 3 3 0)",
+        "  (arithmetic 'replay256_trace4 's 3 2 1)",
+        "  (arithmetic 'replay256_sound 's 1 3 {0 - 2})",
+    ]);
+
+    program.witness = &[];
+    program.premises = &[];
+    reject(&program, vec![], RowError::Shape);
+}
+
+#[test]
 fn replay_keeps_absolute_names_and_rejects_invalid_rows() {
     let f = front::parse(ADD).unwrap().remove(0);
     let mut rows = vec![vec![1, 2]; 256];

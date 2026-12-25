@@ -1350,6 +1350,11 @@ guard comparisons and skips the third, the body and local bounds. On
 success, local bounds follow the body. An active identity with no loop,
 no nodes and just one conversion also records its output comparisons.
 
+[row_action](bootstrap/program.omega) dispatches each phase of `row` to
+the node visitor, comparison checker, countdown or final writer. Only
+the countdown requires a first input and a positive guard. A failing
+premise therefore takes precedence over a malformed countdown.
+
 For node stages the second word of `row` gives the first SSA index.
 For comparison stages it indexes the four original tables in order
 of premises, guards, local checks and output comparisons. The host reads
@@ -1544,10 +1549,16 @@ even if other nodes intervene. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
 same sources and operation. The lookup uses the existing nine-word index.
 
-`trace_node`, `row_test` and `row_loop` return a count followed by triples
-of operation, left operand and right operand. [Rust](src/backend.rs)
-reads the generated words directly. [Omega](bootstrap/ssa.omega) advances
-one triple at a time and stops at the count. For example, the first
+[proof_cells](bootstrap/program.omega) reads each complete record from
+`row_test` (5 words), `row_loop` (8) or `trace_node` (9). It reads the
+action, the node value when present, and the count. For each of two
+possible operations it selects the write flag, operation and both operands.
+A failed node writes nothing. A failed guard still records its deficit.
+[Rust](src/backend.rs) supplies the length, pads unused words with zeros
+and appends the selected operations. Verus independently checks the order
+against the original words, including the pair used to update a countdown.
+
+For example, the first
 selection in [xor_site](bootstrap/rewrite.omega) compares 6 with 5 and
 keeps 6. Both proof files must record `5 - 6` before `6 + 0`. Swapping
 both records can leave a valid proof of a different sequence.

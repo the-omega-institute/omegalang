@@ -376,6 +376,7 @@ impl TraceProgram<'_> {
         let n = self.nodes.len();
         let mut state = initial;
         let mut active = enabled;
+        let guard = match self.countdown { Some(c) => c.guard, None => 0 };
         #[cfg(verus_keep_ghost)]
         proof! { assert(self.history(witness,0,temps@,cells@,true)) by { reveal(TraceProgram::history); } }
         loop {
@@ -385,6 +386,7 @@ impl TraceProgram<'_> {
                 n == self.nodes.len(), self.prefix <= n, state <= 7,
                 verus_proof_expr!(self.history(witness,state,temps@,cells@,active)),
                 witness.len() == self.witness.len(),
+                verus_proof_expr!(self.countdown.is_some() ==> guard == self.countdown.unwrap().guard),
                 state != 3 || self.countdown.is_some(),
                 verus_proof_expr!(temps.len() == if state == 0 { 0int }
                     else if state <= 4 { self.prefix as int } else { n as int }),
@@ -399,9 +401,11 @@ impl TraceProgram<'_> {
                 cells.len(), n, self.prefix);
             #[cfg(verus_keep_ghost)]
             let prev: Ghost<(Seq<u64>,Seq<Cell>)> = verus_exec_expr!(Ghost((temps@,cells@)));
-            match next {
-                1 | 5 => self.visit(first, end, witness, temps, cells)?,
-                2 | 4 | 6 | 7 => {
+            let [action] = generated_program::omega_row_action([next, guard, witness.len() as u64]).1;
+            match action {
+                0 => return Err(RowError::Shape),
+                1 => self.visit(first, end, witness, temps, cells)?,
+                2 => {
                     let sources = [
                         Bounds::Plain(self.premises),
                         Bounds::Plain(self.guards),
@@ -416,7 +420,6 @@ impl TraceProgram<'_> {
                 }
                 3 => {
                     let c = self.countdown.unwrap();
-                    if c.guard == 0 || witness.is_empty() { return Err(RowError::Shape); }
                     if let Err(e) = record_countdown(c, witness[0], cells) {
                         return Err(RowError::Loop(e));
                     }
@@ -534,8 +537,8 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
         let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
         let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
         let row = generated_emit::omega_row_test([phase,left,right]).1;
-        append_conversions(cells,&row[1..]);
-        match row[0] {
+        let (action, _, _) = append_conversions(cells, &row);
+        match action {
             0 => return Err(BoundError::Premise(left, right)),
             2 => return Ok(false),
             3 => return Err(BoundError::Local),
@@ -545,8 +548,8 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
     }
 }
 
-// A count followed by (operation, left, right) triples in proof order.
-// Read the generated suffix directly, including when the count is zero.
+// Independent reading of the count and the ordered (operation, left, right)
+// triples after the action and optional node value.
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn decoded_conversion(row: Seq<u64>, at: int) -> Cell {
@@ -560,28 +563,30 @@ verus! {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires row.len() > 0, row[0] <= 2, 3 * row[0] < row.len(),
-    ensures final(cells)@ == conversions(old(cells)@,row@,row[0] as int),
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires (row.len() == 5 && row[1] <= 1)
+        || (row.len() == 8 && row[1] <= 2)
+        || (row.len() == 9 && row[2] <= 2),
+    ensures r.0 == row[0],
+        row.len() == 9 ==> r.1 == row[1],
+        row.len() == 8 ==> r.2 == [row[6], row[7]],
+        ({
+            let start = if row.len() == 9 { 2int } else { 1int };
+            if row.len() == 9 && row[0] != 0 { final(cells)@ == old(cells)@ }
+            else { final(cells)@ == conversions(old(cells)@, row@.skip(start), row@[start] as int) }
+        }),
 ))]
-fn append_conversions(cells: &mut Vec<Cell>, row: &[u64]) {
-    let count = row[0] as usize;
-    let mut i = 0;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            i <= count, count <= 2, 3 * count < row.len(),
-            verus_proof_expr!(count == row[0]),
-            verus_proof_expr!(cells@ == conversions(old(cells)@,row@,i as int)),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((count-i,));
-        let Some((slot,_,_,next)) = node_step(0,i,count,0) else { return; };
-        let at = 1 + 3 * slot;
-        let op = if row[at] == 0 { Op::Add } else { Op::Sub };
-        cells.push(Cell { op, x: row[at+1], y: row[at+2] });
-        i = next;
-    }
+fn append_conversions(cells: &mut Vec<Cell>, row: &[u64]) -> (u64, u64, [u64; 2]) {
+    let n = row.len();
+    let [action, value, first, a, x, y, second, b, u, v] = generated_program::omega_proof_cells([
+        n as u64, row[0], row[1], row[2], row[3], row[4],
+        if n > 5 { row[5] } else { 0 }, if n > 6 { row[6] } else { 0 },
+        if n > 7 { row[7] } else { 0 }, if n > 8 { row[8] } else { 0 },
+    ]).1;
+    let ops = [Op::Add, Op::Sub];
+    if first != 0 { cells.push(Cell { op: ops[a as usize], x, y }); }
+    if second != 0 { cells.push(Cell { op: ops[b as usize], x: u, y: v }); }
+    (action, value, [u, v])
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -661,14 +666,14 @@ pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Resu
         let row = generated_emit::omega_row_loop([c.guard,x,c.step,c.invariant,c.exit]).1;
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<Cell>> = verus_exec_expr!(Ghost(cells@));
-        append_conversions(cells,&row[1..]);
-        match row[0] {
+        let (action, _, operands) = append_conversions(cells, &row);
+        match action {
             0 => return Err(CountdownError::Exit),
             1 => return Ok(()),
             2 => (),
             _ => return Err(CountdownError::Step),
         }
-        let [next] = generated_emit::omega_decrease([row[6],row[7]]).1;
+        let [next] = generated_emit::omega_decrease(operands).1;
         #[cfg(verus_keep_ghost)]
         proof! {
             let n = (prior@.len() - old(cells)@.len()) / 2;
@@ -5596,13 +5601,13 @@ impl TraceStep {
             values[0], values[1], values[2], values[3],
         ]);
         let row = generated_rewrite::omega_trace_node(input).1;
-        match row[0] {
+        let (action, value, _) = append_conversions(cells, &row);
+        match action {
             0 => (),
             1 => return Err(TraceError::Overflow),
             _ => return Err(TraceError::Carry),
         }
-        append_conversions(cells,&row[2..]);
-        temps.push(row[1]);
+        temps.push(value);
         #[cfg(verus_keep_ghost)]
         proof! {
             let [_,write,n,_,l,r,_,pick,q] = row;
