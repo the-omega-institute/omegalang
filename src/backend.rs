@@ -4510,19 +4510,20 @@ impl<'a> BackendFunction<'a> {
             },
     ))]
     pub fn function_fields(&self, action: u64, item: usize) -> (usize, FunctionFields<'a>) {
-        let [form, template, x, y] = generated_program::omega_function_fields([action, item as u64]).1;
         let d = match self.countdown {
             Some(d) => d,
             None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
         };
-        let numbers = [self.inputs as u64, self.result.len() as u64, d.exit, d.invariant, d.guard, d.step];
+        let [form, template, x, y] = generated_program::omega_function_fields([
+            action, item as u64, self.inputs as u64, self.result.len() as u64,
+            d.exit, d.invariant, d.guard, d.step, self.predicate_len as u64, self.nodes.len() as u64,
+        ]).1;
         let fields = match form {
             0 => FunctionFields::Fixed,
             1 => FunctionFields::Check(self.checks[x as usize].0),
             2 => {
-                let bounds = [0usize, self.predicate_len, self.nodes.len()];
-                let start = bounds[x as usize];
-                let nodes = &self.nodes[start..bounds[y as usize]];
+                let start = x as usize;
+                let nodes = &self.nodes[start..y as usize];
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let p = self.predicate_len as int;
@@ -4533,9 +4534,9 @@ impl<'a> BackendFunction<'a> {
                 FunctionFields::Statements(template != 0, start, nodes)
             }
             3 => FunctionFields::List(x, y != 0),
-            4 => FunctionFields::Signature(self.source.name.as_str(), numbers[x as usize], numbers[y as usize]),
-            5 => FunctionFields::Number(numbers[x as usize]),
-            _ => FunctionFields::Pair(numbers[x as usize], numbers[y as usize]),
+            4 => FunctionFields::Signature(self.source.name.as_str(), x, y),
+            5 => FunctionFields::Number(x),
+            _ => FunctionFields::Pair(x, y),
         };
         (template as usize, fields)
     }

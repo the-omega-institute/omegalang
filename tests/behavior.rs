@@ -4306,6 +4306,33 @@ fn rust_visits_all_checks_between_body_and_return() {
 }
 
 #[test]
+fn rebuilding_function_fields_delivers_values_and_absolute_statement_ranges() {
+    let fs = front::parse(include_str!("../bootstrap/program.omega")).unwrap();
+    let plan = fs.iter().find(|f| f.name == "function_fields").unwrap();
+    proof::validate(plan).unwrap();
+    let circuit = finite::encode(plan).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    // The generated row_output signature takes six words and returns 28.
+    for end in [0, 2, 11] {
+        for (action, expected) in [
+            (3, [5, 10, 17, 0]),
+            (7, [2, 1, 0, 11]),
+            (11, [4, 16, 6, 28]),
+            (12, [2, 0, 0, end]),
+            (15, [5, 19, u64::MAX, 0]),
+            (16, [6, 20, 9, 3]),
+            (18, [2, 0, end, 11]),
+            (19, [1, 22, 4, 0]),
+        ] {
+            let args = [action, 4, 6, 28, 17, u64::MAX, 9, 3, end, 11];
+            let result = (true, expected.to_vec());
+            assert_eq!(native::interpret(plan, &args).unwrap(), result);
+            assert_eq!(circuit.observe(&args).unwrap(), result);
+        }
+    }
+}
+
+#[test]
 fn rust_rows_bind_zero_values_and_split_at_both_ends() {
     use column::{Countdown, FunctionFields::*};
     use front::{Atom::*, Node::Binary, Op::Add};
