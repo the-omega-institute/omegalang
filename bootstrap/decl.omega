@@ -262,13 +262,16 @@ fn position(first:U64,words:U64,pos:U64,given:U64,written:U64,
 
 // Stop on the first error. Otherwise read the header, explicit conditions,
 // nonempty width and predicate tables, saved clause, body and final function.
-fn entrance(done:U64,widths:U64,nodes:U64,failed:U64) -> U64
+// The last two words feed validation.branch. Predicate reads select the current
+// input stream (0) and clause (40). Other steps send no request.
+fn entrance(done:U64,widths:U64,nodes:U64,failed:U64) -> Reg[3]
     witness(done=2,widths=0,nodes=2,failed=0)
     requires done<=6 && failed<=1
-    ensures result==select(failed==1,0,select(done==2,select(widths==0,
-        select(nodes==0,5,4),3),select(done==3,select(nodes==0,5,4),done+1)))
+    ensures result==[select(failed==1,0,select(done==2,select(widths==0,
+        select(nodes==0,5,4),3),select(done==3,select(nodes==0,5,4),done+1))),0,select(result[0]==2,40,0)]
 {
     let check=select(nodes==0,5,4);
     let next=select(done==2,select(widths==0,check,3),select(done==3,check,done+1));
-    return select(failed==1,0,next);
+    let step=select(failed==1,0,next);
+    return [step,0,select(step==2,40,0)];
 }

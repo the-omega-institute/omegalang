@@ -878,6 +878,11 @@ the original parameters, both equation tables and both SSA outputs.
 from the expression mode, call scope and node store. For example, the
 success block can call `math::keep(x)` in a local binding or a return.
 Moving that call into the fallback fails even with the full module path.
+For the input precondition, [the function reader](bootstrap/decl.omega)
+sends the current stream and clause number to the same branch rule.
+For example, after defining `keep`, a body can use `return keep(x);`.
+The same call in `requires keep(x) <= 9` is out of scope.
+A failed read stops before the next clause.
 Verus checks that each statement and contract operand passes the selected
 scope and mode through to lookup. This check assumes the original table
 of earlier functions was built correctly.

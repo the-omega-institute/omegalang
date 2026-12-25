@@ -14731,11 +14731,31 @@ fn function_reader_skips_only_empty_tables_and_stops_on_fault() {
     ] {
         let mut done = 0;
         for &expected in requests {
-            assert_eq!(column::function_request(done, widths, nodes, true), 0);
-            done = column::function_request(done, widths, nodes, false);
+            assert_eq!(column::function_request(done, widths, nodes, true), (0, None));
+            let (next, clause) = column::function_request(done, widths, nodes, false);
+            assert_eq!(clause, (expected == 2).then_some(column::ReadPlan {
+                calls: false, mode: 0, detached: false, views: false,
+            }));
+            done = next;
             assert_eq!(done, expected);
         }
     }
+}
+
+#[test]
+fn requires_uses_the_input_scope_even_after_an_earlier_definition() {
+    let prefix = "module scope::calls;
+        fn keep(x:U64) -> U64 witness(x=1)
+            requires x<=9 ensures result==x { return x; }
+        fn read(x:U64) -> U64 witness(x=1) ";
+    let pre = format!("{prefix}requires keep(x)<=9 ensures result==x {{ return x; }}");
+    assert_eq!(front::parse(&pre).unwrap_err(),
+        "TYPE_ERROR: no earlier function keep in scope at token 49");
+    let body = format!("{prefix}requires x<=9 ensures result==x {{ return keep(x); }}");
+    let read = front::parse(&body).unwrap().pop().unwrap();
+    proof::validate(&read).unwrap();
+    assert_eq!(native::interpret(&read, &[9]).unwrap(), (true, vec![9]));
+    assert!(native::interpret(&read, &[10]).is_err());
 }
 
 #[test]

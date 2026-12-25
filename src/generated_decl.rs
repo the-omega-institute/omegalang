@@ -726,10 +726,12 @@ pub fn omega_position(x: [u64; 8]) -> (bool, [u64; 5]) {
                 let t8 = if (x[0] as int) <= (2u64 as int) { t7 as int } else { t6 as int };
                 let t9 = if (1u64 as int) <= (x[3] as int) { 0u64 as int } else { t8 as int };
                 let t10 = if (x[3] as int) <= (1u64 as int) { t9 as int } else { t8 as int };
-                r.1[0] == t10
+                let t11 = if (2u64 as int) <= (t10 as int) { 40u64 as int } else { 0u64 as int };
+                let t12 = if (t10 as int) <= (2u64 as int) { t11 as int } else { 0u64 as int };
+                r.1[0] == t10 && r.1[1] == 0u64 && r.1[2] == t12
             },
 ))]
-pub fn omega_entrance(x: [u64; 4]) -> (bool, [u64; 1]) {
+pub fn omega_entrance(x: [u64; 4]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 6u64 && x[3] <= 1u64);
     let t0 = 5u64;
     let t1 = if x[2] <= 0u64 { t0 } else { 4u64 };
@@ -742,6 +744,8 @@ pub fn omega_entrance(x: [u64; 4]) -> (bool, [u64; 1]) {
     let t8 = if x[0] <= 2u64 { t7 } else { t6 };
     let t9 = if 1u64 <= x[3] { 0u64 } else { t8 };
     let t10 = if x[3] <= 1u64 { t9 } else { t8 };
-    (true, [t10])
+    let t11 = if 2u64 <= t10 { 40u64 } else { 0u64 };
+    let t12 = if t10 <= 2u64 { t11 } else { 0u64 };
+    (true, [t10, 0u64, t12])
 }
 
