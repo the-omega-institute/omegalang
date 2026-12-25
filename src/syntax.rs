@@ -6837,7 +6837,7 @@ fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
     let (_, [head, open, sep, close]) = lexer::generated_vocabulary::omega_type_word([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
     ]);
-    generated_expr::omega_type_form([
+    generated_word::omega_type_form([
         head, bind as u64, type_mark(ts, open), type_mark(ts, sep), type_mark(ts, close),
     ]).1
 }
@@ -7560,25 +7560,6 @@ pub fn expression_type(left: Type, right: Type, fallback: u16) -> Type {
     Type { reg: left.reg, slots: slots as usize, bits }
 }
 
-/// 1 keeps the storage, 2 reads an unsized scalar through limb_source.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires target.slots <= 64,
-        target.bits == 0 || source.bits == 0 || source.bits == target.bits,
-    ensures r <= 2,
-        (r == 1) == (target.bits != 0 && source.reg == target.reg
-            && source.slots == target.slots && target.slots > 0 && (!source.reg || target.bits <= 64)
-            && (source.bits == target.bits || (source.reg && source.bits == 0))),
-        (r == 2) == (target.bits != 0 && !source.reg && !target.reg && source.bits == 0 && source.slots == 1),
-))]
-fn binding(source: Type, target: Type) -> u64 {
-    let exact = same_shape(source.reg, source.slots, target.reg, target.slots, target.bits > 64);
-    let (_, [plan]) = generated_expr::omega_binding([
-        source.bits as u64, target.bits as u64, exact as u64,
-        source.reg as u64, target.reg as u64, source.slots as u64,
-    ]);
-    plan
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires target.slots <= 64, target.bits <= 4096,
         target.bits == 0 || left.bits == 0 || left.bits == target.bits,
@@ -7599,10 +7580,11 @@ fn binding(source: Type, target: Type) -> u64 {
         r.0 >= 4 ==> r.3 == (if right.bits == 0 && !right.reg { 2int } else { 1int }),
 ))]
 pub fn resolve(left: Type, right: Type, target: Type, fits: bool) -> (u64, usize, u64, u64) {
-    let a = binding(left, target);
-    let b = binding(right, target);
-    let (_, [path, slots]) = generated_operand::omega_resolve([
-        target.bits as u64, fits as u64, a, b, target.slots as u64,
+    let (_, [path, slots, a, b]) = generated_expr::omega_resolve([
+        target.bits as u64, fits as u64,
+        left.reg as u64, left.bits as u64, left.slots as u64,
+        right.reg as u64, right.bits as u64, right.slots as u64,
+        target.reg as u64, target.slots as u64,
     ]);
     (path, slots as usize, a, b)
 }

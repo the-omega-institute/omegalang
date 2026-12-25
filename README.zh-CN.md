@@ -54,7 +54,7 @@ fn inc(x: Nat[8]) -> Nat[8]
 { return x + 1; }
 ```
 
-加减、比较、`select` 的条件与候选值、声明类型绑定共用[布局规则](bootstrap/operand.omega)。它们结合[位宽与形状匹配](bootstrap/expr.omega)和存储字数，依次报告位宽冲突、字面量越界和形状不匹配。构造寄存器时先记下最大的未定宽常量，等槽宽确定后检查。
+加减、比较、`select` 的条件与候选值、声明类型绑定共用[绑定规则](bootstrap/expr.omega)。Omega 根据[存储字数](bootstrap/operand.omega)一次确定两个操作数的读取计划，依次报告位宽冲突、字面量越界和形状不匹配。构造寄存器时先记下最大的未定宽常量，等槽宽确定后检查。
 
 返回类型为 `Nat[8]` 时，`255` 能放下，`256` 会报 `TYPE_ERROR: return shape`。[Omega](bootstrap/operand.omega) 决定低字的位宽和要检查的槽数。已有类型、位宽冲突或左侧已失败时跳过检查。[字面量规则](bootstrap/expr.omega) 只允许范围内的常量通过。每通过一项，[共用游标](bootstrap/ssa.omega) 就前进一槽。给宽整数补零时，同一游标逐个访问缺少的高字。
 

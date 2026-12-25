@@ -105,9 +105,9 @@ each borrow to an earlier node until it reaches zero. The original
 operations and all intermediate bounds remain in the verification.
 
 Arithmetic, comparisons, both pairs of `select` operands and typed
-bindings use the same [layout rules](bootstrap/operand.omega).
-They combine [width and shape matching](bootstrap/expr.omega) with the
-storage count. They report width conflicts first, oversized literals
+bindings use the same [binding rule](bootstrap/expr.omega).
+Omega uses the word count from [storage](bootstrap/operand.omega)
+to plan both sources in one call. It reports width conflicts first, oversized literals
 second and mismatched shapes third. A register constructor keeps the
 largest unsized constant until its lane width is known.
 
@@ -802,8 +802,8 @@ The function name uses the same binder as the parameter names. The
 [signature window](bootstrap/tokens.omega) supplies the field offsets and
 the return shape together. The body reader uses that shape after the
 witness has been read. The [opening rule](bootstrap/body.omega) tests the
-exact count, register tag,
-word count and bit width for a single state parameter.
+exact count, register tag, word count and bit width for a single state
+parameter.
 [Omega](bootstrap/decl.omega) directs one loop from the signature through
 function assembly. It reads explicit conditions, skips empty tables of
 narrow bounds or predicate nodes, saves the clause up to the first opening
