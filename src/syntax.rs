@@ -6069,7 +6069,7 @@ verus! {
     ensures operand_view(ts@,r),
 ))]
 fn operand_tokens<'a>(ts: &'a [Token<'a>]) -> [Option<&'a Token<'a>>;4] {
-    let [a,b,c,d] = generated_text::omega_ahead([ts.len() as u64]).1;
+    let [a,b,c,d] = lexer::generated_vocabulary::omega_ahead([ts.len() as u64]).1;
     [operand_token(ts,a),operand_token(ts,b),operand_token(ts,c),operand_token(ts,d)]
 }
 
@@ -6777,7 +6777,7 @@ fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
         if ts.len() > 5 { ts[5].operand } else { 0 }), r),
 ))]
 fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
-    let (_, [head, open, sep, close]) = generated_text::omega_type_word([
+    let (_, [head, open, sep, close]) = lexer::generated_vocabulary::omega_type_word([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
     ]);
     generated_expr::omega_type_form([

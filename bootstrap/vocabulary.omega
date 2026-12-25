@@ -168,6 +168,40 @@ fn opening(a:U64,k:U64,width:U64,b:U64,c:U64,d:U64,lead:U64,pair:U64,lane:U64,ne
     return [code,span(code,a,b)];
 }
 
+// Read up to four operand tokens from the current suffix. Slots are one-based.
+// Zero is a missing token, even when the first real token has mark zero.
+fn ahead(n:U64) -> Reg[4]
+    witness(n=3) requires n<=4096
+    ensures result==[select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)]
+{
+    return [select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)];
+}
+
+// Offsets of the punctuation that can affect each type. Zero skips a read.
+fn type_probe(head:U64) -> Reg[4]
+    witness(head=3) requires 0<=head
+    ensures result==[head,select(head<=1,0,1),select(head<=1,0,3),select(head==3,5,0)]
+{
+    return [head,select(head<=1,0,1),select(head<=1,0,3),select(head==3,5,0)];
+}
+
+// Type heads are exact three-byte words. 0 is an ordinary name.
+// U64 = 1, Nat = 2, Reg = 3.
+fn type_word(len:U64, a:U64, b:U64, c:U64) -> Reg[4]
+    witness(len=3,a=78,b=97,c=116)
+    requires a<=255 && b<=255 && c<=255
+    ensures result==type_probe(select(len==3,
+        select(a==85,select(b==54,select(c==52,1,0),0),
+        select(a==78,select(b==97,select(c==116,2,0),0),
+        select(a==82,select(b==101,select(c==103,3,0),0),0))),0))
+{
+    let scalar=select(b==54,select(c==52,1,0),0);
+    let nat=select(b==97,select(c==116,2,0),0);
+    let reg=select(b==101,select(c==103,3,0),0);
+    let code=select(a==85,scalar,select(a==78,nat,select(a==82,reg,0)));
+    return type_probe(select(len==3,code,0));
+}
+
 // Offsets from type_layout distinguish omitted and malformed arguments.
 // Each selected number carries [source,value]. Only source 2 at the
 // width offset counts as using an instance width.

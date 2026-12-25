@@ -27,7 +27,7 @@ A string also holds its decoded bytes, so `byte` reads them directly.
 
 Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are built-in type names. Declaring an alias with any of those names is an error, even when unused.
 
-[Type names](bootstrap/text.omega) select which delimiters to inspect.
+[Type names](bootstrap/vocabulary.omega) select which delimiters to inspect.
 For example, `Nat` needs just the brackets. `Reg` also checks for a
 closing bracket after an optional second argument. The
 [type rules](bootstrap/expr.omega) return the form, register flag, token
@@ -2025,7 +2025,7 @@ in reverse order. [Operand rules](bootstrap/operand.omega) select register lanes
 words, check shift bounds and choose single-word or multiword arithmetic.
 For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
 
-The [Omega lookahead rule](bootstrap/text.omega) selects up to four
+The [Omega lookahead rule](bootstrap/vocabulary.omega) selects up to four
 tokens from the current slice. A zero slot means no token. The same
 rule supplies each qualified name, register index, shift amount and
 text argument. For example, the fourth token distinguishes `fold(i in`
@@ -2224,9 +2224,11 @@ lowers the rank at the current byte. The ranks are batch (3), pending
 word (2), ordinary scan (1) and text (0).
 
 Each successful `quote_step` consumes one input byte. [Text rules](bootstrap/text.omega)
-extend a hexadecimal prefix, check each surrogate and combine the low ten
-bits of a valid pair supplied by Rust. Omega requests conversion only for
-completed units. The `output` rule copies raw bytes unchanged, selects the
+extend a hexadecimal prefix, extract each half from its UTF-16 code unit
+and validate the pair. For example, D83D and DE00 contribute 61 and
+512, giving U+1F600. Omega chooses the width and divisors for the
+UTF-8 bytes. Rust computes the quotients and remainders. The `output`
+rule copies raw bytes unchanged, selects the
 UTF-8 bytes of decoded scalars, checks capacity and chooses whether to
 continue or return a token or standalone string. For example, `\u6c34` writes nothing until
 the last digit, then appends three UTF-8 bytes. Verus checks that the
@@ -2237,6 +2239,10 @@ and permits surrounding input beyond the source limit.
 
 [Verus](src/lexer.rs) checks `source_scalar` and `scalar_bytes` against
 UTF-8 lead and continuation byte ranges, place values and minimum widths.
+The scanner supplies four bytes to `payload`. For the space U+2003,
+the bytes E2 80 83 give 2, 0 and 3. The fourth byte belongs to the next character
+or to padding and cannot affect the value.
+
 The encoder accepts zero and rejects surrogates and values above U+10FFFF.
 The text grammar rejects escaped zero separately. The scalar and width
 agree with UTF-8 when the window starts with a valid character. The
