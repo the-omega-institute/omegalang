@@ -17,20 +17,23 @@ fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
 // equalities (14/15), output/fallback arrays (16/17). Select the pair
 // and lane slices once. After the size, (0,0) is plain, (9,0) wraps
 // a predicate prefix, and (0,17) adds the fallback for a retained guard.
+// Skip the first ns bytes on the first row. In the next 15 bytes,
+// 1 and 2 insert the two field keys, 0 ends a short row.
+// The longest row is " && r.1[first] == second".
 fn list_fields(field:U64,native:U64,sizes:Reg[4]) -> Reg[23]
     witness(field=12,native=1,sizes=[1,2,5,2]) requires 10<=field && field<=17 && native<=1
     ensures result==select(field<=13,
         [select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),
          select(field==11,9,select(field==13,9,0)),select(field==12,select(native==1,17,0),0),
-         0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0],
-        select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32],
-            [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0]))
+         0,0,4,32,38,38,32,1,32,60,61,32,2,0,0,0,0,0],
+        select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,114,46,49,91,1,93,32,61,61,32,2],
+            [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,1,0,0,0,0,0,0,0,0,0,0,0,0]))
 {
     let prefix=select(field==11,9,select(field==13,9,0));
     let slot=select(field==12,select(native==1,17,0),0);
-    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,slot,0,0,4,32,38,38,32,0,0,0,0,0,4,32,60,61,32,0];
-    let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,4,114,46,49,91,5,93,32,61,61,32];
-    let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,slot,0,0,4,32,38,38,32,1,32,60,61,32,2,0,0,0,0,0];
+    let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,4,32,38,38,32,114,46,49,91,1,93,32,61,61,32,2];
+    let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,44,32,1,0,0,0,0,0,0,0,0,0,0,0,0];
     return select(field<=13,bound,select(field<=15,equal,array));
 }
 
@@ -87,38 +90,38 @@ fn statement_plan(stmt:U64,mode:U64,check:U64,spec:U64,args:Reg[8]) -> Reg[19]
     requires stmt<=4 && mode<=3 && check<=1 && spec<=1 && args[0]<=2 && args[2]<=2
     ensures result==select(stmt<=2,
         select(direct_arm(stmt,spec,[args[0],args[1]],[args[2],args[3]])==1,
-            [1,2,2,0,0,0,27,0,2,0,0,0,0,3,0,0,0,0,0],
-            [1,2,select(stmt==2,5,3),0,0,0,select(spec==1,28,24)+stmt,0,select(stmt==2,5,3),
+            [1,2,2,0,0,0,26,0,2,0,0,0,0,3,0,0,0,0,0],
+            [1,2,select(stmt==2,5,3),0,0,0,select(spec==1,27,23)+stmt,0,select(stmt==2,5,3),
                 0,0,0,0,1,2,3,4,0,0]),
         select(stmt==4,
-            [select(check==1,0,1),3,5,31,4,5,32+mode,1,5,39+mode,0,2,0,0,1,2,3,0,0],
-            [select(check==1,0,1),3,7,31,6,7,32+mode,3,7,
-                select(mode<=1,36,select(mode==2,37,38)),0,4,0,0,0,0,1,2,3]))
+            [select(check==1,0,1),3,5,30,4,5,31+mode,1,5,38+mode,0,2,0,0,1,2,3,0,0],
+            [select(check==1,0,1),3,7,30,6,7,31+mode,3,7,
+                select(mode<=1,35,select(mode==2,36,37)),0,4,0,0,0,0,1,2,3]))
 {
     let n=select(stmt==2,5,3);
-    let scalar=select(spec==1,28,24)+stmt;
+    let scalar=select(spec==1,27,23)+stmt;
     let simple=select(direct_arm(stmt,spec,[args[0],args[1]],[args[2],args[3]])==1,
-        [1,2,2,0,0,0,27,0,2,0,0,0,0,3,0,0,0,0,0],
+        [1,2,2,0,0,0,26,0,2,0,0,0,0,3,0,0,0,0,0],
         [1,2,n,0,0,0,scalar,0,n,0,0,0,0,1,2,3,4,0,0]);
     let begin=select(check==1,0,1);
-    let low=select(mode<=1,36,select(mode==2,37,38));
+    let low=select(mode<=1,35,select(mode==2,36,37));
     let limb=select(stmt==4,
-        [begin,3,5,31,4,5,32+mode,1,5,39+mode,0,2,0,0,1,2,3,0,0],
-        [begin,3,7,31,6,7,32+mode,3,7,low,0,4,0,0,0,0,1,2,3]);
+        [begin,3,5,30,4,5,31+mode,1,5,38+mode,0,2,0,0,1,2,3,0,0],
+        [begin,3,7,30,6,7,31+mode,3,7,low,0,4,0,0,0,0,1,2,3]);
     return select(stmt<=2,simple,limb);
 }
 
 // Sources 0, 1 and 2 are the name and the two row values. The first
 // result is the arity. An empty value still occupies its own field.
 fn arguments(row:U64) -> Reg[4]
-    witness(row=6) requires row<=23
+    witness(row=6) requires row<=22
     ensures result==select(row==6,[2,1,0,0],
         select(row==16,[3,0,1,2],
         select(select(row<=7,1,select(row==11,1,select(row==15,1,select(row==18,1,0))))==1,[0,0,0,0],
-        select(select(row==9,1,select(20<=row,select(row<=22,1,0),0))==1,[2,1,2,0],[1,1,0,0]))))
+        select(select(row==9,1,select(20<=row,select(row<=21,1,0),0))==1,[2,1,2,0],[1,1,0,0]))))
 {
     let fixed=select(row<=7,1,select(row==11,1,select(row==15,1,select(row==18,1,0))));
-    let pair=select(row==9,1,select(20<=row,select(row<=22,1,0),0));
+    let pair=select(row==9,1,select(20<=row,select(row<=21,1,0),0));
     let values=select(pair==1,[2,1,2,0],[1,1,0,0]);
     let plain=select(fixed==1,[0,0,0,0],values);
     return select(row==6,[2,1,0,0],select(row==16,[3,0,1,2],plain));
@@ -149,7 +152,7 @@ fn contract_rows(i:U64) -> Reg[9]
         byte(i,"))]\n")];
 }
 
-fn body_rows(i:U64) -> Reg[9]
+fn body_rows(i:U64) -> Reg[8]
     witness(i=7) requires i<=128
     ensures result==[16,
         byte(i,"pub fn omega_@(x: [u64; @]) -> (bool, [u64; @]) {\n"),
@@ -158,7 +161,6 @@ fn body_rows(i:U64) -> Reg[9]
         byte(i,"    #[cfg_attr(verus_keep_ghost, verus_spec(invariant x[0] <= @, decreases x[0],))]\n"),
         byte(i,"    while x[0] >= @u64 { x[0] = x[0].checked_sub(@u64).unwrap(); }\n"),
         byte(i,"    if !(@) { return (false, @); }\n"),
-        byte(i,"    assert!(@ <= @);\n"),
         byte(i,"    (true, @)\n}\n\n")]
 {
     return [16,
@@ -168,14 +170,13 @@ fn body_rows(i:U64) -> Reg[9]
         byte(i,"    #[cfg_attr(verus_keep_ghost, verus_spec(invariant x[0] <= @, decreases x[0],))]\n"),
         byte(i,"    while x[0] >= @u64 { x[0] = x[0].checked_sub(@u64).unwrap(); }\n"),
         byte(i,"    if !(@) { return (false, @); }\n"),
-        byte(i,"    assert!(@ <= @);\n"),
         byte(i,"    (true, @)\n}\n\n")];
 }
 
-// Rows 24..30: executable scalars, identity and mathematical scalars.
+// Rows 23..29: executable scalars, identity and mathematical scalars.
 fn statement_rows(i:U64) -> Reg[8]
     witness(i=7) requires i<=128
-    ensures result==[24,
+    ensures result==[23,
         byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
         byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
         byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
@@ -184,7 +185,7 @@ fn statement_rows(i:U64) -> Reg[8]
         byte(i,"                let t@ = (@ as int) - (@ as int);\n"),
         byte(i,"                let t@ = if (@ as int) <= (@ as int) { @ as int } else { @ as int };\n")]
 {
-    return [24,
+    return [23,
         byte(i,"    let t@ = @.checked_add(@).unwrap();\n"),
         byte(i,"    let t@ = @.checked_sub(@).unwrap();\n"),
         byte(i,"    let t@ = if @ <= @ { @ } else { @ };\n"),
@@ -222,17 +223,17 @@ fn operand(kind:U64) -> Reg[7]
         select(kind==1,[0,0,0,3,117,54,52],temp));
 }
 
-// Rows 31..42: bit check, widened expressions, low words and flags.
+// Rows 30..41: bit check, widened expressions, low words and flags.
 fn wide_rows(i:U64) -> Reg[6]
     witness(i=7) requires i<=128
-    ensures result==[31,
+    ensures result==[30,
         byte(i,"    assert!(@ <= 1u64);\n"),
         byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
         byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
         byte(i,"                let w@ = (@ as int) + (@ as int) + (@ as int);\n"),
         byte(i,"                let w@ = (@ as int) - (@ as int) - (@ as int);\n")]
 {
-    return [31,
+    return [30,
         byte(i,"    assert!(@ <= 1u64);\n"),
         byte(i,"    let w@ = (@ as u128) + (@ as u128) + (@ as u128);\n"),
         byte(i,"    let w@ = 18446744073709551616u128 + (@ as u128) - (@ as u128) - (@ as u128);\n"),
@@ -242,12 +243,12 @@ fn wide_rows(i:U64) -> Reg[6]
 
 fn low_rows(i:U64) -> Reg[4]
     witness(i=7) requires i<=128
-    ensures result==[36,
+    ensures result==[35,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
         byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")]
 {
-    return [36,
+    return [35,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { (w@ - 18446744073709551616u128) as u64 } else { w@ as u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { (w@ - 18446744073709551616int) } else { w@ };\n"),
         byte(i,"                let t@ = if w@ < 0 { w@ + 18446744073709551616int } else { w@ };\n")];
@@ -255,13 +256,13 @@ fn low_rows(i:U64) -> Reg[4]
 
 fn flag_rows(i:U64) -> Reg[5]
     witness(i=7) requires i<=128
-    ensures result==[39,
+    ensures result==[38,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),
         byte(i,"                let t@ = if w@ < 0 { 1u64 } else { 0u64 };\n")]
 {
-    return [39,
+    return [38,
         byte(i,"    let t@ = if w@ >= 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"    let t@ = if w@ < 18446744073709551616u128 { 1u64 } else { 0u64 };\n"),
         byte(i,"                let t@ = if w@ >= 18446744073709551616int { 1u64 } else { 0u64 };\n"),

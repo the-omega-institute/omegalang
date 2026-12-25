@@ -4453,7 +4453,7 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: usize)
 // Each form has a fixed arity, independent of the values it carries.
 pub enum FunctionFields<'a> {
     Fixed,
-    Check(Edge),
+    Check(u64, Edge),
     Statements(bool, usize, &'a [Node]),
     List(u64, bool),
     Signature(&'a str, u64, u64),
@@ -4464,7 +4464,7 @@ pub enum FunctionFields<'a> {
 impl<'a> BackendFunction<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.accepts(action, item), self.predicate_len <= self.nodes.len(),
-        ensures r.0 < 24,
+        ensures r.0 < 23,
             match action {
                 1 | 2 => r == (8usize, FunctionFields::List((9 + action) as u64, false)),
                 3 => r == (10usize, FunctionFields::Number(self.countdown.unwrap().exit)),
@@ -4493,8 +4493,8 @@ impl<'a> BackendFunction<'a> {
                 15 => r == (19usize, FunctionFields::Number(self.countdown.unwrap().invariant)),
                 16 => r == (20usize, FunctionFields::Pair(self.countdown.unwrap().guard, self.countdown.unwrap().step)),
                 17 => r == (21usize, FunctionFields::List(12, true)),
-                19 => r == (22usize, FunctionFields::Check(self.checks@[item as int].0)),
-                _ => r == (23usize, FunctionFields::List(16, false)),
+                19 => r == (17usize, FunctionFields::Check(10, self.checks@[item as int].0)),
+                _ => r == (22usize, FunctionFields::List(16, false)),
             },
     ))]
     pub fn function_fields(&self, action: u64, item: usize) -> (usize, FunctionFields<'a>) {
@@ -4508,7 +4508,7 @@ impl<'a> BackendFunction<'a> {
         ]).1;
         let fields = match form {
             0 => FunctionFields::Fixed,
-            1 => FunctionFields::Check(self.checks[x as usize].0),
+            1 => FunctionFields::Check(y, self.checks[x as usize].0),
             2 => {
                 let start = x as usize;
                 let nodes = &self.nodes[start..y as usize];
@@ -4530,17 +4530,6 @@ impl<'a> BackendFunction<'a> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (native && (left == Atom::Const(0) || right == Atom::Const(u64::MAX))),
-        r ==> forall|read: spec_fn(Atom) -> u64|
-            read(Atom::Const(0)) == 0 && read(Atom::Const(u64::MAX)) == u64::MAX ==>
-                #[trigger] read(left) <= read(right),
-))]
-pub fn always_le(native: bool, left: Atom, right: Atom) -> bool {
-    let (a, b) = (key(left), key(right));
-    generated_rust::omega_always_le([native as u64, a.0, a.1, b.0, b.1]).1[0] == 1
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListAction {
     Plain,
@@ -4558,12 +4547,8 @@ struct ListPlan {
     action: ListAction,
     open: u8,
     close: u8,
-    sep: [u8; 4],
     ns: usize,
-    head: [u8; 4],
-    nh: usize,
-    gap: [u8; 5],
-    ng: usize,
+    row: [u8; 15],
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4576,15 +4561,20 @@ verus! {
 
     impl ListPlan {
         pub closed spec fn fits(self, field: u64) -> bool {
+            let h = list_separator(field) + list_head(field);
+            let end = h.len() as int + 1 + list_gap(field).len();
+            &&& self.ns == list_separator(field).len()
+            &&& end < 15
+            &&& self.row@.take(h.len() as int) == h
+            &&& self.row[h.len() as int] == 1
+            &&& self.row@.subrange(h.len() as int+1, end) == list_gap(field)
+            &&& self.row[end] == (if field <= 15 { 2u8 } else { 0u8 })
+            &&& forall|k:int| 0 <= k < end && k != h.len() ==> #[trigger] self.row@[k] > 2
             &&& 10 <= field <= 17
             &&& self.bounds == (if field <= 11 { 0int } else { 1 })
             &&& self.values == (if field == 14 || field == 16 { 0int } else { 1 })
             &&& self.open == (if field >= 16 { b'[' } else { 0u8 })
             &&& self.close == (if field >= 16 { b']' } else { 0u8 })
-            &&& self.ns <= 4 && self.nh <= 4 && self.ng <= 5
-            &&& self.sep@.take(self.ns as int) == list_separator(field)
-            &&& self.head@.take(self.nh as int) == list_head(field)
-            &&& self.gap@.take(self.ng as int) == list_gap(field)
         }
     }
 
@@ -4618,7 +4608,7 @@ verus! {
             else if field == 14 || field == 16 { sizes[2] } else { sizes[3] }),
 ))]
 fn list_fields(field: u64, native: bool, sizes: [usize; 4]) -> ListPlan {
-    let [bounds, values, size, p, q, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
+    let [bounds, values, size, p, q, l, r, ns, a,b,c,d,e,f,g,h,i,j,k,m,n,o,s] =
         generated_rust::omega_list_fields([
             field, native as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
         ]).1;
@@ -4627,15 +4617,20 @@ fn list_fields(field: u64, native: bool, sizes: [usize; 4]) -> ListPlan {
     let plan = ListPlan {
         bounds: bounds as usize, values: values as usize, size: size as usize,
         action, open: l as u8, close: r as u8,
-        sep: [a as u8,b as u8,c as u8,d as u8], ns: ns as usize,
-        head: [e as u8,f as u8,g as u8,h as u8], nh: nh as usize,
-        gap: [i as u8,j as u8,k as u8,m as u8,n as u8], ng: ng as usize,
+        ns: ns as usize,
+        row: [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,g as u8,h as u8,
+              i as u8,j as u8,k as u8,m as u8,n as u8,o as u8,s as u8],
     };
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(ext_equal(plan.sep@.take(plan.ns as int), list_separator(field)));
-        assert(ext_equal(plan.head@.take(plan.nh as int), list_head(field)));
-        assert(ext_equal(plan.gap@.take(plan.ng as int), list_gap(field)));
+        let h = list_separator(field) + list_head(field);
+        let end = h.len() as int + 1 + list_gap(field).len();
+        assert(ext_equal(plan.row@.take(h.len() as int), h));
+        assert(ext_equal(plan.row@.subrange(h.len() as int+1, end), list_gap(field)));
+        assert forall|k:int| 0 <= k < end && k != h.len() implies #[trigger] plan.row@[k] > 2 by {
+            if k < h.len() { assert(h[k] == plan.row@[k]); }
+            else { assert(list_gap(field)[k-h.len()-1] == plan.row@[k]); }
+        }
     }
     plan
 }
@@ -4684,40 +4679,95 @@ impl ListPlan {
     ))]
     fn append(&self, out: &mut Vec<u8>, field: u64, i: usize, x: Atom, y: Atom, more: bool) {
         let [first, a, second, b] = list_item(field, i, x, y);
-        if more { out.extend_from_slice(&self.sep[..self.ns]); }
-        out.extend_from_slice(&self.head[..self.nh]);
+        let mut pos = if more { 0 } else { self.ns };
         #[cfg(verus_keep_ghost)]
-        let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
-        write_field(out, first, a);
+        let start: Ghost<int> = verus_exec_expr!(Ghost(pos as int));
         #[cfg(verus_keep_ghost)]
-        let left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@.skip(head@.len() as int)));
+        let pivot: Ghost<int> = verus_exec_expr!(Ghost(
+            list_separator(field).len() as int + list_head(field).len()));
+        #[cfg(verus_keep_ghost)]
+        let end: Ghost<int> = verus_exec_expr!(Ghost(pivot@ + 1 + list_gap(field).len()));
+        #[cfg(verus_keep_ghost)]
+        let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(
+            (if more { out@ + list_separator(field) } else { out@ }) + list_head(field)));
+        #[cfg(verus_keep_ghost)]
+        let mut left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(Seq::empty()));
         #[cfg(verus_keep_ghost)]
         proof! {
-            let pre = if more { old(out)@ + list_separator(field) } else { old(out)@ };
-            assert(ext_equal(head@, pre + list_head(field)));
-            assert(ext_equal(out@, head@ + left@));
+            let h = self.row@.take(pivot@);
+            assert(h == list_separator(field) + list_head(field));
+            assert(ext_equal(self.row@.subrange(start@,pivot@), h.skip(start@)));
+            if more { assert(ext_equal(h.skip(start@), h)); }
+            else { assert(ext_equal(h.skip(start@), list_head(field))); }
+            assert(ext_equal(head@, out@ + self.row@.subrange(start@,pivot@)));
         }
-        if self.ng != 0 {
-            out.extend_from_slice(&self.gap[..self.ng]);
+        loop {
             #[cfg(verus_keep_ghost)]
-            proof! { assert(ext_equal(out@, head@ + left@ + list_gap(field))); }
-            write_field(out, second, b);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let pre = head@ + left@ + list_gap(field);
-            let right = out@.skip(pre.len() as int);
-            if field <= 15 {
-                assert(self.ng != 0);
-                assert(out@.take(pre.len() as int) == pre);
-                assert(spells(right, (second as int, b as int)));
-            } else {
-                assert(self.ng == 0);
-                assert(ext_equal(out@, pre));
-                assert(right.len() == 0);
+            verus_builtin::invariant([
+                verus_proof_expr!(self.fits(field)),
+                first <= 3, second <= 2,
+                verus_proof_expr!(((first as int,a as int),(second as int,b as int))
+                    == list_keys(field, i as int, x, y)),
+                verus_proof_expr!(head@ == (if more { old(out)@ + list_separator(field) }
+                    else { old(out)@ }) + list_head(field)),
+                verus_proof_expr!(pivot@ == (list_separator(field)+list_head(field)).len()),
+                verus_proof_expr!(end@ == pivot@+1+list_gap(field).len()),
+                verus_proof_expr!(0 <= start@ <= pivot@ < end@),
+                verus_proof_expr!(head@ == old(out)@ + self.row@.subrange(start@,pivot@)),
+                verus_proof_expr!(start@ <= pos <= end@ < 15),
+                verus_proof_expr!(pos <= pivot@ ==> out@ == old(out)@ + self.row@.subrange(start@,pos as int)),
+                verus_proof_expr!(pos > pivot@ ==> spells(left@, (first as int,a as int))
+                    && out@ == head@ + left@ + self.row@.subrange(pivot@+1,pos as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((15-pos,));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.row@[pivot@] == 1);
+                assert(self.row@[end@] == (if field <= 15 { 2u8 } else { 0u8 }));
+                if pos != pivot@ && pos < end@ { assert(self.row@[pos as int] > 2); }
             }
-            assert(ext_equal(out@, pre + right));
-            finish_entry(field, i as int, x, y, more, old(out)@, out@, left@, right);
+            match self.row[pos] {
+                1 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(pos == pivot@); assert(out@ == head@); }
+                    write_field(out, first, a);
+                    #[cfg(verus_keep_ghost)]
+                    { left = verus_exec_expr!(Ghost(out@.skip(head@.len() as int))); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(ext_equal(out@, head@ + left@));
+                    }
+                }
+                0 | 2 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(pos == end@);
+                        assert(out@ == head@ + left@ + list_gap(field));
+                    }
+                    if self.row[pos] == 2 { write_field(out, second, b); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let pre = head@ + left@ + list_gap(field);
+                        let right = out@.skip(pre.len() as int);
+                        assert(ext_equal(out@, pre + right));
+                        finish_entry(field, i as int, x, y, more, old(out)@, out@, left@, right);
+                    }
+                    return;
+                }
+                byte => {
+                    out.push(byte);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        if pos < pivot@ {
+                            assert(ext_equal(out@, old(out)@ + self.row@.subrange(start@,pos+1)));
+                        } else {
+                            assert(ext_equal(out@, head@ + left@ + self.row@.subrange(pivot@+1,pos+1)));
+                        }
+                    }
+                }
+            }
+            pos += 1;
         }
     }
 }
@@ -5133,20 +5183,20 @@ verus! {
             match node {
                 Node::Binary(op, a, b) =>
                     self.first == 1 && self.end == 2 && self.args[0] == a && self.args[1] == b &&
-                    self.emits(1, (if spec { 28int } else { 24int }) + (op == Op::Sub) as int, seq![0u64,1,2]),
+                    self.emits(1, (if spec { 27int } else { 23int }) + (op == Op::Sub) as int, seq![0u64,1,2]),
                 Node::Select { left, right, yes, no } =>
                     self.first == 1 && self.end == 2 && self.args == [left, right, yes, no] &&
                     (if !spec && (left == Atom::Const(0) || right == Atom::Const(u64::MAX)) {
-                        self.emits(1, 27, seq![0u64,3])
-                    } else { self.emits(1, if spec { 30int } else { 26int }, seq![0u64,1,2,3,4]) }),
+                        self.emits(1, 26, seq![0u64,3])
+                    } else { self.emits(1, if spec { 29int } else { 25int }, seq![0u64,1,2,3,4]) }),
                 Node::Limb { op, x, y, carry, high } => {
                     let variant = (if spec { 2int } else { 0int }) + (op == Op::Sub) as int;
                     self.args[0] == x && self.args[1] == y && self.args[2] == carry &&
                     (self.first == 0) == (!spec && carry != Atom::Const(0) && carry != Atom::Const(1)) &&
-                    self.end == 3 && self.emits(0, 31, seq![3u64]) &&
-                    self.emits(1, 32 + variant, seq![0u64,1,2,3]) &&
-                    if high { self.emits(2, 39 + variant, seq![0u64,0]) }
-                    else { self.emits(2, if spec { 35 + variant } else { 36int }, seq![0u64,0,0,0]) }
+                    self.end == 3 && self.emits(0, 30, seq![3u64]) &&
+                    self.emits(1, 31 + variant, seq![0u64,1,2,3]) &&
+                    if high { self.emits(2, 38 + variant, seq![0u64,0]) }
+                    else { self.emits(2, if spec { 34 + variant } else { 35int }, seq![0u64,0,0,0]) }
                 },
             }
         }
@@ -5157,7 +5207,7 @@ verus! {
             &&& forall|j: int| 0 <= j < self.fields ==> #[trigger] self.sources[j] <= 4
             &&& forall|i: int| self.first <= i < self.end ==> {
                 let r = #[trigger] self.rows[i];
-                &&& 24 <= r[0] < 43
+                &&& 23 <= r[0] < 42
                 &&& r[1] <= r[2] <= self.fields
                 &&& r[2] - r[1] <= 5
             }
@@ -5286,18 +5336,6 @@ fn write_field(out: &mut Vec<u8>, kind: u64, value: u64) {
         assert(ext_equal(s.subrange(p as int, s.len() - q), digits@.skip(at as int)));
         assert(s[p as int] == digits[at as int]);
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures spells(r@, rust_key(a)),
-))]
-pub fn rust_operand(a: Atom) -> Vec<u8> {
-    let (kind, n) = key(a);
-    let mut out = Vec::new();
-    write_field(&mut out, kind, n);
-    #[cfg(verus_keep_ghost)]
-    proof! { assert(ext_equal(out@.skip(0), out@)); }
-    out
 }
 
 #[cfg(verus_keep_ghost)]
@@ -9964,13 +10002,13 @@ fn set_column(t: &mut [[u64;129]], first: usize, i: usize, col: &[u64]) {
     }
 }
 
-pub type RustTemplates = [[u64; 129]; 43];
+pub type RustTemplates = [[u64; 129]; 42];
 
 // Pass the destination and the bytes together so they cannot be mixed
 // with the destination of a different group.
 #[cfg_attr(verus_keep_ghost, verus_spec(
-    requires i < 129, group.len() > 0, group[0] + group.len() - 1 <= 43,
-    ensures forall|k:int,j:int| 0 <= k < 43 && 0 <= j < 129 ==>
+    requires i < 129, group.len() > 0, group[0] + group.len() - 1 <= 42,
+    ensures forall|k:int,j:int| 0 <= k < 42 && 0 <= j < 129 ==>
         #[trigger] final(t)[k][j] == if group[0] <= k < group[0] + group.len() - 1 && j == i {
             group[k - group[0] + 1]
         } else { old(t)[k][j] },
@@ -9984,7 +10022,7 @@ struct RustColumn {
     input: [u64; 3],
     dispatch: [u64; 3],
     contract: [u64; 9],
-    body: [u64; 9],
+    body: [u64; 8],
     statement: [u64; 8],
     wide: [u64; 6],
     low: [u64; 4],
@@ -10000,11 +10038,11 @@ verus! {
             else if k < 6 { self.input[k - 3] }
             else if k < 8 { self.dispatch[k - 5] }
             else if k < 16 { self.contract[k - 7] }
-            else if k < 24 { self.body[k - 15] }
-            else if k < 31 { self.statement[k - 23] }
-            else if k < 36 { self.wide[k - 30] }
-            else if k < 39 { self.low[k - 35] }
-            else { self.flag[k - 38] }
+            else if k < 23 { self.body[k - 15] }
+            else if k < 30 { self.statement[k - 22] }
+            else if k < 35 { self.wide[k - 29] }
+            else if k < 38 { self.low[k - 34] }
+            else { self.flag[k - 37] }
         }
 
         #[verifier::prophetic]
@@ -10025,7 +10063,7 @@ verus! {
     #[verifier::prophetic]
     pub closed spec fn generated_at(t: Templates, i: int) -> bool {
         exists|c: RustColumn| #[trigger] c.generated(i)
-            && forall|k:int| 0 <= k < 43 ==> #[trigger] t[k][i] == c.at(k)
+            && forall|k:int| 0 <= k < 42 ==> #[trigger] t[k][i] == c.at(k)
     }
 }
 
@@ -10050,7 +10088,7 @@ fn read_column(i: u64) -> RustColumn {
     ensures forall|i:int| 0 <= i < 129 ==> #[trigger] generated_at(t@, i),
 ))]
 pub fn rust_templates() -> RustTemplates {
-    let mut t = [[0u64; 129]; 43];
+    let mut t = [[0u64; 129]; 42];
     let mut i = 0;
     loop {
         #[cfg(verus_keep_ghost)]
@@ -10078,8 +10116,8 @@ pub fn rust_templates() -> RustTemplates {
             assert forall|j:int| 0 <= j < i implies #[trigger] generated_at(t@, j) by {
                 assert(generated_at(prev@, j));
                 let old_col = choose|c: RustColumn| #[trigger] c.generated(j)
-                    && forall|k:int| 0 <= k < 43 ==> #[trigger] prev@[k][j] == c.at(k);
-                assert forall|k:int| 0 <= k < 43 implies #[trigger] t[k][j] == old_col.at(k) by {
+                    && forall|k:int| 0 <= k < 42 ==> #[trigger] prev@[k][j] == c.at(k);
+                assert forall|k:int| 0 <= k < 42 implies #[trigger] t[k][j] == old_col.at(k) by {
                     assert(prev@[k][j] == old_col.at(k));
                 }
             }
@@ -10307,7 +10345,7 @@ verus! {
     {
         if row == 6 { seq![first, name] }
         else if row == 16 { seq![name, first, second] }
-        else if row == 9 || 20 <= row <= 22 { seq![first, second] }
+        else if row == 9 || 20 <= row <= 21 { seq![first, second] }
         else if row <= 7 || row == 11 || row == 15 || row == 18 { Seq::empty() }
         else { seq![first] }
     }
@@ -10325,7 +10363,7 @@ verus! {
 
 // The row selects both the length and the order, even for empty arguments.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires row < 24,
+    requires row < 23,
     ensures r.is_ok() ==> row_text(t@, row as int,
         row_args(row as int, name.spec_bytes(), first@, second@), old(out)@, final(out)@),
         r.is_err() ==> final(out)@ == old(out)@,
@@ -10481,22 +10519,54 @@ verus! {
         row_text(t, row, seq![value], before, after)
     }
 
-    pub open spec fn local_text(t: Templates, check: (Atom, Atom), before: Seq<u8>, after: Seq<u8>) -> bool {
-        if check.0 == Atom::Const(0) || check.1 == Atom::Const(u64::MAX) { after == before }
-        else { exists|left,right| #[trigger] spells(left, rust_key(check.0)) && #[trigger] spells(right, rust_key(check.1))
-                && row_text(t, 22, seq![left,right], before, after) }
+    // Local bounds share the assertion renderer with preconditions, but
+    // each check must still produce its own comparison in source order.
+    pub open spec fn local_text(t: Templates, check: Edge, before: Seq<u8>, after: Seq<u8>) -> bool {
+        if check.0 == Atom::Const(0) || check.1 == Atom::Const(u64::MAX) {
+            &&& after == before
+            &&& forall|read: spec_fn(Atom) -> u64|
+                read(Atom::Const(0)) == 0 && read(Atom::Const(u64::MAX)) == u64::MAX ==>
+                    #[trigger] read(check.0) <= read(check.1)
+        } else {
+            exists|s| list_entry(10, 0, check.0, check.1, false, seq![], s)
+                && #[trigger] one_value(t, 17, s, before, after)
+        }
+    }
+
+    proof fn one_check(f: &BackendFunction, t: Templates, check: Edge, before: Seq<u8>, after: Seq<u8>)
+        requires f.condition_output(t, 17, 10, seq![check], before, after),
+        ensures local_text(t, check, before, after),
+    {
+        let bs = seq![check];
+        let vs = f.fallback@;
+        if f.list_ok(10, true, bs, None) && before == after {
+            assert(omitted(bs, 0, true));
+        } else {
+            let v = choose|v: Vec<u8>| #[trigger] f.list_ok(10, true, bs, Some(v))
+                && row_text(t, 17, seq![v@], before, after);
+            assert(list_prefix(10,true,bs,vs,1,v@));
+            reveal(list_prefix);
+            let log = choose|log| list_history(10,true,bs,vs,1,v@,log);
+            assert(log.len() > 0);
+            reveal(list_record);
+            assert(log[0].0 == 0);
+            if log.len() > 1 { assert(log[1].0 > 0); }
+            assert(log.len() == 1);
+            assert(list_entry(10,0,check.0,check.1,false,seq![],v@));
+            assert(one_value(t,17,v@,before,after));
+        }
     }
 
     impl<'a> BackendFunction<'a> {
-        pub open spec fn list_ok(&self, id: u64, native: bool, list: Option<Vec<u8>>) -> bool {
-            list_result(id, native, if id <= 11 { self.pre@ } else { self.guard@ },
+        pub open spec fn list_ok(&self, id: u64, native: bool, pre: Seq<Edge>, list: Option<Vec<u8>>) -> bool {
+            list_result(id, native, if id <= 11 { pre } else { self.guard@ },
                         if id == 14 || id == 16 { self.result@ } else { self.fallback@ }, list)
         }
 
         pub open spec fn list_output(&self, t: Templates, row: int, field: u64, prefix: Seq<u8>,
                                      before: Seq<u8>, after: Seq<u8>) -> bool {
             exists|text: Vec<u8>, value: Seq<u8>| {
-                &&& #[trigger] self.list_ok(field, false, Some(text))
+                &&& #[trigger] self.list_ok(field, false, self.pre@, Some(text))
                 &&& (if field == 11 || field == 13 {
                     row_text(t, 9, seq![prefix, text@], Seq::empty(), value)
                 } else { value == text@ })
@@ -10504,40 +10574,27 @@ verus! {
             }
         }
 
-        pub open spec fn condition_output(&self, t: Templates, row: int, field: u64,
+        pub open spec fn condition_output(&self, t: Templates, row: int, field: u64, pre: Seq<Edge>,
                                          before: Seq<u8>, after: Seq<u8>) -> bool {
-            (self.list_ok(field, true, None) && before == after) ||
-                exists|cond: Vec<u8>| #[trigger] self.list_ok(field, true, Some(cond)) &&
+            (self.list_ok(field, true, pre, None) && before == after) ||
+                exists|cond: Vec<u8>| #[trigger] self.list_ok(field, true, pre, Some(cond)) &&
                     (if field == 10 { row_text(t, row, seq![cond@], before, after) }
-                     else { exists|fallback: Vec<u8>| #[trigger] self.list_ok(17, false, Some(fallback))
+                     else { exists|fallback: Vec<u8>| #[trigger] self.list_ok(17, false, pre, Some(fallback))
                          && row_text(t, row, seq![cond@,fallback@], before, after) })
         }
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires row == 22,
-    ensures r.is_ok() ==> local_text(t@, check, old(out)@, final(out)@),
-        r.is_err() ==> final(out)@ == old(out)@,
-))]
-fn write_check(out: &mut Vec<u8>, t: &RustTemplates, row: usize, check: (Atom, Atom)) -> LayoutResult {
-    let (a,b) = check;
-    if always_le(true,a,b) { return Ok(()); }
-    let left = rust_operand(a);
-    let right = rust_operand(b);
-    write_frame(out, t, row, "", &left, &right)
-}
-
 impl<'a> BackendFunction<'a> {
-    // Bind both the length and the data once, from this definition.
+    // Use either the entry bounds or the currently selected local bound.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires 10 <= field <= 17, native ==> field == 10 || field == 12,
         ensures
             r.is_some() ==> r.unwrap().1 == list_action(field, native),
-            self.list_ok(field, native, match r { None => None, Some((bytes,_)) => Some(bytes) }),
+            self.list_ok(field, native, pre@, match r { None => None, Some((bytes,_)) => Some(bytes) }),
     ))]
-    pub fn list_text(&self, field: u64, native: bool) -> Option<(Vec<u8>, ListAction)> {
-        let bounds = [self.pre, self.guard];
+    pub fn list_text(&self, field: u64, native: bool, pre: &[Edge]) -> Option<(Vec<u8>, ListAction)> {
+        let bounds = [pre, self.guard];
         let values = [self.result, self.fallback];
         let plan = list_fields(field, native,
             [bounds[0].len(), bounds[1].len(), values[0].len(), values[1].len()]);
@@ -10548,18 +10605,19 @@ impl<'a> BackendFunction<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires if native { (row == 17 && field == 10) || (row == 21 && field == 12) }
-            else { 10 <= field <= 16 && (row == 8 || row == 12 || row == 13 || row == 14 || row == 23) },
+        requires !native ==> pre@ == self.pre@,
+            if native { (row == 17 && field == 10) || (row == 21 && field == 12) }
+            else { 10 <= field <= 16 && (row == 8 || row == 12 || row == 13 || row == 14 || row == 22) },
         ensures r.is_ok() ==> if native {
-                self.condition_output(t@, row as int, field, old(out)@, final(out)@)
+                self.condition_output(t@, row as int, field, pre@, old(out)@, final(out)@)
             } else { self.list_output(t@, row as int, field, prefix@, old(out)@, final(out)@) },
             r.is_err() ==> final(out)@ == old(out)@,
     ))]
     fn write_list_row(&self, out: &mut Vec<u8>, t: &RustTemplates, row: usize,
-                      field: u64, native: bool, prefix: &[u8]) -> LayoutResult {
-        let Some((text, action)) = self.list_text(field, native) else { return Ok(()) };
+                      field: u64, native: bool, prefix: &[u8], pre: &[Edge]) -> LayoutResult {
+        let Some((text, action)) = self.list_text(field, native, pre) else { return Ok(()) };
         #[cfg(verus_keep_ghost)]
-        proof! { assert(self.list_ok(field, native, Some(text))); }
+        proof! { assert(self.list_ok(field, native, pre@, Some(text))); }
         match action {
             ListAction::Wrap(k) => {
                 let mut wrapped = Vec::new();
@@ -10569,9 +10627,9 @@ impl<'a> BackendFunction<'a> {
                 proof! { assert(one_value(t@, row as int, wrapped@, old(out)@, out@)); }
             }
             ListAction::Append(id) => {
-                let (other, _) = self.list_text(id, false).unwrap();
+                let (other, _) = self.list_text(id, false, pre).unwrap();
                 #[cfg(verus_keep_ghost)]
-                proof! { assert(self.list_ok(17, false, Some(other))); }
+                proof! { assert(self.list_ok(17, false, pre@, Some(other))); }
                 write_frame(out, t, row, "", &text, &other)?;
             }
             ListAction::Plain => {
@@ -10612,15 +10670,15 @@ verus! {
                 11 => numeric_row(t, 16, vstd::utf8::encode_utf8(self.source.name@), self.inputs as int,
                                   self.result.len() as int, before, after),
                 12 => nodes_output(self.nodes@.take(p), 0, false, p, t, before, after),
-                13 => self.condition_output(t, 17, 10, before, after),
+                13 => self.condition_output(t, 17, 10, self.pre@, before, after),
                 14 => row_text(t, 18, Seq::empty(), before, after),
                 15 => numeric_row(t, 19, Seq::empty(), self.countdown.unwrap().invariant as int, 0, before, after),
                 16 => numeric_row(t, 20, Seq::empty(), self.countdown.unwrap().guard as int,
                                   self.countdown.unwrap().step as int, before, after),
-                17 => self.condition_output(t, 21, 12, before, after),
+                17 => self.condition_output(t, 21, 12, self.pre@, before, after),
                 18 => nodes_output(self.nodes@.skip(p), self.predicate_len, false, end-p, t, before, after),
                 19 => local_text(t, self.checks@[i as int].0, before, after),
-                _ => self.list_output(t, 23, 16, prefix, before, after),
+                _ => self.list_output(t, 22, 16, prefix, before, after),
             }
         }
     }
@@ -10639,8 +10697,17 @@ impl<'a> BackendFunction<'a> {
             FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, Some(y)),
             FunctionFields::Number(x) => write_numbers(out, t, row, "", x, None),
             FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, Some(y)),
-            FunctionFields::List(field, native) => self.write_list_row(out, t, row, field, native, prefix),
-            FunctionFields::Check(check) => write_check(out, t, row, check),
+            FunctionFields::Check(field, check) => {
+                let bounds = [check];
+                self.write_list_row(out, t, row, field, true, prefix, &bounds)?;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(ext_equal(bounds@, seq![check]));
+                    one_check(self, t@, check, old(out)@, out@);
+                }
+                Ok(())
+            }
+            FunctionFields::List(field, native) => self.write_list_row(out, t, row, field, native, prefix, self.pre),
             FunctionFields::Statements(spec, start, nodes) => {
                 write_statements(out, nodes, start, spec, t)
             }

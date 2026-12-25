@@ -3935,7 +3935,7 @@ fn rust_layouts_regenerate_their_own_module() {
 #[test]
 fn rust_templates_expand_all_rows_and_reject_wrong_field_counts() {
     let arity = [
-        0,0,0,0,0,0,2,0, 1,2,1,0,1,1,1,0,3,1,0,1,2,2,2,1,
+        0,0,0,0,0,0,2,0, 1,2,1,0,1,1,1,0,3,1,0,1,2,2,1,
         3,3,5,2,3,3,5, 1,4,4,4,4,4,4,4,2,2,2,2,
     ];
     let args = ["one@", "two", "three", "four", "five", "six"];
@@ -3966,7 +3966,7 @@ fn rust_templates_expand_all_rows_and_reject_wrong_field_counts() {
         }
     }
     let mut out = Vec::new();
-    for row in &native::templates()[24..26] {
+    for row in &native::templates()[23..25] {
         column::render_row(&mut out, row, column::Fields::Text(&["3", "a", "b"])).unwrap();
     }
     assert_eq!(out, b"    let t3 = a.checked_add(b).unwrap();\n    let t3 = a.checked_sub(b).unwrap();\n");
@@ -4007,7 +4007,7 @@ fn statement_stream_numbers_slices_and_rolls_back_only_the_failing_row() {
     column::write_statements(&mut out, &nodes, 99, false, layouts).unwrap();
     assert_eq!(out, b"prefix\n    let t99 = t98.checked_sub(8u64).unwrap();\n    let t100 = t99;\n");
     let mut broken = *layouts;
-    broken[27][..3].copy_from_slice(&[64,64,256]);
+    broken[26][..3].copy_from_slice(&[64,64,256]);
     out.truncate(7);
     assert_eq!(column::write_statements(&mut out, &nodes, 99, false, &broken), Err((2, 2, true)));
     assert_eq!(out, b"prefix\n    let t99 = t98.checked_sub(8u64).unwrap();\n");
@@ -4034,10 +4034,10 @@ fn limb_stops_at_the_broken_row_and_never_renders_the_skipped_check() {
     let limb = Limb { op: Sub, high: false, x: Param(0), y: Temp(3), carry: Temp(4) };
     let mut templates = *native::templates();
     let mut out = b"prefix\n".to_vec();
-    templates[36][0] = 256;
+    templates[35][0] = 256;
     assert_eq!(column::write_statements(&mut out, &[limb], 5, false, &templates), Err((0,0,true)));
     assert_eq!(out, b"prefix\n    assert!(t4 <= 1u64);\n    let w5 = 18446744073709551616u128 + (x[0] as u128) - (t3 as u128) - (t4 as u128);\n");
-    templates[31][0] = 256;
+    templates[30][0] = 256;
     out.clear();
     column::write_statements(&mut out, &[limb], 5, true, &templates).unwrap();
     assert_eq!(out, b"                let w5 = (x[0] as int) - (t3 as int) - (t4 as int);\n                let t5 = if w5 < 0 { w5 + 18446744073709551616int } else { w5 };\n");
@@ -4062,7 +4062,9 @@ fn statement_fields_preserve_kind_and_full_decimal_value() {
         }
     }
     for n in [0, 127, 1 << 63, u64::MAX] {
-        assert_eq!(column::rust_operand(Const(n)), format!("{n}u64").as_bytes());
+        let f = front::Function { result: vec![Const(n)], ..Default::default() };
+        let value = f.backend().list_text(16, false, &[]).unwrap().0;
+        assert_eq!(value, format!("[{n}u64]").as_bytes());
     }
 }
 
@@ -4165,7 +4167,7 @@ fn rust_conditions_use_literal_endpoints_only_in_native_code() {
                 };
                 assert_eq!(bytes, expected.as_bytes());
                 let f = front::Function { requires: vec![(left, right)], ..Default::default() };
-                let list = f.backend().list_text(10, !spec);
+                let list = f.backend().list_text(10, !spec, &f.requires);
                 assert_eq!(list, (spec || !limit).then(|| (format!("{x} <= {y}").into_bytes(), column::ListAction::Plain)));
             }
         }
@@ -4207,8 +4209,8 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                 }).collect::<Vec<_>>();
                 use column::ListAction::{Plain, Append};
                 let wanted = |action| (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),action));
-                assert_eq!(f.backend().list_text(10, native), wanted(Plain));
-                assert_eq!(f.backend().list_text(12, native), wanted(if native { Append(17) } else { Plain }));
+                assert_eq!(f.backend().list_text(10, native, &f.requires), wanted(Plain));
+                assert_eq!(f.backend().list_text(12, native, &f.requires), wanted(if native { Append(17) } else { Plain }));
                 let mut next = || column::list_next(10, &bounds, &[], size, &mut cursor, native);
                 for (n, index) in (0..size).filter(|i| !native || mask & (1<<i) != 0).enumerate() {
                     let ListRow::Item(i, sep, x, y) = next() else { panic!("missing item") };
@@ -4230,7 +4232,7 @@ fn rust_list_uses_the_active_length_and_the_same_items_for_equality_and_return()
         let f = front::Function {
             requires: pre.to_vec(), result: result.to_vec(), fallback: fallback.to_vec(), ..Default::default()
         };
-        String::from_utf8(f.backend().list_text(field, false).unwrap().0).unwrap()
+        String::from_utf8(f.backend().list_text(field, false, &f.requires).unwrap().0).unwrap()
     };
     // xor_site has five outputs and no guard. Its last item must survive both writes.
     assert_eq!(list(10, &[]), "x[0] <= 7u64 && x[1] <= x[2]");
@@ -4258,7 +4260,7 @@ fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
     };
     let list = |field| {
         use column::ListAction::{Plain, Wrap};
-        let (bytes, action) = f.backend().list_text(field, false).unwrap();
+        let (bytes, action) = f.backend().list_text(field, false, &f.requires).unwrap();
         assert_eq!(action, if field == 11 || field == 13 { Wrap(9) } else { Plain });
         String::from_utf8(bytes).unwrap()
     };
@@ -4271,7 +4273,7 @@ fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
     assert_eq!(list(16), "[x[3], t2, t2, 9u64, x[7], t5, 6u64, x[0], 0u64, t10, 18446744073709551615u64]");
     assert_eq!(list(17), "[t2, x[3]]");
     for field in 14..=17 {
-        let empty = front::Function::default().backend().list_text(field, false).unwrap();
+        let empty = front::Function::default().backend().list_text(field, false, &[]).unwrap();
         assert_eq!(empty.0, if field < 16 { "" } else { "[]" }.as_bytes());
     }
 }
@@ -4424,7 +4426,7 @@ fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
     for (row, prefix, bad, failure) in [
         (16, "pub fn", [64,64,0], (2,2,false)),
         (21, "    if !", [64,64,64], (2,2,false)),
-        (22, "    assert!", [64,64,256], (2,2,true)),
+        (17, "    assert!", [64,256,0], (1,1,true)),
         (6, "            0 =>", [64,0,0], (1,1,false)),
     ] {
         let mut bytes = Vec::new();
@@ -4520,7 +4522,7 @@ fn rebuilding_function_fields_delivers_values_and_absolute_statement_ranges() {
             (15, [5, 19, u64::MAX, 0]),
             (16, [6, 20, 9, 3]),
             (18, [2, 0, end, 11]),
-            (19, [1, 22, 4, 0]),
+            (19, [1, 17, 4, 10]),
         ] {
             let args = [action, 4, 6, 28, 17, u64::MAX, 9, 3, end, 11];
             let result = (true, expected.to_vec());
@@ -4567,8 +4569,30 @@ fn rust_rows_bind_distinct_input_output_widths_and_both_local_checks() {
     let view = fs[0].backend();
     assert!(matches!(view.function_fields(11, 0), (16, Signature("pair", 4, 2))));
     assert_eq!(view.checks.len(), 2);
-    assert!(matches!(view.function_fields(19, 0), (22, Check((Temp(0), Const(255))))));
-    assert!(matches!(view.function_fields(19, 1), (22, Check((Temp(1), Const(255))))));
+    assert!(matches!(view.function_fields(19, 0), (17, Check(10, (Temp(0), Const(255))))));
+    assert!(matches!(view.function_fields(19, 1), (17, Check(10, (Temp(1), Const(255))))));
+}
+
+#[test]
+fn input_and_local_assertions_consume_the_same_list_template() {
+    use column::{Atom::*, Origin, RustFile::Program, write_file};
+    let mut template = *native::templates();
+    template[17][..4].copy_from_slice(&[b'{' as u64, 64, b'}' as u64, 0]);
+    let function = front::Function {
+        name: "limit".into(), inputs: 2,
+        requires: vec![(Const(0), Param(0)), (Param(0), Const(99)), (Param(1), Const(77))],
+        guard: vec![(Param(0), Param(1))],
+        result: vec![Param(1)], fallback: vec![Param(0)],
+        checks: vec![((Const(0), Param(1)), Origin::Width), ((Param(1), Const(7)), Origin::Width),
+            ((Param(1), Const(u64::MAX)), Origin::Call), ((Const(1), Param(0)), Origin::Call)],
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    write_file(&mut out, &template, &[function.backend()], Program).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains(concat!("{x[0] <= 99u64 && x[1] <= 77u64}",
+        "    if !(x[0] <= x[1]) { return (false, [x[0]]); }\n",
+        "{x[1] <= 7u64}{1u64 <= x[0]}    (true, [x[1]])")), "{text}");
 }
 
 #[test]
