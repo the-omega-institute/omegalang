@@ -443,8 +443,13 @@ share a lookup over the current accumulator and the read-only outer table.
 Verus checks these lookups, the slot limit, successive bindings and scope
 exit. The host must supply the same outer bindings throughout an expression.
 
-Folds and quantifiers use the same range reader. Verus checks the
-fresh index, zero start, bound in 1..=64 and the quantifier arrow.
+[range_order](bootstrap/operand.omega) gives the parser the order in which
+to read a range. The first five actions read the index, `in`, `0`, `..`
+and the upper bound. A quantifier stops after the sixth action, `=>`.
+A fold instead reads a comma, state name, colon, type and equals sign.
+For `fold(i in 0..6,ok:U64=1 => ...)` the next token is `1`.
+Rust runs the actions, resolves the type and reports the first error.
+Verus checks the fresh index, zero start, bound in 1..=64 and the quantifier arrow.
 For a fold it also checks the distinct state name, its type and width
 parameter use, and the exact position after the seed's equals sign.
 Using a width as a range bound alone does not declare a lane width.

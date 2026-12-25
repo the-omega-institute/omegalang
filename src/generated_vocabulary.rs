@@ -1092,6 +1092,26 @@ pub fn omega_opening(x: [u64; 10]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
+                let t1 = if (x[1] as int) <= (1u64 as int) { t0 as int } else { 1u64 as int };
+                let t2 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { t1 as int };
+                r.1[0] == t3
+            },
+))]
+pub fn omega_fresh(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1u64 && x[1] <= 1u64);
+    let t0 = if 1u64 <= x[1] { 0u64 } else { 1u64 };
+    let t1 = if x[1] <= 1u64 { t0 } else { 1u64 };
+    let t2 = if 1u64 <= x[0] { 0u64 } else { t1 };
+    let t3 = if x[0] <= 1u64 { t2 } else { t1 };
+    (true, [t3])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 4096u64,
     ensures r.0 == (true),
             r.0 ==> {
