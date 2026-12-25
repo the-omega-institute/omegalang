@@ -719,14 +719,16 @@ checks the first failure and follows the evaluator's register flag, width
 and ordered words into the new binding or return. The trace exists only
 in the proof.
 
-The same generated schedule carries the prefix and suffix ends and the
-execution span. The reader consumes those positions from the Omega result,
-so it does not reconstruct statement offsets or action-loop bounds in Rust.
+The same schedule gives the ends of both token sequences and the action
+range. [Omega](bootstrap/ssa.omega) advances through that range and signals
+its end. The same cursor scans a grouped condition and counts its closing
+parentheses. Rust supplies the tokens and checks each requested mark.
 
 Each branch has its own locals.
-At the first `let`, [Omega](bootstrap/validation.omega) requests a copy
-of the sorted index of parameter names. A successful return drops the
-local rows and restores the index. Blocks without locals skip the copy.
+[Omega](bootstrap/validation.omega) requests a copy of the sorted parameter
+index before the first `let`. Later bindings reuse that snapshot. The
+return action either leaves the index alone or drops the local rows and
+restores the index. The evaluator supplies the value for that action.
 
 The [body reader](src/syntax.rs) runs the block in the mode selected by
 [Omega](bootstrap/validation.omega) and takes its return value directly.
@@ -843,7 +845,10 @@ extension. A fallback can use only inputs and constants.
 
 [Omega](bootstrap/tokens.omega) checks the return type, completed reads
 and next contract request. The resulting step selects the result binding,
-the equation table and whether the shared SSA length is updated. An ordinary
+the equation table and whether the shared SSA length is updated. Its last
+field requests another read (0), the live value (1) or the saved success
+value (2). Only a completed contract with no remaining tokens and unchanged
+shared SSA length can deliver either value. An ordinary
 return reads one set of equations and takes the live value. For a flagged
 return the reader saves the success value and binds the fallback before
 checking the failure guard. That binding stays live for the failure

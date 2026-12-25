@@ -1869,7 +1869,7 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
     let (mut live, mut depth) = (0u64, 0u64);
     let mut leading = true;
     let mut i = 0;
-    while i < ts.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= ts.len(), live <= 64, depth <= 64, live <= i as u64,
@@ -1882,7 +1882,8 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
-        let t = &ts[i];
+        let Some((slot,_,_,after)) = node_step(0,i,ts.len(),0) else { return Some(0); };
+        let t = &ts[slot];
         let (_, [grow, left, next, stop]) = generated_scanner::omega_group_scan([
             leading as u64, live, depth, t.body, t.raw.as_bytes()[0] as u64,
         ]);
@@ -1890,9 +1891,8 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
         depth = checked_depth(next)?;
         leading = grow == 1;
         live = left;
-        i += 1;
+        i = after;
     }
-    Some(0)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2328,16 +2328,19 @@ impl<'a> Cursor<'a> {
             }),
     ))]
     fn close_groups(&mut self, count: u64, mark: u64) -> Result<(), ClauseError<'a>> {
-        let mut i = 0;
-        while i < count {
+        let total = count as usize;
+        let mut i = 0usize;
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                i <= count, count <= 64, mark == 9, verus_proof_expr!(self.position == old(self).position + i),
+                i <= total, total <= 64, verus_proof_expr!(total == count),
+                mark == 9, verus_proof_expr!(self.position == old(self).position + i),
                 verus_proof_expr!(suffix_of(*old(self), *self) && well_marked(*old(self)) && well_marked(*self)),
                 verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] old(self).tokens[k].body == 9),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(count - i);
+            verus_builtin::decreases(total - i);
+            let Some((_,_,_,next)) = node_step(0,i,total,0) else { return Ok(()); };
             #[cfg(verus_keep_ghost)]
             let before = *self;
             if self.take(1, Slot::Body(mark)).is_err() { return Err(ClauseError::Close); }
@@ -2346,9 +2349,8 @@ impl<'a> Cursor<'a> {
                 suffix_step(*old(self), before, *self);
                 assert(old(self).tokens[i as int] == before.tokens[0]);
             }
-            i += 1;
+            i = next;
         }
-        Ok(())
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3017,6 +3019,7 @@ impl<'a> Cursor<'a> {
             let ts = old(self).tokens@;
             &&& final(fault)@ == old(fault)@
             &&& r.unwrap().is_none() == (code[0] == 1)
+            &&& r.unwrap().is_some() == (code[0] == 2)
             &&& rows.len() > 0 && rows.drop_last() == old(log)@
             &&& suffix_of(*old(self),*final(self)) && base < final(self).position
             &&& final(names).readable() && (*old(used) ==> *final(used))
@@ -3059,7 +3062,8 @@ impl<'a> Cursor<'a> {
         let first = start as usize;
         let end = stop as usize;
         let mut pc = first;
-        while pc < end {
+        let mut request = node_step(first,pc,end,0);
+        while request.is_some() {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
@@ -3072,6 +3076,8 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(forall|i:int| 0 <= i < prefix.len() ==>
                     statement_match(#[trigger] ts[i],code[3+i],env.binding)),
                 verus_proof_expr!(captured == if code[0] == 1 { Some(ts[1].raw) } else { None }),
+                verus_proof_expr!(request.is_none() == (pc == end)),
+                verus_proof_expr!(request.is_some() ==> request.unwrap().1 == pc && request.unwrap().3 == pc + 1),
                 verus_proof_expr!(first <= pc <= end && first == 10 && end == if code[0] == 1 { 12usize } else { 11usize }),
                 verus_proof_expr!(names.readable() && env.ready() && (*old(used) ==> *used)),
                 verus_proof_expr!(env.mode == 0 && env.prior == if branch == 2 { None } else { original@ }),
@@ -3081,7 +3087,7 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(end - pc);
-            let (_,slot,_,next) = node_step(first,pc,end,0).unwrap();
+            let (_,slot,_,next) = request.unwrap();
             match code[slot] {
                 1 => {
                     let scope = OperandScope {
@@ -3160,6 +3166,7 @@ impl<'a> Cursor<'a> {
                 }
             }
             pc = next;
+            request = node_step(first,pc,end,0);
         }
         #[cfg(verus_keep_ghost)]
         let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
@@ -3285,8 +3292,8 @@ impl<'a> Cursor<'a> {
                     lift_return(*old(self),entry@,branch,start as int,end as int,self.position as int);
                 }
             }
-            if let Some(v) = result {
-                if action == 2 {
+            if action >= 2 {
+                if action == 3 {
                     names.keys.truncate(count);
                     names.values.truncate(count);
                     names.order = saved;
@@ -3298,7 +3305,7 @@ impl<'a> Cursor<'a> {
                     assert(names.order@ == old(names).order@);
                     names.same_index(*old(names));
                 }
-                return Ok(v);
+                return Ok(result.unwrap());
             }
         }
     }
@@ -8039,6 +8046,7 @@ impl<'a> Cursor<'a> {
             }
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(crate) fn read_function<'s,H: Diagnostics>(&mut self, types: &'s Symbols<Type>,
         binding: Option<(&'a [u8],u64)>, prior: Scope<'s>, words: &Vocabulary, store: (H,usize),
         #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Premises>>,
@@ -8376,7 +8384,7 @@ verus! {
             let otherwise = *otherwise;
             let limit = if pair { 3int } else { 1 };
             &&& pair == fallback.is_some() && rows.len() <= limit
-            &&& rows.len() == if done == 4 { limit } else { done as int }
+            &&& rows.len() == done
             &&& names.valid() && names.values.len() > 0
             &&& if rows.len() <= 1 {
                 publishes(names,base,key,success) && *spare == fallback
@@ -8485,7 +8493,7 @@ struct ClauseStep {
     exchange: bool,
     table: u64,
     observe: bool,
-    saved: bool,
+    output: u64,
 }
 
 // The procedure decoder admits exactly one contract read per mode.
@@ -8501,7 +8509,7 @@ struct ClauseStep {
         r.exchange == (r.next == 2),
         r.table == if r.next == 1 { 1int } else if r.next == 3 { 2int } else { 0int },
         r.observe == (r.next == 1 || r.next == 2),
-        r.saved == (r.next == 4 && pair),
+        r.output == if r.next == 4 { if pair { 2int } else { 1 } } else { 0 },
         (r.next == 1) == (done == 0 && phase == Phase::Clause(equality_clause(!pair))),
         (r.next == 2) == (done == 1 && pair && phase == Phase::Clause(complement_clause())),
         (r.next == 3) == (done == 2 && pair && phase == Phase::Clause(fallback_clause())),
@@ -8509,8 +8517,8 @@ struct ClauseStep {
 ))]
 fn clause_step(pair: bool, done: u64, phase: Phase) -> ClauseStep {
     let mode = match phase { Phase::Clause(q) => q.mode, _ => 0 };
-    let [next,swap,table,observe,saved] = generated_tokens::omega_contract([pair as u64, done, mode]).1;
-    ClauseStep { next, exchange: swap == 1, table, observe: observe == 1, saved: saved == 1 }
+    let [next,swap,table,observe,output] = generated_tokens::omega_contract([pair as u64, done, mode]).1;
+    ClauseStep { next, exchange: swap == 1, table, observe: observe == 1, output }
 }
 
 
@@ -8563,7 +8571,7 @@ impl Procedure {
         let mut equations = Vec::new();
         let mut otherwise = Vec::new();
         let mut observed = size;
-        let mut saved = false;
+        let mut output = 0;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(names.keys@.drop_last(),base.keys@));
@@ -8571,23 +8579,24 @@ impl Procedure {
             assert(publishes(names,base,key@,success));
             names.readable_result(base,success);
         }
-        while done < 4 {
+        while output == 0 {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid() && self.at >= self.code[1]),
                 verus_proof_expr!(reader.store.coherent() && reader.store.pinned() == (old(reader).store.ordered@,size,old(reader).store.base)),
                 verus_proof_expr!(size == old(reader).store.ordered.len() && observed == reader.store.ordered.len()),
                 verus_proof_expr!(*body == *old(body) && well_marked(*body) && well_marked(*post)),
-                verus_proof_expr!(reader.steps@ == old(reader).steps@ && done <= 4),
+                verus_proof_expr!(reader.steps@ == old(reader).steps@ && done <= 3),
+                verus_proof_expr!(output != 0 ==> done == (if pair { 3int } else { 1 })
+                    && output == (if pair { 2int } else { 1 }) && post.tokens.len() == 0 && size == observed),
                 verus_proof_expr!(names.readable() && reader.env.ready() && marked_types(*post)),
                 verus_proof_expr!(initial@.0.readable() && (initial@.3.is_some() ==>
                     initial@.3.unwrap().lanes.len() > 0 && initial@.3.unwrap().bits <= 4096)),
                 verus_proof_expr!(self.contract_prefix(reader.reads@,initial@,pair,done,&names,&spare,
                     guard@,&equations,&otherwise,observed)),
-                verus_proof_expr!(done == 4 ==> post.tokens.len() == 0 && size == observed && saved == pair),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(4 - done);
+            verus_builtin::decreases(if output != 0 { 0 } else { 4 - done });
             #[cfg(verus_keep_ghost)]
             let prior = *post;
             let phase = self.request(body,post)?;
@@ -8596,10 +8605,9 @@ impl Procedure {
             let step = clause_step(pair,done,phase);
             let action = step.next;
             if action == 0 { return Err(Return(Suffix)); }
-            if action == 4 {
+            output = step.output;
+            if output != 0 {
                 if !contract_accept(true,post.tokens.len(),size,observed) { return Err(Return(Suffix)); }
-                saved = step.saved;
-                done = action;
                 continue;
             }
             let Phase::Clause(read) = phase else { return Err(Return(Suffix)); };
@@ -8650,7 +8658,7 @@ impl Procedure {
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(reader.store.ordered@,old(reader).store.ordered@)); }
         let live = names.values.pop().unwrap().lanes;
-        let (result,failed) = if saved {
+        let (result,failed) = if output == 2 {
             (spare.unwrap().lanes,live)
         } else {
             (live,Vec::new())

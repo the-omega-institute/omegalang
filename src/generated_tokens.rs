@@ -1933,9 +1933,10 @@ pub fn omega_clause(x: [u64; 3]) -> (bool, [u64; 1]) {
                 let t24 = if (t18 as int) <= (1u64 as int) { t23 as int } else { t22 as int };
                 let t25 = if (1u64 as int) <= (t18 as int) { 1u64 as int } else { t20 as int };
                 let t26 = if (t18 as int) <= (1u64 as int) { t25 as int } else { t20 as int };
-                let t27 = if (4u64 as int) <= (t18 as int) { x[0] as int } else { 0u64 as int };
-                let t28 = if (t18 as int) <= (4u64 as int) { t27 as int } else { 0u64 as int };
-                r.1[0] == t18 && r.1[1] == t20 && r.1[2] == t24 && r.1[3] == t26 && r.1[4] == t28
+                let t27 = (1u64 as int) + (x[0] as int);
+                let t28 = if (4u64 as int) <= (t18 as int) { t27 as int } else { 0u64 as int };
+                let t29 = if (t18 as int) <= (4u64 as int) { t28 as int } else { 0u64 as int };
+                r.1[0] == t18 && r.1[1] == t20 && r.1[2] == t24 && r.1[3] == t26 && r.1[4] == t29
             },
 ))]
 pub fn omega_contract(x: [u64; 3]) -> (bool, [u64; 5]) {
@@ -1967,11 +1968,12 @@ pub fn omega_contract(x: [u64; 3]) -> (bool, [u64; 5]) {
     let t24 = if t18 <= 1u64 { t23 } else { t22 };
     let t25 = if 1u64 <= t18 { 1u64 } else { t20 };
     let t26 = if t18 <= 1u64 { t25 } else { t20 };
-    let t27 = if 4u64 <= t18 { x[0] } else { 0u64 };
-    let t28 = if t18 <= 4u64 { t27 } else { 0u64 };
+    let t27 = 1u64.checked_add(x[0]).unwrap();
+    let t28 = if 4u64 <= t18 { t27 } else { 0u64 };
+    let t29 = if t18 <= 4u64 { t28 } else { 0u64 };
     assert!(x[0] <= 1u64);
     assert!(x[1] <= 3u64);
     assert!(x[2] <= 4u64);
-    (true, [t18, t20, t24, t26, t28])
+    (true, [t18, t20, t24, t26, t29])
 }
 

@@ -232,6 +232,37 @@ fn both_return_flags_check_their_complete_surrounding_tokens() {
 }
 
 #[test]
+fn local_errors_precede_the_saved_group_close_and_contract_suffix() {
+    let source = "fn debit(x:U64,y:U64)->(bool,U64)
+        witness(x=5,y=2) requires ((x<=9) && (y<=9))
+        ensures result.0==true ==> ((x>=y) && (result.1==x-y))
+        ensures result.0==false ==> ((exists i in 0..1 => result.1<y)) && ((result.1==x))
+        {if (x>=y) {let a=x; let z=a-y; return (true,z);}
+         else {let a=x; let z=a; return (false,z);}}
+        fn keep(y:U64)->U64 witness(y=6) requires y<=6 ensures result==y {let z=y; return z;}";
+    let functions = front::parse(source).unwrap();
+    let [debit, keep] = functions.as_slice() else { panic!() };
+    for f in &functions {
+        proof::validate(f).unwrap();
+    }
+    assert_eq!(native::interpret(debit, &[5,2]).unwrap(), (true, vec![3]));
+    assert_eq!(native::interpret(debit, &[2,5]).unwrap(), (false, vec![2]));
+    assert_eq!(native::interpret(keep, &[6]).unwrap(), (true, vec![6]));
+
+    let close = source.replace("==x))", "==x) tail)");
+    for (line, error) in [
+        ("let a=missing", "TYPE_ERROR: unbound missing"),
+        ("let a=a", "TYPE_ERROR: reassignment"),
+        ("let z=a", r#"PARSE_ERROR: expected ;, got "return""#),
+        ("let z=a;", r#"PARSE_ERROR: expected ), got "tail""#),
+    ] {
+        assert_eq!(front::parse(&close.replace("let z=a;", line)).unwrap_err(), error);
+    }
+    assert_eq!(front::parse(&source.replace("==x))", "==x)) tail")).unwrap_err(),
+        "PROOF_GAP: unsupported contract or unmatched expression");
+}
+
+#[test]
 fn block_checks_rhs_before_binding_and_then_checks_terminator() {
     let head = "fn f(x:U64)->U64 witness(x=3) requires x<=4 ensures result==x {";
     for (stmt, error) in [

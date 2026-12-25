@@ -8,14 +8,14 @@ fn accept(phase:U64,count:U64,expected:U64,actual:U64) -> U64
     return select(expected==actual,select(phase<=0,select(count<=0,0,1),select(count<=0,1,0)),0);
 }
 
-// After the first let, the sorted index can interleave parameters with
-// locals. Save it once before insertion and restore it at block return.
+// 0 continues, 1 saves the parameter index before the first local.
+// Both 2 and 3 return. Only 3 restores an index interleaved with locals.
 fn block_names(action:U64,base:U64,rows:U64) -> U64
     witness(action=1,base=2,rows=2)
     requires action<=2 && base<=rows && rows<=4096
-    ensures result==select(base==rows,select(action==1,1,0),select(action==2,2,0))
+    ensures result==select(base==rows,action,select(action==2,3,0))
 {
-    return select(base==rows,select(action==1,1,0),select(action==2,2,0));
+    return select(base==rows,action,select(action==2,3,0));
 }
 
 // The same opcode has different meanings in the body and saved contract.
