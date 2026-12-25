@@ -19,28 +19,28 @@ fn block_names(action:U64,base:U64,rows:U64) -> U64
 }
 
 // The same opcode has different meanings in the body and saved contract.
-// Return call visibility, mode, action and whether to detach or reuse views.
-// Body: guard, main block, detached fallback, loop, invalid loop, bind.
-// Contract: 7 reads a clause, 8 finishes. Only the two success forms may use
-// views. Both fallback reads use a fresh store.
-fn branch(post:U64,action:U64) -> Reg[5]
+// Keep expression mode separate from the return syntax of a block.
+// Read 7 covers the guard and all saved clauses. Only the two success
+// equations can reuse views. Both fallback reads use a fresh store.
+fn branch(post:U64,action:U64) -> Reg[6]
     witness(post=0,action=41) requires post<=1 && 40<=action && action<=46
     ensures result==[select(post==1,select(action==40,1,0),
         select(action==41,1,select(action==43,1,0))),
-        select(post==1,select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0)))),
-        select(action==41,1,select(action==42,2,0))),
+        select(post==1,select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0)))),0),
         select(post==1,select(action<=43,7,8),
-            select(action==40,1,select(action<=43,2,
+            select(action==40,7,select(action<=43,2,
                 select(action==44,4,select(action==45,5,6))))),
-        select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0)]
+        select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0),
+        select(post==1,0,select(action==41,1,select(action==42,2,0)))]
 {
     let scope=select(action==41,1,select(action==43,1,0));
     let mode=select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0))));
     let clause=select(action<=43,7,8);
-    let block=select(action==40,1,select(action<=43,2,select(action==44,4,select(action==45,5,6))));
-    return [select(post==1,select(action==40,1,0),scope),
-        select(post==1,mode,select(action==41,1,select(action==42,2,0))),select(post==1,clause,block),
-        select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0)];
+    let block=select(action==40,7,select(action<=43,2,select(action==44,4,select(action==45,5,6))));
+    let form=select(action==41,1,select(action==42,2,0));
+    return [select(post==1,select(action==40,1,0),scope),select(post==1,mode,0),
+        select(post==1,clause,block),select(action==42+post,1,0),
+        select(post==1,select(action<=41,1,0),0),select(post==1,0,form)];
 }
 
 // 0 rejects, 1 preserves the original entry, 2 inserts at the reported gap.

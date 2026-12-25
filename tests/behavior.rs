@@ -321,6 +321,50 @@ fn function_actions_keep_call_scope_and_isolate_fallback_computation() {
 }
 
 #[test]
+fn block_calls_follow_the_same_scope_through_locals_and_both_returns() {
+    let source = "module math;
+        fn keep(x:U64)->U64 witness(x=3) requires x<=9 ensures result==x {return x;}
+        module test;
+        fn lift(x:U64)->U64 witness(x=4) requires x<=9
+            ensures result==math::keep(x) {let a=math::keep(x);return math::keep(a);}
+        fn choose(x:U64,y:U64)->(bool,U64) witness(x=5,y=2) requires x<=9 && y<=9
+            ensures result.0==true ==> (x>=y && result.1==x)
+            ensures result.0==false ==> (exists i in 0..1 => x<y) && result.1==y
+            {if x>=y {let a=lift(x);let b=math::keep(a);return (true,lift(b));}
+             else {let b=y;return (false,b);} }";
+    let fs = front::parse(source).unwrap();
+    for f in &fs {
+        proof::validate(f).unwrap();
+    }
+    let graph = finite::encode(&fs[2]).unwrap();
+    for x in 0..=9 {
+        for y in 0..=9 {
+            let expected = (x >= y, vec![x.max(y)]);
+            assert_eq!(native::interpret(&fs[2], &[x,y]).unwrap(), expected);
+            assert_eq!(graph.observe(&[x,y]).unwrap(), expected);
+        }
+    }
+    for (from, to, name, token) in [
+        ("y<=9", "math::keep(y)<=9", "keep", 114),
+        ("if x>=y", "if math::keep(x)>=y", "keep", 162),
+        ("let b=math::keep(a)", "let b=keep(a)", "keep", 177),
+        ("let b=y", "let b=math::keep(y)", "keep", 200),
+        ("false,b", "false,lift(b)", "lift", 206),
+        ("result.1==x", "result.1==math::keep(x)", "keep", 133),
+        ("=> x<y", "=> x<lift(y)", "lift", 152),
+        ("result.1==y", "result.1==math::keep(y)", "keep", 159),
+    ] {
+        assert_eq!(front::parse(&source.replace(from,to)).unwrap_err(),
+            format!("TYPE_ERROR: no earlier function {name} in scope at token {token}"));
+    }
+    // The failed return is read before the saved success equation.
+    let both = source.replace("let b=y", "let b=lift(y)")
+        .replace("result.1==x", "result.1==math::keep(x)");
+    assert_eq!(front::parse(&both).unwrap_err(),
+        "TYPE_ERROR: no earlier function lift in scope at token 205");
+}
+
+#[test]
 fn preconditions_guards_and_saved_clauses_use_the_signature_order() {
     use front::Atom::{Const, Param};
     let src = "fn debit(z:U64,cost:U64)->(bool,U64)

@@ -68,18 +68,18 @@ pub fn omega_block_names(x: [u64; 3]) -> (bool, [u64; 1]) {
                 let t13 = if (44u64 as int) <= (x[1] as int) { 4u64 as int } else { t12 as int };
                 let t14 = if (x[1] as int) <= (44u64 as int) { t13 as int } else { t12 as int };
                 let t15 = if (x[1] as int) <= (43u64 as int) { 2u64 as int } else { t14 as int };
-                let t16 = if (40u64 as int) <= (x[1] as int) { 1u64 as int } else { t15 as int };
+                let t16 = if (40u64 as int) <= (x[1] as int) { 7u64 as int } else { t15 as int };
                 let t17 = if (x[1] as int) <= (40u64 as int) { t16 as int } else { t15 as int };
-                let t18 = if (40u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
-                let t19 = if (x[1] as int) <= (40u64 as int) { t18 as int } else { 0u64 as int };
-                let t20 = if (1u64 as int) <= (x[0] as int) { t19 as int } else { t3 as int };
-                let t21 = if (x[0] as int) <= (1u64 as int) { t20 as int } else { t3 as int };
-                let t22 = if (42u64 as int) <= (x[1] as int) { 2u64 as int } else { 0u64 as int };
-                let t23 = if (x[1] as int) <= (42u64 as int) { t22 as int } else { 0u64 as int };
-                let t24 = if (41u64 as int) <= (x[1] as int) { 1u64 as int } else { t23 as int };
-                let t25 = if (x[1] as int) <= (41u64 as int) { t24 as int } else { t23 as int };
-                let t26 = if (1u64 as int) <= (x[0] as int) { t9 as int } else { t25 as int };
-                let t27 = if (x[0] as int) <= (1u64 as int) { t26 as int } else { t25 as int };
+                let t18 = if (42u64 as int) <= (x[1] as int) { 2u64 as int } else { 0u64 as int };
+                let t19 = if (x[1] as int) <= (42u64 as int) { t18 as int } else { 0u64 as int };
+                let t20 = if (41u64 as int) <= (x[1] as int) { 1u64 as int } else { t19 as int };
+                let t21 = if (x[1] as int) <= (41u64 as int) { t20 as int } else { t19 as int };
+                let t22 = if (40u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
+                let t23 = if (x[1] as int) <= (40u64 as int) { t22 as int } else { 0u64 as int };
+                let t24 = if (1u64 as int) <= (x[0] as int) { t23 as int } else { t3 as int };
+                let t25 = if (x[0] as int) <= (1u64 as int) { t24 as int } else { t3 as int };
+                let t26 = if (1u64 as int) <= (x[0] as int) { t9 as int } else { 0u64 as int };
+                let t27 = if (x[0] as int) <= (1u64 as int) { t26 as int } else { 0u64 as int };
                 let t28 = if (1u64 as int) <= (x[0] as int) { t10 as int } else { t17 as int };
                 let t29 = if (x[0] as int) <= (1u64 as int) { t28 as int } else { t17 as int };
                 let t30 = (42u64 as int) + (x[0] as int);
@@ -88,10 +88,12 @@ pub fn omega_block_names(x: [u64; 3]) -> (bool, [u64; 1]) {
                 let t33 = if (x[1] as int) <= (41u64 as int) { 1u64 as int } else { 0u64 as int };
                 let t34 = if (1u64 as int) <= (x[0] as int) { t33 as int } else { 0u64 as int };
                 let t35 = if (x[0] as int) <= (1u64 as int) { t34 as int } else { 0u64 as int };
-                r.1[0] == t21 && r.1[1] == t27 && r.1[2] == t29 && r.1[3] == t32 && r.1[4] == t35
+                let t36 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { t21 as int };
+                let t37 = if (x[0] as int) <= (1u64 as int) { t36 as int } else { t21 as int };
+                r.1[0] == t25 && r.1[1] == t27 && r.1[2] == t29 && r.1[3] == t32 && r.1[4] == t35 && r.1[5] == t37
             },
 ))]
-pub fn omega_branch(x: [u64; 2]) -> (bool, [u64; 5]) {
+pub fn omega_branch(x: [u64; 2]) -> (bool, [u64; 6]) {
     assert!(x[0] <= 1u64 && 40u64 <= x[1] && x[1] <= 46u64);
     let t0 = if 43u64 <= x[1] { 1u64 } else { 0u64 };
     let t1 = if x[1] <= 43u64 { t0 } else { 0u64 };
@@ -109,18 +111,18 @@ pub fn omega_branch(x: [u64; 2]) -> (bool, [u64; 5]) {
     let t13 = if 44u64 <= x[1] { 4u64 } else { t12 };
     let t14 = if x[1] <= 44u64 { t13 } else { t12 };
     let t15 = if x[1] <= 43u64 { 2u64 } else { t14 };
-    let t16 = if 40u64 <= x[1] { 1u64 } else { t15 };
+    let t16 = if 40u64 <= x[1] { 7u64 } else { t15 };
     let t17 = if x[1] <= 40u64 { t16 } else { t15 };
-    let t18 = if 40u64 <= x[1] { 1u64 } else { 0u64 };
-    let t19 = if x[1] <= 40u64 { t18 } else { 0u64 };
-    let t20 = if 1u64 <= x[0] { t19 } else { t3 };
-    let t21 = if x[0] <= 1u64 { t20 } else { t3 };
-    let t22 = if 42u64 <= x[1] { 2u64 } else { 0u64 };
-    let t23 = if x[1] <= 42u64 { t22 } else { 0u64 };
-    let t24 = if 41u64 <= x[1] { 1u64 } else { t23 };
-    let t25 = if x[1] <= 41u64 { t24 } else { t23 };
-    let t26 = if 1u64 <= x[0] { t9 } else { t25 };
-    let t27 = if x[0] <= 1u64 { t26 } else { t25 };
+    let t18 = if 42u64 <= x[1] { 2u64 } else { 0u64 };
+    let t19 = if x[1] <= 42u64 { t18 } else { 0u64 };
+    let t20 = if 41u64 <= x[1] { 1u64 } else { t19 };
+    let t21 = if x[1] <= 41u64 { t20 } else { t19 };
+    let t22 = if 40u64 <= x[1] { 1u64 } else { 0u64 };
+    let t23 = if x[1] <= 40u64 { t22 } else { 0u64 };
+    let t24 = if 1u64 <= x[0] { t23 } else { t3 };
+    let t25 = if x[0] <= 1u64 { t24 } else { t3 };
+    let t26 = if 1u64 <= x[0] { t9 } else { 0u64 };
+    let t27 = if x[0] <= 1u64 { t26 } else { 0u64 };
     let t28 = if 1u64 <= x[0] { t10 } else { t17 };
     let t29 = if x[0] <= 1u64 { t28 } else { t17 };
     let t30 = 42u64.checked_add(x[0]).unwrap();
@@ -129,7 +131,9 @@ pub fn omega_branch(x: [u64; 2]) -> (bool, [u64; 5]) {
     let t33 = if x[1] <= 41u64 { 1u64 } else { 0u64 };
     let t34 = if 1u64 <= x[0] { t33 } else { 0u64 };
     let t35 = if x[0] <= 1u64 { t34 } else { 0u64 };
-    (true, [t21, t27, t29, t32, t35])
+    let t36 = if 1u64 <= x[0] { 0u64 } else { t21 };
+    let t37 = if x[0] <= 1u64 { t36 } else { t21 };
+    (true, [t25, t27, t29, t32, t35, t37])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
