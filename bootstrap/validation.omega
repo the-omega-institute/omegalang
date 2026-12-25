@@ -132,14 +132,15 @@ fn loop_check(looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
         select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1);
 }
 
-// Read a known parameter. Literals are singletons and unknowns start at full width.
+// The table length marks a missing slot. Literals are singletons and
+// unknowns start at full width. Neither can receive an interval update.
 fn interval_source(tag:U64,value:U64,count:U64) -> Reg[3]
     witness(tag=0,value=1,count=2)
     requires tag<=2
-    ensures result==[select(tag==0,select(count<=value,0,1),0),
+    ensures result==[select(tag==0,select(count<=value,count,value),count),
         select(tag==1,value,0),select(tag==1,value,18446744073709551615)]
 {
-    return [select(tag==0,select(count<=value,0,1),0),
+    return [select(tag==0,select(count<=value,count,value),count),
         select(tag==1,value,0),select(tag==1,value,18446744073709551615)];
 }
 

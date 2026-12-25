@@ -225,15 +225,20 @@ pub fn driver(functions: &[Function]) -> String {
     file(&fs, RustFile::Driver)
 }
 
-// verus-boundary 3b07b15618d9085ec3a3668569dcb65f39afae8df0d6ce74f3ee8ea6e89f7100 Traverse constraints and predicate borrow links, writing only parameter lanes.
+// verus-boundary aabc65adb633be278b9a4b7c288173d0ba794e954433f847180dfce3c49451b3 Apply the checked range cursor to sampled arguments and follow predicate borrow links.
 fn constrain(f: &Function, guards: usize, inputs: &[Interval], args: &mut [u64]) {
-    for _ in 0..f.inputs {
-        let mut changed = false;
-        for &(a, b) in f.requires.iter().chain(&f.guard[..guards]) {
-            match column::sample_path(a, b).0 {
+    let (mut left, mut phase, mut changed) = (f.inputs, 0, false);
+    while let Some((next, remaining, carry, edges)) =
+        column::range_step(left, phase, &f.requires, &f.guard[..guards], changed)
+    {
+        (phase, left, changed) = (next, remaining, carry);
+        let mut pos = 0;
+        while let Some(((a, b), after)) = column::range_edge(edges, pos) {
+            pos = after;
+            match column::sample_path(a) {
                 1 => {
                     let Atom::Param(i) = a else { unreachable!() };
-                    let new = column::sample_clip(args[i], read(b, args, &[]), inputs[i].lo, false);
+                    let new = column::sample_clip(args[i], read(b, args, &[]), inputs[i].lo);
                     changed |= args[i] != new;
                     args[i] = new;
                 }
@@ -261,9 +266,6 @@ fn constrain(f: &Function, guards: usize, inputs: &[Interval], args: &mut [u64])
                 }
                 _ => {}
             }
-        }
-        if !changed {
-            break;
         }
     }
 }

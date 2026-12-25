@@ -5071,41 +5071,18 @@ pub fn sample_pick(mode: u64, lo: u64, hi: u64) -> Option<(bool, u64)> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == match a { Atom::Param(_) => 1int, Atom::Temp(_) => 2, _ => 0 },
-        r.1 == (!matches!(a, Atom::Temp(_)) && matches!(b, Atom::Param(_))),
+    ensures r == match a { Atom::Param(_) => 1int, Atom::Temp(_) => 2, _ => 0 },
 ))]
-pub fn sample_path(a: Atom, b: Atom) -> (u64, bool) {
-    let (_, [path, lower]) = generated_scout::omega_sample_path([key(a).0, key(b).0]);
-    (path, lower == 1)
+pub fn sample_path(a: Atom) -> u64 {
+    generated_scout::omega_sample_path([key(a).0]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires floor <= value,
-    ensures raise ==> r == (if limit > value { limit } else { value }),
-        !raise ==> r == (if limit < floor { floor } else if limit < value { limit } else { value }),
+    ensures r == (if limit < floor { floor } else if limit < value { limit } else { value }),
 ))]
-pub fn sample_clip(value: u64, limit: u64, floor: u64, raise: bool) -> u64 {
-    generated_scout::omega_sample_clip([value, limit, floor, raise as u64]).1[0]
-}
-
-// One in-place relaxation of a <= b. The two writes use the same snapshot,
-// even when both operands name the same lane.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.0 == (if matches!(a, Atom::Param(_)) && !matches!(b, Atom::Temp(_)) &&
-            y.hi < x.hi { y.hi } else { x.hi }),
-        r.1 == (if matches!(b, Atom::Param(_)) && !matches!(a, Atom::Temp(_)) &&
-            y.lo < x.lo { x.lo } else { y.lo }),
-        r.0 <= x.hi, r.1 >= y.lo,
-        forall|read: spec_fn(Atom) -> u64|
-            x.lo <= #[trigger] read(a) <= x.hi && y.lo <= read(b) <= y.hi &&
-            read(a) <= read(b) ==> x.lo <= read(a) <= r.0 && r.1 <= read(b) <= y.hi,
-))]
-pub fn tighten(a: Atom, b: Atom, x: Interval, y: Interval) -> (u64, u64) {
-    let (_, [cap, floor]) = generated_scout::omega_tighten([
-        key(a).0, key(b).0, x.lo, x.hi, y.lo, y.hi,
-    ]);
-    (cap, floor)
+pub fn sample_clip(value: u64, limit: u64, floor: u64) -> u64 {
+    generated_scout::omega_sample_clip([value, limit, floor]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11660,12 +11637,21 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (match a { Atom::Param(i) if i < rs.len() => i, _ => rs.len() }),
+        r.0 <= rs.len(), r.1 == endpoint(a, rs@),
+))]
+fn input_slot(a: Atom, rs: &[Interval]) -> (usize, Interval) {
+    let (tag, value) = key(a);
+    let (_, [slot, lo, hi]) = generated_validation::omega_interval_source([tag, value, rs.len() as u64]);
+    let i = slot as usize;
+    (i, if i != rs.len() { rs[i] } else { Interval { lo, hi } })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == endpoint(a, rs@),
 ))]
 pub(crate) fn input_range(a: Atom, rs: &[Interval]) -> Interval {
-    let (tag, value) = key(a);
-    let (_, [read, lo, hi]) = generated_validation::omega_interval_source([tag, value, rs.len() as u64]);
-    if read == 1 { rs[value as usize] } else { Interval { lo, hi } }
+    input_slot(a, rs).1
 }
 
 // Begin with an as yet unbound parameter. Sampling must also cover failed guards.
@@ -11695,7 +11681,7 @@ pub(crate) fn premise_ranges(n: usize, pre: &[Edge]) -> Vec<Interval> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(changed =>
     ensures final(rs).len() == old(rs).len(),
-        !changed ==> final(rs)@ == old(rs)@,
+        changed == (final(rs)@ != old(rs)@),
         forall|i: int| 0 <= i < final(rs).len() ==> #[trigger] final(rs)@[i] ==
             restricted(edge, old(rs)@, i),
         forall|xs: Seq<u64>| #[trigger] in_ranges(xs, old(rs)@) && allowed_input(edge, xs)
@@ -11703,24 +11689,18 @@ pub(crate) fn premise_ranges(n: usize, pre: &[Edge]) -> Vec<Interval> {
 ))]
 fn relax_input(edge: (Atom, Atom), rs: &mut [Interval]) -> bool {
     let (a, b) = edge;
-    let x = input_range(a, rs);
-    let y = input_range(b, rs);
-    let (hi, lo) = tighten(a, b, x, y);
-    let mut changed = false;
-    if let Atom::Param(i) = a {
-        if i < rs.len() && hi != x.hi {
-            rs[i] = Interval { lo: x.lo, hi };
-            changed = true;
-        }
-    }
-    if let Atom::Param(j) = b {
-        if j < rs.len() && lo != y.lo {
-            rs[j] = Interval { lo, hi: y.hi };
-            changed = true;
-        }
-    }
+    let (left, x) = input_slot(a, rs);
+    let (right, y) = input_slot(b, rs);
+    let n = rs.len() as u64;
+    let (_, [i, j, lo, hi]) = generated_scout::omega_tighten([
+        left as u64, x.lo, x.hi, right as u64, y.lo, y.hi, n,
+    ]);
+    if i != n { rs[i as usize] = Interval { lo, hi }; }
+    if j != n { rs[j as usize] = Interval { lo, hi }; }
     #[cfg(verus_keep_ghost)]
     proof! {
+        if i != n { assert(rs@[i as int].hi < old(rs)@[i as int].hi); }
+        if j != n { assert(rs@[j as int].lo > old(rs)@[j as int].lo); }
         assert forall|xs: Seq<u64>| #[trigger] in_ranges(xs, old(rs)@) && allowed_input(edge, xs)
             implies in_ranges(xs, rs@) by {
             if let Atom::Param(i) = a { if i < rs.len() { assert(x.lo <= xs[i as int] <= x.hi); } }
@@ -11729,7 +11709,17 @@ fn relax_input(edge: (Atom, Atom), rs: &mut [Interval]) -> bool {
                 rs@[i].lo <= #[trigger] xs[i] <= rs@[i].hi by {}
         }
     }
-    changed
+    i != n || j != n
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos <= edges.len(),
+    ensures r.is_none() == (pos == edges.len()),
+        r.is_some() ==> r.unwrap().0 == edges@[pos as int] && r.unwrap().1 == pos + 1,
+))]
+pub(crate) fn range_edge(edges: &[Edge], pos: usize) -> Option<(Edge,usize)> {
+    let Some((slot,_,_,next)) = node_step(0,pos,edges.len(),0) else { return None };
+    Some((edges[slot],next))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(changed =>
@@ -11741,7 +11731,7 @@ fn relax_input(edge: (Atom, Atom), rs: &mut [Interval]) -> bool {
 fn relax_list(edges: &[(Atom, Atom)], rs: &mut [Interval]) -> bool {
     let mut changed = false;
     let mut i = 0;
-    while i < edges.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= edges.len(),
@@ -11752,12 +11742,12 @@ fn relax_list(edges: &[(Atom, Atom)], rs: &mut [Interval]) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((edges.len() - i,));
-        changed |= relax_input(edges[i], rs);
-        i += 1;
+        let Some((edge,next)) = range_edge(edges,i) else { return changed };
+        changed |= relax_input(edge, rs);
+        i = next;
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(rs@, sweep_prefix(edges@, old(rs)@, i as int))); }
     }
-    changed
 }
 
 #[cfg(verus_keep_ghost)]
@@ -11791,7 +11781,35 @@ verus! {
     }
 }
 
-// One dispatch per nonempty list, never one dispatch per comparison.
+// Both consumers start at phase zero. A restart returns an empty slice.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 2,
+    ensures
+        r.is_none() == (left == 0 || ((phase >= 1 || pre.len() == 0)
+            && (phase == 2 || guards.len() == 0) && (left <= 1 || !changed))),
+        r.is_some() ==> {
+            let (next, remaining, carry, edges) = r.unwrap();
+            &&& next <= 2
+            &&& if phase == 0 && pre.len() > 0 {
+                next == 1 && remaining == left && carry == changed && edges@ == pre@
+            } else if phase < 2 && guards.len() > 0 {
+                next == 2 && remaining == left && carry == changed && edges@ == guards@
+            } else {
+                next == 0 && remaining + 1 == left && !carry && edges.len() == 0
+            }
+        },
+))]
+pub(crate) fn range_step<'a>(left: usize, phase: usize, pre: &'a [Edge], guards: &'a [Edge],
+    changed: bool) -> Option<(usize,usize,bool,&'a [Edge])>
+{
+    let lists: [&[Edge]; 3] = [&[],pre,guards];
+    let (_, [next, remaining, carry]) = generated_scout::omega_sweep([
+        left as u64, phase as u64, pre.len() as u64, guards.len() as u64, changed as u64,
+    ]);
+    if next == 3 { return None; }
+    Some((next as usize, remaining as usize, carry == 1, lists[next as usize]))
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(
     ensures final(rs).len() == old(rs).len(),
         final(rs)@ == passes(pre@, guards@, old(rs)@, old(rs).len() as int),
@@ -11799,54 +11817,40 @@ verus! {
 ))]
 pub(crate) fn propagate(pre: &[(Atom, Atom)], guards: &[(Atom, Atom)], rs: &mut [Interval]) {
     let mut left = rs.len();
-    let mut p = pre.len();
-    let mut g = guards.len();
+    let mut phase = 0;
     let mut changed = false;
     #[cfg(verus_keep_ghost)]
     let mut start: Ghost<Seq<Interval>> = verus_exec_expr!(Ghost(rs@));
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            p == 0 || p == pre.len(),
-            g == 0 || g == guards.len(),
-            p == 0 || g == guards.len(),
+            phase <= 2,
             verus_proof_expr!(rs.len() == old(rs).len() && start@.len() == rs.len()),
             verus_proof_expr!(retains_both(old(rs)@, rs@, pre@, guards@)),
             verus_proof_expr!(!changed ==> rs@ == start@),
             verus_proof_expr!(rs@ == sweep_prefix(guards@, sweep_prefix(pre@, start@,
-                pre.len() - p), guards.len() - g)),
+                if phase == 0 { 0 } else { pre.len() as int }),
+                if phase == 2 { guards.len() as int } else { 0 })),
             verus_proof_expr!(passes(pre@, guards@, start@, left as int) ==
                 passes(pre@, guards@, old(rs)@, old(rs).len() as int)),
             verus_proof_expr!(left == 0 ==> rs@ == start@),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((left, p, g));
-        match generated_scout::omega_sweep([left as u64, p as u64, g as u64, changed as u64]).1[0] {
-            1 => {
-                changed |= relax_list(pre, rs);
-                p = 0;
+        verus_builtin::decreases((left, 2 - phase));
+        let Some((next, remaining, carry, edges)) = range_step(left,phase,pre,guards,changed) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if left > 1 { stable_pass(pre@, guards@, start@, left as int); }
+                if left == 1 { reveal_with_fuel(passes, 2); }
             }
-            2 => {
-                changed |= relax_list(guards, rs);
-                g = 0;
-            }
-            3 => {
-                #[cfg(verus_keep_ghost)]
-                { start = verus_exec_expr!(Ghost(rs@)); }
-                p = pre.len();
-                g = guards.len();
-                changed = false;
-                left -= 1;
-            }
-            _ => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    if left > 1 { stable_pass(pre@, guards@, start@, left as int); }
-                    if left == 1 { reveal_with_fuel(passes, 2); }
-                }
-                return;
-            }
-        }
+            return;
+        };
+        #[cfg(verus_keep_ghost)]
+        if next == 0 { start = verus_exec_expr!(Ghost(rs@)); }
+        let updated = relax_list(edges, rs);
+        changed = carry || updated;
+        phase = next;
+        left = remaining;
     }
 }
 

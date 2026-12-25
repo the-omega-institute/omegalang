@@ -371,9 +371,9 @@ pub fn omega_loop_check(x: [u64; 6]) -> (bool, [u64; 1]) {
     requires x[0] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (x[2] as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
-                let t1 = if (0u64 as int) <= (x[0] as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (x[0] as int) <= (0u64 as int) { t1 as int } else { 0u64 as int };
+                let t0 = if (x[2] as int) <= (x[1] as int) { x[2] as int } else { x[1] as int };
+                let t1 = if (0u64 as int) <= (x[0] as int) { t0 as int } else { x[2] as int };
+                let t2 = if (x[0] as int) <= (0u64 as int) { t1 as int } else { x[2] as int };
                 let t3 = if (1u64 as int) <= (x[0] as int) { x[1] as int } else { 0u64 as int };
                 let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 0u64 as int };
                 let t5 = if (1u64 as int) <= (x[0] as int) { x[1] as int } else { 18446744073709551615u64 as int };
@@ -383,9 +383,9 @@ pub fn omega_loop_check(x: [u64; 6]) -> (bool, [u64; 1]) {
 ))]
 pub fn omega_interval_source(x: [u64; 3]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 2u64);
-    let t0 = if x[2] <= x[1] { 0u64 } else { 1u64 };
+    let t0 = if x[2] <= x[1] { x[2] } else { x[1] };
     let t1 = t0;
-    let t2 = if x[0] <= 0u64 { t1 } else { 0u64 };
+    let t2 = if x[0] <= 0u64 { t1 } else { x[2] };
     let t3 = if 1u64 <= x[0] { x[1] } else { 0u64 };
     let t4 = if x[0] <= 1u64 { t3 } else { 0u64 };
     let t5 = if 1u64 <= x[0] { x[1] } else { 18446744073709551615u64 };
