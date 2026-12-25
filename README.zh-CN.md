@@ -161,7 +161,7 @@ fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
 
 [扫描器](bootstrap/scanner.omega)逐字节比较固定词，要求两边同时结束。例如 `@instantiateX` 会在 `instantiateX` 处报错。[Omega](bootstrap/terminal.omega) 比较先前捕获的位宽名。匹配失败时可见区间保持原样。[Verus](src/syntax.rs) 核对完整拼写、读取动作、作用域变化、路径和列表的转移、位宽参数用途、实例次序和展开用量。游标直接从词元切片读取声明头。[advance](bootstrap/decl.omega) 选择首个错误、要记录的绑定和消费的词元数。`module compiler::` 缺少名称，`module compiler::rewrite` 缺少分号。读取别名时，Omega 请求在临时游标上解析类型，再从类型末尾继续检查分号。只有分号匹配才提交整条声明。Rust 提供请求的拼写、名称与位宽信息，保存绑定并执行游标循环。Verus 核对路径切片、整组实例可见的原区间、两次写出的参数名以及按原序读取且数值互异的位宽列表。声明头被拒绝时游标保持原位。
 
-[声明循环](src/syntax.rs) 在模块切换时清空别名表。新实例组直接读取导出表的实际长度，组内共享同一可见范围。别名在分号后才绑定，因此 `type T=Unknown` 会先报告未知类型。后续模块可以用完整路径调用先前模块导出的函数。
+[Omega](bootstrap/decl.omega) 同时给出别名表操作和可见的函数范围。Rust 在[当前作用域](src/syntax.rs)直接执行。每条 `module` 都更新路径并清空别名，即使路径和已导出的函数数目都没变。`type` 用第二个词元作名称，绑定已解析的类型。例如 `type T=Unknown` 会先报未知类型，不会继续检查分号或重名。声明头被拒绝时，游标和整个作用域都保持原样。Verus 对照已读取的词元，按声明顺序核对模块路径、短名查找起点和所有别名。后续模块仍可用完整路径调用先前模块导出的函数。
 
 [Omega](bootstrap/decl.omega) 选择当前位宽、下一实例、展开计费、保留节点总数和首个导出错误。每个实例从同一函数体起点读取，只能看到组前已导出的函数。例如位宽 `008` 给 `copy` 添加后缀 `_b8`，其他模块已有 `copy_b8` 时也会拒绝重名。
 

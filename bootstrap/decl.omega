@@ -48,20 +48,21 @@ fn step(state:U64,look:U64,exports:U64) -> U64
     return select(state<=0,start,select(state==2,select(look==4,3,4),select(state==3,2,widths)));
 }
 
-// The last matched token also selects the scope operation. A failed
-// match cannot publish a module (10), alias (11) or function group (12).
-fn scope(state:U64,first:U64,exports:U64,action:U64,same:U64) -> Reg[3]
+// Commit only after the last terminal matches. A scope edit (10)
+// resets local aliases (1) or binds the type at name slot 2. A
+// function group (12) keeps the table and original export interval.
+fn scope(state:U64,first:U64,exports:U64,action:U64,same:U64) -> Reg[4]
     witness(state=4,first=1,exports=2,action=0,same=1)
     requires state<=29 && first<=exports && exports<=4096 && action<=9 && same<=1
     ensures result==[select(action==0,select(same==1,
-        select(state==4,10,select(state==9,11,select(state==26,12,select(state==27,12,1)))),0),
+        select(state==4,10,select(state==9,10,select(state==26,12,select(state==27,12,1)))),0),
         select(action==7,select(same==1,1,7),action)),
-        select(action==0,select(same==1,select(state==4,exports,first),first),first),exports]
+        select(result[0]==10,select(state==4,1,2),0),select(result[1]==1,exports,first),exports]
 {
-    let end=select(state==4,10,select(state==9,11,select(state==26,12,select(state==27,12,1))));
+    let end=select(state==4,10,select(state==9,10,select(state==26,12,select(state==27,12,1))));
     let read=select(action==0,select(same==1,end,0),select(action==7,select(same==1,1,7),action));
-    let begin=select(action==0,select(same==1,select(state==4,exports,first),first),first);
-    return [read,begin,exports];
+    let edit=select(read==10,select(state==4,1,2),0);
+    return [read,edit,select(edit==1,exports,first),exports];
 }
 
 fn width(value:U64,duplicate:U64) -> U64
