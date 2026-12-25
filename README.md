@@ -894,8 +894,9 @@ extension. A fallback can use only inputs and constants.
 
 [Omega](bootstrap/tokens.omega) checks the return type, completed reads
 and next contract request. [The validation plan](bootstrap/validation.omega)
-selects the result binding, guard scope, equation table and whether the
-shared SSA length is updated. Two slots independently name the source of
+selects the result binding, guard scope and when to record the shared SSA
+length. The commit rule consumes the guard match and actual counts to
+select a table write, result delivery or the first rejection. Two slots independently name the source of
 each output, with absent (0), live (1) or saved (2). Only a completed
 contract with no remaining tokens and unchanged
 shared SSA length can deliver either value. An ordinary

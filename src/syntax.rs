@@ -4261,7 +4261,7 @@ impl<'a> Cursor<'a> {
             let (ts, j) = if saved == 1 { (post, offset) } else { (body, i) };
             match event {
                 0 => {
-                    if !contract_accept(true, post.len() - offset, 0, 0) { return Err(LoopError::Suffix); }
+                    if contract_commit(4,post.len() - offset,0,0,0) != 3 { return Err(LoopError::Suffix); }
                     self.tokens = &body[split..];
                     self.position += split;
                     return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
@@ -4301,10 +4301,18 @@ impl<'a> Cursor<'a> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (expected == actual && (if finished { count == 0 } else { count > 0 })),
+    requires phase <= 4,
+    ensures r == match phase {
+        1 => if expected == actual && count > 0 { 1u64 } else { 4u64 },
+        3 => if nodes == 0 { 2u64 } else { 5u64 },
+        4 => if expected == actual && count == 0 { 3u64 } else { 6u64 },
+        _ => 0u64,
+    },
 ))]
-fn contract_accept(finished: bool, count: usize, expected: usize, actual: usize) -> bool {
-    generated_validation::omega_accept([finished as u64, count as u64, expected as u64, actual as u64]).1[0] == 1
+fn contract_commit(phase: u64, count: usize, expected: usize, actual: usize, nodes: usize) -> u64 {
+    generated_validation::omega_contract_commit([
+        phase,count as u64,expected as u64,actual as u64,nodes as u64,
+    ]).1[0]
 }
 
 // Operand marks are the one-based positions in the generated vocabulary.
@@ -7846,13 +7854,6 @@ pub fn fallback_source(atom: Atom) -> bool {
     generated_wiring::omega_available([key(atom).0, 0, 1, 0]).1[0] == 1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (nodes == 0),
-))]
-pub fn fallback_path(nodes: usize) -> bool {
-    generated_wiring::omega_available([0, nodes as u64, 1, 0]).1[1] == 1
-}
-
 #[derive(Debug)]
 pub(crate) enum ReturnError {
     Predicate,
@@ -8589,7 +8590,6 @@ impl Symbols<Value> {
 struct ClauseStep {
     next: u64,
     exchange: bool,
-    table: u64,
     observe: bool,
     output: (u64,u64),
     guard: bool,
@@ -8606,7 +8606,6 @@ struct ClauseStep {
         },
     ensures r.next <= 4,
         r.exchange == (r.next == 2),
-        r.table == if r.next == 1 { 1int } else if r.next == 3 { 2int } else { 0int },
         r.observe == (r.next == 1 || r.next == 2),
         r.output == if r.next == 4 {
             if pair { (2u64,1u64) } else { (1u64,0u64) }
@@ -8620,8 +8619,8 @@ struct ClauseStep {
 fn clause_step(pair: bool, done: u64, phase: Phase) -> ClauseStep {
     let mode = match phase { Phase::Clause(q) => q.mode, _ => 0 };
     let (_, [next]) = generated_tokens::omega_clause([pair as u64, done, mode]);
-    let [swap,table,observe,result,fallback,guard] = generated_validation::omega_contract([next,pair as u64]).1;
-    ClauseStep { next, exchange: swap == 1, table, observe: observe == 1,
+    let [swap,observe,result,fallback,guard] = generated_validation::omega_contract([next,pair as u64]).1;
+    ClauseStep { next, exchange: swap == 1, observe: observe == 1,
         output: (result,fallback), guard: guard == 1 }
 }
 
@@ -8724,7 +8723,7 @@ impl Procedure {
             if action == 0 { return Err(Return(Suffix)); }
             output = step.output;
             if output.0 != 0 {
-                if !contract_accept(true,post.tokens.len(),size,observed) { return Err(Return(Suffix)); }
+                if contract_commit(action,post.tokens.len(),size,observed,0) != 3 { return Err(Return(Suffix)); }
                 continue;
             }
             let Phase::Clause(read) = phase else { return Err(Return(Suffix)); };
@@ -8758,16 +8757,18 @@ impl Procedure {
                 type_suffix(before,before,*post);
                 assert(reader.reads@[done as int].1 == names);
             }
-            if step.table == 1 {
-                if !contract_accept(false,values.len(),1,success_guard(guard,&enabled) as usize) {
-                    return Err(Return(Guard));
+            let matched = action == 1 && success_guard(guard,&enabled);
+            match contract_commit(action,values.len(),1,matched as usize,nodes) {
+                0 => {}
+                1 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(ext_equal(enabled@,guard@)); }
+                    equations = values;
                 }
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(ext_equal(enabled@,guard@)); }
-                equations = values;
-            } else if step.table == 2 {
-                if !fallback_path(nodes) { return Err(Return(Otherwise)); }
-                otherwise = values;
+                2 => otherwise = values,
+                4 => return Err(Return(Guard)),
+                5 => return Err(Return(Otherwise)),
+                _ => unreachable!(),
             }
             if step.observe { observed = nodes; }
             done = action;
