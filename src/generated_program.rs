@@ -1723,3 +1723,21 @@ pub fn omega_dispatch_rows(x: [u64; 1]) -> (bool, [u64; 3]) {
     (true, [6u64, t90, t153])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64 && x[5] <= 3u64 && x[12] <= 5u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (26u64 as int) + (x[0] as int);
+                let t1 = (6u64 as int) + (x[5] as int);
+                let t2 = (13u64 as int) + (x[12] as int);
+                r.1[0] == x[18] && r.1[1] == x[19] && r.1[2] == x[20] && r.1[3] == x[21] && r.1[4] == x[22] && r.1[5] == x[23] && r.1[6] == x[1] && r.1[7] == x[24] && r.1[8] == x[25] && r.1[9] == 26u64 && r.1[10] == t0 && r.1[11] == x[2] && r.1[12] == x[3] && r.1[13] == x[4] && r.1[14] == 6u64 && r.1[15] == t1 && r.1[16] == x[9] && r.1[17] == x[10] && r.1[18] == x[11] && r.1[19] == 13u64 && r.1[20] == t2
+            },
+))]
+pub fn omega_proof_read(x: [u64; 28]) -> (bool, [u64; 21]) {
+    assert!(x[0] <= 2u64 && x[5] <= 3u64 && x[12] <= 5u64);
+    let t0 = 26u64.checked_add(x[0]).unwrap();
+    let t1 = 6u64.checked_add(x[5]).unwrap();
+    let t2 = 13u64.checked_add(x[12]).unwrap();
+    (true, [x[18], x[19], x[20], x[21], x[22], x[23], x[1], x[24], x[25], 26u64, t0, x[2], x[3], x[4], 6u64, t1, x[9], x[10], x[11], 13u64, t2])
+}
+

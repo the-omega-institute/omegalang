@@ -1396,13 +1396,15 @@ For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
 
-For each conversion, the writer walks two records in the order supplied by
-Omega. Each record carries its destination, template, byte budget kind,
-field count and source indices together.
-MM0 takes the name, expected value and calculation. MM1 takes the name,
-operation, left operand, right operand and magnitude. Swapping the operands
-of `5 - 6` would leave a claim that `6 - 5` gives −1. [Verus](src/backend.rs)
-checks the emitted pair against the original operands. The same renderer
+For each conversion, [proof_read](bootstrap/program.omega) reads the 28 words
+from `row_output` once. It locates the three numbers, sign, initial carry,
+name template and field ranges. Both records carry their own destination,
+template and byte budget kind. Rust joins each low and high word, then uses
+the same operands for the MM0 bit expression and the MM1 decimal arguments.
+Swapping only the MM1 operands of `5 - 6` would leave its call claiming
+that `6 - 5` gives −1, even though MM0 stayed correct. [Verus](src/backend.rs)
+checks the decoded numbers and both emitted lines against the original
+operation and operands. The same renderer
 reads the indices for proof frames, theorem names and [Rust templates](bootstrap/rust.omega)
 as it reaches each placeholder. Rust supplies the source bytes and appends
 each selected field verbatim.
