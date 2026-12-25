@@ -1350,6 +1350,16 @@ For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
 
+For each conversion, the writer walks the two records in the order supplied
+by Omega. Each gives a destination, a field count and the source indices.
+MM0 takes the name, expected value and calculation. MM1 takes the name,
+operation, left operand, right operand and magnitude. Swapping the operands
+of `5 - 6` would leave a claim that `6 - 5` gives −1. [Verus](src/backend.rs)
+checks the emitted pair against the original operands. The same renderer
+reads the indices for proof frames, theorem names and [Rust templates](bootstrap/rust.omega)
+as it reaches each placeholder. Rust supplies the source bytes and appends
+each selected field verbatim.
+
 For a witness file and for every replay part, [proof_frame](bootstrap/emit.omega)
 selects the raw MM0 prefix and the ordered fields of the MM1 opening.
 MM0 starts with the genesis specification. MM1 starts with the same bytes,
