@@ -87,18 +87,31 @@ fn order_link(seen:U64,here:Reg[2],goal:Reg[2],a:Reg[2],b:Reg[2]) -> U64
     return select(seen<=0,next,0);
 }
 
-// Prove a + carry <= b. When carry is one, even identical operands
-// cannot justify the comparison. The interval must have a strict gap.
-fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,small:Reg[2],large:Reg[2],carry:U64) -> U64
-    witness(a=[0,1],b=[0,0],premise=0,guard=0,small=[1,5],large=[5,8],carry=0)
+// Prove a + carry <= b for every possible incoming borrow.
+// Even identical operands do not cover the upper endpoint of [0,1].
+fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,small:Reg[2],large:Reg[2],carry:Reg[2]) -> U64
+    witness(a=[0,1],b=[0,0],premise=0,guard=0,small=[1,5],large=[5,8],carry=[0,1])
     requires a[0]<=2 && b[0]<=2 && premise<=1 && guard<=1
-    ensures result==select(carry<=0,select(small[1]<=large[0],1,select(premise==1,1,
+    ensures result==select(carry[1]<=0,select(small[1]<=large[0],1,select(premise==1,1,
         select(guard==1,1,select(a[0]==b[0],select(a[1]==b[1],1,0),0)))),
-        select(carry==1,select(large[0]<=small[1],0,1),0))
+        select(carry[1]==1,select(large[0]<=small[1],0,1),0))
 {
     let same=same_key(a,b);
     let direct=select(premise==1,1,select(guard==1,1,same));
-    return select(carry<=0,select(small[1]<=large[0],1,direct),select(carry==1,select(large[0]<=small[1],0,1),0));
+    return select(carry[1]<=0,select(small[1]<=large[0],1,direct),select(carry[1]==1,select(large[0]<=small[1],0,1),0));
+}
+
+// 0 absent, 1 direct, 2 ordered path, 3 matching borrow.
+// Ordinary local limits use only direct evidence. A call may also chain.
+fn evidence(query:U64,a:Reg[2],b:Reg[2],premise:U64,guard:U64,small:Reg[2],large:Reg[2],carry:Reg[2]) -> U64
+    witness(query=2,a=[0,1],b=[0,0],premise=1,guard=0,small=[1,5],large=[5,8],carry=[0,1])
+    requires query<=4 && a[0]<=2 && b[0]<=2 && premise<=1 && guard<=1
+    ensures result==select(query==0,0,select(covered(a,b,premise,guard,small,large,carry)==1,1,
+        select(query==1,2,select(query==2,3,select(query==4,2,0)))))
+{
+    let direct=covered(a,b,premise,guard,small,large,carry);
+    return select(query==0,0,select(direct==1,1,
+        select(query==1,2,select(query==2,3,select(query==4,2,0)))));
 }
 
 // Only an exact sum in the checked prefix can supply the other addend.

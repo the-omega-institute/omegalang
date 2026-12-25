@@ -96,14 +96,12 @@ fn file_fields(a:U64,mode:U64,i:U64) -> Reg[4]
     return [kind,layout,number,select(a==4,i,number)];
 }
 
-// The row carries its form, template number and two operands.
-// Forms 0..3 are fixed text, local checks, a statement slice (spec,
-// begin, end) and a list (field, filter native comparisons).
-// Forms 4..6 are a signature, one number and two numbers.
+// The row carries its form, template number, two operands and the
+// native comparison flag. Forms 0 and 3 give fixed text and a list.
 // Form 1 takes a single check by index and its assertion list field.
 // Both it and the input checks use row 17. Form 2 gives slice bounds.
 // Forms 4..6 carry the function's actual arities and loop parameters.
-fn function_fields(a:U64,item:U64,inputs:U64,outputs:U64,last:U64,inv:U64,guard:U64,step:U64,prefix:U64,size:U64) -> Reg[4]
+fn function_fields(a:U64,item:U64,inputs:U64,outputs:U64,last:U64,inv:U64,guard:U64,step:U64,prefix:U64,size:U64) -> Reg[5]
     witness(a=19,item=1,inputs=3,outputs=2,last=4,inv=5,guard=6,step=7,prefix=8,size=9)
     requires 1<=a && a<=20
     ensures result==[
@@ -119,7 +117,8 @@ fn function_fields(a:U64,item:U64,inputs:U64,outputs:U64,last:U64,inv:U64,guard:
                 select(a<=16,select(a==13,10,select(a==14,0,select(a==15,inv,guard))),
                     select(a==17,12,select(a==18,prefix,select(a==19,item,16)))))),
         select(a==7,size,select(a==11,outputs,select(a==12,prefix,
-            select(a==16,step,select(a==18,size,select(a==13,1,select(a==17,1,select(a==19,10,0))))))))]
+            select(a==16,step,select(a==18,size,select(a==19,10,0)))))),
+        select(a==13,1,select(a==17,1,select(a==19,1,0)))]
 {
     let pre=select(a==3,5,select(a==4,0,3));
     let head=select(a==7,2,select(a<=9,3,select(a==10,0,select(a==11,4,2))));
@@ -136,8 +135,9 @@ fn function_fields(a:U64,item:U64,inputs:U64,outputs:U64,last:U64,inv:U64,guard:
     let result_field=select(a==17,12,select(a==18,prefix,select(a==19,item,16)));
     let first=select(a<=6,contract,select(a<=12,width,select(a<=16,loop_field,result_field)));
     let second=select(a==7,size,select(a==11,outputs,select(a==12,prefix,
-        select(a==16,step,select(a==18,size,select(a==13,1,select(a==17,1,select(a==19,10,0))))))));
-    return [form,layout,first,second];
+        select(a==16,step,select(a==18,size,select(a==19,10,0))))));
+    let native=select(a==13,1,select(a==17,1,select(a==19,1,0)));
+    return [form,layout,first,second,native];
 }
 
 // Each group starts with its first row number, followed by the bytes

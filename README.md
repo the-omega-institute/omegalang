@@ -168,6 +168,10 @@ binds the actual atoms and supplies the operator position.
 [Validation](bootstrap/validation.omega) rejects more than 4096 nodes first,
 then a mismatched witness length, before Rust allocates the input ranges.
 Sampling, validation and the countdown circuit use the same initial ranges.
+Rust passes the complete normalized interval to Omega. For a countdown
+starting in `[0,64]`, the witness `1` fits an invariant of `x <= 63`,
+but the upper endpoint `64` violates it. Omega rejects the loop before
+emission. The same endpoint must also fit the input limit of 1024.
 Omega selects a known input, a literal or the full word range. Verus proves
 that propagating the premises preserves every input satisfying them.
 For example, a tick of 255 can still take the fallback when the last tick is
@@ -556,9 +560,18 @@ the call is safe. [Verus](src/backend.rs) checks both directions against
 the original operation and local obligation. Omega checks the upper
 endpoint of the amount spent against the lower endpoint of the balance. With `5 <= x` and `y <= 5`, the difference `x - y`
 is safe. A prior sum such as `y + 1` contributes its own checked upper
-bound. An incoming borrow of one requires a strict gap. Without a borrow,
-identical operands, a precondition or the active guard can also establish
-the comparison. Each operand keeps its kind and full value or slot.
+bound. Each operand keeps its kind and full value or slot.
+
+Consider subtracting two 65-bit values stored low word first. For both
+`[3,1] - [1,1]` and `[0,0] - [1,0]` the high words are equal. The first
+result is two. The second would underflow. Rust supplies both endpoints
+of the incoming borrow range and looks up the precondition and active
+guard. For a range of `[0,1]`, Omega uses one, so a direct interval
+check needs a strict gap. With a known zero borrow, equal operands or a
+known comparison can also suffice. The same rule selects the next check
+when direct evidence is missing. A low subtraction word may use a matching
+borrow proved zero. Its outgoing borrow bit cannot justify itself.
+[Verus](src/backend.rs) checks the decision against the upper endpoint.
 
 For a checked single-word sum, `(a+b)-b` inherits the range of `a`.
 Omega matches either addend by its complete identity. Both operations
@@ -2240,7 +2253,7 @@ Rust passes the signature widths, countdown values, predicate length and node co
 
 `list_item` binds each comparison to two operands, each result equality to its lane number and operand, and each array entry to one operand. It skips the separator for the first retained item, even after omitted comparisons. `list_fields` supplies the punctuation as two byte ranges and tells Rust whether to write a second field. For example, in ` && r.1[10] == t2` the first eight bytes end at the opening bracket. Rust writes `10`, copies the next five punctuation bytes `] == `, then writes `t2`. On the first item the first range starts at byte 4. For array elements the second range is empty and only one operand is written. Verus checks the complete sequence of bytes, including brackets, each retained entry and every gap in the input. The writer computes a predicate prefix once when the plan requests it and includes it in the verified wrapper.
 
-Input preconditions and local checks share the comparison list (field 10) and the `assert!(@)` template (row 17). The writer joins input conditions before the guard. When the guard fails, the function returns its fallback before any local check runs. For each local width or call check, `function_fields` action 19 selects one comparison in order. The same list rule omits a comparison that is always true for `u64`. For example, adding two pairs of 8-bit values checks `t0 <= 255u64` and then `t1 <= 255u64` in separate assertions.
+Input preconditions and local checks share the comparison list (field 10) and the `assert!(@)` template (row 17). The fifth output of `function_fields` enables native comparison filtering for input assertions (13), guards (17) and local checks (19). For example, the executable can omit `0u64 <= x[0]`. The Verus contract retains the comparison. A failed guard returns the fallback before any local check runs. Action 19 selects each width or call check in order. Adding two pairs of 8-bit values still checks `t0 <= 255u64` and then `t1 <= 255u64` in separate assertions.
 
 For executable unsigned comparisons, Omega identifies `0 <= x` and `x <= u64::MAX` from the operand kinds and values. The emitter omits these terms and drops the assertion or early return if no terms remain. For a selection, `statement_plan` uses `direct_arm` to choose the already computed true arm only in executable code. The plan supplies the live field count and each row’s range. A scalar statement needs one copy of its number, a high word needs two, and a low word needs four. Omega reuses the preceding byte range only for the same source. Rust stores the ranges and fills the template. An operand such as `x[0]` still denotes an input. Both arms retain their original SSA operations and checks. Reversed comparisons and adjacent bounds still require a decision. Verus specifications and finite circuits keep the original conditions.
 

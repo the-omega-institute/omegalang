@@ -122,14 +122,15 @@ fn admission(size:U64,got:U64,inputs:U64) -> U64
     return select(size<=4096,select(got==inputs,0,2),1);
 }
 
-fn loop_check(looped:U64,high:U64,inv:U64,guard:U64,step:U64,exit:U64) -> U64
-    witness(looped=1,high=11,inv=11,guard=3,step=3,exit=3)
+// The whole initial range must fit both the invariant and the step budget.
+fn loop_check(looped:U64,initial:Reg[2],inv:U64,guard:U64,step:U64,exit:U64) -> U64
+    witness(looped=1,initial=[0,11],inv=11,guard=3,step=3,exit=3)
     requires looped<=1
     ensures result==select(looped==1,
-        select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1)
+        select(initial[1]<=inv,select(initial[1]<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1)
 {
     return select(looped==1,
-        select(high<=inv,select(high<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1);
+        select(initial[1]<=inv,select(initial[1]<=1024,select(step==0,0,select(step<=guard,select(guard<=exit,1,0),0)),0),0),1);
 }
 
 // The table length marks a missing slot. Literals are singletons and
@@ -175,17 +176,6 @@ fn definition(enabled:U64,src:U64,idx:U64,n:U64) -> U64
     ensures result==select(enabled==1,select(src==2,select(n<=idx,0,1),0),0)
 {
     return select(enabled==1,select(src==2,select(n<=idx,0,1),0),0);
-}
-
-// 0 absent, 1 direct, 2 ordered path, 3 matching borrow.
-// Ordinary local limits use only direct evidence. A call may also chain.
-fn evidence(query:U64,direct:U64) -> U64
-    witness(query=2,direct=0) requires query<=4 && direct<=1
-    ensures result==select(query==0,0,select(direct==1,1,
-        select(query==1,2,select(query==2,3,select(query==4,2,0)))))
-{
-    return select(query==0,0,select(direct==1,1,
-        select(query==1,2,select(query==2,3,select(query==4,2,0)))));
 }
 
 // Only a missing representative permits one more lookup at this index.
