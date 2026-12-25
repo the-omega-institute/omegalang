@@ -3185,7 +3185,7 @@ impl<'a> BackendFunction<'a> {
         -> Result<TraceProgram<'a>, ValidationError>
     {
         self.validate(#[cfg(verus_keep_ghost)] log)?;
-        let nodes = trace_nodes(self.nodes, self.predicate_len).ok_or(ValidationError::Size)?;
+        let nodes = trace_nodes(self.nodes, self.predicate_len);
         Ok(TraceProgram {
             name: self.source.name.as_str().as_bytes(),
             witness: self.witness, prefix: self.predicate_len, nodes, countdown: self.countdown,
@@ -5546,11 +5546,11 @@ impl Emission {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.kind <= 4, self.statement <= 4,
         ensures r.ready(),
-            forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,seen),
+            forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,first < at),
     ))]
-    pub fn step(&self, predicate: bool, seen: bool) -> TraceStep {
+    pub fn step(&self, predicate: bool, at: usize, first: usize) -> TraceStep {
         let (_, [record, output, sub, arity]) = generated_rewrite::omega_trace_kind([
-            self.kind, self.statement, predicate as u64, seen as u64,
+            self.kind, self.statement, predicate as u64, at as u64, first as u64,
         ]);
         TraceStep { args: self.args, record, arity: arity as usize, output, sub: sub == 1 }
     }
@@ -11968,15 +11968,14 @@ fn trace_entry(n: Node, i: usize, prefix: usize) -> (Emission, NodeKey) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_some() == (nodes.len() <= 4096),
-        r.is_some() ==> r.unwrap().len() == nodes.len(),
-        r.is_some() ==> forall|j:int| 0 <= j < nodes.len() ==> {
-            let row = #[trigger] r.unwrap()@[j];
+    requires nodes.len() <= 4096,
+    ensures r.len() == nodes.len(),
+        forall|j:int| 0 <= j < nodes.len() ==> {
+            let row = #[trigger] r@[j];
             row.plans(nodes[j], j < prefix, repeated_word(nodes@, prefix, j))
         },
 ))]
-pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
-    if nodes.len() > 4096 { return None; }
+pub(crate) fn trace_nodes(nodes: &[Node], prefix: usize) -> Vec<TraceStep> {
     let mut words = node_index();
     let mut out: Vec<TraceStep> = Vec::with_capacity(nodes.len());
     let mut i = 0usize;
@@ -11993,12 +11992,12 @@ pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((nodes.len() - i,));
         let Some((index,id,predicate,next)) = node_step(0,i,nodes.len(),prefix) else {
-            return Some(out);
+            return out;
         };
         let (plan, k) = trace_entry(nodes[index], id, prefix);
         #[cfg(verus_keep_ghost)]
         let before: Ghost<Seq<(NodeKey,usize)>> = verus_exec_expr!(Ghost(words.entries()));
-        let seen = if k[0] == 0 { false } else {
+        let first = if k[0] == 0 { id } else {
             let slot = words.first(k, id);
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -12007,13 +12006,13 @@ pub fn trace_nodes(nodes: &[Node], prefix: usize) -> Option<Vec<TraceStep>> {
                     assert(slot < i);
                 }
             }
-            slot != i
+            slot
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            history_step(nodes@, prefix, i, k, before@, words.entries(), seen);
+            history_step(nodes@, prefix, i, k, before@, words.entries(), first < i);
         }
-        out.push(plan.step(predicate, seen));
+        out.push(plan.step(predicate, id, first));
         i = next;
     }
 }

@@ -1573,7 +1573,12 @@ only body limbs. It keeps the operation and the first three pairs, including
 the incoming bit. Padding cannot replace that bit. For example, two inputs
 that happen to hold MAX have different
 keys when each is added to 1. A low word and its carry have the same key,
-even if other nodes intervene. Verus proves for the entire supplied SSA
+even if other nodes intervene. Rust supplies the current node index and
+the first index stored for the key. For a new key both indices are the
+current index. `trace_kind` shares the two arithmetic records only when
+the first index precedes the current body limb. The same size check
+that admits the function to validation bounds this traversal at 4,096
+nodes. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
 same sources and operation. The lookup uses the existing nine-word index.
 
