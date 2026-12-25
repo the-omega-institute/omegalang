@@ -240,19 +240,3 @@ fn clause(pair:U64,done:U64,mode:U64) -> U64
     let rest=select(pair==1,select(done==2,select(mode==1,3,0),finish),0);
     return select(done==0,begin,select(done==1,switch,rest));
 }
-
-// Keep the shared SSA length on the success and complement reads.
-// The complement only checks the exchanged binding. The last field
-// requests another read (0), the live value (1) or the saved success (2).
-fn contract(pair:U64,done:U64,mode:U64) -> Reg[5]
-    witness(pair=1,done=1,mode=4) requires pair<=1 && done<=3 && mode<=4
-    ensures result==[clause(pair,done,mode),select(clause(pair,done,mode)==2,1,0),
-        select(clause(pair,done,mode)==1,1,select(clause(pair,done,mode)==3,2,0)),
-        select(clause(pair,done,mode)==1,1,select(clause(pair,done,mode)==2,1,0)),
-        select(clause(pair,done,mode)==4,1+pair,0)]
-{
-    let next=clause(pair,done,mode);
-    let swap=select(next==2,1,0);
-    let dest=select(next==1,1,select(next==3,2,0));
-    return [next,swap,dest,select(next==1,1,swap),select(next==4,1+pair,0)];
-}
