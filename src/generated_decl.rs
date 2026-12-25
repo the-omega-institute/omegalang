@@ -472,32 +472,6 @@ pub fn omega_regroup(x: [u64; 7]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 3u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (3u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
-                let t1 = if (x[0] as int) <= (3u64 as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { t1 as int };
-                let t3 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
-                let t4 = (t3 as int) + (1u64 as int);
-                let t5 = (t3 as int) + (2u64 as int);
-                let t6 = if (x[0] as int) <= (1u64 as int) { t5 as int } else { 0u64 as int };
-                r.1[0] == t3 && r.1[1] == t4 && r.1[2] == t6
-            },
-))]
-pub fn omega_window(x: [u64; 1]) -> (bool, [u64; 3]) {
-    assert!(x[0] <= 3u64);
-    let t0 = if 3u64 <= x[0] { 1u64 } else { 0u64 };
-    let t1 = if x[0] <= 3u64 { t0 } else { 0u64 };
-    let t2 = 1u64;
-    let t3 = if x[0] <= 0u64 { t2 } else { t1 };
-    let t4 = t3.checked_add(1u64).unwrap();
-    let t5 = t3.checked_add(2u64).unwrap();
-    let t6 = if x[0] <= 1u64 { t5 } else { 0u64 };
-    (true, [t3, t4, t6])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[2] <= 1u64 && x[3] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {

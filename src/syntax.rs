@@ -11979,7 +11979,7 @@ impl Symbols<Type> {
     }
 }
 
-enum Field<'a> { Parameter(&'a str), Output(usize,usize) }
+enum Field<'a> { Parameter(&'a str), Output { at: usize, open: usize, pair: bool } }
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11990,7 +11990,8 @@ impl<'a> Cursor<'a> {
             match r {
                 Ok(Field::Parameter(name)) => field_start(old(self).tokens@,binding,prior,name)
                     && final(self).position == old(self).position + (if prior == 0 { 3int } else { 2 }),
-                Ok(Field::Output(i,j)) => prior >= 2 && i == prior - 2 && j == i+1
+                Ok(Field::Output { at,open,pair }) =>
+                    prior >= 2 && at == prior - 2 && open == at+1 && pair == (prior == 3)
                     && *old(self) == *final(self),
                 _ => prior <= 1,
             },
@@ -11999,9 +12000,9 @@ impl<'a> Cursor<'a> {
         -> Result<Field<'a>,SignatureError<'a>>
     {
         let ts = self.tokens;
-        let [offset,second,span] = generated_decl::omega_window([prior]).1;
+        let [pair,offset,second,span] = generated_tokens::omega_signature_window([prior]).1;
         let (i,j) = (offset as usize,second as usize);
-        if span == 0 { return Ok(Field::Output(i,j)); }
+        if span == 0 { return Ok(Field::Output { at: i, open: j, pair: pair == 1 }); }
         let name = if i < ts.len() { ts[i].raw } else { "" };
         let id = if i < ts.len() {
             identifier(ts[i].kind, ts[i].operand, bound_spelling(name, binding))
@@ -12241,8 +12242,7 @@ impl<'a> Cursor<'a> {
                     used = seen;
                     prior = action;
                 }
-                Field::Output(at,open) => {
-                    let pair = at != 0;
+                Field::Output { at,open,pair } => {
                     let given = match self.after_result(at,open) {
                         Ok(given) => given,
                         Err((mark,i)) => return Err(SignatureError::Mark(mark,

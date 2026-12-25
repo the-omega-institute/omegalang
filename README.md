@@ -799,7 +799,10 @@ decoded number, token marks, host index limit and branch mode. It reads
 the selected value or builds the dynamic selection in SSA.
 
 The function name uses the same binder as the parameter names. The
-[opening rule](bootstrap/body.omega) tests the exact count, register tag,
+[signature window](bootstrap/tokens.omega) supplies the field offsets and
+the return shape together. The body reader uses that shape after the
+witness has been read. The [opening rule](bootstrap/body.omega) tests the
+exact count, register tag,
 word count and bit width for a single state parameter.
 [Omega](bootstrap/decl.omega) directs one loop from the signature through
 function assembly. It reads explicit conditions, skips empty tables of
