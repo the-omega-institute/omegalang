@@ -130,13 +130,13 @@ The live width of the final word still applies to unused results.
 
 The [front end](bootstrap/expr.omega) uses the [slot step](bootstrap/operand.omega)
 to visit each word and the [live width](bootstrap/decl.omega) of that word.
-For addition and subtraction, `limb_plan` specifies the value node, optional
+For addition and subtraction, `limb_plan` lists the ordered actions for the value node, optional
 flag node, incoming flag source, width at binding, final carry or borrow
-check, partial top width and initial flag. Omega supplies zero for the first
+check and partial top width. The initial request uses zero for the first
 carry or borrow. Later words read the flag bound on the previous word.
 For example, the second word of a 65-bit
 subtraction reads the first borrow, checks the last borrow and then
-checks that the top word fits one bit. Rust binds the requested nodes
+checks that the top word fits one bit. Rust reads the action list, binds the requested nodes
 in order and stops at the first error. [Verus](src/syntax.rs) checks
 the resulting chain and the order and targets of the final checks.
 The [comparison rules](bootstrap/body.omega) request the high subtraction
