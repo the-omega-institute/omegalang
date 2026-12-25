@@ -4,8 +4,6 @@ use vstd::prelude::*;
 use super::ir::*;
 #[path = "generated_decl.rs"]
 pub(crate) mod generated_decl;
-#[path = "generated_operand.rs"]
-pub mod generated_operand;
 #[path = "lexer.rs"]
 pub mod lexer;
 pub use self::lexer::*;
@@ -5710,17 +5708,6 @@ pub fn fresh_state(alias: bool, known: bool) -> bool {
     generated_operand::omega_fresh([alias as u64, known as u64]).1[0] == 1
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= count,
-    ensures r.is_none() == (done == count),
-        r.is_some() ==> r.unwrap().0 < count && r.unwrap().1 == done + 1 &&
-            (if reverse { r.unwrap().0 + done + 1 == count } else { r.unwrap().0 == done }),
-))]
-pub fn operand_step(count: usize, done: usize, reverse: bool) -> Option<(usize,usize)> {
-    let (_, [_, next, _, pos]) = generated_operand::omega_step([count as u64, done as u64, reverse as u64, 0]);
-    if next == 0 { None } else { Some((pos as usize, next as usize)) }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum CallItem {
     Argument(u64, usize), Close(u64), Node(usize), Premise(usize), Check(usize), Result(usize),
@@ -9397,15 +9384,21 @@ impl Checks {
     ))]
     pub(crate) fn ordered(&self) -> Vec<Check> {
         let mut out = Vec::with_capacity(self.order.len());
-        while out.len() < self.order.len() {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 self.valid(), out.len() <= self.order.len(),
                 verus_proof_expr!(forall|i:int| 0 <= i < out.len() ==> #[trigger] out@[i] == self.reasons@[self.order@[i] as int]),
             ]);
             #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                out.len() == self.order.len(),
+                verus_proof_expr!(forall|i:int| 0 <= i < out.len() ==> #[trigger] out@[i] == self.reasons@[self.order@[i] as int]),
+            ]);
+            #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((self.order.len()-out.len(),));
-            let slot = self.order[out.len()] as usize;
+            let Some((i, _)) = operand_step(self.order.len(), out.len(), Walk::Checks) else { break };
+            let slot = self.order[i] as usize;
             out.push(self.reasons[slot]);
         }
         #[cfg(verus_keep_ghost)]
@@ -10358,7 +10351,8 @@ impl Table<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(count - done + 1),));
-            let Some((pos,next)) = operand_step(count, done, reverse) else { return Ok((word, bits)); };
+            let walk = if reverse { Walk::Reverse } else { Walk::Forward };
+            let Some((pos,next)) = operand_step(count, done, walk) else { return Ok((word, bits)); };
             let node = lookup_node(axis, pos as u64, self.at(pos), word);
             word = match host.bind(node, None) {
                 Ok(a) => a,
