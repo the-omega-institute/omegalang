@@ -2519,6 +2519,8 @@ MM1 pair. Each Rust writer appends one file to the same list. Verus
 checks the complete ordered delivery and that later writes preserve the proof pair.
 The proof action carries the named MM0, MM1 and MMB destinations. The
 full compiler uses those same destinations when compiling a replay segment.
+The [finite artifact templates](bootstrap/program.omega) use the finite
+output IDs to name each circuit, witness, LRAT proof and substitution file.
 
 ### Deliver the rebuilt compiler
 

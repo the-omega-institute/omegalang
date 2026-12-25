@@ -1251,6 +1251,18 @@ fn zero_difference_rejects_lookalikes_and_preserves_intermediate_obligations() {
 
 #[test]
 fn finite_files_keep_shared_lemma_between_interleaved_functions() {
+    let fields = ["rescale"];
+    let expected = [
+        "rescale.before.ocirc", "rescale.os01", "xor-self.ocirc", "xor-self.witness",
+        "xor-self.lrat", "rescale.ocirc", "rescale.lrat", "rescale.witness",
+    ];
+    for (slot, want) in (1..=8).zip(expected) {
+        let named = column::finite_path([slot, 0]).1[0] == u64::from(b'@');
+        assert_eq!(
+            emit::expand(column::finite_path, slot, &fields[..usize::from(named)]),
+            want,
+        );
+    }
     for flags in 0..32 {
         let mut seen = false;
         let mut published = Vec::new();

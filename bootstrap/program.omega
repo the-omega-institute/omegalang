@@ -1,5 +1,17 @@
 module compiler::program;
 
+// File names follow the finite output IDs. A function name fills @.
+fn finite_rows(i:U64) -> Reg[8]
+    witness(i=0) requires i<=128
+    ensures result==[byte(i,"@.before.ocirc"),byte(i,"@.os01"),
+        byte(i,"xor-self.ocirc"),byte(i,"xor-self.witness"),byte(i,"xor-self.lrat"),
+        byte(i,"@.ocirc"),byte(i,"@.lrat"),byte(i,"@.witness")]
+{
+    return [byte(i,"@.before.ocirc"),byte(i,"@.os01"),
+        byte(i,"xor-self.ocirc"),byte(i,"xor-self.witness"),byte(i,"xor-self.lrat"),
+        byte(i,"@.ocirc"),byte(i,"@.lrat"),byte(i,"@.witness")];
+}
+
 // Standalone (0), library (1) and proofs (3) visit definitions in order.
 // The driver (2) only dispatches to the library.
 fn definitions(mode:U64) -> U64

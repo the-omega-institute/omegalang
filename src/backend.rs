@@ -4125,6 +4125,33 @@ pub fn finite_files(changed: bool, seen: bool) -> (bool, [u64; 8]) {
     (next == 1, [a,b,c,d,e,f,g,h])
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn finite_path_row(slot: u64) -> Seq<u8> {
+        match slot {
+            1 => seq![b'@', b'.', b'b', b'e', b'f', b'o', b'r', b'e', b'.', b'o', b'c', b'i', b'r', b'c'],
+            2 => seq![b'@', b'.', b'o', b's', b'0', b'1'],
+            3 => seq![b'x', b'o', b'r', b'-', b's', b'e', b'l', b'f', b'.', b'o', b'c', b'i', b'r', b'c'],
+            4 => seq![b'x', b'o', b'r', b'-', b's', b'e', b'l', b'f', b'.', b'w', b'i', b't', b'n', b'e', b's', b's'],
+            5 => seq![b'x', b'o', b'r', b'-', b's', b'e', b'l', b'f', b'.', b'l', b'r', b'a', b't'],
+            6 => seq![b'@', b'.', b'o', b'c', b'i', b'r', b'c'],
+            7 => seq![b'@', b'.', b'l', b'r', b'a', b't'],
+            _ => seq![b'@', b'.', b'w', b'i', b't', b'n', b'e', b's', b's'],
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= slot <= 8, offset <= 128,
+    ensures r.0, r.1[0] == (if offset < finite_path_row(slot).len() {
+        finite_path_row(slot)[offset as int] as u64
+    } else { 0u64 }),
+))]
+pub fn finite_path([slot, offset]: [u64; 2]) -> (bool, [u64; 1]) {
+    let (ok, rows) = generated_program::omega_finite_rows([offset]);
+    (ok, [rows[(slot - 1) as usize]])
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires nodes <= i64::MAX, checks <= i64::MAX, active <= cases,
     ensures

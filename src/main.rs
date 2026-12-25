@@ -145,7 +145,7 @@ fn differential(
     )
 }
 
-// verus-boundary 063e83c62f043177fab5ea974dbdd80f36762c191d8c808de3773ba5a3b49704 Verify a finite certificate through L0 and stage its planned files.
+// verus-boundary 35e4ea90616f58d770304515a73ec4b2e862fc6c924abaf4c117dc02c3d2da12 Verify a finite certificate through L0 and stage its planned files.
 fn checked_bundle(
     unit: &column::BackendFunction<'_>,
     dest: &Path,
@@ -158,18 +158,21 @@ fn checked_bundle(
     let (seen, files) = column::finite_files(b.substitution.is_some(), *rule_written);
     for slot in files {
         let substitution = || b.substitution.as_ref().ok_or("PROOF_GAP: missing OS01 substitution");
-        let (name, data): (String, &[u8]) = match slot {
+        let data: &[u8] = match slot {
             0 => continue,
-            1 => (format!("{}.before.ocirc", f.name), &substitution()?.before),
-            2 => (format!("{}.os01", f.name), &substitution()?.plan),
-            3 => ("xor-self.ocirc".into(), &substitution()?.lemma),
-            4 => ("xor-self.witness".into(), finite::LEMMA_WITNESS),
-            5 => ("xor-self.lrat".into(), &substitution()?.lrat),
-            6 => (format!("{}.ocirc", f.name), &b.ocirc),
-            7 => (format!("{}.lrat", f.name), &b.lrat),
-            8 => (format!("{}.witness", f.name), &b.witness),
+            1 => &substitution()?.before,
+            2 => &substitution()?.plan,
+            3 => &substitution()?.lemma,
+            4 => finite::LEMMA_WITNESS,
+            5 => &substitution()?.lrat,
+            6 => &b.ocirc,
+            7 => &b.lrat,
+            8 => &b.witness,
             _ => return Err("PROOF_GAP: invalid finite file slot".into()),
         };
+        let fields = [f.name.as_str()];
+        let named = column::finite_path([slot, 0]).1[0] == u64::from(b'@');
+        let name = emit::expand(column::finite_path, slot, &fields[..usize::from(named)]);
         fs::write(dest.join(name), data).map_err(io)?;
     }
     *rule_written = seen;
