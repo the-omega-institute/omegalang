@@ -1,0 +1,161 @@
+module compiler::interval;
+
+fn select_join(order:U64,on:Reg[2],off:Reg[2]) -> Reg[2]
+    witness(order=0,on=[3,8],off=[4,7])
+    requires order<=2
+    ensures result==[
+        select(order==1,on[0],select(order<=0,select(on[0]<=off[0],on[0],off[0]),off[0])),
+        select(order==1,on[1],select(order<=0,select(on[1]<=off[1],off[1],on[1]),off[1]))]
+{
+    let low=select(on[0]<=off[0],on[0],off[0]);
+    let high=select(on[1]<=off[1],off[1],on[1]);
+    return [select(order==1,on[0],select(order<=0,low,off[0])),
+        select(order==1,on[1],select(order<=0,high,off[1]))];
+}
+
+// 0 leaves the endpoint unchanged. 1 and 2 take a saturating step.
+fn neighbour(x:U64,step:U64) -> U64
+    witness(x=7,step=1) requires step<=2
+    ensures result==select(step==1,select(x<=0,1,x)-1,select(step==2,
+        select(x<=18446744073709551614,x,18446744073709551614)+1,x))
+{
+    let prev=select(x<=0,1,x)-1;
+    let next=select(x<=18446744073709551614,x,18446744073709551614)+1;
+    return select(step==1,prev,select(step==2,next,x));
+}
+
+// Reject a conflicting interval before drawing. At a singleton,
+// even the neighbouring cases use the only available endpoint.
+fn sample_pick(mode:U64,lo:U64,hi:U64) -> Reg[2]
+    witness(mode=3,lo=2,hi=5) requires 1<=mode && mode<=5
+    ensures result==[select(lo<=hi,select(mode==5,2,1),0),
+        select(hi<=lo,lo,select(mode==2,hi,select(mode==3,neighbour(lo,2),select(mode==4,neighbour(hi,1),lo))))]
+{
+    let point=select(mode==2,hi,select(mode==3,neighbour(lo,2),select(mode==4,neighbour(hi,1),lo)));
+    return [select(lo<=hi,select(mode==5,2,1),0),select(hi<=lo,lo,point)];
+}
+
+// 2^64 is the origin. In the outer bands one step can at most reach
+// the adjacent boundary, so only the middle band needs an adjustment.
+fn clamp(value:Nat[128],step:U64) -> U64
+    witness(value=[7,1],step=1) requires step<=2
+    ensures result==select(value[1]==1,neighbour(value[0],step),select(value[1]<=0,0,18446744073709551615))
+{
+    return select(value[1]==1,neighbour(value[0],step),select(value[1]<=0,0,18446744073709551615));
+}
+
+// Every bound carries a high word of one. Each offset has a zero high word.
+fn shift(bound:Nat[128],from:Nat[128],to:Nat[128],step:U64) -> U64
+    witness(bound=[7,1],from=[3,0],to=[6,0],step=1)
+    requires 1<=bound[1] && bound[1]<=1 && from[1]<=0 && to[1]<=0 && step<=2
+    ensures result==clamp((bound-from)+to,step)
+{
+    return clamp((bound-from)+to,step);
+}
+
+// A matching base may tighten the endpoint. The other endpoint is
+// independent, even if both arm keys happen to have the same payload.
+fn floor(same:U64,lo:U64,bound:U64) -> U64
+    witness(same=1,lo=1,bound=5) requires same<=1
+    ensures result==select(same==1,select(lo<=bound,bound,lo),lo)
+{
+    return select(same==1,select(lo<=bound,bound,lo),lo);
+}
+fn ceiling(same:U64,hi:U64,bound:U64) -> U64
+    witness(same=1,hi=7,bound=5) requires same<=1
+    ensures result==select(same==1,select(hi<=bound,hi,bound),hi)
+{
+    return select(same==1,select(hi<=bound,hi,bound),hi);
+}
+
+// left <= right. Retain the inclusive interval and turn the operands
+// around for right < left. Only endpoints receive a high word of one.
+fn choice_true(order:U64,m:Reg[4],al:Nat[128],bh:Nat[128],b:Nat[128],a:Nat[128],
+    t:Nat[128],on:Reg[2],bl:U64,ah:U64,f:U64,off:Reg[2]) -> Reg[17]
+    witness(order=0,m=[0,1,0,1],al=[1,1],bh=[4,1],b=[0,0],a=[1,0],
+        t=[0,0],on=[0,4],bl=4,ah=5,f=0,off=[4,4])
+    requires order<=2 && m[0]<=1 && m[1]<=1 && m[2]<=1 && m[3]<=1
+        && 1<=al[1] && al[1]<=1 && 1<=bh[1] && bh[1]<=1 && a[1]<=0 && b[1]<=0 && t[1]<=0
+    ensures result==[order,floor(m[0],on[0],shift(al,b,t,0)),ceiling(m[1],on[1],shift(bh,a,t,0)),
+        m[2],m[3],bl,1,ah,1,a[0],0,b[0],0,f,0,off[0],off[1]]
+{
+    let low=floor(m[0],on[0],shift(al,b,t,0));
+    let high=ceiling(m[1],on[1],shift(bh,a,t,0));
+    return [order,low,high,m[2],m[3],bl,1,ah,1,a[0],0,b[0],0,f,0,off[0],off[1]];
+}
+
+// right < left. Tighten by one at each end before joining both arms.
+fn choice_range(order:U64,on:Reg[2],m:Reg[2],bl:Nat[128],ah:Nat[128],
+    a:Nat[128],b:Nat[128],f:Nat[128],off:Reg[2]) -> Reg[2]
+    witness(order=0,on=[0,3],m=[0,1],bl=[4,1],ah=[5,1],a=[1,0],b=[0,0],f=[0,0],off=[4,4])
+    requires order<=2 && m[0]<=1 && m[1]<=1 && 1<=bl[1] && bl[1]<=1
+        && 1<=ah[1] && ah[1]<=1 && a[1]<=0 && b[1]<=0 && f[1]<=0
+    ensures result==select_join(order,on,
+        [floor(m[0],off[0],shift(bl,a,f,2)),ceiling(m[1],off[1],shift(ah,b,f,1))])
+{
+    let low=floor(m[0],off[0],shift(bl,a,f,2));
+    let high=ceiling(m[1],off[1],shift(ah,b,f,1));
+    return select_join(order,on,[low,high]);
+}
+
+// The minuend has a bias of 2^64, shared with selection limits.
+// Pair the lower endpoint with the upper endpoint of the other range.
+fn extremes(al:Nat[128],ah:Nat[128],bl:Nat[128],bh:Nat[128]) -> Reg[3]
+    witness(al=[5,1],ah=[5,1],bl=[0,0],bh=[5,0])
+    requires 1<=al[1] && al[1]<=1 && 1<=ah[1] && ah[1]<=1 && bl[1]<=0 && bh[1]<=0
+    ensures result==[clamp(al+bl,0),clamp(al-bh,0),clamp(ah-bl,0)]
+{
+    return [clamp(al+bl,0),clamp(al-bh,0),clamp(ah-bl,0)];
+}
+
+// Keep the high word so a carry into the next limb remains visible.
+fn full_sum(x:Nat[128],y:Nat[128],c:Nat[128]) -> Nat[128]
+    witness(x=[18446744073709551615,0],y=[0,0],c=[1,0])
+    requires x[1]<=0 && y[1]<=0 && c[1]<=0
+    ensures result==x+y+c
+{
+    return x+y+c;
+}
+
+// Forms match wiring.arithmetic: exact word, low limb, outgoing flag.
+// total holds both words of the maximum sum, including carry.
+// span holds the minimum sum and the two clamped differences.
+// Errors 1/2/3 mean overflow, unproved subtraction, invalid carry.
+fn arithmetic_bound(sub:U64,form:U64,first:U64,carry:U64,ordered:U64,total:Nat[128],
+    span:Reg[3]) -> Reg[3]
+    witness(sub=1,form=2,first=12,carry=1,ordered=0,total=[17,0],span=[3,0,11])
+    requires sub<=1 && form<=2 && ordered<=1
+    ensures result==[
+        select(carry<=1,select(form<=0,select(sub==1,select(ordered==1,0,2),select(total[1]<=0,0,1)),0),3),
+        select(form<=0,select(sub==1,span[1],span[0]),0),
+        select(form==2,select(sub==1,select(ordered==1,0,1),total[1]),
+            select(select(sub==1,select(ordered==1,0,1),total[1])<=0,
+                select(sub==1,select(form<=0,span[2],first),total[0]),18446744073709551615))]
+{
+    let flag=select(sub==1,select(ordered==1,0,1),total[1]);
+    let exact=select(sub==1,select(ordered==1,0,2),select(total[1]<=0,0,1));
+    let low=select(form<=0,select(sub==1,span[1],span[0]),0);
+    let high=select(sub==1,select(form<=0,span[2],first),total[0]);
+    let word=select(flag<=0,high,18446744073709551615);
+    return [select(carry<=1,select(form<=0,exact,0),3),low,select(form==2,flag,word)];
+}
+
+fn arithmetic_range(sub:U64,form:U64,ordered:U64,al:Nat[128],ah:Nat[128],
+    bl:Nat[128],bh:Nat[128],high:Nat[128],c:Nat[128]) -> Reg[3]
+    witness(sub=0,form=1,ordered=0,al=[1,1],ah=[18446744073709551615,1],
+        bl=[0,0],bh=[2,0],high=[18446744073709551615,0],c=[1,0])
+    requires sub<=1 && form<=2 && ordered<=1 && 1<=al[1] && al[1]<=1 && 1<=ah[1] && ah[1]<=1
+        && bl[1]<=0 && bh[1]<=0 && high[1]<=0 && c[1]<=0 && high[0]<=ah[0] && ah[0]<=high[0]
+    ensures result==arithmetic_bound(sub,form,ah[0],c[0],ordered,full_sum(high,bh,c),extremes(al,ah,bl,bh))
+{
+    return arithmetic_bound(sub,form,ah[0],c[0],ordered,full_sum(high,bh,c),extremes(al,ah,bl,bh));
+}
+
+// Use the same biased lower sum as the arithmetic rule.
+fn debit(same:U64,other:Nat[128],lo:Nat[128],hi:U64) -> U64
+    witness(same=0,other=[1,1],lo=[3,0],hi=7)
+    requires same<=1 && 1<=other[1] && other[1]<=1 && lo[1]<=0
+    ensures result==select(same==1,0,select(hi<=clamp(other+lo,0),0,1))
+{
+    return select(same==1,0,select(hi<=clamp(other+lo,0),0,1));
+}

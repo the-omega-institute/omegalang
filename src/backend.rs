@@ -8,6 +8,8 @@ mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
 use super::ir::*;
+#[path = "generated_interval.rs"]
+pub mod generated_interval;
 #[path = "generated_program.rs"]
 mod generated_program;
 #[path = "generated_rust.rs"]
@@ -2326,17 +2328,6 @@ verus! {
     }
 }
 
-// The high word of one biases both left endpoints by 2^64. Omega
-// subtracts without wrapping and clamps each result back to a word.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r[0] == if a.lo + b.lo > u64::MAX { u64::MAX as int } else { a.lo + b.lo },
-        r[1] == if a.lo < b.hi { 0int } else { a.lo - b.hi },
-        r[2] == if a.hi < b.lo { 0int } else { a.hi - b.lo },
-))]
-fn arithmetic_extremes(a: Interval, b: Interval) -> [u64;3] {
-    generated_word::omega_extremes([a.lo,1,a.hi,1,b.lo,0,b.hi,0]).1
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires plan.sub <= 1, plan.form <= 2, plan.form == 0 ==> args[2].range.hi == 0,
     ensures word_rule(if plan.sub == 1 { Op::Sub } else { Op::Add },
@@ -2346,13 +2337,11 @@ fn arithmetic_extremes(a: Interval, b: Interval) -> [u64;3] {
 fn arithmetic_bound(plan: &Inspection, args: &[Term;4], ordered: bool)
     -> Result<Interval,u64>
 {
-    let (a,b,carry) = (args[0].range,args[1].range,args[2].range.hi);
-    let [sum, upper] = generated_wiring::omega_full_sum([a.hi,0,b.hi,0,carry,0]).1;
-    let [floor, lo, hi] = arithmetic_extremes(a,b);
-    let (_, [error, lo, hi]) = generated_word::omega_arithmetic_bound([
-        plan.sub, plan.form, a.hi, carry, ordered as u64, sum, upper,
-        floor, lo, hi,
+    let (a,b,c) = (args[0].range,args[1].range,args[2].range);
+    let (_, inputs) = generated_word::omega_arithmetic_inputs([
+        plan.sub, plan.form, ordered as u64, a.lo, a.hi, b.lo, b.hi, c.lo, c.hi,
     ]);
+    let (_, [error, lo, hi]) = generated_interval::omega_arithmetic_range(inputs);
     if error == 0 { Ok(Interval { lo, hi }) } else { Err(error) }
 }
 
@@ -3653,12 +3642,9 @@ pub(crate) fn debit_input(node: Node, other: Atom, rs: &[Interval]) -> Option<At
     let (_, sum, paid, _, _) = node.ordered();
     let a = input_range(other, rs);
     let b = input_range(paid, rs);
-    let total = Interval { lo: arithmetic_extremes(a,b)[0], hi: u64::MAX };
-    if covered((paid, b), (sum, total), false, false, 0) {
-        None
-    } else {
-        Some(paid)
-    }
+    let (x,y) = (key(sum),key(paid));
+    let (_, inputs) = generated_word::omega_debit_inputs([x.0,x.1,y.0,y.1,a.lo,a.hi,b.lo,b.hi]);
+    if generated_interval::omega_debit(inputs).1[0] == 1 { Some(paid) } else { None }
 }
 
 
@@ -3671,8 +3657,8 @@ pub fn term(atom: Atom, range: Interval, source: Option<Node>) -> Term {
     let (base, add) = if let Some(node) = source {
         let (tag, a, b, _, _) = node.ordered();
         let (x, y) = (key(a), key(b));
-        let slot = generated_word::omega_offset_source([tag, x.0, y.0]).1[0] as usize;
-        [(atom, 0), (a, y.1), (b, x.1)][slot]
+        let (_, [slot,offset]) = generated_word::omega_offset_source([tag,x.0,x.1,y.0,y.1]);
+        ([atom,a,b][slot as usize],offset)
     } else { (atom, 0) };
     Term { base, add, range }
 }
@@ -3686,43 +3672,30 @@ verus! {
     spec fn upper_endpoint(hi: int, same: bool, bound: int) -> int {
         if !same || hi <= bound { hi } else if bound < 0 { 0 } else { bound }
     }
-}
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures {
+    // The specification reads the original four SSA operands. In particular
+    // neither a matching payload nor a matching offset identifies a base.
+    pub closed spec fn choice_limits(args: [Term;4], r: Interval) -> bool {
         let (a,b,y,n) = (args[0],args[1],args[2],args[3]);
-        &&& r[0] == lower_endpoint(y.range.lo as int, y.base == b.base, a.range.lo + y.add - b.add)
-        &&& r[1] == upper_endpoint(y.range.hi as int, y.base == a.base, b.range.hi + y.add - a.add)
-        &&& r[2] == lower_endpoint(n.range.lo as int, n.base == a.base, b.range.lo + n.add - a.add + 1)
-        &&& r[3] == upper_endpoint(n.range.hi as int, n.base == b.base, a.range.hi + n.add - b.add - 1)
-    },
-))]
-fn select_caps(args: &[Term;4]) -> [u64;4] {
-    let [left,right,yes,no] = *args;
-    let (a,b,y,n) = (key(left.base),key(right.base),key(yes.base),key(no.base));
-    // A high word of one lets either offset be subtracted without wrapping.
-    let [on_lo,on_hi] = generated_word::omega_on_caps([
-        a.0, a.1, b.0, b.1, y.0, y.1,
-        left.range.lo, 1, left.range.hi, 1, right.range.lo, 1, right.range.hi, 1,
-        left.add, 0, right.add, 0, yes.add, 0, yes.range.lo, yes.range.hi,
-    ]).1;
-    let [off_lo,off_hi] = generated_word::omega_off_caps([
-        a.0, a.1, b.0, b.1, n.0, n.1,
-        left.range.lo, 1, left.range.hi, 1, right.range.lo, 1, right.range.hi, 1,
-        left.add, 0, right.add, 0, no.add, 0, no.range.lo, no.range.hi,
-    ]).1;
-    [on_lo,on_hi,off_lo,off_hi]
-}
+        let yl = lower_endpoint(y.range.lo as int, y.base == b.base, a.range.lo + y.add - b.add);
+        let yh = upper_endpoint(y.range.hi as int, y.base == a.base, b.range.hi + y.add - a.add);
+        let nl = lower_endpoint(n.range.lo as int, n.base == a.base, b.range.lo + n.add - a.add + 1);
+        let nh = upper_endpoint(n.range.hi as int, n.base == b.base, a.range.hi + n.add - b.add - 1);
+        if a.base == b.base {
+            if a.add <= b.add { r.lo == yl && r.hi == yh }
+            else { r.lo == nl && r.hi == nh }
+        } else if a.range.hi <= b.range.lo { r.lo == yl && r.hi == yh }
+        else if a.range.lo > b.range.hi { r.lo == nl && r.hi == nh }
+        else { r.lo == (if yl <= nl { yl } else { nl }) && r.hi == (if yh <= nh { nh } else { yh }) }
+    }
 
-#[cfg(verus_keep_ghost)]
-verus! {
     pub open spec fn value(t: Term, read: spec_fn(Atom) -> u64) -> int {
         read(t.base) + t.add
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures {
+    ensures choice_limits(args,r), {
         let (left,right,yes,no) = (args[0],args[1],args[2],args[3]);
         forall|read: spec_fn(Atom) -> u64|
             left.range.lo <= #[trigger] value(left, read) <= left.range.hi &&
@@ -3735,16 +3708,15 @@ verus! {
     },
 ))]
 pub fn select_interval(args: [Term;4]) -> Interval {
-    let (left,right) = (args[0],args[1]);
-    let [on_lo,on_hi,off_lo,off_hi] = select_caps(&args);
-    let (a, b) = (key(left.base), key(right.base));
-    let order = generated_word::omega_select_order([
-        a.0, a.1, b.0, b.1, left.add, right.add, left.range.lo, left.range.hi,
-        right.range.lo, right.range.hi,
-    ]).1[0];
-    let (_, [lo, hi]) = generated_word::omega_select_join([
-        order, on_lo, on_hi, off_lo, off_hi,
-    ]);
+    let [a,b,y,n] = args;
+    let words = operand_record([
+        a.add, a.range.lo, a.range.hi, b.add, b.range.lo, b.range.hi,
+        y.add, y.range.lo, y.range.hi, n.add, n.range.lo, n.range.hi,
+        0,0,0,0,0,0,0,0,
+    ], [a.base,b.base,y.base,n.base]);
+    let (_, inputs) = generated_word::omega_choice_inputs(words);
+    let (_, inclusive) = generated_interval::omega_choice_true(inputs);
+    let (_, [lo,hi]) = generated_interval::omega_choice_range(inclusive);
     Interval { lo, hi }
 }
 
@@ -5023,10 +4995,7 @@ pub fn sample_plan(k: usize, guards: usize) -> (u64, usize) {
         lo < hi && mode == 4 ==> r.unwrap().1 + 1 == hi,
 ))]
 pub fn sample_pick(mode: u64, lo: u64, hi: u64) -> Option<(bool, u64)> {
-    let (_, [action, point]) = generated_scout::omega_sample_pick([
-        mode, lo, hi, generated_word::omega_clamp([lo,1,2]).1[0],
-        generated_word::omega_clamp([hi,1,1]).1[0],
-    ]);
+    let (_, [action, point]) = generated_interval::omega_sample_pick([mode,lo,hi]);
     if action == 0 { None } else { Some((action == 2, point)) }
 }
 
