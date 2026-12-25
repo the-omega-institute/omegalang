@@ -4441,7 +4441,7 @@ pub fn function_plan(module: bool, countdown: bool, guard: bool, prefix: usize)
 // Each form has a fixed arity, independent of the values it carries.
 pub enum FunctionFields<'a> {
     Fixed,
-    Check(u64, Edge),
+    Check(u64, bool, Edge),
     Statements(bool, usize, &'a [Node]),
     List(u64, bool),
     Signature(&'a str, u64, u64),
@@ -4481,7 +4481,7 @@ impl<'a> BackendFunction<'a> {
                 15 => r == (19usize, FunctionFields::Number(self.countdown.unwrap().invariant)),
                 16 => r == (20usize, FunctionFields::Pair(self.countdown.unwrap().guard, self.countdown.unwrap().step)),
                 17 => r == (21usize, FunctionFields::List(12, true)),
-                19 => r == (17usize, FunctionFields::Check(10, self.checks@[item as int].0)),
+                19 => r == (17usize, FunctionFields::Check(10, true, self.checks@[item as int].0)),
                 _ => r == (22usize, FunctionFields::List(16, false)),
             },
     ))]
@@ -4490,13 +4490,13 @@ impl<'a> BackendFunction<'a> {
             Some(d) => d,
             None => Countdown { guard: 0, step: 0, exit: 0, invariant: 0 },
         };
-        let [form, template, x, y] = generated_program::omega_function_fields([
+        let [form, template, x, y, native] = generated_program::omega_function_fields([
             action, item as u64, self.inputs as u64, self.result.len() as u64,
             d.exit, d.invariant, d.guard, d.step, self.predicate_len as u64, self.nodes.len() as u64,
         ]).1;
         let fields = match form {
             0 => FunctionFields::Fixed,
-            1 => FunctionFields::Check(y, self.checks[x as usize].0),
+            1 => FunctionFields::Check(y, native != 0, self.checks[x as usize].0),
             2 => {
                 let start = x as usize;
                 let nodes = &self.nodes[start..y as usize];
@@ -4509,7 +4509,7 @@ impl<'a> BackendFunction<'a> {
                 }
                 FunctionFields::Statements(template != 0, start, nodes)
             }
-            3 => FunctionFields::List(x, y != 0),
+            3 => FunctionFields::List(x, native != 0),
             4 => FunctionFields::Signature(self.source.name.as_str(), x, y),
             5 => FunctionFields::Number(x),
             _ => FunctionFields::Pair(x, y),
@@ -10620,9 +10620,9 @@ impl<'a> BackendFunction<'a> {
             FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, Some(y)),
             FunctionFields::Number(x) => write_numbers(out, t, row, "", x, None),
             FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, Some(y)),
-            FunctionFields::Check(field, check) => {
+            FunctionFields::Check(field, native, check) => {
                 let bounds = [check];
-                self.write_list_row(out, t, row, field, true, prefix, &bounds)?;
+                self.write_list_row(out, t, row, field, native, prefix, &bounds)?;
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(ext_equal(bounds@, seq![check]));

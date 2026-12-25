@@ -4617,7 +4617,7 @@ fn rust_rows_bind_zero_values_and_split_at_both_ends() {
 
 #[test]
 fn rust_rows_bind_distinct_input_output_widths_and_both_local_checks() {
-    use column::FunctionFields::{Check, Signature};
+    use column::FunctionFields::{Check, List, Signature};
     use front::Atom::{Temp, Const};
     let fs = front::parse("module rows::pair;
         fn pair(a:Reg[2,8], b:Reg[2,8])->Reg[2,8]
@@ -4628,8 +4628,11 @@ fn rust_rows_bind_distinct_input_output_widths_and_both_local_checks() {
     let view = fs[0].backend();
     assert!(matches!(view.function_fields(11, 0), (16, Signature("pair", 4, 2))));
     assert_eq!(view.checks.len(), 2);
-    assert!(matches!(view.function_fields(19, 0), (17, Check(10, (Temp(0), Const(255))))));
-    assert!(matches!(view.function_fields(19, 1), (17, Check(10, (Temp(1), Const(255))))));
+    assert!(matches!(view.function_fields(1, 0), (8, List(10, false))));
+    assert!(matches!(view.function_fields(13, 0), (17, List(10, true))));
+    assert!(matches!(view.function_fields(17, 0), (21, List(12, true))));
+    assert!(matches!(view.function_fields(19, 0), (17, Check(10, true, (Temp(0), Const(255))))));
+    assert!(matches!(view.function_fields(19, 1), (17, Check(10, true, (Temp(1), Const(255))))));
 }
 
 #[test]
