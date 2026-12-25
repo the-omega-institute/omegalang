@@ -1048,9 +1048,13 @@ each delimiter, absolute slot, read action and narrow width. For
 names and values, preservation of prior words and limits at each step,
 consecutive SSA slots and the exact remaining tokens.
 Omitting the witness consumes no tokens and preserves the solver's layout.
-Omega selects the shift for each word's maximum and decides whether to add
-a bound. Verus checks the mask, every unsized literal and the complete
-sequence of requirements against the supplied word layout. The explicit
+For each word, Omega gives the input slot, the shift for the maximum,
+the order of the two operands and the action for a missing or present bound.
+Rust applies the shift, looks up the pair in the explicit prefix and
+appends it when requested. Verus checks the mask, every unsized literal and
+the complete sequence of requirements against the supplied word layout.
+For two 8-bit inputs with `x <= y && x <= 255`, the compiler still adds
+`y <= 255`. Both native execution and the circuit reject `[3,256]`. The explicit
 prefix keeps its order and duplicates. For an 8-bit input, only an exact
 `x <= 255` in that prefix suppresses the implicit bound. Both `255 <= x`
 and `x <= 254` keep their own meaning. Missing bounds follow in input

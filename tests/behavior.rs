@@ -10247,6 +10247,24 @@ fn bit_width_boundaries_and_explicit_input_domain() {
 }
 
 #[test]
+fn an_explicit_limit_on_x_does_not_cover_y() {
+    use column::Atom::{Const, Param};
+    let src = "fn keep(x:Nat[8],y:Nat[8])->Nat[8]
+        witness(x=3,y=255) requires x<=y && x<=255
+        ensures result==x {return x;}";
+    let f = front::parse(src).unwrap().remove(0);
+    assert_eq!(f.requires, [
+        (Param(0), Param(1)), (Param(0), Const(255)), (Param(1), Const(255)),
+    ]);
+    let b = finite::encode(&f).unwrap();
+    omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    for (y, valid) in [(255, true), (256, false)] {
+        assert_eq!(native::interpret(&f, &[3,y]).is_ok(), valid);
+        assert_eq!(b.observe(&[3,y]).is_ok(), valid);
+    }
+}
+
+#[test]
 fn implicit_bounds_compare_both_operands_and_keep_explicit_order() {
     use column::Atom::{Const, Param, Temp};
     let src = "fn keep(x:Nat[8],y:Nat[8],z:Nat[8])->Nat[8]
@@ -15198,14 +15216,23 @@ fn layout_mixed_inputs_keep_bounds_and_witness_positions() {
 
 #[test]
 fn layout_word_widths_cover_full_and_partial_storage() {
+    use column::Atom::{Const, Param};
+    let mut rows = Vec::new();
     for bits in 1..=4096u64 {
         let words = bits.div_ceil(64) as usize;
         assert_eq!(column::storage(false, 1, bits), Some((words, bits as u16)));
         for pos in 0..words {
             let used = (bits as usize - pos * 64).min(64) as u16;
             assert_eq!(column::live_width(false, bits as u16, words, pos), used);
-            assert_eq!(column::needs_bound(used, false), used < 64);
-            assert!(!column::needs_bound(used, true));
+            rows.clear();
+            let width = [(pos, used as u8)];
+            column::append_limits(&mut rows, &width);
+            assert_eq!(rows.len(), (used < 64) as usize);
+            if used < 64 {
+                assert_eq!(rows[0], (Param(pos), Const((1u64 << used) - 1)));
+            }
+            column::append_limits(&mut rows, &width);
+            assert_eq!(rows.len(), (used < 64) as usize);
         }
     }
     for bits in 1..=64 {

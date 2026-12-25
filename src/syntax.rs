@@ -7415,14 +7415,6 @@ pub fn live_width(reg: bool, bits: u16, words: usize, pos: usize) -> u16 {
     width as u16
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires bits <= 4096,
-    ensures r == (bits < 64 && !known),
-))]
-pub fn needs_bound(bits: u16, known: bool) -> bool {
-    generated_decl::omega_bound([bits as u64, known as u64]).1[0] == 1
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn word_cap(bits: u16) -> u64 {
@@ -7444,12 +7436,19 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires shift <= 64,
+    ensures r == if shift == 64 { 0 } else { u64::MAX >> shift },
+))]
+fn shifted_cap(shift: u64) -> u64 {
+    if shift == 64 { 0 } else { u64::MAX >> shift }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires bits <= 4096,
     ensures r == word_cap(bits),
 ))]
 pub fn limit(bits: u16) -> u64 {
-    let (_, [_, shift]) = generated_decl::omega_bound([bits as u64, 0]);
-    if shift == 64 { 0 } else { u64::MAX >> shift }
+    shifted_cap(generated_decl::omega_bound([bits as u64, 0]).1[2])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7506,9 +7505,12 @@ pub fn append_limits(rows: &mut Vec<(Atom, Atom)>, widths: &[(usize, u8)]) {
         verus_builtin::decreases(widths.len() - i);
         let Some((slot,_,_,next)) = node_step(0,i,widths.len(),0) else { return; };
         let (index, width) = widths[slot];
-        let pair = (Atom::Param(index), Atom::Const(limit(width as u16)));
+        let [missing, present, shift, input, left, right] =
+            generated_decl::omega_bound([width as u64, index as u64]).1;
+        let sources = [Atom::Param(input as usize), Atom::Const(shifted_cap(shift))];
+        let pair = (sources[left as usize], sources[right as usize]);
         let known = has_bound(&rows[..explicit], pair);
-        if needs_bound(width as u16, known) {
+        if [missing, present][known as usize] == 1 {
             rows.push(pair);
         }
         i = next;
