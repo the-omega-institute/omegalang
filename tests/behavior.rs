@@ -2930,26 +2930,34 @@ fn rebuilding_xor_site_records_the_comparison_before_the_selected_word() {
 }
 
 #[test]
-fn rebuilding_row_output_preserves_the_sign_and_proof_template() {
+fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
     let fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
     let f = fs.iter().find(|f| f.name == "row_output").unwrap();
     proof::validate(f).unwrap();
     let b = finite::encode(f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
-    for (x, y) in [(0, 1), (1, 1), (0, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
+    for (x, y) in [(9, 3), (3, 9), (0, 1), (1, 1), (0, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
         for sub in [false, true] {
-            let args = [1, sub as u64, x, 1, y, 0];
             let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
-            let (active, row) = native::interpret(f, &args).unwrap();
-            assert!(active);
-            assert_eq!(row[1], u64::from(exact < 0));
-            assert_eq!(row[16], if exact < 0 { 3 } else { 6 });
-            assert_eq!(u128::from(row[18]) + (u128::from(row[19]) << 64), exact.unsigned_abs());
-            assert_eq!(b.observe(&args).unwrap(), (true, row.clone()));
-            let (ok, generated) = column::generated_rewrite::omega_row_output(args);
-            assert!(ok);
-            assert_eq!(row, generated);
+            let mag = exact.unsigned_abs();
+            for slot in 0..=2 {
+                let args = [slot, sub as u64, x, 1, y, 0];
+                let (active, row) = native::interpret(f, &args).unwrap();
+                assert!(active);
+                assert_eq!(row[1], u64::from(exact < 0));
+                assert_eq!(row[10], if exact < 0 { 3 } else { 6 });
+                assert_eq!(&row[18..24], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64]);
+                assert_eq!(row[25], slot);
+                assert_eq!(b.observe(&args).unwrap(), (true, row.clone()));
+                let (ok, generated) = column::generated_rewrite::omega_row_output(args);
+                assert!(ok);
+                assert_eq!(row, generated);
+            }
         }
+    }
+    for args in [[0, 1, 9, 0, 3, 0], [1, 1, 3, 1, 9, 1], [2, 0, 3, 2, 9, 0]] {
+        assert!(native::interpret(f, &args).is_err());
+        assert!(b.observe(&args).is_err());
     }
 }
 
@@ -2975,12 +2983,12 @@ fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
                 let (active, row) = column::generated_rewrite::omega_row_output(input);
                 assert!(active);
                 let mag = exact.unsigned_abs();
-                assert_eq!(&row[18..20], &[mag as u64, (mag >> 64) as u64]);
+                assert_eq!(&row[18..24], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64]);
                 assert_eq!(row[1], u64::from(exact < 0));
-                assert_eq!(row[13], 6);
-                assert_eq!(row[16], if exact < 0 { 3 } else { 6 });
-                assert_eq!(row[20], 0);
-                let n = row[19] as i128 * radix + row[18] as i128;
+                assert_eq!(row[17], 2);
+                assert_eq!(row[10], if exact < 0 { 3 } else { 6 });
+                assert_eq!(row[24], 0);
+                let n = row[23] as i128 * radix + row[22] as i128;
                 assert_eq!(if row[1] == 1 { -n } else { n }, exact);
             }
         }
