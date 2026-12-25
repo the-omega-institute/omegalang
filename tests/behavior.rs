@@ -2539,8 +2539,11 @@ fn isolated_translation_keeps_both_width_orders_in_all_five_texts() {
         let text = source.replace("8,16",widths);
         let files = column::translate_module(&text,&front::WORDS,front::Messages,
             b"genesis\n",include_bytes!("../tactics/omega_norm.mm1")).unwrap();
-        assert_eq!(files.each_ref().map(|p| column::OUTPUTS[p.0]),
-            ["target.mm0","proof.mm1","module.rs","driver.rs","impl.rs"]);
+        assert_eq!(
+            files.iter().map(|p| column::OUTPUTS[p.0]).collect::<Vec<_>>(),
+            ["target.mm0","proof.mm1","module.rs","driver.rs","impl.rs"],
+        );
+        let files: [_; 5] = files.try_into().unwrap();
         let [target, script, lib, driver, program] = files.map(|(_,bytes)| String::from_utf8(bytes).unwrap());
         let a = format!("reflect_b{first}");
         let b = format!("reflect_b{second}");
@@ -2577,6 +2580,7 @@ fn isolated_rewrite_matches_the_full_compilers_five_texts() {
         ("driver.rs",native::file(&units,Driver)),
         ("impl.rs",native::file(&units,Program)),
     ];
+    assert_eq!(isolated.len(), expected.len());
     for ((slot,bytes),(name,text)) in isolated.into_iter().zip(expected) {
         assert_eq!(column::OUTPUTS[slot], name);
         assert_eq!(bytes, text.as_bytes(), "{name}");
@@ -3127,7 +3131,9 @@ fn trace_sources_bind_parameters_and_temporaries_with_equal_indices_separately()
 fn rebuilding_xor_site_records_the_comparison_before_the_selected_word() {
     let files = column::translate_module(include_str!("../bootstrap/rewrite.omega"),
         &front::WORDS, front::Messages, b"", include_bytes!("../tactics/omega_norm.mm1")).unwrap();
-    let [target, script, ..] = files.map(|(_, bytes)| String::from_utf8(bytes).unwrap());
+    let mut texts = files.into_iter().map(|(_, bytes)| String::from_utf8(bytes).unwrap());
+    let target = texts.next().unwrap();
+    let script = texts.next().unwrap();
     // With taut = 5 and out = 6, the first selection compares out <= taut
     // and takes out. Swapping the records in both files still proves a pair.
     let mut claims = target.lines().filter(|s| s.starts_with("theorem xor_site_")).skip(2);
