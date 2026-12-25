@@ -145,7 +145,7 @@ fn differential(
     )
 }
 
-// verus-boundary 063e83c62f043177fab5ea974dbdd80f36762c191d8c808de3773ba5a3b49704 Verify a finite certificate through L0 and stage its planned files.
+// verus-boundary 35e4ea90616f58d770304515a73ec4b2e862fc6c924abaf4c117dc02c3d2da12 Verify a finite certificate through L0 and stage its planned files.
 fn checked_bundle(
     unit: &column::BackendFunction<'_>,
     dest: &Path,
@@ -158,25 +158,28 @@ fn checked_bundle(
     let (seen, files) = column::finite_files(b.substitution.is_some(), *rule_written);
     for slot in files {
         let substitution = || b.substitution.as_ref().ok_or("PROOF_GAP: missing OS01 substitution");
-        let (name, data): (String, &[u8]) = match slot {
+        let data: &[u8] = match slot {
             0 => continue,
-            1 => (format!("{}.before.ocirc", f.name), &substitution()?.before),
-            2 => (format!("{}.os01", f.name), &substitution()?.plan),
-            3 => ("xor-self.ocirc".into(), &substitution()?.lemma),
-            4 => ("xor-self.witness".into(), finite::LEMMA_WITNESS),
-            5 => ("xor-self.lrat".into(), &substitution()?.lrat),
-            6 => (format!("{}.ocirc", f.name), &b.ocirc),
-            7 => (format!("{}.lrat", f.name), &b.lrat),
-            8 => (format!("{}.witness", f.name), &b.witness),
+            1 => &substitution()?.before,
+            2 => &substitution()?.plan,
+            3 => &substitution()?.lemma,
+            4 => finite::LEMMA_WITNESS,
+            5 => &substitution()?.lrat,
+            6 => &b.ocirc,
+            7 => &b.lrat,
+            8 => &b.witness,
             _ => return Err("PROOF_GAP: invalid finite file slot".into()),
         };
+        let fields = [f.name.as_str()];
+        let named = column::finite_path([slot, 0]).1[0] == u64::from(b'@');
+        let name = emit::expand(column::finite_path, slot, &fields[..usize::from(named)]);
         fs::write(dest.join(name), data).map_err(io)?;
     }
     *rule_written = seen;
     Ok(b)
 }
 
-// verus-boundary 80ced6fd1067b06c57c6d7458d3ddd68d7e3ca0dea542a22250bb95b344113e3 Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 3a12acd58fd7150d8ea886b80557a6138ffe0f5b3ac94cea7ba20e0f7ca28cb6 Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     units: &[column::BackendFunction],
     n: usize,
@@ -224,7 +227,7 @@ fn compare(
                         active += usize::from(compare_case(&args, &bundle)?);
                     }
                 }
-                column::CheckStage::Replay => {
+                column::CheckStage::Replay(slots) => {
                     let file = replay.take().ok_or("USAGE: missing replay path")?;
                     let prefix = std::str::from_utf8(omegamm0_core::GENESIS)
                         .map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
@@ -235,7 +238,7 @@ fn compare(
                         proof::replay(prefix, unit, rows, start, |first, pair| {
                             let part = out.join("replay").join(emit::decimal(first as u128));
                             fs::create_dir_all(&part).map_err(io)?;
-                            compile_proof(&part, plan.proof, pair)
+                            compile_proof(&part, slots, pair)
                         })
                     })?;
                 }
@@ -322,7 +325,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary 2c1a90fd127921394a70e0726b925efd53e4c91074d48b3383c84efa5e370526 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 188a09f1c1f169ab2e39a00f1dc3eda4e51bfcf629598ea4fff1e7cb3bd364d9 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join("finite").try_exists().map_err(io)?
         || o.out.join("replay").try_exists().map_err(io)?
@@ -374,7 +377,7 @@ fn build(o: Options) -> Result<Value> {
     let mut writer_at = 0;
     while let Some(writer) = plan.next_writer(&mut writer_at) {
         match writer {
-            column::Writer::Proof => {
+            column::Writer::Proof(slots) => {
                 let initial = proof::generate(prefix, &units)?;
                 let parent = o
                     .out
@@ -386,7 +389,7 @@ fn build(o: Options) -> Result<Value> {
                     .prefix("omega-")
                     .tempdir_in(parent)
                     .map_err(io)?;
-                compile_proof(temp.path(), plan.proof, initial)?;
+                compile_proof(temp.path(), slots, initial)?;
                 stage = Some(temp);
             }
             column::Writer::Rust(slot, mode) => {
@@ -408,9 +411,11 @@ fn build(o: Options) -> Result<Value> {
     Ok(report)
 }
 
-// verus-boundary 698fc3936e548bdd4226cabc9eef0401080c9fe5d57a6679c30983ed8844ff51 Invoke the proof compiler and check the resulting bytes against the exact emitted specification
-fn compile_proof(dir: &Path, slots: [usize; 3], (target, mm1): (String, String)) -> Result<()> {
-    let [spec, script, binary] = slots.map(|slot| dir.join(OUTPUTS[slot]));
+// verus-boundary ff1417b20b639d97a61002221ca3df5bcbccba1072262085b67687874285cc73 Invoke the proof compiler and check the resulting bytes against the exact emitted specification
+fn compile_proof(dir: &Path, slots: column::ProofFiles, (target, mm1): (String, String)) -> Result<()> {
+    let spec = dir.join(OUTPUTS[slots.target]);
+    let script = dir.join(OUTPUTS[slots.script]);
+    let binary = dir.join(OUTPUTS[slots.certificate]);
     fs::write(&script, mm1).map_err(io)?;
     fs::write(spec, &target).map_err(io)?;
     run(

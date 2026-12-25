@@ -1251,6 +1251,18 @@ fn zero_difference_rejects_lookalikes_and_preserves_intermediate_obligations() {
 
 #[test]
 fn finite_files_keep_shared_lemma_between_interleaved_functions() {
+    let fields = ["rescale"];
+    let expected = [
+        "rescale.before.ocirc", "rescale.os01", "xor-self.ocirc", "xor-self.witness",
+        "xor-self.lrat", "rescale.ocirc", "rescale.lrat", "rescale.witness",
+    ];
+    for (slot, want) in (1..=8).zip(expected) {
+        let named = column::finite_path([slot, 0]).1[0] == u64::from(b'@');
+        assert_eq!(
+            emit::expand(column::finite_path, slot, &fields[..usize::from(named)]),
+            want,
+        );
+    }
     for flags in 0..32 {
         let mut seen = false;
         let mut published = Vec::new();
@@ -1310,12 +1322,16 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 expected[..4].copy_from_slice(&[false, finite, module, module]);
                 let plan = column::outputs(module, finite, false, count).unwrap();
                 assert_eq!(plan.slots, expected);
-                assert_eq!(plan.proof.map(|i| column::OUTPUTS[i]), ["target.mm0","proof.mm1","proof.mmb"]);
                 use column::{RustFile::*, Writer::*};
+                let proof = column::ProofFiles { target: 4, script: 5, certificate: 6 };
+                assert_eq!(
+                    [proof.target, proof.script, proof.certificate].map(|i| column::OUTPUTS[i]),
+                    ["target.mm0", "proof.mm1", "proof.mmb"],
+                );
                 let expected_writers = if module {
-                    [Some(Proof), Some(Rust(2, Module)), Some(Rust(3, Driver)), Some(Rust(7, Program))]
+                    [Some(Proof(proof)), Some(Rust(2, Module)), Some(Rust(3, Driver)), Some(Rust(7, Program))]
                 } else {
-                    [Some(Proof), Some(Rust(7, Program)), None, None]
+                    [Some(Proof(proof)), Some(Rust(7, Program)), None, None]
                 };
                 assert_eq!(plan.writers, expected_writers);
                 let mut at = 0;
@@ -1330,8 +1346,7 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 assert_eq!(plan.stages, [finite.then_some(Circuit), Some(Sample), None, Some(Report)]);
                 if let Some(replay) = column::outputs(module, finite, true, count) {
                     assert_eq!(replay.writers, expected_writers);
-                    assert_eq!(replay.proof, plan.proof);
-                    assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay), Some(Report)]);
+                    assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay(proof)), Some(Report)]);
                 }
                 expected[0] = true;
                 assert_eq!(
@@ -2539,8 +2554,11 @@ fn isolated_translation_keeps_both_width_orders_in_all_five_texts() {
         let text = source.replace("8,16",widths);
         let files = column::translate_module(&text,&front::WORDS,front::Messages,
             b"genesis\n",include_bytes!("../tactics/omega_norm.mm1")).unwrap();
-        assert_eq!(files.each_ref().map(|p| column::OUTPUTS[p.0]),
-            ["target.mm0","proof.mm1","module.rs","driver.rs","impl.rs"]);
+        assert_eq!(
+            files.iter().map(|p| column::OUTPUTS[p.0]).collect::<Vec<_>>(),
+            ["target.mm0","proof.mm1","module.rs","driver.rs","impl.rs"],
+        );
+        let files: [_; 5] = files.try_into().unwrap();
         let [target, script, lib, driver, program] = files.map(|(_,bytes)| String::from_utf8(bytes).unwrap());
         let a = format!("reflect_b{first}");
         let b = format!("reflect_b{second}");
@@ -2577,6 +2595,7 @@ fn isolated_rewrite_matches_the_full_compilers_five_texts() {
         ("driver.rs",native::file(&units,Driver)),
         ("impl.rs",native::file(&units,Program)),
     ];
+    assert_eq!(isolated.len(), expected.len());
     for ((slot,bytes),(name,text)) in isolated.into_iter().zip(expected) {
         assert_eq!(column::OUTPUTS[slot], name);
         assert_eq!(bytes, text.as_bytes(), "{name}");
@@ -2610,7 +2629,7 @@ fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
     let plan = column::outputs(true, true, false, fs.len()).unwrap();
     let [_, lib, driver, program] = plan.writers.map(|w| match w.unwrap() {
         column::Writer::Rust(_, mode) => native::file(&units, mode),
-        column::Writer::Proof => String::new(),
+        column::Writer::Proof(_) => String::new(),
     });
     let mut positions = [0; 5];
     for (i, f) in fs.iter().enumerate() {
@@ -3127,7 +3146,9 @@ fn trace_sources_bind_parameters_and_temporaries_with_equal_indices_separately()
 fn rebuilding_xor_site_records_the_comparison_before_the_selected_word() {
     let files = column::translate_module(include_str!("../bootstrap/rewrite.omega"),
         &front::WORDS, front::Messages, b"", include_bytes!("../tactics/omega_norm.mm1")).unwrap();
-    let [target, script, ..] = files.map(|(_, bytes)| String::from_utf8(bytes).unwrap());
+    let mut texts = files.into_iter().map(|(_, bytes)| String::from_utf8(bytes).unwrap());
+    let target = texts.next().unwrap();
+    let script = texts.next().unwrap();
     // With taut = 5 and out = 6, the first selection compares out <= taut
     // and takes out. Swapping the records in both files still proves a pair.
     let mut claims = target.lines().filter(|s| s.starts_with("theorem xor_site_")).skip(2);

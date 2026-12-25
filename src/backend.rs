@@ -4125,6 +4125,33 @@ pub fn finite_files(changed: bool, seen: bool) -> (bool, [u64; 8]) {
     (next == 1, [a,b,c,d,e,f,g,h])
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn finite_path_row(slot: u64) -> Seq<u8> {
+        match slot {
+            1 => seq![b'@', b'.', b'b', b'e', b'f', b'o', b'r', b'e', b'.', b'o', b'c', b'i', b'r', b'c'],
+            2 => seq![b'@', b'.', b'o', b's', b'0', b'1'],
+            3 => seq![b'x', b'o', b'r', b'-', b's', b'e', b'l', b'f', b'.', b'o', b'c', b'i', b'r', b'c'],
+            4 => seq![b'x', b'o', b'r', b'-', b's', b'e', b'l', b'f', b'.', b'w', b'i', b't', b'n', b'e', b's', b's'],
+            5 => seq![b'x', b'o', b'r', b'-', b's', b'e', b'l', b'f', b'.', b'l', b'r', b'a', b't'],
+            6 => seq![b'@', b'.', b'o', b'c', b'i', b'r', b'c'],
+            7 => seq![b'@', b'.', b'l', b'r', b'a', b't'],
+            _ => seq![b'@', b'.', b'w', b'i', b't', b'n', b'e', b's', b's'],
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= slot <= 8, offset <= 128,
+    ensures r.0, r.1[0] == (if offset < finite_path_row(slot).len() {
+        finite_path_row(slot)[offset as int] as u64
+    } else { 0u64 }),
+))]
+pub fn finite_path([slot, offset]: [u64; 2]) -> (bool, [u64; 1]) {
+    let (ok, rows) = generated_program::omega_finite_rows([offset]);
+    (ok, [rows[(slot - 1) as usize]])
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires nodes <= i64::MAX, checks <= i64::MAX, active <= cases,
     ensures
@@ -4141,8 +4168,15 @@ pub fn coverage(nodes: usize, looped: bool, checks: usize, cases: usize, active:
     if ok == 0 { None } else { Some((count, obligations, fallback)) }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofFiles {
+    pub target: usize,
+    pub script: usize,
+    pub certificate: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Writer {
-    Proof,
+    Proof(ProofFiles),
     Rust(usize, RustFile),
 }
 
@@ -4150,7 +4184,7 @@ pub enum Writer {
 pub enum CheckStage {
     Circuit,
     Sample,
-    Replay,
+    Replay(ProofFiles),
     Report,
 }
 
@@ -4159,19 +4193,18 @@ pub enum CheckStage {
     ensures r == match code {
         1 => Some(CheckStage::Circuit),
         2 => Some(CheckStage::Sample),
-        3 => Some(CheckStage::Replay),
+        3 => Some(CheckStage::Replay(proof)),
         4 => Some(CheckStage::Report),
         _ => None,
     },
 ))]
-fn check_stage(code: u64) -> Option<CheckStage> {
+fn check_stage(code: u64, proof: ProofFiles) -> Option<CheckStage> {
     use CheckStage::*;
-    [None, Some(Circuit), Some(Sample), Some(Replay), Some(Report)][code as usize]
+    [None, Some(Circuit), Some(Sample), Some(Replay(proof)), Some(Report)][code as usize]
 }
 
 pub struct OutputPlan {
     pub slots: [bool; 10],
-    pub proof: [usize; 3],
     pub writers: [Option<Writer>; 4],
     pub stages: [Option<CheckStage>; 4],
 }
@@ -4179,17 +4212,17 @@ pub struct OutputPlan {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot < 10, action <= 4,
     ensures r == match action {
-        1 => Some(Writer::Proof),
+        1 => Some(Writer::Proof(proof)),
         2 => Some(Writer::Rust(slot as usize, RustFile::Program)),
         3 => Some(Writer::Rust(slot as usize, RustFile::Module)),
         4 => Some(Writer::Rust(slot as usize, RustFile::Driver)),
         _ => None,
     },
 ))]
-fn writer(slot: u64, action: u64) -> Option<Writer> {
+fn writer(slot: u64, action: u64, proof: ProofFiles) -> Option<Writer> {
     use Writer::*;
     let id = slot as usize;
-    [None, Some(Proof), Some(Rust(id,RustFile::Program)), Some(Rust(id,RustFile::Module)),
+    [None, Some(Proof(proof)), Some(Rust(id,RustFile::Program)), Some(Rust(id,RustFile::Module)),
         Some(Rust(id,RustFile::Driver))][action as usize]
 }
 
@@ -4214,15 +4247,15 @@ impl OutputPlan {
         r.is_some() ==> {
             let p = r.unwrap();
             let program = Some(Writer::Rust(7usize, RustFile::Program));
+            let proof = ProofFiles { target:4, script:5, certificate:6 };
             &&& p.slots == [replay, finite, module, module, true, true, true, true, true, true]
-            &&& p.proof == [4usize, 5usize, 6usize]
-            &&& p.writers[0] == Some(Writer::Proof)
+            &&& p.writers[0] == Some(Writer::Proof(proof))
             &&& p.writers[1] == if module { Some(Writer::Rust(2usize,RustFile::Module)) } else { program }
             &&& p.writers[2] == if module { Some(Writer::Rust(3usize,RustFile::Driver)) } else { None }
             &&& p.writers[3] == if module { program } else { None }
             &&& p.stages[0] == if finite { Some(CheckStage::Circuit) } else { None }
             &&& p.stages[1] == Some(CheckStage::Sample)
-            &&& p.stages[2] == if replay { Some(CheckStage::Replay) } else { None }
+            &&& p.stages[2] == if replay { Some(CheckStage::Replay(proof)) } else { None }
             &&& p.stages[3] == Some(CheckStage::Report)
             &&& p.stages[2].is_some() ==> functions == 1 && p.stages[0].is_some()
         },
@@ -4232,12 +4265,12 @@ pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Op
         a,ma,b,mb,c,mc,d,md,script,certificate,e,f,g,h]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
+    let proof = ProofFiles { target:a as usize, script:script as usize, certificate:certificate as usize };
     Some(OutputPlan {
         slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
             mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],
-        proof: [a as usize,script as usize,certificate as usize],
-        writers: [writer(a,ma),writer(b,mb),writer(c,mc),writer(d,md)],
-        stages: [check_stage(e),check_stage(f),check_stage(g),check_stage(h)],
+        writers: [writer(a,ma,proof),writer(b,mb,proof),writer(c,mc,proof),writer(d,md,proof)],
+        stages: [check_stage(e,proof),check_stage(f,proof),check_stage(g,proof),check_stage(h,proof)],
     })
 }
 

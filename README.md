@@ -2513,6 +2513,15 @@ For each generation, rustc builds the translator with the standard library, six 
 
 Only the isolated translator's `module.rs` files feed the next pair of builds, first from A to B and then from B to C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 
+The isolated translator appends each output in the shared
+[writer plan](bootstrap/emit.omega) order. The proof step appends the MM0 and
+MM1 pair. Each Rust writer appends one file to the same list. Verus
+checks the complete ordered delivery and that later writes preserve the proof pair.
+The proof action carries the named MM0, MM1 and MMB destinations. The
+full compiler uses those same destinations when compiling a replay segment.
+The [finite artifact templates](bootstrap/program.omega) use the finite
+output IDs to name each circuit, witness, LRAT proof and substitution file.
+
 ### Deliver the rebuilt compiler
 
 During bootstrap, compiler builds map the Cargo cache path to
