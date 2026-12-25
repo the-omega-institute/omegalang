@@ -93,16 +93,19 @@ fn fresh(alias:U64,known:U64) -> U64
     return select(alias==1,0,select(known==1,0,1));
 }
 
-// Standalone walks only need delimiters for named witnesses.
-fn step(count:U64,done:U64,reverse:U64,named:U64) -> Reg[4]
-    witness(count=2,done=1,reverse=0,named=1)
-    requires done<=count && reverse<=1 && named<=1
+// 0/1 walk operands in the planned direction. 2 builds roots, 3 expands
+// sums, 4 compares terms, 5 restores a path, 6 collects local checks.
+fn step(count:U64,done:U64,mode:U64,named:U64) -> Reg[4]
+    witness(count=2,done=1,mode=0,named=1)
+    requires done<=count && mode<=6 && named<=1
     ensures result==[select(1<=named,select(count<=done,5,select(done<=0,0,8)),0),
         select(count<=done,0,select(done<=18446744073709551614,done,18446744073709551614)+1),
         select(named==1,select(count<=done,0,1),0),
-        select(reverse==1,select(count-done<=1,1,count-done)-1,done)]
+        select(select(mode==1,1,select(mode==3,1,select(mode==5,1,0)))==1,
+            select(count-done<=1,1,count-done)-1,done)]
 {
     // Both arms execute. Clamp before incrementing or decrementing at the end.
+    let reverse=select(mode==1,1,select(mode==3,1,select(mode==5,1,0)));
     return [select(1<=named,select(count<=done,5,select(done<=0,0,8)),0),
         select(count<=done,0,select(done<=18446744073709551614,done,18446744073709551614)+1),
         select(named==1,select(count<=done,0,1),0),

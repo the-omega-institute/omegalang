@@ -2138,18 +2138,23 @@ fn order_retrace(q: &[(usize,usize)], at: usize, goal: usize,
 fn order_forward(rev: &[Atom], premises: &[Edge], guards: &[Edge]) -> Vec<Atom> {
     let _ = (premises,guards);
     let mut result = Vec::with_capacity(rev.len());
-    let mut i = rev.len();
-    while i > 0 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= rev.len(), verus_proof_expr!(result.len() + i == rev.len()),
+            result.len() <= rev.len(),
             verus_proof_expr!(forall|k:int| 0 <= k < result.len() ==>
                 #[trigger] result@[k] == rev@[rev.len()-1-k]),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(i);
-        i -= 1;
-        result.push(rev[i]);
+        verus_builtin::ensures([
+            result.len() == rev.len(),
+            verus_proof_expr!(forall|k:int| 0 <= k < result.len() ==>
+                #[trigger] result@[k] == rev@[rev.len()-1-k]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(rev.len() - result.len());
+        let Some((slot, _)) = operand_step(rev.len(), result.len(), Walk::Path) else { break };
+        result.push(rev[slot]);
     }
     #[cfg(verus_keep_ghost)]
     proof! {

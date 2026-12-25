@@ -1641,8 +1641,15 @@ Every new node must be an addition reached from the contract sum.
 The compiler conservatively rejects regrouping if a width check or
 call precondition needs a new temporary.
 
-[Rust](src/ir.rs) visits both sides in one reverse SSA pass and
-stores two counts per source. [Omega](bootstrap/word.omega) decides
+[Omega's step](bootstrap/operand.omega) uses the task, length and number
+of items visited to select the next slot or stop. Building representatives,
+comparing counts and collecting local checks run forward. Expanding sums
+and restoring borrow paths run backward. For example, given `t0 = x+y`
+and `t1 = t0+t0`, expanding `t1` first tells us to count `t0` twice.
+[Rust](src/ir.rs) supplies the tables and cursors. Verus checks direction,
+bounds and termination for each traversal.
+
+Each source has a row with two counts. [Omega](bootstrap/word.omega) decides
 which additions to split and compares the counts. A body addition is split
 when either side uses it. Only a live addition on the written side can
 extend the body. A count above `2^64 - 1` stops the match. Every lookup

@@ -10690,9 +10690,18 @@ fn limb_check_reads_the_third_operand_including_its_origin() {
 #[test]
 fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
     let n = usize::MAX;
-    for reverse in [true,false] {
-        assert_eq!(column::operand_step(n,n-1,reverse),Some((if reverse {0} else {n-1}, n)));
-        assert_eq!(column::operand_step(n,n,reverse),None);
+    use column::Walk::*;
+    for (walk,reverse) in [(Forward,false),(Reverse,true),(Roots,false),(Expand,true),
+                           (Compare,false),(Path,true),(Checks,false)] {
+        for size in [0,1,2,7,4096] {
+            for done in 0..size {
+                let slot = if reverse {size - done - 1} else {done};
+                assert_eq!(column::operand_step(size,done,walk),Some((slot,done+1)));
+            }
+            assert_eq!(column::operand_step(size,size,walk),None);
+        }
+        assert_eq!(column::operand_step(n,n-1,walk),Some((if reverse {0} else {n-1}, n)));
+        assert_eq!(column::operand_step(n,n,walk),None);
     }
     let mut call = column::Call { sizes:[0,0,0,0,n], phase:5, done:n-1 };
     assert_eq!(call.next(),Some(column::CallItem::Result(n-1)));

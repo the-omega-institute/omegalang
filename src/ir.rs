@@ -7,6 +7,8 @@ pub mod generated_word;
 pub(crate) mod generated_validation;
 #[path = "generated_body.rs"]
 pub mod generated_body;
+#[path = "generated_operand.rs"]
+pub mod generated_operand;
 #[path = "generated_wiring.rs"]
 pub(crate) mod generated_wiring;
 #[path = "generated_ssa.rs"]
@@ -38,6 +40,22 @@ pub(crate) fn node_step(first: usize, pos: usize, end: usize, split: usize)
         first as u64, pos as u64, end as u64, split as u64,
     ]).1;
     if read == 0 { None } else { Some((index as usize,id as usize,predicate == 1,next as usize)) }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Walk { Forward, Reverse, Roots, Expand, Compare, Path, Checks }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires done <= count,
+    ensures r.is_none() == (done == count),
+        r.is_some() ==> r.unwrap().0 < count && r.unwrap().1 == done + 1 &&
+            (if matches!(walk, Walk::Reverse | Walk::Expand | Walk::Path) {
+                r.unwrap().0 + done + 1 == count
+            } else { r.unwrap().0 == done }),
+))]
+pub(crate) fn operand_step(count: usize, done: usize, walk: Walk) -> Option<(usize,usize)> {
+    let (_, [_, next, _, pos]) = generated_operand::omega_step([count as u64, done as u64, walk as u64, 0]);
+    if next == 0 { None } else { Some((pos as usize, next as usize)) }
 }
 
 // Exact keys index both local bounds and the graph of parameter premises.
@@ -1188,7 +1206,7 @@ impl SumTable {
     ))]
     fn equal(&self) -> bool {
         let mut i = 0usize;
-        while i < self.rows.len() {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 i <= self.rows.len(),
@@ -1196,10 +1214,16 @@ impl SumTable {
                     (#[trigger] self.rows@[j]).1 == self.rows@[j].2),
             ]);
             #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                verus_proof_expr!(forall|j:int| 0 <= j < self.rows.len() ==>
+                    (#[trigger] self.rows@[j]).1 == self.rows@[j].2),
+            ]);
+            #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((self.rows.len() - i,));
-            let (_, l, r) = self.rows[i];
+            let Some((slot, next)) = operand_step(self.rows.len(), i, Walk::Compare) else { break };
+            let (_, l, r) = self.rows[slot];
             if !sum_term(l, r) { return false; }
-            i += 1;
+            i = next;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1244,15 +1268,18 @@ pub fn same_sum(nodes: &[Node], body: usize, checked: Atom, written: Atom) -> bo
             assert(weight((written,1),read) == read(written));
         }
     }
-    while i > 0 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= nodes.len(),
             verus_proof_expr!(sum_state(table.rows@, nodes@, i as int, body, checked, written)),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([verus_proof_expr!(sum_state(table.rows@, nodes@, 0, body, checked, written))]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((i,));
-        i -= 1;
+        let Some((slot, _)) = operand_step(nodes.len(), nodes.len() - i, Walk::Expand) else { break };
+        i = slot;
         if table.expand(nodes[i], i, body).is_none() { return false; }
     }
     table.equal()
@@ -1507,7 +1534,7 @@ impl Words {
 ))]
 pub(crate) fn words(body: &[Node]) -> Words {
     let mut words = Words { roots: Vec::with_capacity(body.len()), index: node_index() };
-    while words.roots.len() < body.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             words.roots.len() <= body.len(), body.len() <= 4096,
@@ -1515,8 +1542,13 @@ pub(crate) fn words(body: &[Node]) -> Words {
             verus_proof_expr!(words.faithful(body@)),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            words.roots.len() == body.len(), verus_proof_expr!(words.valid()),
+            verus_proof_expr!(words.faithful(body@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((body.len()-words.roots.len(),));
-        let i = words.roots.len();
+        let Some((i, _)) = operand_step(body.len(), words.roots.len(), Walk::Roots) else { break };
         let node = body[i];
         words.push(node);
         #[cfg(verus_keep_ghost)]
