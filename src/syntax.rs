@@ -1694,50 +1694,126 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    // Quantifiers stop after the arrow. Folds share the same prefix and
+    // stop at the seed, after resolving the accumulator type.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), names.valid(),
-            marks[0] == 31 && marks[1] == 25 && marks[2] == 32 && (marks[3] == 28 || marks[3] == 0),
+            frame == 1 || frame == 2,
+            (frame == 2) == types.is_some(), types.is_some() ==> types.unwrap().checked_types(),
         ensures r.is_ok() ==> {
-            let (name,n) = r.unwrap();
+            let (name,n,fold) = r.unwrap();
             let ts = old(self).tokens@;
-            &&& ts.len() >= (if marks[3] == 28 { 6int } else { 5 })
+            let last = final(self).position - old(self).position - 1;
+            &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
+            &&& 5 <= last < ts.len()
             &&& well_named(ts[0],binding) && ts[0].raw == name && !names.contains(name.spec_bytes())
             &&& ts[1].body == 31 && ts[2].body == 25 && ts[3].body == 32
             &&& argument_value(ts[4].raw.spec_bytes(),binding) == Some(n as u64) && 1 <= n <= 64
-            &&& marks[3] == 28 ==> ts[5].body == 28
-            &&& final(self).position == old(self).position + (if marks[3] == 28 { 6int } else { 5 })
-            &&& suffix_of(*old(self),*final(self)) && marked_types(*final(self))
+            &&& frame == 1 ==> last == 5 && ts[5].body == 28 && fold.is_none()
+            &&& frame == 2 ==> {
+                let (state,ty,seen) = fold.unwrap();
+                &&& fold.is_some() && (used ==> seen) && 9 <= last
+                &&& ts[5].operand == 8 && ts[7].operand == 18 && ts[last].operand == 19
+                &&& well_named(ts[6],binding) && ts[6].raw == state
+                &&& !names.contains(state.spec_bytes()) && name.spec_bytes() != state.spec_bytes()
+                &&& input_type(ty)
+                &&& type_read(ts.skip(8),binding,used,last-8,Ok((TypeUse::Builtin(ty),seen)))
+                    || (types.unwrap().defines(ts[8].raw.spec_bytes(),ty)
+                        && type_read(ts.skip(8),binding,used,last-8,Ok((TypeUse::Alias(ts[8].raw),seen))))
+            }
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn read_range(&mut self, names: &Symbols<Value>, binding: Option<(&[u8],u64)>,
-        marks: [u64;4]) -> Result<(&'a str,usize),HeaderError<'a>>
+        frame: u64, types: Option<&Symbols<Type>>, used: bool)
+        -> Result<(&'a str,usize,Option<(&'a str,Type,bool)>),HeaderError<'a>>
     {
         use HeaderError::*;
-        let index = match self.binder(binding) {
-            Ok(name) => name,
-            Err(e) => return Err(Signature(e)),
-        };
-        if !fresh_state(false, names.get(index).is_some()) { return Err(Index(index)); }
-        let [start,zero,dots,arrow] = marks;
-        if self.take(1,Slot::Body(start)).is_err() { return Err(Body(start)); }
-        if self.take(1,Slot::Body(zero)).is_err() { return Err(Body(zero)); }
-        if self.take(1,Slot::Body(dots)).is_err() { return Err(Body(dots)); }
-        let raw = match self.take(1,Slot::Span) {
-            Ok(ts) => ts[0].raw,
-            Err(_) => return Err(Signature(SignatureError::Type(TypeError::Eof))),
-        };
-        let Some(value) = number_argument(raw.as_bytes(), binding) else {
-            return Err(Signature(SignatureError::Type(TypeError::Literal)));
-        };
-        let n = range_extent(value);
-        if n == 0 { return Err(Extent); }
-        if self.take(1,Slot::Body(arrow)).is_err() { return Err(Body(arrow)); }
+        let [start,zero,dots,arrow] = body_frame(frame);
+        let [comma,colon,equal] = operand_form(true);
+        let code = generated_operand::omega_range_order([start,zero,dots,arrow,comma,colon,equal]).1;
+        let (mut index,mut state) = ("","");
+        let (mut n,mut fold) = (0usize,None);
+        let mut pc = 0usize;
         #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(ext_equal(self.tokens@,old(self).tokens@.skip(self.position-old(self).position)));
-            type_suffix(*old(self),*old(self),*self);
+        let base = *self;
+        let limit = code[0] as usize;
+        while pc < limit {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(base == *old(self)),
+                verus_proof_expr!(marked_types(base) && names.valid() && (frame == 1 || frame == 2)),
+                verus_proof_expr!((frame == 2) == types.is_some() && (types.is_some() ==> types.unwrap().checked_types())),
+                verus_proof_expr!(if frame == 1 { ext_equal(code,[6u64,34,31,25,32,35,28,36,18,37,19]) }
+                    else { ext_equal(code,[10u64,34,31,25,32,35,8,36,18,37,19]) }),
+                verus_proof_expr!(pc <= limit && limit == code[0] && suffix_of(base,*self) && marked_types(*self)),
+                verus_proof_expr!(pc <= 8 ==> self.position == base.position + pc),
+                verus_proof_expr!(pc >= 1 ==> well_named(base.tokens[0],binding)
+                    && index == base.tokens[0].raw && !names.contains(index.spec_bytes())),
+                verus_proof_expr!(pc >= 2 ==> base.tokens[1].body == 31),
+                verus_proof_expr!(pc >= 3 ==> base.tokens[2].body == 25),
+                verus_proof_expr!(pc >= 4 ==> base.tokens[3].body == 32),
+                verus_proof_expr!(pc >= 5 ==> 1 <= n <= 64
+                    && argument_value(base.tokens[4].raw.spec_bytes(),binding) == Some(n as u64)),
+                verus_proof_expr!(pc >= 6 ==> if frame == 1 { base.tokens[5].body == 28 }
+                    else { base.tokens[5].operand == 8 }),
+                verus_proof_expr!(pc >= 7 ==> well_named(base.tokens[6],binding) && state == base.tokens[6].raw
+                    && !names.contains(state.spec_bytes()) && index.spec_bytes() != state.spec_bytes()),
+                verus_proof_expr!(pc >= 8 ==> base.tokens[7].operand == 18),
+                verus_proof_expr!((pc >= 9) == fold.is_some()),
+                verus_proof_expr!(pc >= 9 ==> {
+                    let len = self.position - base.position - pc + 9;
+                    let (s,ty,seen) = fold.unwrap();
+                    &&& len > 8 && s == state && input_type(ty) && (used ==> seen)
+                    &&& type_read(base.tokens@.skip(8),binding,used,len-8,Ok((TypeUse::Builtin(ty),seen)))
+                        || (types.unwrap().defines(base.tokens[8].raw.spec_bytes(),ty)
+                            && type_read(base.tokens@.skip(8),binding,used,len-8,Ok((TypeUse::Alias(base.tokens[8].raw),seen))))
+                }),
+                verus_proof_expr!(pc == 10 ==> base.tokens[self.position-base.position-1].operand == 19),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((10 - pc,));
+            #[cfg(verus_keep_ghost)]
+            let at = *self;
+            match code[pc+1] {
+                34 => {
+                    index = match self.binder(binding) { Ok(v) => v, Err(e) => return Err(Signature(e)) };
+                    if !fresh_state(false,names.get(index).is_some()) { return Err(Index(index)); }
+                }
+                35 => {
+                    let raw = match self.take(1,Slot::Span) {
+                        Ok(ts) => ts[0].raw,
+                        Err(_) => return Err(Signature(SignatureError::Type(TypeError::Eof))),
+                    };
+                    let Some(value) = number_argument(raw.as_bytes(),binding) else {
+                        return Err(Signature(SignatureError::Type(TypeError::Literal)));
+                    };
+                    n = range_extent(value);
+                    if n == 0 { return Err(Extent); }
+                }
+                36 => {
+                    state = match self.binder(binding) { Ok(v) => v, Err(e) => return Err(Signature(e)) };
+                    let alias = same_name(state.as_bytes(),Some(index.as_bytes()));
+                    if !fresh_state(alias,names.get(state).is_some()) { return Err(State); }
+                }
+                37 => {
+                    let (ty,seen) = match self.resolved_type(types.unwrap(),binding,used) {
+                        Ok(pair) => pair,
+                        Err(e) => return Err(Signature(e)),
+                    };
+                    fold = Some((state,ty,seen));
+                }
+                mark => if mark <= 20 { self.fold_mark(mark)?; }
+                    else if self.take(1,Slot::Body(mark)).is_err() { return Err(Body(mark)); },
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                type_suffix(base,at,*self);
+                assert(at.tokens[0] == base.tokens[at.position-base.position]);
+            }
+            pc += 1;
         }
-        Ok((index,n))
+        Ok((index,n,fold))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1781,27 +1857,8 @@ impl<'a> Cursor<'a> {
     fn fold_header(&mut self, src: &OperandScope<'_,'_>, used: bool)
         -> Result<(&'a str,usize,&'a str,Type,bool),HeaderError<'a>>
     {
-        let [comma,colon,equal] = operand_form(true);
-        let (index,n) = self.read_range(src.names,src.env.binding,body_frame(2))?;
-        self.fold_mark(comma)?;
-        let state = match self.binder(src.env.binding) {
-            Ok(name) => name,
-            Err(e) => return Err(HeaderError::Signature(e)),
-        };
-        let alias = same_name(state.as_bytes(), Some(index.as_bytes()));
-        if !fresh_state(alias,src.names.get(state).is_some()) { return Err(HeaderError::State); }
-        self.fold_mark(colon)?;
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(self.tokens@,old(self).tokens@.skip(8))); }
-        let (ty,seen) = match self.resolved_type(src.env.types,src.env.binding,used) {
-            Ok(pair) => pair,
-            Err(e) => return Err(HeaderError::Signature(e)),
-        };
-        self.fold_mark(equal)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(ext_equal(self.tokens@,old(self).tokens@.skip(self.position-old(self).position)));
-        }
+        let (index,n,fold) = self.read_range(src.names,src.env.binding,2,Some(src.env.types),used)?;
+        let (state,ty,seen) = fold.unwrap();
         Ok((index,n,state,ty,seen))
     }
 }
@@ -2390,7 +2447,7 @@ impl<'a> Cursor<'a> {
         #[cfg(verus_keep_ghost)]
         let index = *self;
         let (name,n,depth) = if frame == 0 { ("",0,initial) } else {
-            let (key,count) = match self.read_range(names,binding,body_frame(frame)) {
+            let (key,count,_) = match self.read_range(names,binding,frame,None,false) {
                 Ok(range) => range,
                 Err(err) => return Err(ClauseError::Header(err)),
             };
@@ -5702,7 +5759,7 @@ impl<'a> Cursor<'a> {
     ensures r == (!alias && !known),
 ))]
 pub fn fresh_state(alias: bool, known: bool) -> bool {
-    generated_operand::omega_fresh([alias as u64, known as u64]).1[0] == 1
+    generated_vocabulary::omega_fresh([alias as u64, known as u64]).1[0] == 1
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -240,23 +240,22 @@ pub fn omega_lookup(x: [u64; 4]) -> (bool, [u64; 5]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1u64 && x[1] <= 1u64,
+    requires 0u64 <= x[3],
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (1u64 as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
-                let t1 = if (x[1] as int) <= (1u64 as int) { t0 as int } else { 1u64 as int };
-                let t2 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { t1 as int };
-                let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { t1 as int };
-                r.1[0] == t3
+                let t0 = if (0u64 as int) <= (x[3] as int) { 10u64 as int } else { 6u64 as int };
+                let t1 = if (x[3] as int) <= (0u64 as int) { t0 as int } else { 6u64 as int };
+                let t2 = if (0u64 as int) <= (x[3] as int) { x[4] as int } else { x[3] as int };
+                let t3 = if (x[3] as int) <= (0u64 as int) { t2 as int } else { x[3] as int };
+                r.1[0] == t1 && r.1[1] == 34u64 && r.1[2] == x[0] && r.1[3] == x[1] && r.1[4] == x[2] && r.1[5] == 35u64 && r.1[6] == t3 && r.1[7] == 36u64 && r.1[8] == x[5] && r.1[9] == 37u64 && r.1[10] == x[6]
             },
 ))]
-pub fn omega_fresh(x: [u64; 2]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 1u64 && x[1] <= 1u64);
-    let t0 = if 1u64 <= x[1] { 0u64 } else { 1u64 };
-    let t1 = if x[1] <= 1u64 { t0 } else { 1u64 };
-    let t2 = if 1u64 <= x[0] { 0u64 } else { t1 };
-    let t3 = if x[0] <= 1u64 { t2 } else { t1 };
-    (true, [t3])
+pub fn omega_range_order(x: [u64; 7]) -> (bool, [u64; 11]) {
+    let t0 = 10u64;
+    let t1 = if x[3] <= 0u64 { t0 } else { 6u64 };
+    let t2 = x[4];
+    let t3 = if x[3] <= 0u64 { t2 } else { x[3] };
+    (true, [t1, 34u64, x[0], x[1], x[2], 35u64, t3, 36u64, x[5], 37u64, x[6]])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

@@ -86,11 +86,16 @@ fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[5]
 }
 
 
-fn fresh(alias:U64,known:U64) -> U64
-    witness(alias=0,known=0) requires alias<=1 && known<=1
-    ensures result==select(alias==1,0,select(known==1,0,1))
+// Range header. Length followed by six quantifier or ten fold actions.
+// 34 index, 35 extent, 36 accumulator, 37 type. Other actions consume
+// operand marks up to 20 or body marks above 20.
+fn range_order(m:Reg[7]) -> Reg[11]
+    witness(m=[31,25,32,0,8,18,19]) requires 0<=m[3]
+    ensures result==[select(m[3]==0,10,6),34,m[0],m[1],m[2],35,
+        select(m[3]==0,m[4],m[3]),36,m[5],37,m[6]]
 {
-    return select(alias==1,0,select(known==1,0,1));
+    return [select(m[3]==0,10,6),34,m[0],m[1],m[2],35,
+        select(m[3]==0,m[4],m[3]),36,m[5],37,m[6]];
 }
 
 // 0/1 walk operands in the planned direction. 2 builds roots, 3 expands

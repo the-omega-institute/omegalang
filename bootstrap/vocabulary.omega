@@ -167,6 +167,13 @@ fn opening(a:U64,k:U64,width:U64,b:U64,c:U64,d:U64,lead:U64,pair:U64,lane:U64,ne
     let code=primary(a,k,width,b,c,d,lead,pair,lane,nested);
     return [code,span(code,a,b)];
 }
+fn fresh(alias:U64,known:U64) -> U64
+    witness(alias=0,known=0) requires alias<=1 && known<=1
+    ensures result==select(alias==1,0,select(known==1,0,1))
+{
+    return select(alias==1,0,select(known==1,0,1));
+}
+
 
 // Read up to four operand tokens from the current suffix. Slots are one-based.
 // Zero is a missing token, even when the first real token has mark zero.
