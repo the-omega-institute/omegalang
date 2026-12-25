@@ -4558,12 +4558,8 @@ struct ListPlan {
     action: ListAction,
     open: u8,
     close: u8,
-    sep: [u8; 4],
     ns: usize,
-    head: [u8; 4],
-    nh: usize,
-    gap: [u8; 5],
-    ng: usize,
+    row: [u8; 15],
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4576,15 +4572,20 @@ verus! {
 
     impl ListPlan {
         pub closed spec fn fits(self, field: u64) -> bool {
+            let h = list_separator(field) + list_head(field);
+            let end = h.len() as int + 1 + list_gap(field).len();
+            &&& self.ns == list_separator(field).len()
+            &&& end < 15
+            &&& self.row@.take(h.len() as int) == h
+            &&& self.row[h.len() as int] == 1
+            &&& self.row@.subrange(h.len() as int+1, end) == list_gap(field)
+            &&& self.row[end] == (if field <= 15 { 2u8 } else { 0u8 })
+            &&& forall|k:int| 0 <= k < end && k != h.len() ==> #[trigger] self.row@[k] > 2
             &&& 10 <= field <= 17
             &&& self.bounds == (if field <= 11 { 0int } else { 1 })
             &&& self.values == (if field == 14 || field == 16 { 0int } else { 1 })
             &&& self.open == (if field >= 16 { b'[' } else { 0u8 })
             &&& self.close == (if field >= 16 { b']' } else { 0u8 })
-            &&& self.ns <= 4 && self.nh <= 4 && self.ng <= 5
-            &&& self.sep@.take(self.ns as int) == list_separator(field)
-            &&& self.head@.take(self.nh as int) == list_head(field)
-            &&& self.gap@.take(self.ng as int) == list_gap(field)
         }
     }
 
@@ -4618,7 +4619,7 @@ verus! {
             else if field == 14 || field == 16 { sizes[2] } else { sizes[3] }),
 ))]
 fn list_fields(field: u64, native: bool, sizes: [usize; 4]) -> ListPlan {
-    let [bounds, values, size, p, q, l, r, ns, a,b,c,d, nh, e,f,g,h, ng, i,j,k,m,n] =
+    let [bounds, values, size, p, q, l, r, ns, a,b,c,d,e,f,g,h,i,j,k,m,n,o,s] =
         generated_rust::omega_list_fields([
             field, native as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
         ]).1;
@@ -4627,15 +4628,20 @@ fn list_fields(field: u64, native: bool, sizes: [usize; 4]) -> ListPlan {
     let plan = ListPlan {
         bounds: bounds as usize, values: values as usize, size: size as usize,
         action, open: l as u8, close: r as u8,
-        sep: [a as u8,b as u8,c as u8,d as u8], ns: ns as usize,
-        head: [e as u8,f as u8,g as u8,h as u8], nh: nh as usize,
-        gap: [i as u8,j as u8,k as u8,m as u8,n as u8], ng: ng as usize,
+        ns: ns as usize,
+        row: [a as u8,b as u8,c as u8,d as u8,e as u8,f as u8,g as u8,h as u8,
+              i as u8,j as u8,k as u8,m as u8,n as u8,o as u8,s as u8],
     };
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(ext_equal(plan.sep@.take(plan.ns as int), list_separator(field)));
-        assert(ext_equal(plan.head@.take(plan.nh as int), list_head(field)));
-        assert(ext_equal(plan.gap@.take(plan.ng as int), list_gap(field)));
+        let h = list_separator(field) + list_head(field);
+        let end = h.len() as int + 1 + list_gap(field).len();
+        assert(ext_equal(plan.row@.take(h.len() as int), h));
+        assert(ext_equal(plan.row@.subrange(h.len() as int+1, end), list_gap(field)));
+        assert forall|k:int| 0 <= k < end && k != h.len() implies #[trigger] plan.row@[k] > 2 by {
+            if k < h.len() { assert(h[k] == plan.row@[k]); }
+            else { assert(list_gap(field)[k-h.len()-1] == plan.row@[k]); }
+        }
     }
     plan
 }
@@ -4684,40 +4690,95 @@ impl ListPlan {
     ))]
     fn append(&self, out: &mut Vec<u8>, field: u64, i: usize, x: Atom, y: Atom, more: bool) {
         let [first, a, second, b] = list_item(field, i, x, y);
-        if more { out.extend_from_slice(&self.sep[..self.ns]); }
-        out.extend_from_slice(&self.head[..self.nh]);
+        let mut pos = if more { 0 } else { self.ns };
         #[cfg(verus_keep_ghost)]
-        let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
-        write_field(out, first, a);
+        let start: Ghost<int> = verus_exec_expr!(Ghost(pos as int));
         #[cfg(verus_keep_ghost)]
-        let left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@.skip(head@.len() as int)));
+        let pivot: Ghost<int> = verus_exec_expr!(Ghost(
+            list_separator(field).len() as int + list_head(field).len()));
+        #[cfg(verus_keep_ghost)]
+        let end: Ghost<int> = verus_exec_expr!(Ghost(pivot@ + 1 + list_gap(field).len()));
+        #[cfg(verus_keep_ghost)]
+        let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(
+            (if more { out@ + list_separator(field) } else { out@ }) + list_head(field)));
+        #[cfg(verus_keep_ghost)]
+        let mut left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(Seq::empty()));
         #[cfg(verus_keep_ghost)]
         proof! {
-            let pre = if more { old(out)@ + list_separator(field) } else { old(out)@ };
-            assert(ext_equal(head@, pre + list_head(field)));
-            assert(ext_equal(out@, head@ + left@));
+            let h = self.row@.take(pivot@);
+            assert(h == list_separator(field) + list_head(field));
+            assert(ext_equal(self.row@.subrange(start@,pivot@), h.skip(start@)));
+            if more { assert(ext_equal(h.skip(start@), h)); }
+            else { assert(ext_equal(h.skip(start@), list_head(field))); }
+            assert(ext_equal(head@, out@ + self.row@.subrange(start@,pivot@)));
         }
-        if self.ng != 0 {
-            out.extend_from_slice(&self.gap[..self.ng]);
+        loop {
             #[cfg(verus_keep_ghost)]
-            proof! { assert(ext_equal(out@, head@ + left@ + list_gap(field))); }
-            write_field(out, second, b);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let pre = head@ + left@ + list_gap(field);
-            let right = out@.skip(pre.len() as int);
-            if field <= 15 {
-                assert(self.ng != 0);
-                assert(out@.take(pre.len() as int) == pre);
-                assert(spells(right, (second as int, b as int)));
-            } else {
-                assert(self.ng == 0);
-                assert(ext_equal(out@, pre));
-                assert(right.len() == 0);
+            verus_builtin::invariant([
+                verus_proof_expr!(self.fits(field)),
+                first <= 3, second <= 2,
+                verus_proof_expr!(((first as int,a as int),(second as int,b as int))
+                    == list_keys(field, i as int, x, y)),
+                verus_proof_expr!(head@ == (if more { old(out)@ + list_separator(field) }
+                    else { old(out)@ }) + list_head(field)),
+                verus_proof_expr!(pivot@ == (list_separator(field)+list_head(field)).len()),
+                verus_proof_expr!(end@ == pivot@+1+list_gap(field).len()),
+                verus_proof_expr!(0 <= start@ <= pivot@ < end@),
+                verus_proof_expr!(head@ == old(out)@ + self.row@.subrange(start@,pivot@)),
+                verus_proof_expr!(start@ <= pos <= end@ < 15),
+                verus_proof_expr!(pos <= pivot@ ==> out@ == old(out)@ + self.row@.subrange(start@,pos as int)),
+                verus_proof_expr!(pos > pivot@ ==> spells(left@, (first as int,a as int))
+                    && out@ == head@ + left@ + self.row@.subrange(pivot@+1,pos as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((15-pos,));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.row@[pivot@] == 1);
+                assert(self.row@[end@] == (if field <= 15 { 2u8 } else { 0u8 }));
+                if pos != pivot@ && pos < end@ { assert(self.row@[pos as int] > 2); }
             }
-            assert(ext_equal(out@, pre + right));
-            finish_entry(field, i as int, x, y, more, old(out)@, out@, left@, right);
+            match self.row[pos] {
+                1 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(pos == pivot@); assert(out@ == head@); }
+                    write_field(out, first, a);
+                    #[cfg(verus_keep_ghost)]
+                    { left = verus_exec_expr!(Ghost(out@.skip(head@.len() as int))); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(ext_equal(out@, head@ + left@));
+                    }
+                }
+                0 | 2 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(pos == end@);
+                        assert(out@ == head@ + left@ + list_gap(field));
+                    }
+                    if self.row[pos] == 2 { write_field(out, second, b); }
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let pre = head@ + left@ + list_gap(field);
+                        let right = out@.skip(pre.len() as int);
+                        assert(ext_equal(out@, pre + right));
+                        finish_entry(field, i as int, x, y, more, old(out)@, out@, left@, right);
+                    }
+                    return;
+                }
+                byte => {
+                    out.push(byte);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        if pos < pivot@ {
+                            assert(ext_equal(out@, old(out)@ + self.row@.subrange(start@,pos+1)));
+                        } else {
+                            assert(ext_equal(out@, head@ + left@ + self.row@.subrange(pivot@+1,pos+1)));
+                        }
+                    }
+                }
+            }
+            pos += 1;
         }
     }
 }
