@@ -21,6 +21,14 @@ fn scalar(reg:U64,bits:U64) -> U64
     return select(reg==1,0,select(bits<=64,1,0));
 }
 
+// Remaining separators after the opening parenthesis.
+fn form(folding:U64) -> Reg[3]
+    witness(folding=1) requires folding<=1
+    ensures result==[8,select(folding==1,18,31),select(folding==1,19,5)]
+{
+    return [8,select(folding==1,18,31),select(folding==1,19,5)];
+}
+
 // Complete byte(index,text) in grammar order. The first failing slot
 // selects its own diagnostic. Return the code, span and mark error offset.
 fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> Reg[3]

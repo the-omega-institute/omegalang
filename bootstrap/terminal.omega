@@ -132,15 +132,6 @@ fn shift(value:U64,amount:U64,cap:U64) -> U64
     return select(amount<=63,select(value<=cap,1,0),0);
 }
 
-// Remaining separators after the opening parenthesis.
-fn form(folding:U64) -> Reg[3]
-    witness(folding=1) requires folding<=1
-    ensures result==[8,select(folding==1,18,31),select(folding==1,19,5)]
-{
-    return [8,select(folding==1,18,31),select(folding==1,19,5)];
-}
-
-
 // In an expression a pair requires .1. Its .0 flag is read by the guard.
 fn projection(pair:U64, dot:U64, one:U64) -> U64
     witness(pair=1,dot=1,one=1)
@@ -259,11 +250,14 @@ fn comparison(step:U64,mode:U64,look:U64,empty:U64,prior:U64) -> Reg[6]
     return [action,arg,select(step==1,op,prior),step+1,0,1];
 }
 
-// Only a consumed ')' (5) or ']' (10) can close an expression.
-// A fold reads the same ')' again for each remaining update.
-fn unwind(mark:U64,again:U64) -> U64
-    witness(mark=5,again=1) requires again<=1
-    ensures result==select(mark==5,select(again==1,0,1),select(mark==10,1,0))
+// A successful group, select, or byte lookup returns to its parent.
+// A register, call, or fold can keep its frame for a further operand.
+// Action 2 also releases the fold's local scope.
+fn unwind(kind:U64,more:U64) -> U64
+    witness(kind=16,more=0) requires kind<=20 && more<=1
+    ensures result==select(more==1,0,select(kind==2,1,select(kind==16,2,
+        select(kind==11,2,select(7<=kind,select(kind<=10,1,0),0)))))
 {
-    return select(mark==5,select(again==1,0,1),select(mark==10,1,0));
+    return select(more==1,0,select(kind==2,1,select(kind==16,2,
+        select(kind==11,2,select(7<=kind,select(kind<=10,1,0),0)))));
 }

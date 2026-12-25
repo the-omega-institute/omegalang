@@ -379,9 +379,13 @@ assumes the host supplies the actual tokens.
 For a nested `select`, [child](bootstrap/body.omega) tells the parser
 which state to save and whether the closing comparison uses `<=` or `==`.
 For example, `select(3==4,7,0)` must return 0. Losing the comparison
-and using `<=` would return 7. Rust supplies the consumed token and the
-fold continuation, then pops one saved frame when requested. Verus checks
-the stack and cursor after each successful reduction.
+and using `<=` would return 7. [unwind](bootstrap/terminal.omega) uses the
+executed action and whether that frame still needs an operand. A byte lookup
+inside a fold closes its own frame. An intermediate fold update keeps the
+fold frame active. The final update restores the parent and releases both
+local names before the parent resumes. Verus checks that every successful
+closing action restores exactly one parent and only a completed fold
+releases the local scope.
 
 For a direct read, Verus relates the returned value to the original
 tokens and visible bindings, including the current fold index and state.

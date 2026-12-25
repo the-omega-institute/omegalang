@@ -7746,8 +7746,15 @@ fn expression_reduction_owns_only_its_separators() {
                     (_, 11) => (Update, 0),
                     _ => (Reject, 0),
                 };
-                assert_eq!(c.reduction(state,reg,pending,ready), expected,
+                let plan = c.reduction(state,reg,pending,ready);
+                assert_eq!((plan.action,plan.consume), expected,
                     "{text:?} in state {state}, flags {flags}");
+                assert_eq!(plan.exit(true), 0);
+                assert_eq!(plan.exit(false), match expected.0 {
+                    Resume | Select(_) | Lane | Byte | Argument => 1,
+                    Start(_) | Update => 2,
+                    _ => 0,
+                });
             }
         }
     }
