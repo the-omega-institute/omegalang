@@ -2470,10 +2470,11 @@ pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<
         } else {
             if roots.is_empty() { return None; }
             let source = word_root(a,roots);
-            if source == a {
-                let Node::Binary(Op::Sub,x,y) = n else { return Some(false) };
-                let difference = Node::Binary(Op::Sub,word_root(x,roots),word_root(y,roots));
-                if difference.zero_source().is_none() { return Some(false); }
+            if same_atom(source, a) {
+                let plan = inspect(n);
+                if plan.probe != 2 { return Some(false); }
+                let (x, y) = (plan.words[0], plan.words[1]);
+                if !same_atom(word_root(x, roots), word_root(y, roots)) { return Some(false); }
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(root_of(x,roots@) == root_of(y,roots@)); }
                 #[cfg(verus_keep_ghost)]
@@ -2929,11 +2930,10 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
             proof! { assert(limit_at(plan.words[i as int],inputs@,limits@).is_none()); }
             return None;
         };
-        let (src, idx) = key(atom);
-        let read = generated_validation::omega_definition([
-            plan.choice as u64, src, idx, prior.len() as u64,
-        ]).1[0];
-        let source = if read == 1 { Some(prior[idx as usize]) } else { None };
+        let source = match definition_index(atom, plan.choice, prior.len()) {
+            Some(i) => Some(prior[i]),
+            None => None,
+        };
         args[index] = term(atom,range,source);
         i = next;
     }
@@ -2981,9 +2981,9 @@ impl ValidationScope<'_> {
             if roots.is_empty() && validation_difference(query,x,y,false,false).0 {
                 validation_roots(nodes,roots);
             }
-            let diff = Node::Binary(Op::Sub,word_root(x,roots),word_root(y,roots));
+            let same = same_atom(word_root(x, roots), word_root(y, roots));
             let source = remainder(prior,node);
-            match validation_difference(query,x,y,diff.zero_source().is_some(),source.is_some()).1 {
+            match validation_difference(query,x,y,same,source.is_some()).1 {
                 1 => return Ok(Interval { lo: 0, hi: 0 }),
                 2 => return match validation_limit(source.unwrap(),inputs,limits) {
                     Some(bound) => Ok(bound), None => Err(4),
@@ -7722,10 +7722,7 @@ pub(crate) fn fault_source(wire: u16, edge: Option<Edge>, known: bool) -> Option
     let Some((a,b)) = edge else {
         return if collect(wire,false,false) == 0 { None } else { Some(FaultSource::Plain) };
     };
-    let (k,x) = key(a);
-    let (l,y) = key(b);
-    let same = generated_word::omega_same_key([k,x,l,y]).1[0] == 1;
-    match collect(wire,same,known) {
+    match collect(wire,same_atom(a, b),known) {
         0 => None,
         2 => Some(FaultSource::Reflexive(a)),
         3 => Some(FaultSource::Choice(a)),
@@ -11568,9 +11565,7 @@ pub fn cleared_borrow(prefix: &[Node], bounds: &[(Atom, Atom)], x: Atom, y: Atom
         verus_builtin::decreases((bounds.len() - i,));
         let Some((row,_,_,next)) = node_step(0,i,bounds.len(),0) else { return false; };
         let (a, ceiling) = bounds[row];
-        let (src, idx) = key(a);
-        if generated_validation::omega_definition([1,src,idx,prefix.len() as u64]).1[0] == 1 {
-            let j = idx as usize;
+        if let Some(j) = definition_index(a, true, prefix.len()) {
             let (tag, left, right, c, _) = prefix[j].ordered();
             let (end, l, r, bit) = (key(ceiling), key(left), key(right), key(c));
             let (u, v, incoming) = (key(x), key(y), key(carry));

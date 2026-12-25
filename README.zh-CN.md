@@ -417,7 +417,9 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 
 以 [pull_site](bootstrap/rewrite.omega) 为例。取走一个替换站点前，程序先算 `select(remaining<=1,1,remaining)-1`。剩余量为 0、1、2、65535 时，减法结果分别是 0、0、1、65534。假如把两个分支接反，剩余量为零时就会算出 `0-1`，即使后面不用这个结果也会下溢。
 
-[definition](bootstrap/validation.omega) 判断选择节点的操作数是否需要读取已验证的临时值，Rust 按编号取出对应定义。[Verus](src/backend.rs) 对照原始 SSA，检查读取条件和返回区间。只要读到的值符合已知区间和已登记的加法偏移，实际选中的值就落在给出的区间内。任一分支缺少操作数时，验证器在该节点拒绝。
+[definition](bootstrap/validation.omega) 只在允许查表且临时值落在给定范围内时读取定义。选择投影、等价项、区间检查和借位检查通过 [SSA 接口](src/ir.rs) 共用这条规则。临时值 0 可以读取第 0 个定义，参数 0 和常量 0 都不可以。[same_key](bootstrap/word.omega) 同时比较种类和完整的数值或编号。例如知道 `t0 = x + 0` 后，可以判定 `t0 - x` 为零。即使 `x` 是第 0 个参数，也不能据此判定 `t0 - 0` 为零。
+
+Rust 按编号取出对应定义。[Verus](src/backend.rs) 对照原始 SSA，检查读取条件和返回区间。只要读到的值符合已知区间和已登记的加法偏移，实际选中的值就落在给出的区间内。任一分支缺少操作数时，验证器在该节点拒绝。
 
 单字选择的 [on_caps 和 off_caps](bootstrap/word.omega) 核对操作数种类和完整数值或槽号。若 `a <= b` 成立，返回 `a` 可以用 `b` 的上界，返回 `b` 可以用 `a` 的下界。若不成立，`a` 至少比 `b` 大一，所以可以把 `a` 的下界抬高到 `b` 的下界加一，把 `b` 的上界压低到 `a` 的上界减一。例如 `select(y<=5,5,y)` 至少为 5。[select_join](bootstrap/word.omega) 在操作数同源且偏移已知或区间已确定比较结果时取对应分支，否则合并两支。Verus 核对选中值的上下界。`select(y<=7,y,7)` 和 `select(8<=y,7,y)` 都能满足实参不超过 7 的前提。中间算术和实际调用仍要检查。
 

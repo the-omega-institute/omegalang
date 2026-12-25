@@ -88,6 +88,25 @@ pub fn key(a: Atom) -> (u64, u64) {
     }
 }
 
+// Only a temporary with a definition in this prefix can address a table.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match a {
+        Atom::Temp(i) if enabled && i < size => Some(i),
+        _ => None,
+    },
+))]
+pub(crate) fn definition_index(a: Atom, enabled: bool, size: usize) -> Option<usize> {
+    let (tag, i) = key(a);
+    let [read] = generated_validation::omega_definition([enabled as u64, tag, i, size as u64]).1;
+    if read == 1 { Some(i as usize) } else { None }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (a == b)))]
+pub(crate) fn same_atom(a: Atom, b: Atom) -> bool {
+    let ((ta, x), (tb, y)) = (key(a), key(b));
+    generated_word::omega_same_key([ta, x, tb, y]).1[0] == 1
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn input_atom(a: Atom, size: usize) -> bool {
@@ -1068,8 +1087,7 @@ impl SumTable {
         let Some(&i) = self.slots.get(&k) else { return Some((self.rows.len(), 0, 0)); };
         if i >= self.rows.len() { return None; }
         let (stored, l, r) = self.rows[i];
-        let (t, v) = key(stored);
-        if generated_word::omega_same_key([tag, id, t, v]).1[0] != 1 { return None; }
+        if !same_atom(a, stored) { return None; }
         Some((i, l, r))
     }
 
@@ -1370,9 +1388,9 @@ verus! {
     ensures r == root_of(a, roots@),
 ))]
 pub fn word_root(a: Atom, roots: &[Atom]) -> Atom {
-    match a {
-        Atom::Temp(i) if i < roots.len() => roots[i],
-        _ => a,
+    match definition_index(a, true, roots.len()) {
+        Some(i) => roots[i],
+        None => a,
     }
 }
 
@@ -1393,7 +1411,7 @@ pub fn word_equation(x: Atom, y: Atom, roots: &[Atom]) -> (Atom, Atom) {
         }
     }
     let (a, b) = (word_root(x, roots), word_root(y, roots));
-    if same_bound((a, b), (b, a)) { (a, b) } else { (x, y) }
+    if same_atom(a, b) { (a, b) } else { (x, y) }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
