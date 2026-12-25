@@ -4574,14 +4574,17 @@ fn rebuilding_function_fields_delivers_values_and_absolute_statement_ranges() {
     // The generated row_output signature takes six words and returns 28.
     for end in [0, 2, 11] {
         for (action, expected) in [
-            (3, [5, 10, 17, 0]),
-            (7, [2, 1, 0, 11]),
-            (11, [4, 16, 6, 28]),
-            (12, [2, 0, 0, end]),
-            (15, [5, 19, u64::MAX, 0]),
-            (16, [6, 20, 9, 3]),
-            (18, [2, 0, end, 11]),
-            (19, [1, 17, 4, 10]),
+            (1, [3, 8, 10, 0, 0]),
+            (3, [5, 10, 17, 0, 0]),
+            (7, [2, 1, 0, 11, 0]),
+            (11, [4, 16, 6, 28, 0]),
+            (12, [2, 0, 0, end, 0]),
+            (13, [3, 17, 10, 0, 1]),
+            (15, [5, 19, u64::MAX, 0, 0]),
+            (16, [6, 20, 9, 3, 0]),
+            (17, [3, 21, 12, 0, 1]),
+            (18, [2, 0, end, 11, 0]),
+            (19, [1, 17, 4, 10, 1]),
         ] {
             let args = [action, 4, 6, 28, 17, u64::MAX, 9, 3, end, 11];
             let result = (true, expected.to_vec());
