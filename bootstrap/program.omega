@@ -16,28 +16,30 @@ fn feature_scan(mode:U64,pos:U64,size:U64,looped:U64) -> U64
 
 // Zero skips a slot. The driver reads a row before dispatching by index.
 // The proof pair uses a prologue (10), the same definitions and an epilogue (11).
-fn file_plan(mode:U64,loops:U64) -> Reg[8]
+// The last slot selects the repetition rule consumed by visit.
+fn file_plan(mode:U64,loops:U64) -> Reg[9]
     witness(mode=1,loops=1)
     requires mode<=3 && loops<=1
     ensures result==[select(mode==3,10,select(mode==1,select(loops==1,1,0),0)),
         select(mode<=0,3,select(mode==1,2,0)),select(mode==2,0,4),
         select(mode==3,11,select(mode==1,0,5)),
         select(mode==3,0,select(mode==1,0,6)),select(mode==3,0,select(mode==1,0,7)),
-        select(mode==3,0,select(mode==1,0,8)),select(mode==3,0,select(mode==1,0,9))]
+        select(mode==3,0,select(mode==1,0,8)),select(mode==3,0,select(mode==1,0,9)),1]
 {
     let first=select(mode==3,10,select(mode==1,select(loops==1,1,0),0));
     let header=select(mode<=0,3,select(mode==1,2,0));
     return [first,header,definitions(mode),
         select(mode==3,11,select(mode==1,0,5)),
         select(mode==3,0,select(mode==1,0,6)),select(mode==3,0,select(mode==1,0,7)),
-        select(mode==3,0,select(mode==1,0,8)),select(mode==3,0,select(mode==1,0,9))];
+        select(mode==3,0,select(mode==1,0,8)),select(mode==3,0,select(mode==1,0,9)),1];
 }
 
 // Contract: requires (1/2), exit or active flag (3..6), SSA and
 // equalities (7..9), close (10). Executable: signature (11), predicate
 // and precondition (12/13), loop (14..16), early return (17), then
 // body, local bounds and result (18..20).
-fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[17]
+// The predicate prefix length and the repetition rule follow the actions.
+fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[18]
     witness(lib=1,looped=0,guard=1,prefix=1)
     requires lib<=1 && looped<=1 && guard<=1
     ensures result==[
@@ -49,7 +51,7 @@ fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[17]
         select(lib==1,10,0),11,select(prefix==0,0,12),13,
         select(looped==1,14,0),select(looped==1,select(lib==1,15,0),0),
         select(looped==1,16,0),select(guard==1,17,0),18,19,20,
-        select(lib==1,prefix,0)]
+        select(lib==1,prefix,0),0]
 {
     let active=select(guard==1,select(prefix==0,5,6),4);
     let post=select(looped==1,3,active);
@@ -60,7 +62,7 @@ fn function_plan(lib:U64,looped:U64,guard:U64,prefix:U64) -> Reg[17]
         select(lib==1,10,0),11,select(prefix==0,0,12),13,
         select(looped==1,14,0),select(looped==1,select(lib==1,15,0),0),
         select(looped==1,16,0),select(guard==1,17,0),18,19,20,
-        select(lib==1,prefix,0)];
+        select(lib==1,prefix,0),0];
 }
 
 // File rows 4 and 8 repeat over all functions. Within a definition
