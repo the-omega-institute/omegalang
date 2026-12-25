@@ -886,10 +886,11 @@ operations. Verus checks the width and each output word, including zero
 extension. A fallback can use only inputs and constants.
 
 [Omega](bootstrap/tokens.omega) checks the return type, completed reads
-and next contract request. The resulting step selects the result binding,
-the equation table and whether the shared SSA length is updated. Its last
-field requests another read (0), the live value (1) or the saved success
-value (2). Only a completed contract with no remaining tokens and unchanged
+and next contract request. [The validation plan](bootstrap/validation.omega)
+selects the result binding, guard scope, equation table and whether the
+shared SSA length is updated. Two slots independently name the source of
+each output, with absent (0), live (1) or saved (2). Only a completed
+contract with no remaining tokens and unchanged
 shared SSA length can deliver either value. An ordinary
 return reads one set of equations and takes the live value. For a flagged
 return the reader saves the success value and binds the fallback before

@@ -4863,17 +4863,17 @@ fn failure_contract_reads_the_returned_value_on_both_sides_of_less_than() {
         assert_eq!(front::parse(&choose("x>=d", success, fail, fallback)).unwrap_err(),
             "PROOF_GAP: failure guard differs from contract", "{fail} with {fallback}");
     }
-    for (guard, success, fail, fallback, value) in [
-        ("x>=d", "x", "result.1<d", "x", 0),
-        ("x>=d", "x-d", "result.1<d", "x", 0),
-        ("x>=d", "d", "result.1<d", "x", 0),
-        ("x>=d", "x", "x<result.1", "d", 3),
-        ("2>=d", "x", "result.1<d", "2", 2),
+    for (guard, success, fail, fallback, failed_value, success_value) in [
+        ("x>=d", "x", "result.1<d", "x", 0, 5),
+        ("x>=d", "x-d", "result.1<d", "x", 0, 3),
+        ("x>=d", "d", "result.1<d", "x", 0, 2),
+        ("x>=d", "x", "x<result.1", "d", 3, 5),
+        ("2>=d", "x", "result.1<d", "2", 2, 5),
     ] {
         let f = front::parse(&choose(guard, success, fail, fallback)).unwrap().remove(0);
         proof::validate(&f).unwrap();
-        assert_eq!(native::interpret(&f, &[0, 3]).unwrap(), (false, vec![value]));
-        assert!(native::interpret(&f, &[2, 2]).unwrap().0);
+        assert_eq!(native::interpret(&f, &[0, 3]).unwrap(), (false, vec![failed_value]));
+        assert_eq!(native::interpret(&f, &[5, 2]).unwrap(), (true, vec![success_value]));
     }
 }
 

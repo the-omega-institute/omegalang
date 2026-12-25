@@ -8565,7 +8565,8 @@ struct ClauseStep {
     exchange: bool,
     table: u64,
     observe: bool,
-    output: u64,
+    output: (u64,u64),
+    guard: bool,
 }
 
 // The procedure decoder admits exactly one contract read per mode.
@@ -8581,7 +8582,10 @@ struct ClauseStep {
         r.exchange == (r.next == 2),
         r.table == if r.next == 1 { 1int } else if r.next == 3 { 2int } else { 0int },
         r.observe == (r.next == 1 || r.next == 2),
-        r.output == if r.next == 4 { if pair { 2int } else { 1 } } else { 0 },
+        r.output == if r.next == 4 {
+            if pair { (2u64,1u64) } else { (1u64,0u64) }
+        } else { (0u64,0u64) },
+        r.guard == (r.next != 3),
         (r.next == 1) == (done == 0 && phase == Phase::Clause(equality_clause(!pair))),
         (r.next == 2) == (done == 1 && pair && phase == Phase::Clause(complement_clause())),
         (r.next == 3) == (done == 2 && pair && phase == Phase::Clause(fallback_clause())),
@@ -8589,10 +8593,24 @@ struct ClauseStep {
 ))]
 fn clause_step(pair: bool, done: u64, phase: Phase) -> ClauseStep {
     let mode = match phase { Phase::Clause(q) => q.mode, _ => 0 };
-    let [next,swap,table,observe,output] = generated_tokens::omega_contract([pair as u64, done, mode]).1;
-    ClauseStep { next, exchange: swap == 1, table, observe: observe == 1, output }
+    let (_, [next]) = generated_tokens::omega_clause([pair as u64, done, mode]);
+    let [swap,table,observe,result,fallback,guard] = generated_validation::omega_contract([next,pair as u64]).1;
+    ClauseStep { next, exchange: swap == 1, table, observe: observe == 1,
+        output: (result,fallback), guard: guard == 1 }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if slot == 1 { *old(live) } else if slot == 2 { *old(saved) } else { None },
+        *final(live) == if slot == 1 { None } else { *old(live) },
+        *final(saved) == if slot == 2 { None } else { *old(saved) },
+))]
+fn take_result(slot: u64, live: &mut Option<Value>, saved: &mut Option<Value>) -> Option<Value> {
+    match slot {
+        1 => live.take(),
+        2 => saved.take(),
+        _ => None,
+    }
+}
 
 impl Procedure {
     // The only live result occupies the last row. Keep the displaced
@@ -8643,7 +8661,7 @@ impl Procedure {
         let mut equations = Vec::new();
         let mut otherwise = Vec::new();
         let mut observed = size;
-        let mut output = 0;
+        let mut output = (0,0);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(names.keys@.drop_last(),base.keys@));
@@ -8651,7 +8669,7 @@ impl Procedure {
             assert(publishes(names,base,key@,success));
             names.readable_result(base,success);
         }
-        while output == 0 {
+        while output.0 == 0 {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid() && self.at >= self.code[1]),
@@ -8659,8 +8677,9 @@ impl Procedure {
                 verus_proof_expr!(size == old(reader).store.ordered.len() && observed == reader.store.ordered.len()),
                 verus_proof_expr!(*body == *old(body) && well_marked(*body) && well_marked(*post)),
                 verus_proof_expr!(reader.steps@ == old(reader).steps@ && done <= 3),
-                verus_proof_expr!(output != 0 ==> done == (if pair { 3int } else { 1 })
-                    && output == (if pair { 2int } else { 1 }) && post.tokens.len() == 0 && size == observed),
+                verus_proof_expr!(output.0 != 0 ==> done == (if pair { 3int } else { 1 })
+                    && output == (if pair { (2u64,1u64) } else { (1u64,0u64) })
+                    && post.tokens.len() == 0 && size == observed),
                 verus_proof_expr!(names.readable() && reader.env.ready() && marked_types(*post)),
                 verus_proof_expr!(initial@.0.readable() && (initial@.3.is_some() ==>
                     initial@.3.unwrap().lanes.len() > 0 && initial@.3.unwrap().bits <= 4096)),
@@ -8668,7 +8687,7 @@ impl Procedure {
                     guard@,&equations,&otherwise,observed)),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(if output != 0 { 0 } else { 4 - done });
+            verus_builtin::decreases(if output.0 != 0 { 0 } else { 4 - done });
             #[cfg(verus_keep_ghost)]
             let prior = *post;
             let phase = self.request(body,post)?;
@@ -8678,7 +8697,7 @@ impl Procedure {
             let action = step.next;
             if action == 0 { return Err(Return(Suffix)); }
             output = step.output;
-            if output != 0 {
+            if output.0 != 0 {
                 if !contract_accept(true,post.tokens.len(),size,observed) { return Err(Return(Suffix)); }
                 continue;
             }
@@ -8696,7 +8715,7 @@ impl Procedure {
             }
             #[cfg(verus_keep_ghost)]
             let before = *post;
-            let scope: &[(Atom,Atom)] = if read.detached { &[] } else { guard };
+            let scope: &[(Atom,Atom)] = if step.guard { guard } else { &[] };
             // A postcondition cannot establish use of the signature width.
             let (rows,nodes) = match read_conditions(&mut reader.store,post,&names,
                 reader.env,read,scope,&mut false) {
@@ -8729,11 +8748,11 @@ impl Procedure {
         }
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(reader.store.ordered@,old(reader).store.ordered@)); }
-        let live = names.values.pop().unwrap().lanes;
-        let (result,failed) = if output == 2 {
-            (spare.unwrap().lanes,live)
-        } else {
-            (live,Vec::new())
+        let mut live = names.values.pop();
+        let result = take_result(output.0,&mut live,&mut spare).unwrap().lanes;
+        let failed = match take_result(output.1,&mut live,&mut spare) {
+            Some(value) => value.lanes,
+            None => Vec::new(),
         };
         Ok(Outputs { result, fallback: failed, post: equations, otherwise })
     }
