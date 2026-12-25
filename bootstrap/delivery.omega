@@ -1,0 +1,13 @@
+module compiler::delivery;
+
+// Stable public destinations in output-plan order. A zero ends a row.
+fn file_names(i:U64) -> Reg[10]
+    witness(i=0) requires i<=128
+    ensures result==[byte(i,"replay"),byte(i,"finite"),byte(i,"module.rs"),
+        byte(i,"driver.rs"),byte(i,"target.mm0"),byte(i,"proof.mm1"),
+        byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")]
+{
+    return [byte(i,"replay"),byte(i,"finite"),byte(i,"module.rs"),
+        byte(i,"driver.rs"),byte(i,"target.mm0"),byte(i,"proof.mm1"),
+        byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")];
+}

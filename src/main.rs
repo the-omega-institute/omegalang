@@ -100,7 +100,7 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 3aa0e590d217816c21addefd36b2df062aa78010753ad98c687ef3636a3b5215 Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary 32b5ab16ebcc4394f90b021385e57572ac2c8e9735a68dfe69f80222c71e849f Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
     units: &[column::BackendFunction],
     n: usize,
@@ -108,16 +108,19 @@ fn differential(
     plan: &column::OutputPlan,
     replay: Option<fs::File>,
 ) -> Result<Value> {
-    let src = out.join("impl.rs");
-    let bin = out.join("native");
+    let src = out.join(&OUTPUTS[IMPL_FILE]);
+    let bin = out.join(&OUTPUTS[NATIVE_FILE]);
     native::compile(&src, &bin, run)?;
     let mut programs = vec![("native", bin.as_path())];
     let linked = out.join("linked");
-    if plan.slots[2] {
+    if plan.slots[MODULE_FILE] {
         let consumer = out.join("consumer.rs");
         fs::write(
             &consumer,
-            "#![forbid(unsafe_code)]\nmod module;\nuse module::*;\ninclude!(\"driver.rs\");\n",
+            format!(
+                "#![forbid(unsafe_code)]\n#[path = {:?}]\nmod module;\nuse module::*;\ninclude!({:?});\n",
+                OUTPUTS[MODULE_FILE], OUTPUTS[DRIVER_FILE],
+            ),
         )
         .map_err(io)?;
         native::compile(&consumer, &linked, run)?;
@@ -179,7 +182,7 @@ fn checked_bundle(
     Ok(b)
 }
 
-// verus-boundary 3a12acd58fd7150d8ea886b80557a6138ffe0f5b3ac94cea7ba20e0f7ca28cb6 Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 36c796f4db1bcce42c9ba1ddcb12de20d1c4645e3cbdf56654270ec51aaf1aea Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
     units: &[column::BackendFunction],
     n: usize,
@@ -192,9 +195,9 @@ fn compare(
     let mut replayed = 0;
     let mut case = 0usize;
     let mut seed = 0x6a09e667f3bcc909;
-    let dest = out.join("finite");
+    let dest = out.join(&OUTPUTS[FINITE_DIR]);
     let mut rule_written = false;
-    if plan.slots[1] {
+    if plan.slots[FINITE_DIR] {
         fs::create_dir(&dest).map_err(io)?;
     }
     let mut at = 0;
@@ -236,7 +239,7 @@ fn compare(
                             compare_case(args, &bundle).map_err(|e| format!("{e} (replay{})", start + offset))?;
                         }
                         proof::replay(prefix, unit, rows, start, |first, pair| {
-                            let part = out.join("replay").join(emit::decimal(first as u128));
+                            let part = out.join(&OUTPUTS[REPLAY_DIR]).join(emit::decimal(first as u128));
                             fs::create_dir_all(&part).map_err(io)?;
                             compile_proof(&part, slots, pair)
                         })
@@ -249,7 +252,7 @@ fn compare(
                     stats.push(json!({"name":f.name,"witness":unit.witness,"nodes":nodes,"obligations":obligations,"cases":n,"active":active,"fallback":fallback}));
                     if let Some(b) = &bundle {
                         stats[id]["finite"] = json!({
-                            "format":"OC01","prefix":format!("finite/{}",f.name),
+                            "format":"OC01","prefix":format!("{}/{}",OUTPUTS[FINITE_DIR],f.name),
                             "input_bits":b.witness.len()*8,"active":b.active,"result":b.result,"fallback":b.fallback
                         });
                         if let Some(bound) = b.countdown_bound {
@@ -257,7 +260,7 @@ fn compare(
                         }
                         if let Some(s) = &b.substitution {
                             stats[id]["finite"]["substitution"] = json!({
-                                "format":"OS01","lemma":"finite/xor-self","sites":s.sites,
+                                "format":"OS01","lemma":format!("{}/xor-self",OUTPUTS[FINITE_DIR]),"sites":s.sites,
                                 "before":{"active":s.active,"result":s.result,"fallback":s.fallback}
                             });
                         }
@@ -273,15 +276,15 @@ fn compare(
     Ok(report)
 }
 
-use column::OUTPUTS;
+use column::{DRIVER_FILE, FINITE_DIR, IMPL_FILE, MODULE_FILE, NATIVE_FILE, OUTPUTS, REPLAY_DIR, REPORT_FILE};
 
-// verus-boundary 875e3f81df53ea21f9ba2785fbf850a762d35baf3190a7b80f309f9e1363bb1d Move the planned files and restore previous outputs on a failed rename.
+// verus-boundary f9bcfd56defc7afc16c284435af9df45aec4d9e89a294a44a823fbe798740680 Move the planned files and restore previous outputs on a failed rename.
 fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()> {
-    let entries = OUTPUTS.into_iter().zip(plan);
+    let entries = OUTPUTS.iter().zip(plan).enumerate();
     if !out.try_exists().map_err(io)? {
         let ready = stage.path().join("ready");
         fs::create_dir(&ready).map_err(io)?;
-        for (name, enabled) in entries {
+        for (_, (name, enabled)) in entries {
             if enabled {
                 fs::rename(stage.path().join(name), ready.join(name)).map_err(io)?;
             }
@@ -293,12 +296,12 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     let previous = stage.path().join("previous");
     fs::create_dir(&previous).map_err(io)?;
     let mut moves = Vec::new();
-    for (name, enabled) in entries {
+    for (slot, (name, enabled)) in entries {
         let path = out.join(name);
         match path.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(e)),
-            Ok(meta) if enabled && meta.is_file() && !matches!(name, "finite" | "replay") => {
+            Ok(meta) if enabled && meta.is_file() && !matches!(slot, FINITE_DIR | REPLAY_DIR) => {
                 moves.push((path.clone(), previous.join(name)));
             }
             Ok(_) => return Err(format!("OUTPUT_EXISTS: conflicting output {name}")),
@@ -325,10 +328,10 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary 188a09f1c1f169ab2e39a00f1dc3eda4e51bfcf629598ea4fff1e7cb3bd364d9 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary b0d91ca199a4dba2967151a89fec478924dd4b87c1ab15bda94b5efd84026fc3 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
-    if o.out.join("finite").try_exists().map_err(io)?
-        || o.out.join("replay").try_exists().map_err(io)?
+    if o.out.join(&OUTPUTS[FINITE_DIR]).try_exists().map_err(io)?
+        || o.out.join(&OUTPUTS[REPLAY_DIR]).try_exists().map_err(io)?
     {
         return Err(
             "OUTPUT_EXISTS: choose an output path without a finite or replay directory".into(),
@@ -354,7 +357,7 @@ fn build(o: Options) -> Result<Value> {
     let mut funcs = front::parse(text)?;
     let plan = column::outputs(o.module, o.finite, o.replay.is_some(), funcs.len())
         .ok_or("USAGE: replay requires --finite and one function")?;
-    let replay = if plan.slots[0] {
+    let replay = if plan.slots[REPLAY_DIR] {
         let path = o.replay.ok_or("USAGE: missing replay path")?;
         Some(fs::File::open(path).map_err(io)?)
     } else {
@@ -394,7 +397,7 @@ fn build(o: Options) -> Result<Value> {
             }
             column::Writer::Rust(slot, mode) => {
                 let dir = stage.as_ref().ok_or("PROOF_GAP: missing proof stage")?.path();
-                let name = OUTPUTS[slot];
+                let name = &OUTPUTS[slot];
                 let body = native::file(&units, mode);
                 if body.len() > proof::OUTPUT_BYTES {
                     return Err(format!("CAPACITY: {name} byte {}", proof::OUTPUT_BYTES));
@@ -406,16 +409,16 @@ fn build(o: Options) -> Result<Value> {
     let stage = stage.ok_or("PROOF_GAP: missing proof stage")?;
     let dir = stage.path();
     let report = differential(&units, o.count, dir, &plan, replay)?;
-    fs::write(dir.join("report.json"), report.to_string()).map_err(io)?;
+    fs::write(dir.join(&OUTPUTS[REPORT_FILE]), report.to_string()).map_err(io)?;
     publish(stage, &o.out, plan.slots)?;
     Ok(report)
 }
 
-// verus-boundary ff1417b20b639d97a61002221ca3df5bcbccba1072262085b67687874285cc73 Invoke the proof compiler and check the resulting bytes against the exact emitted specification
+// verus-boundary a495b4ab6e6c2793423dea550d1f1a236ab6737b2f2c539e528c621a363eeae2 Invoke the proof compiler and check the resulting bytes against the exact emitted specification
 fn compile_proof(dir: &Path, slots: column::ProofFiles, (target, mm1): (String, String)) -> Result<()> {
-    let spec = dir.join(OUTPUTS[slots.target]);
-    let script = dir.join(OUTPUTS[slots.script]);
-    let binary = dir.join(OUTPUTS[slots.certificate]);
+    let spec = dir.join(&OUTPUTS[slots.target]);
+    let script = dir.join(&OUTPUTS[slots.script]);
+    let binary = dir.join(&OUTPUTS[slots.certificate]);
     fs::write(&script, mm1).map_err(io)?;
     fs::write(spec, &target).map_err(io)?;
     run(
@@ -432,7 +435,7 @@ fn compile_proof(dir: &Path, slots: column::ProofFiles, (target, mm1): (String, 
         .read_to_end(&mut certificate)
         .map_err(io)?;
     if certificate.len() > proof::OUTPUT_BYTES {
-        return Err(format!("CAPACITY: proof.mmb byte {}", proof::OUTPUT_BYTES));
+        return Err(format!("CAPACITY: {} byte {}", OUTPUTS[slots.certificate], proof::OUTPUT_BYTES));
     }
     omegamm0_core::verify_strict(omegamm0_core::GENESIS, target.as_bytes(), &certificate)
         .map_err(|e| format!("L0_REJECTED: {e:?}"))
@@ -498,8 +501,8 @@ mod publication {
 
     fn staged(root: &Path) -> tempfile::TempDir {
         let stage = tempfile::tempdir_in(root).unwrap();
-        for name in OUTPUTS {
-            if matches!(name, "finite" | "replay") {
+        for (slot, name) in OUTPUTS.iter().enumerate() {
+            if matches!(slot, FINITE_DIR | REPLAY_DIR) {
                 fs::create_dir(stage.path().join(name)).unwrap();
             } else {
                 fs::write(stage.path().join(name), "new").unwrap();

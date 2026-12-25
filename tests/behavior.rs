@@ -1325,7 +1325,7 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 use column::{RustFile::*, Writer::*};
                 let proof = column::ProofFiles { target: 4, script: 5, certificate: 6 };
                 assert_eq!(
-                    [proof.target, proof.script, proof.certificate].map(|i| column::OUTPUTS[i]),
+                    [proof.target, proof.script, proof.certificate].map(|i| column::OUTPUTS[i].as_str()),
                     ["target.mm0", "proof.mm1", "proof.mmb"],
                 );
                 let expected_writers = if module {
@@ -2555,7 +2555,7 @@ fn isolated_translation_keeps_both_width_orders_in_all_five_texts() {
         let files = column::translate_module(&text,&front::WORDS,front::Messages,
             b"genesis\n",include_bytes!("../tactics/omega_norm.mm1")).unwrap();
         assert_eq!(
-            files.iter().map(|p| column::OUTPUTS[p.0]).collect::<Vec<_>>(),
+            files.iter().map(|p| column::OUTPUTS[p.0].as_str()).collect::<Vec<_>>(),
             ["target.mm0","proof.mm1","module.rs","driver.rs","impl.rs"],
         );
         let files: [_; 5] = files.try_into().unwrap();

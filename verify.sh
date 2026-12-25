@@ -87,7 +87,7 @@ trap 'exit 1' HUP INT TERM
 
 # Freeze the host and grammar once. Each generation gets its own clean
 # source tree and target directory, with modules from its predecessor.
-programs="column rewrite tokens text expr emit word interval program rust decl body operand wiring ssa scanner vocabulary terminal lrat scout validation"
+programs="column rewrite tokens text expr emit word interval program rust decl body operand wiring ssa scanner vocabulary terminal lrat scout validation delivery"
 module_name() {
     case "$1" in
         column) module=generated.rs ;;
@@ -100,7 +100,7 @@ cp Cargo.toml Cargo.lock "$host/"
 cp src/main.rs src/emit.rs src/finite.rs src/limits.rs src/native.rs src/proof.rs src/scout.rs "$host/src/"
 translator="$work/translator"
 mkdir -p "$translator/src"
-for shared in column ir backend lexer syntax front; do
+for shared in column ir backend lexer syntax front delivery; do
     cp "src/$shared.rs" "$translator/src/"
     cp "$translator/src/$shared.rs" "$host/src/"
 done
