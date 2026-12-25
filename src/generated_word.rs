@@ -156,44 +156,44 @@ pub fn omega_order_pair(x: [u64; 10]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2u64 && x[2] <= 2u64 && x[4] <= 2u64 && x[6] <= 2u64 && x[8] <= 1u64,
+    requires x[1] <= 2u64 && x[3] <= 2u64 && x[5] <= 2u64 && x[7] <= 2u64 && x[0] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (x[7] as int) <= (x[3] as int) { 1u64 as int } else { 0u64 as int };
-                let t1 = if (x[3] as int) <= (x[7] as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (x[6] as int) <= (x[2] as int) { t1 as int } else { 0u64 as int };
-                let t3 = if (x[2] as int) <= (x[6] as int) { t2 as int } else { 0u64 as int };
+                let t0 = if (x[8] as int) <= (x[4] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[4] as int) <= (x[8] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[7] as int) <= (x[3] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[3] as int) <= (x[7] as int) { t2 as int } else { 0u64 as int };
                 let t4 = if (1u64 as int) <= (t3 as int) { 2u64 as int } else { 1u64 as int };
                 let t5 = if (t3 as int) <= (1u64 as int) { t4 as int } else { 1u64 as int };
-                let t6 = if (x[5] as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
-                let t7 = if (x[1] as int) <= (x[5] as int) { t6 as int } else { 0u64 as int };
-                let t8 = if (x[4] as int) <= (x[0] as int) { t7 as int } else { 0u64 as int };
-                let t9 = if (x[0] as int) <= (x[4] as int) { t8 as int } else { 0u64 as int };
+                let t6 = if (x[6] as int) <= (x[2] as int) { 1u64 as int } else { 0u64 as int };
+                let t7 = if (x[2] as int) <= (x[6] as int) { t6 as int } else { 0u64 as int };
+                let t8 = if (x[5] as int) <= (x[1] as int) { t7 as int } else { 0u64 as int };
+                let t9 = if (x[1] as int) <= (x[5] as int) { t8 as int } else { 0u64 as int };
                 let t10 = if (1u64 as int) <= (t9 as int) { t5 as int } else { 0u64 as int };
                 let t11 = if (t9 as int) <= (1u64 as int) { t10 as int } else { 0u64 as int };
-                let t12 = if (x[8] as int) <= (0u64 as int) { t11 as int } else { 0u64 as int };
+                let t12 = if (x[0] as int) <= (0u64 as int) { t11 as int } else { 0u64 as int };
                 r.1[0] == t12
             },
 ))]
 pub fn omega_order_link(x: [u64; 9]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 2u64 && x[2] <= 2u64 && x[4] <= 2u64 && x[6] <= 2u64 && x[8] <= 1u64);
-    let t0 = if x[7] <= x[3] { 1u64 } else { 0u64 };
-    let t1 = if x[3] <= x[7] { t0 } else { 0u64 };
-    let t2 = if x[6] <= x[2] { t1 } else { 0u64 };
-    let t3 = if x[2] <= x[6] { t2 } else { 0u64 };
+    assert!(x[1] <= 2u64 && x[3] <= 2u64 && x[5] <= 2u64 && x[7] <= 2u64 && x[0] <= 1u64);
+    let t0 = if x[8] <= x[4] { 1u64 } else { 0u64 };
+    let t1 = if x[4] <= x[8] { t0 } else { 0u64 };
+    let t2 = if x[7] <= x[3] { t1 } else { 0u64 };
+    let t3 = if x[3] <= x[7] { t2 } else { 0u64 };
     let t4 = if 1u64 <= t3 { 2u64 } else { 1u64 };
     let t5 = if t3 <= 1u64 { t4 } else { 1u64 };
-    let t6 = if x[5] <= x[1] { 1u64 } else { 0u64 };
-    let t7 = if x[1] <= x[5] { t6 } else { 0u64 };
-    let t8 = if x[4] <= x[0] { t7 } else { 0u64 };
-    let t9 = if x[0] <= x[4] { t8 } else { 0u64 };
+    let t6 = if x[6] <= x[2] { 1u64 } else { 0u64 };
+    let t7 = if x[2] <= x[6] { t6 } else { 0u64 };
+    let t8 = if x[5] <= x[1] { t7 } else { 0u64 };
+    let t9 = if x[1] <= x[5] { t8 } else { 0u64 };
     let t10 = if 1u64 <= t9 { t5 } else { 0u64 };
     let t11 = if t9 <= 1u64 { t10 } else { 0u64 };
-    let t12 = if x[8] <= 0u64 { t11 } else { 0u64 };
-    assert!(x[0] <= 2u64);
-    assert!(x[2] <= 2u64);
-    assert!(x[4] <= 2u64);
-    assert!(x[6] <= 2u64);
+    let t12 = if x[0] <= 0u64 { t11 } else { 0u64 };
+    assert!(x[1] <= 2u64);
+    assert!(x[3] <= 2u64);
+    assert!(x[5] <= 2u64);
+    assert!(x[7] <= 2u64);
     (true, [t12])
 }
 

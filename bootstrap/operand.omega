@@ -112,6 +112,25 @@ fn step(count:U64,done:U64,mode:U64,named:U64) -> Reg[4]
         select(reverse==1,select(count-done<=1,1,count-done)-1,done)];
 }
 
+// Node keys, comparisons, Rust statements and proof records use different
+// headers. Keep each source and value pair together in SSA order.
+// Both offsets count backwards from the end of the record.
+fn pair_fields(p:Reg[4]) -> Reg[4]
+    witness(p=[0,3,0,2]) requires 0<=p[1]
+    ensures result==[p[1],select(p[3]<=3,p[3],0),
+        8-select(p[3]<=3,p[3],0)-select(p[3]<=3,p[3],0),
+        8-select(p[3]<=3,p[3],0)-select(p[3]<=3,p[3],0)-1]
+{
+    let slot=select(p[3]<=3,p[3],0);
+    let back=8-slot-slot;
+    return [p[1],slot,back,back-1];
+}
+
+fn operand_pair(done:U64) -> Reg[4]
+    witness(done=2) requires done<=4
+    ensures result==pair_fields(step(4,done,0,0))
+{ return pair_fields(step(4,done,0,0)); }
+
 // After a full segment, skip any empty segments. Always close the arguments.
 fn following(p:U64,n:Reg[3]) -> U64
     witness(p=2,n=[0,0,2]) requires 1<=p && p<=5

@@ -106,6 +106,51 @@ pub fn key(a: Atom) -> (u64, u64) {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn rust_key(a: Atom) -> (int, int) {
+        match a {
+            Atom::Param(i) => (0, i as int),
+            Atom::Const(n) => (1, n as int),
+            Atom::Temp(i) => (2, i as int),
+        }
+    }
+}
+
+// The leading words belong to the caller. Every consumer gets all four
+// source/value pairs in the order supplied by the SSA node.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires header.len() >= 8,
+    ensures
+        forall|j:int| 0 <= j < header.len() - 8 ==> #[trigger] r[j] == header[j],
+        (r[N - 8] as int, r[N - 7] as int) == rust_key(args[0]),
+        (r[N - 6] as int, r[N - 5] as int) == rust_key(args[1]),
+        (r[N - 4] as int, r[N - 3] as int) == rust_key(args[2]),
+        (r[N - 2] as int, r[N - 1] as int) == rust_key(args[3]),
+))]
+pub(crate) fn operand_record<const N: usize>(header: [u64; N], args: [Atom; 4]) -> [u64; N] {
+    let mut row = header;
+    let mut i = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 4,
+            header.len() >= 8,
+            verus_proof_expr!(forall|j:int| 0 <= j < N-8 ==> #[trigger] row[j] == header[j]),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                (row[N-8 + 2*j] as int, row[N-7 + 2*j] as int) == rust_key(#[trigger] args[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((4 - i,));
+        let [next, slot, a, b] = generated_operand::omega_operand_pair([i as u64]).1;
+        if next == 0 { return row; }
+        let (source, value) = key(args[slot as usize]);
+        row[N - a as usize] = source;
+        row[N - b as usize] = value;
+        i = next as usize;
+    }
+}
+
 // Only a temporary with a definition in this prefix can address a table.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == match a {
@@ -887,8 +932,8 @@ impl Node {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures self.has_key(r)))]
     pub fn lookup_key(self) -> NodeKey {
         let (tag, a, b, c, d) = self.ordered();
-        let ((ta, a), (tb, b), (tc, c), (td, d)) = (key(a), key(b), key(c), key(d));
-        generated_expr::omega_node_key([tag, ta, a, tb, b, tc, c, td, d]).1
+        let row = operand_record([tag, 0,0,0,0,0,0,0,0], [a,b,c,d]);
+        generated_expr::omega_node_key(row).1
     }
 }
 
@@ -1653,9 +1698,7 @@ pub(crate) type Conditions = Vec<(Atom, Atom)>;
     ensures r == (a.0 == b.0 && a.1 == b.1),
 ))]
 pub(crate) fn same_bound(a: (Atom, Atom), b: (Atom, Atom)) -> bool {
-    let (x, y) = (key(a.0), key(a.1));
-    let (u, v) = (key(b.0), key(b.1));
-    generated_body::omega_matches([x.0, x.1, y.0, y.1, u.0, u.1, v.0, v.1]).1[0] == 1
+    generated_body::omega_matches(operand_record([0;8], [a.0,a.1,b.0,b.1])).1[0] == 1
 }
 
 #[derive(Clone, Copy, Debug)]

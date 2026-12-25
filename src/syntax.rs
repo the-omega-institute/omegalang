@@ -9383,11 +9383,7 @@ pub(crate) fn empty_checks() -> Checks {
     ensures r <= 2, (r == 0) == (a == b), (r == 1) == edge_before(a,b), (r == 2) == edge_before(b,a),
 ))]
 pub(crate) fn edge_order(a: Edge, b: Edge) -> u64 {
-    let (i,x) = key(a.0);
-    let (j,y) = key(a.1);
-    let (s,u) = key(b.0);
-    let (t,v) = key(b.1);
-    generated_terminal::omega_edge_order([i,x,j,y,s,u,t,v]).1[0]
+    generated_terminal::omega_edge_order(operand_record([0;8], [a.0,a.1,b.0,b.1])).1[0]
 }
 
 impl Checks {

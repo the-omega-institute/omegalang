@@ -61,8 +61,8 @@ fn order_pair(tag:U64,at:U64,prefix:U64,paired:U64,looped:U64,
 
 // Follow an unused parameter edge from the current end of the chain.
 // 0 skips, 1 extends the search, 2 reaches the requested upper bound.
-fn order_link(here:Reg[2],goal:Reg[2],a:Reg[2],b:Reg[2],seen:U64) -> U64
-    witness(here=[0,1],goal=[0,2],a=[0,1],b=[0,2],seen=0)
+fn order_link(seen:U64,here:Reg[2],goal:Reg[2],a:Reg[2],b:Reg[2]) -> U64
+    witness(seen=0,here=[0,1],goal=[0,2],a=[0,1],b=[0,2])
     requires here[0]<=2 && goal[0]<=2 && a[0]<=2 && b[0]<=2 && seen<=1
     ensures result==select(seen<=0,
         select(same_key(here,a)==1,select(same_key(goal,b)==1,2,1),0),0)
