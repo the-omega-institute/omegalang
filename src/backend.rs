@@ -783,15 +783,7 @@ pub fn proof_templates() -> ProofTemplates {
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<Templates> = verus_exec_expr!(Ghost(t@));
         let col = generated_emit::omega_proof_rows([i as u64]).1;
-        t[0][i] = col[0];
-        t[1][i] = col[1];
-        t[2][i] = col[2];
-        t[3][i] = col[3];
-        t[4][i] = col[4];
-        t[5][i] = col[5];
-        t[6][i] = col[6];
-        t[7][i] = col[7];
-        t[8][i] = col[8];
+        set_column(&mut t,0,i,&col);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(proof_at(t@, i as int),col));
@@ -9973,23 +9965,61 @@ pub fn witness_bytes(words: &[u64], countdown: bool) -> Vec<u8> {
     }
 }
 
+// Omega returns templates in plan order. Both tracks store a byte at
+// the same offset in each row, including the zero padding and terminator.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires first + col.len() <= old(t).len(), i < 129,
+    ensures final(t).len() == old(t).len(),
+        forall|k:int,j:int| 0 <= k < old(t).len() && 0 <= j < 129 ==>
+            #[trigger] final(t)[k][j] == if first <= k < first + col.len() && j == i {
+                col[k-first]
+            } else { old(t)[k][j] },
+))]
+fn set_column(t: &mut [[u64;129]], first: usize, i: usize, col: &[u64]) {
+    let mut k = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(first + col.len() <= t.len() == old(t).len()),
+            k <= col.len(), i < 129,
+            verus_proof_expr!(forall|r:int,j:int| 0 <= r < t.len() && 0 <= j < 129 ==>
+                #[trigger] t[r][j] == if first <= r < first + k && j == i {
+                    col[r-first]
+                } else { old(t)[r][j] }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((col.len()-k,));
+        let Some((slot,_,_,next)) = node_step(0,k,col.len(),0) else { return };
+        t[first+slot][i] = col[slot];
+        k = next;
+    }
+}
 
-
-
-// Each Omega producer returns one column for a contiguous set of rows.
-// Transpose once so that rendering reads each row in order.
 pub type RustTemplates = [[u64; 129]; 43];
 
+// Pass the destination and the bytes together so they cannot be mixed
+// with the destination of a different group.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires i < 129, group.len() > 0, group[0] + group.len() - 1 <= 43,
+    ensures forall|k:int,j:int| 0 <= k < 43 && 0 <= j < 129 ==>
+        #[trigger] final(t)[k][j] == if group[0] <= k < group[0] + group.len() - 1 && j == i {
+            group[k - group[0] + 1]
+        } else { old(t)[k][j] },
+))]
+fn set_group(t: &mut RustTemplates, i: usize, group: &[u64]) {
+    set_column(t, group[0] as usize, i, &group[1..]);
+}
+
 struct RustColumn {
-    heading: [u64; 4],
-    input: [u64; 2],
-    dispatch: [u64; 2],
-    contract: [u64; 8],
-    body: [u64; 8],
-    statement: [u64; 7],
-    wide: [u64; 5],
-    low: [u64; 3],
-    flag: [u64; 4],
+    heading: [u64; 5],
+    input: [u64; 3],
+    dispatch: [u64; 3],
+    contract: [u64; 9],
+    body: [u64; 9],
+    statement: [u64; 8],
+    wide: [u64; 6],
+    low: [u64; 4],
+    flag: [u64; 5],
 }
 
 #[cfg(verus_keep_ghost)]
@@ -9997,15 +10027,15 @@ verus! {
     pub type Templates = Seq<[u64; 129]>;
     impl RustColumn {
         pub closed spec fn at(&self, k: int) -> u64 {
-            if k < 4 { self.heading[k] }
-            else if k < 6 { self.input[k - 4] }
-            else if k < 8 { self.dispatch[k - 6] }
-            else if k < 16 { self.contract[k - 8] }
-            else if k < 24 { self.body[k - 16] }
-            else if k < 31 { self.statement[k - 24] }
-            else if k < 36 { self.wide[k - 31] }
-            else if k < 39 { self.low[k - 36] }
-            else { self.flag[k - 39] }
+            if k < 4 { self.heading[k + 1] }
+            else if k < 6 { self.input[k - 3] }
+            else if k < 8 { self.dispatch[k - 5] }
+            else if k < 16 { self.contract[k - 7] }
+            else if k < 24 { self.body[k - 15] }
+            else if k < 31 { self.statement[k - 23] }
+            else if k < 36 { self.wide[k - 30] }
+            else if k < 39 { self.low[k - 35] }
+            else { self.flag[k - 38] }
         }
 
         #[verifier::prophetic]
@@ -10047,58 +10077,6 @@ fn read_column(i: u64) -> RustColumn {
         flag: generated_rust::omega_flag_rows([i]).1,
     }
 }
-
-impl RustColumn {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires k < 43,
-        ensures r == self.at(k as int),
-    ))]
-    fn value(&self, k: usize) -> u64 {
-        let [h0, h1, h2, h3] = self.heading;
-        let [i4, i5] = self.input;
-        let [d6, d7] = self.dispatch;
-        let [c8, c9, c10, c11, c12, c13, c14, c15] = self.contract;
-        let [b16, b17, b18, b19, b20, b21, b22, b23] = self.body;
-        let [s24, s25, s26, s27, s28, s29, s30] = self.statement;
-        let [w31, w32, w33, w34, w35] = self.wide;
-        let [l36, l37, l38] = self.low;
-        let [f39, f40, f41, f42] = self.flag;
-        generated_program::omega_rust_cell([
-            k as u64,
-            h0, h1, h2, h3,
-            i4, i5,
-            d6, d7,
-            c8, c9, c10, c11, c12, c13, c14, c15,
-            b16, b17, b18, b19, b20, b21, b22, b23,
-            s24, s25, s26, s27, s28, s29, s30,
-            w31, w32, w33, w34, w35,
-            l36, l37, l38,
-            f39, f40, f41, f42,
-        ]).1[0]
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires i < 129,
-    ensures forall|k:int, j:int| 0 <= k < 43 && 0 <= j < 129 ==>
-        #[trigger] final(t)[k][j] == (if j == i { col.at(k) } else { old(t)[k][j] }),
-))]
-fn set_column(t: &mut RustTemplates, i: usize, col: &RustColumn) {
-    let mut k = 0;
-    while k < 43 {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            k <= 43, i < 129,
-            verus_proof_expr!(forall|r:int, j:int| 0 <= r < 43 && 0 <= j < 129 ==>
-                #[trigger] t[r][j] == (if r < k && j == i { col.at(r) } else { old(t)[r][j] })),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((43-k,));
-        t[k][i] = col.value(k);
-        k += 1;
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(t =>
     ensures forall|i:int| 0 <= i < 129 ==> #[trigger] generated_at(t@, i),
 ))]
@@ -10116,7 +10094,15 @@ pub fn rust_templates() -> RustTemplates {
         let col = read_column(i as u64);
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<Templates> = verus_exec_expr!(Ghost(t@));
-        set_column(&mut t, i, &col);
+        set_group(&mut t, i, &col.heading);
+        set_group(&mut t, i, &col.input);
+        set_group(&mut t, i, &col.dispatch);
+        set_group(&mut t, i, &col.contract);
+        set_group(&mut t, i, &col.body);
+        set_group(&mut t, i, &col.statement);
+        set_group(&mut t, i, &col.wide);
+        set_group(&mut t, i, &col.low);
+        set_group(&mut t, i, &col.flag);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|j:int| 0 <= j < i implies #[trigger] generated_at(t@, j) by {
