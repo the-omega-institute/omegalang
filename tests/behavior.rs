@@ -2735,7 +2735,7 @@ fn proof_rows_record_only_the_ordered_conversions() {
     let max = u64::MAX;
     let cell = |op, x, y| Cell { op, x, y };
     let check = |node: Node, inputs: [u64; 4], expected: &[Cell]| {
-        let step = node.emission(false).step(false, expected.is_empty());
+        let step = node.emission(false).step(false, usize::from(expected.is_empty()), 0);
         let mut cells = Vec::new();
         step.trace(&inputs, &mut Vec::new(), &mut cells).unwrap();
         assert_eq!(cells, expected, "inputs: {inputs:?}");
@@ -2894,6 +2894,24 @@ fn emission_preserves_unsorted_inputs_and_records_each_word_once() {
 }
 
 #[test]
+fn only_an_earlier_body_index_can_suppress_the_two_subtractions() {
+    use column::{Atom::Const, Cell, Node::Limb, Op::Sub};
+    let borrow = Limb { op: Sub, x: Const(1), y: Const(2), carry: Const(0), high: true };
+    let plan = borrow.emission(false);
+    for (predicate, first, repeat) in [(false, 8, false), (false, 2, true),
+                                      (false, 9, false), (true, 2, false)] {
+        let (mut values, mut cells) = (Vec::new(), Vec::new());
+        plan.step(predicate, 8, first).trace(&[], &mut values, &mut cells).unwrap();
+        assert_eq!(values, [1]);
+        if repeat {
+            assert!(cells.is_empty());
+        } else {
+            assert_eq!(cells, [Cell { op: Sub, x: 1, y: 2 }, Cell { op: Sub, x: u64::MAX, y: 0 }]);
+        }
+    }
+}
+
+#[test]
 fn trace_history_keeps_order_and_carry_identity_across_both_projections() {
     use front::{Atom::*, Function, Node::*, Op::*};
 
@@ -2921,7 +2939,7 @@ fn trace_history_keeps_order_and_carry_identity_across_both_projections() {
         result: vec![Temp(9)],
         ..Function::default()
     };
-    let flags = column::trace_nodes(&f.nodes, 1).unwrap();
+    let flags = column::trace_nodes(&f.nodes, 1);
     assert_eq!(flags.iter().enumerate().filter_map(|(i, p)| (p.record == 5).then_some(i))
         .collect::<Vec<_>>(), [5, 6, 7, 8]);
     let (_, script) = single_replay("", &f, &[vec![3, 2], vec![2, 3]], 0).unwrap();
@@ -2942,13 +2960,14 @@ fn trace_history_keeps_full_literals_through_the_last_slot() {
     let mut nodes: Vec<_> = (0..front::SSA_NODES).map(|i| Limb {
         op: Add, x: Const(u64::MAX - ((i as u64) << 32)), y: Const(0), carry: Const(0), high: false,
     }).collect();
-    let plans = column::trace_nodes(&nodes, 0).unwrap();
+    let plans = column::trace_nodes(&nodes, 0);
     assert_eq!(plans.len(), nodes.len());
     assert!(plans.iter().all(|p| p.record != 5));
     *nodes.last_mut().unwrap() = nodes[0];
-    assert_eq!(column::trace_nodes(&nodes, 0).unwrap().last().unwrap().record, 5);
+    assert_eq!(column::trace_nodes(&nodes, 0).last().unwrap().record, 5);
     nodes.push(nodes[0]);
-    assert!(column::trace_nodes(&nodes, 0).is_none());
+    let f = front::Function { inputs: 1, nodes, ..front::Function::default() };
+    assert!(matches!(f.backend().trace(), Err(column::ValidationError::Size)));
 }
 
 #[test]
@@ -2988,7 +3007,7 @@ fn trace_writes_both_limb_results_and_keeps_equal_sources_distinct() {
 fn one_trace_plan_reads_each_row_and_recovers_from_a_missing_operand() {
     use column::{Atom::Param, Cell, Node, Op::*, TraceError};
     let node = Node::Select { left: Param(0), right: Param(1), yes: Param(2), no: Param(3) };
-    let steps = column::trace_nodes(&[node], 0).unwrap();
+    let steps = column::trace_nodes(&[node], 0);
     let mut temps = Vec::new();
     let mut cells = Vec::new();
     for (inputs, value) in [
@@ -3048,12 +3067,12 @@ fn trace_sources_bind_parameters_and_temporaries_with_equal_indices_separately()
     use column::{Cell, TraceError};
     use front::{Atom::*, Node::*, Op::*};
     let node = Select { left: Temp(0), right: Param(0), yes: Const(8), no: Temp(1) };
-    let plan = node.emission(false).step(false, false);
+    let plan = node.emission(false).step(false, 0, 0);
     let initial = Cell { op: Add, x: 3, y: 4 };
     for (x, expected) in [(6, 11), (7, 8), (9, 8)] {
         let mut words = vec![7, 11];
         let mut cells = vec![initial];
-        let mut broken = node.emission(false).step(false, false);
+        let mut broken = node.emission(false).step(false, 0, 0);
         broken.args[if x < 7 { 2 } else { 3 }] = Temp(2);
         assert_eq!(broken.trace(&[x], &mut words, &mut cells), Err(TraceError::Operand));
         assert_eq!(words, [7, 11]);
@@ -3167,7 +3186,7 @@ fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
         }
     }
 
-    let mut step = Binary(Sub, Param(0), Const(1)).emission(false).step(false, false);
+    let mut step = Binary(Sub, Param(0), Const(1)).emission(false).step(false, 0, 0);
     step.args[2] = Temp(0);
     step.args[3] = Param(1);
     let mut values = Vec::new();
@@ -3193,7 +3212,7 @@ fn trace_inputs_clear_only_unused_operands_before_arithmetic() {
     }
     // The eager subtraction 0 - MAX - MAX must reach the carry check.
     let node = Limb { op: Sub, x: Const(0), y: Const(max), carry: Const(max), high: true };
-    let step = node.emission(false).step(false, false);
+    let step = node.emission(false).step(false, 0, 0);
     let (mut values, mut cells) = (Vec::new(), Vec::new());
     assert_eq!(step.trace(&[], &mut values, &mut cells), Err(TraceError::Carry));
     assert!(values.is_empty() && cells.is_empty());
@@ -3205,21 +3224,21 @@ fn trace_reads_live_sources_even_without_a_new_record() {
     use front::{Atom::*, Node::*, Op::*};
     let scalar = Binary(Add, Const(7), Const(5)).emission(false);
     let (mut values, mut cells) = (vec![], vec![]);
-    scalar.step(false, false).trace(&[], &mut values, &mut cells).unwrap();
+    scalar.step(false, 0, 0).trace(&[], &mut values, &mut cells).unwrap();
     assert_eq!(values, [12]);
     assert_eq!(cells, [Cell { op: Add, x: 7, y: 5 }]);
     let limb = Limb { op: Sub, x: Const(0), y: Const(1), carry: Temp(1), high: true }
         .emission(false);
-    assert_eq!(limb.step(false, true).trace(&[], &mut values, &mut cells), Err(TraceError::Operand));
+    assert_eq!(limb.step(false, 1, 0).trace(&[], &mut values, &mut cells), Err(TraceError::Operand));
     values.push(1);
-    limb.step(false, true).trace(&[], &mut values, &mut cells).unwrap();
+    limb.step(false, 1, 0).trace(&[], &mut values, &mut cells).unwrap();
     assert_eq!(values, [12, 1, 1]);
     assert_eq!(cells.len(), 1);
-    limb.step(true, true).trace(&[], &mut values, &mut cells).unwrap();
+    limb.step(true, 1, 0).trace(&[], &mut values, &mut cells).unwrap();
     let select = Select { left: Const(0), right: Const(1), yes: Const(3), no: Param(0) }
         .emission(false);
-    assert_eq!(select.step(false, false).trace(&[], &mut values, &mut cells), Err(TraceError::Operand));
-    assert_eq!(select.step(true, false).trace(&[], &mut values, &mut cells), Err(TraceError::Predicate));
+    assert_eq!(select.step(false, 0, 0).trace(&[], &mut values, &mut cells), Err(TraceError::Operand));
+    assert_eq!(select.step(true, 0, 0).trace(&[], &mut values, &mut cells), Err(TraceError::Predicate));
     assert_eq!(cells.len(), 3);
     assert_eq!(values, [12, 1, 1, 1]);
 }
@@ -3235,7 +3254,7 @@ fn selection_and_borrow_share_the_exact_words_written_to_the_trace() {
         Binary(Add, Temp(1), Const(1)),
         limb(false),
     ];
-    let steps = column::trace_nodes(&nodes, 0).unwrap();
+    let steps = column::trace_nodes(&nodes, 0);
     let max = u64::MAX;
     for (left, right, yes, no, picked) in [
         (max, max, max, 0, max),
@@ -3282,7 +3301,7 @@ fn trace_writes_back_both_word_projections_and_preserves_rejected_rows() {
                 let prev = Cell { op, x: 9, y: 7 };
                 let (mut values, mut cells) = (vec![7], vec![prev]);
                 let scalar = Binary(op, Param(0), Param(1)).emission(false);
-                let got = scalar.step(false, false).trace(&[x, y], &mut values, &mut cells);
+                let got = scalar.step(false, 0, 0).trace(&[x, y], &mut values, &mut cells);
                 if let Ok(exact) = u64::try_from(raw) {
                     assert_eq!(got, Ok(()));
                     assert_eq!(values, [7, exact]);
@@ -3298,7 +3317,7 @@ fn trace_writes_back_both_word_projections_and_preserves_rejected_rows() {
                         let mut expected = vec![bit];
                         for (seen, high) in [(false, first_high), (true, !first_high)] {
                             let node = Limb { op, x: Param(0), y: Param(1), carry: Temp(0), high };
-                            let got = node.emission(false).step(false, seen).trace(&[x,y], &mut values, &mut cells);
+                            let got = node.emission(false).step(false, usize::from(seen), 0).trace(&[x,y], &mut values, &mut cells);
                             if bit > 1 {
                                 assert_eq!(got, Err(TraceError::Carry));
                                 assert_eq!(cells, [prev]);
@@ -7504,7 +7523,7 @@ fn swapped_call_binds_the_comparison_and_both_arms_in_both_tracks() {
     let f = front::parse(src).unwrap().pop().unwrap();
     assert_eq!(f.nodes, [Select { left: Param(1), right: Param(0), yes: Param(1), no: Param(0) }]);
     proof::validate(&f).unwrap();
-    let trace = column::trace_nodes(&f.nodes, 0).unwrap();
+    let trace = column::trace_nodes(&f.nodes, 0);
     let circuit = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
     for x in 0..=9 {
@@ -11398,7 +11417,7 @@ fn selection_preserves_both_words_in_execution_circuit_and_trace() {
     proof::validate(&f).unwrap();
     let cert = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&cert.ocirc, &cert.witness, &cert.lrat).unwrap();
-    let steps = column::trace_nodes(&f.nodes, 0).unwrap();
+    let steps = column::trace_nodes(&f.nodes, 0);
     for (input, words) in [
         ([0, 3, 5, 7, 9], [3, 5]),
         ([1, 3, 5, 7, 9], [7, 9]),
