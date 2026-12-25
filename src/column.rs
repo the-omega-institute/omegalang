@@ -103,45 +103,54 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
     }
     let plan = outputs(true,false,false,fs.len()).unwrap();
     let mut at = 0;
-    let Some(Writer::Proof) = plan.next_writer(&mut at) else { unreachable!() };
     let p = proof_templates();
-    #[cfg(verus_keep_ghost)]
-    let mut log = verus_exec_expr!(Ghost(Seq::empty()));
-    let (mm0,mm1) = match write_proofs(&p,genesis,tactic,fs,#[cfg(verus_keep_ghost)] &mut log) {
-        Ok(pair) => pair,
-        Err(e) => return Err(TranslationError::Proof(e)),
-    };
     let t = rust_templates();
     let mut files = [
-        (plan.proof[0],mm0), (plan.proof[1],mm1),
+        (plan.proof[0],Vec::new()), (plan.proof[1],Vec::new()),
         (0,Vec::new()), (0,Vec::new()), (0,Vec::new()),
     ];
-    // The proof action filled two slots. The advanced cursor now indexes
-    // the destination in the five-file sequence.
-    while at < plan.writers.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            verus_proof_expr!(1 <= at <= 4),
-            verus_proof_expr!(valid_functions(fs)),
+            at <= 4,
+            verus_proof_expr!(0 < fs.len() == ordered@.len()),
+            verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(&ordered@[i])),
+            verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
+            verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source)),
+            verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
+            verus_proof_expr!(plan.writers[0] == Some(Writer::Proof)),
             verus_proof_expr!(plan.writers[1] == Some(Writer::Rust(2usize,RustFile::Module))),
             verus_proof_expr!(plan.writers[2] == Some(Writer::Rust(3usize,RustFile::Driver))),
             verus_proof_expr!(plan.writers[3] == Some(Writer::Rust(7usize,RustFile::Program))),
             verus_proof_expr!(files[0].0 == 4 && files[1].0 == 5),
-            verus_proof_expr!(complete_proofs(p@,fs,genesis@,tactic@,files[0].1@,files[1].1@)),
+            verus_proof_expr!(at >= 1 ==> complete_proofs(p@,fs,genesis@,tactic@,files[0].1@,files[1].1@)),
             verus_proof_expr!(at >= 2 ==> files[2].0 == 2 && source_rendered(fs,t@,RustFile::Module,files[2].1@)),
             verus_proof_expr!(at >= 3 ==> files[3].0 == 3 && source_rendered(fs,t@,RustFile::Driver,files[3].1@)),
             verus_proof_expr!(at >= 4 ==> files[4].0 == 7 && source_rendered(fs,t@,RustFile::Program,files[4].1@)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(4-at);
-        let task = plan.next_writer(&mut at).unwrap();
-        let Writer::Rust(slot,mode) = task else { unreachable!() };
-        files[at] = source_file(fs,&t,slot,mode)?;
+        match plan.next_writer(&mut at) {
+            Some(Writer::Proof) => {
+                #[cfg(verus_keep_ghost)]
+                let mut log = verus_exec_expr!(Ghost(Seq::empty()));
+                let (mm0,mm1) = match write_proofs(&p,genesis,tactic,fs,#[cfg(verus_keep_ghost)] &mut log) {
+                    Ok(pair) => pair,
+                    Err(e) => return Err(TranslationError::Proof(e)),
+                };
+                files[0].1 = mm0;
+                files[1].1 = mm1;
+            }
+            // The proof pair uses two slots. The cursor now points to the Rust destination.
+            Some(Writer::Rust(slot,mode)) => files[at] = source_file(fs,&t,slot,mode)?,
+            None => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(translation(fs,ordered@,p@,t@,genesis@,tactic@,files)) by { reveal(translation); }
+                    assert(delivered(ordered@,genesis@,tactic@,files)) by { reveal(delivered); }
+                }
+                return Ok(files);
+            }
+        }
     }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(translation(fs,ordered@,p@,t@,genesis@,tactic@,files)) by { reveal(translation); }
-        assert(delivered(ordered@,genesis@,tactic@,files)) by { reveal(delivered); }
-    }
-    Ok(files)
 }

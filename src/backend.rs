@@ -807,7 +807,7 @@ verus! {
 pub fn proof_templates() -> ProofTemplates {
     let mut t = [[0; 129]; 9];
     let mut i = 0;
-    while i < 129 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 129,
@@ -817,8 +817,9 @@ pub fn proof_templates() -> ProofTemplates {
         verus_builtin::decreases((129-i,));
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<Templates> = verus_exec_expr!(Ghost(t@));
-        let col = generated_emit::omega_proof_rows([i as u64]).1;
-        set_column(&mut t,0,i,&col);
+        let Some((slot,_,_,next)) = node_step(0,i,129,0) else { return t };
+        let col = generated_emit::omega_proof_rows([slot as u64]).1;
+        set_column(&mut t,0,slot,&col);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(proof_at(t@, i as int),col));
@@ -828,9 +829,8 @@ pub fn proof_templates() -> ProofTemplates {
                 assert(ext_equal(proof_at(prev@,j),proof_at(t@,j)));
             }
         }
-        i += 1;
+        i = next;
     }
-    t
 }
 
 #[derive(Debug)]
@@ -1056,7 +1056,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     let numbers = row_decimals(&plan);
     let mut sources: [&[u8]; 7] = [&[], &[], &[], &name, expected, actual, &tag];
     let mut j = 0usize;
-    while j < numbers.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             j <= 3,
@@ -1067,10 +1067,17 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
             verus_proof_expr!(forall|k:int| 0 <= k < j ==> digits(#[trigger] sources[k]@,row_value(*words,k))),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            verus_proof_expr!(sources[3]@ == name@ && sources[4]@ == expected@ &&
+                sources[5]@ == actual@ && sources[6]@ == tag@),
+            verus_proof_expr!(forall|k:int| 0 <= k < 3 ==> digits(#[trigger] sources[k]@,row_value(*words,k))),
+        ]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((3-j,));
-        let (b,at) = &numbers[j];
-        sources[j] = &b[*at..];
-        j += 1;
+        let Some((slot,_,_,next)) = node_step(0,j,numbers.len(),0) else { break };
+        let (b,at) = &numbers[slot];
+        sources[slot] = &b[*at..];
+        j = next;
     }
     // Each record carries its own template and budget before its field list.
     let (mut at, mut part) = (2usize, 0usize);
@@ -4358,7 +4365,7 @@ impl<'a> Visits<'a> {
         ensures final(self).valid(), old(self).progress(final(self), r),
     ))]
     pub fn next(&mut self) -> Option<(u64, usize)> {
-        while self.pos < self.plan.len() {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid() && self.plan == old(self).plan),
@@ -4369,7 +4376,7 @@ impl<'a> Visits<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((self.plan.len() - self.pos,));
-            let p = self.pos;
+            let (p,_,_,_) = node_step(0,self.pos,self.plan.len(),0)?;
             let a = self.plan[p];
             let i = self.item;
             let [emit, pos, item] = generated_program::omega_visit([
@@ -4385,7 +4392,6 @@ impl<'a> Visits<'a> {
             #[cfg(verus_keep_ghost)]
             proof! { assert(old(self).width(p as int) == 0); }
         }
-        None
     }
 }
 
@@ -5250,7 +5256,7 @@ fn operand_record<const N: usize>(header: [u64; N], args: [Atom; 4]) -> [u64; N]
     let mut row = header;
     let base = header.len() - 8;
     let mut i = 0usize;
-    while i < 4 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 4,
@@ -5261,12 +5267,12 @@ fn operand_record<const N: usize>(header: [u64; N], args: [Atom; 4]) -> [u64; N]
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((4 - i,));
-        let (source, value) = key(args[i]);
-        row[base + 2*i] = source;
-        row[base + 2*i + 1] = value;
-        i += 1;
+        let Some((slot,_,_,next)) = node_step(0,i,args.len(),0) else { return row };
+        let (source, value) = key(args[slot]);
+        row[base + 2*slot] = source;
+        row[base + 2*slot + 1] = value;
+        i = next;
     }
-    row
 }
 
 impl Node {
@@ -10134,7 +10140,7 @@ fn read_column(i: u64) -> RustColumn {
 pub fn rust_templates() -> RustTemplates {
     let mut t = [[0u64; 129]; 43];
     let mut i = 0;
-    while i < 129 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 129,
@@ -10142,18 +10148,19 @@ pub fn rust_templates() -> RustTemplates {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((129-i,));
-        let col = read_column(i as u64);
+        let Some((slot,_,_,next)) = node_step(0,i,129,0) else { return t };
+        let col = read_column(slot as u64);
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<Templates> = verus_exec_expr!(Ghost(t@));
-        set_group(&mut t, i, &col.heading);
-        set_group(&mut t, i, &col.input);
-        set_group(&mut t, i, &col.dispatch);
-        set_group(&mut t, i, &col.contract);
-        set_group(&mut t, i, &col.body);
-        set_group(&mut t, i, &col.statement);
-        set_group(&mut t, i, &col.wide);
-        set_group(&mut t, i, &col.low);
-        set_group(&mut t, i, &col.flag);
+        set_group(&mut t, slot, &col.heading);
+        set_group(&mut t, slot, &col.input);
+        set_group(&mut t, slot, &col.dispatch);
+        set_group(&mut t, slot, &col.contract);
+        set_group(&mut t, slot, &col.body);
+        set_group(&mut t, slot, &col.statement);
+        set_group(&mut t, slot, &col.wide);
+        set_group(&mut t, slot, &col.low);
+        set_group(&mut t, slot, &col.flag);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|j:int| 0 <= j < i implies #[trigger] generated_at(t@, j) by {
@@ -10167,9 +10174,8 @@ pub fn rust_templates() -> RustTemplates {
             assert(col.generated(i as int));
             assert(generated_at(t@, i as int));
         }
-        i += 1;
+        i = next;
     }
-    t
 }
 
 #[cfg(verus_keep_ghost)]
