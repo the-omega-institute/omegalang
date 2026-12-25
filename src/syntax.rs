@@ -9645,54 +9645,64 @@ pub(crate) fn register(table: &mut Checks, key: Edge, reason: Origin) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires body <= size <= 4096,
-    ensures r == if !enabled || pair.0 == pair.1 || (size != body && checks > body) { None }
-        else if retained(pair.0,body) { Some(pair) }
-        else if retained(pair.1,body) { Some((pair.1,pair.0)) }
+    ensures r == if !enabled || !sum || pair.0 == pair.1 || (size != body && checks > body) { None }
+        else if retained(pair.0,body) { Some((1u64,pair.0,pair.1)) }
+        else if retained(pair.1,body) { Some((2u64,pair.1,pair.0)) }
         else { None },
 ))]
-fn sum_order(enabled: bool, body: usize, size: usize, checks: usize, pair: (Atom,Atom))
-    -> Option<(Atom,Atom)>
+fn sum_order(enabled: bool, sum: bool, body: usize, size: usize, checks: usize, pair: (Atom,Atom))
+    -> Option<(u64,Atom,Atom)>
 {
-    match generated_decl::omega_regroup([
-        enabled as u64, same_atom(pair.0,pair.1) as u64, body as u64, size as u64, checks as u64,
-        needed(pair.0) as u64, needed(pair.1) as u64,
-    ]).1[0] {
-        1 => Some(pair),
-        2 => Some((pair.1,pair.0)),
-        _ => None,
-    }
+    let (_, [side,x,y]) = generated_decl::omega_regroup([
+        enabled as u64, sum as u64, same_atom(pair.0,pair.1) as u64, body as u64, size as u64,
+        checks as u64, needed(pair.0) as u64, needed(pair.1) as u64,
+    ]);
+    let slots = [pair.0,pair.1];
+    if side == 0 { None } else { Some((side,slots[x as usize],slots[y as usize])) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires body <= size <= 4096, side <= 2,
+    ensures r == if !matched || side == 0 { (size,pair) }
+        else if side == 1 { (body,(pair.0,pair.0)) }
+        else { (body,(pair.1,pair.1)) },
+))]
+fn equation_commit(body: usize, size: usize, side: u64, matched: bool, pair: (Atom,Atom))
+    -> (usize,(Atom,Atom))
+{
+    let (_, [keep, x, y]) = generated_validation::omega_equation_commit([
+        body as u64, size as u64, side, matched as u64,
+    ]);
+    let slots = [pair.0,pair.1];
+    (keep as usize,(slots[x as usize],slots[y as usize]))
 }
 
 impl WordCache {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.0 == (!(*self is Off) && pair.0 != pair.1 && body == size),
-            r.1 == (!(*self is Off) && sum),
+        ensures r == (!(*self is Off) && pair.0 != pair.1 && body == size),
     ))]
-    fn equation_plan(&self, body: usize, size: usize, sum: bool, pair: (Atom,Atom)) -> (bool,bool) {
-        let [read,expand] = generated_ssa::omega_equation_plan([
+    fn read_equation(&self, body: usize, size: usize, pair: (Atom,Atom)) -> bool {
+        generated_ssa::omega_equation_read([
             body as u64, size as u64, !matches!(self, Self::Off) as u64,
-            sum as u64, same_atom(pair.0,pair.1) as u64,
-        ]).1;
-        (read == 1, expand == 1)
+            same_atom(pair.0,pair.1) as u64,
+        ]).1[0] == 1
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires body <= nodes.len() <= 4096, old(self).aligned(nodes@.take(body as int)),
         ensures final(self).aligned(nodes@.take(body as int)),
             (*final(self) is Off) == (*old(self) is Off),
-            r.1 == (!(*old(self) is Off) && sum),
-            r.0 == pair || (r.0).0 == (r.0).1,
+            r == pair || r.0 == r.1,
             forall|read: spec_fn(Atom) -> u64| #[trigger] reads_body(nodes@,body as int,read) &&
                 (view.is_some() ==> read(view.unwrap()) == read(pair.1)) ==>
-                read(pair.0) == read((r.0).0) && read(pair.1) == read((r.0).1),
+                read(pair.0) == read(r.0) && read(pair.1) == read(r.1),
     ))]
-    fn normalize(&mut self, nodes: &[Node], body: usize, pair: (Atom,Atom), view: Option<Atom>, sum: bool)
-        -> ((Atom,Atom),bool)
+    fn normalize(&mut self, nodes: &[Node], body: usize, pair: (Atom,Atom), view: Option<Atom>)
+        -> (Atom,Atom)
     {
         let x = pair.0;
         let y = bind_view(x,pair.1,view);
-        let (read,expand) = self.equation_plan(body,nodes.len(),sum,(x,y));
-        if read {
+        if self.read_equation(body,nodes.len(),(x,y)) {
             #[cfg(verus_keep_ghost)]
             proof! { assert(ext_equal(nodes@.take(body as int),nodes@)); }
             self.prepare(nodes);
@@ -9707,10 +9717,10 @@ impl WordCache {
                         w.root_values(read);
                     }
                 }
-                return (result,expand);
+                return result;
             }
         }
-        ((x,y),expand)
+        (x,y)
     }
 }
 
@@ -9745,26 +9755,39 @@ impl NodeIndex {
     pub(crate) fn equation(&mut self, nodes: &mut Vec<Node>, body: usize, cache: &mut WordCache,
         views: &Projections, checks: usize, pair: (Atom,Atom), sum: bool) -> (Atom,Atom)
     {
-        let (eq,expand) = cache.normalize(nodes,body,pair,views.get(pair.1),sum);
+        let eq = cache.normalize(nodes,body,pair,views.get(pair.1));
+        let request = sum_order(!matches!(cache, WordCache::Off),sum,body,nodes.len(),checks,eq);
+        let (side, matched) = match request {
+            None => (0, false),
+            Some((side,checked,written)) => {
+                let matched = same_sum(nodes,body,checked,written);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read:spec_fn(Atom) -> nat| matched && #[trigger] sum_interpretation(nodes@,read)
+                        implies read(pair.0) == read(pair.1) && sum_bounded(nodes@,0,body,checked,read) by {
+                        assert(eq == pair);
+                        assert(read(checked) == read(written));
+                    }
+                }
+                (side,matched)
+            }
+        };
+        let (keep, result) = equation_commit(body,nodes.len(),side,matched,eq);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(nodes@.take(nodes.len() as int),nodes@));
             assert(ext_equal(self.entries().take(nodes.len() as int),self.entries()));
         }
-        let Some((checked,written)) = sum_order(expand,body,nodes.len(),checks,eq) else { return eq };
-        if !same_sum(nodes,body,checked,written) { return eq; }
+        if keep < nodes.len() {
+            self.rewind(keep);
+            nodes.truncate(keep);
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|read:spec_fn(Atom) -> nat| #[trigger] sum_interpretation(nodes@,read) implies
-                read(pair.0) == read(pair.1) && sum_bounded(nodes@,0,body,checked,read) by {
-                assert(read(checked) == read(written));
-            }
+            assert(ext_equal(nodes@,old(nodes)@.take(keep as int)));
+            assert(ext_equal(nodes@.take(body as int),old(nodes)@.take(body as int)));
         }
-        self.rewind(body);
-        nodes.truncate(body);
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(nodes@.take(body as int),nodes@)); }
-        (checked,checked)
+        result
     }
 }
 
@@ -11171,27 +11194,28 @@ impl Pair<'_> {
             let a = word_at(*self.left,pos);
             let b = word_at(*self.right,pos);
             let le = op == 1;
-            r.3 == 5 && r.4 == Atom::Const(0) && if op == 3 {
+            r.4 == 5 && if op == 3 {
                 r.0 == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
                     && r.1 == (a,b)
+                    && r.2 == 0
             } else if self.bits <= 64 {
-                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) })
+                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) }) && r.2 == 0
             } else if !input_word(self.left,pos) || !input_word(self.right,pos) {
-                r.0 == 0
+                r.0 == 0 && r.2 == 0
             } else {
-                r.0 == (if next == self.count { 5int } else { 4 })
-                    && r.1 == (if le { (b,a) } else { (a,b) }) && r.2 == (next > 1)
+                r.0 == 4 && r.1 == (if le { (b,a) } else { (a,b) })
+                    && r.2 == (if next == self.count { 5int } else { 0 }) && r.3 == (next > 1)
             }
         },
     ))]
     fn relation(&self, op: u64, before: usize, body: usize, pos: usize, next: usize)
-        -> (u64, (Atom, Atom), bool, u64, Atom) {
+        -> (u64, (Atom, Atom), u64, bool, u64) {
         let (a,b) = self.at(pos);
-        let (_, [action, swap, incoming, tag, zero]) = generated_body::omega_row([
+        let (_, [first, finish, swap, incoming, tag]) = generated_body::omega_row([
             op, self.left.reg as u64, self.bits as u64, before as u64, body as u64,
             next as u64, self.count as u64, key(a).0, key(b).0,
         ]);
-        (action, if swap == 0 { (a,b) } else { (b,a) }, incoming == 1, tag, Atom::Const(zero))
+        (first, if swap == 0 { (a,b) } else { (b,a) }, finish, incoming == 1, tag)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11212,7 +11236,11 @@ impl Pair<'_> {
                 &&& final(equal)@ == old(equal)@ && final(ordered)@ == old(ordered)@
                 &&& !input_word(self.left,i) || !input_word(self.right,i)
             },
-            Err(RelationError::Host(e)) => final(host).failure() == Some(e),
+            Err(RelationError::Host(e)) => {
+                &&& final(host).failure() == Some(e)
+                &&& op != 3 && self.bits > 64
+                &&& final(equal)@ == old(equal)@ && final(ordered)@ == old(ordered)@
+            },
         },
     ))]
     pub(crate) fn comparison<H: RelationHost>(&self, op: u64, before: usize, body: usize,
@@ -11238,12 +11266,13 @@ impl Pair<'_> {
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
             let (_, next, _, pos) = formal(self.count, done, false);
             if next == 0 { return Ok(()); }
-            let (action, pair, incoming, tag, zero) = self.relation(op, before, body, pos, next);
-            match action {
+            let (first, pair, finish, incoming, tag) = self.relation(op, before, body, pos, next);
+            let zero = Atom::Const(0);
+            match first {
                 0 => return Err(RelationError::Computed),
                 1 => ordered.push(pair),
-                2 | 3 => equal.push(host.equation(pair, action == 3)),
-                _ => {
+                2 | 3 => equal.push(host.equation(pair, first == 3)),
+                4 => {
                     let carry = if incoming { prior.unwrap() } else { zero };
                     let high = decode_node(tag, pair.0, pair.1, carry, zero);
                     #[cfg(verus_keep_ghost)]
@@ -11253,7 +11282,6 @@ impl Pair<'_> {
                         Err(e) => return Err(RelationError::Host(e)),
                     };
                     prior = Some(word);
-                    if action == 5 { ordered.push((word, zero)); }
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         let a = if op == 1 { self.left } else { self.right };
@@ -11261,6 +11289,12 @@ impl Pair<'_> {
                         extend_borrows(a,b,bindings@,high,word);
                     }
                 }
+                _ => unreachable!(),
+            }
+            match finish {
+                0 => {}
+                5 => ordered.push((prior.unwrap(), zero)),
+                _ => unreachable!(),
             }
             done = next;
         }

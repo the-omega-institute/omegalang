@@ -256,3 +256,16 @@ fn contract(next:U64,pair:U64) -> Reg[6]
     return [swap,dest,select(next==1,1,swap),select(next==4,1+pair,0),
         select(next==4,pair,0),select(next==3,0,1)];
 }
+
+// Commit only a checked sum match. Return the retained node count and
+// both output operand slots. A miss keeps the original pair and suffix.
+fn equation_commit(body:U64,size:U64,side:U64,hit:U64) -> Reg[3]
+    witness(body=2,size=4,side=2,hit=1)
+    requires body<=size && size<=4096 && side<=2 && hit<=1
+    ensures result==[select(side==0,size,select(hit==1,body,size)),
+        select(side==2,hit,0),
+        select(side==1,1-hit,1)]
+{
+    return [select(side==0,size,select(hit==1,body,size)),
+        select(side==2,hit,0),select(side==1,1-hit,1)];
+}
