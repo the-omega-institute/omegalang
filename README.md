@@ -315,8 +315,9 @@ next operator. Thus `20-(7-3)-2` yields 14 and `20-7-3-2` yields 8.
 from the last token consumed by this step. Computing `7-3` consumes no
 token. Only the following step consumes `)` and returns 4 to the outer
 subtraction. A fold consumes its closing `)` on each update and returns
-only on the last one. A register ends at `]`. At lane 64 a comma
-rejects another lane, while the closing bracket checks the largest unsized
+only on the last one. A register ends at `]`. The
+[lane plan](bootstrap/operand.omega) rejects a comma at lane 64 and
+uses the closing bracket to check the largest unsized
 literal against the inferred width.
 
 [Verus](src/syntax.rs) relates the stack of saved operands to all enclosing
@@ -432,8 +433,9 @@ replay, or scope exit after the final `)`. [resume](bootstrap/terminal.omega)
 checks that the accumulator has at least one word, the declared width and
 a free binding slot. A new fold starts at zero even if the preceding fold
 ran 64 times. Each replay must match both the saved cursor count and the
-previous accumulator index plus one. Rust stores the value and saves or
-rewinds the token cursor as directed. Verus proves termination.
+previous accumulator index plus one. Omega selects the source and
+destination of the cursor copy. Rust stores the accumulator and copies
+the requested cursor. Verus checks the cursor positions and termination.
 A new body starts further along the
 source, a rewind advances the round within the 64-round limit, and
 ordinary reads consume tokens. The stack releases the private names

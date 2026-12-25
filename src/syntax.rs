@@ -4767,6 +4767,8 @@ impl<'a> Lexical<'a> {
         ensures final(self).valid(), final(self).index == old(self).index, final(self).state == old(self).state,
             final(self).outer == old(self).outer, final(self).rows == old(self).rows, final(self).bits == old(self).bits,
             r[0] <= 2, r[0] != 0 ==> r[1] == round + 1,
+            r[2] == (if r[0] == 1 { 1u64 } else { 0u64 }),
+            r[3] == (if r[0] == 2 { 1u64 } else { 0u64 }),
             (r[0] == 1) == (r[0] != 0 && round == 0),
             (r[0] != 0) == (old(self).bits > 0 && old(self).rows < 4096 && value.bits == old(self).bits
                 && value.lanes.len() > 0 && match old(self).current {
@@ -4774,7 +4776,7 @@ impl<'a> Lexical<'a> {
                 }),
             final(self).current == (if r[0] != 0 { Some((round,value)) } else { old(self).current }),
     ))]
-    fn bind(&mut self, round: usize, value: Value, started: u64) -> [u64;2] {
+    fn bind(&mut self, round: usize, value: Value, started: u64) -> [u64;4] {
         let [phase,width,room] = self.plan();
         let prior = match &self.current { None => 0, Some((i, _)) => *i as u64 };
         let step = generated_terminal::omega_resume([
@@ -5290,8 +5292,7 @@ impl Register {
         if c.take(1, Slot::Operand(sep)).is_err() { return Err(ExprError::Comma); }
         let bits = next as u16;
         let fits = literals_fit(true, 0, bits, &[Atom::Const(high)]);
-        let room = check_room(self.lanes.len() + 2, 64);
-        let end = generated_terminal::omega_lane_end([sep, room as u64, fits as u64]).1[0];
+        let end = generated_operand::omega_lane_end([sep, self.lanes.len() as u64, fits as u64]).1[0];
         self.bits = bits;
         self.literal = high;
         self.lanes.push(item);
@@ -6760,12 +6761,13 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                     continue;
                 }
                 ExprStep::Fold(Some(round),v) => {
-                    let [mode,next] = scope.bind(round,v,started);
+                    let [mode,next,dest,src] = scope.bind(round,v,started);
                     if mode == 0 { return Err(ReadError::State); }
-                    if mode == 1 {
-                        body = *c;
+                    let cursors = [*c,body];
+                    if dest == 1 {
+                        body = cursors[src as usize];
                     } else {
-                        *c = body;
+                        *c = cursors[src as usize];
                         #[cfg(verus_keep_ghost)]
                         proof! { type_suffix(*old(c),body,body); }
                     }

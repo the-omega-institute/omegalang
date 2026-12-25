@@ -650,3 +650,25 @@ pub fn omega_request_slots(x: [u64; 1]) -> (bool, [u64; 4]) {
     (true, [x[0], t0, t2, t4])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[1] <= 63u64 && x[2] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[2] as int) { 2u64 as int } else { 3u64 as int };
+                let t1 = if (x[2] as int) <= (1u64 as int) { t0 as int } else { 3u64 as int };
+                let t2 = if (x[1] as int) <= (62u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t3 = if (10u64 as int) <= (x[0] as int) { t1 as int } else { t2 as int };
+                let t4 = if (x[0] as int) <= (10u64 as int) { t3 as int } else { t2 as int };
+                r.1[0] == t4
+            },
+))]
+pub fn omega_lane_end(x: [u64; 3]) -> (bool, [u64; 1]) {
+    assert!(x[1] <= 63u64 && x[2] <= 1u64);
+    let t0 = if 1u64 <= x[2] { 2u64 } else { 3u64 };
+    let t1 = if x[2] <= 1u64 { t0 } else { 3u64 };
+    let t2 = if x[1] <= 62u64 { 1u64 } else { 0u64 };
+    let t3 = if 10u64 <= x[0] { t1 } else { t2 };
+    let t4 = if x[0] <= 10u64 { t3 } else { t2 };
+    (true, [t4])
+}
+
