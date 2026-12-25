@@ -2440,6 +2440,12 @@ fn isolated_translation_propagates_the_first_parse_or_witness_failure() {
     let bad = good.replace("red","blue").replace("x=1","x=8");
     assert!(matches!(translate(&format!("{good} {bad}")),
         Err(column::TranslationError::Proof(column::UnitError::Row(1,_)))));
+    assert!(matches!(translate(&format!("{bad} {good}")),
+        Err(column::TranslationError::Proof(column::UnitError::Row(0,_)))));
+    // The definition table must be complete before the plan starts a writer.
+    let unfinished = format!("{bad} {good} fn");
+    assert!(matches!(translate(&unfinished), Err(column::TranslationError::Parse(e))
+        if e == front::parse(&unfinished).unwrap_err()));
 }
 
 #[test]

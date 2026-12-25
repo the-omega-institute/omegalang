@@ -2118,8 +2118,12 @@ The isolated translator and the full compiler follow one
 With module output enabled, the remaining actions write the library,
 driver and standalone program in that order. Without it, only the
 standalone program follows the proof. Both paths use
-[`next_writer`](src/backend.rs) to advance through these actions. Rust
-binds the action codes to writers. The full compiler also builds the MMB
+[`next_writer`](src/backend.rs) from the first action through termination.
+The complete definition table precedes both writers. A missing final
+function body therefore fails before an invalid witness in an earlier
+function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
+both template tables, including position 128, and stops before the next read.
+Rust binds the action codes to writers. The full compiler also builds the MMB
 certificate for the initial proof and each replay group.
 
 For example, instantiate `reflect` at 8 bits and then 16 bits. With
