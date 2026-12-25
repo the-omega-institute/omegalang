@@ -741,6 +741,37 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
 }
 
 #[test]
+fn only_the_recorded_temporary_can_discharge_a_borrow() {
+    use column::{Atom::*, FaultSource, Node, Op, cleared_borrow, fault_source};
+    let borrow = Node::Limb { op: Op::Sub, x: Param(0), y: Param(1), carry: Const(0), high: true };
+    let before = [borrow];
+    for a in [Param(0), Const(0), Temp(0), Temp(1), Temp(usize::MAX)] {
+        let cleared = cleared_borrow(&before, &[(a, Const(0))], Param(0), Param(1), Const(0));
+        assert_eq!(cleared, a == Temp(0));
+        let reason = fault_source(3, Some((a, Temp(0))), true);
+        assert_eq!(reason, Some(if a == Temp(0) {
+            FaultSource::Reflexive(a)
+        } else {
+            FaultSource::Choice(a)
+        }));
+    }
+    assert!(!cleared_borrow(&[], &[(Temp(0), Const(0))], Param(0), Param(1), Const(0)));
+}
+
+#[test]
+fn a_shared_word_cancels_only_in_a_difference_with_the_same_source() {
+    use column::{Atom::*, Node::Binary, Op::*, word_equation, zero_chain};
+    let roots = [Param(0), Temp(1)];
+    assert_eq!(word_equation(Temp(0), Param(0), &roots), (Param(0), Param(0)));
+    assert_eq!(word_equation(Temp(0), Const(0), &roots), (Temp(0), Const(0)));
+    let alias = Binary(Add, Param(0), Const(0));
+    for (op, rhs, zero) in [(Sub, Param(0), true), (Add, Param(0), false),
+                            (Sub, Const(0), false), (Sub, Param(1), false)] {
+        assert_eq!(zero_chain(&[alias, Binary(op, Temp(0), rhs)], Temp(1), &roots), Some(zero));
+    }
+}
+
+#[test]
 fn validation_equalities_stop_at_the_first_mismatch_and_build_roots_on_demand() {
     use column::{Atom::*, Node::Binary, Op::*, validation_equalities};
     let nodes = [Binary(Add,Param(0),Const(0)), Binary(Sub,Temp(0),Param(0))];

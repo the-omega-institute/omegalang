@@ -8811,8 +8811,8 @@ impl Projections {
         ensures r == self.other(a),
     ))]
     pub fn get(&self, a: Atom) -> Option<Atom> {
-        if let Atom::Temp(i) = a {
-            if i < self.slots.len() && self.slots[i] != 0 {
+        if let Some(i) = definition_index(a, true, self.slots.len()) {
+            if self.slots[i] != 0 {
                 return Some(Atom::Temp((self.slots[i]-1) as usize));
             }
         }
@@ -9284,7 +9284,7 @@ impl NodeIndex {
 ))]
 pub fn bind_view(left: Atom, right: Atom, view: Option<Atom>) -> Atom {
     if let Some(other) = view {
-        if same_bound((left, right), (other, right)) { return other; }
+        if same_atom(left, other) { return other; }
     }
     right
 }
@@ -9572,7 +9572,7 @@ impl WordCache {
             else if body == size { 1u64 } else { 0u64 },
     ))]
     fn equation_step(&self, after: bool, body: usize, size: usize, sum: bool, pair: (Atom,Atom)) -> u64 {
-        let same = same_bound(pair, (pair.1, pair.0));
+        let same = same_atom(pair.0, pair.1);
         generated_ssa::omega_equation_step([
             after as u64, body as u64, size as u64, !matches!(self, Self::Off) as u64,
             sum as u64, same as u64,

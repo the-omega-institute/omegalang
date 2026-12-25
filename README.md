@@ -1753,8 +1753,16 @@ Consider [pull_site](bootstrap/rewrite.omega). Before consuming a site it
 computes `select(remaining<=1,1,remaining)-1`. For counts 0, 1, 2 and 65535
 the subtraction gives 0, 0, 1 and 65534. Swapping the arms would let the
 subtraction see zero even if a later choice discards the result.
-[definition](bootstrap/validation.omega) requests a read only for an earlier
-temporary of the choice. Rust supplies the stored node. [Verus](src/backend.rs)
+[definition](bootstrap/validation.omega) permits a lookup only when enabled
+and the operand is a temporary in the supplied prefix. Selection projections,
+equivalent words, interval checks and borrow checks share that rule through
+[the SSA interface](src/ir.rs). Only temporary 0 can read definition 0.
+Parameter 0 and the literal 0 cannot. [same_key](bootstrap/word.omega) compares
+both the kind and the full value or slot. For example, after resolving
+`t0 = x + 0`, the compiler can cancel `t0 - x`. It cannot infer that
+`t0 - 0` vanishes just because `x` is parameter 0.
+
+Rust supplies the stored node. [Verus](src/backend.rs)
 checks the request and the resulting interval against the original SSA.
 The proof assumes the operand values fit their incoming intervals and
 recorded additions. Missing operands on either arm fail at that node.
