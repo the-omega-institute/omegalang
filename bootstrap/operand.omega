@@ -165,16 +165,16 @@ fn step(count:U64,done:U64,reverse:U64,mode:U64,phase:U64) -> Reg[6]
         select(count<=done,phase+1,phase),select(reverse==1,select(count-done<=1,1,count-done)-1,done)];
 }
 
-// Slots are one based. A qualified path may cross the module boundary,
-// but neither spelling can see the current group. Check visibility first.
-fn call(slot:U64,first:U64,limit:U64,qualified:U64,exact:U64,looped:U64,fallback:U64) -> U64
-    witness(slot=1,first=1,limit=2,qualified=1,exact=1,looped=0,fallback=0)
-    requires qualified<=1 && exact<=1 && looped<=1
+// Slot zero is a miss. Only a nonempty, matching path can cross a
+// module boundary. Neither spelling can see the current group.
+fn call(slot:U64,first:U64,limit:U64,path:U64,exact:U64,looped:U64,fallback:U64) -> U64
+    witness(slot=1,first=1,limit=2,path=3,exact=1,looped=0,fallback=0)
+    requires exact<=1 && looped<=1
     ensures result==select(first<=limit,select(limit<=4096,
-        select(slot<=limit,select(slot<=select(qualified==1,select(exact==1,0,limit),first),
+        select(slot<=limit,select(slot<=select(path==0,first,select(exact==1,0,limit)),
         0,select(looped==1,2,select(1<=fallback,2,1))),0),0),0)
 {
-    let start=select(qualified==1,select(exact==1,0,limit),first);
+    let start=select(path==0,first,select(exact==1,0,limit));
     let shape=select(looped==1,2,select(1<=fallback,2,1));
     let phase=select(slot<=limit,select(slot<=start,0,shape),0);
     return select(first<=limit,select(limit<=4096,phase,0),0);
