@@ -7361,7 +7361,7 @@ fn wire_inputs(args: [Atom;4], used: usize, inputs: usize, table: &[[u16;64]])
 {
     let mut out = [[1u16;64];4];
     let mut i = 0usize;
-    while i < used {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= used, used <= 4,
@@ -7371,16 +7371,16 @@ fn wire_inputs(args: [Atom;4], used: usize, inputs: usize, table: &[[u16;64]])
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(used-i);
-        let a = args[i];
+        let Some((index,_,_,next)) = node_step(0,i,used,0) else { return Some(out) };
+        let a = args[index];
         let Some(word) = checked_wires(a,inputs,table) else {
             #[cfg(verus_keep_ghost)]
             proof! { assert(!wire_arg(args[i as int],inputs,table.len() as nat)); }
             return None;
         };
-        out[i] = word;
-        i += 1;
+        out[index] = word;
+        i = next;
     }
-    Some(out)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

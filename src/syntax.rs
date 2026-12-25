@@ -10432,17 +10432,55 @@ verus! {
     }
 }
 
+// Substitute only the live prefix, using the same walk as validation and wiring.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires used <= 4,
+    ensures
+        r.is_none() ==> exists|j:int| 0 <= j < used && actual(#[trigger] source[j],args@,temps@).is_none(),
+        r.is_some() ==> forall|j:int| 0 <= j < used ==>
+            actual(#[trigger] source[j],args@,temps@) == Some(r.unwrap()[j]),
+))]
+fn call_words(source: [Atom;4], used: usize, args: &[Atom], temps: &[Atom]) -> Option<[Atom;4]> {
+    let mut mapped = source;
+    let mut i = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= used, used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                actual(#[trigger] source[j],args@,temps@) == Some(mapped[j])),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((used-i,));
+        let Some((index,_,_,next)) = node_step(0,i,used,0) else { return Some(mapped) };
+        let Some(word) = call_source(source[index],args,temps) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(actual(source[i as int],args@,temps@).is_none()); }
+            return None;
+        };
+        mapped[index] = word;
+        i = next;
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == applied(node,args@,temps@),
 ))]
 pub fn inline_node(node: Node, args: &[Atom], temps: &[Atom]) -> Option<Node> {
-    let (tag, left, right, third, fourth) = node.ordered();
-    let used = generated_ssa::omega_parts([tag]).1[4];
-    let a = call_source(left,args,temps)?;
-    let b = call_source(right,args,temps)?;
-    let c = if used >= 3 { call_source(third,args,temps)? } else { third };
-    let d = if used >= 4 { call_source(fourth,args,temps)? } else { fourth };
-    Some(decode_node(tag,a,b,c,d))
+    let (tag,a,b,c,d) = node.ordered();
+    let used = generated_ssa::omega_parts([tag]).1[4] as usize;
+    let source = [a,b,c,d];
+    let mapped = call_words(source,used,args,temps);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(source[0] == a && source[1] == b && source[2] == c && source[3] == d);
+        if mapped.is_none() {
+            let j = choose|j:int| 0 <= j < used && actual(#[trigger] source[j],args@,temps@).is_none();
+            assert(j == 0 || j == 1 || j == 2 || j == 3);
+        }
+    }
+    let [left,right,third,fourth] = mapped?;
+    Some(decode_node(tag,left,right,third,fourth))
 }
 
 // The trace records requests before the caller deduplicates them.

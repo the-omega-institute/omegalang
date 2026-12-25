@@ -179,11 +179,18 @@ when their tables are present, regardless of the branch the witness takes.
 The predicate sees no guards. Guard refinement can still narrow the inputs
 of a local check when there are no body nodes left.
 
-Inlining, validation and circuit generation read the operand count from
-[parts](bootstrap/ssa.omega). Exact arithmetic reads two operands. A limb
-also reads the incoming bit. Selection reads both comparison inputs and
-both arms. Padding never requires an input. A predicate can compute only
-a borrow. The circuit checks every requested source before adding a gate.
+Inlining, range checks, proof traces and circuit wiring use the same
+[Omega rule](bootstrap/ssa.omega) `node_step` to visit operands in order
+and stop before padding. For example, calling `smaller(y,x)` swaps the
+arguments of `smaller(a,b)`. Inlining must turn `select(a<=b,a,b)` into
+`select(y<=x,y,x)`. Swapping only the comparison would return 7 for
+`x=3,y=7`. The [regression test](tests/behavior.rs) checks the trace,
+interpreter and circuit for every pair of decimal digits.
+
+[parts](bootstrap/ssa.omega) gives the operand count for inlining, validation
+and wiring. Exact arithmetic reads two operands. A limb also reads the
+incoming bit. A selection reads all four. A predicate can compute only a
+borrow. The circuit checks every requested source before adding a gate.
 [Verus](src/backend.rs) relates each wire to the original operand and checks
 the result, incoming bit, fault and selection against the node. Rust supplies
 the ordered node, input count and earlier wire rows.
