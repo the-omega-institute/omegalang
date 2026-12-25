@@ -2173,9 +2173,10 @@ temporary to its definition and records each new local check.
 full value. Both a reused and a new temporary keep the requested width
 check. For example, reusing an eight-bit sum still requires `t0 <= 255`.
 Borrowing the source of a proven identity such as `x+0` reuses the
-existing checks. `equation_step` consults the body's representatives only
-for distinct sources at the original body length. After normalization it
-allows regrouping only for a remaining distinct sum in an enabled contract.
+existing checks. The generated insertion plan selects whether to consult
+the frozen body after an exact miss. `equation_plan` selects both whether
+to read those representatives and whether the contract permits regrouping.
+Regrouping compares the normalized pair and skips an already bound equation.
 
 [Omega](bootstrap/decl.omega) determines how many initial nodes each
 operand needs. The compiler keeps the largest count across both ends of

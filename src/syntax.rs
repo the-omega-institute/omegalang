@@ -9616,7 +9616,7 @@ pub(crate) fn register(table: &mut Checks, key: Edge, reason: Origin) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires body <= size <= 4096,
-    ensures r == if !enabled || (size != body && checks > body) { None }
+    ensures r == if !enabled || pair.0 == pair.1 || (size != body && checks > body) { None }
         else if retained(pair.0,body) { Some(pair) }
         else if retained(pair.1,body) { Some((pair.1,pair.0)) }
         else { None },
@@ -9625,7 +9625,7 @@ fn sum_order(enabled: bool, body: usize, size: usize, checks: usize, pair: (Atom
     -> Option<(Atom,Atom)>
 {
     match generated_decl::omega_regroup([
-        enabled as u64, body as u64, size as u64, checks as u64,
+        enabled as u64, same_atom(pair.0,pair.1) as u64, body as u64, size as u64, checks as u64,
         needed(pair.0) as u64, needed(pair.1) as u64,
     ]).1[0] {
         1 => Some(pair),
@@ -9636,33 +9636,34 @@ fn sum_order(enabled: bool, body: usize, size: usize, checks: usize, pair: (Atom
 
 impl WordCache {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == if *self is Off || pair.0 == pair.1 { 0u64 }
-            else if after { if sum { 2u64 } else { 0u64 } }
-            else if body == size { 1u64 } else { 0u64 },
+        ensures r.0 == (!(*self is Off) && pair.0 != pair.1 && body == size),
+            r.1 == (!(*self is Off) && sum),
     ))]
-    fn equation_step(&self, after: bool, body: usize, size: usize, sum: bool, pair: (Atom,Atom)) -> u64 {
-        let same = same_atom(pair.0, pair.1);
-        generated_ssa::omega_equation_step([
-            after as u64, body as u64, size as u64, !matches!(self, Self::Off) as u64,
-            sum as u64, same as u64,
-        ]).1[0]
+    fn equation_plan(&self, body: usize, size: usize, sum: bool, pair: (Atom,Atom)) -> (bool,bool) {
+        let [read,expand] = generated_ssa::omega_equation_plan([
+            body as u64, size as u64, !matches!(self, Self::Off) as u64,
+            sum as u64, same_atom(pair.0,pair.1) as u64,
+        ]).1;
+        (read == 1, expand == 1)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires body <= nodes.len() <= 4096, old(self).aligned(nodes@.take(body as int)),
         ensures final(self).aligned(nodes@.take(body as int)),
             (*final(self) is Off) == (*old(self) is Off),
-            r == pair || r.0 == r.1,
+            r.1 == (!(*old(self) is Off) && sum),
+            r.0 == pair || (r.0).0 == (r.0).1,
             forall|read: spec_fn(Atom) -> u64| #[trigger] reads_body(nodes@,body as int,read) &&
                 (view.is_some() ==> read(view.unwrap()) == read(pair.1)) ==>
-                read(pair.0) == read(r.0) && read(pair.1) == read(r.1),
+                read(pair.0) == read((r.0).0) && read(pair.1) == read((r.0).1),
     ))]
-    fn normalize(&mut self, nodes: &[Node], body: usize, pair: (Atom,Atom), view: Option<Atom>)
-        -> (Atom,Atom)
+    fn normalize(&mut self, nodes: &[Node], body: usize, pair: (Atom,Atom), view: Option<Atom>, sum: bool)
+        -> ((Atom,Atom),bool)
     {
         let x = pair.0;
         let y = bind_view(x,pair.1,view);
-        if self.equation_step(false, body, nodes.len(), false, (x,y)) == 1 {
+        let (read,expand) = self.equation_plan(body,nodes.len(),sum,(x,y));
+        if read {
             #[cfg(verus_keep_ghost)]
             proof! { assert(ext_equal(nodes@.take(body as int),nodes@)); }
             self.prepare(nodes);
@@ -9677,10 +9678,10 @@ impl WordCache {
                         w.root_values(read);
                     }
                 }
-                return result;
+                return (result,expand);
             }
         }
-        (x,y)
+        ((x,y),expand)
     }
 }
 
@@ -9715,14 +9716,13 @@ impl NodeIndex {
     pub(crate) fn equation(&mut self, nodes: &mut Vec<Node>, body: usize, cache: &mut WordCache,
         views: &Projections, checks: usize, pair: (Atom,Atom), sum: bool) -> (Atom,Atom)
     {
-        let eq = cache.normalize(nodes,body,pair,views.get(pair.1));
+        let (eq,expand) = cache.normalize(nodes,body,pair,views.get(pair.1),sum);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(nodes@.take(nodes.len() as int),nodes@));
             assert(ext_equal(self.entries().take(nodes.len() as int),self.entries()));
         }
-        let enabled = cache.equation_step(true, body, nodes.len(), sum, eq) == 2;
-        let Some((checked,written)) = sum_order(enabled,body,nodes.len(),checks,eq) else { return eq };
+        let Some((checked,written)) = sum_order(expand,body,nodes.len(),checks,eq) else { return eq };
         if !same_sum(nodes,body,checked,written) { return eq; }
         #[cfg(verus_keep_ghost)]
         proof! {

@@ -15681,6 +15681,10 @@ fn regrouping_rewinds_both_tables_only_for_a_self_contained_equation() {
     for pair in [(Temp(1),Temp(3)),(Temp(3),Temp(1))] {
         assert_eq!(idx.record(&mut nodes,c,4092,2,&mut cache),Append(2));
         assert_eq!(idx.record(&mut nodes,d,4092,2,&mut cache),Append(3));
+        let identity = (Temp(1),Temp(1));
+        assert_eq!(idx.equation(&mut nodes,2,&mut cache,&views,2,identity,true),identity);
+        assert_eq!(nodes,[a,b,c,d]);
+        assert_eq!(idx.get(&d.lookup_key()),Some(3));
         for (prefix,enabled) in [(3,true),(4,true),(2,false)] {
             assert_eq!(idx.equation(&mut nodes,2,&mut cache,&views,prefix,pair,enabled),pair);
             assert_eq!(nodes,[a,b,c,d]);
