@@ -2186,14 +2186,17 @@ full value. Both a reused and a new temporary keep the requested width
 check. For example, reusing an eight-bit sum still requires `t0 <= 255`.
 Borrowing the source of a proven identity such as `x+0` reuses the
 existing checks. The generated insertion plan selects whether to consult
-the frozen body after an exact miss. `equation_plan` selects both whether
-to read those representatives and whether the contract permits regrouping.
-Regrouping compares the normalized pair and skips an already bound equation.
+the frozen body after an exact miss. `equation_read` selects when to read
+those representatives for an equation. Regrouping compares the normalized
+pair and skips an already bound equation.
 
 [Omega](bootstrap/decl.omega) determines how many initial nodes each
 operand needs. The compiler keeps the largest count across both ends of
 all recorded checks. Given this count and the original body length,
-`regroup` selects the original side of a sum equation or denies removal.
+`regroup` selects the operands for an exact comparison. After that
+comparison, [equation_commit](bootstrap/validation.omega) returns the cutoff
+and the sources of both output operands. The host uses one cutoff for the
+SSA nodes and their lookup entries.
 For example, a call that checks `y+z` in `x+cap(y+z)` still needs its
 temporary. [Verus](src/syntax.rs) checks the count update and the
 preservation of the body, directory and required slots when removing

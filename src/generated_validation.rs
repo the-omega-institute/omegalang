@@ -695,3 +695,33 @@ pub fn omega_contract(x: [u64; 2]) -> (bool, [u64; 6]) {
     (true, [t1, t5, t7, t10, t12, t14])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= x[1] && x[1] <= 4096u64 && x[2] <= 2u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[3] as int) { x[0] as int } else { x[1] as int };
+                let t1 = if (x[3] as int) <= (1u64 as int) { t0 as int } else { x[1] as int };
+                let t2 = if (0u64 as int) <= (x[2] as int) { x[1] as int } else { t1 as int };
+                let t3 = if (x[2] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                let t4 = if (2u64 as int) <= (x[2] as int) { x[3] as int } else { 0u64 as int };
+                let t5 = if (x[2] as int) <= (2u64 as int) { t4 as int } else { 0u64 as int };
+                let t6 = (1u64 as int) - (x[3] as int);
+                let t7 = if (1u64 as int) <= (x[2] as int) { t6 as int } else { 1u64 as int };
+                let t8 = if (x[2] as int) <= (1u64 as int) { t7 as int } else { 1u64 as int };
+                r.1[0] == t3 && r.1[1] == t5 && r.1[2] == t8
+            },
+))]
+pub fn omega_equation_commit(x: [u64; 4]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= x[1] && x[1] <= 4096u64 && x[2] <= 2u64 && x[3] <= 1u64);
+    let t0 = if 1u64 <= x[3] { x[0] } else { x[1] };
+    let t1 = if x[3] <= 1u64 { t0 } else { x[1] };
+    let t2 = x[1];
+    let t3 = if x[2] <= 0u64 { t2 } else { t1 };
+    let t4 = if 2u64 <= x[2] { x[3] } else { 0u64 };
+    let t5 = if x[2] <= 2u64 { t4 } else { 0u64 };
+    let t6 = 1u64.checked_sub(x[3]).unwrap();
+    let t7 = if 1u64 <= x[2] { t6 } else { 1u64 };
+    let t8 = if x[2] <= 1u64 { t7 } else { 1u64 };
+    (true, [t3, t5, t8])
+}
+
