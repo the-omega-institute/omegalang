@@ -499,17 +499,17 @@ impl column::PortHost for PortTables<'_> {
     }
 }
 
-// verus-boundary 98aead9bba69f228959774754eb1ebbfda4eba2193fd3c71f68590d817cb64f9 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+// verus-boundary 499b3bf8b8ddcc17e69228008d518157a1114fe67d78383573e467b8c8276186 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
 pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
     let mut c = Circuit::default();
-    let witness = column::witness_bytes(f.witness, f.countdown.is_some());
+    let (path, witness) = column::circuit_path(f.witness, f.countdown.is_some());
     let mut countdown_bound = None;
     let mut split = Vec::new();
     let mut order = Vec::new();
     let (mut filter, mut active, mut bad) = (0, 0, 0);
     let mut values = Values::default();
     let mut state = None;
-    for op in column::circuit_path(f.countdown.is_some()) {
+    for op in path {
         match op {
             1 => {
                 (filter, active, values) = match c.lower(f) {

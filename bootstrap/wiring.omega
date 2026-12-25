@@ -114,11 +114,12 @@ fn obligations(inputs:U64,prefix:U64,nodes:U64,checks:U64,pre:U64,guards:U64,pos
 // Circuit passes. Ordinary graphs lower the SSA then compute debit
 // bits. Loops build the induction graph and split its bounded state.
 // The order lemmas and the violation wire follow either prefix.
-fn circuit_path(looped:U64) -> Reg[4]
+// The last field is the number of witness blocks, including the independent loop state.
+fn circuit_path(looped:U64) -> Reg[5]
     witness(looped=0) requires looped<=1
-    ensures result==[select(looped==1,2,1),select(looped==1,4,3),5,6]
+    ensures result==[select(looped==1,2,1),select(looped==1,4,3),5,6,select(looped==1,2,1)]
 {
-    return [select(looped==1,2,1),select(looped==1,4,3),5,6];
+    return [select(looped==1,2,1),select(looped==1,4,3),5,6,select(looped==1,2,1)];
 }
 
 // Only the first layout can request a fresh, compact selector graph.
@@ -271,4 +272,12 @@ fn full_sum(x:Nat[128],y:Nat[128],c:Nat[128]) -> Nat[128]
     ensures result==x+y+c
 {
     return x+y+c;
+}
+
+// Each state block uses the original input words in the same order.
+fn witness_base(pos:U64,n:U64) -> U64
+    witness(pos=3,n=3) requires 0<=pos
+    ensures result==select(n<=pos,n,0)
+{
+    return select(n<=pos,n,0);
 }

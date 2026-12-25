@@ -239,16 +239,16 @@ pub fn omega_obligations(x: [u64; 8]) -> (bool, [u64; 51]) {
                 let t1 = if (x[0] as int) <= (1u64 as int) { t0 as int } else { 1u64 as int };
                 let t2 = if (1u64 as int) <= (x[0] as int) { 4u64 as int } else { 3u64 as int };
                 let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { 3u64 as int };
-                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == 5u64 && r.1[3] == 6u64
+                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == 5u64 && r.1[3] == 6u64 && r.1[4] == t1
             },
 ))]
-pub fn omega_circuit_path(x: [u64; 1]) -> (bool, [u64; 4]) {
+pub fn omega_circuit_path(x: [u64; 1]) -> (bool, [u64; 5]) {
     assert!(x[0] <= 1u64);
     let t0 = if 1u64 <= x[0] { 2u64 } else { 1u64 };
     let t1 = if x[0] <= 1u64 { t0 } else { 1u64 };
     let t2 = if 1u64 <= x[0] { 4u64 } else { 3u64 };
     let t3 = if x[0] <= 1u64 { t2 } else { 3u64 };
-    (true, [t1, t3, 5u64, 6u64])
+    (true, [t1, t3, 5u64, 6u64, t1])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -648,5 +648,18 @@ pub fn omega_full_sum(x: [u64; 6]) -> (bool, [u64; 2]) {
     assert!(t3 <= 0u64);
     assert!(t7 <= 0u64);
     (true, [t4, t6])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (x[0] as int) { x[1] as int } else { 0u64 as int };
+                r.1[0] == t0
+            },
+))]
+pub fn omega_witness_base(x: [u64; 2]) -> (bool, [u64; 1]) {
+    let t0 = if x[1] <= x[0] { x[1] } else { 0u64 };
+    (true, [t0])
 }
 

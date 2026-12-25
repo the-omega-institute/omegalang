@@ -6637,6 +6637,8 @@ fn countdown_certificates_cover_initial_state_step_and_exit() {
     let b = finite::encode(&f).unwrap();
     assert_eq!(b.witness, [11u64.to_le_bytes(); 2].concat());
     check(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    // The state word is mandatory even when its initial value duplicates the input.
+    assert!(check(&b.ocirc, &b.witness[..8], &b.lrat).is_err());
     assert_eq!(b.observe(&[11]).unwrap(), (true, vec![2]));
     assert!(b.observe(&[10]).is_err());
     for s in 0..=11u64 {
@@ -16215,6 +16217,8 @@ fn binary_records_keep_distinct_witness_bytes_in_input_order() {
     let mut b = finite::encode(&f).unwrap();
     assert_eq!(b.witness, (1..=16u8).collect::<Vec<_>>());
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
+    let repeated = b.witness.repeat(2);
+    assert!(omegamm0_core::verify_finite(&b.ocirc, &repeated, &b.lrat).is_err());
     b.witness.swap(0, 8);
     assert!(omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).is_err());
 }
