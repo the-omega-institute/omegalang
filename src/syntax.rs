@@ -3394,6 +3394,7 @@ pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: b
     }
     #[cfg(verus_keep_ghost)]
     proof! {
+        reveal(Procedure::body_code);
         if look != 14 && !pair { assert(ext_equal(code@.take(4),seq![7u64,4,43,46])); }
         if look != 14 && pair { assert(ext_equal(code@.take(11),seq![32u64,11,11,40,12,41,13,12,42,10,46])); }
     }
@@ -3475,9 +3476,38 @@ verus! {
         }
 
         pub closed spec fn body_shape(&self) -> bool {
-            ||| self.code[1] == 3 && self.code[0] == 3 && 44 <= self.code[2] <= 45
-            ||| self.code@.take(4) == seq![7u64,4,43,46]
-            ||| self.code@.take(11) == seq![32u64,11,11,40,12,41,13,12,42,10,46]
+            self.code[1] > 2 && Self::body_code(self.code@)
+        }
+
+        #[verifier::opaque]
+        spec fn body_code(code: Seq<u64>) -> bool {
+            ||| code[1] == 3 && code[0] == 3 && 44 <= code[2] <= 45
+            ||| code.take(4) == seq![7u64,4,43,46]
+            ||| code.take(11) == seq![32u64,11,11,40,12,41,13,12,42,10,46]
+        }
+
+        // Decode the current request once, separately from the reader's state.
+        proof fn body_action(&self)
+            requires self.valid(), self.body_shape(), self.at < self.code[1],
+            ensures ({
+                let action = operation(false, self.code[self.at as int]);
+                let i = self.at;
+                match self.code[1] {
+                    3 => i == 2 && (action == Phase::BadCountdown ||
+                        (action == Phase::Countdown && self.code[2] == 44)),
+                    4 => action == if i == 2 { Phase::Block(true,0,false) } else { Phase::Bind },
+                    11 => action == match i {
+                        3 => Phase::Guard,
+                        5 => Phase::Block(true,1,false),
+                        8 => Phase::Block(false,2,true),
+                        10 => Phase::Bind,
+                        _ => Phase::Matched,
+                    },
+                    _ => false,
+                }
+            }),
+        {
+            reveal(Procedure::body_code);
         }
     }
 }
@@ -3957,6 +3987,8 @@ impl Procedure {
             verus_builtin::decreases(32 - plan.at);
             #[cfg(verus_keep_ghost)]
             let start = *body;
+            #[cfg(verus_keep_ghost)]
+            proof! { plan.body_action(); }
             let phase = match plan.next(body,post) {
                 Ok(Some(p)) => p,
                 Ok(None) => return Err(Return(ReturnError::Suffix)),
