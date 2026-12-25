@@ -194,25 +194,19 @@ fn fold_value(n:U64,done:U64,ok:U64) -> Reg[3]
 
 // Starting a seed ignores the count for the previous span. An update must
 // match both the next saved round and the number of spans already read.
-fn resume(index:U64,previous:U64,phase:U64,prior:U64,room:U64,width:U64,bits:U64,count:U64) -> Reg[2]
+// The last two fields select the destination and source among the
+// current cursor (0) and saved body start (1).
+fn resume(index:U64,previous:U64,phase:U64,prior:U64,room:U64,width:U64,bits:U64,count:U64) -> Reg[4]
     witness(index=1,previous=1,phase=2,prior=0,room=1,width=8,bits=8,count=1)
     requires index<=63 && previous<=64 && phase<=2 && prior<=63 && room<=1
     ensures result==[select(room==1,select(width==bits,select(count<=0,0,
         select(phase==1,select(index==0,1,0),
-            select(phase==2,select(index==prior+1,select(index==previous,2,0),0),0))),0),0),index+1]
+            select(phase==2,select(index==prior+1,select(index==previous,2,0),0),0))),0),0),index+1,select(result[0]==1,1,0),select(result[0]==2,1,0)]
 {
     let again=select(index==prior+1,select(index==previous,2,0),0);
     let action=select(phase==1,select(index==0,1,0),select(phase==2,again,0));
-    return [select(room==1,select(width==bits,select(count<=0,0,action),0),0),index+1];
-}
-
-// Only after consuming the delimiter. A comma needs room, a closing
-// bracket checks every unsized literal against the inferred width.
-fn lane_end(sep:U64,room:U64,fits:U64) -> U64
-    witness(sep=10,room=0,fits=1) requires room<=1 && fits<=1
-    ensures result==select(sep==10,select(fits==1,2,3),select(room==1,1,0))
-{
-    return select(sep==10,select(fits==1,2,3),select(room==1,1,0));
+    let step=select(room==1,select(width==bits,select(count<=0,0,action),0),0);
+    return [step,index+1,select(step==1,1,0),select(step==2,1,0)];
 }
 
 // Read up to five pairs of operand and signature marks. Missing entries
