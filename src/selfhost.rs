@@ -10,7 +10,7 @@ use std::{env, fs, io::Read, path::PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
-// verus-boundary eeb9a7548d6e4f377cae99e0438f384835743beb6a0dbcb4b5942cfac354382c Read bounded input and frozen resources, format failures and write the five checked text slots to a fresh directory.
+// verus-boundary 25dbd33548732f3557453b754db66bdcce0484c32efcb8f35d6964d1386ac44a Read bounded input and frozen resources, format failures and write the five checked text slots using generated names to a fresh directory.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let (Some(source), Some(out), None) = (args.next(), args.next(), args.next()) else {
@@ -35,7 +35,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(out);
     fs::create_dir(&out)?;
     for (slot, bytes) in files {
-        fs::write(out.join(OUTPUTS[slot]), bytes)?;
+        fs::write(out.join(&OUTPUTS[slot]), bytes)?;
     }
     Ok(())
 }

@@ -2247,6 +2247,10 @@ directly to both writers. Verus checks the slots, modes and shared function
 order through the five in-memory byte streams. The [Rust host](src/selfhost.rs)
 supplies the vocabulary, source, genesis and tactic, formats errors and writes
 the named files. The full compiler invokes external tools separately.
+[Omega names](bootstrap/delivery.omega) select the public name for each output
+slot. The isolated writer, full compiler and publisher use that table. Verus
+checks every byte of each complete name. Rust binds the bytes to filesystem
+operations and invokes the registered proof and native tools.
 
 For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Verus connects the definition name and both files to a complete execution on that definition's witness.
 
