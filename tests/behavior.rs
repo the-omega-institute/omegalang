@@ -12441,6 +12441,51 @@ mod binding_traces {
         }
     }
     #[test]
+    fn arithmetic_requests_bind_low_before_high_and_check_exact_before_width() {
+        use column::{Node::*, Op::*, Value, pair};
+        for (bits, words, reg) in [
+            (8, 1, false), (16, 2, true), (64, 1, false), (65, 2, false),
+            (128, 2, false), (129, 3, false), (4095, 64, false), (4096, 64, false),
+        ] {
+            let x = Value { reg, bits, lanes: (0..words).map(Param).collect() };
+            let y = Value { reg, bits, lanes: (words..2*words).map(Param).collect() };
+            let p = pair(&x, &y, 64).unwrap();
+            for op in [Add, Sub] {
+                let mut expected = Vec::new();
+                let mut lows = Vec::new();
+                let mut carry = Const(0);
+                for i in 0..words {
+                    let (x, y) = (x.lanes[i], y.lanes[i]);
+                    let low = Temp(199 - expected.len());
+                    lows.push(low);
+                    if bits <= 64 {
+                        expected.push(Bind(Binary(op, x, y), Some(bits)));
+                    } else {
+                        expected.push(Bind(Limb { op, x, y, carry, high: false }, None));
+                        let next = Temp(199 - expected.len());
+                        expected.push(Bind(Limb { op, x, y, carry, high: true }, None));
+                        carry = next;
+                    }
+                }
+                if bits > 64 {
+                    expected.push(Check(carry, WordLimit::Exact(op)));
+                    if bits % 64 != 0 {
+                        expected.push(Check(*lows.last().unwrap(), WordLimit::Bits(bits % 64)));
+                    }
+                }
+                let mut log = Log { sent: Vec::new(), stop: 0 };
+                assert_eq!(p.arithmetic(op, &mut log).unwrap(), Value { reg, bits, lanes: lows });
+                assert_eq!(log.sent, expected);
+                for stop in 1..=expected.len() {
+                    let mut log = Log { sent: Vec::new(), stop };
+                    assert_eq!(p.arithmetic(op, &mut log).unwrap_err(), "first failure");
+                    assert_eq!(log.sent, expected[..stop]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn selection_keeps_one_flag_across_words_and_checks_each_reused_lane() {
         use column::{Value, pair};
         let value = |bits, reg, lanes| Value { reg, bits, lanes };

@@ -11012,6 +11012,110 @@ verus! {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn limb_bindings(before: Seq<(Node,Option<u16>,Atom)>, phase: int, bits: u16,
+        op: Op, a: Atom, b: Atom, carry: Atom, low: Atom, high: Atom)
+        -> Seq<(Node,Option<u16>,Atom)>
+    {
+        if phase == 0 { before }
+        else if bits <= 64 { before.push((Node::Binary(op,a,b),Some(bits),low)) }
+        else {
+            let with_low = before.push((Node::Limb { op,x:a,y:b,carry,high:false },None,low));
+            if phase < 2 { with_low }
+            else { with_low.push((Node::Limb { op,x:a,y:b,carry,high:true },None,high)) }
+        }
+    }
+
+    pub open spec fn limb_checks(before: Seq<(int,Atom,WordLimit)>, bindings: int, phase: int,
+        bits: u16, last: bool, live: u16, op: Op, low: Atom, high: Atom)
+        -> Seq<(int,Atom,WordLimit)>
+    {
+        let exact = if phase >= 3 && bits > 64 && last {
+            before.push((bindings+2,high,WordLimit::Exact(op)))
+        } else { before };
+        if phase >= 4 && bits > 64 && live < 64 {
+            exact.push((bindings+2,low,WordLimit::Bits(live)))
+        } else { exact }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= next <= count, bits <= 4096, live <= 64,
+    ensures ext_equal(r,[
+        1u64, if bits > 64 { 2 } else { 0 },
+        if bits > 64 && next == count { 3 } else { 0 },
+        if bits > 64 && live < 64 { 4 } else { 0 },
+        if bits > 64 { 1 } else { 0 },
+        if bits <= 64 { bits as u64 } else { 0 },
+        if bits > 64 && next > 1 { 1 } else { 0 }, live as u64,
+    ]),
+))]
+fn limb_requests(next: usize, count: usize, bits: u16, live: u16) -> [u64;8] {
+    generated_expr::omega_limb_plan([next as u64,count as u64,bits as u64,live as u64]).1
+}
+
+// The request table owns the order, including both checks on a partial
+// final word. The host binds the requested node or submits its check.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(host).coherent(), old(host).failure().is_none(),
+        1 <= next <= count, 1 <= bits <= 4096, live <= 64,
+    ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+        final(host).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+        r.is_ok() ==> {
+            let [low,high] = r.unwrap();
+            let carry = if bits > 64 && next > 1 { prev } else { Atom::Const(0) };
+            &&& final(host).bindings() ==
+                limb_bindings(old(host).bindings(),4,bits,op,a,b,carry,low,high)
+            &&& final(host).limits() ==
+                limb_checks(old(host).limits(),old(host).bindings().len() as int,
+                    4,bits,next == count,live,op,low,high)
+        },
+))]
+fn lower_word<H: WordHost>(host: &mut H, op: Op, a: Atom, b: Atom, prev: Atom,
+    next: usize, count: usize, bits: u16, live: u16) -> Result<[Atom;2],String>
+{
+    let plan = limb_requests(next,count,bits,live);
+    let carry = if plan[6] == 0 { Atom::Const(0) } else { prev };
+    let width = if plan[5] == 0 { None } else { Some(plan[5] as u16) };
+    let mut low = Atom::Const(0);
+    let mut high = Atom::Const(0);
+    let mut phase = 0usize;
+    while phase < 4 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase <= 4, 1 <= next, next <= count, 1 <= bits, bits <= 4096, live <= 64,
+            verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned() && host.failure().is_none()),
+            verus_proof_expr!(ext_equal(plan,[
+                1u64, if bits > 64 { 2 } else { 0 },
+                if bits > 64 && next == count { 3 } else { 0 },
+                if bits > 64 && live < 64 { 4 } else { 0 },
+                if bits > 64 { 1 } else { 0 },
+                if bits <= 64 { bits as u64 } else { 0 },
+                if bits > 64 && next > 1 { 1 } else { 0 }, live as u64,
+            ])),
+            verus_proof_expr!(carry == if bits > 64 && next > 1 { prev } else { Atom::Const(0) }),
+            verus_proof_expr!(width == if bits <= 64 { Some(bits) } else { None }),
+            verus_proof_expr!(host.bindings() == limb_bindings(
+                old(host).bindings(),phase as int,bits,op,a,b,carry,low,high)),
+            verus_proof_expr!(host.limits() == limb_checks(old(host).limits(),old(host).bindings().len() as int,
+                phase as int,bits,next == count,live,op,low,high)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((4 - phase,));
+        match plan[phase] {
+            0 => {}
+            1 => low = host.bind(arithmetic_node(op,plan[4],false,a,b,carry),width)?,
+            2 => high = host.bind(arithmetic_node(op,2,false,a,b,carry),None)?,
+            3 => host.check(high,WordLimit::Exact(op))?,
+            4 => host.check(low,WordLimit::Bits(plan[7] as u16))?,
+            _ => unreachable!(),
+        }
+        phase += 1;
+    }
+    Ok([low,high])
+}
+
 impl Pair<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11031,14 +11135,12 @@ impl Pair<'_> {
     pub(crate) fn arithmetic<H: WordHost>(&self, op: Op, host: &mut H) -> Result<Value, String> {
         let mut lanes = Vec::with_capacity(self.count);
         let mut flag = None;
-        let sub = match op { Op::Add => 0, Op::Sub => 1 };
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && lanes.len() <= self.count),
                 verus_proof_expr!(host.failure().is_none()),
-                verus_proof_expr!(sub == if op == Op::Add { 0int } else { 1 }),
                 verus_proof_expr!(chain(self.left, self.right, op, self.bits, host.bindings(), lanes@)),
                 verus_proof_expr!(self.bits > 64 && lanes.len() > 0 ==>
                     flag == Some(prior(host.bindings(), lanes.len() as int))),
@@ -11055,21 +11157,9 @@ impl Pair<'_> {
             }
             let (a, b) = self.at(pos);
             let live = live_width(self.left.reg, self.bits, self.count, pos);
-            let (_, [value, high, incoming, bind, exact, top, initial]) = generated_expr::omega_limb_plan([
-                sub, next as u64, self.count as u64, self.bits as u64, live as u64,
-            ]);
-            let carry = if incoming == 0 { Atom::Const(initial) } else { flag.unwrap() };
-            let width = if bind == 0 { None } else { Some(bind as u16) };
-            let low = host.bind(arithmetic_node(op, value, false, a, b, carry), width)?;
-            if high != 0 {
-                flag = Some(host.bind(arithmetic_node(op, high, false, a, b, carry), None)?);
-            }
-            if exact != 0 {
-                host.check(flag.unwrap(), WordLimit::Exact(if exact == 1 { Op::Add } else { Op::Sub }))?;
-            }
-            if top != 0 {
-                host.check(low, WordLimit::Bits(top as u16))?;
-            }
+            let [low, high] = lower_word(host,op,a,b,flag.unwrap_or(Atom::Const(0)),
+                next,self.count,self.bits,live)?;
+            flag = Some(high);
             lanes.push(low);
         }
     }
