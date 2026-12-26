@@ -211,19 +211,6 @@ fn verdict(ok:U64,needs:U64,retried:U64) -> U64
     return select(needs==1,select(retried==1,0,2),ok);
 }
 
-// Only exact subtraction may cancel equal sources or recover a summand.
-// The first output requests a representative lookup for temporary operands.
-fn difference(query:U64,x:U64,y:U64,equal:U64,found:U64) -> Reg[2]
-    witness(query=1,x=2,y=0,equal=0,found=1)
-    requires query<=3 && x<=2 && y<=2 && equal<=1 && found<=1
-    ensures result==[select(query==1,select(x==2,1,select(y==2,1,0)),0),
-        select(query==1,select(equal==1,1,select(found==1,2,0)),0)]
-{
-    let lookup=select(x==2,1,select(y==2,1,0));
-    let route=select(equal==1,1,select(found==1,2,0));
-    return [select(query==1,lookup,0),select(query==1,route,0)];
-}
-
 // Ordered passes over postconditions, fallback equalities, predicate
 // nodes, active premises, ordinary nodes and local bounds. Zero skips
 // a vacant pass. Active premises still apply to a body with only checks.
