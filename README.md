@@ -1117,6 +1117,9 @@ each delimiter, absolute slot, read action and narrow width. For
 names and values, preservation of prior words and limits at each step,
 consecutive SSA slots and the exact remaining tokens.
 Omitting the witness consumes no tokens and preserves the solver's layout.
+The [scanner rule](bootstrap/scanner.omega) decides whether to skip, inspect
+a name, or take a number. An unexpected name stays unread. A malformed
+number consumes its token, and a missing number consumes nothing.
 For each word, Omega gives the input slot, the number of bits in the maximum,
 the order of the two operands and the action for a missing or present bound.
 The [Omega mask rule](bootstrap/validation.omega) builds that maximum one

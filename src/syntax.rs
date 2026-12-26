@@ -7245,18 +7245,46 @@ impl<'a> Cursor<'a> {
     {
         let (sep, next, named, pos) = formal(names.len(), done, given);
         if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
-        let ts = self.tokens;
-        let order = if named && !ts.is_empty() {
-            name_order(ts[0].raw.as_bytes(), names[pos].as_bytes())
-        } else { 0 };
+        let Some(token) = self.witness_token(named,true)? else { return Ok((next,pos)); };
+        let order = name_order(token.raw.as_bytes(), names[pos].as_bytes());
         let (_, [error, span]) = generated_terminal::omega_label([
-            named as u64, ts.len() as u64, order, signature_marks(ts,1).0,
+            order, signature_marks(self.tokens,1).0,
         ]);
         if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
         match error {
             0 => Ok((next,pos)),
             1 => Err(InputError::Name),
             _ => Err(InputError::Mark(error)),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).position + old(self).tokens.len() <= 4096,
+        ensures ({
+            let ts = old(self).tokens@;
+            if !read { r == Ok(None) && *final(self) == *old(self) }
+            else if ts.len() == 0 {
+                r == Err(if named { InputError::Name } else { InputError::Eof })
+                    && *final(self) == *old(self)
+            } else {
+                let span = if named { 0int } else { 1 };
+                &&& r == Ok(Some(&ts[0]))
+                &&& final(self).tokens@ == ts.skip(span)
+                &&& final(self).position == old(self).position + span
+            }
+        }),
+        final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
+    ))]
+    fn witness_token(&mut self, read: bool, named: bool) -> Result<Option<&'a Token<'a>>,InputError> {
+        let action = generated_scanner::omega_witness_token([
+            read as u64, self.tokens.len() as u64, named as u64,
+        ]).1[0];
+        match action {
+            0 => Ok(None),
+            1 => Ok(Some(&self.tokens[0])),
+            2 => Ok(Some(&self.take(1, Slot::Span).unwrap()[0])),
+            3 => Err(InputError::Name),
+            _ => Err(InputError::Eof),
         }
     }
 
@@ -7279,20 +7307,9 @@ impl<'a> Cursor<'a> {
     fn input_number(&mut self, read: bool, binding: Option<(&[u8],u64)>)
         -> Result<Option<u64>,InputError>
     {
-        let ts = self.tokens;
-        let value = if read && !ts.is_empty() {
-            number_argument(ts[0].raw.as_bytes(), binding)
-        } else { None };
-        let (_, [event, span]) = generated_scanner::omega_input_number([
-            read as u64, (!ts.is_empty()) as u64, value.is_some() as u64,
-        ]);
-        if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
-        match event {
-            0 => Ok(None),
-            1 => Ok(value),
-            2 => Err(InputError::Eof),
-            _ => Err(InputError::Literal),
-        }
+        let Some(token) = self.witness_token(read,false)? else { return Ok(None); };
+        let value = number_argument(token.raw.as_bytes(), binding).ok_or(InputError::Literal)?;
+        Ok(Some(value))
     }
 }
 

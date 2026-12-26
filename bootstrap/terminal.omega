@@ -85,16 +85,14 @@ fn layout(field:U64) -> U64
     return select(field==0,1,select(field==1,18,14));
 }
 
-// Without a witness, consume nothing. A wrong name stops before the
-// name, and a missing equals sign stops after the matching name.
-fn label(named:U64,left:U64,order:U64,after:U64) -> Reg[2]
-    witness(named=1,left=2,order=0,after=19) requires named<=1 && order<=2
-    ensures result==[select(named==0,0,select(same_name(left,order)==1,select(after==19,0,19),1)),
-        select(named==0,0,select(same_name(left,order)==1,select(after==19,2,1),0))]
+// A name has been requested. A wrong name stops before it, and a
+// missing equals sign stops after the matching name.
+fn label(order:U64,after:U64) -> Reg[2]
+    witness(order=0,after=19) requires order<=2
+    ensures result==[select(order==0,select(after==19,0,19),1),
+        select(order==0,select(after==19,2,1),0)]
 {
-    let same=same_name(left,order);
-    return [select(named==0,0,select(same==1,select(after==19,0,19),1)),
-        select(named==0,0,select(same==1,select(after==19,2,1),0))];
+    return [select(order==0,select(after==19,0,19),1),select(order==0,select(after==19,2,1),0)];
 }
 
 // decl.step has already matched each branching token. Other states require
