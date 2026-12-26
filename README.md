@@ -14,6 +14,11 @@ The generated rules classify Unicode whitespace and check spans, the
 parentheses and brackets count toward the nesting limit of 64.
 Opening a 65th level reports the delimiter's byte offset.
 
+[Scanner rules](bootstrap/scanner.omega) choose a scalar window, an
+eight-byte ASCII block or one quoted byte. They also specify how many
+bytes are readable at the current position. Rust copies those bytes
+into a zero-padded buffer, and Verus checks each byte against the source.
+
 [Text rules](bootstrap/text.omega) read the first scalar and its width
 from a four-byte source window. For example, the scanner skips three
 bytes for the space U+3000 before reporting the next invalid symbol.

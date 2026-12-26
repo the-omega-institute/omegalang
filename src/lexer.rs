@@ -653,11 +653,44 @@ pub struct Lexeme {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos <= src.len() <= 65535, offset <= 3,
-    ensures r == (if pos + offset < src.len() { src[pos + offset] } else { 0u8 }),
+    requires pos <= src.len(), phase <= 3,
+    ensures r.0 == (if phase <= 1 { phase as int } else { 2 }),
+        forall|i:int| 0 <= i < 8 ==> #[trigger] r.1[i] ==
+            (if pos + i < src.len() && i < (if phase == 0 { 4int } else if phase == 1 { 8 } else { 1 })
+             { src@[pos+i] } else { 0u8 }),
 ))]
-fn look_byte(src: &[u8], pos: usize, offset: usize) -> u8 {
-    if pos + offset < src.len() { src[pos + offset] } else { 0 }
+fn scan_input(src: &[u8], pos: usize, phase: u64) -> (u64,[u8;8]) {
+    let size = src.len();
+    let [action, width] = generated_scanner::omega_scan_input([phase,size as u64,pos as u64]).1;
+    let count = width as usize;
+    let mut packet = [0u8;8];
+    let mut i = 0usize;
+    while i < count {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= count, count <= 8,
+            verus_proof_expr!(size as int == src@.len() && size <= usize::MAX),
+            verus_proof_expr!(pos as int + count <= size as int && count as int == width as int),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] packet[j] == src@[pos+j]),
+            verus_proof_expr!(forall|j:int| i <= j < 8 ==> #[trigger] packet[j] == 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(count - i);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(pos as int + i < size as int); }
+        packet[i] = src[pos+i];
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < 8 implies #[trigger] packet[j] ==
+            (if pos + j < src.len() && j < (if phase == 0 { 4int } else if phase == 1 { 8 } else { 1 })
+             { src@[pos+j] } else { 0u8 }) by {
+            assert((j < count) == (pos + j < src.len() &&
+                j < (if phase == 0 { 4int } else if phase == 1 { 8 } else { 1 })));
+        }
+    }
+    (action,packet)
 }
 
 // A pending word ends before its delimiter. The next scan starts at
@@ -717,8 +750,9 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((size - pos, verus_proof_expr!(scan_rank(mode, phase))));
-        if phase >= 2 {
-            let c = if pos < size { src[pos] } else { 0 };
+        let (request, packet) = scan_input(src,pos,phase);
+        if request == 2 {
+            let c = packet[0];
             let ([action, end, decoder, pending, prefix, count], buf) =
                 quote_step(state, high, unit, c, bytes.len(), phase, pos, size);
             match action {
@@ -749,13 +783,11 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
             continue;
         }
         let mut scalar = 0;
-        let [after, end, origin, action, next, level] = if phase == 1 {
-            let block = [src[pos], src[pos+1], src[pos+2], src[pos+3],
-                src[pos+4], src[pos+5], src[pos+6], src[pos+7]];
-            scanner_block(size, pos, start, mode, block, depth)
+        let [after, end, origin, action, next, level] = if request == 1 {
+            scanner_block(size, pos, start, mode, packet, depth)
         } else {
-            let window = [look_byte(src, pos, 0), look_byte(src, pos, 1),
-                look_byte(src, pos, 2), look_byte(src, pos, 3)];
+            let [a,b,c,d,_,_,_,_] = packet;
+            let window = [a,b,c,d];
             let (code, width) = source_scalar(window);
             scalar = code;
             scanner_step(size, [
