@@ -1,0 +1,37 @@
+module compiler::layout;
+
+// Keep the higher word only when at least one of its bits is declared.
+fn storage_probe(bits:U64,slot:U64,step:U64)->U64
+    witness(bits=65,slot=0,step=1)
+    requires 1<=bits && bits<=4096 && slot<=63 && step<=32
+    ensures result==select(fold(i in 0..6,n:U64=slot+step=>n+n)+1<=bits,slot+step,slot)
+{
+    let candidate=slot+step;
+    let start=fold(i in 0..6,n:U64=candidate=>n+n);
+    return select(start+1<=bits,candidate,slot);
+}
+
+// Find the last occupied word by testing its index from high bit to low.
+fn scalar_slots(bits:U64)->U64
+    witness(bits=65) requires 1<=bits && bits<=4096
+    ensures result==storage_probe(bits,storage_probe(bits,storage_probe(bits,storage_probe(bits,storage_probe(bits,
+        storage_probe(bits,0,32),16),8),4),2),1)+1
+{
+    let a=storage_probe(bits,0,32);
+    let b=storage_probe(bits,a,16);
+    let c=storage_probe(bits,b,8);
+    let d=storage_probe(bits,c,4);
+    let e=storage_probe(bits,d,2);
+    return storage_probe(bits,e,1)+1;
+}
+
+// Registers keep their lane count. Zero width marks a conflict.
+fn layout_slots(reg:U64,length:U64,bits:U64)->U64
+    witness(reg=0,length=1,bits=65)
+    requires reg<=1 && length<=64 && bits<=4096
+    ensures result==select(reg==1,length,select(bits==0,0,scalar_slots(select(bits==0,1,bits))))
+{
+    let safe=select(bits==0,1,bits);
+    let words=scalar_slots(safe);
+    return select(reg==1,length,select(bits==0,0,words));
+}
