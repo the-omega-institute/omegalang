@@ -122,18 +122,28 @@ fn path_start(lo:Reg[2],hi:Reg[2],size:U64,looped:U64) -> U64
         select(size<=lo[1],0,select(size<=hi[1],0,select(lo[1]==hi[1],0,1))),0),0)));
 }
 
-// Forward mode advances to the next queued input. Backward mode
-// follows a parent only when it strictly precedes the current item.
-fn path_cursor(back:U64,pos:U64,end:U64,parent:U64) -> Reg[2]
-    witness(back=0,pos=1,end=3,parent=0)
-    requires back<=1 && pos<=18446744073709551614
-    ensures result==[select(back==1,select(pos<=parent,0,1),select(end<=pos+1,0,1)),
-        select(back==1,parent,pos+1)]
+// Read the next edge (1), move to the next queued input (2), or stop (0).
+// Exhaust the current adjacency list before moving the queue cursor.
+fn path_frontier(pos:U64,edge:U64,queued:U64,degree:U64,limit:U64) -> Reg[3]
+    witness(pos=1,edge=2,queued=3,degree=2,limit=4)
+    requires pos<=18446744073709551614
+    ensures result==select(degree<=edge,
+        select(queued<=pos+1,[0,pos,edge],select(limit<=pos+1,[0,pos,edge],[2,pos+1,0])),
+        [1,pos,select(edge<=18446744073709551614,edge,0)+1])
 {
     let next=pos+1;
-    let advance=select(end<=next,0,1);
-    return [select(back==1,select(pos<=parent,0,1),advance),
-        select(back==1,parent,next)];
+    let stop=[0,pos,edge];
+    let advance=select(queued<=next,stop,select(limit<=next,stop,[2,next,0]));
+    let cursor=select(edge<=18446744073709551614,edge,0)+1;
+    return select(degree<=edge,advance,[1,pos,cursor]);
+}
+
+// A proof follows a parent only when it precedes the current item.
+fn path_parent(pos:U64,parent:U64) -> U64
+    witness(pos=1,parent=0) requires 0<=pos
+    ensures result==select(pos<=parent,0,1)
+{
+    return select(pos<=parent,0,1);
 }
 
 // Reject oversized tables before a missing witness, both before allocating inputs.

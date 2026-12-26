@@ -2196,6 +2196,13 @@ fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
     assert_eq!(f.backend().order_path(a,d),Some(vec![a,b,d]));
     f.requires = vec![(a,b),(a,c),(b,c),(c,d)];
     assert_eq!(f.backend().order_path(a,d),Some(vec![a,c,d]));
+
+    // The first queued input has no outgoing edge. The second must
+    // restart its own edge cursor, and guards must follow premises.
+    let premises = [(a,b),(a,c)];
+    let guards = [(c,d)];
+    assert_eq!(column::order_path(a,d,4,false,&premises,&guards),Some(vec![a,c,d]));
+    assert_eq!(column::order_path(a,d,4,false,&premises,&[]),None);
 }
 
 #[test]
