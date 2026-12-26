@@ -7084,32 +7084,6 @@ pub fn projection(pair: bool, dot: bool, one: bool) -> bool {
     ok == 1
 }
 
-/// Return zero for an invalid declaration, before narrowing either dimension.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        (r != 0) == (1 <= bits && (if reg { 1 <= slots <= 64 && bits <= 64 } else { bits <= 4096 })),
-        r != 0 ==> r == bits,
-))]
-pub fn declared_width(reg: bool, slots: u64, bits: u64) -> u16 {
-    let (_, [width]) = generated_expr::omega_extent([if reg {1} else {0}, slots, bits]);
-    width as u16
-}
-
-/// Validate the original numbers before narrowing a count or a width.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires !reg ==> length == 1,
-    ensures r.is_some() == (1 <= bits && (if reg { 1 <= length <= 64 && bits <= 64 } else { bits <= 4096 })),
-        r.is_some() ==> 1 <= r.unwrap().0 <= 64 && r.unwrap().1 == bits,
-        r.is_some() && reg ==> r.unwrap().0 == length,
-        r.is_some() && !reg ==> 64 * (r.unwrap().0 - 1) < bits <= 64 * r.unwrap().0,
-))]
-pub fn storage(reg: bool, length: u64, bits: u64) -> Option<(usize, u16)> {
-    let width = declared_width(reg, length, bits);
-    if width == 0 { return None; }
-    let (_, [words]) = generated_layout::omega_layout_slots([reg as u64, length, bits]);
-    Some((words as usize, width))
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn parameter_action(ts: Seq<Token<'_>>, fresh: bool) -> u64 {
@@ -12521,17 +12495,15 @@ impl<'a> Cursor<'a> {
             len_at, width_at, count, width, len_source, len, bit_source, bits, used as u64,
         ]).1;
         let name = identifier(ts[0].kind, ts[0].operand, bound_spelling(word, binding));
-        let item = match generated_vocabulary::omega_type_action([form, name, valid]).1[0] {
+        let [action,slots,bits] = generated_layout::omega_type_finish([form,name,valid,tag,n,w]).1;
+        let item = match action {
             0 => return Err(TypeError::Malformed),
             1 => TypeUse::Alias(word),
             2 => return Err(TypeError::Shadow),
             3 => return Err(TypeError::Identifier),
             4 => return Err(TypeError::Literal),
-            5 => {
-                let reg = tag == 1;
-                let (slots, bits) = storage(reg, n, w).ok_or(TypeError::Extent)?;
-                TypeUse::Builtin(Type { reg, slots, bits })
-            }
+            5 => TypeUse::Builtin(Type { reg: tag == 1, slots: slots as usize, bits: bits as u16 }),
+            6 => return Err(TypeError::Extent),
             _ => unreachable!(),
         };
         self.take(span as usize, Slot::Span).unwrap();
