@@ -1406,12 +1406,12 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
 
 #[test]
 fn replay_next_checks_batch_size_and_index_overflow() {
-    assert_eq!(limits::replay_next(0, 256), Some(256));
-    assert_eq!(limits::replay_next(256, 1), Some(257));
-    assert_eq!(limits::replay_next(256, 0), None);
-    assert_eq!(limits::replay_next(0, 257), None);
-    assert_eq!(limits::replay_next(usize::MAX - 1, 1), Some(usize::MAX));
-    assert_eq!(limits::replay_next(usize::MAX - 1, 2), None);
+    assert_eq!(column::replay_next(0, 256), Some(256));
+    assert_eq!(column::replay_next(256, 1), Some(257));
+    assert_eq!(column::replay_next(256, 0), None);
+    assert_eq!(column::replay_next(0, 257), None);
+    assert_eq!(column::replay_next(usize::MAX - 1, 1), Some(usize::MAX));
+    assert_eq!(column::replay_next(usize::MAX - 1, 2), None);
 }
 
 fn single_replay(
@@ -1461,12 +1461,12 @@ fn definition_and_replay_bind_the_name_and_operands_together() {
 #[test]
 fn row_start_distinguishes_scratch_space_from_a_pending_replay() {
     use column::generated_emit::omega_row_start as start;
-    assert_eq!(start([0,0,3,2,0,0,1]), (true, [2,0,0,1,0,1]));
-    assert_eq!(start([2,1,0,2,0,0,1]), (true, [1,1,1,2,0,1]));
-    assert_eq!(start([2,1,0,2,0,2,1]), (true, [0,1,1,2,0,1]));
-    assert_eq!(start([2,1,3,2,2,0,1]), (true, [3,1,1,2,0,1]));
+    assert_eq!(start([0,0,3,2,0,0,1]), (true, [2,0,0,0,1]));
+    assert_eq!(start([2,1,0,2,0,0,1]), (true, [1,1,1,0,1]));
+    assert_eq!(start([2,1,0,2,0,2,1]), (true, [0,1,1,0,1]));
+    assert_eq!(start([2,1,3,2,2,0,1]), (true, [3,1,1,0,1]));
     let n = u64::MAX;
-    assert_eq!(start([n,n-1,0,2,2,1,1]), (true, [2,1,n-1,n,0,1]));
+    assert_eq!(start([n,n-1,0,2,2,1,1]), (true, [2,1,n-1,0,1]));
 }
 
 #[test]
@@ -1535,7 +1535,7 @@ fn replay_keeps_absolute_names_and_rejects_invalid_rows() {
 #[test]
 fn read_replay_delivers_full_and_partial_batches_in_order() {
     let rows: Vec<_> = (0..257).map(|i| vec![i, u64::MAX - i]).collect();
-    for count in [256, 257] {
+    for count in [1, 255, 256, 257] {
         let input = serde_json::to_vec(&rows[..count]).unwrap();
         let mut batches = Vec::new();
         let total = proof::read_replay(input.as_slice(), 2, |start, batch| {
@@ -1545,8 +1545,8 @@ fn read_replay_delivers_full_and_partial_batches_in_order() {
         })
         .unwrap();
         assert_eq!(total, count);
-        if count == 256 {
-            assert_eq!(batches, [(0, 256)]);
+        if count <= 256 {
+            assert_eq!(batches, [(0, count)]);
         } else {
             assert_eq!(batches, [(0, 256), (256, 1)]);
         }

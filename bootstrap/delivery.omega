@@ -11,3 +11,41 @@ fn file_names(i:U64) -> Reg[10]
         byte(i,"driver.rs"),byte(i,"target.mm0"),byte(i,"proof.mm1"),
         byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")];
 }
+
+// Reply 0 asks for a row, 1 acknowledges an appended row, and 2 defers
+// the same row to the next proof part. At the end there is no row to read.
+// Return the action and next relative position. The host binds the absolute label.
+fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[2]
+    witness(pos=1,count=2,reply=2)
+    requires pos<=count && reply<=2
+    ensures result==[select(pos==count,0,reply+1),
+        select(pos==count,pos,select(reply==1,select(pos<=18446744073709551614,pos,0)+1,pos))]
+{
+    let next=select(pos<=18446744073709551614,pos,0)+1;
+    return [select(pos==count,0,reply+1),
+        select(pos==count,pos,select(reply==1,next,pos))];
+}
+
+// The file reader and proof interface share this bound. Room is the
+// number of machine indices left after the first row's absolute label.
+fn replay_span(count:U64,room:U64) -> U64
+    witness(count=1,room=256)
+    requires 0<=count
+    ensures result==select(1<=count,select(count<=256,select(count<=room,1,0),0),0)
+{
+    return select(1<=count,select(count<=256,select(count<=room,1,0),0),0);
+}
+
+// Read one row (0), send and continue (1), send and stop (2), stop at
+// EOF (3), reject an empty file (4), or reject a range (5).
+fn replay_batch(start:U64,count:U64,eof:U64,span:U64) -> U64
+    witness(start=256,count=1,eof=1,span=1)
+    requires eof<=1 && span<=1
+    ensures result==select(count<=256,
+        select(count==256,select(span==1,1+eof,5),select(eof==0,0,
+            select(count==0,select(start==0,4,3),select(span==1,1+eof,5)))),5)
+{
+    let ready=select(span==1,1+eof,5);
+    let tail=select(count==0,select(start==0,4,3),ready);
+    return select(count<=256,select(count==256,ready,select(eof==0,0,tail)),5);
+}

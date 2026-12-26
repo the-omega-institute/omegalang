@@ -8,6 +8,7 @@ mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
 use super::ir::*;
+use super::delivery::replay_cursor;
 #[path = "generated_interval.rs"]
 pub mod generated_interval;
 #[path = "generated_program.rs"]
@@ -301,7 +302,6 @@ impl TraceProgram<'_> {
         requires self.ready(), start + rows.len() <= usize::MAX,
             if rows.len() == 0 { pos == 0 } else { pos < rows.len() },
         ensures
-            r.is_ok() ==> r.unwrap() == pos + 1,
             r.is_ok() && (rows.len() == 0 || old(cells).len() == 0) ==>
                 self.prefix <= self.nodes.len(),
             rows.len() == 0 ==> {
@@ -323,10 +323,10 @@ impl TraceProgram<'_> {
     ))]
     fn record(&self, t: &ProofTemplates, rows: &[Vec<u64>], start: usize, pos: usize,
               name: &mut Vec<u8>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
-        -> Result<usize, RecordError>
+        -> Result<(), RecordError>
     {
         let width = if rows.is_empty() { 0 } else { rows[pos].len() };
-        let [action,source,index,next,initial,enabled] = generated_emit::omega_row_start([
+        let [action,source,index,initial,enabled] = generated_emit::omega_row_start([
             rows.len() as u64, pos as u64, cells.len() as u64, self.witness.len() as u64,
             width as u64, self.prefix as u64, self.nodes.len() as u64,
         ]).1;
@@ -336,7 +336,8 @@ impl TraceProgram<'_> {
             self.witness
         } else {
             let offset = index as usize;
-            if let Err(e) = replay_name(t, start + offset, name) {
+            let (_,label,_) = replay_cursor(start,offset,rows.len(),0);
+            if let Err(e) = replay_name(t, label, name) {
                 return Err(RecordError::Label(e));
             }
             rows[offset].as_slice()
@@ -344,13 +345,13 @@ impl TraceProgram<'_> {
         match action {
             0 => return Err(RecordError::Row(RowError::Shape)),
             1 => return Err(RecordError::Row(RowError::Arity)),
-            3 => return Ok(next as usize),
+            3 => return Ok(()),
             _ => {}
         }
         temps.clear();
         cells.clear();
         match self.collect(input, initial, enabled != 0, temps, cells) {
-            Ok(_) => Ok(next as usize),
+            Ok(_) => Ok(()),
             Err(e) => Err(RecordError::Row(e)),
         }
     }
@@ -1716,7 +1717,7 @@ impl<'a> ReplayBatch<'a> {
     pub fn part(self, t: &ProofTemplates, genesis: &[u8], tactic: &[u8])
         -> Result<(usize,(Vec<u8>,Vec<u8>),Option<Self>), ReplayError>
     {
-        let first = self.start + self.next;
+        let (_,first,_) = replay_cursor(self.start,self.next,self.rows.len(),0);
         let mut rest = self;
         let files = match replay_part(t,genesis,tactic,rest.program,rest.start,rest.rows,
                                       &mut rest.next,&mut rest.pending) {
@@ -1764,7 +1765,7 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
     #[cfg(verus_keep_ghost)]
     proof! { reveal(packed); }
     let mut full = false;
-    while *next < rows.len() && !full {
+    while !full && replay_cursor(start,*next,rows.len(),0).0 != 0 {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(program.ready()),
@@ -1784,18 +1785,23 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((rows.len() - *next, !full as u64));
-        let advance = match program.record(t, rows, start, *next, &mut name, &mut temps, pending) {
-            Ok(index) => index,
+        match program.record(t, rows, start, *next, &mut name, &mut temps, pending) {
+            Ok(()) => {}
             Err(RecordError::Label(e)) => return Err(ReplayError::Pair(e)),
             Err(RecordError::Row(e)) => return Err(ReplayError::Row(name,e)),
         };
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(usize, Seq<u8>, Seq<u8>)> =
             verus_exec_expr!(Ghost((block.used, block.target@, block.script@)));
-        match block.append(t, &name, pending, true) {
+        let reply = match block.append(t, &name, pending, true) {
             Err(e) => return Err(ReplayError::Block(name, e)),
-            Ok(false) => { full = true; continue; },
-            Ok(true) => {}
+            Ok(false) => 2,
+            Ok(true) => 1,
+        };
+        let (action,_,advance) = replay_cursor(start,*next,rows.len(),reply);
+        full = action == 3;
+        if full {
+            continue;
         }
         #[cfg(verus_keep_ghost)]
         proof! {

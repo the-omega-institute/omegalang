@@ -3,7 +3,7 @@
 use crate::{
     Result,
     column::{self, BlockError, BoundError, CountdownError, Interval, PairError,
-        ReplayError, RowError, TermError, TraceError},
+        REPLAY_ROWS, ReplayBatchStep, ReplayError, RowError, TermError, TraceError, replay_batch_step, replay_next},
     front::{Atom, Function},
 };
 use serde_core::de::{DeserializeSeed, Deserializer, Error, SeqAccess, Visitor};
@@ -134,33 +134,30 @@ impl<'de, F: FnMut(usize, &[Vec<u64>]) -> Result<()>> Visitor<'de> for Batches<F
         f.write_str("a nonempty array of replay inputs")
     }
 
-    // verus-boundary bbb34e7de17d17dc73f6142bb5101db75950337f5fe25d157c87959aa3e84bf9 Decode one group and pass its borrowed rows to differential execution and proof emission
+    // verus-boundary 0e2c5535cdf67651e811cb242615876012d11a43b93b984bf3d6a1ab86ba8f51 Decode one group and pass its borrowed rows to differential execution and proof emission
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> std::result::Result<usize, A::Error> {
         let mut start = 0;
-        let mut rows = Vec::with_capacity(crate::limits::REPLAY_ROWS);
+        let mut rows = Vec::with_capacity(REPLAY_ROWS);
+        let mut eof = false;
         loop {
-            while rows.len() < crate::limits::REPLAY_ROWS {
-                let Some(row) = seq.next_element_seed(Row(self.width))? else {
-                    break;
-                };
-                rows.push(row);
-            }
-            if rows.is_empty() {
-                if start == 0 {
-                    return Err(A::Error::custom("empty replay"));
+            match replay_batch_step(start, rows.len(), eof) {
+                ReplayBatchStep::Read => match seq.next_element_seed(Row(self.width))? {
+                    Some(row) => rows.push(row),
+                    None => eof = true,
+                },
+                ReplayBatchStep::Send(next, stop) => {
+                    (self.consume)(start, &rows).map_err(A::Error::custom)?;
+                    if stop {
+                        return Ok(next);
+                    }
+                    start = next;
+                    rows.clear();
                 }
-                break;
+                ReplayBatchStep::End => return Ok(start),
+                ReplayBatchStep::Empty => return Err(A::Error::custom("empty replay")),
+                ReplayBatchStep::Limit => return Err(A::Error::custom("replay index overflow")),
             }
-            let next = crate::limits::replay_next(start, rows.len())
-                .ok_or_else(|| A::Error::custom("replay index overflow"))?;
-            (self.consume)(start, &rows).map_err(A::Error::custom)?;
-            start = next;
-            if rows.len() < crate::limits::REPLAY_ROWS {
-                break;
-            }
-            rows.clear();
         }
-        Ok(start)
     }
 }
 
@@ -184,7 +181,7 @@ pub fn read_replay(
         .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
 }
 
-// verus-boundary bdb1b2f81e5fa7144bffaeb1437046fcf5baa9b19de78dc475c1400bd4217872 Check the batch range and request another part only after the consumer accepts this one
+// verus-boundary 4a8ee051360bd3fa14284bdf937bb66642210d20b29c5081afb3206ca454bd2a Check the batch range and request another part only after the consumer accepts this one
 pub fn replay(
     genesis: &str,
     f: &column::BackendFunction,
@@ -192,7 +189,7 @@ pub fn replay(
     start: usize,
     mut consume: impl FnMut(usize, (String, String)) -> Result<()>,
 ) -> Result<()> {
-    crate::limits::replay_next(start, rows.len()).ok_or("INVALID_INPUT: invalid replay range")?;
+    replay_next(start, rows.len()).ok_or("INVALID_INPUT: invalid replay range")?;
     let program = f.trace().map_err(|e| validation_error(f, e))?;
     let mut batch = Some(column::replay_batch(&program, rows, start));
     while let Some(current) = batch {
