@@ -135,6 +135,14 @@ fn cursor(size:U64,pos:U64,mode:U64) -> U64
     return select(size<=65535,select(pos<=size,select(pos==size,eof,1),0),0);
 }
 
+// Enter source scanning (0) or quoted decoding. Report the entry error first.
+fn begin_scan(size:U64,pos:U64,phase:U64) -> U64
+    witness(size=65540,pos=65536,phase=3) requires phase<=3
+    ensures result==select(phase==0,select(cursor(size,pos,0)==0,1,0),select(size<=pos,2,0))
+{
+    return select(phase==0,select(cursor(size,pos,0)==0,1,0),select(size<=pos,2,0));
+}
+
 // One step from raw lookahead bytes and the decoded whitespace class.
 fn action(mode: U64, a: U64, b: U64, c: U64, space: U64) -> U64
     witness(mode=0,a=61,b=61,c=62,space=0)
