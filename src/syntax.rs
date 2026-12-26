@@ -4307,9 +4307,12 @@ impl<'a> Cursor<'a> {
             let (ts, j) = if saved == 1 { (post, offset) } else { (body, i) };
             match event {
                 0 => {
-                    if contract_commit(4,post.len() - offset,0,0,0) != 3 { return Err(LoopError::Suffix); }
+                    let [commit,absolute] = generated_validation::omega_countdown_commit([
+                        self.position as u64,post.len() as u64,
+                    ]).1;
+                    if commit == 0 { return Err(LoopError::Suffix); }
                     self.tokens = &body[split..];
-                    self.position += split;
+                    self.position = absolute as usize;
                     return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
                 }
                 1 => {

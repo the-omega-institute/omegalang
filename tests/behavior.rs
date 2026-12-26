@@ -5036,10 +5036,18 @@ fn countdown_reads_exactly_one_body_and_four_contract_tokens() {
     assert_eq!(at.position, 4094);
     assert_eq!(at.tokens.iter().map(|t| t.raw).collect::<Vec<_>>(), ["fn", "next"]);
 
+    let exact = &body[..22];
+    let mut at = Cursor { tokens: exact, position: 4096 - exact.len() };
+    let c = at.read_countdown(&post, state, binding).unwrap();
+    assert_eq!((c.guard, c.invariant, c.step, c.exit), (3, u64::MAX, 2, 5));
+    assert_eq!(at.position, 4096);
+    assert!(at.tokens.is_empty());
+
     let rejected = |ts: &[front::Token<'_>], saved: &[front::Token<'_>]| {
-        let mut at = Cursor { tokens: ts, position: 8 };
+        let position = 4096 - ts.len();
+        let mut at = Cursor { tokens: ts, position };
         assert!(at.read_countdown(saved, state, binding).is_err());
-        assert_eq!(at.position, 8);
+        assert_eq!(at.position, position);
         assert!(std::ptr::eq(at.tokens, ts));
     };
     for n in 0..22 {

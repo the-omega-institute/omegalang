@@ -1,3 +1,11 @@
+// Commit the body cursor only after exactly four saved contract tokens.
+fn countdown_commit(pos:U64,saved:U64) -> Reg[2]
+    witness(pos=4074,saved=4) requires pos<=4074
+    ensures result==[select(saved==4,1,0),select(saved==4,pos+22,pos)]
+{
+    return [select(saved==4,1,0),select(saved==4,pos+22,pos)];
+}
+
 // Reject shift amounts above 63, even for zero, then double one word
 // at a time. Eager addition uses a bounded operand on rejected inputs.
 fn shift_word(word:U64,left:U64) -> Reg[3]

@@ -948,8 +948,9 @@ Verus ties those requests to the original return roles and retained tables.
 contract. Both bindings extend the original parameters. [Omega](bootstrap/validation.omega)
 compares the final shared node count with the count at body return.
 The fallback block and its equality must each end with zero nodes.
-A countdown reads the original two streams, returns parameter zero and
-advances the body by 22 tokens. Returning from a separate clause restores
+A countdown reads the original two streams and returns parameter zero.
+Omega commits the absolute body cursor after 22 tokens once all four
+saved contract tokens match. Returning from a separate clause restores
 the previous nodes and keeps the accumulated checks. Verus checks both
 properties and the lengths reported to the clause reader. The expression reader
 passes the clause mode directly to selection.
