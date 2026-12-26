@@ -26,6 +26,16 @@ fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[2]
         select(pos==count,pos,select(reply==1,next,pos))];
 }
 
+// 0 uses the definition witness, 1 reads an input and 2 uses a
+// carried row. Both replay cases share the same relative label.
+fn proof_row(rows:U64,pos:U64,held:U64) -> Reg[2]
+    witness(rows=18,pos=1,held=0) requires 0<=pos
+    ensures result==[select(rows==0,0,select(held==0,1,2)),select(rows==0,0,pos)]
+{
+    let source=select(held==0,1,2);
+    return [select(rows==0,0,source),select(rows==0,0,pos)];
+}
+
 // The file reader and proof interface share this bound. Room is the
 // number of machine indices left after the first row's absolute label.
 fn replay_span(count:U64,room:U64) -> U64
