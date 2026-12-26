@@ -1917,9 +1917,10 @@ fn path_start(low: Atom, high: Atom, size: usize, looped: bool) -> Option<(usize
     }
 }
 
-// A certificate for a direct comparison always takes precedence over a chain.
+// Omega updates the strongest literal bounds and decides whether to keep
+// looking for evidence. The endpoint order is the original low <= high.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == (edge == (Atom::Param(lo),Atom::Param(hi))),
+    ensures r.0 == (edge != (Atom::Param(lo),Atom::Param(hi)) && r.1 > r.2),
         r.1 == match edge {
             (Atom::Param(i),Atom::Const(n)) if i == lo && n < top => n,
             _ => top,
@@ -1929,12 +1930,12 @@ fn path_start(low: Atom, high: Atom, size: usize, looped: bool) -> Option<(usize
             _ => bottom,
         },
 ))]
-fn path_edge(lo: usize, hi: usize, edge: (Atom,Atom), top: u64, bottom: u64) -> (bool,u64,u64) {
+fn path_evidence(lo: usize, hi: usize, edge: (Atom,Atom), top: u64, bottom: u64) -> (bool,u64,u64) {
     let (a,b) = (key(edge.0),key(edge.1));
-    let [direct,upper,lower] = generated_validation::omega_path_edge([
+    let [search,upper,lower] = generated_interval::omega_path_evidence([
         lo as u64,hi as u64,a.0,a.1,b.0,b.1,top,bottom,
     ]).1;
-    (direct == 1,upper,lower)
+    (search == 1,upper,lower)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1969,8 +1970,8 @@ pub(crate) fn needs_path(low: Atom, high: Atom, size: usize, looped: bool,
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(list.len()-i);
-            let (direct,upper,lower) = path_edge(lo,hi,list[i],top,bottom);
-            if direct || upper <= lower { return false; }
+            let (search,upper,lower) = path_evidence(lo,hi,list[i],top,bottom);
+            if !search { return false; }
             top = upper;
             bottom = lower;
             i += 1;

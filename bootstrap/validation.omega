@@ -90,22 +90,6 @@ fn path_start(lo:Reg[2],hi:Reg[2],size:U64,looped:U64) -> U64
         select(size<=lo[1],0,select(size<=hi[1],0,select(lo[1]==hi[1],0,1))),0),0)));
 }
 
-// The top and bottom come only from direct literal bounds. Propagated
-// bounds may depend on the very chain the finite producer still needs.
-fn path_edge(lo:U64,hi:U64,a:Reg[2],b:Reg[2],top:U64,bottom:U64) -> Reg[3]
-    witness(lo=0,hi=2,a=[0,0],b=[1,3],top=7,bottom=1)
-    requires a[0]<=2 && b[0]<=2
-    ensures result==[
-        select(a[0]==0,select(a[1]==lo,select(b[0]==0,select(b[1]==hi,1,0),0),0),0),
-        select(a[0]==0,select(a[1]==lo,select(b[0]==1,select(b[1]<=top,b[1],top),top),top),top),
-        select(b[0]==0,select(b[1]==hi,select(a[0]==1,select(bottom<=a[1],a[1],bottom),bottom),bottom),bottom)]
-{
-    return [
-        select(a[0]==0,select(a[1]==lo,select(b[0]==0,select(b[1]==hi,1,0),0),0),0),
-        select(a[0]==0,select(a[1]==lo,select(b[0]==1,select(b[1]<=top,b[1],top),top),top),top),
-        select(b[0]==0,select(b[1]==hi,select(a[0]==1,select(bottom<=a[1],a[1],bottom),bottom),bottom),bottom)];
-}
-
 // Forward mode advances to the next queued input. Backward mode
 // follows a parent only when it strictly precedes the current item.
 fn path_cursor(back:U64,pos:U64,end:U64,parent:U64) -> Reg[2]
