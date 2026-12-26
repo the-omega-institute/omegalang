@@ -2325,9 +2325,11 @@ flushes a pending word once at EOF and finishes a trailing comment.
 In [scanner.omega](bootstrap/scanner.omega), `deliver` checks the span,
 updates nesting and selects the next read. It requests a batch only when
 eight bytes fit. `block` accepts the length of the ASCII prefix. Both
-return mode, cursor, start, action, next read and depth. Rust supplies
-windows, runs one loop over these rows, handles requests for quoted text
-and checks UTF-8 slice boundaries.
+return mode, cursor, start, action, next read and depth. `begin_scan`
+selects the entry error from the source size, position and entry mode.
+Rust supplies windows and checks UTF-8 slice boundaries. The same scanner
+loop executes batch, ordinary and quoted requests. Entering a quote
+changes phase at the same cursor and preserves the token's opening byte.
 In `abc"water"` a batch can read zero bytes at the quote.
 The scanner delivers `abc` and starts the next token at that same quote.
 [Verus](src/lexer.rs) checks the loops and the nonempty span returned
@@ -2346,8 +2348,8 @@ continue or return a token or standalone string. For example, `\u6c34` writes no
 the last digit, then appends three UTF-8 bytes. Verus checks that the
 write fits the 128-byte buffer and the next decoder state is valid.
 An invalid escape or escaped zero still takes precedence over a full
-buffer. The standalone `quoted` entry starts at the given byte offset
-and permits surrounding input beyond the source limit.
+buffer. The standalone `quoted` entry starts the same loop in text mode
+at the given byte offset and permits input beyond the source limit.
 
 [Verus](src/lexer.rs) checks `source_scalar` and `scalar_bytes` against
 UTF-8 lead and continuation byte ranges, place values and minimum widths.

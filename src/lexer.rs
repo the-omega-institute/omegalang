@@ -635,47 +635,9 @@ pub enum ScanError {
     },
 ))]
 pub fn read_quote(src: &[u8], start: usize, phase: u64) -> Result<(usize, Vec<u8>), ScanError> {
-    if start >= src.len() { return Err(ScanError::Text(start)); }
-    let mut pos = start;
-    let mut bytes = Vec::new();
-    let (mut state, mut high, mut unit) = (8, 0, 0);
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            start <= pos, pos <= src.len(), bytes.len() <= 128, phase == 2 || phase == 3,
-            verus_proof_expr!(pos == start ==> state == 8),
-            verus_proof_expr!(pos > start ==> src[start as int] == 34),
-            state <= 8, high <= 65535, unit <= 4095,
-            state != 2 || unit == 0, state != 3 || unit <= 15, state != 4 || unit <= 255,
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((src.len() - pos,));
-        let c = if pos < src.len() { src[pos] } else { 0 };
-        let ([action, end, decoder, pending, prefix, count], buf) =
-            quote_step(state, high, unit, c, bytes.len(), phase, pos, src.len());
-        match action {
-            1 | 7 => return Ok((end as usize, bytes)),
-            2 => {
-                let mut i = 0;
-                loop {
-                    #[cfg(verus_keep_ghost)]
-                    verus_builtin::invariant([i <= count as usize, count <= 4,
-                        verus_proof_expr!(bytes.len() + count - i <= 128)]);
-                    #[cfg(verus_keep_ghost)]
-                    verus_builtin::decreases((count as usize - i,));
-                    if i == count as usize { break; }
-                    bytes.push(buf[i]);
-                    i += 1;
-                }
-                pos = end as usize;
-                state = decoder;
-                high = pending;
-                unit = prefix;
-            }
-            5 => return Err(ScanError::Zero(start)),
-            6 => return Err(ScanError::Full(start)),
-            _ => return Err(ScanError::Text(start)),
-        }
+    match scan_one(src, start, 0, 0, phase)? {
+        Some(Lexeme { end, decoded: Some(bytes), .. }) => Ok((end, bytes)),
+        _ => unreachable!("quoted scan has one decoded result"),
     }
 }
 
@@ -694,11 +656,12 @@ fn look_byte(src: &[u8], pos: usize, offset: usize) -> u8 {
     if pos + offset < src.len() { src[pos + offset] } else { 0 }
 }
 
-/// Return one complete token. A pending word ends before its delimiter,
-/// so the caller can re-enter at exactly the byte following that word.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires from <= src.len(), used <= 4096, depth <= 64,
-    ensures match r {
+    requires entry == 0 || 2 <= entry <= 3,
+        entry == 0 ==> from <= src.len(),
+        entry != 0 ==> used == 0,
+        used <= 4096, depth <= 64,
+    ensures if entry == 0 { match r {
         Ok(Some(t)) => from <= t.start < t.end <= src.len() <= 65535
             && used < 4096 && t.depth <= 64
             && (t.decoded.is_some() ==> t.start + 2 <= t.end && t.decoded.unwrap().len() <= 128
@@ -708,25 +671,77 @@ fn look_byte(src: &[u8], pos: usize, offset: usize) -> u8 {
         Err(ScanError::Tokens(_)) => used == 4096,
         Err(ScanError::Depth(_)) => depth == 64,
         _ => true,
-    },
+    } } else { match r {
+        Ok(Some(t)) => t.start == from && from + 2 <= t.end <= src.len()
+            && src[from as int] == 34 && src[t.end - 1] == 34
+            && t.decoded.is_some() && t.decoded.unwrap().len() <= 128,
+        Err(ScanError::Text(at)) | Err(ScanError::Zero(at)) | Err(ScanError::Full(at)) => at == from,
+        _ => false,
+    } },
 ))]
-pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
+fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
     -> Result<Option<Lexeme>, ScanError>
 {
     let size = src.len();
-    if cursor(size, from, 0) == 0 { return Err(ScanError::Source); }
+    let [admission] = generated_tokens::omega_begin_scan([size as u64, from as u64, entry]).1;
+    match admission {
+        1 => return Err(ScanError::Source),
+        2 => return Err(ScanError::Text(from)),
+        _ => {}
+    }
     let (mut pos, mut start) = (from, from);
-    let (mut mode, mut phase) = (0, 0);
+    let (mut mode, mut phase) = (0, entry);
+    let (mut state, mut high, mut unit) = (8, 0, 0);
+    let mut bytes = Vec::new();
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            size == src.len(), size <= 65535, used <= 4096, depth <= 64,
-            from <= start, start <= pos, pos <= size, mode <= 2, phase <= 1,
+            size == src.len(), used <= 4096, depth <= 64,
+            from <= start, start <= pos, pos <= size, mode <= 2, phase <= 3,
+            verus_proof_expr!(entry == 0 ==> size <= 65535),
+            verus_proof_expr!(entry == 0 || (2 <= entry <= 3 && phase == entry && start == from)),
             mode != 1 || (start < pos && used < 4096),
             verus_proof_expr!(phase == 1 ==> pos+8 <= size),
+            verus_proof_expr!(phase >= 2 ==> used < 4096),
+            verus_proof_expr!(phase <= 1 ==> bytes.len() == 0 && state == 8),
+            verus_proof_expr!(phase >= 2 && pos == start ==> state == 8),
+            verus_proof_expr!(phase >= 2 && pos > start ==> src[start as int] == 34),
+            bytes.len() <= 128, state <= 8, high <= 65535, unit <= 4095,
+            state != 2 || unit == 0, state != 3 || unit <= 15, state != 4 || unit <= 255,
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((size - pos, verus_proof_expr!(scan_rank(mode, phase))));
+        if phase >= 2 {
+            let c = if pos < size { src[pos] } else { 0 };
+            let ([action, end, decoder, pending, prefix, count], buf) =
+                quote_step(state, high, unit, c, bytes.len(), phase, pos, size);
+            match action {
+                1 | 7 => return Ok(Some(Lexeme {
+                    start, end: end as usize, depth, decoded: Some(bytes),
+                })),
+                2 => {
+                    let mut i = 0;
+                    loop {
+                        #[cfg(verus_keep_ghost)]
+                        verus_builtin::invariant([i <= count as usize, count <= 4,
+                            verus_proof_expr!(bytes.len() + count - i <= 128)]);
+                        #[cfg(verus_keep_ghost)]
+                        verus_builtin::decreases((count as usize - i,));
+                        if i == count as usize { break; }
+                        bytes.push(buf[i]);
+                        i += 1;
+                    }
+                    pos = end as usize;
+                    state = decoder;
+                    high = pending;
+                    unit = prefix;
+                }
+                5 => return Err(ScanError::Zero(start)),
+                6 => return Err(ScanError::Full(start)),
+                _ => return Err(ScanError::Text(start)),
+            }
+            continue;
+        }
         let mut scalar = 0;
         let [after, end, origin, action, next, level] = if phase == 1 {
             let block = [src[pos], src[pos+1], src[pos+2], src[pos+3],
@@ -750,10 +765,11 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
                 phase = next;
             }
             2 => return Ok(Some(Lexeme { start, end: end as usize, depth: level, decoded: None })),
-            3 => return match read_quote(src, start, next) {
-                Ok((end, bytes)) => Ok(Some(Lexeme { start, end, depth, decoded: Some(bytes) })),
-                Err(e) => Err(e),
-            },
+            3 => {
+                mode = after;
+                pos = end as usize;
+                phase = next;
+            }
             4 => return Err(ScanError::Tokens(start)),
             5 => return Err(ScanError::Span(start)),
             6 => return Err(ScanError::Depth(start)),
@@ -761,6 +777,27 @@ pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
             _ => return Err(ScanError::Symbol(pos, scalar)),
         }
     }
+}
+
+/// A pending word ends before its delimiter, which the next call can read.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires from <= src.len(), used <= 4096, depth <= 64,
+    ensures match r {
+        Ok(Some(t)) => from <= t.start < t.end <= src.len() <= 65535
+            && used < 4096 && t.depth <= 64
+            && (t.decoded.is_some() ==> t.start + 2 <= t.end && t.decoded.unwrap().len() <= 128
+                && src[t.start as int] == 34 && src[t.end - 1] == 34 && t.depth == depth),
+        Ok(None) => src.len() <= 65535,
+        Err(ScanError::Source) => src.len() > 65535,
+        Err(ScanError::Tokens(_)) => used == 4096,
+        Err(ScanError::Depth(_)) => depth == 64,
+        _ => true,
+    },
+))]
+pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
+    -> Result<Option<Lexeme>, ScanError>
+{
+    scan_one(src, from, used, depth, 0)
 }
 
 #[cfg(verus_keep_ghost)]
