@@ -95,13 +95,13 @@ fn bind_value(action:U64,slot:U64,src:Reg[2],width:Reg[2]) -> Reg[3]
     return [kind,select(action==2,src[1],slot),select(action<=2,64,bits)];
 }
 
-// After binding the projection, only distinct sources need a frozen body read.
-fn equation_read(body:U64,size:U64,enabled:U64,same:U64) -> U64
-    witness(body=3,size=3,enabled=1,same=0)
-    requires enabled<=1 && same<=1
-    ensures result==select(enabled==0,0,select(same==1,0,select(body==size,1,0)))
+// Select the right operand slot and request the frozen body only if needed.
+fn equation_read(body:U64,size:U64,enabled:U64,same:U64,view:U64) -> Reg[2]
+    witness(body=3,size=3,enabled=1,same=0,view=1)
+    requires enabled<=1 && same<=1 && view<=1
+    ensures result==[1-view,select(enabled==0,0,select(same+view<=0,select(body==size,1,0),0))]
 {
-    return select(enabled==0,0,select(same==1,0,select(body==size,1,0)));
+    return [1-view,select(enabled==0,0,select(same+view<=0,select(body==size,1,0),0))];
 }
 
 // A node has two (binary), three (limb) or four (selection) live

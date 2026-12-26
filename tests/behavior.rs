@@ -8211,7 +8211,7 @@ fn ssa_equation_reads_only_frozen_distinct_contract_sources() {
     use column::{Atom::*, Intern::Append, WordCache, Node::Binary, Op::*};
     let mut idx = column::node_index();
     let mut nodes = Vec::new();
-    let views = column::projections();
+    let mut views = column::projections();
     let first = Binary(Add, Param(0), Const(0));
     assert_eq!(idx.record(&mut nodes, first, 4095, 0, &mut WordCache::Off), Append(0));
     let pair = (Temp(0), Param(0));
@@ -8224,6 +8224,20 @@ fn ssa_equation_reads_only_frozen_distinct_contract_sources() {
         assert_eq!(matches!(cache, WordCache::Ready(_)), mode && !equal);
         assert_eq!(nodes, [first]);
     }
+    let second = Binary(Sub, Param(0), Const(0));
+    assert_eq!(idx.record(&mut nodes, second, 4094, 1, &mut WordCache::Off), Append(1));
+    views.remember(0, 1);
+    for mut cache in [WordCache::Off, WordCache::Pending] {
+        let before = matches!(cache, WordCache::Pending);
+        let eq = idx.equation(&mut nodes, 2, &mut cache, &views, 0, (Temp(0), Temp(1)), false);
+        assert_eq!(eq, (Temp(0), Temp(0)));
+        assert_eq!(matches!(cache, WordCache::Pending), before);
+    }
+    let unrelated = (Param(1), Temp(1));
+    let mut cache = WordCache::Pending;
+    assert_eq!(idx.equation(&mut nodes, 1, &mut cache, &views, 0, unrelated, false), unrelated);
+    assert!(matches!(cache, WordCache::Pending));
+    assert_eq!(nodes, [first, second]);
 }
 
 #[test]

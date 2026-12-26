@@ -2219,8 +2219,10 @@ check. For example, reusing an eight-bit sum still requires `t0 <= 255`.
 Borrowing the source of a proven identity such as `x+0` reuses the
 existing checks. The generated insertion plan selects whether to consult
 the frozen body after an exact miss. `equation_read` selects when to read
-those representatives for an equation. Regrouping compares the normalized
-pair and skips an already bound equation.
+those representatives for an equation. Omega selects the right operand
+from the stored projection match and requests the frozen body only for
+distinct sources at the original boundary. Regrouping compares that
+normalized pair and skips an already bound equation.
 
 [Omega](bootstrap/decl.omega) determines how many initial nodes each
 operand needs. The compiler keeps the largest count across both ends of
