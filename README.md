@@ -1194,11 +1194,12 @@ For a width instance, use its exported name, such as `geom::reflect_b8`.
 [Omega](bootstrap/decl.omega) gives every instance the same two export
 counts, taken when the module opened and just before the group began.
 Rust passes the pair together and looks up the name. The
-[call rule](bootstrap/operand.omega) receives the slot (zero for a miss),
-the number of path tokens and the full path comparison. With an empty
-path it checks the short name even if the stored path is also empty.
-A matching nonempty path can reach an earlier module. Neither spelling
-can reach an instance from the current group.
+[call rule](bootstrap/operand.omega) first checks the slot (zero for a
+miss) and visibility bounds. It uses the current module interval for a
+short name, and requests the stored module path only for a qualified
+name. A matching path can reach an earlier module. Neither spelling
+can reach an instance from the current group. Only after passing those
+checks does the rule ask whether the function has a countdown or fallback.
 
 For example, after reopening `module nums::lib;`, a previously defined
 `shift` needs the spelling `nums::lib::shift(x)`. A function defined

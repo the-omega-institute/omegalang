@@ -23,20 +23,23 @@ const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
 fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
-    use column::CallError::{Hidden, Shape};
+    use column::call_request;
     let edges = [0, 1, 2, 3, 4095, 4096, 4097, usize::MAX];
     for first in edges {
         for limit in edges {
             for slot in edges {
                 for (path, exact) in [(0,false), (0,true), (1,false), (1,true),
                                       (3,true), (4096,false), (usize::MAX,true)] {
-                    let in_scope = first <= limit && limit <= 4096 && slot != 0 && slot <= limit
-                        && if path == 0 { slot > first } else { exact };
+                    let range = column::CallRange { first, limit };
+                    let present = first <= limit && limit <= 4096 && slot != 0 && slot <= limit;
                     for (looped, fallback) in [(false,0), (true,0), (false,3), (true,1)] {
-                        let range = column::CallRange { first, limit };
-                        let got = column::start_call(slot,range,path,exact,looped,fallback);
-                        assert_eq!(got.err(), if !in_scope { Some(Hidden) }
-                            else if looped || fallback != 0 { Some(Shape) } else { None });
+                        let first_request = if !present { 0 } else if path > 0 { 3 }
+                            else if slot > first { 4 } else { 0 };
+                        assert_eq!(call_request(slot,range,path,0,exact,looped,fallback), first_request);
+                        assert_eq!(call_request(slot,range,path,1,exact,looped,fallback),
+                            if exact { 4 } else { 0 });
+                        assert_eq!(call_request(slot,range,path,2,exact,looped,fallback),
+                            if looped || fallback != 0 { 2 } else { 1 });
                     }
                 }
             }
@@ -10045,8 +10048,7 @@ fn inline_events_cover_empty_phases_and_the_last_check() {
             for pre in 0..=2 {
                 for local in [0, 1, 3, 4096] {
                     for lanes in [0, 1, 3, 64] {
-                        let range = column::CallRange { first: 0, limit: 1 };
-                        let mut call = column::start_call(1, range, 0, false, false, 0).unwrap();
+                        let mut call = column::Call { phase: 1, done: 0 };
                         let counts = [args, nodes, pre, local, lanes];
                         for i in 0..args {
                             assert_eq!(call.step(counts), Some(Argument(if i == 0 { 0 } else { 8 }, i)));
