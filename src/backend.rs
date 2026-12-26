@@ -2854,18 +2854,19 @@ fn validation_instruction(phase: u64, split: usize, size: usize, count: usize)
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires query <= 3, phase <= 2,
-    ensures r.0 == if query != 1 { 0int } else if phase == 0 {
-            if x == y { 1 } else if x is Temp || y is Temp { if ready { 3int } else { 2 } } else { 0 }
+    ensures r.0 == if choice { 6int } else if query == 0 { 0 } else if query != 1 { 7 }
+        else if phase == 0 {
+            if x == y { 1 } else if x is Temp || y is Temp { if ready { 3int } else { 2 } } else { 7 }
         } else if phase == 1 {
-            if hit { 1 } else if x is Temp { 4 } else { 0 }
-        } else { if hit { 5int } else { 0 } },
-        r.1 == if query != 1 { phase as int } else if phase == 0 { 1 } else { 2 },
+            if hit { 1 } else if x is Temp { 4 } else { 7 }
+        } else { if hit { 5int } else { 7 } },
+        r.1 == if phase == 0 { 1int } else { 2 },
 ))]
-fn difference_action(query: u64, phase: u64, ready: bool, hit: bool, x: Atom, y: Atom) -> (u64,u64) {
+fn range_action(choice: bool, query: u64, phase: u64, ready: bool, hit: bool, x: Atom, y: Atom) -> (u64,u64) {
     let a = key(x);
     let b = key(y);
-    let [action,next] = generated_interval::omega_difference([
-        query,phase,ready as u64,hit as u64,a.0,a.1,b.0,b.1,
+    let [action,next] = generated_interval::omega_node_range([
+        choice as u64,query,phase,ready as u64,hit as u64,a.0,a.1,b.0,b.1,
     ]).1;
     (action,next)
 }
@@ -3037,6 +3038,7 @@ impl ValidationScope<'_> {
                         nodes@.take(i as int),inputs@,limits@,final(roots)@,r),
             old(roots).len() > 0 ==> final(roots)@ == old(roots)@,
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn validation_node(&self, nodes: &[Node], i: usize, split: usize, inputs: &[Interval],
         limits: &[Interval], roots: &mut Vec<Atom>) -> Result<Interval,u64>
     {
@@ -3046,31 +3048,13 @@ impl ValidationScope<'_> {
         proof! { assert(ext_equal(prior@, nodes@.take(i as int))); }
         let plan = inspect(node);
         let Some(args) = validation_args(&plan,inputs,limits,prior) else { return Err(4); };
-        if plan.choice {
-            let bound = select_interval(args);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if let Node::Select {left,right,yes,no} = node {
-                    assert forall|read:spec_fn(Atom) -> u64|
-                        #[trigger] fits_input(left,prior@,inputs@,limits@,read)
-                        && fits_input(right,prior@,inputs@,limits@,read)
-                        && fits_input(yes,prior@,inputs@,limits@,read)
-                        && fits_input(no,prior@,inputs@,limits@,read)
-                        implies bound.lo <= (if read(left) <= read(right) { read(yes) } else { read(no) })
-                            <= bound.hi by {
-                        assert(value(args[0],read) == read(left));
-                    }
-                }
-            }
-            return Ok(bound);
-        }
         let query = plan.comparison.query;
         let (x,y) = (plan.words[0],plan.words[1]);
         let (a,b) = (args[0].range,args[1].range);
         let mut phase = 0u64;
         let mut hit = false;
         let mut source = None;
-        loop {
+        let order = loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 phase <= 2,
@@ -3085,9 +3069,9 @@ impl ValidationScope<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(2-phase);
-            let (action,next) = difference_action(query,phase,!roots.is_empty(),hit,x,y);
+            let (action,next) = range_action(plan.choice,query,phase,!roots.is_empty(),hit,x,y);
             match action {
-                0 => break,
+                0 | 7 => break action == 7,
                 1 => return Ok(Interval { lo: 0, hi: 0 }),
                 2 | 3 => {
                     if action == 2 { validation_roots(nodes,roots); }
@@ -3097,15 +3081,32 @@ impl ValidationScope<'_> {
                     source = remainder(prior,node);
                     hit = source.is_some();
                 }
-                _ => return match validation_limit(source.unwrap(),inputs,limits) {
+                5 => return match validation_limit(source.unwrap(),inputs,limits) {
                     Some(bound) => Ok(bound), None => Err(4),
                 },
+                _ => {
+                    let bound = select_interval(args);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        if let Node::Select {left,right,yes,no} = node {
+                            assert forall|read:spec_fn(Atom) -> u64|
+                                #[trigger] fits_input(left,prior@,inputs@,limits@,read)
+                                && fits_input(right,prior@,inputs@,limits@,read)
+                                && fits_input(yes,prior@,inputs@,limits@,read)
+                                && fits_input(no,prior@,inputs@,limits@,read)
+                                implies bound.lo <= (if read(left) <= read(right) { read(yes) } else { read(no) })
+                                    <= bound.hi by {
+                                assert(value(args[0],read) == read(left));
+                            }
+                        }
+                    }
+                    return Ok(bound);
+                }
             }
             phase = next;
-        }
-        let (prefix,_) = nodes.split_at(split);
-        let ordered = self.order_evidence(plan.comparison,[(x,a),(y,b)],args[2].range,
-            inputs.len(),OrderSource::Node(i,node),prefix);
+        };
+        let ordered = order && self.order_evidence(plan.comparison,[(x,a),(y,b)],args[2].range,
+            inputs.len(),OrderSource::Node(i,node),&nodes[..split]);
         let result = arithmetic_bound(&plan,&args,ordered);
         #[cfg(verus_keep_ghost)]
         proof! {

@@ -220,11 +220,12 @@ a literal zero ceiling. It compares both operands in order and the incoming
 bit, keeping each source tag and full value. A guard for `x >= y` cannot
 justify the width of `y-x`.
 
-After both operands are read, [the exact subtraction plan](bootstrap/interval.omega)
-checks their full identities. A direct match needs no table. Otherwise a
-temporary operand can request its representative. If the representatives
+After the operands are read, [one range plan](bootstrap/interval.omega)
+requests a selection bound, arithmetic, or evidence. For exact subtraction,
+it checks full operand identities first. A direct match needs no table.
+A temporary operand may request its representative. If the representatives
 differ, an earlier sum can supply the remaining summand, as in `(x+y)-y`.
-If that lookup misses, the validator checks ordinary order evidence.
+A miss requests order evidence. Addition can go straight to arithmetic.
 [The source rule](bootstrap/body.omega) rejects undeclared inputs and
 references to future definitions before any of these requests. Verus also
 checks intervals and the source and offset used by a choice.
