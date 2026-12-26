@@ -156,3 +156,61 @@ fn type_word(len:U64, a:U64, b:U64, c:U64) -> Reg[4]
     let code=select(a==85,scalar,select(a==78,nat,select(a==82,reg,0)));
     return type_probe(select(len==3,code,0));
 }
+
+fn mask_part(bits:U64,start:U64)->U64
+    witness(bits=17,start=16) requires bits<=64 && start<=56
+    ensures result==select(start+4<=bits,
+        select(start+6<=bits,select(start+8<=bits,255,select(start+7<=bits,127,63)),select(start+5<=bits,31,15)),
+        select(start+2<=bits,select(start+3<=bits,7,3),select(start+1<=bits,1,0)))
+{
+    let low=select(start+2<=bits,select(start+3<=bits,7,3),select(start+1<=bits,1,0));
+    let high=select(start+6<=bits,select(start+8<=bits,255,select(start+7<=bits,127,63)),select(start+5<=bits,31,15));
+    return select(start+4<=bits,high,low);
+}
+
+// Append a byte to at most seven preceding bytes.
+fn append_byte(prior:U64,byte:U64)->U64
+    witness(prior=255,byte=7)
+    requires prior<=72057594037927935 && byte<=255
+    ensures result==fold(i in 0..8,n:U64=prior=>n+n)+byte
+{
+    let high=fold(i in 0..8,n:U64=prior=>n+n);
+    return high+byte;
+}
+
+fn width_mask(bits:U64)->U64
+    witness(bits=65) requires 0<=bits
+    ensures result==append_byte(append_byte(append_byte(append_byte(append_byte(
+        append_byte(append_byte(mask_part(select(bits<=64,bits,64),56),
+        mask_part(select(bits<=64,bits,64),48)),mask_part(select(bits<=64,bits,64),40)),
+        mask_part(select(bits<=64,bits,64),32)),mask_part(select(bits<=64,bits,64),24)),
+        mask_part(select(bits<=64,bits,64),16)),mask_part(select(bits<=64,bits,64),8)),
+        mask_part(select(bits<=64,bits,64),0))
+{
+    let width=select(bits<=64,bits,64);
+    let b7=mask_part(width,56);
+    let b6=append_byte(b7,mask_part(width,48));
+    let b5=append_byte(b6,mask_part(width,40));
+    let b4=append_byte(b5,mask_part(width,32));
+    let b3=append_byte(b4,mask_part(width,24));
+    let b2=append_byte(b3,mask_part(width,16));
+    let b1=append_byte(b2,mask_part(width,8));
+    return append_byte(b1,mask_part(width,0));
+}
+
+// Only a count below 64 can reach the shift primitive. Use the
+// complementary width to bound the input before invoking it.
+fn shift_plan(amount:U64)->Reg[3]
+    witness(amount=3) requires 0<=amount
+    ensures result==[select(amount<=63,1,0),select(amount<=63,amount,0),64-select(amount<=63,amount,0)]
+{
+    let count=select(amount<=63,amount,0);
+    return [select(amount<=63,1,0),count,64-count];
+}
+
+fn shift_fits(word:U64,cap:U64,valid:U64)->U64
+    witness(word=7,cap=15,valid=1) requires valid<=1
+    ensures result==select(word<=cap,valid,0)
+{
+    return select(word<=cap,valid,0);
+}
