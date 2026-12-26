@@ -1044,6 +1044,29 @@ fn validation_checks_both_arms_and_carry_before_using_evidence() {
 }
 
 #[test]
+fn exact_subtraction_reads_operand_identity_before_looking_for_a_summand() {
+    use column::{Atom::*, Node::Binary, Op::*, Origin::Width, ValidationError::*};
+    let mut f = front::Function {
+        inputs: 2,
+        witness: vec![7, 5],
+        requires: vec![(Param(0),Const(9)), (Param(1),Const(100))],
+        nodes: vec![Binary(Add,Param(0),Const(0)), Binary(Sub,Temp(0),Param(0)),
+                    Binary(Sub,Temp(0),Temp(0)), Binary(Add,Param(0),Param(1)),
+                    Binary(Sub,Temp(3),Param(1))],
+        checks: vec![((Temp(1),Const(0)),Width), ((Temp(2),Const(0)),Width),
+                     ((Temp(4),Const(9)),Width)],
+        ..Default::default()
+    };
+    assert_eq!(f.backend().validate(),Ok(()));
+    f.nodes[1] = Binary(Sub,Temp(0),Const(0));
+    assert_eq!(f.backend().validate(),Err(Check(0)));
+    f.nodes[1] = Binary(Sub,Temp(0),Param(1));
+    assert_eq!(f.backend().validate(),Err(Node(1,2)));
+    f.nodes[1] = Binary(Sub,Temp(1),Temp(1));
+    assert_eq!(f.backend().validate(),Err(Node(1,4)));
+}
+
+#[test]
 fn validation_admits_sizes_and_witness_before_allocating_ranges() {
     use column::{Atom::*, Node::Binary, Op::Add, ValidationError::*};
     let node = Binary(Add, Param(0), Const(0));

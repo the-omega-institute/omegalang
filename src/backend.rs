@@ -2745,15 +2745,21 @@ fn validation_instruction(phase: u64, split: usize, size: usize, count: usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires query <= 3,
-    ensures r.0 == (query == 1 && (x is Temp || y is Temp)),
-        r.1 == if query != 1 { 0int } else if same { 1 } else if found { 2 } else { 0 },
+    requires query <= 3, phase <= 2,
+    ensures r.0 == if query != 1 { 0int } else if phase == 0 {
+            if x == y { 1 } else if x is Temp || y is Temp { if ready { 3int } else { 2 } } else { 0 }
+        } else if phase == 1 {
+            if hit { 1 } else if x is Temp { 4 } else { 0 }
+        } else { if hit { 5int } else { 0 } },
+        r.1 == if query != 1 { phase as int } else if phase == 0 { 1 } else { 2 },
 ))]
-fn validation_difference(query: u64, x: Atom, y: Atom, same: bool, found: bool) -> (bool,u64) {
-    let [lookup,route] = generated_validation::omega_difference([
-        query,key(x).0,key(y).0,same as u64,found as u64,
+fn difference_action(query: u64, phase: u64, ready: bool, hit: bool, x: Atom, y: Atom) -> (u64,u64) {
+    let a = key(x);
+    let b = key(y);
+    let [action,next] = generated_interval::omega_difference([
+        query,phase,ready as u64,hit as u64,a.0,a.1,b.0,b.1,
     ]).1;
-    (lookup == 1,route)
+    (action,next)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -2953,19 +2959,41 @@ impl ValidationScope<'_> {
         let query = plan.comparison.query;
         let (x,y) = (plan.words[0],plan.words[1]);
         let (a,b) = (args[0].range,args[1].range);
-        if plan.comparison.probe == 2 {
-            if roots.is_empty() && validation_difference(query,x,y,false,false).0 {
-                validation_roots(nodes,roots);
-            }
-            let same = same_atom(word_root(x, roots), word_root(y, roots));
-            let source = remainder(prior,node);
-            match validation_difference(query,x,y,same,source.is_some()).1 {
+        let mut phase = 0u64;
+        let mut hit = false;
+        let mut source = None;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 2,
+                query == plan.comparison.query, query <= 3,
+                verus_proof_expr!(x == plan.words[0] && y == plan.words[1] && nodes[i as int] == node),
+                verus_proof_expr!(limit_at(x,inputs@,limits@).is_some() && limit_at(y,inputs@,limits@).is_some()),
+                verus_proof_expr!(prior@ == nodes@.take(i as int) && i < nodes.len() <= 4096),
+                verus_proof_expr!(query == 1 ==> node == Node::Binary(Op::Sub,x,y)),
+                verus_proof_expr!(phase == 1 ==> hit == (root_of(x,roots@) == root_of(y,roots@))),
+                verus_proof_expr!(phase == 2 ==> source == left_over(prior@,node) && hit == source.is_some()),
+                verus_proof_expr!(old(roots).len() > 0 ==> roots@ == old(roots)@),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(2-phase);
+            let (action,next) = difference_action(query,phase,!roots.is_empty(),hit,x,y);
+            match action {
+                0 => break,
                 1 => return Ok(Interval { lo: 0, hi: 0 }),
-                2 => return match validation_limit(source.unwrap(),inputs,limits) {
+                2 | 3 => {
+                    if action == 2 { validation_roots(nodes,roots); }
+                    hit = same_atom(word_root(x,roots),word_root(y,roots));
+                }
+                4 => {
+                    source = remainder(prior,node);
+                    hit = source.is_some();
+                }
+                _ => return match validation_limit(source.unwrap(),inputs,limits) {
                     Some(bound) => Ok(bound), None => Err(4),
                 },
-                _ => {}
             }
+            phase = next;
         }
         let ordered = match self.validation_evidence(plan.comparison,[(x,a),(y,b)],args[2].range) {
             Evidence::Absent => false,
