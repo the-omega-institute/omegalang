@@ -84,14 +84,22 @@ pub fn proof_slot(i: usize, count: usize) -> PairStep {
         r.0 == 6 ==> r.1 == 2,
         r.0 == 7 ==> r.1 == 3,
         r.2 == (if r.0 == 5 { nodes as int } else if r.0 == 1 { prefix as int } else { 0 }),
+        r.3 == match r.0 {
+            1 | 5 => 1int,
+            3 => if guard == 0 || width == 0 { 0 } else { 3 },
+            8 => 4,
+            _ => 2,
+        },
 ))]
 fn row_phase(state: u64, loops: bool, active: bool,
-             cells: usize, nodes: usize, prefix: usize) -> (u64, usize, usize) {
-    let (_, [next, first, end]) = generated_emit::omega_row([
+             cells: usize, nodes: usize, prefix: usize, guard: u64, width: usize)
+    -> (u64, usize, usize, u64)
+{
+    let (_, [next, first, end, action]) = generated_emit::omega_row([
         state, loops as u64, active as u64, cells as u64,
-        nodes as u64, prefix as u64,
+        nodes as u64, prefix as u64, guard, width as u64,
     ]);
-    (next, first as usize, end as usize)
+    (next, first as usize, end as usize, action)
 }
 
 pub struct TraceProgram<'a> {
@@ -400,11 +408,10 @@ impl TraceProgram<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((8 - state,));
-            let (next, first, end) = row_phase(state, self.countdown.is_some(), active,
-                cells.len(), n, self.prefix);
+            let (next, first, end, action) = row_phase(state, self.countdown.is_some(), active,
+                cells.len(), n, self.prefix, guard, witness.len());
             #[cfg(verus_keep_ghost)]
             let prev: Ghost<(Seq<u64>,Seq<Cell>)> = verus_exec_expr!(Ghost((temps@,cells@)));
-            let [action] = generated_program::omega_row_action([next, guard, witness.len() as u64]).1;
             match action {
                 0 => return Err(RowError::Shape),
                 1 => self.visit(first, end, witness, temps, cells)?,
@@ -10982,24 +10989,24 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[BackendFunction<'_>],
 ))]
 fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> VisitPlan<8> {
     let mut i = 0;
+    let mut found = false;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= fs.len(),
-            verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] fs[k].countdown.is_none()),
+            !found || 0 < i,
+            verus_proof_expr!(forall|k:int| 0 <= k < i ==>
+                (#[trigger] fs[k].countdown.is_some()) == (found && k + 1 == i)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((fs.len() - i,));
-        let present = i < fs.len() && fs[i].countdown.is_some();
-        let action = generated_program::omega_feature_scan([
-            mode as u64, i as u64, fs.len() as u64, present as u64,
-        ]).1[0];
+        let (action,index,next) = feature_request(mode,i,fs.len(),found);
         if action != 2 {
             #[cfg(verus_keep_ghost)]
             proof! {
                 if mode == RustFile::Module {
-                    if i < fs.len() {
-                        assert(fs[i as int].countdown.is_some());
+                    if found {
+                        assert(fs[i - 1].countdown.is_some());
                     } else {
                         assert forall|k:int| 0 <= k < fs.len() implies !(#[trigger] fs[k].countdown.is_some()) by {
                             assert(fs[k].countdown.is_none());
@@ -11010,8 +11017,25 @@ fn header_plan(fs: &[BackendFunction<'_>], mode: RustFile) -> VisitPlan<8> {
             }
             return file_plan(mode, action == 1);
         }
-        i += 1;
+        found = fs[index].countdown.is_some();
+        i = next;
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos <= count,
+    ensures r.0 == if mode != RustFile::Module { 0int }
+        else if found { 1 } else if pos == count { 0 } else { 2 },
+        r.1 == pos,
+        r.2 == if r.0 == 2 { pos + 1 } else { pos as int },
+))]
+pub(crate) fn feature_request(mode: RustFile, pos: usize, count: usize, found: bool)
+    -> (u64, usize, usize)
+{
+    let [action,index,next] = generated_program::omega_feature_scan([
+        mode as u64, pos as u64, count as u64, found as u64,
+    ]).1;
+    (action,index as usize,next as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

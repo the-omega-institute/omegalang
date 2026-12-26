@@ -19,12 +19,18 @@ fn definitions(mode:U64) -> U64
     ensures result==select(mode==2,0,4)
 { return select(mode==2,0,4); }
 
-// Stop without the feature (0), enable (1), or read another function (2).
-fn feature_scan(mode:U64,pos:U64,size:U64,looped:U64) -> U64
-    witness(mode=1,pos=2,size=4,looped=0)
-    requires mode<=2 && pos<=size && looped<=1
-    ensures result==select(mode==1,select(pos==size,0,select(looped==1,1,2)),0)
-{ return select(mode==1,select(pos==size,0,select(looped==1,1,2)),0); }
+// Ask for a definition only in module mode. A positive reply at the
+// last definition takes precedence over the end of the table.
+fn feature_scan(mode:U64,pos:U64,size:U64,found:U64) -> Reg[3]
+    witness(mode=1,pos=2,size=4,found=0)
+    requires mode<=2 && pos<=size && found<=1
+    ensures result==[select(mode==1,select(found==1,1,select(pos==size,0,2)),0),
+        pos,select(result[0]==2,select(pos<=18446744073709551614,pos,0)+1,pos)]
+{
+    let action=select(mode==1,select(found==1,1,select(pos==size,0,2)),0);
+    let next=select(pos<=18446744073709551614,pos,0)+1;
+    return [action,pos,select(action==2,next,pos)];
+}
 
 // Zero skips a slot. The driver reads a row before dispatching by index.
 // The proof pair uses a prologue (10), the same definitions and an epilogue (11).
@@ -203,20 +209,6 @@ fn proof_read(w:Reg[28]) -> Reg[21]
 {
     return [w[18],w[19],w[20],w[21],w[22],w[23],w[1],w[24],
         w[25],26,26+w[0],w[2],w[3],w[4],6,6+w[5],w[9],w[10],w[11],13,13+w[12]];
-}
-
-// Dispatch the next phase chosen by emit.row. A countdown needs a first
-// input and a positive guard, but only after its premises have passed.
-// 0 bad shape, 1 visit nodes, 2 check bounds, 3 count down, 4 finish.
-fn row_action(phase:U64,guard:U64,width:U64) -> U64
-    witness(phase=3,guard=4,width=1) requires 1<=phase && phase<=8
-    ensures result==select(phase==8,4,select(phase==3,
-        select(guard==0,0,select(width==0,0,3)),
-        select(phase==1,1,select(phase==5,1,2))))
-{
-    let loop_action=select(guard==0,0,select(width==0,0,3));
-    let visit=select(phase==1,1,select(phase==5,1,2));
-    return select(phase==8,4,select(phase==3,loop_action,visit));
 }
 
 // Tests and countdowns start with an action. A node also supplies its

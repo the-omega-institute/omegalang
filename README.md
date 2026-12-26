@@ -1467,15 +1467,12 @@ guard comparisons and skips the third, the body and local bounds. On
 success, local bounds follow the body. An active identity with no loop,
 no nodes and just one conversion also records its output comparisons.
 
-[row_action](bootstrap/program.omega) dispatches each phase of `row` to
-the node visitor, comparison checker, countdown or final writer. Only
-the countdown requires a first input and a positive guard. A failing
-premise therefore takes precedence over a malformed countdown.
-
-For node stages the second word of `row` gives the first SSA index.
-For comparison stages it indexes the four original tables in order
-of premises, guards, local checks and output comparisons. The host reads
-that table. [Verus](src/backend.rs) reconstructs the required sequence from
+Each `row` request carries the next phase, its action and the data to read.
+For node stages it gives the SSA range. For comparisons it selects one
+of the four tables in order of premises, guards, local checks and output
+comparisons. The countdown action checks for a first input and a positive
+guard when it is reached, after the premises have passed.
+[Verus](src/backend.rs) reconstructs the required sequence from
 the function and the actual input, independently of the generated index.
 Each stage must start with the previous words and conversions. Only an
 active row can continue. A failed guard ends the row at that comparison.
@@ -2356,7 +2353,7 @@ For MM0 and MM1, `file_plan` opens the pair, visits each definition once and clo
 
 [SSA rules](bootstrap/ssa.omega) give statement emission, witness preparation and replay one cursor. For example, if three predicate nodes precede the body, the first body statement reads slice index 0 and defines `t3`. The trace reads full table index 3. Verus checks the offsets and stop condition. Rust supplies the ordered slices and binds the corresponding nodes.
 
-`file_plan` and `function_plan` return the repetition rule with the ordered actions. The proof, Rust file and function writers pass only the number of functions or local checks to the plan. The generated `visit` step skips disabled actions and empty ranges. Definitions and dispatch arms repeat in source order. Within each definition, only the local checks repeat. Verus checks the rule against the kind of plan and proves that each call yields exactly the next item or ends with no items left. Each driver arm uses the same ordinal for the printed number and the selected function. The writer checks for a countdown in the supplied functions.
+`file_plan` and `function_plan` return the repetition rule with the ordered actions. The proof, Rust file and function writers pass only the number of functions or local checks to the plan. The generated `visit` step skips disabled actions and empty ranges. Definitions and dispatch arms repeat in source order. Within each definition, only the local checks repeat. Verus checks the rule against the kind of plan and proves that each call yields exactly the next item or ends with no items left. Each driver arm uses the same ordinal for the printed number and the selected function. For the Rust header, `feature_scan` requests a definition only in library mode and stops after the first countdown, including one in the last definition.
 
 Rust passes the signature widths, countdown values, predicate length and node count from one definition to [`function_fields`](bootstrap/program.omega). Omega returns the actual numbers and absolute slice endpoints for each row. Rust uses these directly, slicing the statements or fetching a local check by its index. Verus checks the result against the definition before formatting. For example, `row_output` gets a signature with six input words and 28 output words. A two-lane 8-bit sum needs separate bounds on `t0` and `t1` even when both limits are 255. A zero value still occupies a slot. The [arguments](bootstrap/rust.omega) rule selects the arity and field order. A dispatch arm takes the decimal ordinal and the selected function name. Its definition takes the same name followed by the input and result widths. An empty field still consumes a slot.
 

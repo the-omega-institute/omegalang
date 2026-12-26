@@ -4556,6 +4556,21 @@ fn rust_unsigned_endpoints_preserve_mixed_guards_and_unselected_calls() {
 }
 
 #[test]
+fn rust_feature_reads_only_module_definitions_and_keeps_a_last_hit() {
+    use column::{feature_request, RustFile::*};
+    for mode in [Program, Driver] {
+        assert_eq!(feature_request(mode, 0, 2, false), (0, 0, 0));
+    }
+    assert_eq!(feature_request(Module, 0, 0, false), (0, 0, 0));
+    assert_eq!(feature_request(Module, 0, 2, false), (2, 0, 1));
+    assert_eq!(feature_request(Module, 1, 2, false), (2, 1, 2));
+    assert_eq!(feature_request(Module, 2, 2, false), (0, 2, 2));
+    assert_eq!(feature_request(Module, 2, 2, true), (1, 2, 2));
+    assert_eq!(feature_request(Module, usize::MAX - 1, usize::MAX, false),
+        (2, usize::MAX - 1, usize::MAX));
+}
+
+#[test]
 fn rust_files_keep_contracts_loops_and_dispatch_in_their_own_modes() {
     let plain = "fn plain(x:U64)->U64 witness(x=1) requires x<=1
         ensures result==x+1 {return x+1;}";
