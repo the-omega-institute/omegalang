@@ -15647,10 +15647,14 @@ fn layout_mixed_inputs_keep_bounds_and_witness_positions() {
 #[test]
 fn layout_word_widths_cover_full_and_partial_storage() {
     use column::Atom::{Const, Param};
+    use column::Type;
+    let literal_type = Type { reg: false, slots: 1, bits: 0 };
     let mut rows = Vec::new();
     for bits in 1..=4096u64 {
         let words = bits.div_ceil(64) as usize;
         assert_eq!(column::storage(false, 1, bits), Some((words, bits as u16)));
+        assert_eq!(column::expression_type(literal_type, literal_type, bits as u16),
+            Type { reg: false, slots: words, bits: bits as u16 });
         for pos in 0..words {
             let used = (bits as usize - pos * 64).min(64) as u16;
             assert_eq!(column::live_width(false, bits as u16, words, pos), used);
@@ -15677,6 +15681,11 @@ fn layout_word_widths_cover_full_and_partial_storage() {
                                (true,1,65), (true,u64::MAX,1), (true,1,u64::MAX)] {
         assert_eq!(column::storage(reg, slots, bits), None);
     }
+    let wide = Type { reg: false, slots: 2, bits: 65 };
+    let word = Type { reg: false, slots: 1, bits: 64 };
+    let pair = Type { reg: true, slots: 2, bits: 8 };
+    assert_eq!(column::expression_type(wide, word, 64), Type { reg: false, slots: 0, bits: 0 });
+    assert_eq!(column::expression_type(pair, word, 64), Type { reg: true, slots: 2, bits: 0 });
 }
 
 #[test]

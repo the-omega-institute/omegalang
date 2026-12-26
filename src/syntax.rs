@@ -4,6 +4,8 @@ use vstd::prelude::*;
 use super::ir::*;
 #[path = "generated_decl.rs"]
 pub(crate) mod generated_decl;
+#[path = "generated_layout.rs"]
+mod generated_layout;
 #[path = "lexer.rs"]
 pub mod lexer;
 pub use self::lexer::*;
@@ -7104,7 +7106,7 @@ pub fn declared_width(reg: bool, slots: u64, bits: u64) -> u16 {
 pub fn storage(reg: bool, length: u64, bits: u64) -> Option<(usize, u16)> {
     let width = declared_width(reg, length, bits);
     if width == 0 { return None; }
-    let (_, [words]) = generated_operand::omega_storage([reg as u64, length, bits / 64, bits % 64]);
+    let (_, [words]) = generated_layout::omega_layout_slots([reg as u64, length, bits]);
     Some((words as usize, width))
 }
 
@@ -7842,8 +7844,8 @@ pub fn same_shape(lreg: bool, left: usize, rreg: bool, right: usize, scalar: boo
 ))]
 pub fn expression_type(left: Type, right: Type, fallback: u16) -> Type {
     let bits = common_width(left.bits, right.bits, fallback);
-    let (_, [slots]) = generated_operand::omega_storage([
-        left.reg as u64, left.slots as u64, (bits / 64) as u64, (bits % 64) as u64,
+    let (_, [slots]) = generated_layout::omega_layout_slots([
+        left.reg as u64, left.slots as u64, bits as u64,
     ]);
     Type { reg: left.reg, slots: slots as usize, bits }
 }

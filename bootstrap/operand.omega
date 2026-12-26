@@ -217,16 +217,6 @@ fn word_tail(bits:U64,base:U64) -> U64
     return bits-base;
 }
 
-// After expr.extent validates both dimensions, round a scalar up by
-// one word only when the width has a remainder. Registers keep length.
-fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64
-    witness(reg=0,length=1,whole=1,tail=1)
-    requires reg<=1 && length<=64 && whole<=64 && tail<=63
-    ensures result==select(reg==1,length,select(tail<=0,whole,whole+1))
-{
-    return select(reg==1,length,select(tail<=0,whole,whole+1));
-}
-
 // Choose the store, word cache, completion action and result slot.
 // Completion 0 leaves a shared clause open, 1 seals the body,
 // and 2 restores the shared store after a detached read.

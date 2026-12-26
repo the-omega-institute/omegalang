@@ -112,7 +112,7 @@ operations and all intermediate bounds remain in the verification.
 
 Arithmetic, comparisons, both pairs of `select` operands and typed
 bindings use the same [binding rule](bootstrap/expr.omega).
-Omega uses the word count from [storage](bootstrap/operand.omega)
+Omega uses the word count from [the layout rule](bootstrap/layout.omega)
 to plan both sources in one call. It reports width conflicts first, oversized literals
 second and mismatched shapes third. A register constructor keeps the
 largest unsized constant until its lane width is known.
@@ -1144,11 +1144,13 @@ it returns the starting bit offset. The [operand rule](bootstrap/operand.omega)
 subtracts that offset from the declared width. Verus checks the offset
 and resulting width against the declared layout.
 
-[Verus](src/syntax.rs) checks the generated layout and bound decisions.
-[Rust](src/front.rs) supplies the quotient and remainder by 64, looks up
-existing bounds, computes masks with [limit](src/limits.rs), stores the
-words and reports errors. [Proof validation](src/proof.rs) still checks
-arithmetic independently, and proof generation checks the witness.
+Declarations and expression types share [the Omega layout rule](bootstrap/layout.omega).
+For natural numbers, it finds the last occupied 64-bit word. A 64-bit
+value occupies one word and a 65-bit value occupies two. Registers keep
+their declared lane count. [Verus](src/syntax.rs) checks the resulting layout
+and bound decisions. Rust looks up existing bounds, stores the words and
+reports errors. [Proof validation](src/proof.rs) checks arithmetic independently,
+and proof generation checks the witness.
 
 ## Calls
 

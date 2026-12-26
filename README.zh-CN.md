@@ -56,7 +56,7 @@ fn inc(x: Nat[8]) -> Nat[8]
 { return x + 1; }
 ```
 
-加减、比较、`select` 的条件与候选值、声明类型绑定共用[绑定规则](bootstrap/expr.omega)。Omega 根据[存储字数](bootstrap/operand.omega)一次确定两个操作数的读取计划，依次报告位宽冲突、字面量越界和形状不匹配。构造寄存器时先记下最大的未定宽常量，等槽宽确定后检查。
+加减、比较、`select` 的条件与候选值、声明类型绑定共用[绑定规则](bootstrap/expr.omega)。Omega 根据[存储字数](bootstrap/layout.omega)一次确定两个操作数的读取计划，依次报告位宽冲突、字面量越界和形状不匹配。构造寄存器时先记下最大的未定宽常量，等槽宽确定后检查。
 
 返回类型为 `Nat[8]` 时，`255` 能放下，`256` 会报 `TYPE_ERROR: return shape`。[Omega](bootstrap/operand.omega) 决定低字的位宽和要检查的槽数。已有类型、位宽冲突或左侧已失败时跳过检查。[字面量规则](bootstrap/expr.omega) 只允许范围内的常量通过。每通过一项，[共用游标](bootstrap/ssa.omega) 就前进一槽。给宽整数补零时，同一游标逐个访问缺少的高字。
 
@@ -262,7 +262,7 @@ Rust 提供最多五个词元的操作数和签名编号，超出输入的部分
 
 给定的见证或重放输入违反前提时，编译器报告 `INVALID_INPUT` 和第一处失败的比较。例如 `Nat[65]` 的见证 `[7,2]` 会报告 `2 > 1`。重放编号从零开始，跨批次连续计算，`replay256` 表示第 257 行。只有上下界矛盾或求解器判定无解时才报告 `VACUOUS_PRECONDITION`。求解超时和无法判定仍有独立的错误码。
 
-[Verus](src/syntax.rs) 核对生成的布局和上界判断。[Rust](src/front.rs) 提供位宽除以 64 的商和余数，查找已有约束，存储各字并报错。[证明检查](src/proof.rs) 仍独立核对算术，生成证明时核对见证。
+声明和表达式共用[Omega 布局规则](bootstrap/layout.omega)。它找出自然数最后占用的 64 位字。64 位用一字，65 位用两字。寄存器保留声明的槽数。[Verus](src/syntax.rs) 核对布局和上界判断。Rust 查找已有约束，存储各字并报错。[证明检查](src/proof.rs) 仍独立核对算术，生成证明时核对见证。
 
 [字运算规则](bootstrap/word.omega) 为直接检查和顺序路径选择操作数。Rust 按 SSA 顺序传入来源和区间，按选出的槽号查表。计算 `x - y` 要验证 `y <= x`，调用前提 `x <= y` 则保留原方向。输入 [3,3] 时两项都成立，换成 [1,2] 就只有调用满足要求。[Verus](src/backend.rs) 根据原始节点和局部约束分别核对方向。
 
