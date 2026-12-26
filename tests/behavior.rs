@@ -568,6 +568,9 @@ fn contract_reuses_body_nodes_only_on_the_success_path() {
         ensures result.0==false ==> (exists i in 0..1 => z<b) && result.1==z
         {if z>=b {return (true,z-b);} else {return (false,z);}}";
     let f = front::parse(pair).unwrap().remove(0);
+    assert_eq!(f.nodes, [front::Node::Binary(front::Op::Sub, Param(0), Param(1))]);
+    assert_eq!(f.result, [Temp(0)]);
+    assert_eq!(f.fallback, [Param(0)]);
     assert_eq!(f.post, [(Temp(0),Temp(0))]);
     assert_eq!(f.otherwise, [(Param(0),Param(0))]);
     proof::validate(&f).unwrap();

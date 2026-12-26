@@ -603,21 +603,23 @@ pub fn omega_storage(x: [u64; 4]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1u64 && x[1] <= 1u64,
+    requires x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (1u64 as int) <= (x[0] as int) { 2u64 as int } else { x[1] as int };
+                let t0 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { x[1] as int };
                 let t1 = if (x[0] as int) <= (1u64 as int) { t0 as int } else { x[1] as int };
-                let t2 = (1u64 as int) - (x[0] as int);
-                r.1[0] == t1 && r.1[1] == t2 && r.1[2] == x[0] && r.1[3] == x[0]
+                let t2 = if (1u64 as int) <= (x[0] as int) { 2u64 as int } else { x[2] as int };
+                let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { x[2] as int };
+                r.1[0] == x[0] && r.1[1] == t1 && r.1[2] == t3 && r.1[3] == x[0]
             },
 ))]
-pub fn omega_read_scope(x: [u64; 2]) -> (bool, [u64; 4]) {
-    assert!(x[0] <= 1u64 && x[1] <= 1u64);
-    let t0 = if 1u64 <= x[0] { 2u64 } else { x[1] };
+pub fn omega_read_scope(x: [u64; 3]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64);
+    let t0 = if 1u64 <= x[0] { 0u64 } else { x[1] };
     let t1 = if x[0] <= 1u64 { t0 } else { x[1] };
-    let t2 = 1u64.checked_sub(x[0]).unwrap();
-    (true, [t1, t2, x[0], x[0]])
+    let t2 = if 1u64 <= x[0] { 2u64 } else { x[2] };
+    let t3 = if x[0] <= 1u64 { t2 } else { x[2] };
+    (true, [x[0], t1, t3, x[0]])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

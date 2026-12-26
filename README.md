@@ -864,6 +864,14 @@ Verus also compares the final guard, success and fallback words, both
 postconditions, predicate length and countdown with the definition
 returned by the body reader.
 
+[The read scope rule](bootstrap/operand.omega) selects the SSA table and
+whether to enable its word views. It also selects what to do after a
+successful read. A shared clause leaves its table open, a normal or
+successful body seals its nodes, and a detached read restores the
+shared table with the accumulated checks. Verus checks these effects
+against the actual store and preserves the node count of the detached
+read for the fallback check.
+
 The [parser](src/syntax.rs) owns the ordered SSA nodes, their lookup
 index and the checks from the first premise through assembly. Each
 binding keeps the original table or appends the requested node. Verus
