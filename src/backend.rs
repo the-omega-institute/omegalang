@@ -2622,8 +2622,6 @@ pub(crate) fn local_comparison(call: bool) -> Comparison {
     comparison(check_tag(call))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Evidence { Absent, Direct, Path, Borrow }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires prefix <= size,
@@ -2795,6 +2793,33 @@ verus! {
 
         spec fn connects(&self, low: Atom, high: Atom) -> bool {
             self.facts(Seq::empty(),true).connects(low,high)
+        }
+
+        pub(crate) closed spec fn direct(&self, plan: Comparison, rows: [(Atom,Interval);2], carry: Interval) -> bool {
+            let x = rows[plan.low as int];
+            let y = rows[plan.high as int];
+            carry.hi <= 1 && (x.1.hi + carry.hi <= y.1.lo ||
+                (carry.hi == 0 && (x.0 == y.0 || self.pre@.contains((x.0,y.0)) ||
+                    self.active@.contains((x.0,y.0)))))
+        }
+
+        pub(crate) closed spec fn path(&self, size: usize, source: OrderSource) -> bool {
+            &&& !self.looped
+            &&& match source {
+                OrderSource::Node(i,Node::Binary(Op::Sub,x,y)) => i >= self.prefix
+                    && input_atom(x,size) && input_atom(y,size) && self.connects(y,x),
+                OrderSource::Check((a,b),call) => call && input_atom(a,size) && input_atom(b,size)
+                    && self.connects(a,b),
+                _ => true,
+            }
+        }
+
+        pub(crate) closed spec fn borrow(prefix: Seq<Node>, bounds: Seq<Edge>, source: OrderSource) -> bool {
+            match source {
+                OrderSource::Node(_,Node::Limb { op:Op::Sub,x,y,carry,high:false }) =>
+                    borrow_matches(prefix,bounds,x,y,carry),
+                _ => false,
+            }
         }
 
         // A local check can use a path only for a callee's precondition.
@@ -3078,16 +3103,9 @@ impl ValidationScope<'_> {
             }
             phase = next;
         }
-        let ordered = match self.validation_evidence(plan.comparison,[(x,a),(y,b)],args[2].range) {
-            Evidence::Absent => false,
-            Evidence::Direct => true,
-            Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Node(i,node)),
-            Evidence::Borrow => {
-                let bit = plan.words[2];
-                let (prefix,_) = nodes.split_at(split);
-                cleared_borrow(prefix,self.pre,x,y,bit) || cleared_borrow(prefix,self.active,x,y,bit)
-            }
-        };
+        let (prefix,_) = nodes.split_at(split);
+        let ordered = self.order_evidence(plan.comparison,[(x,a),(y,b)],args[2].range,
+            inputs.len(),OrderSource::Node(i,node),prefix);
         let result = arithmetic_bound(&plan,&args,ordered);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -3174,13 +3192,7 @@ impl ValidationScope<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r ==> !self.looped && match source {
-            OrderSource::Node(i,Node::Binary(Op::Sub,x,y)) => i >= self.prefix
-                && input_atom(x,size) && input_atom(y,size) && self.connects(y,x),
-            OrderSource::Check((a,b),call) => call && input_atom(a,size) && input_atom(b,size)
-                && self.connects(a,b),
-            _ => true,
-        },
+        ensures r ==> self.path(size,source),
     ))]
     fn validation_chain(&self, size: usize, source: OrderSource) -> bool {
         let Some((low,high)) = order_pair(source,size,self.prefix,self.paired,self.looped)
@@ -3202,37 +3214,74 @@ impl ValidationScope<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires plan.low < 2, plan.high < 2, plan.query <= 4,
             (plan.query == 0) == (plan.probe == 0),
-        ensures ({
-            let x = rows[plan.low as int];
-            let y = rows[plan.high as int];
-            let bound = self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0));
-            let direct = carry.hi <= 1 && (x.1.hi + carry.hi <= y.1.lo ||
-                (carry.hi == 0 && (x.0 == y.0 || bound)));
-            &&& (r == Evidence::Direct) == (plan.query != 0 && direct)
-            &&& (r == Evidence::Path) == (!direct && (plan.query == 1 || plan.query == 4))
-            &&& (r == Evidence::Borrow) == (!direct && plan.query == 2)
-            &&& (r == Evidence::Absent) == (plan.query == 0 || plan.query == 3 && !direct)
-            &&& r == Evidence::Direct ==> forall|read: spec_fn(Atom) -> u64|
-                #[trigger] read(x.0) <= x.1.hi && read(y.0) >= y.1.lo &&
-                (bound ==> read(x.0) <= read(y.0)) ==> read(x.0) + carry.hi <= read(y.0)
-        }),
+        ensures plan.query != 0 ==> r == self.direct(plan,rows,carry),
     ))]
-    pub(crate) fn validation_evidence(&self, plan: Comparison, rows: [(Atom,Interval);2],
-        carry: Interval) -> Evidence
+    fn direct_order(&self, plan: Comparison, rows: [(Atom,Interval);2], carry: Interval) -> bool
     {
         let (x,y) = (rows[plan.low],rows[plan.high]);
         let pair = (x.0,y.0);
         let (a,b) = (key(x.0),key(y.0));
         let premise = plan.probe != 0 && has_bound(self.pre,pair);
         let guard = plan.probe != 0 && has_bound(self.active,pair);
-        match generated_word::omega_evidence([
-            plan.query, a.0, a.1, b.0, b.1, premise as u64, guard as u64,
+        generated_word::omega_covered([
+            a.0, a.1, b.0, b.1, premise as u64, guard as u64,
             x.1.lo, x.1.hi, y.1.lo, y.1.hi, carry.lo, carry.hi,
-        ]).1[0] {
-            1 => Evidence::Direct,
-            2 => Evidence::Path,
-            3 => Evidence::Borrow,
-            _ => Evidence::Absent,
+        ]).1[0] == 1
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires plan.low < 2, plan.high < 2, plan.query <= 4,
+            (plan.query == 0) == (plan.probe == 0),
+            plan.query == 2 ==> source matches OrderSource::Node(_,Node::Limb {op:Op::Sub,high:false,..}),
+        ensures r ==> plan.query != 0 && (self.direct(plan,rows,carry)
+            || ((plan.query == 1 || plan.query == 4) && self.path(size,source))
+            || (plan.query == 2 && (Self::borrow(prefix@,self.pre@,source)
+                || Self::borrow(prefix@,self.active@,source)))),
+            plan.query != 0 && self.direct(plan,rows,carry) ==> r,
+            plan.query == 2 ==> r == (self.direct(plan,rows,carry)
+                || Self::borrow(prefix@,self.pre@,source) || Self::borrow(prefix@,self.active@,source)),
+    ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    pub(crate) fn order_evidence(&self, plan: Comparison, rows: [(Atom,Interval);2], carry: Interval,
+        size: usize, source: OrderSource, prefix: &[Node]) -> bool
+    {
+        let tables = [self.pre,self.active];
+        let mut phase = 0;
+        let mut found = self.direct_order(plan,rows,carry);
+        #[cfg(verus_keep_ghost)]
+        let direct: Ghost<bool> = verus_exec_expr!(Ghost(self.direct(plan,rows,carry)));
+        #[cfg(verus_keep_ghost)]
+        let path: Ghost<bool> = verus_exec_expr!(Ghost(self.path(size,source)));
+        #[cfg(verus_keep_ghost)]
+        let borrows: Ghost<(bool,bool)> = verus_exec_expr!(Ghost((
+            Self::borrow(prefix@,self.pre@,source),Self::borrow(prefix@,self.active@,source))));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 4, phase != 1, plan.query <= 4,
+                verus_proof_expr!(plan.query == 2 ==> source matches OrderSource::Node(_,Node::Limb {op:Op::Sub,high:false,..})),
+                verus_proof_expr!(tables[0] == self.pre && tables[1] == self.active),
+                verus_proof_expr!(phase == 0 && plan.query != 0 ==> found == direct@),
+                verus_proof_expr!(phase != 0 ==> plan.query != 0 && !direct@),
+                verus_proof_expr!(phase == 2 ==> (plan.query == 1 || plan.query == 4)
+                    && (found ==> path@)),
+                verus_proof_expr!(phase == 3 ==> plan.query == 2 && found == borrows@.0),
+                verus_proof_expr!(phase == 4 ==> plan.query == 2 && !borrows@.0 && found == borrows@.1),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(4-phase);
+            let action = generated_word::omega_evidence([plan.query,phase,found as u64]).1[0];
+            match action {
+                1 | 5 | 6 => return true,
+                2 => found = self.validation_chain(size,source),
+                3 | 4 => {
+                    let OrderSource::Node(_,node) = source else { unreachable!() };
+                    let (_,x,y,c,_) = node.ordered();
+                    found = cleared_borrow(prefix,tables[(action-3) as usize],x,y,c);
+                }
+                _ => return false,
+            }
+            phase = action;
         }
     }
 
@@ -3260,11 +3309,8 @@ impl ValidationScope<'_> {
             let Some(x) = validation_limit(a,inputs,limits) else { return Some(index); };
             let Some(y) = validation_limit(b,inputs,limits) else { return Some(index); };
             let plan = local_comparison(call);
-            let ok = match self.validation_evidence(plan,[(a,x),(b,y)],Interval { lo: 0, hi: 0 }) {
-                Evidence::Direct => true,
-                Evidence::Path => self.validation_chain(inputs.len(),OrderSource::Check((a,b),call)),
-                _ => false,
-            };
+            let ok = self.order_evidence(plan,[(a,x),(b,y)],Interval { lo: 0, hi: 0 },
+                inputs.len(),OrderSource::Check((a,b),call),&[]);
             if validation_verdict(Some(ok),false) != 1 { return Some(index); }
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -11621,6 +11667,13 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub open spec fn borrow_matches(prefix: Seq<Node>, bounds: Seq<Edge>,
+        x: Atom, y: Atom, carry: Atom) -> bool {
+        exists|i: int, j: usize| 0 <= i < bounds.len() && j < prefix.len()
+            && #[trigger] bounds[i] == (Atom::Temp(j), Atom::Const(0))
+            && #[trigger] prefix[j as int] == (Node::Limb { op: Op::Sub, x, y, carry, high: true })
+    }
+
     pub open spec fn checked_borrow(prefix: Seq<Node>, bounds: Seq<(Atom, Atom)>,
         read: spec_fn(Atom) -> u64) -> bool {
         read(Atom::Const(0)) == 0
@@ -11637,9 +11690,7 @@ verus! {
 /// A comparison can discharge a limb bound only for the same subtraction,
 /// including its incoming borrow. The caller supplies the active premises.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (exists|i: int, j: usize| 0 <= i < bounds.len() && j < prefix.len()
-        && #[trigger] bounds@[i] == (Atom::Temp(j), Atom::Const(0))
-        && #[trigger] prefix@[j as int] == (Node::Limb { op: Op::Sub, x, y, carry, high: true })),
+    ensures r == borrow_matches(prefix@,bounds@,x,y,carry),
         r ==> forall|read: spec_fn(Atom) -> u64| #[trigger] checked_borrow(prefix@, bounds@, read)
             ==> read(x) >= read(y) + read(carry)
                 && word_output(Op::Sub, Some(false), read(x), read(y), read(carry)) <= read(x),
