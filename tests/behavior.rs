@@ -1186,34 +1186,55 @@ fn equal_witness_does_not_reverse_a_subtraction_or_a_call() {
 
 #[test]
 fn subtraction_and_local_checks_use_only_their_own_evidence() {
-    use column::{Atom::*, Node::*, Op::*, Evidence::*, Interval, ValidationScope};
+    use column::{Atom::*, Node::*, Op::*, Interval, OrderSource, ValidationScope};
     let (x,y,c) = (Param(1),Param(0),Temp(7));
     let full = Interval { lo: 0, hi: u64::MAX };
     let edge = [(y,x)];
-    let decide = |plan,rows,direct: bool| ValidationScope {
+    let decide = |plan,rows,source,direct: bool| ValidationScope {
         pre: if direct { &edge } else { &[] }, active: &[], prefix: 0, paired: false, looped: false,
-    }.validation_evidence(plan,rows,Interval { lo: 0, hi: 0 });
+    }.order_evidence(plan,rows,Interval { lo: 0, hi: 0 },2,source,&[]);
     let operands = [(x,full),(y,full)];
     for op in [Sub,Add] {
         for high in [false,true] {
-            let plan = column::inspect(Limb { op, high, x, y, carry: c });
+            let node = Limb { op, high, x, y, carry: c };
+            let plan = column::inspect(node);
+            let source = OrderSource::Node(0,node);
             assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),1+u64::from(high)));
             assert_eq!(&plan.words[..plan.used], &[x,y,c]);
             assert_eq!(plan.comparison.probe, u64::from(op == Sub));
-            assert_eq!(decide(plan.comparison,operands,false),if op == Sub && !high { Borrow } else { Absent });
-            assert_eq!(decide(plan.comparison,operands,true),if op == Sub { Direct } else { Absent });
+            assert!(!decide(plan.comparison,operands,source,false));
+            assert_eq!(decide(plan.comparison,operands,source,true),op == Sub);
         }
-        let plan = column::inspect(Binary(op,x,y));
+        let node = Binary(op,x,y);
+        let plan = column::inspect(node);
         assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),0));
         assert_eq!(&plan.words[..plan.used], &[x,y]);
         assert_eq!(plan.comparison.probe, if op == Sub { 2 } else { 0 });
-        assert_eq!(decide(plan.comparison,operands,false),if op == Sub { Path } else { Absent });
+        assert!(!decide(plan.comparison,operands,OrderSource::Node(0,node),false));
     }
     for call in [false,true] {
         let local = column::local_comparison(call);
         let check = [(y,full),(x,full)];
-        assert_eq!(decide(local,check,true),Direct);
-        assert_eq!(decide(local,check,false),if call { Path } else { Absent });
+        let source = OrderSource::Check((y,x),call);
+        assert!(decide(local,check,source,true));
+        assert!(!decide(local,check,source,false));
+    }
+    let node = Limb { op:Sub, high:false, x,y,carry:c };
+    let prefix = [Limb { op:Sub, high:true, x,y,carry:c }];
+    let reversed = [Limb { op:Sub, high:true, x:y,y:x,carry:c }];
+    let bound = [(Temp(0),Const(0))];
+    let carry = Interval { lo:0, hi:1 };
+    for (pre,active) in [
+        (bound.as_slice(), &[][..]), (&[][..], bound.as_slice()), (bound.as_slice(), bound.as_slice()),
+    ] {
+        let scope = ValidationScope { pre, active, prefix:0, paired:!active.is_empty(), looped:false };
+        let source = OrderSource::Node(1,node);
+        let compare = column::inspect(node).comparison;
+        assert!(scope.order_evidence(compare,operands,carry,2,source,&prefix));
+        assert!(!scope.order_evidence(compare,operands,carry,2,source,&reversed));
+        let high = Limb { op:Sub, high:true, x,y,carry:c };
+        assert!(!scope.order_evidence(column::inspect(high).comparison,operands,
+            carry,2,OrderSource::Node(1,high),&prefix));
     }
     let mut f = front::parse("fn check(a:U64,b:U64,c:U64)->U64 witness(a=3,b=4,c=5)
         requires a<=b && b<=c ensures result==a {return a;}").unwrap().remove(0);
@@ -2472,8 +2493,9 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
             pre: if premise { &edge } else { &[] }, active: if guard { &edge } else { &[] },
             prefix: 0, paired: guard, looped: false,
         };
-        let plan = column::inspect(Limb { op: Sub, x:b.0, y:a.0, carry, high:false }).comparison;
-        scope.validation_evidence(plan,[b,a],cap(c)) == column::Evidence::Direct
+        let node = Limb { op: Sub, x:b.0, y:a.0, carry, high:false };
+        let plan = column::inspect(node).comparison;
+        scope.order_evidence(plan,[b,a],cap(c),2,column::OrderSource::Node(0,node),&[])
     };
     for small in [Const(0), Temp(0), Param(1)] {
         assert!(!covered((small, cap(9)), (Param(0), Interval { lo: 5, hi: max }), false, false, 0));
