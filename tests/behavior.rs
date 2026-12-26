@@ -11240,19 +11240,32 @@ fn declaration_stream_restarts_aliases_and_keeps_qualified_group_exports() {
 
 #[test]
 fn declaration_expansion_charges_each_extra_body_once() {
-    let head = "@ instantiate ( B = [ 8 , 16 ] ) fn < const B : usize >";
-    let body = "f ( x : Nat [ B ] ) -> Nat [ B ] requires x <= 1 ensures result == x { return x ; }";
-    let build = |expanded: usize| {
-        let pad = expanded - head.split_whitespace().count() - 2 * body.split_whitespace().count();
-        let aliases = (0..3).find(|n| (pad - 5 * n) % 3 == 0).unwrap();
-        let mut src = "module a; ".repeat((pad - 5 * aliases) / 3);
-        for i in 0..aliases {
-            src.push_str(&format!("type Alias{i}=U64; "));
-        }
-        format!("{src}{head} {body}")
-    };
-    assert_eq!(front::parse(&build(4096)).unwrap().len(), 2);
-    assert_eq!(front::parse(&build(4097)).unwrap_err(), "CAPACITY: expanded token 4096 at f");
+    for (widths, instances) in [("8 , 16", 2), ("8 , 16 , 32", 3), ("8 , 16 , 32 , 64", 4)] {
+        let head = format!("@ instantiate ( B = [ {widths} ] ) fn < const B : usize >");
+        let build = |lane: &str, expanded: usize| {
+            let body = format!(
+                "f ( x : {lane} ) -> {lane} requires x <= 1 ensures result == x {{ return x ; }}"
+            );
+            let pad = expanded
+                - head.split_whitespace().count()
+                - instances * body.split_whitespace().count();
+            let aliases = (0..3).find(|n| (pad - 5 * n) % 3 == 0).unwrap();
+            let mut src = "module a; ".repeat((pad - 5 * aliases) / 3);
+            for i in 0..aliases {
+                src.push_str(&format!("type Alias{i}=U64; "));
+            }
+            format!("{src}{head} {body}")
+        };
+        assert_eq!(front::parse(&build("Nat [ B ]", 4096)).unwrap().len(), instances);
+        assert_eq!(
+            front::parse(&build("Nat [ B ]", 4097)).unwrap_err(),
+            "CAPACITY: expanded token 4096 at f"
+        );
+        assert_eq!(
+            front::parse(&build("U64", 4097)).unwrap_err(),
+            "TYPE_ERROR: B must specify a lane width"
+        );
+    }
 }
 
 #[test]

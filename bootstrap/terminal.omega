@@ -251,3 +251,20 @@ fn unwind(kind:U64,more:U64) -> U64
     return select(more==1,0,select(kind==2,1,select(kind==16,2,
         select(kind==11,2,select(7<=kind,select(kind<=10,1,0),0)))));
 }
+
+// Measure the source span before charging any extra copies.
+fn copy_span(first:U64,last:U64) -> U64
+    witness(first=1,last=3) requires first<=last
+    ensures result==last-first
+{
+    return last-first;
+}
+
+// Charge this bit of the copy count and double the span for the next bit.
+fn charge_step(total:U64,unit:U64,odd:U64) -> Reg[2]
+    witness(total=3,unit=5,odd=1)
+    requires total<=16777216 && unit<=16777216 && odd<=1
+    ensures result==[total+select(odd==1,unit,0),unit+unit]
+{
+    return [total+select(odd==1,unit,0),unit+unit];
+}

@@ -739,6 +739,11 @@ declaration order. Qualified calls can still reach earlier modules.
 [Omega](bootstrap/decl.omega) selects each width, the next instance,
 the expansion charge, the retained node total and the first export error.
 Each instance starts at the same body with the same visible exports.
+[The charge rules](bootstrap/terminal.omega) subtract the two source
+positions and accumulate the extra copies one count bit at a time.
+Three widths charge twice the original span. Rust provides the actual
+cursors and divides the remaining copy count by two. Verus checks the
+exact total against both cursors and the copy count.
 For example, width `008` adds the suffix `_b8` to `copy`, so an existing
 `copy_b8` prevents publication even in a different module.
 

@@ -122,7 +122,7 @@ fn instance(count:U64,index:U64) -> Reg[3]
 }
 
 // 0 unused binder, 1 capacity, 2 plain export, 3 suffixed export.
-// The host supplies copies times body length and the retained SSA size.
+// The charge comes from the source span and the copy steps.
 fn publish(slot:U64,used:U64,size:U64,extra:U64,base:U64,added:U64) -> Reg[3]
     witness(slot=1,used=1,size=90,extra=35,base=3,added=7)
     requires slot<=4096 && used<=1 && size<=4096 && extra<=16777216 && base<=4096 && added<=4096
