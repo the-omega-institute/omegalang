@@ -1,5 +1,14 @@
 module compiler::word;
 
+// Keep the completed operand in the request. Take one saved word for
+// arithmetic and three for select, newest first. Older frames keep the prefix.
+fn request_slots(top:U64,kind:U64) -> Reg[4]
+    witness(top=4,kind=7) requires 1<=top
+    ensures result==[select(kind==7,4,2),top-1,select(top<=1,2,top)-2,select(top<=2,3,top)-3]
+{
+    return [select(kind==7,4,2),top-1,select(top<=1,2,top)-2,select(top<=2,3,top)-3];
+}
+
 fn same_key(a:Reg[2],b:Reg[2]) -> U64
     witness(a=[0,1],b=[0,0]) requires a[0]<=2 && b[0]<=2
     ensures result==select(a[0]==b[0],select(a[1]==b[1],1,0),0)
