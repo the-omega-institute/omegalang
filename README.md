@@ -1552,6 +1552,11 @@ replay row 256 adds 13 and 28. Both labels match, but the results must be
 fails the two-input arity check. The science checker reconstructs the
 expected operands from the checkpoints and checks both proof files.
 
+[`replay_batch` and `replay_span`](bootstrap/delivery.omega) admit a full batch
+of 256 input rows or the final nonempty partial batch. Rust decodes the JSON
+and supplies the space left in the machine's index range. The consumer
+receives the checked absolute range before another batch can be read.
+
 For each complete row, `row_space` receives the replay flag, occupied slots
 and row length. It returns an action, the count after that action and the
 number of slots available before the row. A witness that needs one more
@@ -1565,7 +1570,9 @@ absolute numbers are consecutive. A part ends at the batch boundary
 or before a complete row that fits only in a fresh part. The next part
 uses those same pending cells first. For example, countdown inputs
 1024 and 1010 take 2050 and 2022 slots. Input 0 then opens a new part
-with two conversions.
+with two conversions. [`replay_cursor`](bootstrap/delivery.omega) advances
+only after the append succeeds. It keeps the index of a deferred row so
+that the next part starts with the same absolute label.
 
 [trace_node](bootstrap/rewrite.omega) chooses the operations, operand order
 and number of conversions. For both witnesses and replay,

@@ -2,23 +2,6 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-// The three-slot transfer needs at most 15 conversions per attempt.
-pub const REPLAY_ROWS: usize = 256;
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.is_some() == (0 < len <= REPLAY_ROWS && start + len <= usize::MAX),
-        r.is_some() ==> r.unwrap() == start + len,
-        r.is_some() ==> start <= start + (len - 1) < r.unwrap() <= usize::MAX,
-))]
-pub fn replay_next(start: usize, len: usize) -> Option<usize> {
-    if len == 0 || len > REPLAY_ROWS || !fits(start, len, usize::MAX) {
-        None
-    } else {
-        Some(start + len)
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         add ==> r == x + y,

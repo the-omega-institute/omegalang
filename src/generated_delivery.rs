@@ -170,3 +170,86 @@ pub fn omega_file_names(x: [u64; 1]) -> (bool, [u64; 10]) {
     (true, [t5, t11, t20, t26, t36, t45, t54, t61, t66, t77])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= x[1] && x[2] <= 2u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (18446744073709551614u64 as int) { x[0] as int } else { 0u64 as int };
+                let t1 = (t0 as int) + (1u64 as int);
+                let t2 = (x[2] as int) + (1u64 as int);
+                let t3 = if (x[1] as int) <= (x[0] as int) { 0u64 as int } else { t2 as int };
+                let t4 = if (x[0] as int) <= (x[1] as int) { t3 as int } else { t2 as int };
+                let t5 = if (1u64 as int) <= (x[2] as int) { t1 as int } else { x[0] as int };
+                let t6 = if (x[2] as int) <= (1u64 as int) { t5 as int } else { x[0] as int };
+                let t7 = if (x[1] as int) <= (x[0] as int) { x[0] as int } else { t6 as int };
+                let t8 = if (x[0] as int) <= (x[1] as int) { t7 as int } else { t6 as int };
+                r.1[0] == t4 && r.1[1] == t8
+            },
+))]
+pub fn omega_replay_cursor(x: [u64; 3]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= x[1] && x[2] <= 2u64);
+    let t0 = if x[0] <= 18446744073709551614u64 { x[0] } else { 0u64 };
+    let t1 = t0.checked_add(1u64).unwrap();
+    let t2 = x[2].checked_add(1u64).unwrap();
+    let t3 = if x[1] <= x[0] { 0u64 } else { t2 };
+    let t4 = if x[0] <= x[1] { t3 } else { t2 };
+    let t5 = if 1u64 <= x[2] { t1 } else { x[0] };
+    let t6 = if x[2] <= 1u64 { t5 } else { x[0] };
+    let t7 = if x[1] <= x[0] { x[0] } else { t6 };
+    let t8 = if x[0] <= x[1] { t7 } else { t6 };
+    (true, [t4, t8])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (256u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (1u64 as int) <= (x[0] as int) { t1 as int } else { 0u64 as int };
+                r.1[0] == t2
+            },
+))]
+pub fn omega_replay_span(x: [u64; 2]) -> (bool, [u64; 1]) {
+    let t0 = if x[0] <= x[1] { 1u64 } else { 0u64 };
+    let t1 = if x[0] <= 256u64 { t0 } else { 0u64 };
+    let t2 = if 1u64 <= x[0] { t1 } else { 0u64 };
+    (true, [t2])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[2] <= 1u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (1u64 as int) + (x[2] as int);
+                let t1 = if (1u64 as int) <= (x[3] as int) { t0 as int } else { 5u64 as int };
+                let t2 = if (x[3] as int) <= (1u64 as int) { t1 as int } else { 5u64 as int };
+                let t3 = if (0u64 as int) <= (x[0] as int) { 4u64 as int } else { 3u64 as int };
+                let t4 = if (x[0] as int) <= (0u64 as int) { t3 as int } else { 3u64 as int };
+                let t5 = if (0u64 as int) <= (x[1] as int) { t4 as int } else { t2 as int };
+                let t6 = if (x[1] as int) <= (0u64 as int) { t5 as int } else { t2 as int };
+                let t7 = if (0u64 as int) <= (x[2] as int) { 0u64 as int } else { t6 as int };
+                let t8 = if (x[2] as int) <= (0u64 as int) { t7 as int } else { t6 as int };
+                let t9 = if (256u64 as int) <= (x[1] as int) { t2 as int } else { t8 as int };
+                let t10 = if (x[1] as int) <= (256u64 as int) { t9 as int } else { t8 as int };
+                let t11 = if (x[1] as int) <= (256u64 as int) { t10 as int } else { 5u64 as int };
+                r.1[0] == t11
+            },
+))]
+pub fn omega_replay_batch(x: [u64; 4]) -> (bool, [u64; 1]) {
+    assert!(x[2] <= 1u64 && x[3] <= 1u64);
+    let t0 = 1u64.checked_add(x[2]).unwrap();
+    let t1 = if 1u64 <= x[3] { t0 } else { 5u64 };
+    let t2 = if x[3] <= 1u64 { t1 } else { 5u64 };
+    let t3 = 4u64;
+    let t4 = if x[0] <= 0u64 { t3 } else { 3u64 };
+    let t5 = t4;
+    let t6 = if x[1] <= 0u64 { t5 } else { t2 };
+    let t7 = 0u64;
+    let t8 = if x[2] <= 0u64 { t7 } else { t6 };
+    let t9 = if 256u64 <= x[1] { t2 } else { t8 };
+    let t10 = if x[1] <= 256u64 { t9 } else { t8 };
+    let t11 = if x[1] <= 256u64 { t10 } else { 5u64 };
+    (true, [t11])
+}
+

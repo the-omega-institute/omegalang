@@ -21,6 +21,68 @@ pub(crate) const REPORT_FILE: usize = 9;
 #[path = "generated_delivery.rs"]
 mod generated_delivery;
 
+pub(crate) const REPLAY_ROWS: usize = 256;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures (r == 1) == (0 < count <= REPLAY_ROWS && start + count <= usize::MAX),
+        r <= 1,
+))]
+fn replay_span(start: usize, count: usize) -> u64 {
+    generated_delivery::omega_replay_span([count as u64,(usize::MAX-start) as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (0 < count <= REPLAY_ROWS && start + count <= usize::MAX),
+        r.is_some() ==> r.unwrap() == start + count,
+))]
+pub(crate) fn replay_next(start: usize, count: usize) -> Option<usize> {
+    if replay_span(start,count) == 1 { Some(start+count) } else { None }
+}
+
+pub(crate) enum ReplayBatchStep {
+    Read,
+    Send(usize,bool),
+    End,
+    Empty,
+    Limit,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (if count > REPLAY_ROWS { ReplayBatchStep::Limit }
+        else if count < REPLAY_ROWS && !eof { ReplayBatchStep::Read }
+        else if count == 0 {
+            if start == 0 { ReplayBatchStep::Empty } else { ReplayBatchStep::End }
+        } else if start + count > usize::MAX { ReplayBatchStep::Limit }
+        else { ReplayBatchStep::Send((start + count) as usize,eof) }),
+))]
+pub(crate) fn replay_batch_step(start: usize, count: usize, eof: bool) -> ReplayBatchStep {
+    let valid = replay_span(start,count);
+    let [action] = generated_delivery::omega_replay_batch([
+        start as u64,count as u64,eof as u64,valid,
+    ]).1;
+    match action {
+        0 => ReplayBatchStep::Read,
+        1 => ReplayBatchStep::Send(start+count,false),
+        2 => ReplayBatchStep::Send(start+count,true),
+        3 => ReplayBatchStep::End,
+        4 => ReplayBatchStep::Empty,
+        _ => ReplayBatchStep::Limit,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos <= count, start + count <= usize::MAX, reply <= 2,
+    ensures r.0 == (if pos == count { 0int } else { reply + 1 }),
+        r.1 == start + pos,
+        r.2 == (if pos < count && reply == 1 { pos + 1 } else { pos as int }),
+))]
+pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) -> (u64,usize,usize) {
+    let [action,next] = generated_delivery::omega_replay_cursor([
+        pos as u64,count as u64,reply,
+    ]).1;
+    (action,start+pos,next as usize)
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn output_name_spec(slot: int) -> Seq<u8> {
