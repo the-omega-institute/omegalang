@@ -634,7 +634,7 @@ fn declaration_action(state: u64) -> u64 {
         else { 6 },
 ))]
 fn lead(word: &[u8]) -> u64 {
-    generated_scanner::omega_lead([
+    lexer::generated_vocabulary::omega_lead([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
         decl_byte(word, 3), decl_byte(word, 4), decl_byte(word, 5),
     ]).1[0]
