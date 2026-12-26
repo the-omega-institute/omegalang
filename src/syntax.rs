@@ -4674,27 +4674,29 @@ fn operand_form(fold: bool) -> [u64; 3] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Child {
     Fetch, Apply, Extend(Op), Reject, Return, Resume, InvalidComparison,
-    Save(u64), Select(bool), Lane, Byte, Argument, Start(u64), Update,
+    Save(u64), Select(bool), Lane, Byte, Argument, Start, Update,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reduction {
     pub(crate) action: Child,
     pub(crate) consume: usize,
+    pub(crate) next: usize,
     pub(crate) kind: u64,
 }
 
 impl Reduction {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.kind == child_kind(self.action),
-        ensures r == if more { 0int } else { match self.action {
-            Child::Resume | Child::Select(_) | Child::Lane | Child::Byte | Child::Argument => 1,
-            Child::Start(_) | Child::Update => 2,
+        requires self.kind == child_kind(self.action), reply <= 3,
+        ensures r == match self.action {
+            Child::Resume | Child::Select(_) | Child::Byte => 1int,
+            Child::Lane | Child::Argument => if reply == 2 { 1int } else { 0 },
+            Child::Start | Child::Update => if reply == 2 { 2int } else { 0 },
             _ => 0,
-        } },
+        },
     ))]
-    pub(crate) fn exit(self, more: bool) -> u64 {
-        generated_terminal::omega_unwind([self.kind, more as u64]).1[0]
+    pub(crate) fn exit(self, reply: u64) -> u64 {
+        generated_terminal::omega_unwind([self.kind, reply]).1[0]
     }
 }
 
@@ -4711,7 +4713,7 @@ verus! {
             Child::Lane => 8,
             Child::Byte => 9,
             Child::Argument => 10,
-            Child::Start(_) => 11,
+            Child::Start => 11,
             Child::Update => 16,
             Child::Extend(Op::Add) => 17,
             Child::Extend(Op::Sub) => 18,
@@ -4739,7 +4741,7 @@ verus! {
         else if state == 7 { (Child::Lane,0) }
         else if state == 8 { (Child::Byte,0) }
         else if state == 9 { (Child::Argument,0) }
-        else if state == 10 { (Child::Start(11),0) }
+        else if state == 10 { (Child::Start,0) }
         else if state == 11 { (Child::Update,0) }
         else { (Child::Reject,0) }
     }
@@ -4747,16 +4749,17 @@ verus! {
 
 impl Cursor<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires 1 <= state <= 14,
+        requires 1 <= state <= 14, self.position + self.tokens.len() <= 4096,
         ensures (r.action,r.consume) == reduce_at(state,head_mark(self.tokens@,0),reg,pending,ready),
             r.kind == child_kind(r.action),
             r.consume <= self.tokens.len(), r.consume <= 1, (r.action is Fetch) == !ready,
+            r.next == self.position + r.consume,
     ))]
     pub(crate) fn reduction(&self, state: u64, reg: bool,
             pending: bool, ready: bool) -> Reduction {
         let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
-        let (_, [action,count]) = generated_expr::omega_reduction([
-            state, mark, reg as u64, pending as u64, ready as u64,
+        let (_, [action,count,next]) = generated_expr::omega_reduction([
+            state, mark, reg as u64, pending as u64, ready as u64, self.position as u64,
         ]);
         let [kind,arg] = generated_body::omega_child([action]).1;
         let step = match kind {
@@ -4769,14 +4772,14 @@ impl Cursor<'_> {
             8 => Child::Lane,
             9 => Child::Byte,
             10 => Child::Argument,
-            11 => Child::Start(arg),
+            11 => Child::Start,
             16 => Child::Update,
             17 => Child::Extend(Op::Add),
             18 => Child::Extend(Op::Sub),
             19 => Child::Apply,
             _ => Child::Fetch,
         };
-        Reduction { action: step, consume: count as usize, kind }
+        Reduction { action: step, consume: count as usize, next: next as usize, kind }
     }
 }
 
@@ -4914,13 +4917,14 @@ impl<'a> Lexical<'a> {
             r[0] == 1 ==> r[2] + 1 == done,
             r[0] == 3 ==> r[2] == done + 1,
             r[3] <= 2, r[3] != 0 ==> r[0] == 3,
+            r[6] == if r[0] == 3 { 11int } else { 0 },
             (r[3] == 1) == (r[3] != 0 && done == 0),
             r[4] == if r[3] == 1 { 1int } else { 0 },
             r[5] == if r[3] == 2 { 1int } else { 0 },
             (r[3] != 0) == (done < n && value.is_some()
                 && self.fold_ready(done,started,*value.unwrap())),
     ))]
-    fn fold_round(&self, n: usize, done: usize, value: Option<&Value>, started: u64) -> [u64;6] {
+    fn fold_round(&self, n: usize, done: usize, value: Option<&Value>, started: u64) -> [u64;7] {
         let [phase,width,room] = self.plan();
         let prior = match &self.current { None => 0, Some((i, _)) => *i as u64 };
         let (bits,words) = match value { None => (0,0), Some(v) => (v.bits as u64,v.lanes.len() as u64) };
@@ -5441,9 +5445,10 @@ impl Register {
                 && final(c).tokens@ == old(c).tokens@.skip(1),
             match r {
                 Err(e) => e is Scalar || e is Width || e is Comma || e is Literal || e is Capacity,
-                Ok(None) => final(self).lanes@ == old(self).lanes@.push(v.lanes[0])
+                Ok((reply,None)) => reply == 1 && final(self).lanes@ == old(self).lanes@.push(v.lanes[0])
                     && old(c).tokens[0].operand == 8,
-                Ok(Some(out)) => {
+                Ok((reply,Some(out))) => {
+                    &&& reply == 2
                     &&& old(c).tokens[0].operand == 10
                     &&& out.reg && out.bits == final(self).bits
                     &&& out.lanes@ == old(self).lanes@.push(v.lanes[0])
@@ -5451,7 +5456,7 @@ impl Register {
                 },
             },
     ))]
-    fn lane<'s>(&mut self, c: &mut Cursor<'_>, v: Value) -> Result<Option<Value>, ExprError<'s>> {
+    fn lane<'s>(&mut self, c: &mut Cursor<'_>, v: Value) -> Result<(u64,Option<Value>), ExprError<'s>> {
         let item = v.lanes[0];
         let n = match item { Atom::Const(n) => n, _ => 0 };
         let mark = if c.tokens.is_empty() { 0 } else { c.tokens[0].operand };
@@ -5469,11 +5474,11 @@ impl Register {
         self.literal = high;
         self.lanes.push(item);
         match end {
-            1 => Ok(None),
+            1 => Ok((end,None)),
             2 => {
                 let mut lanes = Vec::new();
                 std::mem::swap(&mut self.lanes, &mut lanes);
-                Ok(Some(Value { reg: true, bits, lanes }))
+                Ok((end,Some(Value { reg: true, bits, lanes })))
             }
             3 => Err(ExprError::Literal),
             _ => Err(ExprError::Capacity),
@@ -5602,7 +5607,7 @@ impl<'s> Expression<'s> {
             (plan.action,plan.consume) == reduce_at(old(self).frame.state,head_mark(old(c).tokens@,0),
                 value.reg,old(self).frame.pending.is_some(),true),
             plan.kind == child_kind(plan.action),
-            plan.consume <= old(c).tokens.len(), !(plan.action is Return),
+            plan.consume <= old(c).tokens.len(), plan.next == old(c).position + plan.consume, !(plan.action is Return),
             value.lanes.len() > 0, value.bits <= 4096,
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
@@ -5626,7 +5631,7 @@ impl<'s> Expression<'s> {
                     && final(self).frame.state == next && final(self).frame.pending.is_none()
                     && final(self).frame.work == old(self).frame.work,
                 Child::Select(eq) => matches!(r, Ok(ExprStep::Request(EvalRequest::Select(_,b,_))) if b == eq),
-                Child::Start(_) | Child::Update => match old(self).frame.work {
+                Child::Start | Child::Update => match old(self).frame.work {
                     Work::Fold(d,_,ty) => {
                         let mark = if d == 0 { 20u64 } else { 5 };
                         if !bindable(value,ty) {
@@ -5787,8 +5792,10 @@ impl<'s> Expression<'s> {
         let action = plan.action;
         if plan.consume != 0 {
             c.tokens = &c.tokens[plan.consume..];
-            c.position += plan.consume;
         }
+        c.position = plan.next;
+        // Forward the local transition reply to the production unwind rule.
+        let mut reply = 0;
         let step = match action {
             Child::Fetch | Child::Return => unreachable!(),
             Child::Apply | Child::Select(_) => {
@@ -5827,7 +5834,9 @@ impl<'s> Expression<'s> {
             }
             Child::Lane => {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };
-                match reg.lane(c, value)? {
+                let (event, completed) = reg.lane(c, value)?;
+                reply = event;
+                match completed {
                     Some(register) => ExprStep::Resume(register),
                     None => ExprStep::Read,
                 }
@@ -5867,16 +5876,20 @@ impl<'s> Expression<'s> {
                 }
                 match next {
                     Some(next) => {
+                        reply = 1;
                         f.work = Work::Argument(call, next);
                         ExprStep::NextArgument
                     }
-                    None => ExprStep::Request(EvalRequest::Inline(f.token,call)),
+                    None => {
+                        reply = 2;
+                        ExprStep::Request(EvalRequest::Inline(f.token,call))
+                    }
                 }
             }
-            Child::Start(_) | Child::Update => {
+            Child::Start | Child::Update => {
                 let Work::Fold(done, count, ty) = f.work else { unreachable!() };
                 let typed = value.typed(ty);
-                let [event,mark,index,copy_action,dest,source] =
+                let [event,mark,index,copy_action,dest,source,state] =
                     scope.fold_round(count,done,typed.as_ref(),started);
                 if event == 0 { return Err(ExprError::Seed); }
                 if event == 1 { return Err(ExprError::Update(index as usize)); }
@@ -5884,9 +5897,10 @@ impl<'s> Expression<'s> {
                 if c.take(1, Slot::Operand(mark)).is_err() {
                     return Err(ExprError::Mark(mark,0));
                 }
+                reply = event;
                 if event == 3 {
                     f.work = Work::Fold(index as usize, count, ty);
-                    if let Child::Start(next) = action { f.state = next; }
+                    f.state = state;
                     ExprStep::Fold(Some(FoldCopy {
                         round: done, next: index, action: copy_action, dest: dest as usize, source: source as usize,
                     }), value)
@@ -5895,8 +5909,7 @@ impl<'s> Expression<'s> {
                 }
             }
         };
-        let more = matches!(step, ExprStep::Read | ExprStep::NextArgument | ExprStep::Fold(Some(_), _));
-        let exit = plan.exit(more);
+        let exit = plan.exit(reply);
         if exit != 0 {
             self.restore();
         }
@@ -6884,7 +6897,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             }),
             verus_proof_expr!(stack.parents.len() <= path@.len()
                 && stack.parents@ == path@.take(stack.parents.len() as int)),
-            body.position <= c.position, started <= 64,
+            body.position <= c.position, c.position + c.tokens.len() <= 4096, started <= 64,
         ]);
         // Without reading or advancing the fold, a reduction either asks for an
         // operand, pops a frame, or finishes the pending operation in this frame.

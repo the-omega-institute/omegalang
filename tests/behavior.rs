@@ -7892,19 +7892,21 @@ fn expression_reduction_owns_only_its_separators() {
                     (_, 7) => (Lane, 0),
                     (_, 8) => (Byte, 0),
                     (_, 9) => (Argument, 0),
-                    (_, 10) => (Start(11), 0),
+                    (_, 10) => (Start, 0),
                     (_, 11) => (Update, 0),
                     _ => (Reject, 0),
                 };
                 let plan = c.reduction(state,reg,pending,ready);
                 assert_eq!((plan.action,plan.consume), expected,
                     "{text:?} in state {state}, flags {flags}");
-                assert_eq!(plan.exit(true), 0);
-                assert_eq!(plan.exit(false), match expected.0 {
-                    Resume | Select(_) | Lane | Byte | Argument => 1,
-                    Start(_) | Update => 2,
-                    _ => 0,
-                });
+                assert_eq!(plan.next, c.position + expected.1);
+                for reply in 0..=3 {
+                    assert_eq!(plan.exit(reply), match (expected.0,reply) {
+                        (Resume | Select(_) | Byte, _) | (Lane | Argument, 2) => 1,
+                        (Start | Update, 2) => 2,
+                        _ => 0,
+                    });
+                }
             }
         }
     }
@@ -14488,18 +14490,19 @@ fn fold_accumulator_as_an_index_tracks_only_the_previous_round() {
 fn fold_binding_rejects_stale_rounds_and_wrong_widths() {
     use column::ir::generated_terminal::omega_fold_round;
     let resume = |[i,started,phase,prior,room,width,bits,words]: [u64;8]| {
-        let (active,[event,mark,next,action,dest,source]) = omega_fold_round([
+        let (active,[event,mark,next,action,dest,source,state]) = omega_fold_round([
             64,i,1,started,phase,prior,room,width,bits,words,
         ]);
         assert_eq!((event,mark), (3, if i == 0 { 20 } else { 5 }));
+        assert_eq!(state, 11);
         (active,[action,next,dest,source])
     };
     // A new fold need not inherit the previous span's cursor.
     assert_eq!(resume([0, 64, 1, 0, 1, 4, 4, 3]), (true, [1, 1, 1, 0]));
     assert_eq!(resume([63, 63, 2, 62, 1, 64, 64, 1]), (true, [2, 64, 0, 1]));
-    assert_eq!(omega_fold_round([64,64,1,64,2,63,1,64,64,1]).1, [2,5,65,0,0,0]);
-    assert_eq!(omega_fold_round([64,0,0,0,1,0,1,8,0,0]).1, [0,20,0,0,0,0]);
-    assert_eq!(omega_fold_round([64,64,0,64,2,63,1,64,0,0]).1, [1,5,63,0,0,0]);
+    assert_eq!(omega_fold_round([64,64,1,64,2,63,1,64,64,1]).1, [2,5,65,0,0,0,0]);
+    assert_eq!(omega_fold_round([64,0,0,0,1,0,1,8,0,0]).1, [0,20,0,0,0,0,0]);
+    assert_eq!(omega_fold_round([64,64,0,64,2,63,1,64,0,0]).1, [1,5,63,0,0,0,0]);
     for args in [
         [1, 1, 2, 1, 1, 4, 4, 3], // repeated accumulator
         [2, 2, 2, 0, 1, 4, 4, 3], // missing accumulator

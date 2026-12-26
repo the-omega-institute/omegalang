@@ -385,7 +385,8 @@ together. It uses the [Omega rules](bootstrap/operand.omega) to distinguish
 a call, a whole value, a lane and a subscript. Verus checks the consumed
 tokens, operand sources, saved stack prefix and operand order. One loop
 uses [reduction](bootstrap/expr.omega) to read an operand, apply
-pending arithmetic, or check a delimiter. For `x + (y - z)`, the outer
+pending arithmetic, or check a delimiter. It also supplies the absolute
+token position after the step. For `x + (y - z)`, the outer
 addition must wait for the grouped value. Rust holds the stack and
 passes the typed operands to the evaluator. Without reading tokens or advancing a fold,
 each step requests an operand, removes a parent or clears a pending
@@ -396,7 +397,8 @@ For a nested `select`, [child](bootstrap/body.omega) tells the parser
 which state to save and whether the closing comparison uses `<=` or `==`.
 For example, `select(3==4,7,0)` must return 0. Losing the comparison
 and using `<=` would return 7. [unwind](bootstrap/terminal.omega) uses the
-executed action and whether that frame still needs an operand. A byte lookup
+executed action and the register, call, or fold reply to decide when to
+restore a parent. A byte lookup
 inside a fold closes its own frame. An intermediate fold update keeps the
 fold frame active. The final update restores the parent and releases both
 local names before the parent resumes. Verus checks that every successful
@@ -446,7 +448,7 @@ rejects a hidden export before checking whether its body loops or has
 two exits. Both errors precede argument parsing.
 
 [fold_round](bootstrap/terminal.omega) selects the value diagnostic,
-delimiter, next round, and cursor copy together. An invalid seed takes
+delimiter, next round, cursor copy and continuing frame state together. An invalid seed takes
 precedence over a missing `=>`. Writing `i` to a one-bit accumulator
 reports round 2 even if the closing `)` is missing. After matching the
 delimiter, the host saves the first body cursor, rewinds and replaces the
