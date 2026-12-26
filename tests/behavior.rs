@@ -1201,7 +1201,7 @@ fn subtraction_and_local_checks_use_only_their_own_evidence() {
             let source = OrderSource::Node(0,node);
             assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),1+u64::from(high)));
             assert_eq!(&plan.words[..plan.used], &[x,y,c]);
-            assert_eq!(plan.comparison.probe, u64::from(op == Sub));
+            assert_eq!(plan.comparison.query, if op == Add { 0 } else if high { 3 } else { 2 });
             assert!(!decide(plan.comparison,operands,source,false));
             assert_eq!(decide(plan.comparison,operands,source,true),op == Sub);
         }
@@ -1209,7 +1209,7 @@ fn subtraction_and_local_checks_use_only_their_own_evidence() {
         let plan = column::inspect(node);
         assert_eq!((plan.sub,plan.form),(u64::from(op == Sub),0));
         assert_eq!(&plan.words[..plan.used], &[x,y]);
-        assert_eq!(plan.comparison.probe, if op == Sub { 2 } else { 0 });
+        assert_eq!(plan.comparison.query, u64::from(op == Sub));
         assert!(!decide(plan.comparison,operands,OrderSource::Node(0,node),false));
     }
     for call in [false,true] {

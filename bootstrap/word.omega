@@ -59,21 +59,19 @@ fn sum_term(n:U64,m:U64) -> U64
     return select(n==m,1,0);
 }
 
-// Query kind, probe (2 tries cancellation first), lower and upper slots.
+// Query kind and lower and upper slots.
 // For x-y-c require y+c <= x. Calls (7), other checks (8), premises
 // and guards (9,10) carry their comparison in the written order.
-fn inspection(tag:U64) -> Reg[4]
+fn inspection(tag:U64) -> Reg[3]
     witness(tag=4) requires tag<=10
     ensures result==[select(tag==3,1,select(tag==4,2,select(tag==5,3,
         select(tag==7,4,select(tag==8,3,0))))),
-        select(tag==3,2,select(tag==4,1,select(tag==5,1,select(tag==7,1,select(tag==8,1,0))))),
         select(tag<=2,0,select(tag<=5,1,0)),select(tag<=2,1,select(tag<=5,0,1))]
 {
     let low=select(tag<=2,0,select(tag<=5,1,0));
     let check=select(tag==7,4,select(tag==8,3,0));
     let query=select(tag==3,1,select(tag==4,2,select(tag==5,3,check)));
-    let probe=select(tag==3,2,select(tag==4,1,select(tag==5,1,select(tag==7,1,select(tag==8,1,0)))));
-    return [query,probe,low,select(tag<=2,1,select(tag<=5,0,1))];
+    return [query,low,select(tag<=2,1,select(tag<=5,0,1))];
 }
 
 // Only exact body subtractions and calls may request an indirect path.
@@ -106,32 +104,33 @@ fn order_link(seen:U64,here:Reg[2],goal:Reg[2],a:Reg[2],b:Reg[2]) -> U64
     return select(seen<=0,next,0);
 }
 
-// Prove a + carry <= b for every possible incoming borrow.
-// Even identical operands do not cover the upper endpoint of [0,1].
-fn covered(a:Reg[2],b:Reg[2],premise:U64,guard:U64,small:Reg[2],large:Reg[2],carry:Reg[2]) -> U64
-    witness(a=[0,1],b=[0,0],premise=0,guard=0,small=[1,5],large=[5,8],carry=[0,1])
-    requires a[0]<=2 && b[0]<=2 && premise<=1 && guard<=1
-    ensures result==select(carry[1]<=0,select(small[1]<=large[0],1,select(premise==1,1,
-        select(guard==1,1,select(a[0]==b[0],select(a[1]==b[1],1,0),0)))),
-        select(carry[1]==1,select(large[0]<=small[1],0,1),0))
+// Intervals or identical sources can settle the query before reading a table.
+// An unknown incoming bit needs a strict gap between the endpoints.
+fn covered(a:Reg[2],b:Reg[2],top:U64,bottom:U64,carry:U64) -> U64
+    witness(a=[0,1],b=[0,0],top=5,bottom=5,carry=1)
+    requires a[0]<=2 && b[0]<=2
+    ensures result==select(carry==0,select(top<=bottom,1,same_key(a,b)),
+        select(carry==1,select(bottom<=top,0,1),0))
 {
-    let same=same_key(a,b);
-    let direct=select(premise==1,1,select(guard==1,1,same));
-    return select(carry[1]<=0,select(small[1]<=large[0],1,direct),select(carry[1]==1,select(large[0]<=small[1],0,1),0));
+    return select(carry==0,select(top<=bottom,1,same_key(a,b)),select(carry==1,select(bottom<=top,0,1),0));
 }
 
-// Direct answer (0), path (2), premise borrow (3), then guard borrow (4).
-fn evidence(query:U64,phase:U64,found:U64) -> U64
-    witness(query=2,phase=3,found=0)
-    requires query<=4 && phase<=4 && found<=1
-    ensures result==select(phase==0,select(query==0,0,select(found==1,1,
-        select(query==2,3,select(query==3,0,2)))),
-        select(phase==2,select(found==1,5,0),select(found==1,6,select(phase==3,4,0))))
+// After the interval and identity check, a known zero carry allows two
+// direct lookups. A miss can request a path or a matching zero borrow.
+// 0 reject, 1 accept, 2 premise, 3 guard, 4 path, 5 premise borrow,
+// 6 guard borrow. The reply names the request just completed.
+fn evidence(query:U64,phase:U64,found:U64,carry:U64) -> U64
+    witness(query=2,phase=5,found=0,carry=1)
+    requires query<=4 && phase<=6 && found<=1
+    ensures result==select(query==0,0,select(found==1,1,select(phase==0,
+        select(carry==0,2,select(query==2,5,select(query==1,4,select(query==4,4,0)))),
+        select(phase==2,3,select(phase==3,select(query==2,5,
+            select(query==1,4,select(query==4,4,0))),select(phase==5,6,0))))))
 {
-    let query_next=select(query==2,3,select(query==3,0,2));
-    let direct=select(query==0,0,select(found==1,1,query_next));
-    let borrow=select(found==1,6,select(phase==3,4,0));
-    return select(phase==0,direct,select(phase==2,select(found==1,5,0),borrow));
+    let fallback=select(query==2,5,select(query==1,4,select(query==4,4,0)));
+    let first=select(carry==0,2,fallback);
+    let miss=select(phase==0,first,select(phase==2,3,select(phase==3,fallback,select(phase==5,6,0))));
+    return select(query==0,0,select(found==1,1,miss));
 }
 
 // Only an exact sum in the checked prefix can supply the other addend.
