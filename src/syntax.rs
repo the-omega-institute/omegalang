@@ -4379,7 +4379,7 @@ fn contract_commit(phase: u64, count: usize, expected: usize, actual: usize, nod
 ))]
 pub fn shifted_literal(value: u64, amount: u64) -> Option<u64> {
     let [valid, count, bits] = generated_layout::omega_shift_plan([amount]).1;
-    let cap = width_mask(bits);
+    let cap = limit(bits as u16);
     #[cfg(verus_keep_ghost)]
     proof! {
         if amount < 64 {
@@ -7606,15 +7606,35 @@ pub fn input_step(ty: Type, first: usize, pos: usize, given: bool, written: usiz
         !reg && pos + 1 == words ==> 64 * pos + r == bits,
 ))]
 pub fn live_width(reg: bool, bits: u16, words: usize, pos: usize) -> u16 {
-    let (_, [subtract, operand]) = generated_decl::omega_live([
-        reg as u64, bits as u64, words as u64, pos as u64,
-    ]);
-    let width = if subtract == 0 {
-        operand
-    } else {
-        generated_operand::omega_word_tail([bits as u64, operand]).1[0]
-    };
-    width as u16
+    let r = generated_layout::omega_lane_width([reg as u64,bits as u64,words as u64,pos as u64]).1[0];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if !reg && pos + 1 == words {
+            let n = bits as int - 1;
+            let a = if 2048 <= n { n - 2048 } else { n };
+            let b = if 1024 <= a { a - 1024 } else { a };
+            let c = if 512 <= b { b - 512 } else { b };
+            let d = if 256 <= c { c - 256 } else { c };
+            let e = if 128 <= d { d - 128 } else { d };
+            let f = if 64 <= e { e - 64 } else { e };
+            assert(0 <= a < 2048 && 0 <= b < 1024 && 0 <= c < 512 &&
+                0 <= d < 256 && 0 <= e < 128 && 0 <= f < 64);
+            assert(r == f + 1);
+            assert(a % 64 == n % 64 && b % 64 == a % 64 &&
+                c % 64 == b % 64 && d % 64 == c % 64 &&
+                e % 64 == d % 64 && f % 64 == e % 64) by(nonlinear_arith)
+                requires a == if 2048 <= n { n - 2048 } else { n },
+                    b == if 1024 <= a { a - 1024 } else { a },
+                    c == if 512 <= b { b - 512 } else { b },
+                    d == if 256 <= c { c - 256 } else { c },
+                    e == if 128 <= d { d - 128 } else { d },
+                    f == if 64 <= e { e - 64 } else { e };
+            assert(n % 64 == n - 64*pos) by(nonlinear_arith)
+                requires 64*pos <= n < 64*pos + 64;
+            assert(64*pos + r == bits);
+        }
+    }
+    r as u16
 }
 
 #[cfg(verus_keep_ghost)]
@@ -7637,95 +7657,102 @@ verus! {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires bits <= 64,
-    ensures r == word_cap(bits as u16),
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires kind <= 3,
+    ensures result[0] == if kind == 0 { if bits < 64 { 1int } else { 0 } } else { kind + 1 },
+        result[1] == 0,
+        result[2] == if kind == 0 { word_cap(bits) } else if kind == 1 { index } else { 0 },
 ))]
-fn width_mask(bits: u64) -> u64 {
-    let value = generated_layout::omega_width_mask([bits]).1[0];
+fn word_bound(kind: u64, bits: u16, index: u64) -> [u64;3] {
+    let result = generated_layout::omega_word_bound([kind,bits as u64,index]).1;
     #[cfg(verus_keep_ghost)]
     proof! {
-        let b = bits as u16;
-        assert(b as u64 == bits);
-        match b {
-            0 => { assert(value == word_cap(b)); },
-            1 => { assert(u64::MAX >> 63u16 == 1u64) by(bit_vector); assert(value == 1u64); assert(word_cap(b) == value); },
-            2 => { assert(u64::MAX >> 62u16 == 3u64) by(bit_vector); assert(value == 3u64); assert(word_cap(b) == value); },
-            3 => { assert(u64::MAX >> 61u16 == 7u64) by(bit_vector); assert(value == 7u64); assert(word_cap(b) == value); },
-            4 => { assert(u64::MAX >> 60u16 == 15u64) by(bit_vector); assert(value == 15u64); assert(word_cap(b) == value); },
-            5 => { assert(u64::MAX >> 59u16 == 31u64) by(bit_vector); assert(value == 31u64); assert(word_cap(b) == value); },
-            6 => { assert(u64::MAX >> 58u16 == 63u64) by(bit_vector); assert(value == 63u64); assert(word_cap(b) == value); },
-            7 => { assert(u64::MAX >> 57u16 == 127u64) by(bit_vector); assert(value == 127u64); assert(word_cap(b) == value); },
-            8 => { assert(u64::MAX >> 56u16 == 255u64) by(bit_vector); assert(value == 255u64); assert(word_cap(b) == value); },
-            9 => { assert(u64::MAX >> 55u16 == 511u64) by(bit_vector); assert(value == 511u64); assert(word_cap(b) == value); },
-            10 => { assert(u64::MAX >> 54u16 == 1023u64) by(bit_vector); assert(value == 1023u64); assert(word_cap(b) == value); },
-            11 => { assert(u64::MAX >> 53u16 == 2047u64) by(bit_vector); assert(value == 2047u64); assert(word_cap(b) == value); },
-            12 => { assert(u64::MAX >> 52u16 == 4095u64) by(bit_vector); assert(value == 4095u64); assert(word_cap(b) == value); },
-            13 => { assert(u64::MAX >> 51u16 == 8191u64) by(bit_vector); assert(value == 8191u64); assert(word_cap(b) == value); },
-            14 => { assert(u64::MAX >> 50u16 == 16383u64) by(bit_vector); assert(value == 16383u64); assert(word_cap(b) == value); },
-            15 => { assert(u64::MAX >> 49u16 == 32767u64) by(bit_vector); assert(value == 32767u64); assert(word_cap(b) == value); },
-            16 => { assert(u64::MAX >> 48u16 == 65535u64) by(bit_vector); assert(value == 65535u64); assert(word_cap(b) == value); },
-            17 => { assert(u64::MAX >> 47u16 == 131071u64) by(bit_vector); assert(value == 131071u64); assert(word_cap(b) == value); },
-            18 => { assert(u64::MAX >> 46u16 == 262143u64) by(bit_vector); assert(value == 262143u64); assert(word_cap(b) == value); },
-            19 => { assert(u64::MAX >> 45u16 == 524287u64) by(bit_vector); assert(value == 524287u64); assert(word_cap(b) == value); },
-            20 => { assert(u64::MAX >> 44u16 == 1048575u64) by(bit_vector); assert(value == 1048575u64); assert(word_cap(b) == value); },
-            21 => { assert(u64::MAX >> 43u16 == 2097151u64) by(bit_vector); assert(value == 2097151u64); assert(word_cap(b) == value); },
-            22 => { assert(u64::MAX >> 42u16 == 4194303u64) by(bit_vector); assert(value == 4194303u64); assert(word_cap(b) == value); },
-            23 => { assert(u64::MAX >> 41u16 == 8388607u64) by(bit_vector); assert(value == 8388607u64); assert(word_cap(b) == value); },
-            24 => { assert(u64::MAX >> 40u16 == 16777215u64) by(bit_vector); assert(value == 16777215u64); assert(word_cap(b) == value); },
-            25 => { assert(u64::MAX >> 39u16 == 33554431u64) by(bit_vector); assert(value == 33554431u64); assert(word_cap(b) == value); },
-            26 => { assert(u64::MAX >> 38u16 == 67108863u64) by(bit_vector); assert(value == 67108863u64); assert(word_cap(b) == value); },
-            27 => { assert(u64::MAX >> 37u16 == 134217727u64) by(bit_vector); assert(value == 134217727u64); assert(word_cap(b) == value); },
-            28 => { assert(u64::MAX >> 36u16 == 268435455u64) by(bit_vector); assert(value == 268435455u64); assert(word_cap(b) == value); },
-            29 => { assert(u64::MAX >> 35u16 == 536870911u64) by(bit_vector); assert(value == 536870911u64); assert(word_cap(b) == value); },
-            30 => { assert(u64::MAX >> 34u16 == 1073741823u64) by(bit_vector); assert(value == 1073741823u64); assert(word_cap(b) == value); },
-            31 => { assert(u64::MAX >> 33u16 == 2147483647u64) by(bit_vector); assert(value == 2147483647u64); assert(word_cap(b) == value); },
-            32 => { assert(u64::MAX >> 32u16 == 4294967295u64) by(bit_vector); assert(value == 4294967295u64); assert(word_cap(b) == value); },
-            33 => { assert(u64::MAX >> 31u16 == 8589934591u64) by(bit_vector); assert(value == 8589934591u64); assert(word_cap(b) == value); },
-            34 => { assert(u64::MAX >> 30u16 == 17179869183u64) by(bit_vector); assert(value == 17179869183u64); assert(word_cap(b) == value); },
-            35 => { assert(u64::MAX >> 29u16 == 34359738367u64) by(bit_vector); assert(value == 34359738367u64); assert(word_cap(b) == value); },
-            36 => { assert(u64::MAX >> 28u16 == 68719476735u64) by(bit_vector); assert(value == 68719476735u64); assert(word_cap(b) == value); },
-            37 => { assert(u64::MAX >> 27u16 == 137438953471u64) by(bit_vector); assert(value == 137438953471u64); assert(word_cap(b) == value); },
-            38 => { assert(u64::MAX >> 26u16 == 274877906943u64) by(bit_vector); assert(value == 274877906943u64); assert(word_cap(b) == value); },
-            39 => { assert(u64::MAX >> 25u16 == 549755813887u64) by(bit_vector); assert(value == 549755813887u64); assert(word_cap(b) == value); },
-            40 => { assert(u64::MAX >> 24u16 == 1099511627775u64) by(bit_vector); assert(value == 1099511627775u64); assert(word_cap(b) == value); },
-            41 => { assert(u64::MAX >> 23u16 == 2199023255551u64) by(bit_vector); assert(value == 2199023255551u64); assert(word_cap(b) == value); },
-            42 => { assert(u64::MAX >> 22u16 == 4398046511103u64) by(bit_vector); assert(value == 4398046511103u64); assert(word_cap(b) == value); },
-            43 => { assert(u64::MAX >> 21u16 == 8796093022207u64) by(bit_vector); assert(value == 8796093022207u64); assert(word_cap(b) == value); },
-            44 => { assert(u64::MAX >> 20u16 == 17592186044415u64) by(bit_vector); assert(value == 17592186044415u64); assert(word_cap(b) == value); },
-            45 => { assert(u64::MAX >> 19u16 == 35184372088831u64) by(bit_vector); assert(value == 35184372088831u64); assert(word_cap(b) == value); },
-            46 => { assert(u64::MAX >> 18u16 == 70368744177663u64) by(bit_vector); assert(value == 70368744177663u64); assert(word_cap(b) == value); },
-            47 => { assert(u64::MAX >> 17u16 == 140737488355327u64) by(bit_vector); assert(value == 140737488355327u64); assert(word_cap(b) == value); },
-            48 => { assert(u64::MAX >> 16u16 == 281474976710655u64) by(bit_vector); assert(value == 281474976710655u64); assert(word_cap(b) == value); },
-            49 => { assert(u64::MAX >> 15u16 == 562949953421311u64) by(bit_vector); assert(value == 562949953421311u64); assert(word_cap(b) == value); },
-            50 => { assert(u64::MAX >> 14u16 == 1125899906842623u64) by(bit_vector); assert(value == 1125899906842623u64); assert(word_cap(b) == value); },
-            51 => { assert(u64::MAX >> 13u16 == 2251799813685247u64) by(bit_vector); assert(value == 2251799813685247u64); assert(word_cap(b) == value); },
-            52 => { assert(u64::MAX >> 12u16 == 4503599627370495u64) by(bit_vector); assert(value == 4503599627370495u64); assert(word_cap(b) == value); },
-            53 => { assert(u64::MAX >> 11u16 == 9007199254740991u64) by(bit_vector); assert(value == 9007199254740991u64); assert(word_cap(b) == value); },
-            54 => { assert(u64::MAX >> 10u16 == 18014398509481983u64) by(bit_vector); assert(value == 18014398509481983u64); assert(word_cap(b) == value); },
-            55 => { assert(u64::MAX >> 9u16 == 36028797018963967u64) by(bit_vector); assert(value == 36028797018963967u64); assert(word_cap(b) == value); },
-            56 => { assert(u64::MAX >> 8u16 == 72057594037927935u64) by(bit_vector); assert(value == 72057594037927935u64); assert(word_cap(b) == value); },
-            57 => { assert(u64::MAX >> 7u16 == 144115188075855871u64) by(bit_vector); assert(value == 144115188075855871u64); assert(word_cap(b) == value); },
-            58 => { assert(u64::MAX >> 6u16 == 288230376151711743u64) by(bit_vector); assert(value == 288230376151711743u64); assert(word_cap(b) == value); },
-            59 => { assert(u64::MAX >> 5u16 == 576460752303423487u64) by(bit_vector); assert(value == 576460752303423487u64); assert(word_cap(b) == value); },
-            60 => { assert(u64::MAX >> 4u16 == 1152921504606846975u64) by(bit_vector); assert(value == 1152921504606846975u64); assert(word_cap(b) == value); },
-            61 => { assert(u64::MAX >> 3u16 == 2305843009213693951u64) by(bit_vector); assert(value == 2305843009213693951u64); assert(word_cap(b) == value); },
-            62 => { assert(u64::MAX >> 2u16 == 4611686018427387903u64) by(bit_vector); assert(value == 4611686018427387903u64); assert(word_cap(b) == value); },
-            63 => { assert(u64::MAX >> 1u16 == 9223372036854775807u64) by(bit_vector); assert(value == 9223372036854775807u64); assert(word_cap(b) == value); },
-            64 => { assert(u64::MAX >> 0u16 == 18446744073709551615u64) by(bit_vector); assert(value == 18446744073709551615u64); assert(word_cap(b) == value); },
-            _ => { assert(false); },
+        if kind == 0 {
+            if bits > 64 {
+                assert(result[2] == 0);
+            } else {
+                let b = bits;
+                let value = result[2];
+                match b {
+                    0 => { assert(value == word_cap(b)); },
+                    1 => { assert(u64::MAX >> 63u16 == 1u64) by(bit_vector); assert(value == 1u64); assert(word_cap(b) == value); },
+                    2 => { assert(u64::MAX >> 62u16 == 3u64) by(bit_vector); assert(value == 3u64); assert(word_cap(b) == value); },
+                    3 => { assert(u64::MAX >> 61u16 == 7u64) by(bit_vector); assert(value == 7u64); assert(word_cap(b) == value); },
+                    4 => { assert(u64::MAX >> 60u16 == 15u64) by(bit_vector); assert(value == 15u64); assert(word_cap(b) == value); },
+                    5 => { assert(u64::MAX >> 59u16 == 31u64) by(bit_vector); assert(value == 31u64); assert(word_cap(b) == value); },
+                    6 => { assert(u64::MAX >> 58u16 == 63u64) by(bit_vector); assert(value == 63u64); assert(word_cap(b) == value); },
+                    7 => { assert(u64::MAX >> 57u16 == 127u64) by(bit_vector); assert(value == 127u64); assert(word_cap(b) == value); },
+                    8 => { assert(u64::MAX >> 56u16 == 255u64) by(bit_vector); assert(value == 255u64); assert(word_cap(b) == value); },
+                    9 => { assert(u64::MAX >> 55u16 == 511u64) by(bit_vector); assert(value == 511u64); assert(word_cap(b) == value); },
+                    10 => { assert(u64::MAX >> 54u16 == 1023u64) by(bit_vector); assert(value == 1023u64); assert(word_cap(b) == value); },
+                    11 => { assert(u64::MAX >> 53u16 == 2047u64) by(bit_vector); assert(value == 2047u64); assert(word_cap(b) == value); },
+                    12 => { assert(u64::MAX >> 52u16 == 4095u64) by(bit_vector); assert(value == 4095u64); assert(word_cap(b) == value); },
+                    13 => { assert(u64::MAX >> 51u16 == 8191u64) by(bit_vector); assert(value == 8191u64); assert(word_cap(b) == value); },
+                    14 => { assert(u64::MAX >> 50u16 == 16383u64) by(bit_vector); assert(value == 16383u64); assert(word_cap(b) == value); },
+                    15 => { assert(u64::MAX >> 49u16 == 32767u64) by(bit_vector); assert(value == 32767u64); assert(word_cap(b) == value); },
+                    16 => { assert(u64::MAX >> 48u16 == 65535u64) by(bit_vector); assert(value == 65535u64); assert(word_cap(b) == value); },
+                    17 => { assert(u64::MAX >> 47u16 == 131071u64) by(bit_vector); assert(value == 131071u64); assert(word_cap(b) == value); },
+                    18 => { assert(u64::MAX >> 46u16 == 262143u64) by(bit_vector); assert(value == 262143u64); assert(word_cap(b) == value); },
+                    19 => { assert(u64::MAX >> 45u16 == 524287u64) by(bit_vector); assert(value == 524287u64); assert(word_cap(b) == value); },
+                    20 => { assert(u64::MAX >> 44u16 == 1048575u64) by(bit_vector); assert(value == 1048575u64); assert(word_cap(b) == value); },
+                    21 => { assert(u64::MAX >> 43u16 == 2097151u64) by(bit_vector); assert(value == 2097151u64); assert(word_cap(b) == value); },
+                    22 => { assert(u64::MAX >> 42u16 == 4194303u64) by(bit_vector); assert(value == 4194303u64); assert(word_cap(b) == value); },
+                    23 => { assert(u64::MAX >> 41u16 == 8388607u64) by(bit_vector); assert(value == 8388607u64); assert(word_cap(b) == value); },
+                    24 => { assert(u64::MAX >> 40u16 == 16777215u64) by(bit_vector); assert(value == 16777215u64); assert(word_cap(b) == value); },
+                    25 => { assert(u64::MAX >> 39u16 == 33554431u64) by(bit_vector); assert(value == 33554431u64); assert(word_cap(b) == value); },
+                    26 => { assert(u64::MAX >> 38u16 == 67108863u64) by(bit_vector); assert(value == 67108863u64); assert(word_cap(b) == value); },
+                    27 => { assert(u64::MAX >> 37u16 == 134217727u64) by(bit_vector); assert(value == 134217727u64); assert(word_cap(b) == value); },
+                    28 => { assert(u64::MAX >> 36u16 == 268435455u64) by(bit_vector); assert(value == 268435455u64); assert(word_cap(b) == value); },
+                    29 => { assert(u64::MAX >> 35u16 == 536870911u64) by(bit_vector); assert(value == 536870911u64); assert(word_cap(b) == value); },
+                    30 => { assert(u64::MAX >> 34u16 == 1073741823u64) by(bit_vector); assert(value == 1073741823u64); assert(word_cap(b) == value); },
+                    31 => { assert(u64::MAX >> 33u16 == 2147483647u64) by(bit_vector); assert(value == 2147483647u64); assert(word_cap(b) == value); },
+                    32 => { assert(u64::MAX >> 32u16 == 4294967295u64) by(bit_vector); assert(value == 4294967295u64); assert(word_cap(b) == value); },
+                    33 => { assert(u64::MAX >> 31u16 == 8589934591u64) by(bit_vector); assert(value == 8589934591u64); assert(word_cap(b) == value); },
+                    34 => { assert(u64::MAX >> 30u16 == 17179869183u64) by(bit_vector); assert(value == 17179869183u64); assert(word_cap(b) == value); },
+                    35 => { assert(u64::MAX >> 29u16 == 34359738367u64) by(bit_vector); assert(value == 34359738367u64); assert(word_cap(b) == value); },
+                    36 => { assert(u64::MAX >> 28u16 == 68719476735u64) by(bit_vector); assert(value == 68719476735u64); assert(word_cap(b) == value); },
+                    37 => { assert(u64::MAX >> 27u16 == 137438953471u64) by(bit_vector); assert(value == 137438953471u64); assert(word_cap(b) == value); },
+                    38 => { assert(u64::MAX >> 26u16 == 274877906943u64) by(bit_vector); assert(value == 274877906943u64); assert(word_cap(b) == value); },
+                    39 => { assert(u64::MAX >> 25u16 == 549755813887u64) by(bit_vector); assert(value == 549755813887u64); assert(word_cap(b) == value); },
+                    40 => { assert(u64::MAX >> 24u16 == 1099511627775u64) by(bit_vector); assert(value == 1099511627775u64); assert(word_cap(b) == value); },
+                    41 => { assert(u64::MAX >> 23u16 == 2199023255551u64) by(bit_vector); assert(value == 2199023255551u64); assert(word_cap(b) == value); },
+                    42 => { assert(u64::MAX >> 22u16 == 4398046511103u64) by(bit_vector); assert(value == 4398046511103u64); assert(word_cap(b) == value); },
+                    43 => { assert(u64::MAX >> 21u16 == 8796093022207u64) by(bit_vector); assert(value == 8796093022207u64); assert(word_cap(b) == value); },
+                    44 => { assert(u64::MAX >> 20u16 == 17592186044415u64) by(bit_vector); assert(value == 17592186044415u64); assert(word_cap(b) == value); },
+                    45 => { assert(u64::MAX >> 19u16 == 35184372088831u64) by(bit_vector); assert(value == 35184372088831u64); assert(word_cap(b) == value); },
+                    46 => { assert(u64::MAX >> 18u16 == 70368744177663u64) by(bit_vector); assert(value == 70368744177663u64); assert(word_cap(b) == value); },
+                    47 => { assert(u64::MAX >> 17u16 == 140737488355327u64) by(bit_vector); assert(value == 140737488355327u64); assert(word_cap(b) == value); },
+                    48 => { assert(u64::MAX >> 16u16 == 281474976710655u64) by(bit_vector); assert(value == 281474976710655u64); assert(word_cap(b) == value); },
+                    49 => { assert(u64::MAX >> 15u16 == 562949953421311u64) by(bit_vector); assert(value == 562949953421311u64); assert(word_cap(b) == value); },
+                    50 => { assert(u64::MAX >> 14u16 == 1125899906842623u64) by(bit_vector); assert(value == 1125899906842623u64); assert(word_cap(b) == value); },
+                    51 => { assert(u64::MAX >> 13u16 == 2251799813685247u64) by(bit_vector); assert(value == 2251799813685247u64); assert(word_cap(b) == value); },
+                    52 => { assert(u64::MAX >> 12u16 == 4503599627370495u64) by(bit_vector); assert(value == 4503599627370495u64); assert(word_cap(b) == value); },
+                    53 => { assert(u64::MAX >> 11u16 == 9007199254740991u64) by(bit_vector); assert(value == 9007199254740991u64); assert(word_cap(b) == value); },
+                    54 => { assert(u64::MAX >> 10u16 == 18014398509481983u64) by(bit_vector); assert(value == 18014398509481983u64); assert(word_cap(b) == value); },
+                    55 => { assert(u64::MAX >> 9u16 == 36028797018963967u64) by(bit_vector); assert(value == 36028797018963967u64); assert(word_cap(b) == value); },
+                    56 => { assert(u64::MAX >> 8u16 == 72057594037927935u64) by(bit_vector); assert(value == 72057594037927935u64); assert(word_cap(b) == value); },
+                    57 => { assert(u64::MAX >> 7u16 == 144115188075855871u64) by(bit_vector); assert(value == 144115188075855871u64); assert(word_cap(b) == value); },
+                    58 => { assert(u64::MAX >> 6u16 == 288230376151711743u64) by(bit_vector); assert(value == 288230376151711743u64); assert(word_cap(b) == value); },
+                    59 => { assert(u64::MAX >> 5u16 == 576460752303423487u64) by(bit_vector); assert(value == 576460752303423487u64); assert(word_cap(b) == value); },
+                    60 => { assert(u64::MAX >> 4u16 == 1152921504606846975u64) by(bit_vector); assert(value == 1152921504606846975u64); assert(word_cap(b) == value); },
+                    61 => { assert(u64::MAX >> 3u16 == 2305843009213693951u64) by(bit_vector); assert(value == 2305843009213693951u64); assert(word_cap(b) == value); },
+                    62 => { assert(u64::MAX >> 2u16 == 4611686018427387903u64) by(bit_vector); assert(value == 4611686018427387903u64); assert(word_cap(b) == value); },
+                    63 => { assert(u64::MAX >> 1u16 == 9223372036854775807u64) by(bit_vector); assert(value == 9223372036854775807u64); assert(word_cap(b) == value); },
+                    64 => { assert(u64::MAX >> 0u16 == 18446744073709551615u64) by(bit_vector); assert(value == 18446744073709551615u64); assert(word_cap(b) == value); },
+                    _ => { assert(false); },
+                }
+            }
         }
     }
-    value
+    result
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == word_cap(bits),
 ))]
 pub fn limit(bits: u16) -> u64 {
-    width_mask(generated_decl::omega_bound([bits as u64, 0]).1[2])
+    word_bound(0,bits,0)[2]
 }
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires match request { WordLimit::Bits(bits) => bits <= 4096, _ => true },
     ensures r == match request {
@@ -7736,16 +7763,15 @@ pub fn limit(bits: u16) -> u64 {
     },
 ))]
 pub fn obligation(a: Atom, request: WordLimit) -> Option<((Atom, Atom), u64)> {
-    let args = match request {
-        WordLimit::Bits(bits) => [0, bits as u64, 0],
-        WordLimit::Index(n) => [1, 0, n],
-        WordLimit::Exact(Op::Add) => [2, 0, 0],
-        WordLimit::Exact(Op::Sub) => [3, 0, 0],
+    let (kind, bits, index) = match request {
+        WordLimit::Bits(bits) => (0, bits, 0),
+        WordLimit::Index(n) => (1, 0, n),
+        WordLimit::Exact(Op::Add) => (2, 0, 0),
+        WordLimit::Exact(Op::Sub) => (3, 0, 0),
     };
-    let (_, [reason, bound, bits]) = generated_decl::omega_obligation(args);
+    let [reason, _, bound] = word_bound(kind, bits, index);
     if reason == 0 { return None; }
-    let rhs = if reason == 1 { width_mask(bits) } else { bound };
-    Some(((a, Atom::Const(rhs)), reason))
+    Some(((a, Atom::Const(bound)), reason))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7780,10 +7806,8 @@ pub fn append_limits(rows: &mut Vec<(Atom, Atom)>, widths: &[(usize, u8)]) {
         verus_builtin::decreases(widths.len() - i);
         let Some((slot,_,_,next)) = node_step(0,i,widths.len(),0) else { return; };
         let (index, width) = widths[slot];
-        let [missing, present, bits, input, left, right] =
-            generated_decl::omega_bound([width as u64, index as u64]).1;
-        let sources = [Atom::Param(input as usize), Atom::Const(width_mask(bits))];
-        let pair = (sources[left as usize], sources[right as usize]);
+        let [missing, present, cap] = word_bound(0, width as u16, 0);
+        let pair = (Atom::Param(index), Atom::Const(cap));
         let known = has_bound(&rows[..explicit], pair);
         if [missing, present][known as usize] == 1 {
             rows.push(pair);

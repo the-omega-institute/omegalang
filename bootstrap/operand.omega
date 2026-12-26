@@ -209,14 +209,6 @@ fn literal_scan(prior:U64,source:U64,target:U64,n:U64) -> Reg[2]
     return [select(target<=64,target,64),select(prior<=source,0,select(target<=0,0,n))];
 }
 
-// A final scalar word uses the bits above its starting position.
-fn word_tail(bits:U64,base:U64) -> U64
-    witness(bits=65,base=64) requires base<=bits && bits<=4096
-    ensures result==bits-base
-{
-    return bits-base;
-}
-
 // Choose the store, word cache, completion action and result slot.
 // Completion 0 leaves a shared clause open, 1 seals the body,
 // and 2 restores the shared store after a detached read.

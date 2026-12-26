@@ -180,41 +180,6 @@ fn field(first:U64,start:U64,present:U64,id:U64,after:U64) -> U64
     return select(first<=select(start==1,1,0),head,0);
 }
 
-// The tail of a scalar constrains only its final word. Every register
-// lane uses the declared width, including a single-lane register.
-fn live(reg:U64,bits:U64,words:U64,pos:U64) -> Reg[2]
-    witness(reg=0,bits=65,words=2,pos=1)
-    requires reg<=1 && bits<=4096 && words<=64 && pos<=64
-    ensures result==[select(reg==1,0,select(pos+1==words,1,0)),
-        select(reg==1,bits,select(pos+1==words,fold(i in 0..6,n:U64=pos => n+n),64))]
-{
-    let base=fold(i in 0..6,n:U64=pos => n+n);
-    let last=select(pos+1==words,1,0);
-    return [select(reg==1,0,last),select(reg==1,bits,select(pos+1==words,base,64))];
-}
-
-// The first two fields request insertion for a missing or existing pair.
-// Select the number of one bits, then the absolute input slot
-// and comparison order (0 parameter, 1 constant).
-fn bound(bits:U64,slot:U64) -> Reg[6]
-    witness(bits=8,slot=1) requires 0<=bits
-    ensures result==[select(bits<=63,1,0),0,select(bits<=64,bits,0),slot,0,1]
-{
-    return [select(bits<=63,1,0),0,select(bits<=64,bits,0),slot,0,1];
-}
-
-// Local limits use the same narrow-word mask as inputs. Codes 1..4
-// request a width, index, carry or borrow check. Zero omits the check.
-fn obligation(kind:U64,bits:U64,index:U64) -> Reg[3]
-    witness(kind=0,bits=8,index=0)
-    requires kind<=3 && bits<=4096
-    ensures result==[select(kind==0,select(bits<=63,1,0),kind+1),
-        select(kind==1,index,0),select(kind==0,select(bits<=64,bits,0),0)]
-{
-    let mask=bound(bits,0);
-    return [select(kind==0,mask[0],kind+1),select(kind==1,index,0),select(kind==0,mask[2],0)];
-}
-
 // Close a predicate at its exact SSA boundary. Only borrow nodes advance.
 // Codes 2 and 3 retain the distinct precondition and guard diagnostics.
 fn predicate_step(guard:U64,pos:U64,end:U64,valid:U64) -> Reg[2]
