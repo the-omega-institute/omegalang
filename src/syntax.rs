@@ -7041,14 +7041,14 @@ pub open spec fn parsed_form(word: Seq<u8>, bind: bool, open: u64, sep: u64, clo
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn layout_for(form: TypeForm, r: [u64;7]) -> bool {
+    pub open spec fn layout_for(form: TypeForm, r: [u64;4]) -> bool {
         match form {
-            TypeForm::U64 => ext_equal(r, [2u64,0,1,0,0,1,64]),
-            TypeForm::Natural => ext_equal(r, [3u64,0,4,0,2,1,64]),
-            TypeForm::Register => ext_equal(r, [4u64,1,4,2,0,1,64]),
-            TypeForm::SizedRegister => ext_equal(r, [5u64,1,6,2,4,1,64]),
-            TypeForm::Alias => ext_equal(r, [1u64,0,1,0,0,1,64]),
-            TypeForm::Invalid => ext_equal(r, [0u64,0,1,0,0,1,64]),
+            TypeForm::U64 => ext_equal(r, [2u64,1,0,0]),
+            TypeForm::Natural => ext_equal(r, [3u64,4,0,2]),
+            TypeForm::Register => ext_equal(r, [4u64,4,2,0]),
+            TypeForm::SizedRegister => ext_equal(r, [5u64,6,2,4]),
+            TypeForm::Alias => ext_equal(r, [1u64,1,0,0]),
+            TypeForm::Invalid => ext_equal(r, [0u64,1,0,0]),
         }
     }
 }
@@ -7067,11 +7067,11 @@ fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
         if ts.len() > 3 { ts[3].operand } else { 0 },
         if ts.len() > 5 { ts[5].operand } else { 0 }), r),
 ))]
-fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;7] {
-    let (_, [head, open, sep, close]) = lexer::generated_vocabulary::omega_type_word([
+fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;4] {
+    let (_, [head, open, sep, close]) = generated_layout::omega_type_word([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
     ]);
-    generated_word::omega_type_form([
+    generated_layout::omega_type_form([
         head, bind as u64, type_mark(ts, open), type_mark(ts, sep), type_mark(ts, close),
     ]).1
 }
@@ -12488,14 +12488,13 @@ impl<'a> Cursor<'a> {
         let ts = self.tokens;
         if ts.is_empty() { return Err(TypeError::Eof); }
         let word = ts[0].raw;
-        let [form, tag, span, len_at, width_at, count, width] = type_layout(word.as_bytes(), false, ts);
-        let [len_source, len] = number_at(ts, len_at, binding);
-        let [bit_source, bits] = number_at(ts, width_at, binding);
-        let [valid, n, w, seen] = generated_vocabulary::omega_dimensions([
-            len_at, width_at, count, width, len_source, len, bit_source, bits, used as u64,
-        ]).1;
+        let [form, span, len_at, width_at] = type_layout(word.as_bytes(), false, ts);
+        let length = number_at(ts, len_at, binding);
+        let width = number_at(ts, width_at, binding);
         let name = identifier(ts[0].kind, ts[0].operand, bound_spelling(word, binding));
-        let [action,slots,bits] = generated_layout::omega_type_finish([form,name,valid,tag,n,w]).1;
+        let [action,slots,bits,tag,seen] = generated_layout::omega_type_commit([
+            form,name,length[0],length[1],width[0],width[1],used as u64,
+        ]).1;
         let item = match action {
             0 => return Err(TypeError::Malformed),
             1 => TypeUse::Alias(word),

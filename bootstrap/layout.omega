@@ -47,31 +47,112 @@ fn extent(reg: U64, slots: U64, bits: U64) -> U64
         select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)));
 }
 
-// Clamp unchecked dimensions before requesting the bounded word count.
-fn declaration(reg:U64,length:U64,bits:U64)->Reg[2]
-    witness(reg=0,length=1,bits=65) requires reg<=1
-    ensures result==[select(extent(reg,length,bits)==0,0,
-        layout_slots(reg,select(reg==1,select(length<=64,length,0),1),extent(reg,length,bits))),
-        extent(reg,length,bits)]
+// Token span and offsets for the optional length and width.
+fn type_layout(form:U64) -> Reg[4]
+    witness(form=5) requires 0<=form
+    ensures result==[form,select(form<=2,1,select(form<=4,4,6)),
+        select(form<=3,0,2),select(form==3,2,select(form<=4,0,4))]
 {
-    let width=extent(reg,length,bits);
-    let length_safe=select(reg==1,select(length<=64,length,0),1);
-    let words=layout_slots(reg,length_safe,width);
-    return [select(width==0,0,words),width];
+    let span=select(form<=2,1,select(form<=4,4,6));
+    let width=select(form==3,2,select(form<=4,0,4));
+    return [form,span,select(form<=3,0,2),width];
 }
 
-// Prefer malformed syntax or alias errors, then a bad number, then an invalid extent.
-// The action and two checked dimensions travel together.
-fn type_finish(form:U64,name:U64,numeric:U64,reg:U64,length:U64,bits:U64)->Reg[3]
-    witness(form=3,name=0,numeric=1,reg=0,length=1,bits=65)
-    requires form<=5 && name<=2 && numeric<=1 && reg<=1
-    ensures result==[
-        select(form==0,0,select(form==1,select(name==0,3,name),
-            select(numeric==0,4,select(extent(reg,length,bits)==0,6,5)))),
-        select(extent(reg,length,bits)==0,0,layout_slots(reg,select(reg==1,select(length<=64,length,0),1),extent(reg,length,bits))),extent(reg,length,bits)]
+// Look ahead at punctuation after the head, first number and second number.
+// 0 rejects, 1 alias, 2 U64, 3 Nat[B], 4 Reg[K], 5 Reg[K,B].
+// Assigning an alias is legal only for a non-builtin head.
+fn type_form(head:U64, bind:U64, open:U64, sep:U64, close:U64) -> Reg[4]
+    witness(head=3,bind=0,open=9,sep=8,close=10)
+    requires head<=3 && bind<=1
+    ensures result==type_layout(select(head<=0,1,select(bind==1,0,select(head==1,2,
+        select(open==9,select(head==2,select(sep==10,3,0),
+        select(sep==10,4,select(sep==8,select(close==10,5,0),0))),0)))))
 {
-    let done=declaration(reg,length,bits);
-    let alias=select(name==0,3,name);
-    let builtin=select(numeric==0,4,select(done[1]==0,6,5));
-    return [select(form==0,0,select(form==1,alias,builtin)),done[0],done[1]];
+    let wide=select(sep==8,select(close==10,5,0),0);
+    let reg=select(sep==10,4,wide);
+    let nat=select(sep==10,3,0);
+    let args=select(open==9,select(head==2,nat,reg),0);
+    let use_type=select(head==1,2,args);
+    return type_layout(select(head<=0,1,select(bind==1,0,use_type)));
+}
+fn type_number(form:U64,l:U64,w:U64)->U64
+    witness(form=5,l=1,w=2) requires l<=2 && w<=2
+    ensures result==select(form<=2,1,select(form==3,select(w==0,0,1),
+        select(l==0,0,select(form==4,1,select(w==0,0,1)))))
+{
+    let have_width=select(w==0,0,1);
+    let have_both=select(l==0,0,select(form==4,1,have_width));
+    return select(form<=2,1,select(form==3,have_width,have_both));
+}
+
+fn type_count(form:U64,len:U64)->U64
+    witness(form=5,len=2) requires 0<=form
+    ensures result==select(form<=3,1,len)
+{
+    return select(form<=3,1,len);
+}
+
+fn type_bits(form:U64,width:U64)->U64
+    witness(form=5,width=8) requires 0<=form
+    ensures result==select(form==3,width,select(form==5,width,64))
+{
+    return select(form==3,width,select(form==5,width,64));
+}
+
+fn finish_action(form:U64,name:U64,numeric:U64,width:U64)->U64
+    witness(form=5,name=0,numeric=1,width=8) requires name<=2 && numeric<=1
+    ensures result==select(form==0,0,select(form==1,select(name==0,3,name),
+        select(numeric==0,4,select(width==0,6,5))))
+{
+    return select(form==0,0,select(form==1,select(name==0,3,name),
+        select(numeric==0,4,select(width==0,6,5))));
+}
+
+fn declared_slots(reg:U64,len:U64,width:U64)->U64
+    witness(reg=1,len=2,width=8) requires reg<=1 && width<=4096
+    ensures result==select(width==0,0,layout_slots(reg,select(reg==1,select(len<=64,len,0),1),width))
+{
+    let safe=select(reg==1,select(len<=64,len,0),1);
+    return select(width==0,0,layout_slots(reg,safe,width));
+}
+
+fn type_commit(form:U64,name:U64,len:Reg[2],bits:Reg[2],used:U64)->Reg[5]
+    witness(form=5,name=0,len=[1,2],bits=[2,8],used=0)
+    requires form<=5 && name<=2 && len[0]<=2 && bits[0]<=2 && used<=1
+    ensures result[0]==finish_action(form,name,type_number(form,len[0],bits[0]),result[2])
+        && result[1]==declared_slots(result[3],type_count(form,len[1]),result[2])
+        && result[2]==extent(result[3],type_count(form,len[1]),type_bits(form,bits[1]))
+        && result[3]==select(form<=3,0,1)
+        && result[4]==select(form==3,select(bits[0]==2,1,used),select(form==5,select(bits[0]==2,1,used),used))
+{
+    let reg=select(form<=3,0,1);
+    let count=type_count(form,len[1]);
+    let width=extent(reg,count,type_bits(form,bits[1]));
+    let numeric=type_number(form,len[0],bits[0]);
+    let seen=select(form==3,select(bits[0]==2,1,used),select(form==5,select(bits[0]==2,1,used),used));
+    return [finish_action(form,name,numeric,width),declared_slots(reg,count,width),width,reg,seen];
+}
+// Offsets of the punctuation that can affect each type. Zero skips a read.
+fn type_probe(head:U64) -> Reg[4]
+    witness(head=3) requires 0<=head
+    ensures result==[head,select(head<=1,0,1),select(head<=1,0,3),select(head==3,5,0)]
+{
+    return [head,select(head<=1,0,1),select(head<=1,0,3),select(head==3,5,0)];
+}
+
+// Type heads are exact three-byte words. 0 is an ordinary name.
+// U64 = 1, Nat = 2, Reg = 3.
+fn type_word(len:U64, a:U64, b:U64, c:U64) -> Reg[4]
+    witness(len=3,a=78,b=97,c=116)
+    requires a<=255 && b<=255 && c<=255
+    ensures result==type_probe(select(len==3,
+        select(a==85,select(b==54,select(c==52,1,0),0),
+        select(a==78,select(b==97,select(c==116,2,0),0),
+        select(a==82,select(b==101,select(c==103,3,0),0),0))),0))
+{
+    let scalar=select(b==54,select(c==52,1,0),0);
+    let nat=select(b==97,select(c==116,2,0),0);
+    let reg=select(b==101,select(c==103,3,0),0);
+    let code=select(a==85,scalar,select(a==78,nat,select(a==82,reg,0)));
+    return type_probe(select(len==3,code,0));
 }
