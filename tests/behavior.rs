@@ -803,6 +803,28 @@ fn a_shared_word_cancels_only_in_a_difference_with_the_same_source() {
 }
 
 #[test]
+fn a_zero_claim_follows_earlier_roots_and_still_checks_the_incoming_borrow() {
+    use column::{Atom::*, Node::*, Op::*, zero_chain};
+    let x = Param(0);
+    let nodes = [
+        Binary(Add, x, Const(0)),
+        Binary(Sub, Temp(0), x),
+        Limb { op: Sub, x, y: x, carry: Temp(1), high: true },
+        Limb { op: Sub, x: Temp(0), y: x, carry: Const(1), high: false },
+        Binary(Sub, x, x),
+    ];
+    let roots = [x, Temp(1), Temp(2), Temp(3), Temp(4)];
+    assert_eq!(zero_chain(&nodes,Temp(4),&[]),Some(true));
+    assert_eq!(zero_chain(&nodes,Temp(1),&[]),None);
+    assert_eq!(zero_chain(&nodes,Temp(2),&[]),None);
+    assert_eq!(zero_chain(&nodes,Temp(1),&roots),Some(true));
+    assert_eq!(zero_chain(&nodes,Temp(2),&roots),Some(true));
+    assert_eq!(zero_chain(&nodes,Temp(3),&roots),Some(false));
+    assert_eq!(zero_chain(&nodes,Temp(0),&[Temp(1)]),Some(false));
+    assert_eq!(zero_chain(&nodes,Temp(0),&[Temp(0)]),Some(false));
+}
+
+#[test]
 fn validation_equalities_stop_at_the_first_mismatch_and_build_roots_on_demand() {
     use column::{Atom::*, Node::Binary, Op::*, validation_equalities};
     let nodes = [Binary(Add,Param(0),Const(0)), Binary(Sub,Temp(0),Param(0))];

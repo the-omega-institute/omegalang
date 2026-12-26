@@ -232,10 +232,14 @@ checks intervals and the source and offset used by a choice.
 [Verus](src/backend.rs) checks the six pass slots, the segment cursors,
 access to prior intervals, and the index and error code on a rejected
 node. Omega sets the guard visibility and selects cancellation, recovery
-of a summand or ordinary arithmetic. The validator builds representatives
-only when needed and stops at the first failure. Zero reasoning assumes
-representatives have equal values and identical words with no incoming
-borrow subtract to zero. [Rust](src/proof.rs) supplies the bounded SSA,
+of a summand or ordinary arithmetic. [The zero evidence plan](bootstrap/interval.omega)
+prefers a direct reason. An equal pair of limb operands still needs a
+zero incoming borrow, so it follows that source before testing its value.
+Otherwise the plan requests representatives, follows an earlier definition,
+or compares both representatives for an exact subtraction. Verus checks
+that descent only reads earlier definitions and that every successful
+claim denotes zero under the original node and representative semantics.
+[Rust](src/proof.rs) supplies the bounded SSA,
 initial input intervals and ordered checks, then formats the diagnostic.
 
 [Omega](bootstrap/validation.omega) selects the error class with the operation.
