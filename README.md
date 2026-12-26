@@ -27,12 +27,11 @@ A string also holds its decoded bytes, so `byte` reads them directly.
 
 Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are built-in type names. Declaring an alias with any of those names is an error, even when unused.
 
-[Type names](bootstrap/vocabulary.omega) select which delimiters to inspect.
+[The type-read plan](bootstrap/layout.omega) matches the complete built-in
+name and selects which delimiters to inspect.
 For example, `Nat` needs just the brackets. `Reg` also checks for a
-closing bracket after an optional second argument. The
-[type rules](bootstrap/word.omega) return the form, register flag, token
-count, positions of the length and width, and defaults of one slot and
-64 bits. The separate type enumeration is used only in the Verus specification.
+closing bracket after an optional second argument. The plan returns the
+type form, token count and positions of the length and width.
 `U64` consumes one token. Both `Nat[B]` and `Reg[B]` consume four.
 In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
@@ -44,10 +43,10 @@ width. For example, `8,08` repeats width 8. Zero and 4097 have no slot.
 The cursor reads the original tokens at the offsets selected by Omega.
 The [number rule](bootstrap/decl.omega) keeps the source of each value.
 With `B=2`, `Reg[B,02]` and `Reg[2,B]` occupy the same space. Only the
-second uses the binding for its width. [Omega](bootstrap/vocabulary.omega)
-applies defaults at omitted positions. The [layout rule](bootstrap/layout.omega)
-then returns the accepted alias, the checked storage dimensions, or the
-first error. For example, `Reg[0,bad]` reports the invalid number and
+second uses the binding for its width. [Omega](bootstrap/layout.omega)
+applies the defaults of one slot and 64 bits at omitted positions, records
+whether the width used the binding, and returns an alias to resolve, the
+checked storage dimensions, or the first error. For example, `Reg[0,bad]` reports the invalid number and
 `Reg[0,8]` reports the invalid lane count. The cursor advances only
 when the rule accepts a type.
 
