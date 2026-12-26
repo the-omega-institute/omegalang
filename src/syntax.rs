@@ -798,12 +798,12 @@ pub fn declaration_read(state: u64, word: &[u8], binder: &[u8], first: usize, ex
             } else { read as int }),
         r.0 == 6 || r.0 == 18 || r.0 == 19 ==> decimal_read(word@, 0, r.2 as int),
         10 <= r.0 <= 12 ==> read == r.0 && r.1 == 1,
-        r.0 == 6 ==> read == 6 && 1 <= r.2 <= 4096 && !seen[(r.2 - 1) as int],
+        r.0 == 6 ==> read == 6 && 1 <= r.2 <= 4096 && r.3 + 1 == r.2 && !seen[r.3 as int],
         r.1 == (if r.0 == 1 || r.0 == 5 || r.0 == 6 || 10 <= r.0 <= 12 { 1int } else { 0 }),
         r.1 > 0 ==> word.len() > 0,
 ))]
 fn declaration_advance(read: u64, word: &[u8], kind: u64, mark: u64, seen: &[bool; 4096])
-    -> (u64, usize, u64)
+    -> (u64, usize, u64, usize)
 {
     let (_, [name, check_type, width]) = generated_scanner::omega_declaration_facts([read]);
     let valid = name == 1 && identifier(kind, mark, false) == 1;
@@ -820,12 +820,13 @@ fn declaration_advance(read: u64, word: &[u8], kind: u64, mark: u64, seen: &[boo
             }
         }
     }
-    let duplicate = w > 0 && w <= 4096 && seen[w as usize - 1];
+    let [slot] = generated_decl::omega_width([w]).1;
+    let duplicate = slot < 4096 && seen[slot as usize];
     let [op, step] = generated_decl::omega_advance([
         read, word.is_empty() as u64, valid as u64, builtin as u64,
-        number.is_some() as u64, w, duplicate as u64,
+        number.is_some() as u64, slot, duplicate as u64,
     ]).1;
-    (op, step as usize, w)
+    (op, step as usize, w, slot as usize)
 }
 
 // Export counts at the module boundary and at the start of the group.
@@ -1003,7 +1004,7 @@ impl<'a> Cursor<'a> {
             state = declaration(state, word.as_bytes(), exports);
             let (read, edit, begin, limit) =
                 declaration_read(state, word.as_bytes(), key.as_bytes(), scope.first, exports);
-            let (op, step, w) = declaration_advance(read, word.as_bytes(), kind, mark, &seen);
+            let (op, step, w, width_slot) = declaration_advance(read, word.as_bytes(), kind, mark, &seen);
             let next = i + step;
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1042,7 +1043,7 @@ impl<'a> Cursor<'a> {
                         assert(!widths@.contains(w));
                         extended_widths(widths@, w);
                     }
-                    seen[w as usize - 1] = true;
+                    seen[width_slot] = true;
                     widths.push(w);
                 }
                 7 => return Err(Grammar(DeclError::Binder(key, word))),
