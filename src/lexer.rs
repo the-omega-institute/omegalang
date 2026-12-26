@@ -567,23 +567,27 @@ pub fn decode_byte(state: u64, high: u64, prefix: u64, c: u8) -> [u64; 5] {
         let action = if event == 0 || event == 5 { event as int }
             else if event == 1 { if phase == 2 { 1 } else { 7 } }
             else if used + width > 128 { 6 } else { 2 };
-        r.0[0] == action && r.0[1] == (if action == 1 || action == 2 || action == 7 { 1int } else { 0 })
+        r.0[0] == action && r.0[1] == (
+            if (action == 1 || action == 2 || action == 7) && pos < u64::MAX { pos + 1 } else { pos as int }
+        )
             && r.0[2] == (if event == 1 { 8int } else { next as int })
             && r.0[3] == (if action == 2 { width } else { 0int })
             && (event == 2 ==> r.1[0] == value)
             && (event == 4 ==> utf8_value(r.1, value as int, width))
     }),
 ))]
-fn quote_write(event: u64, value: u64, used: usize, phase: u64, next: u64) -> ([u64; 4], [u8; 4]) {
+fn quote_write(event: u64, value: u64, used: usize, phase: u64, next: u64, pos: usize)
+    -> ([u64; 4], [u8; 4])
+{
     let (b, width) = match scalar_bytes(value) {
         Some(pair) => pair,
         None => ([0; 4], 0),
     };
-    let (_, [action, advance, decoder, count, a, b, c, d]) = generated_scanner::omega_output([
+    let (_, [action, end, decoder, count, a, b, c, d]) = generated_scanner::omega_output([
         event, used as u64, width as u64, phase, next, value % 256,
-        b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64,
+        b[0] as u64, b[1] as u64, b[2] as u64, b[3] as u64, pos as u64,
     ]);
-    ([action, advance, decoder, count], [a as u8, b as u8, c as u8, d as u8])
+    ([action, end, decoder, count], [a as u8, b as u8, c as u8, d as u8])
 }
 
 /// One quoted input byte. Only a continuing step can append to the buffer.
@@ -609,8 +613,8 @@ pub fn quote_step(state: u64, high: u64, prefix: u64, c: u8, used: usize, phase:
                   pos: usize, size: usize) -> ([u64; 6], [u8; 4]) {
     let _ = size;
     let [next, pending, digits, event, value] = decode_byte(state, high, prefix, c);
-    let ([action, advance, decoder, count], bytes) = quote_write(event, value, used, phase, next);
-    ([action, pos as u64 + advance, decoder, pending, digits, count], bytes)
+    let ([action, end, decoder, count], bytes) = quote_write(event, value, used, phase, next, pos);
+    ([action, end, decoder, pending, digits, count], bytes)
 }
 
 pub enum ScanError {
@@ -656,6 +660,8 @@ fn look_byte(src: &[u8], pos: usize, offset: usize) -> u8 {
     if pos + offset < src.len() { src[pos + offset] } else { 0 }
 }
 
+// A pending word ends before its delimiter. The next scan starts at
+// that byte, and the opening quote remains the origin in text phases.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires entry == 0 || 2 <= entry <= 3,
         entry == 0 ==> from <= src.len(),
@@ -759,17 +765,12 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
         };
         start = origin as usize;
         match action {
-            1 => {
+            1 | 3 => {
                 mode = after;
                 pos = end as usize;
                 phase = next;
             }
             2 => return Ok(Some(Lexeme { start, end: end as usize, depth: level, decoded: None })),
-            3 => {
-                mode = after;
-                pos = end as usize;
-                phase = next;
-            }
             4 => return Err(ScanError::Tokens(start)),
             5 => return Err(ScanError::Span(start)),
             6 => return Err(ScanError::Depth(start)),
@@ -777,27 +778,6 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
             _ => return Err(ScanError::Symbol(pos, scalar)),
         }
     }
-}
-
-/// A pending word ends before its delimiter, which the next call can read.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires from <= src.len(), used <= 4096, depth <= 64,
-    ensures match r {
-        Ok(Some(t)) => from <= t.start < t.end <= src.len() <= 65535
-            && used < 4096 && t.depth <= 64
-            && (t.decoded.is_some() ==> t.start + 2 <= t.end && t.decoded.unwrap().len() <= 128
-                && src[t.start as int] == 34 && src[t.end - 1] == 34 && t.depth == depth),
-        Ok(None) => src.len() <= 65535,
-        Err(ScanError::Source) => src.len() > 65535,
-        Err(ScanError::Tokens(_)) => used == 4096,
-        Err(ScanError::Depth(_)) => depth == 64,
-        _ => true,
-    },
-))]
-pub fn next_token(src: &[u8], from: usize, used: usize, depth: u64)
-    -> Result<Option<Lexeme>, ScanError>
-{
-    scan_one(src, from, used, depth, 0)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -865,7 +845,7 @@ pub fn lex<'a>(src: &'a str, words: &Vocabulary) -> Result<Vec<Token<'a>>, ScanE
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((src.len() - pos,));
-        let t = match next_token(src.as_bytes(), pos, tokens.len(), depth) {
+        let t = match scan_one(src.as_bytes(), pos, tokens.len(), depth, 0) {
             Err(e) => return Err(e),
             Ok(None) => {
                 #[cfg(verus_keep_ghost)]

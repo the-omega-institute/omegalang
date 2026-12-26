@@ -13064,14 +13064,18 @@ fn scanner_circuits_preserve_delimiters_and_distinguish_raw_bytes_from_scalars()
     }
     let output = circuit("output");
     for (event, used, action, count, bytes) in [
+        (0, 128, 0, 0, [0, 0, 0, 0]),
         (2, 127, 2, 1, [128, 0, 0, 0]),
         (2, 128, 6, 0, [128, 0, 0, 0]),
         (4, 126, 2, 2, [194, 128, 0, 0]),
         (4, 127, 6, 0, [194, 128, 0, 0]),
     ] {
-        let row = output.observe(&[event, used, 2, 2, 0, 128, 194, 128, 0, 0]).unwrap().1;
-        assert_eq!(&row[..4], &[action, u64::from(count != 0), 0, count]);
-        if count != 0 { assert_eq!(&row[4..], &bytes); }
+        for pos in [0, 65536, u64::MAX - 1, u64::MAX] {
+            let row = output.observe(&[event, used, 2, 2, 0, 128, 194, 128, 0, 0, pos]).unwrap().1;
+            let end = if count == 0 { pos } else { pos.saturating_add(1) };
+            assert_eq!(&row[..4], &[action, end, 0, count]);
+            if count != 0 { assert_eq!(&row[4..], &bytes); }
+        }
     }
 }
 

@@ -2343,8 +2343,8 @@ and validate the pair. For example, D83D and DE00 contribute 61 and
 512, giving U+1F600. Omega chooses the width and divisors for the
 UTF-8 bytes. Rust computes the quotients and remainders. The `output`
 rule copies raw bytes unchanged, selects the
-UTF-8 bytes of decoded scalars, checks capacity and chooses whether to
-continue or return a token or standalone string. For example, `\u6c34` writes nothing until
+UTF-8 bytes of decoded scalars, checks capacity and returns the absolute
+cursor and the next action. For example, `\u6c34` writes nothing until
 the last digit, then appends three UTF-8 bytes. Verus checks that the
 write fits the 128-byte buffer and the next decoder state is valid.
 An invalid escape or escaped zero still takes precedence over a full
