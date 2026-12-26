@@ -4307,9 +4307,12 @@ impl<'a> Cursor<'a> {
             let (ts, j) = if saved == 1 { (post, offset) } else { (body, i) };
             match event {
                 0 => {
-                    if contract_commit(4,post.len() - offset,0,0,0) != 3 { return Err(LoopError::Suffix); }
+                    let [commit,absolute] = generated_validation::omega_countdown_commit([
+                        self.position as u64,post.len() as u64,
+                    ]).1;
+                    if commit == 0 { return Err(LoopError::Suffix); }
                     self.tokens = &body[split..];
-                    self.position += split;
+                    self.position = absolute as usize;
                     return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
                 }
                 1 => {
@@ -5777,13 +5780,25 @@ impl<'s> Expression<'s> {
         }
         let step = match action {
             Child::Fetch | Child::Return => unreachable!(),
-            Child::Apply => {
-                let (op, token) = f.pending.take().unwrap();
+            Child::Apply | Child::Select(_) => {
                 let stack = &mut self.saved;
-                let [a,b,_,_] = generated_operand::omega_request_slots([stack.len() as u64]).1;
-                stack.push(value);
-                let operands = [take_operand(stack,a), take_operand(stack,b)];
-                ExprStep::Request(EvalRequest::Apply(token, op, operands))
+                let [count,a,b,d] = generated_word::omega_request_slots([
+                    stack.len() as u64,plan.kind,
+                ]).1;
+                let last = take_operand(stack,a);
+                let request = match (count,action) {
+                    (2,Child::Apply) => {
+                        let (op, token) = f.pending.take().unwrap();
+                        EvalRequest::Apply(token,op,[value,last])
+                    },
+                    (4,Child::Select(eq)) => {
+                        let prior = take_operand(stack,b);
+                        let first = take_operand(stack,d);
+                        EvalRequest::Select(f.token,eq,[value,last,prior,first])
+                    },
+                    _ => unreachable!(),
+                };
+                ExprStep::Request(request)
             }
             Child::Reject => return Err(ExprError::Delimiter),
             Child::Extend(op) => {
@@ -5798,14 +5813,6 @@ impl<'s> Expression<'s> {
                 f.state = next;
                 self.saved.push(value);
                 ExprStep::Read
-            }
-            Child::Select(eq) => {
-                let stack = &mut self.saved;
-                let [a,b,d,e] = generated_operand::omega_request_slots([stack.len() as u64]).1;
-                stack.push(value);
-                let operands = [take_operand(stack,a), take_operand(stack,b),
-                    take_operand(stack,d), take_operand(stack,e)];
-                ExprStep::Request(EvalRequest::Select(f.token, eq, operands))
             }
             Child::Lane => {
                 let Work::Register(reg) = &mut f.work else { unreachable!() };

@@ -3,6 +3,28 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 4074u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (4u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[1] as int) <= (4u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = (x[0] as int) + (22u64 as int);
+                let t3 = if (4u64 as int) <= (x[1] as int) { t2 as int } else { x[0] as int };
+                let t4 = if (x[1] as int) <= (4u64 as int) { t3 as int } else { x[0] as int };
+                r.1[0] == t1 && r.1[1] == t4
+            },
+))]
+pub fn omega_countdown_commit(x: [u64; 2]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 4074u64);
+    let t0 = if 4u64 <= x[1] { 1u64 } else { 0u64 };
+    let t1 = if x[1] <= 4u64 { t0 } else { 0u64 };
+    let t2 = x[0].checked_add(22u64).unwrap();
+    let t3 = if 4u64 <= x[1] { t2 } else { x[0] };
+    let t4 = if x[1] <= 4u64 { t3 } else { x[0] };
+    (true, [t1, t4])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 0u64 <= x[1],
     ensures r.0 == (true),
             r.0 ==> {
