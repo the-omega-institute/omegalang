@@ -4862,6 +4862,15 @@ verus! {
                 && self.current.unwrap().1.lanes.len() > 0 && self.current.unwrap().1.bits == self.bits
         }
 
+        spec fn fold_ready(&self, round: usize, started: u64, value: Value) -> bool {
+            &&& self.bits > 0 && self.rows < 4096
+            &&& value.bits == self.bits && value.lanes.len() > 0
+            &&& match self.current {
+                None => round == 0,
+                Some((i,_)) => i + 1 == round && round == started,
+            }
+        }
+
         spec fn exposes(&self, outer: &Symbols<Value>, inherited: Option<(&[u8],u64)>,
             names: Visible<'_>, lane: Option<(&[u8],u64)>) -> bool
         {
@@ -4924,27 +4933,35 @@ impl<'a> Lexical<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), round < 64, started <= 64,
-        ensures final(self).valid(), final(self).index == old(self).index, final(self).state == old(self).state,
-            final(self).outer == old(self).outer, final(self).rows == old(self).rows, final(self).bits == old(self).bits,
-            r[0] <= 2, r[0] != 0 ==> r[1] == round + 1,
-            r[2] == (if r[0] == 1 { 1u64 } else { 0u64 }),
-            r[3] == (if r[0] == 2 { 1u64 } else { 0u64 }),
-            (r[0] == 1) == (r[0] != 0 && round == 0),
-            (r[0] != 0) == (old(self).bits > 0 && old(self).rows < 4096 && value.bits == old(self).bits
-                && value.lanes.len() > 0 && match old(self).current {
-                    None => round == 0, Some((i,_)) => i + 1 == round && round == started,
-                }),
-            final(self).current == (if r[0] != 0 { Some((round,value)) } else { old(self).current }),
+        requires self.valid(), done <= n <= 64, started <= 64,
+        ensures r[0] == if value.is_none() { if done == 0 { 0int } else { 1 } }
+            else if done == n { 2 } else { 3 },
+            r[1] == if done == 0 { 20int } else { 5 },
+            r[0] == 1 ==> r[2] + 1 == done,
+            r[0] == 3 ==> r[2] == done + 1,
+            r[3] <= 2, r[3] != 0 ==> r[0] == 3,
+            (r[3] == 1) == (r[3] != 0 && done == 0),
+            r[4] == if r[3] == 1 { 1int } else { 0 },
+            r[5] == if r[3] == 2 { 1int } else { 0 },
+            (r[3] != 0) == (done < n && value.is_some()
+                && self.fold_ready(done,started,*value.unwrap())),
     ))]
-    fn bind(&mut self, round: usize, value: Value, started: u64) -> [u64;4] {
+    fn fold_round(&self, n: usize, done: usize, value: Option<&Value>, started: u64) -> [u64;6] {
         let [phase,width,room] = self.plan();
         let prior = match &self.current { None => 0, Some((i, _)) => *i as u64 };
-        let step = generated_terminal::omega_resume([
-            round as u64, started, phase, prior, room, width, value.bits as u64, value.lanes.len() as u64,
-        ]).1;
-        if step[0] != 0 { self.current = Some((round,value)); }
-        step
+        let (bits,words) = match value { None => (0,0), Some(v) => (v.bits as u64,v.lanes.len() as u64) };
+        generated_terminal::omega_fold_round([n as u64,done as u64,value.is_some() as u64,
+            started,phase,prior,room,width,bits,words]).1
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), round < 64, old(self).fold_ready(round,started,value),
+        ensures final(self).valid(), final(self).index == old(self).index, final(self).state == old(self).state,
+            final(self).outer == old(self).outer, final(self).rows == old(self).rows, final(self).bits == old(self).bits,
+            final(self).current == Some((round,value)),
+    ))]
+    fn install(&mut self, round: usize, value: Value, #[cfg(verus_keep_ghost)] started: u64) {
+        self.current = Some((round,value));
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5296,11 +5313,20 @@ enum Fetched<'a,'q,'s> {
     Request(EvalRequest<'q,'s>),
 }
 
+#[derive(Clone,Copy)]
+struct FoldCopy {
+    round: usize,
+    next: u64,
+    action: u64,
+    dest: usize,
+    source: usize,
+}
+
 enum ExprStep<'a,'s> {
     Resume(Value),
     Read, NextArgument,
     Request(EvalRequest<'a,'s>),
-    Fold(Option<usize>, Value),
+    Fold(Option<FoldCopy>, Value),
 }
 
 #[cfg(verus_keep_ghost)]
@@ -5598,7 +5624,7 @@ impl<'s> Expression<'s> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), old(scope).valid(),
+        requires old(self).valid(), old(scope).valid(), started <= 64,
             (plan.action,plan.consume) == reduce_at(old(self).frame.state,head_mark(old(c).tokens@,0),
                 value.reg,old(self).frame.pending.is_some(),true),
             plan.kind == child_kind(plan.action),
@@ -5741,8 +5767,15 @@ impl<'s> Expression<'s> {
                             Work::Fold(d,n,ty) => {
                                 &&& ts[0].operand == if d == 0 { 20int } else { 5 }
                                 &&& bound_value(value,ty,v) && d <= n && next.is_some() == (d < n)
-                                &&& next.is_some() ==> next.unwrap() == d && d < n
-                                    && final(self).frame.work == Work::Fold((d+1) as usize,n,ty)
+                                &&& if let Some(copy) = next {
+                                    &&& copy.round == d && copy.next == d+1 && d < n
+                                    &&& final(self).frame.work == Work::Fold((d+1) as usize,n,ty)
+                                    &&& (copy.action != 0) == old(scope).fold_ready(d,started,v)
+                                    &&& copy.action <= 2
+                                    &&& (copy.action == 1) == (copy.action != 0 && d == 0)
+                                    &&& copy.dest == if copy.action == 1 { 1int } else { 0 }
+                                    &&& copy.source == if copy.action == 2 { 1int } else { 0 }
+                                } else { true }
                             },
                             _ => false,
                         }
@@ -5772,7 +5805,7 @@ impl<'s> Expression<'s> {
                 },
             },
     ))]
-    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, plan: Reduction, scope: &mut Lexical<'a>)
+    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, plan: Reduction, scope: &mut Lexical<'a>, started: u64)
         -> Result<ExprStep<'a,'s>, ExprError<'s>>
     {
         let f = &mut self.frame;
@@ -5869,9 +5902,8 @@ impl<'s> Expression<'s> {
             Child::Start(_) | Child::Update => {
                 let Work::Fold(done, count, ty) = f.work else { unreachable!() };
                 let typed = value.typed(ty);
-                let (_, [event, mark, index]) = generated_terminal::omega_fold_value([
-                    count as u64, done as u64, typed.is_some() as u64,
-                ]);
+                let [event,mark,index,copy_action,dest,source] =
+                    scope.fold_round(count,done,typed.as_ref(),started);
                 if event == 0 { return Err(ExprError::Seed); }
                 if event == 1 { return Err(ExprError::Update(index as usize)); }
                 let value = typed.unwrap();
@@ -5881,7 +5913,9 @@ impl<'s> Expression<'s> {
                 if event == 3 {
                     f.work = Work::Fold(index as usize, count, ty);
                     if let Child::Start(next) = action { f.state = next; }
-                    ExprStep::Fold(Some(done), value)
+                    ExprStep::Fold(Some(FoldCopy {
+                        round: done, next: index, action: copy_action, dest: dest as usize, source: source as usize,
+                    }), value)
                 } else {
                     ExprStep::Fold(None, value)
                 }
@@ -6920,7 +6954,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             }
             #[cfg(verus_keep_ghost)]
             let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
-            let step = match stack.reduce_child(c,child.take().unwrap(),plan,&mut scope) {
+            let step = match stack.reduce_child(c,child.take().unwrap(),plan,&mut scope,started) {
                 Ok(step) => step,
                 Err(e) => return Err(ReadError::Action(e)),
             };
@@ -6955,18 +6989,18 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                     child = Some(v);
                     continue;
                 }
-                ExprStep::Fold(Some(round),v) => {
-                    let [mode,next,dest,src] = scope.bind(round,v,started);
-                    if mode == 0 { return Err(ReadError::State); }
+                ExprStep::Fold(Some(copy),v) => {
+                    if copy.action == 0 { return Err(ReadError::State); }
+                    scope.install(copy.round,v,#[cfg(verus_keep_ghost)] started);
                     let cursors = [*c,body];
-                    if dest == 1 {
-                        body = cursors[src as usize];
+                    if copy.dest == 1 {
+                        body = cursors[copy.source];
                     } else {
-                        *c = cursors[src as usize];
+                        *c = cursors[copy.source];
                         #[cfg(verus_keep_ghost)]
                         proof! { type_suffix(*old(c),body,body); }
                     }
-                    started = next;
+                    started = copy.next;
                     continue;
                 }
             };

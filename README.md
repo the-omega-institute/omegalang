@@ -438,23 +438,16 @@ against the visible exports. The [call rule](bootstrap/operand.omega)
 rejects a hidden export before checking whether its body loops or has
 two exits. Both errors precede argument parsing.
 
-[fold_value](bootstrap/terminal.omega) checks the type before the delimiter.
-A bad seed takes precedence over a missing `=>`. A bad update reports
-its zero-based round, even if the closing `)` is missing. For example,
-writing `i` into a one-bit accumulator first fails at round 2.
-
-For a fold, the rules select the first binding after `=>`, an update on
-replay, or scope exit after the final `)`. [resume](bootstrap/terminal.omega)
-checks that the accumulator has at least one word, the declared width and
-a free binding slot. A new fold starts at zero even if the preceding fold
-ran 64 times. Each replay must match both the saved cursor count and the
-previous accumulator index plus one. Omega selects the source and
-destination of the cursor copy. Rust stores the accumulator and copies
-the requested cursor. Verus checks the cursor positions and termination.
-A new body starts further along the
-source, a rewind advances the round within the 64-round limit, and
-ordinary reads consume tokens. The stack releases the private names
-before it processes a pending outer operation.
+[fold_round](bootstrap/terminal.omega) selects the value diagnostic,
+delimiter, next round, and cursor copy together. An invalid seed takes
+precedence over a missing `=>`. Writing `i` to a one-bit accumulator
+reports round 2 even if the closing `)` is missing. After matching the
+delimiter, the host saves the first body cursor, rewinds and replaces the
+accumulator, or closes the fold. A new fold starts at zero. A replay
+requires the saved count and the previous accumulator index plus one.
+Verus checks the binding, cursor direction, and progress. Rust supplies
+the typed value, stores the accumulator, and applies the cursor copy.
+The stack releases both local names before resuming the outer expression.
 
 [fold_scope](bootstrap/decl.omega) selects the default width and visible
 names. The seed uses the declared width and sees only outer names. Each

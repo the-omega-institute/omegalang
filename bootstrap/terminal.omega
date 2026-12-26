@@ -159,35 +159,28 @@ fn frame(kind:U64) -> Reg[3]
     return [action,select(kind==0,1,select(kind==3,2,item)),select(kind==12,1,0)];
 }
 
-// Check the typed value before its delimiter. Action 0 rejects the seed,
-// 1 reports the zero-based update, 2 closes the fold, 3 starts a round.
-fn fold_value(n:U64,done:U64,ok:U64) -> Reg[3]
-    witness(n=2,done=2,ok=0)
-    requires done<=n && n<=64 && ok<=1
+// Report the value error before the delimiter. After a matching delimiter,
+// finish or apply the cursor copy. Zero copy action rejects the binding.
+// state = [started, phase, prior round, room, scope width, value width].
+fn fold_round(n:U64,done:U64,ok:U64,s:Reg[6],words:U64) -> Reg[6]
+    witness(n=6,done=0,ok=1,s=[64,1,0,1,8,8],words=1)
+    requires done<=n && n<=64 && ok<=1 && s[0]<=64 && s[1]<=2 && s[2]<=63 && s[3]<=1
     ensures result==[select(ok==0,select(done==0,0,1),select(done==n,2,3)),
-        select(done==0,20,5),select(ok==0,select(done==0,1,done)-1,done+1)]
+        select(done==0,20,5),select(ok==0,select(done==0,1,done)-1,done+1),
+        select(result[0]==3,select(s[3]==1,select(s[4]==s[5],select(1<=words,
+        select(s[1]==1,select(done==0,1,0),select(s[1]==2,
+            select(done==s[2]+1,select(done==s[0],2,0),0),0)),0),0),0),0),
+        select(result[3]==1,1,0),select(result[3]==2,1,0)]
 {
-    let error=select(done==0,0,1);
+    let bad=select(done==0,0,1);
     let prior=select(done==0,1,done)-1;
-    return [select(ok==0,error,select(done==n,2,3)),select(done==0,20,5),
-        select(ok==0,prior,done+1)];
-}
-
-// Starting a seed ignores the count for the previous span. An update must
-// match both the next saved round and the number of spans already read.
-// The last two fields select the destination and source among the
-// current cursor (0) and saved body start (1).
-fn resume(index:U64,previous:U64,phase:U64,prior:U64,room:U64,width:U64,bits:U64,count:U64) -> Reg[4]
-    witness(index=1,previous=1,phase=2,prior=0,room=1,width=8,bits=8,count=1)
-    requires index<=63 && previous<=64 && phase<=2 && prior<=63 && room<=1
-    ensures result==[select(room==1,select(width==bits,select(count<=0,0,
-        select(phase==1,select(index==0,1,0),
-            select(phase==2,select(index==prior+1,select(index==previous,2,0),0),0))),0),0),index+1,select(result[0]==1,1,0),select(result[0]==2,1,0)]
-{
-    let again=select(index==prior+1,select(index==previous,2,0),0);
-    let action=select(phase==1,select(index==0,1,0),select(phase==2,again,0));
-    let step=select(room==1,select(width==bits,select(count<=0,0,action),0),0);
-    return [step,index+1,select(step==1,1,0),select(step==2,1,0)];
+    let event=select(ok==0,bad,select(done==n,2,3));
+    let again=select(done==s[2]+1,select(done==s[0],2,0),0);
+    let route=select(s[1]==1,select(done==0,1,0),select(s[1]==2,again,0));
+    let ready=select(s[3]==1,select(s[4]==s[5],select(1<=words,route,0),0),0);
+    let copy=select(event==3,ready,0);
+    return [event,select(done==0,20,5),select(ok==0,prior,done+1),
+        copy,select(copy==1,1,0),select(copy==2,1,0)];
 }
 
 // Read up to five pairs of operand and signature marks. Missing entries

@@ -14464,10 +14464,20 @@ fn fold_accumulator_as_an_index_tracks_only_the_previous_round() {
 
 #[test]
 fn fold_binding_rejects_stale_rounds_and_wrong_widths() {
-    use column::ir::generated_terminal::omega_resume;
+    use column::ir::generated_terminal::omega_fold_round;
+    let resume = |[i,started,phase,prior,room,width,bits,words]: [u64;8]| {
+        let (active,[event,mark,next,action,dest,source]) = omega_fold_round([
+            64,i,1,started,phase,prior,room,width,bits,words,
+        ]);
+        assert_eq!((event,mark), (3, if i == 0 { 20 } else { 5 }));
+        (active,[action,next,dest,source])
+    };
     // A new fold need not inherit the previous span's cursor.
-    assert_eq!(omega_resume([0, 64, 1, 0, 1, 4, 4, 3]), (true, [1, 1, 1, 0]));
-    assert_eq!(omega_resume([63, 63, 2, 62, 1, 64, 64, 1]), (true, [2, 64, 0, 1]));
+    assert_eq!(resume([0, 64, 1, 0, 1, 4, 4, 3]), (true, [1, 1, 1, 0]));
+    assert_eq!(resume([63, 63, 2, 62, 1, 64, 64, 1]), (true, [2, 64, 0, 1]));
+    assert_eq!(omega_fold_round([64,64,1,64,2,63,1,64,64,1]).1, [2,5,65,0,0,0]);
+    assert_eq!(omega_fold_round([64,0,0,0,1,0,1,8,0,0]).1, [0,20,0,0,0,0]);
+    assert_eq!(omega_fold_round([64,64,0,64,2,63,1,64,0,0]).1, [1,5,63,0,0,0]);
     for args in [
         [1, 1, 2, 1, 1, 4, 4, 3], // repeated accumulator
         [2, 2, 2, 0, 1, 4, 4, 3], // missing accumulator
@@ -14479,7 +14489,7 @@ fn fold_binding_rejects_stale_rounds_and_wrong_widths() {
         [0, 0, 1, 0, 1, 4, 8, 3],
         [1, 1, 2, 0, 1, 4, 4, 0],
     ] {
-        assert_eq!(omega_resume(args).1[0], 0, "{args:?}");
+        assert_eq!(resume(args).1[0], 0, "{args:?}");
     }
 }
 
