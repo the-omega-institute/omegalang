@@ -1840,7 +1840,6 @@ pub enum OrderSource {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Comparison {
     pub query: u64,
-    pub probe: u64,
     pub low: usize,
     pub high: usize,
 }
@@ -1848,12 +1847,11 @@ pub(crate) struct Comparison {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires tag <= 10,
     ensures r.query == match tag { 3 => 1int, 4 => 2, 5 | 8 => 3, 7 => 4, _ => 0 },
-        r.probe == if tag == 3 { 2int } else if r.query == 0 { 0 } else { 1 },
         (r.low,r.high) == if 3 <= tag <= 5 { (1usize,0usize) } else { (0usize,1usize) },
 ))]
 fn comparison(tag: u64) -> Comparison {
-    let [query,probe,low,high] = generated_word::omega_inspection([tag]).1;
-    Comparison { query, probe, low: low as usize, high: high as usize }
+    let [query,low,high] = generated_word::omega_inspection([tag]).1;
+    Comparison { query, low: low as usize, high: high as usize }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2593,18 +2591,18 @@ pub(crate) struct Inspection {
             Node::Binary(op,x,y) => Inspection {
                 words: [x,y,Atom::Param(0),Atom::Param(0)], used: 2, choice: false,
                 sub: (op == Op::Sub) as u64, form: 0,
-                comparison: if op == Op::Sub { Comparison {query:1,probe:2,low:1,high:0} }
-                    else { Comparison {query:0,probe:0,low:0,high:1} },
+                comparison: if op == Op::Sub { Comparison {query:1,low:1,high:0} }
+                    else { Comparison {query:0,low:0,high:1} },
             },
             Node::Limb {op,x,y,carry,high} => Inspection {
                 words: [x,y,carry,Atom::Param(0)], used: 3, choice: false, sub: (op == Op::Sub) as u64,
                 form: if high { 2u64 } else { 1u64 },
-                comparison: if op == Op::Sub { Comparison {query:if high {3} else {2},probe:1,low:1,high:0} }
-                    else { Comparison {query:0,probe:0,low:0,high:1} },
+                comparison: if op == Op::Sub { Comparison {query:if high {3} else {2},low:1,high:0} }
+                    else { Comparison {query:0,low:0,high:1} },
             },
             Node::Select {left,right,yes,no} => Inspection {
                 words: [left,right,yes,no], used: 4, choice: true, sub: 0, form: 2,
-                comparison: Comparison {query:0,probe:0,low:0,high:1},
+                comparison: Comparison {query:0,low:0,high:1},
             },
         },
 ))]
@@ -2616,7 +2614,7 @@ pub(crate) fn inspect(n: Node) -> Inspection {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (Comparison { query: if call { 4u64 } else { 3u64 }, probe:1, low:0, high:1 }),
+    ensures r == (Comparison { query: if call { 4u64 } else { 3u64 }, low:0, high:1 }),
 ))]
 pub(crate) fn local_comparison(call: bool) -> Comparison {
     comparison(check_tag(call))
@@ -2752,6 +2750,10 @@ pub(crate) struct ValidationScope<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    spec fn covers_order(small: (Atom,Interval), large: (Atom,Interval), carry: u64) -> bool {
+        carry <= 1 && (small.1.hi + carry <= large.1.lo || (carry == 0 && small.0 == large.0))
+    }
+
     pub struct OrderFacts {
         pre: Seq<Edge>,
         active: Seq<Edge>,
@@ -2798,9 +2800,8 @@ verus! {
         pub(crate) closed spec fn direct(&self, plan: Comparison, rows: [(Atom,Interval);2], carry: Interval) -> bool {
             let x = rows[plan.low as int];
             let y = rows[plan.high as int];
-            carry.hi <= 1 && (x.1.hi + carry.hi <= y.1.lo ||
-                (carry.hi == 0 && (x.0 == y.0 || self.pre@.contains((x.0,y.0)) ||
-                    self.active@.contains((x.0,y.0)))))
+            covers_order(x,y,carry.hi)
+                || (carry.hi == 0 && (self.pre@.contains((x.0,y.0)) || self.active@.contains((x.0,y.0))))
         }
 
         pub(crate) closed spec fn path(&self, size: usize, source: OrderSource) -> bool {
@@ -2850,6 +2851,34 @@ fn validation_instruction(phase: u64, split: usize, size: usize, count: usize)
         phase,split as u64,size as u64,count as u64,
     ]).1;
     (op,source as usize,(a as usize,b as usize,c as usize))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == covers_order(small,large,carry),
+))]
+fn interval_covers_order(small: (Atom,Interval), large: (Atom,Interval), carry: u64) -> bool {
+    let (a,b) = (key(small.0),key(large.0));
+    generated_word::omega_covered([a.0,a.1,b.0,b.1,small.1.hi,large.1.lo,carry]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires query <= 4, phase <= 6,
+    ensures {
+        let fallback = match query { 1 | 4 => 4int, 2 => 5, _ => 0 };
+        &&& r == if query == 0 { 0int } else if found { 1 } else {
+            match phase {
+                0 => if carry == 0 { 2int } else { fallback },
+                2 => 3,
+                3 => fallback,
+                5 => 6,
+                _ => 0,
+            }
+        }
+        &&& r <= 6 && (r > 1 ==> phase < r)
+    },
+))]
+fn order_request(query: u64, phase: u64, found: bool, carry: u64) -> u64 {
+    generated_word::omega_evidence([query,phase,found as u64,carry]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3214,25 +3243,6 @@ impl ValidationScope<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires plan.low < 2, plan.high < 2, plan.query <= 4,
-            (plan.query == 0) == (plan.probe == 0),
-        ensures plan.query != 0 ==> r == self.direct(plan,rows,carry),
-    ))]
-    fn direct_order(&self, plan: Comparison, rows: [(Atom,Interval);2], carry: Interval) -> bool
-    {
-        let (x,y) = (rows[plan.low],rows[plan.high]);
-        let pair = (x.0,y.0);
-        let (a,b) = (key(x.0),key(y.0));
-        let premise = plan.probe != 0 && has_bound(self.pre,pair);
-        let guard = plan.probe != 0 && has_bound(self.active,pair);
-        generated_word::omega_covered([
-            a.0, a.1, b.0, b.1, premise as u64, guard as u64,
-            x.1.lo, x.1.hi, y.1.lo, y.1.hi, carry.lo, carry.hi,
-        ]).1[0] == 1
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires plan.low < 2, plan.high < 2, plan.query <= 4,
-            (plan.query == 0) == (plan.probe == 0),
             plan.query == 2 ==> source matches OrderSource::Node(_,Node::Limb {op:Op::Sub,high:false,..}),
         ensures r ==> plan.query != 0 && (self.direct(plan,rows,carry)
             || ((plan.query == 1 || plan.query == 4) && self.path(size,source))
@@ -3247,8 +3257,12 @@ impl ValidationScope<'_> {
         size: usize, source: OrderSource, prefix: &[Node]) -> bool
     {
         let tables = [self.pre,self.active];
+        let (x,y) = (rows[plan.low],rows[plan.high]);
+        let pair = (x.0,y.0);
         let mut phase = 0;
-        let mut found = self.direct_order(plan,rows,carry);
+        let mut found = interval_covers_order(x,y,carry.hi);
+        #[cfg(verus_keep_ghost)]
+        let local: Ghost<bool> = verus_exec_expr!(Ghost(covers_order(x,y,carry.hi)));
         #[cfg(verus_keep_ghost)]
         let direct: Ghost<bool> = verus_exec_expr!(Ghost(self.direct(plan,rows,carry)));
         #[cfg(verus_keep_ghost)]
@@ -3259,26 +3273,35 @@ impl ValidationScope<'_> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
-                phase <= 4, phase != 1, plan.query <= 4,
+                phase <= 6, phase != 1, plan.query <= 4,
                 verus_proof_expr!(plan.query == 2 ==> source matches OrderSource::Node(_,Node::Limb {op:Op::Sub,high:false,..})),
                 verus_proof_expr!(tables[0] == self.pre && tables[1] == self.active),
-                verus_proof_expr!(phase == 0 && plan.query != 0 ==> found == direct@),
-                verus_proof_expr!(phase != 0 ==> plan.query != 0 && !direct@),
-                verus_proof_expr!(phase == 2 ==> (plan.query == 1 || plan.query == 4)
-                    && (found ==> path@)),
-                verus_proof_expr!(phase == 3 ==> plan.query == 2 && found == borrows@.0),
-                verus_proof_expr!(phase == 4 ==> plan.query == 2 && !borrows@.0 && found == borrows@.1),
+                verus_proof_expr!(phase == 0 ==> found == local@),
+                verus_proof_expr!(phase != 0 ==> plan.query != 0 && !local@),
+                verus_proof_expr!(phase == 2 ==> carry.hi == 0 && found == self.pre@.contains(pair)),
+                verus_proof_expr!(phase == 3 ==> carry.hi == 0 && !self.pre@.contains(pair)
+                    && found == self.active@.contains(pair)),
+                verus_proof_expr!(phase >= 4 ==> !direct@),
+                verus_proof_expr!(phase == 4 ==> (plan.query == 1 || plan.query == 4) && (found ==> path@)),
+                verus_proof_expr!(phase == 5 ==> plan.query == 2 && found == borrows@.0),
+                verus_proof_expr!(phase == 6 ==> plan.query == 2 && !borrows@.0 && found == borrows@.1),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(4-phase);
-            let action = generated_word::omega_evidence([plan.query,phase,found as u64]).1[0];
+            verus_builtin::decreases(6-phase);
+            let action = order_request(plan.query,phase,found,carry.hi);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                reveal(ValidationScope::direct);
+                if action >= 4 && phase < 4 { assert(!direct@); }
+            }
             match action {
-                1 | 5 | 6 => return true,
-                2 => found = self.validation_chain(size,source),
-                3 | 4 => {
+                1 => return true,
+                2 | 3 => found = has_bound(tables[(action-2) as usize],pair),
+                4 => found = self.validation_chain(size,source),
+                5 | 6 => {
                     let OrderSource::Node(_,node) = source else { unreachable!() };
                     let (_,x,y,c,_) = node.ordered();
-                    found = cleared_borrow(prefix,tables[(action-3) as usize],x,y,c);
+                    found = cleared_borrow(prefix,tables[(action-5) as usize],x,y,c);
                 }
                 _ => return false,
             }

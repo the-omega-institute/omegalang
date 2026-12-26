@@ -590,13 +590,13 @@ bound. Each operand keeps its kind and full value or slot.
 
 Consider subtracting two 65-bit values stored low word first. For both
 `[3,1] - [1,1]` and `[0,0] - [1,0]` the high words are equal. The first
-result is two. The second would underflow. Rust supplies both endpoints
-of the incoming borrow range and looks up the precondition and active
-guard. For a range of `[0,1]`, Omega uses one, so a direct interval
-check needs a strict gap. With a known zero borrow, equal operands or a
-known comparison can also suffice. The same rule selects the next check
-when direct evidence is missing. A low subtraction word may use a matching
-borrow proved zero. Its outgoing borrow bit cannot justify itself.
+result is two. The second would underflow. Rust supplies the upper endpoint
+of the incoming borrow range. For a range of `[0,1]`, Omega uses one, so a
+direct interval check needs a strict gap. With a known zero borrow, equal
+operands can also suffice. If neither check settles the order, Omega can
+request a comparison from the premises, then from the active guards.
+A low subtraction word may use a matching borrow proved zero. Its
+outgoing borrow bit cannot justify itself.
 [Verus](src/backend.rs) checks the decision against the upper endpoint.
 
 For a checked single-word sum, `(a+b)-b` inherits the range of `a`.
@@ -2230,8 +2230,9 @@ values follow the SSA operations and the supplied comparisons hold.
 success path. The finite circuit still checks the actual result and carry.
 
 [evidence](bootstrap/word.omega) uses one request loop for arithmetic and
-local checks. It accepts a direct bound first. An exact subtraction or call
-precondition can then ask for an ordered path. A low subtraction word can
+local checks. It tests intervals and identity first, requests a premise only
+for a zero carry and requests an active guard after a premise miss. An exact
+subtraction or call precondition can then ask for an ordered path. A low subtraction word can
 search for its matching zero borrow, first in the premises, then in the
 active guards. Rust supplies the selected table and the lookup result.
 Verus connects every accepted reply to the exact operands and scope.
