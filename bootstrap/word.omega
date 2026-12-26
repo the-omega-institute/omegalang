@@ -1,5 +1,15 @@
 module compiler::word;
 
+// Source: comparison result (0), cached lane (1), new projection (2).
+// Then request the comparison, width check and publication in that order.
+fn select_output(mode:U64) -> Reg[4]
+    witness(mode=3) requires 1<=mode && mode<=3
+    ensures result==[mode-1,select(mode==2,0,1),select(mode==1,0,1),select(mode==2,0,1)]
+{
+    let fresh=select(mode==2,0,1);
+    return [mode-1,fresh,select(mode==1,0,1),fresh];
+}
+
 // Keep the completed operand in the request. Take one saved word for
 // arithmetic and three for select, newest first. Older frames keep the prefix.
 fn request_slots(top:U64,kind:U64) -> Reg[4]

@@ -1802,6 +1802,10 @@ Equality and all higher words also need the reverse test.
 single Boolean result across the words of a wide scalar or register.
 On a complete projection hit it skips the comparison nodes and requests
 a width check for every reused word, including a single scalar.
+[The output plan](bootstrap/word.omega) requests the source and the
+width check before committing each lane. A failed bind or check stops
+the plan at that lane. The scalar path publishes the comparison result
+once, and the cached path checks each existing lane in order.
 
 [select_word](bootstrap/wiring.omega) supplies the same true and false
 values (1 and 0) when building the comparison and matching the contract.
