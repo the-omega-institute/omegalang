@@ -65,29 +65,30 @@ fn scope(state:U64,first:U64,exports:U64,action:U64,same:U64) -> Reg[4]
     return [read,edit,select(edit==1,exports,first),exports];
 }
 
-fn width(value:U64,duplicate:U64) -> U64
-    witness(value=8,duplicate=0)
-    requires duplicate<=1
-    ensures result==select(value<=0,0,select(value<=4096,select(duplicate==1,2,1),0))
+// Select the zero-based width-table slot, or the end on a miss.
+fn width(value:U64) -> U64
+    witness(value=8)
+    requires 0<=value
+    ensures result==select(value==0,4096,select(value<=4096,select(value==0,1,value)-1,4096))
 {
-    return select(value<=0,0,select(value<=4096,select(duplicate==1,2,1),0));
+    let slot=select(value==0,1,value)-1;
+    return select(value==0,4096,select(value<=4096,slot,4096));
 }
 
 // Commit one declaration token. A requested type (4) leaves its first
 // token to the type reader. Errors 13..19 never consume the lookahead.
-fn advance(read:U64,eof:U64,valid:U64,builtin:U64,parsed:U64,w:U64,dup:U64) -> Reg[2]
-    witness(read=6,eof=0,valid=0,builtin=0,parsed=1,w=8,dup=0)
-    requires read<=12 && eof<=1 && valid<=1 && builtin<=1 && parsed<=1 && dup<=1
+fn advance(read:U64,eof:U64,valid:U64,builtin:U64,parsed:U64,slot:U64,dup:U64) -> Reg[2]
+    witness(read=6,eof=0,valid=0,builtin=0,parsed=1,slot=7,dup=0)
+    requires read<=12 && eof<=1 && valid<=1 && builtin<=1 && parsed<=1 && slot<=4096 && dup<=1
     ensures result[0]==select(read==0,0,select(read==4,4,select(read==7,7,
         select(read==8,8,select(read==9,9,select(eof==1,select(read==5,13,14),
         select(read==2,select(valid==1,1,16),select(read==3,select(builtin==1,15,select(valid==1,1,16)),
         select(read==5,select(valid==1,5,16),select(read==6,
-        select(parsed==0,17,select(width(w,dup)==0,18,select(width(w,dup)==2,19,6))),read))))))))))
+        select(parsed==0,17,select(slot==4096,18,select(dup==1,19,6))),read))))))))))
         && result[1]==select(result[0]==1,1,select(result[0]==5,1,select(result[0]==6,1,
         select(10<=result[0],select(result[0]<=12,1,0),0))))
 {
-    let range=width(w,dup);
-    let num=select(parsed==0,17,select(range==0,18,select(range==2,19,6)));
+    let num=select(parsed==0,17,select(slot==4096,18,select(dup==1,19,6)));
     let name=select(valid==1,1,16);
     let check=select(read==2,name,select(read==3,select(builtin==1,15,name),
         select(read==5,select(valid==1,5,16),select(read==6,num,read))));

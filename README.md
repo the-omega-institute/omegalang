@@ -37,6 +37,10 @@ count, positions of the length and width, and defaults of one slot and
 In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
 
+[The declaration rule](bootstrap/decl.omega) selects the width table slot.
+The parser uses that slot both to detect a duplicate and to record an accepted
+width. For example, `8,08` repeats width 8. Zero and 4097 have no slot.
+
 The cursor reads the original tokens at the offsets selected by Omega.
 The [number rule](bootstrap/decl.omega) keeps the source of each value.
 With `B=2`, `Reg[B,02]` and `Reg[2,B]` occupy the same space. Only the
