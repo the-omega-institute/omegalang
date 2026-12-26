@@ -766,3 +766,37 @@ pub fn omega_unwind(x: [u64; 2]) -> (bool, [u64; 1]) {
     (true, [t9])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= x[1],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[1] as int) - (x[0] as int);
+                r.1[0] == t0
+            },
+))]
+pub fn omega_copy_span(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= x[1]);
+    let t0 = x[1].checked_sub(x[0]).unwrap();
+    (true, [t0])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 16777216u64 && x[1] <= 16777216u64 && x[2] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[2] as int) { x[1] as int } else { 0u64 as int };
+                let t1 = if (x[2] as int) <= (1u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = (x[0] as int) + (t1 as int);
+                let t3 = (x[1] as int) + (x[1] as int);
+                r.1[0] == t2 && r.1[1] == t3
+            },
+))]
+pub fn omega_charge_step(x: [u64; 3]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 16777216u64 && x[1] <= 16777216u64 && x[2] <= 1u64);
+    let t0 = if 1u64 <= x[2] { x[1] } else { 0u64 };
+    let t1 = if x[2] <= 1u64 { t0 } else { 0u64 };
+    let t2 = x[0].checked_add(t1).unwrap();
+    let t3 = x[1].checked_add(x[1]).unwrap();
+    (true, [t2, t3])
+}
+

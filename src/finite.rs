@@ -116,16 +116,16 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary c3b035ddfd14b0770eeea246506f25344394dfd1218d4027d454d95b2e554401 Supply the SSA dimensions, tables and initial wires to the verified traversal.
+    // verus-boundary 4905eadccba315ea5e936a79fd4b7da3566b8f0a06e0e8abd8fe32ccba4c0f8e Supply the SSA dimensions and keep the generated input pin count for traversal.
     pub(crate) fn lower(&mut self, f: &column::BackendFunction) -> Result<(Wire, Wire, Values)> {
         let lists = [f.pre, f.guard, f.post, f.otherwise];
-        let [inputs, steps @ ..] = column::obligations(
+        let [input_pins, steps @ ..] = column::obligations(
             f.inputs, f.predicate_len, f.nodes.len(), f.checks.len(), lists.map(<[_]>::len),
         );
-        if inputs == 0 {
+        if input_pins == 0 {
             return Err(GAP.into());
         }
-        self.inputs = (inputs * 64) as Wire;
+        self.inputs = input_pins as Wire;
         self.execute_plan(f, &steps, &mut [], 0)
     }
 

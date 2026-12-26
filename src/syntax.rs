@@ -1352,21 +1352,67 @@ fn instance(ws: &[u64], i: usize) -> (Option<u64>,usize,usize) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires size <= 4096, body <= 4096, copies <= 4096, base + added <= 4096,
+    requires start <= end <= 4096, copies <= 4096,
+    ensures r == copies * (end - start), r <= 16777216,
+))]
+fn copy_charge(copies: usize, start: usize, end: usize) -> u64 {
+    let mut unit = generated_terminal::omega_copy_span([start as u64,end as u64]).1[0];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(copies * (end - start) <= 16777216) by(nonlinear_arith)
+            requires copies <= 4096, 0 <= end - start <= 4096;
+    }
+    let mut charge = 0u64;
+    let mut left = copies as u64;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(unit == end - start && left == copies);
+        assert(charge + unit * left == copies * (end - start)) by(nonlinear_arith)
+            requires charge == 0, unit == end - start, left == copies;
+    }
+    while left != 0 {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(charge + unit * left == copies * (end - start)),
+            verus_proof_expr!(copies * (end - start) <= 16777216),
+            verus_proof_expr!(charge <= 16777216 && (left > 0 ==> unit <= 16777216)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(left);
+        let next = left / 2;
+        let odd = left % 2;
+        let [paid,span] = generated_terminal::omega_charge_step([charge,unit,odd]).1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(left == next * 2 + odd);
+            assert(paid + span * next == charge + unit * left) by(nonlinear_arith)
+                requires left == next * 2 + odd, odd <= 1,
+                    paid == charge + if odd == 1 { unit as int } else { 0 },
+                    span == unit + unit;
+            assert(paid <= 16777216 && (next > 0 ==> span <= 16777216)) by(nonlinear_arith)
+                requires paid + span * next <= 16777216, paid >= 0, span >= 0;
+        }
+        charge = paid;
+        unit = span;
+        left = next;
+    }
+    charge
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires size <= 4096, start <= end <= 4096, copies <= 4096, base + added <= 4096,
         !named ==> copies == 0,
     ensures r.0 == (if !named { 2int } else if !used { 0 }
-            else if size + copies * body > 4096 { 1 } else { 3 }),
-        r.1 == size + copies * body, r.2 == base + added,
+            else if size + copies * (end - start) > 4096 { 1 } else { 3 }),
+        r.1 == size + copies * (end - start), r.2 == base + added,
         r.0 >= 2 ==> r.1 <= 4096,
 ))]
-fn publish(named: bool, used: bool, size: usize, copies: usize, body: usize,
-    base: usize, added: usize) -> (u64,usize,usize)
+fn publish(named: bool, used: bool, size: usize, copies: usize,
+    start: usize, end: usize, base: usize, added: usize) -> (u64,usize,usize)
 {
-    #[cfg(verus_keep_ghost)]
-    proof! { assert(copies * body <= 16777216) by(nonlinear_arith)
-        requires copies <= 4096, body <= 4096; }
+    let extra = copy_charge(copies,start,end);
     let [action,total,nodes] = generated_decl::omega_publish([
-        named as u64, used as u64, size as u64, (copies * body) as u64, base as u64, added as u64,
+        named as u64, used as u64, size as u64, extra, base as u64, added as u64,
     ]).1;
     (action,total as usize,nodes as usize)
 }
@@ -1459,7 +1505,7 @@ impl<'a> Cursor<'a> {
                 assert(item.name@ == self.tokens[0].raw@);
             }
             let (action, charged, after) = publish(width.is_some(),used,total,copies,
-                end.position - self.position,nodes,added);
+                self.position,end.position,nodes,added);
             host.export::<D>(item,ns.module,key,width,action)?;
             #[cfg(verus_keep_ghost)]
             proof! {

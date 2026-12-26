@@ -739,6 +739,11 @@ declaration order. Qualified calls can still reach earlier modules.
 [Omega](bootstrap/decl.omega) selects each width, the next instance,
 the expansion charge, the retained node total and the first export error.
 Each instance starts at the same body with the same visible exports.
+[The charge rules](bootstrap/terminal.omega) subtract the two source
+positions and accumulate the extra copies one count bit at a time.
+Three widths charge twice the original span. Rust provides the actual
+cursors and divides the remaining copy count by two. Verus checks the
+exact total against both cursors and the copy count.
 For example, width `008` adds the suffix `_b8` to `copy`, so an existing
 `copy_b8` prevents publication even in a different module.
 
@@ -2026,6 +2031,10 @@ of the wiring plan. They identify the action, the first index, the exclusive
 end and two operands. The same [loop](src/backend.rs) skips empty ranges and
 stops on the first error. Verus proves that successful traversal issues each
 call in order, assuming the host records one call per visit.
+For ordinary graphs, Omega also converts the checked word count to
+64 input pins per word. A graph with 1,023 words has 65,472 input pins.
+Verus checks the conversion fits the OC01 address space with two constant
+wires reserved.
 
 The [connection rule](bootstrap/lrat.omega) selects an action, two addresses,
 an accumulator and an enable wire. [Omega](bootstrap/ssa.omega) checks
