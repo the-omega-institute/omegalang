@@ -30,7 +30,7 @@ Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are buil
 [Type names](bootstrap/vocabulary.omega) select which delimiters to inspect.
 For example, `Nat` needs just the brackets. `Reg` also checks for a
 closing bracket after an optional second argument. The
-[type rules](bootstrap/expr.omega) return the form, register flag, token
+[type rules](bootstrap/word.omega) return the form, register flag, token
 count, positions of the length and width, and defaults of one slot and
 64 bits. The separate type enumeration is used only in the Verus specification.
 `U64` consumes one token. Both `Nat[B]` and `Reg[B]` consume four.
@@ -45,16 +45,18 @@ The cursor reads the original tokens at the offsets selected by Omega.
 The [number rule](bootstrap/decl.omega) keeps the source of each value.
 With `B=2`, `Reg[B,02]` and `Reg[2,B]` occupy the same space. Only the
 second uses the binding for its width. [Omega](bootstrap/vocabulary.omega)
-applies defaults only at omitted positions and selects the alias, storage
-request or first error. For example, `Reg[0,bad]` fails on the spelling
-of `bad` before the range check on zero.
+applies defaults at omitted positions. The [layout rule](bootstrap/layout.omega)
+then returns the accepted alias, the checked storage dimensions, or the
+first error. For example, `Reg[0,bad]` reports the invalid number and
+`Reg[0,8]` reports the invalid lane count. The cursor advances only
+when the rule accepts a type.
 
 [Verus](src/syntax.rs) checks argument selection, defaults, width use,
 storage layout and the exact suffix left by each read. [Rust](src/front.rs)
 provides the current binding and the module's alias table. Verus checks
 the lookup against the complete spelling. The proof assumes correctly
 classified tokens, a bounded cursor and a valid table of input types.
-Malformed types fail before numeric decoding.
+Malformed type syntax takes precedence over numeric errors.
 
 A scalar `Nat[B]` has 1 to 4096 bits, subject to the SSA and circuit
 limits. Wider than 64 bits, its arguments and witnesses use an array of

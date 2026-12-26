@@ -10568,7 +10568,7 @@ fn bit_width_boundaries_and_explicit_input_domain() {
         assert_eq!(rows.get(1).copied(), (n < 64).then_some((Param(0), Const(cap))));
     }
     for n in 1..=64u8 {
-        assert_eq!(column::declared_width(true, 64, n.into()), n as u16);
+        assert_eq!(read_builtin_type(&format!("Reg[64,{n}]")).unwrap().bits, n as u16);
     }
     for bits in [65, 128, 4096] {
         assert_eq!(column::limit(bits), 0);
@@ -10578,8 +10578,8 @@ fn bit_width_boundaries_and_explicit_input_domain() {
     assert_eq!(column::obligation(a, WordLimit::Exact(Add)), Some(((a, Const(0)), 3)));
     assert_eq!(column::obligation(a, WordLimit::Exact(Sub)), Some(((a, Const(0)), 4)));
     for x in [0, 65, u64::MAX] {
-        assert_eq!(column::declared_width(true, x, 8), 0);
-        assert_eq!(column::declared_width(true, 1, x), 0);
+        assert_eq!(read_builtin_type(&format!("Reg[{x},8]")), Err(column::TypeError::Extent));
+        assert_eq!(read_builtin_type(&format!("Reg[1,{x}]")), Err(column::TypeError::Extent));
     }
     let src = "type Byte=Nat[8]; fn id(x:Byte)->Byte witness(x=255) requires x<=x ensures result==x { return x; }";
     for typo in [
@@ -13978,7 +13978,7 @@ fn lexer_preserves_names_and_utf8_across_blocks() {
 #[test]
 fn generated_widths_preserve_literals_and_reject_conflicts() {
     for bits in 1..=4096u16 {
-        assert_eq!(column::declared_width(false, 1, bits.into()), bits);
+        assert_eq!(read_builtin_type(&format!("Nat[{bits}]")).unwrap().bits, bits);
         assert_eq!(column::common_width(bits, 0, 64), bits);
         assert_eq!(column::common_width(0, bits, 64), bits);
         assert_eq!(column::common_width(bits, bits, 64), bits);
@@ -13988,7 +13988,7 @@ fn generated_widths_preserve_literals_and_reject_conflicts() {
         assert_eq!(column::common_width(other, bits, 64), 0);
     }
     for bits in [0, 4097, u64::MAX] {
-        assert_eq!(column::declared_width(false, 1, bits), 0);
+        assert_eq!(read_builtin_type(&format!("Nat[{bits}]")), Err(column::TypeError::Extent));
     }
     assert!(!column::same_shape(
         true,
@@ -15644,6 +15644,19 @@ fn layout_mixed_inputs_keep_bounds_and_witness_positions() {
     }
 }
 
+fn read_builtin_type(source: &str) -> std::result::Result<column::Type, column::TypeError> {
+    use column::{Cursor, TypeUse};
+    let tokens = front::lex(source).unwrap();
+    let mut cursor = Cursor { tokens: &tokens, position: 0 };
+    match cursor.read_type(None, false)? {
+        (TypeUse::Builtin(ty), false) => {
+            assert_eq!(cursor.position, tokens.len());
+            Ok(ty)
+        }
+        _ => panic!("expected a builtin type in {source}"),
+    }
+}
+
 #[test]
 fn layout_word_widths_cover_full_and_partial_storage() {
     use column::Atom::{Const, Param};
@@ -15652,9 +15665,10 @@ fn layout_word_widths_cover_full_and_partial_storage() {
     let mut rows = Vec::new();
     for bits in 1..=4096u64 {
         let words = bits.div_ceil(64) as usize;
-        assert_eq!(column::storage(false, 1, bits), Some((words, bits as u16)));
+        let ty = Type { reg: false, slots: words, bits: bits as u16 };
+        assert_eq!(read_builtin_type(&format!("Nat[{bits}]")), Ok(ty));
         assert_eq!(column::expression_type(literal_type, literal_type, bits as u16),
-            Type { reg: false, slots: words, bits: bits as u16 });
+            ty);
         for pos in 0..words {
             let used = (bits as usize - pos * 64).min(64) as u16;
             assert_eq!(column::live_width(false, bits as u16, words, pos), used);
@@ -15671,15 +15685,16 @@ fn layout_word_widths_cover_full_and_partial_storage() {
     }
     for bits in 1..=64 {
         for slots in 1..=64 {
-            assert_eq!(column::storage(true, slots, bits), Some((slots as usize, bits as u16)));
+            let ty = Type { reg: true, slots: slots as usize, bits: bits as u16 };
+            assert_eq!(read_builtin_type(&format!("Reg[{slots},{bits}]")), Ok(ty));
             for pos in 0..slots as usize {
                 assert_eq!(column::live_width(true, bits as u16, slots as usize, pos), bits as u16);
             }
         }
     }
-    for (reg, slots, bits) in [(false,1,0), (false,1,4097), (true,0,8), (true,65,8),
-                               (true,1,65), (true,u64::MAX,1), (true,1,u64::MAX)] {
-        assert_eq!(column::storage(reg, slots, bits), None);
+    for text in ["Nat[0]", "Nat[4097]", "Reg[0,8]", "Reg[65,8]", "Reg[1,65]",
+                 "Reg[18446744073709551615,1]", "Reg[1,18446744073709551615]"] {
+        assert_eq!(read_builtin_type(text), Err(column::TypeError::Extent));
     }
     let wide = Type { reg: false, slots: 2, bits: 65 };
     let word = Type { reg: false, slots: 1, bits: 64 };

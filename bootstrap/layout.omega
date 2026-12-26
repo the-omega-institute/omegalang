@@ -35,3 +35,43 @@ fn layout_slots(reg:U64,length:U64,bits:U64)->U64
     let words=scalar_slots(safe);
     return select(reg==1,length,select(bits==0,0,words));
 }
+
+// Check the original U64 values before the host narrows storage indices.
+fn extent(reg: U64, slots: U64, bits: U64) -> U64
+    witness(reg=1,slots=2,bits=8)
+    requires reg<=1
+    ensures result == select(reg<=0,select(bits<=4096,bits,0),
+        select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)))
+{
+    return select(reg<=0,select(bits<=4096,bits,0),
+        select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)));
+}
+
+// Clamp unchecked dimensions before requesting the bounded word count.
+fn declaration(reg:U64,length:U64,bits:U64)->Reg[2]
+    witness(reg=0,length=1,bits=65) requires reg<=1
+    ensures result==[select(extent(reg,length,bits)==0,0,
+        layout_slots(reg,select(reg==1,select(length<=64,length,0),1),extent(reg,length,bits))),
+        extent(reg,length,bits)]
+{
+    let width=extent(reg,length,bits);
+    let length_safe=select(reg==1,select(length<=64,length,0),1);
+    let words=layout_slots(reg,length_safe,width);
+    return [select(width==0,0,words),width];
+}
+
+// Prefer malformed syntax or alias errors, then a bad number, then an invalid extent.
+// The action and two checked dimensions travel together.
+fn type_finish(form:U64,name:U64,numeric:U64,reg:U64,length:U64,bits:U64)->Reg[3]
+    witness(form=3,name=0,numeric=1,reg=0,length=1,bits=65)
+    requires form<=5 && name<=2 && numeric<=1 && reg<=1
+    ensures result==[
+        select(form==0,0,select(form==1,select(name==0,3,name),
+            select(numeric==0,4,select(extent(reg,length,bits)==0,6,5)))),
+        select(extent(reg,length,bits)==0,0,layout_slots(reg,select(reg==1,select(length<=64,length,0),1),extent(reg,length,bits))),extent(reg,length,bits)]
+{
+    let done=declaration(reg,length,bits);
+    let alias=select(name==0,3,name);
+    let builtin=select(numeric==0,4,select(done[1]==0,6,5));
+    return [select(form==0,0,select(form==1,alias,builtin)),done[0],done[1]];
+}

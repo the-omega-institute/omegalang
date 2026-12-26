@@ -143,16 +143,6 @@ fn sub_zero(tag:U64,ta:U64,a:U64,tb:U64,b:U64) -> U64
         select(tag==4,2,select(tag==5,2,0))),0),0);
 }
 
-// Check the original U64 values before the host narrows storage indices.
-fn extent(reg: U64, slots: U64, bits: U64) -> U64
-    witness(reg=1,slots=2,bits=8)
-    requires reg<=1
-    ensures result == select(reg<=0,select(bits<=4096,bits,0),
-        select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)))
-{
-    return select(reg<=0,select(bits<=4096,bits,0),
-        select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)));
-}
 
 // One-based symbol slots. Zero means absent or denied.
 // Lookup sees the interval (first, limit]. Binding must be globally fresh.
