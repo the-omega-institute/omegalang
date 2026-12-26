@@ -4647,19 +4647,29 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mark <= 20,
-    ensures r[0] == (if reg || bits > 64 { 0int } else if bits == 0 { 1 }
-            else if prior != 0 && prior != bits { 2 } else { 3 }),
-        r[1] == (if mark == 10 { 10int } else { 8 }),
-        r[0] == 1 ==> r[2] == prior, r[0] == 3 ==> r[2] == bits,
-        r[3] == (if bits == 0 && value > largest { value } else { largest }),
+    requires prior <= 64, used < 64,
+    ensures {
+        let width = if bits == 0 { prior } else if prior == 0 || prior == bits { bits } else { 0 };
+        let high = if bits == 0 {
+            match atom { Atom::Const(n) => vstd::math::max(largest as int,n as int), _ => largest as int }
+        } else { largest as int };
+        &&& r[0] <= 7 && r[1] == (if mark == 10 { 10int } else { 8 })
+        &&& r[2] == width && r[3] == high
+        &&& r[0] == if reg || bits > 64 { 7int }
+            else if bits != 0 && width == 0 { 6 }
+            else if mark == 10 { if width == 0 || high <= word_cap(width) { 2int } else { 3 } }
+            else if mark == 8 { if used < 63 { 1int } else { 4 } }
+            else { 5 }
+        &&& r[0] <= 4 ==> width <= 64
+    },
 ))]
-fn register_item(
-    reg: bool, bits: u16, prior: u16, mark: u64, largest: u64, value: u64,
+fn register_lane(
+    reg: bool, bits: u16, prior: u16, mark: u64, used: usize, largest: u64, atom: Atom,
 ) -> [u64; 4] {
     let next = common_width(prior, bits, 0);
-    generated_operand::omega_item([
-        reg as u64, bits as u64, next as u64, mark, largest, value,
+    let (origin, value) = key(atom);
+    generated_operand::omega_register_lane([
+        reg as u64, bits as u64, next as u64, mark, used as u64, largest, origin, value, limit(next),
     ]).1
 }
 
@@ -5438,7 +5448,8 @@ impl Register {
         requires old(self).lanes.len() < 64, old(self).bits <= 64,
             v.lanes.len() > 0, old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
-        ensures r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
+        ensures r.is_err() ==> *final(c) == *old(c) && *final(self) == *old(self),
+            r.is_ok() ==> final(self).lanes.len() < 64 && final(self).bits <= 64,
             r.is_ok() ==> !v.reg && v.bits <= 64
                 && final(self).bits == (if v.bits == 0 { old(self).bits } else { v.bits }),
             r.is_ok() ==> old(c).tokens.len() > 0 && final(c).position == old(c).position + 1
@@ -5458,30 +5469,30 @@ impl Register {
     ))]
     fn lane<'s>(&mut self, c: &mut Cursor<'_>, v: Value) -> Result<(u64,Option<Value>), ExprError<'s>> {
         let item = v.lanes[0];
-        let n = match item { Atom::Const(n) => n, _ => 0 };
-        let mark = if c.tokens.is_empty() { 0 } else { c.tokens[0].operand };
-        let [action, sep, next, high] = register_item(v.reg, v.bits, self.bits, mark, self.literal, n);
-        match action {
-            1 | 3 => {}
-            2 => return Err(ExprError::Width),
-            _ => return Err(ExprError::Scalar),
+        let mark = operand_mark(c.tokens.first());
+        let [end, sep, next, high] = register_lane(
+            v.reg, v.bits, self.bits, mark, self.lanes.len(), self.literal, item,
+        );
+        match end {
+            1 | 2 => {}
+            3 => return Err(ExprError::Literal),
+            4 => return Err(ExprError::Capacity),
+            5 => return Err(ExprError::Comma),
+            6 => return Err(ExprError::Width),
+            7 => return Err(ExprError::Scalar),
+            _ => unreachable!(),
         }
-        if c.take(1, Slot::Operand(sep)).is_err() { return Err(ExprError::Comma); }
+        c.take(1, Slot::Operand(sep)).unwrap();
         let bits = next as u16;
-        let fits = literals_fit(true, 0, bits, &[Atom::Const(high)]);
-        let end = generated_operand::omega_lane_end([sep, self.lanes.len() as u64, fits as u64]).1[0];
         self.bits = bits;
         self.literal = high;
         self.lanes.push(item);
-        match end {
-            1 => Ok((end,None)),
-            2 => {
-                let mut lanes = Vec::new();
-                std::mem::swap(&mut self.lanes, &mut lanes);
-                Ok((end,Some(Value { reg: true, bits, lanes })))
-            }
-            3 => Err(ExprError::Literal),
-            _ => Err(ExprError::Capacity),
+        if end == 1 {
+            Ok((end,None))
+        } else {
+            let mut lanes = Vec::new();
+            std::mem::swap(&mut self.lanes, &mut lanes);
+            Ok((end,Some(Value { reg: true, bits, lanes })))
         }
     }
 }
