@@ -1,3 +1,17 @@
+// Reject shift amounts above 63, even for zero, then double one word
+// at a time. Eager addition uses a bounded operand on rejected inputs.
+fn shift_word(word:U64,left:U64) -> Reg[3]
+    witness(word=7,left=3) requires 0<=left
+    ensures result==[
+        select(left<=63,select(left==0,2,select(word<=9223372036854775807,1,0)),0),
+        select(result[0]==1,select(word<=9223372036854775807,word,0)+select(word<=9223372036854775807,word,0),word),
+        select(result[0]==1,select(left<=1,1,left)-1,left)]
+{
+    let part=select(word<=9223372036854775807,word,0);
+    let action=select(left<=63,select(left==0,2,select(word<=9223372036854775807,1,0)),0);
+    return [action,select(action==1,part+part,word),select(action==1,select(left<=1,1,left)-1,left)];
+}
+
 // Commit to the success table (1), fallback table (2) or final result
 // (3). Reject an invalid guard (4), detached path (5) or suffix (6).
 fn contract_commit(phase:U64,count:U64,expected:U64,actual:U64,nodes:U64) -> U64

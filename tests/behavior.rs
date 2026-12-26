@@ -7537,12 +7537,19 @@ fn operand_shift_checks_amount_and_value_before_execution() {
     for expr in ["0<<64", "2<<63", "9223372036854775808<<1", "1<<18446744073709551615"] {
         assert_eq!(front::parse(&template.replace('E', expr)).unwrap_err(), "TYPE_ERROR: shift overflow");
     }
-    for amount in 0..64 {
+    for amount in 0..64u64 {
         let cap = u64::MAX >> amount;
-        assert!(column::can_shift(cap, amount));
-        if amount != 0 {
-            assert!(!column::can_shift(cap + 1, amount));
+        for value in [0, 1, cap / 2, cap] {
+            let expected = ((value as u128) << amount) as u64;
+            assert_eq!(column::shifted_literal(value, amount), Some(expected));
         }
+        if amount != 0 {
+            assert_eq!(column::shifted_literal(cap + 1, amount), None);
+        }
+    }
+    for amount in [64, 65, u64::MAX] {
+        assert_eq!(column::shifted_literal(0, amount), None);
+        assert_eq!(column::shifted_literal(1, amount), None);
     }
 }
 

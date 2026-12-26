@@ -300,8 +300,10 @@ Rust supplies the actual tokens and commits the chosen span once.
 
 Shifted literals use the same number reader for both operands. With
 `B=2`, `B << B` gives 8. The [literal rule](bootstrap/terminal.omega)
-distinguishes an invalid left operand, a missing or invalid shift count,
-and overflow. Rust supplies the shift limit and shifts only on success.
+checks the left operand, presence of the count and validity of the count
+in that order. The [Omega shift](bootstrap/validation.omega) rejects counts
+above 63 and doubles the word until the count reaches zero. It stops on
+the first overflow. Rust carries the word and remaining count between calls.
 
 [Verus](src/syntax.rs) checks the successful cursor advance, the complete
 path and export name, projections and shifted literals against the tokens.

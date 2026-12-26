@@ -98,7 +98,7 @@ Omega 检查倒计时界限，安排六个阶段。每条指令选定操作、�
 
 [Omega 操作数规则](bootstrap/vocabulary.omega) 根据四个词元标记、词法类别、位宽绑定、[分隔符](bootstrap/scanner.omega)和调用上下文，同时选择前缀类别和读取长度。绑定的位宽优先。`select(x`、`byte(x` 和 `fold(i in` 一次读入名称和左括号。`fold(x)` 仍可调用同名函数。`m::select(x` 的[路径规则](bootstrap/terminal.omega)逐段先检查名称，再检查分隔符。`select +` 里的 `select` 是名称。Rust 提供实际词元，成功后按返回长度推进一次。[Verus](src/syntax.rs) 对照词元核对成功时的游标、完整路径和函数名、结果投影及移位字面量。拒绝前缀时游标保持原位。证明假定词元标记、位宽绑定、返回形状和折叠上下文正确。
 
-[移位规则](bootstrap/terminal.omega)读取两边的数字时保留各自的来源。例如 `B=2` 时，`B << B` 得 8。Omega 区分左值非法、移位量缺失、移位量非法和溢出。Rust 提供移位上限，只在通过后执行移位。
+[数字规则](bootstrap/terminal.omega)依次检查左侧数字、移位量是否存在和移位量是否有效。例如 `B=2` 时，`B << B` 得 8。[Omega 移位规则](bootstrap/validation.omega) 拒绝大于 63 的移位量，逐次翻倍直到剩余量为零，遇到溢出即停止。Rust 保存当前字和剩余量。
 
 [子表达式规则](bootstrap/expr.omega) 决定返回分组、追加寄存器槽或继续读取 `select`。比较两项都必须是标量。读完两臂才按原顺序组装选择节点。每层先算完待处理的加减，再看下一个运算符，所以 `20-(7-3)-2` 得 14，`20-7-3-2` 得 8。
 

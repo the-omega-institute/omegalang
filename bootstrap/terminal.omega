@@ -113,23 +113,13 @@ fn declaration(state:U64) -> U64
     return action;
 }
 
-// Number sources are zero on failure. 1 returns the head, 4 shifts it.
-// Errors in order: left source, EOF, right source, overflow.
-fn literal(left:U64,span:U64,has:U64,right:U64,fits:U64) -> U64
-    witness(left=1,span=3,has=1,right=2,fits=1) requires fits<=1
+// The request for a shift follows the left source, EOF and right source checks.
+fn literal(left:U64,span:U64,has:U64,right:U64) -> U64
+    witness(left=1,span=3,has=1,right=2) requires has<=1
     ensures result==select(left==0,0,select(span==1,1,select(has==0,2,
-        select(right==0,0,select(fits==0,3,4)))))
+        select(right==0,0,4))))
 {
-    let ok=select(right==0,0,select(fits==0,3,4));
-    return select(left==0,0,select(span==1,1,select(has==0,2,ok)));
-}
-
-// The host supplies MAX >> (amount mod 64) and shifts only on success.
-fn shift(value:U64,amount:U64,cap:U64) -> U64
-    witness(value=1,amount=63,cap=1) requires 1<=cap
-    ensures result==select(amount<=63,select(value<=cap,1,0),0)
-{
-    return select(amount<=63,select(value<=cap,1,0),0);
+    return select(left==0,0,select(span==1,1,select(has==0,2,select(right==0,0,4))));
 }
 
 // In an expression a pair requires .1. Its .0 flag is read by the guard.
