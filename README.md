@@ -609,8 +609,9 @@ bounds from the premises through the available success guards. Omega
 skips the chain as soon as it sees a direct comparison or the upper
 bound is at most the lower bound. [Validation rules](bootstrap/validation.omega)
 control queue advancement and backtracking.
-Breadth-first search visits parameter edges in premise
-order followed by the available success guards. Predicates, loops and
+The direct check and the breadth-first search index use the same
+[Omega schedule](bootstrap/scout.omega). It visits premises in order,
+then any available success guards. Predicates, loops and
 multiword borrows cannot use success guards here. Literals and
 temporaries cannot link edges.
 

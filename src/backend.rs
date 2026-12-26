@@ -1947,21 +1947,23 @@ pub(crate) fn needs_path(low: Atom, high: Atom, size: usize, looped: bool,
 {
     let Some((lo,hi)) = path_start(low,high,size,looped) else { return false; };
     let (mut top,mut bottom) = (u64::MAX,0u64);
-    let mut part = 0usize;
-    while part < 2 {
+    let mut phase = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            part <= 2, size >= 3, !looped,
+            phase <= 2, size >= 3, !looped,
             verus_proof_expr!(low == Atom::Param(lo) && high == Atom::Param(hi) && low != high),
             verus_proof_expr!(lo < size && hi < size),
-            verus_proof_expr!(part >= 1 ==> !premises@.contains((low,high))),
-            verus_proof_expr!(part >= 2 ==> !active@.contains((low,high))),
+            verus_proof_expr!(phase >= 1 ==> !premises@.contains((low,high))),
+            verus_proof_expr!(phase >= 2 ==> !active@.contains((low,high))),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(2-part);
-        let list = if part == 0 { premises } else { active };
+        verus_builtin::decreases(2-phase);
+        let Some((next_phase,_,_,list)) = range_step(1,phase,premises,active,false) else {
+            return true;
+        };
         let mut i = 0usize;
-        while i < list.len() {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 i <= list.len(),
@@ -1969,18 +1971,23 @@ pub(crate) fn needs_path(low: Atom, high: Atom, size: usize, looped: bool,
                 verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] list[k] != (low,high)),
             ]);
             #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                i == list.len(),
+                verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] list[k] != (low,high)),
+            ]);
+            #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(list.len()-i);
-            let (search,upper,lower) = path_evidence(lo,hi,list[i],top,bottom);
+            let Some((index,_,_,next)) = node_step(0,i,list.len(),0) else { break; };
+            let (search,upper,lower) = path_evidence(lo,hi,list[index],top,bottom);
             if !search { return false; }
             top = upper;
             bottom = lower;
-            i += 1;
+            i = next;
         }
         #[cfg(verus_keep_ghost)]
         proof! { assert(!list@.contains((low,high))); }
-        part += 1;
+        phase = next_phase;
     }
-    true
 }
 
 
@@ -2059,17 +2066,17 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
             }
         }
     }
-    let mut part = 0usize;
-    while part < 2 {
+    let mut phase = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            part <= 2, rows.len() == n, verus_proof_expr!(order_indexed(rows@,p@,g@)),
+            phase <= 2, rows.len() == n, verus_proof_expr!(order_indexed(rows@,p@,g@)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(2-part);
-        let list = if part == 0 { p } else { g };
+        verus_builtin::decreases(2-phase);
+        let Some((next_phase,_,_,list)) = range_step(1,phase,p,g,false) else { return rows; };
         let mut k = 0usize;
-        while k < list.len() {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 k <= list.len(), rows.len() == n,
@@ -2078,18 +2085,18 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(list.len()-k);
-            let pair = list[k];
-            let source = if part == 0 { OrderSource::Premise(pair) } else { OrderSource::Guard(pair) };
+            let Some((index,_,_,next)) = node_step(0,k,list.len(),0) else { break; };
+            let pair = list[index];
+            let source = if next_phase == 1 { OrderSource::Premise(pair) } else { OrderSource::Guard(pair) };
             if let Some((Atom::Param(x),Atom::Param(y))) = order_pair(source,n,0,true,false) {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(list@.contains(pair)); assert(supplied(p@,g@,x,y)); }
                 rows[x].out.push(y);
             }
-            k += 1;
+            k = next;
         }
-        part += 1;
+        phase = next_phase;
     }
-    rows
 }
 
 #[cfg(verus_keep_ghost)]
