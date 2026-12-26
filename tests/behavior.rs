@@ -1484,13 +1484,15 @@ fn definition_and_replay_bind_the_name_and_operands_together() {
 
 #[test]
 fn row_start_distinguishes_scratch_space_from_a_pending_replay() {
+    use column::proof_row_source as source;
     use column::generated_emit::omega_row_start as start;
-    assert_eq!(start([0,0,3,2,0,0,1]), (true, [2,0,0,0,1]));
-    assert_eq!(start([2,1,0,2,0,0,1]), (true, [1,1,1,0,1]));
-    assert_eq!(start([2,1,0,2,0,2,1]), (true, [0,1,1,0,1]));
-    assert_eq!(start([2,1,3,2,2,0,1]), (true, [3,1,1,0,1]));
-    let n = u64::MAX;
-    assert_eq!(start([n,n-1,0,2,2,1,1]), (true, [2,1,n-1,0,1]));
+    assert_eq!(source(0,0,3), (0,0));
+    assert_eq!(source(2,1,0), (1,1));
+    assert_eq!(source(2,1,3), (2,1));
+    assert_eq!(source(usize::MAX,usize::MAX-1,0), (1,usize::MAX-1));
+    assert_eq!(start([2,2,0,1]), (true, [2]));
+    assert_eq!(start([2,0,0,1]), (true, [1]));
+    assert_eq!(start([2,0,2,1]), (true, [0]));
 }
 
 #[test]

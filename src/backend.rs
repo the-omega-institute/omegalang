@@ -8,7 +8,7 @@ mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
 use super::ir::*;
-use super::delivery::replay_cursor;
+use super::delivery::{proof_row_source,replay_cursor};
 #[path = "generated_interval.rs"]
 pub mod generated_interval;
 #[path = "generated_program.rs"]
@@ -325,32 +325,33 @@ impl TraceProgram<'_> {
               name: &mut Vec<u8>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
         -> Result<(), RecordError>
     {
-        let width = if rows.is_empty() { 0 } else { rows[pos].len() };
-        let [action,source,index,initial,enabled] = generated_emit::omega_row_start([
-            rows.len() as u64, pos as u64, cells.len() as u64, self.witness.len() as u64,
-            width as u64, self.prefix as u64, self.nodes.len() as u64,
-        ]).1;
+        let (source,index) = proof_row_source(rows.len(),pos,cells.len());
         let input = if source == 0 {
             name.clear();
             name.extend_from_slice(self.name);
             self.witness
         } else {
-            let offset = index as usize;
-            let (_,label,_) = replay_cursor(start,offset,rows.len(),0);
+            let (_,label,_) = replay_cursor(start,index,rows.len(),0);
             if let Err(e) = replay_name(t, label, name) {
                 return Err(RecordError::Label(e));
             }
-            rows[offset].as_slice()
+            if source == 2 {
+                return Ok(());
+            }
+            rows[index].as_slice()
         };
+        let [action] = generated_emit::omega_row_start([
+            self.witness.len() as u64, input.len() as u64,
+            self.prefix as u64, self.nodes.len() as u64,
+        ]).1;
         match action {
             0 => return Err(RecordError::Row(RowError::Shape)),
             1 => return Err(RecordError::Row(RowError::Arity)),
-            3 => return Ok(()),
             _ => {}
         }
         temps.clear();
         cells.clear();
-        match self.collect(input, initial, enabled != 0, temps, cells) {
+        match self.collect(input, temps, cells) {
             Ok(_) => Ok(()),
             Err(e) => Err(RecordError::Row(e)),
         }
@@ -360,7 +361,6 @@ impl TraceProgram<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.ready(), old(temps).len() == 0, old(cells).len() == 0,
             self.prefix <= self.nodes.len(), witness.len() == self.witness.len(),
-            initial == 0, enabled,
         ensures r != Err(RowError::Arity),
             r.is_ok() ==> self.complete_row(witness,final(temps)@,final(cells)@,r.unwrap()),
             r.is_ok() ==> self.row_for(witness@,final(cells)@),
@@ -373,12 +373,12 @@ impl TraceProgram<'_> {
                         witness, final(temps)@, final(cells)@.last(), false)
             },
     ))]
-    fn collect(&self, witness: &[u64], initial: u64, enabled: bool,
-               temps: &mut Vec<u64>, cells: &mut Vec<Cell>) -> Result<bool, RowError>
+    fn collect(&self, witness: &[u64], temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
+        -> Result<bool, RowError>
     {
         let n = self.nodes.len();
-        let mut state = initial;
-        let mut active = enabled;
+        let mut state = 0;
+        let mut active = true;
         let guard = match self.countdown { Some(c) => c.guard, None => 0 };
         #[cfg(verus_keep_ghost)]
         proof! { assert(self.history(witness,0,temps@,cells@,true)) by { reveal(TraceProgram::history); } }

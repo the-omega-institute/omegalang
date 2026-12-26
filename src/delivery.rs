@@ -83,6 +83,17 @@ pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) 
     (action,start+pos,next as usize)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if rows == 0 { (0u64,0usize) }
+        else if held == 0 { (1u64,pos) } else { (2u64,pos) },
+))]
+pub(crate) fn proof_row_source(rows: usize, pos: usize, held: usize) -> (u64,usize) {
+    let [source,index] = generated_delivery::omega_proof_row([
+        rows as u64,pos as u64,held as u64,
+    ]).1;
+    (source,index as usize)
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn output_name_spec(slot: int) -> Seq<u8> {
