@@ -339,9 +339,11 @@ from the last token consumed by this step. Computing `7-3` consumes no
 token. Only the following step consumes `)` and returns 4 to the outer
 subtraction. A fold consumes its closing `)` on each update and returns
 only on the last one. A register ends at `]`. The
-[lane plan](bootstrap/operand.omega) rejects a comma at lane 64 and
-uses the closing bracket to check the largest unsized
-literal against the inferred width.
+[lane plan](bootstrap/operand.omega) reads the operand's type and source
+and returns the separator, inferred width, largest unsized literal and
+next action. It checks the shape and lane width before the separator,
+rejects a comma at lane 64, and checks the largest unsized literal only
+when the bracket closes. Rust consumes the selected token and stores the lane.
 
 [Verus](src/syntax.rs) relates the stack of saved operands to all enclosing
 frames. Each selection owns zero to three operands. Reducing it takes the

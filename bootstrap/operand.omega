@@ -1,18 +1,28 @@
 module compiler::operand;
 
-// next is expr.common's width. Keep the largest unsized constant
-// until the closing bracket, when the lane width is known.
-fn item(reg:U64,bits:U64,next:U64,mark:U64,largest:U64,value:U64) -> Reg[4]
-    witness(reg=0,bits=8,next=8,mark=10,largest=7,value=0)
-    requires reg<=1 && mark<=20
-    ensures result==[select(reg==1,0,select(bits<=0,1,select(bits<=64,select(next<=0,2,3),0))),
-        select(mark==10,10,8),next,select(bits<=0,select(largest<=value,value,largest),largest)]
+// A lane is scalar, and a typed lane agrees with the width so far.
+// Only an unsized constant changes the retained maximum. The separator
+// is checked before capacity or the closing bracket's literal check.
+// Actions: continue (1), close (2), literal (3), capacity (4),
+// separator (5), width (6), nonscalar (7).
+fn register_lane(reg:U64,bits:U64,next:U64,mark:U64,used:U64,
+                 largest:U64,origin:U64,value:U64,cap:U64) -> Reg[4]
+    witness(reg=0,bits=0,next=8,mark=10,used=63,largest=7,origin=1,value=255,cap=255)
+    requires reg<=1 && used<=63 && origin<=2
+    ensures result[1]==select(mark==10,10,8) && result[2]==next
+        && result[3]==select(bits==0,select(origin==1,select(largest<=value,value,largest),largest),largest)
+        && result[0]==select(reg==1,7,select(65<=bits,7,
+            select(select(bits==0,1,next)==0,6,select(mark==10,
+                select(next==0,2,select(result[3]<=cap,2,3)),
+                select(mark==8,select(used<=62,1,4),5)))))
 {
-    let typed=select(bits<=64,select(next<=0,2,3),0);
-    let high=select(bits<=0,select(largest<=value,value,largest),largest);
-    return [select(reg==1,0,select(bits<=0,1,typed)),select(mark==10,10,8),next,high];
+    let high=select(bits==0,select(origin==1,select(largest<=value,value,largest),largest),largest);
+    let end=select(next==0,2,select(high<=cap,2,3));
+    let sep=select(mark==10,10,8);
+    let tail=select(mark==10,end,select(mark==8,select(used<=62,1,4),5));
+    let shape=select(reg==1,7,select(65<=bits,7,select(select(bits==0,1,next)==0,6,tail)));
+    return [shape,sep,next,high];
 }
-
 
 fn scalar(reg:U64,bits:U64) -> U64
     witness(reg=0,bits=8) requires reg<=1
@@ -236,13 +246,4 @@ fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]
     let expected=select(pair<=select(close==5,1,0),bad,5);
     let span=select(head==3,pair+2,pair);
     return [expected,select(expected==1,pair+1,0),select(expected==0,span,0),given];
-}
-
-// A comma reserves the current lane and its successor. A closing bracket
-// checks every unsized literal at the inferred width.
-fn lane_end(sep:U64,used:U64,fits:U64) -> U64
-    witness(sep=10,used=63,fits=1) requires used<=63 && fits<=1
-    ensures result==select(sep==10,select(fits==1,2,3),select(used<=62,1,0))
-{
-    return select(sep==10,select(fits==1,2,3),select(used<=62,1,0));
 }
