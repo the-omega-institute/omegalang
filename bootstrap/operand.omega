@@ -185,19 +185,21 @@ fn call_step(p:U64,done:U64,n:Reg[5]) -> Reg[5]
     return [event,pos,mark,phase,select(event<=5,select(pos<=18446744073709551614,pos,18446744073709551614)+1,0)];
 }
 
-// Slot zero is a miss. Only a nonempty, matching path can cross a
-// module boundary. Neither spelling can see the current group.
-fn call(slot:U64,first:U64,limit:U64,path:U64,exact:U64,looped:U64,fallback:U64) -> U64
-    witness(slot=1,first=1,limit=2,path=3,exact=1,looped=0,fallback=0)
-    requires exact<=1 && looped<=1
-    ensures result==select(first<=limit,select(limit<=4096,
-        select(slot<=limit,select(slot<=select(path==0,first,select(exact==1,0,limit)),
-        0,select(looped==1,2,select(1<=fallback,2,1))),0),0),0)
+// Ask for the qualified path (3) or the visible function's shape (4).
+// Replies to those requests are checked at stages 1 and 2 respectively.
+fn call(slot:U64,first:U64,limit:U64,path:U64,stage:U64,exact:U64,
+    looped:U64,fallback:U64) -> U64
+    witness(slot=1,first=1,limit=2,path=3,stage=0,exact=0,looped=0,fallback=0)
+    requires stage<=2 && exact<=1 && looped<=1
+    ensures result==select(stage==0,select(first<=limit,select(limit<=4096,
+        select(slot<=limit,select(1<=slot,select(path==0,select(slot<=first,0,4),3),0),0),0),0),
+        select(stage==1,select(exact==1,4,0),select(looped==1,2,select(1<=fallback,2,1))))
 {
-    let start=select(path==0,first,select(exact==1,0,limit));
+    let request=select(path==0,select(slot<=first,0,4),3);
+    let visible=select(first<=limit,select(limit<=4096,
+        select(slot<=limit,select(1<=slot,request,0),0),0),0);
     let shape=select(looped==1,2,select(1<=fallback,2,1));
-    let phase=select(slot<=limit,select(slot<=start,0,shape),0);
-    return select(first<=limit,select(limit<=4096,phase,0),0);
+    return select(stage==0,visible,select(stage==1,select(exact==1,4,0),shape));
 }
 
 // Local premises and propagated checks share the existing bound table.

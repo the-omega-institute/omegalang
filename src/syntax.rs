@@ -6032,26 +6032,20 @@ verus! {
 pub(crate) enum CallError { Hidden, Shape }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures {
-        let visible = range.first <= range.limit <= 4096 && 0 < slot <= range.limit &&
-            if path == 0 { range.first < slot } else { exact };
-        &&& r.is_ok() == (visible && !looped && fallback == 0)
-        &&& (r == Err(CallError::Hidden)) == !visible
-        &&& (r == Err(CallError::Shape)) == (visible && (looped || fallback > 0))
-        &&& r.is_ok() ==> r.unwrap().phase == 1 && r.unwrap().done == 0
-    },
+    requires stage <= 2,
+    ensures r == if stage == 0 {
+        if range.first > range.limit || range.limit > 4096 || slot == 0 || slot > range.limit { 0int }
+        else if path > 0 { 3 } else if slot > range.first { 4 } else { 0 }
+    } else if stage == 1 {
+        if exact { 4 } else { 0 }
+    } else if looped || fallback > 0 { 2 } else { 1 },
 ))]
-pub(crate) fn start_call(slot: usize, range: CallRange, path: usize, exact: bool,
-    looped: bool, fallback: usize) -> Result<Call,CallError> {
-    let phase = generated_operand::omega_call([
-        slot as u64, range.first as u64, range.limit as u64, path as u64, exact as u64,
+pub(crate) fn call_request(slot: usize, range: CallRange, path: usize, stage: u64,
+    exact: bool, looped: bool, fallback: usize) -> u64 {
+    generated_operand::omega_call([
+        slot as u64, range.first as u64, range.limit as u64, path as u64, stage, exact as u64,
         looped as u64, fallback as u64,
-    ]).1[0];
-    match phase {
-        0 => Err(CallError::Hidden),
-        2 => Err(CallError::Shape),
-        _ => Ok(Call { phase, done: 0 }),
-    }
+    ]).1[0]
 }
 
 #[derive(Clone,Copy)]
@@ -6153,16 +6147,18 @@ impl<'a> Scope<'a> {
         -> Result<(&'a Compiled,Call),CallError>
     {
         let table = &self.exports.funcs;
-        let (slot,exact,looped,fallback) = match table.slot(name) {
-            Some(slot) => {
-                let target = &table.values[slot-1];
-                (slot,same_path(self.exports.paths[slot-1],path),target.countdown.is_some(),
-                    target.fallback.len())
-            },
-            None => (0,false,false,0),
-        };
-        let schedule = start_call(slot,self.range,path.len(),exact,looped,fallback)?;
-        Ok((&table.values[slot-1],schedule))
+        let slot = table.slot(name).unwrap_or(0);
+        let mut action = call_request(slot,self.range,path.len(),0,false,false,0);
+        if action == 3 {
+            let exact = same_path(self.exports.paths[slot-1],path);
+            action = call_request(slot,self.range,path.len(),1,exact,false,0);
+        }
+        if action == 0 { return Err(CallError::Hidden); }
+        let target = &table.values[slot-1];
+        let phase = call_request(slot,self.range,path.len(),2,false,
+            target.countdown.is_some(),target.fallback.len());
+        if phase == 2 { return Err(CallError::Shape); }
+        Ok((target,Call { phase, done: 0 }))
     }
 }
 
