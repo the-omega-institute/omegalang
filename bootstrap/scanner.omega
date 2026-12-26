@@ -205,13 +205,12 @@ fn probe(want:U64,seen:U64,i:U64,size:U64) -> U64
     return select(want==0,select(i==size,1,0),more);
 }
 
-// A missing word has no token to consume. A malformed literal still
-// occupies one slot in the token stream. Implicit witnesses skip both.
-fn input_number(read:U64,present:U64,valid:U64) -> Reg[2]
-    witness(read=1,present=1,valid=1)
-    requires present<=1
-    ensures result==[select(read==0,0,select(present==0,2,select(valid==1,1,3))),
-        select(read==0,0,present)]
+// Names are inspected before they are accepted. A number takes its
+// token even if decoding it fails. An implicit witness reads nothing.
+fn witness_token(read:U64,left:U64,named:U64) -> U64
+    witness(read=1,left=2,named=0)
+    requires read<=1 && named<=1
+    ensures result==select(read==0,0,select(left==0,select(named==1,3,4),select(named==1,1,2)))
 {
-    return [select(read==0,0,select(present==0,2,select(valid==1,1,3))),select(read==0,0,present)];
+    return select(read==0,0,select(left==0,select(named==1,3,4),select(named==1,1,2)));
 }
