@@ -178,31 +178,32 @@ fn path_evidence(lo:U64,hi:U64,a:Reg[2],b:Reg[2],top:U64,bottom:U64) -> Reg[3]
 }
 fn difference_first(ready:U64,x:Reg[2],y:Reg[2]) -> U64
     witness(ready=0,x=[2,1],y=[0,0])
-    requires ready<=1 && x[0]<=2 && y[0]<=2
+    requires ready<=1
     ensures result==select(select(x[0]==y[0],select(x[1]==y[1],1,0),0)==1,1,
-        select(x[0]==2,2+ready,select(y[0]==2,2+ready,0)))
+        select(x[0]==2,2+ready,select(y[0]==2,2+ready,7)))
 {
     let same=select(x[0]==y[0],select(x[1]==y[1],1,0),0);
-    let lookup=select(x[0]==2,2+ready,select(y[0]==2,2+ready,0));
+    let lookup=select(x[0]==2,2+ready,select(y[0]==2,2+ready,7));
     return select(same==1,1,lookup);
 }
 
-// Exact subtraction asks for evidence in order. 0 uses ordinary
-// arithmetic, 1 cancels, 2 builds and reads representatives, 3 reads
-// an existing table, 4 looks up a summand and 5 uses the returned source.
-// The reply to a lookup belongs only to the next phase.
-fn difference(query:U64,phase:U64,ready:U64,hit:U64,x:Reg[2],y:Reg[2]) -> Reg[2]
-    witness(query=1,phase=0,ready=0,hit=0,x=[2,1],y=[0,0])
-    requires query<=3 && phase<=2 && ready<=1 && hit<=1 && x[0]<=2 && y[0]<=2
+// Request one bound or one piece of evidence for the current SSA node.
+// 0 evaluates arithmetic directly, 1 cancels, 2 builds and reads roots,
+// 3 reads existing roots, 4 finds a summand, 5 uses it, 6 joins selection
+// arms, and 7 requests order evidence before evaluating arithmetic.
+fn node_range(choice:U64,query:U64,phase:U64,ready:U64,hit:U64,x:Reg[2],y:Reg[2]) -> Reg[2]
+    witness(choice=0,query=1,phase=0,ready=0,hit=0,x=[2,1],y=[0,0])
+    requires choice<=1 && query<=3 && phase<=2 && ready<=1 && hit<=1
     ensures result==[
-        select(query==1,select(phase==0,difference_first(ready,x,y),
-            select(phase==1,select(hit==1,1,select(x[0]==2,4,0)),select(hit==1,5,0))),0),
-        select(query==1,select(phase==0,1,2),phase)]
+        select(choice==1,6,select(query==0,0,select(query==1,
+            select(phase==0,difference_first(ready,x,y),
+                select(phase==1,select(hit==1,1,select(x[0]==2,4,7)),select(hit==1,5,7))),7))),
+        select(phase==0,1,2)]
 {
     let first=difference_first(ready,x,y);
-    let roots=select(hit==1,1,select(x[0]==2,4,0));
-    return [select(query==1,select(phase==0,first,select(phase==1,roots,select(hit==1,5,0))),0),
-        select(query==1,select(phase==0,1,2),phase)];
+    let roots=select(hit==1,1,select(x[0]==2,4,7));
+    let exact=select(phase==0,first,select(phase==1,roots,select(hit==1,5,7)));
+    return [select(choice==1,6,select(query==0,0,select(query==1,exact,7))),select(phase==0,1,2)];
 }
 
 // After reading a zero claim's definition, use its direct source first.
