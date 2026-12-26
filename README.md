@@ -1135,6 +1135,11 @@ For `Nat[65]`, only the high word is limited to one bit. The witness
 `[256,1]` fits. For `Reg[2,8]` the same input exceeds the first lane's
 limit of 255. For `Nat[4095]` the last word holds at most
 `9223372036854775807`. A `Nat[4096]` uses all 64 bits of that word.
+The [declaration rule](bootstrap/decl.omega) returns the width directly
+for register lanes and nonfinal natural words. For the final natural word
+it returns the starting bit offset. The [operand rule](bootstrap/operand.omega)
+subtracts that offset from the declared width. Verus checks the offset
+and resulting width against the declared layout.
 
 [Verus](src/syntax.rs) checks the generated layout and bound decisions.
 [Rust](src/front.rs) supplies the quotient and remainder by 64, looks up

@@ -209,6 +209,14 @@ fn literal_scan(prior:U64,source:U64,target:U64,n:U64) -> Reg[2]
     return [select(target<=64,target,64),select(prior<=source,0,select(target<=0,0,n))];
 }
 
+// A final scalar word uses the bits above its starting position.
+fn word_tail(bits:U64,base:U64) -> U64
+    witness(bits=65,base=64) requires base<=bits && bits<=4096
+    ensures result==bits-base
+{
+    return bits-base;
+}
+
 // After expr.extent validates both dimensions, round a scalar up by
 // one word only when the width has a remainder. Registers keep length.
 fn storage(reg:U64,length:U64,whole:U64,tail:U64) -> U64

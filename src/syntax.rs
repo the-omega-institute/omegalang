@@ -7616,9 +7616,10 @@ pub enum InputStep {
         },
 ))]
 pub fn input_step(ty: Type, first: usize, pos: usize, given: bool, written: usize) -> (u64, InputStep) {
+    let width = live_width(ty.reg, ty.bits, ty.slots, pos);
     let (_, [mark, index, next, action, bits]) = generated_decl::omega_position([
         first as u64, ty.slots as u64, pos as u64, given as u64, written as u64,
-        ty.reg as u64, ty.bits as u64, (ty.bits % 64) as u64,
+        ty.reg as u64, width as u64,
     ]);
     let step = match action {
         0 => InputStep::End(index as usize),
@@ -7632,18 +7633,23 @@ pub fn input_step(ty: Type, first: usize, pos: usize, given: bool, written: usiz
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= bits <= 4096, pos < words <= 64,
+    requires 1 <= bits <= 4096, 1 <= words <= 64, pos <= words,
         reg ==> bits <= 64,
         !reg ==> 64 * (words - 1) < bits <= 64 * words,
     ensures 1 <= r <= 64,
         reg ==> r == bits,
-        !reg && pos + 1 < words ==> r == 64,
+        !reg && pos + 1 != words ==> r == 64,
         !reg && pos + 1 == words ==> 64 * pos + r == bits,
 ))]
 pub fn live_width(reg: bool, bits: u16, words: usize, pos: usize) -> u16 {
-    let (_, [width]) = generated_decl::omega_live([
-        reg as u64, bits as u64, (bits % 64) as u64, words as u64, pos as u64,
+    let (_, [subtract, operand]) = generated_decl::omega_live([
+        reg as u64, bits as u64, words as u64, pos as u64,
     ]);
+    let width = if subtract == 0 {
+        operand
+    } else {
+        generated_operand::omega_word_tail([bits as u64, operand]).1[0]
+    };
     width as u16
 }
 

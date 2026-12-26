@@ -583,6 +583,20 @@ pub fn omega_literal_scan(x: [u64; 4]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[1] <= x[0] && x[0] <= 4096u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) - (x[1] as int);
+                r.1[0] == t0
+            },
+))]
+pub fn omega_word_tail(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[1] <= x[0] && x[0] <= 4096u64);
+    let t0 = x[0].checked_sub(x[1]).unwrap();
+    (true, [t0])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[1] <= 64u64 && x[2] <= 64u64 && x[3] <= 63u64,
     ensures r.0 == (true),
             r.0 ==> {
