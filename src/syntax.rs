@@ -9563,20 +9563,6 @@ impl NodeIndex {
     }
 }
 
-// The host supplies a second view only from a complete pair returned by reuse.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if view == Some(left) { left } else { right }),
-        forall|read: spec_fn(Atom) -> u64|
-            (view.is_some() ==> read(view.unwrap()) == read(right)) ==>
-                #[trigger] read(r) == read(right),
-))]
-pub fn bind_view(left: Atom, right: Atom, view: Option<Atom>) -> Atom {
-    if let Some(other) = view {
-        if same_atom(left, other) { return other; }
-    }
-    right
-}
-
 // Shortest prefix after retaining a check. Both sides may be temporary.
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -9871,13 +9857,21 @@ fn equation_commit(body: usize, size: usize, side: u64, matched: bool, pair: (At
 
 impl WordCache {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (!(*self is Off) && pair.0 != pair.1 && body == size),
+        ensures r.0 == (if view == Some(pair.0) { pair.0 } else { pair.1 }),
+            r.1 == (!(*self is Off) && pair.0 != r.0 && body == size),
+            forall|read: spec_fn(Atom) -> u64|
+                (view.is_some() ==> read(view.unwrap()) == read(pair.1)) ==>
+                    #[trigger] read(r.0) == read(pair.1),
     ))]
-    fn read_equation(&self, body: usize, size: usize, pair: (Atom,Atom)) -> bool {
-        generated_ssa::omega_equation_read([
+    fn read_equation(&self, body: usize, size: usize, pair: (Atom,Atom), view: Option<Atom>)
+        -> (Atom,bool)
+    {
+        let matched = match view { Some(a) => same_atom(pair.0,a), None => false };
+        let [slot,read] = generated_ssa::omega_equation_read([
             body as u64, size as u64, !matches!(self, Self::Off) as u64,
-            same_atom(pair.0,pair.1) as u64,
-        ]).1[0] == 1
+            same_atom(pair.0,pair.1) as u64, matched as u64,
+        ]).1;
+        ([pair.0,pair.1][slot as usize],read == 1)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -9893,8 +9887,8 @@ impl WordCache {
         -> (Atom,Atom)
     {
         let x = pair.0;
-        let y = bind_view(x,pair.1,view);
-        if self.read_equation(body,nodes.len(),(x,y)) {
+        let (y,read) = self.read_equation(body,nodes.len(),pair,view);
+        if read {
             #[cfg(verus_keep_ghost)]
             proof! { assert(ext_equal(nodes@.take(body as int),nodes@)); }
             self.prepare(nodes);
@@ -11666,9 +11660,11 @@ verus! {
 impl Pair<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), self.valid(), old(host).failure().is_none(),
-            action == 2 || action == (if self.shared() { 3int } else { 1int }),
-            action != 2 ==> old(lanes).len() == 0,
-            action == 2 ==> old(lanes).len() == self.count && self.bits <= 64
+            plan[0] == 1 || plan[0] == (if self.shared() { 2int } else { 0int }),
+            plan[2] == (if plan[0] == 0 { 0int } else { 1int }),
+            plan[3] == (if plan[0] == 1 { 0int } else { 1int }),
+            plan[0] != 1 ==> old(lanes).len() == 0,
+            plan[0] == 1 ==> old(lanes).len() == self.count && self.bits <= 64
                 && old(host).bindings().len() == 0,
             old(host).limits().len() == old(host).bindings().len(),
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
@@ -11681,11 +11677,11 @@ impl Pair<'_> {
                 &&& final(host).bindings().take(n) == old(host).bindings()
                 &&& final(host).limits().take(n) == old(host).limits()
                 &&& self.produced(final(host).bindings(),final(host).limits(),final(lanes)@,
-                    (if action == 2 { Some(old(lanes)@) } else { None }),n,flag,self.count as int)
+                    (if plan[0] == 1 { Some(old(lanes)@) } else { None }),n,flag,self.count as int)
             },
         },
     ))]
-    fn outputs<H: WordHost>(&self, lanes: &mut Vec<Atom>, action: u64, flag: Atom, host: &mut H)
+    fn outputs<H: WordHost>(&self, lanes: &mut Vec<Atom>, plan: [u64;4], flag: Atom, host: &mut H)
         -> Result<(),String>
     {
         let mut done = 0usize;
@@ -11695,27 +11691,33 @@ impl Pair<'_> {
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && host.failure().is_none() && done <= self.count),
                 verus_proof_expr!(old(host).limits().len() == old(host).bindings().len()),
-                verus_proof_expr!(action == 2 || action == (if self.shared() { 3int } else { 1int })),
-                verus_proof_expr!(action == 1 ==> self.count == 1),
+                verus_proof_expr!(plan[0] == 1 || plan[0] == (if self.shared() { 2int } else { 0int })),
+                verus_proof_expr!(plan[0] == 0 ==> self.count == 1),
+                verus_proof_expr!(plan[2] == (if plan[0] == 0 { 0int } else { 1int })),
+                verus_proof_expr!(plan[3] == (if plan[0] == 1 { 0int } else { 1int })),
                 verus_proof_expr!(host.bindings().take(old(host).bindings().len() as int) == old(host).bindings()),
                 verus_proof_expr!(host.limits().take(old(host).limits().len() as int) == old(host).limits()),
                 verus_proof_expr!(self.produced(host.bindings(),host.limits(),lanes@,
-                    (if action == 2 { Some(old(lanes)@) } else { None }),
+                    (if plan[0] == 1 { Some(old(lanes)@) } else { None }),
                     old(host).bindings().len() as int,flag,done as int)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
             let Some((pos,_,_,next)) = node_step(0,done,self.count,0) else { return Ok(()); };
-            match action {
-                1 => lanes.push(flag),
-                2 => host.check(lanes[pos], WordLimit::Bits(self.bits))?,
+            let word = match plan[0] {
+                0 => flag,
+                1 => lanes[pos],
                 _ => {
                     let (a,b) = self.at(pos);
-                    let width = live_width(self.left.reg, self.bits, self.count, pos);
-                    let word = host.bind(result_node(flag,a,b), None)?;
-                    host.check(word, WordLimit::Bits(width))?;
-                    lanes.push(word);
+                    host.bind(result_node(flag,a,b), None)?
                 }
+            };
+            if plan[2] == 1 {
+                let width = live_width(self.left.reg, self.bits, self.count, pos);
+                host.check(word, WordLimit::Bits(width))?;
+            }
+            if plan[3] == 1 {
+                lanes.push(word);
             }
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -11762,7 +11764,8 @@ impl Pair<'_> {
         let (a,b) = out.at(0);
         let ty = Type { reg: out.left.reg, bits: out.bits, slots: out.count };
         let (on,off,action,width) = select_seed(ty,a,b,cached.is_some());
-        let flag = if action == 2 { Atom::Const(0) } else { self.predicate(equal,on,off,width,host)? };
+        let plan = generated_word::omega_select_output([action]).1;
+        let flag = if plan[1] == 1 { self.predicate(equal,on,off,width,host)? } else { Atom::Const(0) };
         #[cfg(verus_keep_ghost)]
         let before: Ghost<(Seq<(Node,Option<u16>,Atom)>,Option<Vec<Atom>>)> =
             verus_exec_expr!(Ghost((host.bindings(),cached)));
@@ -11770,7 +11773,7 @@ impl Pair<'_> {
             Some(words) => words,
             None => Vec::with_capacity(out.count),
         };
-        out.outputs(&mut lanes,action,flag,host)?;
+        out.outputs(&mut lanes,plan,flag,host)?;
         let result = Value { reg:ty.reg, bits:ty.bits, lanes };
         #[cfg(verus_keep_ghost)]
         proof! {
