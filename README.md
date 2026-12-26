@@ -617,16 +617,20 @@ The input filter still tests the original preconditions. With inputs
 bounds from the premises through the available success guards. Omega
 skips the chain as soon as it sees a direct comparison or the upper
 bound is at most the lower bound. [Validation rules](bootstrap/validation.omega)
-control queue advancement and backtracking.
+choose whether to read the next outgoing edge, advance to the next queued
+input with a fresh edge cursor, or stop. Backtracking follows a parent only
+when its queue position is earlier. Rust stores the ordered edges, visited
+flags and queue entries.
 The direct check and the breadth-first search index use the same
 [Omega schedule](bootstrap/scout.omega). It visits premises in order,
 then any available success guards. Predicates, loops and
 multiword borrows cannot use success guards here. Literals and
 temporaries cannot link edges.
 
-[Verus](src/backend.rs) checks both endpoints, strictly decreasing
-parent positions and the source of each directed edge in a returned
-path. The caller supplies the original function tables.
+[Verus](src/backend.rs) checks cursor bounds, progress through each adjacency
+list, both endpoints, strictly decreasing parent positions and the source of
+each directed edge in a returned path. The caller supplies the original
+function tables.
 Tests compare reachability and minimum distance on every four-input
 directed graph and check source order on ties. General completeness
 and shortest distance remain unproved. The finite proof uses the same

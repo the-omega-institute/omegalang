@@ -2033,15 +2033,23 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos < end,
-    ensures r.0 == (if back { parent < pos } else { pos+1 < end }),
-        r.1 == if back { parent as int } else { pos+1 },
+    requires pos < queued, pos < limit, edge <= degree,
+    ensures r == if edge < degree { (1u64,pos,(edge+1) as usize) }
+        else if pos+1 < queued && pos+1 < limit { (2u64,(pos+1) as usize,0usize) }
+        else { (0u64,pos,edge) },
 ))]
-fn path_cursor(back: bool, pos: usize, end: usize, parent: usize) -> (bool,usize) {
-    let [more,next] = generated_validation::omega_path_cursor([
-        back as u64,pos as u64,end as u64,parent as u64,
+fn path_frontier(pos: usize, edge: usize, queued: usize, degree: usize, limit: usize)
+    -> (u64,usize,usize)
+{
+    let [action,next,cursor] = generated_validation::omega_path_frontier([
+        pos as u64,edge as u64,queued as u64,degree as u64,limit as u64,
     ]).1;
-    (more == 1,next as usize)
+    (action,next as usize,cursor as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (parent < pos),))]
+fn path_parent(pos: usize, parent: usize) -> bool {
+    generated_validation::omega_path_parent([pos as u64,parent as u64]).1[0] == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2142,7 +2150,7 @@ fn order_retrace(q: &[(usize,usize)], at: usize, goal: usize,
         verus_builtin::decreases(pos);
         let (x,parent) = q[pos];
         rev.push(Atom::Param(x));
-        let (more,next) = path_cursor(true,pos,q.len(),parent);
+        let more = path_parent(pos,parent);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(q@[pos as int] == (x,parent));
@@ -2154,7 +2162,7 @@ fn order_retrace(q: &[(usize,usize)], at: usize, goal: usize,
             }
         }
         if !more { return order_forward(&rev,premises,guards); }
-        pos = next;
+        pos = parent;
     }
 }
 
@@ -2218,28 +2226,22 @@ pub(crate) fn order_path(low: Atom, high: Atom, size: usize, looped: bool, premi
     q.push((start,0usize));
     rows[start].seen = true;
     let mut at = 0usize;
+    let mut edge = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             at < q.len(), at < size, rows.len() == size,
             verus_proof_expr!(low == Atom::Param(start) && high == Atom::Param(goal)),
             verus_proof_expr!(order_indexed(rows@,premises@,guards@) && order_rooted(q@,size,start,premises@,guards@)),
+            verus_proof_expr!(edge <= rows@[q@[at as int].0 as int].out.len()),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(size-at);
+        verus_builtin::decreases((size-at,verus_proof_expr!(rows@[q@[at as int].0 as int].out.len()-edge)));
         let here = q[at].0;
-        let mut k = 0usize;
-        while k < rows[here].out.len() {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                at < q.len(), here < size, rows.len() == size, verus_proof_expr!(k <= rows@[here as int].out.len()),
-                verus_proof_expr!(q@[at as int].0 == here),
-                verus_proof_expr!(low == Atom::Param(start) && high == Atom::Param(goal)),
-                verus_proof_expr!(order_indexed(rows@,premises@,guards@) && order_rooted(q@,size,start,premises@,guards@)),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(verus_proof_expr!(rows@[here as int].out.len()-k));
-            let y = rows[here].out[k];
+        let (action,next,cursor) = path_frontier(at,edge,q.len(),rows[here].out.len(),size);
+        if action == 0 { return None; }
+        if action == 1 {
+            let y = rows[here].out[edge];
             let from = Atom::Param(here);
             match order_link(from,high,(from,Atom::Param(y)),rows[y].seen) {
                 1 => {
@@ -2271,16 +2273,16 @@ pub(crate) fn order_path(low: Atom, high: Atom, size: usize, looped: bool, premi
                             }
                         }
                         assert(order_rooted(q@,size,start,premises@,guards@));
+                        assert(q@[at as int] == pending@[at as int]);
+                        assert(rows@[here as int].out@ == before@[here as int].out@);
                     }
                 }
                 2 => return Some(order_retrace(&q,at,goal,size,start,premises,guards)),
                 _ => {}
             }
-            k += 1;
         }
-        let (more,next) = path_cursor(false,at,q.len(),0);
-        if !more || next >= size { return None; }
         at = next;
+        edge = cursor;
     }
 }
 
