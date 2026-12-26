@@ -314,9 +314,10 @@ Rust supplies the actual tokens and commits the chosen span once.
 Shifted literals use the same number reader for both operands. With
 `B=2`, `B << B` gives 8. The [literal rule](bootstrap/terminal.omega)
 checks the left operand, presence of the count and validity of the count
-in that order. The [Omega shift](bootstrap/validation.omega) rejects counts
-above 63 and doubles the word until the count reaches zero. It stops on
-the first overflow. Rust carries the word and remaining count between calls.
+in that order. The [Omega layout rules](bootstrap/layout.omega) reject
+counts above 63 and check the value against the mask for the bits that will
+remain. For example, shifting by 1 accepts values up to `2^63-1`.
+The host applies the machine shift after both checks pass.
 
 [Verus](src/syntax.rs) checks the successful cursor advance, the complete
 path and export name, projections and shifted literals against the tokens.
@@ -1148,10 +1149,12 @@ and resulting width against the declared layout.
 Declarations and expression types share [the Omega layout rule](bootstrap/layout.omega).
 For natural numbers, it finds the last occupied 64-bit word. A 64-bit
 value occupies one word and a 65-bit value occupies two. Registers keep
-their declared lane count. [Verus](src/syntax.rs) checks the resulting layout
-and bound decisions. Rust looks up existing bounds, stores the words and
-reports errors. [Proof validation](src/proof.rs) checks arithmetic independently,
-and proof generation checks the witness.
+their declared lane count. The layout rules build the complete upper mask
+for a word and share it across implicit input bounds, local width obligations
+and literal shifts. [Verus](src/syntax.rs) checks it against the mathematical
+width bound. Rust looks up existing bounds, stores words and reports errors.
+[Proof validation](src/proof.rs) checks arithmetic independently, and proof
+generation checks the witness.
 
 ## Calls
 
