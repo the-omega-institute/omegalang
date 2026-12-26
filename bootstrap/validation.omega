@@ -12,6 +12,16 @@ fn shift_word(word:U64,left:U64) -> Reg[3]
     return [action,select(action==1,part+part,word),select(action==1,select(left<=1,1,left)-1,left)];
 }
 
+// Append a one bit. The host starts at zero and calls this once per
+// bit. The last call may set bit 63 without overflowing the word.
+fn mask_bit(prefix:U64,left:U64) -> Reg[2]
+    witness(prefix=127,left=1)
+    requires prefix<=9223372036854775807 && 1<=left
+    ensures result==[prefix+prefix+1,left-1]
+{
+    return [prefix+prefix+1,left-1];
+}
+
 // Commit to the success table (1), fallback table (2) or final result
 // (3). Reject an invalid guard (4), detached path (5) or suffix (6).
 fn contract_commit(phase:U64,count:U64,expected:U64,actual:U64,nodes:U64) -> U64

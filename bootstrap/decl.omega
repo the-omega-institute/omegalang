@@ -190,13 +190,13 @@ fn live(reg:U64,bits:U64,tail:U64,words:U64,pos:U64) -> U64
 }
 
 // The first two fields request insertion for a missing or existing pair.
-// Select the shift of an all-ones word, then the absolute input slot
-// and comparison order (0 parameter, 1 constant). A shift of 64 is zero.
+// Select the number of one bits, then the absolute input slot
+// and comparison order (0 parameter, 1 constant).
 fn bound(bits:U64,slot:U64) -> Reg[6]
-    witness(bits=8,slot=1) requires bits<=4096
-    ensures result==[select(bits<=63,1,0),0,64-select(bits<=64,bits,0),slot,0,1]
+    witness(bits=8,slot=1) requires 0<=bits
+    ensures result==[select(bits<=63,1,0),0,select(bits<=64,bits,0),slot,0,1]
 {
-    return [select(bits<=63,1,0),0,64-select(bits<=64,bits,0),slot,0,1];
+    return [select(bits<=63,1,0),0,select(bits<=64,bits,0),slot,0,1];
 }
 
 // Local limits use the same narrow-word mask as inputs. Codes 1..4
@@ -205,10 +205,10 @@ fn obligation(kind:U64,bits:U64,index:U64) -> Reg[3]
     witness(kind=0,bits=8,index=0)
     requires kind<=3 && bits<=4096
     ensures result==[select(kind==0,select(bits<=63,1,0),kind+1),
-        select(kind==1,index,0),64-select(bits<=64,bits,0)]
+        select(kind==1,index,0),select(kind==0,select(bits<=64,bits,0),0)]
 {
     let mask=bound(bits,0);
-    return [select(kind==0,mask[0],kind+1),select(kind==1,index,0),mask[2]];
+    return [select(kind==0,mask[0],kind+1),select(kind==1,index,0),select(kind==0,mask[2],0)];
 }
 
 // Close a predicate at its exact SSA boundary. Only borrow nodes advance.

@@ -38,6 +38,24 @@ pub fn omega_shift_word(x: [u64; 2]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 9223372036854775807u64 && 1u64 <= x[1],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) + (x[0] as int);
+                let t1 = (t0 as int) + (1u64 as int);
+                let t2 = (x[1] as int) - (1u64 as int);
+                r.1[0] == t1 && r.1[1] == t2
+            },
+))]
+pub fn omega_mask_bit(x: [u64; 2]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 9223372036854775807u64 && 1u64 <= x[1]);
+    let t0 = x[0].checked_add(x[0]).unwrap();
+    let t1 = t0.checked_add(1u64).unwrap();
+    let t2 = x[1].checked_sub(1u64).unwrap();
+    (true, [t1, t2])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 4u64,
     ensures r.0 == (true),
             r.0 ==> {

@@ -7576,19 +7576,52 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires shift <= 64,
-    ensures r == if shift == 64 { 0 } else { u64::MAX >> shift },
+    requires bits <= 64,
+    ensures r == word_cap(bits as u16),
 ))]
-fn shifted_cap(shift: u64) -> u64 {
-    if shift == 64 { 0 } else { u64::MAX >> shift }
+fn width_mask(bits: u64) -> u64 {
+    let (mut mask, mut left) = (0, bits);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            left <= bits, bits <= 64,
+            verus_proof_expr!(mask == word_cap((bits - left) as u16)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(left);
+        if left == 0 { return mask; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let filled = (bits - left) as u16;
+            if filled > 0 {
+                assert(u64::MAX >> ((64u16 - filled) as u16) <= 9223372036854775807u64) by(bit_vector)
+                    requires 0 < filled < 64;
+            }
+        }
+        let [next, remaining] = generated_validation::omega_mask_bit([mask, left]).1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let filled = (bits - left) as u16;
+            let count = (bits - remaining) as u16;
+            if filled == 0 {
+                assert(u64::MAX >> 63u16 == 1u64) by(bit_vector);
+            } else {
+                assert(next == u64::MAX >> ((64u16 - count) as u16)) by(bit_vector)
+                    requires 0 < filled < 64, count as u32 == filled as u32 + 1,
+                        mask == u64::MAX >> ((64u16 - filled) as u16),
+                        next as u128 == 2 * mask as u128 + 1;
+            }
+        }
+        mask = next;
+        left = remaining;
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires bits <= 4096,
     ensures r == word_cap(bits),
 ))]
 pub fn limit(bits: u16) -> u64 {
-    shifted_cap(generated_decl::omega_bound([bits as u64, 0]).1[2])
+    width_mask(generated_decl::omega_bound([bits as u64, 0]).1[2])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7607,9 +7640,9 @@ pub fn obligation(a: Atom, request: WordLimit) -> Option<((Atom, Atom), u64)> {
         WordLimit::Exact(Op::Add) => [2, 0, 0],
         WordLimit::Exact(Op::Sub) => [3, 0, 0],
     };
-    let (_, [reason, bound, shift]) = generated_decl::omega_obligation(args);
+    let (_, [reason, bound, bits]) = generated_decl::omega_obligation(args);
     if reason == 0 { return None; }
-    let rhs = if shift < 64 { u64::MAX >> shift } else { bound };
+    let rhs = if reason == 1 { width_mask(bits) } else { bound };
     Some(((a, Atom::Const(rhs)), reason))
 }
 
@@ -7645,9 +7678,9 @@ pub fn append_limits(rows: &mut Vec<(Atom, Atom)>, widths: &[(usize, u8)]) {
         verus_builtin::decreases(widths.len() - i);
         let Some((slot,_,_,next)) = node_step(0,i,widths.len(),0) else { return; };
         let (index, width) = widths[slot];
-        let [missing, present, shift, input, left, right] =
+        let [missing, present, bits, input, left, right] =
             generated_decl::omega_bound([width as u64, index as u64]).1;
-        let sources = [Atom::Param(input as usize), Atom::Const(shifted_cap(shift))];
+        let sources = [Atom::Param(input as usize), Atom::Const(width_mask(bits))];
         let pair = (sources[left as usize], sources[right as usize]);
         let known = has_bound(&rows[..explicit], pair);
         if [missing, present][known as usize] == 1 {
@@ -7742,6 +7775,7 @@ fn literals_fit(prior: bool, source: u16, bits: u16, lanes: &[Atom]) -> bool {
         prior as u64, source as u64, bits as u64, lanes.len() as u64,
     ]).1;
     let count = count as usize;
+    if count == 0 { return prior; }
     let cap = limit(width as u16);
     let mut i = 0usize;
     loop {

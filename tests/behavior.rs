@@ -10451,10 +10451,29 @@ fn register_bit_horizon_preserves_the_two_lanes() {
 
 #[test]
 fn bit_width_boundaries_and_explicit_input_domain() {
+    use column::{Atom::*, Op::*, WordLimit};
+    let a = Temp(3);
+    for n in 0..=64u8 {
+        let cap = ((1u128 << n) - 1) as u64;
+        assert_eq!(column::limit(n.into()), cap);
+        assert_eq!(
+            column::obligation(a, WordLimit::Bits(n.into())),
+            (n < 64).then_some(((a, Const(cap)), 1))
+        );
+        let mut rows = vec![(Const(0), Param(0))];
+        column::append_limits(&mut rows, &[(0,n)]);
+        assert_eq!(rows.get(1).copied(), (n < 64).then_some((Param(0), Const(cap))));
+    }
     for n in 1..=64u8 {
-        assert_eq!(column::limit(n.into()), ((1u128 << n) - 1) as u64);
         assert_eq!(column::declared_width(true, 64, n.into()), n as u16);
     }
+    for bits in [65, 128, 4096] {
+        assert_eq!(column::limit(bits), 0);
+        assert_eq!(column::obligation(a, WordLimit::Bits(bits)), None);
+    }
+    assert_eq!(column::obligation(a, WordLimit::Index(u64::MAX)), Some(((a, Const(u64::MAX)), 2)));
+    assert_eq!(column::obligation(a, WordLimit::Exact(Add)), Some(((a, Const(0)), 3)));
+    assert_eq!(column::obligation(a, WordLimit::Exact(Sub)), Some(((a, Const(0)), 4)));
     for x in [0, 65, u64::MAX] {
         assert_eq!(column::declared_width(true, x, 8), 0);
         assert_eq!(column::declared_width(true, 1, x), 0);

@@ -1094,10 +1094,12 @@ each delimiter, absolute slot, read action and narrow width. For
 names and values, preservation of prior words and limits at each step,
 consecutive SSA slots and the exact remaining tokens.
 Omitting the witness consumes no tokens and preserves the solver's layout.
-For each word, Omega gives the input slot, the shift for the maximum,
+For each word, Omega gives the input slot, the number of bits in the maximum,
 the order of the two operands and the action for a missing or present bound.
-Rust applies the shift, looks up the pair in the explicit prefix and
-appends it when requested. Verus checks the mask, every unsized literal and
+The [Omega mask rule](bootstrap/validation.omega) builds that maximum one
+bit at a time. Input limits, local width checks and unsized literals share
+it. Rust looks up the pair in the explicit prefix and appends it when
+requested. Verus checks the mask, every unsized literal and
 the complete sequence of requirements against the supplied word layout.
 For two 8-bit inputs with `x <= y && x <= 255`, the compiler still adds
 `y <= 255`. Both native execution and the circuit reject `[3,256]`. The explicit
