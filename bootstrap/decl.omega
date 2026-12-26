@@ -182,12 +182,15 @@ fn field(first:U64,start:U64,present:U64,id:U64,after:U64) -> U64
 
 // The tail of a scalar constrains only its final word. Every register
 // lane uses the declared width, including a single-lane register.
-fn live(reg:U64,bits:U64,tail:U64,words:U64,pos:U64) -> U64
-    witness(reg=0,bits=65,tail=1,words=2,pos=1)
-    requires reg<=1 && bits<=4096 && tail<=63 && words<=64 && pos<=64
-    ensures result==select(reg==1,bits,select(pos+1==words,select(tail<=0,64,tail),64))
+fn live(reg:U64,bits:U64,words:U64,pos:U64) -> Reg[2]
+    witness(reg=0,bits=65,words=2,pos=1)
+    requires reg<=1 && bits<=4096 && words<=64 && pos<=64
+    ensures result==[select(reg==1,0,select(pos+1==words,1,0)),
+        select(reg==1,bits,select(pos+1==words,fold(i in 0..6,n:U64=pos => n+n),64))]
 {
-    return select(reg==1,bits,select(pos+1==words,select(tail<=0,64,tail),64));
+    let base=fold(i in 0..6,n:U64=pos => n+n);
+    let last=select(pos+1==words,1,0);
+    return [select(reg==1,0,last),select(reg==1,bits,select(pos+1==words,base,64))];
 }
 
 // The first two fields request insertion for a missing or existing pair.
@@ -227,22 +230,21 @@ fn predicate_step(guard:U64,pos:U64,end:U64,valid:U64) -> Reg[2]
 // A single decision covers the optional delimiter, absolute slot,
 // next position, word action (end, allocate, read, reject) and limit.
 fn position(first:U64,words:U64,pos:U64,given:U64,written:U64,
-            reg:U64,bits:U64,tail:U64) -> Reg[5]
-    witness(first=3,words=2,pos=1,given=1,written=4,reg=0,bits=65,tail=1)
-    requires first<=262144 && 1<=words && words<=64 && pos<=64 && pos<=words && given<=1
-        && reg<=1 && bits<=4096 && tail<=63
+            reg:U64,width:U64) -> Reg[5]
+    witness(first=3,words=2,pos=1,given=1,written=4,reg=0,width=1)
+    requires first<=262144 && 1<=words && words<=64 && pos<=words && given<=1
+        && reg<=1 && width<=64
     ensures result[0]==select(given==1,select(reg==0,select(words==1,0,
         select(pos==0,9,select(pos==words,10,8))),select(pos==0,9,select(pos==words,10,8))),0)
         && result[1]==first+pos && result[2]==select(pos==words,0,pos+1)
         && result[3]==select(given==1,select(first+pos==written,select(pos==words,0,2),3),select(pos==words,0,1))
-        && result[4]==select(pos==words,0,select(live(reg,bits,tail,words,pos)<=63,live(reg,bits,tail,words,pos),0))
+        && result[4]==select(pos==words,0,select(width<=63,width,0))
 {
     // Every register needs brackets, even Reg[1].
     let token=select(pos==0,9,select(pos==words,10,8));
     let mark=select(reg==0,select(words==1,0,token),token);
     let index=first+pos;
     let read=select(index==written,select(pos==words,0,2),3);
-    let width=live(reg,bits,tail,words,pos);
     let narrow=select(width<=63,width,0);
     return [select(given==1,mark,0),index,select(pos==words,0,pos+1),
         select(given==1,read,select(pos==words,0,1)),select(pos==words,0,narrow)];
