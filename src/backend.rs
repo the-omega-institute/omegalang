@@ -6051,7 +6051,7 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(p =>
     ensures
         (p[0] != 0) == (1 <= inputs <= 1023 && prefix <= nodes),
-        p[0] != 0 ==> p[0] == inputs && p[0] * 64 + 2 <= u16::MAX,
+        p[0] != 0 ==> p[0] == inputs * 64 && p[0] + 2 <= u16::MAX,
         p@.subrange(1,16) == seq![10u64,0,prefix as u64,1,0,
             1,0,sizes[0] as u64,0,0, 1,0,sizes[1] as u64,1,1],
         p@.subrange(16,31) == seq![8u64,0,1,1,2, 5,0,sizes[1] as u64,1,1, 9,0,1,3,2],
@@ -6065,10 +6065,12 @@ verus! {
 pub(crate) fn obligations(inputs: usize, prefix: usize, nodes: usize, checks: usize,
     sizes: [usize;4]) -> [u64;51]
 {
-    generated_wiring::omega_obligations([
+    let mut plan = generated_wiring::omega_obligations([
         inputs as u64, prefix as u64, nodes as u64, checks as u64,
         sizes[0] as u64,sizes[1] as u64,sizes[2] as u64,sizes[3] as u64,
-    ]).1
+    ]).1;
+    plan[0] = generated_wiring::omega_graph_pins([plan[0]]).1[0];
+    plan
 }
 
 #[cfg(not(verus_keep_ghost))]

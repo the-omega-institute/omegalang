@@ -6592,7 +6592,11 @@ fn circuit_obligations_visit_exact_ranges_and_stop_at_the_first_error() {
             if self.0.len() == self.1 { Err("full".into()) } else { Ok(()) }
         }
     }
-    let [_, plan @ ..] = column::obligations(3, 1, 3, 2, [0, 2, 0, 2]);
+    let [input_pins, plan @ ..] = column::obligations(3, 1, 3, 2, [0, 2, 0, 2]);
+    assert_eq!(input_pins, 192);
+    for (words, prefix, pins) in [(0, 0, 0), (1, 0, 64), (1023, 0, 65472), (1024, 0, 0), (3, 4, 0)] {
+        assert_eq!(column::obligations(words, prefix, 3, 2, [0, 2, 0, 2])[0], pins);
+    }
     let expected = [
         (10, 0, 1, 0), (1, 0, 1, 1), (1, 1, 1, 1), (8, 0, 1, 2),
         (5, 0, 1, 1), (5, 1, 1, 1), (9, 0, 3, 2), (10, 1, 0, 0),

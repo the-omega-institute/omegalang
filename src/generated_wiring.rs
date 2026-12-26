@@ -556,6 +556,39 @@ pub fn omega_quad(x: [u64; 1]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1023u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) + (x[0] as int);
+                let t1 = (t0 as int) + (x[0] as int);
+                let t2 = (t1 as int) + (x[0] as int);
+                let t3 = (t2 as int) + (t2 as int);
+                let t4 = (t3 as int) + (t2 as int);
+                let t5 = (t4 as int) + (t2 as int);
+                let t6 = (t5 as int) + (t5 as int);
+                let t7 = (t6 as int) + (t5 as int);
+                let t8 = (t7 as int) + (t5 as int);
+                r.1[0] == t8
+            },
+))]
+pub fn omega_graph_pins(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1023u64);
+    let t0 = x[0].checked_add(x[0]).unwrap();
+    let t1 = t0.checked_add(x[0]).unwrap();
+    let t2 = t1.checked_add(x[0]).unwrap();
+    let t3 = t2.checked_add(t2).unwrap();
+    let t4 = t3.checked_add(t2).unwrap();
+    let t5 = t4.checked_add(t2).unwrap();
+    let t6 = t5.checked_add(t5).unwrap();
+    let t7 = t6.checked_add(t5).unwrap();
+    let t8 = t7.checked_add(t5).unwrap();
+    assert!(x[0] <= 16384u64);
+    assert!(t2 <= 16384u64);
+    assert!(t5 <= 16384u64);
+    (true, [t8])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 3u64,
     ensures r.0 == (true),
             r.0 ==> {

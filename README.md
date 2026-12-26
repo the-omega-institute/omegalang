@@ -2031,6 +2031,10 @@ of the wiring plan. They identify the action, the first index, the exclusive
 end and two operands. The same [loop](src/backend.rs) skips empty ranges and
 stops on the first error. Verus proves that successful traversal issues each
 call in order, assuming the host records one call per visit.
+For ordinary graphs, Omega also converts the checked word count to
+64 input pins per word. A graph with 1,023 words has 65,472 input pins.
+Verus checks the conversion fits the OC01 address space with two constant
+wires reserved.
 
 The [connection rule](bootstrap/lrat.omega) selects an action, two addresses,
 an accumulator and an enable wire. [Omega](bootstrap/ssa.omega) checks

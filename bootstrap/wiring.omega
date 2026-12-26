@@ -253,6 +253,14 @@ fn quad(n:U64) -> U64
     return n+n+n+n;
 }
 
+// Convert the checked input word count in the graph plan to OC01 pins.
+fn graph_pins(words:U64) -> U64
+    witness(words=1023) requires words<=1023
+    ensures result==quad(quad(quad(words)))
+{
+    return quad(quad(quad(words)));
+}
+
 // source is the checked body.wire_source result. Return the literal
 // flag, bit offset and payload (constant or previous word index).
 fn pin_location(source:U64,value:U64) -> Reg[3]
