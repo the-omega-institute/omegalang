@@ -214,3 +214,47 @@ fn shift_fits(word:U64,cap:U64,valid:U64)->U64
 {
     return select(word<=cap,valid,0);
 }
+
+// Return a check kind when absent, a check kind when already present,
+// and the bound value. A full-width word needs no check.
+fn word_bound(kind:U64,bits:U64,index:U64)->Reg[3]
+    witness(kind=0,bits=8,index=15) requires kind<=3
+    ensures result==[select(kind==0,select(bits<=63,1,0),kind+1),
+        0,select(kind==0,width_mask(select(bits<=64,bits,0)),select(kind==1,index,0))]
+{
+    let mask=width_mask(select(bits<=64,bits,0));
+    let reason=select(kind==0,select(bits<=63,1,0),kind+1);
+    let cap=select(kind==0,mask,select(kind==1,index,0));
+    return [reason,0,cap];
+}
+
+fn clear_place(value:U64,place:U64)->U64
+    witness(value=65,place=64)
+    requires value<=4095 && place<=2048
+    ensures result==select(place<=value,select(2048+value-place<=2048,2048,2048+value-place)-2048,value)
+{
+    let biased=2048+value-place;
+    let tail=select(biased<=2048,2048,biased)-2048;
+    return select(place<=value,tail,value);
+}
+
+fn last_word(bits:U64)->U64
+    witness(bits=65) requires 1<=bits && bits<=4096
+    ensures result==clear_place(clear_place(clear_place(clear_place(clear_place(
+        clear_place(bits-1,2048),1024),512),256),128),64)+1
+{
+    let a=clear_place(bits-1,2048);
+    let b=clear_place(a,1024);
+    let c=clear_place(b,512);
+    let d=clear_place(c,256);
+    let e=clear_place(d,128);
+    return clear_place(e,64)+1;
+}
+
+fn lane_width(reg:U64,bits:U64,words:U64,pos:U64)->U64
+    witness(reg=0,bits=65,words=2,pos=1)
+    requires reg<=1 && 1<=bits && bits<=4096 && words<=64 && pos<=64
+    ensures result==select(reg==1,bits,select(pos+1==words,last_word(bits),64))
+{
+    return select(reg==1,bits,select(pos+1==words,last_word(bits),64));
+}
