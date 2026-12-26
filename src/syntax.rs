@@ -3429,15 +3429,15 @@ pub(crate) struct ReadPlan {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == (if read.detached { 2u64 } else if read.views { 1u64 } else { 0u64 }),
-        r.1 == !read.detached, r.2 == read.detached,
+    ensures r.0 == read.detached, r.1 == (read.views && !read.detached),
+        r.2 == (if read.detached { 2u64 } else { block as u64 }),
         r.3 == (if read.detached { 1usize } else { 0usize }),
 ))]
-fn read_scope(read: ReadPlan) -> (u64,bool,bool,usize) {
-    let (_, [open,seal,check,slot]) = generated_operand::omega_read_scope([
-        read.detached as u64,read.views as u64,
+fn read_scope(read: ReadPlan, block: bool) -> (bool,bool,u64,usize) {
+    let (_, [detach,cache,finish,slot]) = generated_operand::omega_read_scope([
+        read.detached as u64,read.views as u64,block as u64,
     ]);
-    (open,seal == 1,check == 1,slot as usize)
+    (detach == 1,cache == 1,finish,slot as usize)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -3771,40 +3771,47 @@ impl<D: Diagnostics> NodeStore<D> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).coherent(), mode <= 2,
-            mode == 1 ==> old(self).frozen@.len() <= old(self).body_len,
+        requires old(self).coherent(),
+            views && !detach ==> old(self).frozen@.len() <= old(self).body_len,
         ensures final(self).coherent(), final(self).checks == old(self).checks,
-            r.is_some() == (mode == 2),
+            r.is_some() == detach,
             match r {
                 None => final(self).pinned() == old(self).pinned() && final(self).ordered == old(self).ordered
-                    && final(self).words == if mode == 1 { WordCache::Pending } else { WordCache::Off },
+                    && final(self).words == if views { WordCache::Pending } else { WordCache::Off },
                 Some(saved) => saved.coherent() && saved.pinned() == old(self).pinned()
                     && saved.ordered == old(self).ordered && final(self).ordered.len() == 0,
             },
     ))]
-    fn enter(&mut self, mode: u64) -> Option<Self> {
-        if mode == 2 {
+    fn enter(&mut self, detach: bool, views: bool) -> Option<Self> {
+        if detach {
             let mut saved = node_store((self.diag,self.base));
             std::mem::swap(self,&mut saved);
             std::mem::swap(&mut saved.checks,&mut self.checks);
             Some(saved)
         } else {
-            self.words = if mode == 1 { WordCache::Pending } else { WordCache::Off };
+            self.words = if views { WordCache::Pending } else { WordCache::Off };
             None
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).coherent(), saved.is_some() ==> saved.unwrap().coherent(),
+        requires old(self).coherent(), finish <= 2,
+            saved.is_some() == (finish == 2), saved.is_some() ==> saved.unwrap().coherent(),
         ensures r == old(self).ordered.len(), final(self).coherent(), final(self).checks == old(self).checks,
             final(self).ordered == saved.unwrap_or(*old(self)).ordered,
-            final(self).pinned() == saved.unwrap_or(*old(self)).pinned(),
+            final(self).pinned() == if finish == 1 { (old(self).ordered@,r,old(self).base) }
+                else { saved.unwrap_or(*old(self)).pinned() },
     ))]
-    fn leave(&mut self, saved: Option<Self>) -> usize {
+    fn leave(&mut self, finish: u64, saved: Option<Self>) -> usize {
         let n = self.ordered.len();
-        if let Some(mut prior) = saved {
-            std::mem::swap(&mut self.checks,&mut prior.checks);
-            *self = prior;
+        match finish {
+            1 => self.protect(true),
+            2 => {
+                let mut prior = saved.unwrap();
+                std::mem::swap(&mut self.checks,&mut prior.checks);
+                *self = prior;
+            }
+            _ => {}
         }
         n
     }
@@ -4028,11 +4035,11 @@ fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Curs
         assert(scope.env.mode == request.mode && scope.env.width == env.width);
         assert(scope.env.prior == if request.calls { env.prior } else { None });
     }
-    let (open,..) = read_scope(request);
-    let saved = store.enter(open);
+    let (detach,views,finish,_) = read_scope(request,false);
+    let saved = store.enter(detach,views);
     store.begin(at.position);
     match at.clauses(store,used,scope,guard) {
-        Ok(rows) => Ok((rows,store.leave(saved))),
+        Ok(rows) => Ok((rows,store.leave(finish,saved))),
         Err(e) => Err(H::clause_error(at,e)),
     }
 }
@@ -4153,8 +4160,8 @@ impl Procedure {
                     };
                 }
                 Phase::Block(form,request) => {
-                    let (open, seal, check, slot) = read_scope(request);
-                    let saved = reader.store.enter(open);
+                    let (detach, views, finish, slot) = read_scope(request,true);
+                    let saved = reader.store.enter(detach,views);
                     #[cfg(verus_keep_ghost)]
                     let mut source = verus_exec_expr!(Ghost(Seq::empty()));
                     let v = match body.read_block(&mut reader.names,&mut reader.store,used,form,request,reader.env,
@@ -4165,20 +4172,17 @@ impl Procedure {
                     };
                     #[cfg(verus_keep_ghost)]
                     proof! { assert(source@.last().3 == v); }
-                    let n = reader.store.leave(saved);
+                    let n = reader.store.leave(finish,saved);
                     #[cfg(verus_keep_ghost)]
                     { reader.steps = verus_exec_expr!(Ghost(reader.steps@.push(
                         (phase,None,Some(source@.last().3),n)))); }
-                    let value = if check {
+                    let value = if finish == 2 {
                         match v.returned(ret,true,n) {
                             Ok(v) => v,
                             Err(e) => return Err(Return(e)),
                         }
                     } else { v };
-                    if seal {
-                        reader.store.protect(true);
-                        size = n;
-                    }
+                    if finish == 1 { size = n; }
                     results[slot] = Some(value);
                 }
                 Phase::Countdown => return Ok(Prepared::Countdown),
