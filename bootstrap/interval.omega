@@ -204,3 +204,18 @@ fn difference(query:U64,phase:U64,ready:U64,hit:U64,x:Reg[2],y:Reg[2]) -> Reg[2]
     return [select(query==1,select(phase==0,first,select(phase==1,roots,select(hit==1,5,0))),0),
         select(query==1,select(phase==0,1,2),phase)];
 }
+
+// After reading a zero claim's definition, use its direct source first.
+// A representative miss may compare both operands only for exact subtraction.
+// Actions: reject, zero, request table, descend, read one root, read two roots.
+fn zero_evidence(phase:U64,tag:U64,direct:U64,ready:U64,same:U64) -> Reg[2]
+    witness(phase=1,tag=3,direct=0,ready=1,same=1)
+    requires phase<=2 && tag<=6 && direct<=1 && ready<=1 && same<=1
+    ensures result==[select(phase==0,select(direct==1,3,select(ready==1,4,2)),
+        select(phase==1,select(same==0,3,select(tag==3,5,0)),same)),
+        select(phase==0,1,2)]
+{
+    let first=select(direct==1,3,select(ready==1,4,2));
+    let root=select(same==0,3,select(tag==3,5,0));
+    return [select(phase==0,first,select(phase==1,root,same)),select(phase==0,1,2)];
+}

@@ -2422,6 +2422,84 @@ verus! {
     }
 }
 
+enum ZeroEvidence {
+    Reject,
+    Zero,
+    NeedTable,
+    Earlier(Atom),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 2, tag <= 6,
+    ensures r.0 == if phase == 0 {
+            if direct { 3int } else if ready { 4 } else { 2 }
+        } else if phase == 1 {
+            if !same { 3int } else if tag == 3 { 5 } else { 0 }
+        } else { same as int },
+        r.1 == if phase == 0 { 1int } else { 2 },
+))]
+fn zero_action(phase: u64, tag: u64, direct: bool, ready: bool, same: bool) -> (u64,u64) {
+    let [action,next] = generated_interval::omega_zero_evidence([
+        phase,tag,direct as u64,ready as u64,same as u64,
+    ]).1;
+    (action,next)
+}
+
+// A successful zero test supplies a reason about this exact node. A
+// descending link carries the original borrow or the table's own entry.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r {
+        ZeroEvidence::Reject => true,
+        ZeroEvidence::NeedTable => roots.len() == 0,
+        ZeroEvidence::Zero => match n {
+            Node::Binary(Op::Sub,x,y) => root_of(x,roots@) == root_of(y,roots@),
+            _ => false,
+        },
+        ZeroEvidence::Earlier(source) => source == root_of(a,roots@) || match n {
+            Node::Binary(Op::Sub,x,y) => x == y && source == Atom::Const(0),
+            Node::Limb { op: Op::Sub,x,y,carry,.. } => x == y && source == carry,
+            _ => false,
+        },
+    },
+))]
+fn zero_definition(n: Node, a: Atom, roots: &[Atom]) -> ZeroEvidence {
+    let (tag,x,y,_,_) = n.ordered();
+    let direct = n.zero_source();
+    let mut source = direct.unwrap_or(a);
+    let mut same = false;
+    let mut phase = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase <= 2, tag <= 6,
+            verus_proof_expr!(tag == 3 ==> n == Node::Binary(Op::Sub,x,y)),
+            verus_proof_expr!(direct.is_some() ==> match n {
+                Node::Binary(Op::Sub,l,r) => l == r && direct.unwrap() == Atom::Const(0),
+                Node::Limb { op: Op::Sub,x,y,carry,.. } => x == y && direct.unwrap() == carry,
+                _ => false,
+            }),
+            verus_proof_expr!(phase == 0 ==> source == direct.unwrap_or(a)),
+            verus_proof_expr!(phase == 1 ==> same == (a == source) && source == root_of(a,roots@)),
+            verus_proof_expr!(phase == 2 ==> tag == 3 && same == (root_of(x,roots@) == root_of(y,roots@))),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-phase);
+        let (action,next) = zero_action(phase,tag,direct.is_some(),!roots.is_empty(),same);
+        match action {
+            0 => return ZeroEvidence::Reject,
+            1 => return ZeroEvidence::Zero,
+            2 => return ZeroEvidence::NeedTable,
+            3 => return ZeroEvidence::Earlier(source),
+            4 => {
+                source = word_root(a,roots);
+                same = same_atom(a,source);
+            }
+            _ => same = same_atom(word_root(x,roots),word_root(y,roots)),
+        }
+        phase = next;
+    }
+}
+
 // None requests the lazy representative table. Every successful link
 // decreases the exclusive upper bound, including across multiword borrows.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2449,28 +2527,16 @@ pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<
         }
         let i = p as usize;
         let n = nodes[i];
-        if let Some(source) = n.zero_source() {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
-                    && read(source) == 0 implies read(a) == 0 by {
-                    assert(zero_row(nodes@,i,read));
-                    match n { Node::Binary(..) => {}, Node::Limb { .. } => {}, _ => {} }
-                }
-            }
-            a = source;
-        } else {
-            if roots.is_empty() { return None; }
-            let source = word_root(a,roots);
-            if same_atom(source, a) {
-                let plan = inspect(n);
-                if plan.comparison.probe != 2 { return Some(false); }
-                let (x, y) = (plan.words[0], plan.words[1]);
-                if !same_atom(word_root(x, roots), word_root(y, roots)) { return Some(false); }
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(root_of(x,roots@) == root_of(y,roots@)); }
+        match zero_definition(n,a,roots) {
+            ZeroEvidence::Reject => return Some(false),
+            ZeroEvidence::NeedTable => return None,
+            ZeroEvidence::Zero => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    let (x,y) = match n {
+                        Node::Binary(Op::Sub,x,y) => (x,y),
+                        _ => { assert(false); (a,a) },
+                    };
                     assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
                         implies read(start) == 0 by {
                         root_value(x,roots@,read);
@@ -2482,12 +2548,21 @@ pub(crate) fn zero_chain(nodes: &[Node], start: Atom, roots: &[Atom]) -> Option<
                 }
                 return Some(true);
             }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
-                    implies read(source) == read(a) by { root_value(a,roots@,read); }
+            ZeroEvidence::Earlier(source) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|read:spec_fn(Atom) -> u64| #[trigger] zero_model(nodes@,roots@,read)
+                        && read(source) == 0 implies read(a) == 0 by {
+                        if source == root_of(a,roots@) {
+                            root_value(a,roots@,read);
+                        } else {
+                            assert(zero_row(nodes@,i,read));
+                            match n { Node::Binary(..) => {}, Node::Limb { .. } => {}, _ => {} }
+                        }
+                    }
+                }
+                a = source;
             }
-            a = source;
         }
         end = i;
     }
