@@ -2171,6 +2171,19 @@ fn order_search_distinguishes_literal_evidence_from_derived_bounds() {
         assert_eq!(column::needs_path(a,c,3,false,&edges,&extra), needed);
         assert_eq!(column::needs_path(a,c,3,false,&extra,&edges), needed);
     }
+    for edge in [Const(0), Const(4), Const(u64::MAX)] {
+        let premises = [(a,b), (a,edge)];
+        let guards = [(b,c), (edge,c)];
+        assert_eq!(column::order_path(a,c,3,false,&premises,&guards),None);
+        assert_eq!(column::order_path(a,c,3,false,&guards,&premises),None);
+    }
+    let upper = [(a,b), (a,Const(4)), (a,Const(8))];
+    let lower = [(b,c), (Const(4),c), (Const(1),c)];
+    assert_eq!(column::order_path(a,c,3,false,&upper,&lower),None);
+    assert_eq!(column::order_path(a,c,3,false,&lower,&upper),None);
+    let premises = [(a,b), (a,Const(5)), (a,Const(8))];
+    let guards = [(b,c), (Const(4),c), (Const(1),c)];
+    assert_eq!(column::order_path(a,c,3,false,&premises,&guards),Some(vec![a,b,c]));
     assert!(!column::needs_path(a,c,3,true,&edges,&[]));
     for invalid in [a,Const(2),Temp(2),Param(3)] {
         assert!(!column::needs_path(a,invalid,3,false,&edges,&[]));
