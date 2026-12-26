@@ -160,7 +160,8 @@ fn frame(kind:U64) -> Reg[3]
 // Report the value error before the delimiter. After a matching delimiter,
 // finish or apply the cursor copy. Zero copy action rejects the binding.
 // state = [started, phase, prior round, room, scope width, value width].
-fn fold_round(n:U64,done:U64,ok:U64,s:Reg[6],words:U64) -> Reg[6]
+// A continuing round supplies the next frame state.
+fn fold_round(n:U64,done:U64,ok:U64,s:Reg[6],words:U64) -> Reg[7]
     witness(n=6,done=0,ok=1,s=[64,1,0,1,8,8],words=1)
     requires done<=n && n<=64 && ok<=1 && s[0]<=64 && s[1]<=2 && s[2]<=63 && s[3]<=1
     ensures result==[select(ok==0,select(done==0,0,1),select(done==n,2,3)),
@@ -168,7 +169,7 @@ fn fold_round(n:U64,done:U64,ok:U64,s:Reg[6],words:U64) -> Reg[6]
         select(result[0]==3,select(s[3]==1,select(s[4]==s[5],select(1<=words,
         select(s[1]==1,select(done==0,1,0),select(s[1]==2,
             select(done==s[2]+1,select(done==s[0],2,0),0),0)),0),0),0),0),
-        select(result[3]==1,1,0),select(result[3]==2,1,0)]
+        select(result[3]==1,1,0),select(result[3]==2,1,0),select(result[0]==3,11,0)]
 {
     let bad=select(done==0,0,1);
     let prior=select(done==0,1,done)-1;
@@ -178,7 +179,7 @@ fn fold_round(n:U64,done:U64,ok:U64,s:Reg[6],words:U64) -> Reg[6]
     let ready=select(s[3]==1,select(s[4]==s[5],select(1<=words,route,0),0),0);
     let copy=select(event==3,ready,0);
     return [event,select(done==0,20,5),select(ok==0,prior,done+1),
-        copy,select(copy==1,1,0),select(copy==2,1,0)];
+        copy,select(copy==1,1,0),select(copy==2,1,0),select(event==3,11,0)];
 }
 
 // Read up to five pairs of operand and signature marks. Missing entries
@@ -231,16 +232,17 @@ fn comparison(step:U64,mode:U64,look:U64,empty:U64,prior:U64) -> Reg[6]
     return [action,arg,select(step==1,op,prior),step+1,0,1];
 }
 
-// A successful group, select, or byte lookup returns to its parent.
-// A register, call, or fold can keep its frame for a further operand.
-// Action 2 also releases the fold's local scope.
-fn unwind(kind:U64,more:U64) -> U64
-    witness(kind=16,more=0) requires kind<=20 && more<=1
-    ensures result==select(more==1,0,select(kind==2,1,select(kind==16,2,
-        select(kind==11,2,select(7<=kind,select(kind<=10,1,0),0)))))
+// A register and a call report whether they closed (2) or asked
+// for another operand (1). A fold reports completion (2) or copy (3).
+// Restoring a fold frame also releases the fold's local names.
+fn unwind(kind:U64,reply:U64) -> U64
+    witness(kind=16,reply=2) requires kind<=20 && reply<=3
+    ensures result==select(kind==2,1,select(kind==7,1,select(kind==9,1,
+        select(reply==2,select(kind==8,1,select(kind==10,1,
+            select(kind==11,2,select(kind==16,2,0)))),0))))
 {
-    return select(more==1,0,select(kind==2,1,select(kind==16,2,
-        select(kind==11,2,select(7<=kind,select(kind<=10,1,0),0)))));
+    let closed=select(kind==8,1,select(kind==10,1,select(kind==11,2,select(kind==16,2,0))));
+    return select(kind==2,1,select(kind==7,1,select(kind==9,1,select(reply==2,closed,0))));
 }
 
 // Measure the source span before charging any extra copies.

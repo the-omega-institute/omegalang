@@ -41,17 +41,18 @@ fn boundary(s:U64,m:U64,reg:U64) -> U64
 
 // 16 updates a fold, 17/18 start + or -, 19 applies, 20 fetches.
 // Only a delimiter, comparison or arithmetic operator advances here.
-fn reduction(s:U64,m:U64,reg:U64,pending:U64,ready:U64) -> Reg[2]
-    witness(s=14,m=5,reg=0,pending=0,ready=1)
-    requires 1<=s && s<=14 && reg<=1 && pending<=1 && ready<=1
+// Return both the token count and the resulting absolute cursor.
+fn reduction(s:U64,m:U64,reg:U64,pending:U64,ready:U64,at:U64) -> Reg[3]
+    witness(s=14,m=5,reg=0,pending=0,ready=1,at=7)
+    requires 1<=s && s<=14 && reg<=1 && pending<=1 && ready<=1 && at<=4096
     ensures result==[select(ready==0,20,select(pending==1,19,select(m==3,17,select(m==4,18,boundary(s,m,reg))))),
         select(result[0]<=1,0,select(result[0]<=7,1,select(result[0]<=11,0,
-            select(result[0]==16,0,select(result[0]<=18,1,0)))))]
+            select(result[0]==16,0,select(result[0]<=18,1,0))))),at+result[1]]
 {
     let op=select(m==3,17,select(m==4,18,boundary(s,m,reg)));
     let a=select(ready==0,20,select(pending==1,19,op));
     let n=select(a<=1,0,select(a<=7,1,select(a<=11,0,select(a==16,0,select(a<=18,1,0)))));
-    return [a,n];
+    return [a,n,at+n];
 }
 
 // Pair the actual storage words, preserving scalar versus register identity.

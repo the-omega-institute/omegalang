@@ -159,7 +159,7 @@ pub fn omega_boundary(x: [u64; 3]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1u64 <= x[0] && x[0] <= 14u64 && x[2] <= 1u64 && x[3] <= 1u64 && x[4] <= 1u64,
+    requires 1u64 <= x[0] && x[0] <= 14u64 && x[2] <= 1u64 && x[3] <= 1u64 && x[4] <= 1u64 && x[5] <= 4096u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (1u64 as int) <= (x[2] as int) { 3u64 as int } else { 4u64 as int };
@@ -222,11 +222,12 @@ pub fn omega_boundary(x: [u64; 3]) -> (bool, [u64; 1]) {
                 let t57 = if (t53 as int) <= (11u64 as int) { 0u64 as int } else { t56 as int };
                 let t58 = if (t53 as int) <= (7u64 as int) { 1u64 as int } else { t57 as int };
                 let t59 = if (t53 as int) <= (1u64 as int) { 0u64 as int } else { t58 as int };
-                r.1[0] == t53 && r.1[1] == t59
+                let t60 = (x[5] as int) + (t59 as int);
+                r.1[0] == t53 && r.1[1] == t59 && r.1[2] == t60
             },
 ))]
-pub fn omega_reduction(x: [u64; 5]) -> (bool, [u64; 2]) {
-    assert!(1u64 <= x[0] && x[0] <= 14u64 && x[2] <= 1u64 && x[3] <= 1u64 && x[4] <= 1u64);
+pub fn omega_reduction(x: [u64; 6]) -> (bool, [u64; 3]) {
+    assert!(1u64 <= x[0] && x[0] <= 14u64 && x[2] <= 1u64 && x[3] <= 1u64 && x[4] <= 1u64 && x[5] <= 4096u64);
     let t0 = if 1u64 <= x[2] { 3u64 } else { 4u64 };
     let t1 = if x[2] <= 1u64 { t0 } else { 4u64 };
     let t2 = if 1u64 <= x[2] { 3u64 } else { 12u64 };
@@ -287,10 +288,11 @@ pub fn omega_reduction(x: [u64; 5]) -> (bool, [u64; 2]) {
     let t57 = if t53 <= 11u64 { 0u64 } else { t56 };
     let t58 = if t53 <= 7u64 { 1u64 } else { t57 };
     let t59 = if t53 <= 1u64 { 0u64 } else { t58 };
+    let t60 = x[5].checked_add(t59).unwrap();
     assert!(x[0] <= 14u64);
     assert!(x[2] <= 1u64);
     assert!(1u64 <= x[0]);
-    (true, [t53, t59])
+    (true, [t53, t59, t60])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
