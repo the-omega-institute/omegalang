@@ -231,3 +231,16 @@ fn call(slot:U64,first:U64,limit:U64,path:U64,stage:U64,reply:Reg[2]) -> Reg[2]
     let action=select(stage==0,name,select(stage==3,shape,target));
     return [action,select(action<=2,0,select(action==5,0,select(slot<=0,1,slot)-1))];
 }
+
+// The trace uses its own node number for an absent key or a new entry.
+// An indexed node uses the exact earlier occurrence and does not insert.
+// Action 1 queries the key. Action 2 inserts at the returned table gap.
+fn first_occurrence(kind:U64,state:U64,at:U64,hit:U64) -> Reg[2]
+    witness(kind=2,state=1,at=8,hit=7)
+    requires state<=2
+    ensures result==[select(kind==0,0,select(state==0,1,select(state==2,2,0))),
+        select(kind==0,at,select(state==1,hit,at))]
+{
+    let action=select(state==0,1,select(state==2,2,0));
+    return [select(kind==0,0,action),select(kind==0,at,select(state==1,hit,at))];
+}
