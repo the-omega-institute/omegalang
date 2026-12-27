@@ -1819,8 +1819,8 @@ pub type Compiled = Function<Vec<Check>>;
 ))]
 pub(crate) fn operand_source(a: Atom, inputs: usize, prior: usize) -> (u64,u64) {
     let (tag,n) = key(a);
-    let (_, [source]) = generated_word::omega_source([tag,n,inputs as u64,prior as u64]);
-    (source,n)
+    let (_, [source,value]) = generated_word::omega_read_at([tag,n,inputs as u64,prior as u64,0]);
+    (source,value)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1857,6 +1857,17 @@ verus! {
             Atom::Const(_) => Some(literal),
             Atom::Temp(i) => if i < prior.len() { Some(prior[i as int]) } else { None },
         }
+    }
+
+    #[verifier::prophetic]
+    pub open spec fn literal_transport<T, F: Fn(u64) -> T>(
+        literal: F, source: [Atom;4], used: usize, expected: Seq<T>
+    ) -> bool {
+        &&& expected.len() == 4
+        &&& forall|j:int| 0 <= j < used ==>
+            literal.requires((rust_key(#[trigger] source[j]).1 as u64,))
+        &&& forall|j:int,y:T| 0 <= j < used &&
+            #[trigger] literal.ensures((rust_key(source[j]).1 as u64,), y) ==> y == expected[j]
     }
 }
 
@@ -1899,22 +1910,24 @@ pub(crate) fn operand_reads(source: [Atom;4], used: usize, inputs: usize, prior:
 
 // SSA substitution and concrete proofs bind the same requests as range validation.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= used <= 4,
+    requires 1 <= used <= 4, literal_transport(literal,source,used,expected@),
     ensures
         r.is_none() ==> exists|j:int| 0 <= j < used
-            && operand_value(#[trigger] source[j],literal[j],inputs@,prior@).is_none(),
+            && operand_value(#[trigger] source[j],expected@[j],inputs@,prior@).is_none(),
         r.is_some() ==> forall|j:int| 0 <= j < 4 ==> if j < used {
-            operand_value(#[trigger] source[j],literal[j],inputs@,prior@) == Some(r.unwrap()[j])
+            operand_value(#[trigger] source[j],expected@[j],inputs@,prior@) == Some(r.unwrap()[j])
         } else { r.unwrap()[j] == padding },
 ))]
-pub(crate) fn bind_operands<T: Copy>(source: [Atom;4], literal: [T;4], used: usize, padding: T,
-    inputs: &[T], prior: &[T]) -> Option<[T;4]> {
+pub(crate) fn bind_operands<T: Copy, F: Fn(u64) -> T + Copy>(
+    source: [Atom;4], literal: F, used: usize, padding: T,
+    inputs: &[T], prior: &[T], #[cfg(verus_keep_ghost)] expected: Ghost<Seq<T>>,
+) -> Option<[T;4]> {
     let Some(reads) = operand_reads(source,used,inputs.len(),prior.len()) else {
         #[cfg(verus_keep_ghost)]
         proof! {
             let j = choose|j:int| 0 <= j < used
                 && operand_code(#[trigger] source[j],inputs.len() as int,prior.len() as int) == 0;
-            assert(operand_value(source[j],literal[j],inputs@,prior@).is_none());
+            assert(operand_value(source[j],expected@[j],inputs@,prior@).is_none());
         }
         return None;
     };
@@ -1924,11 +1937,12 @@ pub(crate) fn bind_operands<T: Copy>(source: [Atom;4], literal: [T;4], used: usi
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= used, used <= 4,
+            verus_proof_expr!(literal_transport(literal,source,used,expected@)),
             verus_proof_expr!(forall|j:int| 0 <= j < used ==> (#[trigger] reads[j]).0 != 0
                 && reads[j].0 == operand_code(source[j],inputs.len() as int,prior.len() as int)
                 && reads[j].1 as int == rust_key(source[j]).1),
             verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                operand_value(#[trigger] source[j],literal[j],inputs@,prior@) == Some(mapped[j])),
+                operand_value(#[trigger] source[j],expected@[j],inputs@,prior@) == Some(mapped[j])),
             verus_proof_expr!(forall|j:int| i <= j < 4 ==> #[trigger] mapped[j] == padding),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -1937,7 +1951,10 @@ pub(crate) fn bind_operands<T: Copy>(source: [Atom;4], literal: [T;4], used: usi
         let (route,slot) = reads[index];
         #[cfg(verus_keep_ghost)]
         proof! { match source[index as int] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
-        let got = read_source(route,slot,literal[index],inputs,prior);
+        let value = literal(slot);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(value == expected@[index as int]); }
+        let got = read_source(route,slot,value,inputs,prior);
         mapped[index] = got.unwrap();
         i = next;
     }

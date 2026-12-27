@@ -5780,14 +5780,19 @@ pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
         } else { r.unwrap()[j] == 0 },
 ))]
 fn concrete_operands(atoms: [Atom;4], used: usize, inputs: &[u64], temps: &[u64]) -> Option<[u64;4]> {
-    let [a,b,c,d] = atoms;
-    let literal = [key(a).1,key(b).1,key(c).1,key(d).1];
-    let mapped = bind_operands(atoms,literal,used,0,inputs,temps);
+    let literal = |word: u64| {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures(|value:u64| [value == word]);
+        word
+    };
+    #[cfg(verus_keep_ghost)]
+    let expected = verus_exec_expr!(Ghost(Seq::new(4, |j:int| rust_key(atoms[j]).1 as u64)));
+    let mapped = bind_operands(atoms,literal,used,0,inputs,temps,#[cfg(verus_keep_ghost)] expected);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|j:int| 0 <= j < used implies
-            source_value(#[trigger] atoms[j],inputs,temps@) == operand_value(atoms[j],literal[j],inputs@,temps@) by {
-            assert(j == 0 || j == 1 || j == 2 || j == 3);
+            source_value(#[trigger] atoms[j],inputs,temps@) ==
+                operand_value(atoms[j],rust_key(atoms[j]).1 as u64,inputs@,temps@) by {
             match atoms[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} }
         }
     }
@@ -6504,8 +6509,8 @@ pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
 ))]
 pub(crate) fn checked_wires(a: Atom, inputs: usize, table: &[[u16;64]]) -> Option<[u16;64]> {
     let (tag,n) = key(a);
-    let (_, [source]) = generated_word::omega_wire_source([tag,n,inputs as u64,table.len() as u64]);
-    let (_, [literal,offset,value]) = generated_wiring::omega_pin_location([source,n]);
+    let (_, [source,address]) = generated_word::omega_read_at([tag,n,inputs as u64,table.len() as u64,1]);
+    let (_, [literal,offset,value]) = generated_wiring::omega_pin_location([source,address]);
     match source {
         0 => return None,
         3 => return Some(table[value as usize]),
