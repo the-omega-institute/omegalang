@@ -1131,8 +1131,8 @@ requires the closing parenthesis of a pair before requesting the
 optional witness head. It requests the following parenthesis only
 for an exact `witness`. The next reader still sees `witnessx`.
 
-Inside `witness(...)`, [Omega](bootstrap/terminal.omega) matches the
-parameter name and checks the following `=`. If the reader expects
+Inside `witness(...)`, [Omega](bootstrap/terminal.omega) requests the
+`=` mark only after the parameter name matches. If the reader expects
 `x`, it leaves `xx=1` untouched. In `x 1` it consumes only `x` and
 reports the missing `=` at `1`. The [slot rule](bootstrap/decl.omega)
 uses the lexer’s marks for `[`, `,` and `]` directly.
