@@ -4786,18 +4786,21 @@ pub(crate) struct Reduction {
 impl Reduction {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.kind == child_kind(self.action), reply <= 3, copy <= 2,
-        ensures r == match self.action {
-            Child::Resume => 1int,
-            Child::Lane => if reply == 2 { 1int } else { 0 },
-            Child::Select(_) | Child::Byte => 2int,
-            Child::Argument => if reply == 2 { 2int } else { 0 },
-            Child::Apply => 3int,
-            Child::Start | Child::Update => if reply == 2 { 4int } else if copy == 0 { 6 } else { 5 },
-            _ => 0,
-        },
+        ensures r.0 == match self.action {
+                Child::Resume => 1int,
+                Child::Lane => if reply == 2 { 1int } else { 0 },
+                Child::Select(_) | Child::Byte => 2int,
+                Child::Argument => if reply == 2 { 2int } else { 0 },
+                Child::Apply => 3int,
+                Child::Start | Child::Update => if reply == 2 { 4int } else if copy == 0 { 6 } else { 5 },
+                _ => 0,
+            },
+            r.1 == if r.0 == 4 { 2int } else if r.0 == 1 || r.0 == 2 { 1 } else { 0 },
     ))]
-    pub(crate) fn continuation(self, reply: u64, copy: u64) -> u64 {
-        generated_terminal::omega_unwind([self.kind, reply, copy]).1[0]
+    pub(crate) fn continuation(self, reply: u64, copy: u64) -> (u64,u64) {
+        let [route] = generated_terminal::omega_unwind([self.kind, reply, copy]).1;
+        let [scope] = generated_decl::omega_exit_scope([route]).1;
+        (route,scope)
     }
 }
 
@@ -6120,12 +6123,15 @@ impl<'s> Expression<'s> {
             }
         };
         let copy = match &step { ExprStep::Fold(Some(copy),_) => copy.action, _ => 0 };
-        *route = plan.continuation(reply,copy);
-        if *route == 1 || *route == 2 || *route == 4 {
-            self.restore();
-        }
-        if *route == 4 {
-            scope.close();
+        let (next, action) = plan.continuation(reply,copy);
+        *route = next;
+        match action {
+            0 => (),
+            1 => self.restore(),
+            _ => {
+                self.restore();
+                scope.close();
+            }
         }
         Ok(step)
     }
