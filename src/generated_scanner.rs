@@ -221,6 +221,34 @@ pub fn omega_group_scan(x: [u64; 5]) -> (bool, [u64; 4]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 4096u64 && x[1] <= 4096u64 && x[3] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[3] as int) { 1u64 as int } else { 3u64 as int };
+                let t1 = if (x[3] as int) <= (1u64 as int) { t0 as int } else { 3u64 as int };
+                let t2 = (x[0] as int) + (x[3] as int);
+                let t3 = (t2 as int) + (t1 as int);
+                let t4 = (x[0] as int) + (x[1] as int);
+                let t5 = if (x[2] as int) <= (t4 as int) { 1u64 as int } else { 0u64 as int };
+                let t6 = if (x[2] as int) <= (t3 as int) { 0u64 as int } else { t5 as int };
+                let t7 = (x[0] as int) + (t1 as int);
+                r.1[0] == t6 && r.1[1] == x[3] && r.1[2] == t7
+            },
+))]
+pub fn omega_capture(x: [u64; 4]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= 4096u64 && x[1] <= 4096u64 && x[3] <= 1u64);
+    let t0 = if 1u64 <= x[3] { 1u64 } else { 3u64 };
+    let t1 = if x[3] <= 1u64 { t0 } else { 3u64 };
+    let t2 = x[0].checked_add(x[3]).unwrap();
+    let t3 = t2.checked_add(t1).unwrap();
+    let t4 = x[0].checked_add(x[1]).unwrap();
+    let t5 = if x[2] <= t4 { 1u64 } else { 0u64 };
+    let t6 = if x[2] <= t3 { 0u64 } else { t5 };
+    let t7 = x[0].checked_add(t1).unwrap();
+    (true, [t6, x[3], t7])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 2u64 && x[1] <= 65539u64 && x[3] <= 7u64 && x[4] <= 2u64 && x[6] <= 65535u64 && x[7] <= 64u64 && x[8] <= 255u64,
     ensures r.0 == (true),
             r.0 ==> {

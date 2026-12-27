@@ -243,25 +243,15 @@ fn low_part(u:U64) -> U64
     return select(v<=1023,v,0);
 }
 
-// Inspect the saved contract without moving the real cursor. Actions
-// 0, 1 and 2 mean missing, advance and split at the first opening brace.
-fn defer(pos:U64, size:U64, i:U64, open:U64, seen:U64) -> Reg[3]
-    witness(pos=9,size=5,i=4,open=12,seen=12)
-    requires pos<=4096 && size<=4096 && i<=size
-    ensures result==[select(size<=i,0,select(open==seen,2,1)),
-        select(size<=i,i,i+1),pos+select(size<=i,i,i+1)]
+// Request the next body mark or split at the first opening mark.
+// The saved contract excludes it and the body starts just after it.
+fn defer(size:U64,i:U64,open:U64,reply:Reg[2]) -> Reg[3]
+    witness(size=5,i=4,open=12,reply=[1,12])
+    requires i<=size && size<=4096 && reply[0]<=1
+    ensures result==[select(i==size,0,select(reply[0]==0,3,select(open==reply[1],2,1))),
+        i,i+select(result[0]==0,0,select(result[0]==3,0,1))]
 {
-    let next=select(size<=i,i,i+1);
-    return [select(size<=i,0,select(open==seen,2,1)),next,pos+next];
-}
-
-// Declaration spans include module and ';'. Call spans end in '::', name and '('.
-fn capture(pos:U64,size:U64,end:U64,decl:U64) -> Reg[3]
-    witness(pos=9,size=7,end=14,decl=1)
-    requires pos<=4096 && size<=4096 && decl<=1
-    ensures result==[select(end<=pos+decl+select(decl==1,1,3),0,select(end<=pos+size,1,0)),
-        decl,pos+select(decl==1,1,3)]
-{
-    let skip=select(decl==1,1,3);
-    return [select(end<=pos+decl+skip,0,select(end<=pos+size,1,0)),decl,pos+skip];
+    let event=select(i==size,0,select(reply[0]==0,3,select(open==reply[1],2,1)));
+    let step=select(event==0,0,select(event==3,0,1));
+    return [event,i,i+step];
 }

@@ -74,6 +74,17 @@ fn group_scan(leading:U64,live:U64,depth:U64,look:U64,c:U64) -> Reg[4]
         select(grow==1,depth+1,nesting(depth,c)),select(grow==1,0,stop)];
 }
 
+// A declaration includes module and ';'. A call ends in '::', name and '('.
+fn capture(pos:U64,size:U64,end:U64,decl:U64) -> Reg[3]
+    witness(pos=9,size=7,end=14,decl=1)
+    requires pos<=4096 && size<=4096 && decl<=1
+    ensures result==[select(end<=pos+decl+select(decl==1,1,3),0,select(end<=pos+size,1,0)),
+        decl,pos+select(decl==1,1,3)]
+{
+    let skip=select(decl==1,1,3);
+    return [select(end<=pos+decl+skip,0,select(end<=pos+size,1,0)),decl,pos+skip];
+}
+
 // Consume the window result as one unit. An unconsumed delimiter keeps
 // the old depth until the next window actually emits that delimiter.
 fn deliver(r:Reg[4],mode:U64,pos:U64,size:U64,depth:U64,a:U64) -> Reg[6]

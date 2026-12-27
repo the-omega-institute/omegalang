@@ -2549,8 +2549,9 @@ unchanged.
 
 [Verus](src/syntax.rs) checks the consumed prefix, the remaining suffix
 and the absolute token position against each read. [Omega](bootstrap/text.omega)
-advances through the deferred contract to the first `{`, leaving the
-original cursor intact if the brace is missing. Its range rule takes the
+requests each token through the first `{` and supplies both slice boundaries.
+The saved contract ends before the brace, and the body starts after it. The original cursor stays in place
+if the brace is missing. The [path rule](bootstrap/scanner.omega) takes the
 whole declaration or call head. It removes `module` and the semicolon
 from a declaration, or the final `::`, name and `(` from a call. Path
 comparison checks the length and each token's complete spelling.

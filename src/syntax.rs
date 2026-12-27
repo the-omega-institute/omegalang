@@ -464,6 +464,20 @@ pub enum Slot {
     Operand(u64),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i <= size <= 4096,
+    ensures r.0 == if i == size { 0int } else if reply.is_none() { 3 }
+        else if reply.unwrap() == open { 2 } else { 1 },
+        r.1 == i, r.2 == if r.0 == 1 || r.0 == 2 { i + 1 } else { i as int },
+))]
+fn deferred_mark(size: usize, i: usize, open: u64, reply: Option<u64>) -> (u64,usize,usize) {
+    let input = match reply { Some(mark) => [1u64,mark], None => [0u64,0] };
+    let [action,slot,next] = generated_text::omega_defer([
+        size as u64, i as u64, open, input[0], input[1],
+    ]).1;
+    (action,slot as usize,next as usize)
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn padding(s: Slot) -> bool {
@@ -542,17 +556,15 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(ts.len() - i);
-            let seen = if i < ts.len() { ts[i].body } else { 0 };
-            let [event, step, next] = generated_text::omega_defer([
-                self.position as u64, ts.len() as u64, i as u64, open, seen,
-            ]).1;
+            let (request,slot,_) = deferred_mark(ts.len(),i,open,None);
+            if request == 0 { return None; }
+            let (event,saved,next) = deferred_mark(ts.len(),i,open,Some(ts[slot].body));
             match event {
-                0 => return None,
-                1 => i = step as usize,
+                1 => i = next,
                 _ => {
-                    let post = Self { tokens: &ts[..i], position: self.position };
-                    self.tokens = &ts[step as usize..];
-                    self.position = next as usize;
+                    let post = Self { tokens: &ts[..saved], position: self.position };
+                    self.tokens = &ts[next..];
+                    self.position += next;
                     return Some(post);
                 }
             }
@@ -570,7 +582,7 @@ impl<'a> Cursor<'a> {
         }),
     ))]
     pub fn enclosed_path(&self, end: usize, declaration: bool) -> Option<&'a [Token<'a>]> {
-        let [ok, lo, skip] = generated_text::omega_capture([
+        let [ok, lo, skip] = generated_scanner::omega_capture([
             self.position as u64, self.tokens.len() as u64, end as u64, declaration as u64,
         ]).1;
         if ok == 0 { None } else { Some(&self.tokens[lo as usize..end - skip as usize]) }
