@@ -7181,7 +7181,7 @@ fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
     if offset > 0 && offset < ts.len() as u64 { ts[offset as usize].operand } else { 0 }
 }
 
-/// Declarations have no lookahead. References use the punctuation for this spelling.
+/// Declarations inspect the head. References request punctuation one mark at a time.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures layout_for(parsed_form(word@, bind,
         if ts.len() > 1 { ts[1].operand } else { 0 },
@@ -7189,12 +7189,23 @@ fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
         if ts.len() > 5 { ts[5].operand } else { 0 }), r),
 ))]
 fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;4] {
-    let (_, [head, open, sep, close]) = generated_layout::omega_type_word([
+    let [head] = generated_layout::omega_type_word([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
-    ]);
-    generated_layout::omega_type_form([
-        head, bind as u64, type_mark(ts, open), type_mark(ts, sep), type_mark(ts, close),
-    ]).1
+    ]).1;
+    let mut plan = generated_layout::omega_type_form([head,bind as u64,0,0]).1;
+    if plan[0] == 6 {
+        let m = type_mark(ts,plan[1]);
+        plan = generated_layout::omega_type_form([head,bind as u64,1,m]).1;
+    }
+    if plan[0] == 6 {
+        let m = type_mark(ts,plan[1]);
+        plan = generated_layout::omega_type_form([head,bind as u64,2,m]).1;
+    }
+    if plan[0] == 6 {
+        let m = type_mark(ts,plan[1]);
+        plan = generated_layout::omega_type_form([head,bind as u64,3,m]).1;
+    }
+    generated_layout::omega_type_layout([plan[0]]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -12777,12 +12788,25 @@ impl<'a> Cursor<'a> {
         if ts.is_empty() { return Err(TypeError::Eof); }
         let word = ts[0].raw;
         let [form, span, len_at, width_at] = type_layout(word.as_bytes(), false, ts);
-        let length = number_at(ts, len_at, binding);
-        let width = number_at(ts, width_at, binding);
-        let name = identifier(ts[0].kind, ts[0].operand, bound_spelling(word, binding));
-        let [action,slots,bits,tag,seen] = generated_layout::omega_type_commit([
-            form,name,length[0],length[1],width[0],width[1],used as u64,
-        ]).1;
+        let mut parts = [form,3,3,0,3,0,used as u64];
+        let mut plan = generated_layout::omega_type_commit(parts).1;
+        if plan[0] == 7 {
+            parts[1] = identifier(ts[0].kind, ts[0].operand, bound_spelling(word, binding));
+            plan = generated_layout::omega_type_commit(parts).1;
+        }
+        if plan[0] == 8 {
+            let [origin,value] = number_at(ts,len_at,binding);
+            parts[2] = origin;
+            parts[3] = value;
+            plan = generated_layout::omega_type_commit(parts).1;
+        }
+        if plan[0] == 9 {
+            let [origin,value] = number_at(ts,width_at,binding);
+            parts[4] = origin;
+            parts[5] = value;
+            plan = generated_layout::omega_type_commit(parts).1;
+        }
+        let [action,slots,bits,tag,seen] = plan;
         let item = match action {
             0 => return Err(TypeError::Malformed),
             1 => TypeUse::Alias(word),
