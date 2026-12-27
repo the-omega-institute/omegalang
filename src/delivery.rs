@@ -84,14 +84,15 @@ pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == if rows == 0 { (0u64,0usize) }
-        else if held == 0 { (1u64,pos) } else { (2u64,pos) },
+    ensures r.0 == (if rows == 0 { 0usize } else { pos }),
+        ext_equal(r.1, if rows == 0 { [1u64,3,5] }
+            else if held == 0 { [2,4,5] } else { [2,0,0] }),
 ))]
-pub(crate) fn proof_row_source(rows: usize, pos: usize, held: usize) -> (u64,usize) {
-    let [source,index] = generated_delivery::omega_proof_row([
+pub(crate) fn proof_row_plan(rows: usize, pos: usize, held: usize) -> (usize,[u64;3]) {
+    let [index,name,input,record] = generated_delivery::omega_proof_row([
         rows as u64,pos as u64,held as u64,
     ]).1;
-    (source,index as usize)
+    (index as usize,[name,input,record])
 }
 
 #[cfg(verus_keep_ghost)]

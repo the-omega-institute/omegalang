@@ -26,14 +26,14 @@ fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[2]
         select(pos==count,pos,select(reply==1,next,pos))];
 }
 
-// 0 uses the definition witness, 1 reads an input and 2 uses a
-// carried row. Both replay cases share the same relative label.
-fn proof_row(rows:U64,pos:U64,held:U64) -> Reg[2]
+// Name the definition (1) or the absolute replay row (2) before reading
+// operands. Read the witness (3) or the selected input (4) and record it
+// (5). A carried row stops after naming, preserving its completed cells.
+fn proof_row(rows:U64,pos:U64,held:U64) -> Reg[4]
     witness(rows=18,pos=1,held=0) requires 0<=pos
-    ensures result==[select(rows==0,0,select(held==0,1,2)),select(rows==0,0,pos)]
+    ensures result==select(rows==0,[0,1,3,5],select(held==0,[pos,2,4,5],[pos,2,0,0]))
 {
-    let source=select(held==0,1,2);
-    return [select(rows==0,0,source),select(rows==0,0,pos)];
+    return select(rows==0,[0,1,3,5],select(held==0,[pos,2,4,5],[pos,2,0,0]));
 }
 
 // The file reader and proof interface share this bound. Room is the
