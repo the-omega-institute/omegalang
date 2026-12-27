@@ -790,6 +790,13 @@ of the prefix. A bare `let` at the end of input reports unexpected EOF.
 Verus checks the first failure and its diagnostic against the original
 tokens. Rust supplies the tokens, stores the captured name and formats errors.
 
+For a fixed token, the [procedure rule](bootstrap/tokens.omega) first
+requests the mark from the body or saved contract. At the end of a
+sequence and for name or number captures, it skips the fixed mark.
+An absent requested token still supplies zero. Rust reads only the
+requested slice. Verus checks the result against the original slices,
+including the failed token and the unchanged cursor on a mismatch.
+
 The [Omega statement plan](bootstrap/body.omega) schedules evaluation,
 binding and the closing tokens. A return skips binding. Suppose `x` is
 already in scope. In `let x=missing` the unknown name comes first. Fixing
