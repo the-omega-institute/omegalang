@@ -3,28 +3,6 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (x[0] as int) <= (0u64 as int) { 33u64 as int } else { 31u64 as int };
-                let t1 = if (x[0] as int) <= (0u64 as int) { 12u64 as int } else { 25u64 as int };
-                let t2 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { 32u64 as int };
-                let t3 = if (1u64 as int) <= (x[0] as int) { 28u64 as int } else { 0u64 as int };
-                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 0u64 as int };
-                r.1[0] == t0 && r.1[1] == t1 && r.1[2] == t2 && r.1[3] == t4
-            },
-))]
-pub fn omega_frame(x: [u64; 1]) -> (bool, [u64; 4]) {
-    assert!(x[0] <= 2u64);
-    let t0 = if x[0] <= 0u64 { 33u64 } else { 31u64 };
-    let t1 = if x[0] <= 0u64 { 12u64 } else { 25u64 };
-    let t2 = if x[0] <= 0u64 { 0u64 } else { 32u64 };
-    let t3 = if 1u64 <= x[0] { 28u64 } else { 0u64 };
-    let t4 = if x[0] <= 1u64 { t3 } else { 0u64 };
-    (true, [t0, t1, t2, t4])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1u64 <= x[0],
     ensures r.0 == (true),
             r.0 ==> {
@@ -36,10 +14,10 @@ pub fn omega_frame(x: [u64; 1]) -> (bool, [u64; 4]) {
                 let t5 = if (x[1] as int) <= (x[4] as int) { t4 as int } else { 0u64 as int };
                 let t6 = if (1u64 as int) <= (x[0] as int) { t5 as int } else { 0u64 as int };
                 let t7 = if (x[0] as int) <= (1u64 as int) { t6 as int } else { 0u64 as int };
-                r.1[0] == t7
+                r.1[0] == t7 && r.1[1] == 33u64 && r.1[2] == 12u64
             },
 ))]
-pub fn omega_opening(x: [u64; 7]) -> (bool, [u64; 1]) {
+pub fn omega_opening(x: [u64; 7]) -> (bool, [u64; 3]) {
     assert!(1u64 <= x[0]);
     let t0 = if x[6] <= x[3] { 1u64 } else { 0u64 };
     let t1 = if x[3] <= x[6] { t0 } else { 0u64 };
@@ -49,7 +27,7 @@ pub fn omega_opening(x: [u64; 7]) -> (bool, [u64; 1]) {
     let t5 = if x[1] <= x[4] { t4 } else { 0u64 };
     let t6 = if 1u64 <= x[0] { t5 } else { 0u64 };
     let t7 = if x[0] <= 1u64 { t6 } else { 0u64 };
-    (true, [t7])
+    (true, [t7, 33u64, 12u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

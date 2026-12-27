@@ -1,27 +1,16 @@
 module compiler::body;
 
-// The precondition and the body delimiter bracket the deferred contract.
-// Ranges share three marks before the bound. Only quantifiers consume an arrow.
-fn frame(kind:U64) -> Reg[4]
-    witness(kind=0) requires kind<=2
-    ensures result==[select(kind<=0,33,31),select(kind<=0,12,25),
-        select(kind<=0,0,32),select(kind==1,28,0)]
-{
-    return [select(kind<=0,33,31),select(kind<=0,12,25),
-        select(kind<=0,0,32),select(kind==1,28,0)];
-}
-
 // Only a single formal of the exact return type can carry loop state.
-// Keep the register tag even for one-word registers.
-fn opening(n:U64,first:Reg[3],out:Reg[3]) -> U64
+// Return the state shape, the precondition mark and the body delimiter.
+fn opening(n:U64,first:Reg[3],out:Reg[3]) -> Reg[3]
     witness(n=1,first=[0,1,8],out=[0,1,8])
     requires 1<=n
-    ensures result==select(n==1,select(first[0]==out[0],
-        select(first[1]==out[1],select(first[2]==out[2],1,0),0),0),0)
+    ensures result==[select(n==1,select(first[0]==out[0],
+        select(first[1]==out[1],select(first[2]==out[2],1,0),0),0),0),33,12]
 {
     let width=select(first[2]==out[2],1,0);
     let shape=select(first[0]==out[0],select(first[1]==out[1],width,0),0);
-    return select(n==1,shape,0);
+    return [select(n==1,shape,0),33,12];
 }
 
 fn extent(n:U64) -> U64
