@@ -555,11 +555,18 @@ pub fn omega_regroup(x: [u64; 8]) -> (bool, [u64; 3]) {
                 let t11 = if (x[2] as int) <= (2u64 as int) { t10 as int } else { t9 as int };
                 let t12 = if (1u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
                 let t13 = if (x[1] as int) <= (1u64 as int) { t12 as int } else { 0u64 as int };
-                let t14 = if (x[0] as int) <= (t13 as int) { t11 as int } else { 0u64 as int };
-                r.1[0] == t14
+                let t14 = if (21u64 as int) <= (x[1] as int) { 8u64 as int } else { 0u64 as int };
+                let t15 = if (x[1] as int) <= (21u64 as int) { t14 as int } else { 0u64 as int };
+                let t16 = if (x[0] as int) <= (t13 as int) { t11 as int } else { t15 as int };
+                let t17 = (x[0] as int) + (1u64 as int);
+                let t18 = if (7u64 as int) <= (t16 as int) { t17 as int } else { 0u64 as int };
+                let t19 = if (t16 as int) <= (7u64 as int) { t18 as int } else { 0u64 as int };
+                let t20 = if (6u64 as int) <= (t16 as int) { x[0] as int } else { t19 as int };
+                let t21 = if (t16 as int) <= (6u64 as int) { t20 as int } else { t19 as int };
+                r.1[0] == t16 && r.1[1] == t21
             },
 ))]
-pub fn omega_field(x: [u64; 5]) -> (bool, [u64; 1]) {
+pub fn omega_field(x: [u64; 5]) -> (bool, [u64; 2]) {
     assert!(x[0] <= 1u64 && x[2] <= 2u64 && x[3] <= 2u64);
     let t0 = if 18u64 <= x[4] { 5u64 } else { 4u64 };
     let t1 = if x[4] <= 18u64 { t0 } else { 4u64 };
@@ -575,8 +582,15 @@ pub fn omega_field(x: [u64; 5]) -> (bool, [u64; 1]) {
     let t11 = if x[2] <= 2u64 { t10 } else { t9 };
     let t12 = if 1u64 <= x[1] { 1u64 } else { 0u64 };
     let t13 = if x[1] <= 1u64 { t12 } else { 0u64 };
-    let t14 = if x[0] <= t13 { t11 } else { 0u64 };
-    (true, [t14])
+    let t14 = if 21u64 <= x[1] { 8u64 } else { 0u64 };
+    let t15 = if x[1] <= 21u64 { t14 } else { 0u64 };
+    let t16 = if x[0] <= t13 { t11 } else { t15 };
+    let t17 = x[0].checked_add(1u64).unwrap();
+    let t18 = if 7u64 <= t16 { t17 } else { 0u64 };
+    let t19 = if t16 <= 7u64 { t18 } else { 0u64 };
+    let t20 = if 6u64 <= t16 { x[0] } else { t19 };
+    let t21 = if t16 <= 6u64 { t20 } else { t19 };
+    (true, [t16, t21])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
