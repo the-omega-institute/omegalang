@@ -1679,9 +1679,11 @@ absolute numbers are consecutive. A part ends at the batch boundary
 or before a complete row that fits only in a fresh part. The next part
 uses those same pending cells first. For example, countdown inputs
 1024 and 1010 take 2050 and 2022 slots. Input 0 then opens a new part
-with two conversions. [`replay_cursor`](bootstrap/delivery.omega) advances
-only after the append succeeds. It keeps the index of a deferred row so
-that the next part starts with the same absolute label.
+with two conversions. [`replay_cursor`](bootstrap/delivery.omega) selects
+whether to read again, clear an appended row, or return a continuation.
+Only a successful append advances the cursor and clears the saved cells.
+A deferred row keeps both its cells and absolute label for the next part.
+Verus checks the generated decision and the resulting row range.
 
 [trace_node](bootstrap/rewrite.omega) chooses the operations, operand order
 and number of conversions. For both witnesses and replay,

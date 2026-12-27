@@ -12,18 +12,22 @@ fn file_names(i:U64) -> Reg[10]
         byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")];
 }
 
-// Reply 0 asks for a row, 1 acknowledges an appended row, and 2 defers
-// the same row to the next proof part. At the end there is no row to read.
-// Return the action and next relative position. The host binds the absolute label.
-fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[2]
+// Reply 0 begins the part, 1 commits an appended row, and 2 defers it.
+// Return the next cursor, whether to clear recorded cells, whether to
+// read again in this part, and whether a continuation remains.
+fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[4]
     witness(pos=1,count=2,reply=2)
     requires pos<=count && reply<=2
-    ensures result==[select(pos==count,0,reply+1),
-        select(pos==count,pos,select(reply==1,select(pos<=18446744073709551614,pos,0)+1,pos))]
+    ensures result[0]==select(pos==count,pos,select(reply==1,select(pos<=18446744073709551614,pos,0)+1,pos))
+        && result[1]==select(pos==count,0,select(reply==1,1,0))
+        && result[2]==select(reply==2,0,select(result[0]==count,0,1))
+        && result[3]==select(result[0]==count,0,1)
 {
-    let next=select(pos<=18446744073709551614,pos,0)+1;
-    return [select(pos==count,0,reply+1),
-        select(pos==count,pos,select(reply==1,next,pos))];
+    let step=select(pos<=18446744073709551614,pos,0)+1;
+    let next=select(pos==count,pos,select(reply==1,step,pos));
+    let clear=select(pos==count,0,select(reply==1,1,0));
+    let retain=select(next==count,0,1);
+    return [next,clear,select(reply==2,0,retain),retain];
 }
 
 // Name the definition (1) or the absolute replay row (2) before reading

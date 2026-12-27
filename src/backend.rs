@@ -371,7 +371,7 @@ impl TraceProgram<'_> {
                     name.extend_from_slice(self.name);
                 }
                 2 => {
-                    let (_,label,_) = replay_cursor(start,index,rows.len(),0);
+                    let label = replay_cursor(start,index,rows.len(),0).label;
                     if let Err(e) = replay_name(t,label,name) { return Err(RecordError::Label(e)); }
                 }
                 3 => input = Some(self.witness),
@@ -1743,14 +1743,11 @@ impl<'a> ReplayBatch<'a> {
     pub fn part(self, t: &ProofTemplates, genesis: &[u8], tactic: &[u8])
         -> Result<(usize,(Vec<u8>,Vec<u8>),Option<Self>), ReplayError>
     {
-        let (_,first,_) = replay_cursor(self.start,self.next,self.rows.len(),0);
+        let first = replay_cursor(self.start,self.next,self.rows.len(),0).label;
         let mut rest = self;
-        let files = match replay_part(t,genesis,tactic,rest.program,rest.start,rest.rows,
-                                      &mut rest.next,&mut rest.pending) {
-            Err(e) => return Err(e),
-            Ok(files) => files,
-        };
-        let more = if rest.next < rest.rows.len() { Some(rest) } else { None };
+        let (files,retain) = replay_part(t,genesis,tactic,rest.program,rest.start,rest.rows,
+                                         &mut rest.next,&mut rest.pending)?;
+        let more = if retain { Some(rest) } else { None };
         Ok((first,files,more))
     }
 }
@@ -1770,15 +1767,16 @@ pub fn replay_batch<'a>(program: &'a TraceProgram<'a>, rows: &'a [Vec<u64>], sta
         old(pending).len() == 0 || 2 <= old(pending).len() <= 4072,
         old(pending).len() > 0 ==> program.row_for(rows[*old(next) as int]@,old(pending)@),
     ensures r.is_ok() ==> *old(next) < *final(next) <= rows.len(),
+        r.is_ok() ==> r.unwrap().1 == (*final(next) < rows.len()),
         r.is_ok() ==> (*final(next) == rows.len()) == (final(pending).len() == 0),
         r.is_ok() && *final(next) < rows.len() ==> 2 <= final(pending).len() <= 4072,
         r.is_ok() && *final(next) < rows.len() ==> program.row_for(rows[*final(next) as int]@,final(pending)@),
         r.is_ok() ==> closed_part(program,rows,start as int,t@,genesis@,tactic@,start + *old(next),start + *final(next),
-                         old(pending)@,final(pending).len() as int,r.unwrap().0@,r.unwrap().1@),
+                         old(pending)@,final(pending).len() as int,r.unwrap().0.0@,r.unwrap().0.1@),
 ))]
 fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &TraceProgram<'_>,
                    start: usize, rows: &[Vec<u64>], next: &mut usize, pending: &mut Vec<Cell>)
-    -> Result<(Vec<u8>,Vec<u8>), ReplayError>
+    -> Result<((Vec<u8>,Vec<u8>),bool), ReplayError>
 {
     let mut block = match proof_block(t, genesis, tactic) {
         Ok(b) => b,
@@ -1790,27 +1788,30 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
     let opening: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(block.script@));
     #[cfg(verus_keep_ghost)]
     proof! { reveal(packed); }
-    let mut full = false;
-    while !full && replay_cursor(start,*next,rows.len(),0).0 != 0 {
+    let mut cursor = replay_cursor(start,*next,rows.len(),0);
+    while cursor.read {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(program.ready()),
             verus_proof_expr!(*old(next) <= *next <= rows.len() && *old(next) < rows.len()),
             verus_proof_expr!(start + rows.len() <= usize::MAX),
+            verus_proof_expr!(cursor.retain == (*next < rows.len())),
+            verus_proof_expr!(cursor.read ==> cursor.retain),
             verus_proof_expr!(if *next == *old(next) {
                 block.used == 0 && pending@ == old(pending)@
                     && (pending.len() == 0 || 2 <= pending.len() <= 4072)
                     && (pending.len() > 0 ==> program.row_for(rows[*next as int]@,pending@))
-            } else { 2 <= block.used <= 4072 && (full || pending.len() == 0) }),
-            verus_proof_expr!(full ==> *old(next) < *next < rows.len()
+            } else { 2 <= block.used <= 4072 && (!cursor.read || pending.len() == 0) }),
+            verus_proof_expr!(!cursor.read && cursor.retain ==> *old(next) < *next < rows.len()
                 && program.row_for(rows[*next as int]@,pending@)
                 && 2 <= pending.len() <= 4072 && block.used + pending.len() > 4072),
+            verus_proof_expr!(!cursor.retain ==> pending.len() == 0),
             verus_proof_expr!(row_text(t@,7,seq![genesis@,tactic@],seq![],opening@)),
             verus_proof_expr!(packed(program,rows,start as int,t@,start + *old(next),start + *next,old(pending)@,
                 block.used as int,genesis@,block.target@,opening@,block.script@)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((rows.len() - *next, !full as u64));
+        verus_builtin::decreases((rows.len() - *next, cursor.read as u64));
         match program.record(t, rows, start, *next, &mut name, &mut temps, pending) {
             Ok(()) => {}
             Err(RecordError::Label(e)) => return Err(ReplayError::Pair(e)),
@@ -1824,18 +1825,16 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
             Ok(false) => 2,
             Ok(true) => 1,
         };
-        let (action,_,advance) = replay_cursor(start,*next,rows.len(),reply);
-        full = action == 3;
-        if full {
-            continue;
+        cursor = replay_cursor(start,*next,rows.len(),reply);
+        if cursor.clear {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                pack_one(program,rows,start as int,t@,start + *old(next),start + *next,old(pending)@,prev@.0 as int,
+                    genesis@,prev@.1,block.target@,opening@,prev@.2,block.script@,pending@,name@);
+            }
+            pending.clear();
         }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            pack_one(program,rows,start as int,t@,start + *old(next),start + *next,old(pending)@,prev@.0 as int,
-                genesis@,prev@.1,block.target@,opening@,prev@.2,block.script@,pending@,name@);
-        }
-        pending.clear();
-        *next = advance;
+        *next = cursor.next;
     }
     #[cfg(verus_keep_ghost)]
     let body: Ghost<(usize, Seq<u8>)> = verus_exec_expr!(Ghost((block.used, block.script@)));
@@ -1850,7 +1849,7 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
                 assert(closed_part(program,rows,start as int,t@,genesis@,tactic@,start + *old(next),start + *next,
                     old(pending)@,pending.len() as int,files.0@,files.1@));
             }
-            Ok(files)
+            Ok((files,cursor.retain))
         }
     }
 }
