@@ -1776,9 +1776,11 @@ The Omega rules [row_test and row_loop](bootstrap/emit.omega) and
 [trace_node](bootstrap/rewrite.omega) each return one nine-word row:
 action, value, count and two ordered (operation, left, right) triples.
 A failed node returns a count of zero. A failed guard still records its
-deficit. [Rust](src/backend.rs) appends the requested prefix of the two
-triples. Verus independently checks the order against the original
-operands, including the pair used to update a countdown.
+deficit. [proof_cells](bootstrap/delivery.omega) selects the live triples
+and supplies their operation and operands in order. [Rust](src/backend.rs)
+stores the selected cells. Verus independently checks the stored sequence
+against the original operands, including the pair used to update a
+countdown.
 
 For example, the first
 selection in [xor_site](bootstrap/rewrite.omega) compares 6 with 5 and

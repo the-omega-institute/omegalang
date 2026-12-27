@@ -106,6 +106,23 @@ pub(crate) fn proof_row_plan(rows: usize, pos: usize, held: usize) -> (usize,[u6
     (index as usize,[name,input,record])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row[2] <= 2, row[3] <= 1, row[6] <= 1,
+    ensures ext_equal(r, [
+        if row[2] >= 1 { 1u64 } else { 0 },
+        if row[2] >= 1 { row[3] } else { 0 },
+        if row[2] >= 1 { row[4] } else { 0 },
+        if row[2] >= 1 { row[5] } else { 0 },
+        if row[2] == 2 { 1u64 } else { 0 },
+        if row[2] == 2 { row[6] } else { 0 },
+        if row[2] == 2 { row[7] } else { 0 },
+        if row[2] == 2 { row[8] } else { 0 },
+    ]),
+))]
+pub(crate) fn proof_cells(row: [u64; 9]) -> [u64; 8] {
+    generated_delivery::omega_proof_cells(row).1
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn output_name_spec(slot: int) -> Seq<u8> {

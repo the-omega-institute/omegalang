@@ -8,7 +8,7 @@ mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
 use super::ir::*;
-use super::delivery::{proof_row_plan,replay_cursor};
+use super::delivery::{proof_cells,proof_row_plan,replay_cursor};
 #[path = "generated_interval.rs"]
 pub mod generated_interval;
 use super::generated_program;
@@ -612,10 +612,10 @@ verus! {
     ensures final(cells)@ == conversions(old(cells)@, row@.skip(2), row[2] as int),
 ))]
 fn append_conversions(cells: &mut Vec<Cell>, row: &[u64; 9]) {
-    let [_, _, count, a, x, y, b, u, v] = *row;
+    let [first, a, x, y, second, b, u, v] = proof_cells(*row);
     let ops = [Op::Add, Op::Sub];
-    if count >= 1 { cells.push(Cell { op: ops[a as usize], x, y }); }
-    if count == 2 { cells.push(Cell { op: ops[b as usize], x: u, y: v }); }
+    if first == 1 { cells.push(Cell { op: ops[a as usize], x, y }); }
+    if second == 1 { cells.push(Cell { op: ops[b as usize], x: u, y: v }); }
 }
 
 #[derive(Debug, PartialEq, Eq)]
