@@ -2661,7 +2661,14 @@ narrows the search and decides slot availability. Verus checks the search
 against every stored name, preservation of earlier bindings on insertion
 and an unchanged table on a duplicate or a full table (4,096 names).
 A missing binding never matches, even if the comparison buffer is empty.
-The same [Omega rule](bootstrap/terminal.omega) checks witness labels,
+The generated [binding rule](bootstrap/terminal.omega) distinguishes an
+absent token, a name that shadows the active width, an invalid identifier,
+and an accepted name. The function header, formal parameters, local
+statements and type aliases all read this result. The [formal parameter
+rule](bootstrap/decl.omega) requests the colon only after the name passes.
+Verus checks the classification against the original token and verifies
+which cursor moves on acceptance.
+Exact [name matching](bootstrap/terminal.omega) checks witness labels,
 width parameters, local accumulators and loop names. For a parameter
 `op`, both `oo` and `oq` fail before the name is consumed. Rust supplies
 the available names and follows the returned cursor steps. [Omega](bootstrap/expr.omega)

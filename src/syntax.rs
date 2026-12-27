@@ -433,7 +433,26 @@ pub(crate) fn same_name(a: &[u8], b: Option<&[u8]>) -> bool {
     ensures r == (if shadow { 2int } else if kind == 1 && mark != 14 { 1 } else { 0 }),
 ))]
 pub fn identifier(kind: u64, mark: u64, shadow: bool) -> u64 {
-    generated_terminal::omega_identifier([kind, mark, shadow as u64]).1[0]
+    generated_terminal::omega_binding([1, kind, mark, shadow as u64]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i < ts.len() ==> ts[i as int].operand <= 20,
+    ensures if ts.len() <= i { r == (3u64, "") } else {
+        let t = ts[i as int];
+        &&& r.0 == if names_width(t.raw.spec_bytes(),binding) { 2u64 }
+            else if well_named(t,binding) { 1 } else { 0 }
+        &&& r.1 == t.raw
+    },
+))]
+fn binding_at<'a>(ts: &[Token<'a>], i: usize, binding: Option<(&[u8],u64)>)
+    -> (u64, &'a str)
+{
+    let (raw, input) = if i < ts.len() {
+        let t = &ts[i];
+        (t.raw, [1, t.kind, t.operand, bound_spelling(t.raw,binding) as u64])
+    } else { ("", [0, 0, 0, 0]) };
+    (generated_terminal::omega_binding(input).1[0], raw)
 }
 
 /// Padded slots succeed even at EOF. A failed match never moves the cursor.
@@ -1757,16 +1776,15 @@ impl<'a> Cursor<'a> {
         },
     ))]
     fn binder(&mut self, binding: Option<(&[u8],u64)>) -> Result<&'a str,SignatureError<'a>> {
-        let t = match self.take(1, Slot::Span) {
-            Ok(ts) => &ts[0],
-            Err(_) => return Err(SignatureError::Type(TypeError::Eof)),
-        };
+        let (status, raw) = binding_at(self.tokens,0,binding);
+        if status == 3 { return Err(SignatureError::Type(TypeError::Eof)); }
+        self.take(1, Slot::Span).unwrap();
         #[cfg(verus_keep_ghost)]
         proof! { type_suffix(*old(self),*old(self),*self); }
-        match identifier(t.kind,t.operand,bound_spelling(t.raw,binding)) {
-            1 => Ok(t.raw),
-            2 => Err(SignatureError::Shadow(t.raw)),
-            _ => Err(SignatureError::Identifier(t.raw)),
+        match status {
+            1 => Ok(raw),
+            2 => Err(SignatureError::Shadow(raw)),
+            _ => Err(SignatureError::Identifier(raw)),
         }
     }
 
@@ -2996,13 +3014,13 @@ impl<'a> Cursor<'a> {
                 }
                 1 => Some(Mark(want, if i < ts.len() { ts[i].raw } else { "" })),
                 2 => None,
-                _ if i == ts.len() => Some(Eof),
                 _ => {
-                    let t = &ts[i];
-                    match identifier(t.kind, t.operand, bound_spelling(t.raw, binding)) {
-                        1 => { captured = Some(t.raw); None }
-                        2 => Some(Shadow(t.raw)),
-                        _ => Some(Invalid(t.raw)),
+                    let (status, raw) = binding_at(ts,i,binding);
+                    match status {
+                        1 => { captured = Some(raw); None }
+                        2 => Some(Shadow(raw)),
+                        3 => Some(Eof),
+                        _ => Some(Invalid(raw)),
                     }
                 }
             };
@@ -12959,18 +12977,18 @@ impl Symbols<Type> {
 enum Field<'a> { Parameter(&'a str), Output { at: usize, open: usize, pair: bool } }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires first <= 1, present <= 2, id <= 2,
+    requires first <= 1, id <= 4,
     ensures {
         let bad_open = first == 1 && start != 1;
         &&& r.0 == if bad_open { if start == 21 { 8int } else { 0 } }
-            else if present == 2 { 6 } else if present == 0 { 1 }
+            else if id == 4 { 6 } else if id == 3 { 1 }
             else if id == 2 { 2 } else if id == 0 { 3 }
             else if after == 21 { 7 } else if after == 18 { 5 } else { 4 }
         &&& r.1 == if r.0 == 6 { first as int } else if r.0 == 7 { first + 1 } else { 0 }
     },
 ))]
-fn field_request(first: u64, start: u64, present: u64, id: u64, after: u64) -> (u64,usize) {
-    let [action,slot] = generated_decl::omega_field([first,start,present,id,after]).1;
+fn field_request(first: u64, start: u64, id: u64, after: u64) -> (u64,usize) {
+    let [action,slot] = generated_decl::omega_field([first,start,id,after]).1;
     (action,slot as usize)
 }
 
@@ -12997,23 +13015,19 @@ impl<'a> Cursor<'a> {
         let (i,j) = (offset as usize,second as usize);
         if span == 0 { return Ok(Field::Output { at: i, open: j, pair: pair == 1 }); }
         let mut open = 21;
-        let mut request = field_request(offset,open,2,0,21);
+        let mut request = field_request(offset,open,4,21);
         if request.0 == 8 {
             open = read_mark(ts,request.1,2);
-            request = field_request(offset,open,2,0,21);
+            request = field_request(offset,open,4,21);
         }
         let mut name = "";
         if request.0 == 6 {
-            let slot = request.1;
-            let present = slot < ts.len();
-            let id = if present {
-                name = ts[slot].raw;
-                identifier(ts[slot].kind,ts[slot].operand,bound_spelling(name,binding))
-            } else { 0 };
-            request = field_request(offset,open,present as u64,id,21);
+            let (id, raw) = binding_at(ts,request.1,binding);
+            name = raw;
+            request = field_request(offset,open,id,21);
             if request.0 == 7 {
                 let after = read_mark(ts,request.1,2);
-                request = field_request(offset,open,1,id,after);
+                request = field_request(offset,open,id,after);
             }
         }
         match request.0 {
@@ -13139,7 +13153,7 @@ impl<'a> Cursor<'a> {
         let mut parts = [form,3,3,0,3,0,used as u64];
         let mut plan = generated_layout::omega_type_commit(parts).1;
         if plan[0] == 7 {
-            parts[1] = identifier(ts[0].kind, ts[0].operand, bound_spelling(word, binding));
+            parts[1] = binding_at(ts,0,binding).0;
             plan = generated_layout::omega_type_commit(parts).1;
         }
         if plan[0] == 8 {

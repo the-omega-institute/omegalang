@@ -191,19 +191,19 @@ fn regroup(enabled:U64,sum:U64,same:U64,body:U64,size:U64,checks:U64,left:U64,ri
 
 // Operand marks 1 and 18 are '(' and ':'. Only the first field needs '('.
 // Requests 8, 6 and 7 read the opening mark, the name and the colon.
-// The second word is the requested input slot. Mark 21 is unread.
-fn field(first:U64,start:U64,present:U64,id:U64,after:U64) -> Reg[2]
-    witness(first=1,start=1,present=1,id=1,after=21)
-    requires first<=1 && present<=2 && id<=2
+// The second word is the requested input slot. Mark 21 and binding 4 are unread.
+fn field(first:U64,start:U64,id:U64,after:U64) -> Reg[2]
+    witness(first=1,start=1,id=1,after=21)
+    requires first<=1 && id<=4
     ensures result[0]==select(first<=select(start==1,1,0),
-        select(present==2,6,select(present==0,1,
+        select(id==4,6,select(id==3,1,
         select(id==2,2,select(id==0,3,select(after==21,7,select(after==18,5,4)))))),
         select(start==21,8,0))
         && result[1]==select(result[0]==6,first,select(result[0]==7,first+1,0))
 {
     let colon=select(after==21,7,select(after==18,5,4));
     let name=select(id==2,2,select(id==0,3,colon));
-    let head=select(present==2,6,select(present==0,1,name));
+    let head=select(id==4,6,select(id==3,1,name));
     let op=select(first<=select(start==1,1,0),head,select(start==21,8,0));
     return [op,select(op==6,first,select(op==7,first+1,0))];
 }
