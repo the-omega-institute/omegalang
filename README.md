@@ -499,8 +499,8 @@ share a lookup over the current accumulator and the read-only outer table.
 Verus checks these lookups, the slot limit, successive bindings and scope
 exit. The host must supply the same outer bindings throughout an expression.
 
-[range_order](bootstrap/operand.omega) gives the parser the order in which
-to read a range. The first five actions read the index, `in`, `0`, `..`
+[range_order](bootstrap/operand.omega) gives the parser each range action
+and the token table to read for a fixed mark. The first five actions read the index, `in`, `0`, `..`
 and the upper bound. A quantifier stops after the sixth action, `=>`.
 A fold instead reads a comma, state name, colon, type and equals sign.
 For `fold(i in 0..6,ok:U64=1 => ...)` the next token is `1`.

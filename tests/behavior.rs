@@ -14137,6 +14137,7 @@ fn fold_header_preserves_seed_position_and_the_first_bad_binding() {
         ("i:Word", "x:Missing", "fold binding shadows"),
         ("i:Word", "result:Missing", "invalid identifier result"),
         ("i:Word", "i Missing", "expected :, got"),
+        ("i:Word", "i<Word", r#"expected :, got "<""#),
         ("i:Word", "i:Missing", "unknown type"),
         ("Word=x", "Word x", "expected =, got"),
         ("Word=x", "Word=i", "unbound i"),

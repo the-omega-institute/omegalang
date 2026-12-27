@@ -1704,19 +1704,6 @@ pub(crate) fn compile_source<D: Diagnostics>(src: &str, words: &Vocabulary, diag
     Ok(host.finish())
 }
 
-// Whole productions specify the order independently of the per-slot
-// selects in the generated code. Zero is an empty instruction.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires kind <= 2,
-    ensures
-        kind == 0 ==> ext_equal(r, [33u64,12,0,0]),
-        kind == 1 ==> ext_equal(r, [31u64,25,32,28]),
-        kind == 2 ==> ext_equal(r, [31u64,25,32,0]),
-))]
-pub fn body_frame(kind: u64) -> [u64; 4] {
-    generated_body::omega_frame([kind]).1
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == (if 1 <= n <= 64 { n as int } else { 0int }),
 ))]
@@ -1792,9 +1779,7 @@ impl<'a> Cursor<'a> {
         -> Result<(&'a str,usize,Option<(&'a str,Type,bool)>),HeaderError<'a>>
     {
         use HeaderError::*;
-        let [start,zero,dots,arrow] = body_frame(frame);
-        let [comma,colon,equal] = operand_form(true);
-        let code = generated_operand::omega_range_order([start,zero,dots,arrow,comma,colon,equal]).1;
+        let code = generated_operand::omega_range_order([frame]).1;
         let (mut index,mut state) = ("","");
         let (mut n,mut fold) = (0usize,None);
         let mut pc = 0usize;
@@ -1807,8 +1792,11 @@ impl<'a> Cursor<'a> {
                 verus_proof_expr!(base == *old(self)),
                 verus_proof_expr!(marked_types(base) && names.valid() && (frame == 1 || frame == 2)),
                 verus_proof_expr!((frame == 2) == types.is_some() && (types.is_some() ==> types.unwrap().checked_types())),
-                verus_proof_expr!(if frame == 1 { ext_equal(code,[6u64,34,31,25,32,35,28,36,18,37,19]) }
-                    else { ext_equal(code,[10u64,34,31,25,32,35,8,36,18,37,19]) }),
+                verus_proof_expr!(if frame == 1 {
+                    ext_equal(code,[6u64,3,0,1,31,1,25,1,32,4,0,1,28,5,0,2,18,6,0,2,19])
+                } else {
+                    ext_equal(code,[10u64,3,0,1,31,1,25,1,32,4,0,2,8,5,0,2,18,6,0,2,19])
+                }),
                 verus_proof_expr!(pc <= limit && limit == code[0] && suffix_of(base,*self) && marked_types(*self)),
                 verus_proof_expr!(pc <= 8 ==> self.position == base.position + pc),
                 verus_proof_expr!(pc >= 1 ==> well_named(base.tokens[0],binding)
@@ -1838,12 +1826,16 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases((10 - pc,));
             #[cfg(verus_keep_ghost)]
             let at = *self;
-            match code[pc+1] {
-                34 => {
+            let action = code[2*pc+1];
+            let mark = code[2*pc+2];
+            match action {
+                1 => if self.take(1,Slot::Body(mark)).is_err() { return Err(Body(mark)); },
+                2 => self.fold_mark(mark)?,
+                3 => {
                     index = match self.binder(binding) { Ok(v) => v, Err(e) => return Err(Signature(e)) };
                     if !fresh_state(false,names.get(index).is_some()) { return Err(Index(index)); }
                 }
-                35 => {
+                4 => {
                     let raw = match self.take(1,Slot::Span) {
                         Ok(ts) => ts[0].raw,
                         Err(_) => return Err(Signature(SignatureError::Type(TypeError::Eof))),
@@ -1854,20 +1846,19 @@ impl<'a> Cursor<'a> {
                     n = range_extent(value);
                     if n == 0 { return Err(Extent); }
                 }
-                36 => {
+                5 => {
                     state = match self.binder(binding) { Ok(v) => v, Err(e) => return Err(Signature(e)) };
                     let alias = same_name(state.as_bytes(),Some(index.as_bytes()));
                     if !fresh_state(alias,names.get(state).is_some()) { return Err(State); }
                 }
-                37 => {
+                6 => {
                     let (ty,seen) = match self.resolved_type(types.unwrap(),binding,used) {
                         Ok(pair) => pair,
                         Err(e) => return Err(Signature(e)),
                     };
                     fold = Some((state,ty,seen));
                 }
-                mark => if mark <= 20 { self.fold_mark(mark)?; }
-                    else if self.take(1,Slot::Body(mark)).is_err() { return Err(Body(mark)); },
+                _ => unreachable!(),
             }
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -4771,14 +4762,6 @@ fn register_lane(
     generated_operand::omega_register_lane([
         reg as u64, bits as u64, next as u64, mark, used as u64, largest, origin, value, limit(next),
     ]).1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures fold ==> ext_equal(r, [8u64,18,19]),
-        !fold ==> ext_equal(r, [8u64,31,5]),
-))]
-fn operand_form(fold: bool) -> [u64; 3] {
-    generated_operand::omega_form([fold as u64]).1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12610,8 +12593,7 @@ impl<'a> Cursor<'a> {
         let s = &input.sig;
         let first = s.params[0];
         let out = s.output;
-        let [mark,open,_,_] = body_frame(0);
-        let (_, [same]) = generated_body::omega_opening([
+        let (_, [same,mark,open]) = generated_body::omega_opening([
             s.params.len() as u64,first.reg as u64,first.slots as u64,first.bits as u64,
             out.reg as u64,out.slots as u64,out.bits as u64,
         ]);
