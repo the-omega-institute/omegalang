@@ -7484,10 +7484,13 @@ fn name_and_subscript_resolution_request_only_the_next_source() {
         (0,0,0,0,0,0,[0,0,8,0]), // A scalar rejects before any lookup.
         (1,0,0,0,3,10,[13,0,8,0]),
         (1,7,0,0,3,10,[3,0,8,3]), // A named slot never requests a decimal.
+        (1,7,0,0,3,21,[14,0,8,0]), // An admissible named slot requests the close.
         (1,2,0,0,3,10,[1,2,8,3]),
+        (1,2,0,0,3,21,[14,2,8,0]),
         (1,6,0,0,1,0,[10,0,8,0]),
         (1,6,0,0,3,10,[12,0,8,0]),
-        (1,6,1,0,3,0,[6,0,8,0]), // An invalid number precedes a missing close.
+        (1,6,1,0,3,21,[6,0,8,0]), // An invalid number never requests the close.
+        (1,6,2,3,3,21,[14,3,8,0]),
         (1,6,2,3,3,0,[8,3,8,0]),
         (1,6,2,3,3,10,[9,3,8,0]),
         (1,6,2,2,3,10,[1,2,8,3]),
@@ -7496,6 +7499,41 @@ fn name_and_subscript_resolution_request_only_the_next_source() {
         let expected = (true, output.to_vec());
         assert_eq!(native::interpret(index, &input).unwrap(), expected);
         assert_eq!(index_circuit.observe(&input).unwrap(), expected);
+    }
+}
+
+#[test]
+fn operand_tail_rules_request_tokens_only_after_earlier_fields_pass() {
+    let operand = front::parse(include_str!("../bootstrap/operand.omega")).unwrap();
+    let terminal = front::parse(include_str!("../bootstrap/terminal.omega")).unwrap();
+    let text = operand.iter().find(|f| f.name == "text_end").unwrap();
+    let component = terminal.iter().find(|f| f.name == "component").unwrap();
+    let text_circuit = finite::encode(text).unwrap();
+    let component_circuit = finite::encode(component).unwrap();
+    for (input, want) in [
+        ([1,8,21,2,21], [0,0,0]),
+        ([0,65,21,2,21], [0,0,0]),
+        ([0,64,21,2,21], [32,0,0]),
+        ([0,64,0,2,21], [8,0,0]),
+        ([0,64,8,2,21], [33,0,0]),
+        ([0,64,8,0,21], [31,0,0]),
+        ([0,64,8,1,21], [34,0,0]),
+        ([0,64,8,1,0], [5,0,2]),
+        ([0,64,8,1,5], [1,3,0]),
+    ] {
+        assert_eq!(native::interpret(text,&input).unwrap(), (true,want.to_vec()));
+        assert_eq!(text_circuit.observe(&input).unwrap(), (true,want.to_vec()));
+    }
+    for (input, want) in [
+        ([1,14,0,7,0,2], [0,4]),
+        ([1,0,1,7,0,2], [2,4]),
+        ([1,0,0,7,0,2], [5,4]),
+        ([1,0,0,4,0,2], [1,4]),
+        ([1,0,0,6,1,2], [3,4]),
+        ([1,0,0,0,0,2], [4,4]),
+    ] {
+        assert_eq!(native::interpret(component,&input).unwrap(), (true,want.to_vec()));
+        assert_eq!(component_circuit.observe(&input).unwrap(), (true,want.to_vec()));
     }
 }
 

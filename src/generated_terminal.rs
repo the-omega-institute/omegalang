@@ -367,10 +367,12 @@ pub fn omega_projection(x: [u64; 3]) -> (bool, [u64; 1]) {
                 let t7 = if (x[4] as int) <= (1u64 as int) { t6 as int } else { 4u64 as int };
                 let t8 = if (4u64 as int) <= (x[3] as int) { 1u64 as int } else { t7 as int };
                 let t9 = if (x[3] as int) <= (4u64 as int) { t8 as int } else { t7 as int };
-                let t10 = if (1u64 as int) <= (t5 as int) { t9 as int } else { t5 as int };
-                let t11 = if (t5 as int) <= (1u64 as int) { t10 as int } else { t5 as int };
-                let t12 = (x[5] as int) + (2u64 as int);
-                r.1[0] == t11 && r.1[1] == t12
+                let t10 = if (7u64 as int) <= (x[3] as int) { 5u64 as int } else { t9 as int };
+                let t11 = if (x[3] as int) <= (7u64 as int) { t10 as int } else { t9 as int };
+                let t12 = if (1u64 as int) <= (t5 as int) { t11 as int } else { t5 as int };
+                let t13 = if (t5 as int) <= (1u64 as int) { t12 as int } else { t5 as int };
+                let t14 = (x[5] as int) + (2u64 as int);
+                r.1[0] == t13 && r.1[1] == t14
             },
 ))]
 pub fn omega_component(x: [u64; 6]) -> (bool, [u64; 2]) {
@@ -385,12 +387,14 @@ pub fn omega_component(x: [u64; 6]) -> (bool, [u64; 2]) {
     let t7 = if x[4] <= 1u64 { t6 } else { 4u64 };
     let t8 = if 4u64 <= x[3] { 1u64 } else { t7 };
     let t9 = if x[3] <= 4u64 { t8 } else { t7 };
-    let t10 = if 1u64 <= t5 { t9 } else { t5 };
-    let t11 = if t5 <= 1u64 { t10 } else { t5 };
-    let t12 = x[5].checked_add(2u64).unwrap();
+    let t10 = if 7u64 <= x[3] { 5u64 } else { t9 };
+    let t11 = if x[3] <= 7u64 { t10 } else { t9 };
+    let t12 = if 1u64 <= t5 { t11 } else { t5 };
+    let t13 = if t5 <= 1u64 { t12 } else { t5 };
+    let t14 = x[5].checked_add(2u64).unwrap();
     assert!(x[1] <= 20u64);
     assert!(x[2] <= 1u64);
-    (true, [t11, t12])
+    (true, [t13, t14])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
