@@ -14735,6 +14735,35 @@ fn completed_folds_release_their_names_before_resuming_a_call() {
 }
 
 #[test]
+fn primary_lookahead_requests_only_the_field_that_can_change_the_result() {
+    let vocabulary = front::parse(include_str!("../bootstrap/vocabulary.omega")).unwrap();
+    let rule = vocabulary.iter().find(|f| f.name == "lookahead").unwrap();
+    let circuit = finite::encode(rule).unwrap();
+    for (stage, head, kind, width, next, path, pair, want) in [
+        (0, 12, 1, false, 0, false, false, 0),
+        (0, 12, 1, true, 0, false, false, 1),
+        (1, 1, 0, false, 0, false, false, 0),
+        (1, 9, 0, false, 0, false, false, 0),
+        (1, 0, 2, false, 0, false, false, 2),
+        (1, 9, 0, true, 0, false, false, 2),
+        (2, 2, 1, false, 1, false, false, 0),
+        (2, 2, 1, false, 0, false, false, 3),
+        (2, 0, 1, false, 1, false, false, 3),
+        (2, 0, 2, false, 11, false, false, 0),
+        (3, 14, 1, false, 15, false, false, 0),
+        (3, 14, 1, false, 15, false, true, 3),
+        (3, 14, 1, false, 15, true, true, 0),
+        (3, 12, 1, false, 1, false, false, 4),
+        (3, 12, 1, true, 1, false, false, 0),
+    ] {
+        assert_eq!(column::primary_request(stage,head,kind,width,next,path,pair),want);
+        assert_eq!(circuit.observe(&[
+            stage,head,kind,width as u64,next,path as u64,pair as u64
+        ]).unwrap(), (true,vec![want as u64]));
+    }
+}
+
+#[test]
 fn operand_window_reads_only_the_visible_prefix() {
     use column::{Cursor, Primary::*, PrefixError};
     let ts = front::lex("x + fold(i in 0..2").unwrap();

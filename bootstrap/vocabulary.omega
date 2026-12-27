@@ -167,6 +167,28 @@ fn opening(a:U64,k:U64,width:U64,b:U64,c:U64,d:U64,lead:U64,pair:U64,lane:U64,ne
     let code=primary(a,k,width,b,c,d,lead,pair,lane,nested);
     return [code,span(code,a,b)];
 }
+
+// Modes 0, 1 and 2 request the binding, second mark and exact separator.
+// Mode 3 requests only the missing projection field or fold marker.
+fn lookahead(stage:U64,a:U64,k:U64,width:U64,b:U64,path:U64,pair:U64) -> U64
+    witness(stage=3,a=14,k=1,width=0,b=15,path=0,pair=1)
+    requires stage<=3 && a<=20 && width<=1 && path<=1 && pair<=1
+    ensures result==select(stage==0,width,select(stage==1,select(width==1,2,select(a==2,2,
+        select(select(a==0,1,select(10<=a,1,0))==1,select(k<=0,0,select(k<=2,2,0)),0))),
+        select(stage==2,select(width==1,0,select(a==2,select(b==1,0,3),
+        select(k==1,select(select(a==0,1,select(10<=a,1,0))==1,3,0),0))),
+        select(width==1,0,select(k==1,select(path==1,0,
+        select(a==14,select(b==15,select(pair==1,3,0),0),select(a==12,select(b==1,4,0),0))),0)))))
+{
+    let named=select(a==0,1,select(10<=a,1,0));
+    let token=select(k<=0,0,select(k<=2,2,0));
+    let head=select(width==1,2,select(a==2,2,select(named==1,token,0)));
+    let sep=select(width==1,0,select(a==2,select(b==1,0,3),select(k==1,select(named==1,3,0),0)));
+    let view=select(a==14,select(b==15,select(pair==1,3,0),0),select(a==12,select(b==1,4,0),0));
+    let tail=select(width==1,0,select(k==1,select(path==1,0,view),0));
+    return select(stage==0,width,select(stage==1,head,select(stage==2,sep,tail)));
+}
+
 fn fresh(alias:U64,known:U64) -> U64
     witness(alias=0,known=0) requires alias<=1 && known<=1
     ensures result==select(alias==1,0,select(known==1,0,1))
@@ -175,14 +197,6 @@ fn fresh(alias:U64,known:U64) -> U64
 }
 
 
-// Read up to four operand tokens from the current suffix. Slots are one-based.
-// Zero is a missing token, even when the first real token has mark zero.
-fn ahead(n:U64) -> Reg[4]
-    witness(n=3) requires n<=4096
-    ensures result==[select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)]
-{
-    return [select(1<=n,1,0),select(2<=n,2,0),select(3<=n,3,0),select(4<=n,4,0)];
-}
 // Only these exact spellings branch the grammar. 0 EOF, 1 module,
 // 2 type, 3 @, 4 ::, 5 comma, 6 other (including fn).
 fn lead(n:U64,a:U64,b:U64,c:U64,d:U64,e:U64,f:U64) -> U64
