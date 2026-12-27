@@ -11065,17 +11065,17 @@ fn operand_order_preserves_source_width_and_first_error() {
     let reg = Value { reg: true, bits: 8, lanes: vec![Param(2); 64] };
     let long = Value { reg: true, bits: 8, lanes: vec![Param(3); 65] };
     let invalid = Value { reg: false, bits: 4097, lanes: vec![Param(4)] };
-    let operands = [low.clone(), low.clone(), low.clone(), high.clone()];
+    let operands = [high.clone(), low.clone(), low.clone(), low.clone()];
     for width in [1, 8, 64, 65, 128, 4096] {
         let (cmp, arms) = expression_pairs(&operands, width).unwrap();
         let cmp = cmp.unwrap();
         assert_eq!((cmp.bits, cmp.count, cmp.at(0)), (64, 1, (Const(256), Const(1))));
         assert_eq!((arms.bits, arms.count), (width, usize::from(width.div_ceil(64))));
-        let (test, sum) = expression_pairs(&operands[..2], width).unwrap();
+        let (test, sum) = expression_pairs(&operands[2..], width).unwrap();
         assert!(test.is_none());
         assert_eq!((sum.bits, sum.count), (arms.bits, arms.count));
     }
-    let wide = [reg.clone(), reg.clone(), low.clone(), byte.clone()];
+    let wide = [byte.clone(), low.clone(), reg.clone(), reg.clone()];
     let (_, lanes) = expression_pairs(&wide, 128).unwrap();
     assert_eq!((lanes.bits, lanes.count, lanes.at(63)), (8, 64, (Param(2), Param(2))));
     for (args, code) in [
@@ -11088,9 +11088,8 @@ fn operand_order_preserves_source_width_and_first_error() {
         ([&high, &low, &high, &low], 1),
         ([&word, &low, &byte, &word], 0),
     ] {
-        let mut stack = args.map(Value::clone);
-        stack.reverse();
-        assert_eq!(expression_pairs(&stack, 8).err(), Some(code));
+        let parts = args.map(Value::clone);
+        assert_eq!(expression_pairs(&parts, 8).err(), Some(code));
     }
 }
 

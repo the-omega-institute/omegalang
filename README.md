@@ -401,8 +401,11 @@ tokens, operand sources, saved stack prefix and operand order. One loop
 uses [reduction](bootstrap/expr.omega) to read an operand, apply
 pending arithmetic, or check a delimiter. It also supplies the absolute
 token position after the step. For `x + (y - z)`, the outer
-addition must wait for the grouped value. Rust holds the stack and
-passes the typed operands to the evaluator. Without reading tokens or advancing a fold,
+addition must wait for the grouped value. [Omega](bootstrap/word.omega)
+assigns the current value and the saved values to operand slots in source
+order. Rust moves them from the stack. The [pair rule](bootstrap/wiring.omega)
+checks the comparison before the two alternatives. Verus checks each source,
+destination and untouched stack prefix. Without reading tokens or advancing a fold,
 each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
 assumes the host supplies the actual tokens.
