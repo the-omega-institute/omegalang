@@ -709,7 +709,9 @@ For example, `5 <= first <= tick` justifies `tick - 5`. With `last <= 250`,
 the guard `tick <= last` makes `tick + 5` fit in eight bits on success.
 The input `(5,255,250)` still takes the fallback. Omega selects the split
 before the success body and its local checks. Conflicting endpoints reject
-a draw. Arithmetic uses the full word range for a conflicting interval.
+a draw. For arithmetic, [proof_range](bootstrap/scout.omega) widens a
+conflicting parameter interval to the full word range. Constants and saved
+SSA results retain their intervals. Verus checks both cases.
 Indirect bounds never remove a chain needed for the finite proof.
 
 Rust stores each interval and passes both endpoints in SSA order.
