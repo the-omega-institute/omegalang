@@ -41,6 +41,12 @@ type form, token count and positions of the length and width.
 In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
 
+Omega requests each mark after the previous one passes. A sized
+register checks the closing bracket before requesting its arguments.
+Then it reads the lane count and asks for the width if the count is a
+valid number. For example, `Reg[Bad,8]` reports the literal error without
+reading the width. A built-in type does not request alias identity.
+
 [The declaration rule](bootstrap/decl.omega) selects the width table slot.
 The parser uses that slot both to detect a duplicate and to record an accepted
 width. For example, `8,08` repeats width 8. Zero and 4097 have no slot.
