@@ -912,6 +912,19 @@ verus! {
             _ => false,
         }
     }
+
+    pub open spec fn node_slots(n: Node, tag: u64, args: [Atom;4]) -> bool {
+        &&& tag <= 6
+        &&& match n {
+            Node::Binary(op,a,b) => tag == (if op == Op::Add { 0int } else { 3int })
+                && args == [a,b,Atom::Param(0),Atom::Param(0)],
+            Node::Limb { op,x,y,carry,high } =>
+                tag == (if op == Op::Add { 1int } else { 4int }) + high as int
+                && args == [x,y,carry,Atom::Param(0)],
+            Node::Select { left,right,yes,no } =>
+                tag == 6 && args == [left,right,yes,no],
+        }
+    }
 }
 
 impl Node {
@@ -923,15 +936,7 @@ impl Node {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.0 <= 6, match self {
-            Node::Binary(op, a, b) => r.0 == (if op == Op::Add { 0int } else { 3int })
-                && r.1 == a && r.2 == b && r.3 == Atom::Param(0) && r.4 == Atom::Param(0),
-            Node::Limb { op, x, y, carry, high } =>
-                r.0 == (if op == Op::Add { 1int } else { 4int }) + high as int
-                && r.1 == x && r.2 == y && r.3 == carry && r.4 == Atom::Param(0),
-            Node::Select { left, right, yes, no } =>
-                r.0 == 6 && r.1 == left && r.2 == right && r.3 == yes && r.4 == no,
-        },
+        ensures node_slots(self,r.0,[r.1,r.2,r.3,r.4]),
     ))]
     pub(crate) fn ordered(self) -> (u64, Atom, Atom, Atom, Atom) {
         let pad = Atom::Param(0);
