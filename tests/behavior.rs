@@ -15153,6 +15153,14 @@ fn signature_fields_preserve_flattened_order_and_witness_names() {
 
 #[test]
 fn signature_field_errors_precede_later_delimiter_errors() {
+    for (source, error) in [
+        ("fn f result=U64", r#"PARSE_ERROR: expected (, got "result""#),
+        ("fn f(", "PARSE_ERROR: unexpected end of file"),
+        ("fn f(result=U64", "PARSE_ERROR: invalid identifier result"),
+        ("fn f(x=Missing,y:U64", r#"PARSE_ERROR: expected :, got "=""#),
+    ] {
+        assert_eq!(front::parse(source).unwrap_err(), error, "{source}");
+    }
     for (suffix, error) in [
         ("", "PARSE_ERROR: unexpected end of file"),
         ("result", "PARSE_ERROR: invalid identifier result"),

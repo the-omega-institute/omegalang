@@ -12916,6 +12916,22 @@ impl Symbols<Type> {
 
 enum Field<'a> { Parameter(&'a str), Output { at: usize, open: usize, pair: bool } }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first <= 1, present <= 2, id <= 2,
+    ensures {
+        let bad_open = first == 1 && start != 1;
+        &&& r.0 == if bad_open { if start == 21 { 8int } else { 0 } }
+            else if present == 2 { 6 } else if present == 0 { 1 }
+            else if id == 2 { 2 } else if id == 0 { 3 }
+            else if after == 21 { 7 } else if after == 18 { 5 } else { 4 }
+        &&& r.1 == if r.0 == 6 { first as int } else if r.0 == 7 { first + 1 } else { 0 }
+    },
+))]
+fn field_request(first: u64, start: u64, present: u64, id: u64, after: u64) -> (u64,usize) {
+    let [action,slot] = generated_decl::omega_field([first,start,present,id,after]).1;
+    (action,slot as usize)
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), prior <= 3,
@@ -12938,21 +12954,27 @@ impl<'a> Cursor<'a> {
         let [pair,offset,second,span] = generated_tokens::omega_signature_window([prior]).1;
         let (i,j) = (offset as usize,second as usize);
         if span == 0 { return Ok(Field::Output { at: i, open: j, pair: pair == 1 }); }
-        let open = if offset == 1 { signature_mark(ts,0,true) } else { 0 };
-        let mut op = generated_decl::omega_field([offset,open,2,0,21]).1[0];
+        let mut open = 21;
+        let mut request = field_request(offset,open,2,0,21);
+        if request.0 == 8 {
+            open = signature_mark(ts,request.1,true);
+            request = field_request(offset,open,2,0,21);
+        }
         let mut name = "";
-        if op == 6 {
-            let id = if i < ts.len() {
-                name = ts[i].raw;
-                identifier(ts[i].kind,ts[i].operand,bound_spelling(name,binding))
+        if request.0 == 6 {
+            let slot = request.1;
+            let present = slot < ts.len();
+            let id = if present {
+                name = ts[slot].raw;
+                identifier(ts[slot].kind,ts[slot].operand,bound_spelling(name,binding))
             } else { 0 };
-            op = generated_decl::omega_field([offset,open,(i < ts.len()) as u64,id,21]).1[0];
-            if op == 7 {
-                let after = signature_mark(ts,j,true);
-                op = generated_decl::omega_field([offset,open,1,id,after]).1[0];
+            request = field_request(offset,open,present as u64,id,21);
+            if request.0 == 7 {
+                let after = signature_mark(ts,request.1,true);
+                request = field_request(offset,open,1,id,after);
             }
         }
-        match op {
+        match request.0 {
             0 => Err(SignatureError::Mark(layout(0), if ts.is_empty() { "" } else { ts[0].raw })),
             1 => Err(SignatureError::Type(TypeError::Eof)),
             2 => Err(SignatureError::Shadow(name)),

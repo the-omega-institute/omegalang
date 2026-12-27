@@ -1151,7 +1151,9 @@ remaining tokens, skipping the closing parenthesis for a pair.
 
 Use `result` for a single return value. For `(bool, T)`, use `result.0` for the success or failure condition and `result.1` for the value in both branches. An optional `witness` supplies arguments in parameter order. A one-word natural uses a number. Registers including `Reg[1]` and multiword naturals use bracketed lists with exactly one number per storage word. See [the transfer](examples/fire.omega).
 
-[Omega](bootstrap/decl.omega) checks the opening parenthesis, name and colon.
+[Omega](bootstrap/decl.omega) requests the opening parenthesis for the first
+parameter, then selects the name and colon slots. A later parameter starts
+with its name. The reader stops at the first rejected token.
 The [type reader](src/syntax.rs) resolves a type before checking for a
 duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64`
 in both positions the duplicate wins even when the final delimiter is missing.
