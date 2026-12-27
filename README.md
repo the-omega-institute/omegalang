@@ -1882,6 +1882,11 @@ When both operands of a selection test resolve to constants, the
 contract can use the selected word. For example, reading slot 2 of
 `[0,0,x]` after inlining matches `x`. This assumes each literal has its
 stated value. Both arms retain their SSA operations and checks.
+The generated rule returns the selected operand slot or the arity of a
+complete lookup key. The key for an unresolved choice includes both
+arms. The key for a binary operation has two operands. Rust follows the
+returned slots and reads their representatives. Verus checks the
+selected source and the resulting full key against the original node.
 
 For a `U64` success equation, `(x+y)+(x+z)` can also match
 `(x+x)+(y+z)`. You can group the first operand in `(y+z)+x==result`

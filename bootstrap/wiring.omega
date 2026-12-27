@@ -21,14 +21,17 @@ fn fault_step(i:U64,size:U64,prior:U64) -> Reg[3]
 // Read one-word representatives, including zero produced by subtraction.
 // 1 and 2 keep an operand, 3 uses the full key, 4 denotes a proven zero.
 // 5 and 6 select a branch only for a comparison of two known constants.
+// Also return the operand slot and the canonical key's live arity.
 // Limb nodes (0) retain their original carry or borrow and exact key.
-fn neutral(tag:U64,a:Reg[2],b:Reg[2]) -> U64
+fn neutral(tag:U64,a:Reg[2],b:Reg[2]) -> Reg[3]
     witness(tag=3,a=[0,2],b=[0,2]) requires tag<=6 && a[0]<=2 && b[0]<=2
-    ensures result==select(tag<=0,select(select(b[0]==1,b[1],1)<=0,1,
+    ensures result[0]==select(tag<=0,select(select(b[0]==1,b[1],1)<=0,1,
         select(select(a[0]==1,a[1],1)<=0,2,3)),
         select(tag==3,select(select(b[0]==1,b[1],1)<=0,1,
             select(a[0]==b[0],select(a[1]==b[1],4,3),3)),select(tag==6,
-            select(a[0]==1,select(b[0]==1,select(a[1]<=b[1],5,6),3),3),0)))
+            select(a[0]==1,select(b[0]==1,select(a[1]<=b[1],5,6),3),3),0))) &&
+        result[1]==select(result[0]<=1,0,select(result[0]==2,1,select(result[0]==6,3,2))) &&
+        result[2]==select(result[0]==3,select(tag==6,4,2),0)
 {
     let left=select(a[0]==1,a[1],1);
     let right=select(b[0]==1,b[1],1);
@@ -36,7 +39,9 @@ fn neutral(tag:U64,a:Reg[2],b:Reg[2]) -> U64
     let difference=select(a[0]==b[0],select(a[1]==b[1],4,3),3);
     let sub=select(right<=0,1,difference);
     let choice=select(a[0]==1,select(b[0]==1,select(a[1]<=b[1],5,6),3),3);
-    return select(tag<=0,add,select(tag==3,sub,select(tag==6,choice,0)));
+    let action=select(tag<=0,add,select(tag==3,sub,select(tag==6,choice,0)));
+    let slot=select(action<=1,0,select(action==2,1,select(action==6,3,2)));
+    return [action,slot,select(action==3,select(tag==6,4,2),0)];
 }
 
 // Width zero rejects an oversized request before inspecting literal data.

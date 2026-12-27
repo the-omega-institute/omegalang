@@ -1541,7 +1541,9 @@ fn word_view(n: Node, roots: &[Atom]) -> WordView {
     let (tag, x, y, c, d) = n.ordered();
     let (left, right) = (word_root(x, roots), word_root(y, roots));
     let (a, b) = (key(left), key(right));
-    let action = generated_wiring::omega_neutral([tag, a.0, a.1, b.0, b.1]).1[0];
+    let [action, slot, end] = generated_wiring::omega_neutral([tag, a.0, a.1, b.0, b.1]).1;
+    let original = [x,y,c,d];
+    let args = [left,right,c,d];
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|read: spec_fn(Atom) -> u64| #[trigger] represents(roots@,read)
@@ -1554,13 +1556,68 @@ fn word_view(n: Node, roots: &[Atom]) -> WordView {
         }
     }
     match action {
-        1 => WordView::Source(left),
-        2 => WordView::Source(right),
-        3 => WordView::Operation(decode_node(tag, left, right,
-            word_root(c, roots), word_root(d, roots)).lookup_key()),
+        1 | 2 => {
+            let source = args[slot as usize];
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(source == if action == 1 { left } else { right }); }
+            WordView::Source(source)
+        }
+        3 => {
+            let end = end as usize;
+            let mut mapped = args;
+            let mut pos = 2usize;
+            loop {
+                #[cfg(verus_keep_ghost)]
+                verus_builtin::invariant([
+                    action == 3, tag <= 6, end == if tag == 6 { 4usize } else { 2usize },
+                    2 <= pos, pos <= end,
+                    verus_proof_expr!(mapped[0] == left && mapped[1] == right),
+                    verus_proof_expr!(forall|j:int| 2 <= j < pos ==>
+                        #[trigger] mapped[j] == root_of(original[j],roots@)),
+                ]);
+                #[cfg(verus_keep_ghost)]
+                verus_builtin::ensures([
+                    pos == end,
+                    verus_proof_expr!(mapped[0] == left && mapped[1] == right),
+                    verus_proof_expr!(forall|j:int| 2 <= j < end ==>
+                        #[trigger] mapped[j] == root_of(original[j],roots@)),
+                ]);
+                #[cfg(verus_keep_ghost)]
+                verus_builtin::decreases(end - pos);
+                let Some((index,_,_,next)) = node_step(0,pos,end,0) else {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(pos == end); }
+                    break;
+                };
+                mapped[index] = word_root(original[index],roots);
+                pos = next;
+            }
+            let [a,b,c,d] = mapped;
+            let canonical = decode_node(tag,a,b,c,d);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                match n {
+                    Node::Select { .. } => {
+                        assert(end == 4);
+                        assert(c == root_of(original[2],roots@));
+                        assert(d == root_of(original[3],roots@));
+                    },
+                    _ => {},
+                }
+                assert(canonical == rooted(n,roots@));
+            }
+            WordView::Operation(canonical.lookup_key())
+        }
         4 => WordView::Source(Atom::Const(0)),
-        5 => WordView::Source(word_root(c, roots)),
-        6 => WordView::Source(word_root(d, roots)),
+        5 | 6 => {
+            let source = word_root(original[slot as usize],roots);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(original[slot as int] == if action == 5 { c } else { d });
+                assert(source == if action == 5 { root_of(c,roots@) } else { root_of(d,roots@) });
+            }
+            WordView::Source(source)
+        }
         _ => WordView::Exact,
     }
 }

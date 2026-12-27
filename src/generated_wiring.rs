@@ -65,10 +65,19 @@ pub fn omega_fault_step(x: [u64; 3]) -> (bool, [u64; 3]) {
                 let t18 = if (3u64 as int) <= (x[0] as int) { t10 as int } else { t17 as int };
                 let t19 = if (x[0] as int) <= (3u64 as int) { t18 as int } else { t17 as int };
                 let t20 = if (x[0] as int) <= (0u64 as int) { t5 as int } else { t19 as int };
-                r.1[0] == t20
+                let t21 = if (6u64 as int) <= (t20 as int) { 3u64 as int } else { 2u64 as int };
+                let t22 = if (t20 as int) <= (6u64 as int) { t21 as int } else { 2u64 as int };
+                let t23 = if (2u64 as int) <= (t20 as int) { 1u64 as int } else { t22 as int };
+                let t24 = if (t20 as int) <= (2u64 as int) { t23 as int } else { t22 as int };
+                let t25 = if (t20 as int) <= (1u64 as int) { 0u64 as int } else { t24 as int };
+                let t26 = if (6u64 as int) <= (x[0] as int) { 4u64 as int } else { 2u64 as int };
+                let t27 = if (x[0] as int) <= (6u64 as int) { t26 as int } else { 2u64 as int };
+                let t28 = if (3u64 as int) <= (t20 as int) { t27 as int } else { 0u64 as int };
+                let t29 = if (t20 as int) <= (3u64 as int) { t28 as int } else { 0u64 as int };
+                r.1[0] == t20 && r.1[1] == t25 && r.1[2] == t29
             },
 ))]
-pub fn omega_neutral(x: [u64; 5]) -> (bool, [u64; 1]) {
+pub fn omega_neutral(x: [u64; 5]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 6u64 && x[1] <= 2u64 && x[3] <= 2u64);
     let t0 = if 1u64 <= x[1] { x[2] } else { 1u64 };
     let t1 = if x[1] <= 1u64 { t0 } else { 1u64 };
@@ -91,7 +100,16 @@ pub fn omega_neutral(x: [u64; 5]) -> (bool, [u64; 1]) {
     let t18 = if 3u64 <= x[0] { t10 } else { t17 };
     let t19 = if x[0] <= 3u64 { t18 } else { t17 };
     let t20 = if x[0] <= 0u64 { t5 } else { t19 };
-    (true, [t20])
+    let t21 = if 6u64 <= t20 { 3u64 } else { 2u64 };
+    let t22 = if t20 <= 6u64 { t21 } else { 2u64 };
+    let t23 = if 2u64 <= t20 { 1u64 } else { t22 };
+    let t24 = if t20 <= 2u64 { t23 } else { t22 };
+    let t25 = if t20 <= 1u64 { 0u64 } else { t24 };
+    let t26 = if 6u64 <= x[0] { 4u64 } else { 2u64 };
+    let t27 = if x[0] <= 6u64 { t26 } else { 2u64 };
+    let t28 = if 3u64 <= t20 { t27 } else { 0u64 };
+    let t29 = if t20 <= 3u64 { t28 } else { 0u64 };
+    (true, [t20, t25, t29])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

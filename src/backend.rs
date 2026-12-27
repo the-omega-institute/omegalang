@@ -5039,6 +5039,7 @@ verus! {
 }
 
 impl ListPlan {
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires self.fits(field),
         ensures list_entry(field, i as int, x, y, more, old(out)@, final(out)@),
