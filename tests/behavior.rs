@@ -8154,6 +8154,33 @@ fn closing_a_lookup_inside_a_fold_preserves_the_call_and_its_register() {
 
 
 #[test]
+fn fetched_values_and_requests_keep_their_own_sources() {
+    let src = "fn identity(x:Nat[8])->Nat[8] witness(x=6)
+        requires x<=15 ensures result==x {return x;}
+        fn operands(v:Reg[2,8],i:Nat[8])->Reg[5,8] witness(v=[1,2],i=1)
+        requires i<=1 && v[0]<=15 && v[1]<=15
+        ensures result==[7,v[1],v[i],fold(k in 0..2,a:Nat[8]=0=>a+v[k]),v[0]]
+        {let q=identity(v[0]); return [7,v[1],v[i],fold(k in 0..2,a:Nat[8]=0=>a+v[k]),q];}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    proof::validate(&f).unwrap();
+    let circuit = finite::encode(&f).unwrap();
+    for a in 0..=15 {
+        for b in 0..=15 {
+            for (axis, chosen) in [(0, a), (1, b)] {
+                let input = [a, b, axis];
+                let expected = (true, vec![7, b, chosen, a + b, a]);
+                assert_eq!(native::interpret(&f, &input).unwrap(), expected);
+                assert_eq!(circuit.observe(&input).unwrap(), expected);
+            }
+        }
+    }
+    for input in [[1,2,2], [16,2,0], [1,16,1]] {
+        assert!(native::interpret(&f, &input).is_err());
+        assert!(circuit.observe(&input).is_err());
+    }
+}
+
+#[test]
 fn nested_operands_restore_pending_arithmetic_and_each_selection() {
     let term = "[x-(7-3)-2, x-7-3-2, x-select(x==20,7-(4-1),select(x<=22,5,6))-2]";
     let src = format!("fn nested(x:U64)->Reg[3] witness(x=20) requires 20<=x && x<=23

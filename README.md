@@ -425,6 +425,12 @@ closing action restores exactly one parent, only a completed fold
 releases the local scope, and the selected operation receives the
 matching value or request. Rust supplies the reply and moves its payload.
 
+After the operand lookup, [fetch_reply](bootstrap/body.omega) decides whether
+to read again, install the returned value, open a fold scope, or issue a
+lookup or inline request. A call supplies its completion status after
+reading its opening. Verus checks that the action receives the matching
+typed payload, including a suspended frame when arguments remain.
+
 For a direct read, Verus relates the returned value to the original
 tokens and visible bindings, including the current fold index and state.
 For `[7,q[1],q[0],q[i]]`, the literal retains its value, the fixed
