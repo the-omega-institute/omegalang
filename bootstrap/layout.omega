@@ -259,6 +259,19 @@ fn lane_width(reg:U64,bits:U64,words:U64,pos:U64)->U64
     return select(reg==1,bits,select(pos+1==words,last_word(bits),64));
 }
 
+// A width conflict (0) comes before literal checks. A failed reply
+// (1) comes before shape errors. Request the left (2) and right (3)
+// literals in source order, or accept the width checks (4).
+fn pair_fit(width:U64,left:U64,right:U64,phase:U64,fit:U64) -> U64
+    witness(width=8,left=0,right=0,phase=0,fit=1)
+    requires phase<=2 && fit<=1
+    ensures result==select(width==0,0,select(fit==0,1,
+        select(phase==0,select(left==0,2,select(right==0,3,4)),select(phase==1,select(right==0,3,4),4))))
+{
+    let last=select(right==0,3,4);
+    return select(width==0,0,select(fit==0,1,select(phase==0,select(left==0,2,last),select(phase==1,last,4))));
+}
+
 // Request the left token (3 at 0), or the shift amount (3 at 2)
 // after a valid left source and a complete shift. Zero rejects a number.
 fn literal(stage:U64,span:U64,count:U64,source:U64) -> Reg[2]
