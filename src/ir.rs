@@ -1786,7 +1786,7 @@ pub(crate) fn read_source<T: Copy>(source: u64, n: u64, literal: T, inputs: &[T]
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn operand_code(a: Atom, inputs: int, prior: int) -> u64 {
+    pub open spec fn operand_code(a: Atom, inputs: int, prior: int) -> u64 {
         match a {
             Atom::Param(i) => if i < inputs { 1 } else { 0 },
             Atom::Const(_) => 2,
@@ -1803,7 +1803,41 @@ verus! {
     }
 }
 
-// Both SSA substitution and concrete proofs bind the same generated requests.
+// Bind the checked prefix before reading any storage. Padding is never requested.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= used <= 4,
+    ensures r.is_none() ==> exists|j:int| 0 <= j < used
+            && operand_code(#[trigger] source[j],inputs as int,prior as int) == 0,
+        r.is_some() ==> forall|j:int| 0 <= j < used ==>
+            #[trigger] r.unwrap()[j] != 0
+            && r.unwrap()[j] == operand_code(source[j],inputs as int,prior as int),
+))]
+pub(crate) fn operand_reads(source: [Atom;4], used: usize, inputs: usize, prior: usize)
+    -> Option<[u64;4]>
+{
+    let row = operand_record([used as u64, inputs as u64, prior as u64, 0,0,0,0,0,0,0,0],source);
+    let (_, [a,b,c,d,ok]) = generated_word::omega_operand_row(row);
+    let reads = [a,b,c,d];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < 4 implies #[trigger] reads[j] ==
+            if j < used { operand_code(source[j],inputs as int,prior as int) } else { 2u64 } by {
+            if j < used { match source[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
+        }
+        if ok == 0 {
+            let j = if a == 0 { 0int } else if b == 0 { 1 } else if c == 0 { 2 } else { 3 };
+            assert(reads[j] == 0 && j < used);
+            assert(operand_code(source[j],inputs as int,prior as int) == 0);
+        } else {
+            assert forall|j:int| 0 <= j < used implies #[trigger] reads[j] != 0 by {
+                assert(j == 0 || j == 1 || j == 2 || j == 3);
+            }
+        }
+    }
+    if ok == 0 { None } else { Some(reads) }
+}
+
+// SSA substitution and concrete proofs bind the same requests as range validation.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= used <= 4,
     ensures
@@ -1815,24 +1849,15 @@ verus! {
 ))]
 pub(crate) fn bind_operands<T: Copy>(source: [Atom;4], literal: [T;4], used: usize, padding: T,
     inputs: &[T], prior: &[T]) -> Option<[T;4]> {
-    let row = operand_record([
-        used as u64, inputs.len() as u64, prior.len() as u64, 0,0,0,0,0,0,0,0,
-    ],source);
-    let (_, [a,b,c,d,ok]) = generated_word::omega_operand_row(row);
-    let reads = [a,b,c,d];
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|j:int| 0 <= j < 4 implies #[trigger] reads[j] ==
-            if j < used { operand_code(source[j],inputs.len() as int,prior.len() as int) } else { 2u64 } by {
-            if j < used { match source[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
-        }
-        if ok == 0 {
-            let j = if a == 0 { 0int } else if b == 0 { 1 } else if c == 0 { 2 } else { 3 };
-            assert(reads[j] == 0 && j < used);
+    let Some(reads) = operand_reads(source,used,inputs.len(),prior.len()) else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let j = choose|j:int| 0 <= j < used
+                && operand_code(#[trigger] source[j],inputs.len() as int,prior.len() as int) == 0;
             assert(operand_value(source[j],literal[j],inputs@,prior@).is_none());
         }
-    }
-    if ok == 0 { return None; }
+        return None;
+    };
     let mut mapped = [padding;4];
     let mut i = 0usize;
     loop {

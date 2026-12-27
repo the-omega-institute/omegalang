@@ -2342,6 +2342,15 @@ search for its matching zero borrow, first in the premises, then in the
 active guards. Rust supplies the selected table and the lookup result.
 Verus connects every accepted reply to the exact operands and scope.
 
+[The shared operand plan](bootstrap/word.omega) resolves the whole live
+prefix before the validator reads an interval. [The range rule](bootstrap/scout.omega)
+requests an earlier definition only when a selection reads a checked
+temporary. Both reads use the same slot. For `select(x+2<=7,x+3,5)`,
+this ties the then value to the comparison and establishes the upper
+bound 8. Verus checks the original SSA operands, the interval at their
+actual slots and the resulting base and offset. Rust reads the tables in
+the planned order.
+
 [Verus](src/syntax.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [The expression reader](src/syntax.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
 
 [Rust templates](bootstrap/rust.omega) supply scalar statements and operand references for Rust and Verus. [Emission rules](bootstrap/emit.omega) supply MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
