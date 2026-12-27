@@ -174,8 +174,8 @@ fn fold_round(n:U64,done:U64,ok:U64,s:Reg[6],words:U64) -> Reg[7]
         copy,select(copy==1,1,0),select(copy==2,1,0),select(event==3,11,0)];
 }
 
-// A fresh signature asks for a mark before checking it. A request
-// (5) selects the next offset, otherwise the second word is the span.
+// A request (5) carries the one-based offset, which is also the next stage.
+// A final action carries the consumed span in the same word.
 fn signature(stage:U64,mark:U64,fresh:U64) -> Reg[3]
     witness(stage=2,mark=1,fresh=1)
     requires stage<=5 && fresh<=1
@@ -183,17 +183,16 @@ fn signature(stage:U64,mark:U64,fresh:U64) -> Reg[3]
         select(stage==0,5,select(stage==1,select(mark==8,1,select(mark==5,5,0)),
         select(stage==2,select(mark==1,5,0),select(stage==3,select(mark==1,5,2),
         select(stage==4,select(mark==2,5,0),select(mark==8,3,0)))))))
-        && result[1]==select(result[0]==5,stage,select(result[0]==3,5,select(result[0]<=2,result[0],0)))
+        && result[1]==select(result[0]==5,stage+1,select(result[0]==3,5,select(result[0]<=2,result[0],0)))
         && result[2]==select(stage==1,0,select(stage==3,0,1))
 {
     let open=select(mark==8,1,select(mark==5,5,0));
     let after=select(mark==2,5,0);
     let pair=select(mark==1,5,2);
-    let final=select(mark==8,3,0);
     let step=select(stage==0,5,select(stage==1,open,select(stage==2,
-        select(mark==1,5,0),select(stage==3,pair,select(stage==4,after,final)))));
+        select(mark==1,5,0),select(stage==3,pair,select(stage==4,after,select(mark==8,3,0))))));
     let action=select(fresh==0,4,step);
-    return [action,select(action==5,stage,select(action==3,5,select(action<=2,action,0))),select(stage==1,0,select(stage==3,0,1))];
+    return [action,select(action==5,stage+1,select(action==3,5,select(action<=2,action,0))),select(stage==1,0,select(stage==3,0,1))];
 }
 
 // Read the left term, the operator and the right term in one range lane.

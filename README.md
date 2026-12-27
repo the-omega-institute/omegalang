@@ -1147,6 +1147,12 @@ table and returns each name with its resolved type and assigned input slots.
 [Rust](src/front.rs) formats the first error.
 
 [Signature rules](bootstrap/operand.omega) preserve each parameter boundary.
+[Parameter](bootstrap/terminal.omega) and [return](bootstrap/operand.omega)
+suffix rules return the next state with each mark request. For a parameter suffix, it is also the one-based
+token offset. [Type forms](bootstrap/layout.omega) ask for `[`, the separator
+and `]` in turn. Rust reads the selected token column and feeds the mark back.
+Verus checks the requests against the cursor and error contracts.
+
 One `Nat[128]` takes `witness(x=[2,3])`. Two `Nat[64]` parameters take
 `witness(x=2,y=3)`. After reading the return type, one pass assigns each
 input word, reads its optional witness and records its width limit.

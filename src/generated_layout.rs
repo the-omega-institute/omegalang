@@ -392,10 +392,13 @@ pub fn omega_type_layout(x: [u64; 1]) -> (bool, [u64; 4]) {
                 let t26 = if (x[2] as int) <= (0u64 as int) { t25 as int } else { t24 as int };
                 let t27 = if (6u64 as int) <= (t22 as int) { t26 as int } else { 0u64 as int };
                 let t28 = if (t22 as int) <= (6u64 as int) { t27 as int } else { 0u64 as int };
-                r.1[0] == t22 && r.1[1] == t28
+                let t29 = (x[2] as int) + (1u64 as int);
+                let t30 = if (6u64 as int) <= (t22 as int) { t29 as int } else { 0u64 as int };
+                let t31 = if (t22 as int) <= (6u64 as int) { t30 as int } else { 0u64 as int };
+                r.1[0] == t22 && r.1[1] == t28 && r.1[2] == t31
             },
 ))]
-pub fn omega_type_form(x: [u64; 4]) -> (bool, [u64; 2]) {
+pub fn omega_type_form(x: [u64; 4]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 3u64 && x[1] <= 1u64 && x[2] <= 3u64);
     let t0 = if 3u64 <= x[0] { 6u64 } else { 0u64 };
     let t1 = if x[0] <= 3u64 { t0 } else { 0u64 };
@@ -426,7 +429,10 @@ pub fn omega_type_form(x: [u64; 4]) -> (bool, [u64; 2]) {
     let t26 = if x[2] <= 0u64 { t25 } else { t24 };
     let t27 = if 6u64 <= t22 { t26 } else { 0u64 };
     let t28 = if t22 <= 6u64 { t27 } else { 0u64 };
-    (true, [t22, t28])
+    let t29 = x[2].checked_add(1u64).unwrap();
+    let t30 = if 6u64 <= t22 { t29 } else { 0u64 };
+    let t31 = if t22 <= 6u64 { t30 } else { 0u64 };
+    (true, [t22, t28, t31])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

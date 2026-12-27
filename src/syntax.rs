@@ -7158,6 +7158,14 @@ pub open spec fn parsed_form(word: Seq<u8>, bind: bool, open: u64, sep: u64, clo
             else { TypeForm::Invalid }
         } else { TypeForm::Alias }
     }
+
+pub open spec fn builtin_mark(word: Seq<u8>) -> u64 {
+    if word.len() != 3 { 0 }
+    else if word[0] == b'U' && word[1] == b'6' && word[2] == b'4' { 1 }
+    else if word[0] == b'N' && word[1] == b'a' && word[2] == b't' { 2 }
+    else if word[0] == b'R' && word[1] == b'e' && word[2] == b'g' { 3 }
+    else { 0 }
+}
 }
 
 #[cfg(verus_keep_ghost)]
@@ -7174,13 +7182,6 @@ verus! {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if 0 < offset < ts.len() { ts[offset as int].operand as int } else { 0int }),
-))]
-fn type_mark(ts: &[Token<'_>], offset: u64) -> u64 {
-    if offset > 0 && offset < ts.len() as u64 { ts[offset as usize].operand } else { 0 }
-}
-
 /// Declarations inspect the head. References request punctuation one mark at a time.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures layout_for(parsed_form(word@, bind,
@@ -7192,20 +7193,37 @@ fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;4] {
     let [head] = generated_layout::omega_type_word([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
     ]).1;
-    let mut plan = generated_layout::omega_type_form([head,bind as u64,0,0]).1;
-    if plan[0] == 6 {
-        let m = type_mark(ts,plan[1]);
-        plan = generated_layout::omega_type_form([head,bind as u64,1,m]).1;
+    let mut stage = 0u64;
+    let mut mark = 0u64;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            stage <= 3, head <= 3,
+            verus_proof_expr!(head == builtin_mark(word@)),
+            verus_proof_expr!(stage >= 1 ==> !bind && head >= 2),
+            verus_proof_expr!(stage == 1 ==> mark == head_mark(ts@,1)),
+            verus_proof_expr!(stage >= 2 ==> head_mark(ts@,1) == 9),
+            verus_proof_expr!(stage == 2 ==> mark == head_mark(ts@,3)),
+            verus_proof_expr!(stage == 3 ==> head == 3 && head_mark(ts@,3) == 8
+                && mark == head_mark(ts@,5)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(3-stage);
+        let [form,offset,next] = generated_layout::omega_type_form([head,bind as u64,stage,mark]).1;
+        if next == 0 {
+            let layout = generated_layout::omega_type_layout([form]).1;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let expected = parsed_form(word@,bind,head_mark(ts@,1),head_mark(ts@,3),head_mark(ts@,5));
+                assert(layout_for(expected,layout)) by {
+                    if stage == 0 {} else if stage == 1 {} else if stage == 2 {} else {}
+                }
+            }
+            return layout;
+        }
+        mark = signature_mark(ts,offset as usize,true);
+        stage = next;
     }
-    if plan[0] == 6 {
-        let m = type_mark(ts,plan[1]);
-        plan = generated_layout::omega_type_form([head,bind as u64,2,m]).1;
-    }
-    if plan[0] == 6 {
-        let m = type_mark(ts,plan[1]);
-        plan = generated_layout::omega_type_form([head,bind as u64,3,m]).1;
-    }
-    generated_layout::omega_type_layout([plan[0]]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7283,8 +7301,8 @@ impl<'a> Cursor<'a> {
                 if at != 0 { self.take(at as usize, Slot::Span).unwrap(); }
                 return action;
             }
-            mark = signature_mark(ts,at as usize,operand == 1);
-            stage = at + 1;
+            mark = signature_mark(ts,at as usize - 1,operand == 1);
+            stage = at;
         }
     }
 
@@ -7303,23 +7321,45 @@ impl<'a> Cursor<'a> {
     pub fn after_result(&mut self, at: usize, _open: usize) -> Result<bool, (u64, usize)> {
         let ts = self.tokens;
         let pair = at as u64;
-        let mut plan = generated_operand::omega_result_header([pair,0,0]).1;
-        if plan[0] == 6 {
-            let m = signature_mark(ts,plan[1] as usize,true);
-            plan = generated_operand::omega_result_header([pair,1,m]).1;
+        let mut stage = 0u64;
+        let mut mark = 0u64;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                stage <= 3, pair == at as u64, pair <= 1,
+                verus_proof_expr!(ts@ == old(self).tokens@),
+                verus_proof_expr!(*self == *old(self) && ts == self.tokens),
+                verus_proof_expr!(self.position + ts.len() <= 4096),
+                verus_proof_expr!(stage == 1 ==> pair == 1 && mark == head_mark(ts@,0)),
+                verus_proof_expr!(stage >= 2 && pair == 1 ==> head_mark(ts@,0) == 5),
+                verus_proof_expr!(stage == 2 ==> mark == if pair < ts.len() { ts[pair as int].header } else { 0u64 }),
+                verus_proof_expr!(stage == 3 ==> pair < ts.len() && ts[pair as int].header == 3
+                    && mark == head_mark(ts@,pair as int+1)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(3-stage);
+            let [action,offset,span,given,next,operand] =
+                generated_operand::omega_result_header([pair,stage,mark]).1;
+            if next == 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(if action == 0 {
+                        &&& witness_entry(ts@,pair == 1) == Ok(given == 1)
+                        &&& span == pair + 2*given
+                        &&& span <= ts.len()
+                    } else {
+                        witness_entry(ts@,pair == 1) == Err((action,offset as usize))
+                    }) by {
+                        if stage == 1 {} else if stage == 2 {} else {}
+                    }
+                }
+                if action != 0 { return Err((action, offset as usize)); }
+                if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
+                return Ok(given == 1);
+            }
+            mark = signature_mark(ts,offset as usize,operand == 1);
+            stage = next;
         }
-        if plan[0] == 7 {
-            let m = signature_mark(ts,plan[1] as usize,false);
-            plan = generated_operand::omega_result_header([pair,2,m]).1;
-        }
-        if plan[0] == 8 {
-            let m = signature_mark(ts,plan[1] as usize,true);
-            plan = generated_operand::omega_result_header([pair,3,m]).1;
-        }
-        let [mark,offset,span,given] = plan;
-        if mark != 0 { return Err((mark, offset as usize)); }
-        if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
-        Ok(given == 1)
     }
 }
 
