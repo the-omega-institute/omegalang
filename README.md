@@ -910,9 +910,13 @@ returned by the body reader.
 whether to enable its word views. It also selects what to do after a
 successful read. A shared clause leaves its table open, a normal or
 successful body seals its nodes, and a detached read restores the
-shared table with the accumulated checks. Verus checks these effects
-against the actual store and preserves the node count of the detached
-read for the fallback check.
+shared table with the accumulated checks. The [block result
+plan](bootstrap/body.omega) then selects which slot receives the result,
+whether to check its type and sources, and which node counts to retain
+or check. At the final binding it selects the saved main and fallback
+slots. Verus checks that the successful body keeps its own node count
+and a detached computation cannot enter a fallback. For example,
+`return (false,y+0)` is rejected even when the value would equal `y`.
 
 The [parser](src/syntax.rs) owns the ordered SSA nodes, their lookup
 index and the checks from the first premise through assembly. Each

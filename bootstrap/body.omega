@@ -232,3 +232,17 @@ fn request_route(n:U64,flag:U64,aligned:U64) -> Reg[4]
     return [select(n==0,empty,select(n==2,3,select(n==4,3,0))),
         select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag];
 }
+
+// Store the ordinary body in slot zero and retain its node count.
+// Check a detached fallback immediately, without replacing that count.
+// At bind (zero), shape the saved main result and retain the checked fallback.
+fn block_result(completion:U64,nodes:U64,previous:U64) -> Reg[6]
+    witness(completion=2,nodes=0,previous=17) requires completion<=2
+    ensures result==[select(completion==2,1,0),1,select(completion==1,0,1),
+        select(completion==2,1,0),select(completion==2,nodes,0),
+        select(completion==1,nodes,previous)]
+{
+    let detached=select(completion==2,1,0);
+    return [detached,1,select(completion==1,0,1),detached,select(completion==2,nodes,0),
+        select(completion==1,nodes,previous)];
+}

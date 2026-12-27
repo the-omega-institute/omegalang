@@ -3461,13 +3461,12 @@ pub(crate) struct ReadPlan {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.0 == read.detached, r.1 == (read.views && !read.detached),
         r.2 == (if read.detached { 2u64 } else { block as u64 }),
-        r.3 == (if read.detached { 1usize } else { 0usize }),
 ))]
-fn read_scope(read: ReadPlan, block: bool) -> (bool,bool,u64,usize) {
-    let (_, [detach,cache,finish,slot]) = generated_operand::omega_read_scope([
+fn read_scope(read: ReadPlan, block: bool) -> (bool,bool,u64) {
+    let (_, [detach,cache,finish]) = generated_operand::omega_read_scope([
         read.detached as u64,read.views as u64,block as u64,
     ]);
-    (detach == 1,cache == 1,finish,slot as usize)
+    (detach == 1,cache == 1,finish)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4064,7 +4063,7 @@ fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Curs
         assert(scope.env.mode == request.mode && scope.env.width == env.width);
         assert(scope.env.prior == if request.calls { env.prior } else { None });
     }
-    let (detach,views,finish,_) = read_scope(request,false);
+    let (detach,views,finish) = read_scope(request,false);
     let saved = store.enter(detach,views);
     store.begin(at.position);
     match at.clauses(store,used,scope,guard) {
@@ -4076,6 +4075,33 @@ fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Curs
 enum Prepared {
     Countdown,
     Bind(Procedure, Conditions, usize, Value, Option<Value>, usize),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires finish <= 2,
+    ensures r.0 == if finish == 2 { 1int } else { 0 },
+        r.1 == 1, r.2 == (finish != 1), r.3 == (finish == 2),
+        r.4 == if finish == 2 { nodes } else { 0 },
+        r.5 == if finish == 1 { nodes } else { prior },
+))]
+fn block_result(finish: u64, nodes: usize, prior: usize) -> (usize,usize,bool,bool,usize,usize) {
+    let [slot,other,check,detached,checked_nodes,stored_nodes] =
+        generated_body::omega_block_result([finish,nodes as u64,prior as u64]).1;
+    (slot as usize,other as usize,check == 1,detached == 1,checked_nodes as usize,stored_nodes as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires input_type(ty), value.bits <= 4096,
+    ensures if check {
+        &&& r.is_ok() == (fits_output(value,ty) && (!detached || nodes == 0 && all_available(value.lanes@)))
+        &&& r.is_ok() ==> output_words(value,ty,r.unwrap())
+        &&& r.is_ok() && detached ==> all_available(r.unwrap().lanes@)
+    } else { r == Ok(value) },
+))]
+fn complete_result(value: Value, ty: Type, check: bool, detached: bool, nodes: usize)
+    -> Result<Value,ReturnError>
+{
+    if check { value.returned(ty,detached,nodes) } else { Ok(value) }
 }
 
 impl Procedure {
@@ -4189,7 +4215,7 @@ impl Procedure {
                     };
                 }
                 Phase::Block(form,request) => {
-                    let (detach, views, finish, slot) = read_scope(request,true);
+                    let (detach, views, finish) = read_scope(request,true);
                     let saved = reader.store.enter(detach,views);
                     #[cfg(verus_keep_ghost)]
                     let mut source = verus_exec_expr!(Ghost(Seq::empty()));
@@ -4205,24 +4231,23 @@ impl Procedure {
                     #[cfg(verus_keep_ghost)]
                     { reader.steps = verus_exec_expr!(Ghost(reader.steps@.push(
                         (phase,None,Some(source@.last().3),n)))); }
-                    let value = if finish == 2 {
-                        match v.returned(ret,true,n) {
-                            Ok(v) => v,
-                            Err(e) => return Err(Return(e)),
-                        }
-                    } else { v };
-                    if finish == 1 { size = n; }
+                    let (slot,_,check,detached,checked_nodes,stored_nodes) = block_result(finish,n,size);
+                    let value = match complete_result(v,ret,check,detached,checked_nodes) {
+                        Ok(v) => v,
+                        Err(e) => return Err(Return(e)),
+                    };
+                    size = stored_nodes;
                     results[slot] = Some(value);
                 }
                 Phase::Countdown => return Ok(Prepared::Countdown),
                 Phase::BadCountdown => return Err(Return(ReturnError::LoopShape)),
                 Phase::Bind => {
-                    let [main,other] = results;
-                    let v = match main.unwrap().returned(ret,false,0) {
+                    let (slot,other,check,detached,checked_nodes,stored_nodes) = block_result(0,0,size);
+                    let v = match complete_result(results[slot].take().unwrap(),ret,check,detached,checked_nodes) {
                         Ok(v) => v,
                         Err(e) => return Err(Return(e)),
                     };
-                    return Ok(Prepared::Bind(plan,guard,end,v,other,size));
+                    return Ok(Prepared::Bind(plan,guard,end,v,results[other].take(),stored_nodes));
                 }
                 _ => return Err(Return(ReturnError::Suffix)),
             }

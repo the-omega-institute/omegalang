@@ -618,16 +618,16 @@ pub fn omega_literal_scan(x: [u64; 4]) -> (bool, [u64; 2]) {
                 let t1 = if (x[0] as int) <= (1u64 as int) { t0 as int } else { x[1] as int };
                 let t2 = if (1u64 as int) <= (x[0] as int) { 2u64 as int } else { x[2] as int };
                 let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { x[2] as int };
-                r.1[0] == x[0] && r.1[1] == t1 && r.1[2] == t3 && r.1[3] == x[0]
+                r.1[0] == x[0] && r.1[1] == t1 && r.1[2] == t3
             },
 ))]
-pub fn omega_read_scope(x: [u64; 3]) -> (bool, [u64; 4]) {
+pub fn omega_read_scope(x: [u64; 3]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64);
     let t0 = if 1u64 <= x[0] { 0u64 } else { x[1] };
     let t1 = if x[0] <= 1u64 { t0 } else { x[1] };
     let t2 = if 1u64 <= x[0] { 2u64 } else { x[2] };
     let t3 = if x[0] <= 1u64 { t2 } else { x[2] };
-    (true, [x[0], t1, t3, x[0]])
+    (true, [x[0], t1, t3])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
