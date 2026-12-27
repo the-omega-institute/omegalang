@@ -41,19 +41,20 @@ fn form(folding:U64) -> Reg[3]
 
 // Request the comma, text and close in order (32, 33 and 34).
 // A mark of 21 or text reply of 2 is unread. Zero means missing.
+// Requests for comma, decoded text and close return one-based token offsets.
 fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64) -> Reg[3]
     witness(reg=0,bits=8,comma=8,text=2,close=21)
     requires reg<=1 && text<=2
     ensures result[0]==select(scalar(reg,bits)==1,select(comma==21,32,select(comma==8,
         select(text==2,33,select(text==1,select(close==21,34,select(close==5,1,5)),31)),8)),0)
-        && result[1]==select(result[0]==1,3,0)
+        && result[1]==select(result[0]==1,3,select(result[0]<=31,31,result[0])-31)
         && result[2]==select(result[0]==5,2,0)
 {
     let end=select(close==21,34,select(close==5,1,5));
     let literal=select(text==2,33,select(text==1,end,31));
     let suffix=select(comma==21,32,select(comma==8,literal,8));
     let code=select(scalar(reg,bits)==1,suffix,0);
-    return [code,select(code==1,3,0),select(code==5,2,0)];
+    return [code,select(code==1,3,select(code<=31,31,code)-31),select(code==5,2,0)];
 }
 
 // decl.reference supplies the source: expanded lane (2), name (7) or
@@ -62,6 +63,8 @@ fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64) -> Reg[3]
 // Action 12 requests a numeric reading only on the literal path.
 // Action 14 requests the closing token (unread mark 21).
 // Return the first error or read, slot, width and token count.
+// Index requests 13 and 14 supply the one-based token offset in the span slot.
+// A completed index uses the same slot for the number of consumed tokens.
 fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:U64,
     vector:U64,width:U64,count:U64,calls:U64,mode:U64,pair:U64,left:U64,mark:U64,end:U64) -> Reg[4]
     witness(reg=1,bits=8,slots=3,source=6,lane=0,num=2,value=2,limit=65535,
@@ -77,7 +80,7 @@ fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:
             select(source==2,select(end==10,select(slots<=result[1],9,1),select(end==21,14,8)),
                 select(left<=1,10,select(num==0,12,select(num==1,6,select(value<=limit,
                     select(end==10,select(slots<=result[1],9,1),select(end==21,14,8)),11))))))))
-        && result[3]==select(result[0]==1,3,select(result[0]==3,3,0))
+        && result[3]==select(result[0]==13,2,select(result[0]==14,3,select(result[0]==1,3,select(result[0]==3,3,0))))
 {
     let pos=select(source==2,lane,value);
     let close=select(end==21,14,8);
@@ -89,7 +92,7 @@ fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:
     let named=select(reg==1,select(scalar(vector,width)==1,select(ok==1,arg,5),4),4);
     let action=select(scalar(reg,bits)==1,0,
         select(source==0,13,select(source==7,named,select(source==2,fixed,literal))));
-    return [action,pos,select(bits<=64,bits,64),select(action==1,3,select(action==3,3,0))];
+    return [action,pos,select(bits<=64,bits,64),select(action==13,2,select(action==14,3,select(action==1,3,select(action==3,3,0))))];
 }
 
 // Test count, action, width, reverse traversal and text default.
