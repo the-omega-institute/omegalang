@@ -3078,43 +3078,39 @@ fn validation_arg(atom: Atom, read: (u64,u64), choice: bool, inputs: &[Interval]
 fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], prior: &[Node])
     -> Option<[Term;4]>
 {
-    let Some(reads) = operand_reads(plan.words,plan.used,inputs.len(),limits.len()) else {
+    let read = |i: usize, req: (u64,u64)| {
         #[cfg(verus_keep_ghost)]
-        proof! {
-            let j = choose|j:int| 0 <= j < plan.used
-                && operand_code(#[trigger] plan.words[j],inputs.len() as int,limits.len() as int) == 0;
-            assert(limit_at(plan.words[j],inputs@,limits@).is_none());
-        }
-        return None;
-    };
-    let mut args = [Term { base: Atom::Const(0), add: 0, range: Interval { lo: 0, hi: 0 } }; 4];
-    let mut i = 0usize;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            prior.len() == limits.len(), i <= plan.used, plan.used <= 4,
-            verus_proof_expr!(forall|j:int| 0 <= j < plan.used ==> (#[trigger] reads[j]).0 != 0
-                && reads[j].0 == operand_code(plan.words[j],inputs.len() as int,limits.len() as int)
-                && reads[j].1 as int == rust_key(plan.words[j]).1),
-            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                binds_arg(#[trigger] args[j],plan.words[j],plan.choice,prior@,inputs@,limits@)),
-            verus_proof_expr!(i <= 2 ==> args[2].range.hi == 0),
+        verus_builtin::requires([
+            verus_proof_expr!(i < plan.used <= 4 && prior.len() == limits.len() && req.0 != 0
+                && req == operand_request(plan.words[i as int],inputs.len(),limits.len(),false)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(plan.used-i);
-        let Some((index,_,_,next)) = node_step(0,i,plan.used,0) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
+        verus_builtin::ensures(|out: Term| [
+            verus_proof_expr!(binds_arg(out,plan.words[i as int],plan.choice,prior@,inputs@,limits@)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        proof! { match plan.words[i as int] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
+        validation_arg(plan.words[i],req,plan.choice,inputs,limits,prior)
+    };
+    let zero = Term { base: Atom::Const(0), add: 0, range: Interval { lo: 0, hi: 0 } };
+    let args = map_operands(plan.words,plan.used,inputs.len(),limits.len(),false,zero,read);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        match args {
+            None => {
+                let j = choose|j:int| 0 <= j < plan.used
+                    && operand_request(#[trigger] plan.words[j],inputs.len(),limits.len(),false).0 == 0;
+                assert(limit_at(plan.words[j],inputs@,limits@).is_none());
+            }
+            Some(words) => {
                 assert forall|j:int| 0 <= j < plan.used implies
                     limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some() by {
-                    assert(Some(args[j].range) == limit_at(plan.words[j],inputs@,limits@));
+                    assert(Some(words[j].range) == limit_at(plan.words[j],inputs@,limits@));
                 }
             }
-            return Some(args);
-        };
-        args[index] = validation_arg(plan.words[index],reads[index],plan.choice,inputs,limits,prior);
-        i = next;
+        }
     }
+    args
 }
 
 impl ValidationScope<'_> {
@@ -6523,12 +6519,24 @@ pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
 pub(crate) fn checked_wires(a: Atom, inputs: usize, table: &[[u16;64]]) -> Option<[u16;64]> {
     let (tag,n) = key(a);
     let (_, [source,address]) = generated_word::omega_read_at([tag,n,inputs as u64,table.len() as u64,1]);
+    if source == 0 { return None; }
+    Some(read_wire_word(a,(source,address),inputs,table))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires req.0 != 0, req == operand_request(a,inputs,table.len(),true),
+    ensures r == pins(a,table@), match a {
+        Atom::Temp(i) => r == table[i as int],
+        _ => pin_vector(a,r),
+    },
+))]
+fn read_wire_word(a: Atom, req: (u64,u64), inputs: usize, table: &[[u16;64]]) -> [u16;64] {
+    let _ = (a,inputs);
+    let (source,address) = req;
+    #[cfg(verus_keep_ghost)]
+    proof! { match a { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
     let (_, [literal,offset,value]) = generated_wiring::omega_pin_location([source,address]);
-    match source {
-        0 => return None,
-        3 => return Some(table[value as usize]),
-        _ => (),
-    }
+    if source == 3 { return table[value as usize]; }
     let mut out = [0u16;64];
     let mut i: usize = 0;
     while i < 64 {
@@ -6561,7 +6569,7 @@ pub(crate) fn checked_wires(a: Atom, inputs: usize, table: &[[u16;64]]) -> Optio
         }
         assert(ext_equal(out,actual));
     }
-    Some(out)
+    out
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7683,28 +7691,32 @@ verus! {
 fn wire_inputs(args: [Atom;4], used: usize, inputs: usize, table: &[[u16;64]])
     -> Option<[[u16;64];4]>
 {
-    let mut out = [[1u16;64];4];
-    let mut i = 0usize;
-    loop {
+    let read = |i: usize, req: (u64,u64)| {
         #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            i <= used, used <= 4,
-            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                wire_arg(#[trigger] args[j],inputs,table.len() as nat)
-                && out[j] == pins(args[j],table@)),
+        verus_builtin::requires([
+            verus_proof_expr!(i < used <= 4 && req.0 != 0
+                && req == operand_request(args[i as int],inputs,table.len(),true)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(used-i);
-        let Some((index,_,_,next)) = node_step(0,i,used,0) else { return Some(out) };
-        let a = args[index];
-        let Some(word) = checked_wires(a,inputs,table) else {
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(!wire_arg(args[i as int],inputs,table.len() as nat)); }
-            return None;
-        };
-        out[index] = word;
-        i = next;
+        verus_builtin::ensures(|out: [u16;64]| [
+            verus_proof_expr!(out == pins(args[i as int],table@)),
+        ]);
+        read_wire_word(args[i],req,inputs,table)
+    };
+    let out = map_operands(args,used,inputs,table.len(),true,[1u16;64],read);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if out.is_none() {
+            let i = choose|i:int| 0 <= i < used
+                && operand_request(#[trigger] args[i],inputs,table.len(),true).0 == 0;
+            assert(!wire_arg(args[i],inputs,table.len() as nat));
+        } else {
+            assert forall|i:int| 0 <= i < used implies wire_arg(#[trigger] args[i],inputs,table.len() as nat) by {
+                assert(operand_request(args[i],inputs,table.len(),true).0 != 0);
+            }
+        }
     }
+    out
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
