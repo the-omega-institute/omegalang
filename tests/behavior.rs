@@ -8114,15 +8114,17 @@ fn expression_reduction_owns_only_its_separators() {
                 assert_eq!(plan.next, c.position + expected.1);
                 for reply in 0..=3 {
                     for copy in 0..=2 {
-                        assert_eq!(plan.continuation(reply,copy), match (expected.0,reply,copy) {
-                            (Resume, _, _) | (Lane, 2, _) => 1,
-                            (Select(_) | Byte, _, _) | (Argument, 2, _) => 2,
-                            (Apply, _, _) => 3,
-                            (Start | Update, 2, _) => 4,
-                            (Start | Update, _, 0) => 6,
-                            (Start | Update, _, _) => 5,
-                            _ => 0,
-                        });
+                        let expected = match (expected.0,reply,copy) {
+                            (Resume, _, _) | (Lane, 2, _) => (1,1),
+                            (Select(_) | Byte, _, _) | (Argument, 2, _) => (2,1),
+                            (Apply, _, _) => (3,0),
+                            (Start | Update, 2, _) => (4,2),
+                            (Start | Update, _, 0) => (6,0),
+                            (Start | Update, _, _) => (5,0),
+                            _ => (0,0),
+                        };
+                        assert_eq!(plan.continuation(reply,copy), expected,
+                            "{text:?} in state {state}, flags {flags}, reply {reply}, copy {copy}");
                     }
                 }
             }

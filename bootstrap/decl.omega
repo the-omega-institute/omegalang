@@ -41,6 +41,15 @@ fn fold_scope(bits:U64,ready:U64,rows:U64,outer:U64) -> Reg[3]
     return [phase,select(bits==0,outer,bits),select(rows<=4095,1,0)];
 }
 
+// Apply the expression continuation to its scope. Keep the frame (0),
+// restore its parent (1), or also release the completed fold scope (2).
+fn exit_scope(route:U64) -> U64
+    witness(route=4) requires route<=6
+    ensures result==select(route==4,2,select(route<=2,select(1<=route,1,0),0))
+{
+    return select(route==4,2,select(route<=2,select(1<=route,1,0),0));
+}
+
 // State is the preceding action. Paths use 1..4, aliases 5..9,
 // annotations 10..26, a plain function 27. 28 ends and 29 rejects EOF.
 fn step(state:U64,look:U64,exports:U64) -> U64

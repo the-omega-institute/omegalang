@@ -417,10 +417,12 @@ For example, `select(3==4,7,0)` must return 0. Losing the comparison
 and using `<=` would return 7. [unwind](bootstrap/terminal.omega) uses the
 executed action and the register, call, or fold reply to select the next
 operation. It can read another operand, deliver the typed value, lower a
-request, or install the next fold accumulator. A byte lookup
-inside a fold closes its own frame. An intermediate fold update keeps the
-fold frame active. The final update restores the parent and releases both
-local names before the parent resumes. Verus checks that every successful
+request, or install the next fold accumulator. From that continuation,
+[exit_scope](bootstrap/decl.omega) selects the change to the frame and
+lexical scope. A byte lookup inside a fold closes its own frame. An
+intermediate fold update keeps the fold frame active. The final update
+restores the parent and releases both local names before the parent
+resumes. Verus checks that every successful
 closing action restores exactly one parent, only a completed fold
 releases the local scope, and the selected operation receives the
 matching value or request. Rust supplies the reply and moves its payload.

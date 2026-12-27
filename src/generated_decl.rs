@@ -117,6 +117,26 @@ pub fn omega_fold_scope(x: [u64; 4]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 6u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (2u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (4u64 as int) <= (x[0] as int) { 2u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (4u64 as int) { t2 as int } else { t1 as int };
+                r.1[0] == t3
+            },
+))]
+pub fn omega_exit_scope(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 6u64);
+    let t0 = if 1u64 <= x[0] { 1u64 } else { 0u64 };
+    let t1 = if x[0] <= 2u64 { t0 } else { 0u64 };
+    let t2 = if 4u64 <= x[0] { 2u64 } else { t1 };
+    let t3 = if x[0] <= 4u64 { t2 } else { t1 };
+    (true, [t3])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 25u64 && x[1] <= 6u64 && x[2] <= 4096u64,
     ensures r.0 == (true),
             r.0 ==> {
