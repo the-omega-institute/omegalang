@@ -5113,14 +5113,15 @@ verus! {
     requires (args.len() == 2 || args.len() == 4), 1 <= width <= 4096,
     ensures {
         let cmp = args.len() == 4;
-        let first = if cmp { pair_error(&args[3],&args[2],64) } else { None };
+        let arm = if cmp { 2int } else { 0 };
+        let first = if cmp { pair_error(&args[0],&args[1],64) } else { None };
         &&& (match r { Err(e) => Some(e), Ok(_) => None }) ==
-            (if first.is_some() { first } else { pair_error(&args[1],&args[0],width) })
+            (if first.is_some() { first } else { pair_error(&args[arm],&args[arm+1],width) })
         &&& r.is_ok() ==> {
             let (test,out) = r.unwrap();
             &&& test.is_some() == cmp
-            &&& test.is_some() ==> test.unwrap().typed_operands(&args[3],&args[2],64)
-            &&& out.typed_operands(&args[1],&args[0],width)
+            &&& test.is_some() ==> test.unwrap().typed_operands(&args[0],&args[1],64)
+            &&& out.typed_operands(&args[arm],&args[arm+1],width)
         }
     },
 ))]
@@ -5133,8 +5134,8 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
         verus_builtin::invariant([
             args.len() == 2 || args.len() == 4, 1 <= width, width <= 4096,
             verus_proof_expr!(match &test {
-                Some(p) => args.len() == 4 && p.typed_operands(&args[3],&args[2],64)
-                    && pair_error(&args[3],&args[2],64).is_none(),
+                Some(p) => args.len() == 4 && p.typed_operands(&args[0],&args[1],64)
+                    && pair_error(&args[0],&args[1],64).is_none(),
                 None => true,
             }),
         ]);
@@ -5156,19 +5157,19 @@ pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
         source@.0 == width, source@.1 == mode,
     ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
         match item {
-        EvalRequest::Apply(_,op,p) => pair_result(r,None,pair_error(&p[1],&p[0],width),
+        EvalRequest::Apply(_,op,p) => pair_result(r,None,pair_error(&p[0],&p[1],width),
             final(host)) && match r {
-            Ok(v) => v.reg == p[1].reg && v.bits == operand_width(&p[1],&p[0],width)
-                && v.lanes.len() == operand_count(&p[1],v.bits)
-                && chain(&p[1],&p[0],op,v.bits,final(host).bindings(),v.lanes@),
+            Ok(v) => v.reg == p[0].reg && v.bits == operand_width(&p[0],&p[1],width)
+                && v.lanes.len() == operand_count(&p[0],v.bits)
+                && chain(&p[0],&p[1],op,v.bits,final(host).bindings(),v.lanes@),
             Err(_) => true,
         },
-        EvalRequest::Select(_,eq,p) => pair_result(r,pair_error(&p[3],&p[2],64),
-            pair_error(&p[1],&p[0],width),final(host)) && match r {
+        EvalRequest::Select(_,eq,p) => pair_result(r,pair_error(&p[0],&p[1],64),
+            pair_error(&p[2],&p[3],width),final(host)) && match r {
             Ok(v) => {
-                let n = operand_count(&p[3],operand_width(&p[3],&p[2],64));
-                &&& v.reg == p[1].reg && v.bits == operand_width(&p[1],&p[0],width)
-                &&& v.lanes.len() == operand_count(&p[1],v.bits)
+                let n = operand_count(&p[0],operand_width(&p[0],&p[1],64));
+                &&& v.reg == p[2].reg && v.bits == operand_width(&p[2],&p[3],width)
+                &&& v.lanes.len() == operand_count(&p[2],v.bits)
                 &&& forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(final(host).bindings(),read)
                     && choice_input(&old(host).index_at_request(),&old(host).views_at_request(),read)
                     ==> selected_lanes(p,eq,n,read,v.lanes@)
@@ -5567,6 +5568,34 @@ fn take_operand(stack: &mut Vec<Value>, slot: u64) -> Value {
     value
 }
 
+// Bind the current value and the saved suffix to the chosen request slots.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(stack).len() >= if kind == 7 { 3usize } else { 1usize },
+    ensures match r {
+        (2,[Some(a),Some(b),None,None]) => kind != 7 && a == old(stack)@.last()
+            && b == value && final(stack)@ == old(stack)@.drop_last(),
+        (4,[Some(a),Some(b),Some(c),Some(d)]) => {
+            let saved = old(stack)@;
+            &&& kind == 7 && final(stack)@ == saved.take(saved.len()-3)
+            &&& a == saved[saved.len()-3] && b == saved[saved.len()-2]
+            &&& c == saved.last() && d == value
+        },
+        _ => false,
+    },
+))]
+fn request_operands(stack: &mut Vec<Value>, value: Value, kind: u64) -> (u64,[Option<Value>;4]) {
+    let [count,a,b,c,current,first,second,last] =
+        generated_word::omega_request_slots([stack.len() as u64,kind]).1;
+    let mut bound = [None,None,None,None];
+    bound[current as usize] = Some(value);
+    bound[first as usize] = Some(take_operand(stack,a));
+    if count == 4 {
+        bound[second as usize] = Some(take_operand(stack,b));
+        bound[last as usize] = Some(take_operand(stack,c));
+    }
+    (count,bound)
+}
+
 impl<'s> Expression<'s> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).valid(), frame.valid(old(self).parents.len() as int + 1), frame.held() == 0,
@@ -5771,8 +5800,8 @@ impl<'s> Expression<'s> {
                         }
                     },
                     ExprStep::Request(EvalRequest::Apply(pos,op,p)) => old(self).frame.pending == Some((op,pos))
-                        && final(self).frame.pending.is_none() && p[0] == value && *final(c) == *old(c)
-                        && old(self).saved.len() > 0 && p[1] == old(self).saved@.last()
+                        && final(self).frame.pending.is_none() && p[1] == value && *final(c) == *old(c)
+                        && old(self).saved.len() > 0 && p[0] == old(self).saved@.last()
                         && final(self).parents == old(self).parents && final(self).saved@ == old(self).saved@.drop_last()
                         && final(self).frame.work == old(self).frame.work
                         && final(self).frame.token == old(self).frame.token,
@@ -5826,8 +5855,8 @@ impl<'s> Expression<'s> {
                         let s = old(self).saved@;
                         &&& token == old(self).frame.token && eq == (old(self).frame.state == 14)
                         &&& s.len() >= 3 && final(self).saved@ == s.take(s.len()-3)
-                        &&& p[0] == value && p[1] == s[s.len()-1]
-                        &&& p[2] == s[s.len()-2] && p[3] == s[s.len()-3]
+                        &&& p[3] == value && p[2] == s[s.len()-1]
+                        &&& p[1] == s[s.len()-2] && p[0] == s[s.len()-3]
                     },
                     ExprStep::Request(EvalRequest::Read(token,query)) => {
                         let ts = old(c).tokens@;
@@ -5862,20 +5891,14 @@ impl<'s> Expression<'s> {
         let step = match action {
             Child::Fetch | Child::Return => unreachable!(),
             Child::Apply | Child::Select(_) => {
-                let stack = &mut self.saved;
-                let [count,a,b,d] = generated_word::omega_request_slots([
-                    stack.len() as u64,plan.kind,
-                ]).1;
-                let last = take_operand(stack,a);
-                let request = match (count,action) {
-                    (2,Child::Apply) => {
+                let (count,parts) = request_operands(&mut self.saved,value,plan.kind);
+                let request = match (count,action,parts) {
+                    (2,Child::Apply,[Some(left),Some(right),None,None]) => {
                         let (op, token) = f.pending.take().unwrap();
-                        EvalRequest::Apply(token,op,[value,last])
+                        EvalRequest::Apply(token,op,[left,right])
                     },
-                    (4,Child::Select(eq)) => {
-                        let prior = take_operand(stack,b);
-                        let first = take_operand(stack,d);
-                        EvalRequest::Select(f.token,eq,[value,last,prior,first])
+                    (4,Child::Select(eq),[Some(left),Some(right),Some(yes),Some(no)]) => {
+                        EvalRequest::Select(f.token,eq,[left,right,yes,no])
                     },
                     _ => unreachable!(),
                 };
@@ -10350,12 +10373,12 @@ verus! {
             && read(Atom::Const(1)) == 1 && read(Atom::Const(0)) == 0
     }
 
-    // Reduction pops the false arm first and the left comparison operand last.
+    // The prepared request keeps both pairs in source order.
     spec fn selected_lanes(p: [Value;4], equal: bool, n: int, read: spec_fn(Atom) -> u64,
             lanes: Seq<Atom>) -> bool {
-        let a = unsigned(p[3],read,n);
-        let b = unsigned(p[2],read,n);
-        let arm = if (if equal { a == b } else { a <= b }) { p[1] } else { p[0] };
+        let a = unsigned(p[0],read,n);
+        let b = unsigned(p[1],read,n);
+        let arm = if (if equal { a == b } else { a <= b }) { p[2] } else { p[3] };
         forall|i:int| 0 <= i < lanes.len() ==> read(#[trigger] lanes[i]) == read(word_at(arm,i))
     }
 
