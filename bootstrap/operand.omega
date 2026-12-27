@@ -224,12 +224,12 @@ fn result_header(pair:U64,stage:U64,mark:U64) -> Reg[6]
         select(result[0]==7,pair,select(result[0]==8,pair+1,select(result[0]==1,pair+1,0))),
         select(result[0]==0,select(stage==3,pair+2,pair),0),select(stage==3,1,0),
         select(result[0]==6,1,select(result[0]==7,2,select(result[0]==8,3,0))),
-        select(result[0]==7,0,1)]
+        select(result[0]==7,3,2)]
 {
     let action=select(stage==0,select(pair==1,6,7),select(stage==1,
         select(mark==5,7,5),select(stage==2,select(mark==3,8,0),select(mark==1,0,1))));
     let offset=select(action==7,pair,select(action==8,pair+1,select(action==1,pair+1,0)));
     let span=select(action==0,select(stage==3,pair+2,pair),0);
     let next=select(action==6,1,select(action==7,2,select(action==8,3,0)));
-    return [action,offset,span,select(stage==3,1,0),next,select(action==7,0,1)];
+    return [action,offset,span,select(stage==3,1,0),next,select(action==7,3,2)];
 }

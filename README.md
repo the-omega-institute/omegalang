@@ -1159,8 +1159,10 @@ duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64`
 in both positions the duplicate wins even when the final delimiter is missing.
 
 [Omega](bootstrap/terminal.omega) requests each continuation mark by
-position and category. Missing marks are zero. Rust reads only the
-requested category. A comma consumes one token, `) ->` two, and
+position and category. The [token rule](bootstrap/text.omega) selects
+the body, operand or header mark from the row supplied by Rust. A
+missing token supplies zero marks, and an unchecked span consumes
+only when enough tokens remain. A comma consumes one token, `) ->` two, and
 `) -> (bool,` five. A duplicate parameter or a malformed continuation
 leaves the cursor in place. [The declaration rule](bootstrap/decl.omega)
 checks the opening mark before the name and asks for the colon only

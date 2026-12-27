@@ -579,9 +579,9 @@ pub fn omega_fold_round(x: [u64; 10]) -> (bool, [u64; 7]) {
                 let t27 = if (t23 as int) <= (3u64 as int) { t26 as int } else { t25 as int };
                 let t28 = if (5u64 as int) <= (t23 as int) { t24 as int } else { t27 as int };
                 let t29 = if (t23 as int) <= (5u64 as int) { t28 as int } else { t27 as int };
-                let t30 = if (3u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
-                let t31 = if (x[0] as int) <= (3u64 as int) { t30 as int } else { 1u64 as int };
-                let t32 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { t31 as int };
+                let t30 = if (3u64 as int) <= (x[0] as int) { 3u64 as int } else { 2u64 as int };
+                let t31 = if (x[0] as int) <= (3u64 as int) { t30 as int } else { 2u64 as int };
+                let t32 = if (1u64 as int) <= (x[0] as int) { 3u64 as int } else { t31 as int };
                 let t33 = if (x[0] as int) <= (1u64 as int) { t32 as int } else { t31 as int };
                 r.1[0] == t23 && r.1[1] == t29 && r.1[2] == t33
             },
@@ -618,9 +618,9 @@ pub fn omega_signature(x: [u64; 3]) -> (bool, [u64; 3]) {
     let t27 = if t23 <= 3u64 { t26 } else { t25 };
     let t28 = if 5u64 <= t23 { t24 } else { t27 };
     let t29 = if t23 <= 5u64 { t28 } else { t27 };
-    let t30 = if 3u64 <= x[0] { 0u64 } else { 1u64 };
-    let t31 = if x[0] <= 3u64 { t30 } else { 1u64 };
-    let t32 = if 1u64 <= x[0] { 0u64 } else { t31 };
+    let t30 = if 3u64 <= x[0] { 3u64 } else { 2u64 };
+    let t31 = if x[0] <= 3u64 { t30 } else { 2u64 };
+    let t32 = if 1u64 <= x[0] { 3u64 } else { t31 };
     let t33 = if x[0] <= 1u64 { t32 } else { t31 };
     (true, [t23, t29, t33])
 }
