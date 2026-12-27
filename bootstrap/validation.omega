@@ -199,6 +199,27 @@ fn verdict(ok:U64,needs:U64,retried:U64) -> U64
     return select(needs==1,select(retried==1,0,2),ok);
 }
 
+// Inherited call requirements can request a transitive order proof.
+// Other local checks use the direct comparison only.
+fn check_kind(call:U64) -> U64
+    witness(call=1) requires call<=1
+    ensures result==select(call==1,7,8)
+{
+    return select(call==1,7,8);
+}
+
+// Read the two original endpoints in order, request evidence only
+// after both reads succeed, and accept only its affirmative reply.
+// Operations 0/1/2/3 reject, read, prove and accept.
+fn check_step(phase:U64,ready:U64) -> Reg[3]
+    witness(phase=1,ready=1) requires phase<=3 && ready<=1
+    ensures result==[select(phase==0,1,select(ready==0,0,select(phase<=1,1,phase))),
+        select(phase<=1,phase,0),select(phase<=2,phase+1,3)]
+{
+    return [select(phase==0,1,select(ready==0,0,select(phase<=1,1,phase))),
+        select(phase<=1,phase,0),select(phase<=2,phase+1,3)];
+}
+
 // Ordered passes over postconditions, fallback equalities, predicate
 // nodes, active premises, ordinary nodes and local bounds. Zero skips
 // a vacant pass. Active premises still apply to a body with only checks.

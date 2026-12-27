@@ -1883,7 +1883,7 @@ fn comparison(tag: u64) -> Comparison {
     ensures r == if call { 7u64 } else { 8u64 },
 ))]
 fn check_tag(call: bool) -> u64 {
-    if call { 7 } else { 8 }
+    generated_validation::omega_check_kind([call as u64]).1[0]
 }
 
 #[cfg(verus_keep_ghost)]
@@ -2667,6 +2667,17 @@ fn validation_verdict(state: Option<bool>, retried: bool) -> u64 {
     ]).1[0]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 3,
+    ensures r.0 == if phase == 0 { 1int } else if !ready { 0 } else if phase <= 1 { 1 } else { phase as int },
+        r.1 == if phase <= 1 { phase as int } else { 0 },
+        r.2 == if phase <= 2 { phase + 1 } else { 3 },
+))]
+fn check_step(phase: u64, ready: bool) -> (u64,usize,u64) {
+    let [action, slot, next] = generated_validation::omega_check_step([phase,ready as u64]).1;
+    (action, slot as usize, next)
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn limit_at(a: Atom, inputs: Seq<Interval>, limits: Seq<Interval>) -> Option<Interval> {
@@ -3335,6 +3346,74 @@ impl ValidationScope<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r ==> self.justified(check,inputs@,limits@),
+    ))]
+    fn check_bound(&self, check: Check, inputs: &[Interval], limits: &[Interval]) -> bool {
+        let ((a,b),origin) = check;
+        let ends = [a,b];
+        let mut bounds = [None,None];
+        let mut phase = 0;
+        let mut ready = true;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 3,
+                verus_proof_expr!(check == ((a,b),origin)),
+                verus_proof_expr!(ends[0] == a && ends[1] == b),
+                verus_proof_expr!(phase >= 1 ==> bounds[0] == limit_at(a,inputs@,limits@)),
+                verus_proof_expr!(phase >= 2 ==> bounds[0].is_some() && bounds[1] == limit_at(b,inputs@,limits@)),
+                verus_proof_expr!(phase == 1 ==> ready == bounds[0].is_some()),
+                verus_proof_expr!(phase == 2 ==> ready == bounds[1].is_some()),
+                verus_proof_expr!(phase == 3 && ready ==> self.justified(check,inputs@,limits@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(3-phase);
+            let (action,slot,next) = check_step(phase,ready);
+            match action {
+                0 => return false,
+                1 => {
+                    #[cfg(verus_keep_ghost)]
+                    let before: Ghost<[Option<Interval>;2]> = verus_exec_expr!(Ghost(bounds));
+                    let value = validation_limit(ends[slot],inputs,limits);
+                    bounds[slot] = value;
+                    ready = value.is_some();
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(phase <= 1 && slot == phase && next == phase + 1);
+                        assert(bounds[slot as int] == value);
+                        if phase == 0 {
+                            assert(ends[slot as int] == a);
+                            assert(bounds[0] == limit_at(a,inputs@,limits@));
+                        } else {
+                            assert(ends[slot as int] == b);
+                            assert(bounds[0] == before@[0]);
+                            assert(bounds[1] == limit_at(b,inputs@,limits@));
+                            assert(bounds[0].is_some());
+                        }
+                    }
+                }
+                2 => {
+                    let call = matches!(origin,Origin::Call);
+                    let (x,y) = (bounds[0].unwrap(),bounds[1].unwrap());
+                    ready = self.order_evidence(local_comparison(call),[(a,x),(b,y)],Interval { lo: 0, hi: 0 },
+                        inputs.len(),OrderSource::Check((a,b),call),&[]);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(bounds[0] == limit_at(a,inputs@,limits@) && bounds[1] == limit_at(b,inputs@,limits@));
+                        assert(ready ==> self.justified(check,inputs@,limits@)) by {
+                            reveal(ValidationScope::justified);
+                            reveal(ValidationScope::direct);
+                            reveal(ValidationScope::path);
+                        }
+                    }
+                }
+                _ => return true,
+            }
+            phase = next;
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_some() ==> r.unwrap() < checks.len(),
             forall|j:int| 0 <= j < (if r.is_some() { r.unwrap() as int } else { checks.len() as int })
                 ==> self.justified(#[trigger] checks[j],inputs@,limits@),
@@ -3353,20 +3432,7 @@ impl ValidationScope<'_> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(checks.len()-i);
             let Some((index,_,_,next)) = node_step(0,i,checks.len(),0) else { return None; };
-            let ((a,b),origin) = checks[index];
-            let call = matches!(origin,Origin::Call);
-            let Some(x) = validation_limit(a,inputs,limits) else { return Some(index); };
-            let Some(y) = validation_limit(b,inputs,limits) else { return Some(index); };
-            let plan = local_comparison(call);
-            let ok = self.order_evidence(plan,[(a,x),(b,y)],Interval { lo: 0, hi: 0 },
-                inputs.len(),OrderSource::Check((a,b),call),&[]);
-            if validation_verdict(Some(ok),false) != 1 { return Some(index); }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(self.justified(checks@[index as int],inputs@,limits@)) by {
-                    reveal(ValidationScope::justified);
-                }
-            }
+            if !self.check_bound(checks[index],inputs,limits) { return Some(index); }
             i = next;
         }
     }
