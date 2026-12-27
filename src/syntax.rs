@@ -7385,15 +7385,12 @@ impl<'a> Cursor<'a> {
         if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
         let Some(token) = self.witness_token(named,true)? else { return Ok((next,pos)); };
         let order = name_order(token.raw.as_bytes(), names[pos].as_bytes());
-        let (_, [error, span]) = generated_terminal::omega_label([
-            order, signature_mark(self.tokens,1,true),
-        ]);
+        let [action, offset] = generated_terminal::omega_label([order,0,0]).1;
+        if action == 1 { return Err(InputError::Name); }
+        let seen = signature_mark(self.tokens,offset as usize,true);
+        let [error, span] = generated_terminal::omega_label([order,1,seen]).1;
         if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
-        match error {
-            0 => Ok((next,pos)),
-            1 => Err(InputError::Name),
-            _ => Err(InputError::Mark(error)),
-        }
+        if error == 0 { Ok((next,pos)) } else { Err(InputError::Mark(error)) }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
