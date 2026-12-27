@@ -2888,6 +2888,32 @@ fn body_mark(ts: &[Token<'_>], i: usize) -> u64 {
     if i < ts.len() { ts[i].body } else { 0 }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires range.0 <= 32,
+    ensures {
+        let (at,end,split) = range;
+        let use_post = split <= at;
+        let (ts,i) = if use_post { post } else { body };
+        let mark = if i < ts.len() { ts[i as int].body } else { 0u64 };
+        let event = if end <= at { 0u64 } else if op > 39 { op }
+            else if op == mark { 2u64 } else { 1u64 };
+        &&& r[0] == event
+        &&& r[1] == if use_post { 1int } else { 0 }
+        &&& r[2] == if event >= 2 { at + 1 } else { at as int }
+    },
+))]
+fn procedure_instruction(range: (usize,usize,usize), op: u64,
+    body: (&[Token<'_>],usize), post: (&[Token<'_>],usize)) -> [u64; 3]
+{
+    let (at,end,split) = range;
+    let input = [at as u64,end as u64,split as u64,op,0,0];
+    let action = generated_tokens::omega_procedure_step(input).1;
+    if action[0] != 1 { return action; }
+    let (ts,i) = if action[1] == 1 { post } else { body };
+    let mark = body_mark(ts,i);
+    generated_tokens::omega_procedure_step([input[0],input[1],input[2],op,1,mark]).1
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)),
@@ -2927,9 +2953,8 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(len - i);
             let want = if i < len { code[i] } else { 0 };
-            let [event, _, next] = generated_tokens::omega_procedure_step([
-                i as u64, len as u64, len as u64, want, body_mark(ts, i), 0,
-            ]).1;
+            let [event, _, next] =
+                procedure_instruction((i,len,len),want,(ts,i),(&[],0));
             let error = match event {
                 0 => {
                     self.take(i, Slot::Span).unwrap();
@@ -3567,10 +3592,9 @@ impl Procedure {
         -> Result<Option<Phase>, (u64, &'a str)>
     {
         let op = self.code[self.at];
-        let (_, [event, saved, next]) = generated_tokens::omega_procedure_step([
-            self.at as u64, self.code[0], self.code[1], op,
-            body_mark(body.tokens, 0), body_mark(post.tokens, 0),
-        ]);
+        let [event, saved, next] = procedure_instruction(
+            (self.at,self.code[0] as usize,self.code[1] as usize),op,
+            (body.tokens,0),(post.tokens,0));
         self.at = next as usize;
         let c = if saved == 1 { post } else { body };
         match event {
@@ -4310,9 +4334,8 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases((26 - i,));
             let code = if i < codes.len() { codes[i] } else { 0 };
             let (split, offset, field) = loop_slot(i, code);
-            let [event, saved, next] = generated_tokens::omega_procedure_step([
-                i as u64, codes.len() as u64, split as u64, code, body_mark(body, i), body_mark(post, offset),
-            ]).1;
+            let [event, saved, next] = procedure_instruction(
+                (i,codes.len(),split),code,(body,i),(post,offset));
             let (ts, j) = if saved == 1 { (post, offset) } else { (body, i) };
             match event {
                 0 => {
