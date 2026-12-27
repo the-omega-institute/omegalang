@@ -40,19 +40,20 @@ fn probe(low:U64,mid:U64,high:U64,order:U64) -> Reg[3]
     return [select(order==2,mid+1,low),select(order==1,mid,high),same_name(1,order)];
 }
 
-// The original ordered key is first. Advance the rightmost operand
-// with an unused alternative, resetting only the following operands.
-fn next_view(p:Reg[4],last:Reg[4]) -> Reg[5]
-    witness(p=[0,0,0,1],last=[1,1,0,1])
+// Accept the first hit. On a miss, advance the rightmost operand with
+// an unused alternative, resetting only the following operands.
+fn next_view(p:Reg[4],last:Reg[4],hit:U64) -> Reg[5]
+    witness(p=[0,0,0,1],last=[1,1,0,1],hit=0)
     requires forall i in 0..4 => p[i]<=last[i] && last[i]<=1
-    ensures result==select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],
+    ensures result==select(hit==0,select(p[3]==last[3],select(p[2]==last[2],select(p[1]==last[1],
         [select(p[0]==last[0],1,0),1,0,0,0],[0,p[0],1,0,0]),
-        [0,p[0],p[1],1,0]),[0,p[0],p[1],p[2],1])
+        [0,p[0],p[1],1,0]),[0,p[0],p[1],p[2],1]),[2,0,0,0,0])
 {
     let a=[select(p[0]==last[0],1,0),1,0,0,0];
     let b=select(p[1]==last[1],a,[0,p[0],1,0,0]);
     let c=select(p[2]==last[2],b,[0,p[0],p[1],1,0]);
-    return select(p[3]==last[3],c,[0,p[0],p[1],p[2],1]);
+    let next=select(p[3]==last[3],c,[0,p[0],p[1],p[2],1]);
+    return select(hit==0,next,[2,0,0,0,0]);
 }
 
 // Binding errors take precedence over the lexical class and reserved name.
@@ -109,17 +110,6 @@ fn declaration(state:U64) -> U64
     let action=select(state==1,1,select(state==3,1,select(state==5,1,
         select(state==10,1,select(state==17,1,value)))));
     return action;
-}
-
-// In an expression a pair requires .1. Its .0 flag is read by the guard.
-fn projection(pair:U64, dot:U64, one:U64) -> U64
-    witness(pair=1,dot=1,one=1)
-    requires pair<=1 && dot<=1 && one<=1
-    ensures result==select(pair<=0,select(dot<=0,1,0),
-        select(dot==1,select(one==1,1,0),0))
-{
-    let field=select(dot==1,select(one==1,1,0),0);
-    return select(pair<=0,select(dot<=0,1,0),field);
 }
 
 // Validate each qualified component before considering its successor.

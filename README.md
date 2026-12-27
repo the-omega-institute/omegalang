@@ -297,9 +297,12 @@ pairs. Verus checks the loop and the returned slots against the index.
 An exact hit precedes a lookup in the frozen body or a new insertion.
 With a full table an existing sum still binds its original
 slot and retains its width check. [Omega](bootstrap/ssa.omega) probes a
-selection only on retry and borrows the projected slot on a hit.
-The proof assumes the supplied projections agree
-under evaluation and the index describes the current ordered nodes.
+selection only on retry. The [view rule](bootstrap/terminal.omega)
+accepts the first matching key, advances to the next available alternative
+on a miss, or ends the search when no alternative remains. Rust reads the
+index and borrows the slot selected by that rule. The proof assumes the
+supplied projections agree under evaluation and the index describes the
+current ordered nodes.
 
 An inlined check inherits its diagnostic. A bare premise becomes a call
 check. Rust looks up the exact pair of operands. Given that lookup,

@@ -7478,7 +7478,7 @@ fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;4] {
     ensures r == (if pair { dot && one } else { !dot }),
 ))]
 pub fn projection(pair: bool, dot: bool, one: bool) -> bool {
-    let (_, [ok]) = generated_terminal::omega_projection([pair as u64, dot as u64, one as u64]);
+    let (_, [ok]) = generated_operand::omega_projection([pair as u64, dot as u64, one as u64]);
     ok == 1
 }
 
@@ -9755,6 +9755,12 @@ impl Projections {
 
 type ViewPos = [u64; 4];
 
+enum ViewStep {
+    Advance(ViewPos),
+    Exhausted,
+    Found,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn view_rank(p: ViewPos) -> int {
@@ -9769,21 +9775,26 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires within_view(p,last),
-    ensures r.is_none() == (p == last),
-        r.is_some() ==> within_view(r.unwrap(),last) && view_rank(r.unwrap()) > view_rank(p),
-        forall|q:ViewPos| #[trigger] within_view(q,last) && view_rank(q) > view_rank(p) ==>
-            r.is_some() && view_rank(q) >= view_rank(r.unwrap()),
+    ensures match r {
+        ViewStep::Found => hit,
+        ViewStep::Exhausted => !hit && p == last,
+        ViewStep::Advance(next) => !hit && within_view(next,last) && view_rank(next) > view_rank(p)
+            && forall|q:ViewPos| #[trigger] within_view(q,last) && view_rank(q) > view_rank(p) ==>
+                view_rank(q) >= view_rank(next),
+    },
 ))]
-fn next_view(p: ViewPos, last: ViewPos) -> Option<ViewPos> {
-    let [end,a,b,c,d] = generated_terminal::omega_next_view([
-        p[0],p[1],p[2],p[3],last[0],last[1],last[2],last[3],
+fn next_view(p: ViewPos, last: ViewPos, hit: bool) -> ViewStep {
+    let [action,a,b,c,d] = generated_terminal::omega_next_view([
+        p[0],p[1],p[2],p[3],last[0],last[1],last[2],last[3],hit as u64,
     ]).1;
-    if end == 1 {
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(p,last)); }
-        None
-    } else {
-        Some([a,b,c,d])
+    match action {
+        2 => ViewStep::Found,
+        1 => {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(p,last)); }
+            ViewStep::Exhausted
+        }
+        _ => ViewStep::Advance([a,b,c,d]),
     }
 }
 
@@ -9930,27 +9941,32 @@ impl Projections {
                 yes: self.at(a[2],p[2]), no: self.at(a[3],p[3]),
             };
             let key = node.lookup_key();
-            if let Some(slot) = idx.get(&key) {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    let i = choose|i:int| 0 <= i < idx.entries().len() && idx.entries()[i] == (key,slot);
-                    assert(self.hit(idx,a,p,i));
-                    if body_slots(idx) {
-                        idx.capacity();
-                        assert(slot == i);
+            let slot = idx.get(&key);
+            let next = match next_view(p,last,slot.is_some()) {
+                ViewStep::Found => {
+                    let slot = slot.unwrap();
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let i = choose|i:int| 0 <= i < idx.entries().len() && idx.entries()[i] == (key,slot);
+                        assert(self.hit(idx,a,p,i));
+                        if body_slots(idx) {
+                            idx.capacity();
+                            assert(slot == i);
+                        }
+                        assert forall|read:spec_fn(Atom) -> u64| self.sound(read)
+                            && #[trigger] selection_rows(idx.entries(),read) implies read(Atom::Temp(slot)) ==
+                            (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }) by {
+                            assert(read(Atom::Temp(idx.entries()[i].1)) == selected_word(decode(key),read));
+                        }
                     }
-                    assert forall|read:spec_fn(Atom) -> u64| self.sound(read)
-                        && #[trigger] selection_rows(idx.entries(),read) implies read(Atom::Temp(slot)) ==
-                        (if read(a[0]) <= read(a[1]) { read(a[2]) } else { read(a[3]) }) by {
-                        assert(read(Atom::Temp(idx.entries()[i].1)) == selected_word(decode(key),read));
-                    }
+                    return Some(Atom::Temp(slot));
                 }
-                return Some(Atom::Temp(slot));
-            }
-            let Some(next) = next_view(p,last) else {
-                #[cfg(verus_keep_ghost)]
-                proof! { self.skip(idx,a,p,key,16); }
-                return None;
+                ViewStep::Exhausted => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { self.skip(idx,a,p,key,16); }
+                    return None;
+                }
+                ViewStep::Advance(next) => next,
             };
             #[cfg(verus_keep_ghost)]
             proof! { self.skip(idx,a,p,key,view_rank(next)); }

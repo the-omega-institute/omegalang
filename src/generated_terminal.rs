@@ -133,10 +133,17 @@ pub fn omega_probe(x: [u64; 4]) -> (bool, [u64; 3]) {
                 let t19 = if (1u64 as int) <= (t16 as int) { t12 as int } else { x[1] as int };
                 let t20 = if (1u64 as int) <= (t16 as int) { t13 as int } else { x[2] as int };
                 let t21 = if (1u64 as int) <= (t16 as int) { t14 as int } else { 1u64 as int };
-                r.1[0] == t17 && r.1[1] == t18 && r.1[2] == t19 && r.1[3] == t20 && r.1[4] == t21
+                let t22 = if (0u64 as int) <= (x[8] as int) { 1u64 as int } else { 0u64 as int };
+                let t23 = if (x[8] as int) <= (0u64 as int) { t22 as int } else { 0u64 as int };
+                let t24 = if (1u64 as int) <= (t23 as int) { t17 as int } else { 2u64 as int };
+                let t25 = if (1u64 as int) <= (t23 as int) { t18 as int } else { 0u64 as int };
+                let t26 = if (1u64 as int) <= (t23 as int) { t19 as int } else { 0u64 as int };
+                let t27 = if (1u64 as int) <= (t23 as int) { t20 as int } else { 0u64 as int };
+                let t28 = if (1u64 as int) <= (t23 as int) { t21 as int } else { 0u64 as int };
+                r.1[0] == t24 && r.1[1] == t25 && r.1[2] == t26 && r.1[3] == t27 && r.1[4] == t28
             },
 ))]
-pub fn omega_next_view(x: [u64; 8]) -> (bool, [u64; 5]) {
+pub fn omega_next_view(x: [u64; 9]) -> (bool, [u64; 5]) {
     assert!(x[0] <= x[4] && x[4] <= 1u64 && x[1] <= x[5] && x[5] <= 1u64 && x[2] <= x[6] && x[6] <= 1u64 && x[3] <= x[7] && x[7] <= 1u64);
     let t0 = if x[4] <= x[0] { 1u64 } else { 0u64 };
     let t1 = if x[0] <= x[4] { t0 } else { 0u64 };
@@ -160,7 +167,14 @@ pub fn omega_next_view(x: [u64; 8]) -> (bool, [u64; 5]) {
     let t19 = if 1u64 <= t16 { t12 } else { x[1] };
     let t20 = if 1u64 <= t16 { t13 } else { x[2] };
     let t21 = if 1u64 <= t16 { t14 } else { 1u64 };
-    (true, [t17, t18, t19, t20, t21])
+    let t22 = 1u64;
+    let t23 = if x[8] <= 0u64 { t22 } else { 0u64 };
+    let t24 = if 1u64 <= t23 { t17 } else { 2u64 };
+    let t25 = if 1u64 <= t23 { t18 } else { 0u64 };
+    let t26 = if 1u64 <= t23 { t19 } else { 0u64 };
+    let t27 = if 1u64 <= t23 { t20 } else { 0u64 };
+    let t28 = if 1u64 <= t23 { t21 } else { 0u64 };
+    (true, [t24, t25, t26, t27, t28])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -335,30 +349,6 @@ pub fn omega_declaration(x: [u64; 1]) -> (bool, [u64; 1]) {
     let t24 = if 1u64 <= x[0] { 1u64 } else { t23 };
     let t25 = if x[0] <= 1u64 { t24 } else { t23 };
     (true, [t25])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (1u64 as int) <= (x[2] as int) { 1u64 as int } else { 0u64 as int };
-                let t1 = if (x[2] as int) <= (1u64 as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (1u64 as int) <= (x[1] as int) { t1 as int } else { 0u64 as int };
-                let t3 = if (x[1] as int) <= (1u64 as int) { t2 as int } else { 0u64 as int };
-                let t4 = if (x[1] as int) <= (0u64 as int) { 1u64 as int } else { 0u64 as int };
-                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { t3 as int };
-                r.1[0] == t5
-            },
-))]
-pub fn omega_projection(x: [u64; 3]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64);
-    let t0 = if 1u64 <= x[2] { 1u64 } else { 0u64 };
-    let t1 = if x[2] <= 1u64 { t0 } else { 0u64 };
-    let t2 = if 1u64 <= x[1] { t1 } else { 0u64 };
-    let t3 = if x[1] <= 1u64 { t2 } else { 0u64 };
-    let t4 = if x[1] <= 0u64 { 1u64 } else { 0u64 };
-    let t5 = if x[0] <= 0u64 { t4 } else { t3 };
-    (true, [t5])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
