@@ -181,6 +181,25 @@ pub(crate) type Edge = (Atom,Atom);
 
 pub type NodeKey = [u64; 9];
 
+// Action 3 requests the item at the returned position. A reply is
+// encoded as one plus the comparison result, with zero for the initial request.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 2, reply <= 3, reply == 1 ==> at < usize::MAX,
+    ensures
+        r.1 == if reply == 1 { at + 1 } else { at as int },
+        r.0 == if (mode == 1 && a != b) || (mode == 2 && a == 0) { 1int }
+            else if reply >= 2 { reply - 1 }
+            else if r.1 >= a { if r.1 >= b { 0 } else { 1 } }
+            else if r.1 >= b { 2 } else { 3 },
+        r.0 == 3 ==> r.1 < a && r.1 < b,
+))]
+pub(crate) fn prefix_request(mode: u64, a: usize, b: usize, at: usize, reply: u64) -> (u64, usize) {
+    let [action, pos] = generated_expr::omega_prefix([
+        mode, a as u64, b as u64, at as u64, reply,
+    ]).1;
+    (action, pos as usize)
+}
+
 // Both symbol and node directories use the same ordered scan. Supply the
 // actual lengths separately so a zero word cannot impersonate the end.
 #[derive(Clone, Copy)]
@@ -206,12 +225,13 @@ impl OrderInput<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures i < self.length() ==> r == self.item(i as int),
+        requires i < self.length(),
+        ensures r == self.item(i as int),
     ))]
     fn get(self, i: usize) -> u64 {
         match self {
-            Self::Bytes(s) => if i < s.len() { s[i] as u64 } else { 0 },
-            Self::Words(s) => if i < s.len() { s[i] } else { 0 },
+            Self::Bytes(s) => s[i] as u64,
+            Self::Words(s) => s[i],
         }
     }
 }
@@ -228,22 +248,25 @@ impl OrderInput<'_> {
 ))]
 pub(crate) fn ordered_prefix(a: OrderInput<'_>, b: OrderInput<'_>) -> (u64,usize) {
     let (m,n) = (a.len(),b.len());
-    let mut i = 0;
+    let (mut action, mut i) = prefix_request(0, m, n, 0, 0);
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= m, i <= n,
+            i <= m, i <= n, action <= 3,
+            verus_proof_expr!(action == 3 ==> i < m && i < n),
+            verus_proof_expr!(action == 0 ==> i == m && i == n),
             verus_proof_expr!(m == a.length() && n == b.length()),
             verus_proof_expr!(forall|k:int| 0 <= k < i ==> #[trigger] a.item(k) == b.item(k)),
+            verus_proof_expr!(action == 1 ==> i < n && (i == m || a.item(i as int) < b.item(i as int))),
+            verus_proof_expr!(action == 2 ==> i < m && (i == n || b.item(i as int) < a.item(i as int))),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((m-i,));
+        verus_builtin::decreases((m-i, verus_proof_expr!(if action == 3 { 1int } else { 0int })));
+        if action != 3 { return (action,i); }
         let cmp = generated_terminal::omega_name_order([a.get(i), b.get(i)]).1[0];
-        let [order, step] = generated_expr::omega_prefix([
-            0, m as u64, n as u64, i as u64, cmp,
-        ]).1;
-        if step == 0 { return (order,i); }
-        i += step as usize;
+        let next = prefix_request(0, m, n, i, cmp + 1);
+        action = next.0;
+        i = next.1;
     }
 }
 

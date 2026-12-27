@@ -7342,6 +7342,40 @@ fn module_and_call_match_only_when_all_path_components_match() {
         assert_eq!(same_path(path,value),equal,"{s}");
         assert_eq!(same_path(value,path),equal,"{s}");
     }
+    assert!(same_path(&[], &[]));
+    assert!(!same_path(path, &[]));
+    assert!(!same_path(&[], path));
+}
+
+#[test]
+fn generated_prefix_requests_only_in_range_items() {
+    use column::prefix_request;
+    let program = front::parse(include_str!("../bootstrap/expr.omega")).unwrap();
+    let rule = program.iter().find(|f| f.name == "prefix").unwrap();
+    let circuit = finite::encode(rule).unwrap();
+    for (mode, left, right, at, reply, expected) in [
+        (0, 0, 0, 0, 0, (0, 0)),
+        (0, 0, 1, 0, 0, (1, 0)),
+        (0, 1, 0, 0, 0, (2, 0)),
+        (0, 2, 1, 0, 0, (3, 0)),
+        (0, 2, 1, 0, 1, (2, 1)),
+        (0, 2, 1, 0, 2, (1, 0)),
+        (0, 2, 1, 0, 3, (2, 0)),
+        (1, 2, 3, 0, 0, (1, 0)),
+        (1, 2, 2, 0, 1, (3, 1)),
+        (1, 2, 2, 1, 1, (0, 2)),
+        (1, 2, 2, 1, 2, (1, 1)),
+        (2, 0, 0, 0, 0, (1, 0)),
+        (2, 2, 2, 0, 0, (3, 0)),
+        (2, 2, 2, 1, 1, (0, 2)),
+        (2, 2, 2, 1, 2, (1, 1)),
+        (0, usize::MAX, usize::MAX, usize::MAX - 1, 1, (0, usize::MAX)),
+    ] {
+        let words = [mode, left as u64, right as u64, at as u64, reply];
+        assert_eq!(prefix_request(mode, left, right, at, reply), expected);
+        assert_eq!(circuit.observe(&words).unwrap(),
+            (true, vec![expected.0, expected.1 as u64]));
+    }
 }
 
 #[test]

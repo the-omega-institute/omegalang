@@ -582,24 +582,25 @@ impl<'a> Cursor<'a> {
         ==> #[trigger] a[k].raw.spec_bytes() == b[k].raw.spec_bytes()),
 ))]
 pub fn same_path(a: &[Token<'_>], b: &[Token<'_>]) -> bool {
-    let mut i = 0usize;
+    let (mut action, mut i) = prefix_request(1, a.len(), b.len(), 0, 0);
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= a.len(), i <= b.len(),
+            verus_proof_expr!(action == 3 ==> a.len() == b.len() && i < a.len()),
+            verus_proof_expr!(action == 0 ==> a.len() == b.len() && i == a.len()),
             verus_proof_expr!(forall|k: int| 0 <= k < i
                 ==> #[trigger] a[k].raw.spec_bytes() == b[k].raw.spec_bytes()),
+            verus_proof_expr!(action != 0 && action != 3 && a.len() == b.len()
+                ==> i < a.len() && a[i as int].raw.spec_bytes() != b[i as int].raw.spec_bytes()),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(a.len() - i);
-        let order = if i < a.len() && i < b.len() {
-            name_order(a[i].raw.as_bytes(), b[i].raw.as_bytes())
-        } else { 0 };
-        let [end, step] = generated_expr::omega_prefix([
-            1, a.len() as u64, b.len() as u64, i as u64, order,
-        ]).1;
-        if step == 0 { return end == 0; }
-        i += step as usize;
+        verus_builtin::decreases((a.len() - i, verus_proof_expr!(if action == 3 { 1int } else { 0int })));
+        if action != 3 { return action == 0; }
+        let order = name_order(a[i].raw.as_bytes(), b[i].raw.as_bytes());
+        let next = prefix_request(1, a.len(), b.len(), i, order + 1);
+        action = next.0;
+        i = next.1;
     }
 }
 
@@ -11949,25 +11950,25 @@ verus! {
         (s.len() > 0 && #[trigger] decimal_read(s@, 0, v as int)),
 ))]
 pub fn read_decimal(s: &[u8]) -> Option<u64> {
-    let mut i = 0;
+    let (mut action, mut i) = prefix_request(2, s.len(), s.len(), 0, 0);
+    if action == 1 { return None; }
     let mut acc = 0u64;
     #[cfg(verus_keep_ghost)]
     proof! { vstd::assert_seqs_equal!(s@.subrange(0, s@.len() as int), s@); }
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= s.len(),
+            i <= s.len(), s.len() > 0,
+            (action == 3 && i < s.len()) || (action == 0 && i == s.len()),
             verus_proof_expr!(forall|v: u64| #[trigger] decimal_read(s@, 0, v as int)
                 == decimal_read(s@.subrange(i as int, s@.len() as int), acc as int, v as int)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((s.len() - i,));
-        let byte = decl_byte(s,i) as u8;
+        if action == 0 { return Some(acc); }
+        let byte = s[i];
         let digit = decimal_step(acc, byte);
-        let [end, step] = generated_expr::omega_prefix([
-            2, s.len() as u64, s.len() as u64, i as u64, digit.is_none() as u64,
-        ]).1;
-        if end == 0 { return Some(acc); }
+        let (reply, next) = prefix_request(2, s.len(), s.len(), i, if digit.is_some() { 1 } else { 2 });
         #[cfg(verus_keep_ghost)]
         proof! {
             if i < s.len() {
@@ -11976,20 +11977,19 @@ pub fn read_decimal(s: &[u8]) -> Option<u64> {
                 vstd::assert_seqs_equal!(rest.drop_first(), s@.subrange(i + 1, s@.len() as int));
             }
         }
-        if step == 0 {
+        if reply == 1 {
             #[cfg(verus_keep_ghost)]
             proof! {
-                if s.len() > 0 {
-                    assert forall|v: u64| #[trigger] decimal_read(s@, 0, v as int) implies false by {
-                        let rest = s@.subrange(i as int, s@.len() as int);
-                        decimal_lower_bound(rest.drop_first(), 10 * acc + byte - 48, v as int);
-                    }
+                assert forall|v: u64| #[trigger] decimal_read(s@, 0, v as int) implies false by {
+                    let rest = s@.subrange(i as int, s@.len() as int);
+                    decimal_lower_bound(rest.drop_first(), 10 * acc + byte - 48, v as int);
                 }
             }
             return None;
         }
         acc = digit.unwrap();
-        i += step as usize;
+        action = reply;
+        i = next;
     }
 }
 
