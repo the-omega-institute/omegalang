@@ -11,12 +11,13 @@ fn source(tag:U64,value:U64,inputs:U64,prior:U64) -> U64
         select(tag==1,2,select(prior<=value,0,3)));
 }
 
-// OC01 has room for 1023 input words after its two constant wires.
-fn wire_source(tag:U64,value:U64,inputs:U64,prior:U64) -> U64
-    witness(tag=0,value=1023,inputs=1024,prior=0) requires tag<=2
-    ensures result==source(tag,value,select(inputs<=1023,inputs,1023),prior)
+// Read one operand. OC01 has room for 1023 input words after its two constants.
+fn read_at(tag:U64,value:U64,inputs:U64,prior:U64,wire:U64) -> Reg[2]
+    witness(tag=0,value=1023,inputs=1024,prior=0,wire=1) requires tag<=2 && wire<=1
+    ensures result==[source(tag,value,select(wire==0,inputs,select(inputs<=1023,inputs,1023)),prior),value]
 {
-    return source(tag,value,select(inputs<=1023,inputs,1023),prior);
+    let count=select(wire==0,inputs,select(inputs<=1023,inputs,1023));
+    return [source(tag,value,count,prior),value];
 }
 
 // Resolve a node, condition or result for inlining or proof generation.

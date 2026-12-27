@@ -11394,11 +11394,19 @@ verus! {
             actual(#[trigger] source[j],args@,temps@) == Some(r.unwrap()[j]),
 ))]
 fn call_words(source: [Atom;4], used: usize, args: &[Atom], temps: &[Atom]) -> Option<[Atom;4]> {
-    let mapped = bind_operands(source,source,used,Atom::Const(0),args,temps);
+    let literal = |word: u64| {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures(|value:Atom| [verus_proof_expr!(value == Atom::Const(word))]);
+        Atom::Const(word)
+    };
+    #[cfg(verus_keep_ghost)]
+    let expected = verus_exec_expr!(Ghost(Seq::new(4, |j:int| Atom::Const(rust_key(source[j]).1 as u64))));
+    let mapped = bind_operands(source,literal,used,Atom::Const(0),args,temps,#[cfg(verus_keep_ghost)] expected);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|j:int| 0 <= j < used implies
-            actual(#[trigger] source[j],args@,temps@) == operand_value(source[j],source[j],args@,temps@) by {
+            actual(#[trigger] source[j],args@,temps@) ==
+                operand_value(source[j],Atom::Const(rust_key(source[j]).1 as u64),args@,temps@) by {
             match source[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} }
         }
     }
@@ -12822,13 +12830,14 @@ verus! {
             requires
                 prior.formal_rows(names,params,false), input_type(ty),
                 names.len() == params.len() == prior.values.len() == prior.keys.len(),
-                self.keys@.drop_last() == prior.keys@, self.values@.drop_last() == prior.values@,
                 self.keys.len() == self.values.len() == params.len()+1,
+                self.keys@.drop_last() == prior.keys@, self.values@.drop_last() == prior.values@,
                 self.keys@.last()@ == name.spec_bytes(),
                 self.values@.last().reg == ty.reg, self.values@.last().bits == ty.bits,
                 self.values@.last().lanes.len() == 0,
             ensures self.formal_rows(names.push(name),params.push(ty),false),
         {
+            reveal(Symbols::<_>::formal_rows);
             let ps = params.push(ty);
             let ns = names.push(name);
             assert forall|i:int| 0 <= i < ps.len() implies {

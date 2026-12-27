@@ -2170,9 +2170,10 @@ output order. The independent kernel checks them against the circuits.
 
 If lowering a function with a selection fills the OC01 table and needs another wire, the compiler rebuilds once with [borrow_gates](bootstrap/column.omega). Comparisons in opposite directions share `NAND(x,y)` and both directional tests. Verus checks the outgoing borrow against `x < y + incoming`. Layouts that already fit keep their wire numbers. The 4096-bit `select(x<=y,7,y)` test uses 8,192 input wires and 53,571 gates, or 61,765 wires including the constants. The kernel checks the full circuit, witness and LRAT proof under the same limits.
 
-[Omega](bootstrap/body.omega) selects an input, a literal or a previously
-computed word for inline calls, interval checks, concrete proofs and
-circuit wiring. The 1,023-word input cap applies only to OC01.
+[Omega](bootstrap/word.omega) selects an input, a literal or a previously
+computed word and returns its address or value. Inline calls build a
+typed literal from that returned value, and concrete proofs use the
+same value as a machine word. The 1,023-word input cap applies only to OC01.
 [The pin location](bootstrap/wiring.omega) supplies the bit offset or the
 unchanged literal or table index. [Column operations](bootstrap/column.omega)
 assign individual wires. Parameter 0 ends at wire 66 and parameter 1 starts
