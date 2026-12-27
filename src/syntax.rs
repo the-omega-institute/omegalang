@@ -6011,18 +6011,20 @@ impl<'s> Expression<'s> {
                 std::mem::swap(&mut f.work, &mut work);
                 let Work::Argument(mut call, i) = work else { unreachable!() };
                 let (mark,next) = match call.schedule.next(call.callee) {
-                    Some(CallItem::Argument(mark,next)) => (mark,Some(next)),
-                    Some(CallItem::Close(mark)) => (mark,None),
+                    Some(CallItem::Argument(mark,next)) => (mark,next),
+                    Some(CallItem::Close(mark)) => (mark,0),
                     _ => unreachable!(),
                 };
                 let typed = value.typed(call.callee.params[i]);
-                match call_argument(typed.is_some(),mark,operand_mark(c.tokens.first())) {
+                let [action,consume,next,advance] =
+                    call_argument(typed.is_some(),mark,operand_mark(c.tokens.first()),next);
+                match action {
                     0 => return Err(ExprError::Argument(f.token,i,call.callee)),
                     1 => return Err(ExprError::Mark(mark,0)),
                     _ => {}
                 }
                 let v = typed.unwrap();
-                c.take(1,Slot::Span).unwrap();
+                c.take(consume as usize,Slot::Span).unwrap();
                 #[cfg(verus_keep_ghost)]
                 let prefix: Ghost<Seq<Atom>> = verus_exec_expr!(Ghost(call.args@));
                 call.args.extend_from_slice(&v.lanes);
@@ -6036,16 +6038,14 @@ impl<'s> Expression<'s> {
                         assert(call.args@[n+j] == v.lanes@[j]);
                     }
                 }
-                match next {
-                    Some(next) => {
-                        reply = 1;
-                        f.work = Work::Argument(call, next);
+                reply = advance;
+                match action {
+                    2 => {
+                        f.work = Work::Argument(call, next as usize);
                         ExprStep::NextArgument
                     }
-                    None => {
-                        reply = 2;
-                        ExprStep::Request(EvalRequest::Inline(f.token,call))
-                    }
+                    3 => ExprStep::Request(EvalRequest::Inline(f.token,call)),
+                    _ => unreachable!(),
                 }
             }
             Child::Start | Child::Update => {
@@ -6372,10 +6372,11 @@ impl Call {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == if !fits { 0int } else if want != seen { 1 } else { 2 },
+    ensures ext_equal(r, if !fits { [0u64,0,0,0] } else if want != seen { [1,0,0,0] }
+        else if want == 5 { [3,1,0,2] } else { [2,1,next as u64,1] }),
 ))]
-fn call_argument(fits: bool, want: u64, seen: u64) -> u64 {
-    generated_validation::omega_call_argument([fits as u64,want,seen]).1[0]
+fn call_argument(fits: bool, want: u64, seen: u64, next: usize) -> [u64;4] {
+    generated_validation::omega_call_argument([fits as u64,want,seen,next as u64]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

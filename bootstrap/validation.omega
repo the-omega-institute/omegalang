@@ -79,14 +79,16 @@ fn aligned(inputs:U64,words:U64,results:U64,slots:U64,bits:U64) -> U64
         select(slots<=64,select(1<=bits,select(bits<=4096,1,0),0),0),0),0),0);
 }
 
-// Reject an ill-typed argument before looking for its separator.
-fn call_argument(fits:U64,want:U64,seen:U64) -> U64
-    witness(fits=1,want=5,seen=8) requires fits<=1
-    ensures result==select(fits==0,0,select(want==seen,2,1))
+// Commit one typed argument. Separators and the continuation come from
+// the call schedule. Neither rejection consumes a token or appends words.
+fn call_argument(fits:U64,want:U64,seen:U64,next:U64) -> Reg[4]
+    witness(fits=1,want=5,seen=5,next=0) requires fits<=1
+    ensures result==select(fits==0,[0,0,0,0],select(want==seen,
+        select(want==5,[3,1,0,2],[2,1,next,1]),[1,0,0,0]))
 {
-    return select(fits==0,0,select(want==seen,2,1));
+    return select(fits==0,[0,0,0,0],select(want==seen,
+        select(want==5,[3,1,0,2],[2,1,next,1]),[1,0,0,0]));
 }
-
 // A non-trivial proof needs distinct input parameters and an intermediate.
 fn path_start(lo:Reg[2],hi:Reg[2],size:U64,looped:U64) -> U64
     witness(lo=[0,0],hi=[0,2],size=3,looped=0)
