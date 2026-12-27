@@ -1106,7 +1106,9 @@ before the unsupported comparison.
 
 The [pair rule](bootstrap/layout.omega) reports a width conflict before
 requesting literals. It asks for each unsized operand in source order
-and stops at the first out-of-range value. The
+and stops at the first out-of-range value. After both operands pass,
+the same rule requests storage resolution, then commits the pair or
+returns the storage error. The
 [return rule](bootstrap/body.omega) rejects computations in the detached
 fallback before asking for the declared shape. Once a fallback value
 has that shape, it checks each resulting word's source. Words added to
