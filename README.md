@@ -2656,10 +2656,13 @@ For example, `axis`, `axis0` and `axis1` occupy distinct slots.
 for arbitrary byte slices, including empty slices and embedded zeros.
 The symbol table keeps names and values in declaration order. Only the
 slot numbers are sorted. For parameters `z, a`, a lookup of `a` finds
-the first sorted entry and returns slot 2. Omega compares the bytes,
-narrows the search and decides slot availability. Verus checks the search
-against every stored name, preservation of earlier bindings on insertion
-and an unchanged table on a duplicate or a full table (4,096 names).
+the first sorted entry and returns slot 2. The [ordered search plan](bootstrap/delivery.omega)
+chooses the row and narrows the interval for names, SSA nodes and local
+checks. Local checks try the last row first. Rust supplies the midpoint
+and compares the requested keys. Verus checks that a hit returns the
+exact key and a miss gives the position between smaller and larger keys.
+Insertion preserves earlier bindings. A duplicate or a full table
+(4,096 names) leaves it unchanged.
 A missing binding never matches, even if the comparison buffer is empty.
 The generated [binding rule](bootstrap/terminal.omega) distinguishes an
 absent token, a name that shadows the active width, an invalid identifier,

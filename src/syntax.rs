@@ -239,37 +239,45 @@ impl<T> Symbols<T> {
         },
     ))]
     fn find(&self, key: &[u8]) -> Result<usize, usize> {
-        let (mut lo, mut hi) = (0usize, self.order.len());
-        while lo < hi {
+        let compare = |i: usize| {
             #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                lo <= hi, hi <= self.order.len(),
-                verus_proof_expr!(self.valid()),
-                verus_proof_expr!(forall|i:int| 0 <= i < lo ==> precedes(self.at(i), key@)),
-                verus_proof_expr!(forall|i:int| hi <= i < self.order.len() ==> precedes(key@, self.at(i))),
+            verus_builtin::requires([verus_proof_expr!(self.valid() && i < self.order.len())]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures(|r: u64| [
+                verus_proof_expr!(r <= 2 && r == relative_order(self.at(i as int) == key@,
+                    precedes(key@,self.at(i as int)),precedes(self.at(i as int),key@)))
             ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((hi-lo,));
-            let mid = (lo+hi)/2;
-            let row = self.order[mid] as usize;
-            let cmp = name_order(key, &self.keys[row]);
-            let [a,b,hit] = generated_terminal::omega_probe([
-                lo as u64,mid as u64,hi as u64,cmp,
-            ]).1;
-            if hit == 1 { return Ok(mid); }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|i:int| 0 <= i < a implies precedes(self.at(i), key@) by {
-                    if cmp == 2 && i < mid { name_transitive(self.at(i), self.at(mid as int), key@); }
+            let row = self.order[i] as usize;
+            name_order(key, &self.keys[row])
+        };
+        #[cfg(verus_keep_ghost)]
+        let side = verus_exec_expr!(Ghost(|i:usize| relative_order(self.at(i as int) == key@,
+            precedes(key@,self.at(i as int)),precedes(self.at(i as int),key@))));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:usize,j:usize| i < j < self.order.len() implies
+                ((#[trigger] (side@)(j) == 2 ==> #[trigger] (side@)(i) == 2)
+                && ((side@)(i) == 1 ==> (side@)(j) == 1)) by {
+                let a = self.at(i as int);
+                let b = self.at(j as int);
+                assert(precedes(a,b));
+                if (side@)(j) == 2 { name_transitive(a,b,key@); }
+                if (side@)(i) == 1 { name_transitive(key@,a,b); }
+            }
+        }
+        let found = locate_sorted(self.order.len(),false,compare,#[cfg(verus_keep_ghost)] side);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Err(p) = found {
+                assert forall|i:int| 0 <= i < p implies precedes(self.at(i),key@) by {
+                    assert((side@)(i as usize) == 2);
                 }
-                assert forall|i:int| b <= i < self.order.len() implies precedes(key@, self.at(i)) by {
-                    if cmp == 1 && mid < i { name_transitive(key@, self.at(mid as int), self.at(i)); }
+                assert forall|i:int| p <= i < self.order.len() implies precedes(key@,self.at(i)) by {
+                    assert((side@)(i as usize) == 1);
                 }
             }
-            lo = a as usize;
-            hi = b as usize;
         }
-        Err(lo)
+        found
     }
 
 
@@ -10338,50 +10346,45 @@ impl Checks {
         ensures r.is_none() == self.contains(k), r.is_some() ==> self.gap(k,r.unwrap() as int),
     ))]
     fn vacancy(&self, k: Edge) -> Option<usize> {
-        let rows = &self.order;
-        #[cfg(verus_keep_ghost)]
-        let sorted: Ghost<Seq<Check>> = verus_exec_expr!(Ghost(self.rows()));
-        let mut lo = 0;
-        let mut hi = rows.len();
-        while lo < hi {
+        let compare = |i: usize| {
             #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                self.valid(), lo <= hi, hi <= rows.len(),
-                verus_proof_expr!(rows@ == self.order@),
-                verus_proof_expr!(sorted@ == self.rows()),
-                verus_proof_expr!(forall|i:int| 0 <= i < lo ==> edge_before(#[trigger] sorted@[i].0,k)),
-                verus_proof_expr!(forall|i:int| hi <= i < rows.len() ==> edge_before(k,#[trigger] sorted@[i].0)),
+            verus_builtin::requires([verus_proof_expr!(self.valid() && i < self.order.len())]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures(|r: u64| [
+                verus_proof_expr!(r <= 2 && r == relative_order(self.rows()[i as int].0 == k,
+                    edge_before(k,self.rows()[i as int].0),edge_before(self.rows()[i as int].0,k)))
             ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((hi-lo,));
-            let mid = if hi == rows.len() { hi-1 } else { (lo+hi)/2 };
-            let index = rows[mid] as usize;
-            let cmp = edge_order(k,self.reasons[index].0);
-            let [a,b,hit] = generated_terminal::omega_probe([
-                lo as u64,mid as u64,hi as u64,cmp,
-            ]).1;
-            if hit == 1 {
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(self.rows()[mid as int].0 == k); }
-                return None;
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|i:int| 0 <= i < a implies edge_before(#[trigger] self.rows()[i].0,k) by {
-                    if cmp == 2 && i < mid { assert(edge_before(self.rows()[i].0,self.rows()[mid as int].0)); }
-                }
-                assert forall|i:int| b <= i < rows.len() implies edge_before(k,#[trigger] self.rows()[i].0) by {
-                    if cmp == 1 && mid < i { assert(edge_before(self.rows()[mid as int].0,self.rows()[i].0)); }
-                }
-            }
-            lo = a as usize;
-            hi = b as usize;
-        }
+            let index = self.order[i] as usize;
+            edge_order(k,self.reasons[index].0)
+        };
+        #[cfg(verus_keep_ghost)]
+        let side = verus_exec_expr!(Ghost(|i:usize| relative_order(self.rows()[i as int].0 == k,
+            edge_before(k,self.rows()[i as int].0),edge_before(self.rows()[i as int].0,k))));
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|i:int| 0 <= i < rows.len() implies #[trigger] self.rows()[i].0 != k by {}
+            assert forall|i:usize,j:usize| i < j < self.order.len() implies
+                ((#[trigger] (side@)(j) == 2 ==> #[trigger] (side@)(i) == 2)
+                && ((side@)(i) == 1 ==> (side@)(j) == 1)) by {
+                assert(edge_before(self.rows()[i as int].0,self.rows()[j as int].0));
+            }
         }
-        Some(lo)
+        let found = locate_sorted(self.order.len(),true,compare,#[cfg(verus_keep_ghost)] side);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            match found {
+                Ok(i) => { assert(self.rows()[i as int].0 == k); }
+                Err(p) => {
+                    assert forall|i:int| 0 <= i < p implies edge_before(#[trigger] self.rows()[i].0,k) by {
+                        assert((side@)(i as usize) == 2);
+                    }
+                    assert forall|i:int| p <= i < self.order.len() implies edge_before(k,#[trigger] self.rows()[i].0) by {
+                        assert((side@)(i as usize) == 1);
+                    }
+                    assert forall|i:int| 0 <= i < self.order.len() implies #[trigger] self.rows()[i].0 != k by {}
+                },
+            }
+        }
+        found.err()
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(

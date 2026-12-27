@@ -30,16 +30,6 @@ fn same_name(count:U64,order:U64) -> U64
     return select(count==0,0,select(order==0,1,0));
 }
 
-// A hit selects the existing entry. A miss keeps only the half that
-// can contain the query, including the gap at the end of that half.
-fn probe(low:U64,mid:U64,high:U64,order:U64) -> Reg[3]
-    witness(low=0,mid=1,high=2,order=1)
-    requires low<=mid && mid<=4095 && high<=4096 && order<=2
-    ensures result==[select(order==2,mid+1,low),select(order==1,mid,high),same_name(1,order)]
-{
-    return [select(order==2,mid+1,low),select(order==1,mid,high),same_name(1,order)];
-}
-
 // Accept the first hit. On a miss, advance the rightmost operand with
 // an unused alternative, resetting only the following operands.
 fn next_view(p:Reg[4],last:Reg[4],hit:U64) -> Reg[5]

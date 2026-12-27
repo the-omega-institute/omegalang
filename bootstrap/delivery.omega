@@ -162,3 +162,26 @@ fn guard_route(step:U64) -> Reg[2]
 {
     return [0,select(step==8,0,1)];
 }
+
+// A hit selects the existing entry. A miss keeps only the half that
+// can contain the query, including the gap at the end of that half.
+fn probe(low:U64,mid:U64,high:U64,order:U64) -> Reg[3]
+    witness(low=0,mid=1,high=2,order=1)
+    requires low<=mid && mid<=4095 && high<=4096 && order<=2
+    ensures result==[select(order==2,mid+1,low),select(order==1,mid,high),select(order==0,1,0)]
+{
+    return [select(order==2,mid+1,low),select(order==1,mid,high),select(order==0,1,0)];
+}
+
+// A zero span is complete. The local-check table tries its tail
+// before dividing the remaining interval. The host supplies the midpoint.
+fn search_row(low:U64,high:U64,end:U64,tail:U64,mid:U64) -> Reg[2]
+    witness(low=1,high=3,end=3,tail=1,mid=2)
+    requires low<=high && high<=end && tail<=1
+    ensures result==[select(low==high,0,1),
+        select(low==high,low,select(tail==1,select(high==end,select(high==0,1,high)-1,mid),mid))]
+{
+    let last=select(high==0,1,high)-1;
+    let row=select(tail==1,select(high==end,last,mid),mid);
+    return [select(low==high,0,1),select(low==high,low,row)];
+}
