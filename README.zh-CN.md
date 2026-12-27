@@ -616,7 +616,7 @@ Rust 写出、证明生成、有限电路与重放共用同一批有序 SSA 视�
 
 [trace_key](bootstrap/rewrite.omega) 读取同样的四对数，只为正文中的多字加减登记运算。它把运算种类和前三对数写入九字索引。第三对是传入位，用第四对填充位代替它会把进位不同的两次加法误当成一次。例如，两个形参都等于 MAX，各自加 1 时会分别记录。同一次加法的低字与进位即使相隔多个节点，也只记录一次。Rust 提供当前节点的位置和该键首次出现的位置。新键的两个位置相同。`trace_kind` 只在首次出现的位置更早时复用正文中这两条算术记录。遍历沿用函数验证入口的 4,096 节点上限。Verus 对整张表证明，标成重复当且仅当正文中已有同一运算和三个相同的有序来源。
 
-[row_test 和 row_loop](bootstrap/emit.omega) 与 [trace_node](bootstrap/rewrite.omega) 均返回九个字，依次为动作、值、记录数和两组「运算、左操作数、右操作数」。节点计算失败时记录数为零。守卫失败时仍须记录差额。[Rust](src/backend.rs) 按记录数从第一组开始依次追加。Verus 对照原始操作数独立核对记录顺序，以及倒计时实际使用的操作数。
+[row_test 和 row_loop](bootstrap/emit.omega) 与 [trace_node](bootstrap/rewrite.omega) 均返回九个字，依次为动作、值、记录数和两组「运算、左操作数、右操作数」。节点计算失败时记录数为零。守卫失败时仍须记录差额。[proof_cells](bootstrap/delivery.omega) 选择需要记录的项，按顺序给出各自的运算和操作数。[Rust](src/backend.rs) 存入这些记录。Verus 对照原始操作数独立核对记录顺序，以及倒计时实际使用的操作数。
 
 例如 [xor_site](bootstrap/rewrite.omega) 的见证在第一次选择时比较 6 和 5，取 6。MM0 和 MM1 都要先写 `5 - 6`，再写 `6 + 0`。如果两个文件同时交换顺序，内核依然可能接受改写后的证明，但它证明的运算顺序已经变了。
 
