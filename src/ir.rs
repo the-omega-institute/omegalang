@@ -1721,7 +1721,7 @@ pub type Compiled = Function<Vec<Check>>;
 ))]
 pub(crate) fn operand_source(a: Atom, inputs: usize, prior: usize) -> (u64,u64) {
     let (tag,n) = key(a);
-    let (_, [source]) = generated_body::omega_source([tag,n,inputs as u64,prior as u64]);
+    let (_, [source]) = generated_word::omega_source([tag,n,inputs as u64,prior as u64]);
     (source,n)
 }
 

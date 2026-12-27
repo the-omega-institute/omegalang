@@ -236,7 +236,7 @@ it checks full operand identities first. A direct match needs no table.
 A temporary operand may request its representative. If the representatives
 differ, an earlier sum can supply the remaining summand, as in `(x+y)-y`.
 A miss requests order evidence. Addition can go straight to arithmetic.
-[The source rule](bootstrap/body.omega) rejects undeclared inputs and
+[The source rule](bootstrap/word.omega) rejects undeclared inputs and
 references to future definitions before any of these requests. Verus also
 checks intervals and the source and offset used by a choice.
 
@@ -2196,8 +2196,10 @@ The call cursor holds the current phase and position. The
 a missing comma or closing parenthesis. For example,
 `cycle_axes(cycle_axes(p))` maps `[1,2,3]` to `[3,1,2]` without arithmetic
 nodes. An unused call still carries its preconditions and all checked arithmetic.
-[Omega](bootstrap/body.omega) selects both sources of each bound and
-distinguishes a call precondition from an inherited check. For example,
+[Omega](bootstrap/word.omega) admits all operands of a node, both ends of
+a bound, or a single result before Rust reads from the arguments and
+earlier temporaries. Padding is ignored. A precondition or inherited
+check keeps its original origin. For example,
 a caller may have computed `q` before inlining a body that computes
 `p` then `q`. Substituting `p<=q` must then check slot 1 against slot 0.
 [Verus](src/syntax.rs) checks the expansion loop from the closing
