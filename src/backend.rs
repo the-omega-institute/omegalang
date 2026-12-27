@@ -3048,14 +3048,17 @@ verus! {
 
 // Use the checked source for both the range and any defining node.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires limits.len() == prior.len(), source != 0,
-        source == operand_code(atom,inputs.len() as int,limits.len() as int),
+    requires limits.len() == prior.len(), read.0 != 0,
+        read.0 == operand_code(atom,inputs.len() as int,limits.len() as int),
+        read.1 as int == rust_key(atom).1,
     ensures binds_arg(r,atom,choice,prior@,inputs@,limits@),
 ))]
-fn validation_arg(atom: Atom, source: u64, choice: bool, inputs: &[Interval],
+fn validation_arg(atom: Atom, read: (u64,u64), choice: bool, inputs: &[Interval],
     limits: &[Interval], prior: &[Node]) -> Term
 {
-    let (_,slot) = key(atom);
+    let (source,slot) = read;
+    #[cfg(verus_keep_ghost)]
+    proof! { match atom { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
     let bound = read_source(source,slot,Interval { lo: slot, hi: slot },inputs,limits).unwrap();
     let (range,definition) = proof_range(source,bound,choice);
     let origin = if definition { Some(prior[slot as usize]) } else { None };
@@ -3090,8 +3093,9 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             prior.len() == limits.len(), i <= plan.used, plan.used <= 4,
-            verus_proof_expr!(forall|j:int| 0 <= j < plan.used ==> #[trigger] reads[j] != 0
-                && reads[j] == operand_code(plan.words[j],inputs.len() as int,limits.len() as int)),
+            verus_proof_expr!(forall|j:int| 0 <= j < plan.used ==> (#[trigger] reads[j]).0 != 0
+                && reads[j].0 == operand_code(plan.words[j],inputs.len() as int,limits.len() as int)
+                && reads[j].1 as int == rust_key(plan.words[j]).1),
             verus_proof_expr!(forall|j:int| 0 <= j < i ==>
                 binds_arg(#[trigger] args[j],plan.words[j],plan.choice,prior@,inputs@,limits@)),
             verus_proof_expr!(i <= 2 ==> args[2].range.hi == 0),

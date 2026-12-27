@@ -1,5 +1,15 @@
 module compiler::body;
 
+// Source: comparison result (0), cached lane (1), new projection (2).
+// Then request the comparison, width check and publication in that order.
+fn select_output(mode:U64) -> Reg[4]
+    witness(mode=3) requires 1<=mode && mode<=3
+    ensures result==[mode-1,select(mode==2,0,1),select(mode==1,0,1),select(mode==2,0,1)]
+{
+    let fresh=select(mode==2,0,1);
+    return [mode-1,fresh,select(mode==1,0,1),fresh];
+}
+
 // Only a single formal of the exact return type can carry loop state.
 // Return the state shape, the precondition mark and the body delimiter.
 fn opening(n:U64,first:Reg[3],out:Reg[3]) -> Reg[3]
