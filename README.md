@@ -260,8 +260,13 @@ claim denotes zero under the original node and representative semantics.
 initial input intervals and ordered checks, then formats the diagnostic.
 
 [Omega](bootstrap/validation.omega) selects the error class with the operation.
-Rust runs the instruction and stops on the first failed reply. Verus checks
-the selected table against the same definition and records replies for the
+Rust runs the instruction and stops on the first failed reply. The
+[local check rule](bootstrap/validation.omega) reads both original
+operands before requesting evidence. Inherited call requirements can
+use a transitive order path. Other local bounds use direct evidence.
+Verus checks the selected operands and the outcome against the original bound.
+
+Verus checks the selected table against the same definition and records replies for the
 proof only and follows the error through trace preparation to the proof
 writer for that function. For example, a witness of 1 can evaluate
 `select(x<=1,x,1)-1`, but x=0 underflows. The writer must reject the

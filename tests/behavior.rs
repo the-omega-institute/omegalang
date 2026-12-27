@@ -1279,6 +1279,24 @@ fn subtraction_and_local_checks_use_only_their_own_evidence() {
 }
 
 #[test]
+fn check_ranges_require_both_original_operands_before_using_evidence() {
+    use column::{Atom::{Param, Temp}, Interval, Origin, ValidationScope};
+    let pre = [(Param(0), Param(1)), (Param(1), Param(2))];
+    let scope = ValidationScope { pre: &pre, active: &[], prefix: 0, paired: false, looped: false };
+    let inputs = [Interval { lo: 0, hi: u64::MAX }; 3];
+    let path = (Param(0), Param(2));
+    let unavailable = (Temp(0), Temp(0));
+    assert_eq!(scope.validation_checks(&[(path, Origin::Call)], &inputs, &[]), None);
+    assert_eq!(scope.validation_checks(&[(path, Origin::Width)], &inputs, &[]), Some(0));
+    assert_eq!(scope.validation_checks(
+        &[(path, Origin::Call), (unavailable, Origin::Width)], &inputs, &[],
+    ), Some(1));
+    assert_eq!(scope.validation_checks(
+        &[((Param(0), Temp(0)), Origin::Call)], &inputs, &[],
+    ), Some(0));
+}
+
+#[test]
 fn admission_and_zero_links_preserve_first_failure_and_fallback_identity() {
     use column::{Atom::*, Node::*, Op::Sub, Countdown};
     let mut f = front::Function {
