@@ -4544,7 +4544,6 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), names.valid(),
             old(self).tokens.len() > 0, old(self).tokens[0].operand == 9,
-            operand_view(old(self).tokens@,view,3),
         ensures r.is_err() ==> *old(self) == *final(self),
             index_failure(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3)
                 == match r { Ok(_) => None, Err(e) => Some(e) },
@@ -4553,20 +4552,16 @@ impl<'a> Cursor<'a> {
                 && indexed_value(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3,r.unwrap()),
     ))]
     fn read_index<'v>(&mut self, names: &Visible<'_>, v: &'v Value,
-        view: [Option<&'a Token<'a>>;4],
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
         use ReferenceError::*;
         let ts = self.tokens;
-        let [_, key, tail, _] = view;
-        let (raw,mark) = match key { Some(t) => (t.raw,t.operand), None => ("",0) };
-        let (close,end) = match tail { Some(t) => (t.raw,t.operand), None => ("",0) };
         let mut request = [
             v.reg as u64, v.bits as u64, v.lanes.len() as u64, 0,
             match lane { Some((_,n)) => n, None => 0 },
             0, 0, usize::MAX as u64,
-            0, 0, 0, calls as u64, mode, pair as u64, ts.len() as u64, mark, end,
+            0, 0, 0, calls as u64, mode, pair as u64, ts.len() as u64, 0, 21,
         ];
         let [initial,_,_,_] = generated_operand::omega_index(request).1;
         match initial {
@@ -4574,6 +4569,11 @@ impl<'a> Cursor<'a> {
             13 => (),
             _ => unreachable!(),
         }
+        let key = requested_operand(ts,2);
+        let (raw,mark) = match key { Some(t) => (t.raw,t.operand), None => ("",0) };
+        #[cfg(verus_keep_ghost)]
+        proof! { reveal_strlit(""); }
+        request[15] = mark;
         let (kind,index,_) = names.resolve(raw,0,true,bound_spelling(raw,lane));
         let (vector,bits,count) = match index {
             Some(t) => (t.reg, t.bits, t.lanes.len()),
@@ -4588,6 +4588,13 @@ impl<'a> Cursor<'a> {
             let number = number_argument(raw.as_bytes(), binding);
             request[5] = number.is_some() as u64 + 1;
             request[6] = number.unwrap_or(0);
+            plan = generated_operand::omega_index(request).1;
+        }
+        let mut close = "";
+        if plan[0] == 14 {
+            let tail = requested_operand(ts,3);
+            if let Some(t) = tail { close = t.raw; }
+            request[16] = operand_mark(tail);
             plan = generated_operand::omega_index(request).1;
         }
         let [action,i,width,span] = plan;
@@ -4630,10 +4637,7 @@ impl<'a> Cursor<'a> {
             }
             2 => Ok(Operand::Word(Atom::Const(lane.unwrap().1),0)),
             3 => Err(ReferenceError::Scalar),
-            4 => {
-                let view = operand_tokens(self.tokens,3);
-                self.read_index(names,base.unwrap(),view,lane,binding,pair,calls,mode)
-            }
+            4 => self.read_index(names,base.unwrap(),lane,binding,pair,calls,mode),
             _ => Err(ReferenceError::Unbound),
         }
     }
@@ -5979,15 +5983,25 @@ impl<'a> Cursor<'a> {
     ))]
     fn byte_tail<'s>(&mut self, reg: bool, bits: u16) -> Result<&'a [u8],ExprError<'s>> {
         let ts = self.tokens;
-        let [first, arg, end, _] = operand_tokens(ts,3);
-        let comma = operand_mark(first);
-        let bytes = match arg { Some(t) => t.decoded.as_ref(), None => None };
-        let text = bytes.is_some();
-        let close = operand_mark(end);
-        let plan = operand_form(false);
-        let [code,span,offset] = generated_operand::omega_text_end([
-            reg as u64, bits as u64, comma, text as u64, close, plan[0], plan[1], plan[2],
-        ]).1;
+        let mut request = [reg as u64,bits as u64,21,2,21];
+        let mut plan = generated_operand::omega_text_end(request).1;
+        if plan[0] == 32 {
+            let mark = operand_mark(requested_operand(ts,1));
+            request[2] = if mark == 21 { 0 } else { mark };
+            plan = generated_operand::omega_text_end(request).1;
+        }
+        let mut bytes = None;
+        if plan[0] == 33 {
+            if let Some(arg) = requested_operand(ts,2) { bytes = arg.decoded.as_ref(); }
+            request[3] = bytes.is_some() as u64;
+            plan = generated_operand::omega_text_end(request).1;
+        }
+        if plan[0] == 34 {
+            let mark = operand_mark(requested_operand(ts,3));
+            request[4] = if mark == 21 { 0 } else { mark };
+            plan = generated_operand::omega_text_end(request).1;
+        }
+        let [code,span,offset] = plan;
         match code {
             1 => {
                 self.take(span as usize, Slot::Span).unwrap();
@@ -6370,26 +6384,6 @@ fn operand_mark(t: Option<&Token<'_>>) -> u64 {
     match t { Some(token) => token.operand, None => 0 }
 }
 
-#[cfg(verus_keep_ghost)]
-verus! {
-    spec fn operand_view<'a>(ts: Seq<Token<'a>>, r: [Option<&'a Token<'a>>;4], span: usize) -> bool {
-        forall|i:int| 0 <= i < 4 ==> {
-            let t = #[trigger] r[i];
-            &&& t.is_some() == (i < ts.len() && i < span)
-            &&& t.is_some() ==> *t.unwrap() == ts[i]
-        }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires ts.len() <= 4096, span <= 4,
-    ensures operand_view(ts@,r,span),
-))]
-fn operand_tokens<'a>(ts: &'a [Token<'a>], span: usize) -> [Option<&'a Token<'a>>;4] {
-    let [a,b,c,d] = generated_operand::omega_ahead([ts.len() as u64,span as u64]).1;
-    [operand_token(ts,a),operand_token(ts,b),operand_token(ts,c),operand_token(ts,d)]
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires stage <= 3, a <= 20,
     ensures
@@ -6472,20 +6466,29 @@ fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
-        let [first,second,_,_] = operand_tokens(&ts[i..],2);
-        let Some(head) = first else { return Err(PrefixError::Eof); };
+        let rest = &ts[i..];
+        let Some(head) = requested_operand(rest,1) else { return Err(PrefixError::Eof); };
         let name = head.raw;
+        let shadow = bound_spelling(name,binding) as u64;
+        let [request,_] = generated_terminal::omega_component([
+            head.kind,head.operand,shadow,7,0,i as u64,
+        ]).1;
+        match request {
+            0 => return Err(PrefixError::Identifier(name)),
+            2 => return Err(PrefixError::Shadow(name)),
+            5 => (),
+            _ => unreachable!(),
+        }
+        let second = requested_operand(rest,2);
         let (next, mark, look) = match second {
             Some(t) => (t.raw,t.operand,lead(t.raw.as_bytes())),
             None => ("",0,0),
         };
         let [action, end] = generated_terminal::omega_component([
-            head.kind, head.operand, bound_spelling(name, binding) as u64,
+            head.kind, head.operand, shadow,
             look, mark, i as u64,
         ]).1;
         match action {
-            0 => return Err(PrefixError::Identifier(name)),
-            2 => return Err(PrefixError::Shadow(name)),
             3 => return Ok((i, end as usize)),
             1 => {
                 #[cfg(verus_keep_ghost)]

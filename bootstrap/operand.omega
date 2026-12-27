@@ -39,27 +39,28 @@ fn form(folding:U64) -> Reg[3]
     return [8,select(folding==1,18,31),select(folding==1,19,5)];
 }
 
-// Complete byte(index,text) in grammar order. The first failing slot
-// selects its own diagnostic. Return the code, span and mark error offset.
-fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> Reg[3]
-    witness(reg=0,bits=8,comma=8,text=1,close=5,plan=[8,31,5])
-    requires reg<=1 && text<=1
-    ensures result[0]==select(scalar(reg,bits)==1,select(comma==plan[0],
-        select(text==1,select(close==plan[2],1,plan[2]),plan[1]),plan[0]),0)
+// Request the comma, text and close in order (32, 33 and 34).
+// A mark of 21 or text reply of 2 is unread. Zero means missing.
+fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64) -> Reg[3]
+    witness(reg=0,bits=8,comma=8,text=2,close=21)
+    requires reg<=1 && text<=2
+    ensures result[0]==select(scalar(reg,bits)==1,select(comma==21,32,select(comma==8,
+        select(text==2,33,select(text==1,select(close==21,34,select(close==5,1,5)),31)),8)),0)
         && result[1]==select(result[0]==1,3,0)
-        && result[2]==select(result[0]==plan[2],2,0)
+        && result[2]==select(result[0]==5,2,0)
 {
-    let end=select(close==plan[2],1,plan[2]);
-    let literal=select(text==1,end,plan[1]);
-    let suffix=select(comma==plan[0],literal,plan[0]);
+    let end=select(close==21,34,select(close==5,1,5));
+    let literal=select(text==2,33,select(text==1,end,31));
+    let suffix=select(comma==21,32,select(comma==8,literal,8));
     let code=select(scalar(reg,bits)==1,suffix,0);
-    return [code,select(code==1,3,0),select(code==plan[2],2,0)];
+    return [code,select(code==1,3,0),select(code==5,2,0)];
 }
 
 // decl.reference supplies the source: expanded lane (2), name (7) or
 // literal (6). Numeric replies are unread (0), missing (1) or found (2).
 // Action 13 requests a name after checking the indexed value's shape.
 // Action 12 requests a numeric reading only on the literal path.
+// Action 14 requests the closing token (unread mark 21).
 // Return the first error or read, slot, width and token count.
 fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:U64,
     vector:U64,width:U64,count:U64,calls:U64,mode:U64,pair:U64,left:U64,mark:U64,end:U64) -> Reg[4]
@@ -72,18 +73,19 @@ fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:
             select(reg==1,select(scalar(vector,width)==1,
                 select(select(calls==1,1,select(mode==3,1,0))==1,
                 select(select(pair==1,select(mark==14,1,0),0)==1,7,
-                    select(end==10,select(count==1,3,4),8)),5),4),4),
-            select(source==2,select(end==10,select(slots<=result[1],9,1),8),
+                    select(end==10,select(count==1,3,4),select(end==21,14,8))),5),4),4),
+            select(source==2,select(end==10,select(slots<=result[1],9,1),select(end==21,14,8)),
                 select(left<=1,10,select(num==0,12,select(num==1,6,select(value<=limit,
-                    select(end==10,select(slots<=result[1],9,1),8),11))))))))
+                    select(end==10,select(slots<=result[1],9,1),select(end==21,14,8)),11))))))))
         && result[3]==select(result[0]==1,3,select(result[0]==3,3,0))
 {
     let pos=select(source==2,lane,value);
-    let fixed=select(end==10,select(slots<=pos,9,1),8);
+    let close=select(end==21,14,8);
+    let fixed=select(end==10,select(slots<=pos,9,1),close);
     let literal=select(left<=1,10,select(num==0,12,select(num==1,6,select(value<=limit,fixed,11))));
     let ok=select(calls==1,1,select(mode==3,1,0));
     let dot=select(pair==1,select(mark==14,1,0),0);
-    let arg=select(dot==1,7,select(end==10,select(count==1,3,4),8));
+    let arg=select(dot==1,7,select(end==10,select(count==1,3,4),close));
     let named=select(reg==1,select(scalar(vector,width)==1,select(ok==1,arg,5),4),4);
     let action=select(scalar(reg,bits)==1,0,
         select(source==0,13,select(source==7,named,select(source==2,fixed,literal))));
@@ -234,15 +236,4 @@ fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]
     let expected=select(pair<=select(close==5,1,0),bad,5);
     let span=select(head==3,pair+2,pair);
     return [expected,select(expected==1,pair+1,0),select(expected==0,span,0),given];
-}
-
-// Read only the available slots in the requested operand span.
-// Zero is a missing token, even when a real token has mark zero.
-fn ahead(n:U64,span:U64) -> Reg[4]
-    witness(n=3,span=2) requires n<=4096 && span<=4
-    ensures result==[select(1<=n,select(1<=span,1,0),0),select(2<=n,select(2<=span,2,0),0),
-        select(3<=n,select(3<=span,3,0),0),select(4<=n,select(4<=span,4,0),0)]
-{
-    return [select(1<=n,select(1<=span,1,0),0),select(2<=n,select(2<=span,2,0),0),
-        select(3<=n,select(3<=span,3,0),0),select(4<=n,select(4<=span,4,0),0)];
 }

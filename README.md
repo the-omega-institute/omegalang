@@ -313,7 +313,7 @@ lexical class and caller context. It chooses the prefix and its length together.
 width wins first. `select(x`, `byte(x` and `fold(i in` consume the opening
 parenthesis with the name. `fold(x)` can still call a function. In
 `m::select(x`, the [path rule](bootstrap/terminal.omega) checks the name
-of each component before its separator. `select +` reads a name.
+of each component before requesting its separator. `select +` reads a name.
 Rust supplies the actual tokens and commits the chosen span once.
 
 The [literal rule](bootstrap/layout.omega) requests the left token first.
@@ -2185,9 +2185,11 @@ The [Omega lookahead rule](bootstrap/vocabulary.omega) requests the second
 mark and exact separator only when the head needs them. An unqualified
 paired result projection can request the third mark and a fold opener can
 request the fourth. A plain numeric token only looks for a shift marker.
-The [operand window rule](bootstrap/operand.omega) limits qualified path
-components to two slots and index and text tails to three. A zero slot means
-no token. For example, the fourth token distinguishes `fold(i in` from a
+The [operand tail rules](bootstrap/operand.omega) request each slot after
+the checks for the preceding fields. A scalar subscript stops before
+the index token. An invalid index stops before its closing bracket.
+For a byte expression, an invalid comma stops before the text token, and
+invalid text stops before the closing parenthesis. The fourth token distinguishes `fold(i in` from a
 call starting with `fold(i`. The [literal rule](bootstrap/layout.omega)
 reports an invalid value before a missing shift amount. For `byte(i,"AB"]`
 the text rule points to `]` and consumes none of the suffix.
