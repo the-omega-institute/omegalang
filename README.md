@@ -1062,6 +1062,15 @@ In a precondition, `x == missing` fails at `==`. In an ordinary or
 successful postcondition, `result < missing` reports the unknown name
 before the unsupported comparison.
 
+The [pair rule](bootstrap/layout.omega) reports a width conflict before
+requesting literals. It asks for each unsized operand in source order
+and stops at the first out-of-range value. The
+[return rule](bootstrap/body.omega) rejects computations in the detached
+fallback before asking for the declared shape. Once a fallback value
+has that shape, it checks each resulting word's source. Words added to
+pad a scalar are zero. For example, a returned 7 widened to 128 bits
+still produces `[7, 0]`.
+
 [Verus](src/syntax.rs) checks the operator at the actual cursor, the
 positions on either side, the default width and the order of both values
 passed to pairing. The expression evaluator supplies each value or the

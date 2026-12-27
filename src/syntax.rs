@@ -8209,6 +8209,18 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 2,
+    ensures r == if width == 0 { 0int } else if !fit { 1 }
+        else if phase == 0 && left == 0 { 2 }
+        else if phase <= 1 && right == 0 { 3 } else { 4 },
+))]
+fn pair_fit(width: u16, left: u16, right: u16, phase: u64, fit: bool) -> u64 {
+    generated_layout::omega_pair_fit([
+        width as u64,left as u64,right as u64,phase,fit as u64,
+    ]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= default <= 4096,
     ensures
         (match r { Err(e) => Some(e), Ok(_) => None }) == pair_error(left,right,default),
@@ -8226,9 +8238,17 @@ pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Resul
     ]).1[0];
     if bits == 0 { return Err(2); }
     let target = expression_type(left.ty(), right.ty(), bits as u16);
-    let first = literals_fit(true, left.bits, target.bits, &left.lanes);
-    let fits = literals_fit(first, right.bits, target.bits, &right.lanes);
-    let (path, count, a, b) = resolve(left.ty(), right.ty(), target, fits);
+    let mut action = pair_fit(target.bits,left.bits,right.bits,0,true);
+    if action == 2 {
+        let fit = literals_fit(true,left.bits,target.bits,&left.lanes);
+        action = pair_fit(target.bits,left.bits,right.bits,1,fit);
+    }
+    if action == 3 {
+        let fit = literals_fit(true,right.bits,target.bits,&right.lanes);
+        action = pair_fit(target.bits,left.bits,right.bits,2,fit);
+    }
+    if action < 2 { return Err(action); }
+    let (path, count, a, b) = resolve(left.ty(), right.ty(), target, true);
     if path < 4 { return Err(path); }
     Ok(Pair { left, right, plans: (a, b), bits: target.bits, count })
 }
@@ -8288,16 +8308,15 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (!fail || all_available(words@)),
+    ensures r == all_available(words@),
 ))]
-fn available_words(fail: bool, words: &[Atom]) -> bool {
-    let end = generated_wiring::omega_available([0, 0, fail as u64, words.len() as u64]).1[2] as usize;
+fn available_words(words: &[Atom]) -> bool {
+    let end = words.len();
     let mut i = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= end, end <= words.len(),
-            verus_proof_expr!(end == if fail { words.len() } else { 0usize }),
+            i <= end, end == words.len(),
             verus_proof_expr!(forall|j:int| 0 <= j < i ==> available_word(#[trigger] words@[j])),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -8306,6 +8325,16 @@ fn available_words(fail: bool, words: &[Atom]) -> bool {
         if !fallback_source(words[slot]) { return false; }
         i = next;
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires shape <= 2, ready <= 2,
+    ensures r == if fail && nodes != 0 { 2int } else if shape == 2 { 5 }
+        else if !fail { if shape == 1 { 1 } else { 4 } }
+        else if shape != 1 { 3 } else if ready == 2 { 6 } else if ready == 1 { 1 } else { 3 },
+))]
+fn return_action(fail: bool, nodes: usize, shape: u64, ready: u64) -> u64 {
+    generated_body::omega_returned([fail as u64,nodes as u64,shape,ready]).1[0]
 }
 
 impl Value {
@@ -8321,11 +8350,47 @@ impl Value {
             !fail && r.is_err() ==> matches!(r,Err(ReturnError::Shape)),
     ))]
     pub(crate) fn returned(self, ty: Type, fail: bool, nodes: usize) -> Result<Self,ReturnError> {
-        let ready = available_words(fail, &self.lanes);
+        if return_action(fail,nodes,2,2) == 2 { return Err(ReturnError::Computation); }
         let shaped = self.typed(ty);
-        let code = generated_body::omega_returned([
-            fail as u64, nodes as u64, shaped.is_some() as u64, ready as u64,
-        ]).1[0];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Some(out) = &shaped {
+                assert(output_words(self,ty,*out));
+                assert(forall|i:int| 0 <= i < out.lanes.len() ==> out.lanes@[i] == word_at(self,i));
+            }
+        }
+        let probe = return_action(fail,nodes,shaped.is_some() as u64,2);
+        let code = if probe == 6 {
+            let out = shaped.as_ref().unwrap();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(output_words(self,ty,*out));
+                assert(forall|i:int| 0 <= i < out.lanes.len() ==> out.lanes@[i] == word_at(self,i));
+            }
+            let ready = available_words(&out.lanes);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.lanes.len() <= out.lanes.len());
+                if all_available(self.lanes@) {
+                    assert forall|i:int| 0 <= i < out.lanes.len() implies
+                        available_word(#[trigger] out.lanes@[i]) by
+                    {
+                        assert(out.lanes@[i] == word_at(self,i));
+                        if i < self.lanes.len() { assert(out.lanes@[i] == self.lanes@[i]); }
+                        else { assert(out.lanes@[i] == Atom::Const(0)); }
+                    }
+                }
+                if all_available(out.lanes@) {
+                    assert forall|i:int| 0 <= i < self.lanes.len() implies
+                        available_word(#[trigger] self.lanes@[i]) by
+                    {
+                        assert(out.lanes@[i] == word_at(self,i));
+                        assert(self.lanes@[i] == out.lanes@[i]);
+                    }
+                }
+            }
+            return_action(fail,nodes,1,ready as u64)
+        } else { probe };
         match code {
             1 => {
                 let out = shaped.unwrap();
