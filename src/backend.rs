@@ -6368,7 +6368,7 @@ pub(crate) fn operand_wires(a: Atom, table: &[[u16;64]]) -> [u16;64] {
 ))]
 pub(crate) fn checked_wires(a: Atom, inputs: usize, table: &[[u16;64]]) -> Option<[u16;64]> {
     let (tag,n) = key(a);
-    let (_, [source]) = generated_body::omega_wire_source([tag,n,inputs as u64,table.len() as u64]);
+    let (_, [source]) = generated_word::omega_wire_source([tag,n,inputs as u64,table.len() as u64]);
     let (_, [literal,offset,value]) = generated_wiring::omega_pin_location([source,n]);
     match source {
         0 => return None,

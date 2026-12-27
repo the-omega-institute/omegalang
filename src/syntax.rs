@@ -6214,8 +6214,14 @@ fn call_argument(fits: bool, want: u64, seen: u64) -> u64 {
     ensures r == actual(atom,args@,temps@),
 ))]
 pub fn call_source(atom: Atom, args: &[Atom], temps: &[Atom]) -> Option<Atom> {
-    let (source,n) = operand_source(atom,args.len(),temps.len());
-    read_source(source,n,atom,args,temps)
+    let source = [atom;4];
+    let words = call_words(source,1,args,temps)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(source[0] == atom);
+        assert(actual(source[0],args@,temps@) == Some(words[0]));
+    }
+    Some(words[0])
 }
 
 type CallBound = (Edge, Option<Origin>);
@@ -6234,14 +6240,9 @@ verus! {
 ))]
 fn call_bound(b: CallBound, args: &[Atom], temps: &[Atom]) -> Option<CallBound> {
     let ((x, y), reason) = b;
-    let (lt, l) = key(x);
-    let (rt, r) = key(y);
-    let (_, [left, right, origin]) = generated_body::omega_obligation([
-        lt, l, rt, r, args.len() as u64, temps.len() as u64, reason.is_some() as u64,
-    ]);
-    if origin == 0 { return None; }
-    Some(((read_source(left,l,x,args,temps)?, read_source(right,r,y,args,temps)?),
-        if origin == 1 { None } else { reason }))
+    let zero = Atom::Const(0);
+    let [left,right,_,_] = call_words([x,y,zero,zero],2,args,temps)?;
+    Some(((left,right),reason))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10805,6 +10806,14 @@ verus! {
         }
     }
 
+    spec fn inline_code(a: Atom, inputs: int, prior: int) -> u64 {
+        match a {
+            Atom::Param(i) => if i < inputs { 1 } else { 0 },
+            Atom::Const(_) => 2,
+            Atom::Temp(i) => if i < prior { 3 } else { 0 },
+        }
+    }
+
     pub open spec fn applied(node: Node, args: Seq<Atom>, temps: Seq<Atom>) -> Option<Node> {
         match node {
             Node::Binary(op, a, b) => {
@@ -10833,33 +10842,56 @@ verus! {
     }
 }
 
-// Substitute only the live prefix, using the same walk as validation and wiring.
+// Admit the entire row before binding its live prefix.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires used <= 4,
+    requires 1 <= used <= 4,
     ensures
         r.is_none() ==> exists|j:int| 0 <= j < used && actual(#[trigger] source[j],args@,temps@).is_none(),
         r.is_some() ==> forall|j:int| 0 <= j < used ==>
             actual(#[trigger] source[j],args@,temps@) == Some(r.unwrap()[j]),
 ))]
 fn call_words(source: [Atom;4], used: usize, args: &[Atom], temps: &[Atom]) -> Option<[Atom;4]> {
+    let row = operand_record([
+        used as u64, args.len() as u64, temps.len() as u64, 0,0,0,0,0,0,0,0,
+    ],source);
+    let (_, [a,b,c,d,ok]) = generated_word::omega_inline_row(row);
+    let reads = [a,b,c,d];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < 4 implies #[trigger] reads[j] ==
+            if j < used { inline_code(source[j],args.len() as int,temps.len() as int) } else { 2u64 } by {
+            if j < used { match source[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
+        }
+        if ok == 0 {
+            let j = if a == 0 { 0int } else if b == 0 { 1 } else if c == 0 { 2 } else { 3 };
+            assert(reads[j] == 0 && j < used);
+            assert(actual(source[j],args@,temps@).is_none());
+        }
+    }
+    if ok == 0 { return None; }
     let mut mapped = source;
     let mut i = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= used, used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < used ==>
+                #[trigger] reads[j] != 0),
+            verus_proof_expr!(forall|j:int| 0 <= j < used ==> match #[trigger] source[j] {
+                Atom::Param(i) => reads[j] == (if i < args.len() { 1int } else { 0 }),
+                Atom::Const(_) => reads[j] == 2,
+                Atom::Temp(i) => reads[j] == (if i < temps.len() { 3int } else { 0 }),
+            }),
             verus_proof_expr!(forall|j:int| 0 <= j < i ==>
                 actual(#[trigger] source[j],args@,temps@) == Some(mapped[j])),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((used-i,));
         let Some((index,_,_,next)) = node_step(0,i,used,0) else { return Some(mapped) };
-        let Some(word) = call_source(source[index],args,temps) else {
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(actual(source[i as int],args@,temps@).is_none()); }
-            return None;
-        };
-        mapped[index] = word;
+        let literal = source[index];
+        let (_, slot) = key(literal);
+        let got = read_source(reads[index],slot,literal,args,temps);
+        mapped[index] = got.unwrap();
         i = next;
     }
 }
