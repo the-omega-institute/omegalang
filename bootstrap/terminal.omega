@@ -111,15 +111,6 @@ fn declaration(state:U64) -> U64
     return action;
 }
 
-// The request for a shift follows the left source, EOF and right source checks.
-fn literal(left:U64,span:U64,has:U64,right:U64) -> U64
-    witness(left=1,span=3,has=1,right=2) requires has<=1
-    ensures result==select(left==0,0,select(span==1,1,select(has==0,2,
-        select(right==0,0,4))))
-{
-    return select(left==0,0,select(span==1,1,select(has==0,2,select(right==0,0,4))));
-}
-
 // In an expression a pair requires .1. Its .0 flag is read by the guard.
 fn projection(pair:U64, dot:U64, one:U64) -> U64
     witness(pair=1,dot=1,one=1)

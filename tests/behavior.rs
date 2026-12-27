@@ -7779,6 +7779,44 @@ fn operand_shift_checks_amount_and_value_before_execution() {
 }
 
 #[test]
+fn literal_requests_choose_only_the_needed_token_and_number_source() {
+    let layout = front::parse(include_str!("../bootstrap/layout.omega")).unwrap();
+    let literal = finite::encode(layout.iter().find(|f| f.name == "literal").unwrap()).unwrap();
+    for (stage, span, count, source, expected) in [
+        (0, 1, 1, 0, (3, 0)),
+        (0, 3, 2, 0, (3, 0)),
+        (1, 1, 4, 1, (1, 0)),
+        (1, 3, 2, 2, (2, 0)),
+        (1, 3, 2, 0, (0, 0)),
+        (1, 3, 3, 1, (3, 2)),
+        (1, 3, 6, 2, (3, 2)),
+        (1, 3, 6, 0, (0, 0)),
+        (2, 3, 3, 0, (0, 0)),
+        (2, 3, 3, 1, (4, 0)),
+        (2, 3, 3, 2, (4, 0)),
+    ] {
+        assert_eq!(column::literal_request(stage, span, count, source), expected);
+        assert_eq!(literal.observe(&[stage, span, count as u64, source]).unwrap(),
+            (true, vec![expected.0, expected.1 as u64]));
+    }
+    let declarations = front::parse(include_str!("../bootstrap/decl.omega")).unwrap();
+    let number = finite::encode(declarations.iter().find(|f| f.name == "number").unwrap()).unwrap();
+    for (stage, present, hit, value, expected) in [
+        (0, false, false, 0, [4, 0]),
+        (0, true, false, 0, [3, 0]),
+        (1, true, true, 8, [2, 8]),
+        (1, true, false, 8, [4, 0]),
+        (2, true, true, 8, [1, 8]),
+        (2, false, true, u64::MAX, [1, u64::MAX]),
+        (2, false, false, 0, [0, 0]),
+    ] {
+        assert_eq!(column::number_request(stage, present, hit, value), expected);
+        assert_eq!(number.observe(&[stage, present as u64, hit as u64, value]).unwrap(),
+            (true, expected.to_vec()));
+    }
+}
+
+#[test]
 fn operand_calls_retain_unused_limb_steps_and_transitive_checks() {
     let source = "fn leaf(x:Nat[128])->U64 requires x[0]<=x[0] ensures result==0 {
         let discarded=x+1; return 0;
