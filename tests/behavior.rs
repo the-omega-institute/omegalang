@@ -24,6 +24,15 @@ const ADD: &str = include_str!("../examples/workspace.omega");
 #[test]
 fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
     use column::call_request;
+    let program = front::parse(include_str!("../bootstrap/program.omega")).unwrap();
+    let rule = program.iter().find(|f| f.name == "call").unwrap();
+    let circuit = finite::encode(rule).unwrap();
+    let compare = |slot,range: column::CallRange,path,stage,reply,fallback,action,index| {
+        let words = [slot as u64,range.first as u64,range.limit as u64,path as u64,
+            stage,reply as u64,fallback as u64];
+        assert_eq!(call_request(slot,range,path,stage,reply,fallback), (action,index));
+        assert_eq!(circuit.observe(&words).unwrap(), (true,vec![action,index as u64]));
+    };
     let edges = [0, 1, 2, 3, 4095, 4096, 4097, usize::MAX];
     for first in edges {
         for limit in edges {
@@ -33,18 +42,39 @@ fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
                     let range = column::CallRange { first, limit };
                     let present = first <= limit && limit <= 4096 && slot != 0 && slot <= limit;
                     for (looped, fallback) in [(false,0), (true,0), (false,3), (true,1)] {
-                        let first_request = if !present { 0 } else if path > 0 { 3 }
+                        let start = if first <= limit && (1..=4096).contains(&limit) &&
+                            (path != 0 || first != limit) { 5 } else { 0 };
+                        assert_eq!(call_request(0,range,path,0,false,0), (start,0));
+                        if start == 0 { continue; }
+                        let found = if !present { 0 } else if path > 0 { 3 }
                             else if slot > first { 4 } else { 0 };
-                        assert_eq!(call_request(slot,range,path,0,exact,looped,fallback), first_request);
-                        assert_eq!(call_request(slot,range,path,1,exact,looped,fallback),
-                            if exact { 4 } else { 0 });
-                        assert_eq!(call_request(slot,range,path,2,exact,looped,fallback),
-                            if looped || fallback != 0 { 2 } else { 1 });
+                        assert_eq!(call_request(slot,range,path,1,false,0),
+                            (found, if found == 0 { 0 } else { slot-1 }));
+                        if found == 3 {
+                            assert_eq!(call_request(slot,range,path,2,exact,0),
+                                if exact { (4,slot-1) } else { (0,0) });
+                            if !exact { continue; }
+                        } else if found != 4 { continue; }
+                        assert_eq!(call_request(slot,range,path,3,looped,fallback),
+                            (if looped || fallback != 0 { 2 } else { 1 },0));
                     }
                 }
             }
         }
     }
+    let empty = column::CallRange { first: 2, limit: 2 };
+    let range = column::CallRange { first: 2, limit: 4 };
+    compare(0,empty,0,0,false,0,0,0);
+    compare(0,empty,3,0,false,0,5,0);
+    compare(0,range,0,0,false,0,5,0);
+    compare(2,range,0,1,false,0,0,0);
+    compare(3,range,0,1,false,0,4,2);
+    compare(4,range,3,1,false,0,3,3);
+    compare(4,range,3,2,false,0,0,0);
+    compare(4,range,3,2,true,0,4,3);
+    compare(4,range,3,3,false,0,1,0);
+    compare(4,range,3,3,true,0,2,0);
+    compare(4,range,3,3,false,1,2,0);
 }
 
 const LOCAL_DEBIT: &str = "fn debit(x:U64,y:U64)->(bool,U64) witness(x=5,y=2)
