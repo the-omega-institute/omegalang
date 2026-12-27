@@ -1570,6 +1570,14 @@ reads the indices for proof frames, theorem names and [Rust templates](bootstrap
 as it reaches each placeholder. Rust supplies the source bytes and appends
 each selected field verbatim.
 
+[first_occurrence](bootstrap/program.omega) selects whether to request an
+exact key from the ordered node table. A hit returns the earlier node.
+A miss stores the current node. For proof rows, the key includes the
+operation, both operands and the incoming bit, and leaves out the low or
+high projection. The two projections can therefore share one calculation.
+Rust looks up the exact key and performs the requested write. Verus checks
+the selected position and the unchanged table on a hit or skipped lookup.
+
 For a witness file and for every replay part, [proof_frame](bootstrap/emit.omega)
 selects the raw MM0 prefix and the ordered fields of the MM1 opening.
 MM0 starts with the genesis specification. MM1 starts with the same bytes,

@@ -587,13 +587,31 @@ impl NodeIndex {
             },
     ))]
     pub fn first(&mut self, key: NodeKey, slot: usize) -> usize {
-        match self.lookup(&key) {
-            Ok(first) => first,
-            Err(p) => {
-                self.insert(p, key, slot);
-                slot
-            }
-        }
+        self.first_if(key, 1, slot)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), old(self).entries().len() < 4096,
+        ensures final(self).valid(),
+            if kind == 0 { r == slot && final(self).entries() == old(self).entries() }
+            else if exists|i:int| 0 <= i < old(self).entries().len() && old(self).entries()[i].0 == key {
+                final(self).entries() == old(self).entries()
+                && exists|i:int| 0 <= i < old(self).entries().len() && old(self).entries()[i] == (key,r)
+            } else {
+                r == slot && final(self).entries() == old(self).entries().push((key,slot))
+            },
+    ))]
+    pub(crate) fn first_if(&mut self, key: NodeKey, kind: u64, slot: usize) -> usize {
+        use super::generated_program::omega_first_occurrence;
+        let [request, local] = omega_first_occurrence([kind, 0, slot as u64, 0]).1;
+        if request == 0 { return local as usize; }
+        let (state, answer) = match self.lookup(&key) {
+            Ok(first) => (1, first),
+            Err(gap) => (2, gap),
+        };
+        let [action, selected] = omega_first_occurrence([kind, state, slot as u64, answer as u64]).1;
+        if action == 2 { self.insert(answer, key, selected as usize); }
+        selected as usize
     }
 
     // The ordinary table records the local SSA position. An equivalent

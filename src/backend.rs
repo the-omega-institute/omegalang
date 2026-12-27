@@ -12206,19 +12206,13 @@ pub(crate) fn trace_nodes(nodes: &[Node], prefix: usize) -> Vec<TraceStep> {
         let (plan, k) = trace_entry(nodes[index], id, prefix);
         #[cfg(verus_keep_ghost)]
         let before: Ghost<Seq<(NodeKey,usize)>> = verus_exec_expr!(Ghost(words.entries()));
-        let first = if k[0] == 0 { id } else {
-            let slot = words.first(k, id);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if exists|r:int| 0 <= r < before@.len() && before@[r].0 == k {
-                    let r = choose|r:int| 0 <= r < before@.len() && before@[r] == (k, slot);
-                    assert(slot < i);
-                }
-            }
-            slot
-        };
+        let first = words.first_if(k, k[0], id);
         #[cfg(verus_keep_ghost)]
         proof! {
+            if k[0] != 0 && exists|r:int| 0 <= r < before@.len() && before@[r].0 == k {
+                let r = choose|r:int| 0 <= r < before@.len() && before@[r] == (k,first);
+                assert(first < i);
+            }
             history_step(nodes@, prefix, i, k, before@, words.entries(), first < i);
         }
         out.push(plan.step(predicate, id, first));

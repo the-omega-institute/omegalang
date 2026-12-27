@@ -1999,3 +1999,35 @@ pub fn omega_call(x: [u64; 7]) -> (bool, [u64; 2]) {
     (true, [t23, t28])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[1] <= 2u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (2u64 as int) <= (x[1] as int) { 2u64 as int } else { 0u64 as int };
+                let t1 = if (x[1] as int) <= (2u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (0u64 as int) <= (x[1] as int) { 1u64 as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                let t4 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { t3 as int };
+                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { t3 as int };
+                let t6 = if (1u64 as int) <= (x[1] as int) { x[3] as int } else { x[2] as int };
+                let t7 = if (x[1] as int) <= (1u64 as int) { t6 as int } else { x[2] as int };
+                let t8 = if (0u64 as int) <= (x[0] as int) { x[2] as int } else { t7 as int };
+                let t9 = if (x[0] as int) <= (0u64 as int) { t8 as int } else { t7 as int };
+                r.1[0] == t5 && r.1[1] == t9
+            },
+))]
+pub fn omega_first_occurrence(x: [u64; 4]) -> (bool, [u64; 2]) {
+    assert!(x[1] <= 2u64);
+    let t0 = if 2u64 <= x[1] { 2u64 } else { 0u64 };
+    let t1 = if x[1] <= 2u64 { t0 } else { 0u64 };
+    let t2 = 1u64;
+    let t3 = if x[1] <= 0u64 { t2 } else { t1 };
+    let t4 = 0u64;
+    let t5 = if x[0] <= 0u64 { t4 } else { t3 };
+    let t6 = if 1u64 <= x[1] { x[3] } else { x[2] };
+    let t7 = if x[1] <= 1u64 { t6 } else { x[2] };
+    let t8 = x[2];
+    let t9 = if x[0] <= 0u64 { t8 } else { t7 };
+    (true, [t5, t9])
+}
+
