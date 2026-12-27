@@ -234,13 +234,16 @@ fn input_scope(size:U64,prefix:U64,paired:U64,loops:U64,guards:U64) -> Reg[2]
     return [select(count<=0,size,prefix),count];
 }
 
-// Keep contradictory endpoints for sample rejection. Arithmetic on an
-// unreachable path still needs a well-formed conservative input interval.
-fn input_limit(lo:U64,hi:U64) -> Reg[2]
-    witness(lo=5,hi=4) requires 0<=lo
-    ensures result==[select(lo<=hi,lo,0),select(lo<=hi,hi,18446744073709551615)]
+// Sampling keeps contradictory endpoints. Proof arithmetic widens only
+// ranges read from the parameter table (source 1). Other sources retain
+// the checked interval supplied by the original row.
+fn proof_range(lo:U64,hi:U64,source:U64) -> Reg[2]
+    witness(lo=5,hi=4,source=1) requires 0<=lo
+    ensures result==[select(select(source==1,select(lo<=hi,0,1),0)==1,0,lo),
+        select(select(source==1,select(lo<=hi,0,1),0)==1,18446744073709551615,hi)]
 {
-    return [select(lo<=hi,lo,0),select(lo<=hi,hi,18446744073709551615)];
+    let widen=select(source==1,select(lo<=hi,0,1),0);
+    return [select(widen==1,0,lo),select(widen==1,18446744073709551615,hi)];
 }
 
 // The borrow node represents y <= x. Literals have identical endpoints.

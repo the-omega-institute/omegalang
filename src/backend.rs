@@ -2686,7 +2686,7 @@ verus! {
 pub(crate) fn validation_limit(a: Atom, inputs: &[Interval], limits: &[Interval]) -> Option<Interval> {
     let (source,n) = operand_source(a,inputs.len(),limits.len());
     let interval = read_source(source,n,Interval { lo: n, hi: n },inputs,limits)?;
-    Some(if source == 1 { input_limit(interval) } else { interval })
+    Some(proof_range(source,interval))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -3574,7 +3574,7 @@ impl BackendFunction<'_> {
         let checks = self.checks;
         let countdown = self.countdown;
         let tables = [self.post,self.otherwise];
-        let initial = input_limit(input_range(Atom::Param(0),ranges));
+        let initial = proof_range(1,input_range(Atom::Param(0),ranges));
         if !loop_check(countdown, initial) { return Err(ValidationError::Countdown); }
         let looped = countdown.is_some();
         let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
@@ -5345,12 +5345,12 @@ pub fn input_scope(size: usize, prefix: usize, paired: bool, looped: bool, guard
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.lo <= r.hi,
-        x.lo <= x.hi ==> r == x,
-        x.lo > x.hi ==> r.lo == 0 && r.hi == u64::MAX,
+    ensures source == 1 ==> r.lo <= r.hi,
+        source != 1 || x.lo <= x.hi ==> r == x,
+        source == 1 && x.lo > x.hi ==> r.lo == 0 && r.hi == u64::MAX,
 ))]
-pub fn input_limit(x: Interval) -> Interval {
-    let (_, [lo, hi]) = generated_scout::omega_input_limit([x.lo, x.hi]);
+fn proof_range(source: u64, x: Interval) -> Interval {
+    let (_, [lo, hi]) = generated_scout::omega_proof_range([x.lo, x.hi, source]);
     Interval { lo, hi }
 }
 

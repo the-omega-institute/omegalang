@@ -9254,6 +9254,20 @@ fn operand_sources_keep_their_identity_in_every_consumer() {
 }
 
 #[test]
+fn arithmetic_on_an_unreachable_branch_uses_a_conservative_input_range() {
+    let src = "fn unreachable(x:U64)->(bool,U64) witness(x=0) requires x<=0
+        ensures result.0==true ==> (x>=1 && result.1==x+1)
+        ensures result.0==false ==> (exists i in 0..1 => x<1) && result.1==x
+        {if x>=1 {return (true,x+1);} else {return (false,x);}}";
+    let f = front::parse(src).unwrap().pop().unwrap();
+    assert_eq!(native::interpret(&f, &[0]).unwrap(), (false, vec![0]));
+    assert_eq!(
+        proof::validate(&f).unwrap_err(),
+        "PROOF_GAP: OBL_HORIZON_U64 node 0",
+    );
+}
+
+#[test]
 fn operand_words_distinguish_neighbors_constants_and_saved_results() {
     use front::Atom::*;
     let a = column::operand_wires(Param(0), &[]);
