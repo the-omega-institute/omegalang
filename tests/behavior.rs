@@ -1517,12 +1517,12 @@ fn definition_and_replay_bind_the_name_and_operands_together() {
 
 #[test]
 fn row_start_distinguishes_scratch_space_from_a_pending_replay() {
-    use column::proof_row_source as source;
+    use column::proof_row_plan as plan;
     use column::generated_emit::omega_row_start as start;
-    assert_eq!(source(0,0,3), (0,0));
-    assert_eq!(source(2,1,0), (1,1));
-    assert_eq!(source(2,1,3), (2,1));
-    assert_eq!(source(usize::MAX,usize::MAX-1,0), (1,usize::MAX-1));
+    assert_eq!(plan(0,0,3), (0,[1,3,5]));
+    assert_eq!(plan(2,1,0), (1,[2,4,5]));
+    assert_eq!(plan(2,1,3), (1,[2,0,0]));
+    assert_eq!(plan(usize::MAX,usize::MAX-1,0), (usize::MAX-1,[2,4,5]));
     assert_eq!(start([2,2,0,1]), (true, [2]));
     assert_eq!(start([2,0,0,1]), (true, [1]));
     assert_eq!(start([2,0,2,1]), (true, [0]));
