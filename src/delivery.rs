@@ -70,17 +70,28 @@ pub(crate) fn replay_batch_step(start: usize, count: usize, eof: bool) -> Replay
     }
 }
 
+pub(crate) struct ReplayCursor {
+    pub(crate) label: usize,
+    pub(crate) next: usize,
+    pub(crate) clear: bool,
+    pub(crate) read: bool,
+    pub(crate) retain: bool,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires pos <= count, start + count <= usize::MAX, reply <= 2,
-    ensures r.0 == (if pos == count { 0int } else { reply + 1 }),
-        r.1 == start + pos,
-        r.2 == (if pos < count && reply == 1 { pos + 1 } else { pos as int }),
+    ensures r.label == start + pos,
+        r.next == (if pos < count && reply == 1 { pos + 1 } else { pos as int }),
+        r.clear == (pos < count && reply == 1),
+        r.read == (reply != 2 && r.next < count),
+        r.retain == (r.next < count),
 ))]
-pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) -> (u64,usize,usize) {
-    let [action,next] = generated_delivery::omega_replay_cursor([
+pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) -> ReplayCursor {
+    let [next,clear,read,retain] = generated_delivery::omega_replay_cursor([
         pos as u64,count as u64,reply,
     ]).1;
-    (action,start+pos,next as usize)
+    ReplayCursor { label: start+pos, next: next as usize,
+        clear: clear == 1, read: read == 1, retain: retain == 1 }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
