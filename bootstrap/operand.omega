@@ -221,19 +221,20 @@ fn read_scope(detached:U64,views:U64,block:U64) -> Reg[4]
     return [detached,select(detached==1,0,views),select(detached==1,2,block),detached];
 }
 
-// The close of a pair precedes its witness. Given the marks at the
-// requested offsets return expected mark, error offset, span and presence.
-fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]
-    witness(pair=1,close=5,head=3,open=1)
-    requires pair<=1
-    ensures result==[select(pair<=select(close==5,1,0),
-            select(head==3,select(open==1,0,1),0),5),
-        select(result[0]==1,pair+1,0),
-        select(result[0]==0,select(head==3,pair+2,pair),0),select(head==3,1,0)]
+// Requests 6/7/8 read the pair close, witness head or witness open.
+// Errors carry the original expected mark. Zero commits span and presence.
+fn result_header(pair:U64,stage:U64,mark:U64) -> Reg[4]
+    witness(pair=1,stage=0,mark=0)
+    requires pair<=1 && stage<=3
+    ensures result==[select(stage==0,select(pair==1,6,7),
+        select(stage==1,select(mark==5,7,5),select(stage==2,
+        select(mark==3,8,0),select(mark==1,0,1)))),
+        select(result[0]==7,pair,select(result[0]==8,pair+1,select(result[0]==1,pair+1,0))),
+        select(result[0]==0,select(stage==3,pair+2,pair),0),select(stage==3,1,0)]
 {
-    let given=select(head==3,1,0);
-    let bad=select(head==3,select(open==1,0,1),0);
-    let expected=select(pair<=select(close==5,1,0),bad,5);
-    let span=select(head==3,pair+2,pair);
-    return [expected,select(expected==1,pair+1,0),select(expected==0,span,0),given];
+    let action=select(stage==0,select(pair==1,6,7),select(stage==1,
+        select(mark==5,7,5),select(stage==2,select(mark==3,8,0),select(mark==1,0,1))));
+    let offset=select(action==7,pair,select(action==8,pair+1,select(action==1,pair+1,0)));
+    let span=select(action==0,select(stage==3,pair+2,pair),0);
+    return [action,offset,span,select(stage==3,1,0)];
 }
