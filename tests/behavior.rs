@@ -7305,6 +7305,16 @@ fn delayed_contract_and_qualified_call_keep_original_token_ranges() {
     assert_eq!(post.take(1, Slot::Span).unwrap()[0].raw, "ensures");
     assert_eq!((post.position, at.position), (18, 22));
 
+    let quoted = front::lex(r#"ensures result == byte(0, "{") { return x; } { }"#).unwrap();
+    let first = quoted.iter().position(|t| t.raw == "{").unwrap();
+    let mut body = Cursor { tokens: &quoted, position: 31 };
+    let saved = body.defer(quoted[first].body).unwrap();
+    assert_eq!(saved.position, 31);
+    assert!(saved.tokens.iter().any(|t| t.raw == r#""{""#));
+    assert!(std::ptr::eq(saved.tokens, &quoted[..first]));
+    assert!(std::ptr::eq(body.tokens, &quoted[first + 1..]));
+    assert_eq!(body.position, 31 + first + 1);
+
     let decl = front::lex("module top::math; fn").unwrap();
     let start = Cursor { tokens: &decl, position: 7 };
     let path = start.enclosed_path(12, true).unwrap();
