@@ -648,12 +648,20 @@ pub fn omega_read_scope(x: [u64; 3]) -> (bool, [u64; 4]) {
                 let t23 = if (x[1] as int) <= (3u64 as int) { t22 as int } else { x[0] as int };
                 let t24 = if (0u64 as int) <= (t13 as int) { t23 as int } else { 0u64 as int };
                 let t25 = if (t13 as int) <= (0u64 as int) { t24 as int } else { 0u64 as int };
-                let t26 = if (3u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
-                let t27 = if (x[1] as int) <= (3u64 as int) { t26 as int } else { 0u64 as int };
-                r.1[0] == t13 && r.1[1] == t20 && r.1[2] == t25 && r.1[3] == t27
+                let t26 = if (8u64 as int) <= (t13 as int) { 3u64 as int } else { 0u64 as int };
+                let t27 = if (t13 as int) <= (8u64 as int) { t26 as int } else { 0u64 as int };
+                let t28 = if (7u64 as int) <= (t13 as int) { 2u64 as int } else { t27 as int };
+                let t29 = if (t13 as int) <= (7u64 as int) { t28 as int } else { t27 as int };
+                let t30 = if (6u64 as int) <= (t13 as int) { 1u64 as int } else { t29 as int };
+                let t31 = if (t13 as int) <= (6u64 as int) { t30 as int } else { t29 as int };
+                let t32 = if (3u64 as int) <= (x[1] as int) { 1u64 as int } else { 0u64 as int };
+                let t33 = if (x[1] as int) <= (3u64 as int) { t32 as int } else { 0u64 as int };
+                let t34 = if (7u64 as int) <= (t13 as int) { 0u64 as int } else { 1u64 as int };
+                let t35 = if (t13 as int) <= (7u64 as int) { t34 as int } else { 1u64 as int };
+                r.1[0] == t13 && r.1[1] == t20 && r.1[2] == t25 && r.1[3] == t33 && r.1[4] == t31 && r.1[5] == t35
             },
 ))]
-pub fn omega_result_header(x: [u64; 3]) -> (bool, [u64; 4]) {
+pub fn omega_result_header(x: [u64; 3]) -> (bool, [u64; 6]) {
     assert!(x[0] <= 1u64 && x[1] <= 3u64);
     let t0 = if 1u64 <= x[0] { 6u64 } else { 7u64 };
     let t1 = if x[0] <= 1u64 { t0 } else { 7u64 };
@@ -681,8 +689,16 @@ pub fn omega_result_header(x: [u64; 3]) -> (bool, [u64; 4]) {
     let t23 = if x[1] <= 3u64 { t22 } else { x[0] };
     let t24 = t23;
     let t25 = if t13 <= 0u64 { t24 } else { 0u64 };
-    let t26 = if 3u64 <= x[1] { 1u64 } else { 0u64 };
-    let t27 = if x[1] <= 3u64 { t26 } else { 0u64 };
-    (true, [t13, t20, t25, t27])
+    let t26 = if 8u64 <= t13 { 3u64 } else { 0u64 };
+    let t27 = if t13 <= 8u64 { t26 } else { 0u64 };
+    let t28 = if 7u64 <= t13 { 2u64 } else { t27 };
+    let t29 = if t13 <= 7u64 { t28 } else { t27 };
+    let t30 = if 6u64 <= t13 { 1u64 } else { t29 };
+    let t31 = if t13 <= 6u64 { t30 } else { t29 };
+    let t32 = if 3u64 <= x[1] { 1u64 } else { 0u64 };
+    let t33 = if x[1] <= 3u64 { t32 } else { 0u64 };
+    let t34 = if 7u64 <= t13 { 0u64 } else { 1u64 };
+    let t35 = if t13 <= 7u64 { t34 } else { 1u64 };
+    (true, [t13, t20, t25, t33, t31, t35])
 }
 
