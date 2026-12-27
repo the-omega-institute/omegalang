@@ -116,13 +116,12 @@ fn file_fields(a:U64,mode:U64,i:U64) -> Reg[4]
     return [kind,layout,number,select(a==4,i,number)];
 }
 
-// The row carries its form, template number, two operands and the
-// native comparison flag. Forms 0 and 3 give fixed text and a list.
-// Form 1 takes a single check by index and its assertion list field.
-// Both it and the input checks use row 17. Form 2 gives slice bounds.
-// Forms 4..6 carry the function's actual arities and loop parameters.
-fn function_fields(a:U64,item:U64,inputs:U64,outputs:U64,last:U64,inv:U64,guard:U64,step:U64,prefix:U64,size:U64) -> Reg[5]
-    witness(a=19,item=1,inputs=3,outputs=2,last=4,inv=5,guard=6,step=7,prefix=8,size=9)
+// The row carries its form, template number, two field requests and the
+// native comparison flag. Requests below 32 are literal values. Requests
+// 32..40 read inputs, results, exit, invariant, guard, step, predicate
+// length, SSA length and current check index, respectively.
+fn function_fields(a:U64) -> Reg[5]
+    witness(a=19)
     requires 1<=a && a<=20
     ensures result==[
         select(a<=6,select(a==3,5,select(a==4,0,3)),
@@ -132,12 +131,12 @@ fn function_fields(a:U64,item:U64,inputs:U64,outputs:U64,last:U64,inv:U64,guard:
         select(a<=6,select(a<=2,8,select(a<=4,a+7,12)),
             select(a<=12,select(a==7,1,select(a==12,0,a+5)),
                 select(a<=17,a+4,select(a==18,0,select(a==19,17,22))))),
-        select(a<=6,select(a<=2,9+a,select(a==3,last,select(a==4,0,7+a))),
-            select(a<=12,select(a<=9,select(a==7,0,6+a),select(a==11,inputs,0)),
-                select(a<=16,select(a==13,10,select(a==14,0,select(a==15,inv,guard))),
-                    select(a==17,12,select(a==18,prefix,select(a==19,item,16)))))),
-        select(a==7,size,select(a==11,outputs,select(a==12,prefix,
-            select(a==16,step,select(a==18,size,select(a==19,10,0)))))),
+        select(a<=6,select(a<=2,9+a,select(a==3,34,select(a==4,0,7+a))),
+            select(a<=12,select(a<=9,select(a==7,0,6+a),select(a==11,32,0)),
+                select(a<=16,select(a==13,10,select(a==14,0,select(a==15,35,36))),
+                    select(a==17,12,select(a==18,38,select(a==19,40,16)))))),
+        select(a==7,39,select(a==11,33,select(a==12,38,
+            select(a==16,37,select(a==18,39,select(a==19,10,0)))))),
         select(a==13,1,select(a==17,1,select(a==19,1,0)))]
 {
     let pre=select(a==3,5,select(a==4,0,3));
@@ -149,13 +148,13 @@ fn function_fields(a:U64,item:U64,inputs:U64,outputs:U64,last:U64,inv:U64,guard:
     let pre_row=select(a==7,1,select(a==12,0,a+5));
     let body_row=select(a<=17,a+4,select(a==18,0,select(a==19,17,22)));
     let layout=select(a<=6,head_row,select(a<=12,pre_row,body_row));
-    let contract=select(a<=2,9+a,select(a==3,last,select(a==4,0,7+a)));
-    let width=select(a<=9,select(a==7,0,6+a),select(a==11,inputs,0));
-    let loop_field=select(a==13,10,select(a==14,0,select(a==15,inv,guard)));
-    let result_field=select(a==17,12,select(a==18,prefix,select(a==19,item,16)));
+    let contract=select(a<=2,9+a,select(a==3,34,select(a==4,0,7+a)));
+    let width=select(a<=9,select(a==7,0,6+a),select(a==11,32,0));
+    let loop_field=select(a==13,10,select(a==14,0,select(a==15,35,36)));
+    let result_field=select(a==17,12,select(a==18,38,select(a==19,40,16)));
     let first=select(a<=6,contract,select(a<=12,width,select(a<=16,loop_field,result_field)));
-    let second=select(a==7,size,select(a==11,outputs,select(a==12,prefix,
-        select(a==16,step,select(a==18,size,select(a==19,10,0))))));
+    let second=select(a==7,39,select(a==11,33,select(a==12,38,
+        select(a==16,37,select(a==18,39,select(a==19,10,0))))));
     let native=select(a==13,1,select(a==17,1,select(a==19,1,0)));
     return [form,layout,first,second,native];
 }

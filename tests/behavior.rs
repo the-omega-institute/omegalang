@@ -4788,32 +4788,41 @@ fn rebuilt_plans_repeat_only_their_own_rows() {
 }
 
 #[test]
-fn rebuilding_function_fields_delivers_values_and_absolute_statement_ranges() {
+fn rebuilding_function_fields_requests_only_the_needed_sources() {
     let fs = front::parse(include_str!("../bootstrap/program.omega")).unwrap();
     let plan = fs.iter().find(|f| f.name == "function_fields").unwrap();
     proof::validate(plan).unwrap();
     let circuit = finite::encode(plan).unwrap();
     omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
-    // The generated row_output signature takes six words and returns 28.
-    for end in [0, 2, 11] {
-        for (action, expected) in [
-            (1, [3, 8, 10, 0, 0]),
-            (3, [5, 10, 17, 0, 0]),
-            (7, [2, 1, 0, 11, 0]),
-            (11, [4, 16, 6, 28, 0]),
-            (12, [2, 0, 0, end, 0]),
-            (13, [3, 17, 10, 0, 1]),
-            (15, [5, 19, u64::MAX, 0, 0]),
-            (16, [6, 20, 9, 3, 0]),
-            (17, [3, 21, 12, 0, 1]),
-            (18, [2, 0, end, 11, 0]),
-            (19, [1, 17, 4, 10, 1]),
-        ] {
-            let args = [action, 4, 6, 28, 17, u64::MAX, 9, 3, end, 11];
-            let result = (true, expected.to_vec());
-            assert_eq!(native::interpret(plan, &args).unwrap(), result);
-            assert_eq!(circuit.observe(&args).unwrap(), result);
-        }
+    for (action, expected) in [
+        (1, [3, 8, 10, 0, 0]),
+        (2, [3, 8, 11, 0, 0]),
+        (3, [5, 10, 34, 0, 0]),
+        (4, [0, 11, 0, 0, 0]),
+        (5, [3, 12, 12, 0, 0]),
+        (6, [3, 12, 13, 0, 0]),
+        (7, [2, 1, 0, 39, 0]),
+        (8, [3, 13, 14, 0, 0]),
+        (9, [3, 14, 15, 0, 0]),
+        (10, [0, 15, 0, 0, 0]),
+        (11, [4, 16, 32, 33, 0]),
+        (12, [2, 0, 0, 38, 0]),
+        (13, [3, 17, 10, 0, 1]),
+        (14, [0, 18, 0, 0, 0]),
+        (15, [5, 19, 35, 0, 0]),
+        (16, [6, 20, 36, 37, 0]),
+        (17, [3, 21, 12, 0, 1]),
+        (18, [2, 0, 38, 39, 0]),
+        (19, [1, 17, 40, 10, 1]),
+        (20, [3, 22, 16, 0, 0]),
+    ] {
+        let result = (true, expected.to_vec());
+        assert_eq!(native::interpret(plan, &[action]).unwrap(), result);
+        assert_eq!(circuit.observe(&[action]).unwrap(), result);
+    }
+    for action in [0, 21] {
+        assert!(native::interpret(plan, &[action]).is_err());
+        assert!(circuit.observe(&[action]).is_err());
     }
 }
 
