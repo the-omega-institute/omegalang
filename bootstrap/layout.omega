@@ -257,17 +257,18 @@ fn lane_width(reg:U64,bits:U64,words:U64,pos:U64)->U64
     return select(reg==1,bits,select(pos+1==words,last_word(bits),64));
 }
 
-// A width conflict (0) comes before literal checks. A failed reply
-// (1) comes before shape errors. Request the left (2) and right (3)
-// literals in source order, or accept the width checks (4).
-fn pair_fit(width:U64,left:U64,right:U64,phase:U64,fit:U64) -> U64
-    witness(width=8,left=0,right=0,phase=0,fit=1)
-    requires phase<=2 && fit<=1
-    ensures result==select(width==0,0,select(fit==0,1,
-        select(phase==0,select(left==0,2,select(right==0,3,4)),select(phase==1,select(right==0,3,4),4))))
+// Request left and right literal reads (5, 6), then shape resolution (7).
+// A terminal reply commits (8) or reports
+// the original width, literal or shape error (0 through 3).
+fn pair_stage(width:U64,a:U64,b:U64,p:U64,r:U64)->U64
+    witness(width=8,a=0,b=0,p=0,r=0)
+    requires p<=7 && r<=5
+    ensures result==select(p==0,select(width==0,0,select(a==0,5,select(b==0,6,7))),
+        select(p==7,select(r<=3,r,8),select(r==0,1,select(p==5,select(b==0,6,7),7))))
 {
-    let last=select(right==0,3,4);
-    return select(width==0,0,select(fit==0,1,select(phase==0,select(left==0,2,last),select(phase==1,last,4))));
+    let right=select(b==0,6,7);
+    let scan=select(r==0,1,select(p==5,right,7));
+    return select(p==0,select(width==0,0,select(a==0,5,right)),select(p==7,select(r<=3,r,8),scan));
 }
 
 // Request the left token (3 at 0), or the shift amount (3 at 2)

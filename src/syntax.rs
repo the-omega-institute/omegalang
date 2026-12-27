@@ -8528,14 +8528,15 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires phase <= 2,
-    ensures r == if width == 0 { 0int } else if !fit { 1 }
-        else if phase == 0 && left == 0 { 2 }
-        else if phase <= 1 && right == 0 { 3 } else { 4 },
+    requires phase <= 7, reply <= 5,
+    ensures r == if phase == 0 {
+            if width == 0 { 0int } else if left == 0 { 5 } else if right == 0 { 6 } else { 7 }
+        } else if phase == 7 { if reply <= 3 { reply as int } else { 8 } }
+        else if reply == 0 { 1 } else if phase == 5 && right == 0 { 6 } else { 7 },
 ))]
-fn pair_fit(width: u16, left: u16, right: u16, phase: u64, fit: bool) -> u64 {
-    generated_layout::omega_pair_fit([
-        width as u64,left as u64,right as u64,phase,fit as u64,
+fn pair_stage(width: u16, left: u16, right: u16, phase: u64, reply: u64) -> u64 {
+    generated_layout::omega_pair_stage([
+        width as u64,left as u64,right as u64,phase,reply,
     ]).1[0]
 }
 
@@ -8557,18 +8558,19 @@ pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Resul
     ]).1[0];
     if bits == 0 { return Err(2); }
     let target = expression_type(left.ty(), right.ty(), bits as u16);
-    let mut action = pair_fit(target.bits,left.bits,right.bits,0,true);
-    if action == 2 {
+    let mut action = pair_stage(target.bits,left.bits,right.bits,0,0);
+    if action == 5 {
         let fit = literals_fit(true,left.bits,target.bits,&left.lanes);
-        action = pair_fit(target.bits,left.bits,right.bits,1,fit);
+        action = pair_stage(target.bits,left.bits,right.bits,action,fit as u64);
     }
-    if action == 3 {
+    if action == 6 {
         let fit = literals_fit(true,right.bits,target.bits,&right.lanes);
-        action = pair_fit(target.bits,left.bits,right.bits,2,fit);
+        action = pair_stage(target.bits,left.bits,right.bits,action,fit as u64);
     }
-    if action < 2 { return Err(action); }
+    if action != 7 { return Err(action); }
     let (path, count, a, b) = resolve(left.ty(), right.ty(), target, true);
-    if path < 4 { return Err(path); }
+    let action = pair_stage(target.bits,left.bits,right.bits,action,path);
+    if action != 8 { return Err(action); }
     Ok(Pair { left, right, plans: (a, b), bits: target.bits, count })
 }
 
