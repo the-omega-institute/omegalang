@@ -823,8 +823,11 @@ error discards the entire definition.
 For `let q=p; let k=axis; return q[k];`, the [name resolver](bootstrap/decl.omega)
 selects the binding for both `q` and `k`. Inside brackets an expansion index
 takes precedence over the fold accumulator and then the surrounding
-scope. Only a miss uses a width parameter or decimal literal. The resolver
-also specifies how many tokens to consume for a call.
+scope. The resolver asks for each lookup only when needed. A suffix call
+finishes the operand step without probing for a value and consumes the
+opening parenthesis. A subscript first checks that the indexed value can
+have slots. It requests a width parameter or decimal literal after a
+name miss.
 
 The [subscript rule](bootstrap/operand.omega) returns the action, fixed
 slot, word width and token count. For a three-slot register, `q[002]`
@@ -832,8 +835,9 @@ reads slot 2 and consumes three tokens after the name. An invalid operand
 takes priority over a missing `]`, then a fixed index outside the register.
 [Verus](src/syntax.rs) checks the selected binding, the value read and
 the remaining tokens. A failed reference leaves the cursor just after
-the name. Rust supplies the scope, spelling matches, expansion index,
-decoded number, token marks, host index limit and branch mode. It reads
+the name. Rust supplies the scope, expansion index, token marks, host
+index limit and branch mode. It supplies spelling matches and decoded
+numbers on request, then reads
 the selected value or builds the dynamic selection in SSA.
 
 The function name uses the same binder as the parameter names. The
