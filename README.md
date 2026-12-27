@@ -1777,24 +1777,23 @@ nodes. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
 same sources and operation. The lookup uses the existing nine-word index.
 
-The Omega rules [row_test and row_loop](bootstrap/emit.omega) and
+The Omega rules [row_test](bootstrap/emit.omega), [row_loop](bootstrap/delivery.omega) and
 [trace_node](bootstrap/rewrite.omega) each return one nine-word row:
 action, value, count and two ordered (operation, left, right) triples.
 A failed node returns a count of zero. A failed guard still records its
-deficit. [proof_cells](bootstrap/delivery.omega) selects the live triples
-and supplies their operation and operands in order. [Rust](src/backend.rs)
-stores the selected cells. Verus independently checks the stored sequence
-against the original operands, including the pair used to update a
-countdown.
+deficit. [proof_result](bootstrap/delivery.omega) returns the action,
+next value and live triples together. [Rust](src/backend.rs) stores
+the cells and uses the returned value for the requested write or advance.
+Verus checks the recorded sequence and value against the original operands.
 
 For example, the first
 selection in [xor_site](bootstrap/rewrite.omega) compares 6 with 5 and
 keeps 6. Both proof files must record `5 - 6` before `6 + 0`. Swapping
 both records can leave a valid proof of a different sequence.
 
-For a countdown, [row_loop](bootstrap/emit.omega) always records the
-guard. Only an accepted step supplies a second live triple. Its operands
-also feed `decrease`. With guard 3 and step 2, the loop tests 5, 3 and 1.
+For a countdown, [row_loop](bootstrap/delivery.omega) always records the
+guard. An accepted step records the subtraction and returns its result as
+the next state. With guard 3 and step 2, the loop tests 5, 3 and 1.
 An exclusive exit bound of 1 rejects the last test. A zero step rejects
 the first test at 5, but starting at 2 never uses the step.
 

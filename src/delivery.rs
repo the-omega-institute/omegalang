@@ -109,6 +109,7 @@ pub(crate) fn proof_row_plan(rows: usize, pos: usize, held: usize) -> (usize,[u6
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row[2] <= 2, row[3] <= 1, row[6] <= 1,
     ensures ext_equal(r, [
+        row[0], row[1],
         if row[2] >= 1 { 1u64 } else { 0 },
         if row[2] >= 1 { row[3] } else { 0 },
         if row[2] >= 1 { row[4] } else { 0 },
@@ -119,8 +120,21 @@ pub(crate) fn proof_row_plan(rows: usize, pos: usize, held: usize) -> (usize,[u6
         if row[2] == 2 { row[8] } else { 0 },
     ]),
 ))]
-pub(crate) fn proof_cells(row: [u64; 9]) -> [u64; 8] {
-    generated_delivery::omega_proof_cells(row).1
+pub(crate) fn proof_result(row: [u64; 9]) -> [u64; 10] {
+    generated_delivery::omega_proof_result(row).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires guard > 0,
+    ensures r[0] == if guard <= x {
+            if x <= inv && 0 < step <= guard { 2u64 } else { 3 }
+        } else if x <= inv && x < exit { 1 } else { 0 },
+        r[1] == if r[0] == 2 { x - step } else { 0 },
+        r[2] == if r[0] == 2 { 2u64 } else { 1 },
+        r[3] == 1, r[4] == x, r[5] == guard, r[6] == 1, r[7] == x, r[8] == step,
+))]
+pub(crate) fn countdown_row(guard: u64, x: u64, step: u64, inv: u64, exit: u64) -> [u64; 9] {
+    generated_delivery::omega_row_loop([guard, x, 1, step, 0, inv, exit]).1
 }
 
 #[cfg(verus_keep_ghost)]

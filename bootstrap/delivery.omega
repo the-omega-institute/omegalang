@@ -40,20 +40,47 @@ fn proof_row(rows:U64,pos:U64,held:U64) -> Reg[4]
     return select(rows==0,[0,1,3,5],select(held==0,[pos,2,4,5],[pos,2,0,0]));
 }
 
-// Decode the ordered conversion records after the action and value.
+// Pass through the action and value and decode the ordered conversion records.
 // Each record carries a presence flag followed by its operation and inputs.
-fn proof_cells(row:Reg[9]) -> Reg[8]
+fn proof_result(row:Reg[9]) -> Reg[10]
     witness(row=[1,3,2,0,3,0,1,5,2])
     requires row[2]<=2 && row[3]<=1 && row[6]<=1
-    ensures result==[select(1<=row[2],1,0),
+    ensures result==[row[0],row[1],select(1<=row[2],1,0),
         select(1<=row[2],row[3],0),select(1<=row[2],row[4],0),select(1<=row[2],row[5],0),
         select(row[2]==2,1,0),
         select(row[2]==2,row[6],0),select(row[2]==2,row[7],0),select(row[2]==2,row[8],0)]
 {
-    return [select(1<=row[2],1,0),
+    return [row[0],row[1],select(1<=row[2],1,0),
         select(1<=row[2],row[3],0),select(1<=row[2],row[4],0),select(1<=row[2],row[5],0),
         select(row[2]==2,1,0),
         select(row[2]==2,row[6],0),select(row[2]==2,row[7],0),select(row[2]==2,row[8],0)];
+}
+
+// 0 invalid exit, 1 exit, 2 advance, 3 invalid step. Always record the
+// guard first. Only an advance records the subtraction and uses its value.
+fn countdown_result(guard:U64,x:U64,step:U64,inv:U64,exit:U64,next:Nat[128]) -> Reg[9]
+    witness(guard=3,x=5,step=2,inv=11,exit=3,next=[3,1])
+    requires 1<=guard
+    ensures result==[select(guard<=x,
+        select(x<=inv,select(step==0,3,select(step<=guard,2,3)),3),
+        select(x<=inv,select(exit<=x,0,1),0)),
+        select(result[0]==2,next[0],0),select(result[0]==2,2,1),1,x,guard,1,x,step]
+{
+    let action=select(guard<=x,
+        select(x<=inv,select(step==0,3,select(step<=guard,2,3)),3),
+        select(x<=inv,select(exit<=x,0,1),0));
+    return [action,select(action==2,next[0],0),select(action==2,2,1),1,x,guard,1,x,step];
+}
+
+// Bias the left word by 2^64 so the eager subtraction is exact
+// even on a rejected or inactive step.
+fn row_loop(guard:U64,x:Nat[128],step:Nat[128],inv:U64,exit:U64) -> Reg[9]
+    witness(guard=3,x=[5,1],step=[2,0],inv=11,exit=3)
+    requires 1<=guard && 1<=x[1] && x[1]<=1 && step[1]<=0
+    ensures result==countdown_result(guard,x[0],step[0],inv,exit,x-step)
+{
+    let next=x-step;
+    return countdown_result(guard,x[0],step[0],inv,exit,next);
 }
 
 // The file reader and proof interface share this bound. Room is the
