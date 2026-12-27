@@ -12398,7 +12398,7 @@ impl Pair<'_> {
         let (a,b) = out.at(0);
         let ty = Type { reg: out.left.reg, bits: out.bits, slots: out.count };
         let (on,off,action,width) = select_seed(ty,a,b,cached.is_some());
-        let plan = generated_word::omega_select_output([action]).1;
+        let plan = generated_body::omega_select_output([action]).1;
         let flag = if plan[1] == 1 { self.predicate(equal,on,off,width,host)? } else { Atom::Const(0) };
         #[cfg(verus_keep_ghost)]
         let before: Ghost<(Seq<(Node,Option<u16>,Atom)>,Option<Vec<Atom>>)> =

@@ -3,6 +3,28 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1u64 <= x[0] && x[0] <= 3u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (2u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
+                let t1 = if (x[0] as int) <= (2u64 as int) { t0 as int } else { 1u64 as int };
+                let t2 = (x[0] as int) - (1u64 as int);
+                let t3 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
+                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 1u64 as int };
+                r.1[0] == t2 && r.1[1] == t1 && r.1[2] == t4 && r.1[3] == t1
+            },
+))]
+pub fn omega_select_output(x: [u64; 1]) -> (bool, [u64; 4]) {
+    assert!(1u64 <= x[0] && x[0] <= 3u64);
+    let t0 = if 2u64 <= x[0] { 0u64 } else { 1u64 };
+    let t1 = if x[0] <= 2u64 { t0 } else { 1u64 };
+    let t2 = x[0].checked_sub(1u64).unwrap();
+    let t3 = if 1u64 <= x[0] { 0u64 } else { 1u64 };
+    let t4 = if x[0] <= 1u64 { t3 } else { 1u64 };
+    (true, [t2, t1, t4, t1])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1u64 <= x[0],
     ensures r.0 == (true),
             r.0 ==> {
