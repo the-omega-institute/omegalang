@@ -8113,11 +8113,17 @@ fn expression_reduction_owns_only_its_separators() {
                     "{text:?} in state {state}, flags {flags}");
                 assert_eq!(plan.next, c.position + expected.1);
                 for reply in 0..=3 {
-                    assert_eq!(plan.exit(reply), match (expected.0,reply) {
-                        (Resume | Select(_) | Byte, _) | (Lane | Argument, 2) => 1,
-                        (Start | Update, 2) => 2,
-                        _ => 0,
-                    });
+                    for copy in 0..=2 {
+                        assert_eq!(plan.continuation(reply,copy), match (expected.0,reply,copy) {
+                            (Resume, _, _) | (Lane, 2, _) => 1,
+                            (Select(_) | Byte, _, _) | (Argument, 2, _) => 2,
+                            (Apply, _, _) => 3,
+                            (Start | Update, 2, _) => 4,
+                            (Start | Update, _, 0) => 6,
+                            (Start | Update, _, _) => 5,
+                            _ => 0,
+                        });
+                    }
                 }
             }
         }

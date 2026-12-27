@@ -228,19 +228,6 @@ fn comparison(step:U64,mode:U64,look:U64,empty:U64,prior:U64) -> Reg[6]
     return [action,arg,select(step==1,op,prior),step+1,0,1];
 }
 
-// A register and a call report whether they closed (2) or asked
-// for another operand (1). A fold reports completion (2) or copy (3).
-// Restoring a fold frame also releases the fold's local names.
-fn unwind(kind:U64,reply:U64) -> U64
-    witness(kind=16,reply=2) requires kind<=20 && reply<=3
-    ensures result==select(kind==2,1,select(kind==7,1,select(kind==9,1,
-        select(reply==2,select(kind==8,1,select(kind==10,1,
-            select(kind==11,2,select(kind==16,2,0)))),0))))
-{
-    let closed=select(kind==8,1,select(kind==10,1,select(kind==11,2,select(kind==16,2,0))));
-    return select(kind==2,1,select(kind==7,1,select(kind==9,1,select(reply==2,closed,0))));
-}
-
 // Measure the source span before charging any extra copies.
 fn copy_span(first:U64,last:U64) -> U64
     witness(first=1,last=3) requires first<=last
@@ -249,11 +236,18 @@ fn copy_span(first:U64,last:U64) -> U64
     return last-first;
 }
 
-// Charge this bit of the copy count and double the span for the next bit.
-fn charge_step(total:U64,unit:U64,odd:U64) -> Reg[2]
-    witness(total=3,unit=5,odd=1)
-    requires total<=16777216 && unit<=16777216 && odd<=1
-    ensures result==[total+select(odd==1,unit,0),unit+unit]
+// A register and a call report whether they closed (2) or asked
+// for another operand (1). A fold reports completion (2) or copy (3).
+// Read another operand (0), return the child (1), lower after restoring
+// the parent (2) or in this frame (3), finish the fold (4), install and
+// continue it (5), or reject the proposed fold binding (6).
+fn unwind(kind:U64,reply:U64,copy:U64) -> U64
+    witness(kind=16,reply=2,copy=0) requires kind<=20 && reply<=3 && copy<=2
+    ensures result==select(kind<=6,select(kind==2,1,0),select(kind<=10,
+        select(kind==8,select(reply==2,1,0),select(kind==10,select(reply==2,2,0),2)),
+        select(kind<=16,select(reply==2,4,select(copy==0,6,5)),select(kind==19,3,0))))
 {
-    return [total+select(odd==1,unit,0),unit+unit];
+    return select(kind<=6,select(kind==2,1,0),select(kind<=10,
+        select(kind==8,select(reply==2,1,0),select(kind==10,select(reply==2,2,0),2)),
+        select(kind<=16,select(reply==2,4,select(copy==0,6,5)),select(kind==19,3,0))));
 }

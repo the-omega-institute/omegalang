@@ -415,13 +415,15 @@ For a nested `select`, [child](bootstrap/body.omega) tells the parser
 which state to save and whether the closing comparison uses `<=` or `==`.
 For example, `select(3==4,7,0)` must return 0. Losing the comparison
 and using `<=` would return 7. [unwind](bootstrap/terminal.omega) uses the
-executed action and the register, call, or fold reply to decide when to
-restore a parent. A byte lookup
+executed action and the register, call, or fold reply to select the next
+operation. It can read another operand, deliver the typed value, lower a
+request, or install the next fold accumulator. A byte lookup
 inside a fold closes its own frame. An intermediate fold update keeps the
 fold frame active. The final update restores the parent and releases both
 local names before the parent resumes. Verus checks that every successful
-closing action restores exactly one parent and only a completed fold
-releases the local scope.
+closing action restores exactly one parent, only a completed fold
+releases the local scope, and the selected operation receives the
+matching value or request. Rust supplies the reply and moves its payload.
 
 For a direct read, Verus relates the returned value to the original
 tokens and visible bindings, including the current fold index and state.

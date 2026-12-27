@@ -226,3 +226,12 @@ fn limb_plan(i:U64,n:U64,bits:U64,w:U64) -> Reg[8]
         select(bits<=64,0,select(w<=63,4,0)),select(bits<=64,0,1),select(bits<=64,bits,0),
         select(bits<=64,0,select(i<=1,0,1)),w];
 }
+
+// Charge this bit of the copy count and double the span for the next bit.
+fn charge_step(total:U64,unit:U64,odd:U64) -> Reg[2]
+    witness(total=3,unit=5,odd=1)
+    requires total<=16777216 && unit<=16777216 && odd<=1
+    ensures result==[total+select(odd==1,unit,0),unit+unit]
+{
+    return [total+select(odd==1,unit,0),unit+unit];
+}

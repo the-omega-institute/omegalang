@@ -1386,7 +1386,7 @@ fn copy_charge(copies: usize, start: usize, end: usize) -> u64 {
         verus_builtin::decreases(left);
         let next = left / 2;
         let odd = left % 2;
-        let [paid,span] = generated_terminal::omega_charge_step([charge,unit,odd]).1;
+        let [paid,span] = generated_expr::omega_charge_step([charge,unit,odd]).1;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(left == next * 2 + odd);
@@ -4774,16 +4774,19 @@ pub(crate) struct Reduction {
 
 impl Reduction {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.kind == child_kind(self.action), reply <= 3,
+        requires self.kind == child_kind(self.action), reply <= 3, copy <= 2,
         ensures r == match self.action {
-            Child::Resume | Child::Select(_) | Child::Byte => 1int,
-            Child::Lane | Child::Argument => if reply == 2 { 1int } else { 0 },
-            Child::Start | Child::Update => if reply == 2 { 2int } else { 0 },
+            Child::Resume => 1int,
+            Child::Lane => if reply == 2 { 1int } else { 0 },
+            Child::Select(_) | Child::Byte => 2int,
+            Child::Argument => if reply == 2 { 2int } else { 0 },
+            Child::Apply => 3int,
+            Child::Start | Child::Update => if reply == 2 { 4int } else if copy == 0 { 6 } else { 5 },
             _ => 0,
         },
     ))]
-    pub(crate) fn exit(self, reply: u64) -> u64 {
-        generated_terminal::omega_unwind([self.kind, reply]).1[0]
+    pub(crate) fn continuation(self, reply: u64, copy: u64) -> u64 {
+        generated_terminal::omega_unwind([self.kind, reply, copy]).1[0]
     }
 }
 
@@ -5805,6 +5808,14 @@ impl<'s> Expression<'s> {
             old(c).position + old(c).tokens.len() <= 4096,
             old(c).tokens.len() > 0 ==> old(c).tokens[0].operand <= 20,
         ensures final(scope).valid(), final(scope).outer == old(scope).outer, final(scope).rows == old(scope).rows,
+            match r {
+                Ok(ExprStep::Read | ExprStep::NextArgument) => *final(route) == 0,
+                Ok(ExprStep::Resume(_)) => *final(route) == 1,
+                Ok(ExprStep::Request(_)) => *final(route) == 2 || *final(route) == 3,
+                Ok(ExprStep::Fold(None,_)) => *final(route) == 4,
+                Ok(ExprStep::Fold(Some(copy),_)) => *final(route) == if copy.action == 0 { 6int } else { 5 },
+                Err(_) => true,
+            },
             if r matches Ok(ExprStep::Fold(None,_)) {
                 final(scope).bits == 0 && final(scope).current.is_none()
             } else { *final(scope) == *old(scope) },
@@ -5977,7 +5988,8 @@ impl<'s> Expression<'s> {
                 },
             },
     ))]
-    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, plan: Reduction, scope: &mut Lexical<'a>, started: u64)
+    fn reduce_child<'a>(&mut self, c: &mut Cursor<'a>, value: Value, plan: Reduction, scope: &mut Lexical<'a>,
+        started: u64, route: &mut u64)
         -> Result<ExprStep<'a,'s>, ExprError<'s>>
     {
         let f = &mut self.frame;
@@ -6096,11 +6108,12 @@ impl<'s> Expression<'s> {
                 }
             }
         };
-        let exit = plan.exit(reply);
-        if exit != 0 {
+        let copy = match &step { ExprStep::Fold(Some(copy),_) => copy.action, _ => 0 };
+        *route = plan.continuation(reply,copy);
+        if *route == 1 || *route == 2 || *route == 4 {
             self.restore();
         }
-        if exit == 2 {
+        if *route == 4 {
             scope.close();
         }
         Ok(step)
@@ -7254,7 +7267,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             }
             #[cfg(verus_keep_ghost)]
             let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
-            let step = match stack.reduce_child(c,child.take().unwrap(),plan,&mut scope,started) {
+            let mut route = 0;
+            let step = match stack.reduce_child(c,child.take().unwrap(),plan,&mut scope,started,&mut route) {
                 Ok(step) => step,
                 Err(e) => return Err(ReadError::Action(e)),
             };
@@ -7279,18 +7293,17 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                     _ => None,
                 }));
             }
-            let task = match step {
-                ExprStep::Read | ExprStep::NextArgument => continue,
-                ExprStep::Resume(v) => { child = Some(v); continue; }
-                ExprStep::Request(request) => request,
-                ExprStep::Fold(None,v) => {
+            let task = match (route,step) {
+                (0,ExprStep::Read | ExprStep::NextArgument) => continue,
+                (1,ExprStep::Resume(v)) => { child = Some(v); continue; }
+                (2 | 3,ExprStep::Request(request)) => request,
+                (4,ExprStep::Fold(None,v)) => {
                     #[cfg(verus_keep_ghost)]
                     proof! { active_width@ = 0; }
                     child = Some(v);
                     continue;
                 }
-                ExprStep::Fold(Some(copy),v) => {
-                    if copy.action == 0 { return Err(ReadError::State); }
+                (5,ExprStep::Fold(Some(copy),v)) => {
                     scope.install(copy.round,v,#[cfg(verus_keep_ghost)] started);
                     let cursors = [*c,body];
                     if copy.dest == 1 {
@@ -7303,6 +7316,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                     started = copy.next;
                     continue;
                 }
+                (6,ExprStep::Fold(Some(_),_)) => return Err(ReadError::State),
+                _ => unreachable!(),
             };
             #[cfg(verus_keep_ghost)]
             proof! { assert(step == ExprStep::Request(task)); }
