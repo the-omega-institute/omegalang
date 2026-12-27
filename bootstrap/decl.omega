@@ -181,13 +181,18 @@ fn regroup(enabled:U64,sum:U64,same:U64,body:U64,size:U64,checks:U64,left:U64,ri
 }
 
 // Operand marks 1 and 18 are '(' and ':'. Only the first field needs '('.
+// 6 asks for the name after the opening mark. 7 asks for the colon
+// after the name is accepted. Readiness 2 and mark 21 are unread.
 fn field(first:U64,start:U64,present:U64,id:U64,after:U64) -> U64
-    witness(first=1,start=1,present=1,id=1,after=18)
-    requires first<=1 && present<=1 && id<=2
+    witness(first=1,start=1,present=1,id=1,after=21)
+    requires first<=1 && present<=2 && id<=2
     ensures result==select(first<=select(start==1,1,0),
-        select(present<=0,1,select(id==2,2,select(id<=0,3,select(after==18,5,4)))),0)
+        select(present==2,6,select(present==0,1,
+        select(id==2,2,select(id==0,3,select(after==21,7,select(after==18,5,4)))))),0)
 {
-    let head=select(present<=0,1,select(id==2,2,select(id<=0,3,select(after==18,5,4))));
+    let colon=select(after==21,7,select(after==18,5,4));
+    let name=select(id==2,2,select(id==0,3,colon));
+    let head=select(present==2,6,select(present==0,1,name));
     return select(first<=select(start==1,1,0),head,0);
 }
 

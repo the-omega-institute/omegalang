@@ -253,7 +253,7 @@ Rust 提供当前指令、正文和暂存契约各自的首词元编号，空区
 
 [Omega](bootstrap/decl.omega) 检查左括号、形参名和冒号。[类型读取器](src/syntax.rs) 先解析类型，再检查重名。写成 `f(x:U64,x:Missing` 时先报未知类型。两个参数都写成 `x:U64` 时，即使末尾缺分隔符，也先报重名。
 
-Rust 提供最多五个词元的操作数和签名编号，超出输入的部分填零。[Omega](bootstrap/terminal.omega) 直接读取这些编号。遇到 `,` 消费一个词元，遇到 `) ->` 消费两个，遇到 `) -> (bool,` 消费五个。重名或分隔符错误时保留当前位置。读完返回类型后，[Omega](bootstrap/operand.omega) 先检查成对返回的右括号，再读可选的 `witness(`。`witnessx` 等近似拼写留给下一步处理。
+[Omega](bootstrap/terminal.omega) 按位置和类别逐个请求续读标记，缺失时返回零。Rust 只读取指定类别。遇到 `,` 消费一个词元，遇到 `) ->` 消费两个，遇到 `) -> (bool,` 消费五个。重名或分隔符错误时游标留在原位。[声明规则](bootstrap/decl.omega) 通过左括号才请求首个形参名，通过名称检查才请求冒号。[返回规则](bootstrap/operand.omega) 通过成对返回的右括号后才请求可选见证，只有完整匹配 `witness` 时才读下一个左括号。`witnessx` 留给下一步处理。
 
 在 `witness(...)` 中，[Omega](bootstrap/terminal.omega) 核对形参名和等号。期望 `x` 时，遇到 `xx=1` 停在 `xx`。遇到 `x 1` 则只读过 `x`，在 `1` 处报缺少等号。[槽位规则](bootstrap/decl.omega) 直接使用词表中 `[`、`,` 和 `]` 的编号。[数值规则](bootstrap/operand.omega) 遇到非法字面量会读过一个词元，文件末尾缺数值时不前进。省略整个见证时，契约的首个词元保留给下一步读取。
 

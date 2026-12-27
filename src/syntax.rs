@@ -7226,10 +7226,10 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if pos < ts.len() { (ts[pos as int].operand,ts[pos as int].header) } else { (0u64,0u64) }),
+    ensures r == (if pos >= ts.len() { 0u64 } else if operand { ts[pos as int].operand } else { ts[pos as int].header }),
 ))]
-fn signature_marks(ts: &[Token<'_>], pos: usize) -> (u64,u64) {
-    if pos < ts.len() { (ts[pos].operand,ts[pos].header) } else { (0,0) }
+fn signature_mark(ts: &[Token<'_>], pos: usize, operand: bool) -> u64 {
+    if pos >= ts.len() { 0 } else if operand { ts[pos].operand } else { ts[pos].header }
 }
 
 impl<'a> Cursor<'a> {
@@ -7247,20 +7247,38 @@ impl<'a> Cursor<'a> {
     ))]
     pub fn after_parameter(&mut self, fresh: bool) -> u64 {
         let ts = self.tokens;
-        let (a,b) = signature_marks(ts,0);
-        let (c,d) = signature_marks(ts,1);
-        let (e,f) = signature_marks(ts,2);
-        let (g,h) = signature_marks(ts,3);
-        let (i,j) = signature_marks(ts,4);
-        let (_, [action, span]) = generated_terminal::omega_signature([
-            a,b,c,d,e,f,g,h,i,j,fresh as u64,
-        ]);
-        if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
-        action
+        let mut stage = 0u64;
+        let mut mark = 0u64;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                stage <= 5, verus_proof_expr!(ts == self.tokens && *self == *old(self)),
+                verus_proof_expr!(self.position + ts.len() <= 4096),
+                verus_proof_expr!(stage >= 1 ==> fresh && ts.len() > 0 && ts[0].operand == if stage == 1 { mark } else { 5u64 }
+                    || stage == 1 && fresh && ts.len() == 0 && mark == 0),
+                verus_proof_expr!(stage >= 2 ==> mark == if stage == 2 {
+                    if ts.len() > 1 { ts[1].header } else { 0u64 }
+                } else if stage == 3 { if ts.len() > 2 { ts[2].operand } else { 0u64 } }
+                else if stage == 4 { if ts.len() > 3 { ts[3].header } else { 0u64 } }
+                else { if ts.len() > 4 { ts[4].operand } else { 0u64 } }),
+                verus_proof_expr!(stage >= 3 ==> ts.len() > 1 && ts[1].header == 1),
+                verus_proof_expr!(stage >= 4 ==> ts.len() > 2 && ts[2].operand == 1),
+                verus_proof_expr!(stage >= 5 ==> ts.len() > 3 && ts[3].header == 2),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(5 - stage);
+            let [action, at, operand] = generated_terminal::omega_signature([stage,mark,fresh as u64]).1;
+            if action != 5 {
+                if at != 0 { self.take(at as usize, Slot::Span).unwrap(); }
+                return action;
+            }
+            mark = signature_mark(ts,at as usize,operand == 1);
+            stage = at + 1;
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).position + old(self).tokens.len() <= 4096, at <= 1, open == at + 1,
+        requires old(self).position + old(self).tokens.len() <= 4096, at <= 1, _open == at + 1,
         ensures
             r == witness_entry(old(self).tokens@, at == 1),
             r.is_err() ==> *final(self) == *old(self),
@@ -7271,11 +7289,23 @@ impl<'a> Cursor<'a> {
                 &&& final(self).position == old(self).position + span
             },
     ))]
-    pub fn after_result(&mut self, at: usize, open: usize) -> Result<bool, (u64, usize)> {
+    pub fn after_result(&mut self, at: usize, _open: usize) -> Result<bool, (u64, usize)> {
         let ts = self.tokens;
-        let (_, [mark, offset, span, given]) = generated_operand::omega_result_header([
-            at as u64, signature_marks(ts,0).0, signature_marks(ts,at).1, signature_marks(ts,open).0,
-        ]);
+        let pair = at as u64;
+        let mut plan = generated_operand::omega_result_header([pair,0,0]).1;
+        if plan[0] == 6 {
+            let m = signature_mark(ts,plan[1] as usize,true);
+            plan = generated_operand::omega_result_header([pair,1,m]).1;
+        }
+        if plan[0] == 7 {
+            let m = signature_mark(ts,plan[1] as usize,false);
+            plan = generated_operand::omega_result_header([pair,2,m]).1;
+        }
+        if plan[0] == 8 {
+            let m = signature_mark(ts,plan[1] as usize,true);
+            plan = generated_operand::omega_result_header([pair,3,m]).1;
+        }
+        let [mark,offset,span,given] = plan;
         if mark != 0 { return Err((mark, offset as usize)); }
         if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
         Ok(given == 1)
@@ -7345,7 +7375,7 @@ impl<'a> Cursor<'a> {
         let Some(token) = self.witness_token(named,true)? else { return Ok((next,pos)); };
         let order = name_order(token.raw.as_bytes(), names[pos].as_bytes());
         let (_, [error, span]) = generated_terminal::omega_label([
-            order, signature_marks(self.tokens,1).0,
+            order, signature_mark(self.tokens,1,true),
         ]);
         if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
         match error {
@@ -12613,13 +12643,20 @@ impl<'a> Cursor<'a> {
         let [pair,offset,second,span] = generated_tokens::omega_signature_window([prior]).1;
         let (i,j) = (offset as usize,second as usize);
         if span == 0 { return Ok(Field::Output { at: i, open: j, pair: pair == 1 }); }
-        let name = if i < ts.len() { ts[i].raw } else { "" };
-        let id = if i < ts.len() {
-            identifier(ts[i].kind, ts[i].operand, bound_spelling(name, binding))
-        } else { 0 };
-        let (_, [op]) = generated_decl::omega_field([
-            offset, signature_marks(ts, 0).0, (i < ts.len()) as u64, id, signature_marks(ts, j).0,
-        ]);
+        let open = if offset == 1 { signature_mark(ts,0,true) } else { 0 };
+        let mut op = generated_decl::omega_field([offset,open,2,0,21]).1[0];
+        let mut name = "";
+        if op == 6 {
+            let id = if i < ts.len() {
+                name = ts[i].raw;
+                identifier(ts[i].kind,ts[i].operand,bound_spelling(name,binding))
+            } else { 0 };
+            op = generated_decl::omega_field([offset,open,(i < ts.len()) as u64,id,21]).1[0];
+            if op == 7 {
+                let after = signature_mark(ts,j,true);
+                op = generated_decl::omega_field([offset,open,1,id,after]).1[0];
+            }
+        }
         match op {
             0 => Err(SignatureError::Mark(layout(0), if ts.is_empty() { "" } else { ts[0].raw })),
             1 => Err(SignatureError::Type(TypeError::Eof)),

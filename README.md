@@ -1114,13 +1114,16 @@ The [type reader](src/syntax.rs) resolves a type before checking for a
 duplicate name. In `f(x:U64,x:Missing` the unknown type wins. With `x:U64`
 in both positions the duplicate wins even when the final delimiter is missing.
 
-Rust supplies the operand and signature marks of up to five tokens, using
-zeros beyond the end. [Omega](bootstrap/terminal.omega) reads these marks
-directly. It consumes one token for `,`, two for `) ->` or five for
-`) -> (bool,`. A duplicate or malformed continuation consumes none.
-After the result type, [Omega](bootstrap/operand.omega) checks the closing
-parenthesis of a pair before the optional `witness(`. A near match such as
-`witnessx` remains available to the next reader.
+[Omega](bootstrap/terminal.omega) requests each continuation mark by
+position and category. Missing marks are zero. Rust reads only the
+requested category. A comma consumes one token, `) ->` two, and
+`) -> (bool,` five. A duplicate parameter or a malformed continuation
+leaves the cursor in place. [The declaration rule](bootstrap/decl.omega)
+checks the opening mark before the name and asks for the colon only
+after the name is valid. [The result rule](bootstrap/operand.omega)
+requires the closing parenthesis of a pair before requesting the
+optional witness head. It requests the following parenthesis only
+for an exact `witness`. The next reader still sees `witnessx`.
 
 Inside `witness(...)`, [Omega](bootstrap/terminal.omega) matches the
 parameter name and checks the following `=`. If the reader expects
