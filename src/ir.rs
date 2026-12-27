@@ -1158,11 +1158,6 @@ pub fn sum_source(atom: Atom, limit: usize, old: u64, count: u64) -> Option<u64>
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (left == right)))]
-fn sum_term(left: u64, right: u64) -> bool {
-    generated_word::omega_sum_term([left, right]).1[0] == 1
-}
-
 // The directory only proposes a position. Before changing a row,
 // check its source against the actual SSA operand, including its tag.
 type SumRow = (Atom, u64, u64);
@@ -1397,7 +1392,7 @@ impl SumTable {
             verus_builtin::decreases((self.rows.len() - i,));
             let Some((slot, next)) = operand_step(self.rows.len(), i, Walk::Compare) else { break };
             let (_, l, r) = self.rows[slot];
-            if !sum_term(l, r) { return false; }
+            if !same_atom(Atom::Const(l),Atom::Const(r)) { return false; }
             i = next;
         }
         #[cfg(verus_keep_ghost)]
@@ -1939,6 +1934,11 @@ verus! {
         }
     }
 
+    pub open spec fn operand_request(a: Atom, inputs: usize, prior: usize, wire: bool) -> (u64,u64) {
+        let n = if wire && inputs > 1023 { 1023int } else { inputs as int };
+        (operand_code(a,n,prior as int),rust_key(a).1 as u64)
+    }
+
     pub open spec fn operand_value<T>(a: Atom, literal: T, inputs: Seq<T>, prior: Seq<T>) -> Option<T> {
         match a {
             Atom::Param(i) => if i < inputs.len() { Some(inputs[i as int]) } else { None },
@@ -1961,32 +1961,31 @@ verus! {
 
 // Bind the checked prefix before reading any storage. Padding is never requested.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= used <= 4,
+    requires used <= 4,
     ensures r.is_none() ==> exists|j:int| 0 <= j < used
-            && operand_code(#[trigger] source[j],inputs as int,prior as int) == 0,
+            && operand_request(#[trigger] source[j],inputs,prior,wire).0 == 0,
         r.is_some() ==> forall|j:int| 0 <= j < used ==>
             (#[trigger] r.unwrap()[j]).0 != 0
-            && r.unwrap()[j].0 == operand_code(source[j],inputs as int,prior as int)
-            && r.unwrap()[j].1 as int == rust_key(source[j]).1,
+            && r.unwrap()[j] == operand_request(source[j],inputs,prior,wire),
 ))]
-pub(crate) fn operand_reads(source: [Atom;4], used: usize, inputs: usize, prior: usize)
+fn operand_reads(source: [Atom;4], used: usize, inputs: usize, prior: usize, wire: bool)
     -> Option<[(u64,u64);4]>
 {
-    let row = operand_record([used as u64, inputs as u64, prior as u64, 0,0,0,0,0,0,0,0],source);
+    let row = operand_record([used as u64, inputs as u64, prior as u64, wire as u64, 0,0,0,0,0,0,0,0],source);
     let (_, [a,b,c,d,ok,x,y,z,w]) = generated_word::omega_operand_row(row);
     let reads = [(a,x),(b,y),(c,z),(d,w)];
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|j:int| 0 <= j < 4 implies (#[trigger] reads[j]).0 ==
-            (if j < used { operand_code(source[j],inputs as int,prior as int) } else { 2u64 })
-            && reads[j].1 as int == rust_key(source[j]).1 by {
+        assert forall|j:int| 0 <= j < 4 implies
+            #[trigger] reads[j] == (if j < used { operand_request(source[j],inputs,prior,wire) }
+                else { (2u64,rust_key(source[j]).1 as u64) }) by {
             assert(j == 0 || j == 1 || j == 2 || j == 3);
-            if j < used { match source[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
+            match source[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} }
         }
         if ok == 0 {
             let j = if a == 0 { 0int } else if b == 0 { 1 } else if c == 0 { 2 } else { 3 };
             assert(reads[j].0 == 0 && j < used);
-            assert(operand_code(source[j],inputs as int,prior as int) == 0);
+            assert(operand_request(source[j],inputs,prior,wire).0 == 0);
         } else {
             assert forall|j:int| 0 <= j < used implies (#[trigger] reads[j]).0 != 0 by {
                 assert(j == 0 || j == 1 || j == 2 || j == 3);
@@ -1994,6 +1993,64 @@ pub(crate) fn operand_reads(source: [Atom;4], used: usize, inputs: usize, prior:
         }
     }
     if ok == 0 { None } else { Some(reads) }
+}
+
+// Admit all live operands before selecting any storage. The caller only
+// supplies the interpretation of a checked source and its address.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires used <= 4,
+        forall|i:usize, req:(u64,u64)| i < used && req.0 != 0
+            && req == operand_request(source[i as int],inputs,prior,wire)
+            ==> #[trigger] read.requires((i,req)),
+    ensures
+        r.is_none() ==> exists|i:int| 0 <= i < used
+            && operand_request(#[trigger] source[i],inputs,prior,wire).0 == 0,
+        r.is_some() ==> forall|i:int| 0 <= i < used ==>
+            #[trigger] operand_request(source[i],inputs,prior,wire).0 != 0,
+        r.is_some() ==> forall|i:int| 0 <= i < used ==>
+            read.ensures((i as usize,operand_request(source[i],inputs,prior,wire)),#[trigger] r.unwrap()[i]),
+        r.is_some() ==> forall|i:int| used <= i < 4 ==> #[trigger] r.unwrap()[i] == padding,
+))]
+pub(crate) fn map_operands<T: Copy, F: Fn(usize,(u64,u64)) -> T + Copy>(
+    source: [Atom;4], used: usize, inputs: usize, prior: usize, wire: bool, padding: T, read: F,
+) -> Option<[T;4]> {
+    let requests = operand_reads(source,used,inputs,prior,wire)?;
+    let mut out = [padding;4];
+    let mut i = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= used, used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < used ==> (#[trigger] requests[j]).0 != 0
+                && requests[j] == operand_request(source[j],inputs,prior,wire)),
+            verus_proof_expr!(forall|j:usize, req:(u64,u64)| j < used && req.0 != 0
+                && req == operand_request(source[j as int],inputs,prior,wire)
+                ==> #[trigger] read.requires((j,req))),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                read.ensures((j as usize,requests[j]),#[trigger] out[j])),
+            verus_proof_expr!(forall|j:int| i <= j < 4 ==> #[trigger] out[j] == padding),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(used-i);
+        let Some((slot,_,_,next)) = node_step(0,i,used,0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(i == used);
+                assert forall|j:int| 0 <= j < used implies
+                    #[trigger] operand_request(source[j],inputs,prior,wire).0 != 0 by {
+                    assert(requests[j] == operand_request(source[j],inputs,prior,wire));
+                }
+                assert forall|j:int| 0 <= j < used implies
+                    read.ensures((j as usize,operand_request(source[j],inputs,prior,wire)),#[trigger] out[j]) by {
+                    assert(requests[j] == operand_request(source[j],inputs,prior,wire));
+                    assert(read.ensures((j as usize,requests[j]),out[j]));
+                }
+            }
+            return Some(out);
+        };
+        out[slot] = read(slot,requests[slot]);
+        i = next;
+    }
 }
 
 // SSA substitution and concrete proofs bind the same requests as range validation.
@@ -2010,42 +2067,36 @@ pub(crate) fn bind_operands<T: Copy, F: Fn(u64) -> T + Copy>(
     source: [Atom;4], literal: F, used: usize, padding: T,
     inputs: &[T], prior: &[T], #[cfg(verus_keep_ghost)] expected: Ghost<Seq<T>>,
 ) -> Option<[T;4]> {
-    let Some(reads) = operand_reads(source,used,inputs.len(),prior.len()) else {
+    let read = |index: usize, req: (u64,u64)| {
         #[cfg(verus_keep_ghost)]
-        proof! {
-            let j = choose|j:int| 0 <= j < used
-                && operand_code(#[trigger] source[j],inputs.len() as int,prior.len() as int) == 0;
-            assert(operand_value(source[j],expected@[j],inputs@,prior@).is_none());
-        }
-        return None;
-    };
-    let mut mapped = [padding;4];
-    let mut i = 0usize;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            i <= used, used <= 4,
+        verus_builtin::requires([
+            verus_proof_expr!(index < used <= 4 && req.0 != 0
+                && req == operand_request(source[index as int],inputs.len(),prior.len(),false)),
             verus_proof_expr!(literal_transport(literal,source,used,expected@)),
-            verus_proof_expr!(forall|j:int| 0 <= j < used ==> (#[trigger] reads[j]).0 != 0
-                && reads[j].0 == operand_code(source[j],inputs.len() as int,prior.len() as int)
-                && reads[j].1 as int == rust_key(source[j]).1),
-            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                operand_value(#[trigger] source[j],expected@[j],inputs@,prior@) == Some(mapped[j])),
-            verus_proof_expr!(forall|j:int| i <= j < 4 ==> #[trigger] mapped[j] == padding),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((used-i,));
-        let Some((index,_,_,next)) = node_step(0,i,used,0) else { return Some(mapped) };
-        let (route,slot) = reads[index];
+        verus_builtin::ensures(|out: T| [
+            verus_proof_expr!(operand_value(source[index as int],expected@[index as int],inputs@,prior@) == Some(out)),
+        ]);
+        let _ = index;
+        let (route,slot) = req;
         #[cfg(verus_keep_ghost)]
         proof! { match source[index as int] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
         let value = literal(slot);
         #[cfg(verus_keep_ghost)]
         proof! { assert(value == expected@[index as int]); }
-        let got = read_source(route,slot,value,inputs,prior);
-        mapped[index] = got.unwrap();
-        i = next;
+        read_source(route,slot,value,inputs,prior).unwrap()
+    };
+    let mapped = map_operands(source,used,inputs.len(),prior.len(),false,padding,read);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if mapped.is_none() {
+            let j = choose|j:int| 0 <= j < used
+                && operand_request(#[trigger] source[j],inputs.len(),prior.len(),false).0 == 0;
+            assert(operand_value(source[j],expected@[j],inputs@,prior@).is_none());
+        }
     }
+    mapped
 }
 
 #[cfg_attr(not(verus_keep_ghost), derive(Default))]
