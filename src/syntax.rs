@@ -11180,20 +11180,20 @@ impl Table<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires fallback <= 4096,
-        ensures r.1 == if self.valid() { self.register() as int }
+        ensures r.2[0] == if self.valid() { self.register() as int }
             else if self.register() { 3int } else { 2int },
-            self.valid() ==> r.0 == self.tests() && r.2 == self.width(fallback) && r.2 <= 64
-                && r.3 && r.4 == Atom::Const(0),
+            self.valid() ==> r.0 == self.tests() && r.1 == self.width(fallback) && r.1 <= 64
+                && r.2 == if self.register() { [1u64,2,3] } else { [0u64,0,0] },
     ))]
-    fn plan(self, fallback: u16) -> (usize, u64, u16, bool, Atom) {
+    fn plan(self, fallback: u16) -> (usize, u16, [u64;3]) {
         let (reg, n, width) = match self {
             Self::Register(a, bits) => (1u64, a.len(), bits),
             Self::Text(s) => (0, s.len(), 0),
         };
-        let (_, [count, action, bits, reverse, default]) = generated_operand::omega_lookup([
+        let (_, [count, index, bits, literals, base]) = generated_operand::omega_lookup([
             reg, n as u64, width as u64, fallback as u64,
         ]);
-        (count as usize, action, bits as u16, reverse == 1, Atom::Const(default))
+        (count as usize, bits as u16, [index,literals,base])
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11220,31 +11220,52 @@ impl Table<'_> {
     pub(crate) fn read<H: WordHost>(self, axis: Atom, fallback: u16, host: &mut H)
         -> Result<(Atom,u16), TableError>
     {
-        let (count, action, bits, reverse, default) = self.plan(fallback);
-        let check = match action {
-            0 => false,
-            1 => true,
+        let (count, bits, setup) = self.plan(fallback);
+        let index = setup[0];
+        match index {
+            0 | 1 => (),
             2 => return Err(TableError::Text),
             _ => return Err(TableError::Shape),
-        };
-        let mut word = if check {
-            if let Err(e) = host.check(axis, WordLimit::Index(count as u64)) {
-                return Err(TableError::Host(e));
+        }
+        let mut word = Atom::Const(0);
+        let mut phase = 0usize;
+        while phase < setup.len() {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 3, bits <= 64,
+                verus_proof_expr!(self.valid() && count == self.tests() && bits == self.width(fallback)),
+                verus_proof_expr!(setup == if self.register() { [1u64,2,3] } else { [0u64,0,0] }),
+                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
+                verus_proof_expr!(host.failure().is_none() && host.bindings().len() == 0),
+                verus_proof_expr!(phase == 0 ==> host.limits().len() == 0),
+                verus_proof_expr!(phase > 0 ==> self.prefix(axis,bits,host.bindings(),host.limits())),
+                verus_proof_expr!(phase >= 2 ==> self.fits(bits)),
+                verus_proof_expr!(word == if phase == 3 { self.base() } else { Atom::Const(0) }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((3-phase,));
+            match setup[phase] {
+                0 => (),
+                1 => {
+                    if let Err(e) = host.check(axis, WordLimit::Index(count as u64)) {
+                        return Err(TableError::Host(e));
+                    }
+                }
+                2 => {
+                    let Self::Register(lanes, source) = self else { unreachable!() };
+                    if !literals_fit(true, source, bits, lanes) { return Err(TableError::Literal); }
+                }
+                _ => word = self.at(count),
             }
-            if let Self::Register(lanes, source) = self {
-                if !literals_fit(true, source, bits, lanes) { return Err(TableError::Literal); }
-            }
-            self.at(count)
-        } else {
-            default
-        };
+            phase += 1;
+        }
         let mut done = 0usize;
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && bits <= 64 && count == self.tests()
-                    && check == self.register() && reverse && done <= count),
+                    && index == self.register() as int && done <= count),
                 verus_proof_expr!(bits == self.width(fallback) && self.fits(bits)),
                 verus_proof_expr!(host.failure().is_none() && host.bindings().len() == done),
                 verus_proof_expr!(self.prefix(axis,bits,host.bindings(),host.limits())),
@@ -11252,14 +11273,13 @@ impl Table<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(count - done + 1),));
-            let walk = if reverse { Walk::Reverse } else { Walk::Forward };
-            let Some((pos,next)) = operand_step(count, done, walk) else { return Ok((word, bits)); };
+            let Some((pos,next)) = operand_step(count, done, Walk::Reverse) else { return Ok((word, bits)); };
             let node = lookup_node(axis, pos as u64, self.at(pos), word);
             word = match host.bind(node, None) {
                 Ok(a) => a,
                 Err(e) => return Err(TableError::Host(e)),
             };
-            if check {
+            if index == 1 {
                 if let Err(e) = host.check(word, WordLimit::Bits(bits)) {
                     return Err(TableError::Host(e));
                 }

@@ -2252,6 +2252,14 @@ in reverse order. [Operand rules](bootstrap/operand.omega) select register lanes
 words, check shift bounds and choose single-word or multiword arithmetic.
 For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
 
+The operand module selects the setup sequence for a dynamic lookup.
+A register checks its index and literal widths before reading the last
+slot as its initial value. Each generated selection also checks its
+result width. Text starts with zero and needs no bounds or width check.
+[Verus](src/syntax.rs) checks the order and ties each selection to the
+original index and operands. Rust supplies the table and performs the
+requested reads and writes.
+
 The [Omega lookahead rule](bootstrap/vocabulary.omega) requests the second
 mark and exact separator only when the head needs them. An unqualified
 paired result projection can request the third mark and a fold opener can
