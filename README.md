@@ -513,8 +513,8 @@ original operands and constants, records the requested SSA nodes and
 enforces their local checks.
 
 Arithmetic and selection share a stack. [Omega](bootstrap/word.omega)
-gives the request size and the saved positions, newest first. Rust
-moves those values and puts the just-completed operand first. For
+gives the request size, saved positions and destination slots. Rust
+moves those values into source order. For
 `20-select(x<=4,select(x==4,7,8),9)-2`, the inner selection leaves
 the outer comparison and the pending 20 intact. The results for
 `x = 3, 4, 5` are 10, 11 and 9.
@@ -523,13 +523,16 @@ saves in distinct states for `<=` and `==`. For example, in
 [xor_site](bootstrap/rewrite.omega) the inputs `[3,6,3,4,5,6,7]` must
 return a zero first lane. Reading `3 == 4` as `3 <= 4` would return 7.
 [Pair order](bootstrap/wiring.omega)
-reads slots 1 and 0 for arithmetic. For a selection it first checks slots
-3 and 2 at a default width of 64 bits, then slots 1 and 0 at the enclosing
+reads slots 0 and 1 for arithmetic. For a selection it first checks slots
+0 and 1 at a default width of 64 bits, then slots 2 and 3 at the enclosing
 width. In an 8-bit context, `select(256<=1,0,1)` is well typed. Moving
 256 into either unsized result arm would exceed the 8-bit limit. Verus
 checks the preserved stack prefix, the comparison mode, both pairs and
-the first error. The projection proof requires an index over the original
-body and sound stored views.
+the first error. [The lowering plan](bootstrap/body.omega) prepares both
+pairs before requesting a cached projection and uses that reply when
+lowering the selection. A mismatched pair ends the request before any
+cache lookup or SSA write. The projection proof requires an index over
+the original body and sound stored views.
 
 The proof assumes correct token marks, valid name and type tables,
 and an aligned export table with the current visibility bounds. Rust supplies the
