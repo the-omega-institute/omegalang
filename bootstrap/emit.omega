@@ -191,30 +191,6 @@ fn row_test(phase:U64,left:U64,right:U64) -> Reg[9]
     return [action,0,count,1,select(phase==7,left,right),select(phase==7,right,left),0,0,0];
 }
 
-// 0 invalid exit, 1 exit, 2 advance, 3 invalid step. Always record
-// the guard first. Only an advance records the second subtraction.
-fn row_loop(guard:U64,x:U64,step:U64,inv:U64,exit:U64) -> Reg[9]
-    witness(guard=3,x=2,step=2,inv=11,exit=3)
-    requires 1<=guard
-    ensures result==[select(guard<=x,
-        select(x<=inv,select(step==0,3,select(step<=guard,2,3)),3),
-        select(x<=inv,select(exit<=x,0,1),0)),
-        0,select(result[0]==2,2,1),
-        1,x,guard,1,x,step]
-{
-    let action=select(guard<=x,
-        select(x<=inv,select(step==0,3,select(step<=guard,2,3)),3),
-        select(x<=inv,select(exit<=x,0,1),0));
-    return [action,0,select(action==2,2,1),
-        1,x,guard,1,x,step];
-}
-
-fn decrease(x:U64,step:U64) -> U64
-    witness(x=5,step=2) requires step<=x ensures result==x-step
-{
-    return x-step;
-}
-
 // Check MM0 before MM1 and reserve the three closing bytes of MM1.
 fn byte_space(kind:U64,total:U64) -> U64
     witness(kind=2,total=8388606) requires 1<=kind && kind<=2
