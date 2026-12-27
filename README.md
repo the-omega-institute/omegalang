@@ -1197,13 +1197,14 @@ starts a fresh block even when its name repeats. Type aliases stay local.
 For a width instance, use its exported name, such as `geom::reflect_b8`.
 [Omega](bootstrap/decl.omega) gives every instance the same two export
 counts, taken when the module opened and just before the group began.
-Rust passes the pair together and looks up the name. The
-[call rule](bootstrap/operand.omega) first checks the slot (zero for a
-miss) and visibility bounds. It uses the current module interval for a
-short name, and requests the stored module path only for a qualified
-name. A matching path can reach an earlier module. Neither spelling
-can reach an instance from the current group. Only after passing those
-checks does the rule ask whether the function has a countdown or fallback.
+Rust passes the pair to the [call rule](bootstrap/program.omega). It
+rejects an empty search range before requesting a name lookup. The
+returned name slot must lie in the current module interval for a short
+call. A qualified call instead requests the stored path, which must
+match exactly and may reach an earlier module. Neither spelling can
+reach an instance from the current group. A path or definition request
+provides the exact export index. Countdown and fallback checks follow
+successful visibility checks.
 
 For example, after reopening `module nums::lib;`, a previously defined
 `shift` needs the spelling `nums::lib::shift(x)`. A function defined

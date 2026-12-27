@@ -11,8 +11,7 @@ use super::ir::*;
 use super::delivery::{proof_row_source,replay_cursor};
 #[path = "generated_interval.rs"]
 pub mod generated_interval;
-#[path = "generated_program.rs"]
-mod generated_program;
+use super::generated_program;
 #[path = "generated_rust.rs"]
 pub mod generated_rust;
 #[path = "generated_lrat.rs"]

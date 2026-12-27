@@ -209,3 +209,25 @@ fn proof_read(w:Reg[28]) -> Reg[21]
     return [w[18],w[19],w[20],w[21],w[22],w[23],w[1],w[24],
         w[25],26,26+w[0],w[2],w[3],w[4],6,6+w[5],w[9],w[10],w[11],13,13+w[12]];
 }
+
+// Request the name (5), qualified path (3), and visible definition (4).
+// Only a path or definition request carries a zero-based export index.
+fn call(slot:U64,first:U64,limit:U64,path:U64,stage:U64,reply:Reg[2]) -> Reg[2]
+    witness(slot=1,first=1,limit=2,path=3,stage=1,reply=[0,0])
+    requires stage<=3 && reply[0]<=1
+    ensures result[0]==select(stage==0,select(first<=limit,
+        select(limit<=4096,select(1<=limit,
+            select(path==0,select(first<=select(limit<=0,1,limit)-1,5,0),5),0),0),0),
+        select(stage==3,select(reply[0]==1,2,select(reply[1]<=0,1,2)),select(slot<=limit,select(1<=slot,
+            select(stage==2,select(reply[0]==1,4,0),select(path==0,select(slot<=first,0,4),3)),0),0)))
+        && result[1]==select(result[0]<=2,0,select(result[0]==5,0,select(slot<=0,1,slot)-1))
+{
+    let short=select(first<=select(limit<=0,1,limit)-1,5,0);
+    let name=select(first<=limit,select(limit<=4096,select(1<=limit,select(path==0,short,5),0),0),0);
+    let visible=select(path==0,select(slot<=first,0,4),3);
+    let exact=select(reply[0]==1,4,0);
+    let target=select(slot<=limit,select(1<=slot,select(stage==2,exact,visible),0),0);
+    let shape=select(reply[0]==1,2,select(reply[1]<=0,1,2));
+    let action=select(stage==0,name,select(stage==3,shape,target));
+    return [action,select(action<=2,0,select(action==5,0,select(slot<=0,1,slot)-1))];
+}

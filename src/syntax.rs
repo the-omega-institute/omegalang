@@ -1,6 +1,7 @@
 //! Source grammar and declaration stream over the common typed SSA.
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+use super::generated_program;
 use super::ir::*;
 #[path = "generated_decl.rs"]
 pub(crate) mod generated_decl;
@@ -6053,20 +6054,25 @@ verus! {
 pub(crate) enum CallError { Hidden, Shape }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires stage <= 2,
-    ensures r == if stage == 0 {
-        if range.first > range.limit || range.limit > 4096 || slot == 0 || slot > range.limit { 0int }
-        else if path > 0 { 3 } else if slot > range.first { 4 } else { 0 }
-    } else if stage == 1 {
-        if exact { 4 } else { 0 }
-    } else if looped || fallback > 0 { 2 } else { 1 },
+    requires stage <= 3,
+    ensures r.0 == if stage == 0 {
+        if range.first > range.limit || range.limit > 4096 || range.limit == 0
+            || (path == 0 && range.first == range.limit) { 0int } else { 5 }
+    } else if stage == 3 {
+        if reply || fallback > 0 { 2 } else { 1 }
+    } else if slot == 0 || slot > range.limit { 0 }
+        else if stage == 2 { if reply { 4 } else { 0 } }
+        else if path > 0 { 3 } else if slot > range.first { 4 } else { 0 },
+    r.0 == 3 || r.0 == 4 ==> slot > 0 && slot <= range.limit && r.1 == slot - 1,
+    r.0 != 3 && r.0 != 4 ==> r.1 == 0,
 ))]
 pub(crate) fn call_request(slot: usize, range: CallRange, path: usize, stage: u64,
-    exact: bool, looped: bool, fallback: usize) -> u64 {
-    generated_operand::omega_call([
-        slot as u64, range.first as u64, range.limit as u64, path as u64, stage, exact as u64,
-        looped as u64, fallback as u64,
-    ]).1[0]
+    reply: bool, fallback: usize) -> (u64, usize) {
+    let [action,index] = generated_program::omega_call([
+        slot as u64, range.first as u64, range.limit as u64, path as u64, stage, reply as u64,
+        fallback as u64,
+    ]).1;
+    (action,index as usize)
 }
 
 #[derive(Clone,Copy)]
@@ -6168,15 +6174,17 @@ impl<'a> Scope<'a> {
         -> Result<(&'a Compiled,Call),CallError>
     {
         let table = &self.exports.funcs;
+        let (entry,_) = call_request(0,self.range,path.len(),0,false,0);
+        if entry != 5 { return Err(CallError::Hidden); }
         let slot = table.slot(name).unwrap_or(0);
-        let mut action = call_request(slot,self.range,path.len(),0,false,false,0);
-        if action == 3 {
-            let exact = same_path(self.exports.paths[slot-1],path);
-            action = call_request(slot,self.range,path.len(),1,exact,false,0);
+        let mut plan = call_request(slot,self.range,path.len(),1,false,0);
+        if plan.0 == 3 {
+            let exact = same_path(self.exports.paths[plan.1],path);
+            plan = call_request(slot,self.range,path.len(),2,exact,0);
         }
-        if action == 0 { return Err(CallError::Hidden); }
-        let target = &table.values[slot-1];
-        let phase = call_request(slot,self.range,path.len(),2,false,
+        if plan.0 != 4 { return Err(CallError::Hidden); }
+        let target = &table.values[plan.1];
+        let (phase,_) = call_request(slot,self.range,path.len(),3,
             target.countdown.is_some(),target.fallback.len());
         if phase == 2 { return Err(CallError::Shape); }
         Ok((target,Call { phase, done: 0 }))
