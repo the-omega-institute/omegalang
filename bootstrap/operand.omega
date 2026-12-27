@@ -57,33 +57,36 @@ fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64,plan:Reg[3]) -> Reg[3]
 }
 
 // decl.reference supplies the source: expanded lane (2), name (7) or
-// literal (6). Return the first error or read, slot, width and token count.
+// literal (6). Numeric replies are unread (0), missing (1) or found (2).
+// Action 13 requests a name after checking the indexed value's shape.
+// Action 12 requests a numeric reading only on the literal path.
+// Return the first error or read, slot, width and token count.
 fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:U64,
     vector:U64,width:U64,count:U64,calls:U64,mode:U64,pair:U64,left:U64,mark:U64,end:U64) -> Reg[4]
-    witness(reg=1,bits=8,slots=3,source=6,lane=0,num=1,value=2,limit=65535,
+    witness(reg=1,bits=8,slots=3,source=6,lane=0,num=2,value=2,limit=65535,
         vector=0,width=0,count=0,calls=1,mode=0,pair=0,left=3,mark=0,end=10)
-    requires reg<=1 && vector<=1 && pair<=1 && calls<=1 && num<=1
+    requires reg<=1 && vector<=1 && pair<=1 && calls<=1 && num<=2
     ensures result[1]==select(source==2,lane,value)
         && result[2]==select(bits<=64,bits,64)
-        && result[0]==select(scalar(reg,bits)==1,0,select(source==7,
+        && result[0]==select(scalar(reg,bits)==1,0,select(source==0,13,select(source==7,
             select(reg==1,select(scalar(vector,width)==1,
                 select(select(calls==1,1,select(mode==3,1,0))==1,
                 select(select(pair==1,select(mark==14,1,0),0)==1,7,
                     select(end==10,select(count==1,3,4),8)),5),4),4),
             select(source==2,select(end==10,select(slots<=result[1],9,1),8),
-                select(left<=1,10,select(num==0,6,select(value<=limit,
-                    select(end==10,select(slots<=result[1],9,1),8),11))))))
+                select(left<=1,10,select(num==0,12,select(num==1,6,select(value<=limit,
+                    select(end==10,select(slots<=result[1],9,1),8),11))))))))
         && result[3]==select(result[0]==1,3,select(result[0]==3,3,0))
 {
     let pos=select(source==2,lane,value);
     let fixed=select(end==10,select(slots<=pos,9,1),8);
-    let literal=select(left<=1,10,select(num==0,6,select(value<=limit,fixed,11)));
+    let literal=select(left<=1,10,select(num==0,12,select(num==1,6,select(value<=limit,fixed,11))));
     let ok=select(calls==1,1,select(mode==3,1,0));
     let dot=select(pair==1,select(mark==14,1,0),0);
     let arg=select(dot==1,7,select(end==10,select(count==1,3,4),8));
     let named=select(reg==1,select(scalar(vector,width)==1,select(ok==1,arg,5),4),4);
     let action=select(scalar(reg,bits)==1,0,
-        select(source==7,named,select(source==2,fixed,literal)));
+        select(source==0,13,select(source==7,named,select(source==2,fixed,literal))));
     return [action,pos,select(bits<=64,bits,64),select(action==1,3,select(action==3,3,0))];
 }
 

@@ -1,23 +1,31 @@
 module compiler::decl;
 
-// Resolve a name or the word inside brackets. The second slot selects
-// the accumulator (1), surrounding scope (2) or no stored value (0).
-// The last slot consumes the opening token only for a suffix call.
-fn reference(mark:U64,axis:U64,lane:U64,state:U64,outer:U64) -> Reg[3]
-    witness(mark=9,axis=0,lane=0,state=0,outer=1)
-    requires mark<=20 && axis<=1 && lane<=1 && state<=1 && outer<=1
-    ensures result==[select(axis==1,
-        select(lane==1,2,select(state==1,7,select(outer==1,7,6))),
-        select(mark==1,1,select(lane==1,select(mark==9,3,2),
-            select(state==1,select(mark==9,4,0),select(outer==1,select(mark==9,4,0),5))))),
-        select(state==1,1,select(outer==1,2,0)),select(result[0]==1,1,0)]
+// Replies are unread (0), missing (1), or found (2). Requests 8 and 9
+// inspect the accumulator and surrounding names in that order. Calls
+// and expanded lanes finish before any lookup. A completed binding
+// selects the accumulator (1) or outer value (2).
+fn reference(mark:U64,axis:U64,lane:U64,local:U64,outer:U64) -> Reg[3]
+    witness(mark=9,axis=0,lane=0,local=1,outer=2)
+    requires mark<=20 && axis<=1 && lane<=1 && local<=2 && outer<=2
+    ensures result[0]==select(axis==0,select(mark==1,1,
+        select(lane==1,select(mark==9,3,2),
+            select(local==0,8,select(local==2,select(mark==9,4,0),
+                select(outer==0,9,select(outer==2,select(mark==9,4,0),5)))))),
+        select(lane==1,2,select(local==0,8,select(local==2,7,
+            select(outer==0,9,select(outer==2,7,6))))))
+        && result[1]==select(result[0]==0,select(local==2,1,2),
+            select(result[0]==4,select(local==2,1,2),select(result[0]==7,select(local==2,1,2),0)))
+        && result[2]==select(result[0]==1,1,0)
 {
-    let slot=select(state==1,1,select(outer==1,2,0));
-    let access=select(mark==9,4,0);
-    let item=select(state==1,access,select(outer==1,access,5));
-    let name=select(mark==1,1,select(lane==1,select(mark==9,3,2),item));
-    let pos=select(lane==1,2,select(state==1,7,select(outer==1,7,6)));
-    let action=select(axis==1,pos,name);
+    let item=select(mark==9,4,0);
+    let outside=select(outer==0,9,select(outer==2,item,5));
+    let named=select(mark==1,1,select(lane==1,select(mark==9,3,2),
+        select(local==0,8,select(local==2,item,outside))));
+    let pos=select(lane==1,2,select(local==0,8,select(local==2,7,
+        select(outer==0,9,select(outer==2,7,6)))));
+    let action=select(axis==0,named,pos);
+    let source=select(local==2,1,2);
+    let slot=select(action==0,source,select(action==4,source,select(action==7,source,0)));
     return [action,slot,select(action==1,1,0)];
 }
 

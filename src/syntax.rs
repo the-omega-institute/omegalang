@@ -4418,10 +4418,8 @@ struct Visible<'v> {
 impl<'v> Visible<'v> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), mark <= 20,
-        ensures match r.1 {
-            Some(v) => self.binding(name.spec_bytes()) == Some(*v),
-            None => self.binding(name.spec_bytes()).is_none(),
-        },
+        ensures r.1.is_some() == (r.0 == 0 || r.0 == 4 || r.0 == 7),
+        r.1.is_some() ==> self.binding(name.spec_bytes()) == Some(*r.1.unwrap()),
         r.2 == (if r.0 == 1 { 1int } else { 0 }),
         r.0 == (if axis {
             if lane { 2int } else if self.binding(name.spec_bytes()).is_some() { 7 } else { 6 }
@@ -4431,12 +4429,20 @@ impl<'v> Visible<'v> {
         else if mark == 9 { 4 } else { 0 }),
     ))]
     fn resolve(&self, name: &str, mark: u64, axis: bool, lane: bool) -> (u64,Option<&'v Value>,usize) {
-        let key = match self.local { Some((k, _)) => Some(k.as_bytes()), None => None };
-        let state = same_name(name.as_bytes(), key);
-        let outer = self.outer.get(name);
-        let [action,slot,span] = generated_decl::omega_reference([
-            mark, axis as u64, lane as u64, state as u64, outer.is_some() as u64,
-        ]).1;
+        let mut request = [mark,axis as u64,lane as u64,0,0];
+        let mut plan = generated_decl::omega_reference(request).1;
+        if plan[0] == 8 {
+            let key = match self.local { Some((k, _)) => Some(k.as_bytes()), None => None };
+            request[3] = (same_name(name.as_bytes(), key) as u64) + 1;
+            plan = generated_decl::omega_reference(request).1;
+        }
+        let outer = if plan[0] == 9 {
+            let found = self.outer.get(name);
+            request[4] = (found.is_some() as u64) + 1;
+            plan = generated_decl::omega_reference(request).1;
+            found
+        } else { None };
+        let [action,slot,span] = plan;
         let value = match slot {
             1 => Some(self.local.unwrap().1),
             2 => outer,
@@ -4554,21 +4560,36 @@ impl<'a> Cursor<'a> {
         let [_, key, tail, _] = view;
         let (raw,mark) = match key { Some(t) => (t.raw,t.operand), None => ("",0) };
         let (close,end) = match tail { Some(t) => (t.raw,t.operand), None => ("",0) };
+        let mut request = [
+            v.reg as u64, v.bits as u64, v.lanes.len() as u64, 0,
+            match lane { Some((_,n)) => n, None => 0 },
+            0, 0, usize::MAX as u64,
+            0, 0, 0, calls as u64, mode, pair as u64, ts.len() as u64, mark, end,
+        ];
+        let [initial,_,_,_] = generated_operand::omega_index(request).1;
+        match initial {
+            0 => return Err(Scalar),
+            13 => (),
+            _ => unreachable!(),
+        }
         let (kind,index,_) = names.resolve(raw,0,true,bound_spelling(raw,lane));
-        let number = number_argument(raw.as_bytes(), binding);
         let (vector,bits,count) = match index {
             Some(t) => (t.reg, t.bits, t.lanes.len()),
             None => (false,0,0),
         };
-        let [action,i,width,span] = generated_operand::omega_index([
-            v.reg as u64, v.bits as u64, v.lanes.len() as u64, kind,
-            match lane { Some((_,n)) => n, None => 0 },
-            number.is_some() as u64, match number { Some(n) => n, None => 0 }, usize::MAX as u64,
-            vector as u64, bits as u64, count as u64, calls as u64, mode, pair as u64,
-            ts.len() as u64, mark, end,
-        ]).1;
+        request[3] = kind;
+        request[8] = vector as u64;
+        request[9] = bits as u64;
+        request[10] = count as u64;
+        let mut plan = generated_operand::omega_index(request).1;
+        if plan[0] == 12 {
+            let number = number_argument(raw.as_bytes(), binding);
+            request[5] = number.is_some() as u64 + 1;
+            request[6] = number.unwrap_or(0);
+            plan = generated_operand::omega_index(request).1;
+        }
+        let [action,i,width,span] = plan;
         let result = match action {
-            0 => return Err(Scalar),
             1 => Operand::Word(v.lanes[i as usize],width as u16),
             3 => Operand::Dynamic(TableRead {
                 table: Table::Register(&v.lanes,v.bits), axis: index.unwrap().lanes[0],

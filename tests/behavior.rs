@@ -7393,6 +7393,49 @@ fn total(x:Reg[2])->U64 witness(x=[1,2]) requires forall i in 0..2 => x[i]<=2
 }
 
 #[test]
+fn name_and_subscript_resolution_request_only_the_next_source() {
+    let declarations = front::parse(include_str!("../bootstrap/decl.omega")).unwrap();
+    let operands = front::parse(include_str!("../bootstrap/operand.omega")).unwrap();
+    let reference = declarations.iter().find(|f| f.name == "reference").unwrap();
+    let index = operands.iter().find(|f| f.name == "index").unwrap();
+    let name_circuit = finite::encode(reference).unwrap();
+    let index_circuit = finite::encode(index).unwrap();
+    for (input, output) in [
+        ([1,0,0,0,0], [1,0,1]), // Suffix call consumes its opening parenthesis.
+        ([0,1,1,0,0], [2,0,0]), // Expanded subscript bypasses name lookup.
+        ([9,0,1,0,0], [3,0,0]), // An expanded word cannot be indexed again.
+        ([0,1,0,0,0], [8,0,0]), // Ask about the accumulator first.
+        ([0,1,0,2,0], [7,1,0]),
+        ([0,1,0,1,0], [9,0,0]), // Ask the surrounding scope after a miss.
+        ([0,1,0,1,2], [7,2,0]),
+        ([0,1,0,1,1], [6,0,0]),
+        ([9,0,0,1,2], [4,2,0]),
+        ([0,0,0,1,1], [5,0,0]),
+    ] {
+        let expected = (true, output.to_vec());
+        assert_eq!(native::interpret(reference, &input).unwrap(), expected);
+        assert_eq!(name_circuit.observe(&input).unwrap(), expected);
+    }
+    for (reg, source, numeric, value, left, close, output) in [
+        (0,0,0,0,0,0,[0,0,8,0]), // A scalar rejects before any lookup.
+        (1,0,0,0,3,10,[13,0,8,0]),
+        (1,7,0,0,3,10,[3,0,8,3]), // A named slot never requests a decimal.
+        (1,2,0,0,3,10,[1,2,8,3]),
+        (1,6,0,0,1,0,[10,0,8,0]),
+        (1,6,0,0,3,10,[12,0,8,0]),
+        (1,6,1,0,3,0,[6,0,8,0]), // An invalid number precedes a missing close.
+        (1,6,2,3,3,0,[8,3,8,0]),
+        (1,6,2,3,3,10,[9,3,8,0]),
+        (1,6,2,2,3,10,[1,2,8,3]),
+    ] {
+        let input = [reg,8,3,source,2,numeric,value,u64::MAX,0,64,1,1,0,0,left,0,close];
+        let expected = (true, output.to_vec());
+        assert_eq!(native::interpret(index, &input).unwrap(), expected);
+        assert_eq!(index_circuit.observe(&input).unwrap(), expected);
+    }
+}
+
+#[test]
 fn subscript_bindings_keep_width_lane_and_previous_value_distinct() {
     let src = "@instantiate(B=[1,2]) fn<const B:usize> walk(p:Reg[3,B])->Nat[B]
     witness(p=[1,0,1]) requires forall i in 0..3 => p[i]<=1
