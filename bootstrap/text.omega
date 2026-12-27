@@ -255,3 +255,11 @@ fn defer(size:U64,i:U64,open:U64,reply:Reg[2]) -> Reg[3]
     let step=select(event==0,0,select(event==3,0,1));
     return [event,i,i+step];
 }
+
+// 0 is an unchecked span. Body, operand and header marks use 1, 2 and 3.
+fn token_mark(table:U64,row:Reg[3]) -> U64
+    witness(table=2,row=[31,4,6]) requires table<=3
+    ensures result==select(table==0,1,select(table==1,row[0],select(table==2,row[1],row[2])))
+{
+    return select(table==0,1,select(table==1,row[0],select(table==2,row[1],row[2])));
+}

@@ -465,6 +465,31 @@ pub enum Slot {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires table <= 3,
+    ensures r == if table == 0 { 1u64 } else { match token {
+        None => 0, Some(t) => if table == 1 { t.body } else if table == 2 { t.operand } else { t.header },
+    } },
+))]
+fn token_mark(token: Option<&Token<'_>>, table: u64) -> u64 {
+    let [body,operand,header] = match token {
+        Some(t) => [t.body,t.operand,t.header],
+        None => [0;3],
+    };
+    generated_text::omega_token_mark([table,body,operand,header]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires table <= 3,
+    ensures r == if table == 0 { 1u64 } else if pos >= ts.len() { 0 }
+        else if table == 1 { ts[pos as int].body }
+        else if table == 2 { ts[pos as int].operand } else { ts[pos as int].header },
+))]
+fn read_mark(ts: &[Token<'_>], pos: usize, table: u64) -> u64 {
+    let token = if pos < ts.len() { Some(&ts[pos]) } else { None };
+    token_mark(token,table)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires i <= size <= 4096,
     ensures r.0 == if i == size { 0int } else if reply.is_none() { 3 }
         else if reply.unwrap() == open { 2 } else { 1 },
@@ -512,11 +537,12 @@ impl<'a> Cursor<'a> {
     ))]
     pub fn take(&mut self, span: usize, slot: Slot) -> Result<&'a [Token<'a>], u64> {
         let ts = self.tokens;
-        let (want, seen) = match slot {
-            Slot::Span => (1, 1),
-            Slot::Body(n) => (n, if ts.is_empty() { 0 } else { ts[0].body }),
-            Slot::Operand(n) => (n, if ts.is_empty() { 0 } else { ts[0].operand }),
+        let (table,want) = match slot {
+            Slot::Span => (0,1),
+            Slot::Body(n) => (1,n),
+            Slot::Operand(n) => (2,n),
         };
+        let seen = read_mark(ts,0,table);
         let (event, step, next) = consume(self.position, ts.len(), span, want, seen);
         if event != 1 { return Err(event); }
         self.tokens = &ts[step..];
@@ -2888,7 +2914,7 @@ verus! {
     ensures r == if i < ts.len() { ts[i as int].body } else { 0u64 },
 ))]
 fn body_mark(ts: &[Token<'_>], i: usize) -> u64 {
-    if i < ts.len() { ts[i].body } else { 0 }
+    read_mark(ts,i,1)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6554,7 +6580,7 @@ fn operand_token<'a>(ts: &'a [Token<'a>], slot: u64) -> Option<&'a Token<'a>> {
     ensures r == match t { None => 0, Some(token) => token.operand },
 ))]
 fn operand_mark(t: Option<&Token<'_>>) -> u64 {
-    match t { Some(token) => token.operand, None => 0 }
+    token_mark(t,2)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7443,7 +7469,7 @@ fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;4] {
             }
             return layout;
         }
-        mark = signature_mark(ts,offset as usize,true);
+        mark = read_mark(ts,offset as usize,2);
         stage = next;
     }
 }
@@ -7474,13 +7500,6 @@ verus! {
         else if ts.len() <= at + 1 || ts[at + 1].operand != 1 { Err((1, (at + 1) as usize)) }
         else { Ok(true) }
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if pos >= ts.len() { 0u64 } else if operand { ts[pos as int].operand } else { ts[pos as int].header }),
-))]
-fn signature_mark(ts: &[Token<'_>], pos: usize, operand: bool) -> u64 {
-    if pos >= ts.len() { 0 } else if operand { ts[pos].operand } else { ts[pos].header }
 }
 
 impl<'a> Cursor<'a> {
@@ -7518,12 +7537,12 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(5 - stage);
-            let [action, at, operand] = generated_terminal::omega_signature([stage,mark,fresh as u64]).1;
+            let [action, at, table] = generated_terminal::omega_signature([stage,mark,fresh as u64]).1;
             if action != 5 {
                 if at != 0 { self.take(at as usize, Slot::Span).unwrap(); }
                 return action;
             }
-            mark = signature_mark(ts,at as usize - 1,operand == 1);
+            mark = read_mark(ts,at as usize - 1,table);
             stage = at;
         }
     }
@@ -7560,7 +7579,7 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(3-stage);
-            let [action,offset,span,given,next,operand] =
+            let [action,offset,span,given,next,table] =
                 generated_operand::omega_result_header([pair,stage,mark]).1;
             if next == 0 {
                 #[cfg(verus_keep_ghost)]
@@ -7579,7 +7598,7 @@ impl<'a> Cursor<'a> {
                 if span != 0 { self.take(span as usize, Slot::Span).unwrap(); }
                 return Ok(given == 1);
             }
-            mark = signature_mark(ts,offset as usize,operand == 1);
+            mark = read_mark(ts,offset as usize,table);
             stage = next;
         }
     }
@@ -7649,7 +7668,7 @@ impl<'a> Cursor<'a> {
         let order = name_order(token.raw.as_bytes(), names[pos].as_bytes());
         let [action, offset] = generated_terminal::omega_label([order,0,0]).1;
         if action == 1 { return Err(InputError::Name); }
-        let seen = signature_mark(self.tokens,offset as usize,true);
+        let seen = read_mark(self.tokens,offset as usize,2);
         let [error, span] = generated_terminal::omega_label([order,1,seen]).1;
         if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
         if error == 0 { Ok((next,pos)) } else { Err(InputError::Mark(error)) }
@@ -12951,7 +12970,7 @@ impl<'a> Cursor<'a> {
         let mut open = 21;
         let mut request = field_request(offset,open,2,0,21);
         if request.0 == 8 {
-            open = signature_mark(ts,request.1,true);
+            open = read_mark(ts,request.1,2);
             request = field_request(offset,open,2,0,21);
         }
         let mut name = "";
@@ -12964,7 +12983,7 @@ impl<'a> Cursor<'a> {
             } else { 0 };
             request = field_request(offset,open,present as u64,id,21);
             if request.0 == 7 {
-                let after = signature_mark(ts,request.1,true);
+                let after = read_mark(ts,request.1,2);
                 request = field_request(offset,open,1,id,after);
             }
         }
