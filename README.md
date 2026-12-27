@@ -384,7 +384,8 @@ words, appends the right words in order and closes at the exact total
 width. The first argument starts at the current cursor. Later arguments
 consume a comma and the last one consumes the closing parenthesis.
 For `byte(x,"abc")`, [text_end](bootstrap/operand.omega) checks the index
-shape, comma, decoded text and closing parenthesis in that order.
+shape, comma, decoded text and closing parenthesis in that order. Each
+request supplies the position to read.
 Verus checks the slice and the three consumed tokens. A bad suffix
 leaves the cursor in place and identifies the first failing slot.
 
@@ -2229,7 +2230,8 @@ paired result projection can request the third mark and a fold opener can
 request the fourth. A plain numeric token only looks for a shift marker.
 The [operand tail rules](bootstrap/operand.omega) request each slot after
 the checks for the preceding fields. A scalar subscript stops before
-the index token. An invalid index stops before its closing bracket.
+the index token and supplies its position. A valid index requests the
+closing bracket at its own position. An invalid index stops before it.
 For a byte expression, an invalid comma stops before the text token, and
 invalid text stops before the closing parenthesis. The fourth token distinguishes `fold(i in` from a
 call starting with `fold(i`. The [literal rule](bootstrap/layout.omega)

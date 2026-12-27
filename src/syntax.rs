@@ -4586,13 +4586,13 @@ impl<'a> Cursor<'a> {
             0, 0, usize::MAX as u64,
             0, 0, 0, calls as u64, mode, pair as u64, ts.len() as u64, 0, 21,
         ];
-        let [initial,_,_,_] = generated_operand::omega_index(request).1;
+        let [initial,_,_,offset] = generated_operand::omega_index(request).1;
         match initial {
             0 => return Err(Scalar),
             13 => (),
             _ => unreachable!(),
         }
-        let key = requested_operand(ts,2);
+        let key = requested_operand(ts,offset as usize);
         let (raw,mark) = match key { Some(t) => (t.raw,t.operand), None => ("",0) };
         #[cfg(verus_keep_ghost)]
         proof! { reveal_strlit(""); }
@@ -4615,7 +4615,7 @@ impl<'a> Cursor<'a> {
         }
         let mut close = "";
         if plan[0] == 14 {
-            let tail = requested_operand(ts,3);
+            let tail = requested_operand(ts,plan[3] as usize);
             if let Some(t) = tail { close = t.raw; }
             request[16] = operand_mark(tail);
             plan = generated_operand::omega_index(request).1;
@@ -6032,18 +6032,18 @@ impl<'a> Cursor<'a> {
         let mut request = [reg as u64,bits as u64,21,2,21];
         let mut plan = generated_operand::omega_text_end(request).1;
         if plan[0] == 32 {
-            let mark = operand_mark(requested_operand(ts,1));
+            let mark = operand_mark(requested_operand(ts,plan[1] as usize));
             request[2] = if mark == 21 { 0 } else { mark };
             plan = generated_operand::omega_text_end(request).1;
         }
         let mut bytes = None;
         if plan[0] == 33 {
-            if let Some(arg) = requested_operand(ts,2) { bytes = arg.decoded.as_ref(); }
+            if let Some(arg) = requested_operand(ts,plan[1] as usize) { bytes = arg.decoded.as_ref(); }
             request[3] = bytes.is_some() as u64;
             plan = generated_operand::omega_text_end(request).1;
         }
         if plan[0] == 34 {
-            let mark = operand_mark(requested_operand(ts,3));
+            let mark = operand_mark(requested_operand(ts,plan[1] as usize));
             request[4] = if mark == 21 { 0 } else { mark };
             plan = generated_operand::omega_text_end(request).1;
         }

@@ -117,11 +117,13 @@ pub fn omega_form(x: [u64; 1]) -> (bool, [u64; 3]) {
                 let t14 = if (x[0] as int) <= (1u64 as int) { t13 as int } else { t12 as int };
                 let t15 = if (1u64 as int) <= (t14 as int) { t11 as int } else { 0u64 as int };
                 let t16 = if (t14 as int) <= (1u64 as int) { t15 as int } else { 0u64 as int };
-                let t17 = if (1u64 as int) <= (t16 as int) { 3u64 as int } else { 0u64 as int };
-                let t18 = if (t16 as int) <= (1u64 as int) { t17 as int } else { 0u64 as int };
-                let t19 = if (5u64 as int) <= (t16 as int) { 2u64 as int } else { 0u64 as int };
-                let t20 = if (t16 as int) <= (5u64 as int) { t19 as int } else { 0u64 as int };
-                r.1[0] == t16 && r.1[1] == t18 && r.1[2] == t20
+                let t17 = if (t16 as int) <= (31u64 as int) { 31u64 as int } else { t16 as int };
+                let t18 = (t17 as int) - (31u64 as int);
+                let t19 = if (1u64 as int) <= (t16 as int) { 3u64 as int } else { t18 as int };
+                let t20 = if (t16 as int) <= (1u64 as int) { t19 as int } else { t18 as int };
+                let t21 = if (5u64 as int) <= (t16 as int) { 2u64 as int } else { 0u64 as int };
+                let t22 = if (t16 as int) <= (5u64 as int) { t21 as int } else { 0u64 as int };
+                r.1[0] == t16 && r.1[1] == t20 && r.1[2] == t22
             },
 ))]
 pub fn omega_text_end(x: [u64; 5]) -> (bool, [u64; 3]) {
@@ -143,12 +145,14 @@ pub fn omega_text_end(x: [u64; 5]) -> (bool, [u64; 3]) {
     let t14 = if x[0] <= 1u64 { t13 } else { t12 };
     let t15 = if 1u64 <= t14 { t11 } else { 0u64 };
     let t16 = if t14 <= 1u64 { t15 } else { 0u64 };
-    let t17 = if 1u64 <= t16 { 3u64 } else { 0u64 };
-    let t18 = if t16 <= 1u64 { t17 } else { 0u64 };
-    let t19 = if 5u64 <= t16 { 2u64 } else { 0u64 };
-    let t20 = if t16 <= 5u64 { t19 } else { 0u64 };
+    let t17 = if t16 <= 31u64 { 31u64 } else { t16 };
+    let t18 = t17.checked_sub(31u64).unwrap();
+    let t19 = if 1u64 <= t16 { 3u64 } else { t18 };
+    let t20 = if t16 <= 1u64 { t19 } else { t18 };
+    let t21 = if 5u64 <= t16 { 2u64 } else { 0u64 };
+    let t22 = if t16 <= 5u64 { t21 } else { 0u64 };
     assert!(x[0] <= 1u64);
-    (true, [t16, t18, t20])
+    (true, [t16, t20, t22])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -207,7 +211,11 @@ pub fn omega_text_end(x: [u64; 5]) -> (bool, [u64; 3]) {
                 let t49 = if (t46 as int) <= (3u64 as int) { t48 as int } else { 0u64 as int };
                 let t50 = if (1u64 as int) <= (t46 as int) { 3u64 as int } else { t49 as int };
                 let t51 = if (t46 as int) <= (1u64 as int) { t50 as int } else { t49 as int };
-                r.1[0] == t46 && r.1[1] == t1 && r.1[2] == t47 && r.1[3] == t51
+                let t52 = if (14u64 as int) <= (t46 as int) { 3u64 as int } else { t51 as int };
+                let t53 = if (t46 as int) <= (14u64 as int) { t52 as int } else { t51 as int };
+                let t54 = if (13u64 as int) <= (t46 as int) { 2u64 as int } else { t53 as int };
+                let t55 = if (t46 as int) <= (13u64 as int) { t54 as int } else { t53 as int };
+                r.1[0] == t46 && r.1[1] == t1 && r.1[2] == t47 && r.1[3] == t55
             },
 ))]
 pub fn omega_index(x: [u64; 17]) -> (bool, [u64; 4]) {
@@ -264,9 +272,13 @@ pub fn omega_index(x: [u64; 17]) -> (bool, [u64; 4]) {
     let t49 = if t46 <= 3u64 { t48 } else { 0u64 };
     let t50 = if 1u64 <= t46 { 3u64 } else { t49 };
     let t51 = if t46 <= 1u64 { t50 } else { t49 };
+    let t52 = if 14u64 <= t46 { 3u64 } else { t51 };
+    let t53 = if t46 <= 14u64 { t52 } else { t51 };
+    let t54 = if 13u64 <= t46 { 2u64 } else { t53 };
+    let t55 = if t46 <= 13u64 { t54 } else { t53 };
     assert!(x[0] <= 1u64);
     assert!(x[8] <= 1u64);
-    (true, [t46, t1, t47, t51])
+    (true, [t46, t1, t47, t55])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
