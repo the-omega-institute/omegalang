@@ -4456,6 +4456,17 @@ pub(crate) enum Operand<'a,'v> {
     Dynamic(TableRead<'v>),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires form <= 5,
+    ensures r == if form == 0 { 0int } else if form <= 2 { 1 }
+        else if form == 3 { 2 } else if form == 4 { 7 }
+        else { match prepared { None => 5, Some(false) => 0, Some(true) => 2 } },
+))]
+fn fetch_action(form: u64, prepared: Option<bool>) -> u64 {
+    let reply = match prepared { Some(done) => done as u64, None => 2 };
+    generated_body::omega_fetch_reply([form,reply]).1[0]
+}
+
 #[derive(Debug)]
 pub(crate) enum ReferenceError<'a> {
     Unbound, Scalar, Shape, Unchecked, Eof, Literal, Overflow, Projection, Close(&'a str), Range,
@@ -7048,15 +7059,18 @@ impl<'s> Expression<'s> {
             &&& match r {
                 Ok(Fetched::Child(Some(v))) => v.lanes.len() > 0 && v.bits <= 4096
                     && final(source)@ == Some((v.reg,v.bits,v.lanes@))
+                    && *final(route) == 1
                     && *old(self) == *final(self) && *old(width) == *final(width)
                     && direct_read(*old(self),*old(c),*final(c),src,scope,r.unwrap()),
                 Ok(Fetched::Start(_,_,bits)) => 1 <= bits <= 4096 && final(source)@ == None
+                    && *final(route) == 7
                     && match final(self).frame.work { Work::Fold(0,_,ty) => ty.bits == bits, _ => false },
-                Ok(Fetched::Request(EvalRequest::Inline(_,call))) => call.closed(),
+                Ok(Fetched::Request(EvalRequest::Inline(_,call))) => call.closed() && *final(route) == 2,
                 Ok(Fetched::Request(EvalRequest::Read(..))) => final(source)@ == None
+                    && *final(route) == 2
                     && *old(self) == *final(self) && *old(width) == *final(width)
                     && direct_read(*old(self),*old(c),*final(c),src,scope,r.unwrap()),
-                Ok(Fetched::Child(None)) => final(source)@ == None,
+                Ok(Fetched::Child(None)) => final(source)@ == None && *final(route) == 0,
                 Ok(_) => false,
                 Err(_) => true,
             }
@@ -7064,7 +7078,7 @@ impl<'s> Expression<'s> {
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn fetch<'a,'q>(&mut self, c: &mut Cursor<'a>,
-        src: &OperandScope<'q,'s>, scope: &'q Lexical<'a>, width: &mut bool,
+        src: &OperandScope<'q,'s>, scope: &'q Lexical<'a>, width: &mut bool, route: &mut u64,
         #[cfg(verus_keep_ghost)] source: &mut Ghost<Option<Payload>>)
         -> Result<Fetched<'a,'q,'s>,ReadError<'a,'s>> where 's: 'q, 'a: 'q
     {
@@ -7098,9 +7112,18 @@ impl<'s> Expression<'s> {
                     src.env.pair,folding,src.expected@.0.is_some(),src.expected@.1,item));
             }
         }
-        let task = match item {
-            Operand::Read => return Ok(Fetched::Child(None)),
-            Operand::Whole(v) => {
+        let form = match &item {
+            Operand::Read => 0,
+            Operand::Whole(_) => 1,
+            Operand::Word(..) => 2,
+            Operand::Dynamic(_) => 3,
+            Operand::Fold => 4,
+            Operand::Call(..) => 5,
+        };
+        *route = fetch_action(form,None);
+        let task = match (*route,&item) {
+            (0,Operand::Read) => return Ok(Fetched::Child(None)),
+            (1,Operand::Whole(v)) => {
                 #[cfg(verus_keep_ghost)]
                 { *source = verus_exec_expr!(Ghost(Some((v.reg,v.bits,v.lanes@)))); }
                 let out = Fetched::Child(Some(copy_value(v)));
@@ -7108,18 +7131,18 @@ impl<'s> Expression<'s> {
                 proof! { connect_read(*old(self),*old(c),*c,src,scope,names,lane,item,out); }
                 return Ok(out);
             }
-            Operand::Word(a,bits) => {
+            (1,Operand::Word(a,bits)) => {
                 #[cfg(verus_keep_ghost)]
-                { *source = verus_exec_expr!(Ghost(Some((false,bits,seq![a])))); }
+                { *source = verus_exec_expr!(Ghost(Some((false,*bits,seq![*a])))); }
                 let mut lanes = Vec::new();
-                lanes.push(a);
-                let out = Fetched::Child(Some(Value { reg: false, bits, lanes }));
+                lanes.push(*a);
+                let out = Fetched::Child(Some(Value { reg: false, bits: *bits, lanes }));
                 #[cfg(verus_keep_ghost)]
                 proof! { connect_read(*old(self),*old(c),*c,src,scope,names,lane,item,out); }
                 return Ok(out);
             }
-            Operand::Dynamic(query) => EvalRequest::Read(token,query),
-            Operand::Fold => {
+            (2,Operand::Dynamic(query)) => EvalRequest::Read(token,*query),
+            (7,Operand::Fold) => {
                 let (index,count,state,ty,used) = match c.fold_header(src,*width) {
                     Ok(header) => header,
                     Err(e) => return Err(ReadError::Header(e)),
@@ -7130,7 +7153,7 @@ impl<'s> Expression<'s> {
                 self.enter_fold(count,ty,token);
                 return Ok(Fetched::Start(index,state,ty.bits));
             }
-            Operand::Call(name,path) => {
+            (5,Operand::Call(name,path)) => {
                 let result = self.read_call(c,src.env.prior,name,path,token);
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -7139,9 +7162,14 @@ impl<'s> Expression<'s> {
                 let pending = result?;
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
-                let Some(call) = pending else { return Ok(Fetched::Child(None)); };
-                EvalRequest::Inline(token,call)
+                *route = fetch_action(form,Some(pending.is_some()));
+                match (*route,pending) {
+                    (0,None) => return Ok(Fetched::Child(None)),
+                    (2,Some(call)) => EvalRequest::Inline(token,call),
+                    _ => unreachable!(),
+                }
             }
+            _ => unreachable!(),
         };
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -7236,7 +7264,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
         let plan = c.reduction(stack.frame.state, reg,
             stack.frame.pending.is_some(), child.is_some());
         let task = if let Child::Fetch = plan.action {
-            let loaded = stack.fetch(c,&base,&scope,width,
+            let mut route = 0;
+            let loaded = stack.fetch(c,&base,&scope,width,&mut route,
                 #[cfg(verus_keep_ghost)] source)?;
             #[cfg(verus_keep_ghost)]
             {
@@ -7246,9 +7275,9 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                     assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
                 }
             }
-            match loaded {
-                Fetched::Child(v) => { child = v; continue; },
-                Fetched::Start(index,name,bits) => {
+            match (route,loaded) {
+                (0 | 1,Fetched::Child(v)) => { child = v; continue; },
+                (7,Fetched::Start(index,name,bits)) => {
                     scope.open(index,name,bits);
                     #[cfg(verus_keep_ghost)]
                     proof! {
@@ -7257,7 +7286,8 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
                     }
                     continue;
                 },
-                Fetched::Request(query) => query,
+                (2,Fetched::Request(query)) => query,
+                _ => unreachable!(),
             }
         } else {
             if let Child::Return = plan.action {
