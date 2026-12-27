@@ -8,7 +8,7 @@ mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
 use super::ir::*;
-use super::delivery::{countdown_row,proof_result,proof_row_plan,replay_cursor};
+use super::delivery::{countdown_row,generated_delivery,proof_result,proof_row_plan,replay_cursor};
 #[path = "generated_interval.rs"]
 pub mod generated_interval;
 use super::generated_program;
@@ -3813,7 +3813,7 @@ pub fn remainder(prefix: &[Node], node: Node) -> Option<Atom> {
     ensures r == (at > 0 && !seen),
 ))]
 pub(crate) fn chain_edge(at: usize, seen: bool) -> bool {
-    generated_ssa::omega_chain_edge([at as u64, seen as u64]).1[0] == 1
+    generated_delivery::omega_chain_edge([at as u64, seen as u64]).1[0] == 1
 }
 
 #[cfg(verus_keep_ghost)]
@@ -3919,7 +3919,7 @@ impl BackendFunction<'_> {
         },
     ))]
     pub(crate) fn proof_targets(&self, debit: bool) -> Vec<Edge> {
-        let [first,n,second,m] = generated_ssa::omega_proof_passes([
+        let [first,n,second,m] = generated_delivery::omega_proof_passes([
             debit as u64,self.nodes.len() as u64,self.checks.len() as u64,
         ]).1;
         let mut out = Vec::new();
@@ -3955,7 +3955,7 @@ impl BackendFunction<'_> {
 ))]
 pub(crate) fn chain_span(path: &[Atom], at: usize) -> Option<((Atom,Atom,Atom),usize)> {
     if at >= path.len() || at+1 == path.len() { return None; }
-    let [start,mid,end] = generated_ssa::omega_chain_span([at as u64]).1;
+    let [start,mid,end] = generated_delivery::omega_chain_span([at as u64]).1;
     Some(((path[start as usize],path[mid as usize],path[end as usize]),end as usize))
 }
 
@@ -5878,15 +5878,28 @@ verus! {
     }
 }
 
-impl Emission {
+pub(crate) struct TraceOperands {
+    pub(crate) tag: u64,
+    pub(crate) args: [Atom;4],
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures node_slots(self,r.tag,r.args)))]
+    pub(crate) fn trace_operands(self) -> TraceOperands {
+        let (tag,a,b,c,d) = self.ordered();
+        TraceOperands { tag, args: [a,b,c,d] }
+    }
+}
+
+impl TraceOperands {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.kind <= 4, self.statement <= 4,
+        requires self.tag <= 6,
         ensures r.ready(),
-            forall|n:Node| #[trigger] self.emits(n,false) ==> r.plans(n,predicate,first < at),
+            forall|n:Node| #[trigger] node_slots(n,self.tag,self.args) ==> r.plans(n,predicate,first < at),
     ))]
-    pub fn step(&self, predicate: bool, at: usize, first: usize) -> TraceStep {
-        let (_, [record, output, sub, arity]) = generated_rewrite::omega_trace_kind([
-            self.kind, self.statement, predicate as u64, at as u64, first as u64,
+    pub(crate) fn step(&self, predicate: bool, at: usize, first: usize) -> TraceStep {
+        let (_, [record, output, sub, arity]) = generated_ssa::omega_trace_kind([
+            self.tag, predicate as u64, at as u64, first as u64,
         ]);
         TraceStep { args: self.args, record, arity: arity as usize, output, sub: sub == 1 }
     }
@@ -7807,7 +7820,7 @@ pub(crate) fn connection(op: u64, i: u64, a: u64, b: u64, f: &BackendFunction<'_
         generated_lrat::omega_connection([op,i,a,b]);
     if valid == 0 { return None; }
     let tables = [f.pre,f.guard,f.post,f.otherwise];
-    let [action] = generated_ssa::omega_wire_access([
+    let [action] = generated_delivery::omega_wire_access([
         kind,left,right,tables[0].len() as u64,tables[1].len() as u64,
         tables[2].len() as u64,tables[3].len() as u64,f.checks.len() as u64,
         f.nodes.len() as u64,filled as u64,words as u64,next as u64,
@@ -7884,7 +7897,7 @@ impl Connection {
         },
     ))]
     pub(crate) fn invert<H: GateHost>(&self, host: &mut H, w: &mut [u16;4]) -> Result<u16,String> {
-        let [invert,gate] = generated_ssa::omega_guard_route([self.step]).1;
+        let [invert,gate] = generated_delivery::omega_guard_route([self.step]).1;
         let x = w[self.prior];
         let absent = emit_gate(host,invert as u8,x,x)?;
         if gate == 0 {
@@ -12293,13 +12306,13 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0.emits(n, false), (r.1[0] != 0) == (prefix <= i && limb_sources(n).is_some()),
+    ensures node_slots(n,r.0.tag,r.0.args), (r.1[0] != 0) == (prefix <= i && limb_sources(n).is_some()),
         r.1[0] != 0 ==> r.1 == record_key(n),
 ))]
-fn trace_entry(n: Node, i: usize, prefix: usize) -> (Emission, NodeKey) {
-    let p = n.emission(false);
-    let row = operand_record([p.kind, i as u64, prefix as u64, 0,0,0,0,0,0,0,0], p.args);
-    let k = generated_rewrite::omega_trace_key(row).1;
+fn trace_entry(n: Node, i: usize, prefix: usize) -> (TraceOperands, NodeKey) {
+    let p = n.trace_operands();
+    let row = operand_record([p.tag, i as u64, prefix as u64, 0,0,0,0,0,0,0,0], p.args);
+    let k = generated_ssa::omega_trace_key(row).1;
     #[cfg(verus_keep_ghost)]
     proof! { reveal(record_key); if k[0] != 0 { assert(ext_equal(k, record_key(n))); } }
     (p,k)

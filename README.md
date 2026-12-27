@@ -1737,12 +1737,14 @@ For example, parameter zero, the literal zero and temporary zero have
 distinct sources even though their numeric fields all contain zero.
 [emit_plan](bootstrap/ssa.omega)
 reads the third pair for a limb's incoming bit and chooses the statement,
-bit check and concrete proof operation. For a selection, `statement_plan`
+bit check and operation class used by SMT. For a selection, `statement_plan`
 reads the first two pairs as left and right. Reversing them would turn
 `remaining <= 0` into an always true test and lose the last matching wire
 in [pull_site](bootstrap/rewrite.omega).
-[trace_kind](bootstrap/rewrite.omega) sets the operand count, arithmetic
-direction, result mode and recording policy once per node. A zero count
+[trace_kind](bootstrap/ssa.omega) sets the operand count, arithmetic
+direction, result mode and recording policy from the original SSA tag.
+It shares the node layout with Rust emission and circuit lowering.
+A zero count
 rejects an invalid predicate before lookup. Rust reads the first two,
 three or four operands in order for each witness or replay. A selection
 needs both arms even when only one contributes to the result.
@@ -1763,7 +1765,7 @@ and the exact additions to both buffers. For each segment given to
 `visit`, the proof relates each temporary and its zero, one or two
 conversions to the corresponding node in sequence. A failed read keeps
 earlier results and appends nothing for the rejected node.
-[trace_key](bootstrap/rewrite.omega) reads the same four pairs and indexes
+[trace_key](bootstrap/ssa.omega) reads the same four pairs and indexes
 only body limbs. It keeps the operation and the first three pairs, including
 the incoming bit. Padding cannot replace that bit. For example, two inputs
 that happen to hold MAX have different
@@ -2135,7 +2137,7 @@ The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four
 
 The generated `wire_key` sorts the two NAND inputs. `wire_slot` accepts only existing operands and selects reuse, append, or append with a two-way complement entry for tied inputs. At wire 65,535 a full table can reuse a gate but cannot append one. Both OC01 emission and OS01 reconstruction use these rules. `inverse` chooses a constant, a cached complement or a new tied NAND. Verus checks these decisions. [Rust](src/finite.rs) stores gates and substitution sites and looks up the entries. The proof assumes each lookup returns the correct entry.
 
-[chain_edge](bootstrap/ssa.omega) skips the premise and repeated triples on each ordered path. For `a <= b <= c <= d`, proving both `c-a` and `d-a` uses the first 64 borrow rows once. [sum_index](bootstrap/validation.omega) restricts cancellation to a subtraction from an earlier temporary. The matching sum must be exact. The compiler keeps the ordinary proof when the input bounds cover the payment. [xor_rule](bootstrap/lrat.omega) supplies the seven gates and proof pins of the substitution lemma. Verus checks the individual decisions and the exact comparator layout. Rust supplies the ordered paths, prior definitions and set membership. L0 checks the resulting proofs.
+[chain_edge](bootstrap/delivery.omega) skips the premise and repeated triples on each ordered path. For `a <= b <= c <= d`, proving both `c-a` and `d-a` uses the first 64 borrow rows once. [sum_index](bootstrap/validation.omega) restricts cancellation to a subtraction from an earlier temporary. The matching sum must be exact. The compiler keeps the ordinary proof when the input bounds cover the payment. [xor_rule](bootstrap/lrat.omega) supplies the seven gates and proof pins of the substitution lemma. Verus checks the individual decisions and the exact comparator layout. Rust supplies the ordered paths, prior definitions and set membership. L0 checks the resulting proofs.
 
 [Gate actions](bootstrap/column.omega) stop, copy, invert or request a
 NAND. [Bit actions](bootstrap/wiring.omega) check each opcode and input

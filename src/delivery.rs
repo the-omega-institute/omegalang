@@ -19,7 +19,7 @@ pub(crate) const NATIVE_FILE: usize = 8;
 pub(crate) const REPORT_FILE: usize = 9;
 
 #[path = "generated_delivery.rs"]
-mod generated_delivery;
+pub(super) mod generated_delivery;
 
 pub(crate) const REPLAY_ROWS: usize = 256;
 

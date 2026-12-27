@@ -12837,24 +12837,26 @@ verus! {
                 self.values@.last().lanes.len() == 0,
             ensures self.formal_rows(names.push(name),params.push(ty),false),
         {
-            reveal(Symbols::<_>::formal_rows);
             let ps = params.push(ty);
             let ns = names.push(name);
-            assert forall|i:int| 0 <= i < ps.len() implies {
-                &&& input_type(#[trigger] ps[i])
-                &&& self.keys@[i]@ == ns[i].spec_bytes()
-                &&& input_row(ps,i,self.values@[i],false)
-            } by {
-                if i < params.len() {
-                    assert(ps[i] == params[i]);
-                    assert(ns[i] == names[i]);
-                    assert(self.keys@[i] == prior.keys@[i]);
-                    assert(self.values@[i] == prior.values@[i]);
-                    assert(input_row(params,i,prior.values@[i],false));
-                } else {
-                    assert(i == params.len());
-                    assert(self.keys@[i]@ == name.spec_bytes());
-                    assert(self.values@[i].lanes.len() == 0);
+            assert(self.formal_rows(ns,ps,false)) by {
+                reveal(Symbols::<_>::formal_rows);
+                assert forall|i:int| 0 <= i < ps.len() implies {
+                    &&& input_type(#[trigger] ps[i])
+                    &&& self.keys@[i]@ == ns[i].spec_bytes()
+                    &&& input_row(ps,i,self.values@[i],false)
+                } by {
+                    if i < params.len() {
+                        assert(ps[i] == params[i]);
+                        assert(ns[i] == names[i]);
+                        assert(self.keys@[i] == prior.keys@[i]);
+                        assert(self.values@[i] == prior.values@[i]);
+                        assert(input_row(params,i,prior.values@[i],false));
+                    } else {
+                        assert(i == params.len());
+                        assert(self.keys@[i]@ == name.spec_bytes());
+                        assert(self.values@[i].lanes.len() == 0);
+                    }
                 }
             }
         }
