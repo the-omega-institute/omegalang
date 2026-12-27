@@ -87,7 +87,7 @@ pub fn omega_wire_source(x: [u64; 4]) -> (bool, [u64; 1]) {
                 r.1[0] == t4 && r.1[1] == t10 && r.1[2] == t16 && r.1[3] == t22 && r.1[4] == t30
             },
 ))]
-pub fn omega_inline_row(x: [u64; 11]) -> (bool, [u64; 5]) {
+pub fn omega_operand_row(x: [u64; 11]) -> (bool, [u64; 5]) {
     assert!(1u64 <= x[0] && x[0] <= 4u64 && x[3] <= 2u64 && x[5] <= 2u64 && x[7] <= 2u64 && x[9] <= 2u64);
     let t0 = if x[1] <= x[4] { 0u64 } else { 1u64 };
     let t1 = if x[2] <= x[4] { 0u64 } else { 3u64 };

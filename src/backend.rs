@@ -544,8 +544,8 @@ pub fn record_bounds(phase: u64, bounds: Bounds<'_>, inputs: &[u64], temps: &[u6
             Bounds::Plain(rows) => rows[index],
             Bounds::Local(rows) => rows[index].0,
         };
-        let Some(left) = concrete(a, inputs, temps) else { return Err(BoundError::Operand) };
-        let Some(right) = concrete(b, inputs, temps) else { return Err(BoundError::Operand) };
+        let Some([left,right,_,_]) = concrete_operands([a,b,Atom::Const(0),Atom::Const(0)],2,inputs,temps)
+            else { return Err(BoundError::Operand); };
         let row = generated_emit::omega_row_test([phase,left,right]).1;
         let (action, _, _) = append_conversions(cells, &row);
         match action {
@@ -5636,6 +5636,30 @@ pub fn concrete(a: Atom, inputs: &[u64], temps: &[u64]) -> Option<u64> {
     read_source(source,n,n,inputs,temps)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= used <= 4,
+    ensures
+        r.is_none() ==> exists|j:int| 0 <= j < used
+            && source_value(#[trigger] atoms[j],inputs,temps@).is_none(),
+        r.is_some() ==> forall|j:int| 0 <= j < 4 ==> if j < used {
+            source_value(#[trigger] atoms[j],inputs,temps@) == Some(r.unwrap()[j])
+        } else { r.unwrap()[j] == 0 },
+))]
+fn concrete_operands(atoms: [Atom;4], used: usize, inputs: &[u64], temps: &[u64]) -> Option<[u64;4]> {
+    let [a,b,c,d] = atoms;
+    let literal = [key(a).1,key(b).1,key(c).1,key(d).1];
+    let mapped = bind_operands(atoms,literal,used,0,inputs,temps);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < used implies
+            source_value(#[trigger] atoms[j],inputs,temps@) == operand_value(atoms[j],literal[j],inputs@,temps@) by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3);
+            match atoms[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} }
+        }
+    }
+    mapped
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     impl TraceStep {
@@ -5739,30 +5763,8 @@ impl TraceStep {
                         cells: &mut Vec<Cell>) -> Result<(), TraceError>
     {
         if self.arity == 0 { return Err(TraceError::Predicate); }
-        let mut values = [0u64; 4];
-        let mut i = 0usize;
-        loop {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                verus_proof_expr!(self.ready()),
-                i <= self.arity, 2 <= self.arity, self.arity <= 4,
-                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                    source_value(self.args[j],inputs,temps@) == Some(#[trigger] values[j])),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::ensures([
-                verus_proof_expr!(forall|j:int| 0 <= j < self.arity ==>
-                    source_value(self.args[j],inputs,temps@) == Some(#[trigger] values[j])),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((self.arity - i,));
-            let Some((slot,field,_,next)) = node_step(0,i,self.arity,0) else { break; };
-            let Some(v) = concrete(self.args[slot], inputs, temps) else {
-                return Err(TraceError::Operand);
-            };
-            values[field] = v;
-            i = next;
-        }
+        let Some(values) = concrete_operands(self.args,self.arity,inputs,temps)
+            else { return Err(TraceError::Operand); };
         let (_, input) = generated_rewrite::omega_trace_input([
             self.record, self.output, self.sub as u64, self.arity as u64,
             values[0], values[1], values[2], values[3],
