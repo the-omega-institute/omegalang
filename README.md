@@ -2244,6 +2244,11 @@ The [Omega lookahead rule](bootstrap/vocabulary.omega) requests the second
 mark and exact separator only when the head needs them. An unqualified
 paired result projection can request the third mark and a fold opener can
 request the fourth. A plain numeric token only looks for a shift marker.
+The [input rule](bootstrap/scanner.omega) chooses the read operation,
+token offset and reply field for each request. The host places the
+third or fourth mark in the designated field and returns the full reply
+array to the classifier. Verus compares the result with the direct
+interpretation of the token prefix.
 The [operand tail rules](bootstrap/operand.omega) request each slot after
 the checks for the preceding fields. A scalar subscript stops before
 the index token and supplies its position. A valid index requests the
