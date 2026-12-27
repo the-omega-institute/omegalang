@@ -947,10 +947,10 @@ pub fn omega_row(x: [u64; 8]) -> (bool, [u64; 4]) {
                 let t12 = if (x[0] as int) <= (7u64 as int) { t11 as int } else { x[2] as int };
                 let t13 = if (7u64 as int) <= (x[0] as int) { x[2] as int } else { x[1] as int };
                 let t14 = if (x[0] as int) <= (7u64 as int) { t13 as int } else { x[1] as int };
-                r.1[0] == t6 && r.1[1] == t10 && r.1[2] == 1u64 && r.1[3] == t12 && r.1[4] == t14
+                r.1[0] == t6 && r.1[1] == 0u64 && r.1[2] == t10 && r.1[3] == 1u64 && r.1[4] == t12 && r.1[5] == t14 && r.1[6] == 0u64 && r.1[7] == 0u64 && r.1[8] == 0u64
             },
 ))]
-pub fn omega_row_test(x: [u64; 3]) -> (bool, [u64; 5]) {
+pub fn omega_row_test(x: [u64; 3]) -> (bool, [u64; 9]) {
     assert!(x[0] <= 7u64);
     let t0 = if 4u64 <= x[0] { 2u64 } else { 3u64 };
     let t1 = if x[0] <= 4u64 { t0 } else { 3u64 };
@@ -967,7 +967,7 @@ pub fn omega_row_test(x: [u64; 3]) -> (bool, [u64; 5]) {
     let t12 = if x[0] <= 7u64 { t11 } else { x[2] };
     let t13 = if 7u64 <= x[0] { x[2] } else { x[1] };
     let t14 = if x[0] <= 7u64 { t13 } else { x[1] };
-    (true, [t6, t10, 1u64, t12, t14])
+    (true, [t6, 0u64, t10, 1u64, t12, t14, 0u64, 0u64, 0u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -983,10 +983,10 @@ pub fn omega_row_test(x: [u64; 3]) -> (bool, [u64; 5]) {
                 let t6 = if (x[0] as int) <= (x[1] as int) { t3 as int } else { t5 as int };
                 let t7 = if (2u64 as int) <= (t6 as int) { 2u64 as int } else { 1u64 as int };
                 let t8 = if (t6 as int) <= (2u64 as int) { t7 as int } else { 1u64 as int };
-                r.1[0] == t6 && r.1[1] == t8 && r.1[2] == 1u64 && r.1[3] == x[1] && r.1[4] == x[0] && r.1[5] == 1u64 && r.1[6] == x[1] && r.1[7] == x[2]
+                r.1[0] == t6 && r.1[1] == 0u64 && r.1[2] == t8 && r.1[3] == 1u64 && r.1[4] == x[1] && r.1[5] == x[0] && r.1[6] == 1u64 && r.1[7] == x[1] && r.1[8] == x[2]
             },
 ))]
-pub fn omega_row_loop(x: [u64; 5]) -> (bool, [u64; 8]) {
+pub fn omega_row_loop(x: [u64; 5]) -> (bool, [u64; 9]) {
     assert!(1u64 <= x[0]);
     let t0 = if x[2] <= x[0] { 2u64 } else { 3u64 };
     let t1 = 3u64;
@@ -997,7 +997,7 @@ pub fn omega_row_loop(x: [u64; 5]) -> (bool, [u64; 8]) {
     let t6 = if x[0] <= x[1] { t3 } else { t5 };
     let t7 = if 2u64 <= t6 { 2u64 } else { 1u64 };
     let t8 = if t6 <= 2u64 { t7 } else { 1u64 };
-    (true, [t6, t8, 1u64, x[1], x[0], 1u64, x[1], x[2]])
+    (true, [t6, 0u64, t8, 1u64, x[1], x[0], 1u64, x[1], x[2]])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

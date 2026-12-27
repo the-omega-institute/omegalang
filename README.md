@@ -1684,14 +1684,13 @@ nodes. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
 same sources and operation. The lookup uses the existing nine-word index.
 
-[proof_cells](bootstrap/program.omega) reads each complete record from
-`row_test` (5 words), `row_loop` (8) or `trace_node` (9). It reads the
-action, the node value when present, and the count. For each of two
-possible operations it selects the write flag, operation and both operands.
-A failed node writes nothing. A failed guard still records its deficit.
-[Rust](src/backend.rs) supplies the length, pads unused words with zeros
-and appends the selected operations. Verus independently checks the order
-against the original words, including the pair used to update a countdown.
+The Omega rules [row_test and row_loop](bootstrap/emit.omega) and
+[trace_node](bootstrap/rewrite.omega) each return one nine-word row:
+action, value, count and two ordered (operation, left, right) triples.
+A failed node returns a count of zero. A failed guard still records its
+deficit. [Rust](src/backend.rs) appends the requested prefix of the two
+triples. Verus independently checks the order against the original
+operands, including the pair used to update a countdown.
 
 For example, the first
 selection in [xor_site](bootstrap/rewrite.omega) compares 6 with 5 and

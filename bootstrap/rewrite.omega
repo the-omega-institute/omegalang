@@ -205,6 +205,7 @@ fn trace_kind(kind:U64, stmt:U64, predicate:U64, at:U64, first:U64) -> Reg[4]
 
 // The record kind, mode and direction come from trace_kind. Write back
 // the result and zero, one or two [subtract,left,right] records together.
+// A rejected calculation emits no records regardless of its kind.
 // Repeated limb projections (5) still compute and check the requested word.
 fn trace_commit(kind:U64,mode:U64,x:U64,y:U64,a:U64,b:U64,base:Nat[128],total:Nat[128]) -> Reg[9]
     witness(kind=4,mode=1,x=2,y=1,a=3,b=4,base=[3,2],total=[6,2])
@@ -212,7 +213,7 @@ fn trace_commit(kind:U64,mode:U64,x:U64,y:U64,a:U64,b:U64,base:Nat[128],total:Na
     ensures result==[
         select(mode==0,select(total[1]==2,0,1),select(mode==1,0,select(a<=1,0,2))),
         select(mode==1,select(x<=y,a,b),select(mode==3,select(total[1]==2,0,1),total[0])),
-        select(kind<=1,1,select(kind<=4,2,0)),
+        select(result[0]==0,select(kind<=1,1,select(kind<=4,2,0)),0),
         select(kind==0,0,select(kind==2,0,1)),
         select(kind<=3,x,y),select(kind<=3,y,x),
         select(kind==3,1,0),select(kind==4,select(x<=y,a,b),base[0]),
@@ -222,7 +223,7 @@ fn trace_commit(kind:U64,mode:U64,x:U64,y:U64,a:U64,b:U64,base:Nat[128],total:Na
     let bad=select(mode==0,flag,select(mode==1,0,select(a<=1,0,2)));
     let pick=select(x<=y,a,b);
     let write=select(mode==1,pick,select(mode==3,flag,total[0]));
-    let count=select(kind<=1,1,select(kind<=4,2,0));
+    let count=select(bad==0,select(kind<=1,1,select(kind<=4,2,0)),0);
     let sub=select(kind==0,0,select(kind==2,0,1));
     return [bad,write,count,sub,select(kind<=3,x,y),select(kind<=3,y,x),
         select(kind==3,1,0),select(kind==4,pick,base[0]),select(kind==4,0,a)];
