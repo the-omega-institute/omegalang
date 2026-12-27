@@ -6563,6 +6563,17 @@ fn requested_operand<'a>(ts: &'a [Token<'a>], slot: usize) -> Option<&'a Token<'
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires stage <= 3, request <= 4,
+    ensures r.0 == (if request == 0 { 0int } else if stage == 0 { 1 } else if stage == 2 { 3 } else { 2 }),
+        r.1 == if stage == 2 && request == 3 { 2 } else { request },
+        r.2 == if stage <= 2 { stage } else if request == 4 { 4 } else { 3 },
+))]
+fn primary_input(stage: u64, request: usize) -> (u64,usize,usize) {
+    let [action,token,field] = lexer::generated_scanner::omega_primary_input([stage,request as u64]).1;
+    (action,token as usize,field as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires ts.len() > 0,
         forall|i:int| 0 <= i < ts.len() ==> #[trigger] ts[i].operand <= 20,
     ensures (r.0 as int, r.1 as int) == prefix_at(ts@,binding,pair,lane,folding),
@@ -6572,19 +6583,59 @@ fn primary_plan(ts: &[Token<'_>], binding: Option<(&[u8],u64)>, pair: bool, lane
 {
     let head = &ts[0];
     let (a,k) = (head.operand,head.kind);
-    let width = primary_request(0,a,k,binding.is_some(),0,false,pair) == 1
-        && bound_spelling(head.raw,binding);
-    let slot = primary_request(1,a,k,width,0,false,pair);
-    let second = requested_operand(ts,slot);
-    let b = operand_mark(second);
-    let look = if primary_request(2,a,k,width,b,false,pair) == 3 {
-        match second { Some(t) => lead(t.raw.as_bytes()), None => 0 }
-    } else { 0 };
-    let slot = primary_request(3,a,k,width,b,look == 4,pair);
-    let tail = operand_mark(requested_operand(ts,slot));
+    let mut fields = [binding.is_some() as u64,0,0,0,0];
+    let mut stage = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            stage <= 4, a <= 20, ts.len() > 0,
+            verus_proof_expr!(a == ts[0].operand && k == ts[0].kind),
+            verus_proof_expr!(forall|i:int| 0 <= i < ts.len() ==> #[trigger] ts[i].operand <= 20),
+            verus_proof_expr!(stage == 0 ==> fields[0] == binding.is_some() as u64),
+            verus_proof_expr!(stage > 0 ==> fields[0] == names_width(ts[0].raw.spec_bytes(),binding) as u64),
+            verus_proof_expr!(stage >= 2 ==> fields[1] <= 20 &&
+                fields[1] == if fields[0] == 1 || a == 2 || ((a == 0 || a >= 10) && (k == 1 || k == 2))
+                    { head_mark(ts@,1) } else { 0 }),
+            verus_proof_expr!(stage >= 3 ==> (fields[2] == 4) ==
+                (fields[0] == 0 && (a == 2 && fields[1] != 1 || (a == 0 || a >= 10) && k == 1)
+                    && colon_pair(ts@,1))),
+            verus_proof_expr!(stage <= 3 ==> fields[3] == 0 && fields[4] == 0),
+            verus_proof_expr!(stage == 4 ==> fields[3] == if fields[0] == 0 && k == 1 && fields[2] != 4
+                && a == 14 && fields[1] == 15 && pair { head_mark(ts@,2) } else { 0 }),
+            verus_proof_expr!(stage == 4 ==> fields[4] == if fields[0] == 0 && k == 1 && fields[2] != 4
+                && a == 12 && fields[1] == 1 { head_mark(ts@,3) } else { 0 }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            stage == 4, a <= 20, ts.len() > 0,
+            verus_proof_expr!(fields[0] == names_width(ts[0].raw.spec_bytes(),binding) as u64),
+            verus_proof_expr!(fields[1] <= 20 &&
+                fields[1] == if fields[0] == 1 || a == 2 || ((a == 0 || a >= 10) && (k == 1 || k == 2))
+                    { head_mark(ts@,1) } else { 0 }),
+            verus_proof_expr!((fields[2] == 4) ==
+                (fields[0] == 0 && (a == 2 && fields[1] != 1 || (a == 0 || a >= 10) && k == 1)
+                    && colon_pair(ts@,1))),
+            verus_proof_expr!(fields[3] == if fields[0] == 0 && k == 1 && fields[2] != 4
+                && a == 14 && fields[1] == 15 && pair { head_mark(ts@,2) } else { 0 }),
+            verus_proof_expr!(fields[4] == if fields[0] == 0 && k == 1 && fields[2] != 4
+                && a == 12 && fields[1] == 1 { head_mark(ts@,3) } else { 0 }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(4-stage);
+        let Some((index,_,_,next)) = node_step(0,stage,4,0) else { break; };
+        let request = primary_request(index as u64,a,k,fields[0] == 1,fields[1],fields[2] == 4,pair);
+        let (action,token,field) = primary_input(index as u64,request);
+        fields[field] = match action {
+            1 => bound_spelling(requested_operand(ts,token).unwrap().raw,binding) as u64,
+            2 => operand_mark(requested_operand(ts,token)),
+            3 => match requested_operand(ts,token) { Some(t) => lead(t.raw.as_bytes()), None => 0 },
+            _ => 0,
+        };
+        stage = next;
+    }
+    let [width,b,look,c,d] = fields;
     let [kind,size] = lexer::generated_vocabulary::omega_opening([
-        a,k,width as u64,b,if slot == 3 { tail } else { 0 },
-        if slot == 4 { tail } else { 0 },look,pair as u64,lane as u64,folding as u64,
+        a,k,width,b,c,d,look,pair as u64,lane as u64,folding as u64,
     ]).1;
     (kind,size)
 }
