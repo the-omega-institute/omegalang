@@ -4544,7 +4544,7 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), names.valid(),
             old(self).tokens.len() > 0, old(self).tokens[0].operand == 9,
-            operand_view(old(self).tokens@,view),
+            operand_view(old(self).tokens@,view,3),
         ensures r.is_err() ==> *old(self) == *final(self),
             index_failure(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3)
                 == match r { Ok(_) => None, Err(e) => Some(e) },
@@ -4618,8 +4618,7 @@ impl<'a> Cursor<'a> {
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
-        let view = operand_tokens(self.tokens);
-        let mark = operand_mark(view[0]);
+        let mark = operand_mark(requested_operand(self.tokens,1));
         let (source, base, span) = names.resolve(name,mark,false,bound_spelling(name,lane));
         #[cfg(verus_keep_ghost)]
         proof! { assert(suffix_of(*self,*self)); }
@@ -4631,7 +4630,10 @@ impl<'a> Cursor<'a> {
             }
             2 => Ok(Operand::Word(Atom::Const(lane.unwrap().1),0)),
             3 => Err(ReferenceError::Scalar),
-            4 => self.read_index(names,base.unwrap(),view,lane,binding,pair,calls,mode),
+            4 => {
+                let view = operand_tokens(self.tokens,3);
+                self.read_index(names,base.unwrap(),view,lane,binding,pair,calls,mode)
+            }
             _ => Err(ReferenceError::Unbound),
         }
     }
@@ -5977,7 +5979,7 @@ impl<'a> Cursor<'a> {
     ))]
     fn byte_tail<'s>(&mut self, reg: bool, bits: u16) -> Result<&'a [u8],ExprError<'s>> {
         let ts = self.tokens;
-        let [first, arg, end, _] = operand_tokens(ts);
+        let [first, arg, end, _] = operand_tokens(ts,3);
         let comma = operand_mark(first);
         let bytes = match arg { Some(t) => t.decoded.as_ref(), None => None };
         let text = bytes.is_some();
@@ -6370,22 +6372,79 @@ fn operand_mark(t: Option<&Token<'_>>) -> u64 {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn operand_view<'a>(ts: Seq<Token<'a>>, r: [Option<&'a Token<'a>>;4]) -> bool {
+    spec fn operand_view<'a>(ts: Seq<Token<'a>>, r: [Option<&'a Token<'a>>;4], span: usize) -> bool {
         forall|i:int| 0 <= i < 4 ==> {
             let t = #[trigger] r[i];
-            &&& t.is_some() == (i < ts.len())
-            &&& i < ts.len() ==> *t.unwrap() == ts[i]
+            &&& t.is_some() == (i < ts.len() && i < span)
+            &&& t.is_some() ==> *t.unwrap() == ts[i]
         }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires ts.len() <= 4096,
-    ensures operand_view(ts@,r),
+    requires ts.len() <= 4096, span <= 4,
+    ensures operand_view(ts@,r,span),
 ))]
-fn operand_tokens<'a>(ts: &'a [Token<'a>]) -> [Option<&'a Token<'a>>;4] {
-    let [a,b,c,d] = lexer::generated_vocabulary::omega_ahead([ts.len() as u64]).1;
+fn operand_tokens<'a>(ts: &'a [Token<'a>], span: usize) -> [Option<&'a Token<'a>>;4] {
+    let [a,b,c,d] = generated_operand::omega_ahead([ts.len() as u64,span as u64]).1;
     [operand_token(ts,a),operand_token(ts,b),operand_token(ts,c),operand_token(ts,d)]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires stage <= 3, a <= 20,
+    ensures
+        r == if stage == 0 { if binding { 1int } else { 0 } }
+            else if stage == 1 {
+                if binding || a == 2 || ((a == 0 || a >= 10) && (kind == 1 || kind == 2)) { 2 } else { 0 }
+            } else if stage == 2 {
+                if !binding && (a == 2 && next != 1 || (a == 0 || a >= 10) && kind == 1) { 3 } else { 0 }
+            } else if binding || kind != 1 || qualified { 0 }
+            else if a == 14 && next == 15 && pair { 3 }
+            else if a == 12 && next == 1 { 4 }
+            else { 0 },
+))]
+pub(crate) fn primary_request(stage: u64, a: u64, kind: u64, binding: bool, next: u64,
+    qualified: bool, pair: bool) -> usize
+{
+    lexer::generated_vocabulary::omega_lookahead([
+        stage,a,kind,binding as u64,next,qualified as u64,pair as u64,
+    ]).1[0] as usize
+}
+
+// Consume a requested one-based slot. An absent token has mark zero.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (0 < slot <= ts.len()),
+        r.is_some() ==> *r.unwrap() == ts[slot-1],
+))]
+fn requested_operand<'a>(ts: &'a [Token<'a>], slot: usize) -> Option<&'a Token<'a>> {
+    if slot == 0 || slot > ts.len() { None } else { operand_token(ts,slot as u64) }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires ts.len() > 0,
+        forall|i:int| 0 <= i < ts.len() ==> #[trigger] ts[i].operand <= 20,
+    ensures (r.0 as int, r.1 as int) == prefix_at(ts@,binding,pair,lane,folding),
+))]
+fn primary_plan(ts: &[Token<'_>], binding: Option<(&[u8],u64)>, pair: bool, lane: bool, folding: bool)
+    -> (u64,u64)
+{
+    let head = &ts[0];
+    let (a,k) = (head.operand,head.kind);
+    let width = primary_request(0,a,k,binding.is_some(),0,false,pair) == 1
+        && bound_spelling(head.raw,binding);
+    let slot = primary_request(1,a,k,width,0,false,pair);
+    let second = requested_operand(ts,slot);
+    let b = operand_mark(second);
+    let look = if primary_request(2,a,k,width,b,false,pair) == 3 {
+        match second { Some(t) => lead(t.raw.as_bytes()), None => 0 }
+    } else { 0 };
+    let slot = primary_request(3,a,k,width,b,look == 4,pair);
+    let tail = operand_mark(requested_operand(ts,slot));
+    let [kind,size] = lexer::generated_vocabulary::omega_opening([
+        a,k,width as u64,b,if slot == 3 { tail } else { 0 },
+        if slot == 4 { tail } else { 0 },look,pair as u64,lane as u64,folding as u64,
+    ]).1;
+    (kind,size)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6413,7 +6472,7 @@ fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
-        let [first,second,_,_] = operand_tokens(&ts[i..]);
+        let [first,second,_,_] = operand_tokens(&ts[i..],2);
         let Some(head) = first else { return Err(PrefixError::Eof); };
         let name = head.raw;
         let (next, mark, look) = match second {
@@ -6573,18 +6632,12 @@ impl<'a> Cursor<'a> {
         -> Result<Primary<'a>, PrefixError<'a>>
     {
         let ts = self.tokens;
-        let [first,second,third,fourth] = operand_tokens(ts);
-        let Some(head) = first else { return Err(PrefixError::Operand); };
-        let look = match second { Some(t) => lead(t.raw.as_bytes()), None => 0 };
-        let [kind,size] = lexer::generated_vocabulary::omega_opening([
-            head.operand, head.kind, bound_spelling(head.raw, binding) as u64,
-            operand_mark(second), operand_mark(third), operand_mark(fourth), look,
-            pair as u64, lane as u64, folding as u64,
-        ]).1;
+        if ts.is_empty() { return Err(PrefixError::Operand); }
+        let (kind,size) = primary_plan(ts,binding,pair,lane,folding);
         let mut span = size as usize;
         let [action,state,register] = generated_terminal::omega_frame([kind]).1;
         let value = match action {
-            1 => Primary::Name(head.raw),
+            1 => Primary::Name(ts[0].raw),
             2 => Primary::Literal(read_literal(ts, size, binding)?),
             3 => Primary::Child(state,register == 1),
             5 => {

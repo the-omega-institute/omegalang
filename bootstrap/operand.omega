@@ -235,3 +235,14 @@ fn result_header(pair:U64,close:U64,head:U64,open:U64) -> Reg[4]
     let span=select(head==3,pair+2,pair);
     return [expected,select(expected==1,pair+1,0),select(expected==0,span,0),given];
 }
+
+// Read only the available slots in the requested operand span.
+// Zero is a missing token, even when a real token has mark zero.
+fn ahead(n:U64,span:U64) -> Reg[4]
+    witness(n=3,span=2) requires n<=4096 && span<=4
+    ensures result==[select(1<=n,select(1<=span,1,0),0),select(2<=n,select(2<=span,2,0),0),
+        select(3<=n,select(3<=span,3,0),0),select(4<=n,select(4<=span,4,0),0)]
+{
+    return [select(1<=n,select(1<=span,1,0),0),select(2<=n,select(2<=span,2,0),0),
+        select(3<=n,select(3<=span,3,0),0),select(4<=n,select(4<=span,4,0),0)];
+}

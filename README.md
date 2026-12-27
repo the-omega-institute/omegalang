@@ -307,9 +307,9 @@ check and skips ordinary returns. The [shared cursor](bootstrap/ssa.omega)
 also visits narrow inputs and searches the explicit preconditions for
 their exact bounds. For `x:Nat[8]`, `255<=x` still needs `x<=255`.
 
-The [Omega operand rule](bootstrap/vocabulary.omega) reads four token marks,
-the lexical class, width binding, [separator](bootstrap/scanner.omega)
-and caller context. It chooses the prefix and its length together. A bound
+The [Omega operand rule](bootstrap/vocabulary.omega) requests only the
+token marks, width lookup and separator comparison needed for the current
+lexical class and caller context. It chooses the prefix and its length together. A bound
 width wins first. `select(x`, `byte(x` and `fold(i in` consume the opening
 parenthesis with the name. `fold(x)` can still call a function. In
 `m::select(x`, the [path rule](bootstrap/terminal.omega) checks the name
@@ -2181,11 +2181,14 @@ in reverse order. [Operand rules](bootstrap/operand.omega) select register lanes
 words, check shift bounds and choose single-word or multiword arithmetic.
 For `x:Reg[2,8]`, `x[1]` has width 8 and `x[2]` is out of range.
 
-The [Omega lookahead rule](bootstrap/vocabulary.omega) selects up to four
-tokens from the current slice. A zero slot means no token. The same
-rule supplies each qualified name, register index, shift amount and
-text argument. For example, the fourth token distinguishes `fold(i in`
-from a call starting with `fold(i`. The [literal rule](bootstrap/layout.omega)
+The [Omega lookahead rule](bootstrap/vocabulary.omega) requests the second
+mark and exact separator only when the head needs them. An unqualified
+paired result projection can request the third mark and a fold opener can
+request the fourth. A plain numeric token only looks for a shift marker.
+The [operand window rule](bootstrap/operand.omega) limits qualified path
+components to two slots and index and text tails to three. A zero slot means
+no token. For example, the fourth token distinguishes `fold(i in` from a
+call starting with `fold(i`. The [literal rule](bootstrap/layout.omega)
 reports an invalid value before a missing shift amount. For `byte(i,"AB"]`
 the text rule points to `]` and consumes none of the suffix.
 [Verus](src/syntax.rs) checks the actual tokens, literal errors and
