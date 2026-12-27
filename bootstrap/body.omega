@@ -218,16 +218,17 @@ fn child(a:U64) -> Reg[2]
     return [select(a<=3,a,select(a<=6,4,select(a<=11,a,high))),select(a==15,1,select(a==7,0,a))];
 }
 
-// Count values in reverse stack order. With none, the flag distinguishes
-// a call from a table read. Reject a misaligned call before expansion.
-// With two or four, the flag selects subtraction or equality respectively.
-// 0 invalid, 1 read, 2 inline, 3 add, 4 subtract, 5 less-or-equal, 6 equal.
-fn request_route(n:U64,flag:U64,aligned:U64) -> U64
+// Requests 0..2 finish with a rejection, read or inline call.
+// Arithmetic prepares both operands before constructing a node.
+// A selection prepares both pairs, probes the cache, then lowers the choice.
+fn request_route(n:U64,flag:U64,aligned:U64) -> Reg[4]
     witness(n=4,flag=1,aligned=1)
     requires n<=4 && flag<=1 && aligned<=1
-    ensures result==select(n==0,select(flag==0,1,select(aligned==1,2,0)),
-        select(n==2,3+flag,select(n==4,5+flag,0)))
+    ensures result==[
+        select(n==0,select(flag==0,1,select(aligned==1,2,0)),select(n==2,3,select(n==4,3,0))),
+        select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag]
 {
     let empty=select(flag==0,1,select(aligned==1,2,0));
-    return select(n==0,empty,select(n==2,3+flag,select(n==4,5+flag,0)));
+    return [select(n==0,empty,select(n==2,3,select(n==4,3,0))),
+        select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag];
 }
