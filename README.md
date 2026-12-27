@@ -540,6 +540,14 @@ outer default width and a fresh binding trace per request, retains
 the checked projection and retry flag for that request, binds SSA
 results and records checks at the operator.
 
+The [argument rule](bootstrap/validation.omega) selects the number of
+delimiter tokens to consume, the next formal parameter or the inline
+request, and the reply to the expression loop. A width error wins over
+a bad separator without consuming the token or adding words. After
+acceptance, Rust appends the typed words in order. For a wide literal
+`7` passed to `Nat[128]`, the two words are `[7,0]` before the next
+argument begins.
+
 Once all arguments are bound, the [layout rule](bootstrap/validation.omega)
 checks the flattened word count, nodes, premises, local checks and result
 slots. The expression loop substitutes nodes and checks in order and
