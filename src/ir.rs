@@ -1743,6 +1743,81 @@ pub(crate) fn read_source<T: Copy>(source: u64, n: u64, literal: T, inputs: &[T]
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn operand_code(a: Atom, inputs: int, prior: int) -> u64 {
+        match a {
+            Atom::Param(i) => if i < inputs { 1 } else { 0 },
+            Atom::Const(_) => 2,
+            Atom::Temp(i) => if i < prior { 3 } else { 0 },
+        }
+    }
+
+    pub open spec fn operand_value<T>(a: Atom, literal: T, inputs: Seq<T>, prior: Seq<T>) -> Option<T> {
+        match a {
+            Atom::Param(i) => if i < inputs.len() { Some(inputs[i as int]) } else { None },
+            Atom::Const(_) => Some(literal),
+            Atom::Temp(i) => if i < prior.len() { Some(prior[i as int]) } else { None },
+        }
+    }
+}
+
+// Both SSA substitution and concrete proofs bind the same generated requests.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= used <= 4,
+    ensures
+        r.is_none() ==> exists|j:int| 0 <= j < used
+            && operand_value(#[trigger] source[j],literal[j],inputs@,prior@).is_none(),
+        r.is_some() ==> forall|j:int| 0 <= j < 4 ==> if j < used {
+            operand_value(#[trigger] source[j],literal[j],inputs@,prior@) == Some(r.unwrap()[j])
+        } else { r.unwrap()[j] == padding },
+))]
+pub(crate) fn bind_operands<T: Copy>(source: [Atom;4], literal: [T;4], used: usize, padding: T,
+    inputs: &[T], prior: &[T]) -> Option<[T;4]> {
+    let row = operand_record([
+        used as u64, inputs.len() as u64, prior.len() as u64, 0,0,0,0,0,0,0,0,
+    ],source);
+    let (_, [a,b,c,d,ok]) = generated_word::omega_operand_row(row);
+    let reads = [a,b,c,d];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < 4 implies #[trigger] reads[j] ==
+            if j < used { operand_code(source[j],inputs.len() as int,prior.len() as int) } else { 2u64 } by {
+            if j < used { match source[j] { Atom::Param(_) | Atom::Const(_) | Atom::Temp(_) => {} } }
+        }
+        if ok == 0 {
+            let j = if a == 0 { 0int } else if b == 0 { 1 } else if c == 0 { 2 } else { 3 };
+            assert(reads[j] == 0 && j < used);
+            assert(operand_value(source[j],literal[j],inputs@,prior@).is_none());
+        }
+    }
+    if ok == 0 { return None; }
+    let mut mapped = [padding;4];
+    let mut i = 0usize;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= used, used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < used ==> #[trigger] reads[j] != 0),
+            verus_proof_expr!(forall|j:int| 0 <= j < used ==> match #[trigger] source[j] {
+                Atom::Param(k) => reads[j] == (if k < inputs.len() { 1int } else { 0 }),
+                Atom::Const(_) => reads[j] == 2,
+                Atom::Temp(k) => reads[j] == (if k < prior.len() { 3int } else { 0 }),
+            }),
+            verus_proof_expr!(forall|j:int| 0 <= j < i ==>
+                operand_value(#[trigger] source[j],literal[j],inputs@,prior@) == Some(mapped[j])),
+            verus_proof_expr!(forall|j:int| i <= j < 4 ==> #[trigger] mapped[j] == padding),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((used-i,));
+        let Some((index,_,_,next)) = node_step(0,i,used,0) else { return Some(mapped) };
+        let (_, slot) = key(source[index]);
+        let got = read_source(reads[index],slot,literal[index],inputs,prior);
+        mapped[index] = got.unwrap();
+        i = next;
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(Default))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Type {

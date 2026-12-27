@@ -1918,9 +1918,10 @@ For each result, [seed](bootstrap/wiring.omega) chooses once whether to
 return the scalar directly, check every reused word of a complete contract
 match, or project each word using one shared flag. [node_step](bootstrap/ssa.omega)
 supplies the current position and the next one. Choosing between `[3,5]` and
-`[7,9]` reads 5 or 9 at position 1. The [proof trace](src/backend.rs) uses
-the same rule to read the two, three or four operands of each operation in
-order. A selection reads both alternatives even when the first wins.
+`[7,9]` reads 5 or 9 at position 1. The [proof trace](src/backend.rs) and
+inlining use [one generated plan](bootstrap/word.omega) to admit the whole
+operand row before reading its values. This covers comparisons and
+operations. A selection requires both alternatives even when the first wins.
 Verus checks the comparison loop, bindings, projections, width requests
 and operand reads. This assumes correctly typed pairs in
 source order, faithful lookup, interning and enforcement of checks, and

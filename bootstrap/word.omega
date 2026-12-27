@@ -19,9 +19,9 @@ fn wire_source(tag:U64,value:U64,inputs:U64,prior:U64) -> U64
     return source(tag,value,select(inputs<=1023,inputs,1023),prior);
 }
 
-// Resolve a node, a condition or a result before the host reads any slot.
+// Resolve a node, condition or result for inlining or proof generation.
 // Padding is never read. The last word admits the entire requested prefix.
-fn inline_row(used:U64,inputs:U64,prior:U64,w:Reg[8]) -> Reg[5]
+fn operand_row(used:U64,inputs:U64,prior:U64,w:Reg[8]) -> Reg[5]
     witness(used=3,inputs=1,prior=1,w=[2,0,1,255,0,0,2,9])
     requires 1<=used && used<=4 && w[0]<=2 && w[2]<=2 && w[4]<=2 && w[6]<=2
     ensures result[0]==source(w[0],w[1],inputs,prior) &&
