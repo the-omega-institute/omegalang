@@ -108,6 +108,8 @@ pub fn key(a: Atom) -> (u64, u64) {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub type SearchOrder = spec_fn(usize) -> u64;
+
     pub open spec fn rust_key(a: Atom) -> (int, int) {
         match a {
             Atom::Param(i) => (0, i as int),
@@ -180,6 +182,79 @@ verus! {
 pub(crate) type Edge = (Atom,Atom);
 
 pub type NodeKey = [u64; 9];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn relative_order(equal: bool, before: bool, after: bool) -> u64 {
+        if equal { 0 } else if before { 1 } else if after { 2 } else { 3 }
+    }
+
+    pub open spec fn ordered_query(side: spec_fn(usize) -> u64, end: usize) -> bool {
+        forall|i:usize,j:usize| i < j < end ==>
+            ((#[trigger] side(j) == 2 ==> #[trigger] side(i) == 2)
+            && (side(i) == 1 ==> side(j) == 1))
+    }
+
+    #[verifier::prophetic]
+    pub open spec fn search_reply<F: Fn(usize) -> u64>(
+        compare: F, side: spec_fn(usize) -> u64, end: usize,
+    ) -> bool {
+        &&& forall|i:usize| i < end ==> #[trigger] compare.requires((i,))
+        &&& forall|i:usize,r:u64| i < end && #[trigger] compare.ensures((i,),r)
+            ==> r <= 2 && r == side(i)
+    }
+}
+
+// The three ordered tables lend a row comparator. Omega selects which
+// row to request, then closes the interval or keeps the half with the key.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires end <= 4096, ordered_query(side@,end), search_reply(compare,side@,end),
+    ensures match r {
+        Ok(i) => i < end && (side@)(i) == 0,
+        Err(p) => p <= end && (forall|i:usize| i < p ==> #[trigger] (side@)(i) == 2)
+            && (forall|i:usize| p <= i < end ==> #[trigger] (side@)(i) == 1),
+    },
+))]
+pub(crate) fn locate_sorted<F: Fn(usize) -> u64 + Copy>(
+    end: usize, tail: bool, compare: F,
+    #[cfg(verus_keep_ghost)] side: Ghost<SearchOrder>,
+) -> Result<usize,usize> {
+    let (mut lo,mut hi) = (0usize,end);
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            lo <= hi, hi <= end, end <= 4096,
+            verus_proof_expr!(ordered_query(side@,end) && search_reply(compare,side@,end)),
+            verus_proof_expr!(forall|i:usize| i < lo ==> #[trigger] (side@)(i) == 2),
+            verus_proof_expr!(forall|i:usize| hi <= i < end ==> #[trigger] (side@)(i) == 1),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(hi-lo);
+        let [read, row] = super::delivery::generated_delivery::omega_search_row([
+            lo as u64, hi as u64, end as u64, tail as u64, ((lo+hi)/2) as u64,
+        ]).1;
+        let at = row as usize;
+        if read == 0 { return Err(at); }
+        let result = compare(at);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(result <= 2 && result == (side@)(at)); }
+        let [left,right,hit] = super::delivery::generated_delivery::omega_probe([
+            lo as u64, row, hi as u64, result,
+        ]).1;
+        if hit == 1 { return Ok(at); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:usize| i < left implies #[trigger] (side@)(i) == 2 by {
+                if lo <= i && i < at { assert((side@)(at) == 2); }
+            }
+            assert forall|i:usize| right <= i < end implies #[trigger] (side@)(i) == 1 by {
+                if at < i && i < hi { assert((side@)(at) == 1); }
+            }
+        }
+        lo = left as usize;
+        hi = right as usize;
+    }
+}
 
 // Action 3 requests the item at the returned position. A reply is
 // encoded as one plus the comparison result, with zero for the initial request.
@@ -401,37 +476,45 @@ impl NodeIndex {
         },
     ))]
     fn find(&self, key: &NodeKey) -> Result<usize, usize> {
-        let (mut lo, mut hi) = (0usize, self.order.len());
-        while lo < hi {
+        let compare = |i: usize| {
             #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                lo <= hi, hi <= self.order.len(),
-                verus_proof_expr!(self.valid()),
-                verus_proof_expr!(forall|i:int| 0 <= i < lo ==> key_lt(self.at(i), *key)),
-                verus_proof_expr!(forall|i:int| hi <= i < self.order.len() ==> key_lt(*key, self.at(i))),
+            verus_builtin::requires([verus_proof_expr!(self.valid() && i < self.order.len())]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures(|r: u64| [
+                verus_proof_expr!(r <= 2 && r == relative_order(self.at(i as int) == *key,
+                    key_lt(*key,self.at(i as int)),key_lt(self.at(i as int),*key)))
             ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((hi-lo,));
-            let mid = (lo+hi)/2;
-            let row = self.order[mid] as usize;
-            let cmp = key_order(key, &self.rows[row].0);
-            let [a,b,hit] = generated_terminal::omega_probe([
-                lo as u64,mid as u64,hi as u64,cmp,
-            ]).1;
-            if hit == 1 { return Ok(mid); }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|i:int| 0 <= i < a implies key_lt(self.at(i), *key) by {
-                    if cmp == 2 && i < mid { key_transitive(self.at(i), self.at(mid as int), *key); }
+            let row = self.order[i] as usize;
+            key_order(key, &self.rows[row].0)
+        };
+        #[cfg(verus_keep_ghost)]
+        let side = verus_exec_expr!(Ghost(|i:usize| relative_order(self.at(i as int) == *key,
+            key_lt(*key,self.at(i as int)),key_lt(self.at(i as int),*key))));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i:usize,j:usize| i < j < self.order.len() implies
+                ((#[trigger] (side@)(j) == 2 ==> #[trigger] (side@)(i) == 2)
+                && ((side@)(i) == 1 ==> (side@)(j) == 1)) by {
+                let a = self.at(i as int);
+                let b = self.at(j as int);
+                assert(key_lt(a,b));
+                if (side@)(j) == 2 { key_transitive(a,b,*key); }
+                if (side@)(i) == 1 { key_transitive(*key,a,b); }
+            }
+        }
+        let found = locate_sorted(self.order.len(),false,compare,#[cfg(verus_keep_ghost)] side);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Err(p) = found {
+                assert forall|i:int| 0 <= i < p implies key_lt(self.at(i),*key) by {
+                    assert((side@)(i as usize) == 2);
                 }
-                assert forall|i:int| b <= i < self.order.len() implies key_lt(*key, self.at(i)) by {
-                    if cmp == 1 && mid < i { key_transitive(*key, self.at(mid as int), self.at(i)); }
+                assert forall|i:int| p <= i < self.order.len() implies key_lt(*key,self.at(i)) by {
+                    assert((side@)(i as usize) == 1);
                 }
             }
-            lo = a as usize;
-            hi = b as usize;
         }
-        Err(lo)
+        found
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
