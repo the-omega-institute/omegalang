@@ -1936,7 +1936,7 @@ pub fn omega_input_scope(x: [u64; 5]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 0u64 <= x[0],
+    requires x[3] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (x[0] as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
@@ -1946,10 +1946,13 @@ pub fn omega_input_scope(x: [u64; 5]) -> (bool, [u64; 2]) {
                 let t4 = if (t2 as int) <= (1u64 as int) { t3 as int } else { x[0] as int };
                 let t5 = if (1u64 as int) <= (t2 as int) { 18446744073709551615u64 as int } else { x[1] as int };
                 let t6 = if (t2 as int) <= (1u64 as int) { t5 as int } else { x[1] as int };
-                r.1[0] == t4 && r.1[1] == t6
+                let t7 = if (3u64 as int) <= (x[2] as int) { x[3] as int } else { 0u64 as int };
+                let t8 = if (x[2] as int) <= (3u64 as int) { t7 as int } else { 0u64 as int };
+                r.1[0] == t4 && r.1[1] == t6 && r.1[2] == t8
             },
 ))]
-pub fn omega_proof_range(x: [u64; 3]) -> (bool, [u64; 2]) {
+pub fn omega_proof_range(x: [u64; 4]) -> (bool, [u64; 3]) {
+    assert!(x[3] <= 1u64);
     let t0 = if x[0] <= x[1] { 0u64 } else { 1u64 };
     let t1 = if 1u64 <= x[2] { t0 } else { 0u64 };
     let t2 = if x[2] <= 1u64 { t1 } else { 0u64 };
@@ -1957,7 +1960,9 @@ pub fn omega_proof_range(x: [u64; 3]) -> (bool, [u64; 2]) {
     let t4 = if t2 <= 1u64 { t3 } else { x[0] };
     let t5 = if 1u64 <= t2 { 18446744073709551615u64 } else { x[1] };
     let t6 = if t2 <= 1u64 { t5 } else { x[1] };
-    (true, [t4, t6])
+    let t7 = if 3u64 <= x[2] { x[3] } else { 0u64 };
+    let t8 = if x[2] <= 3u64 { t7 } else { 0u64 };
+    (true, [t4, t6, t8])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

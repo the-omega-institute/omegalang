@@ -2696,7 +2696,7 @@ verus! {
 pub(crate) fn validation_limit(a: Atom, inputs: &[Interval], limits: &[Interval]) -> Option<Interval> {
     let (source,n) = operand_source(a,inputs.len(),limits.len());
     let interval = read_source(source,n,Interval { lo: n, hi: n },inputs,limits)?;
-    Some(proof_range(source,interval))
+    Some(proof_range(source,interval,false).0)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -3045,10 +3045,26 @@ verus! {
     }
 }
 
-// Read only the requested prefix. Padding has no source, even for a
-// zero-input function. A missing carry is distinct from an unused slot.
+// Use the checked source for both the range and any defining node.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires prior.len() == limits.len(), plan.used <= 4,
+    requires limits.len() == prior.len(), source != 0,
+        source == operand_code(atom,inputs.len() as int,limits.len() as int),
+    ensures binds_arg(r,atom,choice,prior@,inputs@,limits@),
+))]
+fn validation_arg(atom: Atom, source: u64, choice: bool, inputs: &[Interval],
+    limits: &[Interval], prior: &[Node]) -> Term
+{
+    let (_,slot) = key(atom);
+    let bound = read_source(source,slot,Interval { lo: slot, hi: slot },inputs,limits).unwrap();
+    let (range,definition) = proof_range(source,bound,choice);
+    let origin = if definition { Some(prior[slot as usize]) } else { None };
+    term(atom,range,origin)
+}
+
+// Resolve the original prefix together. Padding has no source, even for
+// a zero-input function. A missing carry is distinct from an unused slot.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires prior.len() == limits.len(), 1 <= plan.used <= 4,
     ensures r.is_some() <==> (forall|j:int| 0 <= j < plan.used ==>
             limit_at(#[trigger] plan.words[j],inputs@,limits@).is_some()),
         r.is_some() ==> forall|j:int| 0 <= j < plan.used ==>
@@ -3058,12 +3074,23 @@ verus! {
 fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], prior: &[Node])
     -> Option<[Term;4]>
 {
+    let Some(reads) = operand_reads(plan.words,plan.used,inputs.len(),limits.len()) else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let j = choose|j:int| 0 <= j < plan.used
+                && operand_code(#[trigger] plan.words[j],inputs.len() as int,limits.len() as int) == 0;
+            assert(limit_at(plan.words[j],inputs@,limits@).is_none());
+        }
+        return None;
+    };
     let mut args = [Term { base: Atom::Const(0), add: 0, range: Interval { lo: 0, hi: 0 } }; 4];
     let mut i = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             prior.len() == limits.len(), i <= plan.used, plan.used <= 4,
+            verus_proof_expr!(forall|j:int| 0 <= j < plan.used ==> #[trigger] reads[j] != 0
+                && reads[j] == operand_code(plan.words[j],inputs.len() as int,limits.len() as int)),
             verus_proof_expr!(forall|j:int| 0 <= j < i ==>
                 binds_arg(#[trigger] args[j],plan.words[j],plan.choice,prior@,inputs@,limits@)),
             verus_proof_expr!(i <= 2 ==> args[2].range.hi == 0),
@@ -3080,17 +3107,7 @@ fn validation_args(plan: &Inspection, inputs: &[Interval], limits: &[Interval], 
             }
             return Some(args);
         };
-        let atom = plan.words[index];
-        let Some(range) = validation_limit(atom,inputs,limits) else {
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(limit_at(plan.words[i as int],inputs@,limits@).is_none()); }
-            return None;
-        };
-        let source = match definition_index(atom, plan.choice, prior.len()) {
-            Some(i) => Some(prior[i]),
-            None => None,
-        };
-        args[index] = term(atom,range,source);
+        args[index] = validation_arg(plan.words[index],reads[index],plan.choice,inputs,limits,prior);
         i = next;
     }
 }
@@ -3639,7 +3656,7 @@ impl BackendFunction<'_> {
         let checks = self.checks;
         let countdown = self.countdown;
         let tables = [self.post,self.otherwise];
-        let initial = proof_range(1,input_range(Atom::Param(0),ranges));
+        let initial = proof_range(1,input_range(Atom::Param(0),ranges),false).0;
         if !loop_check(countdown, initial) { return Err(ValidationError::Countdown); }
         let looped = countdown.is_some();
         let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
@@ -5410,13 +5427,14 @@ pub fn input_scope(size: usize, prefix: usize, paired: bool, looped: bool, guard
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures source == 1 ==> r.lo <= r.hi,
-        source != 1 || x.lo <= x.hi ==> r == x,
-        source == 1 && x.lo > x.hi ==> r.lo == 0 && r.hi == u64::MAX,
+    ensures source == 1 ==> r.0.lo <= r.0.hi,
+        source != 1 || x.lo <= x.hi ==> r.0 == x,
+        source == 1 && x.lo > x.hi ==> r.0.lo == 0 && r.0.hi == u64::MAX,
+        r.1 == (source == 3 && choice),
 ))]
-fn proof_range(source: u64, x: Interval) -> Interval {
-    let (_, [lo, hi]) = generated_scout::omega_proof_range([x.lo, x.hi, source]);
-    Interval { lo, hi }
+fn proof_range(source: u64, x: Interval, choice: bool) -> (Interval,bool) {
+    let (_, [lo, hi, definition]) = generated_scout::omega_proof_range([x.lo,x.hi,source,choice as u64]);
+    (Interval { lo, hi },definition == 1)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
