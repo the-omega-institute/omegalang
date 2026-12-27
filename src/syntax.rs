@@ -6499,6 +6499,20 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires stage <= 2, source <= 2, count > 0, span == 1 || span == 3,
+    ensures
+        r.0 == if stage == 0 { 3int } else if source == 0 { 0 }
+            else if stage == 2 { 4 } else if span == 1 { 1 }
+            else if count < 3 { 2 } else { 3 },
+        r.1 == if stage == 1 && r.0 == 3 { 2int } else { 0 },
+        r.0 == 3 ==> r.1 < count,
+))]
+pub(crate) fn literal_request(stage: u64, span: u64, count: usize, source: u64) -> (u64, usize) {
+    let [action, at] = generated_layout::omega_literal([stage, span, count as u64, source]).1;
+    (action, at as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires ts.len() > 0, size == (if head_mark(ts@,1) == 11 { 3int } else { 1 }),
     ensures literal_error(ts@,binding) == match r { Err(e) => Some(e), Ok(_) => None },
         !(r matches Err(PrefixError::Projection)),
@@ -6516,15 +6530,21 @@ verus! {
 fn read_literal<'a>(ts: &[Token<'a>], size: u64, binding: Option<(&[u8], u64)>)
     -> Result<u64, PrefixError<'a>>
 {
-    let [left, value] = number_source(ts[0].raw.as_bytes(), binding);
-    let [right, amount] = number_at(ts, size - 1, binding);
-    match generated_terminal::omega_literal([
-        left, size, (ts.len() >= size as usize) as u64, right,
-    ]).1[0] {
+    let (_, at) = literal_request(0, size, ts.len(), 0);
+    let [left, value] = number_source(ts[at].raw.as_bytes(), binding);
+    let (action, at) = literal_request(1, size, ts.len(), left);
+    match action {
         0 => Err(PrefixError::Literal),
         1 => Ok(value),
         2 => Err(PrefixError::Eof),
-        4 => shifted_literal(value, amount).ok_or(PrefixError::Shift),
+        3 => {
+            let [right, amount] = number_source(ts[at].raw.as_bytes(), binding);
+            match literal_request(2, size, ts.len(), right).0 {
+                0 => Err(PrefixError::Literal),
+                4 => shifted_literal(value, amount).ok_or(PrefixError::Shift),
+                _ => unreachable!(),
+            }
+        }
         _ => unreachable!(),
     }
 }
@@ -12008,22 +12028,35 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires stage <= 2,
+    ensures
+        r[0] == if stage == 0 { if available { 3int } else { 4 } }
+            else if stage == 1 { if hit { 2 } else { 4 } }
+            else if hit { 1 } else { 0 },
+        r[1] == if r[0] == 1 || r[0] == 2 { value } else { 0u64 },
+))]
+pub(crate) fn number_request(stage: u64, available: bool, hit: bool, value: u64) -> [u64; 2] {
+    generated_decl::omega_number([stage, available as u64, hit as u64, value]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r[0] <= 2, (r[0] == 2) == names_width(s@,binding),
         (r[0] != 0) == argument_value(s@,binding).is_some(),
         r[0] != 0 ==> r[1] == argument_value(s@,binding).unwrap(),
 ))]
 fn number_source(s: &[u8], binding: Option<(&[u8], u64)>) -> [u64;2] {
-    let (same, bound) = match binding {
-        Some((name, n)) => (same_name(s, Some(name)), n),
-        None => (false, 0),
-    };
+    if number_request(0, binding.is_some(), false, 0)[0] == 3 {
+        let (name, bound) = binding.unwrap();
+        let found = number_request(1, true, same_name(s, Some(name)), bound);
+        if found[0] != 4 { return found; }
+    }
     let number = read_decimal(s);
     #[cfg(verus_keep_ghost)]
     proof! {
         if let Some(n) = number { assert(decimal_read(s@, 0, n as int)); }
     }
     let literal = match number { Some(n) => n, None => 0 };
-    generated_decl::omega_number([same as u64, bound, number.is_some() as u64, literal]).1
+    number_request(2, binding.is_some(), number.is_some(), literal)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

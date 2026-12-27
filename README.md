@@ -316,13 +316,14 @@ parenthesis with the name. `fold(x)` can still call a function. In
 of each component before its separator. `select +` reads a name.
 Rust supplies the actual tokens and commits the chosen span once.
 
-Shifted literals use the same number reader for both operands. With
-`B=2`, `B << B` gives 8. The [literal rule](bootstrap/terminal.omega)
-checks the left operand, presence of the count and validity of the count
-in that order. The [Omega layout rules](bootstrap/layout.omega) reject
+The [literal rule](bootstrap/layout.omega) requests the left token first.
+Only a valid left operand and a complete shift request the count at offset
+2. The [number rule](bootstrap/decl.omega) returns an exact width binding
+before requesting decimal input. With `B=2`, both operands of `B << B`
+come from the binding and the expression gives 8. The layout rules reject
 counts above 63 and check the value against the mask for the bits that will
 remain. For example, shifting by 1 accepts values up to `2^63-1`.
-The host applies the machine shift after both checks pass.
+The host reads the requested token and applies the machine shift after both checks pass.
 
 [Verus](src/syntax.rs) checks the successful cursor advance, the complete
 path and export name, projections and shifted literals against the tokens.
@@ -2184,7 +2185,7 @@ The [Omega lookahead rule](bootstrap/vocabulary.omega) selects up to four
 tokens from the current slice. A zero slot means no token. The same
 rule supplies each qualified name, register index, shift amount and
 text argument. For example, the fourth token distinguishes `fold(i in`
-from a call starting with `fold(i`. The [literal rule](bootstrap/terminal.omega)
+from a call starting with `fold(i`. The [literal rule](bootstrap/layout.omega)
 reports an invalid value before a missing shift amount. For `byte(i,"AB"]`
 the text rule points to `]` and consumes none of the suffix.
 [Verus](src/syntax.rs) checks the actual tokens, literal errors and

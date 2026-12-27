@@ -107,14 +107,17 @@ fn advance(read:U64,eof:U64,valid:U64,builtin:U64,parsed:U64,slot:U64,dup:U64) -
     return [action,select(action==1,1,select(action==5,1,select(action==6,1,take)))];
 }
 
-// Keep the source of each value. Even a literal equal to the active
-// instance is a literal (1). An exact name match takes precedence (2).
-fn number(matches:U64,bound:U64,valid:U64,literal:U64) -> Reg[2]
-    witness(matches=1,bound=8,valid=0,literal=0)
-    requires matches<=1 && valid<=1
-    ensures result==[select(matches==1,2,valid),select(matches==1,bound,literal)]
+// Request the width binding (3) or decimal text (4). A matched name
+// keeps its binding origin (2), even when a decimal has the same value (1).
+fn number(stage:U64,available:U64,hit:U64,value:U64) -> Reg[2]
+    witness(stage=1,available=1,hit=1,value=8)
+    requires stage<=2 && available<=1 && hit<=1
+    ensures result==[select(stage==0,select(available==1,3,4),
+        select(stage==1,select(hit==1,2,4),hit)),select(result[0]==1,value,select(result[0]==2,value,0))]
 {
-    return [select(matches==1,2,valid),select(matches==1,bound,literal)];
+    let first=select(available==1,3,4);
+    let action=select(stage==0,first,select(stage==1,select(hit==1,2,4),hit));
+    return [action,select(action==1,value,select(action==2,value,0))];
 }
 
 // One-based width binding, extra copies charged now, next instance.

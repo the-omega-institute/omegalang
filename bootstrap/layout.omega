@@ -258,3 +258,17 @@ fn lane_width(reg:U64,bits:U64,words:U64,pos:U64)->U64
 {
     return select(reg==1,bits,select(pos+1==words,last_word(bits),64));
 }
+
+// Request the left token (3 at 0), or the shift amount (3 at 2)
+// after a valid left source and a complete shift. Zero rejects a number.
+fn literal(stage:U64,span:U64,count:U64,source:U64) -> Reg[2]
+    witness(stage=1,span=3,count=3,source=2)
+    requires stage<=2 && source<=2
+    ensures result[0]==select(stage==0,3,select(source==0,0,
+        select(stage==2,4,select(span==1,1,select(count<=2,2,3)))))
+        && result[1]==select(stage==1,select(result[0]==3,2,0),0)
+{
+    let more=select(span==1,1,select(count<=2,2,3));
+    let action=select(stage==0,3,select(source==0,0,select(stage==2,4,more)));
+    return [action,select(stage==1,select(action==3,2,0),0)];
+}
