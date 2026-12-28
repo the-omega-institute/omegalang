@@ -15,8 +15,8 @@ fn always_le(native:U64,left:Reg[2],right:Reg[2]) -> U64
 
 // Lists: preconditions (10/11), guards (12/13), output/fallback
 // equalities (14/15), output/fallback arrays (16/17). Select the pair
-// and lane slices once. After the size, (0,0) is plain, (9,0) wraps
-// a predicate prefix, and (0,17) adds the fallback for a retained guard.
+// and lane slices once. After the size, (0,0) is plain, (1,9) wraps
+// a predicate prefix, and (2,17) adds the fallback for a retained guard.
 // The next three fields give the first split, the end of the text,
 // and whether to emit a second operand. The 13 text bytes hold only
 // punctuation. For " && r.1[i] == x", split at 8 and stop at 13.
@@ -24,14 +24,15 @@ fn list_fields(field:U64,native:U64,sizes:Reg[4]) -> Reg[23]
     witness(field=12,native=1,sizes=[1,2,5,2]) requires 10<=field && field<=17 && native<=1
     ensures result==select(field<=13,
         [select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),
-         select(field==11,9,select(field==13,9,0)),select(field==12,select(native==1,17,0),0),
+         select(field==11,1,select(field==13,1,select(field==12,select(native==1,2,0),0))),
+         select(field==11,9,select(field==13,9,select(field==12,select(native==1,17,0),0))),
          0,0,4,8,1,32,38,38,32,32,60,61,32,0,0,0,0,0],
         select(field<=15,[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,8,13,1,32,38,38,32,114,46,49,91,93,32,61,61,32],
             [1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,2,0,44,32,0,0,0,0,0,0,0,0,0,0,0]))
 {
-    let prefix=select(field==11,9,select(field==13,9,0));
-    let slot=select(field==12,select(native==1,17,0),0);
-    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),prefix,slot,0,0,4,8,1,32,38,38,32,32,60,61,32,0,0,0,0,0];
+    let action=select(field==11,1,select(field==13,1,select(field==12,select(native==1,2,0),0)));
+    let slot=select(field==11,9,select(field==13,9,select(field==12,select(native==1,17,0),0)));
+    let bound=[select(field<=11,0,1),1,select(field<=11,sizes[0],sizes[1]),action,slot,0,0,4,8,1,32,38,38,32,32,60,61,32,0,0,0,0,0];
     let equal=[1,select(field==14,0,1),select(field==14,sizes[2],sizes[3]),0,0,0,0,8,13,1,32,38,38,32,114,46,49,91,93,32,61,61,32];
     let array=[1,select(field==16,0,1),select(field==16,sizes[2],sizes[3]),0,0,91,93,2,2,0,44,32,0,0,0,0,0,0,0,0,0,0,0];
     return select(field<=13,bound,select(field<=15,equal,array));
@@ -45,34 +46,31 @@ fn list_fetch(field:U64,pos:U64,size:U64) -> U64
     return select(pos==size,0,select(field<=13,1,2));
 }
 
-// An inequality takes two operands. An equality takes a bare lane
-// number and one operand. An array uses just that operand.
-// Skip the separator on the first retained item, even after omissions.
-fn list_item(field:U64,i:U64,x:Reg[2],y:Reg[2],more:U64) -> Reg[5]
-    witness(field=14,i=10,x=[0,0],y=[1,7],more=1)
-    requires 10<=field && field<=17 && x[0]<=2 && y[0]<=2 && more<=1
-    ensures result==select(field<=13,[x[0],x[1],y[0],y[1],select(more==1,0,4)],
-        select(field<=15,[3,i,x[0],x[1],select(more==1,0,4)],[x[0],x[1],0,0,select(more==1,0,2)]))
-{
-    let start=select(more==1,0,4);
-    let lane=select(field<=15,[3,i,x[0],x[1],start],[x[0],x[1],0,0,select(more==1,0,2)]);
-    return select(field<=13,[x[0],x[1],y[0],y[1],start],lane);
-}
-
 // Finish (0), skip (1), first item (2), separated item (3), or omit
-// an empty native condition (4). Only a written item starts a list.
-// Both arms execute, so avoid incrementing the end cursor at U64::MAX.
-fn list_step(pos:U64,size:U64,start:U64,native:U64,left:Reg[2],right:Reg[2]) -> Reg[2]
-    witness(pos=1,size=3,start=0,native=1,left=[0,0],right=[1,7])
-    requires start<=pos && pos<=size && native<=1 && left[0]<=2 && right[0]<=2
+// an empty native condition (4). The retained item includes its actual
+// decimal field keys and the start of the punctuation. A first item
+// skips the separator, even after one or more omissions.
+fn list_step(field:U64,pos:U64,size:U64,start:U64,native:U64,x:Reg[2],y:Reg[2]) -> Reg[7]
+    witness(field=14,pos=10,size=11,start=0,native=0,x=[0,0],y=[1,7])
+    requires 10<=field && field<=17 && start<=pos && pos<=size && native<=1 && x[0]<=2 && y[0]<=2
     ensures result==[select(pos==size,select(native==1,select(start==0,4,0),0),
-        select(always_le(native,left,right)==1,1,select(start==0,2,3))),
-        select(pos==size,start,select(pos<=18446744073709551614,pos,0)+1)]
+        select(always_le(native,x,y)==1,1,select(start==0,2,3))),
+        select(pos==size,start,select(pos<=18446744073709551614,pos,0)+1),
+        select(select(14<=field,select(field<=15,1,0),0)==1,3,x[0]),
+        select(select(14<=field,select(field<=15,1,0),0)==1,pos,x[1]),
+        select(field<=13,y[0],select(select(14<=field,select(field<=15,1,0),0)==1,x[0],0)),
+        select(field<=13,y[1],select(select(14<=field,select(field<=15,1,0),0)==1,x[1],0)),
+        select(start==0,select(field<=15,4,2),0)]
 {
     let end=select(native==1,select(start==0,4,0),0);
-    let item=select(always_le(native,left,right)==1,1,select(start==0,2,3));
+    let item=select(always_le(native,x,y)==1,1,select(start==0,2,3));
     let next=select(pos<=18446744073709551614,pos,0)+1;
-    return [select(pos==size,end,item),select(pos==size,start,next)];
+    let eq=select(14<=field,select(field<=15,1,0),0);
+    return [select(pos==size,end,item),select(pos==size,start,next),
+        select(eq==1,3,x[0]),select(eq==1,pos,x[1]),
+        select(field<=13,y[0],select(eq==1,x[0],0)),
+        select(field<=13,y[1],select(eq==1,x[1],0)),
+        select(start==0,select(field<=15,4,2),0)];
 }
 
 // Only a native select may use its true arm without emitting the test.

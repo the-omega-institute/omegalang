@@ -4955,6 +4955,14 @@ verus! {
         else if field <= 15 { ((3, i), rust_key(x)) }
         else { (rust_key(x), (0,0)) }
     }
+
+    pub open spec fn list_fields_match(fields: [u64;5], field: u64, i: int,
+                                       x: Atom, y: Atom, more: bool) -> bool {
+        &&& fields[0] <= 3 && fields[2] <= 2
+        &&& fields[4] == (if more { 0int } else { list_separator(field).len() as int })
+        &&& ((fields[0] as int,fields[1] as int),(fields[2] as int,fields[3] as int))
+            == list_keys(field,i,x,y)
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4964,12 +4972,15 @@ verus! {
             else if field == 14 || field == 16 { sizes[2] } else { sizes[3] }),
 ))]
 fn list_fields(field: u64, native: bool, sizes: [usize; 4]) -> ListPlan {
-    let [bounds, values, size, p, q, l, r, split, end, paired, a,b,c,d,e,f,g,h,i,j,k,m,n] =
+    let [bounds, values, size, action, slot, l, r, split, end, paired, a,b,c,d,e,f,g,h,i,j,k,m,n] =
         generated_rust::omega_list_fields([
             field, native as u64, sizes[0] as u64, sizes[1] as u64, sizes[2] as u64, sizes[3] as u64,
         ]).1;
-    let action = if p != 0 { ListAction::Wrap(p as usize) }
-        else if q != 0 { ListAction::Append(q) } else { ListAction::Plain };
+    let action = match action {
+        1 => ListAction::Wrap(slot as usize),
+        2 => ListAction::Append(slot),
+        _ => ListAction::Plain,
+    };
     let plan = ListPlan {
         bounds: bounds as usize, values: values as usize, size: size as usize,
         action, open: l as u8, close: r as u8,
@@ -4984,18 +4995,6 @@ fn list_fields(field: u64, native: bool, sizes: [usize; 4]) -> ListPlan {
         assert(ext_equal(plan.row@.subrange(plan.split as int, plan.end as int), list_gap(field)));
     }
     plan
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 10 <= field <= 17,
-    ensures r[0] <= 3, r[2] <= 2,
-        r[4] == (if more { 0int } else { list_separator(field).len() as int }),
-        ((r[0] as int, r[1] as int), (r[2] as int, r[3] as int))
-            == list_keys(field, i as int, x, y),
-))]
-fn list_item(field: u64, i: usize, x: Atom, y: Atom, more: bool) -> [u64; 5] {
-    let (a, b) = (key(x), key(y));
-    generated_rust::omega_list_item([field, i as u64, a.0, a.1, b.0, b.1, more as u64]).1
 }
 
 #[cfg(verus_keep_ghost)]
@@ -5027,11 +5026,14 @@ verus! {
 impl ListPlan {
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires self.fits(field),
+        requires self.fits(field), list_fields_match(fields,field,i as int,x,y,more),
         ensures list_entry(field, i as int, x, y, more, old(out)@, final(out)@),
     ))]
-    fn append(&self, out: &mut Vec<u8>, field: u64, i: usize, x: Atom, y: Atom, more: bool) {
-        let [first, a, second, b, start] = list_item(field, i, x, y, more);
+    fn append(&self, out: &mut Vec<u8>, fields: [u64;5],
+              #[cfg(verus_keep_ghost)] field: u64, #[cfg(verus_keep_ghost)] i: usize,
+              #[cfg(verus_keep_ghost)] x: Atom, #[cfg(verus_keep_ghost)] y: Atom,
+              #[cfg(verus_keep_ghost)] more: bool) {
+        let [first, a, second, b, start] = fields;
         out.extend_from_slice(&self.row[start as usize..self.split]);
         #[cfg(verus_keep_ghost)]
         let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
@@ -5063,7 +5065,7 @@ impl ListPlan {
 }
 
 pub enum ListRow {
-    Item(usize, bool, Atom, Atom),
+    Item(usize, bool, Atom, Atom, [u64;5]),
     Done,
     Omit,
 }
@@ -5080,11 +5082,12 @@ verus! {
     requires 10 <= field <= 17, *old(cursor) <= size, native ==> field <= 13,
         size == (if field <= 13 { bounds.len() } else { values.len() }),
     ensures match r {
-        ListRow::Item(i, sep, x, y) => *old(cursor) <= i < size && sep == (*old(cursor) > 0)
+        ListRow::Item(i, sep, x, y, fields) => *old(cursor) <= i < size && sep == (*old(cursor) > 0)
             && (x,y) == (if field <= 13 { bounds@[i as int] } else { (values@[i as int],Atom::Const(0)) })
             && *final(cursor) == i + 1
             && !omitted(bounds@, i as int, native)
             && (forall|j:int| *old(cursor) <= j < i ==> omitted(bounds@, j, native))
+            && list_fields_match(fields,field,i as int,x,y,sep)
             && (!native ==> i == *old(cursor)),
         ListRow::Done => (!native || *old(cursor) > 0) && *final(cursor) == *old(cursor)
             && (forall|j:int| *old(cursor) <= j < size ==> omitted(bounds@, j, native)),
@@ -5114,16 +5117,16 @@ pub fn list_next(field: u64, bounds: &[(Atom, Atom)], values: &[Atom], size: usi
             _ => (Atom::Const(0), Atom::Const(0)),
         };
         let (a, b) = (key(left), key(right));
-        let (_, [event, next]) = generated_rust::omega_list_step([
-            i as u64, size as u64, from as u64, native as u64, a.0, a.1, b.0, b.1,
-        ]);
+        let [event, next, first, x, second, y, start] = generated_rust::omega_list_step([
+            field, i as u64, size as u64, from as u64, native as u64, a.0, a.1, b.0, b.1,
+        ]).1;
         match event {
             0 => return ListRow::Done,
             1 => i = next as usize,
             4 => return ListRow::Omit,
             _ => {
                 *cursor = next as usize;
-                return ListRow::Item(i, event == 3, left, right);
+                return ListRow::Item(i, event == 3, left, right, [first,x,second,y,start]);
             }
         }
     }
@@ -5252,10 +5255,14 @@ fn write_list(plan: ListPlan, field: u64, native: bool, bounds: &[(Atom,Atom)], 
         #[cfg(verus_keep_ghost)]
         let from = cursor;
         match list_next(field, bounds, values, size, &mut cursor, native) {
-            ListRow::Item(i, more, x, y) => {
+            ListRow::Item(i, more, x, y, fields) => {
                 #[cfg(verus_keep_ghost)]
                 let prior: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(text@));
-                plan.append(&mut text, field, i, x, y, more);
+                #[cfg(not(verus_keep_ghost))]
+                let _ = (i, more, x, y);
+                plan.append(&mut text, fields, #[cfg(verus_keep_ghost)] field,
+                    #[cfg(verus_keep_ghost)] i, #[cfg(verus_keep_ghost)] x,
+                    #[cfg(verus_keep_ghost)] y, #[cfg(verus_keep_ghost)] more);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     extend_list(field, native, bounds@, values@, from as int, i as int, prior@, text@, x, y);
