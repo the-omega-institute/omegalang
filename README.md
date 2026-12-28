@@ -833,9 +833,10 @@ the third instance. The [operand rule](bootstrap/operand.omega) also keeps
 the unselected increment in range when a call has reached its last slot.
 
 [Omega](bootstrap/body.omega) specifies the tokens around each expression.
-[One rule](bootstrap/tokens.omega) steps through statements, function
-bodies, saved contracts and countdowns. It decides when to stop, reject,
-advance or request a name or number. In `let a+x`, the reader captures
+[The statement rule](bootstrap/tokens.omega) requests a body mark or
+the result of a name lookup. It advances only after a matching mark or
+an accepted name. A shadowing, missing or invalid name keeps the failed
+slot and its diagnostic. In `let a+x`, the reader captures
 `a` and reports the missing `=` at `+`, leaving the cursor at the start
 of the prefix. A bare `let` at the end of input reports unexpected EOF.
 Verus checks the first failure and its diagnostic against the original

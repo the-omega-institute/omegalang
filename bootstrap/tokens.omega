@@ -245,3 +245,20 @@ fn signature_window(prior:U64) -> Reg[4]
     let at=select(prior==0,1,pair);
     return [pair,at,at+1,select(prior<=1,at+2,0)];
 }
+
+// Plain marks and binding names use different replies. Complete the
+// prefix at 0, read a mark at 3 or a name at 4, and advance on 2 or 11.
+// Rejections identify the mismatched mark, shadow, absent name or invalid name.
+fn statement_prefix(at:U64,want:U64,ready:U64,seen:U64) -> Reg[2]
+    witness(at=1,want=40,ready=1,seen=1)
+    requires at<=4 && want<=40 && ready<=1 && seen<=40
+    ensures result[0]==select(want==0,0,select(want==40,select(ready==0,4,
+        10+select(seen<=3,seen,0)),
+        select(ready==0,3,select(seen==want,2,1))))
+        && result[1]==at+select(result[0]==2,1,select(result[0]==11,1,0))
+{
+    let name=10+select(seen<=3,seen,0);
+    let fixed=select(ready==0,3,select(seen==want,2,1));
+    let event=select(want==0,0,select(want==40,select(ready==0,4,name),fixed));
+    return [event,at+select(event==2,1,select(event==11,1,0))];
+}

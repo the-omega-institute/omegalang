@@ -5070,6 +5070,9 @@ fn body_plans_require_a_complete_block_and_fresh_locals() {
     for (tail, error) in [
         ("", "PARSE_ERROR: missing body"),
         ("{let", "PARSE_ERROR: unexpected end of file"),
+        ("{let 7+x;", "PARSE_ERROR: invalid identifier 7"),
+        ("{let result=x;", "PARSE_ERROR: invalid identifier result"),
+        ("{let a+x;", "PARSE_ERROR: expected =, got \"+\""),
         ("{let x=x;", "TYPE_ERROR: reassignment"),
         ("{let a=x; while", "PROOF_GAP: loop must be the first statement of a scalar function"),
         ("{let a=x;}", "PARSE_ERROR: expected return, got \"}\""),

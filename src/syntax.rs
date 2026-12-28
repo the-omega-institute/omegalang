@@ -2945,6 +2945,33 @@ fn procedure_instruction(range: (usize,usize,usize), op: u64,
     generated_tokens::omega_procedure_step([input[0],input[1],input[2],op,1,mark]).1
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i <= ts.len(), i <= 4, want <= 40,
+        i < ts.len() ==> ts[i as int].operand <= 20 && ts[i as int].body <= 33,
+    ensures {
+        let event = if want == 0 { 0u64 } else if want == 40 {
+            if i == ts.len() { 13u64 } else if names_width(ts[i as int].raw.spec_bytes(),binding) { 12 }
+            else if well_named(ts[i as int],binding) { 11 } else { 10 }
+        } else if i < ts.len() && ts[i as int].body == want { 2 } else { 1 };
+        &&& r.0 == event
+        &&& r.1 == if event == 2 || event == 11 { i + 1 } else { i as int }
+        &&& r.2 == if want == 0 || i == ts.len() { "" } else { ts[i as int].raw }
+    },
+))]
+fn statement_slot<'a>(ts: &[Token<'a>], i: usize, want: u64, binding: Option<(&[u8],u64)>)
+    -> (u64, usize, &'a str)
+{
+    let [request,next] = generated_tokens::omega_statement_prefix([i as u64,want,0,0]).1;
+    let (seen,raw) = match request {
+        0 => return (request,next as usize,""),
+        3 => match ts.get(i) { Some(token) => (token.body,token.raw), None => (0,"") },
+        4 => binding_at(ts,i,binding),
+        _ => unreachable!(),
+    };
+    let [event,next] = generated_tokens::omega_statement_prefix([i as u64,want,1,seen]).1;
+    (event,next as usize,raw)
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)),
@@ -2984,8 +3011,7 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(len - i);
             let want = if i < len { code[i] } else { 0 };
-            let [event, _, next] =
-                procedure_instruction((i,len,len),want,(ts,i),(&[],0));
+            let (event, next, raw) = statement_slot(ts,i,want,binding);
             let error = match event {
                 0 => {
                     self.take(i, Slot::Span).unwrap();
@@ -2996,17 +3022,13 @@ impl<'a> Cursor<'a> {
                     }
                     return Ok(captured);
                 }
-                1 => Some(Mark(want, if i < ts.len() { ts[i].raw } else { "" })),
+                1 => Some(Mark(want, raw)),
                 2 => None,
-                _ => {
-                    let (status, raw) = binding_at(ts,i,binding);
-                    match status {
-                        1 => { captured = Some(raw); None }
-                        2 => Some(Shadow(raw)),
-                        3 => Some(Eof),
-                        _ => Some(Invalid(raw)),
-                    }
-                }
+                10 => Some(Invalid(raw)),
+                11 => { captured = Some(raw); None }
+                12 => Some(Shadow(raw)),
+                13 => Some(Eof),
+                _ => unreachable!(),
             };
             if let Some(e) = error {
                 #[cfg(verus_keep_ghost)]
@@ -3017,7 +3039,7 @@ impl<'a> Cursor<'a> {
                 }
                 return Err(e);
             }
-            i = next as usize;
+            i = next;
         }
     }
 }
