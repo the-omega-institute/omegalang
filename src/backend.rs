@@ -4086,20 +4086,44 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, Term
             assert(x % 2 + y % 2 + c == digit + (if high { 2int } else { 0int }));
         }
     }
-    let (seen, rest, lo, hi) = signed_half(n);
+    let raw = n as u128;
+    let lo = raw as u64;
+    let hi = (raw >> 64) as u64;
+    let lo_half = lo >> 1;
+    let hi_half = hi >> 1;
+    let seen = lo & 1;
+    let cross = hi & 1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let half = n >> 1;
+        assert((n == -1) == (lo == u64::MAX && hi == u64::MAX) &&
+            (n == 0) == (lo == 0 && hi == 0) &&
+            (n == 1) == (lo == 1 && hi == 0)) by(bit_vector)
+            requires raw == n as u128, lo == raw as u64, hi == (raw >> 64) as u64;
+        assert(lo_half <= 9223372036854775807 && hi_half <= 9223372036854775807 &&
+            seen <= 1 && cross <= 1) by(bit_vector)
+            requires lo_half == lo >> 1, hi_half == hi >> 1, seen == lo & 1, cross == hi & 1;
+        assert(n == ((half + half) as i128 + seen as i128) as i128 &&
+            half <= 85070591730234615865843651857942052863i128 &&
+            half >= -85070591730234615865843651857942052864i128) by(bit_vector)
+            requires half == n >> 1, raw == n as u128, lo == raw as u64, seen == lo & 1;
+    }
     let [action, tag, a, b, next, qlo, qhi, u0,u1,u2,u3,u4,u5,u6,
          v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13, cut, split] =
         generated_emit::omega_bit_check([
-            end, sub, high as u64, digit, seen, lo, hi, x / 2, y / 2, rest as u64, (rest >> 64) as u64,
+            end, sub, high as u64, digit, seen, cross, lo, hi, x / 2, y / 2, lo_half, hi_half,
             tag, left, right, incoming,
         ]).1;
     let q = ((qhi as i128) << 64) | qlo as i128;
     #[cfg(verus_keep_ghost)]
     proof! {
         if action == 1 {
-            assert(q == rest) by(bit_vector)
-                requires qlo == rest as u64, qhi == (rest >> 64) as u64,
-                         q == ((qhi as i128) << 64) | qlo as i128;
+            assert(q == n >> 1) by(bit_vector)
+                requires raw == n as u128, lo == raw as u64, hi == (raw >> 64) as u64,
+                    lo_half == lo >> 1, hi_half == hi >> 1, cross == hi & 1,
+                    qlo == (lo_half + if cross == 1 { 9223372036854775808u64 } else { 0 }) as u64,
+                    qhi == (hi_half + if 9223372036854775808u64 <= hi { 9223372036854775808u64 } else { 0 }) as u64,
+                    q == ((qhi as i128) << 64) | qlo as i128;
         }
     }
     match action {
@@ -4210,32 +4234,6 @@ verus! {
             vstd::assert_seqs_equal!(cell@.skip(7), seq![b' ',b'd',b'e',b'a',b'd',b' ',b')']);
         }
     }
-}
-
-// The low bit and arithmetic shift are defined even for i128::MIN.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 <= 1, n == r.0 + 2 * r.1,
-        (n == -1) == (r.2 == u64::MAX && r.3 == u64::MAX),
-        (n == 0) == (r.2 == 0 && r.3 == 0),
-        (n == 1) == (r.2 == 1 && r.3 == 0),
-))]
-fn signed_half(n: i128) -> (u64, i128, u64, u64) {
-    let q = n >> 1;
-    let bit = (n & 1) as u64;
-    let lo = n as u64;
-    let hi = (n >> 64) as u64;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert((n == -1) == (lo == u64::MAX && hi == u64::MAX) &&
-            (n == 0) == (lo == 0 && hi == 0) &&
-            (n == 1) == (lo == 1 && hi == 0)) by(bit_vector)
-            requires lo == n as u64, hi == (n >> 64) as u64;
-        assert(bit <= 1 && q <= 85070591730234615865843651857942052863i128 &&
-            q >= -85070591730234615865843651857942052864i128 &&
-            n == ((q+q) as i128 + bit as i128) as i128) by(bit_vector)
-            requires q == n >> 1, bit == (n & 1) as u64;
-    }
-    (bit, q, lo, hi)
 }
 
 #[derive(Debug)]

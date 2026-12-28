@@ -3851,6 +3851,24 @@ fn bootstrap_cells() {
 }
 
 #[test]
+fn bit_step_carries_the_high_word_bit_and_preserves_the_sign() {
+    use column::{BitStep, Op::Add, bit_step};
+    for n in [
+        i128::MIN, i128::MIN + 1, i128::MAX - 1, i128::MAX,
+        -(1i128 << 64) - 1, -(1i128 << 64), -(1i128 << 64) + 1,
+        -2, -1, 0, 1, (1i128 << 64) - 1, 1i128 << 64, (1i128 << 64) + 1,
+    ] {
+        let digit = n.rem_euclid(2) as u64;
+        let BitStep::More { digit: seen, child: (_, _, _, quotient), .. } =
+            bit_step(Add, 2 + digit, 0, 0, n).unwrap()
+        else {
+            panic!("expected a live column for {n}");
+        };
+        assert_eq!((seen, quotient), (digit, n.div_euclid(2)), "{n}");
+    }
+}
+
+#[test]
 fn bit_tails_keep_padding_out_of_the_term() {
     use column::{BitStep, Op::*, bit_step};
     for (op, c, n, text, letter) in [

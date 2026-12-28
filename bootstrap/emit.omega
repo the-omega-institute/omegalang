@@ -35,18 +35,22 @@ fn proof_rows(i:U64) -> Reg[9]
         byte(i,"theorem @: $ claim @ $ > $ claim @ $;\n"),
         byte(i,"  (arithmetic '@ '@ @ @ @)\n"),byte(i,"@\n@\ndo {\n"),byte(i,"};\n")];
 }
-// A step returns [action,tag,x',y',incoming',lo',hi'], then a pair
-// of seven- and fourteen-byte fields and two offsets. The signed
-// quotient occupies lo' and hi'. A leaf shares its terminal term.
-fn bit_frame(name:Reg[4],digit:U64,seen:U64,next:U64,upper:Reg[4]) -> Reg[30]
-    witness(name=[97,49,49,48],digit=0,seen=0,next=1,upper=[1,2,4,0])
-    requires digit<=1 && seen<=1 && next<=1
-    ensures result==[select(digit==seen,1,0),name[0],upper[0],upper[1],next,upper[2],upper[3],
+// The host supplies unsigned halves and low bits. Shift the sign and
+// the bit crossing between the two words in the same step as the frame.
+fn bit_frame(name:Reg[4],digit:U64,seen:Reg[2],next:U64,upper:Reg[4],high:U64) -> Reg[30]
+    witness(name=[97,49,49,48],digit=0,seen=[0,1],next=1,upper=[1,2,4,0],high=18446744073709551615)
+    requires digit<=1 && seen[0]<=1 && seen[1]<=1 && next<=1
+        && upper[2]<=9223372036854775807 && upper[3]<=9223372036854775807
+    ensures result==[select(digit==seen[0],1,0),name[0],upper[0],upper[1],next,
+        upper[2]+select(seen[1]==1,9223372036854775808,0),
+        upper[3]+select(9223372036854775808<=high,9223372036854775808,0),
         40,32,98,48+digit,32,32,41,40,32,name[0],name[1],name[2],name[3],32,
         select(next==0,32,100),select(next==0,100,101),select(next==0,101,97),
         select(next==0,97,100),select(next==0,100,32),32,41,5,select(next==0,7,12)]
 {
-    return [select(digit==seen,1,0),name[0],upper[0],upper[1],next,upper[2],upper[3],
+    let lo=upper[2]+select(seen[1]==1,9223372036854775808,0);
+    let hi=upper[3]+select(9223372036854775808<=high,9223372036854775808,0);
+    return [select(digit==seen[0],1,0),name[0],upper[0],upper[1],next,lo,hi,
         40,32,98,48+digit,32,32,41,40,32,name[0],name[1],name[2],name[3],32,
         select(next==0,32,100),select(next==0,100,101),select(next==0,101,97),
         select(next==0,97,100),select(next==0,100,32),32,41,5,select(next==0,7,12)];
@@ -77,14 +81,15 @@ fn bit_tail(end:U64,tag:U64,m:Reg[2]) -> Reg[30]
 }
 
 // 0 wrong low digit, 1 descend, 2 finish, 3 wrong signed terminal.
-fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:U64,m:Reg[2],upper:Reg[4],name:Reg[4]) -> Reg[30]
-    witness(end=0,sub=1,high=0,digit=1,seen=1,m=[1,0],upper=[1,0,0,0],name=[115,48,49,48])
-    requires end<=5 && sub<=1 && high<=1 && digit<=1 && seen<=1
-    ensures result==select(end<=0,bit_frame(name,digit,seen,select(sub==1,1-high,high),upper),
+fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:Reg[2],m:Reg[2],upper:Reg[4],name:Reg[4]) -> Reg[30]
+    witness(end=0,sub=1,high=0,digit=1,seen=[1,1],m=[18446744073709551615,18446744073709551615],upper=[1,0,9223372036854775807,9223372036854775807],name=[115,48,49,48])
+    requires end<=5 && sub<=1 && high<=1 && digit<=1 && seen[0]<=1 && seen[1]<=1
+        && upper[2]<=9223372036854775807 && upper[3]<=9223372036854775807
+    ensures result==select(end<=0,bit_frame(name,digit,seen,select(sub==1,1-high,high),upper,m[1]),
         bit_tail(end,name[0],m))
 {
     let next=select(sub==1,1-high,high);
-    return select(end<=0,bit_frame(name,digit,seen,next,upper),bit_tail(end,name[0],m));
+    return select(end<=0,bit_frame(name,digit,seen,next,upper,m[1]),bit_tail(end,name[0],m));
 }
 
 // A nonempty stack closes both expressions at the same frame.

@@ -2146,10 +2146,10 @@ For a live bit, `bit_frame` supplies seven bytes for the expected digit and four
 the cell. It sets the insertion points to 5 in the first array and 7 or 12
 in the second, before or after `dead`. At the end, `bit_tail` supplies the
 terminal bytes and their length. Both strings use exactly that prefix. `bit_check` compares each low digit and the
-signed terminal with a separate `i128` result. Rust takes the low bit,
-shifts the signed remainder right and supplies the words before and after
-the shift. The identity `n = bit + 2 * (n >> 1)` includes the minimum
-`i128`. Only two all-ones words close a borrow. A carry requires
+signed terminal with a separate `i128` result. Rust splits the value into
+two unsigned words and supplies each half and low bit. Omega shifts the
+bit between the words and extends the high sign bit. Verus checks
+`n = bit + 2 * quotient` for the full signed range. Only two all-ones words close a borrow. A carry requires
 `[1, 0]`, so `1 + 2^64` fails. A mismatch returns
 `PROOF_GAP`. [Verus](src/backend.rs) proves that `write_terms` succeeds
 exactly for the arithmetic result, appends both complete MM0 expressions
