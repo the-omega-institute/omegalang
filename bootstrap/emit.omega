@@ -138,16 +138,6 @@ fn proof_step(loaded:U64,recorded:U64) -> U64
     ensures result==select(loaded==0,1,select(recorded==0,2,3))
 { return select(loaded==0,1,select(recorded==0,2,3)); }
 
-// Admit a fresh row after its source has been bound.
-// Check the program shape (0) before the row's arity (1).
-fn row_start(inputs:U64,width:U64,prefix:U64,nodes:U64) -> U64
-    witness(inputs=3,width=3,prefix=0,nodes=3)
-    requires 0<=inputs
-    ensures result==select(prefix<=nodes,select(width==inputs,2,1),0)
-{
-    return select(prefix<=nodes,select(width==inputs,2,1),0);
-}
-
 // Bind a phase, its operand range or table, and its action together.
 // 1 predicates, 2 premises, 3 countdown, 4 guards,
 // 5 body, 6 locals, 7 identity. 8 hands the whole row to the writer.

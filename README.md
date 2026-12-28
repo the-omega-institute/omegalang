@@ -1672,12 +1672,12 @@ remain possible. An error restores both buffers to their contents before
 this trace.
 The proof of each pair starts with the supplied label and cells.
 
-[`proof_row`](bootstrap/delivery.omega) schedules naming the proof row,
-reading its operands and recording the trace. A carried row stops after
-naming and keeps the cells already recorded. Both replay cases use the
-same offset to form the label. Rust binds the referenced input and cells,
-and [`row_start`](bootstrap/emit.omega) checks
-the program shape before checking arity. A function named `replay256` may
+[`proof_row`](bootstrap/delivery.omega) adds the batch start to the row offset
+and returns the name form and the action to take after naming. A carried
+row keeps its recorded cells. For a fresh row, the same request checks
+the program shape before arity and chooses the definition witness or
+the replay input. Rust supplies the input width and runs the selected
+action. A function named `replay256` may
 add 1 and 2 in its witness, while
 replay row 256 adds 13 and 28. Both labels match, but the results must be
 3 and 41 respectively. An empty row still counts as a supplied row and

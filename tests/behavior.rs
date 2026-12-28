@@ -1530,14 +1530,12 @@ fn definition_and_replay_bind_the_name_and_operands_together() {
 #[test]
 fn row_start_distinguishes_scratch_space_from_a_pending_replay() {
     use column::proof_row_plan as plan;
-    use column::generated_emit::omega_row_start as start;
-    assert_eq!(plan(0,0,3), (0,[1,3,5]));
-    assert_eq!(plan(2,1,0), (1,[2,4,5]));
-    assert_eq!(plan(2,1,3), (1,[2,0,0]));
-    assert_eq!(plan(usize::MAX,usize::MAX-1,0), (usize::MAX-1,[2,4,5]));
-    assert_eq!(start([2,2,0,1]), (true, [2]));
-    assert_eq!(start([2,0,0,1]), (true, [1]));
-    assert_eq!(start([2,0,2,1]), (true, [0]));
+    assert_eq!(plan(0,0,0,3,0,1,[2,2]), (0,false,3));
+    assert_eq!(plan(255,1,2,0,0,1,[2,2]), (256,true,4));
+    assert_eq!(plan(255,1,2,3,2,1,[2,0]), (256,true,0));
+    assert_eq!(plan(255,1,2,0,0,1,[2,0]), (256,true,2));
+    assert_eq!(plan(255,1,2,0,2,1,[2,0]), (256,true,1));
+    assert_eq!(plan(usize::MAX-7,7,8,0,0,1,[2,2]), (usize::MAX,true,4));
 }
 
 #[test]
@@ -1559,6 +1557,9 @@ fn replay_dispatch_checks_the_countdown_only_after_the_premises() {
         assert_eq!(error, expected);
     };
     reject(&program, vec![], RowError::Arity);
+    program.prefix = 1;
+    reject(&program, vec![], RowError::Shape);
+    program.prefix = 0;
     reject(&program, vec![6], RowError::Bound(BoundError::Premise(6, 5)));
     reject(&program, vec![5], RowError::Shape);
 
