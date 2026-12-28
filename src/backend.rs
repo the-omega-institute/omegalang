@@ -113,6 +113,11 @@ pub struct TraceProgram<'a> {
     pub post: &'a [(Atom, Atom)],
 }
 
+enum ProofInput<'a> {
+    Witness,
+    Replay(usize, &'a [u64]),
+}
+
 #[derive(Debug)]
 enum RecordError {
     Label(PairError),
@@ -303,50 +308,51 @@ impl TraceProgram<'_> {
         }
     }
 
-    // A zero-length batch denotes the definition. A batch containing an
-    // empty vector still supplies a replay input and must pass the arity check.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.ready(), start + rows.len() <= usize::MAX,
-            if rows.len() == 0 { pos == 0 } else { pos < rows.len() },
-        ensures
-            r.is_ok() && (rows.len() == 0 || old(cells).len() == 0) ==>
-                self.prefix <= self.nodes.len(),
-            rows.len() == 0 ==> {
+        requires self.ready(),
+        ensures match source {
+            ProofInput::Witness => {
                 &&& !(r is Err && r.unwrap_err() is Label)
+                &&& match r { Err(RecordError::Row(e)) => e != RowError::Arity, _ => true }
                 &&& final(name)@ == self.name@
-                &&& r.is_ok() ==> self.row_for(self.witness@,final(cells)@)
+                &&& r.is_ok() ==> self.prefix <= self.nodes.len()
+                    && self.row_for(self.witness@,final(cells)@)
             },
-            rows.len() > 0 ==> {
+            ProofInput::Replay(index,row) => {
                 &&& !(r is Err && r.unwrap_err() is Label) ==>
-                    replay_label(t@,start + pos,final(name)@)
+                    replay_label(t@,index as int,final(name)@)
                 &&& old(cells).len() > 0 ==> final(cells)@ == old(cells)@
-                &&& old(cells).len() == 0 && r.is_ok() ==>
-                    self.row_for(rows[pos as int]@,final(cells)@)
+                &&& old(cells).len() == 0 && r.is_ok() ==> self.prefix <= self.nodes.len()
+                    && self.row_for(row@,final(cells)@)
+                &&& !(r is Err && r.unwrap_err() is Label) ==> (
+                    (match r { Err(RecordError::Row(e)) => e == RowError::Arity, _ => false })
+                    == (old(cells).len() == 0 && self.prefix <= self.nodes.len()
+                        && row.len() != self.witness.len()))
             },
-            !(r is Err && r.unwrap_err() is Label) ==> (
-                (match r { Err(RecordError::Row(e)) => e == RowError::Arity, _ => false })
-                == (rows.len() > 0 && old(cells).len() == 0 && self.prefix <= self.nodes.len()
-                    && rows[pos as int].len() != self.witness.len())),
+        },
     ))]
-    fn record(&self, t: &ProofTemplates, rows: &[Vec<u64>], start: usize, pos: usize,
+    fn record(&self, t: &ProofTemplates, source: ProofInput<'_>,
               name: &mut Vec<u8>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
         -> Result<(), RecordError>
     {
-        let width = if rows.is_empty() { self.witness.len() } else { rows[pos].len() };
-        let (label,replay,action) = proof_row_plan(start,pos,rows.len(),cells.len(),
-            self.prefix,self.nodes.len(),[self.witness.len(),width]);
+        let (replay,index,row): (bool,usize,&[u64]) = match source {
+            ProofInput::Witness => (false,0,&[]),
+            ProofInput::Replay(index,row) => (true,index,row),
+        };
+        let (label,action) = proof_row_plan(replay,index,cells.len(),
+            self.prefix,self.nodes.len(),[self.witness.len(),row.len()]);
         if replay {
             if let Err(e) = replay_name(t,label,name) { return Err(RecordError::Label(e)); }
         } else {
             name.clear();
             name.extend_from_slice(self.name);
         }
+        let inputs = [self.witness,row];
         let input = match action {
             0 => return Ok(()),
             1 => return Err(RecordError::Row(RowError::Shape)),
             2 => return Err(RecordError::Row(RowError::Arity)),
-            3 => self.witness,
-            4 => rows[pos].as_slice(),
+            3 | 4 => inputs[(action - 3) as usize],
             _ => unreachable!(),
         };
         temps.clear();
@@ -1433,7 +1439,7 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Co
             },
             2 => {
                 let program = loaded.as_ref().unwrap();
-                match program.record(t, &[], 0, 0, name, temps, cells) {
+                match program.record(t, ProofInput::Witness, name, temps, cells) {
                     Ok(_) => {}
                     Err(RecordError::Row(e)) => return Err(UnitError::Row(i,e)),
                     Err(RecordError::Label(e)) => return Err(UnitError::Pair(e)),
@@ -1751,6 +1757,7 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
             verus_proof_expr!(program.ready()),
             verus_proof_expr!(*old(next) <= *next <= rows.len() && *old(next) < rows.len()),
             verus_proof_expr!(start + rows.len() <= usize::MAX),
+            verus_proof_expr!(cursor.label == start + *next),
             verus_proof_expr!(cursor.retain == (*next < rows.len())),
             verus_proof_expr!(cursor.read ==> cursor.retain),
             verus_proof_expr!(if *next == *old(next) {
@@ -1768,7 +1775,7 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((rows.len() - *next, cursor.read as u64));
-        match program.record(t, rows, start, *next, &mut name, &mut temps, pending) {
+        match program.record(t, ProofInput::Replay(cursor.label, &rows[*next]), &mut name, &mut temps, pending) {
             Ok(()) => {}
             Err(RecordError::Label(e)) => return Err(ReplayError::Pair(e)),
             Err(RecordError::Row(e)) => return Err(ReplayError::Row(name,e)),

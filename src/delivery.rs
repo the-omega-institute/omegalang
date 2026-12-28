@@ -80,7 +80,7 @@ pub(crate) struct ReplayCursor {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires pos <= count, start + count <= usize::MAX, reply <= 2,
-    ensures r.label == start + pos,
+    ensures r.label == start + r.next,
         r.next == (if pos < count && reply == 1 { pos + 1 } else { pos as int }),
         r.clear == (pos < count && reply == 1),
         r.read == (reply != 2 && r.next < count),
@@ -90,25 +90,25 @@ pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) 
     let [next,clear,read,retain] = generated_delivery::omega_replay_cursor([
         pos as u64,count as u64,reply,
     ]).1;
-    ReplayCursor { label: start+pos, next: next as usize,
+    ReplayCursor { label: start + next as usize, next: next as usize,
         clear: clear == 1, read: read == 1, retain: retain == 1 }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires start + pos <= usize::MAX,
-    ensures r.0 == start + pos, r.1 == (rows > 0),
-        r.2 == if rows > 0 && held > 0 { 0u64 }
+    ensures r.0 == if replay { label } else { 0usize },
+        r.1 == if replay && held > 0 { 0u64 }
             else if prefix > nodes { 1 }
+            else if !replay { 3 }
             else if width[0] != width[1] { 2 }
-            else if rows == 0 { 3 } else { 4 },
+            else { 4 },
 ))]
-pub(crate) fn proof_row_plan(start: usize, pos: usize, rows: usize, held: usize,
-                             prefix: usize, nodes: usize, width: [usize;2]) -> (usize,bool,u64) {
-    let [label,name,action] = generated_delivery::omega_proof_row([
-        start as u64,0,pos as u64,0,rows as u64,held as u64,prefix as u64,nodes as u64,
+pub(crate) fn proof_row_plan(replay: bool, label: usize, held: usize,
+                             prefix: usize, nodes: usize, width: [usize;2]) -> (usize,u64) {
+    let [label,action] = generated_delivery::omega_proof_record([
+        replay as u64,label as u64,held as u64,prefix as u64,nodes as u64,
         width[0] as u64,width[1] as u64,
     ]).1;
-    (label as usize,name == 1,action)
+    (label as usize,action)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

@@ -1538,13 +1538,17 @@ fn definition_and_replay_bind_the_name_and_operands_together() {
 
 #[test]
 fn row_start_distinguishes_scratch_space_from_a_pending_replay() {
-    use column::proof_row_plan as plan;
-    assert_eq!(plan(0,0,0,3,0,1,[2,2]), (0,false,3));
-    assert_eq!(plan(255,1,2,0,0,1,[2,2]), (256,true,4));
-    assert_eq!(plan(255,1,2,3,2,1,[2,0]), (256,true,0));
-    assert_eq!(plan(255,1,2,0,0,1,[2,0]), (256,true,2));
-    assert_eq!(plan(255,1,2,0,2,1,[2,0]), (256,true,1));
-    assert_eq!(plan(usize::MAX-7,7,8,0,0,1,[2,2]), (usize::MAX,true,4));
+    use column::{proof_row_plan as plan, replay_cursor};
+    assert_eq!(plan(false,0,3,0,1,[2,0]), (0,3));
+    assert_eq!(plan(true,256,0,0,1,[2,2]), (256,4));
+    assert_eq!(plan(true,256,3,2,1,[2,0]), (256,0));
+    assert_eq!(plan(true,256,0,0,1,[2,0]), (256,2));
+    assert_eq!(plan(true,256,0,2,1,[2,0]), (256,1));
+    let deferred = replay_cursor(usize::MAX-7,6,7,2);
+    let appended = replay_cursor(usize::MAX-7,6,7,1);
+    assert_eq!((deferred.next,deferred.label,deferred.clear), (6,usize::MAX-1,false));
+    assert_eq!((appended.next,appended.label,appended.clear), (7,usize::MAX,true));
+    assert_eq!(plan(true,appended.label,0,0,1,[2,2]), (usize::MAX,4));
 }
 
 #[test]
