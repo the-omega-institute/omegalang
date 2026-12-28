@@ -725,6 +725,7 @@ struct ProofPart {
     first: usize,
     end: usize,
     next: usize,
+    decimals: bool,
 }
 
 struct ProofOutput {
@@ -889,9 +890,13 @@ verus! {
     #[verifier::opaque]
     pub open spec fn theorem_name(t: Templates, slot: int, i: int,
                                  label: Seq<u8>, name: Seq<u8>) -> bool {
-        exists|index: Seq<u8>| {
-            &&& #[trigger] digits(index, i)
-            &&& row_text(t, slot, if slot == 1 { seq![label,index] } else { seq![label] }, seq![], name)
+        if slot == 1 {
+            exists|index: Seq<u8>| {
+                &&& #[trigger] digits(index, i)
+                &&& row_text(t,slot,seq![label,index],seq![],name)
+            }
+        } else {
+            row_text(t,slot,seq![label],seq![],name)
         }
     }
 }
@@ -938,7 +943,11 @@ fn proof_frame<'a>(out: &mut Vec<u8>, t: &ProofTemplates, form: u64,
 fn trace_name(t: &ProofTemplates, plan: &ProofOutput, i: usize, label: &[u8])
     -> Result<Vec<u8>, PairError>
 {
-    let (index, at) = decimal(i as u128, false);
+    let (index, at) = if plan.words[0] == 2 {
+        decimal(i as u128, false)
+    } else {
+        ([0u8;40],40)
+    };
     let sources = [&index[at..], label];
     let (slot,start,end) = plan.name;
     let fields = Fields::Parts(&sources,&plan.words[start..end]);
@@ -948,7 +957,9 @@ fn trace_name(t: &ProofTemplates, plan: &ProofOutput, i: usize, label: &[u8])
     proof! {
         reveal(theorem_name);
         let ds = sources[0]@;
-        assert(digits(ds, i as int));
+        if slot == 1 {
+            assert(digits(ds, i as int));
+        }
         assert(ext_equal(fields.values(),
             if slot == 1 { seq![label@,ds] } else { seq![label@] }));
         assert(theorem_name(t@,slot as int,i as int,label@,name@));
@@ -1044,16 +1055,16 @@ verus! {
     requires pos <= 2, ordered_pair(*words,value@),
     ensures r == if pos == 2 { None }
         else if pos == 0 { Some(ProofPart {
-            file: 0, template: 5, limit: 8388608, first: 6, end: 9, next: 1,
+            file: 0, template: 5, limit: 8388608, first: 6, end: 9, next: 1, decimals: false,
         }) } else { Some(ProofPart {
             file: 1, template: if value@ < 0 { 3 } else { 6 }, limit: 8388605,
-            first: 13, end: 18, next: 2,
+            first: 13, end: 18, next: 2, decimals: true,
         }) },
 ))]
 fn proof_part(words: &[u64;28], pos: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
     -> Option<ProofPart>
 {
-    let [action,next,file,template,limit,first,end] = generated_emit::omega_proof_part([
+    let [action,next,file,template,limit,first,end,decimals] = generated_emit::omega_proof_part([
         pos as u64,
         words[0],words[1],words[2],words[3],words[4],words[5],words[6],
         words[7],words[8],words[9],words[10],words[11],words[12],words[13],
@@ -1063,7 +1074,7 @@ fn proof_part(words: &[u64;28], pos: usize, #[cfg(verus_keep_ghost)] value: Ghos
     if action == 0 { return None; }
     Some(ProofPart {
         file, template: template as usize, limit: limit as usize,
-        first: first as usize, end: end as usize, next: next as usize,
+        first: first as usize, end: end as usize, next: next as usize, decimals: decimals == 1,
     })
 }
 
@@ -1109,40 +1120,40 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         Ok(tag) => tag,
         Err(e) => return Err(PairError::Term(e)),
     }];
-    // Both files use the same decoded operands. The template supplies the sign.
-    let (x,ix) = decimal(left,false);
-    let (y,iy) = decimal(right,false);
-    let (z,iz) = decimal(magnitude,false);
-    let sources: [&[u8]; 7] = [&x[ix..],&y[iy..],&z[iz..],&name,expected,actual,&tag];
     let mut pos = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             pos <= 2,
             verus_proof_expr!(ordered_pair(*words,signed_words(n))),
-            verus_proof_expr!(sources[3]@ == name@ && sources[4]@ == expected@ &&
-                sources[5]@ == actual@ && sources[6]@ == tag@),
+            verus_proof_expr!(signed_words(n) == conversion(c.op,c.x as int,c.y as int,0)),
+            verus_proof_expr!(left == c.x && right == c.y && magnitude == absolute(signed_words(n) as int)),
+            verus_proof_expr!(ext_equal(tag@,seq![if c.op == Op::Sub { b's' } else { b'a' }])),
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
             verus_proof_expr!(pos == 0 ==> target@ == old(target)@),
             verus_proof_expr!(pos < 2 ==> proof@ == old(proof)@),
             verus_proof_expr!(pos >= 1 ==> target.len() <= 8388608 &&
                 row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
             verus_proof_expr!(pos == 2 ==> proof.len()+3 <= 8388608 &&
-                row_text(t@,if signed_words(n) < 0 { 3int } else { 6 },
-                    seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@],old(proof)@,proof@)),
+                mm1_line(t@,c,name@,old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::ensures([
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
             verus_proof_expr!(target.len() <= 8388608 && proof.len()+3 <= 8388608),
             verus_proof_expr!(row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
-            verus_proof_expr!(row_text(t@,if signed_words(n) < 0 { 3int } else { 6 },
-                seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@],old(proof)@,proof@)),
+            verus_proof_expr!(mm1_line(t@,c,name@,old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((2-pos,));
         let Some(part) = proof_part(words,pos,
             #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(signed_words(n)))) else { break; };
+        let [(x,ix),(y,iy),(z,iz)] = if part.decimals {
+            [decimal(left,false),decimal(right,false),decimal(magnitude,false)]
+        } else {
+            [([0u8;40],40usize);3]
+        };
+        let sources: [&[u8]; 7] = [&x[ix..],&y[iy..],&z[iz..],&name,expected,actual,&tag];
         let fields = Fields::Parts(&sources,&words[part.first..part.end]);
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
@@ -1155,23 +1166,27 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
                 else { seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@] }));
         }
         if !written? { return Err(PairError::Capacity(part.file,name)); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if pos == 1 {
+                let k = conversion(c.op,c.x as int,c.y as int,0);
+                let sign = if c.op == Op::Sub { b's' } else { b'a' };
+                let (u,v,w) = (sources[0]@,sources[1]@,sources[2]@);
+                assert(k == signed_words(n));
+                assert(ext_equal(tag@,seq![sign]));
+                assert(digits(u,c.x as int));
+                assert(digits(v,c.y as int));
+                assert(digits(w,absolute(k)));
+                assert(ext_equal(seq![name@,tag@,u,v,w],seq![name@,seq![sign],u,v,w]));
+                reveal(mm1_line);
+                assert(mm1_line(t@,c,name@,old(proof)@,proof@));
+            }
+        }
         pos = part.next;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        let k = conversion(c.op,c.x as int,c.y as int,0);
-        let sign = if c.op == Op::Sub { b's' } else { b'a' };
-        let (u,v,w) = (sources[0]@,sources[1]@,sources[2]@);
-        assert(k == signed_words(n));
-        assert(ext_equal(tag@,seq![sign]));
-        assert(ext_equal(sources[6]@,tag@));
-        assert(digits(u,c.x as int));
-        assert(digits(v,c.y as int));
-        assert(digits(w,absolute(k)));
-        assert(ext_equal(seq![name@,tag@,u,v,w],seq![name@,seq![sign],u,v,w]));
         assert(mm0_line(t@,c,name@,old(target)@,target@));
-        reveal(mm1_line);
-        assert(mm1_line(t@,c,name@,old(proof)@,proof@));
         assert(theorem_name(t@,slot as int,i as int,label@,name@));
         assert(target.len() <= 8388608 && proof.len()+3 <= 8388608);
         assert(slot == if i == 0 { 0int } else if i+1 == _len { 2 } else { 1 });

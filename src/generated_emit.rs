@@ -691,10 +691,11 @@ pub fn omega_byte_space(x: [u64; 2]) -> (bool, [u64; 1]) {
                 let t20 = if (1u64 as int) <= (t15 as int) { t1 as int } else { t12 as int };
                 let t21 = if (1u64 as int) <= (t15 as int) { 6u64 as int } else { t13 as int };
                 let t22 = if (1u64 as int) <= (t15 as int) { t2 as int } else { t14 as int };
-                r.1[0] == t16 && r.1[1] == t17 && r.1[2] == t18 && r.1[3] == t19 && r.1[4] == t20 && r.1[5] == t21 && r.1[6] == t22
+                let t23 = if (1u64 as int) <= (t15 as int) { 0u64 as int } else { t8 as int };
+                r.1[0] == t16 && r.1[1] == t17 && r.1[2] == t18 && r.1[3] == t19 && r.1[4] == t20 && r.1[5] == t21 && r.1[6] == t22 && r.1[7] == t23
             },
 ))]
-pub fn omega_proof_part(x: [u64; 29]) -> (bool, [u64; 7]) {
+pub fn omega_proof_part(x: [u64; 29]) -> (bool, [u64; 8]) {
     assert!(x[0] <= 2u64 && 1u64 <= x[5] && x[5] <= 2u64 && x[6] <= 3u64 && 1u64 <= x[12] && x[12] <= 2u64 && x[13] <= 5u64);
     let t0 = if 1u64 <= x[5] { 8388608u64 } else { 8388605u64 };
     let t1 = if x[5] <= 1u64 { t0 } else { 8388605u64 };
@@ -719,11 +720,12 @@ pub fn omega_proof_part(x: [u64; 29]) -> (bool, [u64; 7]) {
     let t20 = if 1u64 <= t15 { t1 } else { t12 };
     let t21 = if 1u64 <= t15 { 6u64 } else { t13 };
     let t22 = if 1u64 <= t15 { t2 } else { t14 };
+    let t23 = if 1u64 <= t15 { 0u64 } else { t8 };
     assert!(x[5] <= 2u64);
     assert!(x[12] <= 2u64);
     assert!(1u64 <= x[5]);
     assert!(1u64 <= x[12]);
-    (true, [t16, t17, t18, t19, t20, t21, t22])
+    (true, [t16, t17, t18, t19, t20, t21, t22, t23])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

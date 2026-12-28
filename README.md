@@ -1643,12 +1643,12 @@ expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the template
 and orders its arguments. [proof_part](bootstrap/emit.omega) returns the
-next cursor, destination, template, field range and exact byte limit.
+next cursor, destination, template, field range, exact byte limit and decimal request.
 The [writer](src/backend.rs) writes the MM0 declaration before requesting
 the matching MM1 instruction. If the declaration exceeds its limit,
 that error takes precedence over an invalid MM1 template or an MM1 overflow.
-Both files keep their original contents. Rust supplies the decimal index and label.
-Every name uses the label first. Only the middle form consumes the index.
+Both files keep their original contents. Every name uses the label first.
+The middle form requests the second field, so Rust encodes the index for that form.
 For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
@@ -1656,8 +1656,9 @@ when the MM1 compiler reads the name.
 For each conversion, [proof_read](bootstrap/program.omega) reads the three
 numbers, sign, initial carry and theorem name range from `row_output`.
 `proof_part` uses that same row to request each line in order and reserves
-three bytes for the MM1 closing delimiter. Rust joins each low and high word, then uses
-the same operands for the MM0 bit expression and the MM1 decimal arguments.
+three bytes for the MM1 closing delimiter. Rust joins each low and high word.
+MM0 uses those numbers for its bit expression. Once the declaration fits,
+the MM1 part requests decimal encodings of the same operands and result magnitude.
 Swapping only the MM1 operands of `5 - 6` would leave its call claiming
 that `6 - 5` gives −1, even though MM0 stayed correct. [Verus](src/backend.rs)
 checks the decoded numbers and both emitted lines against the original
