@@ -420,7 +420,7 @@ pending arithmetic, or check a delimiter. It also supplies the absolute
 token position after the step. For `x + (y - z)`, the outer
 addition must wait for the grouped value. [Omega](bootstrap/word.omega)
 assigns the current value and the saved values to operand slots in source
-order. Rust moves them from the stack. The [pair rule](bootstrap/wiring.omega)
+order. Rust moves them from the stack. The [expression request](bootstrap/body.omega)
 checks the comparison before the two alternatives. Verus checks each source,
 destination and untouched stack prefix. Without reading tokens or advancing a fold,
 each step requests an operand, removes a parent or clears a pending
@@ -548,16 +548,15 @@ the outer comparison and the pending 20 intact. The results for
 saves in distinct states for `<=` and `==`. For example, in
 [xor_site](bootstrap/rewrite.omega) the inputs `[3,6,3,4,5,6,7]` must
 return a zero first lane. Reading `3 == 4` as `3 <= 4` would return 7.
-[Pair order](bootstrap/wiring.omega)
+[The expression request](bootstrap/body.omega)
 reads slots 0 and 1 for arithmetic. For a selection it first checks slots
 0 and 1 at a default width of 64 bits, then slots 2 and 3 at the enclosing
 width. In an 8-bit context, `select(256<=1,0,1)` is well typed. Moving
 256 into either unsized result arm would exceed the 8-bit limit. Verus
 checks the preserved stack prefix, the comparison mode, both pairs and
-the first error. [The lowering plan](bootstrap/body.omega) prepares both
-pairs before requesting a cached projection and uses that reply when
-lowering the selection. A mismatched pair ends the request before any
-cache lookup or SSA write. The projection proof requires an index over
+the first error. One call to the generated rule selects the host operation,
+operator and both pair locations. Rust checks the requested pairs before
+looking up a projection or writing any SSA node. The projection proof requires an index over
 the original body and sound stored views.
 
 The proof assumes correct token marks, valid name and type tables,
@@ -1069,11 +1068,16 @@ passes the clause mode directly to selection.
 
 [Omega](bootstrap/body.omega) chooses the quantifier, range frame and
 grouping for a condition. Every lane borrows the index name from the
-source and starts at the same token. A fixed operator must match before
-the reader requests the right operand. In an ordinary or successful
+source and starts at the same token. After the left term, the [comparison rule](bootstrap/terminal.omega)
+returns the early diagnostic, operator span, normalized relation and pair
+width. A fixed operator must match before the reader requests the right
+operand. In an ordinary or successful
 postcondition, the reader evaluates that operand before reporting an
 unsupported relation. For example, `result < missing` reports the unbound
-name. End of input has its own diagnostic.
+name. End of input has its own diagnostic. The [guard read](bootstrap/body.omega)
+selects the matching actual row in a successful contract or row zero of
+the single strict comparison for a failure lane. Verus checks the row
+selection and the complete identities of both operands.
 
 [Verus](src/syntax.rs) checks the range, replay order, both operand
 spans and the pair handed to the relation reader. The host must evaluate

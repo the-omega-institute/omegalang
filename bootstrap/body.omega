@@ -106,15 +106,17 @@ fn advance(mode:U64,n:U64,done:U64,guards:U64,depth:U64,look:U64,outer:U64,initi
         9,select(reset==1,initial,inner)];
 }
 
-// Success consumes the complete list in order. Failure supplies just
-// one normalized comparison at the current index. 0 rejects, 2 ends.
-fn slot(fail:U64,guards:U64,actual:U64,i:U64) -> U64
+// Success reads both rows at i. Failure reads row zero of the single
+// normalized comparison and checks it against guard i. 0 rejects, 2 ends.
+fn guard_read(fail:U64,guards:U64,actual:U64,i:U64) -> Reg[2]
     witness(fail=0,guards=2,actual=2,i=0) requires fail<=1
-    ensures result==select(fail==1,select(actual==1,select(guards<=i,0,1),0),
+    ensures result[0]==select(fail==1,select(actual==1,select(guards<=i,0,1),0),
         select(actual==guards,select(i==guards,2,select(guards<=i,0,1)),0))
+        && result[1]==select(fail==1,0,i)
 {
     let read=select(guards<=i,0,1);
-    return select(fail==1,select(actual==1,read,0),select(actual==guards,select(i==guards,2,read),0));
+    let action=select(fail==1,select(actual==1,read,0),select(actual==guards,select(i==guards,2,read),0));
+    return [action,select(fail==1,0,i)];
 }
 
 // Each side has an atom tag and its complete payload, in guard order.
@@ -213,19 +215,21 @@ fn child(a:U64) -> Reg[2]
     return [select(a<=3,a,select(a<=6,4,select(a<=11,a,high))),select(a==15,1,select(a==7,0,a))];
 }
 
-// Requests 0..2 finish with a rejection, read or inline call.
-// Arithmetic prepares both operands before constructing a node.
-// A selection prepares both pairs, probes the cache, then lowers the choice.
-fn request_route(n:U64,flag:U64,aligned:U64) -> Reg[4]
-    witness(n=4,flag=1,aligned=1)
-    requires n<=4 && flag<=1 && aligned<=1
+// Read, inline, add, subtract, ordered select, equality select. Decide
+// the host operation and both operand pairs before touching SSA storage.
+// A nonzero comparison width requests the test before the result pair.
+fn expression_request(kind:U64,width:U64,aligned:U64) -> Reg[8]
+    witness(kind=5,width=8,aligned=1)
+    requires kind<=5 && 1<=width && width<=4096 && aligned<=1
     ensures result==[
-        select(n==0,select(flag==0,1,select(aligned==1,2,0)),select(n==2,3,select(n==4,3,0))),
-        select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag]
+        select(kind==0,1,select(kind==1,select(aligned==1,2,0),select(4<=kind,4,3))),
+        select(kind==3,1,select(kind==5,1,0)),select(4<=kind,64,0),0,1,
+        select(4<=kind,2,0),select(4<=kind,3,1),width]
 {
-    let empty=select(flag==0,1,select(aligned==1,2,0));
-    return [select(n==0,empty,select(n==2,3,select(n==4,3,0))),
-        select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag];
+    let action=select(kind==0,1,select(kind==1,select(aligned==1,2,0),select(4<=kind,4,3)));
+    let alternate=select(kind==3,1,select(kind==5,1,0));
+    return [action,alternate,select(4<=kind,64,0),0,1,
+        select(4<=kind,2,0),select(4<=kind,3,1),width];
 }
 
 // A main block seals its own nodes. A fallback opens and restores an

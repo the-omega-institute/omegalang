@@ -2237,20 +2237,13 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires step <= 3, mode <= 4, look <= 33, prior <= 3, empty ==> look == 0,
-    ensures r[2] <= 3, r[3] == step + 1, r[4] == 0, r[5] == 1,
-        step == 0 ==> r[0] == 1 && r[1] == 0 && r[2] == prior,
-        step == 1 ==> {
-            let e = comparison_error(mode,look,empty);
-            &&& r[2] == relation_code(mode,look)
-            &&& if e == 0 { !empty && r[0] == 2 && r[1] == 1 }
-                else { r[0] == 0 && r[1] == e }
-        },
-        step == 2 ==> r[0] == 1 && r[1] == 1 && r[2] == prior,
-        step == 3 ==> r[0] == (if prior == 0 { 3int } else { 4 }) && r[1] == 64 && r[2] == prior,
+    requires mode <= 4, look <= 33, empty ==> look == 0,
+    ensures r[0] == comparison_error(mode,look,empty), r[0] == 0 ==> !empty,
+        r[1] == if r[0] == 0 { 1int } else { 0 },
+        r[2] == relation_code(mode,look), r[2] <= 3, r[3] == 64,
 ))]
-fn comparison_step(step: u64, mode: u64, look: u64, empty: bool, prior: u64) -> [u64;6] {
-    generated_terminal::omega_comparison([step,mode,look,empty as u64,prior]).1
+fn comparison_route(mode: u64, look: u64, empty: bool) -> [u64;4] {
+    generated_terminal::omega_comparison([mode,look,empty as u64]).1
 }
 
 impl<'a> Cursor<'a> {
@@ -2286,72 +2279,50 @@ impl<'a> Cursor<'a> {
         #[cfg(verus_keep_ghost)] trace: &mut Ghost<(usize,Option<Payload>,Option<Payload>)>)
         -> Result<(Value,Value,u64,u16),ClauseError<'s>> where 'a: 's
     {
-        let mode = scope.env.mode;
-        let mut terms: [Option<Value>;2] = [None,None];
-        let (mut step,mut op) = (0u64,0u64);
         #[cfg(verus_keep_ghost)]
-        proof! { assert(suffix_of(*old(self),*self)); }
-        loop {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                step <= 3, mode == scope.env.mode, mode <= 4, op <= 3,
-                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
-                verus_proof_expr!(scope.ready() && marked_types(*old(self)) && marked_types(*self)),
-                verus_proof_expr!(suffix_of(*old(self),*self) && well_marked(*old(self)) && well_marked(*self)),
-                verus_proof_expr!(step == 0 ==> self.position == old(self).position),
-                verus_proof_expr!(step > 0 ==> old(self).position < trace@.0 <= self.position
-                    && terms[0].is_some() && trace@.1 == Some((terms[0].unwrap().reg,
-                        terms[0].unwrap().bits,terms[0].unwrap().lanes@))),
-                verus_proof_expr!(step == 1 ==> trace@.0 == self.position),
-                verus_proof_expr!(step >= 2 ==> trace@.0 < self.position
-                    && comparison_error(mode,old(self).tokens[trace@.0 - old(self).position].body,false) == 0
-                    && op == relation_code(mode,old(self).tokens[trace@.0 - old(self).position].body)),
-                verus_proof_expr!(step == 2 ==> self.position == trace@.0 + 1),
-                verus_proof_expr!(step == 3 ==> self.position > trace@.0 + 1 && terms[1].is_some()
-                    && trace@.2 == Some((terms[1].unwrap().reg,terms[1].unwrap().bits,terms[1].unwrap().lanes@))),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(3 - step);
-            #[cfg(verus_keep_ghost)]
-            let at = *self;
-            let empty = self.tokens.is_empty();
-            let look = if empty { 0 } else { self.tokens[0].body };
-            let [action,arg,relation,next,left,right] = comparison_step(step,mode,look,empty,op);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if !empty { assert(self.tokens[0] == old(self).tokens[self.position - old(self).position]); }
-            }
-            match action {
-                0 => return Err(if arg == 34 { ClauseError::Eof }
-                    else { ClauseError::Header(HeaderError::Body(arg)) }),
-                1 => {
-                    #[cfg(verus_keep_ghost)]
-                    let mut source = verus_exec_expr!(Ghost(None));
-                    let v = match evaluate_expression(self,host,scope,width,
-                        #[cfg(verus_keep_ghost)] &mut source) {
-                        Ok(v) => v,
-                        Err(e) => return Err(ClauseError::Expression(e)),
-                    };
-                    terms[arg as usize] = Some(v);
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        if step == 0 { trace@ = (self.position,source@,None); }
-                        else { trace@ = (trace@.0,trace@.1,source@); }
-                    }
-                }
-                2 => { self.take(arg as usize,Slot::Span).unwrap(); }
-                3 => return Err(ClauseError::Unsupported),
-                _ => {
-                    let a = terms[left as usize].take().unwrap();
-                    let b = terms[right as usize].take().unwrap();
-                    return Ok((a,b,relation,arg as u16));
-                }
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! { suffix_step(*old(self),at,*self); type_suffix(*old(self),at,*self); }
-            op = relation;
-            step = next;
+        let mut left = verus_exec_expr!(Ghost(None));
+        let a = match evaluate_expression(self,host,scope,width,#[cfg(verus_keep_ghost)] &mut left) {
+            Ok(value) => value,
+            Err(err) => return Err(ClauseError::Expression(err)),
+        };
+        #[cfg(verus_keep_ghost)]
+        let operator = *self;
+        #[cfg(verus_keep_ghost)]
+        proof! { trace@ = (operator.position,left@,None); }
+
+        let empty = self.tokens.is_empty();
+        let look = body_mark(self.tokens,0);
+        let [early,span,relation,bits] = comparison_route(scope.env.mode,look,empty);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(operator.position - old(self).position + operator.tokens.len() == old(self).tokens.len());
+            if !empty { assert(operator.tokens[0] == old(self).tokens[operator.position - old(self).position]); }
         }
+        if early != 0 {
+            return Err(if early == 34 { ClauseError::Eof }
+                else { ClauseError::Header(HeaderError::Body(early)) });
+        }
+        self.take(span as usize,Slot::Span).unwrap();
+        #[cfg(verus_keep_ghost)]
+        let right_start = *self;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),operator,*self);
+            type_suffix(*old(self),operator,*self);
+        }
+        #[cfg(verus_keep_ghost)]
+        let mut right = verus_exec_expr!(Ghost(None));
+        let b = match evaluate_expression(self,host,scope,width,#[cfg(verus_keep_ghost)] &mut right) {
+            Ok(value) => value,
+            Err(err) => return Err(ClauseError::Expression(err)),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),right_start,*self);
+            trace@ = (operator.position,left@,right@);
+        }
+        if relation == 0 { return Err(ClauseError::Unsupported); }
+        Ok((a,b,relation,bits as u16))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2775,12 +2746,13 @@ impl<'a> Cursor<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        (r == 1) == (i < guards && actual == (if fail { 1usize } else { guards })),
-        (r == 2) == (!fail && i == guards && actual == guards),
-        r <= 2,
+        (r.0 == 1) == (i < guards && actual == (if fail { 1usize } else { guards })),
+        (r.0 == 2) == (!fail && i == guards && actual == guards),
+        r.0 <= 2, r.1 == if fail { 0usize } else { i },
 ))]
-fn guard_slot(fail: bool, guards: usize, actual: usize, i: usize) -> u64 {
-    generated_body::omega_slot([fail as u64, guards as u64, actual as u64, i as u64]).1[0]
+fn guard_read(fail: bool, guards: usize, actual: usize, i: usize) -> (u64,usize) {
+    let [action,slot] = generated_body::omega_guard_read([fail as u64,guards as u64,actual as u64,i as u64]).1;
+    (action,slot as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2797,9 +2769,10 @@ pub fn success_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)]) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((guard.len() - i,));
-        match guard_slot(false, guard.len(), actual.len(), i) {
+        let (action,slot) = guard_read(false,guard.len(),actual.len(),i);
+        match action {
             1 => {
-                if !same_bound(guard[i], actual[i]) { return false; }
+                if !same_bound(guard[i], actual[slot]) { return false; }
                 i += 1;
             }
             action => return action == 2,
@@ -2817,7 +2790,8 @@ pub fn success_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)]) -> bool {
                 !(read(guard@[i as int].0) <= read(guard@[i as int].1)),
 ))]
 pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) -> bool {
-    guard_slot(true, guard.len(), actual.len(), i) == 1 && same_bound(guard[i], actual[0])
+    let (action,slot) = guard_read(true,guard.len(),actual.len(),i);
+    action == 1 && same_bound(guard[i],actual[slot])
 }
 
 #[cfg(verus_keep_ghost)]
@@ -5151,7 +5125,27 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 5, 1 <= width <= 4096,
+    ensures ext_equal(r, [
+        if kind == 0 { 1u64 } else if kind == 1 { if aligned { 2 } else { 0 } }
+            else if kind >= 4 { 4 } else { 3 },
+        if kind == 3 || kind == 5 { 1u64 } else { 0 },
+        if kind >= 4 { 64u64 } else { 0 }, 0, 1,
+        if kind >= 4 { 2u64 } else { 0 },
+        if kind >= 4 { 3u64 } else { 1 }, width as u64,
+    ]),
+))]
+fn expression_request(kind: u64, width: u16, aligned: bool) -> [u64;8] {
+    generated_body::omega_expression_request([kind,width as u64,aligned as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires (args.len() == 2 || args.len() == 4), 1 <= width <= 4096,
+        layout[2] == (if args.len() == 4 { 64u64 } else { 0 }),
+        layout[3] == 0, layout[4] == 1,
+        layout[5] == (if args.len() == 4 { 2u64 } else { 0 }),
+        layout[6] == (if args.len() == 4 { 3u64 } else { 1 }),
+        layout[7] == width,
     ensures {
         let cmp = args.len() == 4;
         let arm = if cmp { 2int } else { 0 };
@@ -5166,45 +5160,26 @@ verus! {
         }
     },
 ))]
+fn request_pairs<'a>(layout: &[u64;8], args: &'a [Value],
+    #[cfg(verus_keep_ghost)] width: u16)
+    -> Result<(Option<Pair<'a>>,Pair<'a>),u64>
+{
+    let test = if layout[2] == 0 {
+        None
+    } else {
+        Some(pair(&args[layout[3] as usize],&args[layout[4] as usize],layout[2] as u16)?)
+    };
+    let out = pair(&args[layout[5] as usize],&args[layout[6] as usize],layout[7] as u16)?;
+    Ok((test,out))
+}
+
+#[cfg(test)]
 pub(crate) fn expression_pairs<'a>(args: &'a [Value], width: u16)
     -> Result<(Option<Pair<'a>>,Pair<'a>),u64>
 {
-    let mut test: Option<Pair<'a>> = None;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            args.len() == 2 || args.len() == 4, 1 <= width, width <= 4096,
-            verus_proof_expr!(match &test {
-                Some(p) => args.len() == 4 && p.typed_operands(&args[0],&args[1],64)
-                    && pair_error(&args[0],&args[1],64).is_none(),
-                None => true,
-            }),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((test.is_none() as usize,));
-        let (_, [i,j,fallback,more]) = generated_wiring::omega_pair_order([
-            args.len() as u64,test.is_some() as u64,width as u64,
-        ]);
-        let x = &args[i as usize];
-        let y = &args[j as usize];
-        let p = pair(x,y,fallback as u16)?;
-        if more == 0 { return Ok((test,p)); }
-        test = Some(p);
-    }
-}
-
-// The host follows the generated action sequence. The two pair layouts
-// and their first errors remain observable independently of that sequence.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires n == 0 || n == 2 || n == 4,
-    ensures ext_equal(r, match n {
-        0 => [if !flag { 1u64 } else if aligned { 2 } else { 0 }, 0, 0, flag as u64],
-        2 => [3u64, 4, 0, flag as u64],
-        _ => [3u64, 5, 6, flag as u64],
-    }),
-))]
-fn lowering_actions(n: usize, flag: bool, aligned: bool) -> [u64;4] {
-    generated_body::omega_request_route([n as u64,flag as u64,aligned as u64]).1
+    let kind = if args.len() == 4 { 4 } else { 2 };
+    request_pairs(&expression_request(kind,width,true),args,
+        #[cfg(verus_keep_ghost)] width)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5250,139 +5225,83 @@ fn lowering_actions(n: usize, flag: bool, aligned: bool) -> [u64;4] {
     },
     match r { Ok(v) => v.lanes.len() > 0 && v.bits <= 4096, Err(_) => true },
 ))]
-#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn lower_request<'s,H: EvalHost>(item: EvalRequest<'_,'s>, host: &mut H, width: u16, mode: u64,
     #[cfg(verus_keep_ghost)] source: Ghost<(u16,u64)>)
     -> Result<Value,ExprError<'s>>
 {
     use EvalRequest::*;
-    let empty: [Value;0] = [];
-    let (token,parts,flag,aligned): (usize,&[Value],bool,bool) = match &item {
-        Apply(at,op,p) => (*at,p,matches!(op,Op::Sub),true),
-        Select(at,eq,p) => (*at,p,*eq,true),
-        Inline(at,call) => (*at,&empty,true,call.callee.aligned(call.args.len())),
-        Read(at,_) => (*at,&empty,false,true),
+    let (token,kind,aligned) = match &item {
+        Apply(at,op,_) => (*at,if matches!(op,Op::Sub) { 3 } else { 2 },true),
+        Select(at,eq,_) => (*at,if *eq { 5 } else { 4 },true),
+        Inline(at,call) => (*at,1,call.callee.aligned(call.args.len())),
+        Read(at,_) => (*at,0,true),
     };
     host.begin(token);
-    let actions = lowering_actions(parts.len(),flag,aligned);
-    let eq = actions[3] == 1;
-    let mut step = 0usize;
-    let mut checked: Option<(Option<Pair<'_>>,Pair<'_>)> = None;
-    let mut cached: Option<Vec<Atom>> = None;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        #[cfg(verus_keep_ghost_body)]
-        verus_builtin::invariant([
-            step <= 2, eq == flag, width >= 1, width <= 4096, mode <= 4,
-            verus_proof_expr!(source@ == (width,mode)),
-            verus_proof_expr!(ext_equal(actions,match parts.len() {
-                0 => [if !flag { 1u64 } else if aligned { 2 } else { 0 },0,0,flag as u64],
-                2 => [3u64,4,0,flag as u64],
-                _ => [3u64,5,6,flag as u64],
-            })),
-            verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
-            verus_proof_expr!(host.failure().is_none() && host.bindings().len() == 0 && host.limits().len() == 0),
-            verus_proof_expr!(host.index_at_request() == old(host).index_at_request()),
-            verus_proof_expr!(step < 2 ==> host.views_at_request() == old(host).views_at_request()),
-            verus_proof_expr!(step == 0 ==> host.sent().len() == 0 && host.returned().len() == 0
-                && host.submitted().len() == 0 && host.equations().len() == 0),
-            verus_proof_expr!(step > 0 ==> parts.len() == 2 || parts.len() == 4),
-            verus_proof_expr!(step == 2 ==> parts.len() == 4),
-            verus_proof_expr!(match &checked {
-                Some((test,out)) => step > 0 && (if parts.len() == 2 {
-                    test.is_none() && out.typed_operands(&parts[0],&parts[1],width)
-                        && pair_error(&parts[0],&parts[1],width).is_none()
-                } else {
-                    test.is_some() && test.unwrap().typed_operands(&parts[0],&parts[1],64)
-                        && out.typed_operands(&parts[2],&parts[3],width)
-                        && pair_error(&parts[0],&parts[1],64).is_none()
-                        && pair_error(&parts[2],&parts[3],width).is_none()
-                }),
-                None => step == 0,
-            }),
-            verus_proof_expr!(cached.is_some() ==> step == 2 && ({
-                let ps = checked.unwrap();
-                let test = ps.0.unwrap();
-                let out = &ps.1;
-                let lanes = cached.unwrap();
-                &&& lanes.len() == out.count && out.bits <= 64
-                &&& forall|read:spec_fn(Atom) -> u64| #[trigger] choice_input(
-                    &old(host).index_at_request(),&old(host).views_at_request(),read)
-                    ==> test.choices(out,eq,read,lanes@)
-            })),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        #[cfg(verus_keep_ghost_body)]
-        verus_builtin::decreases(2 - step);
-        match actions[step] {
-            0 => return Err(ExprError::InvalidCall),
-            1 => {
-                let Read(_,query) = item else { unreachable!() };
-                return match query.table.read(query.axis,width,host) {
-                    Ok((word,bits)) => {
-                        #[cfg(verus_keep_ghost)]
-                        proof! { query.prove_value(word,bits,host.bindings(),host.limits()); }
-                        let mut lanes = Vec::new();
-                        lanes.push(word);
-                        Ok(Value { reg: false, bits, lanes })
-                    }
-                    Err(TableError::Literal) => Err(ExprError::Literal),
-                    Err(TableError::Shape) => Err(ExprError::Scalar),
-                    Err(TableError::Text) => Err(ExprError::Text),
-                    Err(TableError::Host(e)) => Err(ExprError::Host(e)),
-                };
+    let layout = expression_request(kind,width,aligned);
+    match layout[0] {
+        0 => Err(ExprError::InvalidCall),
+        1 => {
+            let Read(_,query) = item else { unreachable!() };
+            match query.table.read(query.axis,width,host) {
+                Ok((word,bits)) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { query.prove_value(word,bits,host.bindings(),host.limits()); }
+                    let mut lanes = Vec::new();
+                    lanes.push(word);
+                    Ok(Value { reg: false, bits, lanes })
+                }
+                Err(TableError::Literal) => Err(ExprError::Literal),
+                Err(TableError::Shape) => Err(ExprError::Scalar),
+                Err(TableError::Text) => Err(ExprError::Text),
+                Err(TableError::Host(e)) => Err(ExprError::Host(e)),
             }
-            2 => {
-                let Inline(_,call) = item else { unreachable!() };
-                return match call.expand(host) {
-                    Ok(v) => Ok(v),
-                    Err(InlineError::Invalid) => Err(ExprError::InvalidCall),
-                    Err(InlineError::Host(e)) => Err(ExprError::Host(e)),
-                };
-            }
-            3 => {
-                checked = Some(match expression_pairs(parts,width) {
-                    Ok(pairs) => pairs,
-                    Err(code) => return Err(ExprError::Pair(code)),
-                });
-            }
-            4 => {
-                let (_,out) = checked.as_ref().unwrap();
-                let op = [Op::Add,Op::Sub][actions[3] as usize];
-                return match out.arithmetic(op,host) {
-                    Ok(v) => Ok(v),
-                    Err(e) => Err(ExprError::Host(e)),
-                };
-            }
-            5 => {
-                let (test,out) = checked.as_ref().unwrap();
-                let condition = test.as_ref().unwrap();
-                cached = host.project(condition,out,eq,mode,
-                    #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((source@.1,eq))));
-            }
-            6 => {
-                let (test,out) = checked.as_ref().unwrap();
-                let condition = test.as_ref().unwrap();
-                return match condition.choose(eq,out,cached,host) {
-                    Ok(v) => {
-                        #[cfg(verus_keep_ghost)]
-                        proof! {
-                            if let Select(_,_,p) = &item {
-                                assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(host.bindings(),read)
-                                    && choice_input(&old(host).index_at_request(),&old(host).views_at_request(),read)
-                                    implies selected_lanes(*p,eq,condition.count as int,read,v.lanes@) by {
-                                        assert(condition.choices(out,eq,read,v.lanes@));
-                                    }
-                            }
-                        }
-                        Ok(v)
-                    }
-                    Err(e) => Err(ExprError::Host(e)),
-                };
-            }
-            _ => unreachable!(),
         }
-        step += 1;
+        2 => {
+            let Inline(_,call) = item else { unreachable!() };
+            match call.expand(host) {
+                Ok(v) => Ok(v),
+                Err(InlineError::Invalid) => Err(ExprError::InvalidCall),
+                Err(InlineError::Host(e)) => Err(ExprError::Host(e)),
+            }
+        }
+        3 => {
+            let Apply(_,_,ref args) = item else { unreachable!() };
+            let (_,out) = match request_pairs(&layout,args,#[cfg(verus_keep_ghost)] width) {
+                Ok(pairs) => pairs,
+                Err(code) => return Err(ExprError::Pair(code)),
+            };
+            let op = [Op::Add,Op::Sub][layout[1] as usize];
+            match out.arithmetic(op,host) {
+                Ok(v) => Ok(v),
+                Err(e) => Err(ExprError::Host(e)),
+            }
+        }
+        4 => {
+            let Select(_,_,ref args) = item else { unreachable!() };
+            let (test,out) = match request_pairs(&layout,args,#[cfg(verus_keep_ghost)] width) {
+                Ok(pairs) => pairs,
+                Err(code) => return Err(ExprError::Pair(code)),
+            };
+            let condition = test.as_ref().unwrap();
+            let eq = layout[1] == 1;
+            let cached = host.project(condition,&out,eq,mode,
+                #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost((source@.1,eq))));
+            match condition.choose(eq,&out,cached,host) {
+                Ok(v) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|read:spec_fn(Atom) -> u64| #[trigger] choice_values(host.bindings(),read)
+                            && choice_input(&old(host).index_at_request(),&old(host).views_at_request(),read)
+                            implies selected_lanes(*args,eq,condition.count as int,read,v.lanes@) by {
+                                assert(condition.choices(&out,eq,read,v.lanes@));
+                            }
+                    }
+                    Ok(v)
+                }
+                Err(e) => Err(ExprError::Host(e)),
+            }
+        }
+        _ => unreachable!(),
     }
 }
 
