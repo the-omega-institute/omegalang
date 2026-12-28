@@ -171,6 +171,38 @@ pub fn omega_file_names(x: [u64; 1]) -> (bool, [u64; 10]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 4096u64 && x[3] <= 16777216u64 && x[4] <= 4096u64 && x[5] <= 4096u64 && x[7] <= 4096u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[2] as int) + (x[3] as int);
+                let t1 = if (t0 as int) <= (4096u64 as int) { 3u64 as int } else { 1u64 as int };
+                let t2 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                let t4 = if (0u64 as int) <= (x[0] as int) { 2u64 as int } else { t3 as int };
+                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { t3 as int };
+                let t6 = if (0u64 as int) <= (x[6] as int) { x[7] as int } else { 0u64 as int };
+                let t7 = if (x[6] as int) <= (0u64 as int) { t6 as int } else { 0u64 as int };
+                let t8 = if (2u64 as int) <= (t5 as int) { t7 as int } else { 0u64 as int };
+                let t9 = (x[4] as int) + (x[5] as int);
+                r.1[0] == t5 && r.1[1] == t0 && r.1[2] == t9 && r.1[3] == t8
+            },
+))]
+pub fn omega_group_commit(x: [u64; 8]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 4096u64 && x[3] <= 16777216u64 && x[4] <= 4096u64 && x[5] <= 4096u64 && x[7] <= 4096u64);
+    let t0 = x[2].checked_add(x[3]).unwrap();
+    let t1 = if t0 <= 4096u64 { 3u64 } else { 1u64 };
+    let t2 = 0u64;
+    let t3 = if x[1] <= 0u64 { t2 } else { t1 };
+    let t4 = 2u64;
+    let t5 = if x[0] <= 0u64 { t4 } else { t3 };
+    let t6 = x[7];
+    let t7 = if x[6] <= 0u64 { t6 } else { 0u64 };
+    let t8 = if 2u64 <= t5 { t7 } else { 0u64 };
+    let t9 = x[4].checked_add(x[5]).unwrap();
+    (true, [t5, t0, t9, t8])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= x[1] && x[2] <= 2u64,
     ensures r.0 == (true),
             r.0 ==> {

@@ -806,9 +806,12 @@ whole namespace. Verus checks the edits against the consumed tokens and
 tracks the path, the start of short-name lookup and every alias in
 declaration order. Qualified calls can still reach earlier modules.
 
-[Omega](bootstrap/decl.omega) selects each width, the next instance,
-the expansion charge, the retained node total and the first export error.
-Each instance starts at the same body with the same visible exports.
+[The declaration plan](bootstrap/decl.omega) selects each width and the
+next instance. [The commit rule](bootstrap/delivery.omega) chooses the
+export action, expansion charge, retained node total and source advance.
+Every instance starts at the same body with the same visible exports.
+The host advances by the last instance's measured span after registering
+its export successfully.
 [The charge rules](bootstrap/terminal.omega) subtract the two source
 positions and accumulate the extra copies one count bit at a time.
 Three widths charge twice the original span. Rust provides the actual
