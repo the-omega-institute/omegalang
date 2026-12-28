@@ -43,23 +43,35 @@ pub struct TraceStep {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PairStep {
-    Write(u64, usize, usize),
+    Write(u64, usize),
     Done,
     Invalid,
+    Withdraw,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PairReply {
+    Start,
+    Written,
+    Failed,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if count > 4072 || count < 2 || i > count { PairStep::Invalid }
-        else if i == count { PairStep::Done }
-        else { PairStep::Write(if i == 0 { 0 } else if i + 1 == count { 2 } else { 1 },
-                               i, (i + 1) as usize) }),
+    ensures r == {
+        let at = i + (if reply == PairReply::Written { 1int } else { 0int });
+        if reply == PairReply::Failed { PairStep::Withdraw }
+        else if count > 4072 || count < 2 || at > count { PairStep::Invalid }
+        else if at == count { PairStep::Done }
+        else { PairStep::Write(if at == 0 { 0 } else if at + 1 == count { 2 } else { 1 }, at as usize) }
+    },
 ))]
-pub fn proof_slot(i: usize, count: usize) -> PairStep {
-    let [slot, source, next] = generated_emit::omega_proof_slot([i as u64, count as u64]).1;
+pub fn proof_slot(i: usize, count: usize, reply: PairReply) -> PairStep {
+    let [slot, source] = generated_emit::omega_proof_slot([i as u64,count as u64,reply as u64]).1;
     match slot {
         3 => PairStep::Done,
         4 => PairStep::Invalid,
-        _ => PairStep::Write(slot, source as usize, next as usize),
+        5 => PairStep::Withdraw,
+        _ => PairStep::Write(slot, source as usize),
     }
 }
 
@@ -1183,26 +1195,46 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
     let mut expected = Vec::with_capacity(64 * 7 + 9);
     let mut actual = Vec::with_capacity(64 * 14 + 9);
     let mut i = 0;
+    let mut reply = None;
     #[cfg(verus_keep_ghost)]
     proof! { reveal(pairs); }
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= cells.len(), i == 0 || (2 <= cells.len() && cells.len() <= 4072),
+            verus_proof_expr!(match &reply {
+                None => i == 0,
+                Some(Ok(())) => i < cells.len() && 2 <= cells.len() <= 4072,
+                Some(Err(_)) => i < cells.len() && 2 <= cells.len() <= 4072,
+            }),
+            verus_proof_expr!(!matches!(&reply,Some(Err(PairError::Term(_))))),
             verus_proof_expr!(a == old(target)@.len() && p == old(proof)@.len()),
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
-            verus_proof_expr!(pairs(t@,cells@,label@,i as int,old(target)@,target@,old(proof)@,proof@)),
+            verus_proof_expr!(match &reply {
+                None => pairs(t@,cells@,label@,0,old(target)@,target@,old(proof)@,proof@),
+                Some(Ok(())) => pairs(t@,cells@,label@,i+1,old(target)@,target@,old(proof)@,proof@),
+                Some(Err(_)) => true,
+            }),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((cells.len()-i,));
-        let (slot, source, next) = match proof_slot(i, cells.len()) {
+        verus_builtin::decreases((cells.len()-i,reply.is_none() as u8));
+        let response = match &reply {
+            None => PairReply::Start,
+            Some(Ok(())) => PairReply::Written,
+            Some(Err(_)) => PairReply::Failed,
+        };
+        let (slot, source) = match proof_slot(i, cells.len(), response) {
             PairStep::Invalid => {
                 #[cfg(verus_keep_ghost)]
                 proof! { reveal(pairs); }
                 return Err(PairError::Slot);
             }
             PairStep::Done => return Ok(()),
-            PairStep::Write(slot, source, next) => (slot, source, next),
+            PairStep::Withdraw => {
+                target.truncate(a);
+                proof.truncate(p);
+                return Err(reply.unwrap().unwrap_err());
+            }
+            PairStep::Write(slot, source) => (slot, source),
         };
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
@@ -1211,17 +1243,12 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
         proof! {
             still_present(old(target)@,prev@.0,target@);
             still_present(old(proof)@,prev@.1,proof@);
+            if r.is_ok() {
+                more_pairs(t@,cells@,label@,source as int,old(target)@,prev@.0,target@,old(proof)@,prev@.1,proof@);
+            }
         }
-        if let Err(e) = r {
-            target.truncate(a);
-            proof.truncate(p);
-            return Err(e);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            more_pairs(t@,cells@,label@,i as int,old(target)@,prev@.0,target@,old(proof)@,prev@.1,proof@);
-        }
-        i = next;
+        reply = Some(r);
+        i = source;
     }
 }
 

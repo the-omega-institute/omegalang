@@ -59,20 +59,23 @@ fn render_step(pos:U64, slot:U64, count:U64, raw:U64) -> Reg[3]
 }
 
 // 0/1/2 write the first, interior or final pair. Only 3 commits.
-// 4 rejects an invalid length or a cursor beyond the end. Both lines
-// use the same source index for the operation and the theorem name.
-fn proof_slot(i:U64, count:U64) -> Reg[3]
-    witness(i=1,count=2)
-    requires 0<=i
-    ensures result==[select(count<=4072,select(count<=1,4,select(count<=i,select(i==count,3,4),
-        select(i==0,0,select(select(i<=4072,i,4072)+1==count,2,1)))),4),
-        i,select(count<=4072,select(count<=1,i,select(count<=i,i,select(i<=4072,i,4072)+1)),i)]
+// 4 rejects an invalid length or cursor. 5 withdraws the entire row
+// after either file rejects a pair. A successful pair advances both files
+// together. The initial request uses the supplied cursor as is.
+fn proof_slot(i:U64,count:U64,reply:U64) -> Reg[2]
+    witness(i=1,count=2,reply=1)
+    requires reply<=2
+    ensures result[1]==select(reply==1,select(i<=4072,i,4072)+1,i) &&
+        result[0]==select(reply==2,5,select(count<=4072,select(count<=1,4,
+        select(count<=result[1],select(result[1]==count,3,4),
+        select(result[1]==0,0,select(select(result[1]<=4072,result[1],4072)+1==count,2,1)))),4))
 {
-    let last=select(i<=4072,i,4072)+1;
-    let slot=select(i==0,0,select(last==count,2,1));
-    let stop=select(i==count,3,4);
-    return [select(count<=4072,select(count<=1,4,select(count<=i,stop,slot)),4),
-        i,select(count<=4072,select(count<=1,i,select(count<=i,i,last)),i)];
+    let pos=select(reply==1,select(i<=4072,i,4072)+1,i);
+    let last=select(pos<=4072,pos,4072)+1;
+    let slot=select(pos==0,0,select(last==count,2,1));
+    let stop=select(pos==count,3,4);
+    let action=select(count<=4072,select(count<=1,4,select(count<=pos,stop,slot)),4);
+    return [select(reply==2,5,action),pos];
 }
 
 // For one definition, validate its SSA, record its own witness and append the pair.
