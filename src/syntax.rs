@@ -11916,61 +11916,68 @@ verus! {
     }
 
     pub open spec fn limb_checks(before: Seq<(int,Atom,WordLimit)>, bindings: int, phase: int,
-        bits: u16, last: bool, live: u16, op: Op, low: Atom, high: Atom)
+        bits: u16, last: bool, tail: u16, op: Op, low: Atom, high: Atom)
         -> Seq<(int,Atom,WordLimit)>
     {
         let exact = if phase >= 3 && bits > 64 && last {
             before.push((bindings+2,high,WordLimit::Exact(op)))
         } else { before };
-        if phase >= 4 && bits > 64 && live < 64 {
-            exact.push((bindings+2,low,WordLimit::Bits(live)))
+        if phase >= 4 && bits > 64 && last && tail < 64 {
+            exact.push((bindings+2,low,WordLimit::Bits(tail)))
         } else { exact }
     }
 
-    pub open spec fn limb_instruction(op: Op, next: usize, count: usize, bits: u16, live: u16) -> [u64;10] {
+    pub open spec fn limb_instruction(op: Op, done: usize, count: usize, bits: u16, tail: u16) -> [u64;10] {
         let start = if op == Op::Sub { 3int } else { 0 };
+        let last = done + 1 == count;
         [
-            1, if bits > 64 { 2 } else { 0 },
-            if bits > 64 && next == count { 3 } else { 0 },
-            if bits > 64 && live < 64 { 4 } else { 0 },
+            (done < count) as u64, if bits > 64 { 2 } else { 0 },
+            if bits > 64 && last { 3 } else { 0 },
+            if bits > 64 && last && tail < 64 { 4 } else { 0 },
             (start + if bits > 64 { 1int } else { 0int }) as u64,
             (start + 2int) as u64,
             if bits <= 64 { bits as u64 } else { 0 },
-            if bits > 64 && next > 1 { 1 } else { 0 }, live as u64, (op == Op::Sub) as u64,
+            if bits > 64 && done > 0 { 1 } else { 0 },
+            if last { tail as u64 } else { 64 }, (op == Op::Sub) as u64,
         ]
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= next <= count, bits <= 4096, live <= 64,
-    ensures ext_equal(r,limb_instruction(op,next,count,bits,live)),
+    requires done <= count <= 64,
+    ensures ext_equal(r,limb_instruction(op,done,count,bits,tail)),
 ))]
-fn limb_requests(op: Op, next: usize, count: usize, bits: u16, live: u16) -> [u64;10] {
+fn limb_requests(op: Op, done: usize, count: usize, bits: u16, tail: u16) -> [u64;10] {
     let sub = match op { Op::Add => 0, Op::Sub => 1 };
-    generated_ssa::omega_limb_plan([next as u64,count as u64,bits as u64,live as u64,sub]).1
+    generated_ssa::omega_limb_plan([(count-done) as u64,count as u64,bits as u64,tail as u64,sub]).1
 }
 
 // The request table owns the order, including both checks on a partial
 // final word. The host binds the requested node or submits its check.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires old(host).coherent(), old(host).failure().is_none(),
-        1 <= next <= count, 1 <= bits <= 4096, live <= 64,
+        done < count, 1 <= bits <= 4096, 1 <= tail <= 64,
+        ext_equal(plan,limb_instruction(op,done,count,bits,tail)),
     ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
         final(host).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
         r.is_ok() ==> {
             let [low,high] = r.unwrap();
-            let carry = if bits > 64 && next > 1 { prev } else { Atom::Const(0) };
+            let carry = if bits > 64 && done > 0 { prev } else { Atom::Const(0) };
             &&& final(host).bindings() ==
                 limb_bindings(old(host).bindings(),4,bits,op,a,b,carry,low,high)
             &&& final(host).limits() ==
                 limb_checks(old(host).limits(),old(host).bindings().len() as int,
-                    4,bits,next == count,live,op,low,high)
+                    4,bits,done + 1 == count,tail,op,low,high)
         },
 ))]
-fn lower_word<H: WordHost>(host: &mut H, op: Op, a: Atom, b: Atom, prev: Atom,
-    next: usize, count: usize, bits: u16, live: u16) -> Result<[Atom;2],String>
+fn lower_word<H: WordHost>(host: &mut H, a: Atom, b: Atom, prev: Atom, plan: [u64;10],
+    #[cfg(verus_keep_ghost)] op: Op,
+    #[cfg(verus_keep_ghost)] done: usize,
+    #[cfg(verus_keep_ghost)] count: usize,
+    #[cfg(verus_keep_ghost)] bits: u16,
+    #[cfg(verus_keep_ghost)] tail: u16,
+) -> Result<[Atom;2],String>
 {
-    let plan = limb_requests(op,next,count,bits,live);
     let zero = Atom::Const(0);
     let carry = [zero,prev][plan[7] as usize];
     let width = if plan[6] == 0 { None } else { Some(plan[6] as u16) };
@@ -11980,15 +11987,15 @@ fn lower_word<H: WordHost>(host: &mut H, op: Op, a: Atom, b: Atom, prev: Atom,
     while phase < 4 {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            phase <= 4, 1 <= next, next <= count, 1 <= bits, bits <= 4096, live <= 64,
+            phase <= 4, done < count, 1 <= bits, bits <= 4096, tail <= 64,
             verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned() && host.failure().is_none()),
-            verus_proof_expr!(ext_equal(plan,limb_instruction(op,next,count,bits,live))),
-            verus_proof_expr!(carry == if bits > 64 && next > 1 { prev } else { Atom::Const(0) }),
+            verus_proof_expr!(ext_equal(plan,limb_instruction(op,done,count,bits,tail))),
+            verus_proof_expr!(carry == if bits > 64 && done > 0 { prev } else { Atom::Const(0) }),
             verus_proof_expr!(width == if bits <= 64 { Some(bits) } else { None }),
             verus_proof_expr!(host.bindings() == limb_bindings(
                 old(host).bindings(),phase as int,bits,op,a,b,carry,low,high)),
             verus_proof_expr!(host.limits() == limb_checks(old(host).limits(),old(host).bindings().len() as int,
-                phase as int,bits,next == count,live,op,low,high)),
+                phase as int,bits,done + 1 == count,tail,op,low,high)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((4 - phase,));
@@ -12024,11 +12031,14 @@ impl Pair<'_> {
     pub(crate) fn arithmetic<H: WordHost>(&self, op: Op, host: &mut H) -> Result<Value, String> {
         let mut lanes = Vec::with_capacity(self.count);
         let mut flag = None;
+        let tail = live_width(self.left.reg, self.bits, self.count, self.count - 1);
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && lanes.len() <= self.count),
+                1 <= tail, tail <= 64,
+                verus_proof_expr!(self.bits > 64 ==> 64 * (self.count - 1) + tail == self.bits),
                 verus_proof_expr!(host.failure().is_none()),
                 verus_proof_expr!(chain(self.left, self.right, op, self.bits, host.bindings(), lanes@)),
                 verus_proof_expr!(self.bits > 64 && lanes.len() > 0 ==>
@@ -12040,27 +12050,33 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - lanes.len() + 1),));
-            let (_, next, _, pos) = formal(self.count, lanes.len(), false);
-            if next == 0 {
+            let pos = lanes.len();
+            let plan = limb_requests(op, pos, self.count, self.bits, tail);
+            if plan[0] == 0 {
                 return Ok(Value { reg: self.left.reg, bits: self.bits, lanes });
             }
             let (a, b) = self.at(pos);
-            let live = live_width(self.left.reg, self.bits, self.count, pos);
-            let [low, high] = lower_word(host,op,a,b,flag.unwrap_or(Atom::Const(0)),
-                next,self.count,self.bits,live)?;
+            let [low, high] = lower_word(host, a, b, flag.unwrap_or(Atom::Const(0)), plan,
+                #[cfg(verus_keep_ghost)] op,
+                #[cfg(verus_keep_ghost)] pos,
+                #[cfg(verus_keep_ghost)] self.count,
+                #[cfg(verus_keep_ghost)] self.bits,
+                #[cfg(verus_keep_ghost)] tail,
+            )?;
             flag = Some(high);
             lanes.push(low);
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, 1 <= next <= self.count, pos+1 == next,
-        ensures {
-            let pos = next - 1;
+        requires self.valid(), 1 <= op <= 3, done <= self.count,
+        ensures r.is_none() == (done == self.count), r.is_some() ==> {
+            let r = r.unwrap();
+            let pos = done as int;
             let a = word_at(*self.left,pos);
             let b = word_at(*self.right,pos);
             let le = op == 1;
-            r.4 == 5 && r.3 == (next > 1) as usize && if op == 3 {
+            r.4 == 5 && r.3 == (done > 0) as usize && if op == 3 {
                 r.0 == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
                     && r.1 == (a,b)
                     && r.2 == 0
@@ -12070,19 +12086,21 @@ impl Pair<'_> {
                 r.0 == 0 && r.2 == 0
             } else {
                 r.0 == 4 && r.1 == (if le { (b,a) } else { (a,b) })
-                    && r.2 == (if next == self.count { 5int } else { 0 })
+                    && r.2 == (if done + 1 == self.count { 5int } else { 0 })
             }
         },
     ))]
-    fn relation(&self, op: u64, before: usize, body: usize, pos: usize, next: usize)
-        -> (u64, (Atom, Atom), u64, usize, u64) {
-        let (a,b) = self.at(pos);
-        let (_, [first, finish, left, right, incoming, tag]) = generated_body::omega_row([
-            op, self.left.reg as u64, self.bits as u64, before as u64, body as u64,
-            next as u64, self.count as u64, key(a).0, key(b).0,
-        ]);
+    fn relation(&self, op: u64, before: usize, body: usize, done: usize)
+        -> Option<(u64, (Atom, Atom), u64, usize, u64)> {
+        let mut request = [op, self.left.reg as u64, self.bits as u64, (before == body) as u64,
+            (self.count - done) as u64, self.count as u64, 3, 0];
+        if generated_body::omega_row(request).1[0] == 5 { return None; }
+        let (a,b) = self.at(done);
+        request[6] = key(a).0;
+        request[7] = key(b).0;
+        let [first, finish, left, right, incoming, tag] = generated_body::omega_row(request).1;
         let source = [a,b];
-        (first, (source[left as usize],source[right as usize]), finish, incoming as usize, tag)
+        Some((first, (source[left as usize],source[right as usize]), finish, incoming as usize, tag))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -12115,7 +12133,7 @@ impl Pair<'_> {
         -> Result<(), RelationError>
     {
         let mut done = 0;
-        let mut prior = None;
+        let mut prior = Atom::Const(0);
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -12127,20 +12145,19 @@ impl Pair<'_> {
                     host.bindings(), host.equations(), old(equal)@, old(ordered)@,
                     equal@, ordered@, done as int, self.count as int)),
                 verus_proof_expr!(op != 3 && self.bits > 64 && done > 0 ==>
-                    prior == Some(host.bindings()[done-1].2)),
+                    prior == host.bindings()[done-1].2),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
-            let (_, next, _, pos) = formal(self.count, done, false);
-            if next == 0 { return Ok(()); }
-            let (first, pair, finish, incoming, tag) = self.relation(op, before, body, pos, next);
+            let Some((first, pair, finish, incoming, tag)) = self.relation(op, before, body, done)
+                else { return Ok(()); };
             let zero = Atom::Const(0);
             match first {
                 0 => return Err(RelationError::Computed),
                 1 => ordered.push(pair),
                 2 | 3 => equal.push(host.equation(pair, first == 3)),
                 4 => {
-                    let carry = [zero,prior.unwrap_or(zero)][incoming];
+                    let carry = [zero,prior][incoming];
                     let high = decode_node(tag, pair.0, pair.1, carry, zero);
                     #[cfg(verus_keep_ghost)]
                     let bindings: Ghost<Seq<(Node,Option<u16>,Atom)>> = verus_exec_expr!(Ghost(host.bindings()));
@@ -12148,22 +12165,24 @@ impl Pair<'_> {
                         Ok(word) => word,
                         Err(e) => return Err(RelationError::Host(e)),
                     };
-                    prior = Some(word);
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         let a = if op == 1 { self.left } else { self.right };
                         let b = if op == 1 { self.right } else { self.left };
+                        assert(bindings@.len() == done);
+                        assert(carry == if done == 0 { Atom::Const(0) } else { bindings@.last().2 });
                         extend_borrows(a,b,bindings@,high,word);
                     }
+                    prior = word;
                 }
                 _ => unreachable!(),
             }
             match finish {
                 0 => {}
-                5 => ordered.push((prior.unwrap(), zero)),
+                5 => ordered.push((prior, zero)),
                 _ => unreachable!(),
             }
-            done = next;
+            done += 1;
         }
     }
 }
