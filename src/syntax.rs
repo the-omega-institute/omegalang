@@ -12164,7 +12164,7 @@ impl Pair<'_> {
     {
         let mut input = [op, self.left.reg as u64, self.bits as u64,
             (before == body) as u64, done as u64, self.count as u64, 0, 0];
-        let [read, ..] = generated_body::omega_relation(input).1;
+        let read = generated_body::omega_relation(input).1[0];
         if read == 0 { return None; }
         let (a, b) = self.at(done);
         input[6] = key(a).0;
