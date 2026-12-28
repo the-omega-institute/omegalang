@@ -33,7 +33,7 @@ pub(crate) enum SourceOutput {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn source_rendered(fs: &[BackendFunction], t: Templates, mode: RustFile, bytes: Seq<u8>) -> bool {
+    pub open spec fn source_rendered(fs: &[Compiled], t: Templates, mode: RustFile, bytes: Seq<u8>) -> bool {
         finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t),seq![],bytes)
     }
 
@@ -41,11 +41,10 @@ verus! {
     // the driver cannot assign ordinals using a second enumeration of names.
     #[verifier::prophetic]
     #[verifier::opaque]
-    spec fn translation(fs: &[BackendFunction], exports: Seq<Compiled>, p: Templates, t: Templates,
+    spec fn translation(fs: &[Compiled], exports: Seq<Compiled>, p: Templates, t: Templates,
                          genesis: Seq<u8>, tactic: Seq<u8>, files: SourceFiles) -> bool {
-        &&& 0 < fs.len() == exports.len()
+        &&& 0 < fs.len() && fs@ == exports
         &&& files.len() == 5
-        &&& forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(&exports[i])
         &&& forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p,i) && generated_at(t,i)
         &&& files[0].0 == 4 && files[1].0 == 5
         &&& complete_proofs(p,fs,genesis,tactic,files[0].1@,files[1].1@)
@@ -57,7 +56,7 @@ verus! {
     #[verifier::prophetic]
     #[verifier::opaque]
     spec fn delivered(exports: Seq<Compiled>, genesis: Seq<u8>, tactic: Seq<u8>, files: SourceFiles) -> bool {
-        exists|fs: &[BackendFunction], p: Templates, t: Templates|
+        exists|fs: &[Compiled], p: Templates, t: Templates|
             #[trigger] translation(fs,exports,p,t,genesis,tactic,files)
     }
 
@@ -72,7 +71,6 @@ impl OutputPlan {
     // Produce one complete output before the host requests another writer.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires *old(at) <= 4,
-            forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source),
             match self.writer_at(*old(at)) {
                 Some(Writer::Rust(slot,_)) => slot < 10 && valid_functions(fs),
                 _ => true,
@@ -92,7 +90,7 @@ impl OutputPlan {
             _ => false,
         },
     ))]
-    pub(crate) fn render_next(&self, at: &mut usize, fs: &[BackendFunction<'_>],
+    pub(crate) fn render_next(&self, at: &mut usize, fs: &[Compiled],
         p: &ProofTemplates, t: &RustTemplates, genesis: &[u8], tactic: &[u8])
         -> Result<Option<SourceOutput>,TranslationError>
     {
@@ -135,17 +133,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
         Ok(table) => table,
         Err(e) => return Err(TranslationError::Parse(e)),
     };
-    let units = backend_functions(&functions);
-    let fs = units.as_slice();
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|i:int| 0 <= i < fs.len() implies #[trigger] fs[i].from_definition(fs[i].source) by {
-            assert(units@[i].from_definition(&functions@[i]));
-        }
-        assert forall|i:int| 0 <= i < fs.len() implies #[trigger] fs[i].from_definition(&ordered@[i]) by {
-            assert(units@[i].from_definition(&functions@[i]));
-        }
-    }
+    let fs = functions.as_slice();
     let plan = outputs(true,false,false,fs.len()).unwrap();
     let mut at = 0;
     let p = proof_templates();
@@ -155,10 +143,8 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             at <= 4,
-            verus_proof_expr!(0 < fs.len() == ordered@.len()),
-            verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(&ordered@[i])),
+            verus_proof_expr!(0 < fs.len() && fs@ == ordered@),
             verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
-            verus_proof_expr!(forall|i:int| 0 <= i < fs.len() ==> #[trigger] fs[i].from_definition(fs[i].source)),
             verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
             verus_proof_expr!(plan.writers[0] == Some(Writer::Proof(ProofFiles { target:4, script:5, certificate:6 }))),
             verus_proof_expr!(plan.writers[1] == Some(Writer::Rust(2usize,RustFile::Module))),

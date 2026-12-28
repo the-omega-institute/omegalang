@@ -204,7 +204,7 @@ pub(crate) fn templates() -> &'static column::RustTemplates {
 }
 
 #[cfg(test)]
-pub fn file(fs: &[column::BackendFunction<'_>], mode: RustFile) -> String {
+pub fn file(fs: &[column::Compiled], mode: RustFile) -> String {
     let mut code = Vec::new();
     crate::emit::check_layout(column::write_file(&mut code, templates(), fs, mode));
     String::from_utf8(code).expect("invalid Rust file")
@@ -217,14 +217,12 @@ pub fn source(functions: &[Function]) -> String {
 
 #[cfg(test)]
 pub fn render(functions: &[Function], module: bool) -> String {
-    let fs: Vec<_> = functions.iter().map(Function::backend).collect();
-    file(&fs, if module { RustFile::Module } else { RustFile::Program })
+    file(functions, if module { RustFile::Module } else { RustFile::Program })
 }
 
 #[cfg(test)]
 pub fn driver(functions: &[Function]) -> String {
-    let fs: Vec<_> = functions.iter().map(Function::backend).collect();
-    file(&fs, RustFile::Driver)
+    file(functions, RustFile::Driver)
 }
 
 // verus-boundary aabc65adb633be278b9a4b7c288173d0ba794e954433f847180dfce3c49451b3 Apply the checked range cursor to sampled arguments and follow predicate borrow links.

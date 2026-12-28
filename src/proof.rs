@@ -17,23 +17,18 @@ pub(crate) fn input_ranges(f: &Function) -> Vec<Interval> {
     column::premise_ranges(f.inputs, &f.requires)
 }
 
-// verus-boundary 7d39c8d1531bf43063e730b226145cef079ff196405e8d19fe4a7f503d433726 Resolve an initial bound without assuming that the success branch executes.
-pub(crate) fn interval(x: Atom, f: &column::BackendFunction, limits: &[Interval]) -> Interval {
-    column::validation_limit(x, &column::premise_ranges(f.inputs, f.pre), limits).expect("known earlier node")
+// verus-boundary 64c7b19b8ab940b55d3d0dad3d27dd348491dcc9e5e2a6ecf61ddcaee41490e7 Resolve an initial bound without assuming that the success branch executes.
+pub(crate) fn interval(x: Atom, f: &Function, limits: &[Interval]) -> Interval {
+    column::validation_limit(x, &input_ranges(f), limits).expect("known earlier node")
 }
 
-// verus-boundary 5ed04745fee49d4e552ebae0ada2a24aa8fe8e2e948297c2a652cbe00e712be1 Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.
+// verus-boundary c4da4fd50be156ffa9d053f853fdd10782f4065a3ab6396f4aa156a9fb1763b8 Preserve SSA, input bounds and ordered check reasons at the validator and format the first failure.
 pub fn validate(f: &Function) -> Result<()> {
-    validate_unit(&f.backend())
-}
-
-// verus-boundary 5f2c71be69c6ac281f93a719f9c72cc846bde77cffe7b7d1f6f792f48de56868 Check the borrowed function without rebuilding its tables.
-pub(crate) fn validate_unit(f: &column::BackendFunction) -> Result<()> {
     f.validate().map_err(|e| validation_error(f, e))
 }
 
-// verus-boundary 534b4955cfc3ed2dc6f26aff90a6a76d62ebbed02beacfac45a6f2db536a418b Resolve the first failing check against the original ordered diagnostic table.
-fn validation_error(f: &column::BackendFunction, error: column::ValidationError) -> String {
+// verus-boundary 21d3592d300030fba99aaa24c3e67e275249cb84524532b68bb803eadb7e5209 Resolve the first failing check against the original ordered diagnostic table.
+fn validation_error(f: &column::Compiled, error: column::ValidationError) -> String {
     use column::ValidationError::*;
     match error {
         Size => format!("CAPACITY: SSA node {}", crate::front::SSA_NODES),
@@ -59,26 +54,21 @@ pub(crate) fn templates() -> &'static column::ProofTemplates {
     TABLE.get_or_init(column::proof_templates)
 }
 
-// verus-boundary 4403b3903dde59ef12fc072a686e0d7a825a3ddd5957a8f959980bbde71e2966 Format the first failure against the same definition table.
-pub(crate) fn unit_error(units: &[column::BackendFunction<'_>], error: column::UnitError) -> String {
+// verus-boundary b1b4e23d11492155f7073bf969d7896e6d2507480b0a3397a3bd47eba5317001 Format the first failure against the same definition table.
+pub(crate) fn unit_error(functions: &[column::Compiled], error: column::UnitError) -> String {
     match error {
         column::UnitError::Pair(err) => pair_error(err),
-        column::UnitError::Invalid(i, err) => validation_error(&units[i], err),
-        column::UnitError::Row(i, err) => row_error(&units[i].source.name, err),
-        column::UnitError::Block(i, err) => block_error(&units[i].source.name, err),
+        column::UnitError::Invalid(i, err) => validation_error(&functions[i], err),
+        column::UnitError::Row(i, err) => row_error(&functions[i].name, err),
+        column::UnitError::Block(i, err) => block_error(&functions[i].name, err),
     }
 }
 
 #[cfg(test)]
-pub fn generate(genesis: &str, units: &[column::BackendFunction]) -> Result<(String, String)> {
-    let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, units)
-        .map_err(|e| unit_error(units, e))?;
+pub fn emit(genesis: &str, functions: &[Function]) -> Result<(String, String)> {
+    let pair = column::write_proofs(templates(), genesis.as_bytes(), TACTIC, functions)
+        .map_err(|e| unit_error(functions, e))?;
     proof_text(pair)
-}
-
-#[cfg(test)]
-pub fn emit(genesis: &str, funcs: &[Function]) -> Result<(String, String)> {
-    generate(genesis, &column::backend_functions(funcs))
 }
 
 // Read exactly the function's arity. Decoding a Vec first would let one
@@ -181,10 +171,10 @@ pub fn read_replay(
         .map_err(|e| failure.unwrap_or_else(|| format!("INVALID_INPUT: replay {e}")))
 }
 
-// verus-boundary 4a8ee051360bd3fa14284bdf937bb66642210d20b29c5081afb3206ca454bd2a Check the batch range and request another part only after the consumer accepts this one
+// verus-boundary 3082fb86f3b67f500397ca0fcff8fbc44eec71f475d73706dfbdb82396254ae0 Check the batch range and request another part only after the consumer accepts this one
 pub fn replay(
     genesis: &str,
-    f: &column::BackendFunction,
+    f: &column::Compiled,
     rows: &[Vec<u64>],
     start: usize,
     mut consume: impl FnMut(usize, (String, String)) -> Result<()>,

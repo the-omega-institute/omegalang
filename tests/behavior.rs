@@ -964,18 +964,18 @@ fn validation_stops_at_the_first_failed_pass_and_only_then_exposes_its_error() {
         };
         let limit = if mask & 16 != 0 { 6 } else { 7 };
         let mut bounds = [Interval { lo: 0, hi: 99 }];
-        let got = column::BackendFunction {
-            nodes: &[predicate, body],
-            guard: &[(Param(0), Const(7))],
-            fallback: &[Param(0)],
+        let got = column::Compiled {
+            nodes: vec![predicate, body],
+            guard: vec![(Param(0), Const(7))],
+            fallback: vec![Param(0)],
             predicate_len: 1,
-            post: &[equality(1)],
-            otherwise: &[equality(2)],
-            checks: &[
+            post: vec![equality(1)],
+            otherwise: vec![equality(2)],
+            checks: vec![
                 ((Param(0), Const(7)), Width),
                 ((Param(0), Const(limit)), Width),
             ],
-            ..front::Function::default().backend()
+            ..front::Function::default()
         }.validation_run(&mut bounds);
         let expected = match mask.trailing_zeros() {
             0 | 1 => Err(Post),
@@ -999,17 +999,16 @@ fn validation_checks_both_contracts_even_when_the_witness_cannot_distinguish_the
         ensures result.0==false ==> (exists i in 0..2 => s[i]<d[i]) && result.1==s
         { if s>=d { return (true,s); } else { return (false,s); } }";
     let fs = front::parse(src).unwrap();
-    assert_eq!(fs[0].backend().validate(), Ok(()));
+    assert_eq!(fs[0].validate(), Ok(()));
     let templates = column::proof_templates();
     for (from, to, input, branch) in [
         ("result.1[i]==s[i]", "result.1[i]==d[i]", [3,2,1,2], true),
         ("result.1==s", "result.1==d", [3,2,1,3], false),
     ] {
         let wrong = front::parse(&src.replace(from, to)).unwrap();
-        let units = column::backend_functions(&wrong);
         assert_eq!(native::interpret(&wrong[0], &input).unwrap(), (branch, vec![3,2]));
-        assert_eq!(units[0].validate(), Err(Post));
-        assert!(matches!(column::write_proofs(&templates, b"", b"", &units),
+        assert_eq!(wrong[0].validate(), Err(Post));
+        assert!(matches!(column::write_proofs(&templates, b"", b"", &wrong),
                          Err(UnitError::Invalid(0, Post))));
     }
 }
@@ -1023,11 +1022,10 @@ fn proof_writer_refuses_underflow_even_if_the_witness_can_subtract() {
          ensures result==select(x<=1,x,1)-1 { return select(x<=1,x,1)-1; }",
     )
     .unwrap();
-    let units = column::backend_functions(&fs);
     let table = column::proof_templates();
-    assert!(column::write_proofs(&table, b"", b"", &units[..1]).is_ok());
+    assert!(column::write_proofs(&table, b"", b"", &fs[..1]).is_ok());
     assert!(matches!(
-        column::write_proofs(&table, b"", b"", &units),
+        column::write_proofs(&table, b"", b"", &fs),
         Err(UnitError::Invalid(1, ValidationError::Node(1, 2)))
     ));
 }
@@ -1035,17 +1033,13 @@ fn proof_writer_refuses_underflow_even_if_the_witness_can_subtract() {
 #[test]
 fn proof_writer_preserves_the_first_failure_among_matching_bodies() {
     use column::{UnitError, ValidationError};
-    let fs = front::parse(
-        "fn safe(x:U64)->U64 witness(x=1) requires 1<=x ensures result==x-1 {return x-1;}
-         fn bad(x:U64)->U64 witness(x=1) requires 0<=x ensures result==x-1 {return x-1;}",
-    )
-    .unwrap();
+    let source = "fn f(x:U64)->U64 witness(x=1) requires 1<=x ensures result==x-1 {return x-1;}";
+    let invalid = source.replace("1<=x", "0<=x");
     let table = column::proof_templates();
     for first in 0..=2 {
-        let mut units = vec![fs[0].backend(), fs[0].backend(), fs[0].backend()];
-        for item in &mut units[first..] {
-            *item = fs[1].backend();
-        }
+        let units: Vec<_> = (0..3).map(|i| {
+            front::parse(if i < first { source } else { &invalid }).unwrap().remove(0)
+        }).collect();
         assert!(matches!(
             column::write_proofs(&table, b"", b"", &units),
             Err(UnitError::Invalid(i, ValidationError::Node(0, 2))) if i == first
@@ -1067,13 +1061,13 @@ fn validation_reads_every_operand_but_skips_unused_slots() {
         };
         let good = [Const(7),Const(2),Const(1),Const(5)];
         f.nodes = vec![node(good)];
-        assert_eq!(f.backend().validate(),Ok(()));
+        assert_eq!(f.validate(),Ok(()));
         for slot in 0..len {
             for missing in [Param(0),Param(usize::MAX),Temp(0),Temp(usize::MAX)] {
                 let mut args = good;
                 args[slot] = missing;
                 f.nodes[0] = node(args);
-                assert_eq!(f.backend().validate(),Err(ValidationError::Node(0,4)),
+                assert_eq!(f.validate(),Err(ValidationError::Node(0,4)),
                     "code={code} slot={slot} missing={missing:?}");
             }
         }
@@ -1090,15 +1084,15 @@ fn validation_checks_both_arms_and_carry_before_using_evidence() {
         ..Default::default()
     };
     f.checks.push(((Temp(2),Const(3)),column::Origin::Width));
-    assert_eq!(f.backend().validate(),Ok(()));
+    assert_eq!(f.validate(),Ok(()));
     f.nodes[2] = Select { left: Const(1), right: Const(2), yes: Temp(1), no: Param(1) };
-    assert_eq!(f.backend().validate(),Err(Node(2,4)));
+    assert_eq!(f.validate(),Err(Node(2,4)));
     f.nodes[1] = Limb { op: Sub, x: Temp(0), y: Temp(0), carry: Temp(1), high: true };
-    assert_eq!(f.backend().validate(),Err(Node(1,4)));
+    assert_eq!(f.validate(),Err(Node(1,4)));
     f.nodes[1] = Limb { op: Sub, x: Temp(0), y: Temp(0), carry: Const(2), high: true };
-    assert_eq!(f.backend().validate(),Err(Node(1,3)));
+    assert_eq!(f.validate(),Err(Node(1,3)));
     f.nodes[0] = Binary(Sub,Param(1),Param(1));
-    assert_eq!(f.backend().validate(),Err(Node(0,4)));
+    assert_eq!(f.validate(),Err(Node(0,4)));
 }
 
 #[test]
@@ -1115,13 +1109,13 @@ fn exact_subtraction_reads_operand_identity_before_looking_for_a_summand() {
                      ((Temp(4),Const(9)),Width)],
         ..Default::default()
     };
-    assert_eq!(f.backend().validate(),Ok(()));
+    assert_eq!(f.validate(),Ok(()));
     f.nodes[1] = Binary(Sub,Temp(0),Const(0));
-    assert_eq!(f.backend().validate(),Err(Check(0)));
+    assert_eq!(f.validate(),Err(Check(0)));
     f.nodes[1] = Binary(Sub,Temp(0),Param(1));
-    assert_eq!(f.backend().validate(),Err(Node(1,2)));
+    assert_eq!(f.validate(),Err(Node(1,2)));
     f.nodes[1] = Binary(Sub,Temp(1),Temp(1));
-    assert_eq!(f.backend().validate(),Err(Node(1,4)));
+    assert_eq!(f.validate(),Err(Node(1,4)));
 }
 
 #[test]
@@ -1131,14 +1125,14 @@ fn validation_admits_sizes_and_witness_before_allocating_ranges() {
     let mut f = front::Function {
         nodes: vec![node; 4097], inputs: usize::MAX, ..Default::default()
     };
-    assert_eq!(f.backend().validate(), Err(Size));
+    assert_eq!(f.validate(), Err(Size));
     f.nodes.pop();
-    assert_eq!(f.backend().validate(), Err(Witness));
+    assert_eq!(f.validate(), Err(Witness));
     f.inputs = 1;
     f.witness.push(3);
-    assert_eq!(f.backend().validate(), Ok(()));
+    assert_eq!(f.validate(), Ok(()));
     f.nodes.push(node);
-    assert_eq!(f.backend().validate(), Err(Size));
+    assert_eq!(f.validate(), Err(Size));
 }
 
 #[test]
@@ -1155,14 +1149,14 @@ fn validation_keeps_the_sample_domain_when_only_success_is_narrow() {
     let expected = [Interval { lo: 5, hi: 255 }, Interval { lo: 5, hi: 255 },
                     Interval { lo: 0, hi: 250 }];
     assert_eq!(proof::input_ranges(&f), expected);
-    assert_eq!(f.backend().validate(), Ok(()));
+    assert_eq!(f.validate(), Ok(()));
     assert_eq!(proof::input_ranges(&f), expected);
     f.fallback.clear();
-    assert_eq!(f.backend().validate(), Err(Check(0)));
+    assert_eq!(f.validate(), Err(Check(0)));
     f.requires.push((Param(1), Const(4)));
     let raw = proof::input_ranges(&f);
     assert_eq!(raw[1], Interval { lo: 5, hi: 4 });
-    assert_eq!(proof::interval(Param(1), &f.backend(), &[]), Interval { lo: 0, hi: u64::MAX });
+    assert_eq!(proof::interval(Param(1), &f, &[]), Interval { lo: 0, hi: u64::MAX });
 }
 
 #[test]
@@ -1202,7 +1196,7 @@ fn equal_witness_does_not_reverse_a_subtraction_or_a_call() {
             requires {relation} ensures result==x-y {{return x-y;}}");
         let mut f = front::parse(&source).unwrap().remove(0);
         let accepted = if safe { Ok(()) } else { Err(ValidationError::Node(0,2)) };
-        assert_eq!(f.backend().validate(),accepted);
+        assert_eq!(f.validate(),accepted);
         let (x,y) = (Param(0),Param(1));
         f.nodes.clear();
         f.post.clear();
@@ -1211,7 +1205,7 @@ fn equal_witness_does_not_reverse_a_subtraction_or_a_call() {
             for (pair,ok) in [((x,y),!safe),((y,x),safe)] {
                 f.checks = vec![(pair,origin)];
                 let want = if ok { Ok(()) } else { Err(ValidationError::Check(0)) };
-                assert_eq!(f.backend().validate(),want);
+                assert_eq!(f.validate(),want);
             }
         }
     }
@@ -1493,7 +1487,7 @@ fn single_replay(
     genesis: &str, f: &front::Function, rows: &[Vec<u64>], start: usize,
 ) -> Result<(String, String)> {
     let mut part = None;
-    proof::replay(genesis, &f.backend(), rows, start, |first, pair| {
+    proof::replay(genesis, &f, rows, start, |first, pair| {
         assert_eq!(first, start);
         assert!(part.replace(pair).is_none());
         Ok(())
@@ -1817,8 +1811,8 @@ fn shared_order_prefix_produces_one_borrow_chain_per_distinct_step() {
     let f = front::parse(src).unwrap().remove(0);
     proof::validate(&f).unwrap();
     let mut circuit = finite::Circuit::default();
-    circuit.lower(&f.backend()).unwrap();
-    let rows = circuit.order_bits(&f.backend()).unwrap();
+    circuit.lower(&f).unwrap();
+    let rows = circuit.order_bits(&f).unwrap();
     assert_eq!(rows.len(), 128);
     for (i, row) in rows.iter().enumerate() {
         let bit = 3 + (i % 64) as u16;
@@ -1915,7 +1909,7 @@ fn subtracting_a_range_keeps_the_overflow_at_its_lower_endpoint() {
     let bad = take(u64::MAX);
     assert_eq!(native::interpret(&bad, &[5]).unwrap(), (true, vec![u64::MAX]));
     assert!(native::interpret(&bad, &[0]).is_err());
-    assert_eq!(bad.backend().validate(), Err(column::ValidationError::Node(1,1)));
+    assert_eq!(bad.validate(), Err(column::ValidationError::Node(1,1)));
     assert_eq!(circuit_flags(&bad, &[0]), (true,true,true));
 
     let good = take(u64::MAX - 5);
@@ -2173,7 +2167,7 @@ fn input_ranges_keep_expired_rows_and_check_both_arithmetic_limits() {
         ensures result.0==false ==> (exists i in 0..1 => last<tick) && result.1==[0,0]
         {if last>=tick {return (true,[tick-5,tick+5]);} else {return (false,[0,0]);}}";
     let f = front::parse(src).unwrap().remove(0);
-    assert_eq!(proof::interval(Param(1), &f.backend(), &[]), Interval { lo: 5, hi: 255 });
+    assert_eq!(proof::interval(Param(1), &f, &[]), Interval { lo: 5, hi: 255 });
     let sample = native::sampler(&f);
     assert_eq!(sample(2, &mut 17).unwrap(), [255,255,250]);
     proof::validate(&f).unwrap();
@@ -2255,7 +2249,7 @@ fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
         }
         for (i,row) in distances.iter().enumerate() {
             for (j,&dist) in row.iter().enumerate() {
-                let result = f.backend().order_path(Param(i),Param(j));
+                let result = f.order_path(Param(i),Param(j));
                 if (2..4).contains(&dist) {
                     let path = result.unwrap();
                     assert_eq!((path[0],path[dist],path.len()),(Param(i),Param(j),dist+1));
@@ -2268,11 +2262,11 @@ fn order_paths_match_all_four_input_graphs_and_break_ties_by_source_order() {
     }
     let [a,b,c,d] = [Param(0),Param(1),Param(2),Param(3)];
     f.requires = vec![(a,c),(a,b),(b,d),(a,b),(c,d)];
-    assert_eq!(f.backend().order_path(a,d),Some(vec![a,c,d]));
+    assert_eq!(f.order_path(a,d),Some(vec![a,c,d]));
     f.requires.swap(0,1);
-    assert_eq!(f.backend().order_path(a,d),Some(vec![a,b,d]));
+    assert_eq!(f.order_path(a,d),Some(vec![a,b,d]));
     f.requires = vec![(a,b),(a,c),(b,c),(c,d)];
-    assert_eq!(f.backend().order_path(a,d),Some(vec![a,c,d]));
+    assert_eq!(f.order_path(a,d),Some(vec![a,c,d]));
 
     // The first queued input has no outgoing edge. The second must
     // restart its own edge cursor, and guards must follow premises.
@@ -2327,11 +2321,11 @@ fn order_paths_use_directed_parameter_edges_and_preserve_the_filter() {
         ensures result==last-first {return last-first;}";
     let mut f = front::parse(src).unwrap().remove(0);
     let [a, b, c] = [Param(0), Param(1), Param(2)];
-    let path = |f: &front::Function| f.backend().order_path(a, c);
+    let path = |f: &front::Function| f.order_path(a, c);
     let original = f.requires.clone();
     assert_eq!(path(&f), Some(vec![a,b,c]));
-    assert_eq!(f.backend().order_path(c, a), None);
-    assert_eq!(f.backend().order_path(b, b), None);
+    assert_eq!(f.order_path(c, a), None);
+    assert_eq!(f.order_path(b, b), None);
     proof::validate(&f).unwrap();
     let bundle = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
@@ -2367,9 +2361,9 @@ fn proof_targets_preserve_mixed_sources_and_project_only_adjacent_steps() {
         checks: vec![((b,d),Origin::Width),((a,c),Origin::Call),((a,d),Origin::Call)],
         ..front::Function::default()
     };
-    assert_eq!(f.backend().proof_targets(true), [(b,a)]);
-    assert_eq!(f.backend().proof_targets(false), [(a,d),(a,c),(a,d)]);
-    let path = f.backend().order_path(a,d).unwrap();
+    assert_eq!(f.proof_targets(true), [(b,a)]);
+    assert_eq!(f.proof_targets(false), [(a,d),(a,c),(a,d)]);
+    let path = f.order_path(a,d).unwrap();
     assert_eq!(column::chain_span(&path,0),Some(((a,a,b),1)));
     assert_eq!(column::chain_span(&path,1),Some(((a,b,c),2)));
     assert_eq!(column::chain_span(&path,2),Some(((a,c,d),3)));
@@ -2377,9 +2371,9 @@ fn proof_targets_preserve_mixed_sources_and_project_only_adjacent_steps() {
         assert_eq!(column::chain_span(p,i),None);
     }
     f.requires.push((a,Const(0)));
-    assert!(f.backend().proof_targets(true).is_empty());
+    assert!(f.proof_targets(true).is_empty());
     f.nodes.clear();
-    assert_eq!(f.backend().proof_targets(false), [(a,c),(a,d)]);
+    assert_eq!(f.proof_targets(false), [(a,c),(a,d)]);
 }
 
 #[test]
@@ -2398,9 +2392,9 @@ fn order_targets_join_success_edges_without_restricting_fallback() {
             ensures result.0==false ==> (exists i in 0..1 => {failure}) && result.1==0
             {{if {guard} {{return (true,d-a);}} else {{return (false,0);}}}}");
         let f = front::parse(&src).unwrap().remove(0);
-        assert_eq!(f.backend().proof_targets(false), [(a,d)]);
-        assert_eq!(f.backend().order_path(a, d), Some(vec![a,b,c,d]));
-        assert_eq!(f.backend().order_path(d, a), None);
+        assert_eq!(f.proof_targets(false), [(a,d)]);
+        assert_eq!(f.order_path(a, d), Some(vec![a,b,c,d]));
+        assert_eq!(f.order_path(d, a), None);
         assert!(!f.requires.contains(&(a,d)));
         proof::validate(&f).unwrap();
         let bundle = finite::encode(&f).unwrap();
@@ -2425,7 +2419,7 @@ fn order_targets_include_call_checks_without_arithmetic_and_reject_reversed_edge
         {if b<=c {return (true,echo(a,c));} else {return (false,0);}}";
     let f = front::parse(src).unwrap().pop().unwrap();
     assert!(f.nodes.is_empty());
-    assert_eq!(f.backend().proof_targets(false), [(Param(0),Param(2))]);
+    assert_eq!(f.proof_targets(false), [(Param(0),Param(2))]);
     proof::validate(&f).unwrap();
     let b = finite::encode(&f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
@@ -2480,29 +2474,29 @@ fn order_paths_leave_direct_guard_and_interval_proofs_alone() {
         f.requires.extend(premises);
         f.guard = guard;
         if !f.guard.is_empty() {
-            assert_eq!(f.backend().order_path(a, c), Some(vec![a,b,c]));
+            assert_eq!(f.order_path(a, c), Some(vec![a,b,c]));
             f.fallback = vec![Const(0)];
         }
-        assert_eq!(f.backend().order_path(a, c), None);
+        assert_eq!(f.order_path(a, c), None);
         proof::validate(&f).unwrap();
         f.fallback.clear();
     }
     f.requires = vec![(a,b),(b,c),(b,Const(2)),(Const(2),b)];
-    assert_eq!(f.backend().order_path(a, c), Some(vec![a,b,c]));
+    assert_eq!(f.order_path(a, c), Some(vec![a,b,c]));
     proof::validate(&f).unwrap();
 }
 
 #[test]
 fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
     use column::{Atom::*, Interval, Node::*, Op::*, Origin::Width, ValidationError::*,
-                 ValidationScope, BackendFunction};
+                 ValidationScope, Compiled};
     let max = u64::MAX;
     let cap = |hi| Interval { lo: 0, hi };
     let (x,y,carry) = (Param(0),Param(1),Param(2));
     let exact = |node,a,b,c,pre: &[column::Edge],expected: std::result::Result<Interval,u64>| {
         let run = |lo,hi| {
             let checks = [((Const(lo),Temp(0)),Width),((Temp(0),Const(hi)),Width)];
-            BackendFunction { nodes: &[node],pre,checks: &checks,..front::Function::default().backend() }
+            Compiled { nodes: vec![node],requires: pre.to_vec(),checks: checks.to_vec(),..front::Function::default() }
                 .validation_run(&mut [a,b,cap(c)])
         };
         match expected {
@@ -2592,15 +2586,15 @@ fn arithmetic_limits_cover_flags_extremes_and_operand_identity() {
 
 #[test]
 fn validation_low_word_needs_the_same_cleared_borrow_after_the_guard() {
-    use column::{Atom::*,BackendFunction,Interval,Node::Limb,Op::*,Origin::Width,ValidationError::Check};
+    use column::{Atom::*,Compiled,Interval,Node::Limb,Op::*,Origin::Width,ValidationError::Check};
     let (x,y,bit) = (Param(0),Param(1),Param(2));
     let flag = Limb { op: Sub, x, y, carry: bit, high: true };
     let low = |x,y,carry| Limb { op: Sub, x, y, carry, high: false };
     let guarded = |second,prefix,cap| {
         let mut inputs = [Interval { lo: 0,hi: 7 },Interval { lo: 0,hi: 7 },Interval { lo: 0,hi: 1 }];
-        BackendFunction {
-            nodes: &[flag,second], guard: &[(Temp(0),Const(0))], fallback: &[x], predicate_len: prefix,
-            checks: &[((Temp(1),Const(cap)),Width)], ..front::Function::default().backend()
+        Compiled {
+            nodes: vec![flag,second], guard: vec![(Temp(0),Const(0))], fallback: vec![x], predicate_len: prefix,
+            checks: vec![((Temp(1),Const(cap)),Width)], ..front::Function::default()
         }.validation_run(&mut inputs)
     };
     // x=7, y=0, bit=0 reaches 7. No smaller cap holds.
@@ -2728,15 +2722,14 @@ fn isolated_rewrite_matches_the_full_compilers_five_texts() {
     use column::RustFile::*;
     let source = include_str!("../bootstrap/rewrite.omega");
     let fs = front::parse(source).unwrap();
-    let units = column::backend_functions(&fs);
-    let (mm0,mm1) = proof::generate("", &units).unwrap();
+    let (mm0,mm1) = proof::emit("", &fs).unwrap();
     let isolated = column::translate_module(source,&front::WORDS,front::Messages,
         b"",include_bytes!("../tactics/omega_norm.mm1")).unwrap();
     let expected = [
         ("target.mm0",mm0), ("proof.mm1",mm1),
-        ("module.rs",native::file(&units,Module)),
-        ("driver.rs",native::file(&units,Driver)),
-        ("impl.rs",native::file(&units,Program)),
+        ("module.rs",native::file(&fs,Module)),
+        ("driver.rs",native::file(&fs,Driver)),
+        ("impl.rs",native::file(&fs,Program)),
     ];
     assert_eq!(isolated.len(), expected.len());
     for ((slot,bytes),(name,text)) in isolated.into_iter().zip(expected) {
@@ -2763,31 +2756,26 @@ fn isolated_translation_propagates_the_first_parse_or_witness_failure() {
         if e == front::parse(&unfinished).unwrap_err()));
 
     let defs = front::parse(&format!("{good} {bad}")).unwrap();
-    let units = column::backend_functions(&defs);
-    let plan = column::outputs(true, false, false, units.len()).unwrap();
+    let plan = column::outputs(true, false, false, defs.len()).unwrap();
     let mut at = 0;
-    assert!(matches!(plan.render_next(&mut at,&units,proof::templates(),native::templates(),b"",b""),
+    assert!(matches!(plan.render_next(&mut at,&defs,proof::templates(),native::templates(),b"",b""),
         Err(column::TranslationError::Proof(column::UnitError::Row(1,_)))));
     assert_eq!(at, 0);
 }
 
 #[test]
 fn shared_rust_writer_applies_the_byte_limit_before_advancing() {
-    let source = "fn n(x:U64)->U64 witness(x=1) requires x<=1 ensures result==x {return x;}";
-    let mut f = front::parse(source).unwrap().remove(0);
-    let mut last = front::parse(source).unwrap().remove(0);
+    let definition = |name: &str| front::Function { name: name.into(), ..Default::default() };
     let count = 256;
-    let base: Vec<_> = (0..count).map(|_| f.backend()).collect();
+    let base: Vec<_> = (0..count).map(|_| definition("n")).collect();
     let room = column::OUTPUT_BYTES - native::file(&base, column::RustFile::Driver).len();
-    f.name = "n".repeat(1 + room / count);
-    last.name = format!("{}{}", f.name, "n".repeat(room % count));
+    let name = "n".repeat(1 + room / count);
+    let last = format!("{name}{}", "n".repeat(room % count));
     let plan = column::outputs(true, false, false, count).unwrap();
     for extra in 0..=1 {
-        if extra == 1 {
-            last.name.push('n');
-        }
-        let units: Vec<_> = (1..count).map(|_| f.backend())
-            .chain(std::iter::once(last.backend())).collect();
+        let last_name = format!("{last}{}", "n".repeat(extra));
+        let units: Vec<_> = (1..count).map(|_| definition(&name))
+            .chain(std::iter::once(definition(&last_name))).collect();
         let mut at = 2;
         let result = plan.render_next(&mut at,&units,proof::templates(),native::templates(),b"",b"");
         if extra == 0 {
@@ -2805,20 +2793,18 @@ fn shared_rust_writer_applies_the_byte_limit_before_advancing() {
 }
 
 #[test]
-fn proof_units_keep_rust_definitions_and_driver_numbers_in_theorem_order() {
+fn ordered_ssa_keeps_rust_definitions_and_driver_numbers_in_theorem_order() {
     let mut fs = front::parse(ADD).unwrap();
     fs.reverse();
-    let units = column::backend_functions(&fs);
-    let (target, _) = proof::generate("", &units).unwrap();
+    let (target, _) = proof::emit("", &fs).unwrap();
     let plan = column::outputs(true, true, false, fs.len()).unwrap();
     let [_, lib, driver, program] = plan.writers.map(|w| match w.unwrap() {
-        column::Writer::Rust(_, mode) => native::file(&units, mode),
+        column::Writer::Rust(_, mode) => native::file(&fs, mode),
         column::Writer::Proof(_) => String::new(),
     });
     let mut positions = [0; 5];
     for (i, f) in fs.iter().enumerate() {
-        assert!(std::ptr::eq(units[i].source, f));
-        let bundle = finite::encode_unit(&units[i]).unwrap();
+        let bundle = finite::encode(f).unwrap();
         let (taken, result) = native::interpret(f, &f.witness).unwrap();
         assert_eq!(bundle.observe(&f.witness).unwrap(), (taken, result));
         omegamm0_core::verify_finite(&bundle.ocirc, &bundle.witness, &bundle.lrat).unwrap();
@@ -3210,7 +3196,7 @@ fn trace_history_keeps_full_literals_through_the_last_slot() {
     assert_eq!(column::trace_nodes(&nodes, 0).last().unwrap().record, 5);
     nodes.push(nodes[0]);
     let f = front::Function { inputs: 1, nodes, ..front::Function::default() };
-    assert!(matches!(f.backend().trace(), Err(column::ValidationError::Size)));
+    assert!(matches!(f.trace(), Err(column::ValidationError::Size)));
 }
 
 #[test]
@@ -4327,7 +4313,7 @@ fn statement_fields_preserve_kind_and_full_decimal_value() {
     }
     for n in [0, 127, 1 << 63, u64::MAX] {
         let f = front::Function { result: vec![Const(n)], ..Default::default() };
-        let value = f.backend().list_text(16, false, &[]).unwrap().0;
+        let value = f.list_text(16, false, &[]).unwrap().0;
         assert_eq!(value, format!("[{n}u64]").as_bytes());
     }
 }
@@ -4431,7 +4417,7 @@ fn rust_conditions_use_literal_endpoints_only_in_native_code() {
                 };
                 assert_eq!(bytes, expected.as_bytes());
                 let f = front::Function { requires: vec![(left, right)], ..Default::default() };
-                let list = f.backend().list_text(10, !spec, &f.requires);
+                let list = f.list_text(10, !spec, &f.requires);
                 assert_eq!(list, (spec || !limit).then(|| (format!("{x} <= {y}").into_bytes(), column::ListAction::Plain)));
             }
         }
@@ -4473,8 +4459,8 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                 }).collect::<Vec<_>>();
                 use column::ListAction::{Plain, Append};
                 let wanted = |action| (!native || !pieces.is_empty()).then(|| (pieces.join(" && ").into_bytes(),action));
-                assert_eq!(f.backend().list_text(10, native, &f.requires), wanted(Plain));
-                assert_eq!(f.backend().list_text(12, native, &f.requires), wanted(if native { Append(17) } else { Plain }));
+                assert_eq!(f.list_text(10, native, &f.requires), wanted(Plain));
+                assert_eq!(f.list_text(12, native, &f.requires), wanted(if native { Append(17) } else { Plain }));
                 let mut next = || column::list_next(10, &bounds, &[], size, &mut cursor, native);
                 for (n, index) in (0..size).filter(|i| !native || mask & (1<<i) != 0).enumerate() {
                     let ListRow::Item(i, sep, x, y) = next() else { panic!("missing item") };
@@ -4496,7 +4482,7 @@ fn rust_list_uses_the_active_length_and_the_same_items_for_equality_and_return()
         let f = front::Function {
             requires: pre.to_vec(), result: result.to_vec(), fallback: fallback.to_vec(), ..Default::default()
         };
-        String::from_utf8(f.backend().list_text(field, false, &f.requires).unwrap().0).unwrap()
+        String::from_utf8(f.list_text(field, false, &f.requires).unwrap().0).unwrap()
     };
     // xor_site has five outputs and no guard. Its last item must survive both writes.
     assert_eq!(list(10, &[]), "x[0] <= 7u64 && x[1] <= x[2]");
@@ -4524,7 +4510,7 @@ fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
     };
     let list = |field| {
         use column::ListAction::{Plain, Wrap};
-        let (bytes, action) = f.backend().list_text(field, false, &f.requires).unwrap();
+        let (bytes, action) = f.list_text(field, false, &f.requires).unwrap();
         assert_eq!(action, if field == 11 || field == 13 { Wrap(9) } else { Plain });
         String::from_utf8(bytes).unwrap()
     };
@@ -4537,7 +4523,7 @@ fn rust_list_fields_distinguish_sources_indices_and_wrappers() {
     assert_eq!(list(16), "[x[3], t2, t2, 9u64, x[7], t5, 6u64, x[0], 0u64, t10, 18446744073709551615u64]");
     assert_eq!(list(17), "[t2, x[3]]");
     for field in 14..=17 {
-        let empty = front::Function::default().backend().list_text(field, false, &[]).unwrap();
+        let empty = front::Function::default().list_text(field, false, &[]).unwrap();
         assert_eq!(empty.0, if field < 16 { "" } else { "[]" }.as_bytes());
     }
 }
@@ -4694,10 +4680,10 @@ fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
             ((Param(3), Const(u64::MAX-1)), column::Origin::Call)],
         ..front::Function::default()
     };
-    let fs = [source.backend()];
+    let fs = std::slice::from_ref(&source);
     let mut t = *native::templates();
     let mut out = Vec::new();
-    write_file(&mut out, &t, &fs, Program).unwrap();
+    write_file(&mut out, &t, fs, Program).unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("omega_opaque@text(x: [u64; 12]) -> (bool, [u64; 1])"));
     assert!(text.contains("if !(x[0] <= 0u64) { return (false, [7u64]); }\n    assert!(x[1] <= 9u64);\n    assert!(x[3] <= 18446744073709551614u64);\n    (true, [x[9]])"));
@@ -4710,18 +4696,18 @@ fn rust_file_binds_byte_slices_and_stops_at_the_broken_row() {
     ] {
         let mut bytes = Vec::new();
         t[row][..3].copy_from_slice(&bad);
-        assert_eq!(write_file(&mut bytes, &t, &fs, Program), Err(failure));
+        assert_eq!(write_file(&mut bytes, &t, fs, Program), Err(failure));
         assert_eq!(bytes, text.as_bytes()[..text.find(prefix).unwrap()]);
         t[row] = native::templates()[row];
     }
     t[6][..4].copy_from_slice(&[64,58,64,0]);
     let mut bytes = Vec::new();
-    write_file(&mut bytes, &t, &fs, Driver).unwrap();
+    write_file(&mut bytes, &t, fs, Driver).unwrap();
     assert!(String::from_utf8(bytes).unwrap().contains("0:opaque@text"));
     source.name.clear();
-    let fs = [source.backend()];
+    let fs = std::slice::from_ref(&source);
     let mut empty = Vec::new();
-    write_file(&mut empty, &t, &fs, Driver).unwrap();
+    write_file(&mut empty, &t, fs, Driver).unwrap();
     assert!(String::from_utf8(empty).unwrap().contains("0:            _ =>"));
 }
 
@@ -4884,14 +4870,13 @@ fn rust_rows_bind_zero_values_and_split_at_both_ends() {
         name: "split".into(), inputs: 3, result: vec![Temp(1)],
         nodes: nodes.to_vec(), countdown: Some(limits), ..front::Function::default()
     };
-    assert!(matches!(f.backend().function_fields(3, 0).1, Number(0)));
-    assert!(matches!(f.backend().function_fields(15, 0).1, Number(u64::MAX)));
-    assert!(matches!(f.backend().function_fields(16, 0).1, Pair(4, 2)));
-    assert!(matches!(f.backend().function_fields(11, 0).1, Signature("split", 3, 1)));
+    assert!(matches!(f.function_fields(3, 0).1, Number(0)));
+    assert!(matches!(f.function_fields(15, 0).1, Number(u64::MAX)));
+    assert!(matches!(f.function_fields(16, 0).1, Pair(4, 2)));
+    assert!(matches!(f.function_fields(11, 0).1, Signature("split", 3, 1)));
     for prefix in 0..=nodes.len() {
         f.predicate_len = prefix;
-        let view = f.backend();
-        let row = |a| view.function_fields(a, 0).1;
+        let row = |a| f.function_fields(a, 0).1;
         assert!(matches!(row(7), Statements(true, 0, s) if s == nodes));
         assert!(matches!(row(12), Statements(false, 0, s) if s == &nodes[..prefix]));
         assert!(matches!(row(18), Statements(false, i, s) if i == prefix && s == &nodes[i..]));
@@ -4908,7 +4893,7 @@ fn rust_rows_bind_distinct_input_output_widths_and_both_local_checks() {
         requires forall i in 0..2 => a[i]<=127 && b[i]<=127
         ensures forall i in 0..2 => result[i]==a[i]+b[i]
         {return a+b;}").unwrap();
-    let view = fs[0].backend();
+    let view = &fs[0];
     assert!(matches!(view.function_fields(11, 0), (16, Signature("pair", 4, 2))));
     assert_eq!(view.checks.len(), 2);
     assert!(matches!(view.function_fields(1, 0), (8, List(10, false))));
@@ -4933,7 +4918,7 @@ fn input_and_local_assertions_consume_the_same_list_template() {
         ..Default::default()
     };
     let mut out = Vec::new();
-    write_file(&mut out, &template, &[function.backend()], Program).unwrap();
+    write_file(&mut out, &template, &[function], Program).unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains(concat!("{x[0] <= 99u64 && x[1] <= 77u64}",
         "    if !(x[0] <= x[1]) { return (false, [x[0]]); }\n",
@@ -5336,7 +5321,7 @@ fn invalid_countdowns_never_certify() {
         let src = COUNTDOWN.replace(from, to);
         assert_ne!(src, COUNTDOWN);
         let f = front::parse(&src).unwrap().remove(1);
-        assert_eq!(f.backend().validate(), Err(column::ValidationError::Countdown), "{to}");
+        assert_eq!(f.validate(), Err(column::ValidationError::Countdown), "{to}");
         assert!(finite::encode(&f).is_err(), "{to}");
         assert!(
             proof::validate(&f).unwrap_err().contains("PROOF_GAP: loop"),
@@ -5650,7 +5635,7 @@ fn replay_preserves_the_first_bad_row_after_valid_rows() {
     let mut rows = vec![vec![1, 2]; 256];
     rows[254] = vec![101, 2];
     rows[255] = vec![3];
-    let err = |rows: &[Vec<u64>]| proof::replay("", &f.backend(), rows, 512, |_, _| panic!("partial batch"))
+    let err = |rows: &[Vec<u64>]| proof::replay("", &f, rows, 512, |_, _| panic!("partial batch"))
         .unwrap_err();
     assert_eq!(err(&rows), "INVALID_INPUT: replay766 witness violates requires (101 > 100)");
     rows[254] = vec![1, 2];
@@ -5685,7 +5670,7 @@ fn proof_rows_bind_each_table_to_its_own_input_across_a_full_part() {
         &["0 2 {0 - 2}"],
     ];
     let mut parts = Vec::new();
-    proof::replay("", &f.backend(), &rows, 87, |start, (target, script)| {
+    proof::replay("", &f, &rows, 87, |start, (target, script)| {
         assert_eq!(start, 87 + 2 * parts.len());
         let mut lines = script.lines().filter_map(|s| s.trim().strip_prefix("(arithmetic '"));
         for id in start..start + 2 {
@@ -5872,7 +5857,7 @@ fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
         ..Function::default()
     };
     let mut starts = vec![];
-    proof::replay("", &f.backend(), &[vec![], vec![]], 255, |first, (target, _)| {
+    proof::replay("", &f, &[vec![], vec![]], 255, |first, (target, _)| {
         assert_eq!(target.lines().count(), TRACE_CELLS / 2 + 1);
         assert!(target.ends_with('\n'));
         assert!(target.contains(&format!("replay{first}_sound")));
@@ -5904,7 +5889,7 @@ fn replay_cuts_before_a_whole_row_and_stops_on_the_first_failed_part() {
     };
     let rows = vec![vec![]; 5];
     let mut parts = vec![];
-    proof::replay("", &f.backend(), &rows, 512, |start, (target, script)| {
+    proof::replay("", &f, &rows, 512, |start, (target, script)| {
         let mut ids = vec![];
         for i in 512..517 {
             let label = format!("replay{i}_sound");
@@ -5919,14 +5904,14 @@ fn replay_cuts_before_a_whole_row_and_stops_on_the_first_failed_part() {
     }).unwrap();
     assert_eq!(parts, [(512, vec![512,513]), (514, vec![514,515]), (516, vec![516])]);
     let mut seen = vec![];
-    let error = proof::replay("", &f.backend(), &rows, 512, |start, _| {
+    let error = proof::replay("", &f, &rows, 512, |start, _| {
         seen.push(start);
         if start == 514 { Err("rejected part".into()) } else { Ok(()) }
     }).unwrap_err();
     assert_eq!(error, "rejected part");
     assert_eq!(seen, [512,514]);
     f.requires.resize(TRACE_CELLS + 1, (Const(0), Const(0)));
-    assert_eq!(proof::replay("", &f.backend(), &rows, 512, |_, _| panic!("oversized row"))
+    assert_eq!(proof::replay("", &f, &rows, 512, |_, _| panic!("oversized row"))
         .unwrap_err(), "CAPACITY: trace replay512 cell 4072 (global 4072)");
 }
 
@@ -5938,7 +5923,7 @@ fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
     let mut rows = vec![vec![1024], vec![1010], vec![0], vec![1024], vec![1011]];
     let start = usize::MAX - rows.len();
     let mut seen = vec![];
-    proof::replay("prefix@", &f.backend(), &rows, start, |first, (target, script)| {
+    proof::replay("prefix@", &f, &rows, start, |first, (target, script)| {
         assert!(target.starts_with(&format!("prefix@theorem replay{first}_witness:")));
         assert!(script.starts_with("prefix@\n"));
         assert!(script.ends_with("};\n"));
@@ -5959,13 +5944,13 @@ fn a_pending_row_keeps_its_absolute_number_and_stops_at_a_failed_consumer() {
     // The third row is ready when the first part is returned. Never
     // evaluate the invalid fourth row if the consumer rejects that part.
     rows[3].clear();
-    let e = proof::replay("", &f.backend(), &rows, start, |first, _| {
+    let e = proof::replay("", &f, &rows, start, |first, _| {
         assert_eq!(first, start);
         Err("consumer failed".into())
     }).unwrap_err();
     assert_eq!(e, "consumer failed");
     let mut delivered = Vec::new();
-    let e = proof::replay("", &f.backend(), &rows, start, |first, _| {
+    let e = proof::replay("", &f, &rows, start, |first, _| {
         delivered.push(first);
         Ok(())
     }).unwrap_err();
@@ -6233,7 +6218,7 @@ fn translated_endpoints_apply_strict_steps_before_saturation() {
 
 #[test]
 fn direct_offset_selection_matches_all_small_integer_ranges() {
-    use column::{Atom::*, BackendFunction, Interval, Node, Op, Origin::Width, ValidationError::Check};
+    use column::{Atom::*, Compiled, Interval, Node, Op, Origin::Width, ValidationError::Check};
     let sum = Node::Binary(Op::Add, Param(0), Const(1));
     let atoms = [Param(0),Param(1),Param(2),Const(0),Const(1),Const(2),Temp(0)];
     for i in 0..7usize.pow(4) {
@@ -6253,7 +6238,7 @@ fn direct_offset_selection_matches_all_small_integer_ranges() {
         let check = |lo,hi| {
             let mut ranges = [Interval { lo: 0, hi: 3 }, Interval { lo: 2, hi: 4 }, Interval { lo: 0, hi: 2 }];
             let checks = [((Const(lo),Temp(1)),Width),((Temp(1),Const(hi)),Width)];
-            BackendFunction { nodes: &[sum,choice],checks: &checks,..front::Function::default().backend() }
+            Compiled { nodes: vec![sum,choice],checks: checks.to_vec(),..front::Function::default() }
                 .validation_run(&mut ranges)
         };
         // The real SSA pass must prove both extrema and reject either
@@ -6284,11 +6269,11 @@ fn selection_offsets_use_the_correct_arm_on_each_side_of_equality() {
             ..Default::default()
         };
         f.checks = vec![((Const(lo),Temp(2)),Width),((Temp(2),Const(hi)),Width)];
-        assert_eq!(f.backend().validate(),Ok(()));
+        assert_eq!(f.validate(),Ok(()));
         f.checks[1] = ((Temp(2),Const(hi-1)),Width);
-        assert_eq!(f.backend().validate(),Err(Check(1)));
+        assert_eq!(f.validate(),Err(Check(1)));
         f.checks[0] = ((Const(lo+1),Temp(2)),Width);
-        assert_eq!(f.backend().validate(),Err(Check(0)));
+        assert_eq!(f.validate(),Err(Check(0)));
     }
 }
 
@@ -6607,10 +6592,10 @@ fn carry_and_guarded_subtraction_on_packed_lanes() {
 fn circuit_flags(f: &front::Function, args: &[u64]) -> (bool, bool, bool) {
     let mut circuit = finite::Circuit::default();
     let (filter, active) = if let Some(spec) = f.countdown {
-        let (filter, active, _, _) = circuit.countdown(&f.backend(), spec, 11).unwrap();
+        let (filter, active, _, _) = circuit.countdown(&f, spec, 11).unwrap();
         (filter, active)
     } else {
-        let (filter, active, _) = circuit.lower(&f.backend()).unwrap();
+        let (filter, active, _) = circuit.lower(&f).unwrap();
         (filter, active)
     };
     let bad = circuit.violation().unwrap();
@@ -6638,8 +6623,7 @@ fn connection_binds_each_source_and_rejects_invalid_addresses() {
     f.checks = vec![(edge(30), column::Origin::Index)];
     f.post = vec![edge(40)];
     f.otherwise = vec![edge(50)];
-    let tables = f.backend();
-    let request = |op,i,a,b| column::connection(op,i,a,b,&tables,0,7,6).map(|r| r.source);
+    let request = |op,i,a,b| column::connection(op,i,a,b,&f,0,7,6).map(|r| r.source);
     for ((op,i,a,b),source) in [
         ((1,1,0,0), Bound(edge(11))), ((5,0,1,1), Bound(edge(20))),
         ((6,0,0,1), Local(edge(30))), ((7,0,2,1), Equality(edge(40))),
@@ -6656,8 +6640,8 @@ fn connection_binds_each_source_and_rejects_invalid_addresses() {
     ] {
         assert_eq!(request(op,i,a,b), None);
     }
-    assert!(column::connection(10,0,0,0,&tables,1,0,0).is_none());
-    assert!(column::connection(15,1,1,4,&tables,0,6,6).is_none());
+    assert!(column::connection(10,0,0,0,&f,1,0,0).is_none());
+    assert!(column::connection(15,1,1,4,&f,0,6,6).is_none());
 }
 
 #[test]
@@ -6668,9 +6652,8 @@ fn connection_checks_the_selected_extent_before_reading_or_writing() {
         requires: edges(0), guard: edges(1), post: edges(2), otherwise: edges(3),
         ..Default::default()
     };
-    let tables = f.backend();
     let lookup = |op, i, a, b, next| {
-        column::connection(op, i, a, b, &tables, 0, 2, next).map(|r| r.source)
+        column::connection(op, i, a, b, &f, 0, 2, next).map(|r| r.source)
     };
     for n in 0..4 {
         for i in [0, 1, 2, 3, u64::MAX] {
@@ -6694,7 +6677,7 @@ fn connection_inversion_reads_both_old_slots_before_saving_or_reporting() {
     for src in 0..4 {
         for dest in 0..4 {
             for op in [8, 9] {
-                let row = column::connection(op, 0, src, dest, &f.backend(), 0, 0, 0).unwrap();
+                let row = column::connection(op, 0, src, dest, &f, 0, 0, 0).unwrap();
                 let mut c = finite::Circuit::default();
                 c.inputs = 4;
                 let mut w = [3, 4, 5, 6];
@@ -6722,10 +6705,10 @@ fn circuit_rejects_inputs_outside_the_declared_or_completed_rows() {
     let mut f = front::parse("fn inc(x:U64)->U64 witness(x=1) requires x<=3
         ensures result==x+1 {return x+1;}").unwrap().remove(0);
     let reject = |bad: &front::Function| {
-        let err = finite::Circuit::default().lower(&bad.backend()).err().unwrap();
+        let err = finite::Circuit::default().lower(&bad).err().unwrap();
         assert_eq!(err, "PROOF_GAP: invalid OC01 gate plan");
     };
-    assert!(finite::Circuit::default().lower(&f.backend()).is_ok());
+    assert!(finite::Circuit::default().lower(&f).is_ok());
     let original = f.nodes[0];
     for missing in [Param(1), Temp(1), Temp(usize::MAX)] {
         let bad = &mut f;
@@ -6833,7 +6816,7 @@ fn comparison_visits_emit_ordered_faults_before_the_set_coalesces_them() {
     };
     let visit = |sink:&mut Sink,w:&mut [u16;4],op,i,a,b| {
         let mut values = vec![std::array::from_fn(|j| (3+j) as u16)];
-        column::execute_wire(sink,&f.backend(),&mut values,&mut [],0,w,
+        column::execute_wire(sink,&f,&mut values,&mut [],0,w,
             op,i,a,b,false,"full","invalid")
     };
     let mut sink = Sink::default();
@@ -6932,7 +6915,7 @@ fn circuit_obligations_apply_only_on_the_corresponding_branch() {
     assert_eq!(circuit_flags(&f, &[3, 2]), (true, true, false));
     assert_eq!(circuit_flags(&f, &[1, 2]), (true, false, true));
     f.predicate_len = 1;
-    assert!(matches!(finite::Circuit::default().lower(&f.backend()), Err(e) if e.contains("OC01 wire capacity")));
+    assert!(matches!(finite::Circuit::default().lower(&f), Err(e) if e.contains("OC01 wire capacity")));
 }
 
 #[test]
@@ -8910,7 +8893,7 @@ fn selector_capacity_keeps_a_fitting_layout_and_retries_only_a_full_one() {
             requires i<=63 ensures result==p[i] {{{extra}return p[i];}}", vec!["0";64].join(","));
         let f = front::parse(&src).unwrap().remove(0);
         proof::validate(&f).unwrap();
-        let first = finite::Circuit::default().lower(&f.backend());
+        let first = finite::Circuit::default().lower(&f);
         assert_eq!(first.is_ok(), n == 43);
         if n == 52 {
             assert!(matches!(finite::encode(&f), Err(e) if e == "PROOF_GAP: OC01 wire capacity"));
@@ -13844,12 +13827,9 @@ fn twice(p:Reg[3,8])->Reg[3,8] witness(p=[1,2,3])
     return mm3::octarcon::back(mm3::octarcon::cycle_axes(p));
 }"#;
     let fs = front::parse(sample).unwrap();
-    let units = column::backend_functions(&fs);
-    assert_eq!(units.len(), 3);
+    assert_eq!(fs.len(), 3);
     for (i, out) in [[2, 3, 1], [3, 1, 2], [1, 2, 3]].into_iter().enumerate() {
         let expected = (true, out.to_vec());
-        assert_eq!(units[i].source.name, fs[i].name);
-        assert_eq!(units[i].result, fs[i].result);
         proof::validate(&fs[i]).unwrap();
         assert_eq!(native::interpret(&fs[i], &[1, 2, 3]).unwrap(), expected);
         let circuit = finite::encode(&fs[i]).unwrap();
@@ -17195,11 +17175,11 @@ fn high_word_order_alone_cannot_discharge_a_possible_low_borrow() {
         fn debit(x:Nat[65],y:Nat[65])->Nat[65] witness(x=[3,1],y=[1,1])
         requires y[1]<=x[1] ensures result==x-y { return x-y; }";
     let weak = front::parse(source).unwrap().remove(0);
-    assert_eq!(weak.backend().validate(),Err(column::ValidationError::Check(0)));
+    assert_eq!(weak.validate(),Err(column::ValidationError::Check(0)));
     assert_eq!(native::interpret(&weak, &[3,1,1,1]).unwrap(), (true, vec![2,0]));
     assert!(native::interpret(&weak, &[0,0,1,0]).is_err());
     let strong = front::parse(&source.replace("y[1]<=x[1]", "y<=x")).unwrap().remove(0);
-    strong.backend().validate().unwrap();
+    strong.validate().unwrap();
     assert_eq!(native::interpret(&strong, &[0,1,1,0]).unwrap(), (true, vec![u64::MAX,0]));
     assert!(native::interpret(&strong, &[0,0,1,0]).is_err());
 }

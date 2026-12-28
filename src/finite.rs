@@ -86,8 +86,8 @@ impl Circuit {
     pub(crate) fn bits(&mut self, plan: &column::BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary 8c4042ce2d309ef2ac16cd037f8b0af1b5aed412e591db83ef0325502a65c32b Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
-    pub(crate) fn order_bits(&mut self, f: &column::BackendFunction) -> Result<Vec<OrderBit>> {
+    // verus-boundary ef6d97985f0fdf98b27cca71c9c2b32eadc45065812f11277ae0f3cb6a45318d Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
+    pub(crate) fn order_bits(&mut self, f: &column::Compiled) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
         let mut done = BTreeSet::new();
         let values = Values::default();
@@ -107,8 +107,8 @@ impl Circuit {
         }
         Ok(steps)
     }
-    // verus-boundary d54e823c724e05f9203301e9f91c3dd36a81e9cdacfe4d46354350b930a9d058 Resolve the existing ripple wires for each checked sum and matching subtraction.
-    fn debit_bits(&mut self, f: &column::BackendFunction, values: &Values) -> Result<()> {
+    // verus-boundary 2e7549583fbac2f6d7b766a9547a3627387775891b4cf10a3476150a84d14385 Resolve the existing ripple wires for each checked sum and matching subtraction.
+    fn debit_bits(&mut self, f: &column::Compiled, values: &Values) -> Result<()> {
         for (other,paid) in f.proof_targets(true) {
             let (x, y) = (values.word(other), values.word(paid));
             let rows = column::proof_chain(self, true, &x, &y, &[F;64])?;
@@ -116,11 +116,11 @@ impl Circuit {
         }
         Ok(())
     }
-    // verus-boundary 4905eadccba315ea5e936a79fd4b7da3566b8f0a06e0e8abd8fe32ccba4c0f8e Supply the SSA dimensions and keep the generated input pin count for traversal.
-    pub(crate) fn lower(&mut self, f: &column::BackendFunction) -> Result<(Wire, Wire, Values)> {
-        let lists = [f.pre, f.guard, f.post, f.otherwise];
+    // verus-boundary 92b3d047faa929db7ff6a3ef96e54a71f68d8f72be995d788c8dbb313b6f2004 Supply the SSA dimensions and keep the generated input pin count for traversal.
+    pub(crate) fn lower(&mut self, f: &column::Compiled) -> Result<(Wire, Wire, Values)> {
+        let lengths = [f.requires.len(), f.guard.len(), f.post.len(), f.otherwise.len()];
         let [input_pins, steps @ ..] = column::obligations(
-            f.inputs, f.predicate_len, f.nodes.len(), f.checks.len(), lists.map(<[_]>::len),
+            f.inputs, f.predicate_len, f.nodes.len(), f.checks.len(), lengths,
         );
         if input_pins == 0 {
             return Err(GAP.into());
@@ -129,8 +129,8 @@ impl Circuit {
         self.execute_plan(f, &steps, &mut [], 0)
     }
 
-    // verus-boundary c45045b7bc5daca65b04ca94d3b5221c8e4d6bfcda93475a30777ccaf2374207 Bind the SSA, ordered checks and optional countdown words to one wire traversal.
-    fn execute_plan(&mut self, f: &column::BackendFunction, steps: &[u64], words: &mut [Word], next: usize)
+    // verus-boundary ef3d97c535f7cb331d92be29ad4e65448fbed20a68096fd193a4fea018363409 Bind the SSA, ordered checks and optional countdown words to one wire traversal.
+    fn execute_plan(&mut self, f: &column::Compiled, steps: &[u64], words: &mut [Word], next: usize)
         -> Result<(Wire, Wire, Values)>
     {
         let wires = column::initial_wires(!words.is_empty());
@@ -143,15 +143,15 @@ impl Circuit {
 
     // A second, independent lane ranges over all states in the strengthened
     // invariant. The initial precondition need not hold after a subtraction.
-    // verus-boundary 882343f5118bf9076f02c1b27ce9079f82b7ca633c70af7a774867d48efb9450 Connect the generated loop schedule to independent input and state wires.
+    // verus-boundary bb9ca32c11b7d425847e4c966030e9af13eede4a18e3ba14dc89293a2694960c Connect the generated loop schedule to independent input and state wires.
     pub(crate) fn countdown(
         &mut self,
-        f: &column::BackendFunction,
+        f: &column::Compiled,
         c: Countdown,
         bound: u64,
     ) -> Result<(Wire, Wire, Word, Word)> {
         let [inputs, limit, next, stopped, steps @ ..] =
-            column::induction(bound, c.invariant, f.pre.len());
+            column::induction(bound, c.invariant, f.requires.len());
         self.inputs = inputs as Wire;
         let values = Values::default();
         let constant = |n| values.word(Atom::Const(n));
@@ -205,7 +205,7 @@ impl Values {
 
 struct Wiring<'a> {
     circuit: &'a mut Circuit,
-    f: &'a column::BackendFunction<'a>,
+    f: &'a column::Compiled,
     values: Values,
     words: &'a mut [Word],
     next: usize,
@@ -499,10 +499,10 @@ impl column::PortHost for PortTables<'_> {
     }
 }
 
-// verus-boundary 499b3bf8b8ddcc17e69228008d518157a1114fe67d78383573e467b8c8276186 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
-pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
+// verus-boundary 2c5862a69ff8e2f3e7c205d262a5c848e0aa486d69b0b4d6f8132b045ba8d036 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+pub fn encode(f: &column::Compiled) -> Result<Bundle> {
     let mut c = Circuit::default();
-    let (path, witness) = column::circuit_path(f.witness, f.countdown.is_some());
+    let (path, witness) = column::circuit_path(&f.witness, f.countdown.is_some());
     let mut countdown_bound = None;
     let mut split = Vec::new();
     let mut order = Vec::new();
@@ -514,7 +514,7 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
             1 => {
                 (filter, active, values) = match c.lower(f) {
                     Err(e) if column::retry_compact(op, e == GAP,
-                        2 + c.inputs as usize + c.gates.len(), f.nodes) =>
+                        2 + c.inputs as usize + c.gates.len(), &f.nodes) =>
                     {
                         c = Circuit { compact: true, ..Circuit::default() };
                         c.lower(f)?
@@ -524,7 +524,7 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
             }
             2 => {
                 let spec = f.countdown.ok_or(BAD_PLAN)?;
-                crate::proof::validate_unit(f)?;
+                crate::proof::validate(f)?;
                 let bound = crate::proof::interval(Atom::Param(0), f, &[]).hi;
                 let (a, b, next, stopped) = c.countdown(f, spec, bound)?;
                 (filter, active) = (a, b);
@@ -542,8 +542,8 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
             _ => return Err(BAD_PLAN.into()),
         }
     }
-    let (mut roots, mid) = column::public_wires(filter, bad, active, f.result,
-        f.fallback, &values.0, state);
+    let (mut roots, mid) = column::public_wires(filter, bad, active, &f.result,
+        &f.fallback, &values.0, state);
     let end = roots.len();
     let sites = c.sites.len();
     let mut tables = PortTables {
@@ -571,11 +571,6 @@ pub fn encode_unit(f: &column::BackendFunction) -> Result<Bundle> {
         result,
         fallback,
     })
-}
-
-#[cfg(test)]
-pub fn encode(f: &crate::front::Function) -> Result<Bundle> {
-    encode_unit(&f.backend())
 }
 
 impl Bundle {
