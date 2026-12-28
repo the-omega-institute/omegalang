@@ -530,11 +530,11 @@ Rust 按编号取出对应定义。[Verus](src/backend.rs) 对照原始 SSA，�
 
 [Omega](bootstrap/rewrite.omega) 指定每次转换的两组字段。MM0 依次读取定理名、预期数字和实际位表达式。MM1 依次读取同一个名字、运算、左值、右值和结果的绝对值。例如交换加数 1 和 2，和仍为 3，位表达式和 MM1 指令都会改变。
 
-[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。Rust 提供十进制序号和标签。[row_fields](bootstrap/rewrite.omega) 选择模板、字段顺序和每组字段的目标文件。[写入程序](src/backend.rs) 按编号把定理声明写入 MM0（0），把对应指令写入 MM1（1）。如果两份文件都会超限，先报声明超限，两份文件都保留原内容。
+[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。Rust 提供十进制序号和标签。[row_fields](bootstrap/rewrite.omega) 提供字段次序，[proof_part](bootstrap/emit.omega) 给出下一位置、目标文件、模板、字段范围和实际字节上限。[写入程序](src/backend.rs) 先写 MM0 声明，再请求 MM1 指令。声明超限时优先报告该错误，即使 MM1 模板也损坏或将要超限。两份缓冲均恢复原内容。
 
 三种名字都先填标签，只有中间一种再填序号。例如把 `xor_site_trace1` 的两个字段反过来，会得到 `1_tracexor_site`。即使两份文件写出相同的错名，编译 MM1 时仍会报错。
 
-每次转换，[proof_read](bootstrap/program.omega) 一次读出 `row_output` 的 28 个字，定位三个数、符号、初始进借位、名称模板和各组字段的起止位置。两条记录各自给出目标文件、模板和容量检查类别。Rust 拼合每个数的低字和高字，MM0 的位表达式和 MM1 的十进制参数共用这对操作数。如果只把 MM1 中 `5 − 6` 的左右操作数对调，MM0 仍正确，MM1 却会写成 `6 − 5 = −1`。[Verus](src/backend.rs) 根据原运算和操作数核对解码的数值以及两行输出。证明的开头和结尾、定理名以及 [Rust 模板](bootstrap/rust.omega) 共用同一个写入程序。读到占位符时，Rust 按编号取出对应字节，原样追加。
+每次转换，[proof_read](bootstrap/program.omega) 从 `row_output` 读取三个数、符号、初始进借位和定理名的字段范围。`proof_part` 从同一行依次请求两份输出，为 MM1 的闭合符号留出三个字节。Rust 拼合每个数的低字和高字，MM0 的位表达式和 MM1 的十进制参数共用这对操作数。如果只把 MM1 中 `5 − 6` 的左右操作数对调，MM0 仍正确，MM1 却会写成 `6 − 5 = −1`。[Verus](src/backend.rs) 根据原运算和操作数核对解码的数值以及两行输出。证明的开头和结尾、定理名以及 [Rust 模板](bootstrap/rust.omega) 共用同一个写入程序。读到占位符时，Rust 按编号取出对应字节，原样追加。
 
 [first_occurrence](bootstrap/program.omega) 决定是否在有序节点表中查找完整键。命中时用先前的节点，未命中时登记当前节点。证明行的键包含运算、两个操作数和进位或借位的输入，因此取同一次运算的低字和高字可以共用计算记录。Rust 提供精确查找并执行登记。Verus 核对返回的位置，并保证命中或跳过查找时不改表。
 

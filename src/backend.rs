@@ -705,8 +705,15 @@ pub fn row_space(replay: bool, used: usize, count: usize) -> (u64, usize, usize)
     (action, next as usize, room as usize)
 }
 
-// Destination, template, byte budget kind and a range of indices in words.
-type ProofLine = (u64,usize,u64,usize,usize);
+#[derive(Clone, Copy)]
+struct ProofPart {
+    file: u64,
+    template: usize,
+    limit: usize,
+    first: usize,
+    end: usize,
+    next: usize,
+}
 
 struct ProofOutput {
     value: [u64;2],
@@ -714,7 +721,6 @@ struct ProofOutput {
     numbers: [u128;3],
     carry: u64,
     name: (usize,usize,usize),
-    lines: [ProofLine;2],
 }
 
 #[cfg(verus_keep_ghost)]
@@ -732,11 +738,6 @@ verus! {
             w[25] <= 2 && w[0] == (if w[25] == 1 { 2int } else { 1 }) &&
             w[26] == 1 && w[27] == 0
         }
-    }
-
-    pub open spec fn proof_lines(lines: [ProofLine;2], value: i128) -> bool {
-        &&& lines[0] == (0u64,5usize,1u64,6usize,9usize)
-        &&& lines[1] == (1u64,if value < 0 { 3usize } else { 6usize },2u64,13usize,18usize)
     }
 
     pub open spec fn row_value(w: [u64;28], i: int) -> int {
@@ -762,7 +763,7 @@ fn row_number(low: u64, high: u64) -> u128 {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2,
-    ensures ordered_pair(r.words,signed_words(r.value)), proof_lines(r.lines,signed_words(r.value)),
+    ensures ordered_pair(r.words,signed_words(r.value)),
         r.name_ordered(), r.words[25] == slot, r.carry == 0,
         signed_words(r.value) == conversion(c.op,c.x as int,c.y as int,0),
         forall|j:int| 0 <= j < 3 ==> #[trigger] r.numbers[j] == row_value(r.words,j),
@@ -774,9 +775,8 @@ fn row_output(slot: u64, c: Cell) -> ProofOutput {
         slot, matches!(c.op, Op::Sub) as u64, c.x, c.y,
     ]);
     let words = generated_rewrite::omega_row_output(input).1;
-    let [x,hx,y,hy,z,hz,negative,carry,name,start,end,
-         file_a,form_a,budget_a,from_a,to_a,
-         file_b,form_b,budget_b,from_b,to_b] = generated_program::omega_proof_read(words).1;
+    let [x,hx,y,hy,z,hz,negative,carry,name,start,end] =
+        generated_program::omega_proof_read(words).1;
     let value = generated_proof_bits::omega_proof_value([z,hz,negative]).1;
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -801,10 +801,6 @@ fn row_output(slot: u64, c: Cell) -> ProofOutput {
         numbers: [row_number(x,hx),row_number(y,hy),magnitude],
         carry,
         name: (name as usize,start as usize,end as usize),
-        lines: [
-            (file_a,form_a as usize,budget_a,from_a as usize,to_a as usize),
-            (file_b,form_b as usize,budget_b,from_b as usize,to_b as usize),
-        ],
         words,
     }
 }
@@ -1032,25 +1028,51 @@ verus! {
     }
 }
 
-// The destination travels with the field list, including on the success path.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires fields.valid(), dest <= 1, format.0 < 9, 1 <= format.1 <= 2,
-    ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
-        dest == 0 ==> final(proof)@ == old(proof)@,
-        dest == 1 ==> final(target)@ == old(target)@,
-        r.is_err() ==> r.unwrap_err() is Layout,
-        r.is_ok() ==> row_text(t@,format.0 as int,fields.values(),
-            if dest == 0 { old(target)@ } else { old(proof)@ },
-            if dest == 0 { final(target)@ } else { final(proof)@ }),
-        r.is_ok() ==> r.unwrap() == ((if dest == 0 { final(target).len() } else { final(proof).len() })
-            + (if format.1 == 1 { 0int } else { 3 }) <= 8388608),
+    requires pos <= 2, ordered_pair(*words,value@),
+    ensures r == if pos == 2 { None }
+        else if pos == 0 { Some(ProofPart {
+            file: 0, template: 5, limit: 8388608, first: 6, end: 9, next: 1,
+        }) } else { Some(ProofPart {
+            file: 1, template: if value@ < 0 { 3 } else { 6 }, limit: 8388605,
+            first: 13, end: 18, next: 2,
+        }) },
 ))]
-fn write_part(t: &ProofTemplates, dest: u64, format: (usize,u64), fields: Fields<'_>,
+fn proof_part(words: &[u64;28], pos: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
+    -> Option<ProofPart>
+{
+    let [action,next,file,template,limit,first,end] = generated_emit::omega_proof_part([
+        pos as u64,
+        words[0],words[1],words[2],words[3],words[4],words[5],words[6],
+        words[7],words[8],words[9],words[10],words[11],words[12],words[13],
+        words[14],words[15],words[16],words[17],words[18],words[19],words[20],
+        words[21],words[22],words[23],words[24],words[25],words[26],words[27],
+    ]).1;
+    if action == 0 { return None; }
+    Some(ProofPart {
+        file, template: template as usize, limit: limit as usize,
+        first: first as usize, end: end as usize, next: next as usize,
+    })
+}
+
+// The generated destination and limit travel with the field list.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires fields.valid(), part.file <= 1, part.template < 9,
+    ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
+        part.file == 0 ==> final(proof)@ == old(proof)@,
+        part.file == 1 ==> final(target)@ == old(target)@,
+        r.is_err() ==> r.unwrap_err() is Layout,
+        r.is_ok() ==> row_text(t@,part.template as int,fields.values(),
+            if part.file == 0 { old(target)@ } else { old(proof)@ },
+            if part.file == 0 { final(target)@ } else { final(proof)@ }),
+        r.is_ok() ==>
+            r.unwrap() == ((if part.file == 0 { final(target).len() } else { final(proof).len() }) <= part.limit),
+))]
+fn write_part(t: &ProofTemplates, part: ProofPart, fields: Fields<'_>,
               target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<bool, PairError> {
-    let out = if dest == 0 { target } else { proof };
-    let start = out.len();
-    proof_line(out,t,format.0,fields)?;
-    Ok(byte_space(format.1,start,out.len()-start) == 1)
+    let out = if part.file == 0 { target } else { proof };
+    proof_line(out,t,part.template,fields)?;
+    Ok(out.len() <= part.limit)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1080,20 +1102,20 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     let (y,iy) = decimal(right,false);
     let (z,iz) = decimal(magnitude,false);
     let sources: [&[u8]; 7] = [&x[ix..],&y[iy..],&z[iz..],&name,expected,actual,&tag];
-    let mut part = 0usize;
+    let mut pos = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            part <= 2, verus_proof_expr!(proof_lines(plan.lines,signed_words(n))),
+            pos <= 2,
             verus_proof_expr!(ordered_pair(*words,signed_words(n))),
             verus_proof_expr!(sources[3]@ == name@ && sources[4]@ == expected@ &&
                 sources[5]@ == actual@ && sources[6]@ == tag@),
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
-            verus_proof_expr!(part == 0 ==> target@ == old(target)@),
-            verus_proof_expr!(part < 2 ==> proof@ == old(proof)@),
-            verus_proof_expr!(part >= 1 ==> target.len() <= 8388608 &&
+            verus_proof_expr!(pos == 0 ==> target@ == old(target)@),
+            verus_proof_expr!(pos < 2 ==> proof@ == old(proof)@),
+            verus_proof_expr!(pos >= 1 ==> target.len() <= 8388608 &&
                 row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
-            verus_proof_expr!(part == 2 ==> proof.len()+3 <= 8388608 &&
+            verus_proof_expr!(pos == 2 ==> proof.len()+3 <= 8388608 &&
                 row_text(t@,if signed_words(n) < 0 { 3int } else { 6 },
                     seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@],old(proof)@,proof@)),
         ]);
@@ -1106,22 +1128,22 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
                 seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@],old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((2-part,));
-        let Some((pos,_,_,next)) = node_step(0,part,plan.lines.len(),0) else { break; };
-        let (dest,template,budget,start,end) = plan.lines[pos];
-        let fields = Fields::Parts(&sources,&words[start..end]);
+        verus_builtin::decreases((2-pos,));
+        let Some(part) = proof_part(words,pos,
+            #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(signed_words(n)))) else { break; };
+        let fields = Fields::Parts(&sources,&words[part.first..part.end]);
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
-        let written = write_part(t,dest,(template,budget),fields,target,proof);
+        let written = write_part(t,part,fields,target,proof);
         #[cfg(verus_keep_ghost)]
         proof! {
             still_present(old(target)@,prev@.0,target@);
             still_present(old(proof)@,prev@.1,proof@);
-            assert(ext_equal(fields.values(),if part == 0 { seq![name@,expected@,actual@] }
+            assert(ext_equal(fields.values(),if pos == 0 { seq![name@,expected@,actual@] }
                 else { seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@] }));
         }
-        if !written? { return Err(PairError::Capacity(dest,name)); }
-        part = next;
+        if !written? { return Err(PairError::Capacity(part.file,name)); }
+        pos = part.next;
     }
     #[cfg(verus_keep_ghost)]
     proof! {

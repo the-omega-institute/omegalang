@@ -1632,19 +1632,21 @@ For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the template
-and orders its arguments. Each field list carries its destination. The
-[writer](src/backend.rs) sends the declaration to MM0 (0) and the matching
-instruction to MM1 (1). If both would overflow, the declaration fails first
-and both files keep their original contents. Rust supplies the decimal index and label.
+and orders its arguments. [proof_part](bootstrap/emit.omega) returns the
+next cursor, destination, template, field range and exact byte limit.
+The [writer](src/backend.rs) writes the MM0 declaration before requesting
+the matching MM1 instruction. If the declaration exceeds its limit,
+that error takes precedence over an invalid MM1 template or an MM1 overflow.
+Both files keep their original contents. Rust supplies the decimal index and label.
 Every name uses the label first. Only the middle form consumes the index.
 For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
 
-For each conversion, [proof_read](bootstrap/program.omega) reads the 28 words
-from `row_output` once. It locates the three numbers, sign, initial carry,
-name template and field ranges. Both records carry their own destination,
-template and byte budget kind. Rust joins each low and high word, then uses
+For each conversion, [proof_read](bootstrap/program.omega) reads the three
+numbers, sign, initial carry and theorem name range from `row_output`.
+`proof_part` uses that same row to request each line in order and reserves
+three bytes for the MM1 closing delimiter. Rust joins each low and high word, then uses
 the same operands for the MM0 bit expression and the MM1 decimal arguments.
 Swapping only the MM1 operands of `5 - 6` would leave its call claiming
 that `6 - 5` gives −1, even though MM0 stayed correct. [Verus](src/backend.rs)
