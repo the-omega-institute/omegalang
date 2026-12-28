@@ -3044,7 +3044,8 @@ fn ordered_nodes_keep_their_meaning_across_inlining_and_both_backends() {
             assert_eq!(column::inline_node(n,&[y,x],&[bit]),Some(expected));
             let (args,plan) = column::circuit_node(n,false,1);
             let (used,carry) = if form == 0 { (2,0) } else { (3,3) };
-            assert_eq!(plan,[(form != 0) as u64,sub,high as u64,(form == 0) as u64,0,used,carry,0,0]);
+            let exact = (form == 0) as u64;
+            assert_eq!(plan,[(form != 0) as u64,sub,high as u64,used,0,1,carry,exact,exact,0,exact,0,0]);
             assert_eq!(column::inspect(n).used,used as usize);
             assert_eq!(column::circuit_node(n,true,1).1[0],if high && op == Sub {1} else {3});
             for spec in [false,true] {
@@ -3065,7 +3066,7 @@ fn ordered_nodes_keep_their_meaning_across_inlining_and_both_backends() {
     for count in [0,1] {
         let (args,plan) = column::circuit_node(n,false,count);
         assert_eq!(args,[x,y,bit,Const(u64::MAX)]);
-        assert_eq!(plan,[2,0,0,0,count as u64,4,0,1,0]);
+        assert_eq!(plan,[2,0,0,4,0,1,0,2,2,3,0,count as u64,0]);
         assert_eq!(column::inspect(n).used,4);
         assert_eq!(column::circuit_node(n,true,count).1[0],3);
         assert_eq!(n.emission(false).args,args);

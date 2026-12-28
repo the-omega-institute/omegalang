@@ -220,6 +220,10 @@ interpreter and circuit for every pair of decimal digits.
 and wiring. Exact arithmetic reads two operands. A limb also reads the
 incoming bit. A selection reads all four. A predicate can compute only a
 borrow. The circuit checks every requested source before adding a gate.
+[circuit_node](bootstrap/ssa.omega) supplies the operand and carry slots,
+then requests the lane result, a gated arithmetic fault, or a projection
+from two specified branch slots. The choice record uses those same slots.
+An invalid predicate stops before any wire lookup.
 [Verus](src/backend.rs) relates each wire to the original operand and checks
 the result, incoming bit, fault and selection against the node. Rust supplies
 the ordered node, input count and earlier wire rows.

@@ -6575,16 +6575,18 @@ fn read_wire_word(a: Atom, req: (u64,u64), inputs: usize, table: &[[u16;64]]) ->
             Node::Limb { op: Op::Sub, high: true, .. })),
         r.1[0] != 3 ==> match node {
             Node::Binary(op, x, y) => r.0[0] == x && r.0[1] == y &&
-                ext_equal(r.1, [0u64, (op == Op::Sub) as u64, 0, 1, 0, 2, 0, 0, (op == Op::Sub && x == y) as u64]),
+                ext_equal(r.1, [0u64, (op == Op::Sub) as u64, 0, 2, 0, 1, 0,
+                    1, 1, 0, 1, 0, (op == Op::Sub && x == y) as u64]),
             Node::Limb { op, x, y, carry, high } =>
                 r.0[0] == x && r.0[1] == y && r.0[2] == carry &&
-                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, high as u64, 0, 0, 3, 3, 0, 0]),
+                ext_equal(r.1, [1u64, (op == Op::Sub) as u64, high as u64, 3, 0, 1, 3,
+                    0, 0, 0, 0, 0, 0]),
             Node::Select { left, right, yes, no } =>
                 ext_equal(r.0, [left, right, yes, no]) &&
-                ext_equal(r.1, [2u64, 0, 0, 0, (checks > 0) as u64, 4, 0, 1, 0]),
+                ext_equal(r.1, [2u64, 0, 0, 4, 0, 1, 0, 2, 2, 3, 0, (checks > 0) as u64, 0]),
         },
 ))]
-pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 9]) {
+pub fn circuit_node(node: Node, predicate: bool, checks: usize) -> ([Atom; 4], [u64; 13]) {
     let (tag, a, b, c, d) = node.ordered();
     let (_, plan) = generated_ssa::omega_circuit_node([
         tag, predicate as u64, checks as u64, node.zero_source().is_some() as u64,
@@ -7729,30 +7731,39 @@ fn wire_inputs(args: [Atom;4], used: usize, inputs: usize, table: &[[u16;64]])
 pub(crate) fn emit_node<H: GateHost>(host: &mut H, node: Node, predicate: bool, inputs: usize, checks: usize,
     w: &[u16;4], table: &[[u16;64]], compact: bool, gap: &str, invalid: &str) -> Result<NodeWires,String>
 {
-    let (args,[mode,sub,high,branch,save,used,carry,project,reflexive]) =
+    let (args,[mode,sub,high,used,left,right,carry,finish,first,second,gate,save,reflexive]) =
         circuit_node(node,predicate,checks);
     if mode == 3 { return Err(gap.to_string()); }
     let Some(pins_in) = wire_inputs(args,used as usize,inputs,table) else {
         return Err(invalid.to_string());
     };
-    let input = if carry == 0 { 1 } else { pins_in[(carry-1) as usize][0] };
+    let carry_sources = [1,pins_in[0][0],pins_in[1][0],pins_in[2][0]];
+    let input = carry_sources[carry as usize];
     if input == 0 { return Err(invalid.to_string()); }
-    let (mut out,flag) = emit_lane(host,&pins_in[0],&pins_in[1],
+    let (lane,flag) = emit_lane(host,&pins_in[left as usize],&pins_in[right as usize],
         mode,sub == 1,high == 1,input,compact)?;
-    let [a,b,c,d] = args;
-    let choice = if save == 1 { Some((flag,c,d)) } else { None };
-    if project == 1 {
-        out = emit_branch(host,&pins_in[2],&pins_in[3],flag,false)?.0;
-    }
-    let goal = if branch == 0 { 1 } else { emit_gate(host,1,w[branch as usize],flag)? };
-    let same = if reflexive == 1 { Some((a,b)) } else { None };
+    let first = first as usize;
+    let second = second as usize;
+    let result = match finish {
+        1 => {
+            let goal = emit_gate(host,gate as u8,w[first],flag)?;
+            let same = if reflexive == 1 { Some((args[left as usize],args[right as usize])) } else { None };
+            NodeWires { out: lane, choice: None, goal, same }
+        }
+        2 => {
+            let (out,_) = emit_branch(host,&pins_in[first],&pins_in[second],flag,gate == 1)?;
+            let choice = if save == 1 { Some((flag,args[first],args[second])) } else { None };
+            NodeWires { out, choice, goal: 1, same: None }
+        }
+        _ => NodeWires { out: lane, choice: None, goal: 1, same: None },
+    };
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(lane_weight(64) == 18446744073709551616int) by(compute);
-        word_range(pins(a,table@),host.levels(),64);
-        word_range(pins(b,table@),host.levels(),64);
+        word_range(pins(args[left as int],table@),host.levels(),64);
+        word_range(pins(args[right as int],table@),host.levels(),64);
     }
-    Ok(NodeWires { out, choice, goal, same })
+    Ok(result)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
