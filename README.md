@@ -937,6 +937,10 @@ For example, on the second pass through
 `forall i in 0..2 => p[i] <= q[i]`, both sides use slot 1. Verus checks
 the cursor positions and that the [comparison rule](bootstrap/body.omega)
 receives the evaluator's register flags, widths and words in that order.
+The shared operand traversal supplies the next lane. The rule selects the
+source of the bound to publish. A single-word inequality publishes its
+oriented operands. A wide inequality publishes the last borrow bounded
+by zero, after binding the preceding borrows in order.
 The parser uses the signature's own parameter table for preconditions
 and guards. Saved clauses extend that same table with the result.
 In [pull_site](bootstrap/rewrite.omega), `1 <= z` excludes wire zero
@@ -1081,9 +1085,10 @@ passes the clause mode directly to selection.
 
 [Omega](bootstrap/body.omega) chooses the quantifier, range frame and
 grouping for a condition. Every lane borrows the index name from the
-source and starts at the same token. After the left term, the [comparison rule](bootstrap/terminal.omega)
-returns the early diagnostic, operator span, normalized relation and pair
-width. A fixed operator must match before the reader requests the right
+source and starts at the same token. The [comparison read plan](bootstrap/terminal.omega)
+requests the left term, the operator and the right term in that order.
+It assigns each value its slot. The operator supplies the early diagnostic,
+span, normalized relation and pair width. A fixed operator must match before the reader requests the right
 operand. In an ordinary or successful
 postcondition, the reader evaluates that operand before reporting an
 unsupported relation. For example, `result < missing` reports the unbound
@@ -1093,7 +1098,8 @@ the single strict comparison for a failure lane. Verus checks the row
 selection and the complete identities of both operands.
 
 [Verus](src/syntax.rs) checks the range, replay order, both operand
-spans and the pair handed to the relation reader. The host must evaluate
+spans and the pair handed to the relation reader. An unsupported relation
+can be reported only after the plan has read a valid right term. The host must evaluate
 the requested expressions, supply their actual SSA positions and pass
 the pair to the checked operation with the current tables.
 
