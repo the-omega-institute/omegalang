@@ -876,7 +876,7 @@ fn declaration_advance(read: u64, word: &[u8], kind: u64, mark: u64, seen: &[boo
 {
     let (_, [name, check_type, width]) = generated_scanner::omega_declaration_facts([read]);
     let valid = name == 1 && identifier(kind, mark, false) == 1;
-    let builtin = check_type == 1 && type_layout(word, true, &[])[0] == 0;
+    let builtin = check_type == 1 && type_head(word) != 0;
     let number = if width == 1 { read_decimal(word) } else { None };
     let w = match number { Some(w) => w, None => 0 };
     #[cfg(verus_keep_ghost)]
@@ -7442,62 +7442,11 @@ pub open spec fn builtin_mark(word: Seq<u8>) -> u64 {
 }
 }
 
-#[cfg(verus_keep_ghost)]
-verus! {
-    pub open spec fn layout_for(form: TypeForm, r: [u64;4]) -> bool {
-        match form {
-            TypeForm::U64 => ext_equal(r, [2u64,1,0,0]),
-            TypeForm::Natural => ext_equal(r, [3u64,4,0,2]),
-            TypeForm::Register => ext_equal(r, [4u64,4,2,0]),
-            TypeForm::SizedRegister => ext_equal(r, [5u64,6,2,4]),
-            TypeForm::Alias => ext_equal(r, [1u64,1,0,0]),
-            TypeForm::Invalid => ext_equal(r, [0u64,1,0,0]),
-        }
-    }
-}
-
-/// Declarations inspect the head. References request punctuation one mark at a time.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures layout_for(parsed_form(word@, bind,
-        if ts.len() > 1 { ts[1].operand } else { 0 },
-        if ts.len() > 3 { ts[3].operand } else { 0 },
-        if ts.len() > 5 { ts[5].operand } else { 0 }), r),
-))]
-fn type_layout(word: &[u8], bind: bool, ts: &[Token<'_>]) -> [u64;4] {
-    let [head] = generated_layout::omega_type_word([
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == builtin_mark(word@), r <= 3))]
+fn type_head(word: &[u8]) -> u64 {
+    generated_layout::omega_type_word([
         word.len() as u64, decl_byte(word, 0), decl_byte(word, 1), decl_byte(word, 2),
-    ]).1;
-    let mut stage = 0u64;
-    let mut mark = 0u64;
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            stage <= 3, head <= 3,
-            verus_proof_expr!(head == builtin_mark(word@)),
-            verus_proof_expr!(stage >= 1 ==> !bind && head >= 2),
-            verus_proof_expr!(stage == 1 ==> mark == head_mark(ts@,1)),
-            verus_proof_expr!(stage >= 2 ==> head_mark(ts@,1) == 9),
-            verus_proof_expr!(stage == 2 ==> mark == head_mark(ts@,3)),
-            verus_proof_expr!(stage == 3 ==> head == 3 && head_mark(ts@,3) == 8
-                && mark == head_mark(ts@,5)),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(3-stage);
-        let [form,offset,next] = generated_layout::omega_type_form([head,bind as u64,stage,mark]).1;
-        if next == 0 {
-            let layout = generated_layout::omega_type_layout([form]).1;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let expected = parsed_form(word@,bind,head_mark(ts@,1),head_mark(ts@,3),head_mark(ts@,5));
-                assert(layout_for(expected,layout)) by {
-                    if stage == 0 {} else if stage == 1 {} else if stage == 2 {} else {}
-                }
-            }
-            return layout;
-        }
-        mark = read_mark(ts,offset as usize,2);
-        stage = next;
-    }
+    ]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -13101,21 +13050,13 @@ verus! {
     }
 }
 
-/// Offset zero skips a read. Keep missing input distinct from a literal zero.
+// Number origin zero means a failed read, not a parsed zero.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r[0] <= 2,
-        at == 0 || at >= ts.len() ==> r[0] == 0,
-        0 < at < ts.len() ==> {
-            let text = type_arg(ts@, at as int);
-            let arg = argument_value(text, binding);
-            &&& (r[0] != 0) == arg.is_some()
-            &&& arg.is_some() ==> r[1] == arg.unwrap()
-            &&& (r[0] == 2) == names_width(text,binding)
-        },
+    requires at < ts.len(),
+    ensures r[0] <= 2, type_number_reply(ts@,at as int,binding,r),
 ))]
-fn number_at(ts: &[Token<'_>], at: u64, binding: Option<(&[u8], u64)>) -> [u64; 2] {
-    if at == 0 || at >= ts.len() as u64 { return [0; 2]; }
-    number_source(ts[at as usize].raw.as_bytes(), binding)
+fn number_at(ts: &[Token<'_>], at: usize, binding: Option<(&[u8], u64)>) -> [u64; 2] {
+    number_source(ts[at].raw.as_bytes(), binding)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -13129,6 +13070,37 @@ verus! {
             if ts.len() > 1 { ts[1].operand } else { 0 },
             if ts.len() > 3 { ts[3].operand } else { 0 },
             if ts.len() > 5 { ts[5].operand } else { 0 })
+    }
+
+    pub open spec fn type_number_reply(ts: Seq<Token<'_>>, at: int, binding: Option<(&[u8],u64)>,
+        r: [u64;2]) -> bool {
+        let text = type_arg(ts,at);
+        let n = argument_value(text,binding);
+        &&& (r[0] != 0) == n.is_some()
+        &&& n.is_some() ==> r[1] == n.unwrap()
+        &&& (r[0] == 2) == names_width(text,binding)
+    }
+
+    pub(crate) open spec fn type_grammar(head: u64, stage: u64, mark: u64) -> u64 {
+        if head < 2 { (head + 1) as u64 }
+        else if stage == 0 { 6 }
+        else if stage == 1 { if mark == 9 { 6 } else { 0 } }
+        else if stage == 2 {
+            if mark == 10 { (head + 1) as u64 }
+            else if head == 3 && mark == 8 { 6 } else { 0 }
+        } else { if mark == 10 { 5 } else { 0 } }
+    }
+
+    pub(crate) open spec fn type_event(form: u64, name: u64, len: u64, bits: u64) -> u64 {
+        if form == 6 { 10 }
+        else if form == 0 { 0 }
+        else if form == 1 {
+            if name == 3 { 7 } else if name == 0 { 3 } else { name }
+        } else if form >= 4 && len == 3 { 8 }
+        else if form >= 4 && len == 0 { 4 }
+        else if form == 3 || form == 5 {
+            if bits == 3 { 9 } else if bits == 0 { 4 } else { 5 }
+        } else { 5 }
     }
 
     pub open spec fn type_read(ts: Seq<Token<'_>>, binding: Option<(&[u8], u64)>,
@@ -13153,6 +13125,24 @@ verus! {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires head <= 3, stage <= 3, name <= 3, len <= 3, bits <= 3,
+    ensures ({
+        let grammar = type_grammar(head,stage,mark);
+        let action = type_event(grammar,name,len,bits);
+        let form = if grammar == 6 { 0u64 } else { grammar };
+        &&& r[0] == action
+        &&& r[1] == if action == 10 { if stage == 0 { 1u64 } else if stage == 1 { 3 } else { 5 } }
+            else if action == 8 { 2 } else if action == 9 { if form == 3 { 2 } else { 4 } } else { 0 }
+        &&& r[2] == if action == 10 { stage + 1 } else { 0int }
+        &&& r[3] == form
+        &&& r[4] == if form <= 2 { 1u64 } else if form <= 4 { 4 } else { 6 }
+    }),
+))]
+pub(crate) fn type_reference(head: u64, stage: u64, mark: u64, name: u64, len: u64, bits: u64) -> [u64;5] {
+    generated_layout::omega_type_reference([head,stage,mark,name,len,bits]).1
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).position + old(self).tokens.len() <= 4096,
@@ -13172,38 +13162,69 @@ impl<'a> Cursor<'a> {
         let ts = self.tokens;
         if ts.is_empty() { return Err(TypeError::Eof); }
         let word = ts[0].raw;
-        let [form, span, len_at, width_at] = type_layout(word.as_bytes(), false, ts);
-        let mut parts = [form,3,3,0,3,0,used as u64];
-        let mut plan = generated_layout::omega_type_commit(parts).1;
-        if plan[0] == 7 {
-            parts[1] = binding_at(ts,0,binding).0;
-            plan = generated_layout::omega_type_commit(parts).1;
+        let head = type_head(word.as_bytes());
+        let (mut stage, mut mark, mut name) = (0u64,0u64,3u64);
+        let (mut length, mut width) = ([3u64,0u64],[3u64,0u64]);
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(*self == *old(self) && ts == self.tokens && word == ts[0].raw),
+                verus_proof_expr!(0 < ts.len() && self.position + ts.len() <= 4096 && ts[0].operand <= 20),
+                head <= 3, stage <= 3, name <= 3,
+                verus_proof_expr!(length[0] <= 3 && width[0] <= 3),
+                verus_proof_expr!(head == builtin_mark(word.spec_bytes())),
+                verus_proof_expr!(stage > 0 ==> head >= 2),
+                verus_proof_expr!(stage == 1 ==> mark == head_mark(ts@,1)),
+                verus_proof_expr!(stage >= 2 ==> head_mark(ts@,1) == 9),
+                verus_proof_expr!(stage == 2 ==> mark == head_mark(ts@,3)),
+                verus_proof_expr!(stage == 3 ==> head == 3 && head_mark(ts@,3) == 8 && mark == head_mark(ts@,5)),
+                verus_proof_expr!(name < 3 ==> name == if names_width(word.spec_bytes(),binding) { 2u64 }
+                    else if ts[0].kind == 1 && ts[0].operand != 14 { 1u64 } else { 0u64 }),
+                verus_proof_expr!(length[0] < 3 ==> type_number_reply(ts@,2,binding,length)),
+                verus_proof_expr!(width[0] < 3 ==> type_number_reply(ts@,if head == 2 { 2 } else { 4 },binding,width)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases((3-stage,
+                verus_proof_expr!((name == 3) as int + (length[0] == 3) as int + (width[0] == 3) as int)));
+            let [action,at,next,form,span] = type_reference(head,stage,mark,name,length[0],width[0]);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if action != 10 {
+                    assert(form == source_form(ts@) as u64) by {
+                        if stage == 0 {} else if stage == 1 {} else if stage == 2 {} else {}
+                    }
+                    assert(form >= 3 ==> span <= ts.len());
+                }
+            }
+            match action {
+                7 => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(at == 0); }
+                    name = binding_at(ts,at as usize,binding).0;
+                }
+                8 => length = number_at(ts,at as usize,binding),
+                9 => width = number_at(ts,at as usize,binding),
+                10 => {
+                    mark = read_mark(ts,at as usize,2);
+                    stage = next;
+                }
+                0 => return Err(TypeError::Malformed),
+                2 => return Err(TypeError::Shadow),
+                3 => return Err(TypeError::Identifier),
+                4 => return Err(TypeError::Literal),
+                1 | 5 => {
+                    let (item,seen) = if action == 1 { (TypeUse::Alias(word), used) } else {
+                        let [slots,bits,tag,seen] =
+                            generated_layout::omega_type_storage([form,length[1],width[0],width[1],used as u64]).1;
+                        if bits == 0 { return Err(TypeError::Extent); }
+                        (TypeUse::Builtin(Type { reg: tag == 1, slots: slots as usize, bits: bits as u16 }), seen == 1)
+                    };
+                    self.take(span as usize,Slot::Span).unwrap();
+                    return Ok((item,seen));
+                }
+                _ => unreachable!(),
+            }
         }
-        if plan[0] == 8 {
-            let [origin,value] = number_at(ts,len_at,binding);
-            parts[2] = origin;
-            parts[3] = value;
-            plan = generated_layout::omega_type_commit(parts).1;
-        }
-        if plan[0] == 9 {
-            let [origin,value] = number_at(ts,width_at,binding);
-            parts[4] = origin;
-            parts[5] = value;
-            plan = generated_layout::omega_type_commit(parts).1;
-        }
-        let [action,slots,bits,tag,seen] = plan;
-        let item = match action {
-            0 => return Err(TypeError::Malformed),
-            1 => TypeUse::Alias(word),
-            2 => return Err(TypeError::Shadow),
-            3 => return Err(TypeError::Identifier),
-            4 => return Err(TypeError::Literal),
-            5 => TypeUse::Builtin(Type { reg: tag == 1, slots: slots as usize, bits: bits as u16 }),
-            6 => return Err(TypeError::Extent),
-            _ => unreachable!(),
-        };
-        self.take(span as usize, Slot::Span).unwrap();
-        Ok((item, seen == 1))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

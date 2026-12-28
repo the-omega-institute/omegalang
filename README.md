@@ -33,15 +33,16 @@ A string also holds its decoded bytes, so `byte` reads them directly.
 Use `type Byte = Nat[8]` for an eight-bit alias. `U64`, `Nat` and `Reg` are built-in type names. Declaring an alias with any of those names is an error, even when unused.
 
 [The type-read plan](bootstrap/layout.omega) matches the complete built-in
-name and selects which delimiters to inspect.
+name and drives every later token read through the same request loop.
 For example, `Nat` needs just the brackets. `Reg` also checks for a
 closing bracket after an optional second argument. The plan returns the
-type form, token count and positions of the length and width.
+exact token offset for each request, then the type form and consumed span.
 `U64` consumes one token. Both `Nat[B]` and `Reg[B]` consume four.
 In `Reg[B]`, B counts lanes of 64 bits each. Only a width such as B in
 `Nat[B]` or the six-token `Reg[2,B]` counts as using the instance width.
 
-Omega requests each mark after the previous one passes. A sized
+The Rust cursor reads only the mark, alias identity or number that Omega
+requests. Omega requests each mark after the previous one passes. A sized
 register checks the closing bracket before requesting its arguments.
 Then it reads the lane count and asks for the width if the count is a
 valid number. For example, `Reg[Bad,8]` reports the literal error without
@@ -57,7 +58,8 @@ With `B=2`, `Reg[B,02]` and `Reg[2,B]` occupy the same space. Only the
 second uses the binding for its width. [Omega](bootstrap/layout.omega)
 applies the defaults of one slot and 64 bits at omitted positions, records
 whether the width used the binding, and returns an alias to resolve, the
-checked storage dimensions, or the first error. For example, `Reg[0,bad]` reports the invalid number and
+checked storage dimensions, or the first error. Storage is computed after
+the number reads succeed. For example, `Reg[0,bad]` reports the invalid number and
 `Reg[0,8]` reports the invalid lane count. The cursor advances only
 when the rule accepts a type.
 

@@ -47,35 +47,20 @@ fn extent(reg: U64, slots: U64, bits: U64) -> U64
         select(slots<=0,0,select(slots<=64,select(bits<=64,bits,0),0)));
 }
 
-// Token span and offsets for the optional length and width.
-fn type_layout(form:U64) -> Reg[4]
-    witness(form=5) requires 0<=form
-    ensures result==[form,select(form<=2,1,select(form<=4,4,6)),
-        select(form<=3,0,2),select(form==3,2,select(form<=4,0,4))]
-{
-    let span=select(form<=2,1,select(form<=4,4,6));
-    let width=select(form==3,2,select(form<=4,0,4));
-    return [form,span,select(form<=3,0,2),width];
-}
-
-// A request (6) carries a punctuation offset and the next stage.
-fn type_form(head:U64,bind:U64,stage:U64,mark:U64) -> Reg[3]
-    witness(head=3,bind=0,stage=2,mark=8)
-    requires head<=3 && bind<=1 && stage<=3
-    ensures result[0]==select(head==0,1,select(bind==1,0,select(head==1,2,
+// Form six requests another punctuation mark.
+fn type_form(head:U64,stage:U64,mark:U64) -> U64
+    witness(head=3,stage=2,mark=8)
+    requires head<=3 && stage<=3
+    ensures result==select(head==0,1,select(head==1,2,
         select(stage==0,6,select(stage==1,select(mark==9,6,0),
         select(stage==2,select(mark==10,head+1,select(mark==8,select(head==3,6,0),0)),
-        select(mark==10,5,0)))))))
-        && result[1]==select(result[0]==6,select(stage==0,1,select(stage==1,3,5)),0)
-        && result[2]==select(result[0]==6,stage+1,0)
+        select(mark==10,5,0))))))
 {
     let wide=select(mark==8,select(head==3,6,0),0);
     let next=select(mark==10,head+1,wide);
     let args=select(stage==0,6,select(stage==1,select(mark==9,6,0),
         select(stage==2,next,select(mark==10,5,0))));
-    let form=select(head==0,1,select(bind==1,0,select(head==1,2,args)));
-    let at=select(stage==0,1,select(stage==1,3,5));
-    return [form,select(form==6,at,0),select(form==6,stage+1,0)];
+    return select(head==0,1,select(head==1,2,args));
 }
 
 // Three means unread. Read register length before its explicit width.
@@ -103,15 +88,38 @@ fn type_bits(form:U64,width:U64)->U64
     return select(form==3,width,select(form==5,width,64));
 }
 
-// Validation actions 7, 8 and 9 request alias identity, length and width.
-fn finish_action(form:U64,name:U64,numeric:U64,width:U64)->U64
-    witness(form=5,name=0,numeric=1,width=8) requires name<=3
+// Actions 7, 8 and 9 request alias identity, length and width.
+fn type_action(form:U64,name:U64,numeric:U64)->U64
+    witness(form=5,name=0,numeric=1) requires name<=3
     ensures result==select(form==0,0,select(form==1,select(name==3,7,select(name==0,3,name)),
-        select(2<=numeric,numeric,select(numeric==0,4,select(width==0,6,5)))))
+        select(2<=numeric,numeric,select(numeric==0,4,5))))
 {
     let alias=select(name==3,7,select(name==0,3,name));
-    let builtin=select(2<=numeric,numeric,select(numeric==0,4,select(width==0,6,5)));
+    let builtin=select(2<=numeric,numeric,select(numeric==0,4,5));
     return select(form==0,0,select(form==1,alias,builtin));
+}
+
+// Punctuation (10) takes precedence over every name or number request.
+// Each request names its actual token offset. Final actions carry the
+// matched form and its exact span, leaving the host cursor untouched.
+fn type_reference(head:U64,stage:U64,mark:U64,replies:Reg[3])->Reg[5]
+    witness(head=3,stage=3,mark=10,replies=[3,1,3])
+    requires head<=3 && stage<=3 && replies[0]<=3 && replies[1]<=3 && replies[2]<=3
+    ensures result[0]==select(type_form(head,stage,mark)==6,10,
+        type_action(result[3],replies[0],type_number(result[3],replies[1],replies[2])))
+        && result[1]==select(result[0]==10,select(stage==0,1,select(stage==1,3,5)),
+            select(result[0]==8,2,select(result[0]==9,select(result[3]==3,2,4),0)))
+        && result[2]==select(result[0]==10,stage+1,0)
+        && result[3]==select(type_form(head,stage,mark)==6,0,type_form(head,stage,mark))
+        && result[4]==select(result[3]<=2,1,select(result[3]<=4,4,6))
+{
+    let grammar=type_form(head,stage,mark);
+    let form=select(grammar==6,0,grammar);
+    let value=type_number(form,replies[1],replies[2]);
+    let action=select(grammar==6,10,type_action(form,replies[0],value));
+    let look=select(stage==0,1,select(stage==1,3,5));
+    let at=select(action==10,look,select(action==8,2,select(action==9,select(form==3,2,4),0)));
+    return [action,at,select(action==10,stage+1,0),form,select(form<=2,1,select(form<=4,4,6))];
 }
 
 fn declared_slots(reg:U64,len:U64,width:U64)->U64
@@ -122,21 +130,19 @@ fn declared_slots(reg:U64,len:U64,width:U64)->U64
     return select(width==0,0,layout_slots(reg,safe,width));
 }
 
-fn type_commit(form:U64,name:U64,len:Reg[2],bits:Reg[2],used:U64)->Reg[5]
-    witness(form=5,name=0,len=[1,2],bits=[2,8],used=0)
-    requires form<=5 && name<=3 && len[0]<=3 && bits[0]<=3 && used<=1
-    ensures result[0]==finish_action(form,name,type_number(form,len[0],bits[0]),result[2])
-        && result[1]==declared_slots(result[3],type_count(form,len[1]),result[2])
-        && result[2]==extent(result[3],type_count(form,len[1]),type_bits(form,bits[1]))
-        && result[3]==select(form<=3,0,1)
-        && result[4]==select(form==3,select(bits[0]==2,1,used),select(form==5,select(bits[0]==2,1,used),used))
+fn type_storage(form:U64,len:U64,bits:Reg[2],used:U64)->Reg[4]
+    witness(form=5,len=2,bits=[2,8],used=0)
+    requires 2<=form && form<=5 && bits[0]<=3 && used<=1
+    ensures result[0]==declared_slots(result[2],type_count(form,len),result[1])
+        && result[1]==extent(result[2],type_count(form,len),type_bits(form,bits[1]))
+        && result[2]==select(form<=3,0,1)
+        && result[3]==select(form==3,select(bits[0]==2,1,used),select(form==5,select(bits[0]==2,1,used),used))
 {
     let reg=select(form<=3,0,1);
-    let count=type_count(form,len[1]);
+    let count=type_count(form,len);
     let width=extent(reg,count,type_bits(form,bits[1]));
-    let numeric=type_number(form,len[0],bits[0]);
     let seen=select(form==3,select(bits[0]==2,1,used),select(form==5,select(bits[0]==2,1,used),used));
-    return [finish_action(form,name,numeric,width),declared_slots(reg,count,width),width,reg,seen];
+    return [declared_slots(reg,count,width),width,reg,seen];
 }
 // Type heads are exact three-byte words. 0 is an ordinary name.
 // U64 = 1, Nat = 2, Reg = 3.
