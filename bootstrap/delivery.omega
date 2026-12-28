@@ -30,14 +30,29 @@ fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[4]
     return [next,clear,select(reply==2,0,retain),retain];
 }
 
-// Name the definition (1) or the absolute replay row (2) before reading
-// operands. Read the witness (3) or the selected input (4) and record it
-// (5). A carried row stops after naming, preserving its completed cells.
-fn proof_row(rows:U64,pos:U64,held:U64) -> Reg[4]
-    witness(rows=18,pos=1,held=0) requires 0<=pos
-    ensures result==select(rows==0,[0,1,3,5],select(held==0,[pos,2,4,5],[pos,2,0,0]))
+// Return the absolute label, whether its spelling is a replay label,
+// and the action after naming: carry (0), shape error (1), arity error
+// (2), record the definition witness (3), or record the replay row (4).
+fn proof_request(label:Nat[128],rows:U64,held:U64,prefix:U64,nodes:U64,width:Reg[2]) -> Reg[3]
+    witness(label=[257,0],rows=18,held=0,prefix=2,nodes=3,width=[2,2])
+    requires 0<=rows
+    ensures result==[label[0],select(rows==0,0,1),
+        select(select(rows==0,0,held)==0,
+            select(prefix<=nodes,select(width[0]==width[1],select(rows==0,3,4),2),1),0)]
 {
-    return select(rows==0,[0,1,3,5],select(held==0,[pos,2,4,5],[pos,2,0,0]));
+    let name=select(rows==0,0,1);
+    let record=select(rows==0,3,4);
+    let checked=select(prefix<=nodes,select(width[0]==width[1],record,2),1);
+    let action=select(select(rows==0,0,held)==0,checked,0);
+    return [label[0],name,action];
+}
+
+fn proof_row(start:Nat[128],pos:Nat[128],rows:U64,held:U64,prefix:U64,nodes:U64,width:Reg[2]) -> Reg[3]
+    witness(start=[256,0],pos=[1,0],rows=18,held=0,prefix=2,nodes=3,width=[2,2])
+    requires start[1]<=0 && pos[1]<=0
+    ensures result==proof_request(start+pos,rows,held,prefix,nodes,width)
+{
+    return proof_request(start+pos,rows,held,prefix,nodes,width);
 }
 
 // Pass through the action and value and decode the ordered conversion records.

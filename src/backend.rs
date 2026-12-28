@@ -332,65 +332,23 @@ impl TraceProgram<'_> {
               name: &mut Vec<u8>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
         -> Result<(), RecordError>
     {
-        let (index,actions) = proof_row_plan(rows.len(),pos,cells.len());
-        let mut input: Option<&[u64]> = None;
-        let mut step = 0usize;
-        loop {
-            #[cfg(verus_keep_ghost)]
-            #[cfg(verus_keep_ghost_body)]
-            verus_builtin::invariant([
-                step <= 2,
-                verus_proof_expr!(ext_equal(actions,if rows.len() == 0 { [1u64,3,5] }
-                    else if old(cells).len() == 0 { [2,4,5] } else { [2,0,0] })),
-                verus_proof_expr!(index == if rows.len() == 0 { 0usize } else { pos }),
-                verus_proof_expr!(step > 0 ==> if rows.len() == 0 { name@ == self.name@ }
-                    else { replay_label(t@,start+pos,name@) }),
-                verus_proof_expr!(step <= 1 ==> input.is_none()),
-                verus_proof_expr!(step == 2 ==> input.is_some() &&
-                    if rows.len() == 0 { input.unwrap() == self.witness }
-                    else { old(cells).len() == 0 && input.unwrap()@ == rows[pos as int]@ }),
-                verus_proof_expr!(cells@ == old(cells)@),
-                verus_proof_expr!(self.ready() && start + rows.len() <= usize::MAX &&
-                    if rows.len() == 0 { pos == 0 } else { pos < rows.len() }),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            #[cfg(verus_keep_ghost_body)]
-            verus_builtin::ensures([
-                verus_proof_expr!(cells@ == old(cells)@ && input.is_some()),
-                verus_proof_expr!(if rows.len() == 0 { name@ == self.name@ && input.unwrap() == self.witness }
-                    else { replay_label(t@,start+pos,name@) && old(cells).len() == 0
-                        && input.unwrap()@ == rows[pos as int]@ }),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            #[cfg(verus_keep_ghost_body)]
-            verus_builtin::decreases(2-step);
-            match actions[step] {
-                0 => return Ok(()),
-                1 => {
-                    name.clear();
-                    name.extend_from_slice(self.name);
-                }
-                2 => {
-                    let label = replay_cursor(start,index,rows.len(),0).label;
-                    if let Err(e) = replay_name(t,label,name) { return Err(RecordError::Label(e)); }
-                }
-                3 => input = Some(self.witness),
-                4 => input = Some(rows[index].as_slice()),
-                5 => break,
-                _ => unreachable!(),
-            }
-            step += 1;
+        let width = if rows.is_empty() { self.witness.len() } else { rows[pos].len() };
+        let (label,replay,action) = proof_row_plan(start,pos,rows.len(),cells.len(),
+            self.prefix,self.nodes.len(),[self.witness.len(),width]);
+        if replay {
+            if let Err(e) = replay_name(t,label,name) { return Err(RecordError::Label(e)); }
+        } else {
+            name.clear();
+            name.extend_from_slice(self.name);
         }
-        let input = input.unwrap();
-        let [action] = generated_emit::omega_row_start([
-            self.witness.len() as u64, input.len() as u64,
-            self.prefix as u64, self.nodes.len() as u64,
-        ]).1;
-        match action {
-            0 => return Err(RecordError::Row(RowError::Shape)),
-            1 => return Err(RecordError::Row(RowError::Arity)),
-            _ => {}
-        }
+        let input = match action {
+            0 => return Ok(()),
+            1 => return Err(RecordError::Row(RowError::Shape)),
+            2 => return Err(RecordError::Row(RowError::Arity)),
+            3 => self.witness,
+            4 => rows[pos].as_slice(),
+            _ => unreachable!(),
+        };
         temps.clear();
         cells.clear();
         match self.collect(input, temps, cells) {
