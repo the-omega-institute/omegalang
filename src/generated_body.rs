@@ -324,12 +324,10 @@ pub fn omega_matches(x: [u64; 8]) -> (bool, [u64; 1]) {
                 let t19 = if (1u64 as int) <= (x[0] as int) { 3u64 as int } else { t18 as int };
                 let t20 = if (x[0] as int) <= (1u64 as int) { t19 as int } else { t18 as int };
                 let t21 = if (x[1] as int) <= (0u64 as int) { 10u64 as int } else { 3u64 as int };
-                let t22 = if (1u64 as int) <= (x[0] as int) { 12u64 as int } else { 11u64 as int };
-                let t23 = if (x[0] as int) <= (1u64 as int) { t22 as int } else { 11u64 as int };
-                r.1[0] == t5 && r.1[1] == t8 && r.1[2] == t11 && r.1[3] == t13 && r.1[4] == t15 && r.1[5] == t17 && r.1[6] == 8u64 && r.1[7] == t20 && r.1[8] == t21 && r.1[9] == 10u64 && r.1[10] == 1u64 && r.1[11] == 2u64 && r.1[12] == 3u64 && r.1[13] == 7u64 && r.1[14] == 10u64 && r.1[15] == t23
+                r.1[0] == t5 && r.1[1] == t8 && r.1[2] == t11 && r.1[3] == t13 && r.1[4] == t15 && r.1[5] == t17 && r.1[6] == 8u64 && r.1[7] == t20 && r.1[8] == t21 && r.1[9] == 10u64
             },
 ))]
-pub fn omega_statement(x: [u64; 2]) -> (bool, [u64; 16]) {
+pub fn omega_statement(x: [u64; 2]) -> (bool, [u64; 10]) {
     assert!(x[0] <= 33u64 && x[1] <= 2u64);
     let t0 = if 1u64 <= x[1] { 6u64 } else { 7u64 };
     let t1 = if x[1] <= 1u64 { t0 } else { 7u64 };
@@ -353,9 +351,7 @@ pub fn omega_statement(x: [u64; 2]) -> (bool, [u64; 16]) {
     let t19 = if 1u64 <= x[0] { 3u64 } else { t18 };
     let t20 = if x[0] <= 1u64 { t19 } else { t18 };
     let t21 = if x[1] <= 0u64 { 10u64 } else { 3u64 };
-    let t22 = if 1u64 <= x[0] { 12u64 } else { 11u64 };
-    let t23 = if x[0] <= 1u64 { t22 } else { 11u64 };
-    (true, [t5, t8, t11, t13, t15, t17, 8u64, t20, t21, 10u64, 1u64, 2u64, 3u64, 7u64, 10u64, t23])
+    (true, [t5, t8, t11, t13, t15, t17, 8u64, t20, t21, 10u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

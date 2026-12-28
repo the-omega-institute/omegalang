@@ -236,6 +236,13 @@ fn statement_errors_stop_at_the_first_bad_mark() {
         assert_eq!(front::parse(&format!("{head}{tail}")).unwrap_err(),
             format!("PARSE_ERROR: {expected}"), "{tail}");
     }
+    for (tail, expected) in [
+        ("let x=missing}", "TYPE_ERROR: unbound missing"),
+        ("let x=x}", "TYPE_ERROR: reassignment"),
+        ("let y=x}", r#"PARSE_ERROR: expected ;, got "}""#),
+    ] {
+        assert_eq!(front::parse(&format!("{head}{tail}")).unwrap_err(), expected, "{tail}");
+    }
 
     let template = "@instantiate(B=[8]) fn<const B:usize> copy(x:Nat[B])->Nat[B]
         witness(x=1) requires x<=1 ensures result==x {let Bx=x;return Bx;}";
