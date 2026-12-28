@@ -1466,10 +1466,26 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                     assert_eq!(plan.next_writer(&mut at), None);
                     assert_eq!(at, if module { 4 } else { 2 });
                 }
-                assert_eq!(plan.stages, [finite.then_some(Circuit), Some(Sample), None, Some(Report)]);
+                let expected_checks = if finite {
+                    &[Circuit, Sample(true), Report(true)][..]
+                } else {
+                    &[Sample(false), Report(false)][..]
+                };
+                let mut check_at = 0;
+                for (i, &stage) in expected_checks.iter().enumerate() {
+                    assert_eq!(plan.next_check(&mut check_at), Some(stage));
+                    assert_eq!(check_at, i + 1);
+                }
+                assert_eq!(plan.next_check(&mut check_at), None);
+                assert_eq!(check_at, expected_checks.len());
                 if let Some(replay) = column::outputs(module, finite, true, count) {
                     assert_eq!(replay.writers, expected_writers);
-                    assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay(proof)), Some(Report)]);
+                    let mut check_at = 0;
+                    for stage in [Circuit, Sample(true), Replay(proof), Report(true)] {
+                        assert_eq!(replay.next_check(&mut check_at), Some(stage));
+                    }
+                    assert_eq!(replay.next_check(&mut check_at), None);
+                    assert_eq!(check_at, 4);
                 }
                 expected[0] = true;
                 assert_eq!(
@@ -3018,20 +3034,20 @@ fn proof_rows_record_only_the_ordered_conversions() {
 
 #[test]
 fn proof_rows_slots_reserve_first_and_last_at_capacity() {
-    use column::{PairStep::*, proof_slot};
+    use column::{PairReply::*, PairStep::*, proof_slot};
 
     for (index, count, expected) in [
         (0, 0, Invalid),
         (0, 1, Invalid),
         (1, 1, Invalid),
-        (0, 2, Write(0,0,1)),
-        (1, 2, Write(2,1,2)),
+        (0, 2, Write(0,0)),
+        (1, 2, Write(2,1)),
         (2, 2, Done),
         (3, 2, Invalid),
-        (0, 4072, Write(0,0,1)),
-        (1, 4072, Write(1,1,2)),
-        (4070, 4072, Write(1,4070,4071)),
-        (4071, 4072, Write(2,4071,4072)),
+        (0, 4072, Write(0,0)),
+        (1, 4072, Write(1,1)),
+        (4070, 4072, Write(1,4070)),
+        (4071, 4072, Write(2,4071)),
         (4072, 4072, Done),
         (4073, 4072, Invalid),
         (0, 4073, Invalid),
@@ -3040,8 +3056,15 @@ fn proof_rows_slots_reserve_first_and_last_at_capacity() {
         (0, usize::MAX, Invalid),
         (usize::MAX, usize::MAX, Invalid),
     ] {
-        assert_eq!(proof_slot(index, count), expected, "slot {index} of {count}");
+        assert_eq!(proof_slot(index, count, Start), expected, "slot {index} of {count}");
+        assert_eq!(proof_slot(index, count, Failed), Withdraw, "failed slot {index} of {count}");
     }
+    assert_eq!(proof_slot(0, 2, Written), Write(2,1));
+    assert_eq!(proof_slot(1, 2, Written), Done);
+    assert_eq!(proof_slot(4070, 4072, Written), Write(2,4071));
+    assert_eq!(proof_slot(4071, 4072, Written), Done);
+    assert_eq!(proof_slot(4072, 4072, Written), Invalid);
+    assert_eq!(proof_slot(usize::MAX, 2, Written), Invalid);
 }
 
 #[test]

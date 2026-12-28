@@ -1744,10 +1744,11 @@ also names the intermediate theorem. With inputs 9 and 4, bounds
 describe `9 - 4`, `10 - 9` and `9 + 1` in that order. Verus checks the
 sequence against the original records. Checking a proof against a
 specification generated from the same wrong row can miss a wiring error.
-The rule reports completion only at the exact end
-of a trace with 2 to 4,072 conversions. It rejects longer or shorter
-traces and positions past the end. Rust restores both buffers if a write
-fails. A selection records the difference of the compared words
+The rule advances only after both lines succeed and reports completion at
+the exact end of a trace with 2 to 4,072 conversions. It rejects shorter or
+longer traces and positions past the end. A failed write makes the rule
+request restoration of both buffers to their saved lengths before the
+whole trace. A selection records the difference of the compared words
 and the selected value. A limb records its arithmetic and the incoming
 carry or borrow. The low word and its flag share a single recording of
 the same operation, operands and carry, whichever appears first in the
@@ -2504,7 +2505,12 @@ function body therefore fails before an invalid witness in an earlier
 function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
 both template tables, including position 128, and stops before the next read.
 The full compiler builds and checks the initial MMB certificate before
-requesting the first Rust file. It also checks each replay group.
+requesting the first Rust file. Omega supplies the lengths of both
+schedules and the verification steps in order. A plain build samples
+and reports. `--finite` first checks a circuit, then requires that circuit
+for sampling and the report. Replay inserts checked input rows between
+sampling and the report. The host resolves each requested circuit against
+the bundle already checked for that function.
 
 For example, instantiate `reflect` at 8 bits and then 16 bits. With
 `x=0, span=256`, driver ID 0 must reject the input and ID 1 must return
