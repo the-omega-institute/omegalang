@@ -35,89 +35,6 @@ fn proof_rows(i:U64) -> Reg[9]
         byte(i,"theorem @: $ claim @ $ > $ claim @ $;\n"),
         byte(i,"  (arithmetic '@ '@ @ @ @)\n"),byte(i,"@\n@\ndo {\n"),byte(i,"};\n")];
 }
-// Convert the proof row's unsigned magnitude to two's-complement words.
-// Negating a zero low word carries the increment into the high word.
-fn proof_value(m:Reg[2],negative:U64) -> Reg[2]
-    witness(m=[0,1],negative=1)
-    requires negative<=1
-    ensures result==select(negative==0,m,[
-        select(m[0]==0,0,18446744073709551615-(select(m[0]==0,1,m[0])-1)),
-        select(m[0]==0,select(m[1]==0,0,18446744073709551615-(select(m[1]==0,1,m[1])-1)),
-            18446744073709551615-m[1])])
-{
-    let lo_prev=select(m[0]==0,1,m[0])-1;
-    let hi_prev=select(m[1]==0,1,m[1])-1;
-    let lo=select(m[0]==0,0,18446744073709551615-lo_prev);
-    let hi=select(m[0]==0,select(m[1]==0,0,18446744073709551615-hi_prev),18446744073709551615-m[1]);
-    return select(negative==0,m,[lo,hi]);
-}
-
-// The host supplies unsigned halves and low bits. Shift the sign and
-// the bit crossing between the two words in the same step as the frame.
-fn bit_frame(name:Reg[4],digit:U64,seen:Reg[2],next:U64,upper:Reg[4],high:U64) -> Reg[30]
-    witness(name=[97,49,49,48],digit=0,seen=[0,1],next=1,upper=[1,2,4,0],high=18446744073709551615)
-    requires digit<=1 && seen[0]<=1 && seen[1]<=1 && next<=1
-        && upper[2]<=9223372036854775807 && upper[3]<=9223372036854775807
-    ensures result==[select(digit==seen[0],1,0),name[0],upper[0],upper[1],next,
-        upper[2]+select(seen[1]==1,9223372036854775808,0),
-        upper[3]+select(9223372036854775808<=high,9223372036854775808,0),
-        40,32,98,48+digit,32,32,41,40,32,name[0],name[1],name[2],name[3],32,
-        select(next==0,32,100),select(next==0,100,101),select(next==0,101,97),
-        select(next==0,97,100),select(next==0,100,32),32,41,5,select(next==0,7,12)]
-{
-    let lo=upper[2]+select(seen[1]==1,9223372036854775808,0);
-    let hi=upper[3]+select(9223372036854775808<=high,9223372036854775808,0);
-    return [select(digit==seen[0],1,0),name[0],upper[0],upper[1],next,lo,hi,
-        40,32,98,48+digit,32,32,41,40,32,name[0],name[1],name[2],name[3],32,
-        select(next==0,32,100),select(next==0,100,101),select(next==0,101,97),
-        select(next==0,97,100),select(next==0,100,32),32,41,5,select(next==0,7,12)];
-}
-
-// Each terminal has a unique two-word signed value. On action 2
-// both strings end with the first length bytes of the second field.
-fn bit_tail(end:U64,tag:U64,m:Reg[2]) -> Reg[30]
-    witness(end=3,tag=115,m=[18446744073709551615,18446744073709551615])
-    requires end<=5
-    ensures result==[select(end<=2,3,select(end==select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),
-        select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0)),2,3)),
-        tag,0,0,0,0,0,0,0,0,0,0,0,0,
-        select(end==3,100,select(end==4,110,40)),select(end==3,101,select(end==4,48,32)),
-        select(end==3,102,select(end==4,0,98)),select(end==3,105,select(end==4,0,49)),
-        select(end==3,99,select(end==4,0,32)),select(end==3,105,select(end==4,0,110)),
-        select(end==3,116,select(end==4,0,48)),select(end==5,32,0),select(end==5,41,0),
-        0,0,0,0,0,0,select(end==3,7,select(end==4,2,9))]
-{
-    let neg=select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0);
-    let tail=select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),neg);
-    return [select(end<=2,3,select(end==tail,2,3)),tag,0,0,0,0,0,0,0,0,0,0,0,0,
-        select(end==3,100,select(end==4,110,40)),select(end==3,101,select(end==4,48,32)),
-        select(end==3,102,select(end==4,0,98)),select(end==3,105,select(end==4,0,49)),
-        select(end==3,99,select(end==4,0,32)),select(end==3,105,select(end==4,0,110)),
-        select(end==3,116,select(end==4,0,48)),select(end==5,32,0),select(end==5,41,0),
-        0,0,0,0,0,0,select(end==3,7,select(end==4,2,9))];
-}
-
-// 0 wrong low digit, 1 descend, 2 finish, 3 wrong signed terminal.
-fn bit_check(end:U64,sub:U64,high:U64,digit:U64,seen:Reg[2],m:Reg[2],upper:Reg[4],name:Reg[4]) -> Reg[30]
-    witness(end=0,sub=1,high=0,digit=1,seen=[1,1],m=[18446744073709551615,18446744073709551615],upper=[1,0,9223372036854775807,9223372036854775807],name=[115,48,49,48])
-    requires end<=5 && sub<=1 && high<=1 && digit<=1 && seen[0]<=1 && seen[1]<=1
-        && upper[2]<=9223372036854775807 && upper[3]<=9223372036854775807
-    ensures result==select(end<=0,bit_frame(name,digit,seen,select(sub==1,1-high,high),upper,m[1]),
-        bit_tail(end,name[0],m))
-{
-    let next=select(sub==1,1-high,high);
-    return select(end<=0,bit_frame(name,digit,seen,next,upper,m[1]),bit_tail(end,name[0],m));
-}
-
-// A nonempty stack closes both expressions at the same frame.
-fn bit_resume(depth:U64) -> Reg[2]
-    witness(depth=3)
-    requires depth<=64
-    ensures result==[select(depth==0,0,1),select(depth<=1,1,depth)-1]
-{
-    return [select(depth==0,0,1),select(depth<=1,1,depth)-1];
-}
-
 // One transition in a code, proof or SMT layout. Event 4 rejects a
 // non-byte before checking field count. Events 0..3 reject a malformed
 // layout, copy a byte, insert one opaque field, or finish.
@@ -203,12 +120,32 @@ fn row_test(phase:U64,left:U64,right:U64) -> Reg[9]
     return [action,0,count,1,select(phase==7,left,right),select(phase==7,right,left),0,0,0];
 }
 
-// Check MM0 before MM1 and reserve the three closing bytes of MM1.
+// Reserve the three closing bytes of MM1.
+fn byte_limit(kind:U64) -> U64
+    witness(kind=2) requires 1<=kind && kind<=2
+    ensures result==select(kind==1,8388608,8388605)
+{
+    return select(kind==1,8388608,8388605);
+}
+
 fn byte_space(kind:U64,total:U64) -> U64
     witness(kind=2,total=8388606) requires 1<=kind && kind<=2
-    ensures result==select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4))
+    ensures result==select(total<=byte_limit(kind),1,select(kind==1,3,4))
 {
-    return select(kind==1,select(total<=8388608,1,3),select(total<=8388605,1,4));
+    return select(total<=byte_limit(kind),1,select(kind==1,3,4));
+}
+
+// Action, next cursor, file, template, byte limit and field range.
+// The declaration must fit before the script template is consulted.
+fn proof_part(pos:U64,w:Reg[28]) -> Reg[7]
+    witness(pos=1,w=[2,1,0,5,1,3,3,4,5,1,3,2,5,3,6,0,1,2,5,0,6,0,1,0,0,1,1,0])
+    requires pos<=2 && 1<=w[4] && w[4]<=2 && w[5]<=3 && 1<=w[11] && w[11]<=2 && w[12]<=5
+    ensures result==select(pos<=0,[1,1,w[2],w[3],byte_limit(w[4]),6,6+w[5]],
+        select(pos==1,[1,2,w[9],w[10],byte_limit(w[11]),13,13+w[12]],[0,2,0,0,0,0,0]))
+{
+    let declaration=[1,1,w[2],w[3],byte_limit(w[4]),6,6+w[5]];
+    let script=[1,2,w[9],w[10],byte_limit(w[11]),13,13+w[12]];
+    return select(pos<=0,declaration,select(pos==1,script,[0,2,0,0,0,0,0]));
 }
 
 // The first slot selects the unformatted MM0 bytes. The next four

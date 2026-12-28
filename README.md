@@ -1632,19 +1632,21 @@ For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the template
-and orders its arguments. Each field list carries its destination. The
-[writer](src/backend.rs) sends the declaration to MM0 (0) and the matching
-instruction to MM1 (1). If both would overflow, the declaration fails first
-and both files keep their original contents. Rust supplies the decimal index and label.
+and orders its arguments. [proof_part](bootstrap/emit.omega) returns the
+next cursor, destination, template, field range and exact byte limit.
+The [writer](src/backend.rs) writes the MM0 declaration before requesting
+the matching MM1 instruction. If the declaration exceeds its limit,
+that error takes precedence over an invalid MM1 template or an MM1 overflow.
+Both files keep their original contents. Rust supplies the decimal index and label.
 Every name uses the label first. Only the middle form consumes the index.
 For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
 
-For each conversion, [proof_read](bootstrap/program.omega) reads the 28 words
-from `row_output` once. It locates the three numbers, sign, initial carry,
-name template and field ranges. Both records carry their own destination,
-template and byte budget kind. Rust joins each low and high word, then uses
+For each conversion, [proof_read](bootstrap/program.omega) reads the three
+numbers, sign, initial carry and theorem name range from `row_output`.
+`proof_part` uses that same row to request each line in order and reserves
+three bytes for the MM1 closing delimiter. Rust joins each low and high word, then uses
 the same operands for the MM0 bit expression and the MM1 decimal arguments.
 Swapping only the MM1 operands of `5 - 6` would leave its call claiming
 that `6 - 5` gives −1, even though MM0 stayed correct. [Verus](src/backend.rs)
@@ -2140,11 +2142,10 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 ## Bootstrap
 
-[Column arithmetic](bootstrap/column.omega) drives the concrete proof from the low bit up. `bit_route` chooses whether to stop, supplies the MM1 operation tag and names each MM0 cell with the original bits. For subtraction it complements the second input and incoming borrow before calling `total` and `reduce`. A sum of at least two then means no borrow. `bit_check` chooses the outgoing bit, the live branch and whether to descend or stop. When both inputs run out, [the terminal layout](bootstrap/emit.omega) gives `n0` for zero, `( b1 n0 )` for a carry or `deficit` for a borrow. For example, `0 - 1` produces `( s010 dead deficit )`. The borrow is valid. The conversion for `0 + 0` ends immediately.
+[The proof bit module](bootstrap/proof_bits.omega) drives the concrete proof from the low bit up. A single `bit_check` call names the MM0 cell using the original bits, computes the digit and outgoing carry or borrow, and returns the two frames or a terminal. For subtraction the second input and incoming borrow are complemented. A sum of at least two then means no borrow. When both inputs run out, the terminal layout gives `n0` for zero, `( b1 n0 )` for a carry or `deficit` for a borrow. For example, `0 - 1` produces `( s010 dead deficit )`. The conversion for `0 + 0` ends immediately.
 
-The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/backend.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
+The compiler emits [the Rust module](src/generated_proof_bits.rs) and its contracts from the same SSA nodes. [Verus](src/backend.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
 
-[bit_check](bootstrap/emit.omega) returns the action and bytes together.
 For a live bit, `bit_frame` supplies seven bytes for the expected digit and fourteen for
 the cell. It sets the insertion points to 5 in the first array and 7 or 12
 in the second, before or after `dead`. At the end, `bit_tail` supplies the

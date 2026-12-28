@@ -3355,6 +3355,10 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
     proof::validate(read).unwrap();
     let reader = finite::encode(read).unwrap();
     omegamm0_core::verify_finite(&reader.ocirc, &reader.witness, &reader.lrat).unwrap();
+    let emit = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    let part = emit.iter().find(|f| f.name == "proof_part").unwrap();
+    let transition = finite::encode(part).unwrap();
+    omegamm0_core::verify_finite(&transition.ocirc, &transition.witness, &transition.lrat).unwrap();
     for (x, y) in [(5, 6), (6, 5), (9, 3), (3, 9), (0, 1), (1, 1), (0, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
         for sub in [false, true] {
             let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
@@ -3378,10 +3382,21 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
                 let fields = |i: usize| &row[decoded[i] as usize..decoded[i + 1] as usize];
                 assert_eq!(decoded[8], slot);
                 assert_eq!(fields(9), if slot == 1 { &[1, 0][..] } else { &[1][..] });
-                assert_eq!(&decoded[11..14], &[0, 5, 1]);
-                assert_eq!(fields(14), &[3, 4, 5]);
-                assert_eq!(&decoded[16..19], &[1, if exact < 0 { 3 } else { 6 }, 2]);
-                assert_eq!(fields(19), &[3, 6, 0, 1, 2]);
+                for (pos, expected, fields) in [
+                    (0, [1, 1, 0, 5, 8388608, 6, 9], &[3, 4, 5][..]),
+                    (1, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 8388605, 13, 18], &[3, 6, 0, 1, 2][..]),
+                    (2, [0, 2, 0, 0, 0, 0, 0], &[][..]),
+                ] {
+                    let mut input = [0; 29];
+                    input[0] = pos;
+                    input[1..].copy_from_slice(&row);
+                    let (active, request) = native::interpret(part, &input).unwrap();
+                    assert!(active);
+                    assert_eq!(request, expected);
+                    assert_eq!(transition.observe(&input).unwrap(), (true, request));
+                    assert_eq!(column::generated_emit::omega_proof_part(input), (true, expected));
+                    assert_eq!(&row[expected[5] as usize..expected[6] as usize], fields);
+                }
             }
         }
     }
@@ -3390,11 +3405,17 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
         assert!(b.observe(&args).is_err());
     }
     let (_, row) = native::interpret(f, &[1, 1, 5, 1, 6, 0]).unwrap();
-    for count in [0, 5, 12] {
-        let mut bad = row.clone();
-        bad[count] += 1;
-        assert!(native::interpret(read, &bad).is_err());
-        assert!(reader.observe(&bad).is_err());
+    let mut bad_name = row.clone();
+    bad_name[0] = 3;
+    assert!(native::interpret(read, &bad_name).is_err());
+    assert!(reader.observe(&bad_name).is_err());
+    let mut input = [0; 29];
+    input[1..].copy_from_slice(&row);
+    for (index, value) in [(0, 3), (5, 0), (6, 4), (12, 3), (13, 6)] {
+        let mut bad = input;
+        bad[index] = value;
+        assert!(native::interpret(part, &bad).is_err());
+        assert!(transition.observe(&bad).is_err());
     }
 }
 
@@ -3857,7 +3878,7 @@ fn proof_words(value: i128) -> [u64;2] {
 
 #[test]
 fn proof_value_preserves_the_magnitude_or_negates_both_words() {
-    let functions = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    let functions = front::parse(include_str!("../bootstrap/proof_bits.omega")).unwrap();
     let function = functions.iter().find(|f| f.name == "proof_value").unwrap();
     let circuit = finite::encode(function).unwrap();
     omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
@@ -3869,7 +3890,7 @@ fn proof_value_preserves_the_magnitude_or_negates_both_words() {
                 let value = if sign == 0 { magnitude } else { magnitude.wrapping_neg() };
                 let expected = proof_words(value as i128);
                 let inputs = [low,high,sign];
-                assert_eq!(column::generated_emit::omega_proof_value(inputs), (true,expected));
+                assert_eq!(column::generated_proof_bits::omega_proof_value(inputs), (true,expected));
                 assert_eq!(circuit.observe(&inputs).unwrap(), (true,expected.to_vec()));
             }
         }
@@ -4091,7 +4112,19 @@ fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
         Err(PairError::Capacity(0,name)) if name == b"x_sound"));
     assert_eq!(target, before);
     assert_eq!(script, prior);
+
+    let mut broken = table;
+    broken[3][0] = 256;
+    assert!(matches!(write_trace(&broken,b"x",&cells,&mut target,&mut script),
+        Err(PairError::Capacity(0,name)) if name == b"x_sound"));
+    assert_eq!(target, before);
+    assert_eq!(script, prior);
+
     target.pop();
+    assert!(matches!(write_trace(&broken,b"x",&cells,&mut target,&mut script),
+        Err(PairError::Layout(0,0,true))));
+    assert_eq!(target, &before[..before.len()-1]);
+    assert_eq!(script, prior);
     script.pop();
     write_trace(&table,b"x",&cells,&mut target,&mut script).unwrap();
     assert_eq!(target.len(), proof::OUTPUT_BYTES);
