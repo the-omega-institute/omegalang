@@ -93,10 +93,12 @@ or literals. A register comparison checks every lane independently.
 For example, with the low word first, `[0,1]` exceeds `[2^64-1,0]`.
 The low word borrows in the subtraction, and the higher word pays it
 back. Equal higher words preserve the lower comparison.
-The [row rule](bootstrap/body.omega) selects the subtraction direction and
-both requests for each word. The last word first binds its outgoing
-borrow, then adds a bound on that same borrow against zero. A binding
-failure stops before the second request. Arithmetic operands,
+The [comparison rule](bootstrap/body.omega) advances the word cursor and
+stops at its end before Rust reads either operand. Given both operand tags,
+the same rule selects their order and requests a direct bound, an equality
+or a borrow binding. For the last wide word it requests a bound on the
+borrow just returned by the binding. A binding failure stops before that
+request. Arithmetic operands,
 predicate inputs and both the test and result arms of `select` use
 [limb_source](bootstrap/expr.omega). Only an unsized scalar literal can
 be extended with zeros. A missing word of a typed value is an error.

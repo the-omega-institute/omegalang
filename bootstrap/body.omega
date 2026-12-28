@@ -31,26 +31,25 @@ fn extent(n:U64) -> U64
     return select(n<=0,0,select(n<=64,n,0));
 }
 
-// Reject (0), order (1), match (2/3), or bind a borrow (4).
-// The bound source is none (0), the oriented pair (1), or the last borrow and zero (2).
-fn row(op:U64,reg:U64,bits:U64,at_body:U64,left:U64,n:U64,a:U64,b:U64) -> Reg[6]
-    witness(op=1,reg=0,bits=65,at_body=1,left=1,n=2,a=0,b=1)
-    requires 1<=op && op<=3 && reg<=1 && at_body<=1 && a<=2 && b<=2
-    ensures result==[
-        select(op==3,
-            select(reg==1,2,select(bits==64,2+at_body,2)),
-            select(bits<=64,1,select(a<=1,select(b<=1,4,0),0))),
-        select(result[0]==1,1,select(result[0]==4,select(left==1,2,0),0)),
-        select(bits<=64,select(op==2,1,0),select(op==1,1,0)),
-        1-result[2],select(n<=left,0,1),5]
+// Decode two operands, then publish a direct bound, an equality, or a
+// borrow binding. Publish a wide bound only after the final binding.
+fn relation(op:U64,reg:U64,bits:U64,body:U64,pos:U64,n:U64,a:U64,b:U64) -> Reg[8]
+    witness(op=1,reg=0,bits=65,body=1,pos=1,n=2,a=0,b=1)
+    requires 1<=op && op<=3 && body<=1 && pos<=n && n<=64
+    ensures result[0]==select(pos==n,0,1) &&
+        result[1]==select(op==3,2+select(reg==1,0,select(bits==64,body,0)),
+            select(bits<=64,5,select(a<=1,select(b<=1,4,0),0))) &&
+        result==[result[0],result[1],select(result[1]==4,select(pos+1==n,6,0),0),
+            select(bits<=64,select(op==2,1,0),select(op==1,1,0)),
+            1-result[3],select(pos==0,0,1),pos+result[0],5]
 {
+    let read=select(pos==n,0,1);
     let wide=select(a<=1,select(b<=1,4,0),0);
-    let bound=select(bits<=64,1,wide);
-    let equal=select(reg==1,2,select(bits==64,2+at_body,2));
-    let action=select(op==3,equal,bound);
+    let eq=2+select(reg==1,0,select(bits==64,body,0));
+    let action=select(op==3,eq,select(bits<=64,5,wide));
     let x=select(bits<=64,select(op==2,1,0),select(op==1,1,0));
-    let source=select(action==1,1,select(action==4,select(left==1,2,0),0));
-    return [action,source,x,1-x,select(n<=left,0,1),5];
+    let publish=select(action==4,select(pos+1==n,6,0),0);
+    return [read,action,publish,x,1-x,select(pos==0,0,1),pos+read,5];
 }
 
 // Only a binder postpones the prefix closes until after all lanes.
