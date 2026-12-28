@@ -714,3 +714,39 @@ pub fn omega_charge_step(x: [u64; 3]) -> (bool, [u64; 2]) {
     (true, [t2, t3])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 3u64 && x[2] <= 128u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (4u64 as int) + (x[0] as int);
+                let t1 = if (x[2] as int) <= (0u64 as int) { 6u64 as int } else { t0 as int };
+                let t2 = (x[1] as int) + (1u64 as int);
+                let t3 = if (1u64 as int) <= (x[0] as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { 0u64 as int };
+                let t5 = if (x[2] as int) <= (1u64 as int) { 1u64 as int } else { x[2] as int };
+                let t6 = (t5 as int) - (1u64 as int);
+                let t7 = if (x[1] as int) <= (2u64 as int) { x[2] as int } else { t6 as int };
+                let t8 = if (1u64 as int) <= (x[0] as int) { t2 as int } else { 3u64 as int };
+                let t9 = if (x[0] as int) <= (1u64 as int) { t8 as int } else { 3u64 as int };
+                let t10 = if (x[1] as int) <= (2u64 as int) { t9 as int } else { 3u64 as int };
+                let t11 = if (x[1] as int) <= (2u64 as int) { t4 as int } else { t1 as int };
+                r.1[0] == t11 && r.1[1] == t7 && r.1[2] == t10
+            },
+))]
+pub fn omega_lookup_step(x: [u64; 3]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= 1u64 && x[1] <= 3u64 && x[2] <= 128u64);
+    let t0 = 4u64.checked_add(x[0]).unwrap();
+    let t1 = if x[2] <= 0u64 { 6u64 } else { t0 };
+    let t2 = x[1].checked_add(1u64).unwrap();
+    let t3 = if 1u64 <= x[0] { t2 } else { 0u64 };
+    let t4 = if x[0] <= 1u64 { t3 } else { 0u64 };
+    let t5 = if x[2] <= 1u64 { 1u64 } else { x[2] };
+    let t6 = t5.checked_sub(1u64).unwrap();
+    let t7 = if x[1] <= 2u64 { x[2] } else { t6 };
+    let t8 = if 1u64 <= x[0] { t2 } else { 3u64 };
+    let t9 = if x[0] <= 1u64 { t8 } else { 3u64 };
+    let t10 = if x[1] <= 2u64 { t9 } else { 3u64 };
+    let t11 = if x[1] <= 2u64 { t4 } else { t1 };
+    (true, [t11, t7, t10])
+}
+

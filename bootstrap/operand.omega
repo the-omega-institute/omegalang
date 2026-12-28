@@ -65,9 +65,9 @@ fn text_end(reg:U64,bits:U64,comma:U64,text:U64,close:U64) -> Reg[3]
 // Action 13 requests a name after checking the indexed value's shape.
 // Action 12 requests a numeric reading only on the literal path.
 // Action 14 requests the closing token (unread mark 21).
-// Return the first error or read, slot, width and token count.
-// Index requests 13 and 14 supply the one-based token offset in the span slot.
-// A completed index uses the same slot for the number of consumed tokens.
+// Return the first error or read, value slot, width and span. A read
+// requests a one-based token without advancing the source. A completed
+// index uses the span as a token count after all checks pass.
 fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:U64,
     vector:U64,width:U64,count:U64,calls:U64,mode:U64,pair:U64,left:U64,mark:U64,end:U64) -> Reg[4]
     witness(reg=1,bits=8,slots=3,source=6,lane=0,num=2,value=2,limit=65535,
@@ -83,7 +83,8 @@ fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:
             select(source==2,select(end==10,select(slots<=result[1],9,1),select(end==21,14,8)),
                 select(left<=1,10,select(num==0,12,select(num==1,6,select(value<=limit,
                     select(end==10,select(slots<=result[1],9,1),select(end==21,14,8)),11))))))))
-        && result[3]==select(result[0]==13,2,select(result[0]==14,3,select(result[0]==1,3,select(result[0]==3,3,0))))
+        && result[3]==select(12<=result[0],select(result[0]<=13,2,3),
+            select(result[0]==1,3,select(result[0]==3,3,0)))
 {
     let pos=select(source==2,lane,value);
     let close=select(end==21,14,8);
@@ -95,21 +96,21 @@ fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:
     let named=select(reg==1,select(scalar(vector,width)==1,select(ok==1,arg,5),4),4);
     let action=select(scalar(reg,bits)==1,0,
         select(source==0,13,select(source==7,named,select(source==2,fixed,literal))));
-    return [action,pos,select(bits<=64,bits,64),select(action==13,2,select(action==14,3,select(action==1,3,select(action==3,3,0))))];
+    let span=select(12<=action,select(action<=13,2,3),select(action==1,3,select(action==3,3,0)));
+    return [action,pos,select(bits<=64,bits,64),span];
 }
 
-// Test count, index check or shape rejection, width, literal check,
-// and initial word read. Text has zero setup actions.
-fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[5]
+// Number of selections, table kind or shape rejection, and result width.
+fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[3]
     witness(reg=1,n=3,width=0,fallback=8)
     requires reg<=1 && fallback<=4096
     ensures result==[select(reg==1,select(n<=0,1,n)-1,n),
         select(reg==1,select(n<=0,3,select(n<=64,select(width<=64,1,3),3)),select(n<=128,0,2)),
-        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64),reg+reg,reg+reg+reg]
+        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64)]
 {
     let checked=select(n<=0,3,select(n<=64,select(width<=64,1,3),3));
     return [select(reg==1,select(n<=0,1,n)-1,n),select(reg==1,checked,select(n<=128,0,2)),
-        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64),reg+reg,reg+reg+reg];
+        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64)];
 }
 
 

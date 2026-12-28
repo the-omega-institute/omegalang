@@ -895,15 +895,22 @@ have slots. It requests a width parameter or decimal literal after a
 name miss.
 
 The [subscript rule](bootstrap/operand.omega) returns the action, fixed
-slot, word width and token count. For a three-slot register, `q[002]`
+slot, word width and either the requested token position or the consumed
+count. A single reader answers up to three requests for the name, number
+and closing bracket. Reads preserve the original cursor until the rule
+accepts the subscript. For a three-slot register, `q[002]`
 reads slot 2 and consumes three tokens after the name. An invalid operand
 takes priority over a missing `]`, then a fixed index outside the register.
 [Verus](src/syntax.rs) checks the selected binding, the value read and
 the remaining tokens. A failed reference leaves the cursor just after
 the name. Rust supplies the scope, expansion index, token marks, host
 index limit and branch mode. It supplies spelling matches and decoded
-numbers on request, then reads
-the selected value or builds the dynamic selection in SSA.
+numbers on request. For a dynamic register index or `byte(i, text)`, the
+[table-lowering rule](bootstrap/expr.omega) starts with the last register
+slot or a zero byte and requests each remaining slot in descending order.
+Rust binds each selection in SSA and checks its width when the rule
+requests it. Verus checks the resulting selection chain, including the
+zero result past the end of the text.
 
 The function name uses the same binder as the parameter names. The
 [signature window](bootstrap/tokens.omega) supplies the field offsets and
@@ -2337,7 +2344,7 @@ array to the classifier. Verus compares the result with the direct
 interpretation of the token prefix.
 The [operand tail rules](bootstrap/operand.omega) request each slot after
 the checks for the preceding fields. A scalar subscript stops before
-the index token and supplies its position. A valid index requests the
+reading the index token. A valid index requests the
 closing bracket at its own position. An invalid index stops before it.
 For a byte expression, an invalid comma stops before the text token, and
 invalid text stops before the closing parenthesis. The fourth token distinguishes `fold(i in` from a
