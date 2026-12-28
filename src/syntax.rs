@@ -4480,6 +4480,13 @@ fn fetch_action(form: u64, prepared: Option<bool>) -> u64 {
 pub(crate) enum ReferenceError<'a> {
     Unbound, Scalar, Shape, Unchecked, Eof, Literal, Overflow, Projection, Close(&'a str), Range,
 }
+
+struct IndexProbe<'a,'v> {
+    request: [u64;17],
+    found: Option<&'v Value>,
+    close: &'a str,
+}
+
 struct Visible<'v> {
     outer: &'v Symbols<Value>,
     local: Option<(&'v str,&'v Value)>,
@@ -4543,6 +4550,34 @@ verus! {
                 _ => self.outer.binding(key),
             }
         }
+    }
+
+    // Bind observations to the original token slice, including the absence
+    // of a token. Zero and 21 denote replies that have not been requested.
+    spec fn index_replies(ts: Seq<Token<'_>>, names: Visible<'_>, lane: Option<(&[u8],u64)>,
+        binding: Option<(&[u8],u64)>, request: [u64;17], index: Option<&Value>, close: &str) -> bool
+    {
+        let raw = if ts.len() > 1 { ts[1].raw } else { "" };
+        let k = raw.spec_bytes();
+        let local = names_width(k,lane);
+        let bound = names.binding(k);
+        let numeric = argument_value(k,binding);
+        &&& names.valid()
+        &&& request[3] == 0 || request[3] == if local { 2int } else if bound.is_some() { 7 } else { 6 }
+        &&& (request[3] == 7) == index.is_some()
+        &&& index.is_some() ==> bound == Some(*index.unwrap()) &&
+            request[8] == index.unwrap().reg as u64 && request[9] == index.unwrap().bits as u64 &&
+            request[10] == index.unwrap().lanes.len()
+        &&& index.is_none() ==> request[8] == 0 && request[9] == 0 && request[10] == 0
+        &&& request[3] != 0 ==> request[15] == head_mark(ts,1)
+        &&& request[5] <= 2 && (request[5] == 1 ==> numeric.is_none()) &&
+            (request[5] == 2 ==> numeric == Some(request[6]))
+        &&& request[16] == 21 || request[16] == head_mark(ts,2) &&
+            close == if ts.len() > 2 { ts[2].raw } else { "" }
+    }
+
+    spec fn remaining_index_reads(request: [u64;17]) -> int {
+        (request[3] == 0) as int + (request[5] == 0) as int + (request[16] == 21) as int
     }
 
     spec fn index_failure<'a>(ts: Seq<Token<'a>>, names: Visible<'_>, v: Value,
@@ -4619,69 +4654,137 @@ impl<'a> Cursor<'a> {
                 && final(self).position == old(self).position + 3
                 && indexed_value(old(self).tokens@,*names,*v,lane,binding,pair,calls || mode == 3,r.unwrap()),
     ))]
-    fn read_index<'v>(&mut self, names: &Visible<'_>, v: &'v Value,
+    fn read_index<'v>(&mut self, names: &Visible<'v>, v: &'v Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, calls: bool, mode: u64)
+        -> Result<Operand<'a,'v>,ReferenceError<'a>>
+    {
+        let request = [
+            v.reg as u64, v.bits as u64, v.lanes.len() as u64, 0,
+            match lane { Some((_,n)) => n, None => 0 },
+            0, 0, usize::MAX as u64,
+            0, 0, 0, calls as u64, mode, pair as u64, self.tokens.len() as u64, 0, 21,
+        ];
+        let probe = IndexProbe { request, found: None, close: "" };
+        #[cfg(verus_keep_ghost)]
+        proof! { reveal_strlit(""); }
+        self.index_reply(names,v,lane,binding,probe)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), old(self).tokens.len() > 0 && old(self).tokens[0].operand == 9,
+            probe.request[0] == v.reg as u64 && probe.request[1] == v.bits as u64 && probe.request[2] == v.lanes.len(),
+            probe.request[4] == match lane { Some((_,n)) => n, None => 0 },
+            probe.request[7] == usize::MAX && probe.request[11] <= 1 && probe.request[13] <= 1 &&
+                probe.request[14] == old(self).tokens.len(),
+            index_replies(old(self).tokens@,*names,lane,binding,probe.request,probe.found,probe.close),
+        ensures r.is_err() ==> *final(self) == *old(self),
+            index_failure(old(self).tokens@,*names,*v,lane,binding,probe.request[13] == 1,
+                probe.request[11] == 1 || probe.request[12] == 3) == match r { Ok(_) => None, Err(e) => Some(e) },
+            r.is_ok() ==> suffix_of(*old(self),*final(self)) && final(self).position == old(self).position + 3 &&
+                indexed_value(old(self).tokens@,*names,*v,lane,binding,probe.request[13] == 1,
+                    probe.request[11] == 1 || probe.request[12] == 3,r.unwrap()),
+        decreases remaining_index_reads(probe.request),
+    ))]
+    fn index_reply<'v>(&mut self, names: &Visible<'v>, v: &'v Value,
+        lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, mut probe: IndexProbe<'a,'v>)
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
     {
         use ReferenceError::*;
         let ts = self.tokens;
-        let mut request = [
-            v.reg as u64, v.bits as u64, v.lanes.len() as u64, 0,
-            match lane { Some((_,n)) => n, None => 0 },
-            0, 0, usize::MAX as u64,
-            0, 0, 0, calls as u64, mode, pair as u64, ts.len() as u64, 0, 21,
-        ];
-        let [initial,_,_,offset] = generated_operand::omega_index(request).1;
-        match initial {
-            0 => return Err(Scalar),
-            13 => (),
-            _ => unreachable!(),
-        }
-        let key = requested_operand(ts,offset as usize);
-        let (raw,mark) = match key { Some(t) => (t.raw,t.operand), None => ("",0) };
         #[cfg(verus_keep_ghost)]
         proof! { reveal_strlit(""); }
-        request[15] = mark;
-        let (kind,index,_) = names.resolve(raw,0,true,bound_spelling(raw,lane));
-        let (vector,bits,count) = match index {
-            Some(t) => (t.reg, t.bits, t.lanes.len()),
-            None => (false,0,0),
-        };
-        request[3] = kind;
-        request[8] = vector as u64;
-        request[9] = bits as u64;
-        request[10] = count as u64;
-        let mut plan = generated_operand::omega_index(request).1;
-        if plan[0] == 12 {
-            let number = number_argument(raw.as_bytes(), binding);
-            request[5] = number.is_some() as u64 + 1;
-            request[6] = number.unwrap_or(0);
-            plan = generated_operand::omega_index(request).1;
-        }
-        let mut close = "";
-        if plan[0] == 14 {
-            let tail = requested_operand(ts,plan[3] as usize);
-            if let Some(t) = tail { close = t.raw; }
-            request[16] = operand_mark(tail);
-            plan = generated_operand::omega_index(request).1;
-        }
-        let [action,i,width,span] = plan;
-        let result = match action {
-            1 => Operand::Word(v.lanes[i as usize],width as u16),
-            3 => Operand::Dynamic(TableRead {
-                table: Table::Register(&v.lanes,v.bits), axis: index.unwrap().lanes[0],
-            }),
+        let [action,i,width,span] = generated_operand::omega_index(probe.request).1;
+        match action {
+            13 => {
+                let token = requested_operand(ts,span as usize);
+                let raw = match token { Some(token) => token.raw, None => "" };
+                probe.request[15] = operand_mark(token);
+                let (kind, found, _) = names.resolve(raw,0,true,bound_spelling(raw,lane));
+                probe.request[3] = kind;
+                if let Some(value) = found {
+                    probe.request[8] = value.reg as u64;
+                    probe.request[9] = value.bits as u64;
+                    probe.request[10] = value.lanes.len() as u64;
+                }
+                probe.found = found;
+            }
+            12 => {
+                let token = requested_operand(ts,span as usize).unwrap();
+                let number = number_argument(token.raw.as_bytes(),binding);
+                probe.request[5] = number.is_some() as u64 + 1;
+                probe.request[6] = number.unwrap_or(0);
+            }
+            14 => {
+                let tail = requested_operand(ts,span as usize);
+                probe.close = match tail { Some(token) => token.raw, None => "" };
+                probe.request[16] = operand_mark(tail);
+            }
+            1 | 3 => {
+                let result = if action == 1 {
+                    Operand::Word(v.lanes[i as usize],width as u16)
+                } else {
+                    Operand::Dynamic(TableRead {
+                        table: Table::Register(&v.lanes,v.bits), axis: probe.found.unwrap().lanes[0],
+                    })
+                };
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let request = probe.request;
+                    let index = probe.found;
+                    let pair = request[13] == 1;
+                    let checked = request[11] == 1 || request[12] == 3;
+                    assert(span == 3 && request[16] == 10);
+                    assert(ts.len() >= 3 && ts[2].operand == 10);
+                    assert(v.reg || v.bits > 64);
+                    let key = ts[1].raw.spec_bytes();
+                    let local = names_width(key,lane);
+                    let bound = names.binding(key);
+                    if action == 1 {
+                        assert(request[3] == 2 || request[3] == 6);
+                        assert(i < v.lanes.len());
+                        if request[3] == 2 {
+                            assert(local && i == lane.unwrap().1);
+                        } else {
+                            assert(!local && bound.is_none());
+                            assert(request[5] == 2 && argument_value(key,binding) == Some(i));
+                        }
+                        assert(result == Operand::Word(v.lanes@[i as int],width as u16));
+                        assert(width == if v.bits > 64 { 64int } else { v.bits as int });
+                    } else {
+                        assert(request[3] == 7 && index.is_some());
+                        assert(!local && bound == Some(*index.unwrap()));
+                        assert(v.reg && checked);
+                        assert(!index.unwrap().reg && index.unwrap().bits <= 64 && index.unwrap().lanes.len() == 1);
+                        assert(!pair || ts[1].operand != 14);
+                        match result {
+                            Operand::Dynamic(q) => {
+                                assert(q.axis == index.unwrap().lanes@[0]);
+                                assert(match q.table {
+                                    Table::Register(lanes,bits) => lanes@ == v.lanes@ && bits == v.bits,
+                                    _ => false,
+                                });
+                            }
+                            _ => assert(false),
+                        }
+                    }
+                    reveal(indexed_value);
+                    assert(indexed_value(ts@,*names,*v,lane,binding,pair,checked,result));
+                }
+                self.take(span as usize,Slot::Span).unwrap();
+                return Ok(result);
+            }
+            0 => return Err(Scalar),
             4 => return Err(Shape),
             5 => return Err(Unchecked),
             6 => return Err(Literal),
             7 => return Err(Projection),
-            8 => return Err(Close(close)),
+            8 => return Err(Close(probe.close)),
+            9 => return Err(Range),
             10 => return Err(Eof),
             11 => return Err(Overflow),
-            _ => return Err(Range),
-        };
-        self.take(span as usize,Slot::Span).unwrap();
-        Ok(result)
+            _ => unreachable!(),
+        }
+        self.index_reply(names,v,lane,binding,probe)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
