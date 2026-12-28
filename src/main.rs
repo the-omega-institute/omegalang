@@ -100,9 +100,9 @@ fn run(cmd: &mut Command, kind: &str) -> Result<Vec<u8>> {
     ))
 }
 
-// verus-boundary 32b5ab16ebcc4394f90b021385e57572ac2c8e9735a68dfe69f80222c71e849f Exchange cases with the release executable and compare its stdout to reference values.
+// verus-boundary dd5273b0591431b5cb9772d019142ff1ee74807b9c3f7d88d155a89251838411 Exchange cases with the release executable and compare its stdout to reference values.
 fn differential(
-    units: &[column::BackendFunction],
+    functions: &[column::Compiled],
     n: usize,
     out: &Path,
     plan: &column::OutputPlan,
@@ -144,18 +144,17 @@ fn differential(
             let status = child.wait().map_err(io)?;
             status.success().then_some(()).ok_or_else(|| format!("driver exited {status}"))
         },
-        |drivers| compare(units, n, out, plan, replay, drivers),
+        |drivers| compare(functions, n, out, plan, replay, drivers),
     )
 }
 
-// verus-boundary 35e4ea90616f58d770304515a73ec4b2e862fc6c924abaf4c117dc02c3d2da12 Verify a finite certificate through L0 and stage its planned files.
+// verus-boundary c57c6eff343dca2be0b83246973f0a59509bff061ed2af8102f3b47ff6b3c2d1 Verify a finite certificate through L0 and stage its planned files.
 fn checked_bundle(
-    unit: &column::BackendFunction<'_>,
+    f: &column::Compiled,
     dest: &Path,
     rule_written: &mut bool,
 ) -> Result<finite::Bundle> {
-    let f = unit.source;
-    let b = finite::encode_unit(unit).map_err(|e| format!("{e} ({})", f.name))?;
+    let b = finite::encode(f).map_err(|e| format!("{e} ({})", f.name))?;
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat)
         .map_err(|e| format!("L0_REJECTED: {} finite {e:?}", f.name))?;
     let (seen, files) = column::finite_files(b.substitution.is_some(), *rule_written);
@@ -182,9 +181,9 @@ fn checked_bundle(
     Ok(b)
 }
 
-// verus-boundary 36c796f4db1bcce42c9ba1ddcb12de20d1c4645e3cbdf56654270ec51aaf1aea Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary b44a2d39aa950b274fc8f33d04234f91e1a606b7df0b0c75c042bc957b5251ee Compare sample and replay observations through the live driver and stage checked segment outputs
 fn compare(
-    units: &[column::BackendFunction],
+    functions: &[column::Compiled],
     n: usize,
     out: &Path,
     plan: &column::OutputPlan,
@@ -201,9 +200,8 @@ fn compare(
         fs::create_dir(&dest).map_err(io)?;
     }
     let mut at = 0;
-    while let Some(id) = column::next_function(&mut at, units.len()) {
-        let unit = &units[id];
-        let f = unit.source;
+    while let Some(id) = column::next_function(&mut at, functions.len()) {
+        let f = &functions[id];
         let mut bundle = None;
         let mut active = 0;
         let mut compare_case = |args: &[u64], bundle: &Option<finite::Bundle>| -> Result<bool> {
@@ -221,7 +219,7 @@ fn compare(
         for stage in plan.stages.into_iter().flatten() {
             match stage {
                 column::CheckStage::Circuit => {
-                    bundle = Some(checked_bundle(unit, &dest, &mut rule_written)?);
+                    bundle = Some(checked_bundle(f, &dest, &mut rule_written)?);
                 }
                 column::CheckStage::Sample => {
                     let sample = native::sampler(f);
@@ -234,11 +232,11 @@ fn compare(
                     let file = replay.take().ok_or("USAGE: missing replay path")?;
                     let prefix = std::str::from_utf8(omegamm0_core::GENESIS)
                         .map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
-                    replayed = proof::read_replay(file, unit.inputs, |start, rows| {
+                    replayed = proof::read_replay(file, f.inputs, |start, rows| {
                         for (offset, args) in rows.iter().enumerate() {
                             compare_case(args, &bundle).map_err(|e| format!("{e} (replay{})", start + offset))?;
                         }
-                        proof::replay(prefix, unit, rows, start, |first, pair| {
+                        proof::replay(prefix, f, rows, start, |first, pair| {
                             let part = out.join(&OUTPUTS[REPLAY_DIR]).join(emit::decimal(first as u128));
                             fs::create_dir_all(&part).map_err(io)?;
                             compile_proof(&part, slots, pair)
@@ -247,9 +245,9 @@ fn compare(
                 }
                 column::CheckStage::Report => {
                     let (nodes, obligations, fallback) = column::coverage(
-                        unit.nodes.len(), unit.countdown.is_some(), unit.checks.len(), n, active,
+                        f.nodes.len(), f.countdown.is_some(), f.checks.len(), n, active,
                     ).ok_or_else(|| format!("DIFF_COVERAGE: {} did not execute its arithmetic", f.name))?;
-                    stats.push(json!({"name":f.name,"witness":unit.witness,"nodes":nodes,"obligations":obligations,"cases":n,"active":active,"fallback":fallback}));
+                    stats.push(json!({"name":f.name,"witness":f.witness,"nodes":nodes,"obligations":obligations,"cases":n,"active":active,"fallback":fallback}));
                     if let Some(b) = &bundle {
                         stats[id]["finite"] = json!({
                             "format":"OC01","prefix":format!("{}/{}",OUTPUTS[FINITE_DIR],f.name),
@@ -331,7 +329,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary e3cc59e74d61e9da01d65af73691404e6d473aa81e44eb20a0e46c5007168183 Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary fbea29bac0f4e7aea363727e4867be5248f49d69db1b5b163069770775010c0d Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join(&OUTPUTS[FINITE_DIR]).try_exists().map_err(io)?
         || o.out.join(&OUTPUTS[REPLAY_DIR]).try_exists().map_err(io)?
@@ -378,11 +376,10 @@ fn build(o: Options) -> Result<Value> {
         })?;
     }
     std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
-    let units = column::backend_functions(&funcs);
     let mut stage = None;
     let mut writer_at = 0;
     loop {
-        match plan.render_next(&mut writer_at, &units, proof::templates(), native::templates(),
+        match plan.render_next(&mut writer_at, &funcs, proof::templates(), native::templates(),
             genesis, proof::TACTIC)
         {
             Ok(Some(SourceOutput::Proof(slots, pair))) => {
@@ -406,7 +403,7 @@ fn build(o: Options) -> Result<Value> {
                 fs::write(dir.join(&OUTPUTS[slot]), body).map_err(io)?;
             }
             Ok(None) => break,
-            Err(TranslationError::Proof(e)) => return Err(proof::unit_error(&units,e)),
+            Err(TranslationError::Proof(e)) => return Err(proof::unit_error(&funcs,e)),
             Err(TranslationError::Capacity(slot)) => {
                 return Err(format!("CAPACITY: {} byte {}", OUTPUTS[slot], proof::OUTPUT_BYTES));
             }
@@ -419,7 +416,7 @@ fn build(o: Options) -> Result<Value> {
     }
     let stage = stage.ok_or("PROOF_GAP: missing proof stage")?;
     let dir = stage.path();
-    let report = differential(&units, o.count, dir, &plan, replay)?;
+    let report = differential(&funcs, o.count, dir, &plan, replay)?;
     fs::write(dir.join(&OUTPUTS[REPORT_FILE]), report.to_string()).map_err(io)?;
     publish(stage, &o.out, plan.slots)?;
     Ok(report)
@@ -474,8 +471,8 @@ mod publication {
     use super::*;
 
     #[test]
-    fn comparison_follows_the_definition_borrowed_by_each_unit() {
-        let functions = front::parse(
+    fn comparison_follows_the_ordered_ssa_definitions() {
+        let mut functions = front::parse(
             "module m::n;\n\
              fn plus_one(x: U64) -> U64 witness(x=3) requires x <= 7\n\
                  ensures result == x + 1 { return x + 1; }\n\
@@ -483,24 +480,23 @@ mod publication {
                  ensures result == x + 2 { return x + 2; }",
         )
         .unwrap();
-        let mut units = column::backend_functions(&functions);
-        units.reverse();
+        functions.reverse();
         let root = tempfile::tempdir().unwrap();
         let mut drivers = [("native", Vec::new(), &b"true [5]\ntrue [4]\n"[..])];
-        let plan = column::outputs(false, false, false, units.len()).unwrap();
-        let report = compare(&units, 1, root.path(), &plan, None, &mut drivers).unwrap();
+        let plan = column::outputs(false, false, false, functions.len()).unwrap();
+        let report = compare(&functions, 1, root.path(), &plan, None, &mut drivers).unwrap();
         assert_eq!(report["functions"][0]["name"], "plus_two");
         assert_eq!(report["functions"][1]["name"], "plus_one");
         assert_eq!(drivers[0].1, b"0 3\n1 3\n");
 
         let mut stale = [("native", Vec::new(), &b"true [4]\ntrue [5]\n"[..])];
-        let error = compare(&units, 1, root.path(), &plan, None, &mut stale).unwrap_err();
+        let error = compare(&functions, 1, root.path(), &plan, None, &mut stale).unwrap_err();
         assert!(error.starts_with("DIFF_MISMATCH: native case 0, expected true [5]"));
         assert_eq!(stale[0].1, b"0 3\n");
 
-        let finite = column::outputs(false, true, false, units.len()).unwrap();
+        let finite = column::outputs(false, true, false, functions.len()).unwrap();
         let mut stale = [("native", Vec::new(), &b"true [4]\ntrue [5]\n"[..])];
-        let error = compare(&units, 1, root.path(), &finite, None, &mut stale).unwrap_err();
+        let error = compare(&functions, 1, root.path(), &finite, None, &mut stale).unwrap_err();
         assert!(error.starts_with("DIFF_MISMATCH: native case 0, expected true [5]"));
         assert_eq!(stale[0].1, b"0 3\n");
         let staged = root.path().join("finite");
