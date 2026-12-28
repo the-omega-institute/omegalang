@@ -35,6 +35,23 @@ fn proof_rows(i:U64) -> Reg[9]
         byte(i,"theorem @: $ claim @ $ > $ claim @ $;\n"),
         byte(i,"  (arithmetic '@ '@ @ @ @)\n"),byte(i,"@\n@\ndo {\n"),byte(i,"};\n")];
 }
+// Convert the proof row's unsigned magnitude to two's-complement words.
+// Negating a zero low word carries the increment into the high word.
+fn proof_value(m:Reg[2],negative:U64) -> Reg[2]
+    witness(m=[0,1],negative=1)
+    requires negative<=1
+    ensures result==select(negative==0,m,[
+        select(m[0]==0,0,18446744073709551615-(select(m[0]==0,1,m[0])-1)),
+        select(m[0]==0,select(m[1]==0,0,18446744073709551615-(select(m[1]==0,1,m[1])-1)),
+            18446744073709551615-m[1])])
+{
+    let lo_prev=select(m[0]==0,1,m[0])-1;
+    let hi_prev=select(m[1]==0,1,m[1])-1;
+    let lo=select(m[0]==0,0,18446744073709551615-lo_prev);
+    let hi=select(m[0]==0,select(m[1]==0,0,18446744073709551615-hi_prev),18446744073709551615-m[1]);
+    return select(negative==0,m,[lo,hi]);
+}
+
 // The host supplies unsigned halves and low bits. Shift the sign and
 // the bit crossing between the two words in the same step as the frame.
 fn bit_frame(name:Reg[4],digit:U64,seen:Reg[2],next:U64,upper:Reg[4],high:U64) -> Reg[30]

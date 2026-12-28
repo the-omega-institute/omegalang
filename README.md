@@ -2145,11 +2145,15 @@ The compiler emits [the Rust module](src/generated.rs) and its contracts from th
 For a live bit, `bit_frame` supplies seven bytes for the expected digit and fourteen for
 the cell. It sets the insertion points to 5 in the first array and 7 or 12
 in the second, before or after `dead`. At the end, `bit_tail` supplies the
-terminal bytes and their length. Both strings use exactly that prefix. `bit_check` compares each low digit and the
-signed terminal with a separate `i128` result. Rust splits the value into
-two unsigned words and supplies each half and low bit. Omega shifts the
-bit between the words and extends the high sign bit. Verus checks
-`n = bit + 2 * quotient` for the full signed range. Only two all-ones words close a borrow. A carry requires
+terminal bytes and their length. Both strings use exactly that prefix.
+`proof_value` converts the generated row's sign and magnitude to two
+two's-complement words. A zero low word propagates the increment into
+the high word. The proof writer keeps this pair from the first check
+through the terminal. Rust supplies each word's half and low bit.
+Omega shifts the bit between the words and extends the high sign bit.
+Verus checks the initial signed value against the original operands and
+checks `n = bit + 2 * quotient` for the full signed range. Only two
+all-ones words close a borrow. A carry requires
 `[1, 0]`, so `1 + 2^64` fails. A mismatch returns
 `PROOF_GAP`. [Verus](src/backend.rs) proves that `write_terms` succeeds
 exactly for the arithmetic result, appends both complete MM0 expressions
@@ -2158,8 +2162,8 @@ operands, the new carry or borrow and the signed quotient to the next
 column together. For example, the second column of 5−6 borrows from the
 third. Rust stores up to 64 pairs of frames. At the terminal, `bit_resume`
 selects each pair to close, starting with the innermost. Verus checks that
-the pending suffixes complete both expressions. [Rust](src/proof.rs) supplies the
-operands and reference value, checks UTF-8 and discards both private
+the pending suffixes complete both expressions. [Rust](src/proof.rs) supplies
+the operands, checks UTF-8 and discards both private
 buffers on error. This proof covers one conversion given those inputs.
 
 The same module chooses the wiring for NOT, AND, OR and XOR. It emits up to four pairs of input slots. [Verus](src/backend.rs) checks every slot bound and all Boolean assignments consistent with constant and shared wires. Equal nonconstant XOR inputs keep all four steps for the OS01 substitution proof.

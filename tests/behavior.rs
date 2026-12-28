@@ -3825,11 +3825,11 @@ fn bootstrap_cells() {
                     };
                     let value = i128::from(n) + 2;
                     let BitStep::More { frame: (bits,cell,cut,split), digit, child: (x,y,next,rest) } =
-                        bit_step(op, 2 + a, b, c, value).unwrap()
+                        bit_step(op, 2 + a, b, c, proof_words(value)).unwrap()
                     else {
                         panic!("premature end");
                     };
-                    assert_eq!((x,y,rest), (1,0,value.div_euclid(2)));
+                    assert_eq!((x,y,rest), (1,0,proof_words(value.div_euclid(2))));
                     let carry = !(0..2).contains(&n);
                     assert_eq!(&cell[2..6], format!("{tag}{a}{b}{c}").as_bytes());
                     assert_eq!((next, digit), (u64::from(carry), (n & 1) as u64));
@@ -3850,6 +3850,33 @@ fn bootstrap_cells() {
     }
 }
 
+fn proof_words(value: i128) -> [u64;2] {
+    let value = value as u128;
+    [value as u64, (value >> 64) as u64]
+}
+
+#[test]
+fn proof_value_preserves_the_magnitude_or_negates_both_words() {
+    let functions = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    let function = functions.iter().find(|f| f.name == "proof_value").unwrap();
+    let circuit = finite::encode(function).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    let edges = [0, 1, 2, 1 << 63, u64::MAX - 1, u64::MAX];
+    for low in edges {
+        for high in edges {
+            for sign in [0, 1] {
+                let magnitude = u128::from(high) << 64 | u128::from(low);
+                let value = if sign == 0 { magnitude } else { magnitude.wrapping_neg() };
+                let expected = proof_words(value as i128);
+                let inputs = [low,high,sign];
+                assert_eq!(column::generated_emit::omega_proof_value(inputs), (true,expected));
+                assert_eq!(circuit.observe(&inputs).unwrap(), (true,expected.to_vec()));
+            }
+        }
+    }
+    assert!(circuit.observe(&[0,1,2]).is_err());
+}
+
 #[test]
 fn bit_step_carries_the_high_word_bit_and_preserves_the_sign() {
     use column::{BitStep, Op::Add, bit_step};
@@ -3860,11 +3887,11 @@ fn bit_step_carries_the_high_word_bit_and_preserves_the_sign() {
     ] {
         let digit = n.rem_euclid(2) as u64;
         let BitStep::More { digit: seen, child: (_, _, _, quotient), .. } =
-            bit_step(Add, 2 + digit, 0, 0, n).unwrap()
+            bit_step(Add, 2 + digit, 0, 0, proof_words(n)).unwrap()
         else {
             panic!("expected a live column for {n}");
         };
-        assert_eq!((seen, quotient), (digit, n.div_euclid(2)), "{n}");
+        assert_eq!((seen, quotient), (digit, proof_words(n.div_euclid(2))), "{n}");
     }
 }
 
@@ -3875,7 +3902,7 @@ fn bit_tails_keep_padding_out_of_the_term() {
         (Sub, 1, -1, "deficit", b's'), (Sub, 0, 0, "n0", b's'),
         (Add, 0, 0, "n0", b'a'), (Add, 1, 1, "( b1 n0 )", b'a'),
     ] {
-        let BitStep::End { tag, tail: bytes, len } = bit_step(op, 0, 0, c, n).unwrap()
+        let BitStep::End { tag, tail: bytes, len } = bit_step(op, 0, 0, c, proof_words(n)).unwrap()
         else { panic!("expected a terminal"); };
         assert_eq!(tag, letter);
         assert_eq!(&bytes[..len], text.as_bytes());
@@ -3903,7 +3930,7 @@ fn signed_rows_use_only_the_selected_complete_script_template() {
 impl column::Cell {
     fn expressions(self, n: i128) -> Result<(String, String, char)> {
         let (mut a, mut b) = (Vec::new(), Vec::new());
-        let tag = column::write_terms(self.op, self.x, self.y, 0, n, &mut a, &mut b)
+        let tag = column::write_terms(self.op, self.x, self.y, 0, proof_words(n), &mut a, &mut b)
             .map_err(|e| proof::pair_error(column::PairError::Term(e)))?;
         Ok((String::from_utf8(a).unwrap(), String::from_utf8(b).unwrap(), char::from(tag)))
     }
@@ -4141,12 +4168,12 @@ fn bit_terms_preserve_both_prefixes_and_the_signed_remainder() {
     use column::{Op::*, TermError, write_terms};
     let mut digits = b"left ".to_vec();
     let mut cells = b"right ".to_vec();
-    assert!(matches!(write_terms(Sub, 0, 1, 0, -1, &mut digits, &mut cells), Ok(b's')));
-    assert!(matches!(write_terms(Add, 1, 1, 0, 2, &mut digits, &mut cells), Ok(b'a')));
+    assert!(matches!(write_terms(Sub, 0, 1, 0, proof_words(-1), &mut digits, &mut cells), Ok(b's')));
+    assert!(matches!(write_terms(Add, 1, 1, 0, proof_words(2), &mut digits, &mut cells), Ok(b'a')));
     assert_eq!(digits, b"left ( b1 deficit )( b0 ( b1 n0 ) )");
     assert_eq!(cells, b"right ( s010 dead deficit )( a110 dead ( b1 n0 ) )");
     for (x, n) in [(0, i128::MIN), (u64::MAX, i128::MAX)] {
-        let check = |value| write_terms(Add, x, 0, 0, value, &mut Vec::new(), &mut Vec::new());
+        let check = |value| write_terms(Add, x, 0, 0, proof_words(value), &mut Vec::new(), &mut Vec::new());
         assert!(matches!(check(n), Err(TermError::Terminal)));
         if x != 0 {
             assert!(matches!(check(n ^ (1i128 << 63)), Err(TermError::Digit)));
@@ -4158,7 +4185,7 @@ fn bit_terms_preserve_both_prefixes_and_the_signed_remainder() {
 fn bit_steps_reject_aliases_of_the_signed_remainder_and_each_wrong_digit() {
     use column::{Op::*, TermError, write_terms};
     for (op, carry, n) in [(Add, 0, 0i128), (Sub, 0, 0), (Add, 1, 1), (Sub, 1, -1)] {
-        let check = |value| write_terms(op, 0, 0, carry, value, &mut Vec::new(), &mut Vec::new());
+        let check = |value| write_terms(op, 0, 0, carry, proof_words(value), &mut Vec::new(), &mut Vec::new());
         assert!(check(n).is_ok());
         for shift in 0..128 {
             assert!(matches!(check(n ^ (1i128 << shift)), Err(TermError::Terminal)));
@@ -4170,7 +4197,7 @@ fn bit_steps_reject_aliases_of_the_signed_remainder_and_each_wrong_digit() {
 
     let max = u64::MAX;
     for (op, x, y, value) in [(Add, max, 1, 1i128 << 64), (Sub, 0, max, -(max as i128))] {
-        let check = |n| write_terms(op, x, y, 0, n, &mut Vec::new(), &mut Vec::new());
+        let check = |n| write_terms(op, x, y, 0, proof_words(n), &mut Vec::new(), &mut Vec::new());
         assert!(check(value).is_ok());
         for i in 0..64 {
             assert!(matches!(check(value ^ (1i128 << i)), Err(TermError::Digit)));

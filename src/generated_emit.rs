@@ -335,6 +335,56 @@ pub fn omega_proof_rows(x: [u64; 1]) -> (bool, [u64; 9]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[2] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { x[0] as int };
+                let t1 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { x[0] as int };
+                let t2 = (t1 as int) - (1u64 as int);
+                let t3 = if (0u64 as int) <= (x[1] as int) { 1u64 as int } else { x[1] as int };
+                let t4 = if (x[1] as int) <= (0u64 as int) { t3 as int } else { x[1] as int };
+                let t5 = (t4 as int) - (1u64 as int);
+                let t6 = (18446744073709551615u64 as int) - (t2 as int);
+                let t7 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { t6 as int };
+                let t8 = if (x[0] as int) <= (0u64 as int) { t7 as int } else { t6 as int };
+                let t9 = (18446744073709551615u64 as int) - (t5 as int);
+                let t10 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { t9 as int };
+                let t11 = if (x[1] as int) <= (0u64 as int) { t10 as int } else { t9 as int };
+                let t12 = (18446744073709551615u64 as int) - (x[1] as int);
+                let t13 = if (0u64 as int) <= (x[0] as int) { t11 as int } else { t12 as int };
+                let t14 = if (x[0] as int) <= (0u64 as int) { t13 as int } else { t12 as int };
+                let t15 = if (0u64 as int) <= (x[2] as int) { 1u64 as int } else { 0u64 as int };
+                let t16 = if (x[2] as int) <= (0u64 as int) { t15 as int } else { 0u64 as int };
+                let t17 = if (1u64 as int) <= (t16 as int) { x[0] as int } else { t8 as int };
+                let t18 = if (1u64 as int) <= (t16 as int) { x[1] as int } else { t14 as int };
+                r.1[0] == t17 && r.1[1] == t18
+            },
+))]
+pub fn omega_proof_value(x: [u64; 3]) -> (bool, [u64; 2]) {
+    assert!(x[2] <= 1u64);
+    let t0 = 1u64;
+    let t1 = if x[0] <= 0u64 { t0 } else { x[0] };
+    let t2 = t1.checked_sub(1u64).unwrap();
+    let t3 = 1u64;
+    let t4 = if x[1] <= 0u64 { t3 } else { x[1] };
+    let t5 = t4.checked_sub(1u64).unwrap();
+    let t6 = 18446744073709551615u64.checked_sub(t2).unwrap();
+    let t7 = 0u64;
+    let t8 = if x[0] <= 0u64 { t7 } else { t6 };
+    let t9 = 18446744073709551615u64.checked_sub(t5).unwrap();
+    let t10 = 0u64;
+    let t11 = if x[1] <= 0u64 { t10 } else { t9 };
+    let t12 = 18446744073709551615u64.checked_sub(x[1]).unwrap();
+    let t13 = t11;
+    let t14 = if x[0] <= 0u64 { t13 } else { t12 };
+    let t15 = 1u64;
+    let t16 = if x[2] <= 0u64 { t15 } else { 0u64 };
+    let t17 = if 1u64 <= t16 { x[0] } else { t8 };
+    let t18 = if 1u64 <= t16 { x[1] } else { t14 };
+    (true, [t17, t18])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[4] <= 1u64 && x[5] <= 1u64 && x[6] <= 1u64 && x[7] <= 1u64 && x[10] <= 9223372036854775807u64 && x[11] <= 9223372036854775807u64,
     ensures r.0 == (true),
             r.0 ==> {
